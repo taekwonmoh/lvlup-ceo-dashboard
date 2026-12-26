@@ -21,7 +21,7 @@
   function prices(n) { return n === 1 ? '1 price' : n + ' prices'; }
 
   function state(ui) {
-    if (!ui.membershipsDesk) ui.membershipsDesk = { schools: {}, form: null, move: null, busy: false, web: '', problem: '' };
+    if (!ui.membershipsDesk) ui.membershipsDesk = { schools: {}, form: null, move: null, undo: null, focus: null, busy: false, web: '', problem: '' };
     return ui.membershipsDesk;
   }
   function school(ctx) {
@@ -40,26 +40,42 @@
     return Math.max(plan.members, pays);
   }
 
-  function load(ctx, sc) {
+  /** `saved`: what was just saved, to say when the new list does not come. */
+  function load(ctx, sc, saved) {
     sc.status = 'loading';
     var asked = sc.asked = (sc.asked || 0) + 1;
     ctx.api('/v1/enroll/memberships?locationId=' + encodeURIComponent(sc.id)).then(function (res) {
       if (sc.asked !== asked) return;
       if (res.ok && res.body && Array.isArray(res.body.plans)) { sc.body = res.body; sc.status = 'ready'; }
       else { sc.status = 'error'; sc.error = kit().problem(res, 'The memberships did not load.'); }
+      // Somebody who is not in the list any more has nothing to pick for.
+      var st = state(ctx.ui);
+      if (st.move && st.move.school === sc.id && sc.status === 'ready' && !movingNow(st, sc).length) st.move = null;
+      if (saved && sc.status === 'error' && ctx.ui.tab === 'memberships') { keepFocus(ctx); ctx.toast('bad', saved + ' The list did not load again, so it still shows the old one.'); }
       redraw(ctx);
     });
   }
   /** The buttons wait for the new list, so the next change starts from what was just saved. */
   function waiting(ctx, sc) { var st = state(ctx.ui); return !!(st.web || st.busy || sc.status === 'loading'); }
-  function redraw(ctx) {
+  /** Drawing again takes the keyboard's place away. This remembers it, unless the person went somewhere else. */
+  function keepFocus(ctx) {
+    var st = state(ctx.ui);
+    var at = root.document.activeElement;
+    if (at && String(at.id || '').indexOf('set-plan-') === 0) st.focus = [at.id];
+    else if (at && at !== root.document.body) st.focus = null;
+  }
+  /** `to`: where the keyboard goes next, the first of these that is on the page. */
+  function redraw(ctx, to) {
     if (ctx.ui.tab !== 'memberships') return;
-    var doc = root.document;
-    var focused = doc.activeElement && doc.activeElement.id;
+    var st = state(ctx.ui);
+    if (to) st.focus = to; else keepFocus(ctx);
     ctx.ui.holdScroll = true;
     ctx.render();
-    var again = focused && String(focused).indexOf('set-plan-') === 0 ? doc.getElementById(focused) : null;
-    if (again) again.focus();
+    var next = (st.focus || []).map(function (id) { return root.document.getElementById(id); }).filter(Boolean)[0];
+    // A button that waits for the new list gets it when it works again.
+    if (!next || next.disabled) return;
+    st.focus = null;
+    next.focus(to ? undefined : { preventScroll: true });
   }
 
   /* ---- for sale ---- */
@@ -76,11 +92,11 @@
   }
 
   /** `count` says who pays this price. An older server only counts the people on the row. */
-  function wayHtml(ctx, sc, plan, count) {
+  function wayHtml(ctx, sc, plan, count, called) {
     var esc = ctx.esc;
     var st = state(ctx.ui);
     var busy = st.web === plan.id;
-    return '<li class="mem-way"><strong class="mem-price">' + money(plan.priceCents) + '</strong><span>' + esc(plan.pays) + '</span>' +
+    return '<li class="mem-way">' + (called ? '<span class="mem-called">' + esc(called) + '</span>' : '') + '<strong class="mem-price">' + money(plan.priceCents) + '</strong><span>' + esc(plan.pays) + '</span>' +
       (count || '') + '<span class="mem-meta">' + (count ? '' : people(plan.members) + ' · ') + (plan.publicSale ? 'On the website' : 'Not on the website') + '</span>' +
       (sc.body.can.change ? '<span class="mem-acts"><button type="button" class="big" data-act="mem-edit" data-id="' + esc(plan.id) + '" aria-label="Change ' + esc(plan.name) + '"' + (waiting(ctx, sc) ? ' disabled' : '') + '>Change</button>' +
         '<button type="button" class="big" data-act="mem-web" data-id="' + esc(plan.id) + '"' + (waiting(ctx, sc) ? ' disabled' : '') + ' aria-label="' + (plan.publicSale ? 'Take ' + esc(plan.name) + ' off the website' : 'Put ' + esc(plan.name) + ' on the website') + '">' +
@@ -114,7 +130,40 @@
 
   /** A part that opens and closes, and stays as it was when the page is drawn again. */
   function fold(ctx, sc, key, title, html, cls) {
-    return '<details class="' + (cls || 'set-more') + '"' + (sc.open[key] ? ' open' : '') + '><summary data-act="mem-open" data-id="' + ctx.esc(key) + '">' + title + '</summary>' + html + '</details>';
+    return '<details class="' + (cls || 'set-more') + '" data-school="' + ctx.esc(sc.id) + '" data-fold="' + ctx.esc(key) + '"' + (sc.open[key] ? ' open' : '') + '><summary>' + title + '</summary>' + html + '</details>';
+  }
+
+  /** What is open now, however it was opened: a tap, the keyboard, or Find in page. */
+  function readFolds(sc) {
+    Array.prototype.forEach.call(root.document.querySelectorAll('.mem-desk details[data-fold]'), function (el) {
+      if (el.getAttribute('data-school') === sc.id) sc.open[el.getAttribute('data-fold')] = !!el.open;
+    });
+  }
+
+  /** The students a row or a name stands for in the list as it is now. */
+  function rowNow(sc, key) { return sc.body.placement ? sc.body.placement.notPlaced.filter(function (row) { return row.key === key; })[0] : null; }
+  /** Every list of names on the page, with the membership it is under. Null: not placed yet. */
+  function lists(sc) {
+    var out = [];
+    if (!sc.body.placement) return out;
+    sc.body.placement.cards.forEach(function (card) {
+      card.sale.concat(card.other || [], card.people ? [{ people: card.people }] : []).forEach(function (row) { if (row.people) out.push({ card: card.key, people: row.people }); });
+    });
+    sc.body.placement.notPlaced.forEach(function (row) { out.push({ card: null, people: row.people }); });
+    return out;
+  }
+  function placeOf(sc, id) { return lists(sc).filter(function (list) { return list.people.some(function (one) { return one.id === id; }); })[0]; }
+  function movingNow(st, sc) {
+    if (st.move.row == null) return placeOf(sc, st.move.id) ? [st.move.id] : [];
+    var row = rowNow(sc, st.move.row);
+    return row ? row.people.map(function (one) { return one.id; }) : [];
+  }
+  /** After somebody moved: the next name in the same list, then the heading they went to. */
+  function nextTo(sc, id, to) {
+    var list = placeOf(sc, id);
+    var at = list ? list.people.map(function (one) { return one.id; }).indexOf(id) : -1;
+    var near = list ? list.people[at + 1] || list.people[at - 1] : null;
+    return (near ? ['set-plan-who-' + near.id] : []).concat(to ? ['set-plan-card-' + to] : [], ['set-plan-left']);
   }
 
   /** The list to pick from, for one student or for a whole row. */
@@ -122,11 +171,11 @@
     var st = state(ctx.ui);
     var esc = ctx.esc;
     var off = waiting(ctx, sc) ? ' disabled' : '';
-    return '<div class="mem-move"><label for="set-plan-move">' + (all ? 'Membership for all ' + st.move.members.length : 'Membership') + '</label><select id="set-plan-move" data-act="mem-to">' +
+    return '<div class="mem-move"><label for="set-plan-move">' + (all ? 'Membership for all ' + movingNow(st, sc).length : 'Membership') + '</label><select id="set-plan-move" data-act="mem-to">' +
       '<option value="">Pick a membership</option>' + sc.body.placement.choices.map(function (row) {
         return '<option value="' + esc(row.key) + '"' + (st.move.to === row.key ? ' selected' : '') + '>' + esc(row.name) + '</option>';
       }).join('') + (st.move.byHand ? '<option value="auto"' + (st.move.to === 'auto' ? ' selected' : '') + '>Let the plan name decide</option>' : '') + '</select>' +
-      '<button type="button" class="big primary" data-act="mem-place"' + off + '>' + (st.busy ? 'Saving…' : 'Save') + '</button><button type="button" class="big" data-act="mem-stay"' + off + '>Cancel</button>' +
+      '<button type="button" class="big primary" id="set-plan-place" data-act="mem-place"' + off + '>' + (st.busy ? 'Saving…' : 'Save') + '</button><button type="button" class="big" id="set-plan-stay" data-act="mem-stay"' + off + '>Cancel</button>' +
       '<p class="set-problem" role="alert">' + esc(st.move.problem) + '</p></div>';
   }
 
@@ -137,8 +186,8 @@
     var off = waiting(ctx, sc) ? ' disabled' : '';
     var says = sc.body.can.change ? person.suggestion : null;
     var notes = (person.byHand ? ['Placed by hand'] : []).concat(person.notes);
-    if (says) notes.push('Last paid tuition: ' + says.from + ', ' + says.on + (says.sure ? '' : '. Check this one first'));
-    return '<li class="mem-who"><button type="button" class="mem-name" data-act="open-member" data-id="' + esc(person.id) + '" data-name="' + esc(person.name) + '" data-school="' + esc(sc.id) + '">' + esc(person.name) + '</button>' +
+    if (says) notes.push('Last paid tuition: ' + says.from + (says.on ? ', ' + says.on : '') + (says.sure ? '' : '. Check this one first'));
+    return '<li class="mem-who"><button type="button" class="mem-name" id="set-plan-who-' + esc(person.id) + '" data-act="open-member" data-id="' + esc(person.id) + '" data-name="' + esc(person.name) + '" data-school="' + esc(sc.id) + '">' + esc(person.name) + '</button>' +
       (notes.length ? '<span class="set-help">' + notes.map(esc).join(' · ') + '</span>' : '') +
       (!sc.body.can.change || !sc.body.placement.sorts ? '' : moving ? moveHtml(ctx, sc) :
         '<span class="mem-acts">' + (says ? '<button type="button" class="big" data-act="mem-say" data-id="' + esc(person.id) + '" data-to="' + esc(says.category) + '" aria-label="Put ' + esc(person.name) + ' in ' + esc(says.name) + '"' + off + '>Put in ' + esc(says.name) + '</button>' : '') +
@@ -146,11 +195,11 @@
   }
   function whoList(ctx, sc, list, unplaced) { return '<ul class="mem-people">' + list.map(function (person) { return whoHtml(ctx, sc, person, unplaced); }).join('') + '</ul>'; }
 
-  function saleHtml(ctx, sc, row) {
+  function saleHtml(ctx, sc, row, many) {
     var plan = planOf(sc, row.planId);
     if (!plan) return '';
     var count = row.members ? people(row.members) + (row.members === 1 ? ' pays this' : ' pay this') : 'Nobody pays this yet';
-    return wayHtml(ctx, sc, plan, row.members && row.people ? fold(ctx, sc, 'sale:' + plan.id, count, whoList(ctx, sc, row.people), 'mem-names') : '<span class="mem-count">' + count + '</span>');
+    return wayHtml(ctx, sc, plan, row.members && row.people ? fold(ctx, sc, 'sale:' + plan.id, count, whoList(ctx, sc, row.people), 'mem-names') : '<span class="mem-count">' + count + '</span>', many ? plan.group : '');
   }
 
   /** One price old members pay. Rows with different names and the same price are one line. */
@@ -174,8 +223,12 @@
     var priced = other.filter(function (line) { return line.pays.length; }).length;
     var rest = other.reduce(function (sum, line) { return sum + line.members; }, 0);
     var hidden = card.people ? card.members - card.sale.reduce(function (sum, row) { return sum + row.members; }, 0) : 0;
-    return '<div class="card set-card mem-group"><div class="mem-top"><h3>' + esc(card.name) + '</h3><strong>' + people(card.members) + '</strong></div>' +
-      (card.sale.length ? '<ul class="mem-ways">' + card.sale.map(function (row) { return saleHtml(ctx, sc, row); }).join('') + '</ul>'
+    // Two memberships for sale under one heading need their own names on the boxes.
+    var names = {};
+    card.sale.forEach(function (row) { var plan = planOf(sc, row.planId); if (plan) names[plan.group.toLowerCase()] = 1; });
+    var many = Object.keys(names).length > 1;
+    return '<div class="card set-card mem-group"><div class="mem-top"><h3 id="set-plan-card-' + esc(card.key) + '" tabindex="-1">' + esc(card.name) + '</h3><strong>' + people(card.members) + '</strong></div>' +
+      (card.sale.length ? '<ul class="mem-ways">' + card.sale.map(function (row) { return saleHtml(ctx, sc, row, many); }).join('') + '</ul>'
         : sc.body.placement.sorts ? '<p class="set-help">Nothing is for sale here under this membership.</p>' : '') +
       (rest ? fold(ctx, sc, 'other:' + card.key, priced ? 'Other prices members pay (' + prices(priced) + ', ' + people(rest) + ')' : 'No bill set up here (' + people(rest) + ')',
         '<ul class="mem-lines">' + other.map(function (line) { return priceHtml(ctx, sc, card, line); }).join('') + '</ul>') : '') +
@@ -188,6 +241,17 @@
     var out = [];
     sc.body.placement.notPlaced.forEach(function (row) { row.people.forEach(function (person) { if (person.suggestion && person.suggestion.sure) out.push(person); }); });
     return out;
+  }
+
+  function staleHtml(ctx, sc, first) {
+    return sc.status !== 'error' ? '' : '<p class="set-problem"' + (first ? ' role="alert"' : '') + '>' + ctx.esc(sc.error) + ' This list may be out of date. <button type="button" class="big" data-act="mem-retry">Try again</button></p>';
+  }
+
+  /** What a whole row was just placed in, and the way back. */
+  function undoHtml(ctx, sc) {
+    var st = state(ctx.ui);
+    if (!st.undo || st.undo.school !== sc.id || !sc.body.can.change) return '';
+    return '<div class="card set-card mem-undo"><p>' + ctx.esc(st.undo.text) + '</p><button type="button" class="big" id="set-plan-undo" data-act="mem-undo"' + (waiting(ctx, sc) ? ' disabled' : '') + '>' + (st.busy === 'undo' ? 'Saving…' : 'Undo') + '</button></div>';
   }
 
   function notPlacedHtml(ctx, sc) {
@@ -208,7 +272,7 @@
       var n = ready.filter(function (person) { return person.suggestion.category === choice.key; }).length;
       return n ? n + ' in ' + choice.name : '';
     }).filter(Boolean);
-    return '<div class="set-head" id="mem-left"><h2>Not placed yet · ' + people(total) + '</h2></div><div class="card set-card">' +
+    return '<div class="set-head" id="mem-left"><h2 id="set-plan-left" tabindex="-1">Not placed yet · ' + people(total) + '</h2></div>' + staleHtml(ctx, sc) + '<div class="card set-card">' +
       '<p class="set-help">The plan name does not say which membership these are.' + (can ? ' Pick one for the whole row, or open the row and pick for one student. What they pay stays the same.' : ' A login with Settings and Revenue access can place them.') + '</p>' +
       (ready.length ? '<div class="mem-sure"><p>The latest paid tuition of ' + (ready.length === 1 ? '1 student' : ready.length + ' students') + ' says it: ' + esc(kinds.join(', ')) + '.</p>' +
         '<button type="button" class="big primary" data-act="mem-sure"' + (waiting(ctx, sc) ? ' disabled' : '') + '>' + (st.busy === 'sure' ? 'Saving…' : ready.length === 1 ? 'Place this student' : 'Place these ' + ready.length + ' students') + '</button></div>' : '') +
@@ -225,58 +289,105 @@
     var rows = sc.body.placement.byName;
     if (!rows.length || !sc.body.can.change) return '';
     return fold(ctx, sc, 'byname', 'Plan names placed by hand (' + rows.length + ')', '<div class="card set-card"><ul class="set-list">' + rows.map(function (row) {
-      return '<li><span><strong>' + ctx.esc(row.name) + '</strong><span class="set-help">In ' + ctx.esc(row.categoryName) + '</span></span><button type="button" class="big" data-act="mem-unname" data-name="' + ctx.esc(row.name) + '" aria-label="Undo the choice for ' + ctx.esc(row.name) + '"' + (waiting(ctx, sc) ? ' disabled' : '') + '>Undo</button></li>';
+      return '<li><span><strong>' + ctx.esc(row.name) + '</strong><span class="set-help">In ' + ctx.esc(row.categoryName) + '</span></span><button type="button" class="big" data-act="mem-unname" data-to="' + ctx.esc(row.category) + '" data-name="' + ctx.esc(row.name) + '" aria-label="Undo the choice for ' + ctx.esc(row.name) + '"' + (waiting(ctx, sc) ? ' disabled' : '') + '>Undo</button></li>';
     }).join('') + '</ul></div>');
   }
 
-  /** Saves where somebody belongs. What they pay is not part of it. */
-  function place(ctx, sc, body, words) {
+  function students(n) { return n === 1 ? '1 student' : n + ' students'; }
+
+  /** Saves where somebody belongs. What they pay is not part of it. `words` gives the message, and where the keyboard goes. */
+  function place(ctx, sc, busy, body, words) {
     var st = state(ctx.ui);
-    st.busy = body.suggested ? 'sure' : 'move';
+    st.busy = busy;
     redraw(ctx);
     ctx.api('/v1/settings/' + sc.id + '/placements', { method: 'POST', body: body }).then(function (res) {
       st.busy = false;
+      var to = null;
       if (res.ok && res.body && res.body.saved) {
         st.move = null;
-        load(ctx, sc);
-        ctx.toast('ok', words(res.body));
+        st.undo = null;
+        var said = words(res.body);
+        to = said.to;
+        load(ctx, sc, said.text);
+        keepFocus(ctx);
+        ctx.toast('ok', said.text);
       } else {
         var text = kit().problem(res, res.offline ? 'Check the list before you try again.' : 'Nothing was saved.');
-        if (st.move) st.move.problem = text; else ctx.toast('bad', text);
-        if (res.status === 404 || res.offline) load(ctx, sc);
+        // They left, or somebody else moved them. The new list says where they are, so the choice starts again.
+        var over = res.status === 404 || res.status === 409;
+        if (st.move && !over) { st.move.problem = text; to = ['set-plan-move']; }
+        else {
+          if (st.move) to = backTo(st.move);
+          st.move = null;
+          keepFocus(ctx);
+          ctx.toast('bad', text);
+        }
+        if (over || res.offline) load(ctx, sc);
       }
-      redraw(ctx);
+      redraw(ctx, to);
     });
+  }
+  /** The button that opened the list to pick from. */
+  function backTo(move) { return [move.row == null ? 'set-plan-mv-' + move.id : 'set-plan-all-' + move.row, 'set-plan-left']; }
+
+  /** After a whole row: how many were placed, who was left alone, and one button to take it back. */
+  function rowDone(st, sc, body, where, back) {
+    var text = (body.placed ? students(body.placed) + ' placed' + where + '. What they pay is the same.' : 'Nobody was placed.') +
+      (body.kept ? ' Somebody else already placed ' + students(body.kept) + ', and that was kept.' : '') + (body.gone ? ' ' + students(body.gone) + (body.gone === 1 ? ' is' : ' are') + ' not a member here any more.' : '');
+    if (body.placed && body.memberIds) st.undo = { school: sc.id, text: students(body.placed) + ' placed' + where + '.', body: { whole: true, members: back.filter(function (row) { return body.memberIds.indexOf(row.memberId) >= 0; }) } };
+    return { text: text, to: ['set-plan-undo', 'set-plan-left'] };
   }
 
   function handlePlacing(act, id, el, ctx, sc) {
     var st = state(ctx.ui);
     var here = sc.body.placement;
     var nameOf = function (key) { return here.choices.filter(function (row) { return row.key === key; }).map(function (row) { return row.name; })[0] || ''; };
-    if (act === 'mem-move') { st.move = { school: sc.id, id: id, members: [id], to: '', byHand: el.getAttribute('data-hand') === '1', problem: '' }; redraw(ctx); }
+    var one = function (member, to) {
+      var list = placeOf(sc, member);
+      var next = nextTo(sc, member, to);
+      place(ctx, sc, 'move', { members: [{ memberId: member, category: to, was: list ? list.card : null }] }, function () {
+        return { text: (to ? 'Now in ' + nameOf(to) + '.' : 'The plan name decides again.') + ' What they pay is the same.', to: next };
+      });
+    };
+    if (act === 'mem-move') { st.move = { school: sc.id, id: id, to: '', byHand: el.getAttribute('data-hand') === '1', problem: '' }; redraw(ctx, ['set-plan-move']); }
     else if (act === 'mem-row') {
-      var row = here.notPlaced.filter(function (one) { return one.key === id; })[0];
-      if (row) st.move = { school: sc.id, row: id, name: row.name, members: row.people.map(function (person) { return person.id; }), to: '', problem: '' };
-      redraw(ctx);
-    } else if (act === 'mem-stay') { st.move = null; redraw(ctx); }
+      if (rowNow(sc, id)) st.move = { school: sc.id, row: id, to: '', problem: '' };
+      redraw(ctx, ['set-plan-move']);
+    } else if (act === 'mem-stay') { var from = st.move && backTo(st.move); st.move = null; redraw(ctx, from); }
     else if (act === 'mem-place' && st.move) {
       var move = st.move;
-      if (!move.to) { move.problem = 'Pick a membership first.'; redraw(ctx); return; }
+      if (!move.to) { move.problem = 'Pick a membership first.'; redraw(ctx, ['set-plan-move']); return; }
       var to = move.to === 'auto' ? null : move.to;
       move.problem = '';
+      if (move.row == null) { one(move.id, to); return; }
+      var row = rowNow(sc, move.row);
+      if (!row) { st.move = null; redraw(ctx, ['set-plan-left']); return; }
       // A row with a name keeps its choice for everybody who gets that name later. One without a name is only these students.
-      place(ctx, sc, move.row ? { name: move.name, category: to } : { members: move.members.map(function (one) { return { memberId: one, category: to }; }) }, function () {
-        return (to ? 'Now in ' + nameOf(to) + '.' : 'The plan name decides again.') + ' What they pay is the same.';
+      if (row.name) {
+        place(ctx, sc, 'move', { name: row.name, category: to, was: null }, function () {
+          st.undo = { school: sc.id, text: row.name + ' is now in ' + nameOf(to) + '.', body: { name: row.name, category: null, was: to } };
+          return { text: 'Now in ' + nameOf(to) + '. What they pay is the same.', to: ['set-plan-undo', 'set-plan-left'] };
+        });
+        return;
+      }
+      place(ctx, sc, 'move', { whole: true, members: row.people.map(function (person) { return { memberId: person.id, category: to, was: null }; }) }, function (body) {
+        return rowDone(st, sc, body, ' in ' + nameOf(to), row.people.map(function (person) { return { memberId: person.id, category: null, was: to }; }));
       });
-    } else if (act === 'mem-say') {
-      place(ctx, sc, { members: [{ memberId: id, category: el.getAttribute('data-to') }] }, function () { return 'Now in ' + nameOf(el.getAttribute('data-to')) + '. What they pay is the same.'; });
-    } else if (act === 'mem-sure') {
-      place(ctx, sc, { suggested: true, members: sure(sc).map(function (person) { return { memberId: person.id, category: person.suggestion.category }; }) }, function (body) {
-        return (body.placed === 1 ? '1 student' : body.placed + ' students') + ' placed. What they pay is the same.';
+    } else if (act === 'mem-say') one(id, el.getAttribute('data-to'));
+    else if (act === 'mem-sure') {
+      var ready = sure(sc).map(function (person) { return { memberId: person.id, category: person.suggestion.category }; });
+      place(ctx, sc, 'sure', { suggested: true, members: ready }, function (body) {
+        return rowDone(st, sc, body, '', ready.map(function (row) { return { memberId: row.memberId, category: null, was: row.category }; }));
+      });
+    } else if (act === 'mem-undo' && st.undo) {
+      var undo = st.undo;
+      place(ctx, sc, 'undo', undo.body, function (body) {
+        return { text: undo.body.name ? undo.body.name + ' is back under Not placed yet.' : students(body.placed) + ' put back under Not placed yet.' +
+          (body.kept ? ' Somebody else moved ' + students(body.kept) + ' since, and that was kept.' : ''), to: ['set-plan-left'] };
       });
     } else if (act === 'mem-unname') {
       var name = el.getAttribute('data-name');
-      place(ctx, sc, { name: name, category: null }, function () { return name + ' is back to where its name puts it.'; });
+      place(ctx, sc, 'move', { name: name, category: null, was: el.getAttribute('data-to') }, function () { return { text: name + ' is back to where its name puts it.', to: ['set-plan-left'] }; });
     }
   }
 
@@ -364,8 +475,6 @@
     if (act === 'mem-school') { ctx.pickSchool(id); return true; }
     if (!sc) return true;
     if (act === 'mem-retry') { load(ctx, sc); ctx.render(); return true; }
-    // The browser opens and closes it. This only remembers, for the next time the page is drawn.
-    if (act === 'mem-open') { sc.open[id] = !sc.open[id]; return true; }
     if (act === 'mem-jump') { var left = root.document.getElementById('mem-left'); if (left && left.scrollIntoView) left.scrollIntoView({ block: 'center' }); return true; }
     if (!sc.body || st.busy || st.web || (sc.status === 'loading' && !/^mem-(close|save|stop)$/.test(act))) return true;
     if (act === 'mem-edit') {
@@ -424,6 +533,8 @@
       }).join('') + '</div></div>');
     }
     if (st.move && st.move.school !== sc.id) st.move = null;
+    if (st.undo && st.undo.school !== sc.id) st.undo = null;
+    readFolds(sc);
     if (!sc.status) load(ctx, sc);
     if (!sc.body) {
       return wrap(sc.status === 'error' ? '<div class="card"><p>' + esc(sc.error) + '</p><button type="button" class="big" data-act="mem-retry">Try again</button></div>' : '<p class="quiet">Loading memberships…</p>');
@@ -446,7 +557,7 @@
       var out = here.notPlaced.reduce(function (sum, row) { return sum + row.members; }, 0);
       list = '<p class="mem-lede"><strong>' + people(here.members) + '</strong> at this school.' + (here.sorts && out ? ' ' + (here.members - out) + ' are in a membership below, and <button type="button" class="link" data-act="mem-jump">' + out + (out === 1 ? ' is' : ' are') + ' not placed yet</button>.' : '') + '</p>' +
         (selling.length ? '' : forSaleHtml(ctx, sc, selling)) +
-        here.cards.map(function (card) { return cardHtml(ctx, sc, card); }).join('') + notPlacedHtml(ctx, sc) + byNameHtml(ctx, sc) +
+        here.cards.map(function (card) { return cardHtml(ctx, sc, card); }).join('') + undoHtml(ctx, sc) + notPlacedHtml(ctx, sc) + byNameHtml(ctx, sc) +
         // An old price somebody pays is under its membership above. Amounts are for a login that sees money.
         (sc.body.can.oldPrices ? more : '');
     } else {
@@ -454,7 +565,7 @@
         oldHtml(ctx, sc, used, 'Old prices still in use (' + prices(used.length) + ', ' + people(onOld) + ')') + more;
     }
     return wrap(
-      (sc.status === 'error' ? '<p class="set-problem" role="alert">' + esc(sc.error) + ' This list may be out of date. <button type="button" class="big" data-act="mem-retry">Try again</button></p>' : '') +
+      staleHtml(ctx, sc, true) +
       '<div class="set-head"><h2>' + (here ? '' : 'For sale · ') + esc(ctx.school(sc.id)) + '</h2>' + (can ? '<button type="button" class="big" data-act="mem-edit">Add a membership</button>' : '') + '</div>' +
       '<p class="set-help mem-lede">A new price is for people who join from now on. Members keep the price they have.' + (can ? '' : ' Prices are changed by a login with Settings and Revenue access.') + '</p>' +
       '<p class="set-problem" role="alert">' + esc(st.problem) + '</p>' +
@@ -465,7 +576,7 @@
   /** Coming in from the menu or a link reads the list again. */
   function open(ui) {
     var st = state(ui);
-    if (!st.busy) { st.form = null; st.move = null; }
+    if (!st.busy) { st.form = null; st.move = null; st.undo = null; }
     st.problem = '';
     Object.keys(st.schools).forEach(function (key) { st.schools[key].status = ''; });
   }

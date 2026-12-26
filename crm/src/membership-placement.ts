@@ -2,14 +2,18 @@
  * Who is in which membership category, for the Memberships page, and moving somebody by hand.
  *
  *   GET  /v1/enroll/memberships?locationId=        the `placement` part of the answer
- *   POST /v1/settings/:locationId/placements       { members: [{ memberId, category }], suggested? }
- *                                                  { name, category }   everybody with that plan name
+ *   POST /v1/settings/:locationId/placements       { members: [{ memberId, category, was? }], whole?, suggested? }
+ *                                                  { name, category, was? }   everybody with that plan name
+ *
+ * `was` is the category the page showed, null for nobody placed them. When it is not true any more, a
+ * single student answers 409. With `whole` (a whole row, or taking one back) that student is left as
+ * they are and counted in `kept`, and one who is gone is counted in `gone`.
  *
  * A category is a label. Reading works out what people pay from their billing lines, and changes
  * none of them. Writing touches member_categories, membership_name_categories, and the audit log,
  * and nothing that bills reads those. The rules for the names are in membership-category.ts.
  */
-import { canSeeMoney, type Actor } from './auth.ts';
+import { canSeeLocation, canSeeMoney, type Actor } from './auth.ts';
 import { LOCATION_IDS } from './automations.ts';
 import { gymdeskTuitionSql } from './billing-gymdesk-check.ts';
 import { cadenceOf, dueDateOf, scheduledCents } from './billing-plan.ts';
@@ -116,7 +120,9 @@ async function loadPeople(db: Sql, locationId: string, sold: Map<string, string[
      select m.id::text as member_id, m.first_name, m.last_name, m.status::text as member_status, c.category as chosen,
             ms.id::text as membership_id, ms.location_id, ms.status::text as membership_status, ms.gymdesk_member_id, ms.paid_through_on::text as paid_through_on,
             p.id::text as plan_id, p.name as plan_row_name, p.offered, p.amount_cents as plan_cents, p.interval::text as plan_interval,
-            s.id::text as schedule_id, s.plan_name, s.amount_cents, s.discount_bps, s.rate_2027_cents, s.rate_effective_on::text as rate_effective_on, s.billing_cadence, s.source,
+            exists (select 1 from membership_transfers t join membership_members tm on tm.membership_id = t.membership_id
+                     where tm.member_id = m.id and t.applied_at > c.picked_at and t.from_plan_id is distinct from t.to_plan_id) as plan_changed_since,
+            s.id::text as schedule_id, s.loose, s.plan_name, s.amount_cents, s.discount_bps, s.rate_2027_cents, s.rate_effective_on::text as rate_effective_on, s.billing_cadence, s.source,
             s.crm_next_bill_on::text as crm_next_bill_on, s.gymdesk_next_bill_on::text as gymdesk_next_bill_on,
             (select array_agg(btrim(concat_ws(' ', o.first_name, o.last_name)) order by o.first_name, o.id)
                from membership_members x join members o on o.id = x.member_id
@@ -127,10 +133,10 @@ async function loadPeople(db: Sql, locationId: string, sold: Map<string, string[
        join memberships ms on ms.id = mm.membership_id and ms.status::text in ${LIVE} and ms.location_id = any($2::text[])
        join plans p on p.id = ms.plan_id
        left join lateral (
-         select a.* from imported_billing_schedules a where a.membership_id = ms.id and a.schedule_status in ('active', 'paused')
+         select a.*, false as loose from imported_billing_schedules a where a.membership_id = ms.id and a.schedule_status in ('active', 'paused')
          union all
          -- A line GymDesk listed that is not joined to a membership yet.
-         select b.* from imported_billing_schedules b
+         select b.*, true as loose from imported_billing_schedules b
           where b.membership_id is null and b.schedule_status in ('active', 'paused')
             and b.location_id = ms.location_id and b.gymdesk_member_id = ms.gymdesk_member_id and b.gymdesk_member_id <> ''
        ) s on true
@@ -142,13 +148,14 @@ async function loadPeople(db: Sql, locationId: string, sold: Map<string, string[
     `select location_id, name_key, category from membership_name_categories where location_id = any($1::text[])`, [brand],
   )).rows.map(row => [`${row.location_id}:${row.name_key}`, String(row.category)]));
 
-  const lineOf = (row: Record<string, any>): Line => {
+  /** `alone`: a bill with no membership of its own, so the plan row next to it says nothing about it. */
+  const lineOf = (row: Record<string, any>, alone = false): Line => {
     const billed = row.schedule_id != null;
     // The billing line has the real name. A line GymDesk left without one falls back to the plan row.
-    const name = billed && !isNameless(row.plan_name) ? String(row.plan_name) : String(row.plan_row_name);
+    const name = alone || (billed && !isNameless(row.plan_name)) ? String(row.plan_name || '') : String(row.plan_row_name);
     const at = String(row.location_id);
     // "Standard" is a real name only on a membership that was made here.
-    const madeHere = row.offered === true || row.source === 'crm' || !row.gymdesk_member_id;
+    const madeHere = !alone && (row.offered === true || row.source === 'crm' || !row.gymdesk_member_id);
     const own = ownCategory(groupName(cleanName(name)));
     const category = goNinja ? (isNameless(name) && !madeHere ? null : own)
       : saved.get(`${at}:${nameKey(name)}`)
@@ -165,31 +172,51 @@ async function loadPeople(db: Sql, locationId: string, sold: Map<string, string[
         }, dueOn || today).amountCents,
         interval: cadenceOf(row.billing_cadence) || '',
       },
-      plan: { id: String(row.plan_id), pay: { cents: Number(row.plan_cents), interval: String(row.plan_interval) } },
+      plan: alone ? null : { id: String(row.plan_id), pay: { cents: Number(row.plan_cents), interval: String(row.plan_interval) } },
       onHold: row.membership_status === 'hold' || row.member_status === 'hold',
       paidThroughOn: asDay(row.paid_through_on),
       sharedWith: Array.isArray(row.shared_with) ? row.shared_with.map(String) : [],
     };
   };
 
-  const people = new Map<string, { row: Record<string, any>; lines: Line[]; seen: Set<string>; gymdeskIds: Set<string> }>();
-  for (const row of rows) {
-    const id = String(row.member_id);
-    const person = people.get(id) || { row, lines: [], seen: new Set<string>(), gymdeskIds: new Set<string>() };
-    people.set(id, person);
-    if (row.gymdesk_member_id) person.gymdeskIds.add(`${row.location_id}:${row.gymdesk_member_id}`);
-    const key = row.schedule_id || row.membership_id;
-    if (person.seen.has(key)) continue;
-    person.seen.add(key);
-    person.lines.push(lineOf(row));
-  }
-  return [...people].map(([id, { row, lines, gymdeskIds }]) => {
+  /** One line for each membership and each bill, so neither hides the name of the other. */
+  const linesOf = (mine: Array<Record<string, any>>): Line[] => {
+    const lines = mine.filter(row => row.schedule_id && !row.loose).map(row => lineOf(row));
+    const billed = new Set(mine.filter(row => row.schedule_id && !row.loose).map(row => row.membership_id));
+    const bare = new Map(mine.filter(row => !billed.has(row.membership_id)).map(row => [String(row.membership_id), row]));
+    const loose = new Map<string, Array<Record<string, any>>>();
+    for (const row of mine) if (row.loose) loose.set(row.schedule_id, [...(loose.get(row.schedule_id) || []), row]);
+    const join = (fits: (row: Record<string, any>) => boolean) => {
+      for (const [id, rows] of loose) {
+        const row = rows.find(one => bare.has(String(one.membership_id)) && fits(one));
+        if (!row) continue;
+        lines.push(lineOf(row));
+        bare.delete(String(row.membership_id));
+        loose.delete(id);
+      }
+    };
+    // A bill with no membership belongs to the one with its name, then to one when either has no name.
+    join(row => nameKey(row.plan_name) === nameKey(row.plan_row_name));
+    join(row => isNameless(row.plan_name) || isNameless(row.plan_row_name));
+    for (const rows of loose.values()) lines.push(lineOf(rows[0], true));
+    for (const row of bare.values()) lines.push(lineOf({ ...row, schedule_id: null, source: null }));
+    return lines;
+  };
+
+  const people = new Map<string, Array<Record<string, any>>>();
+  for (const row of rows) people.set(String(row.member_id), [...(people.get(String(row.member_id)) || []), row]);
+  return [...people].map(([id, mine]) => {
+    const row = mine[0];
+    const lines = linesOf(mine);
+    const gymdeskIds = [...new Set(mine.filter(one => one.gymdesk_member_id).map(one => `${one.location_id}:${one.gymdesk_member_id}`))];
     // The membership itself first, then what was added to it.
     lines.sort((a, b) => Number(isAddOn(a.name)) - Number(isAddOn(b.name)) || a.name.localeCompare(b.name));
-    const chosen = goNinja || !row.chosen ? null : String(row.chosen);
     const says = highest(lines.map(line => line.category));
-    // Fitboxing next to a membership is noted, and so is anything whose name says no category.
-    const isMain = (line: Line) => line.category !== null && (line.category !== 'fitboxing' || says === 'fitboxing');
+    // A load or a new guess never undoes a choice by hand. A plan change after it does, when the new plan says a category.
+    const chosen = goNinja || !row.chosen || (row.plan_changed_since && says) ? null : String(row.chosen);
+    // Fitboxing next to a membership is noted, and so is anything whose name says no category. A bill
+    // with no name at all is part of what they pay for the membership next to it.
+    const isMain = (line: Line) => (line.category !== null ? line.category !== 'fitboxing' || says === 'fitboxing' : !line.name && !!line.pay);
     const main = says ? lines.filter(isMain) : lines;
     // What another school bills is not a price here. A membership nobody bills and nobody named says nothing.
     const here = main.filter(line => line.locationId === locationId && line.pay);
@@ -198,7 +225,7 @@ async function loadPeople(db: Sql, locationId: string, sold: Map<string, string[
     const pays = [...totals].map(([interval, cents]) => ({ interval, cents })).sort((a, b) => b.cents - a.cents || a.interval.localeCompare(b.interval));
     const plan = here.length === 1 ? here[0].plan : null;
     return {
-      id, name: joinName(row.first_name, row.last_name) || 'No name', sortBy: `${row.last_name || ''} ${row.first_name || ''}`.toLowerCase(), gymdeskIds: [...gymdeskIds],
+      id, name: joinName(row.first_name, row.last_name) || 'No name', sortBy: `${row.last_name || ''} ${row.first_name || ''}`.toLowerCase(), gymdeskIds,
       category: personCategory(chosen, lines.map(line => line.category)), byHand: chosen !== null,
       main, extra: lines.filter(line => !main.includes(line) && (line.name || line.pay)), pays,
       planId: plan && pays.length === 1 && samePay(plan.pay, pays[0]) ? plan.id : '',
@@ -206,13 +233,17 @@ async function loadPeople(db: Sql, locationId: string, sold: Map<string, string[
   });
 }
 
-/** Short lines under a name. Amounts only for a login that sees money. */
-function notesOf(person: Placed, locationId: string, seesMoney: boolean, schoolName: (id: string) => string): string[] {
-  const { main, extra } = person;
+/** Short lines under a name. Amounts only for a login that sees money, and another school's plan only for a login that has that school. */
+function notesOf(person: Placed, locationId: string, actor: Actor, schoolName: (id: string) => string): string[] {
+  const seesMoney = canSeeMoney(actor);
+  const mayRead = (line: Line) => line.locationId === locationId || canSeeLocation(actor, line.locationId);
+  const main = person.main.filter(mayRead);
+  const extra = person.extra.filter(mayRead);
   const say = (line: Line) => `${line.name || 'No membership name'}${line.pay ? (seesMoney ? ` ${sayPay(line.pay)}` : '') : ' (no bill here)'}${line.locationId !== locationId ? `, at ${schoolName(line.locationId)}` : ''}`;
   const notes: string[] = [];
   if (main.length > 1 || main.some(line => line.locationId !== locationId)) notes.push(main.map(say).join(' + '));
   for (const line of extra) notes.push(`Also ${say(line)}`);
+  if (main.length + extra.length < person.main.length + person.extra.length) notes.push('Also has a membership at another school');
   const shared = [...new Set(main.filter(line => line.pay).flatMap(line => line.sharedWith))];
   if (shared.length) notes.push(`One bill together with ${shared.join(' and ')}`);
   if (main.some(line => line.onHold)) notes.push('On hold');
@@ -220,6 +251,9 @@ function notesOf(person: Placed, locationId: string, seesMoney: boolean, schoolN
   if (paid) notes.push(`Paid through ${longDate(paid)}`);
   return notes;
 }
+
+/** SQL: GymDesk's own category says this payment was for a membership. "Other" can be a uniform. */
+const NAMES_TUITION = `coalesce(nullif(btrim(ip.payment_class), ''), ip.kind, '') ~* '(recurring|member|tuition|subscription)'`;
 
 /** The tuition these people paid, newest first, from GymDesk's history and from what was taken here. */
 async function paidTuition(db: Sql, people: Placed[], locationId: string): Promise<Map<string, PaidTuition[]>> {
@@ -229,24 +263,24 @@ async function paidTuition(db: Sql, people: Placed[], locationId: string): Promi
   const rows = (await db.query(
     `with who as (select * from unnest($2::uuid[], $3::text[], $4::text[]) as t(member_id, location_id, gymdesk_member_id)),
      paid as (
-       select w.member_id, ip.paid_on, ip.description
+       select w.member_id, ip.paid_on, ip.description, ip.location_id, ${NAMES_TUITION} as tuition
          from who w join imported_payments ip on ip.gymdesk_member_id = w.gymdesk_member_id and ip.location_id = w.location_id
         where (ip.member_id is null or ip.member_id = w.member_id) and ${importedCoversSql('ip')} and ${gymdeskTuitionSql('ip')}
        union
-       select ip.member_id, ip.paid_on, ip.description
+       select ip.member_id, ip.paid_on, ip.description, ip.location_id, ${NAMES_TUITION} as tuition
          from imported_payments ip
         where ip.member_id = any($1::uuid[]) and ip.location_id = any($5::text[]) and ${importedCoversSql('ip')} and ${gymdeskTuitionSql('ip')}
        union
-       select mp.member_id, mp.paid_on, mp.description
+       select mp.member_id, mp.paid_on, mp.description, mp.location_id, true as tuition
          from manual_payments mp
         where mp.member_id = any($1::uuid[]) and mp.location_id = any($5::text[]) and mp.status = 'paid' and mp.entry_type = 'payment' and mp.kind = any($6::text[]))
-     select member_id::text as member_id, paid_on::text as paid_on, description from paid where btrim(coalesce(description, '')) <> '' order by paid_on desc`,
+     select member_id::text as member_id, paid_on::text as paid_on, description, location_id, tuition from paid where btrim(coalesce(description, '')) <> '' order by paid_on desc`,
     [people.map(person => person.id), pairs.map(row => row.id), pairs.map(row => row.at), pairs.map(row => row.gymdesk),
       LOCATION_IDS.filter(id => isGoNinja(id) === isGoNinja(locationId)), TUITION_KINDS],
   )).rows;
   for (const row of rows) {
     const list = out.get(String(row.member_id)) || [];
-    list.push({ on: String(row.paid_on), words: String(row.description) });
+    list.push({ on: String(row.paid_on), words: String(row.description), tuition: row.tuition === true, at: String(row.location_id) });
     out.set(String(row.member_id), list);
   }
   return out;
@@ -272,7 +306,7 @@ export async function placementView(db: Sql, actor: Actor, locationId: string, p
   const schools = new Map((await db.query(`select id, name from locations`)).rows.map(row => [String(row.id), String(row.name)]));
   const view = (person: Placed): PersonView => ({
     id: person.id, name: person.name, ...(person.byHand ? { byHand: true as const } : {}),
-    notes: notesOf(person, locationId, seesMoney, id => schools.get(id) || id),
+    notes: notesOf(person, locationId, actor, id => schools.get(id) || id),
   });
 
   /** People who pay the same in the same rhythm are one line, whatever their rows are called. */
@@ -284,7 +318,8 @@ export async function placementView(db: Sql, actor: Actor, locationId: string, p
       lines.set(key, line);
       line.members += 1;
       line.people.push(view(person));
-      for (const part of person.main) if (part.name && !line.names.includes(part.name)) line.names.push(part.name);
+      // What another school calls its plan does not explain a price here.
+      for (const part of person.main) if (part.name && part.locationId === locationId && !line.names.includes(part.name)) line.names.push(part.name);
       if (person.planId) line.rows.set(person.planId, (line.rows.get(person.planId) || 0) + 1);
     }
     return [...lines.values()].map(({ rows, ...line }) => {
@@ -306,7 +341,7 @@ export async function placementView(db: Sql, actor: Actor, locationId: string, p
       if (plan) exact.get(plan.id)!.push(person); else rest.push(person);
     }
     // Not for sale here: the way the plan name is written.
-    const written = sold.has(key) || isCategory(key) ? '' : group.flatMap(person => person.main).find(line => line.category === key)?.name;
+    const written = sold.has(key) || isCategory(key) ? '' : group.flatMap(person => person.main).find(line => line.category === key && line.locationId === locationId)?.name;
     cards.push({
       key, name: written ? groupName(written) : nameOfCategory(key, sold), members: group.length,
       sale: selling.map(plan => ({ planId: plan.id, members: exact.get(plan.id)!.length, ...(seesMoney ? { people: exact.get(plan.id)!.map(view) } : {}) })),
@@ -322,16 +357,18 @@ export async function placementView(db: Sql, actor: Actor, locationId: string, p
   const paid = canChange && !goNinja ? await paidTuition(db, left, locationId) : new Map<string, PaidTuition[]>();
   const rows = new Map<string, Placement['notPlaced'][number]>();
   for (const person of left) {
-    const at = person.main.find(line => line.name && line.locationId === locationId) || person.main.find(line => line.name);
+    // The row is placed by the name it has at this school, so a name from another school is only a note.
+    const at = person.main.find(line => line.name && line.locationId === locationId);
     const key = at ? nameKey(at.name) : '';
     const row = rows.get(key) || { key, name: at?.name || '', members: 0, people: [] };
     rows.set(key, row);
     row.members += 1;
     const says = suggestFromPayments(paid.get(person.id) || [], today);
+    const elsewhere = !!says?.at && says.at !== locationId && !canSeeLocation(actor, says.at);
     const shown = view(person);
     // The page has no price line to put them under, so the note says it.
     if (seesMoney) shown.notes.unshift(person.pays.length ? person.pays.map(sayPay).join(' + ') : 'No bill here');
-    row.people.push({ ...shown, ...(says ? { suggestion: { category: says.category, name: nameOfCategory(says.category, sold), on: longDate(says.on), from: says.name, sure: says.sure } } : {}) });
+    row.people.push({ ...shown, ...(says ? { suggestion: { category: says.category, name: nameOfCategory(says.category, sold), on: elsewhere ? '' : longDate(says.on), from: elsewhere ? 'a payment at another school' : says.name, sure: says.sure } } : {}) });
   }
 
   const byName = goNinja ? [] : (await db.query(
@@ -350,6 +387,11 @@ export async function placementView(db: Sql, actor: Actor, locationId: string, p
 // ---------------------------------------------------------------------------
 
 const MOST = 1000;
+/** One save at a time. Two of them cannot wait on each other, and the second one sees what the first one saved. */
+const oneAtATime = (db: Sql) => db.query(`select pg_advisory_xact_lock(hashtext('member_categories'))`);
+/** What the page showed. Undefined from a page that does not say. */
+const shownAs = (value: unknown) => (value === null || typeof value === 'string' ? value : undefined);
+const movedSince = (what: string) => new CrmError(409, 'moved_since', `Somebody else already placed ${what}, so nothing was changed. The list shows it now.`);
 
 /** A category that can be picked at this school, or null for "let the names decide". */
 function pickedCategory(value: unknown, choices: Array<{ key: string }>): string | null {
@@ -368,7 +410,11 @@ export async function savePlacement(pool: SqlPool, actor: Actor | null, location
     const name = typeof body.name === 'string' ? cleanName(body.name).slice(0, 200) : '';
     if (isNameless(name)) throw new CrmError(400, 'no_name', 'GymDesk gave these students no membership name. Pick a membership for each student instead.');
     const category = pickedCategory(body.category, choices);
+    const was = shownAs(body.was);
     await withTx(pool, async db => {
+      await oneAtATime(db);
+      const now = (await db.query(`select category from membership_name_categories where location_id = $1 and name_key = $2`, [locationId, nameKey(name)])).rows[0]?.category ?? null;
+      if (was !== undefined && now !== was) throw movedSince('that plan name');
       if (category === null) {
         await db.query(`delete from membership_name_categories where location_id = $1 and name_key = $2`, [locationId, nameKey(name)]);
       } else {
@@ -388,22 +434,29 @@ export async function savePlacement(pool: SqlPool, actor: Actor | null, location
 
   const asked = Array.isArray(body.members) ? body.members : [];
   if (!asked.length || asked.length > MOST) throw new CrmError(400, 'no_members', 'Pick at least one student.');
-  const wanted = new Map<string, string | null>();
-  for (const row of asked) wanted.set(assertUuid(String((row as any)?.memberId || '')).toLowerCase(), pickedCategory((row as any)?.category, choices));
+  const wanted = new Map<string, { category: string | null; was: string | null | undefined }>();
+  for (const row of asked as Array<Record<string, unknown> | null>) wanted.set(assertUuid(String(row?.memberId || '')).toLowerCase(), { category: pickedCategory(row?.category, choices), was: shownAs(row?.was) });
 
-  const placed = await withTx(pool, async db => {
+  const done = await withTx(pool, async db => {
+    await oneAtATime(db);
     const people = new Map((await loadPeople(db, locationId, sold, chicagoToday())).map(person => [person.id, person]));
-    let rows = [...wanted].map(([id, category]) => ({ id, category }));
+    let rows = [...wanted].map(([id, row]) => ({ id, ...row })).sort((a, b) => a.id.localeCompare(b.id));
+    const gone = rows.filter(row => !people.has(row.id)).length;
+    const moved = (row: (typeof rows)[number]) => people.has(row.id) && (body.suggested === true ? people.get(row.id)!.category !== null : row.was !== undefined && people.get(row.id)!.category !== row.was);
+    const kept = rows.filter(moved).length;
     if (body.suggested === true) {
       // Only what is still true: not placed since the page was opened, and the payments still say so.
       const open = rows.flatMap(row => people.get(row.id) || []).filter(person => !person.category);
       const paid = await paidTuition(db, open, locationId);
       const says = new Map(open.map(person => [person.id, suggestFromPayments(paid.get(person.id) || [], chicagoToday())]));
       rows = rows.filter(row => says.get(row.id)?.sure && says.get(row.id)?.category === row.category);
-    } else if (rows.some(row => !people.has(row.id))) {
-      throw new CrmError(404, 'not_here', 'That student has no membership at this school now. Load the page again.');
+    } else if (body.whole === true) {
+      rows = rows.filter(row => people.has(row.id) && !moved(row));
+    } else {
+      if (gone) throw new CrmError(404, 'not_here', 'That student has no membership at this school now. Load the page again.');
+      if (kept) throw movedSince('that student');
     }
-    if (!rows.length) return 0;
+    if (!rows.length) return { placed: [], kept, gone };
     const ids = rows.map(row => row.id);
     const to = rows.map(row => row.category);
     await db.query(
@@ -421,7 +474,7 @@ export async function savePlacement(pool: SqlPool, actor: Actor | null, location
        on conflict (member_id) do update set category = excluded.category, picked_by = excluded.picked_by, picked_at = now()`,
       [ids, to, staff.email],
     );
-    return rows.length;
+    return { placed: ids, kept, gone };
   });
-  return { status: 200, body: { saved: true, placed } };
+  return { status: 200, body: { saved: true, placed: done.placed.length, memberIds: done.placed, kept: done.kept, gone: done.gone } };
 }

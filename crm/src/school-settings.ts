@@ -538,10 +538,13 @@ export async function membershipsView(pool: SqlPool, actor: Actor, locationId: s
   let canChange = true;
   try { assertSettingsAccess(actor, locationId, { money: true }); } catch { canChange = false; }
   const plans = inGroups((await listPlans(pool, locationId)).map(plan => ({ ...plan, amountCents: plan.priceCents })));
+  const selling = plans.filter(plan => plan.offered && plan.active);
+  // An old price with one member on it says what that member pays. A school with nothing for sale still enrolls from the old list.
+  const shown = canSeeMoney(actor) || !selling.length ? plans : selling;
   return {
     status: 200,
     body: {
-      locationId, plans, can: { change: canChange, oldPrices: canSeeMoney(actor) },
+      locationId, plans: shown, can: { change: canChange, oldPrices: canSeeMoney(actor) },
       placement: await placementView(pool, actor, locationId, plans, canChange),
     },
   };

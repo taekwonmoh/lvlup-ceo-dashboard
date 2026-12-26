@@ -179,15 +179,33 @@ const placed = (over: { can?: object; placement?: object; write?: any; list?: an
   write: over.write || (() => ok({ saved: true, placed: 1 })),
 });
 
+/** The parts of a real page the tiny DOM leaves out: what is open, and where the keyboard is. */
+function onPage(desk: ReturnType<typeof boot>, opts: { folds?: Record<string, boolean> } = {}) {
+  const doc = desk.context.document as any;
+  const inner = doc.getElementById;
+  const at = { focus: '' };
+  doc.querySelectorAll = (sel: string) => !sel.includes('data-fold') ? [] : Object.entries(opts.folds || {}).map(([key, open]) => ({ open, getAttribute: (name: string) => (name === 'data-fold' ? key : 'waunakee') }));
+  doc.getElementById = (id: string) => {
+    const tag = new RegExp('<[a-z0-9]+ [^>]*id="' + id + '"[^>]*>').exec(desk.html())?.[0];
+    return !tag || !id.startsWith('set-plan-') ? inner(id) : { id, disabled: / disabled/.test(tag), focus() { at.focus = id; doc.activeElement = { id }; } };
+  };
+  // Drawing again puts the keyboard back on the page body, like a browser does.
+  const app = inner('app');
+  let html = app.innerHTML;
+  doc.activeElement = doc.body;
+  Object.defineProperty(app, 'innerHTML', { get: () => html, set(value: string) { html = value; at.focus = ''; doc.activeElement = doc.body; } });
+  return at;
+}
+
 test('each membership shows its members, who pays each price, and the old prices closed under it', async () => {
   const desk = placed();
   await desk.settle();
   const html = desk.html();
   assert.match(html, /<strong>8 members<\/strong> at this school\. 4 are in a membership below, and <button[^>]*>4 are not placed yet/);
-  assert.match(html, /<h3>Standard &lt;b&gt;<\/h3><strong>4 members<\/strong>/);
-  assert.match(html, /\$200\.00<\/strong><span>every 4 weeks<\/span><details class="mem-names"><summary[^>]*>2 members pay this<\/summary>/);
+  assert.match(html, /<h3 [^>]*>Standard &lt;b&gt;<\/h3><strong>4 members<\/strong>/);
+  assert.match(html, /\$200\.00<\/strong><span>every 4 weeks<\/span><details class="mem-names"[^>]*><summary>2 members pay this<\/summary>/);
   assert.match(html, /\$1,100\.00[\s\S]*?Nobody pays this yet/);
-  assert.match(html, /<details class="set-more"><summary[^>]*>Other prices members pay \(2 prices, 2 members\)/, 'closed');
+  assert.match(html, /<details class="set-more"[^>]*"other:standard"><summary>Other prices members pay \(2 prices, 2 members\)/, 'closed');
   assert.match(html, /\$150\.00 a month<\/strong><span>1 member<\/span><span class="set-help">Old Rate, Older Rate/);
   assert.match(html, /Placed by hand · Also Boxing &lt;i&gt;/);
   assert.doesNotMatch(html, /<img src=x>|Boxing <i>|Standard <b>/);
@@ -215,7 +233,7 @@ test('one student is moved by hand, only after a choice, and can go back to what
   desk.click('mem-place');
   desk.click('mem-place');
   await desk.settle();
-  assert.deepEqual(desk.sent, [{ path: '/v1/settings/waunakee/placements', body: { members: [{ memberId: 'm3', category: 'adp' }] } }], 'one save for two taps');
+  assert.deepEqual(desk.sent, [{ path: '/v1/settings/waunakee/placements', body: { members: [{ memberId: 'm3', category: 'adp', was: 'standard' }] } }], 'one save for two taps');
   assert.doesNotMatch(desk.html(), /<select id="set-plan-move"/);
   assert.match(desk.html(), /Now in ADP\. What they pay is the same\./);
   assert.equal(desk.count('/v1/enroll/memberships'), 2, 'the list is read again');
@@ -224,7 +242,7 @@ test('one student is moved by hand, only after a choice, and can go back to what
   desk.type('mem-to', {}, 'auto');
   desk.click('mem-place');
   await desk.settle();
-  assert.deepEqual(desk.sent[1].body, { members: [{ memberId: 'm2', category: null }] });
+  assert.deepEqual(desk.sent[1].body, { members: [{ memberId: 'm2', category: null, was: 'standard' }] });
 });
 
 test('a whole row: a real name is kept as a rule, and a row without a name is only these students', async () => {
@@ -236,10 +254,10 @@ test('a whole row: a real name is kept as a rule, and a row without a name is on
     desk.click('mem-place');
     await desk.settle();
   }
-  desk.click('mem-unname', { 'data-name': 'Odd Name' });
+  desk.click('mem-unname', { 'data-name': 'Odd Name', 'data-to': 'adp' });
   await desk.settle();
   assert.deepEqual(desk.sent.map(row => row.body), [
-    { name: 'Extra', category: 'standard' }, { members: ['n1', 'n2', 'n3'].map(memberId => ({ memberId, category: 'adp' })) }, { name: 'Odd Name', category: null },
+    { name: 'Extra', category: 'standard', was: null }, { whole: true, members: ['n1', 'n2', 'n3'].map(memberId => ({ memberId, category: 'adp', was: null })) }, { name: 'Odd Name', category: null, was: 'adp' },
   ]);
 });
 
@@ -252,7 +270,7 @@ test('one press accepts only the sure suggestions, and an unsure one says to che
   await desk.settle();
   desk.click('mem-say', { 'data-id': 'n2', 'data-to': 'standard' });
   await desk.settle();
-  assert.deepEqual(desk.sent.map(row => row.body), [{ suggested: true, members: [{ memberId: 'n1', category: 'adp' }] }, { members: [{ memberId: 'n2', category: 'standard' }] }]);
+  assert.deepEqual(desk.sent.map(row => row.body), [{ suggested: true, members: [{ memberId: 'n1', category: 'adp' }] }, { members: [{ memberId: 'n2', category: 'standard', was: null }] }]);
 });
 
 test('a refused move says why and stays open', async () => {
@@ -266,12 +284,13 @@ test('a refused move says why and stays open', async () => {
   assert.doesNotMatch(desk.html(), /Now in ADP/);
 });
 
-test('an opened part stays open when the page is drawn again', async () => {
+test('a part that is open stays open when the page is drawn again, however it was opened', async () => {
   const desk = placed();
   await desk.settle();
-  desk.click('mem-open', { 'data-id': 'other:standard' });
+  // No tap: Find in page opens a part by itself.
+  onPage(desk, { folds: { 'other:standard': true } });
   desk.click('mem-move', { 'data-id': 'm3' });
-  assert.match(desk.html(), /<details class="set-more" open><summary data-act="mem-open" data-id="other:standard">/);
+  assert.match(desk.html(), /<details class="set-more" data-school="waunakee" data-fold="other:standard" open><summary>/);
 });
 
 test('an old price can still be put up for sale, from its own row or as a new membership', async () => {
@@ -306,4 +325,113 @@ test('Go Ninja shows what people are on and nothing to sort', async () => {
   await desk.settle();
   assert.match(desk.html(), /Go Ninja is sold by the session, so there is nothing to sort\./);
   assert.doesNotMatch(desk.html(), /data-act="mem-(move|row|sure|say)"|Not placed yet|not placed yet/);
+});
+
+test('the keyboard keeps its place after Move, Save, Cancel, and a whole row', async () => {
+  const desk = placed({ write: () => ok({ saved: true, placed: 3, memberIds: ['n1', 'n2', 'n3'], kept: 0, gone: 0 }) });
+  await desk.settle();
+  const at = onPage(desk);
+  desk.click('mem-move', { 'data-id': 'm1' });
+  assert.equal(at.focus, 'set-plan-move');
+  desk.click('mem-place');
+  assert.equal(at.focus, 'set-plan-move', 'nothing picked yet');
+  desk.click('mem-stay');
+  assert.equal(at.focus, 'set-plan-mv-m1', 'the button that opened it');
+  desk.click('mem-move', { 'data-id': 'm1' });
+  desk.type('mem-to', {}, 'adp');
+  desk.click('mem-place');
+  await desk.settle();
+  assert.equal(at.focus, 'set-plan-who-m2', 'the next name in the list, also after the list came back');
+  desk.click('mem-move', { 'data-id': 'm3' });
+  desk.type('mem-to', {}, 'adp');
+  desk.click('mem-place');
+  await desk.settle();
+  assert.equal(at.focus, 'set-plan-card-adp', 'the last name in a list goes to where they went');
+  desk.click('mem-row', { 'data-id': '' });
+  assert.equal(at.focus, 'set-plan-move');
+  desk.click('mem-stay');
+  assert.equal(at.focus, 'set-plan-all-');
+  desk.click('mem-row', { 'data-id': '' });
+  desk.type('mem-to', {}, 'adp');
+  desk.click('mem-place');
+  await desk.settle();
+  assert.equal(at.focus, 'set-plan-undo');
+});
+
+test('a whole row can be taken back, only for the students it placed', async () => {
+  let reply: any = { saved: true, placed: 2, memberIds: ['n1', 'n3'], kept: 1, gone: 0 };
+  const desk = placed({ write: () => ok(reply) });
+  await desk.settle();
+  desk.click('mem-row', { 'data-id': '' });
+  desk.type('mem-to', {}, 'standard');
+  desk.click('mem-place');
+  await desk.settle();
+  assert.match(desk.html(), /2 students placed in Standard &lt;b&gt;\. What they pay is the same\. Somebody else already placed 1 student, and that was kept\./);
+  assert.match(desk.html(), /mem-undo"><p>2 students placed in Standard &lt;b&gt;\.<\/p><button[^>]*data-act="mem-undo">Undo/);
+  reply = { saved: true, placed: 2, memberIds: ['n1', 'n3'], kept: 0, gone: 0 };
+  desk.click('mem-undo');
+  await desk.settle();
+  assert.deepEqual(desk.sent[1].body, { whole: true, members: ['n1', 'n3'].map(memberId => ({ memberId, category: null, was: 'standard' })) });
+  assert.match(desk.html(), /2 students put back under Not placed yet\./);
+  assert.doesNotMatch(desk.html(), /data-act="mem-undo"/);
+  desk.click('mem-row', { 'data-id': 'extra' });
+  desk.type('mem-to', {}, 'adp');
+  desk.click('mem-place');
+  await desk.settle();
+  desk.click('mem-undo');
+  await desk.settle();
+  assert.deepEqual(desk.sent[3].body, { name: 'Extra', category: null, was: 'adp' });
+});
+
+test('an open picker follows the new list, and closes when somebody else moved or removed the student', async () => {
+  const people = [who('n1', 'Eli Elm'), who('n2', 'Fay Fir')];
+  let row = people;
+  const list = () => ok({ locationId: 'waunakee', plans: PLANS, can: { change: true, oldPrices: true }, placement: { ...PLACED, notPlaced: row.length ? [{ key: '', name: '', members: row.length, people: row }] : [] } });
+  let write: any = () => ({ status: 503, body: { error: { message: 'Try again.' } } });
+  const desk = placed({ list, write: () => write() });
+  await desk.settle();
+  desk.click('mem-row', { 'data-id': '' });
+  assert.match(desk.html(), /Membership for all 2/);
+  row = people.slice(1);
+  desk.click('mem-retry');
+  await desk.settle();
+  assert.match(desk.html(), /Membership for all 1</);
+  desk.type('mem-to', {}, 'adp');
+  desk.click('mem-place');
+  await desk.settle();
+  assert.deepEqual(desk.sent[0].body.members.map((one: any) => one.memberId), ['n2'], 'only who is shown now');
+  assert.match(desk.html(), /<select id="set-plan-move"/, 'a refusal keeps the choice');
+  desk.click('mem-stay');
+  desk.click('mem-move', { 'data-id': 'n2' });
+  desk.type('mem-to', {}, 'adp');
+  write = () => ({ status: 409, body: { error: { code: 'moved_since', message: 'Somebody else already placed that student, so nothing was changed. The list shows it now.' } } });
+  row = [];
+  desk.click('mem-place');
+  await desk.settle();
+  assert.match(desk.html(), /Somebody else already placed that student/);
+  assert.doesNotMatch(desk.html(), /<select id="set-plan-move"/);
+});
+
+test('when the list does not load again after a save, the message says so and the row is marked old', async () => {
+  let lists = 0;
+  const good = { locationId: 'waunakee', plans: PLANS, can: { change: true, oldPrices: true }, placement: PLACED };
+  const desk = placed({ list: () => (++lists === 1 ? ok(good) : { status: 500, body: {} }) });
+  await desk.settle();
+  desk.click('mem-row', { 'data-id': 'extra' });
+  desk.type('mem-to', {}, 'adp');
+  desk.click('mem-place');
+  await desk.settle();
+  assert.match(desk.html(), /toast-float bad"[^>]*><span>Now in ADP\. What they pay is the same\. The list did not load again, so it still shows the old one\./);
+  assert.match(desk.html(), /Not placed yet · 4 members<\/h2><\/div><p class="set-problem">[^<]*This list may be out of date\. <button[^>]*data-act="mem-retry"/);
+});
+
+test('two memberships for sale in one card show their names, and one does not repeat it', async () => {
+  const one = placed();
+  await one.settle();
+  assert.doesNotMatch(one.html(), /mem-called/);
+  const plans = [...PLANS, plan('e', 'Old Standard', 'every_4_weeks', 9900)];
+  const cards = [{ ...PLACED.cards[0], sale: [{ planId: 'e', members: 0, people: [] }, ...PLACED.cards[0].sale] }];
+  const two = placed({ list: () => ok({ locationId: 'waunakee', plans, can: { change: true, oldPrices: true }, placement: { ...PLACED, cards } }) });
+  await two.settle();
+  assert.deepEqual(two.html().match(/<span class="mem-called">[^<]*/g), ['<span class="mem-called">Old Standard', '<span class="mem-called">Standard &lt;b&gt;', '<span class="mem-called">Standard &lt;b&gt;']);
 });

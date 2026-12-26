@@ -3,7 +3,7 @@
 -- The Memberships page works out the category from the plan names (src/membership-category.ts).
 -- These two tables hold only what a person at a school decided, and that always wins:
 --
---   member_categories           one student, by hand. Kept over every later load.
+--   member_categories           one student, by hand. Kept over every later load, until their plan is changed.
 --   membership_name_categories  every membership with that name at one school.
 --
 -- A category is a label for staff. Nothing that makes a bill, a receipt, or the price list for

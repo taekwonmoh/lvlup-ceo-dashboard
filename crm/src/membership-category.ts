@@ -81,8 +81,9 @@ export function highest(categories: Array<string | null>): string | null {
  */
 export const personCategory = (chosen: string | null, lines: Array<string | null>): string | null => chosen || highest(lines);
 
-export type PaidTuition = { on: string; words: string };
-export type Suggestion = { category: Category; on: string; name: string; sure: boolean };
+/** `tuition`: the payment's own category says it was for a membership. `at`: the school it was paid at. */
+export type PaidTuition = { on: string; words: string; tuition: boolean; at?: string };
+export type Suggestion = { category: Category; on: string; name: string; at?: string; sure: boolean };
 
 const DAY_MS = 86_400_000;
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS);
@@ -90,15 +91,19 @@ const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - D
 /**
  * For somebody whose membership has no name: what their latest paid tuition was for.
  *
- * Sure only when it was paid in the last 13 months and nothing paid in the five weeks up to it says
- * another category. A base plan with an add-on is not a disagreement: the add-on puts them higher.
+ * A payment that may be for something else, like a uniform, is used only when there is no tuition from
+ * the last 13 months, and it is never sure. Tuition is sure when it is that recent and nothing paid in
+ * the five weeks up to it says another category. A base plan with an add-on is not a disagreement: the add-on puts them higher.
  */
 export function suggestFromPayments(paid: PaidTuition[], today: string): Suggestion | null {
-  const named = paid
+  const all = paid
     .map(row => ({ ...row, category: guessCategory(row.words) }))
     .filter((row): row is PaidTuition & { category: Category } => !!row.category)
     .sort((a, b) => b.on.localeCompare(a.on));
-  if (!named.length) return null;
+  if (!all.length) return null;
+  const recent = (row: { on: string }) => daysBetween(row.on, today) <= 400;
+  const tuition = all.filter(row => row.tuition);
+  const named = tuition.some(recent) ? tuition : all;
   // Fitboxing next to a membership never decides, however recent it is.
   const latest = named.find(row => row.category !== 'fitboxing' && daysBetween(row.on, named[0].on) <= 35) || named[0];
   const near = named.filter(row => row.category !== 'fitboxing' && row.on <= latest.on && daysBetween(row.on, latest.on) <= 35);
@@ -106,5 +111,5 @@ export function suggestFromPayments(paid: PaidTuition[], today: string): Suggest
   const agree = near.every(row => row.category === top.category);
   const addOn = near.some(row => row.category === top.category && isAddOn(row.words));
   const pick = agree || addOn ? top : latest;
-  return { category: pick.category, on: pick.on, name: cleanName(pick.words).slice(0, 120), sure: (agree || addOn) && daysBetween(pick.on, today) <= 400 };
+  return { category: pick.category, on: pick.on, name: cleanName(pick.words).slice(0, 120), at: pick.at, sure: pick.tuition && (agree || addOn) && recent(pick) };
 }

@@ -79,6 +79,7 @@
 .mem-desk .mem-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 12px 0 0; padding: 0; list-style: none; }
 .mem-desk .mem-way { display: grid; align-content: start; gap: 2px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; }
 .mem-desk .mem-price { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.mem-desk .mem-called { font-weight: 620; overflow-wrap: anywhere; }
 .mem-desk .mem-meta { color: var(--muted); font-size: .85rem; }
 .mem-desk .mem-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .mem-desk .mem-acts .big { width: auto; min-height: 44px; margin: 0; }
@@ -112,6 +113,9 @@
 .mem-desk .big.mem-all { width: fit-content; margin: 0 0 12px 18px; }
 .mem-desk .mem-lines > li > .mem-move { padding-left: 18px; }
 .mem-desk .mem-sure { margin: 12px 0 4px; padding: 12px 14px; border-radius: 10px; background: var(--accent-soft); }
+.mem-desk .mem-undo { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; background: var(--accent-soft); }
+.mem-desk .mem-undo p { margin: 0; }
+.mem-desk .mem-undo .big { width: auto; min-height: 44px; margin: 0; }
 .mem-desk .mem-sure p { margin: 0 0 10px; }
 @media (max-width: 560px) {
   .mem-desk .mem-who:has(.mem-acts > :nth-child(2)) .mem-acts { grid-column: 1 / -1; grid-row: auto; justify-content: flex-start; padding-bottom: 8px; }

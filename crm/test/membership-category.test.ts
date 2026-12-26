@@ -55,7 +55,7 @@ test('an add-on or an upgrade puts the person higher, and what staff picked wins
 
 test('the latest paid tuition suggests a membership, and it is sure only when nothing disagrees', () => {
   const today = '2026-12-25';
-  const say = (...paid: Array<[string, string]>) => { const out = suggestFromPayments(paid.map(([on, words]) => ({ on, words })), today); return out && [out.category, out.on, out.sure]; };
+  const say = (...paid: Array<[string, string, string?]>) => { const out = suggestFromPayments(paid.map(([on, words, kind]) => ({ on, words, tuition: kind !== 'other' })), today); return out && [out.category, out.on, out.sure]; };
   assert.equal(say(), null);
   assert.equal(say(['2026-12-01', 'Standard'], ['2026-11-01', 'Testing']), null);
   assert.deepEqual(say(['2026-12-01', 'Black Belt Journey — Flex Fees'], ['2026-03-01', 'Mini-Tigers Fees']), ['standard', '2026-12-01', true], 'an old one is history');
@@ -64,4 +64,7 @@ test('the latest paid tuition suggests a membership, and it is sure only when no
   assert.deepEqual(say(['2024-12-01', 'Legacy Training Team']), ['legacy', '2024-12-01', false], 'too long ago');
   assert.deepEqual(say(['2026-12-20', 'LVLUP Fitboxing : Unlimited'], ['2026-12-01', 'Tiger Leaders Team']), ['tiger_leaders', '2026-12-01', true], 'Fitboxing next to a membership does not decide');
   assert.deepEqual(say(['2026-12-20', 'LVLUP Fitboxing : Unlimited']), ['fitboxing', '2026-12-20', true]);
+  assert.deepEqual(say(['2026-12-10', 'Leadership uniform', 'other'], ['2026-08-01', 'Tiger Leaders Team Fees']), ['tiger_leaders', '2026-08-01', true], 'something bought later is not tuition');
+  assert.deepEqual(say(['2026-12-10', 'Leadership uniform', 'other']), ['adp', '2026-12-10', false], 'with nothing else to go by it is shown, and never sure');
+  assert.deepEqual(say(['2026-12-10', 'Basic sparring gear set', 'other'], ['2023-08-01', 'Mini-Tigers Fees']), ['standard', '2026-12-10', false]);
 });

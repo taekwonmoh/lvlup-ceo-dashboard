@@ -320,3 +320,134 @@ test('the migration runs twice, starts empty, and lets a member be removed', asy
   const rls = await w.rows(`select relrowsecurity as on from pg_class where relname in ('member_categories', 'membership_name_categories')`);
   assert.deepEqual(rls.map(row => row.on), [true, true]);
 });
+
+test('a login with one school never reads what another school bills or calls its plan', async () => {
+  const lead = w.login({ role: 'staff', platformRole: 'school_lead', email: 'one@example.test', locationIds: ['waunakee'], canFinance: true, access: { revenue: true, billing: true, settings: true } });
+  const front = w.login({ role: 'staff', platformRole: 'front_desk', email: 'front@example.test', locationIds: ['waunakee'], canFinance: false, access: { pos: true } });
+  const ana = await kid('Ana', 'Black Belt Journey — Flex', 22177, FOUR, { location: 'verona' });
+  await addPlan(ana, 'LVLUP - ADP Add-On', 5500);
+  const ben = await kid('Ben', 'Odd Verona Deal', 12345, FOUR, { location: 'verona' });
+  await addPlan(ben, 'Standard', 0, 'monthly', { schedule: false });
+  await w.pool.query(`insert into imported_payments (location_id, gymdesk_member_id, member_id, gymdesk_ref, paid_on, amount_cents, status, kind, description) values ('verona', $1, $2, 'v-1', $3::date, 9000, 'paid', 'recurring', 'Legacy Training Team Fees')`, [ben.gymdesk, ben.member, ago(9)]);
+  for (const who of [lead, front]) {
+    const view = await page(who);
+    assert.equal(card(view, 'adp').members, 1, 'the other plan still counts for the membership');
+    assert.doesNotMatch(JSON.stringify(view), /221\.77|22177|123\.45|12345|Flex|Odd Verona|Legacy Training/);
+    const one = [...card(view, 'adp').people || [], ...(card(view, 'adp').other || []).flatMap((row: any) => row.people)][0];
+    assert.ok(one.notes.includes('Also has a membership at another school'), JSON.stringify(one.notes));
+  }
+  assert.deepEqual((await page(lead)).notPlaced.map((row: any) => [row.key, row.members]), [['', 1]], 'not under the name another school uses');
+  assert.match(JSON.stringify(person(await page(), 'Ana').notes), /Black Belt Journey — Flex \$221\.77 every 4 weeks, at/, 'a login with both schools still reads it');
+  assert.match(JSON.stringify(person(await page(), 'Ben').notes), /Odd Verona Deal/);
+});
+
+test('a plan change after a choice by hand moves the student, and a choice after that holds again', async () => {
+  const ana = await noBill('Ana');
+  const legacy = (await w.one(`insert into plans (location_id, name, program, amount_cents, interval, offered) values ('waunakee', '2027 Legacy', 'leadership', 28000, 'every_4_weeks', true) returning id::text as id`)).id;
+  assert.equal((await place({ members: [{ memberId: ana.member, category: 'standard' }] })).status, 200);
+  const changed = await w.call(owner, 'POST', `/v1/memberships/${ana.membership}/transfer`, { toPlanId: legacy, effectiveOn: TODAY });
+  assert.equal(changed.status, 200, JSON.stringify(changed.body));
+  const view = await page();
+  assert.deepEqual(where(view, 'Ana'), ['legacy', 'sale']);
+  assert.equal(person(view, 'Ana').byHand, undefined);
+  assert.equal((await place({ members: [{ memberId: ana.member, category: 'adp', was: 'legacy' }] })).status, 200);
+  assert.equal(where(await page(), 'Ana')![0], 'adp');
+  // Only the school changed, or a change that has not happened yet: the choice stays.
+  await w.pool.query(`insert into membership_transfers (membership_id, from_plan_id, to_plan_id, effective_on, applied_at) values ($1, $2, $2, current_date, now() + interval '1 minute')`, [ana.membership, legacy]);
+  await w.pool.query(`insert into membership_transfers (membership_id, from_plan_id, to_plan_id, effective_on, applied_at) values ($1, null, $2, current_date + 9, null)`, [ana.membership, legacy]);
+  assert.equal(where(await page(), 'Ana')![0], 'adp');
+});
+
+test('something bought once is never a sure suggestion, and does not hide the tuition before it', async () => {
+  const [ana, ben] = [await noBill('Ana'), await noBill('Ben')];
+  const paid = (one: Kid, on: string, kind: string, words: string) => w.pool.query(
+    `insert into imported_payments (location_id, gymdesk_member_id, member_id, gymdesk_ref, paid_on, amount_cents, status, kind, payment_class, description) values ('waunakee', $1, $2, $3, $4::date, 9000, 'paid', lower($5), $5, $6)`,
+    [one.gymdesk, one.member, `ref-${one.name}-${on}`, on, kind, words]);
+  await paid(ana, ago(120), 'Recurring', 'Tiger Leaders Team Fees');
+  await paid(ana, ago(10), 'Other', 'Leadership uniform');
+  await paid(ben, ago(10), 'Other', 'Basic sparring gear set');
+  const view = await page();
+  assert.deepEqual([person(view, 'Ana').suggestion.category, person(view, 'Ana').suggestion.sure], ['tiger_leaders', true]);
+  assert.deepEqual([person(view, 'Ben').suggestion.category, person(view, 'Ben').suggestion.sure], ['standard', false]);
+  assert.equal((await place({ suggested: true, members: [{ memberId: ben.member, category: 'standard' }] })).body.placed, 0);
+});
+
+test('a bill with no name is part of what somebody pays next to an add-on', async () => {
+  const ana = await kid('Ana', 'Standard', 21500);
+  await addPlan(ana, 'LVLUP - ADP Add-On', 5500);
+  const view = await page();
+  assert.deepEqual(where(view, 'Ana'), ['adp', 'sale'], '$215 and $55 are the $270 for sale');
+  assert.deepEqual(person(view, 'Ana').notes, ['No membership name $215.00 every 4 weeks + LVLUP - ADP Add-On $55.00 every 4 weeks']);
+});
+
+test('a bill that is not joined to a membership never hides the name of one', async () => {
+  const loose = (one: Kid, planName: string, cents: number) => w.pool.query(
+    `insert into imported_billing_schedules (location_id, merchant_location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence, schedule_status, payment_method_type, gymdesk_next_bill_on, crm_next_bill_on)
+     values ('waunakee', 'waunakee', $1, null, $2, $3, 'every_4_weeks', 'active', 'card', '2027-01-01', '2027-01-01')`, [one.gymdesk, planName, cents]);
+  const ana = await kid('Ana', 'Legacy Training Team', 0, FOUR, { schedule: false });
+  await loose(ana, 'Black Belt Journey — Flex', 22000);
+  const ben = await kid('Ben', 'Black Belt Journey — Flex', 0, FOUR, { schedule: false });
+  await loose(ben, 'Black Belt Journey — Flex Fees', 22000);
+  const cal = await noBill('Cal');
+  await loose(cal, 'Tiger Leaders Team', 24000);
+  const dee = await kid('Dee', 'Black Belt Journey — Flex', 22000);
+  await addPlan(dee, 'Legacy Upgrade', 3000, FOUR, { schedule: false });
+  await loose(dee, 'Legacy Upgrade Fees', 3000);
+  const view = await page();
+  assert.deepEqual(where(view, 'Ana'), ['legacy', '22000 every_4_weeks']);
+  assert.deepEqual(person(view, 'Ana').notes, ['Black Belt Journey — Flex $220.00 every 4 weeks + Legacy Training Team (no bill here)']);
+  assert.deepEqual([where(view, 'Ben'), person(view, 'Ben').notes], [['standard', 'sale'], []], 'one membership and its own bill are one line');
+  assert.deepEqual([where(view, 'Cal'), person(view, 'Cal').notes], [['tiger_leaders', '24000 every_4_weeks'], []]);
+  assert.deepEqual(where(view, 'Dee'), ['legacy', '25000 every_4_weeks']);
+});
+
+test('a page left open does not undo what somebody else placed, and a whole row skips who has left', async () => {
+  const kids = [await noBill('Ana'), await noBill('Ben'), await noBill('Cal'), await noBill('Dee')];
+  const [ana, ben, cal, dee] = kids;
+  assert.equal((await place({ members: [{ memberId: ben.member, category: 'legacy', was: null }] })).status, 200);
+  await w.pool.query(`update memberships set status = 'cancelled' where id = $1`, [cal.membership]);
+  const all = await place({ whole: true, members: kids.map(one => ({ memberId: one.member, category: 'standard', was: null })) });
+  assert.deepEqual([all.status, all.body.placed, all.body.kept, all.body.gone], [200, 2, 1, 1]);
+  assert.deepEqual([...all.body.memberIds as string[]].sort(), [ana.member, dee.member].sort());
+  const view = await page();
+  assert.deepEqual(['Ana', 'Ben', 'Dee'].map(name => where(view, name)![0]), ['standard', 'legacy', 'standard']);
+  const one = await place({ members: [{ memberId: ben.member, category: 'standard', was: null }] });
+  assert.deepEqual([one.status, (one.body as any).error.code], [409, 'moved_since']);
+  // Taking the row back leaves out whoever was moved after it.
+  assert.equal((await place({ members: [{ memberId: dee.member, category: 'adp', was: 'standard' }] })).status, 200);
+  const back = await place({ whole: true, members: [ana, dee].map(row => ({ memberId: row.member, category: null, was: 'standard' })) });
+  assert.deepEqual([back.body.placed, back.body.kept], [1, 1]);
+  const after = await page();
+  assert.deepEqual(['Ana', 'Ben', 'Dee'].map(name => where(after, name)![0]), ['not placed', 'legacy', 'adp']);
+  // The same for a plan name.
+  await kid('Eli', 'Supplemental payment', 2500);
+  assert.equal((await place({ name: 'Supplemental payment', category: 'standard', was: null })).status, 200);
+  assert.equal((await place({ name: 'Supplemental payment', category: 'adp', was: null })).status, 409);
+  assert.equal(where(await page(), 'Eli')![0], 'standard');
+});
+
+test('large saves at the same moment in opposite order all finish', async () => {
+  const ids: string[] = (await w.rows(
+    `with f as (insert into families (display_name) select 'Many ' || n from generate_series(1, 120) n returning id),
+          p as (insert into plans (location_id, name, program, amount_cents, interval) values ('waunakee', 'Standard', 'taekwondo', 0, 'monthly') returning id),
+          m as (insert into members (family_id, location_id, first_name, last_name, status) select id, 'waunakee', 'Many', 'Sample', 'active' from f returning id, family_id),
+          s as (insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on) select f.id, 'waunakee', p.id, 'active', 'gymdesk', '2025-01-01', '2025-01-01' from f, p returning id, family_id)
+     insert into membership_members (membership_id, member_id) select s.id, m.id from s join m on m.family_id = s.family_id returning member_id::text as id`)).map(row => row.id);
+  assert.equal(ids.length, 120);
+  const save = (list: string[], category: string) => place({ members: list.map(memberId => ({ memberId, category })) });
+  const out = (await Promise.all(Array.from({ length: 16 }, (_, i) => save(i % 2 ? ids : [...ids].reverse(), i % 2 ? 'adp' : 'standard')))).map(row => row.status);
+  assert.deepEqual(out, Array(16).fill(200));
+  assert.equal((await w.one('select count(distinct category)::int as n from member_categories')).n, 1);
+});
+
+test('a login that does not see money gets only what is for sale, and no old price can be read next to a name', async () => {
+  await kid('Ana', 'Supplemental payment', 2577);
+  const list = async (who: string, school = 'waunakee') => (await w.call(who, 'GET', '/v1/enroll/memberships?locationId=' + school)).body as any;
+  const seen = await list(desk);
+  assert.deepEqual(seen.plans.map((row: any) => row.id).sort(), Object.values(ids).sort());
+  assert.doesNotMatch(JSON.stringify(seen), /2577|25\.77/);
+  assert.ok((await list(owner)).plans.some((row: any) => row.priceCents === 2577));
+  // Nothing is for sale at Go Ninja, so the desk enrolls from the old list, as before.
+  await kid('Ben', 'After School', 30000, 'monthly', { location: 'goninjaW' });
+  assert.equal((await list(desk, 'goninjaW')).plans.length, (await list(owner, 'goninjaW')).plans.length);
+});
