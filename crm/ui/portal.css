@@ -4529,7 +4529,7 @@ body[data-app="staff"] .ci-who { display: flex; flex-direction: column; justify-
   body[data-app="staff"] .desk-title + .school-bar { top: calc(52px + env(safe-area-inset-top)); }
 }
 @media (min-width: 1181px) {
-  body[data-app="staff"]:not(.has-new-version) .desk-title ~ .desk .rail { top: 97px; max-height: calc(100vh - 97px); }
+  body[data-app="staff"] .desk-title ~ .desk .rail { top: 97px; max-height: calc(100vh - 97px); }
 }
 @media (min-width: 768px) and (max-width: 960px) {
   body[data-app="staff"] .desk-title + .school-bar .compose-header-btn { display: inline-flex; min-width: 44px; margin-left: 0; padding: 0 12px; }
