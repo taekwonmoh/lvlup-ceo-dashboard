@@ -82,3 +82,17 @@ test('only a first and a last name can stop somebody at the door', () => {
   for (const good of ['Pat Sample', 'Uncle Bob Sample', 'Pat O’Brien', 'Maxine Friend', 'Heung Son']) assert.equal(isFullName(good), true, good);
   for (const bad of ['Dad', 'Avery’s dad', 'Avery Sample\'s dad', 'Uncle Bob', 'his ex wife', 'Grandpa Sample', 'Pat', '']) assert.equal(isFullName(bad), false, bad);
 });
+
+test('one letter for a last name, or words about somebody, stop nobody, and are not taken', () => {
+  for (const bad of ['Pat E.', 'Pat E', 'Father of Avery', 'Non custodial parent', 'Non-custodial parent', 'Anyone else', 'Anybody but mom', 'The other parent', 'Biological father', 'Parent of Avery Sample', 'Sample family', 'Stepdad', 'Avery grandpa', 'His parents']) assert.equal(isFullName(bad), false, bad);
+  for (const good of ['Pat J Sample', 'Pat J. Sample', 'P Example', 'My Uncle Bob Sample', 'Jo Ma', 'An Nguyen', 'Foster Sample', 'Chris Person', 'Ofelia Anyon']) assert.equal(isFullName(good), true, good);
+  // The person at the door may say only a letter.
+  assert.deepEqual([closeTo('Pat E.', 'Pat Example'), closeTo('Pat Example', 'Pat E.'), closeTo('Pat S', 'Pat Example'), closeTo('Casey E', 'Pat Example')], ['close', 'close', null, null]);
+});
+
+test('every way to write "none" says nothing, and one word more says something', () => {
+  for (const none of ['No known allergies (NKDA)', 'No allergies, no medical conditions', 'None. No allergies', 'none known at this time', 'None/None', 'not applicable', 'No restrictions', 'N / A', 'No food allergies or dietary restrictions', 'none that we know of', 'Not allergic to anything', 'No known allergies - NKDA', 'None!', 'no medical issues; no allergies', 'nothing to report'])
+    assert.equal(saysSomething(none), false, none);
+  for (const some of ['NKDA. EpiPen in bag', 'No known allergies except peanuts', 'No known allergies (carries an inhaler)', 'None/Asthma', 'No nuts', 'None known, but asthma', 'No milk at this time', 'no restrictions, bee stings', 'allergic', 'Allergies', 'no longer has asthma', 'not applicable - see EpiPen'])
+    assert.equal(saysSomething(some), true, some);
+});

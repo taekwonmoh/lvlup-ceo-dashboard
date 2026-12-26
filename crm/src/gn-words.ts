@@ -63,14 +63,17 @@ export function ageOn(birthDate: unknown, today: string): number | null {
 // What is on the student's page.
 // ---------------------------------------------------------------------------
 
-const NOTHING_SAID = /^(none|no|nil|nothing|n\/?a|nka|nkda|nkfa|-+)$|^(none|no)( (known|reported|noted|on file|that we know of|drug|food|medical|medication|allerg(y|ies)|conditions?|issues?|concerns?|or|and))+$/;
+/** One sentence that names nothing: "none", "n/a", "no known allergies", "none reported by mom". */
+const NO_ALLERGIES = 'allerg(?:y|ies|ens?|ic)', NO_WORDS = `known|reported|noted|listed|given|on file|at this time|at the moment|right now|currently|now|that (?:we|i) know of|that (?:we|i) am aware of|to report|drug|food|medical|medicine|medication|dietary|${NO_ALLERGIES}|(?:condition|issue|concern|restriction|problem|need|note)s?|or|and|other|any|special`;
+const NOTHING_SAID = new RegExp(`^(?:none|no|nil|nothing|not any|n ?a|not applicable|does not apply|nka|nkda|nkfa|-+)$|^(?:none|no|not|nothing|has no|there are no)(?: (?:${NO_WORDS}))+$|^(?:is )?not allergic(?: to (?:anything|any foods?))?$`);
 /**
- * "None", "n/a", "No known allergies", and the like on a student's page do not say who was asked,
- * so they count as nothing written. "No nuts" and "None known, but asthma" do say something.
+ * "None", "n/a", "No known allergies (NKDA)", and the like on a student's page do not say who was
+ * asked, so they count as nothing written. Each part is read alone, and one that names anything
+ * counts: "No nuts", "None known, but asthma", "NKDA. EpiPen in bag", "No known allergies except peanuts".
  */
 export function saysSomething(text: unknown): boolean {
-  const word = String(text ?? '').trim().toLowerCase().replace(/[.!\s]+$/g, '').replace(/[\s,/]+(?!a$)/g, ' ');
-  return word !== '' && !NOTHING_SAID.test(word);
+  const parts = String(text ?? '').toLowerCase().replace(/[’‘]/g, "'").replace(/\bn\s*\/\s*a\b/g, 'na').split(/[.,;:!?/()\[\]\n]+|\s-+\s/).map(part => part.replace(/\s+/g, ' ').trim());
+  return parts.some(part => part !== '' && !NOTHING_SAID.test(part));
 }
 
 // ---------------------------------------------------------------------------
@@ -116,8 +119,10 @@ export function mayBe(person: unknown, listed: unknown): boolean {
   if (sameName(person, listed) || inside(not, who) || inside(who, not)) return true;
   const [first, ...last] = who, [notFirst, ...notLast] = not;
   const startsTheSame = first.startsWith(notFirst) || notFirst.startsWith(first) || (first.length > 2 && first.slice(0, 3) === notFirst.slice(0, 3));
-  return startsTheSame && sharesOne(last, notLast);
+  return startsTheSame && (sharesOne(last, notLast) || isInitial(last, notLast) || isInitial(notLast, last));
 }
+/** "Pat E." for Pat Example. */
+const isInitial = (short: string[], long: string[]): boolean => short.length === 1 && short[0].length === 1 && long.some(word => word.startsWith(short[0]));
 const sharesOne = (a: string[], b: string[]): boolean => { const all = runs(b); return runs(a).some(word => all.includes(word)); };
 
 /**
@@ -133,11 +138,14 @@ export function closeTo(person: unknown, listed: unknown): 'same' | 'close' | 'f
   return sharesOne(who.slice(1), not.slice(1)) ? 'family' : null;
 }
 
-const KIN = /^(step)?(dad|daddy|father|mom|mommy|mum|mother|grandma|grandpa|granny|grandmother|grandfather)$/;
-const BEFORE_A_NAME = /^((step)?(brother|sister|son|daughter)|uncle|aunt|auntie|cousin|parent|guardian|boyfriend|girlfriend|husband|wife|partner|ex|step|neighbor|nanny|babysitter|friend|his|her|their|the|my|a|unknown)$/;
-/** A first and a last name. "Dad", "Avery's dad", and "Uncle Bob" stop nobody at the door. */
+const KIN = /^(step|god|grand|great)*(dad|daddy|father|mom|mommy|mum|mother|parents?)$|^grand(ma|pa)$|^granny$/;
+const BEFORE_A_NAME = /^((step|half)*(brother|sister|sibling|son|daughter)|uncle|aunt|auntie|cousin|guardian|boyfriend|girlfriend|husband|wife|partner|ex|step|neighbor|nanny|babysitter|friend|his|her|their|the|my|a|unknown|bio|biological|birth|non|adoptive|legal|former|current)$/;
+/** Words that tell who somebody is, and are in no name. */
+const NOT_A_NAME = /^(of|anyone|anybody|someone|somebody|everyone|everybody|nobody|others|people|family|relatives?|except|besides|unless|without|from|who|not|any|only|custodial|noncustodial)$/;
+/** A first and a last name. "Dad", "Avery's dad", "Father of Avery", "Uncle Bob", and "Pat E." stop nobody at the door. */
 export function isFullName(name: unknown): boolean {
   const words = nameWords(name);
   while (words.length && (KIN.test(words[0]) || BEFORE_A_NAME.test(words[0]))) words.shift();
-  return words.length > 1 && !KIN.test(words[words.length - 1]) && !/['’]s\s/.test(tidy(name));
+  // One letter is not a last name. "Pat J Sample" is fine.
+  return words.length > 1 && words[words.length - 1].length > 1 && !words.some(word => NOT_A_NAME.test(word)) && !KIN.test(words[words.length - 1]) && !/['’]s\s/.test(tidy(name));
 }
