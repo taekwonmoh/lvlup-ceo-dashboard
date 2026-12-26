@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { bootDesk } from './live-desk-harness.ts';
-import { id, kid, ninja, no } from './gn-pages-fixtures.ts';
+import { ahead, id, kid, ninja, no } from './gn-pages-fixtures.ts';
 
 const saved = (goninja: string) => ({ lvlupStaffSide: JSON.stringify({ side: 'goninja', goninja }) });
 const [NIGHT, FULL_NIGHT, OVER, WEEK] = [id(501), id(503), id(504), id(505)];
@@ -654,24 +654,41 @@ test('leaving the CRM asks first when something is typed and not saved', async (
   assert.equal(camps.dirty(), false);
 });
 
-/** A browser that keeps its addresses. `back` does what the button does: popstate, then hashchange. */
+/** A browser that keeps its addresses. `back` does what the button does: popstate, and hashchange when the address is another one. */
 function browser(page: Page) {
   const at = page.desk.context.location as any;
   const list = [{ hash: at.hash, state: null as any }];
   let i = 0;
   const put = (state: any, hash: string) => { at.hash = hash; at.href = at.origin + '/crm/' + hash; return { hash, state }; };
+  let more = 0; // the page asked for one more step back
   page.desk.context.history = {
+    back: () => { more += 1; },
     get state() { return list[i].state; },
     replaceState: (state: any, _: string, hash: string) => { list[i] = put(state, hash); },
     pushState: (state: any, _: string, hash: string) => { list.splice(i + 1, 99, put(state, hash)); i += 1; },
   };
   const doc = page.desk.context.document as any;
-  const open = () => [...page.html().matchAll(/class="sheet-back" data-act="([\w-]+)"|<div class="drawer"[\s\S]*?data-act="(close)"/g)].map(hit => ({ click: () => page.desk.click(hit[1] || hit[2]) }));
-  doc.querySelectorAll = (css: string) => (css.includes('.sheet-back') ? open() : []);
+  const buttons = (find: RegExp) => [...page.html().matchAll(find)].map(hit => ({ disabled: / disabled/.test(hit[0].split('>').at(-2) || hit[0]), click: () => page.desk.click(hit[1] || hit[2] || hit[3]) }));
+  const open = () => buttons(/class="(?:sheet|cmd)-back" data-act="([\w-]+)"|<div class="drawer"[\s\S]*?data-act="(close)"/g);
+  doc.querySelectorAll = (css: string) => (css.includes('.sheet-back') ? open() : css.includes('.mc-back') ? buttons(/<button[^>]*data-act="(mc-back|pd-board|pd-leave)"[^>]*>/g) : []);
   doc.querySelector = (css: string) => (css.includes('.sheet-back') ? open()[0] || null : null);
+  // Enroll is outside the page. Here it is a box that closes with Escape.
+  const enroll = { children: [] as unknown[], querySelector: (css: string) => (css === '[data-enl]' && enroll.children.length ? {} : null) };
+  const byId = doc.getElementById;
+  doc.getElementById = (key: string) => (key === 'enroll-desk-root' ? enroll : byId(key));
+  doc.dispatchEvent = (event: any) => { if (event.key === 'Escape') enroll.children = []; };
+  page.desk.context.KeyboardEvent = class { key: string; constructor(_: string, more: any) { this.key = more.key; } };
+  // What a press leaves for right after it. The slow timers stay off.
+  page.desk.context.setTimeout = (fn: () => void, ms: number) => { if (ms === 0) setImmediate(fn); return 0; };
+  const asked: string[] = [];
+  let yes = false;
+  page.desk.context.confirm = (words: string) => { asked.push(words); return yes; };
   return {
-    list, left: () => i < 0,
-    async back() {
+    list, asked, enroll, say: (answer: boolean) => { yes = answer; },
+    /** Whether the next Back leaves the CRM. */
+    first: () => i === 0,
+    async back(): Promise<void> {
+      const was = list[i].hash;
       i -= 1;
       assert.ok(i >= 0, 'Back left the CRM');
       Object.assign(at, { hash: list[i].hash, href: at.origin + '/crm/' + list[i].hash });
@@ -679,10 +696,11 @@ function browser(page: Page) {
       const later: (() => void)[] = [], real = page.desk.context.setTimeout;
       page.desk.context.setTimeout = (fn: () => void, ms: number) => { if (!ms) later.push(fn); return 0; };
       page.desk.fire('window popstate', { state: list[i].state });
-      page.desk.fire('window hashchange', { newURL: went });
+      if (list[i].hash !== was || at.href !== went) page.desk.fire('window hashchange', { newURL: went });
       page.desk.context.setTimeout = real;
       for (const fn of later) fn();
       await page.desk.settle();
+      if (more) { more -= 1; await this.back(); }
     },
   };
 }
@@ -874,4 +892,195 @@ test('"Other note" is on every list of the child, in the pickup sheet and on pap
     assert.match(page.text(screen), new RegExp('Note: ' + note), hash);
     assert.match(page.text(paper), new RegExp('Note: ' + note + ' Note: Pays at the door'), hash);
   }
+});
+
+const ASKED = 'Close without saving? What you typed will be gone.';
+test('Back on the first page after the CRM opens closes what is open, and stays in the CRM', async () => {
+  const page = await boot('#afterschool');
+  const web = browser(page);
+  await page.press('ak-show', { 'data-val': '' });
+  // The page of a child, the pickup question, and Find.
+  for (const [open, is] of [[() => page.press('ak-open', { 'data-id': MILO }), 'class="drawer"'], [() => page.press('gk-pick', { 'data-key': 'after_school-' + id(2003) }), 'id="gk-title"'], [() => page.press('cmd-open'), 'class="cmd-layer"']] as const) {
+    await open();
+    assert.ok(page.html().includes(is), is);
+    await web.back();
+    assert.equal(page.html().includes(is), false, is);
+    page.has('Waunakee · 6 kids');
+    assert.ok(web.first(), is);
+  }
+  // Closed on the page: its step is used again, so nothing piles up.
+  for (let i = 0; i < 3; i += 1) { await page.press('ak-open', { 'data-id': MILO }); await page.press('close'); }
+  assert.deepEqual(web.list.map(one => one.hash), ['#afterschool', '#afterschool']);
+  // The step of something closed becomes the next page's, so one Back is one page.
+  await page.press('tab', { 'data-tab': 'camps' });
+  assert.deepEqual(web.list.map(one => one.hash), ['#afterschool', '#camps']);
+  await web.back();
+  page.has('Waunakee · 6 kids');
+  assert.deepEqual(web.asked, []);
+});
+
+test('a press of Back after something was closed on the page still goes one page back', async () => {
+  const page = await boot('#today');
+  const web = browser(page);
+  await page.press('cmd-close');
+  await page.press('gh-go', { 'data-hash': '#afterschool' });
+  await page.press('ak-open', { 'data-id': MILO });
+  await page.press('close');
+  await web.back();
+  page.has('See all');
+  assert.ok(web.first());
+});
+
+test('Back asks before a typed note on the page of a child, or a half-filled Enroll form, is gone', async () => {
+  const page = await boot('#afterschool');
+  const web = browser(page);
+  await page.press('ak-open', { 'data-id': MILO });
+  page.desk.typeInto('note-add-body', 'Mom is late on Tuesdays');
+  await web.back();
+  assert.deepEqual([web.asked, page.html().includes('class="drawer"')], [[ASKED], true]);
+  // The answer was no, so the next Back asks again. Yes closes it.
+  web.say(true);
+  await web.back();
+  assert.deepEqual([web.asked.length, page.html().includes('class="drawer"'), web.first()], [2, false, true]);
+  delete page.desk.fields['note-add-body'];
+
+  (page.desk.context.CrmEnrollLive as any).open = () => { web.enroll.children = [{}]; };
+  await page.press('open-enroll');
+  await web.back();
+  assert.deepEqual([web.asked.length, web.enroll.children.length], [2, 0], 'nothing typed, nothing asked');
+  await page.press('open-enroll');
+  web.say(false);
+  page.desk.fire('input', { target: { id: '', value: 'Avery', defaultValue: '', getAttribute: (name: string) => (name === 'data-enl' ? 's0.firstName' : null), closest: () => null, matches: () => false, classList: { contains: () => false } } });
+  await web.back();
+  assert.deepEqual([web.asked.length, web.enroll.children.length], [3, 1]);
+  web.say(true);
+  await web.back();
+  assert.deepEqual([web.asked.length, web.enroll.children.length, web.first()], [4, 0, true]);
+});
+
+test('Back from one conversation goes to the list, asks about a typed reply, and one more goes to the page before', async () => {
+  const page = await boot('#today');
+  const talk = { id: id(900), name: 'Robin Reed', channel: 'sms', address: '+15550100120', locationId: 'goninjaW', students: [], state: 'linked' };
+  page.desk.answerWith((path, body, method, query) => path === '/v1/messages/conversations' ? { status: 200, body: { conversations: [{ ...talk, preview: 'Can we come at 5?', lastFrom: 'them', at: '2026-12-26T15:00:00Z', unread: 1 }] } }
+    : path.startsWith('/v1/messages/conversations/') ? { status: 200, body: { conversation: talk, messages: [{ id: id(901), direction: 'received', kind: null, subject: null, body: 'Can we come at 5?', at: '2026-12-26T15:00:00Z' }] } } : page.S.answer(path, body, method, query));
+  const web = browser(page);
+  await page.press('cmd-close');
+  await page.press('gh-go', { 'data-hash': '#messages' });
+  await page.press('mc-open', { 'data-id': talk.id });
+  assert.match(page.html(), /data-act="mc-back"/);
+  page.desk.fields['staff-draft'] = 'See you at 4';
+  await web.back();
+  assert.deepEqual([web.asked, /data-act="mc-back"/.test(page.html())], [[ASKED], true]);
+  delete page.desk.fields['staff-draft'];
+  await web.back();
+  assert.equal(/data-act="mc-back"/.test(page.html()), false);
+  page.has('All messages');
+  await web.back();
+  page.has('See all');
+});
+
+test('Back from one party goes to the board', async () => {
+  const page = await boot('#today');
+  const web = browser(page);
+  await page.press('cmd-close');
+  const party = /data-act="gh-go" data-party="([^"]+)"/.exec(page.html());
+  assert.ok(party);
+  await page.press('gh-go', { 'data-party': party[1] });
+  assert.match(page.html(), /data-act="pd-board"/);
+  await web.back();
+  assert.equal(/data-act="pd-board"/.test(page.html()), false);
+  assert.equal((page.desk.context.location as any).hash, '#parties');
+  await web.back();
+  page.has('See all');
+});
+
+/** Reads every list again, as the page does each half minute. */
+async function again(page: Page) { page.wait(61000); page.desk.click('cmd-close'); await page.desk.settle(); }
+
+test('on a camp day Today starts with the camp, its number and its list, and does not offer After School', async () => {
+  const page = await boot('#today', {}, 'goninjaW');
+  const camp = page.S.sessions[3];
+  Object.assign(camp.base, { from: ahead(0), to: ahead(0), days: [{ on: ahead(0), start: '07:45', end: null }] });
+  camp.kids[0].kid.visit = { id: id(777), arrivedAt: ahead(0) + 'T14:00:00.000Z', arrivedBy: 'Sam Test', leftAt: null, pickedUpBy: null };
+  await again(page);
+  // The first box is the camp. No box counts After School as kids who come today.
+  const boxes = [...page.html().matchAll(/<button type="button" class="gn-stat"[\s\S]*?<\/button>/g)].map(hit => page.text(hit[0]).trim());
+  assert.match(boxes[0], /^43 Signed up for No School Day Camp, today$/);
+  // Two were in After School already, so those two still show.
+  assert.ok(!boxes.some(words => /^5 After-school/.test(words)), boxes.join(' | '));
+  const home = page.html();
+  assert.ok(home.indexOf('No School Day Camp today') > 0 && home.indexOf('No School Day Camp today') < home.indexOf('<h2>After School'), 'the camp comes first');
+  page.has('43 kids signed up 1 here now · 0 picked up · 42 not here yet');
+  page.has('Starts at 7:45 AM. The end is not set yet');
+  assert.equal(/id="gk-here-after_school/.test(home), false, 'no Check in for After School');
+  assert.equal(page.text(home.split('<h2>Coming up')[1]).includes('No School Day Camp'), false, 'not under Coming up too');
+  await page.press('gh-go', { 'data-hash': '#camps/' + camp.base.id });
+  assert.match(page.html(), /id="gk-here-session-/);
+  // The After School page says why, and leads to the camp list.
+  await page.press('tab', { 'data-tab': 'afterschool' });
+  page.has('No After School today. No School Day Camp is today. Check those kids in on the camp list.');
+  assert.equal(page.html().includes('id="gk-here-after_school'), false);
+  await page.press('ak-anyway');
+  assert.match(page.html(), /id="gk-here-after_school/);
+  await page.press('ak-camp', { 'data-id': camp.base.id });
+  assert.match(page.html(), /id="cd-title"[^>]*>No School Day Camp/);
+});
+
+test('the first camp week: nobody is in After School any more, and the camp is what Today shows', async () => {
+  const page = await boot('#today', { after: [] }, 'goninjaW');
+  const week = page.S.sessions[4];
+  Object.assign(week.base, { from: ahead(0), to: ahead(4), days: [0, 1, 2, 3, 4].map(n => ({ on: ahead(n), start: '08:30', end: '16:30' })) });
+  week.kids.length = 5;
+  await again(page);
+  assert.match(page.text(page.html().split('class="gn-stats"')[1]).trim(), /^> 5 Signed up for Week 1: Ninja Games, today/);
+  page.has('5 kids signed up 0 here now · 0 picked up · 5 not here yet');
+  page.has('8:30 AM to 4:30 PM');
+  assert.equal(page.text().includes('Nobody comes today'), false);
+  page.has('No After School today.');
+});
+
+test('after midnight the night stays on Today and in the list until every child is picked up, and nobody new is checked in', async () => {
+  const page = await boot('#today', {}, 'goninjaW');
+  const night = page.S.sessions[0];
+  Object.assign(night.base, { from: ahead(-1), to: ahead(-1), days: [{ on: ahead(-1), start: '18:00', end: '21:00' }] });
+  night.late = true;
+  night.kids[0].kid.visit = { id: id(778), arrivedAt: ahead(-1) + 'T23:00:00.000Z', arrivedBy: 'Sam Test', leftAt: null, pickedUpBy: null };
+  await again(page);
+  page.has('Parent Night Out, last night');
+  page.has('1 kid is still here');
+  await page.press('gh-go', { 'data-hash': '#nights/' + NIGHT });
+  page.has('1 kid is still here');
+  const key = 'session-' + night.kids[0].spotId;
+  assert.match(page.html(), new RegExp('id="gk-pick-' + key));
+  assert.equal(page.html().includes('id="gk-here-session-'), false);
+  assert.equal(page.text().includes('Check in opens on the day.'), false);
+  await page.press('gk-pick', { 'data-key': key });
+  await page.press('gk-by', { 'data-name': night.kids[0].kid.parents[0].name });
+  page.has('Picked up');
+  assert.equal(page.text().includes('still here'), false);
+  assert.match(page.html(), new RegExp('id="gk-undo-left-' + key));
+  assert.equal(page.html().includes('id="gk-back-' + key), false);
+});
+
+test('no days on file is Monday to Friday, on the list, in the day filter and in Edit', async () => {
+  const page = await boot('#afterschool');
+  const row = (name: string) => page.html().split('<tr ').find(part => part.includes('>' + name + '<'))!;
+  assert.match(page.text(row('Milo Fern')), /Days Monday to Friday/);
+  assert.doesNotMatch(page.text(row('Milo Fern')), /Not set yet/);
+  assert.match(row('Ivy Fern'), /aria-label="Monday, Wednesday, Friday"/);
+  await page.press('ak-day', { 'data-val': 'tue' });
+  assert.ok(row('Milo Fern'), 'comes every day, so also on Tuesday');
+  assert.equal(row('Ivy Fern'), undefined);
+  await page.press('ak-edit', { 'data-id': MILO });
+  page.has('No day chosen means every school day, Monday to Friday.');
+});
+
+test('"Is this one child?" says that a parent is on file elsewhere when the login cannot see the name', async () => {
+  const page = await boot('#afterschool', { after: [kid(2, 'Ivy', 'Fern', { comesToday: true, twins: [twinOf({ canJoin: false, parentName: '', parentElsewhere: true })] })] });
+  await page.press('gk-same', { 'data-kid': id(1002) });
+  page.has('A parent is on file at another location, and your login cannot see the name');
+  assert.equal(page.text().includes('No parent on file'), false);
+  const none = await boot('#afterschool', { after: [kid(2, 'Ivy', 'Fern', { comesToday: true, twins: [twinOf({ parentName: '', parentElsewhere: false })] })] });
+  await none.press('gk-same', { 'data-kid': id(1002) });
+  none.has('No parent on file');
 });

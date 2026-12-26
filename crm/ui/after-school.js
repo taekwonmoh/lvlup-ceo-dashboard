@@ -5,6 +5,7 @@
   var day = '';     // the day filter
   var show = '';    // '', 'todo' (not here yet), 'here', 'left'
   var more = {};    // on a phone: the rows that show everything
+  var anyway = false; // a camp day has no After School. Somebody said that a child came anyway
 
   function kit() { return root.CrmGnKid; }
 
@@ -13,7 +14,7 @@
   function on(ctx) { return ((ctx.side.sides() || {}).afterSchool || []).indexOf(PLACE) >= 0 && ctx.locations.indexOf(PLACE) >= 0; }
 
   function how(ctx, body, kid) {
-    return { program: 'after_school', memberId: kid.memberId, canCheckIn: body.canCheckIn === true && !kid.startsLater, changed: function (visit) { (find(ctx, kid.memberId) || kid).visit = visit; } };
+    return { program: 'after_school', memberId: kid.memberId, canCheckIn: body.canCheckIn === true && !kid.startsLater && (!body.camp || anyway || !!kid.visit), canPickUp: body.canCheckIn === true, changed: function (visit) { (find(ctx, kid.memberId) || kid).visit = visit; } };
   }
   function here(kid) { return !!kid.visit && !kid.visit.leftAt; }
   function left(kid) { return !!kid.visit && !!kid.visit.leftAt; }
@@ -80,7 +81,8 @@
     var hasDays = body.kids.some(function (kid) { return kid.days && kid.days.length; });
     if (!hasDays) day = '';
     var list = body.kids.filter(function (kid) {
-      if (day && !(kid.days && kid.days.indexOf(day) >= 0)) return false;
+      // No days on file is every school day.
+      if (day && kid.days && kid.days.length && kid.days.indexOf(day) < 0) return false;
       if (show === 'todo') return !kid.visit && kid.comesToday && !kid.startsLater;
       return show === 'here' ? here(kid) : show === 'left' ? left(kid) : true;
     });
@@ -91,11 +93,12 @@
     var rest = k.steady('rest', stamp, list.filter(function (kid) { return !isToday(kid); }), body.kids, idOf);
     var today = k.steady('today', stamp, list.filter(function (kid) { return isToday(kid) && rest.indexOf(kid) < 0; }), body.kids, idOf).filter(function (kid) { return rest.indexOf(kid) < 0; });
     var money = !!(body.may.money && body.kids.some(function (kid) { return kid.tuition; }));
-    return head + '<div class="gn-tools">' +
+    var camp = body.camp ? '<div class="gn-empty camp"><p><strong>No After School today.</strong> ' + ctx.esc(body.camp.name) + ' is today. Check those kids in on the camp list.</p>' + k.button(ctx, 'ak-camp', 'Open the camp list', { id: 'ak-camp', 'data-id': body.camp.id }, 'big primary') + (anyway || !body.canCheckIn ? '' : ' ' + k.button(ctx, 'ak-anyway', 'A child came to After School anyway', { id: 'ak-anyway' }, 'big')) + '</div>' : '';
+    return head + camp + '<div class="gn-tools">' +
       (hasDays ? seg(ctx, 'Day', 'ak-day', day, [['', 'Everyone']].concat(k.DAYS.map(function (row) { return [row[0], row[1]]; }))) : '') +
       seg(ctx, 'Who to show', 'ak-show', show, [['', 'All'], ['todo', 'Not here yet'], ['here', 'Here'], ['left', 'Picked up']]) + '</div>' +
       (today.length ? '<section class="gn-card">' + tableHtml(ctx, body, today, money) + '</section>' : '') +
-      (rest.length ? '<section class="gn-card"><h2>' + (today.length ? 'Not today' : 'Nobody comes today') + '</h2>' + tableHtml(ctx, body, rest, money) + '</section>' : '') +
+      (rest.length ? '<section class="gn-card"><h2>' + (today.length ? 'Not today' : body.camp ? 'No After School today' : 'Nobody comes today') + '</h2>' + tableHtml(ctx, body, rest, money) + '</section>' : '') +
       (today.length || rest.length ? '' : '<div class="gn-empty"><p>Nobody matches this.</p></div>');
   }
 
@@ -111,6 +114,8 @@
     else if (act === 'ak-more') more[el.getAttribute('data-id')] = !more[el.getAttribute('data-id')];
     else if (act === 'ak-retry') kit().stale('after|');
     else if (act === 'ak-open') ctx.openMember(el.getAttribute('data-id'));
+    else if (act === 'ak-anyway') { anyway = true; kit().fresh(); ctx.side.focusOn('ak-show-all'); }
+    else if (act === 'ak-camp') { ctx.go('#camps/' + el.getAttribute('data-id')); return true; }
     else if (act === 'ak-go') { ctx.side.to(PLACE); ctx.moved(); return true; }
     else if (act === 'ak-edit') {
       var kid = find(ctx, el.getAttribute('data-id'));
@@ -124,6 +129,6 @@
 
   root.CrmAfterSchool = {
     page: page, data: data, on: on, how: how, counts: counts, tuitionHtml: tuitionHtml, merge: merge, handle: handle, onInput: function () { return false; },
-    reset: function () { day = ''; show = ''; more = {}; },
+    reset: function () { day = ''; show = ''; more = {}; anyway = false; },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

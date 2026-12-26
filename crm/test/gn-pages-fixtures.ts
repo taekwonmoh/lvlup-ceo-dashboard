@@ -69,6 +69,7 @@ export function ninja(more: Row = {}) {
       words: status !== 'on' ? 'This date was canceled.' : over ? 'This is over.' : taken > spots ? plural(taken) : left === 0 ? 'Full. Sign-up is closed.' : left === 1 ? '1 spot left.' : left + ' spots left.',
       missing: { allergies: row.kids.filter((one: Row) => !one.kid.allergies.length && !one.kid.noAllergiesOn).length, pickup: row.kids.filter((one: Row) => !one.kid.pickup.length).length, waiver: row.kids.filter((one: Row) => !one.kid.waiver.on).length },
       here: days.some((day: Row) => day.on === TODAY) ? { in: seen.filter((v: Row) => !v.leftAt).length, pickedUp: seen.filter((v: Row) => v.leftAt).length } : null,
+      late: row.late ? seen.filter((v: Row) => !v.leftAt).length : 0, // `late`: it was last night
     };
   };
   S.view = view;
@@ -79,7 +80,10 @@ export function ninja(more: Row = {}) {
     const at = path.split('/').slice(3);
     if (path === '/v1/goninja/after-school') {
       const on = S.after.filter((one: Row) => !one.startsLater);
-      return ok({ locationId: 'goninjaW', on: TODAY, canCheckIn: S.canCheckIn, count: on.length, here: on.filter((one: Row) => one.visit && !one.visit.leftAt).length, pickedUp: on.filter((one: Row) => one.visit?.leftAt).length, may: S.may, kids: S.after.map((one: Row) => (S.may.money ? one : { ...one, tuition: null })) });
+      // A camp in Waunakee today: no After School, so nobody comes today.
+      const camp = S.sessions.map((row: Row) => row.base).find((one: Row) => one.locationId === 'goninjaW' && one.kind !== 'parent_night_out' && one.status === 'on' && one.days.some((day: Row) => day.on === TODAY));
+      if (camp) S.after.forEach((one: Row) => { one.comesToday = false; });
+      return ok({ locationId: 'goninjaW', on: TODAY, camp: camp ? { id: camp.id, name: camp.name } : null, canCheckIn: S.canCheckIn, count: on.length, here: on.filter((one: Row) => one.visit && !one.visit.leftAt).length, pickedUp: on.filter((one: Row) => one.visit?.leftAt).length, may: S.may, kids: S.after.map((one: Row) => (S.may.money ? one : { ...one, tuition: null })) });
     }
     if (at[0] === 'visits') {
       if (!at[1]) {
@@ -169,7 +173,7 @@ export function ninja(more: Row = {}) {
       }
       if (at[2] === 'cancel') { row.base.status = 'canceled'; return ok({ session: view(row) }); }
       const on = query.get('on') || (row.base.days.find((day: Row) => day.on >= TODAY) || row.base.days[0]).on;
-      return ok({ session: view(row), on, canCheckIn: on === TODAY, may: { spots: S.spots, addKid: true, facts: S.may.facts, takeOffMayNot: S.may.takeOffMayNot, same: S.may.same, editDate: S.who.platformRole === 'owner', cancelDate: S.who.platformRole === 'owner', paidOther: S.paidOther }, kids: row.kids.map((one: Row) => (S.may.money ? one : { ...one, paid: null })), off: row.off, changes: row.changes });
+      return ok({ session: view(row), on, canCheckIn: on === TODAY, canPickUp: on === TODAY || !!row.late, may: { spots: S.spots, addKid: true, facts: S.may.facts, takeOffMayNot: S.may.takeOffMayNot, same: S.may.same, editDate: S.who.platformRole === 'owner', cancelDate: S.who.platformRole === 'owner', paidOther: S.paidOther }, kids: row.kids.map((one: Row) => (S.may.money ? one : { ...one, paid: null })), off: row.off, changes: row.changes });
     }
     if (at[0] === 'spots') {
       const row = S.sessions.find((one: Row) => one.kids.some((spot: Row) => spot.spotId === at[1]));

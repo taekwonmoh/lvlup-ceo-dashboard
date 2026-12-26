@@ -454,37 +454,82 @@
   function focusOn(id, still) { focusId = id; focusStill = still || false; focusAt = Date.now(); }
 
   /* ---- the browser's Back on the Go Ninja side ----
-   * The pages write their own address over the last one. `step` looks after each draw and makes a new
-   * address of it, so Back goes one page back. When something is open on top, Back closes that first,
-   * and a form with something typed asks. `host.steps` is false once the CRM does this for every page. */
-  var last = '';     // the address on the screen
-  var going = false; // the browser went there itself
+   * The pages write their own address over the last one. `step` looks after each draw and each press. A new
+   * address gets a step in the browser, so Back goes one page back. Something open on top (a sheet, a child's
+   * page, Enroll, Find, one party, one conversation) gets one extra step with the same address, so Back closes
+   * it, also on the first page. Something typed asks first. When it was closed on the page, its step stays for
+   * the next thing. `host.steps` is false once the CRM does this for every page. */
+  var OVER = '.drawer [data-act="close"], .sheet-back, .cmd-back';
+  var INSIDE = '.mc-back, .pd-back, [data-act="pd-leave"]'; // one conversation or one party fills the page
+  var ASK = 'Close without saving? What you typed will be gone.';
+  var last = '';      // the address on the screen
+  var n = 0;          // the step the browser is on. A later one has a higher number
+  var extra = false;  // this step is the extra one
+  var going = false;  // the browser went there itself
+  var typed = {};     // boxes somebody typed in: the words that were there before
+  var filled = false; // something was typed in Enroll, which draws its boxes again
   function stepping() { return !!(host && host.steps && side === 'goninja' && root.history && root.history.pushState && root.addEventListener); }
-  function step() {
-    if (!stepping()) { last = ''; return; }
-    var hash = String(root.location.hash || '');
-    var mark = function (how, words) { try { root.history[how]({ gn: 1 }, '', words || '#today'); } catch (err) { /* file preview */ } };
-    if (last && last !== hash && !going) { mark('replaceState', last); mark('pushState', hash); }
-    else if (!root.history.state || !root.history.state.gn) mark('replaceState', hash);
-    last = hash;
+  function stamp(how, hash, over) {
+    if (how === 'pushState' || !n) n = Math.max(n + 1, Date.now());
+    extra = !!over;
+    try { root.history[how](over ? { gn: 1, n: n, over: 1 } : { gn: 1, n: n }, '', hash || '#today'); } catch (err) { /* file preview */ }
   }
-  /** What is open on top of the page: true when it was told to close. */
-  function closeTop() {
-    var enroll = root.document.getElementById('enroll-desk-root');
-    if (enroll && enroll.children && enroll.children.length) { root.document.dispatchEvent(new root.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; }
-    var open = root.document.querySelectorAll('.drawer [data-act="close"], .sheet-back, .cmd-back');
-    if (!open.length) return false;
-    open[open.length - 1].click();
-    return true;
+  function step() {
+    if (!stepping()) { last = ''; extra = false; return; }
+    var hash = String(root.location.hash || '');
+    var at = root.history.state;
+    if (!last) { n = (at && at.gn && at.n) || 0; extra = !!(n && at.over); }
+    if (last && last !== hash && !going) {
+      // The page wrote over the step it was on. The extra one becomes the new page's, and any other one is put back first.
+      if (extra) stamp('replaceState', hash);
+      else { stamp('replaceState', last); stamp('pushState', hash); }
+    } else if (!at || !at.gn || !n) stamp('replaceState', hash, extra);
+    last = hash || '#today';
+    var open = top();
+    if (open && !extra) stamp('pushState', hash, true);
+    if (!open || open.name !== 'enroll') filled = false;
+    Object.keys(typed).forEach(function (id) { if (!root.document.getElementById(id)) delete typed[id]; });
+  }
+  function soon() { if (stepping()) root.setTimeout(step, 0); }
+  /** What is open on top: how to close it, and whether something typed in it would be lost. A Go Ninja form asks by itself. */
+  function top() {
+    var doc = root.document;
+    var enroll = doc.getElementById('enroll-desk-root');
+    if (enroll && enroll.children && enroll.children.length) return { name: 'enroll', lost: function () { return filled && !!enroll.querySelector('[data-enl]'); }, close: function () { doc.dispatchEvent(new root.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } };
+    var list = doc.querySelectorAll(OVER);
+    if (list.length) {
+      var el = list[list.length - 1];
+      var box = el.closest ? el.closest('.sheet, .drawer, .cmd-layer') : null;
+      return { name: 'over', lost: function () { return changed(function (one) { return !/^(gk|cd|cmd)-/.test(one.id) && (!box || !box.contains || !one.nodeType || box.contains(one)); }); }, close: function () { el.click(); } };
+    }
+    var back = doc.querySelectorAll(INSIDE)[0];
+    if (!back) return null;
+    return { name: 'inside', lost: function () {
+      var draft = doc.getElementById('staff-draft');
+      return (draft && String(draft.value || '').trim() !== '') || changed(function (one) { return /^pd-/.test(one.id); });
+    }, close: function () { if (!back.disabled) back.click(); } };
+  }
+  /** Whether a box that `mine` takes has other words than before somebody typed. */
+  function changed(mine) {
+    return Object.keys(typed).some(function (id) { var one = root.document.getElementById(id); return !!one && mine(one) && String(one.value || '').trim() !== typed[id].trim(); });
   }
   function onBack(event) {
-    if (!stepping() || !last || !event.state || !event.state.gn) return; // a pressed link has no mark: it is not Back
+    var at = event.state;
+    if (!stepping() || !last || !at || !at.gn) return; // a pressed link has no mark: it is not Back
     var was = last;
-    if (root.document.querySelector('.drawer, .sheet-back, .cmd-back, #enroll-desk-root > *')) {
-      root.history.pushState({ gn: 1 }, '', was);
-      closeTop();
+    var had = extra;
+    var forward = at.n > n;
+    var open = forward ? null : top();
+    n = at.n;
+    extra = !!at.over;
+    if (open) {
+      if (!had) stamp('pushState', was); // it had no step of its own, so the page under it was left
+      if (!open.lost() || root.confirm(ASK)) { typed = {}; open.close(); }
+      step();
       return;
     }
+    // The step of something that was closed on the page already. This press goes to the page before.
+    if (had && !forward && root.location.hash === was) { root.history.back(); return; }
     going = true;
     root.setTimeout(function () { going = false; }, 1000);
     var list = /^(#(?:camps|nights))\/([\w-]+)$/.exec(was);
@@ -494,7 +539,22 @@
   function onHash(event) {
     if (stepping() && event.newURL && event.newURL !== root.location.href) event.stopImmediatePropagation();
     else if (going) root.setTimeout(function () { going = false; }, 0); // after the page was opened
-    else if (stepping()) { var sheet = root.document.querySelector('.sheet-back'); if (sheet) sheet.click(); } // another address was typed: a form does not stay over that page
+    else if (stepping()) { // another address was typed, and the browser made its step. A form does not stay over that page
+      if (last && last !== root.location.hash) { n = 0; last = root.location.hash; stamp('replaceState', last); }
+      var sheet = root.document.querySelector('.sheet-back');
+      if (sheet) sheet.click();
+    }
+  }
+  if (root.document && root.document.addEventListener) {
+    // Enroll opens and closes without a draw of the page.
+    root.document.addEventListener('click', soon);
+    root.document.addEventListener('keydown', soon);
+    root.document.addEventListener('input', function (event) {
+      var box = event.target;
+      if (!box || !stepping()) return;
+      if (box.getAttribute && box.getAttribute('data-enl')) filled = true;
+      else if (box.id && !(box.id in typed) && box.type !== 'checkbox' && box.type !== 'radio') typed[box.id] = String(box.defaultValue || '');
+    }, true);
   }
 
   /* ---- taps and keys ---- */

@@ -43,7 +43,7 @@
   }
   function times(s) {
     var day = (s.days || [])[0] || {};
-    return timeSet(s) ? kit().clock(day.start) + ' to ' + kit().clock(day.end) : 'Time not set yet';
+    return timeSet(s) ? kit().clock(day.start) + ' to ' + kit().clock(day.end) : day.start ? 'Starts at ' + kit().clock(day.start) + '. The end is not set yet' : 'Time not set yet';
   }
   function timeSet(s) { var day = (s.days || [])[0] || {}; return !!(day.start && day.end); }
   /** The same words as the server's, for a number that is not saved yet. */
@@ -173,19 +173,21 @@
     // Tonight's children come before the other dates on every screen.
     var wide = !narrow();
     var first = sessions.filter(function (s) { return s.status === 'on'; })[0];
-    var shown = openId || (first && (wide || (night && first.from === ctx.today)) ? first.id : '');
+    var shown = openId || (first && (wide || (night && (first.from === ctx.today || first.late))) ? first.id : '');
     var open = shown ? rosterHtml(ctx, shown, night, !!openId) : '';
-    var tonight = night && shown && sessions.some(function (s) { return s.id === shown && s.from === ctx.today; });
+    var tonight = night && shown && sessions.some(function (s) { return s.id === shown && (s.from === ctx.today || s.late); });
     return head + '<div class="gn-camps' + (night ? ' nights' : '') + (tonight ? ' tonight' : '') + (openId ? ' chosen' : '') + '">' + (night ? open + '<div class="gn-list">' + nightList(ctx, sessions, shown) + '</div>' : '<div class="gn-list">' + campList(ctx, sessions, shown) + '</div>' + open) + '</div>';
   }
 
   /* ---- one roster ---- */
   function how(ctx, body, row) {
-    return { program: 'session', spotId: row.spotId, canCheckIn: body.canCheckIn === true, changed: function (visit) {
+    return { program: 'session', spotId: row.spotId, canCheckIn: body.canCheckIn === true, canPickUp: body.canPickUp, changed: function (visit) {
       // The list may have been read again meanwhile, so the child is looked up in the one on the screen.
       body = kit().kept(rosterKey(body.session.id)) || body;
       body.kids.forEach(function (one) { if (one.spotId === row.spotId) one.kid.visit = visit; });
       var rows = body.kids.map(function (one) { return one.kid.visit; }).filter(Boolean);
+      // After midnight: who of last night is still here.
+      if (body.session.late && !body.session.here) put(Object.assign({}, body.session, { late: rows.filter(function (v) { return !v.leftAt; }).length }));
       if (body.session.here) put(Object.assign({}, body.session, { here: { in: rows.filter(function (v) { return !v.leftAt; }).length, pickedUp: rows.filter(function (v) { return v.leftAt; }).length } }));
     } };
   }
@@ -243,7 +245,7 @@
     // A missing time is asked for at the top. A time that is there is changed at the bottom, away from Check in.
     var editDate = body.may.editDate && !canceled && s.to >= ctx.today ? k.button(ctx, 'cd-edit', timeSet(s) ? 'Change the name or time' : 'Set the time', { id: 'cd-edit' }, 'textbtn') : '';
     return '<section class="gn-card gn-roster" aria-labelledby="cd-title">' + back + '<div class="gn-roster-head"><div><h2 id="cd-title" tabindex="-1">' + (night ? k.dayText(s.from, { weekday: 'long', month: 'long', day: 'numeric' }) : esc(ctx, s.name) + ' · ' + dates(s, true)) + '</h2>' +
-      '<p class="gn-quiet">' + times(s) + ' · ' + ctx.side.name(s.locationId) + (s.here ? ' · ' + s.here.in + ' here now · ' + s.here.pickedUp + ' picked up' : '') + '</p>' +
+      '<p class="gn-quiet">' + times(s) + ' · ' + ctx.side.name(s.locationId) + (s.here ? ' · ' + s.here.in + ' here now · ' + s.here.pickedUp + ' picked up' : s.late ? ' · ' + k.plural(s.late, 'kid is', 'kids are') + ' still here' : '') + '</p>' +
       (timeSet(s) ? '' : editDate) + '</div>' +
       '<div class="gn-head-acts">' + (body.kids.length ? k.button(ctx, 'cd-print', printing === s.id ? 'Getting the list' : 'Print the list', { id: 'cd-print', 'data-id': s.id, disabled: !!printing }, 'big') : '') + (add ? k.button(ctx, 'cd-add', 'Add a child', { id: 'cd-add', disabled: s.signUp !== 'open' }, 'big primary') : '') + '</div></div>' +
       (row.message ? '<p class="gn-old" role="status">' + esc(ctx, row.message) + '</p>' : '') +
@@ -252,7 +254,7 @@
         var pressed = day.on === body.on;
         return '<button type="button" id="cd-day-' + day.on + '" data-act="cd-day" data-id="' + s.id + '" data-on="' + day.on + '" class="' + (pressed ? 'on' : '') + '" aria-pressed="' + pressed + '">' + k.dayText(day.on, { weekday: 'short' }) + ' ' + Number(day.on.slice(8)) + (day.on === ctx.today ? '<span class="gn-sr"> today</span>' : '') + '</button>';
       }).join('') + '</div>' : '') +
-      (body.kids.length ? (night ? kidsRows(ctx, body) : kidsTable(ctx, body)) + (!body.canCheckIn && !canceled ? '<p class="gn-quiet">Check in opens on the day.</p>' : '') : '<div class="gn-empty"><p><strong>Nobody is signed up yet.</strong></p></div>') +
+      (body.kids.length ? (night ? kidsRows(ctx, body) : kidsTable(ctx, body)) + (!body.canCheckIn && !canceled && body.on > ctx.today ? '<p class="gn-quiet">Check in opens on the day.</p>' : '') : '<div class="gn-empty"><p><strong>Nobody is signed up yet.</strong></p></div>') +
       (body.off && body.off.length ? '<details class="gn-more"><summary>Taken off the list (' + body.off.length + ')</summary><ul>' + body.off.map(function (one) { return '<li>' + esc(ctx, one.name) + ': ' + esc(ctx, one.reason) + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + '</li>'; }).join('') + '</ul></details>' : '') +
       (body.changes && body.changes.length ? '<details class="gn-more"><summary>Changes to the number (' + body.changes.length + ')</summary><ul>' + body.changes.map(function (one) { return '<li>From ' + one.from + ' to ' + one.to + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + '</li>'; }).join('') + '</ul></details>' : '') +
       (timeSet(s) ? editDate : '') + (body.may.cancelDate && !canceled && !s.taken && s.to >= ctx.today ? k.button(ctx, 'cd-stop', 'Cancel this date', { id: 'cd-stop' }, 'textbtn') : '') + '</section>' + printHtml(ctx, body, row.read);
