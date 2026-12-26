@@ -5,6 +5,7 @@ import { ANA, EVENT, full, ok } from './live-desk-fixtures.ts';
 import { openDesk, type Reply } from './live-desk-harness.ts';
 
 const RID = '00000000-0000-4000-8000-0000000000f1';
+const RID2 = '00000000-0000-4000-8000-0000000000f2';
 const REF = '00000000-0000-4000-8000-0000000000e1';
 const CANCEL = `/v1/events/${EVENT}/registrations/${RID}/cancel`;
 const REFUND = `/v1/billing/payments/${REF}/refund`;
@@ -25,17 +26,20 @@ const GONE = no(404, 'not_on_roster', 'They are not on this roster any more.');
 const DOWN: Reply = { status: 0, body: null };
 
 /** Each list is used up one answer at a time, and its last answer is kept. */
-async function desk(answers: { look?: Reply[]; refund?: Reply[]; off?: Reply[] }) {
+async function desk(answers: { look?: Reply[]; refund?: Reply[]; off?: Reply[]; two?: boolean; more?: (path: string, method: string) => Reply | null }) {
   let gone = false;
   const next = (list: Reply[]) => { const reply = list.length > 1 ? list.shift()! : list[0]; if (reply === DOWN) throw new TypeError('offline'); return reply; };
   const looks = answers.look ?? [ok(LOOK())];
   const page = await openDesk('#events', (path, _body, method) => {
     if (path === CANCEL && method === 'GET') return next(looks);
     if (path === CANCEL) { const reply = next(answers.off ?? [ok({ enabled: true, persisted: true, paid: true, refunded: true })]); gone = gone || reply.status === 200; return reply; }
+    const more = answers.more?.(path, method ?? 'GET');
+    if (more) return more;
     if (path === REFUND) return next(answers.refund ?? [REFUNDED]);
     if (path === '/v1/desk/events') return LIST;
     if (path === `/v1/events/${EVENT}/roster`) {
-      return ok({ eventId: EVENT, title: 'Winter Camp', capacity: 9, registered: 2, checking: [], attendees: gone ? [] : [{ id: RID, memberId: ANA, name: 'Ana Alder', kind: 'member', status: 'registered', registeredAt: null, payment: null }] });
+      return ok({ eventId: EVENT, title: 'Winter Camp', capacity: 9, registered: 2, checking: [], attendees: gone ? [] : [{ id: RID, memberId: ANA, name: 'Ana Alder', kind: 'member', status: 'registered', registeredAt: null, payment: null },
+        ...(answers.two ? [{ id: RID2, memberId: null, name: 'Kim Sample', kind: 'guest', status: 'registered', registeredAt: null, payment: null }] : [])] });
     }
     return full(path);
   });
@@ -57,7 +61,7 @@ test('the window shows who, what was paid and how, and sends one refund before i
   await page.tap('ec-refund', 'Take off and refund $51.50');
   assert.deepEqual(page.order(), ['refund', 'off']);
   const { idempotencyKey, ...sent } = page.posts(REFUND)[0].body;
-  assert.deepEqual(sent, { amountCents: 5150, reason: 'Broken arm', confirm: true, registrationId: RID });
+  assert.deepEqual(sent, { amountCents: 5150, reason: 'Broken arm', confirm: true, registrationId: RID, eventId: EVENT });
   assert.ok(idempotencyKey.length >= 16);
   assert.match(page.box(), /Taken off .*Ana Alder is off the roster\..*\$51\.50/);
   await page.tap('ec-close', 'Close');
@@ -144,8 +148,8 @@ test('refunded, and then the roster did not answer: it says both, and the next p
   await page.tap('ec-off', 'Take off the roster');
   assert.deepEqual(page.order(), ['refund', 'off', 'off']);
   assert.match(page.box(), /Ana Alder is off the roster/);
-  // The first try had gone through after all: the CRM is asked, and it is not called a failure.
-  const lost = await desk({ look: [ok(LOOK()), GONE], off: [DOWN, no(404, 'not_found', 'That registration was not found or is already cancelled.')] });
+  // The first try had gone through after all: the CRM says so again, and it is not called a failure.
+  const lost = await desk({ off: [DOWN, ok({ enabled: true, persisted: true, already: true, paid: true, refunded: true })] });
   await lost.cancel();
   await lost.tap('ec-refund', 'Take off and refund');
   await lost.tap('ec-off', 'Take off the roster');
@@ -195,4 +199,76 @@ test('when the CRM does not answer the first question, nothing is changed', asyn
     assert.match(page.text(), says);
     assert.deepEqual([page.order(), page.box()], [[], '']);
   }
+});
+
+test('the answer to taking them off is lost: the next press still says what happened to the money', async () => {
+  const kept = ok({ enabled: true, persisted: true, already: true, paid: true, refunded: false, told: true, waiting: false, keptCents: 5150, paidCents: 5150, paymentCents: 10300, leftCents: 10300, people: 2 });
+  const page = await desk({ look: [ok(LOOK({}, { paymentCents: 10300, people: 2 }))], refund: [no(409, 'not_settled', 'This payment is still going through.')], off: [DOWN, kept] });
+  await page.cancel();
+  await page.tap('ec-refund', 'Take off and refund');
+  await page.tap('ec-off', 'Take off, refund later');
+  assert.match(page.box(), /The CRM did not answer, so Ana Alder may still be on the roster/);
+  await page.tap('ec-off', 'Take off, refund later');
+  assert.deepEqual(page.posts(CANCEL).map(row => row.body), [{ refundOwed: true }, { refundOwed: true }]);
+  assert.match(page.text(), /Removed from the roster\. \$51\.50 was not refunded\. Someone who handles billing has a task about it\./);
+});
+
+test('what went back for a brother or sister is not told as theirs', async () => {
+  const cases: [Record<string, unknown>, RegExp][] = [
+    // Her part was refunded, and his was kept.
+    [{ told: false, keptCents: 5150, refundedCents: 5150, leftCents: 5150 }, /Removed from the roster\. \$51\.50 was paid and has not been refunded\. To give money back/],
+    [{ told: true, waiting: false, keptCents: 5150, leftCents: 10300 }, /Removed from the roster\. \$51\.50 was not refunded\. Someone who handles billing/],
+    // A login that cannot see money, and their own refund is being looked up.
+    [{ told: true, waiting: true, paidCents: undefined, people: undefined }, /Removed from the roster\. Their refund is not finished yet\. Someone who handles billing/],
+  ];
+  for (const [more, says] of cases) {
+    const page = await desk({ off: [ok({ enabled: true, persisted: true, paid: true, refunded: false, paidCents: 5150, paymentCents: 10300, people: 2, ...more })] });
+    await page.cancel();
+    await page.tap('ec-off', 'Take off, keep the payment');
+    assert.match(page.text(), says);
+  }
+});
+
+const CLINIC = '00000000-0000-4000-8000-0000000000d9';
+const MOVED: Reply = { status: 409, body: { error: { code: 'moved', message: 'Ana Alder was moved to Clinic and is signed up there.' }, movedTo: { eventId: CLINIC, eventName: 'Clinic' } } };
+
+test('moved to another event while the window was open: it is never called done, and the window goes along', async () => {
+  const there = `/v1/events/${CLINIC}/registrations/${RID}/cancel`;
+  const answers = (path: string, method: string): Reply | null => (path === there ? (method === 'GET' ? ok(LOOK({ eventId: CLINIC, eventName: 'Clinic' })) : ok({ enabled: true, persisted: true, paid: true, refunded: true })) : null);
+  // Moved after the refund was sent: the money is back, and they are still signed up somewhere.
+  const late = await desk({ off: [MOVED], more: answers });
+  await late.cancel();
+  await late.tap('ec-refund', 'Take off and refund');
+  assert.match(late.box(), /Clinic .*\$51\.50.* Ana Alder was moved to Clinic and is signed up there\. Take off Clinic Close/);
+  assert.doesNotMatch(late.box(), /off the roster/);
+  await late.tap('ec-off', 'Take off Clinic');
+  assert.equal(late.posts(there).length, 1);
+  assert.match(late.box(), /Ana Alder is off the roster/);
+  // Moved before it: nothing was sent, and the question is asked again about the new event.
+  const early = await desk({ look: [ok(LOOK()), MOVED], refund: [no(409, 'moved', 'Ana Alder was moved to Clinic while this was open. Nothing was refunded.'), REFUNDED], more: answers });
+  await early.cancel();
+  // As in a browser, where the box holds its own words.
+  early.fields['ec-reason'] = 'Not coming to Winter Camp';
+  await early.tap('ec-refund', 'Take off and refund');
+  assert.equal(early.posts(REFUND)[0].body.eventId, EVENT);
+  assert.match(early.box(), /Take Ana Alder off\? Clinic .*Nothing was refunded\. Reason for the refund \[Not coming to Clinic\].*Take off and refund \$51\.50 Take off, keep the payment/);
+  await early.tap('ec-refund', 'Take off and refund');
+  assert.equal(early.posts(REFUND)[1].body.eventId, CLINIC);
+  assert.equal(early.posts(there).length, 1);
+  assert.match(early.box(), /Ana Alder is off the roster/);
+  // This login may not open the other event.
+  const away = await desk({ off: [{ status: 409, body: { error: { code: 'moved', message: 'Ana Alder was moved to an event at another school and is signed up there.' }, movedTo: null } }] });
+  await away.cancel();
+  await away.tap('ec-off', 'Take off, keep the payment');
+  assert.match(away.box(), /signed up there\. Ask that school to take them off\. Close/);
+  assert.doesNotMatch(away.html(), /data-act="ec-off"/);
+});
+
+test('while one Cancel is waiting for its answer, no other Cancel can be pressed, and the pressed one says so', async () => {
+  const page = await desk({ two: true });
+  page.click('roster-cancel', { 'data-event': EVENT, 'data-rid': RID });
+  const buttons = () => [...page.html().matchAll(/data-act="roster-cancel"[^>]*data-rid="([^"]+)"( disabled)?>([^<]+)</g)].map(row => [row[1], !!row[2], row[3]]);
+  assert.deepEqual(buttons(), [[RID, true, 'Wait…'], [RID2, true, 'Cancel']]);
+  await page.settle();
+  assert.deepEqual(buttons(), [[RID, false, 'Cancel'], [RID2, false, 'Cancel']]);
 });

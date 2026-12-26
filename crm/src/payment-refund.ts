@@ -2,7 +2,7 @@
  * Give money back on a payment in the ledger.
  *
  * POST /v1/billing/payments/:paymentRef/refund
- *   { amountCents, reason, idempotencyKey, confirm: true, registrationId? }
+ *   { amountCents, reason, idempotencyKey, confirm: true, registrationId?, eventId? }
  *
  * The browser says which payment and how much. The original amount, the school, the
  * Authorize.net account, the transaction, and the card's last four all come from the ledger
@@ -10,6 +10,7 @@
  *
  * registrationId is one event sign-up on the payment. The money then comes off that person's
  * part only, and never more than is left of it, so a brother's or sister's part stays paid.
+ * eventId is the event the staff member was looking at. Somebody moved off it since is not refunded.
  *
  * Cash and checks: recorded only. Staff hand the money back.
  * Card and bank: Authorize.net is asked for the payment's status first. A payment that has
@@ -30,6 +31,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
 import { canceledLines, spotLines } from './event-orders.ts';
+import { movedAway, tellRefundFailed } from './event-cancel.ts';
 import {
   finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
   sweepUnrecordedRefunds, waitingText,
@@ -187,6 +189,8 @@ export async function handlePaymentRefund(input: {
         ? `Only ${dollars(left)} of this payment is left to give back.` : 'This whole payment was already given back.');
     }
     const leftOn = (lineNo: number) => linesTotal(paid.lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.lines.filter(line => line.lineNo === lineNo));
+    const moved = spotId && input.body.eventId != null ? await movedAway(client, assertUuid(String(input.body.eventId)), spotId) : null;
+    if (moved) throw new CrmError(409, 'moved', `${moved.name} was moved to ${moved.eventName} while this was open. Nothing was refunded.`);
     const own = spotId ? await spotLines(client, paid, spotId) : null;
     if (own) {
       if (!own.length) throw new CrmError(409, 'not_this_payment', 'This payment does not say which part is theirs. Refund it in Billing, under Transactions. Nothing was sent.');
@@ -249,7 +253,7 @@ export async function handlePaymentRefund(input: {
     const { left, lines } = await reserve(client);
     // The status was read before the lock. A void takes everything, so nothing may be back already.
     if (kind === 'void' && left !== paid.totalCents) throw new CrmError(409, 'not_settled', 'Part of this payment was already given back. Nothing was sent.');
-    const detail: RefundDetail = { refundOf: paid.paymentRef, lines, reason, actorEmail, memberId: paid.memberId, methodLabel: paid.methodLabel };
+    const detail: RefundDetail = { refundOf: paid.paymentRef, lines, reason, actorEmail, memberId: paid.memberId, methodLabel: paid.methodLabel, ...(spotId ? { registrationId: spotId } : {}) };
     const inserted = await client.query(
       `insert into billing_gateway_claims
          (idempotency_key, kind, location_id, amount_cents, invoice_number, status, ref_trans_id, attempt_count, automatic_retries, needs_staff, detail)
@@ -289,10 +293,16 @@ export async function handlePaymentRefund(input: {
     const heldId = String(answered?.transactionId ?? '');
     if (kind === 'refund' && String(answered?.responseCode) === '4' && /^[1-9]\d*$/.test(heldId)) return holdForReview(heldId);
     const unclear = chargeUnconfirmed(err);
-    const marked = await pool.query(
-      `update billing_gateway_claims set status = $2, needs_staff = $3, staff_reason = $4, updated_at = now() where idempotency_key = $1 and status = 'pending'`,
-      [claimKey, unclear ? 'error' : 'declined', unclear, unclear ? 'unconfirmed' : 'refused'],
-    );
+    const marked = await withTx(pool, async client => {
+      await lockPayment(client, paid.paymentRef);
+      const saved = await client.query(
+        `update billing_gateway_claims set status = $2, needs_staff = $3, staff_reason = $4, updated_at = now() where idempotency_key = $1 and status = 'pending'`,
+        [claimKey, unclear ? 'error' : 'declined', unclear, unclear ? 'unconfirmed' : 'refused'],
+      );
+      // Somebody else may have taken them off while this was being sent.
+      if (saved.rowCount && !unclear) await tellRefundFailed(client, claimKey);
+      return saved;
+    });
     const done = marked.rowCount ? null : await answeredAlready();
     if (done) return done;
     if (unclear) throw new CrmError(502, 'refund_unconfirmed', UNCLEAR_TEXT);

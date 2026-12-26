@@ -44,7 +44,9 @@ import {
 import { chicagoToday, schoolLabel } from './event-links.ts';
 import { finishOrdersFor, rosterPayments, type PaymentBeingChecked, type SignupPayment } from './event-orders.ts';
 import { givenUpNote, spotMoney } from './event-checkout.ts';
-import { lookAtSpot } from './event-cancel.ts';
+import { lookAtSpot, movedAway, REFUND_OWED_TITLE, refundOwedText } from './event-cancel.ts';
+import { lockPayment } from './money-back.ts';
+import type { Queryable } from './payment-link.ts';
 import type { RefundEnv } from './refund-access.ts';
 import { lockEventForStaff, seatsTaken } from './event-seats.ts';
 import { canSeeStatements } from './family-scope.ts';
@@ -1106,9 +1108,10 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
 
   // GET /v1/events/:id/registrations/:regId/cancel — read-only: what to ask before they come off.
   if (method === 'GET' && parts[3] === 'registrations' && parts[5] === 'cancel') {
-    const facts = await lookAtSpot(pool, actor, env ?? {}, event, assertUuid(String(parts[4] || '')));
-    if (!facts || facts.look.status === 'cancelled') throw new CrmError(404, 'not_on_roster', 'They are not on this roster any more.');
-    return { status: 200, body: { ...facts.look, enabled } };
+    const regId = assertUuid(String(parts[4] || ''));
+    const facts = await lookAtSpot(pool, actor, env ?? {}, event, regId);
+    if (facts && facts.look.status !== 'cancelled') return { status: 200, body: { ...facts.look, enabled } };
+    return (!facts && await movedAnswer(pool, actor, eventId, regId)) || refuseOffRoster();
   }
 
   // POST /v1/events/:id/registrations/:regId/cancel — gated.
@@ -1117,30 +1120,55 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     if (!enabled) {
       return { status: 200, body: { enabled: false, disabled: true, persisted: false, charged: false, registrationId: regId } };
     }
-    const cancelled = await cancelEventSpot(pool, event, regId, actor);
-    if (!cancelled) throw new CrmError(404, 'not_found', 'That registration was not found or is already cancelled.');
-    return { status: 200, body: { enabled: true, persisted: true, charged: false, registrationId: regId, cancelled: true, ...await moneyLeft(pool, env ?? {}, actor, event, regId, input.body.refundOwed === true) } };
+    const cancelled = await cancelEventSpot(pool, env ?? {}, event, regId, actor, input.body.refundOwed === true);
+    if (cancelled) return { status: 200, body: { enabled: true, persisted: true, charged: false, registrationId: regId, cancelled: true, ...cancelled } };
+    return await movedAnswer(pool, actor, eventId, regId) || refuseOffRoster();
   }
 
   throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');
 }
 
-/** Cancel a spot, give back the seat it held, and record who did it, all or nothing. */
-async function cancelEventSpot(pool: SqlPool, event: { id: string; locationId: string | null }, regId: string, actor: Actor): Promise<boolean> {
+function refuseOffRoster(): never {
+  throw new CrmError(404, 'not_on_roster', 'They are not on this roster any more.');
+}
+
+/** Somebody moved them to another event while this page was open. The page is told which one, unless this login may not open it. */
+async function movedAnswer(pool: SqlPool, actor: Actor, eventId: string, regId: string): Promise<{ status: number; body: unknown } | null> {
+  const moved = await movedAway(pool, eventId, regId);
+  if (!moved) return null;
+  const opens = !moved.locationId || canSeeLocation(actor, moved.locationId);
+  return {
+    status: 409,
+    body: {
+      error: { code: 'moved', message: `${moved.name} was moved to ${opens ? moved.eventName : 'an event at another school'} and is signed up there.` },
+      movedTo: opens ? { eventId: moved.eventId, eventName: moved.eventName } : null,
+    },
+  };
+}
+
+/**
+ * Cancel a spot, give back the seat it held, record who did it, and leave the task about the money:
+ * all or nothing. Somebody who is off already gets the same answer again and no second seat, so a page
+ * that lost the first answer can ask once more. Null when they are not on this event.
+ */
+async function cancelEventSpot(pool: SqlPool, env: RefundEnv, event: PublicEvent, regId: string, actor: Actor, refundOwed: boolean) {
   return withTx(pool, async client => {
     await client.query('select id from events where id = $1 for update', [event.id]);
     const row = (await client.query(`select status from event_registrations where id = $1 and event_id = $2 for update`, [regId, event.id])).rows[0];
-    if (!row || row.status === 'cancelled') return false;
-    await client.query(`update event_registrations set status = 'cancelled' where id = $1`, [regId]);
-    if (row.status === 'registered') {
-      await client.query('update events set registered = greatest(coalesce(registered, 0) - 1, 0) where id = $1', [event.id]);
+    if (!row) return null;
+    const already = row.status === 'cancelled';
+    if (!already) {
+      await client.query(`update event_registrations set status = 'cancelled' where id = $1`, [regId]);
+      if (row.status === 'registered') {
+        await client.query('update events set registered = greatest(coalesce(registered, 0) - 1, 0) where id = $1', [event.id]);
+      }
+      await client.query(
+        `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+         values ($1, 'registration_cancelled', 'event_registration', $2, $3, $4::jsonb)`,
+        [actor.email || null, regId, event.locationId || null, JSON.stringify({ eventId: event.id, was: row.status })],
+      );
     }
-    await client.query(
-      `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
-       values ($1, 'registration_cancelled', 'event_registration', $2, $3, $4::jsonb)`,
-      [actor.email || null, regId, event.locationId || null, JSON.stringify({ eventId: event.id, was: row.status })],
-    );
-    return true;
+    return { already, ...await moneyLeft(client, env, actor, event, regId, refundOwed) };
   });
 }
 
@@ -1148,35 +1176,49 @@ async function cancelEventSpot(pool: SqlPool, event: { id: string; locationId: s
  * The money of somebody who was just taken off. Whoever took them off sees it, and when they
  * cannot refund it, or a refund they asked for could not be made, a task tells the people who can.
  */
-async function moneyLeft(pool: SqlPool, env: RefundEnv, actor: Actor, event: PublicEvent, regId: string, refundOwed: boolean) {
-  const facts = await lookAtSpot(pool, actor, env, event, regId);
+async function moneyLeft(client: Sql, env: RefundEnv, actor: Actor, event: PublicEvent, regId: string, refundOwed: boolean) {
+  const db = client as unknown as Queryable;
+  // A refund that is being sent is answered before or after this, never in between, so one of the two leaves the note.
+  const paymentRef = (await rosterPayments(db, event.id)).paid.get(regId)?.paymentRef;
+  if (paymentRef) await lockPayment(client, paymentRef);
+  const facts = await lookAtSpot(db, actor, env, event, regId);
   const payment = facts?.paid;
   if (facts && !payment && facts.look.tells) {
-    await addPaymentTask(pool, {
+    await addPaymentTask(db, {
       key: `event-cancel:${regId}`, locationId: facts.school!, memberId: null, title: 'Staff removed someone who paid for an event',
       body: `${facts.look.name} was taken off ${event.name}. GymDesk took the payment, so it has to be refunded in GymDesk. Decide about the money and tell the family.`,
     });
   }
   if (!facts || !payment) return { paid: false, refunded: false, wentBack: false, told: !!facts?.look.tells };
-  const { look, shown, waitingNote } = facts;
+  const { look, shown, waitingNote, blockedNote, partLeftCents, partBack } = facts;
   const spot = spotMoney(payment.amountCents, {
     total: payment.paymentCents, refunded: payment.refundedCents, returned: payment.returnedCents, disputed: payment.disputedCents, seats: payment.people,
   });
   // Their own part went back, and somebody else on the payment is still going.
-  const ownBack = facts.partLeftCents === 0 && !waitingNote;
-  const note = ownBack && spot.leftCents ? null : givenUpNote(spot, waitingNote || 'The payment was not refunded.');
-  const owed = refundOwed && !waitingNote && look.payment?.leftCents
-    ? `A refund of ${moneyLabel(look.payment.leftCents)} to ${look.payment.methodLabel} was asked for and did not go through, so nothing went back. Refund it in Billing, under Transactions, or pay the family another way, and tell them.` : '';
+  const ownBack = partLeftCents === 0 && !waitingNote;
+  const kept = `The ${moneyLabel(partLeftCents)} for ${look.name} was not refunded.`;
+  const note = blockedNote ? `${kept} ${waitingNote ? '' : 'A refund for somebody else on this payment has to finish first. '}${blockedNote} Then decide about this money and tell the family.`
+    : waitingNote ? `${waitingNote} Then tell the family.`
+    : ownBack && spot.leftCents ? null
+    // What went back was for somebody else on the payment.
+    : partLeftCents && !partBack && spot.leftCents < spot.paymentCents ? `${kept} Decide about the money and tell the family.`
+    : givenUpNote(spot, 'The payment was not refunded.');
+  const owed = refundOwed && !waitingNote && !blockedNote && look.payment?.leftCents ? refundOwedText(look.payment.leftCents, look.payment.methodLabel) : '';
   const told = !!owed || (!!note && (!shown || look.tells));
   if (told) {
-    await addPaymentTask(pool, {
+    await addPaymentTask(db, {
       key: `event-cancel:${regId}`, locationId: payment.locationId, memberId: null, paymentRef: payment.paymentRef, invoiceNumber: payment.invoiceNumber,
-      title: owed ? 'Refund someone who was taken off an event' : 'Staff removed someone who paid for an event',
+      title: owed ? REFUND_OWED_TITLE : 'Staff removed someone who paid for an event',
       body: `${payment.name} was taken off ${event.name}. ${owed || note}`,
     });
   }
   // Nothing left to refund is not the same as refunded: the bank or the cardholder may have taken it back.
-  const gone = !!spot.paidCents && (!spot.leftCents || ownBack);
+  const gone = !!spot.paidCents && ownBack;
   const refunded = gone && !(look.payment ? look.payment.returnedCents || look.payment.disputedCents : spot.returnedCents || spot.disputedCents);
-  return { paid: !!spot.paidCents, refunded, wentBack: gone && !refunded, told, ...(shown ? { ...spot, waitingNote } : {}) };
+  return {
+    paid: !!spot.paidCents, refunded, wentBack: gone && !refunded, told,
+    /** Their own refund is not finished, so nobody can say yet if the money went back. */
+    waiting: !!waitingNote,
+    ...(shown ? { ...spot, waitingNote, keptCents: partLeftCents } : {}),
+  };
 }

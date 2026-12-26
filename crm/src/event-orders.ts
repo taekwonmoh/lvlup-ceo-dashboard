@@ -316,9 +316,9 @@ const wentBack = (types: string) => `coalesce((select -sum(b.amount_cents + b.ta
 export const ORDER_MONEY_BACK = `${wentBack("'refund', 'void'")} as refunded, ${wentBack("'return'")} as returned, ${wentBack("'chargeback'")} as disputed`;
 
 /**
- * The payment lines of the students who canceled, when a refund is exactly what is left of one
- * of them, or of all of them. The money then comes off their part and not the brother's or
- * sister's who is still going. Null when it is any other amount.
+ * The payment lines of the students who canceled, when a refund fits in what is left of them:
+ * the one it is exactly right for, or all of them. The money then comes off their part and not
+ * the brother's or sister's who is still going. Null when it is more than that.
  */
 export async function canceledLines(db: Queryable, paid: { paymentRef: string; lines: Array<{ lineNo: number; description: string | null }> }, left: (lineNo: number) => number, refundCents: number): Promise<number[] | null> {
   const gone = (await db.query(
@@ -330,9 +330,9 @@ export async function canceledLines(db: Queryable, paid: { paymentRef: string; l
       where p.payment_ref = $1`, [paid.paymentRef])).rows.map(row => String(row.name || ''));
   const lines = paid.lines.filter(line => left(line.lineNo) > 0 && gone.some(name => name && String(line.description || '').endsWith(`, ${name}`))).map(line => line.lineNo);
   if (!lines.length) return null;
-  if (lines.reduce((sum, lineNo) => sum + left(lineNo), 0) === refundCents) return lines;
   const one = lines.find(lineNo => left(lineNo) === refundCents);
-  return one ? [one] : null;
+  if (one) return [one];
+  return lines.reduce((sum, lineNo) => sum + left(lineNo), 0) >= refundCents ? lines : null;
 }
 
 /**

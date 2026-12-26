@@ -35,6 +35,7 @@ import type { Queryable } from './payment-link.ts';
 import { walkInFromNote } from './walk-in.ts';
 import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, paymentFromDailyBill, recordGatewayPayment } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
+import { tellRefundFailed } from './event-cancel.ts';
 import { canRefund } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
@@ -363,6 +364,7 @@ async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<stri
     );
     await settleEventOrder(db, key, { charged: false });
     await settlePartyOrder(db, key, { charged: false });
+    if (back) await tellRefundFailed(db, key);
     await log(back ? 'refund_checked_not_sent' : 'charge_checked_not_charged');
     return { settled: true, charged: false, recorded: false };
   }

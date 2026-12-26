@@ -17,7 +17,7 @@
   function day(iso) { return iso ? new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' }) : ''; }
   function typedReason() {
     var node = document.getElementById('ec-reason');
-    return node ? node.value : S.reason;
+    return node && !S.newWords ? node.value : S.reason;
   }
 
   /** "with Visa ending 1111", "in cash", "by check". */
@@ -27,9 +27,14 @@
     return !label ? '' : label === 'Card' ? ' with a card' : label === 'Bank account' ? ' from a bank account' : ' with ' + label;
   }
 
+  var TO_REFUND = ' To give money back, open Transactions and refund the payment.';
+
   /** What happened to the money when somebody came off, from the CRM's own numbers. */
   function moneyText(ctx, body) {
-    if (body.told) return (body.wentBack ? ' Their payment had already gone back.' : ' Their payment was not refunded.') + ' Someone who handles billing has a task about it.';
+    if (body.told) {
+      return (body.wentBack ? ' Their payment had already gone back.' : body.waiting && !body.keptCents ? ' Their refund is not finished yet.'
+        : body.keptCents ? ' ' + ctx.money(body.keptCents) + ' was not refunded.' : ' Their payment was not refunded.') + ' Someone who handles billing has a task about it.';
+    }
     if (!body.paid) return '';
     if (body.waitingNote) return ' ' + body.waitingNote;
     if (body.refunded) return ' Their payment was already refunded.';
@@ -39,15 +44,20 @@
         : ' Their payment had already gone back, so there is nothing to refund. Someone who handles billing has a task about it.';
     }
     if (!body.leftCents) return ' They paid online, and it was not refunded. Someone who handles billing has a task about it.';
+    // What went back on a payment for several people may be somebody else's.
+    if (body.keptCents && body.keptCents === body.paidCents) return ' ' + ctx.money(body.paidCents) + ' was paid and has not been refunded.' + TO_REFUND;
     var shared = body.people > 1 ? ' for ' + body.people + ' people' : '';
     var back = [[body.refundedCents, 'refunded'], [body.returnedCents, 'returned by the bank'], [body.disputedCents, 'taken back in a card dispute']]
       .filter(function (row) { return row[0]; });
     return (back.length
       ? back.map(function (row) { return ' ' + ctx.money(row[0]) + ' of the ' + ctx.money(body.paymentCents) + ' payment' + shared + ' was ' + row[1] + '.'; }).join('')
-      : ' ' + ctx.money(body.paidCents) + ' was paid and has not been refunded.') + ' To give money back, open Transactions and refund the payment.';
+      : ' ' + ctx.money(body.paidCents) + ' was paid and has not been refunded.') + TO_REFUND;
   }
 
   function look(ctx, eventId, rid) { return ctx.api(path(eventId, rid)); }
+  /** Somebody moved them to another event while this page was open. */
+  function movedOf(res) { return !!(res && res.status === 409 && errorCode(res) === 'moved'); }
+  function errorCode(res) { return (res.body && res.body.error && res.body.error.code) || ''; }
 
   /** about: { eventId, rid, name } */
   function open(ctx, about) {
@@ -62,7 +72,7 @@
       if (!res || res.offline || !res.status) { ctx.toast('bad', 'The CRM did not answer. Nobody was taken off. Try again.'); return; }
       if (!res.ok) {
         ctx.toast('bad', errorOf(res, 'That did not work. Nobody was taken off. Try again.'));
-        if (res.status === 404) ctx.rosterChanged(about.eventId);
+        if (res.status === 404 || movedOf(res)) ctx.rosterChanged(about.eventId);
         return;
       }
       if (body.enabled === false) { ctx.toast('bad', 'They were not removed. Event sign-ups are turned off in the CRM.'); return; }
@@ -103,7 +113,7 @@
     mine.message = '';
     ctx.render();
     root.CrmTransactions.sendRefund(ctx, {
-      paymentRef: mine.look.payment.paymentRef, amountCents: mine.look.refund.amountCents, reason: mine.reason, key: mine.key, unsure: mine.step === 'unsure', registrationId: mine.rid,
+      paymentRef: mine.look.payment.paymentRef, amountCents: mine.look.refund.amountCents, reason: mine.reason, key: mine.key, unsure: mine.step === 'unsure', registrationId: mine.rid, eventId: mine.eventId,
     }).then(function (out) {
       mine.busy = '';
       delete lost[mine.rid];
@@ -128,16 +138,37 @@
         ' If everybody on this payment is leaving, refund all of it today in Billing, under Transactions.';
     } else {
       if (out.code === 'not_settled') mine.later = true;
-      mine.message = out.message + ' ' + still(mine);
+      mine.message = out.message + (out.code === 'moved' ? '' : ' ' + still(mine));
     }
+    if (out.code === 'moved') mine.owed = false;
     mine.busy = 'look';
     ctx.render();
     look(ctx, mine.eventId, mine.rid).then(function (res) {
+      // The question is asked again about the event they are on now.
+      return movedOf(res) && moveTo(ctx, mine, res) ? look(ctx, mine.eventId, mine.rid) : res;
+    }).then(function (res) {
       mine.busy = '';
       if (res && res.ok && res.body) mine.look = res.body;
+      else if (movedOf(res)) { mine.step = 'off'; mine.away = true; mine.message = out.message; }
       else if (res && res.status === 404) { mine.step = 'done'; mine.money = out.message; mine.message = ''; mine.gone = true; ctx.rosterChanged(mine.eventId); }
       ctx.render();
+      mine.newWords = false;
     });
+  }
+
+  /** The window goes along to the event they are on now. False when this login may not open that one. */
+  function moveTo(ctx, mine, res) {
+    var to = res.body.movedTo;
+    ctx.rosterChanged(mine.eventId);
+    if (!to) return false;
+    if (mine.reason === 'Not coming to ' + mine.look.eventName) {
+      mine.reason = 'Not coming to ' + to.eventName;
+      // The box on the page still has the old words until the window is drawn again.
+      mine.newWords = true;
+    }
+    mine.eventId = to.eventId;
+    mine.look.eventName = mine.now = to.eventName;
+    return true;
   }
 
   function takeOff(ctx, mine) {
@@ -145,12 +176,15 @@
     mine.busy = 'off';
     if (!mine.money) mine.message = '';
     ctx.render();
-    var owed = mine.owed && !mine.money && mine.step === 'ask' && !!mine.look.payment && mine.look.payment.leftCents > 0;
+    var owed = mine.owed && !mine.money && !!mine.look.payment && mine.look.payment.leftCents > 0;
     ctx.api(path(mine.eventId, mine.rid), { method: 'POST', body: owed ? { refundOwed: true } : {} }).then(function (res) {
       var body = (res && res.body) || {};
-      // Off already: an earlier try went through, or somebody else did it. The CRM is asked, so it is never a guess.
-      if (res && res.status === 404) {
-        return look(ctx, mine.eventId, mine.rid).then(function (now) { return now && now.status === 404 ? finish({}) : fail(errorOf(res, 'That was not saved.')); });
+      // Not on it at all, so there is nothing left to take off.
+      if (res && res.status === 404) return finish(null, errorOf(res, 'They are not on this roster any more.'));
+      if (movedOf(res)) {
+        if (!moveTo(ctx, mine, res)) mine.away = true;
+        mine.step = 'off';
+        return fail(errorOf(res, 'They were moved to another event.') + (mine.away ? ' Ask that school to take them off.' : ''));
       }
       if (!res || res.offline || !res.status || res.status >= 500) return fail('The CRM did not answer, so ' + mine.name + ' may still be on the roster. Press the button again to be sure.');
       if (!res.ok) return fail(errorOf(res, 'That was not saved.') + ' ' + still(mine));
@@ -165,11 +199,11 @@
       mine.message = text;
       ctx.render();
     }
-    function finish(body) {
+    function finish(body, said) {
       mine.busy = '';
       mine.message = '';
       if (mine.money) mine.step = 'done';
-      else if (S === mine) { S = null; ctx.toast('ok', 'Removed from the roster.' + moneyText(ctx, body)); }
+      else if (S === mine) { S = null; ctx.toast('ok', said || 'Removed from the roster.' + moneyText(ctx, body)); }
       ctx.rosterChanged(mine.eventId);
       ctx.render();
     }
@@ -220,7 +254,7 @@
       body = paidHtml(ctx) + alert + '<div class="ec-acts"><button type="button" class="big primary" data-act="ec-refund"' + off + '>' + (S.busy ? 'Checking…' : 'Check the refund') + '</button>' + close + '</div>';
     } else if (S.step === 'off') {
       body = (S.money ? '<p role="status">' + esc(S.money) + '</p>' : '') + alert +
-        '<div class="ec-acts"><button type="button" class="big primary" data-act="ec-off"' + off + '>' + (S.busy ? 'Taking off…' : 'Take off the roster') + '</button>' + close + '</div>';
+        '<div class="ec-acts">' + (S.away ? '' : '<button type="button" class="big primary" data-act="ec-off"' + off + '>' + (S.busy ? 'Taking off…' : S.now ? 'Take off ' + esc(S.now) : 'Take off the roster') + '</button>') + close + '</div>';
     } else {
       body = '<p role="status"><strong>' + esc(S.name + ' is off the roster.') + '</strong></p><p>' + esc(S.money) + '</p><div class="ec-acts">' + close.replace('ghost', 'big primary') + '</div>';
     }
@@ -239,8 +273,8 @@
 
   root.CrmEventCancel = {
     open: open, dialog: dialog, handle: handle,
-    /** The Cancel button of this sign-up was pressed and its answer is on the way. */
-    asking: function (rid) { return asking === rid; },
+    /** The sign-up whose Cancel button was pressed and whose answer is on the way. One at a time. */
+    asking: function () { return asking; },
     /** Another person signed in. */
     reset: function () { S = null; asking = ''; },
   };

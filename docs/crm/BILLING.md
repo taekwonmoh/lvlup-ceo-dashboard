@@ -207,7 +207,7 @@ Cancel on an event roster asks about the money first. Somebody who paid nothing,
 There are two steps and the money goes first:
 
 1. `POST /v1/billing/payments/:ref/refund`, the same refund as in Transactions, with the sign-up's `registrationId`. The CRM finds that person's own lines on the payment, with their share of the card fee and the tax, and refuses more than is left on them. A second press, a reload, or a second computer can never take a brother's or sister's part.
-2. `POST /v1/events/:id/registrations/:regId/cancel` takes them off and gives the spot back.
+2. `POST /v1/events/:id/registrations/:regId/cancel` takes them off, gives the spot back, and adds the task about the money when there is one, all together or not at all. Asked again, it gives the same answer and no second spot.
 
 The other way round could lose somebody their spot while the school still has their money, with nobody looking at it. This way each failure leaves something a person can see and finish:
 
@@ -218,8 +218,14 @@ The other way round could lose somebody their spot while the school still has th
 | The connection dropped | Not known yet | Still on it | "Check the refund" sends the same request number, so it is never a second refund |
 | Authorize.net gave no clear answer | Held, and listed under Charges to check | Still on it | "Take off the roster", which moves no money |
 | Refunded, and then taking them off failed | Went back | Still on it | "Take off the roster", which moves no money. After a reload the window says it was refunded and offers no refund |
+| Taking them off without a refund, and no answer came | Still at the school | Not known yet | Press the button again. It says what happened to the money, and there is one task, never two |
+| A refund for a brother or sister on the same payment is not finished | Theirs is still at the school. Only one refund on a payment can be open | Still on it | "Take off the roster", which puts a task in Billing with their own amount, or wait until the other one is answered under Charges to check |
+| Taken off while their refund had no clear answer, and it did not go through | Still at the school | Off | A task in Billing says to refund it |
+| Somebody moved them to another event while the window was open | Nothing goes back when the refund was not sent yet | On the other event | The window goes along to that event and asks there |
 
 `GET /v1/events/:id/registrations/:regId/cancel` only reads. It says what was paid, what is left of their part, and whether this login can refund it here. When it cannot, it says why: refunds are not on the login, cash or a check that only an owner gives back, GymDesk took the payment, or the money already went back. When there is still money and the person cannot refund it, taking them off puts one task in Billing for the people who can.
+
+For a different amount, keep the payment and then refund it in Transactions. On a payment for several people, a refund that fits in what is left for the ones who came off is taken off their part, and never off somebody who is still going. More than that is spread over the whole payment.
 
 Not built: refunding everybody when a whole event is canceled. An event with people on it cannot be deleted, so today each person is taken off with this window. Moving somebody to another event keeps their payment and refunds no difference.
 

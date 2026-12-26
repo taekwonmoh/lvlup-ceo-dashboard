@@ -58,7 +58,7 @@ Called by `pos-desk.js`, never by `staff.js`. Card numbers stay in this file: th
 
 ## window.CrmEventCancel (event-cancel.js), acts `ec-`
 
-Taking somebody off an event roster. `open(ctx, { eventId, rid, name })` asks the CRM about the money, takes them off at once when there is none, and otherwise opens the window. `dialog(ctx)` is drawn over the event, `asking(rid)` turns the Cancel button off while the answer is on the way, and `reset()` forgets everything when another person signs in. `ctx` is `eventCancelCtx()` in `staff.js`. The refund itself is `CrmTransactions.sendRefund`, so there is one place that sends a refund and reads its answer.
+Taking somebody off an event roster. `open(ctx, { eventId, rid, name })` asks the CRM about the money, takes them off at once when there is none, and otherwise opens the window. `dialog(ctx)` is drawn over the event, `asking()` is the sign-up whose answer is on the way, and every Cancel button is off until it is there, and `reset()` forgets everything when another person signs in. `ctx` is `eventCancelCtx()` in `staff.js`. The refund itself is `CrmTransactions.sendRefund`, so there is one place that sends a refund and reads its answer.
 
 ## window.CrmPartyDesk (party-desk.js), acts `pd-` and `party-`
 

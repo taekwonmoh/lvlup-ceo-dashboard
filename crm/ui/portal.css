@@ -2390,6 +2390,7 @@ ul.roster-list { list-style: none; padding-left: 0; }
 .roster-cancelled summary { cursor: pointer; font-weight: 700; padding: 8px 0; }
 .roster-rank, .roster-school, .roster-when { display: block; }
 .roster-x { color: var(--danger, #dc2626); font-weight: 700; }
+.roster-x:disabled { opacity: 0.45; cursor: default; }
 .roster-move-btn { font-weight: 800; }
 .roster-move {
   margin: 8px 0 12px;

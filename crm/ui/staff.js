@@ -5411,7 +5411,7 @@
         ? '<button type="button" class="textbtn roster-move-btn" data-act="roster-move" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Move</button>'
         : '';
       var remove = a.status !== 'cancelled'
-        ? '<button type="button" class="textbtn roster-x" data-act="roster-cancel" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '"' + (window.CrmEventCancel && window.CrmEventCancel.asking(a.rid) ? ' disabled' : '') + '>Cancel</button>'
+        ? '<button type="button" class="textbtn roster-x" data-act="roster-cancel" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '"' + (window.CrmEventCancel && window.CrmEventCancel.asking() ? ' disabled' : '') + '>' + (window.CrmEventCancel && window.CrmEventCancel.asking() === a.rid ? 'Wait…' : 'Cancel') + '</button>'
         : '';
       var owes = a.unpaid && a.status === 'registered';
       if (owes) meta += '<span class="meta roster-flag">Not paid' + (a.unpaid.amountCents ? ', ' + uiLib.money(a.unpaid.amountCents) : '') + '</span>';

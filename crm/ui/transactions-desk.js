@@ -466,7 +466,7 @@
 
   /**
    * Sends one refund and says what became of it. Pressing again sends the same request number, so
-   * it is never a second refund. job: { paymentRef, memberId, amountCents, reason, key, unsure, registrationId }.
+   * it is never a second refund. job: { paymentRef, memberId, amountCents, reason, key, unsure, registrationId, eventId }.
    * Resolves to { state, message, code }. done: the money went back. gone: it was never taken.
    * refused: a clear no, so the next try needs a new key. unclear: a person has to look it up.
    * unsure: no answer, so the next press must send the same key.
@@ -474,7 +474,7 @@
   function sendRefund(ctx, job) {
     var body = { amountCents: job.amountCents, reason: job.reason, confirm: true, idempotencyKey: job.key };
     // One person's part of a payment for several people.
-    if (job.registrationId) body.registrationId = job.registrationId;
+    if (job.registrationId) { body.registrationId = job.registrationId; body.eventId = job.eventId; }
     return ctx.api('/v1/billing/payments/' + encodeURIComponent(job.paymentRef) + '/refund', { method: 'POST', body: body }).then(function (res) {
       var answer = (res && res.body) || {};
       var code = answer.error && answer.error.code;

@@ -104,6 +104,8 @@ export type RefundDetail = {
   actorEmail: string;
   memberId: string | null;
   methodLabel: string;
+  /** The event sign-up it is for, when it was asked for from the event's roster. */
+  registrationId?: string;
 };
 
 /**
@@ -113,7 +115,7 @@ export type RefundDetail = {
 export type Waiting = 'held' | 'unclear' | 'saving';
 
 /** Money already returned, or that may already be on its way back. */
-export type MoneyTaken = { cents: number; waitingCents: number; waiting?: Waiting; lines: MoneyLine[] };
+export type MoneyTaken = { cents: number; waitingCents: number; waiting?: Waiting; lines: MoneyLine[]; /** The lines of the refunds that are not finished. They are in `lines` too. */ waitingLines?: MoneyLine[] };
 
 /** What staff read about a refund that is not finished. Nothing else on that payment can go back until it is. */
 export function waitingText(taken: Pick<MoneyTaken, 'waitingCents' | 'waiting'> | undefined): string {
@@ -166,6 +168,7 @@ export async function loadMoneyTaken(db: Queryable, paymentRefs: string[]): Prom
     at.lines.push(...detail.lines);
     at.cents += Number(row.amount_cents);
     at.waitingCents += Number(row.amount_cents);
+    (at.waitingLines ??= []).push(...detail.lines);
     if (row.status === 'approved' || row.status === 'voided') at.waiting ??= 'saving';
     else at.waiting = row.gateway_trans_id == null ? 'unclear' : 'held';
   }
