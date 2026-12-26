@@ -6,7 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import { parseExportDate, parseExportDateTime, parseMoneyCents } from './gymdesk-export.ts';
-import { isDay, isGnLocation, KIND_NAMES, nameWords, plusDays, sameName, tidy, weekdayOf, type GnLocation, type Kind } from './gn-words.ts';
+import { isDay, isGnLocation, KIND_NAMES, maybeOneName, nameWords, plusDays, sameName, tidy, weekdayOf, type GnLocation, type Kind } from './gn-words.ts';
 import { parseCsv } from './qbo-export.ts';
 
 /** Who made a row, so one that staff changed is told apart from one this tool made. */
@@ -169,12 +169,6 @@ const phoneOf = (text: string): string => {
   return digits.length === 10 ? `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}` : text;
 };
 
-/** The same name, also when one of them has a middle name. */
-const oneName = (a: string, b: string): boolean => {
-  const [x, y] = [nameWords(a), nameWords(b)];
-  return sameName(a, b) || (x.length > 1 && y.length > 1 && (x.every(word => y.includes(word)) || y.every(word => x.includes(word))));
-};
-
 /**
  * One child is one GymDesk number and one name. GymDesk also has some children twice, under After
  * School and under the camp, and then an allergy typed on one would be missing on the other. The
@@ -185,7 +179,7 @@ function joinPeople(bookings: Booking[], locationId: string, problem: (date: str
   const groups: Person[][] = [];
   const sameId = (a: Person, b: Person) => a.ids.some(id => b.ids.includes(id));
   for (const { person } of bookings) {
-    const near = groups.filter(group => group.some(other => oneName(person.name, other.name) && (sameId(person, other) || (sameName(person.name, other.name) && (!person.email || !other.email || person.email === other.email)))));
+    const near = groups.filter(group => group.some(other => maybeOneName(person.name, other.name) && (sameId(person, other) || (sameName(person.name, other.name) && (!person.email || !other.email || person.email === other.email)))));
     // A child without an email who could be either of two is not guessed.
     const sure = near.find(group => group.some(other => sameId(person, other))) || (near.length === 1 ? near[0] : null);
     if (sure) sure.push(person); else groups.push([person]);
@@ -258,7 +252,7 @@ export function bringOverSql(plan: BringOver, code: string | null = null): strin
 begin;
 set local lock_timeout = '10s';
 create temp table bring_over_counts (at integer generated always as identity, what text primary key, n integer not null default 0) on commit drop;
-insert into bring_over_counts (what) values ('dates added'), ('dates already here'), ('children added'), ('children updated'), ('children already here'), ('children linked to a student'), ('children who were here twice, joined'), ('children with the name of another child or student, the page asks staff'),
+insert into bring_over_counts (what) values ('dates added'), ('dates already here'), ('children added'), ('children updated'), ('children already here'), ('children linked to a student'), ('children who were here twice, joined'), ('children with the name of another child or student, the page asks staff'), ('children with a new first name under an old GymDesk number, the page asks staff'),
   ('places added'), ('places updated'), ('places already here'), ('places staff changed or took off, left alone'), ('places on a canceled date, left out'), ('places not in this list, to check');
 create temp table bring_over_code (code text) on commit drop;
 do $bring$
@@ -268,7 +262,7 @@ declare
   loc constant text := d->>'locationId';
   expected constant text := ${code === null ? 'null' : `'${code}'`};
   p jsonb; k gn_kids%rowtype; s gn_sessions%rowtype; o gn_spots%rowtype;
-  sid uuid; kid uuid; student uuid; hits integer; seen uuid[] := '{}'; refs text[]; changes integer; made text; lines uuid[]; line uuid; kid_of jsonb := '{}';
+  sid uuid; kid uuid; student uuid; hits integer; seen uuid[] := '{}'; refs text[]; changes integer; made text; lines uuid[]; line uuid; kid_of jsonb := '{}'; whole text;
 begin
   perform 1 from locations where id = loc;
   if not found then raise exception 'STOP: there is no location %.', loc; end if;
@@ -295,20 +289,21 @@ begin
 
   for p in select value from jsonb_array_elements(d->'kids') loop
     refs := array(select jsonb_array_elements_text(p->'refs'));
-    -- The student with this GymDesk number here, or this name and the email of a parent. Only when it is one, and the name is the same.
+    whole := replace(gn_name(concat_ws(' ', p->>'first', p->>'last')), ' ', '');
+    -- The student with this GymDesk number here, also when only one of the two has a middle name, or this name and the email of a parent. Only when it is one.
     select count(distinct m.id), (array_agg(m.id))[1] into hits, student from members m
-      where m.location_id = loc and lower(btrim(m.first_name)) = lower(p->>'first') and lower(btrim(m.last_name)) = lower(p->>'last')
+      where m.location_id = loc and gn_one_name(concat_ws(' ', m.first_name, m.last_name), concat_ws(' ', p->>'first', p->>'last'))
         and (exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id where mm.member_id = m.id and ms.location_id = loc
                        and ms.gymdesk_member_id in (select jsonb_array_elements_text(p->'gymdeskIds')))
-          or (p->>'email' <> '' and exists (select 1 from guardian_families gf join guardians g on g.id = gf.guardian_id where gf.family_id = m.family_id and lower(g.email) = p->>'email')));
+          or (p->>'email' <> '' and replace(gn_name(concat_ws(' ', m.first_name, m.last_name)), ' ', '') = whole and exists (select 1 from guardian_families gf join guardians g on g.id = gf.guardian_id where gf.family_id = m.family_id and lower(g.email) = p->>'email')));
     if hits <> 1 then student := null; end if;
     -- Every line this child already has: from an earlier list, as the student, and typed by hand with the same name and the same email or phone.
     lines := array(select x.id from gn_kids x where x.joined_to is null and (
         x.id in (select coalesce(y.joined_to, y.id) from gn_kids y where y.gymdesk_ref = any (refs)
           -- The same number and first name: GymDesk has a new last name for this child.
-          or (y.gymdesk_ref like '%:%' and split_part(y.gymdesk_ref, ':', 1) in (select jsonb_array_elements_text(p->'numbers')) and lower(btrim(y.first_name)) = lower(p->>'first')))
+          or (y.gymdesk_ref like '%:%' and split_part(y.gymdesk_ref, ':', 1) in (select jsonb_array_elements_text(p->'numbers')) and gn_name(y.first_name) = gn_name(p->>'first')))
         or x.member_id = student
-        or (x.gymdesk_ref is null and x.location_id = loc and lower(btrim(x.first_name)) = lower(p->>'first') and lower(btrim(x.last_name)) = lower(p->>'last')
+        or (x.gymdesk_ref is null and x.location_id = loc and replace(gn_name(concat_ws(' ', x.first_name, x.last_name)), ' ', '') = whole
           and ((p->>'email' <> '' and lower(btrim(x.parent_email)) = p->>'email') or (length(regexp_replace(p->>'phone', '[^0-9]', '', 'g')) = 10 and regexp_replace(x.parent_phone, '[^0-9]', '', 'g') = regexp_replace(p->>'phone', '[^0-9]', '', 'g')))))
       order by coalesce(x.member_id = student, false) desc, x.member_id is null, x.gymdesk_ref is null, x.created_at, x.id);
     k := null;
@@ -316,7 +311,7 @@ begin
       select * into k from gn_kids where id = lines[1];
       foreach line in array lines[2:] loop
         -- Two students, or two children staff told apart, stay two.
-        continue when exists (select 1 from gn_kids x where x.id = line and (x.member_id is not null or k.id = any (x.not_same) or x.id = any (k.not_same)));
+        continue when exists (select 1 from gn_kids x where x.id = line and (x.member_id is not null or x.not_same && array[k.id, k.member_id] or k.not_same && array[x.id, x.member_id]));
         perform gn_join_kids(k.id, line, tool);
         update bring_over_counts set n = n + 1 where what = 'children who were here twice, joined';
         select * into k from gn_kids where id = lines[1];
@@ -344,12 +339,28 @@ begin
     kid_of := kid_of || jsonb_build_object(p->>'ref', k.id);
   end loop;
 
-  -- Counted, not guessed: the lists show both lines and ask whether it is one child.
-  update bring_over_counts set n = (select count(*) from (select distinct value::uuid as id from jsonb_each_text(kid_of)) q join gn_kids x on x.id = q.id where x.joined_to is null and (
-      exists (select 1 from gn_kids y where y.id <> x.id and y.joined_to is null and lower(btrim(y.first_name)) = lower(btrim(x.first_name)) and lower(btrim(y.last_name)) = lower(btrim(x.last_name))
-        and not (y.member_id is not null and x.member_id is not null) and not (y.id = any (x.not_same)) and not (x.id = any (y.not_same)))
-      or (x.member_id is null and exists (select 1 from members m where m.location_id = loc and m.status::text not in ('cancelled', 'inactive') and lower(btrim(m.first_name)) = lower(btrim(x.first_name)) and lower(btrim(m.last_name)) = lower(btrim(x.last_name))
-        and not exists (select 1 from gn_kids y where y.member_id = m.id)))))
+  -- The same number with another first name, and the old name is not in this list any more. It may be a corrected
+  -- name or a brother or sister, so nothing is guessed: the page shows both lines and asks.
+  update gn_kids x set may_be = x.may_be || q.old, updated_at = clock_timestamp() from (
+      select z.id, array_agg(distinct coalesce(y.joined_to, y.id)) as old
+        from jsonb_array_elements(d->'kids') v join gn_kids z on z.id = (kid_of->>(v->>'ref'))::uuid
+        join gn_kids y on y.gymdesk_ref like '%:%' and split_part(y.gymdesk_ref, ':', 1) in (select jsonb_array_elements_text(v->'numbers'))
+        join gn_kids was on was.id = coalesce(y.joined_to, y.id)
+       where not exists (select 1 from jsonb_each_text(kid_of) e where e.value::uuid = was.id) and not exists (select 1 from jsonb_array_elements(d->'kids') e where e->'refs' ? y.gymdesk_ref)
+         and not (z.may_be @> array[was.id]) and not (was.may_be @> array[z.id]) and not (z.not_same && array[was.id, was.member_id]) and not (was.not_same && array[z.id, z.member_id]) and not (z.member_id is not null and was.member_id is not null)
+       group by z.id) q where x.id = q.id and x.joined_to is null;
+  get diagnostics changes = row_count;
+  update bring_over_counts set n = changes where what = 'children with a new first name under an old GymDesk number, the page asks staff';
+
+  -- Counted, not guessed: the lists show both lines and ask whether it is one child. The same rule as findTwins in src/gn-kids.ts.
+  update bring_over_counts set n = (
+    with every as materialized (
+        select x.id, x.member_id, x.not_same, x.may_be, gn_name(concat_ws(' ', coalesce(m.first_name, x.first_name), coalesce(m.last_name, x.last_name))) as n from gn_kids x left join members m on m.id = x.member_id where x.joined_to is null
+        union all select null, m.id, '{}', '{}', gn_name(concat_ws(' ', m.first_name, m.last_name)) from members m where m.status::text not in ('cancelled', 'inactive') and not exists (select 1 from gn_kids y where y.member_id = m.id)),
+      named as materialized (select *, replace(n, ' ', '') as whole, string_to_array(n, ' ') as words, gn_runs(n) as runs from every)
+    select count(*) from named x where x.id in (select value::uuid from jsonb_each_text(kid_of)) and exists (select 1 from named y where y.id is distinct from x.id and not (y.member_id is not null and x.member_id is not null)
+      and not (x.not_same && array[y.id, y.member_id]) and not (y.not_same && array[x.id, x.member_id]) and not (y.id = any (x.may_be)) and not (x.id = any (y.may_be))
+      and (y.whole = x.whole or (cardinality(x.words) > 1 and cardinality(y.words) > 1 and (x.words <@ y.runs or y.words <@ x.runs)))))
     where what = 'children with the name of another child or student, the page asks staff';
 
   for p in select value from jsonb_array_elements(d->'spots') loop
@@ -386,7 +397,7 @@ begin
     update bring_over_counts set n = n + changes where what = 'places not in this list, to check';
   end if;
 
-  select coalesce(sum(n), 0) into changes from bring_over_counts where what ~ '(added|updated|linked to a student|joined|to check)$';
+  select coalesce(sum(n), 0) into changes from bring_over_counts where what ~ '(added|updated|linked to a student|joined|to check|new first name under an old GymDesk number, the page asks staff)$';
   insert into bring_over_counts (what, n)
     select 'NOW: ' || min(y.on_day)::text || ' ' || x.name || case when x.status = 'on' then '' else ' (canceled)' end || case when count(*) over (partition by min(y.on_day), x.name, x.status) > 1 then ' ' || left(x.id::text, 8) else '' end,
            (select count(*) from gn_spots q where q.session_id = x.id and q.status = 'on')

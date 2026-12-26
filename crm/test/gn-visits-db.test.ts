@@ -184,3 +184,37 @@ test('the day is the day in Wisconsin, around midnight and on both clock changes
     assert.deepEqual([next.canCheckIn, next.session.words], [false, 'This is over.']);
   }
 });
+
+test('a child who was picked up comes back the same day: a second line, and undo goes back step by step', async () => {
+  const { id, spotId, session } = await kidHere();
+  await left(id, 'Jordan Sample');
+  // The old "Check in" from a page that is not new says who picked the child up. It starts nothing.
+  const old = await here(spotId);
+  assert.deepEqual([old.status, old.body.visit.id, old.body.visit.pickedUpBy], [200, id, 'Jordan Sample']);
+  const back = () => ask(front, 'POST', 'visits', { program: 'session', spotId, again: id });
+  const both = await Promise.all([back(), back()]);
+  assert.deepEqual(both.map(one => one.status).sort(), [200, 201]);
+  const again = both[0].body.visit;
+  assert.deepEqual([again.id === id, again.leftAt, again.earlier.map((one: any) => [one.id, one.pickedUpBy])], [false, null, [[id, 'Jordan Sample']]]);
+  const count = async () => (await ask(front, 'GET', `sessions/${session}`)).body.session.here;
+  assert.deepEqual(await count(), { in: 1, pickedUp: 0 });
+  const stuck = await ask(front, 'POST', `visits/${id}/undo`, { what: 'left' });
+  assert.deepEqual(code(stuck), [409, 'came_back']);
+  await left(again.id, 'Casey Sample');
+  assert.deepEqual(await count(), { in: 0, pickedUp: 1 });
+  const undone = (await ask(front, 'POST', `visits/${again.id}/undo`, { what: 'left' })).body.visit;
+  assert.deepEqual([undone.leftAt, undone.earlier.length], [null, 1]);
+  const before = (await ask(front, 'POST', `visits/${undone.id}/undo`, { what: 'here' })).body.visit;
+  assert.deepEqual([before.id, before.pickedUpBy, before.earlier], [id, 'Jordan Sample', []]);
+});
+
+test('"Dad" cannot go on the "may NOT pick up" list, and the page says what to do', async () => {
+  const { kidId } = await putKid(await addDate(), { first_name: 'Avery', staff_changed_at: null });
+  const put = (mayNot: unknown[]) => ask(coach, 'POST', 'kids', { kidId, version: null, mayNot });
+  for (const name of ['Dad', 'Avery’s dad', 'Uncle Pat', 'Pat']) {
+    const said = await put([{ name }]);
+    assert.deepEqual(code(said), [400, 'bad_name'], name);
+    assert.match(words(said), /first and last name.*cannot stop anybody.*“Other note”\. Nothing was saved\./);
+  }
+  assert.equal((await put([{ name: 'Uncle Pat Example' }])).status, 200);
+});

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { refuseCards } from '../src/gn-access.ts';
-import { ageOn, clockWords, closeTo, mayBe, nameWords, phoneWords, plusDays, sameName, saysSomething, signUpWords } from '../src/gn-words.ts';
+import { ageOn, clockWords, closeTo, isFullName, mayBe, maybeOneName, nameWords, phoneWords, plusDays, sameName, saysSomething, signUpWords } from '../src/gn-words.ts';
 
 test('spots left, full, and more signed up than fit', () => {
   const say = (taken: number, spots: number, state = {}) => { const { signUp, words } = signUpWords(taken, spots, state); return `${signUp}: ${words}`; };
@@ -62,4 +62,23 @@ test('age on the birthday, and the clock in Wisconsin on both sides of a clock c
   assert.equal(clockWords(new Date('2027-03-14T21:10:00Z'), new Date('2027-03-14T23:00:00Z')), '4:10 PM');
   assert.equal(clockWords(new Date('2027-03-13T22:10:00Z'), new Date('2027-03-14T23:00:00Z')), '4:10 PM on Mar 13');
   assert.equal(clockWords(new Date('2027-11-07T22:10:00Z'), new Date('2027-11-08T05:59:00Z')), '4:10 PM');
+});
+
+test('names with a space, an accent, or a letter of another language are one name', () => {
+  for (const [a, b] of [['Pat O Brien', 'Pat O’Brien'], ['Jo Van Dyke', 'Jo Vandyke'], ['Al Mac Donald', 'Al MacDonald'], ['Ana De La Cruz', 'Ana DelaCruz'], ['Kai Sørensen', 'Kai Sorensen'], ['Łucja Test', 'Lucja Test'], ['Zoë Sample-Test', 'Zoe Sample Test']]) {
+    assert.equal(sameName(a, b), true, a);
+    assert.equal(closeTo(a, b), 'same', a);
+  }
+  assert.deepEqual([closeTo('Patrick O Brien', 'Pat OBrien'), closeTo('Kim O Brien', 'Pat O’Brien'), closeTo('Pat J O Brien', 'Pat O’Brien'), closeTo('Ana Cruz', 'Ana De La Cruz'), closeTo('Pat Example', 'Pat Sample')], ['close', 'family', 'same', 'same', null]);
+  assert.deepEqual([maybeOneName('Avery Rose Sample', 'Avery Sample'), maybeOneName('Avery', 'Avery Sample'), maybeOneName('Avery Rose', 'Avery Sample'), maybeOneName('', '')], [true, false, false, false]);
+});
+
+test('"No known allergies" says nothing is on file, and "No nuts" is an allergy', () => {
+  for (const none of ['No known allergies', 'No allergies.', 'None known', 'NKDA', 'nka', 'No known drug allergies', 'No food or drug allergies', 'N/A', 'none', '-', ' ']) assert.equal(saysSomething(none), false, none);
+  for (const some of ['No nuts', 'No dairy', 'None known, but asthma', 'No known allergies, asthma', 'Peanuts', 'No food after 5']) assert.equal(saysSomething(some), true, some);
+});
+
+test('only a first and a last name can stop somebody at the door', () => {
+  for (const good of ['Pat Sample', 'Uncle Bob Sample', 'Pat O’Brien', 'Maxine Friend', 'Heung Son']) assert.equal(isFullName(good), true, good);
+  for (const bad of ['Dad', 'Avery’s dad', 'Avery Sample\'s dad', 'Uncle Bob', 'his ex wife', 'Grandpa Sample', 'Pat', '']) assert.equal(isFullName(bad), false, bad);
 });

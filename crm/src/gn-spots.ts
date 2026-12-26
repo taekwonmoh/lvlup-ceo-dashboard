@@ -12,9 +12,9 @@ import { type Actor } from './auth.ts';
 import {
   audit, GnRefusal, needCamps, needDesk, needOwner, notFound, readKey, readText, refuse, refuseCards, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
-import { decide, kidOfStudent, loadKids, lockLiveKid, mayUseKid, mayUseStudent, newKid, readFacts, sameChild, saveFacts, type Found, type KidRow } from './gn-kids.ts';
+import { decide, kidOfStudent, loadKids, lockLiveKid, mayUseKid, mayUseStudent, newKid, readFacts, sameChild, saveFacts, type Found, type KidRow, type OnList } from './gn-kids.ts';
 import { assertLive, lockSession, mySession, rosterRows, sessionView, withSession, type RosterRow, type Session } from './gn-sessions.ts';
-import { sameName, signUpWords } from './gn-words.ts';
+import { maybeOneName, signUpWords } from './gn-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
 const row = async (db: Db, actor: Actor, today: string, session: string, spotId: string): Promise<RosterRow | null> => (await rosterRows(db, actor, today, session, today, spotId))[0] ?? null;
@@ -64,6 +64,11 @@ async function childToAdd(ctx: Ctx, client: Sql, session: Session, input: { kidI
   return kidOfStudent(client, input.memberId, session.locationId, ctx.actor.email);
 }
 
+/** The ones with an allergy or a "may not pick up" are left open: that is not put away in passing, so the list asks. */
+async function withoutWarning(client: Sql, actor: Actor, today: string, twins: Found[]): Promise<Found[]> {
+  const { byKid, byMember } = await loadKids(client, actor, today, { kidIds: twins.map(twin => twin.kidId).filter(Boolean) as string[], memberIds: twins.filter(twin => !twin.kidId).map(twin => twin.memberId!) });
+  return twins.filter(twin => { const kid = twin.kidId ? byKid.get(twin.kidId) : byMember.get(twin.memberId!); return !kid?.allergies.length && !kid?.mayNot.length; });
+}
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export async function addKid(ctx: Ctx, sessionId: string): Promise<Answer> {
@@ -97,7 +102,7 @@ export async function addKid(ctx: Ctx, sessionId: string): Promise<Answer> {
       assertRoom(session, ctx);
       child = (await lockLiveKid(client, await newKid(client, actor, session.locationId, typed, facts, today)))!;
       // The desk said it is another child, so no page asks again.
-      for (const twin of twins) await decide(client, actor, { kidId: String(child.id), memberId: '' }, { kidId: twin.kidId ?? '', memberId: twin.memberId ?? '' }, false);
+      for (const twin of await withoutWarning(client, actor, today, twins)) await decide(client, actor, { kidId: String(child.id), memberId: '' }, { kidId: twin.kidId ?? '', memberId: twin.memberId ?? '' }, false);
     } else {
       child = await childToAdd(ctx, client, session, { kidId, memberId });
       const there = (await client.query(`select 1 from gn_spots where session_id = $1 and kid_id = $2 and status = 'on'`, [sessionId, child.id])).rows[0];
@@ -105,7 +110,7 @@ export async function addKid(ctx: Ctx, sessionId: string): Promise<Answer> {
       const { first_name: first, last_name: last } = (await client.query(`select coalesce(m.first_name, k.first_name) as first_name, coalesce(m.last_name, k.last_name) as last_name from gn_kids k left join members m on m.id = k.member_id where k.id = $1`, [child.id])).rows[0];
       const twins = await sameOnList(client, actor, today, sessionId, String(child.id), `${first} ${last}`);
       if (twins.length && !isOther) throw new GnRefusal(409, 'same_on_list', `${twins[0].first} ${twins[0].last} is already on this list. Is it the same child?`, async () => ({ kids: twins }));
-      for (const twin of twins) await decide(client, actor, { kidId: String(child.id), memberId: '' }, { kidId: twin.kidId!, memberId: '' }, false);
+      for (const twin of await withoutWarning(client, actor, today, twins)) await decide(client, actor, { kidId: String(child.id), memberId: '' }, { kidId: twin.kidId!, memberId: '' }, false);
       assertRoom(session, ctx);
       const said = readFacts(actor, facts, today);
       if (said.size) await saveFacts(client, actor, child, body.version ?? facts.version, said, today);
@@ -121,13 +126,13 @@ export async function addKid(ctx: Ctx, sessionId: string): Promise<Answer> {
 }
 
 /** Children on this list with the same name, when nobody said yet that it is another child. */
-async function sameOnList(client: Sql, actor: Actor, today: string, sessionId: string, kidId: string, name: string): Promise<Found[]> {
+async function sameOnList(client: Sql, actor: Actor, today: string, sessionId: string, kidId: string, name: string): Promise<OnList[]> {
   const rows = (await client.query(
     `select k.id::text as id from gn_spots p join gn_kids k on k.id = p.kid_id, gn_kids me
-      where p.session_id = $1 and p.status = 'on' and me.id = $2 and k.id <> me.id and not (me.id = any (k.not_same)) and not (k.id = any (me.not_same)) and not (k.member_id is not null and me.member_id is not null)`, [sessionId, kidId])).rows;
+      where p.session_id = $1 and p.status = 'on' and me.id = $2 and k.id <> me.id and not (k.not_same && array[me.id, me.member_id]) and not (me.not_same && array[k.id, k.member_id]) and not (k.member_id is not null and me.member_id is not null)`, [sessionId, kidId])).rows;
   const { byKid } = await loadKids(client, actor, today, { kidIds: rows.map(row => String(row.id)) });
-  return [...byKid.values()].filter(kid => sameName(`${kid.first} ${kid.last}`, name))
-    .map(kid => ({ kidId: kid.kidId, memberId: kid.memberId, first: kid.first, last: kid.last, age: kid.age, parentName: kid.parents[0]?.name || '', school: '' }));
+  return [...byKid.values()].filter(kid => maybeOneName(`${kid.first} ${kid.last}`, name))
+    .map(kid => ({ kidId: kid.kidId, memberId: kid.memberId, first: kid.first, last: kid.last, age: kid.age, parentName: kid.parents[0]?.name || '', school: '', allergies: kid.allergies.map(item => item.text), noAllergiesOn: kid.noAllergiesOn, mayNot: kid.mayNot }));
 }
 
 /** Holds for owners too: raise the number first. */

@@ -7,6 +7,8 @@
  *
  * The day is always today, by the server. Each line says which login pressed it. An undo closes
  * the line and, for a pick up, writes a new one with the same arrival, so both stay.
+ * A child who was picked up and comes back the same day gets a second line. The page shows the
+ * newest one, with the earlier ones under it, and asks before it starts another.
  * The "may not pick up" list is read while the child is locked. There is no way past a name on it.
  * A name that is only close to one, like a parent with the same last name, needs a look at an ID.
  */
@@ -16,7 +18,7 @@ import { kidOfStudent, loadKid, lockLiveKid, type KidView } from './gn-kids.ts';
 import { AFTER_SCHOOL_AT, clockWords, closeTo, nameWords, sameName, tidy } from './gn-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
-export type Visit = { id: string; arrivedAt: string; arrivedBy: string; leftAt: string | null; pickedUpBy: string | null; how: string | null; releasedBy: string | null; idChecked: string[] };
+export type Visit = { id: string; arrivedAt: string; arrivedBy: string; leftAt: string | null; pickedUpBy: string | null; how: string | null; releasedBy: string | null; idChecked: string[]; /** Here and picked up before this one, the same day. */ earlier: Visit[] };
 type VisitRow = Record<string, any>;
 
 const VISIT = `select v.*, v.id::text as id, v.kid_id::text as kid_id, v.on_day::text as on_day from gn_visits v`;
@@ -26,23 +28,31 @@ async function views(db: Db, rows: VisitRow[]): Promise<Visit[]> {
   const name = await staffNames(db, rows.flatMap(row => [row.arrived_by, row.released_by]));
   return rows.map(row => ({
     id: row.id, arrivedAt: iso(row.arrived_at)!, arrivedBy: name(row.arrived_by), leftAt: iso(row.left_at), pickedUpBy: row.picked_up_by ?? null,
-    how: row.picked_up_how ?? null, releasedBy: row.released_by ? name(row.released_by) : null, idChecked: row.id_checked ?? [],
+    how: row.picked_up_how ?? null, releasedBy: row.released_by ? name(row.released_by) : null, idChecked: row.id_checked ?? [], earlier: [],
   }));
 }
+
+/** One child's lines of one day, newest first, as the newest with the others under it. */
+const newest = ([last, ...earlier]: Visit[]): Visit => ({ ...last, earlier });
+const NEWEST_FIRST = 'order by v.left_at is null desc, v.arrived_at desc, v.id';
 
 /** The lines that count on one day, by child. `sessionId` null is After School. */
 export async function loadVisits(db: Db, input: { on: string; sessionId: string | null }): Promise<Map<string, Visit>> {
   const rows = (await db.query(
-    `${VISIT} where v.on_day = $1 and v.undone_at is null and v.session_id is not distinct from $2::uuid and v.program = $3`, [input.on, input.sessionId, input.sessionId ? 'session' : 'after_school'])).rows;
+    `${VISIT} where v.on_day = $1 and v.undone_at is null and v.session_id is not distinct from $2::uuid and v.program = $3 ${NEWEST_FIRST}`, [input.on, input.sessionId, input.sessionId ? 'session' : 'after_school'])).rows;
   const made = await views(db, rows);
-  return new Map(rows.map((row, i) => [String(row.kid_id), made[i]]));
+  const byKid = new Map<string, Visit[]>();
+  rows.forEach((row, i) => byKid.set(String(row.kid_id), [...(byKid.get(String(row.kid_id)) || []), made[i]]));
+  return new Map([...byKid].map(([kidId, lines]) => [kidId, newest(lines)]));
 }
 
-const one = async (db: Db, id: string): Promise<Visit> => (await views(db, (await db.query(`${VISIT} where v.id = $1`, [id])).rows))[0];
-
-/** The line that counts now for the same child, day, and program. */
-const current = async (db: Db, row: VisitRow): Promise<Visit | null> => (await views(db, (await db.query(
-  `${VISIT} where v.kid_id = $1 and v.on_day = $2 and v.program = $3 and v.session_id is not distinct from $4 and v.undone_at is null`, [row.kid_id, row.on_day, row.program, row.session_id])).rows))[0] ?? null;
+/** What counts now for the same child, day, and program. */
+async function current(db: Db, row: VisitRow): Promise<Visit | null> {
+  const lines = await views(db, (await db.query(
+    `${VISIT} where v.kid_id = $1 and v.on_day = $2 and v.program = $3 and v.session_id is not distinct from $4 and v.undone_at is null ${NEWEST_FIRST}`, [row.kid_id, row.on_day, row.program, row.session_id])).rows);
+  return lines.length ? newest(lines) : null;
+}
+const currentOf = async (db: Db, id: string): Promise<Visit | null> => current(db, (await db.query(`${VISIT} where v.id = $1`, [id])).rows[0]);
 
 const changed = (row: VisitRow) => new GnRefusal(409, 'changed', 'Somebody else changed this just now. Look again.', async db => ({ visit: await current(db, row) }));
 
@@ -68,15 +78,16 @@ export async function checkIn(ctx: Ctx): Promise<Answer> {
   }
   const made = await withTx(pool, async client => {
     const kidId = sessionId ? await kidOnDate(client, sessionId, spotId, today) : String((await kidOfStudent(client, memberId, AFTER_SCHOOL_AT, actor.email)).id);
+    const there = (await client.query(
+      `${VISIT} where v.kid_id = $1 and v.on_day = $2 and v.program = $3 and v.session_id is not distinct from $4 and v.undone_at is null ${NEWEST_FIRST} limit 1`, [kidId, today, program, sessionId])).rows[0];
+    // Picked up already: only a press on "Came back" starts a second line, and it names the line it saw.
+    if (there && !(there.left_at && body.again === there.id)) return { id: String(there.id), kidId, status: 200 };
     const added = (await client.query(
-      `insert into gn_visits (kid_id, location_id, on_day, program, session_id, arrived_at, arrived_by) values ($1, $2, $3, $4, $5, clock_timestamp(), $6)
-       on conflict (kid_id, on_day, program, coalesce(session_id, '00000000-0000-0000-0000-000000000000'::uuid)) where undone_at is null do nothing returning id::text as id`,
+      `insert into gn_visits (kid_id, location_id, on_day, program, session_id, arrived_at, arrived_by) values ($1, $2, $3, $4, $5, clock_timestamp(), $6) returning id::text as id`,
       [kidId, locationId, today, program, sessionId, actor.email])).rows[0];
-    if (added) return { id: String(added.id), kidId, status: 201 };
-    const there = (await client.query(`select id::text as id from gn_visits where kid_id = $1 and on_day = $2 and program = $3 and session_id is not distinct from $4 and undone_at is null`, [kidId, today, program, sessionId])).rows[0];
-    return { id: String(there.id), kidId, status: 200 };
+    return { id: String(added.id), kidId, status: 201 };
   });
-  return { status: made.status, body: { visit: await one(pool, made.id), kidId: made.kidId } };
+  return { status: made.status, body: { visit: await currentOf(pool, made.id), kidId: made.kidId } };
 }
 
 /** The child of a spot, with the date and the spot held so neither is taken away while this is saved. */
@@ -154,7 +165,7 @@ export async function pickedUp(ctx: Ctx, id: string): Promise<Answer> {
     const { name, how, idChecked } = whoIsHere(kid, body.name, body.parentSaidYes === true, body.isNot);
     await client.query(`update gn_visits set left_at = clock_timestamp(), picked_up_by = $2, picked_up_how = $3, released_by = $4, id_checked = $5 where id = $1`, [id, name, how, actor.email, idChecked.length ? idChecked : null]);
   });
-  return { status: 200, body: { visit: await one(pool, id) } };
+  return { status: 200, body: { visit: await currentOf(pool, id) } };
 }
 
 export async function undoVisit(ctx: Ctx, id: string): Promise<Answer> {
@@ -162,18 +173,19 @@ export async function undoVisit(ctx: Ctx, id: string): Promise<Answer> {
   const what = body.what;
   if (what !== 'left' && what !== 'here') throw refuse(400, 'bad_undo', 'Choose what to undo.');
   const visit = await myVisit(ctx, id);
-  const now = await withTx(pool, async client => {
+  await withTx(pool, async client => {
     const row = await lockVisit(client, visit);
     if (row.undone_at) throw changed(row);
     if (row.on_day !== today) throw refuse(409, 'day_over', 'This was another day. It cannot be undone here.');
     if (what === 'left' && !row.left_at) throw changed(row);
     if (what === 'here' && row.left_at) throw refuse(409, 'undo_left_first', `${(await loadKid(client, actor, today, row.kid_id)).first} was picked up. Undo that first.`);
+    if (what === 'left' && (await current(client, row))?.id !== row.id) throw refuse(409, 'came_back', `${(await loadKid(client, actor, today, row.kid_id)).first} came back after this and was checked in again. Undo that first.`);
     await client.query(`update gn_visits set undone_at = clock_timestamp(), undone_by = $2, undone_what = $3 where id = $1`, [id, actor.email, what]);
-    if (what === 'here') return null;
-    return String((await client.query(
+    if (what === 'here') return;
+    await client.query(
       `insert into gn_visits (kid_id, location_id, on_day, program, session_id, arrived_at, arrived_by, copied_from)
-       select kid_id, location_id, on_day, program, session_id, arrived_at, arrived_by, id from gn_visits where id = $1 returning id::text as id`, [id])).rows[0].id);
+       select kid_id, location_id, on_day, program, session_id, arrived_at, arrived_by, id from gn_visits where id = $1`, [id]);
   });
-  return { status: 200, body: { visit: now ? await one(pool, now) : null } };
+  return { status: 200, body: { visit: await current(pool, visit) } };
 }
 

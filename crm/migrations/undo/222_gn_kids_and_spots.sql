@@ -16,6 +16,9 @@ end $guard$;
 
 drop table if exists gn_spots;
 drop table if exists gn_kids;
+drop function if exists gn_one_name(text, text);
+drop function if exists gn_runs(text);
+drop function if exists gn_name(text);
 
 delete from schema_migrations where name = '222_gn_kids_and_spots.sql';
 commit;

@@ -63,10 +63,14 @@ export function ageOn(birthDate: unknown, today: string): number | null {
 // What is on the student's page.
 // ---------------------------------------------------------------------------
 
-/** "None", "n/a", and the like on a student's page do not say who was asked, so they count as nothing written. */
+const NOTHING_SAID = /^(none|no|nil|nothing|n\/?a|nka|nkda|nkfa|-+)$|^(none|no)( (known|reported|noted|on file|that we know of|drug|food|medical|medication|allerg(y|ies)|conditions?|issues?|concerns?|or|and))+$/;
+/**
+ * "None", "n/a", "No known allergies", and the like on a student's page do not say who was asked,
+ * so they count as nothing written. "No nuts" and "None known, but asthma" do say something.
+ */
 export function saysSomething(text: unknown): boolean {
-  const word = String(text ?? '').trim().toLowerCase().replace(/[.!\s]+$/g, '');
-  return word !== '' && !['none', 'no', 'n/a', 'na', 'nka', '-', '--'].includes(word);
+  const word = String(text ?? '').trim().toLowerCase().replace(/[.!\s]+$/g, '').replace(/[\s,/]+(?!a$)/g, ' ');
+  return word !== '' && !NOTHING_SAID.test(word);
 }
 
 // ---------------------------------------------------------------------------
@@ -81,12 +85,26 @@ export function phoneWords(value: unknown): string {
   return digits.length === 10 && /^[\d\s()+.-]+$/.test(text) ? `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}` : text;
 }
 
+/** Letters that do not come apart into a letter and a mark. gn_name in migration 222 has the same list. */
+const LETTERS: Record<string, string> = { ø: 'o', ł: 'l', đ: 'd', ð: 'd', ı: 'i', æ: 'ae', œ: 'oe', ß: 'ss', þ: 'th' };
+
 /** The words of a name without capitals, accents, marks, and endings like Jr. "Sample, Pat" is "Pat Sample". */
 export function nameWords(name: unknown): string[] {
   const turned = tidy(name).replace(/^([^,]+),\s*([^,]+)$/, '$2 $1');
-  return turned.normalize('NFKD').replace(/[\u0300-\u036f'’‘`.]/g, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word && !/^(jr|sr|ii|iii|mr|mrs|ms|dr)$/.test(word));
+  return turned.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’‘`.]/g, '').replace(/[øłđðıæœßþ]/g, letter => LETTERS[letter])
+    .split(/[^\p{L}\p{N}]+/u).filter(word => word && !/^(jr|sr|ii|iii|mr|mrs|ms|dr)$/.test(word));
 }
-export const sameName = (a: unknown, b: unknown): boolean => { const x = nameWords(a).join(' '); return x !== '' && x === nameWords(b).join(' '); };
+/** One name, also when a space is in another place: O'Brien and O Brien, Van Dyke and Vandyke. */
+export const sameName = (a: unknown, b: unknown): boolean => { const x = nameWords(a).join(''); return x !== '' && x === nameWords(b).join(''); };
+
+/** The words, and every row of words next to each other as one: "o", "brien", and "obrien". */
+const runs = (words: string[]): string[] => words.flatMap((_, from) => words.slice(from).map((_, n) => words.slice(from, from + n + 1).join('')));
+const inside = (words: string[], other: string[]): boolean => { const all = runs(other); return words.every(word => all.includes(word)); };
+/** All words of one name are in the other, like a middle name that is written only once. Both have two words or more. */
+const covers = (x: string[], y: string[]): boolean => x.length > 1 && y.length > 1 && (inside(x, y) || inside(y, x));
+
+/** Whether two children may be one: the same name, also when only one of them has a middle name. gn_one_name in migration 222 says the same. */
+export const maybeOneName = (a: unknown, b: unknown): boolean => sameName(a, b) || covers(nameWords(a), nameWords(b));
 
 /**
  * Whether the person at the door may be somebody on the "may not pick up" list. It asks too
@@ -95,11 +113,12 @@ export const sameName = (a: unknown, b: unknown): boolean => { const x = nameWor
 export function mayBe(person: unknown, listed: unknown): boolean {
   const [who, not] = [nameWords(person), nameWords(listed)];
   if (!who.length || !not.length) return false;
-  if (not.every(word => who.includes(word)) || who.every(word => not.includes(word))) return true;
+  if (sameName(person, listed) || inside(not, who) || inside(who, not)) return true;
   const [first, ...last] = who, [notFirst, ...notLast] = not;
   const startsTheSame = first.startsWith(notFirst) || notFirst.startsWith(first) || (first.length > 2 && first.slice(0, 3) === notFirst.slice(0, 3));
-  return startsTheSame && last.some(word => notLast.includes(word));
+  return startsTheSame && sharesOne(last, notLast);
 }
+const sharesOne = (a: string[], b: string[]): boolean => { const all = runs(b); return runs(a).some(word => all.includes(word)); };
 
 /**
  * How close the person at the door is to a name on the "may not pick up" list.
@@ -109,8 +128,16 @@ export function mayBe(person: unknown, listed: unknown): boolean {
  */
 export function closeTo(person: unknown, listed: unknown): 'same' | 'close' | 'family' | null {
   const [who, not] = [nameWords(person), nameWords(listed)];
-  if (sameName(person, listed)) return 'same';
-  if (who.length > 1 && not.length > 1 && (not.every(word => who.includes(word)) || who.every(word => not.includes(word)))) return 'same';
+  if (sameName(person, listed) || covers(who, not)) return 'same';
   if (mayBe(person, listed)) return 'close';
-  return who.slice(1).some(word => not.slice(1).includes(word)) ? 'family' : null;
+  return sharesOne(who.slice(1), not.slice(1)) ? 'family' : null;
+}
+
+const KIN = /^(step)?(dad|daddy|father|mom|mommy|mum|mother|grandma|grandpa|granny|grandmother|grandfather)$/;
+const BEFORE_A_NAME = /^((step)?(brother|sister|son|daughter)|uncle|aunt|auntie|cousin|parent|guardian|boyfriend|girlfriend|husband|wife|partner|ex|step|neighbor|nanny|babysitter|friend|his|her|their|the|my|a|unknown)$/;
+/** A first and a last name. "Dad", "Avery's dad", and "Uncle Bob" stop nobody at the door. */
+export function isFullName(name: unknown): boolean {
+  const words = nameWords(name);
+  while (words.length && (KIN.test(words[0]) || BEFORE_A_NAME.test(words[0]))) words.shift();
+  return words.length > 1 && !KIN.test(words[words.length - 1]) && !/['’]s\s/.test(tidy(name));
 }

@@ -3,6 +3,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
+import { maybeOneName, nameWords } from '../src/gn-words.ts';
 import { migrate } from '../src/migrate.ts';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 
@@ -31,7 +32,7 @@ test('every table is closed to the public, has words that say what it is, and is
   }
   const open = await pool.query(`select grantee, table_name from information_schema.role_table_grants where table_name like 'gn\\_%' and grantee in ('anon', 'authenticated', 'PUBLIC')`);
   assert.deepEqual(open.rows, []);
-  const runs = await pool.query(`select grantee from information_schema.role_routine_grants where routine_name = 'gn_join_kids' and grantee in ('anon', 'authenticated', 'PUBLIC')`);
+  const runs = await pool.query(`select grantee from information_schema.role_routine_grants where routine_name like 'gn\\_%' and grantee in ('anon', 'authenticated', 'PUBLIC')`);
   assert.deepEqual(runs.rows, []);
 });
 
@@ -46,6 +47,7 @@ test('a date starts at 40, and the database itself refuses what makes no sense',
   const visit = `insert into gn_visits (kid_id, location_id, on_day, program, arrived_by`;
   await fails(`${visit}, left_at) values ('${kid}', 'goninjaW', '2027-01-19', 'after_school', 'a@example.test', now())`, 'gn_visits_left_chk');
   await fails(`${visit}) values ('${kid}', 'goninjaW', '2027-01-19', 'session', 'a@example.test')`, 'gn_visits_program_chk');
+  // Twice on one day is only for a child who was picked up in between.
   await fails(`${visit}) values ('${kid}', 'goninjaW', '2027-01-19', 'after_school', 'a@example.test'), ('${kid}', 'goninjaW', '2027-01-19', 'after_school', 'b@example.test')`, 'gn_visits_one_uidx');
 });
 
@@ -73,4 +75,12 @@ test('a second run changes nothing, and each undo stops while there are records'
   assert.equal((await pool.query(`select 1 from schema_migrations where name = any($1::text[])`, [FILES])).rowCount, 0);
   await migrate(pool);
   assert.deepEqual(await there(), TABLES);
+});
+
+test('the database compares names the way the page does', async () => {
+  const names = ['José  O’Test', 'Zoë Sample-Test III', 'Sample, Pat', 'Kai SØRENSEN', 'Łucja Đỗ', 'Mr. Pat Sample Jr.', 'ÆSA Straße', 'Avery  Rose Sample', 'Avery Sample', 'и́ван Test', 'Jo Van Dyke', 'jo vandyke', 'D. J. Test', 'Avery', '', '--', 'Pat (Trish) Sample', 'Sample , Pat', 'Œuvre Þor Ðan ılk'];
+  const told = (await pool.query(`select x as name, gn_name(x) as folded from unnest($1::text[]) with ordinality u(x, n) order by n`, [names])).rows;
+  assert.deepEqual(told.map(row => row.folded), names.map(name => nameWords(name).join(' ')));
+  const pairs = (await pool.query(`select a, b, gn_one_name(a, b) as one from unnest($1::text[]) a, unnest($1::text[]) b`, [names])).rows;
+  for (const { a, b, one } of pairs) assert.equal(one, maybeOneName(a, b), `${a} | ${b}`);
 });
