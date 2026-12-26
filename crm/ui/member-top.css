@@ -60,8 +60,9 @@ body[data-app="staff"] :is(.drawer, .ipad-split-detail) .profile-bar > * { width
 @media (min-width: 761px) {
   .mt-head { grid-template-columns: auto minmax(0, 1fr) auto; }
   .mt-in { grid-column: auto; }
-  body[data-app="staff"] .mt-in > .big { width: 148px; min-width: 0; padding-inline: 8px; }
+  body[data-app="staff"] .mt-in > :is(.big, .ci-in:not(.by-system)) { width: 148px; min-width: 0; padding-inline: 8px; }
 }
-/* "Checked in by the system at 5:15 PM" is longer than the button it stands in for: a line of its own under the name. */
-.mt-in:has(> .ci-in) { grid-column: 1 / -1; }
-.mt-kid > .ci-in { width: auto; max-width: 60%; text-align: right; }
+/* "Checked in by the system at 5:15 PM" is longer than the button it stands in for: a line of its own under the name.
+   A check-in by hand keeps the exact place of its button, so nothing moves under a second tap. */
+.mt-in:has(> .by-system) { grid-column: 1 / -1; }
+.mt-kid > .by-system { width: auto; max-width: 60%; text-align: right; }

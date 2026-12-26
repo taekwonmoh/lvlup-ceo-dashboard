@@ -172,7 +172,7 @@
     opts = opts || {};
     // In a class list, being in for an earlier class today is not being in for this one.
     var known = here[who.id] && (!opts.sessionId || here[who.id].sessionId === opts.sessionId) ? here[who.id] : null;
-    if (opts.inAt || known) return '<span class="ci-in">' + esc(opts.inAt ? inText(opts.inAt) : inText(known.at, known.bySystem)) + '</span>';
+    if (opts.inAt || known) return '<span class="ci-in' + (!opts.inAt && known.bySystem ? ' by-system' : '') + '">' + esc(opts.inAt ? inText(opts.inAt) : inText(known.at, known.bySystem)) + '</span>';
     return '<button type="button" class="' + (opts.cls || 'chip') + '" data-act="ci-go"' + attrs(esc, who, opts.sessionId) + (busy[who.id] ? ' disabled' : '') + '>' + (busy[who.id] ? 'Checking in…' : 'Check in') + '</button>';
   }
 
