@@ -108,6 +108,14 @@ test('a bill at a second school names the school, on the page and in the file', 
   assert.match(file, /,120\.00,month at Verona,,/);
 });
 
+test('a link that was cut off or damaged opens the plain list', async () => {
+  for (const hash of ['#members/%E0%A4%A', '#members/%', '#members/away%2']) {
+    const { page, names } = await members({}, undefined, hash);
+    assert.equal(names().length, 4, hash);
+    assert.match(page.html(), /data-view="" aria-pressed="true"/, hash);
+  }
+});
+
 test('until the cards and the next payments are here the page says so, and a failed answer is not a list with nobody in it', async () => {
   const broken = (call: Sent, query: URLSearchParams) => call.path === '/v1/desk/members-list' && query.get('cards') ? { status: 500, body: {} } : undefined;
   const { page } = await members({ seesMoney: true, canDownload: true }, broken);

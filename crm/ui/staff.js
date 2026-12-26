@@ -1155,9 +1155,13 @@
       today: store.today, scope: store.schoolScope || 'all', can: can, seesMoney: can('billing'), toast: toast, money: uiLib.money,
       openMember: openMember, compose: can('messaging') ? openQuickCompose : null,
       beside: isIpadLandscape() && !!ui.drawer, ready: !!ui.deskAnswered,
-      view: said.indexOf('#members/') === 0 ? decodeURIComponent(said.slice(9)) : '',
+      view: membersView(said),
       setView: function (view) { go(view ? '#members/' + encodeURIComponent(view) : '#members', false); ui.holdScroll = true; render(); },
     };
+  }
+  /** A link that was cut off or damaged opens the plain list. */
+  function membersView(said) {
+    try { return said.indexOf('#members/') === 0 ? decodeURIComponent(said.slice(9)) : ''; } catch (e) { return ''; }
   }
   function membersList() { return liveDesk() && ui.tab === 'people' && (ui.peopleView || 'members') === 'members' && window.CrmMembersList && !window.CrmMembersList.off && window.CrmMembersList || null; }
   function seesDoing() { return liveDesk() && !!window.CrmOwnerNumbers && seesMoney(); }
