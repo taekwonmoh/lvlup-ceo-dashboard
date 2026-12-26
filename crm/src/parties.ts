@@ -1951,7 +1951,8 @@ export async function listStaffPartyBookings(
       when: r.at ? prettyPartyWhen(chicagoDay(r.at), chicagoTime(r.at)) : '',
       status: String(r.status || ''),
       paymentStatus: String(r.payment_status || ''),
-      charged: r.charged === true,
+      // Older pages show "Unpaid" when this is false. It is only said here: the column stays false.
+      charged: String(r.payment_status) === 'paid',
     }));
   return { status: 200, body: { bookings, charges: false } };
 }

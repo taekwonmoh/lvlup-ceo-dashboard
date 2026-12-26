@@ -14,8 +14,10 @@
   // 12:00 UTC is 6:00 AM CST / 7:00 AM CDT. Safe on deploy: recurring_billing_config
   // defaults to enabled = false and dry_run = true, so the cron logs planned
   // charges and does not call Authorize.net. No new text binding is added.
+  // Every 5 minutes checks in students with a reservation once their class has started. It does
+  // nothing until an owner turns it on at a school. src/timers.ts keeps the two apart.
   "triggers": {
-    "crons": ["0 12 * * *"]
+    "crons": ["0 12 * * *", "*/5 * * * *"]
   },
   // Hyperdrive config lvlup-crm-db. The id is not a secret.
   // The database password stays in Hyperdrive and is never written here.

@@ -48,6 +48,7 @@ export type SchoolBookingSettings = {
 
 export type SessionWindow = {
   startsAt: Date;
+  endsAt?: Date | null;
   cancelCutoffMin?: number | null;
   bookCloseMin?: number | null;
   bookOpenHours?: number | null;
@@ -372,12 +373,19 @@ export function effectiveCancelNoticeHours(settings: SchoolBookingSettings, sess
   return Math.max(0, settings.cancelNoticeHours);
 }
 
+/** Nobody books a class that is over, staff included. */
+export function assertClassNotOver(endsAt: unknown, now: Date): void {
+  if (endsAt == null) return;
+  if (new Date(endsAt as string | Date).getTime() <= now.getTime()) throw new CrmError(409, 'class_over', 'That class is already over, so it cannot be booked.');
+}
+
 export function assertBookingWindow(
   settings: SchoolBookingSettings,
   session: SessionWindow,
   now: Date,
   actor?: Actor | null,
 ): void {
+  assertClassNotOver(session.endsAt, now);
   if (!familyActor(actor)) return;
   const start = session.startsAt.getTime();
   if (!Number.isFinite(start)) return;
@@ -439,6 +447,7 @@ export function sessionWindowFromRow(row: Record<string, unknown>): SessionWindo
   const starts = row.starts_at ?? row.startsAt;
   return {
     startsAt: starts instanceof Date ? starts : new Date(String(starts || '')),
+    endsAt: row.ends_at == null ? null : new Date(row.ends_at as string | Date),
     cancelCutoffMin: row.cancel_cutoff_min == null && row.cancelCutoffMin == null
       ? null
       : Number(row.cancel_cutoff_min ?? row.cancelCutoffMin),

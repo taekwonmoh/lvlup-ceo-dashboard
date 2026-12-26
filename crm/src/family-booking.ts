@@ -42,6 +42,7 @@ import { lockEventForSignup } from './event-seats.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess } from './schedule-booking.ts';
+import { MARKED_ABSENT } from './booking-again.ts';
 import {
   assertFamilyHomeSchoolClass,
   assertMemberCanRegisterEvent,
@@ -248,11 +249,12 @@ type SessionRow = {
   waitlist_capacity: number;
   status: string;
   starts_at?: string;
+  ends_at?: string;
 };
 
 async function loadSession(db: Sql, sessionId: string): Promise<SessionRow> {
   const found = await db.query(
-    `select id, location_id, capacity, waitlist_capacity, status, starts_at from class_sessions where id = $1`,
+    `select id, location_id, capacity, waitlist_capacity, status, starts_at, ends_at from class_sessions where id = $1`,
     [sessionId],
   );
   if (!found.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
@@ -276,11 +278,13 @@ async function previewClassSeats(
   const school = String(session.location_id);
   const ids = members.map(m => m.id);
   const held = await db.query(
-    `select member_id from bookings
-     where session_id = $1 and member_id = any($2::uuid[]) and status in ('booked', 'waitlist')`,
+    `select member_id, status from bookings
+     where session_id = $1 and member_id = any($2::uuid[]) and status in ('booked', 'waitlist', 'no_show')`,
     [session.id, ids],
   );
-  const alreadyIds = new Set((held.rows as Array<{ member_id: string }>).map(r => String(r.member_id)));
+  const heldRows = held.rows as Array<{ member_id: string; status: string }>;
+  const alreadyIds = new Set(heldRows.filter(r => r.status !== 'no_show').map(r => String(r.member_id)));
+  const absentIds = new Set(heldRows.filter(r => r.status === 'no_show').map(r => String(r.member_id)));
 
   const bookedRow = await db.query(
     `select count(*)::int as n from bookings where session_id = $1 and status = 'booked'`,
@@ -301,6 +305,10 @@ async function previewClassSeats(
     const name = memberName(member);
     if (alreadyIds.has(member.id)) {
       outcomes.push({ memberId: member.id, memberName: name, result: 'already', bookingId: null, message: `${name} is already on this class.`, charged: false });
+      continue;
+    }
+    if (absentIds.has(member.id)) {
+      outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: MARKED_ABSENT, charged: false });
       continue;
     }
     if (session.status !== 'scheduled') {
@@ -365,7 +373,7 @@ function classOutcomeFromError(member: FamilyMember, err: unknown): ClassMemberO
     if (err.code === 'past_due' || err.code === 'no_payment_method' || err.code === 'override_reason_required') {
       return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: err.message, charged: false };
     }
-    if (err.code === 'booking_too_far' || err.code === 'booking_cutoff' || err.code === 'booking_closed' || err.code === 'membership_frozen') {
+    if (err.code === 'booking_too_far' || err.code === 'booking_cutoff' || err.code === 'booking_closed' || err.code === 'class_over' || err.code === 'marked_absent') {
       return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: err.message, charged: false };
     }
     return { memberId: member.id, memberName: name, result: 'failed', bookingId: null, message: err.message, charged: false };
@@ -840,7 +848,9 @@ export async function listFamilyReservations(
     `select b.id, b.session_id, b.member_id, b.status, b.source,
             s.title, s.starts_at, s.ends_at, s.location_id,
             b.cancelled_with_class is not null as class_canceled, s.cancel_reason,
-            m.first_name, m.last_name
+            m.first_name, m.last_name, b.auto_checkin_note is not null as refused,
+            (exists (select 1 from checkins c where c.member_id = b.member_id and c.class_session_id = b.session_id)
+              or exists (select 1 from attendance a where a.member_id = b.member_id and a.session_id = b.session_id and a.status in ('present', 'late'))) as checked_in
        from bookings b
        join class_sessions s on s.id = b.session_id
        join members m on m.id = b.member_id
@@ -890,6 +900,9 @@ export async function listFamilyReservations(
       status,
       waitlisted: status === 'waitlist',
       confirmed: status === 'booked',
+      checkedIn: row.checked_in === true && status === 'booked',
+      // Class started and the school could not check the student in. Staff see why.
+      notCheckedIn: row.refused === true && row.checked_in !== true && status === 'booked',
       source: row.source == null ? null : String(row.source),
       classCanceled: row.class_canceled === true,
       cancelReason: row.class_canceled === true ? String(row.cancel_reason || '') : '',
@@ -1101,6 +1114,7 @@ export async function getFamilySessionRoster(
               )
               or (
                 b.status in ('booked', 'checked_in')
+                and b.auto_checkin_note is null
                 and exists (
                   select 1 from class_sessions s
                    where s.id = b.session_id

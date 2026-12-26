@@ -2,6 +2,8 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Actor } from '../src/auth.ts';
+import { willNotCheckIn } from '../src/auto-checkin-ahead.ts';
+import { runAutoCheckins } from '../src/auto-checkin.ts';
 import { bookClassSeat } from '../src/booking-capacity.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { recordCheckin } from '../src/door-checkin.ts';
@@ -127,6 +129,20 @@ test('a student in both programs, on an LVLUP hold now, books and checks in at G
   assert.deepEqual([await checkin('goninjaW'), await seat('goninjaW')], [201, 201]);
   const [door, booked] = [await checkin('waunakee'), await seat('waunakee')];
   assert.ok(door !== 201 && booked !== 201, `${door} ${booked}`);
+});
+
+test('the automatic check-in follows the same rule: in at Go Ninja, left out at LVLUP, and the list says so', async () => {
+  const { kid } = await both();
+  assert.equal((await ask(await login(kid), 'POST', '/v1/me/holds', { memberId: kid.member, startOn: day(20), length: 'month' })).status, 201);
+  // Booked again by staff during the hold.
+  for (const school of ['waunakee', 'goninjaW']) await book(kid, school, day(5));
+  await world.pool.query(`update holds set start_on = $1::date, end_on = $2::date`, [day(-1), day(20)]);
+  await world.pool.query(`update locations set auto_checkin_on = true, auto_checkin_from = $1::date where id in ('waunakee', 'goninjaW')`, [today]);
+  const list = (await willNotCheckIn(world.pool as any, { role: 'admin', platformRole: 'owner', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, exp: 9e9 } as unknown as Actor, new URLSearchParams(), {})).body.students;
+  assert.deepEqual(list.map(row => [row.locationId, row.reason, row.lastDay]), [['waunakee', 'membership_frozen', day(20)]]);
+  await runAutoCheckins(world.pool as any, { CHECKIN_ENABLED: '1' }, new Date(day(5) + 'T23:30:00Z'));
+  assert.deepEqual((await world.rows(`select location_id, source from checkins`)).map(row => [row.location_id, row.source]), [['goninjaW', 'system']]);
+  await world.pool.query(`update locations set auto_checkin_on = false, auto_checkin_from = null`);
 });
 
 test('staff can still put a Go Ninja membership on hold, and cancel one', async () => {

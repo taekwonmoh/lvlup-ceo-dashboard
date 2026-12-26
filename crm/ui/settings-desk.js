@@ -8,7 +8,7 @@
     ['staff', 'Staff access'], ['connections', 'Connections'], ['history', 'History'],
   ];
 
-  /* kind: switch, whole, decimal (scale), span (minutes), text, limit (whole or no limit) */
+  /* kind: switch, whole, decimal (scale), span (minutes), text, limit (whole or no limit), date */
   var FIELDS = {
     info: [
       { key: 'name', label: 'School name', kind: 'text', help: 'Used where an automation says the school’s name. Receipts and the website keep their own.' },
@@ -25,6 +25,9 @@
       { head: 'Who can book' },
       { key: 'requireCardOnFile', label: 'A saved card or bank account is needed to book', kind: 'switch', help: 'Starts to apply when the CRM bills tuition at this school. Until then nobody needs one.' },
       { key: 'blockWhenOverdue', label: 'Stop bookings when a payment is overdue', kind: 'switch', help: 'Staff can still book them with a reason.' },
+      { head: 'Automatic check-in' },
+      { key: 'autoCheckin', label: 'Check students in when class starts', kind: 'switch', help: 'Everyone with a reservation is checked in by the system. Staff can still mark “Did not come” until the end of the next day. Private lessons, belt tests, and free first classes stay with staff.', ninjaHelp: 'Everyone with a reservation is checked in by the system. Staff can still mark “Did not come” until the end of the next day. Private lessons and free first classes stay with staff.' },
+      { key: 'autoCheckinFrom', label: 'First day', kind: 'date', when: 'autoCheckin', help: 'Classes before this day are left as they are.' },
       { head: 'Privacy' },
       { key: 'familiesSeeWhoBooked', label: 'Families can see who else is booked', kind: 'switch', help: 'For classes and events. When off, they see their own family and how many spots are left.' },
     ],
@@ -156,6 +159,7 @@
       if (!text && !field.blank) return { error: field.label + ' cannot be blank.' };
       return { value: text || null };
     }
+    if (field.kind === 'date') return { value: raw || null };
     var typed = String(field.kind === 'span' ? raw.n : raw).trim();
     if (field.kind === 'limit' && !typed) return { value: null };
     if (field.unit === '$') {
@@ -197,7 +201,8 @@
     var value = current(field, values, draft);
     var off = opts.locked && opts.locked.indexOf(field.key) >= 0 ? ' disabled' : '';
     var data = ' data-act="' + (opts.act || 'set-field') + '" data-form="' + opts.form + '" data-key="' + field.key + '"' + off;
-    var help = (field.help ? '<span class="set-help">' + esc(field.help) + '</span>' : '') +
+    var says = field.ninjaHelp && String(ctx.scope).indexOf('goninja') === 0 ? field.ninjaHelp : field.help;
+    var help = (says ? '<span class="set-help">' + esc(says) + '</span>' : '') +
       (opts.notes && opts.notes[field.key] ? '<span class="set-note">' + esc(opts.notes[field.key]) + '</span>' : '');
     if (field.kind === 'switch') {
       return '<label class="set-switch" for="' + id + '"><span>' + esc(field.label) + help + '</span>' +
@@ -209,6 +214,8 @@
         '<select aria-label="Minutes, hours, or days"' + data + ' data-part="unit">' + SPANS.map(function (row) {
           return '<option value="' + row[0] + '"' + (row[0] === value.unit ? ' selected' : '') + '>' + row[1] + '</option>';
         }).join('') + '</select></span>';
+    } else if (field.kind === 'date') {
+      box = '<span class="set-box date"><input type="date" id="' + id + '" value="' + esc(value) + '"' + data + '></span>';
     } else {
       var narrow = field.kind !== 'text';
       box = '<span class="set-box' + (narrow ? ' narrow' : '') + '">' + (field.unit === '$' ? '<i>$</i>' : '') +
@@ -271,6 +278,8 @@
     var intro = '';
     var after = '';
     if (page === 'booking') {
+      if (section.ownerOnly && section.ownerOnly.length) intro = '<p class="set-help">Only an owner can change automatic check-in.</p>';
+      else if (section.checkinWorks === false) intro = '<p class="set-help">Check-in is turned off in the CRM right now, so automatic check-in will not run yet.</p>';
       after = '<p class="set-help">Class size and waitlist are set on each class. <a href="#schedule">Open the schedule</a></p>';
     } else if (page === 'payments') {
       intro = paymentStatus(status);
@@ -379,6 +388,7 @@
     if (Array.isArray(value)) return value.join(', ') || 'none';
     if (!field) return String(value);
     var out = shown(field, value);
+    if (field.kind === 'date') return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(value + 'T12:00:00Z'));
     if (field.kind === 'span') return out.n + ' ' + SPANS.filter(function (row) { return row[0] === out.unit; })[0][1].slice(0, out.n === '1' ? -1 : undefined);
     return (field.unit === '$' ? '$' : '') + out + (field.unit === '%' ? '%' : '');
   }

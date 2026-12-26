@@ -5,9 +5,10 @@
 .ci-acts { display: inline-flex; gap: 12px; }
 .ci-in { color: var(--green); font-weight: 600; white-space: nowrap; }
 .ci-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 48px; padding: 6px 0; border-bottom: 1px solid var(--line); }
-.ci-row > .chip { flex: none; min-height: 44px; }
+.ci-row > .chip, .ci-acts > .chip { flex: none; min-height: 44px; }
 .ci-who { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .ci-who .meta { display: block; }
+.ci-who .ci-in { color: var(--green); white-space: normal; }
 
 .profile-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 16px 0 12px; }
 .profile-bar > .big { width: 100%; min-width: 0; margin: 0; }

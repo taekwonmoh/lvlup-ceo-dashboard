@@ -54,17 +54,17 @@ test('Billing and Transactions do not say charges are off while they are on', as
   assert.match(off.html(), /Card charges are turned off right now/);
 });
 
-test('a party list that did not load says so, and Try again asks once more', async () => {
+test('a party board that did not load says so, and Try again asks once more', async () => {
   let answer: Reply = { status: 500, body: { error: { code: 'internal_error', message: 'x' } } };
-  const desk = boot('#today', { '/v1/parties/bookings': () => answer });
+  const desk = boot('#today', { '/v1/staff/me': ok({ ...OWNER, allSchools: true }), '/v1/parties/board': () => answer });
   await desk.settle();
   desk.click('party-list');
   await desk.settle();
-  assert.match(desk.html(), /The party list did not load\./);
-  assert.doesNotMatch(desk.html(), /No parties booked yet/);
-  answer = ok({ bookings: [{ childName: 'Riley', school: 'Go Ninja Waunakee', packageName: '', when: 'Jan 9 · 1:00 PM', guestCount: 12, status: 'booked' }] });
-  desk.click('retry-parties');
+  assert.match(desk.html(), /The party board did not load\./);
+  assert.doesNotMatch(desk.html(), /No part(y|ies)/);
+  answer = ok({ locationId: 'goninjaW', school: 'Waunakee', bookingOn: false, today: '2027-01-02', may: {}, times: [], attention: { needsCheck: [{ id: 'p1', childName: 'Riley', date: '2027-01-09', time: '13:00', reason: '' }] } });
+  desk.click('pd-retry');
   await desk.settle();
-  assert.match(desk.html(), /Riley/);
+  assert.match(desk.html(), /Check this party: Riley/);
   assert.doesNotMatch(desk.html(), /did not load/);
 });

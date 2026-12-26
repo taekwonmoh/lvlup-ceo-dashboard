@@ -70,7 +70,8 @@ test('ON + no applicable rule: allowed (not_applicable)', async () => {
 
 test('door check-in wires the gate and blocks on an unsigned waiver', () => {
   const js = readFileSync(join(root, '../src/door-checkin.ts'), 'utf8');
-  assert.match(js, /waiverGate\(pool, env, member\.id\)/);
+  assert.match(js, /waiverGate\(pool, env, visit\.memberId\)/);
+  assert.match(js, /visitRefusal\(pool, env, \{ memberId: member\.id/);
   assert.match(js, /gate\.enforced && !gate\.allow/);
   assert.match(js, /waiver_required/);
 });

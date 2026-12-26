@@ -27,7 +27,7 @@
  * check-in capture it reads: with the flag off the promotion is inert and does
  * no database work. No live flag is flipped and nothing is deployed here.
  */
-import { assertUuid, type SqlPool } from './query.ts';
+import { assertUuid, type Sql, type SqlPool } from './query.ts';
 
 export type FirstCheckinAnchorEnv = { CHECKIN_ENABLED?: string };
 
@@ -166,4 +166,31 @@ export async function promoteFirstCheckinAnchorBatch(
   const limit = Number.isInteger(opts.limit) && (opts.limit as number) > 0 ? (opts.limit as number) : 500;
   const res = await pool.query(PROMOTE_BATCH_SQL, [locationId, limit]);
   return { promoted: res.rowCount ?? 0 };
+}
+
+/**
+ * A visit on `day` was taken back. If that visit had started a membership's billing, the start
+ * moves to the next real visit, or goes blank when there is none. Nothing moves when someone on
+ * the membership was still in that day, or once anything has been billed on the membership.
+ * Call it after the visit is gone, in the same transaction.
+ */
+export async function moveAnchorOffVisit(client: Sql, memberId: string, day: string): Promise<void> {
+  await client.query(
+    `with mine as (
+       select ms.id, ms.started_on from memberships ms join membership_members mm on mm.membership_id = ms.id
+        where mm.member_id = $1 and ms.first_checkin_at = ($2::date::timestamp at time zone 'America/Chicago')
+          and not exists (select 1 from recurring_billing_items i where i.membership_id = ms.id)
+     ), visits as (
+       select mine.id, v.on_day from mine join membership_members mm on mm.membership_id = mine.id
+         join (select member_id, checkin_on as on_day from checkins
+               union all select member_id, first_checkin_on from imported_first_checkins
+               union all select member_id, attended_on from attendance where status in ('present', 'late')) v on v.member_id = mm.member_id
+        where v.on_day >= mine.started_on
+     )
+     update memberships ms
+        set first_checkin_at = ((select min(on_day) from visits where visits.id = ms.id)::timestamp at time zone 'America/Chicago')
+       from mine
+      where ms.id = mine.id and not exists (select 1 from visits where visits.id = ms.id and visits.on_day = $2::date)`,
+    [memberId, day],
+  );
 }

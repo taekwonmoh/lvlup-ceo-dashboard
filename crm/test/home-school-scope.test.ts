@@ -105,11 +105,13 @@ function makeMock() {
       const schools = access.get(String(params[0])) || new Set<string>();
       return { rows: [{ ok: schools.has(String(params[1])) }], rowCount: 1 };
     }
-    if (q.includes('select member_id from bookings') && q.includes('member_id = any')) {
+    if (q.includes('select member_id, status from bookings') && q.includes('member_id = any')) {
       const ids = (params[1] as string[]) || [];
       const rows = bookings.filter(b => b.session_id === String(params[0]) && ids.includes(b.member_id)).map(b => ({ member_id: b.member_id }));
       return { rows, rowCount: rows.length };
     }
+    // Staff marked nobody here "Did not come".
+    if (q.includes("status = 'no_show' limit 1")) return { rows: [], rowCount: 0 };
     if (q.includes('from bookings where session_id') && q.includes('and member_id =')) {
       const held = bookings.find(b => b.session_id === String(params[0]) && b.member_id === String(params[1]));
       return held ? { rows: [{ id: held.id, status: held.status }], rowCount: 1 } : empty;

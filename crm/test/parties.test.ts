@@ -267,7 +267,7 @@ test('party host and guest waivers come from the shared signer', () => {
   assert.throws(() => acceptPartyWaiver({ audience: 'guest', brand: 'lvlup', locationId: 'waunakee' }, { signerName: 'Alex Sample', accepted: false }), (err: { code?: string }) => err.code === 'waiver_required');
 });
 
-test('public and staff routes stay dry-run without a database', async () => {
+test('public routes stay dry-run without a database, and the old staff ones ask for a new page', async () => {
   const page = await call('/v1/public/parties/averysample');
   assert.equal(page.status, 200);
   assert.equal(page.json.party.headline, "Celebrate Avery's Birthday at Go Ninja!");
@@ -323,26 +323,10 @@ test('public and staff routes stay dry-run without a database', async () => {
   assert.equal(expired.status, 410);
   assert.equal(expired.json.error.code, 'host_link_expired');
 
-  const token = staffToken();
-  const list = await call('/v1/parties/rsvp', { token });
-  assert.equal(list.status, 200);
-  assert.equal(list.json.persisted, false);
-  assert.equal(list.json.today.some((row: { slug: string }) => row.slug === 'parkersample'), true);
-  assert.equal(list.json.upcoming.some((row: { slug: string }) => row.slug === 'averysample'), true);
-  assert.equal(list.json.recent.some((row: { slug: string }) => row.slug === 'cameronsample'), true);
-  assert.equal(list.json.today.concat(list.json.upcoming, list.json.recent).some((row: { slug: string }) => row.slug === 'drewsample'), false);
-
-  const detail = await call('/v1/parties/rsvp/party-avery', { token });
-  assert.equal(detail.json.party.guests.some((row: { parentEmail: string }) => row.parentEmail === 'casey.sample@example.test'), true);
-  const leads = await call('/v1/parties/rsvp/party-avery/leads', { method: 'POST', token, body: {} });
-  assert.equal(leads.json.sent, false);
-  assert.equal(leads.json.delivery, 'not_sent');
-
-  const guest = await call('/v1/parties/rsvp', { token: signToken({
-    role: 'guardian', email: 'jordan.sample@example.test', locationIds: [], familyIds: ['fam'], memberId: null, canFinance: false,
-  }, SECRET) });
-  assert.equal(guest.status, 403);
-
+  for (const [method, path] of [['GET', '/v1/parties/rsvp'], ['GET', '/v1/parties/rsvp/party-avery'], ['POST', '/v1/parties/rsvp/party-avery/leads']]) {
+    const old = await call(path, { method, token: staffToken() });
+    assert.deepEqual([old.status, old.json.error.message], [410, 'Refresh the page to use the new party screen.']);
+  }
   const health = await call('/v1/health');
   assert.equal(health.json.partyRsvpFlag, '0');
   assert.equal(health.json.charges, false);

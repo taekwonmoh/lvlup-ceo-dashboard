@@ -44,6 +44,12 @@
     "traces": { "enabled": true }
   },
 
+  // Two timers, told apart in src/timers.ts: the daily jobs (billing is one of them) at 12:00 UTC,
+  // and the automatic check-in every 5 minutes.
+  "triggers": {
+    "crons": ["0 12 * * *", "*/5 * * * *"]
+  },
+
   // A NEW Hyperdrive config for the production database. Replace the placeholder.
   // Do not put the sandbox id d711e181a6bb4f869ca9ac79f69382f7 here.
   // The database password stays inside that new Hyperdrive config.

@@ -34,6 +34,7 @@ import { saveTuitionCharged } from './charges-to-check.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { settleEventOrder } from './event-orders.ts';
+import { settlePartyOrder } from './party-orders.ts';
 import { DENIED_REFUND, finishRefund, loadPaidPayment, saveOutsideMoneyBack, takeFoundRefund, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
@@ -267,15 +268,19 @@ async function settleCharge(client: Sql, event: ParsedWebhookEvent): Promise<boo
   if (!approved || !invoiceNumber || amountCents == null) return false;
   const rows = (await client.query(
     `select ${CLAIM_COLUMNS} from billing_gateway_claims c
-      where c.kind = 'charge' and (c.status = 'pending' or c.staff_reason = 'unconfirmed') and c.invoice_number = $1 and c.amount_cents = $2`,
+      where c.kind = 'charge' and c.invoice_number = $1 and c.amount_cents = $2
+        -- A party payment has a number of its own for each try. So one that was saved as not charged, by a
+        -- person or by an answer, and is approved after all, is that payment and still needs its party.
+        and (c.status = 'pending' or c.staff_reason = 'unconfirmed' or (c.status = 'declined' and c.idempotency_key like 'party:%'))`,
     [invoiceNumber, amountCents])).rows;
   if (rows.length !== 1) return false;
   if (!(await recordGatewayPayment(client, { ...paymentFromClaim(rows[0]), transactionId: event.transId })).recorded) throw new Error('charge notice was not saved');
   await client.query(
     `update billing_gateway_claims set status = 'approved', gateway_trans_id = $2, needs_staff = false, staff_reason = null, updated_at = now()
       where idempotency_key = $1`, [rows[0].idempotency_key, event.transId]);
-  // Paid for an event: they go on the roster in the same transaction.
+  // Paid for an event or a party: they go on the roster, or the party is booked, in the same transaction.
   await settleEventOrder(client, String(rows[0].idempotency_key), { charged: true, transactionId: event.transId });
+  await settlePartyOrder(client, String(rows[0].idempotency_key), { charged: true, transactionId: event.transId });
   return true;
 }
 

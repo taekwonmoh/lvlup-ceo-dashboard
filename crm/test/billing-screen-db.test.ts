@@ -44,7 +44,7 @@ const names = (lines: any[]) => lines.map(line => line.memberNames).sort();
 const saved = async () => w.one(`select enabled, dry_run, retry_days from recurring_billing_config`);
 
 test('the next run is the time the morning job is set to', () => {
-  const cron = readFileSync(new URL('../worker/wrangler.jsonc', import.meta.url), 'utf8').match(/"crons": \["([^"]+)"\]/)![1];
+  const cron = readFileSync(new URL('../worker/wrangler.jsonc', import.meta.url), 'utf8').match(/"crons": \["([^"]+)"/)![1];
   assert.equal(cron, `0 ${RUN_HOUR_UTC} * * *`);
   assert.deepEqual(nextRun(new Date('2027-01-04T11:59:00Z')), { on: '2027-01-04', at: '2027-01-04T12:00:00.000Z' });
   assert.equal(nextRun(new Date('2027-01-04T12:00:00Z')).on, '2027-01-05');

@@ -16,10 +16,12 @@
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { toE164 } from './automation-run.ts';
 import { isLocationId } from './automations.ts';
+import { BOOKED_AGAIN } from './booking-again.ts';
 import { chicagoToday, chicagoWhen } from './dates.ts';
 import { isValidEmail } from './email-send.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { CrmError } from './errors.ts';
+import { moveAnchorOffVisit } from './first-checkin-anchor.ts';
 import { memberNoticeContact, noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { returnSessionCredits } from './schedule-booking.ts';
@@ -80,9 +82,10 @@ async function note(db: Sql, actor: Actor, action: string, sessionId: string, lo
   );
 }
 
+/** By a person. An automatic check-in only says the class time came, not that anyone was there. */
 async function someoneCheckedIn(db: Sql, sessionId: string): Promise<boolean> {
   const found = await db.query(
-    `select 1 where exists (select 1 from checkins where class_session_id = $1)
+    `select 1 where exists (select 1 from checkins where class_session_id = $1 and source <> 'system')
                  or exists (select 1 from attendance where session_id = $1 and status = 'present')`,
     [sessionId],
   );
@@ -97,6 +100,21 @@ export async function waitingFor(db: Sql, sessionIds: string[]): Promise<number>
     [sessionIds],
   );
   return Number(found.rows[0].n);
+}
+
+/**
+ * The class was canceled, or moved to a time that has not come yet, so nobody was there. When its time comes the
+ * system may check them in. What staff said about a student stays: "Did not come", and a seat booked again after it.
+ */
+async function takeBackAutoCheckins(db: Sql, sessionId: string): Promise<void> {
+  const gone = await db.query(
+    `delete from checkins where class_session_id = $1 and source = 'system' returning member_id, checkin_on::text as on_day`, [sessionId],
+  );
+  for (const row of gone.rows) await moveAnchorOffVisit(db, String(row.member_id), String(row.on_day));
+  await db.query(
+    `update bookings set auto_checkin_at = null, auto_checkin_note = null
+      where session_id = $1 and status in ('booked', 'waitlist', 'cancelled')
+       and auto_checkin_at is not null and auto_checkin_note is distinct from $2`, [sessionId, BOOKED_AGAIN]);
 }
 
 /** Cancels a locked class and frees its seats. Returns how many people were booked. */
@@ -114,6 +132,7 @@ export async function cancelLockedSession(db: Sql, actor: Actor, sessionId: stri
     [sessionId],
   );
   await returnSessionCredits(db, freed.rows.map(row => String(row.id)));
+  await takeBackAutoCheckins(db, sessionId);
   await note(db, actor, 'class_canceled', sessionId, locationId);
   return freed.rowCount || 0;
 }
@@ -218,18 +237,26 @@ async function editSession(pool: SqlPool, actor: Actor | null, id: string, body:
         where id = $1 returning starts_at`,
       [id, title, capacity, substitute, detached, session.on_day, startLocal, minutes, capacity !== Number(session.capacity)],
     );
+    // Only a class that already started has system check-ins.
+    if (moves && new Date(saved.rows[0].starts_at) > new Date()) await takeBackAutoCheckins(db, id);
+    else if (moves) await db.query(`update checkins set checked_in_at = $2 where class_session_id = $1 and source = 'system'`, [id, saved.rows[0].starts_at]);
     await note(db, actor!, 'class_day_changed', id, String(session.location_id));
     return { status: 200, body: { persisted: true, id, startsAt: new Date(saved.rows[0].starts_at).toISOString(), substitute: substitute || '', oldTime: moves ? await waitingFor(db, [id]) : 0 } };
   });
 }
+
+/**
+ * One closing or opening at a time per school, so two clicks cannot save two closures. A check-in being saved
+ * reads the school's row, and "for update" would make it wait here while this waits for its class.
+ */
+const LOCK_SCHOOL = `select id from locations where id = $1 for no key update`;
 
 async function closeDay(pool: SqlPool, actor: Actor | null, body: Row) {
   const { locationId, on } = closureTarget(actor, body);
   const reason = cleanReason(body.reason);
   if (on < chicagoToday()) throw new CrmError(400, 'past_day', 'That day has already passed.');
   return withTx(pool, async db => {
-    // One closing at a time per school, so two clicks cannot save two closures.
-    await db.query(`select id from locations where id = $1 for update`, [locationId]);
+    await db.query(LOCK_SCHOOL, [locationId]);
     const closureId = String(((await db.query(
       `select id from class_closures where location_id = $1 and closed_on = $2::date and template_id is null limit 1`, [locationId, on],
     )).rows[0] || (await db.query(
@@ -259,7 +286,7 @@ async function closeDay(pool: SqlPool, actor: Actor | null, body: Row) {
 async function openDay(pool: SqlPool, actor: Actor | null, body: Row) {
   const { locationId, on } = closureTarget(actor, body);
   return withTx(pool, async db => {
-    await db.query(`select id from locations where id = $1 for update`, [locationId]);
+    await db.query(LOCK_SCHOOL, [locationId]);
     const closures = await db.query(
       `select id from class_closures where location_id = $1 and closed_on = $2::date and template_id is null`, [locationId, on],
     );

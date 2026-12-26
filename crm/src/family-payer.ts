@@ -33,7 +33,8 @@ export async function loadPayer(db: Queryable, familyId: string | null): Promise
  */
 export async function buyerEmail(db: Queryable, paid: { paymentRef: string; familyId: string | null; memberId: string | null }): Promise<string | null> {
   const online = (await db.query(
-    `select o.buyer_email from manual_payments p join event_orders o on o.claim_key = p.claim_key
+    `select coalesce(o.buyer_email, party.buyer_email) as buyer_email from manual_payments p
+       left join event_orders o on o.claim_key = p.claim_key left join party_orders party on party.claim_key = p.claim_key
       where p.payment_ref = $1 and p.entry_type = 'payment' limit 1`, [paid.paymentRef])).rows[0];
   if (online?.buyer_email) return real(online.buyer_email);
   const payer = (await loadPayer(db, paid.familyId)).email;

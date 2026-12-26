@@ -140,7 +140,7 @@ before(async () => {
   );
   await pool.query(
     `insert into class_sessions (id, location_id, title, starts_at, ends_at, capacity, waitlist_capacity, status)
-     values ($1, 'waunakee', 'Sample class', '2026-12-12T18:00:00Z', '2026-12-12T19:00:00Z', 4, 2, 'scheduled')`,
+     values ($1, 'waunakee', 'Sample class', now() + interval '1 day', now() + interval '25 hours', 4, 2, 'scheduled')`,
     [SESSION],
   );
   await pool.query(

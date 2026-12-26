@@ -362,6 +362,11 @@ export function attendanceCsv(report: AttendanceReport): string {
   return toCsv(cols, rows);
 }
 
+/** A tap at the door and the check-in for that day's class are one visit. The class one is counted. */
+const NOT_THE_SAME_VISIT = `and (c.class_session_id is not null or not exists (
+          select 1 from checkins k where k.member_id = c.member_id and k.location_id = c.location_id
+             and k.checkin_on = c.checkin_on and k.class_session_id is not null))`;
+
 /** READ-ONLY attendance analytics from live door check-ins over [from, to]. */
 export async function attendanceAnalytics(pool: SqlPool, input: { actor: Actor; from: string; to: string; brand?: unknown; locationId?: unknown }): Promise<AttendanceReport> {
   assertSwitch(input.actor, 'reports');
@@ -379,7 +384,8 @@ export async function attendanceAnalytics(pool: SqlPool, input: { actor: Actor; 
        left join members m on m.id = c.member_id
       where c.location_id = any($1::text[])
         and c.checkin_on >= $2::date
-        and c.checkin_on <= $3::date`,
+        and c.checkin_on <= $3::date
+        ${NOT_THE_SAME_VISIT}`,
     [scope.locations, from, to],
   );
   const rows: CheckinRow[] = res.rows.map(r => ({
@@ -515,6 +521,7 @@ export async function retentionReport(pool: SqlPool, input: { actor: Actor; from
       where c.location_id = any($1::text[])
         and c.checkin_on >= $2::date
         and c.checkin_on <= $3::date
+        ${NOT_THE_SAME_VISIT}
       group by c.member_id, c.location_id, name`,
     [scope.locations, from, to, recentStart],
   );

@@ -308,10 +308,10 @@ test('billing preview, sold-by, credits, fees, and categories stay dry-run', asy
   assert.equal(csv.text.toLowerCase().includes('gymdesk'), false);
 
   await pool.query(`update plans set sessions_per_period = 1, rollover_cap = 0 where id = $1`, [home.planId]);
-  const creditSession = await sessionAt('waunakee', '2026-12-02T20:00:00Z', 4);
+  const creditSession = await sessionAt('waunakee', new Date(Date.now() + 10 * 60 * 1000).toISOString(), 4);
   const first = await api('POST', '/v1/bookings', admin, { sessionId: creditSession, memberIds: [home.memberId] });
   assert.equal(first.status, 201, JSON.stringify(first.json));
-  const secondSession = await sessionAt('waunakee', '2026-12-03T20:00:00Z', 4);
+  const secondSession = await sessionAt('waunakee', new Date(Date.now() + 11 * 60 * 1000).toISOString(), 4);
   const second = await api('POST', '/v1/bookings', admin, { sessionId: secondSession, memberIds: [home.memberId] });
   assert.equal(second.status, 409);
   assert.equal(second.json.error.code, 'session_credits');
@@ -324,7 +324,7 @@ test('billing preview, sold-by, credits, fees, and categories stay dry-run', asy
      ) values ('verona', $1, $2, $3, 'card', 12, 2030, false, 'sandbox', 'confirmed')`,
     [home.familyId, String(profileSeq), String(profileSeq + 100000)],
   );
-  const away = await sessionAt('verona', '2026-12-04T20:00:00Z', 4);
+  const away = await sessionAt('verona', new Date(Date.now() + 12 * 60 * 1000).toISOString(), 4);
   const blocked = await api('POST', '/v1/bookings', admin, { sessionId: away, memberIds: [home.memberId] });
   assert.equal(blocked.status, 403);
   assert.equal(blocked.json.error.code, 'no_location_access');
