@@ -62,6 +62,8 @@ const SAVED: Record<Side, string> = { both: '', none: '', lvlup: JSON.stringify(
 async function open(side: Side, width: number, height: number) {
   S = ninja(side === 'none' ? { sides: null } : {});
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  // A phone or a small tablet draws its scrollbar over the page. A Linux computer gives it its own 15px strip, which no phone has.
+  await send('Emulation.setScrollbarsHidden', { hidden: width < 768 });
   await send('Page.navigate', { url: 'about:blank' });
   await until("location.href === 'about:blank'");
   // The side this browser was on last, set before the page reads it.
