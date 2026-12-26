@@ -95,3 +95,8 @@ body[data-brand="goninja"] .event-body .text { color: #d80000; }
 .ep-events legend { padding: 0; font-weight: 700; }
 .event-body .ep-events label.check { min-height: 44px; margin: 0; }
 .event-body .check .meta { display: inline; }
+.ep-lines small { display: block; color: var(--muted); font-size: 13px; }
+.event-body .ep-sofar { position: sticky; bottom: 0; z-index: 1; display: flex; justify-content: space-between; gap: 12px; margin: 0 -18px; padding: 12px 18px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid #d5deea; background: var(--surface); font-weight: 700; }
+.event-body .ep-sofar:empty { display: none; }
+html:has(.ep-sofar) { scroll-padding-bottom: 72px; }
+@media print { .event-body .ep-sofar { display: none; } }

@@ -205,15 +205,16 @@ const VIEW = {
   who: 'visiting', suggested: 'traditional', extraCents: 2000, extraPackageCents: 4000,
   events: [{ key: 'forms', name: 'Traditional <b>Forms' }, { key: 'combat', name: 'Combat Weapons' }, { key: 'xtreme', name: 'Not for them' }],
   groups: [{ key: 'traditional', name: 'Traditional', included: ['forms'], extras: ['combat'], oneCents: 6000, packageCents: 12000 }],
+  fee: { name: 'Processing fee', cents: 500, when: 'extras', per: 'sign_up', keep: true },
   package: { name: '2-Invitational Package', jersey: true, sizes: ['Youth S', 'Adult M'], otherDate: { name: 'Spring Invitational', startsOn: '2027-04-10' } },
 };
 test('a visiting competitor picks a belt and events, sees each line from the server, and sends the choice, never a price', async () => {
   const asked: any[] = [];
   const lines = [{ label: 'Traditional, 2-Invitational Package (free jersey)', cents: 12000 }, { label: 'Extra event: Combat Weapons, both dates', cents: 4000 }, { label: 'Processing fee (not refundable)', cents: 500 }];
-  const entry = { lines, totalCents: 16500, eventNames: ['Traditional Forms', 'Combat Weapons'] };
+  const entry = { lines, totalCents: 16500, eventNames: ['Traditional Forms', 'Combat Weapons'], jerseySize: 'Adult M' };
   const people = [{ name: 'Casey Sample', amountCents: 16500, entry }];
   const quote = { subtotalCents: 16500, discountCents: 0, feeCents: 495, totalCents: 16995, tierName: null, promoError: null, people };
-  const p = page(() => ({ status: 200, body: { status: 'paid', charged: true, receipt: { ...PAID.receipt, ...quote, eventName: 'Fall Invitational', secondDate: { name: 'Spring Invitational' } } } }), {}, {
+  const p = page(() => ({ status: 200, body: { status: 'paid', charged: true, receipt: { ...PAID.receipt, ...quote, eventName: 'Fall Invitational', secondDate: { name: 'Spring Invitational', startsOn: '2027-04-10' } } } }), {}, {
     tournament: { open: true, visitors: true, belts: BELTS },
     price: (path, body) => { if (path !== '/pay-quote') return { status: 200, body: { ready: true, environment: 'live', clientKey: 'k', apiLoginId: 'l' } }; asked.push(body); return { status: 200, body: { quote: body.entry ? quote : null, full: false, tournament: body.rank ? VIEW : null } }; },
   });
@@ -226,6 +227,7 @@ test('a visiting competitor picks a belt and events, sees each line from the ser
   await p.change('ep-rank', 'red');
   assert.match(p.nodes['ep-picks'].innerHTML, /Traditional &lt;b&gt;Forms.*In the price.*Combat Weapons.*\+\$20\.00/s);
   assert.doesNotMatch(p.nodes['ep-picks'].innerHTML, /Not for them/, 'only what the group may do');
+  assert.match(p.nodes['ep-picks'].innerHTML, /Any extra event also adds one \$5\.00 processing fee\. It is not refundable\./);
   await p.change('', true, 'forms');
   await p.change('', true, 'combat');
   await p.change('ep-package', true);
@@ -235,6 +237,7 @@ test('a visiting competitor picks a belt and events, sees each line from the ser
   await p.change('ep-size', 'Adult M');
   assert.deepEqual(asked.at(-1), { tierId: null, promoCode: null, rank: 'red', entry: { group: 'traditional', events: ['forms', 'combat'], package: true, jerseySize: 'Adult M' } });
   assert.match(p.nodes['ep-price'].innerHTML, /both dates<\/dt><dd>\$40\.00.*Processing fee \(not refundable\)<\/dt><dd>\$5\.00.*Card fee<\/dt><dd>\$4\.95.*\$169\.95/s);
+  assert.match(p.nodes['ep-price'].innerHTML, /\(free jersey\)<small>For Traditional Forms\. Jersey: Adult M\.<\/small>/, 'the first line says what it is for');
   await p.press('pay');
   assert.match(p.nodes['ep-error'].innerHTML, /birth date/);
   p.typed['ep-born'] = '2015-06-01';
@@ -244,7 +247,7 @@ test('a visiting competitor picks a belt and events, sees each line from the ser
   await p.press('pay');
   const sent = p.pays()[0];
   assert.deepEqual([sent.rank, sent.birthDate, sent.school, sent.entry.events, sent.expectedTotalCents], ['red', '2015-06-01', 'Sample Martial Arts', ['forms', 'combat'], 16995]);
-  assert.match(p.app.innerHTML, /Traditional Forms, Combat Weapons.*Also signed up for Spring Invitational/s);
+  assert.match(p.app.innerHTML, /Traditional Forms, Combat Weapons.*Also signed up for Spring Invitational on April 10, 2027\./s);
   // Another belt starts over, so nothing from the last one is sent.
   assert.match(p.app.innerHTML, /Sign up someone else/);
 });

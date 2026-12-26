@@ -21,6 +21,7 @@
     });
   }
   function money(cents) { return '$' + (Number(cents || 0) / 100).toFixed(2); }
+  function dayText(day) { return new Date(day + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }); }
   function el(id) { return document.getElementById(id); }
   function typed(id) { var node = el(id); return node ? String(node.value || '').trim() : ''; }
 
@@ -121,8 +122,28 @@
     /** One line for each part of a tournament price. Everything else is one line. */
     function priceLines(q, name) {
       var entry = q.people && q.people[0] && q.people[0].entry;
-      return entry ? entry.lines.map(function (line) { return '<dt>' + esc(line.label) + '</dt><dd>' + money(line.cents) + '</dd>'; }).join('')
+      return entry ? entry.lines.map(function (line, n) { return '<dt>' + esc(line.label) + (n ? '' : coversHtml(entry)) + '</dt><dd>' + money(line.cents) + '</dd>'; }).join('')
         : '<dt>' + esc(q.tierName || name) + '</dt><dd>' + money(q.subtotalCents) + '</dd>';
+    }
+    /** What the first line is for. Every extra event has a line of its own. */
+    function coversHtml(entry) {
+      var own = (entry.eventNames || []).filter(function (name) {
+        return !entry.lines.some(function (line) { return line.label === 'Extra event: ' + name || line.label === 'Extra event: ' + name + ', both dates'; });
+      });
+      var words = [own.length ? 'For ' + own.join(', ') + '.' : '', entry.jerseySize ? 'Jersey: ' + entry.jerseySize + '.' : ''].filter(Boolean).join(' ');
+      return words ? '<small>' + esc(words) + '</small>' : '';
+    }
+    /** Said before anybody checks an extra event, so the fee is no surprise. */
+    function feeHtml(view, group) {
+      var fee = view.fee;
+      if (!fee || (fee.when !== 'always' && !group.extras.length)) return '';
+      return '<p class="quiet">' + (fee.when === 'always' ? (fee.per === 'event' ? 'Each event' : 'Each sign-up') : fee.per === 'event' ? 'Each extra event' : 'Any extra event') + ' also adds ' + (fee.per === 'event' || fee.when === 'always' ? 'a ' : 'one ') +
+        money(fee.cents) + ' ' + esc(fee.name.replace(/^[A-Z](?=[a-z])/, function (first) { return first.toLowerCase(); })) + '.' + (fee.keep ? ' It is not refundable.' : '') + '</p>';
+    }
+    /** Under the events and always in sight while they are checked. The box above the card has every line, and is the one read out loud. */
+    function soFarHtml() {
+      if (!st.pick.rank || !st.pick.view || !st.pick.view.groups.length) return '';
+      return st.quote ? '<span>Total so far</span><strong>' + money(st.quote.totalCents) + '</strong>' : '<span>' + (st.asking ? 'Getting the price…' : st.pick.wants || 'Check the events to see the total.') + '</span>';
     }
     /** The events this belt may enter. */
     function picksHtml() {
@@ -136,8 +157,8 @@
         (!group ? '' : '<fieldset class="ep-events"><legend>Events</legend>' + view.events.filter(function (event) { return group.included.concat(group.extras).indexOf(event.key) >= 0; }).map(function (event) {
           var extra = group.extras.indexOf(event.key) >= 0;
           return '<label class="check"><input type="checkbox" data-ep-event="' + esc(event.key) + '"' + (st.pick.events.indexOf(event.key) >= 0 ? ' checked' : '') + '><span>' + esc(event.name) + ' <span class="meta">' + (extra ? '+' + money(st.pick.package ? view.extraPackageCents : view.extraCents) : 'In the price') + '</span></span></label>';
-        }).join('') + '</fieldset>' +
-        (view.package && group.packageCents != null ? '<label class="check"><input type="checkbox" id="ep-package"' + (st.pick.package ? ' checked' : '') + '><span>' + esc(view.package.name) + ', ' + money(group.packageCents) + ' <span class="meta">Also signs you up for ' + esc(view.package.otherDate.name) + (view.package.otherDate.startsOn ? ' on ' + esc(new Date(view.package.otherDate.startsOn + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })) : '') + (view.package.jersey ? '. Free jersey.' : '') + '</span></span></label>' : '') +
+        }).join('') + '</fieldset>' + feeHtml(view, group) +
+        (view.package && group.packageCents != null ? '<label class="check"><input type="checkbox" id="ep-package"' + (st.pick.package ? ' checked' : '') + '><span>' + esc(view.package.name) + ', ' + money(group.packageCents) + ' <span class="meta">Also signs you up for ' + esc(view.package.otherDate.name) + (view.package.otherDate.startsOn ? ' on ' + esc(dayText(view.package.otherDate.startsOn)) : '') + (view.package.jersey ? '. Free jersey.' : '') + '</span></span></label>' : '') +
         (st.pick.package && view.package && view.package.jersey ? '<label for="ep-size">Jersey size<select id="ep-size"><option value="">Choose…</option>' + view.package.sizes.map(function (one) { return '<option' + (one === st.pick.size ? ' selected' : '') + '>' + esc(one) + '</option>'; }).join('') + '</select></label>' : ''));
     }
     function whoHtml() {
@@ -146,7 +167,7 @@
         '<label for="ep-school">Martial arts school<input id="ep-school" maxlength="80" autocomplete="off"' + kept('ep-school') + '></label>' +
         '<label for="ep-rank">Belt<select id="ep-rank"><option value="">Choose…</option>' + (tourney.belts || []).map(function (one) {
           return '<option value="' + esc(one.key) + '"' + (one.key === st.pick.rank ? ' selected' : '') + '>' + esc(one.name) + '</option>';
-        }).join('') + '</select></label><div id="ep-picks">' + picksHtml() + '</div>';
+        }).join('') + '</select></label><div id="ep-picks">' + picksHtml() + '</div><p id="ep-sofar" class="ep-sofar" aria-hidden="true"></p>';
     }
     function drawPicks(focus) {
       var box = el('ep-picks');
@@ -162,6 +183,7 @@
     function refresh() {
       if (st.view !== 'form') return;
       el('ep-price').innerHTML = priceHtml();
+      if (tourney && el('ep-sofar')) el('ep-sofar').innerHTML = soFarHtml();
       el('ep-card').hidden = !!st.quote && !st.quote.totalCents;
       el('ep-error').innerHTML = st.error ? '<p class="note" role="alert">' + st.error + '</p>' : '';
       var button = el('ep-pay');
@@ -354,7 +376,7 @@
       page('<div role="status"><p class="kicker">' + (body.charged ? 'Paid' : 'Signed up') + '</p><h1>' + esc(r.people.map(function (p) { return p.name; }).join(', ')) + (r.people.length === 1 ? ' is' : ' are') + ' signed up</h1></div>' +
         '<p class="when">' + esc(r.eventName) + '</p><p>' + esc(ctx.when) + '</p><p class="where">' + esc(ctx.school) + '</p>' +
         (r.people[0] && r.people[0].entry ? '<p>' + esc(r.people[0].entry.eventNames.join(', ')) + '</p>' : '') +
-        (r.secondDate ? '<p>Also signed up for ' + esc(r.secondDate.name) + '.</p>' : '') +
+        (r.secondDate ? '<p>Also signed up for ' + esc(r.secondDate.name) + (r.secondDate.startsOn ? ' on ' + esc(dayText(r.secondDate.startsOn)) : '') + '.</p>' : '') +
         '<h2>Receipt</h2><dl class="ep-lines">' + priceLines(r, r.eventName) +
         (r.discountCents ? '<dt>' + esc(r.promoLabel || 'Promo code') + '</dt><dd>−' + money(r.discountCents) + '</dd>' : '') +
         (r.feeCents ? '<dt>Card fee</dt><dd>' + money(r.feeCents) + '</dd>' : '') +
