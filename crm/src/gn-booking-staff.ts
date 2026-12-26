@@ -99,7 +99,7 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
   const sessions = new Map((ids.length ? await findSessions(pool, 's.id = any($1::uuid[])', [[...new Set(ids)]]) : []).map(session => [session.id, session]));
   const names = new Map((await pool.query(`select i.id::text as id, c.first_name || ' ' || c.last_name as name from gn_order_items i join gn_order_kids c on c.id = i.order_kid_id where i.id = any($1::uuid[])`,
     [[...without, ...asked, ...owed].map(row => row.item_id)])).rows.map(row => [String(row.id), String(row.name)]));
-  const refund = owed.length ? await mayRefund(pool, env as Record<string, unknown>, actor) : { can: false, note: null };
+  const refund = owed.length || without.length ? await mayRefund(pool, env as Record<string, unknown>, actor) : { can: false, note: null };
   const words = (id: string) => placeWords(sessions.get(id)!);
   const iso = (value: unknown) => new Date(value as string).toISOString();
   return {
@@ -109,7 +109,7 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
     })),
     withoutPlace: without.map(row => ({
       orderId: row.order_id, itemId: row.item_id, child: names.get(row.item_id), kind: sessions.get(row.bought)!.kind, buyerName: row.buyer_name, buyerPhone: row.buyer_phone, wanted: words(row.bought), why: row.needs_place_why || '',
-      paidCents: Number(row.cents) + Number(row.fee_cents), paymentRef: row.payment_ref ?? null, invoiceNumber: row.invoice_number,
+      paidCents: Number(row.cents) + Number(row.fee_cents), paymentRef: row.payment_ref ?? null, invoiceNumber: row.invoice_number, canRefund: refund.can && !!row.payment_ref, refundNote: refund.note,
     })),
     movesAsked: asked.map(row => {
       const to = row.asked_session ? sessions.get(row.asked_session)! : null;
@@ -119,7 +119,7 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
       };
     }),
     refundsOwed: owed.map(row => ({
-      spotId: row.spot_id, child: names.get(row.item_id), date: words(row.session_now), buyerName: row.buyer_name, paymentRef: row.payment_ref ?? null, refundCents: Number(row.owed), canRefund: refund.can && !!row.payment_ref, refundNote: refund.note,
+      spotId: row.spot_id, child: names.get(row.item_id), date: words(row.session_now), buyerName: row.buyer_name, paymentRef: row.payment_ref ?? null, invoiceNumber: row.invoice_number, refundCents: Number(row.owed), canRefund: refund.can && !!row.payment_ref, refundNote: refund.note,
     })),
   };
 }

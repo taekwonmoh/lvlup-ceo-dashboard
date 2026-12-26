@@ -3,7 +3,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gateway, pool } from './money-desk.ts';
 import {
-  addWeek, ask, attention, BASE, buyer, clearCamps, closeCamps, code, day, EARLY, front, instructor, kid, lead, ledger, lvlupLead, newKey, openCamps, otherLead, owner, pay, quote, roster, spots, STAFF, taken, token,
+  addWeek, afterSchoolStudent, ask, attention, BASE, buyer, clearCamps, closeCamps, code, day, EARLY, front, instructor, kid, lead, ledger, lvlupLead, newKey, openCamps, otherLead, owner, pay, quote, roster, spots, STAFF, taken, token,
 } from './camps-desk.ts';
 
 before(() => openCamps('crm_camp_staff'));
@@ -165,4 +165,35 @@ test('two lines for one child with a payment on each: one spot, and the second p
   await pool.query(`select gn_join_kids($1, $2, 'owner@example.test')`, [hand, online.kid_id]);
   const [row] = (await roster(again)).kids;
   assert.deepEqual([(await roster(again)).kids.length, row.paid.how, row.payment.cents, (await attention()).refundsOwed], [1, 'card', 30767, []]);
+});
+
+test('every refund the desk still has to press names its payment, also for a child without a spot', async () => {
+  const id = await addWeek(), full = await addWeek({ from: 70 });
+  const paid = await pay({ children: [kid([id])] });
+  const [row] = (await roster(id)).kids;
+  const off = await ask(owner, 'POST', `${STAFF}/spots/${row.spotId}/remove`, { version: row.version, reason: 'Family trip' });
+  const { invoiceNumber } = paid.body.confirmation;
+  assert.deepEqual([off.body.refund.invoiceNumber, off.body.refund.cents], [invoiceNumber, paid.body.confirmation.totalCents]);
+  assert.deepEqual((await attention()).refundsOwed.map((one: any) => one.invoiceNumber), [invoiceNumber]);
+  const second = await pay({ children: [kid([full], { first: 'Avery' })] });
+  await pool.query(`delete from gn_spots where session_id = $1`, [full]);
+  await pool.query(`update gn_order_items set needs_place = true, needs_place_why = 'Full.' where session_id = $1`, [full]);
+  const [without] = (await attention()).withoutPlace;
+  assert.deepEqual([without.child, without.invoiceNumber, without.canRefund, typeof without.refundNote], ['Avery Sample', second.body.confirmation.invoiceNumber, false, 'string'], 'card refunds are off here, and the page says so');
+  assert.equal((await ask(front, 'GET', `${STAFF}/booking?locationId=goninjaW`)).body.attention.withoutPlace[0].refundNote, null, 'the front desk is not told about a switch it cannot see');
+});
+
+test('the page of a student shows that child’s camps, and only at locations of the login', async () => {
+  const memberId = await afterSchoolStudent(), soon = await addWeek({ name: 'Week 1' }), late = await addWeek({ from: 3, name: 'Week 0' }), old = await addWeek({ from: -100, name: 'Last year' });
+  for (const id of [soon, late]) assert.equal((await deskPay(front, [{ ref: 'a', memberId, sessionIds: [id] }])).status, 200);
+  await pool.query(`insert into gn_spots (session_id, kid_id) select $1, id from gn_kids where member_id = $2`, [old, memberId]);
+  const seen = await ask(front, 'GET', `${STAFF}/kids/spots?memberId=${memberId}`);
+  assert.deepEqual(seen.body.spots.map((one: any) => [one.name, one.paid.how, one.askedToMove, one.over]), [['Week 0', 'card', false, false], ['Week 1', 'card', false, false]]);
+  assert.match(seen.body.spots[0].refund, /so there is no refund/);
+  assert.match(seen.body.spots[1].refund, /All of the \$\d+\.\d\d goes back/);
+  assert.deepEqual(code(await ask(instructor, 'GET', `${STAFF}/kids/spots?memberId=${memberId}`)), [403, 'forbidden']);
+  assert.equal((await ask(lvlupLead, 'GET', `${STAFF}/kids/spots?memberId=${memberId}`)).status, 404);
+  assert.equal((await ask(front, 'GET', `${STAFF}/kids/spots?memberId=nobody`)).status, 404);
+  assert.equal((await ask(front, 'GET', `${STAFF}/sessions`)).body.may.booking, true);
+  assert.equal((await ask(instructor, 'GET', `${STAFF}/sessions`)).body.may.booking, false);
 });

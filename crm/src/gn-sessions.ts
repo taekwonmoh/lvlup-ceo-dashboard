@@ -126,7 +126,8 @@ export async function sessionView(db: Db, actor: Actor, id: string, today: strin
 /** The `session` key of a refusal, read after nothing was saved. */
 export const withSession = (actor: Actor, id: string, today: string) => async (db: Db) => ({ session: await sessionView(db, actor, id, today) });
 
-export const sessionMay = (actor: Actor) => ({ addDate: isManager(actor), addKid: isDesk(actor), spots: true });
+/** `booking`: GET /booking answers this login. The page asks for it only then. */
+export const sessionMay = (actor: Actor) => ({ addDate: isManager(actor), addKid: isDesk(actor), spots: true, booking: isDesk(actor) });
 
 export async function listSessions(ctx: Ctx): Promise<Answer> {
   const { pool, actor, sides, search, today } = ctx;

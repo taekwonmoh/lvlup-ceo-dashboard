@@ -79,12 +79,12 @@ export async function mayRefund(pool: SqlPool, env: Record<string, unknown>, act
 
 /** After a child was taken off: what is owed, and whether this login can press the refund. */
 export async function refundAnswer(pool: SqlPool, env: Record<string, unknown>, actor: Actor, spotId: string): Promise<Record<string, unknown> | null> {
-  const row = (await pool.query(`select p.refund_due_cents, x.payment_ref, x.went_back, x.cents, x.fee_cents from gn_spots p join lateral (${PAID_ITEM} where i.id = p.order_item_id) x on true where p.id = $1`, [spotId])).rows[0];
+  const row = (await pool.query(`select p.refund_due_cents, x.payment_ref, x.invoice_number, x.went_back, x.cents, x.fee_cents from gn_spots p join lateral (${PAID_ITEM} where i.id = p.order_item_id) x on true where p.id = $1`, [spotId])).rows[0];
   if (!row) return null;
   const cents = Number(row.refund_due_cents ?? 0);
   const refund = cents && row.payment_ref ? await mayRefund(pool, env, actor) : { can: false, note: null };
   return {
-    cents, paymentRef: row.payment_ref ?? null, canRefund: refund.can, refundNote: refund.note,
+    cents, paymentRef: row.payment_ref ?? null, invoiceNumber: row.invoice_number, canRefund: refund.can, refundNote: refund.note,
     words: cents ? `${dollars(cents)} still has to be refunded. No money has moved yet.` : Number(row.went_back) ? 'Nothing more goes back.' : 'No money goes back.',
   };
 }

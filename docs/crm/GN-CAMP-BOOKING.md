@@ -159,6 +159,7 @@ The side has to be on, and the login has to have the location, as for every path
 | `POST orders/:orderId/place` `{ itemId, sessionId }` | desk | A paid child without a spot gets one |
 | `POST spots/:id/move` `{ version, sessionId, note }` | desk | To another date of the same program and location |
 | `POST spots/:id/remove` `{ version, reason, giveBack }` | desk | As today. `giveBack`: `"rule"` (or nothing), or `"all"` (manager: we canceled) |
+| `GET kids/spots?memberId=` | desk | The camps and nights of one student, for the student's page: `spots: [{ spotId, sessionId, locationId, kind, program, name, when, from, to, over, paid: { how, cents }, refund, askedToMove }]`. `refund` is the rule in words for today, or null when it was not paid by card here |
 | `POST moves/:itemId/done` `{ note }` | desk | A family's question about moving is answered |
 
 `orders` and `GET orders/:key` answer as the website does, plus `orderId`. The roster's `may` also has `giveAllBack` and `website` (a manager).
@@ -176,15 +177,15 @@ The side has to be on, and the login has to have the location, as for every path
 ```
 - `live` is what families see now: the switch is on and nothing in `whyNot` stops it.
 - `beingChecked`: `{ orderId, buyerName, buyerPhone, invoiceNumber, totalCents, since, places: ["Riley, Summer Camp Week 1"] }`. Settled under Billing, Charges to check.
-- `withoutPlace`: `{ orderId, itemId, child, kind, buyerName, buyerPhone, wanted, why, paidCents, paymentRef, invoiceNumber }`.
+- `withoutPlace`: `{ orderId, itemId, child, kind, buyerName, buyerPhone, wanted, why, paidCents, paymentRef, invoiceNumber, canRefund, refundNote }`.
 - `movesAsked`: `{ itemId, spotId, sessionId, version, child, buyerName, buyerPhone, from, to: { sessionId, when, words } | null, note, at }`.
-- `refundsOwed`: `{ spotId, child, date, buyerName, paymentRef, refundCents, canRefund, refundNote }`. The Refund button opens the ordinary window at `POST /v1/billing/payments/:paymentRef/refund` with `amountCents`. The money comes off that child's own line.
+- `refundsOwed`: `{ spotId, child, date, buyerName, paymentRef, invoiceNumber, refundCents, canRefund, refundNote }`. The Refund button opens the ordinary window at `POST /v1/billing/payments/:paymentRef/refund` with `amountCents`. The money comes off that child's own line.
 
 **Who is the same child.** A payment goes on the child the desk chose, on the After School student, or on a Go Ninja child with this name and this email or phone. Otherwise the child is new. Answers are only added: a family never takes away an allergy or a "may NOT pick up" name that somebody else wrote. A pickup person who comes with a booking for a child who was here already says "added online", so staff can ask.
 
 **The page before booking opens.** `ui/camps-desk.js` does not know `paid.how` `"card"` yet and would write "Not paid yet" beside the amount and the note "Paid by card in the CRM". Its next version has to be live before the first switch is turned on.
 
-**Added to what is there now.** A session has `bookOpen`, `checking` (spots kept by payments being checked, already in `taken`), `priceCents`, `ownPriceCents`, `ownAfterSchoolCents`, and `listCents`. In a roster row `paid.how` can be `"card"`, and then `row.payment` is
+**Added to what is there now.** `GET sessions` has `may.booking`: this login may ask `GET booking`. The page asks only then, so it works with the Worker from before. A session has `bookOpen`, `checking` (spots kept by payments being checked, already in `taken`), `priceCents`, `ownPriceCents`, `ownAfterSchoolCents`, and `listCents`. In a roster row `paid.how` can be `"card"`, and then `row.payment` is
 `{ orderId, itemId, invoiceNumber, paymentRef, paidOn, methodLabel, cents, wentBackCents, priceWords, reason, buyerName, buyerPhone, buyerEmail, familyLink, refund: { daysAhead, cents, all, words }, difference: { cents, words } | null, asked: {...} | null }`.
 A card payment cannot be changed by hand (`paid_by_card`). A row in `off` has `refund: { dueCents, wentBackCents, paymentRef }` when it was paid by card.
 
@@ -192,7 +193,7 @@ A card payment cannot be changed by hand (`paid_by_card`). A row in `off` has `r
 
 `move` answers `{ row, session, from, difference }`: the row on the new date, and both dates as they are now. `place` answers `{ spotId, difference, session, attention }`, and `done` answers `{ attention }`. Refusals of `move`: `changed`, `full`, `same_date`, `other_location`, `other_program`, `already_on`, `still_here`, `canceled`, `over`. Of `place`, also `has_place` and `refunded`.
 
-**Taking off.** `remove` also answers `refund: { cents, words, paymentRef, canRefund, refundNote }`. Until the refund is pressed it stays under `refundsOwed`.
+**Taking off.** `remove` also answers `refund: { cents, words, paymentRef, invoiceNumber, canRefund, refundNote }`. Until the refund is pressed it stays under `refundsOwed`.
 
 ## Money
 

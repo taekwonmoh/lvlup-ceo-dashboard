@@ -2,6 +2,7 @@
  * Children on a Go Ninja camp week, no-school day, or Parent Night Out.
  *
  *   POST  /v1/goninja/sessions/:id/kids   add a child by hand
+ *   GET   /v1/goninja/kids/spots          the camps and nights of one student, for the student's page
  *   PATCH /v1/goninja/spots/:id           how they get here, how it was paid, a note
  *   POST  /v1/goninja/spots/:id/remove    take a child off, and say what goes back
  *   POST  /v1/goninja/spots/:id/move      to another date of the same program and location
@@ -16,10 +17,10 @@ import {
   audit, GnRefusal, needCamps, needDesk, needManager, needOwner, notFound, readKey, readText, refuse, refuseCards, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { decide, kidOfStudent, loadKids, lockLiveKid, mayUseKid, mayUseStudent, newKid, readFacts, sameChild, saveFacts, type Found, type KidRow, type OnList } from './gn-kids.ts';
-import { assertLive, lockSession, lockSessions, mySession, rosterRows, sessionView, withSession, type RosterRow, type Session } from './gn-sessions.ts';
+import { assertLive, findSessions, lockSession, lockSessions, mySession, rosterRows, sessionView, withSession, type RosterRow, type Session } from './gn-sessions.ts';
 import { differenceWords, moveDifference, refundAnswer, spotPayments } from './gn-places.ts';
-import { bookSettings, daysUntil, owedBack, placeWords } from './gn-prices.ts';
-import { maybeOneName, signUpWords } from './gn-words.ts';
+import { bookSettings, daysUntil, owedBack, placeWords, whenWords } from './gn-prices.ts';
+import { KIND_NAMES, maybeOneName, plusDays, signUpWords, tidy } from './gn-words.ts';
 import { dollars } from './party-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
@@ -276,4 +277,30 @@ export async function moveSpot(ctx: Ctx, spotId: string): Promise<Answer> {
     return { id, difference: difference ? { cents: difference, words: differenceWords(to, difference) } : null };
   });
   return { status: 200, body: { row: await row(pool, actor, today, target.id, moved.id), session: await sessionView(pool, actor, target.id, today), from: await sessionView(pool, actor, sessionId, today), difference: moved.difference } };
+}
+
+/** Every camp and night of one student from the last 60 days on. Only at locations of this login. */
+export async function studentSpots(ctx: Ctx): Promise<Answer> {
+  const { pool, actor, sides, search, today } = ctx;
+  needDesk(actor, 'see this');
+  const memberId = tidy(search.get('memberId'));
+  await mayUseStudent(ctx, memberId);
+  const spots = (await pool.query(
+    `select p.id::text as id, p.session_id::text as session_id, p.paid_how, p.paid_cents, s.location_id from gn_spots p join gn_kids k on k.id = p.kid_id join gn_sessions s on s.id = p.session_id
+      where k.member_id = $1 and p.status = 'on' and s.location_id = any($2::text[]) and exists (select 1 from gn_session_days d where d.session_id = s.id and d.on_day >= $3::date)`, [memberId, sides.camps, plusDays(today, -60)])).rows;
+  const sessions = spots.length ? await findSessions(pool, 's.id = any($1::uuid[])', [spots.map(spot => spot.session_id)]) : [];
+  const payments = new Map((await Promise.all([...new Set(spots.map(spot => spot.location_id))].map(place => spotPayments(pool, spots.filter(spot => spot.location_id === place && spot.paid_how === 'card').map(spot => spot.id), today)))).flatMap(found => [...found]));
+  return {
+    status: 200,
+    body: {
+      today,
+      spots: sessions.map(session => {
+        const spot = spots.find(one => one.session_id === session.id)!, payment = payments.get(spot.id) ?? null;
+        return {
+          spotId: spot.id, sessionId: session.id, locationId: session.locationId, kind: session.kind, program: KIND_NAMES[session.kind], name: session.name, when: whenWords(session), from: session.from, to: session.to, over: session.to < today,
+          paid: { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents) }, refund: payment && session.to >= today ? payment.refund.words : null, askedToMove: !!payment?.asked,
+        };
+      }),
+    },
+  };
 }
