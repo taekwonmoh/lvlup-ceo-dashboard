@@ -83,17 +83,19 @@
 
   function load(quiet) {
     var ctx = at.ctx;
+    // `at` is a new one for another school or another person. An answer for the old one is thrown away.
+    var own = at;
     var seq = at.seq += 1;
     var school = at.school;
     at.asked = Date.now();
     at.loading = true;
     ctx.api('/v1/desk/members-list?school=' + encodeURIComponent(school)).then(function (res) {
-      if (seq !== at.seq) return;
+      if (own !== at || seq !== at.seq) return;
       at.loading = false;
       // This page can be newer than the server for a few minutes. Then Members is the list it was before.
       if (res.status === 404 && !at.data) { root.CrmMembersList.off = true; at.ctx.render(); return; }
       if (res.ok && res.body && Array.isArray(res.body.members)) { at.data = res.body; at.error = ''; askCards(school); }
-      else if (!at.data) at.error = res.offline ? 'The CRM did not answer. Members did not load.' : 'Members did not load.';
+      else if (!at.data) at.error = res.offline ? 'The CRM did not answer. Members did not load.' : res.status === 401 || res.status === 403 ? 'Sign in was not accepted, so members did not load.' : 'Members did not load.';
       else if (quiet) return;
       draw();
     });
@@ -101,9 +103,10 @@
   }
   /** The ones who left are many, so they are asked for when somebody looks. */
   function loadGone(school) {
+    var own = at;
     at.goneAsked = true;
     at.ctx.api('/v1/desk/members-list?view=canceled&school=' + encodeURIComponent(school)).then(function (res) {
-      if (school !== at.school) return;
+      if (own !== at) return;
       at.goneAsked = false;
       if (res.ok && res.body && Array.isArray(res.body.members)) { at.gone = res.body; at.goneError = ''; }
       else if (!at.gone) at.goneError = 'The students who left did not load.';
@@ -112,8 +115,9 @@
   }
   function askCards(school) {
     if (!at.data.seesMoney) { at.cards = null; return; }
+    var own = at;
     at.ctx.api('/v1/desk/members-list?cards=1&school=' + encodeURIComponent(school)).then(function (res) {
-      if (school !== at.school || !res.ok || !res.body || !res.body.cardProblems) return;
+      if (own !== at || !res.ok || !res.body || !res.body.cardProblems) return;
       at.cards = res.body.cardProblems;
       draw();
     });
@@ -274,7 +278,7 @@
 
   function html(ctx) {
     var school = ctx.scope || 'all';
-    if (at.school !== school) { var was = at; at = fresh(); at.school = school; at.seq = was.seq + 1; }
+    if (at.school !== school) { at = fresh(); at.school = school; }
     at.ctx = ctx;
     if (at.view !== ctx.view) { at.view = ctx.view || ''; at.shown = STEP; at.picked = {}; }
     if (ctx.ready !== false && !at.loading && !(at.error && !at.data) && Date.now() - at.asked > FRESH) load(true);
@@ -380,5 +384,8 @@
     });
   }, { capture: true, passive: true });
 
-  root.CrmMembersList = { html: html, handle: handle, onInput: onInput, csvCell: csvCell, csv: csv, off: false, reset: function () { at = fresh(); } };
+  root.CrmMembersList = { html: html, handle: handle, onInput: onInput, csvCell: csvCell, csv: csv, off: false,
+    /** A new sign-in may load what was refused before. A list that is here stays. */
+    clearLoadError: function () { if (!at.data) at = fresh(); },
+    reset: function () { at = fresh(); } };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -120,7 +120,7 @@ test('the student opens over the class list and the event list, and closing show
   for (const [hash, sheet] of [['#class/' + CLASS, 'roster-sheet'], ['#event/' + EVENT, 'event-sheet']]) {
     const page = await openDesk(hash, full, call => call.path.startsWith('/v1/desk/members/') ? ok(pack()) : call.path === `/v1/events/${EVENT}/roster` ? signedUp : undefined);
     if (sheet === 'event-sheet') await assert.rejects(page.tap('open-member', 'Riley Guest'), /no open-member/, 'a guest has no page');
-    await page.tap('open-member', 'Ana Alder');
+    await page.tap(sheet === 'roster-sheet' ? 'cl-open' : 'open-member', 'Ana Alder');
     const html = page.html();
     assert.ok(html.indexOf(sheet) > 0 && html.indexOf('class="drawer"') > html.indexOf(sheet), sheet + ' is behind the student');
     await page.click('pm-add', { 'data-id': ANA });

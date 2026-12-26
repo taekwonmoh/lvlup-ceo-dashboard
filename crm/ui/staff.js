@@ -12822,6 +12822,7 @@
     // A new sign-in, school, or data mode may load what was refused before.
     if (ui.privateLessonsError) { ui.privateLessonsAsked = false; ui.privateLessonsError = ''; }
     if (window.CrmPosDesk && window.CrmPosDesk.clearLoadError) window.CrmPosDesk.clearLoadError();
+    if (window.CrmMembersList && window.CrmMembersList.clearLoadError) window.CrmMembersList.clearLoadError();
     if (uiLib.dataMode() !== 'live') {
       ui.liveNote = '';
       ui.chargesOn = false;
