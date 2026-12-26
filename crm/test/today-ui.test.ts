@@ -30,7 +30,7 @@ const words = (html: string) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' 
 test('at 4:25 PM the front desk sees the 4:30 class open, before everything else on the page', async () => {
   const page = await today('16:25');
   const said = words(main(page.html()));
-  assert.match(said, /Next class 4:30 PM · Kids Class Kim Ortega · 2 booked Starts in 5 min Ana Sample Check in/);
+  assert.match(said, /Next class 4:30 PM · Kids Class 2 booked · Kim Ortega Starts in 5 min Ana Sample Check in/);
   const order = ['4:30 PM · Kids Class', 'Later today', '5:30 PM · Teens Class', '6:30 PM · Adults Class', 'Earlier today', 'Find or check in', 'What needs you', 'Checked in', 'Vital Stats'].map(text => said.indexOf(text));
   assert.ok(order.every(at => at > 0), order.join(' '));
   assert.deepEqual(order, order.slice().sort((a, b) => a - b), 'in this order');
@@ -41,10 +41,10 @@ test('at 4:25 PM the front desk sees the 4:30 class open, before everything else
 
 test('a check-in in the open class counts at once, and the page stays', async () => {
   const page = await today('16:32');
-  assert.match(words(main(page.html())), /On now 4:30 PM · Kids Class Kim Ortega · In 0 of 2 On now/);
+  assert.match(words(main(page.html())), /On now 4:30 PM · Kids Class In 0 of 2 · Kim Ortega On now/);
   await page.click('ci-go', { 'data-id': ANA, 'data-name': 'Ana Sample', 'data-school': 'waunakee', 'data-session': KIDS });
   assert.deepEqual(page.posts('/v1/checkins').map(call => call.body), [{ memberId: ANA, locationId: 'waunakee', source: 'staff', sessionId: KIDS }]);
-  assert.match(words(main(page.html())), /4:30 PM · Kids Class Kim Ortega · In 1 of 2/);
+  assert.match(words(main(page.html())), /4:30 PM · Kids Class In 1 of 2 · Kim Ortega/);
 });
 
 test('which class is open: a quarter of an hour before the next one it is the next one', async () => {
@@ -79,7 +79,7 @@ test('after the last class the page says so, and the classes that are over stay 
 test('a list that does not load says so and can be tried again. An older server sends no count of who is in', async () => {
   let broken = true;
   const page = await today('16:35', { also: path => path.endsWith('/roster') && broken ? { status: 500, body: {} } : undefined });
-  assert.match(words(main(page.html())), /Kids Class Kim Ortega · 2 booked On now This list did not load\. Try again/);
+  assert.match(words(main(page.html())), /Kids Class 2 booked · Kim Ortega On now This list did not load\. Try again/);
   broken = false;
   await page.click('retry-home-rosters');
   assert.match(words(main(page.html())), /Ana Sample Check in/);
