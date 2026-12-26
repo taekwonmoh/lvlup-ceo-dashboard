@@ -29,6 +29,13 @@ test('the declined payment and the next payment are at the top, above everything
   assert.ok(all.indexOf('mt-alerts') < all.indexOf('Book a class') && all.indexOf('mt-alerts') < all.indexOf('data-channel="text"'));
 });
 
+test('a fee is named after what pays, card or bank account', async () => {
+  for (const [bank, says] of [[true, /\$160\.27 with the bank fee, Bank account ending 2022/], [false, /\$160\.27 with the card fee, /]] as const) {
+    const page = await open(pack({ top: { nextPayment: { on: '2027-01-05', amountCents: 16027, feeCents: 127, bank, how: 'saved', methodLabel: bank ? 'Bank account ending 2022' : 'Visa ending 1234' }, alerts: [] } }));
+    assert.match(top(page).replace(/ , /g, ', '), says);
+  }
+});
+
 test('a login without payment rights sees no payment and no declined card, even if one were sent', async () => {
   const page = await open(pack({ canSeeMoney: false }));
   assert.match(top(page), /Medical note Peanuts/);

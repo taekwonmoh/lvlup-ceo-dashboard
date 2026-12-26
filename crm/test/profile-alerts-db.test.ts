@@ -67,8 +67,11 @@ test('without payment rights nothing about money is sent, and other alerts still
 
 test('the next payment is what the morning run will take, with its card', async () => {
   const kid = await w.kid({ dueOn: '2027-01-05', cents: 15900 });
-  assert.deepEqual((await top(kid)).nextPayment, { on: '2027-01-05', amountCents: 15900, feeCents: 0, how: 'saved', methodLabel: 'Visa ending ' + kid.profile.slice(-4) });
-  await w.pool.query(`insert into scheduled_payment_overrides (membership_id, due_on, new_amount_cents) values ($1, '2027-01-05', 5000)`, [kid.membership]);
+  assert.deepEqual((await top(kid)).nextPayment, { on: '2027-01-05', amountCents: 15900, feeCents: 0, bank: false, how: 'saved', methodLabel: 'Visa ending ' + kid.profile.slice(-4) });
+  await w.pool.query(`update payment_profiles set method_type = 'bank' where family_id = $1`, [kid.family]);
+  assert.equal((await top(kid)).nextPayment?.bank, true, 'a bank account, so its fee is not called a card fee');
+  await w.pool.query(`update payment_profiles set method_type = 'card' where family_id = $1`, [kid.family]);
+  await w.pool.query(`insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, new_amount_cents) values ($1, '2027-01-05', 15900, 5000)`, [kid.membership]);
   assert.equal((await top(kid)).nextPayment?.amountCents, 5000, 'a one-time price is what is charged');
   const bare = await w.kid({ dueOn: '2027-01-05', card: false });
   assert.deepEqual([(await top(bare)).nextPayment?.how, (await top(bare)).nextPayment?.methodLabel], ['none', '']);

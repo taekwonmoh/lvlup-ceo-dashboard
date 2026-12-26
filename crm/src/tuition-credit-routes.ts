@@ -132,11 +132,13 @@ export async function nextPaymentOf(db: Queryable, actor: Actor, memberId: strin
   const line = plan.lines.filter(row => row.kind === 'due' && row.billOn >= today && mine.has(row.scheduleId) && owed(row) && canSeeLocation(actor, row.locationId))
     .sort((a, b) => a.billOn.localeCompare(b.billOn))[0];
   if (!line) return null;
-  const byHand = takenElsewhere(line) || line.reason === 'pays_in_person';
+  // The plan looks months ahead, and calls every cash bill before the last one unpaid.
+  const byHand = takenElsewhere(line) || line.reason === 'pays_in_person' || line.reason === 'unpaid_in_person';
   return {
     on: line.billOn, amountCents: line.totalCents,
-    /** In that amount: the card fee, where the school passes it on. */
+    /** In that amount: the card or bank fee, where the school passes it on. */
     feeCents: line.feeCents,
+    bank: !byHand && line.method?.type === 'bank',
     how: byHand ? 'desk' as const : line.method ? 'saved' as const : line.noMethod ? 'none' as const : 'unknown' as const,
     methodLabel: byHand ? '' : line.method?.label || '',
   };

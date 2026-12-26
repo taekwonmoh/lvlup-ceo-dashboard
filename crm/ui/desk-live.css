@@ -49,3 +49,10 @@ body[data-app="staff"] .railbtn.rail-sub { width: calc(100% - 28px); }
 .home-class > :first-child { margin-top: 0; }
 .home-same { margin: 0 0 8px; }
 .home-same > .chip { min-height: 44px; }
+
+/* The top of an open class: name and Close on one line, Text and Email side by side. */
+body[data-app="staff"] .roster-pane > .split { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
+body[data-app="staff"] .roster-pane > .split h2 { min-width: 0; margin: 0; }
+body[data-app="staff"] .roster-pane .sheet-close { flex: none; width: auto; min-width: 0; min-height: 44px; }
+body[data-app="staff"] .roster-pane > .compose-shortcuts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+body[data-app="staff"] .roster-pane > .compose-shortcuts .big { width: 100%; margin: 0; }
