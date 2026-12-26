@@ -20,6 +20,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { recordInbound } from './inbound-match.ts';
 import { suppress, type Queryable } from './message-suppressions.ts';
+import { signupInWords } from './event-signup-email.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { inboundEmailDomain, schoolForInboundEmail } from './school-senders.ts';
 
@@ -78,16 +79,24 @@ async function recordBounce(db: Queryable, data: Record<string, unknown>): Promi
   const id = String(data.email_id || '');
   if (!id) return;
   const notice = (await db.query(
-    `select t.kind, t.invoice_number, t.location_id, a.member_id::text as member_id
+    `select t.kind, t.invoice_number, t.location_id, t.idempotency_key, a.member_id::text as member_id
        from transactional_messages t left join member_activity a on a.idempotency_key = t.idempotency_key
       where t.provider_message_id = $1 and t.kind in ('payment_failed', 'receipt') and t.location_id is not null limit 1`,
     [id],
   )).rows[0];
   if (!notice) return;
+  const memberId = notice.member_id == null ? null : String(notice.member_id);
+  if (String(notice.idempotency_key).startsWith('event-signup:')) {
+    await addPaymentTask(db, {
+      key: `signup-email:${String(notice.idempotency_key).split(':')[1]}`, locationId: String(notice.location_id), memberId, title: 'A sign-up email came back',
+      body: `${await signupInWords(db, String(notice.idempotency_key))}The address it went to does not work. Please tell the family the day, the time, and the place, and save an email that works.`,
+    });
+    return;
+  }
   await addPaymentTask(db, {
     key: `${notice.kind === 'receipt' ? 'receipt-came-back' : 'family-not-told'}:${notice.invoice_number}`,
     locationId: String(notice.location_id),
-    memberId: notice.member_id == null ? null : String(notice.member_id),
+    memberId,
     invoiceNumber: String(notice.invoice_number || ''),
     ...(notice.kind === 'receipt' ? {
       title: 'A receipt came back',

@@ -38,9 +38,10 @@ import {
   type Recipient,
   type Brand,
   type ReceiptItem,
+  type SignupWords,
   type TuitionWords,
 } from './transactional.ts';
-import { schoolPhone, schoolSender } from './school-senders.ts';
+import { replyReachesSchool, schoolPhone, schoolSender } from './school-senders.ts';
 import { retryScheduleFromEnv, type RetrySchedule } from './dunning-config.ts';
 
 export type FollowUpEnv = {
@@ -118,6 +119,8 @@ export type PaymentEvent = {
   memberId?: string | null;
   familyId?: string | null;
   email?: string | null;
+  /** Every address, when there is more than one. It wins over `email`. */
+  emails?: string[];
   /** Marketing opt-out. Recorded and ignored for these messages. */
   marketingOptOut?: boolean;
   hardSuppressed?: boolean;
@@ -149,6 +152,8 @@ export type PaymentEvent = {
   paidBy?: string | null;
   /** What went back on the sale since, on a copy sent later. */
   givenBackCents?: number;
+  /** A sign-up for an event. `amountCents` is 0 when nothing was paid. */
+  signup?: SignupWords;
 };
 
 export type ActivityEntry = {
@@ -222,6 +227,7 @@ function activitySummary(event: PaymentEvent, kind: ActivityEntry['kind']): stri
   const what = String(event.purpose || 'Payment').slice(0, 80);
   if (event.outcome === 'voided') return `Email that a ${amount} charge (${what}) at ${school} was canceled before it settled.`;
   if (kind === 'refund_receipt') return `Refund receipt for ${amount} (${what}) at ${school}.`;
+  if (event.signup) return `Sign-up email${event.amountCents ? ` and receipt for ${amount}` : ''} (${String(event.signup.eventName || 'Event').slice(0, 80)}) at ${school}.`;
   if (kind === 'payment_failed') return `Payment notice for ${amount} (${what}) at ${school}.`;
   return `Receipt for ${amount} (${what}) at ${school}.`;
 }
@@ -242,6 +248,7 @@ async function logActivity(deps: FollowUpDeps, event: PaymentEvent, kind: Activi
 function payerOf(event: PaymentEvent, channel: 'email' | 'sms'): Recipient {
   return {
     email: channel === 'email' ? (event.email || null) : null,
+    ...(channel === 'email' && event.emails ? { emails: event.emails } : {}),
     phone: channel === 'sms' ? (event.phone || null) : null,
     hardSuppressed: event.hardSuppressed === true,
   };
@@ -310,6 +317,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
           paidBy: event.paidBy,
           givenBackCents: event.givenBackCents,
           ...(event.tuition ? { tuition: event.tuition, membersUrl: memberCardUpdateUrl(env) } : {}),
+          ...(event.signup ? { signup: { ...event.signup, canReply: replyReachesSchool(env, event.locationId) } } : {}),
         },
       });
       if (out.receipt.status === 'sent' || out.receipt.status === 'duplicate') {

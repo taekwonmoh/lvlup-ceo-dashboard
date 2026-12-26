@@ -11,6 +11,9 @@
  * each address. A payment that was canceled or given back in full before its receipt went out
  * sends no receipt any more: that other email already told them.
  *
+ * The receipt of an event is also its sign-up email (event-signup-email.ts): one email, never two.
+ * Once it reached the family, Email receipt sends the plain receipt again.
+ *
  * Everything is read from the payments ledger, so the desk, the morning job, and the Email
  * receipt button send the same thing. The answer says what really happened, so a screen
  * only says a receipt was emailed when it was. Never throws: the payment is already done.
@@ -19,6 +22,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { recurringInvoiceNumber } from './billing-plan.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { signupOfPayment, signupTold } from './event-signup-email.ts';
 import { buyerEmail } from './family-payer.ts';
 import { loadMoneyTaken, loadPaidPayment, type PaidPayment } from './money-back.ts';
 import { recipientKey } from './outbound.ts';
@@ -70,7 +74,7 @@ async function saleFacts(db: Queryable, paid: PaidPayment) {
 }
 
 async function send(db: Queryable, followUp: FollowUpDeps, event: Partial<PaymentEvent> & Pick<PaymentEvent, 'outcome' | 'source' | 'amountCents' | 'on' | 'invoiceNumber' | 'receiptKey' | 'email'>, paid: PaidPayment): Promise<ReceiptStatus> {
-  if (!event.email) return 'no_email';
+  if (!event.email && !event.emails?.length) return 'no_email';
   const { receipt } = await applyPaymentFollowUp(accountEmailDeps(followUp, db), {
     locationId: paid.locationId, memberId: paid.memberId, familyId: paid.familyId, transactionId: null, paidBy: paidWith(paid),
     purpose: paid.lines.map(line => line.description).filter(Boolean).join(', ').slice(0, 120) || 'Payment', ...event,
@@ -136,7 +140,7 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
   if (!paymentRef) return only('not_sent');
   let status: ReceiptStatus = 'off';
   let missed: Told['missed'] = [];
-  /** The morning job still has tuition receipts to send for this payment. */
+  /** The morning job still has something to send for this payment. */
   let open = false;
   try {
     if (receiptEmailsSending(followUp)) {
@@ -159,17 +163,26 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
       };
       // A card payment keeps its key if the ledger saves it again under another id.
       const key = `sale:${paid.transactionId || paymentRef}`;
+      const allBack = givenBackCents > 0 && givenBackCents >= paid.totalCents;
+      const plain = tuition || allBack || (asked && paid.source === 'event' && ['sent', 'before', 'off', 'not_asked'].includes(before!));
+      const signup = plain ? null : await signupOfPayment(db, paid);
+      const words = signup ? { signup: signup.words } : {};
       if (asked) {
         const email = asked.email || await buyerEmail(db, paid);
-        status = await send(db, followUp!, { ...receipt, email, receiptKey: `sale-receipt:${paymentRef}:${asked.sendKey}` }, paid);
+        status = await send(db, followUp!, { ...receipt, ...words, email, receiptKey: `sale-receipt:${paymentRef}:${asked.sendKey}` }, paid);
         if (status === 'sent') {
           await closeReceiptTasks(db, paid, email!);
           open = tuition && (before === null || before === 'part_sent');
           // This parent has it now. The morning job only writes to the others.
           if (open) await noteDeskCopy(db, paid, billNumber ? tuitionReceiptKey(billNumber, email!) : `${key}:${recipientKey(email!)}`);
         }
-      } else if (givenBackCents > 0 && givenBackCents >= paid.totalCents) status = 'not_asked'; // "Thank you for your payment" now would only confuse them.
-      else ({ status, missed } = await toEach(db, paid, tuition, false, (email, who) => send(db, followUp!, { ...receipt, email, receiptKey: `${key}${who}` }, paid)));
+      } else if (allBack) status = 'not_asked'; // "Thank you for your payment" now would only confuse them.
+      else if (signup) {
+        status = await send(db, followUp!, { ...receipt, ...words, email: null, emails: signup.emails, receiptKey: key }, paid);
+        // The family still has to be told the day and the time, so the morning job tries this one again too.
+        open = !how.last && !!signup.noteId && status === 'not_sent';
+      } else ({ status, missed } = await toEach(db, paid, tuition, false, (email, who) => send(db, followUp!, { ...receipt, email, receiptKey: `${key}${who}` }, paid)));
+      if (signup?.noteId && status === 'sent') await signupTold(db, signup.noteId);
     }
     const waits = open || (!how.last && (missed.length > 0 || (how.online === true && NOT_REACHED.has(status))));
     if (status !== 'sending' && !waits && (!asked || status === 'sent')) {

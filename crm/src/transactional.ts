@@ -112,6 +112,8 @@ export type TransactionalOutcome = {
   channel: 'email' | 'sms' | null;
   reason: string | null;
   providerMessageId: string | null;
+  /** The addresses it reached, when it was sent to a list of them. */
+  to?: string[];
 };
 
 /**
@@ -237,6 +239,25 @@ export type ReceiptInfo = {
   /** A receipt for automatic tuition, which a parent asked for on their profile. */
   tuition?: TuitionWords;
   membersUrl?: string;
+  /** A sign-up for an event. The payment, when there is one, is told in the same email. */
+  signup?: SignupWords;
+};
+
+/** Somebody signed up for an event. A line nobody knows is left out. */
+export type SignupWords = {
+  parentName: string;
+  /** Who has a spot, and who waits for one. */
+  going: string[];
+  waiting: string[];
+  eventName: string;
+  /** "Tuesday, December 29, 8:00 AM to 12:00 PM" */
+  when: string | null;
+  /** "LVLUP Waunakee, 1 Sample Street" */
+  where: string | null;
+  /** The event they waited for, when staff gave them a spot in this one. */
+  waitedFor?: string | null;
+  /** A reply reaches the school. When it does not, the email gives the phone number. */
+  canReply?: boolean;
 };
 
 /** The data a failed-payment notice renders from. */
@@ -318,7 +339,51 @@ function tuitionReceipt(info: ReceiptInfo, tuition: TuitionWords): RenderedMessa
 const questions = (school: string, phone?: string | null) =>
   phone ? `Questions? Call ${school} at ${phone}. We are happy to help.` : 'Questions? Reply to this email. We are happy to help.';
 
+/** "Chasen", "Chasen and Riley", "Chasen, Riley, and Sam". */
+const nameList = (names: string[]) => names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
+const isAre = (names: string[]) => `${nameList(names)} ${names.length === 1 ? 'is' : 'are'}`;
+/** "a $1.02", but "an $8.00", "an $11.00", and "an $18.00". */
+const withA = (money: string) => `${/^\$(8|1[18]\.)/.test(money) ? 'an' : 'a'} ${money}`;
+
+/** One email for one sign-up: who, what, when, where, and what was paid. The owner's own words, Dec 26 2026. */
+function signupEmail(info: ReceiptInfo, signup: SignupWords): RenderedMessage {
+  const { going, waiting } = signup;
+  const event = oneLine(signup.eventName, 120) || 'the event';
+  const parent = oneLine(signup.parentName, 60);
+  const status = [going.length ? `${isAre(going)} signed up` : '', waiting.length ? `${isAre(waiting)} on the waitlist` : ''].filter(Boolean).join(', ');
+  const lines = [parent ? `Hi ${parent},` : 'Hi,', ''];
+  if (going.length && signup.waitedFor) lines.push(`Good news! ${nameList(going)} moved from the waitlist for ${oneLine(signup.waitedFor, 120)} to a spot in ${event}.`);
+  else if (going.length) lines.push(`${isAre(going)} signed up for ${event}.${waiting.length ? ` ${isAre(waiting)} on the waitlist.` : ''}`);
+  else lines.push(`${isAre(waiting)} on the waitlist for ${event}.`);
+  lines.push('');
+  if (signup.when) lines.push(`When: ${signup.when}`);
+  if (signup.where) lines.push(`Where: ${signup.where}`);
+  if (info.amountCents > 0) {
+    const paidWith = oneLine(info.paidBy, 80);
+    const extra = [
+      ...(info.taxCents ? [`${formatMoney(info.taxCents)} sales tax`] : []),
+      ...(info.feeCents ? [`${withA(formatMoney(info.feeCents))} ${paidWith.startsWith('Bank') ? 'bank' : 'card'} fee`] : []),
+    ];
+    const before = info.amountCents - (info.taxCents || 0) - (info.feeCents || 0);
+    lines.push(`Paid: ${formatMoney(info.amountCents)}${extra.length ? ` (${formatMoney(before)} plus ${extra.join(' and ')})` : ''}${paidWith ? `, ${paidWith}` : ''}`);
+    if (info.givenBackCents) lines.push(`Given back since then: ${formatMoney(info.givenBackCents)}`);
+    lines.push(`Receipt number: ${info.invoiceNumber}`);
+  }
+  if (lines[lines.length - 1] !== '') lines.push('');
+  if (waiting.length) lines.push('We will contact you if a spot opens.', '');
+  const school = info.locationName || brandName(info.brand);
+  lines.push(`Need to change something? ${signup.canReply || !info.schoolPhone ? 'Just reply to this email.' : `Call ${school} at ${info.schoolPhone}.`}`, '');
+  if (going.length) lines.push('See you there!', '');
+  lines.push(`- Team ${brandName(info.brand)}`);
+  const subject = `${status}: ${event}`;
+  return {
+    email: { subject, text: lines.join('\n'), html: receiptHtml({ title: subject, logo: info.logoUrl && /^https:\/\//.test(info.logoUrl) ? info.logoUrl : '', alt: brandName(info.brand), lines }) },
+    'sms': null,
+  };
+}
+
 function renderReceipt(info: ReceiptInfo): RenderedMessage {
+  if (info.signup) return signupEmail(info, info.signup);
   if (info.tuition) return tuitionReceipt(info, info.tuition);
   const school = info.locationName || brandName(info.brand);
   const amount = formatMoney(info.amountCents);
@@ -619,14 +684,15 @@ async function sendEmailFanout(
   let failed: TransactionalOutcome | null = null;
   let unclear: TransactionalOutcome | null = null;
   let anySuppressed = false;
+  const reached: string[] = [];
   for (const to of tos) {
     const result = await send(deps, spec, 'email', to, subject, body, from);
-    if (result.status === 'sent') { if (!sent) sent = result; continue; }
+    if (result.status === 'sent') { reached.push(to); if (!sent) sent = result; continue; }
     if (result.status === 'suppressed') { anySuppressed = true; continue; }
     if (result.status === 'unclear') unclear = result;
     if (result.status === 'failed' && !failed) failed = result;
   }
-  if (sent) return sent;
+  if (sent) return spec.recipient.emails ? { ...sent, to: reached } : sent;
   if (unclear) return unclear;
   if (failed) return failed;
   if (anySuppressed) return outcome(spec.kind, 'suppressed', null, 'hard_suppressed');

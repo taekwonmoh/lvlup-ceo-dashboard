@@ -207,9 +207,9 @@ test('a parent pays for two students with a saved card: one charge, a receipt, t
   const mine = (await ask(parent, 'GET', '/v1/family/reservations')).body.upcoming.events;
   assert.deepEqual(mine.map((row: any) => [row.title, row.paid.amountCents, row.paid.methodLabel, row.canCancel]), [
     ['Spring Camp', 5150, 'Visa ending 1111', true], ['Spring Camp', 5150, 'Visa ending 1111', true]]);
-  assert.equal(gateway.emails.length, 1, 'one receipt for the sale');
+  assert.equal(gateway.emails.length, 1, 'the sign-up and the receipt are one email');
   assert.match(String([gateway.emails[0].to].flat()[0]), /parent@example\.test/);
-  assert.match(String(gateway.emails[0].text), /Spring Camp, Riley Sample: \$50\.00\nSpring Camp, Morgan Sample: \$50\.00\n\nSubtotal: \$100\.00\nCard fee: \$3\.00\nTotal: \$103\.00/);
+  assert.match(String(gateway.emails[0].text), /Riley and Morgan are signed up for Spring Camp\.[^]*\nPaid: \$103\.00 \(\$100\.00 plus a \$3\.00 card fee\), Visa ending in 1111\nReceipt number: evt/);
   assert.equal((await ask(parent, 'GET', `/v1/family/event-checkout/${key}`)).body.status, 'paid');
   assert.equal((await ask(otherParent, 'GET', `/v1/family/event-checkout/${key}`)).status, 404);
 });

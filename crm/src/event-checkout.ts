@@ -33,6 +33,7 @@ import { deskEventPayments } from './desk-due.ts';
 import type { Queryable } from './payment-link.ts';
 import { applyDiscounts, loadDiscounts, normalizeCode } from './discounts.ts';
 import { CrmError } from './errors.ts';
+import { emailSignup, noteSignup, orderSignupEmail, type SignupEmail } from './event-signup-email.ts';
 import { validateEventFormData } from './event-custom-fields.ts';
 import { eventBookingEnabled } from './event-links.ts';
 import {
@@ -277,6 +278,13 @@ function orderAnswer(order: EventOrder, declined?: string): Answer {
   return { status: 402, body: { ...body, error: { code: 'charge_declined', message: declined || `${label} was not charged. Nothing was booked. Try another card, or call the school.` } } };
 }
 
+/** The same, with what happened to the email about it. That part is only words: a problem reading it changes nothing. */
+async function orderAnswered(pool: SqlPool, deps: CheckoutDeps, order: EventOrder, now: SignupEmail | null = null): Promise<Answer> {
+  const answer = orderAnswer(order);
+  const confirmation = now || await orderSignupEmail(pool, deps.followUp, order).catch(() => null);
+  return confirmation ? { ...answer, body: { ...answer.body as object, confirmation } } : answer;
+}
+
 function claimKeyFor(value: unknown): string {
   const key = String(value ?? '').trim();
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(key)) throw refuse(400, 'idempotency_required', `Refresh the page and try again. ${NOTHING}`);
@@ -307,11 +315,13 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
     formData: input.formData, quote: agreed, invoiceNumber, methodLabel: pay?.label ?? null, last4: pay?.last4 ?? null,
   };
   if (quote.totalCents === 0) {
-    const saved = await withTx(pool, async client => {
-      await holdEventSeats(client, draft);
-      return settleEventOrder(client, draft.claimKey, { charged: true, transactionId: null });
+    const { saved, note } = await withTx(pool, async client => {
+      const held = await holdEventSeats(client, draft) === 'held';
+      const saved = (await settleEventOrder(client, draft.claimKey, { charged: true, transactionId: null }))!;
+      const seats = held ? (await client.query(`select id::text as id, status from event_registrations where order_id = $1`, [saved.id])).rows : [];
+      return { saved, note: await noteSignup(client, deps.followUp, { eventId: event.id, saved: seats as Array<{ id: string; status: string }>, email: draft.buyerEmail }) };
     });
-    return orderAnswer(saved!);
+    return orderAnswered(pool, deps, saved, note ? await emailSignup(pool, deps.followUp, note) : null);
   }
   if (!pay) throw refuse(400, 'method_required', `Choose how to pay. ${NOTHING}`);
   await assertSchoolNotPaused(pool, merchant);
@@ -354,7 +364,7 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
       });
     // To the email whoever paid gave, or signed in with.
     if (saved) await emailSaleReceipt(pool, deps.followUp, paymentRef, undefined, true);
-    if (saved) return orderAnswer(saved);
+    if (saved) return orderAnswered(pool, deps, saved);
   }
   const unknown = result.charged || result.unconfirmed === true || result.inFlight || result.staffReason === 'unconfirmed';
   if (!unknown) await withTx(pool, client => settleEventOrder(client, draft.claimKey, { charged: false }));
@@ -408,7 +418,7 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
     const earlier = await readEventOrder(pool, claimKey);
     if (earlier) {
       assertSameOrder(earlier, event.id, order => !!order.familyId && actor.familyIds.includes(order.familyId));
-      return orderAnswer(earlier);
+      return orderAnswered(pool, deps, earlier);
     }
   }
   const order = await familyOrder(pool, env, actor, event, input.members, body);
@@ -461,10 +471,10 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
   });
 }
 
-export async function readFamilyOrder(pool: SqlPool, actor: Actor, key: string): Promise<Answer> {
+export async function readFamilyOrder(pool: SqlPool, actor: Actor, key: string, deps: CheckoutDeps): Promise<Answer> {
   const order = await readEventOrder(pool, claimKeyFor(key));
   if (!order || !order.familyId || !actor.familyIds.includes(order.familyId)) throw refuse(404, 'not_found', 'No such payment.');
-  return orderAnswer(order);
+  return orderAnswered(pool, deps, order);
 }
 
 export const familyPayConfig = (pool: SqlPool, env: CheckoutEnv, school: string, deps: CheckoutDeps) => payConfig(pool, env, school, deps);
@@ -558,7 +568,7 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
 }
 
 /** A full event: a place in line, and nothing is charged. Answers what each student has now. */
-export async function joinEventWaitlist(pool: SqlPool, eventId: string, members: Array<{ id: string; familyId: string | null }>, costs: boolean): Promise<Map<string, 'registered' | 'waitlisted'>> {
+export async function joinEventWaitlist(pool: SqlPool, eventId: string, members: Array<{ id: string; familyId: string | null }>, costs: boolean, by: { email: string; followUp?: FollowUpDeps }): Promise<{ now: Map<string, 'registered' | 'waitlisted'>; note: string | null }> {
   return withTx(pool, async client => {
     const left = await lockEventForSignup(client, eventId);
     const now = new Map<string, 'registered' | 'waitlisted'>();
@@ -571,13 +581,15 @@ export async function joinEventWaitlist(pool: SqlPool, eventId: string, members:
     if (joining.length && left >= joining.length) {
       throw refuse(409, 'spots_open', `There is room now. ${costs ? 'Pay to sign up.' : 'You can sign up.'} Nothing was booked.`);
     }
+    const saved = [];
     for (const member of joining) {
-      await client.query(
-        `insert into event_registrations (event_id, member_id, family_id, status, registered_at) values ($1, $2, $3, 'waitlisted', now())`,
+      const added = await client.query(
+        `insert into event_registrations (event_id, member_id, family_id, status, registered_at) values ($1, $2, $3, 'waitlisted', now()) returning id`,
         [eventId, member.id, member.familyId]);
+      saved.push({ id: String(added.rows[0]?.id), status: 'waitlisted' });
       now.set(member.id, 'waitlisted');
     }
-    return now;
+    return { now, note: await noteSignup(client, by.followUp, { eventId, saved, email: by.email }) };
   });
 }
 
@@ -621,7 +633,7 @@ async function publicCheckout(input: PublicCheckout): Promise<Answer> {
   if (action === 'orders') {
     const order = await readEventOrder(pool, claimKeyFor(parts[5]));
     if (!order || order.eventId !== event.id || order.familyId) throw refuse(404, 'not_found', 'No such payment.');
-    return orderAnswer(order);
+    return orderAnswered(pool, deps, order);
   }
   if (action === 'pay-config') return payConfig(pool, env, await publicPaymentOn(pool, env, event) ? event.locationId : null, deps);
   if (findCardPayload({ ...body, formData: null, phone: null })) throw refuse(400, 'card_not_accepted', 'Card numbers are not accepted here.');
@@ -631,7 +643,7 @@ async function publicCheckout(input: PublicCheckout): Promise<Answer> {
     const earlier = await readEventOrder(pool, claimKey);
     if (earlier) {
       assertSameOrder(earlier, event.id, order => !order.familyId && order.buyerEmail === guest!.email);
-      return orderAnswer(earlier);
+      return orderAnswered(pool, deps, earlier);
     }
   }
   if (event.membersOnly) throw membersOnlyEvent();
