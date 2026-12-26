@@ -514,6 +514,8 @@
   }
   if (startParams.get('filter') === 'portal' || startParams.get('filter') === 'cross-brand') ui.eventFilter = 'portal';
   if (startParams.get('parties') === 'list') ui.partyScreen = 'list';
+  // A saved link to the party board, or a party payment this tab sent that has no answer yet.
+  if (liveDesk() && window.CrmPartyDesk && (location.hash === '#parties' || window.CrmPartyDesk.pending())) { ui.tab = 'today'; ui.partyScreen = 'list'; }
   if (startParams.get('event')) openEventEditor(startParams.get('event'), true);
   if (ui.eventEditor || ui.eventFilter === 'portal' || startParams.get('pane') === 'events') ui.tab = 'events';
 
@@ -668,6 +670,7 @@
         tabs.map(function (tab) {
           var btn = tabButton(tab, 'full');
           if (tab[0] === 'people') btn += leadsRailButton();
+          if (tab[0] === 'events') btn += partyMenu('railbtn');
           return btn;
         }).join('') + (group[0] === 'desk' ? clockLink('railbtn') : '');
     }).join('');
@@ -692,7 +695,7 @@
           '<span class="nav-ico">' + uiLib.icon(item[2]) + countBadge(pipelineCounts().leads) + '</span><span>Leads</span></button>';
       }
       var tab = myTabs().filter(function (row) { return row[0] === item[0]; })[0];
-      return tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short') : '';
+      return (tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short') : '') + (item[0] === 'events' ? partyMenu('railbtn') : '');
     }).join('');
     if (!railIsExpanded()) return html;
     var extra = myTabs().filter(function (tab) {
@@ -752,7 +755,7 @@
   }
 
   function tabButton(tab, kind) {
-    var on = ui.tab === tab[0];
+    var on = ui.tab === tab[0] && !(ui.partyScreen && tab[0] === 'today' && (kind !== 'short' || isIpad()) && partyMenu('railbtn'));
     var label = kind === 'short' ? tab[3] : tab[1];
     if (tab[0] === 'floor') {
       var floorHash = String(location.hash || '');
@@ -787,6 +790,7 @@
       return;
     }
     var pmTyped = ui.pmSheet ? readPaymentFields() : null;
+    var partyTyped = partyDesk() ? partyDesk().keep() : null;
     document.getElementById('app').innerHTML =
       uiLib.header('staff') +
       schoolBar() +
@@ -799,11 +803,13 @@
       '</nav>' + composeFab() + moreSheet() + walkinPaymentSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
       (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') +
       (window.CrmBillingRun ? window.CrmBillingRun.dialog(moneyCtx()) : '') +
+      (partyDesk() ? partyDesk().dialog(partyCtx()) : '') +
       composeSheet() +
       (window.CrmMessageCompose ? window.CrmMessageCompose.pickerHtml(composeLinkState()) : '') +
       cmdPalette() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
     if (pmTyped) restorePaymentFields(pmTyped);
+    if (partyTyped) partyDesk().restore(partyTyped);
     document.querySelectorAll('.roster-select-page').forEach(function (box) {
       box.indeterminate = box.getAttribute('data-mixed') === '1';
     });
@@ -994,6 +1000,21 @@
       mayTake: can('pos'),
       memberChanged: function (id) { if (ui.drawer === id) loadMemberDesk(findPerson(id)); },
     });
+  }
+
+  /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
+  function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
+  function partyCtx() {
+    return Object.assign(moneyCtx(), {
+      known: !liveDesk() || ui.schoolsKnown === true, allowed: ui.allowedSchools, inView: inView, loadAccept: loadAcceptJs,
+      shown: !!ui.partyScreen && ui.tab === 'today',
+    });
+  }
+  /** Parties in the menus, only for a login with a Go Ninja location. */
+  function partyMenu(cls) {
+    if (!partyDesk() || !partyDesk().mine(partyCtx())) return '';
+    var on = !!ui.partyScreen && ui.tab === 'today';
+    return '<button type="button" class="' + cls + (on ? (cls === 'big' ? ' primary' : ' on') : '') + '" data-act="party-list"' + (on ? ' aria-current="page"' : '') + '>' + (cls === 'railbtn' ? '<span class="nav-ico">' + uiLib.icon('calendar') + '</span><span>Parties</span>' : 'Parties') + '</button>';
   }
 
   function pulseCtx() {
@@ -1270,7 +1291,7 @@
       '<p class="rail-label">Members</p>' +
       '<button type="button" class="big' + (leadsOn ? ' primary' : '') + '" data-act="member-stage" data-stage="leads">Leads' + countBadge(pipelineCounts().leads) + '</button>' +
       (pageReady('people', 'legacy') ? '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'legacy' ? ' primary' : '') + '" data-act="people-view" data-view="legacy">Legacy roster</button>' : '') +
-      body +
+      partyMenu('big') + body +
       '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">' + (liveDesk() ? 'Waivers' : 'Waiver rules') + '</button></div></div>';
   }
 
@@ -1300,6 +1321,7 @@
       rows.push({ kind: 'clock', title: 'Clock in or out', hint: 'Opens the staff time clock' });
     }
     if (myTabs().some(function (tab) { return tab[0] === 'memberships'; })) rows.push({ kind: 'page', tab: 'memberships', title: 'Memberships', hint: 'Prices for sale, and who is on each', hash: '#memberships' });
+    if (partyDesk() && partyDesk().mine(partyCtx())) rows.push({ kind: 'page', tab: 'today', title: 'Parties', hint: 'Go Ninja birthday parties and their times', hash: '#parties' });
     if (seesMoney()) rows.push({ kind: 'page', tab: 'money', title: 'Billing run', hint: 'Who gets charged next, and what needs a decision', hash: '#billing-run', money: 'run' });
     if (canOpenSettings()) {
       rows.push({ kind: 'page', tab: 'people', title: 'Settings', hint: 'Staff access, schools, and each school’s settings', hash: '#settings', settings: true });
@@ -1378,10 +1400,21 @@
     window.open(window.CrmLivePages.clockUrl, '_blank', 'noopener');
   }
 
+  function openPartyBoard() {
+    ui.moreOpen = false;
+    ui.drawer = '';
+    ui.waiverScreen = '';
+    ui.classOpen = '';
+    partyDesk().open();
+    try { history.replaceState(null, '', '#parties'); } catch (err) { /* file preview */ }
+    window.scrollTo(0, 0);
+  }
+
   function goPage(item) {
     ui.cmdOpen = false;
     ui.moreOpen = false;
     ui.partyScreen = '';
+    if (item.hash === '#parties' && partyDesk()) { ui.tab = 'today'; ui.partyScreen = 'list'; openPartyBoard(); render(); return; }
     ui.drawer = '';
     ui.profileScreen = '';
     ui.waiverScreen = '';
@@ -1830,13 +1863,7 @@
   }
 
   function partyTeaser() {
-    if (liveDesk()) {
-      if (ui.livePartiesError) return tryAgainHtml(ui.livePartiesError, 'retry-parties');
-      var live = (ui.liveParties || []).filter(function (row) { return inView(row.locationId); });
-      if (!live.length) return '';
-      var firstLive = live[0];
-      return '<button type="button" class="card party-card" data-act="party-list"><strong>Parties</strong><span>' + live.length + ' booked</span><span class="meta">' + esc([firstLive.childName || 'Birthday', firstLive.when].filter(Boolean).join(' · ')) + '</span></button>';
-    }
+    if (partyDesk()) return partyDesk().card(partyCtx());
     var lib = window.CrmParties;
     if (!lib) return '';
     var groups = lib.staffGroups(new Date(), inView);
@@ -1847,6 +1874,7 @@
   }
 
   function partyScreen() {
+    if (partyDesk()) return partyDesk().page(partyCtx());
     var lib = window.CrmParties;
     if (!lib) return '<p>Party list is unavailable.</p>';
     if (ui.partyScreen !== 'list') {
@@ -1854,39 +1882,7 @@
       if (!row) ui.partyScreen = 'list';
       else return lib.staffDetailHtml(row, { leadsOpen: ui.partyLeads === row.id });
     }
-    // Live mode: show the real party_bookings for the actor's Go Ninja schools.
-    if (uiLib.dataMode() === 'live') {
-      if (!ui.partyLiveLoaded) {
-        ui.partyLiveLoaded = true;
-        pullParties();
-      }
-      if (ui.livePartiesError) return '<section class="card"><h2>Parties</h2>' + tryAgainHtml(ui.livePartiesError, 'retry-parties') + '</section>';
-      return livePartyListHtml(ui.liveParties);
-    }
     return lib.staffListHtml(lib.staffGroups(new Date(), inView));
-  }
-
-  function pullParties() {
-    ui.partyLiveLoaded = true;
-    uiLib.api('/v1/parties/bookings').then(function (res) {
-      var ok = !!(res && res.ok && res.body && Array.isArray(res.body.bookings));
-      ui.livePartiesError = ok ? '' : 'The party list did not load.';
-      if (ok) ui.liveParties = res.body.bookings;
-      render();
-    });
-  }
-
-  function livePartyListHtml(rows) {
-    if (!rows) return '<section class="card"><h2>Parties</h2><p class="meta">Loading booked parties…</p></section>';
-    if (!rows.length) return '<section class="card"><h2>Parties</h2><p class="meta">No parties booked yet. Bookings families make show here.</p></section>';
-    var items = rows.map(function (r) {
-      var pay = r.charged ? 'Paid' : (r.paymentStatus === 'full_intent' ? 'Deposit intent' : 'Unpaid');
-      return '<div class="card party-card"><strong>' + esc(r.childName || 'Birthday') + '</strong>' +
-        '<span class="meta">' + esc([r.school, r.packageName].filter(Boolean).join(' · ')) + '</span>' +
-        '<span class="meta">' + esc([r.when, r.guestCount + ' guests'].filter(Boolean).join(' · ')) + '</span>' +
-        '<span class="meta">' + esc(r.status) + ' · ' + esc(pay) + '</span></div>';
-    }).join('');
-    return '<section class="sched-manager"><h2>Parties</h2><p class="meta">Live bookings. Nothing here charges a card.</p>' + items + '</section>';
   }
 
   /** Live Today. A login without billing access gets the desk first; everyone else gets Vital Stats first. */
@@ -7570,7 +7566,6 @@
       render();
     });
     pullForSchool();
-    pullParties();
   }
 
   /** Everything on screen that changes with the school picker. */
@@ -10037,6 +10032,7 @@
     if (!el) return;
     var act = el.getAttribute('data-act');
     if (window.CrmCheckIn && window.CrmCheckIn.handle(act, el, checkInCtx())) return;
+    if (partyDesk() && partyDesk().handle(act, el, partyCtx())) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.handle(act, el, {
       ui: ui, api: uiLib.api, render: render, toast: toast,
       pack: function (id) { return (ui.memberDesk || {})[id]; },
@@ -10051,7 +10047,6 @@
     if (act === 'retry-incidents') { ui.incidentsLoaded[el.getAttribute('data-id')] = false; ui.incidentsError = {}; ui.holdScroll = true; render(); return; }
     if (act === 'retry-profile') { ui.memberDeskError = ''; ui.notesError = ''; ui.holdScroll = true; loadMemberDesk(findPerson(ui.drawer)); loadMemberNotes(findPerson(ui.drawer)); loadBlackBeltCard(findPerson(ui.drawer)); render(); return; }
     if (act === 'retry-cancel') { ui.cancelProfileLoaded[ui.drawer] = ''; ui.holdScroll = true; render(); return; }
-    if (act === 'retry-parties') { ui.livePartiesError = ''; pullParties(); render(); return; }
     if (act === 'retry-billing') { pullBillingSummary(); render(); return; }
     if (act === 'retry-cardlinks') { ui.cardLinksLoaded[ui.drawer] = false; ui.cardLinksError[ui.drawer] = false; ui.holdScroll = true; render(); return; }
     if (act === 'retry-roster') { ui.holdScroll = true; pullSessionRoster(ui.classOpen); render(); return; }
@@ -10679,7 +10674,12 @@
     if (act === 'photo-mod') { moderatePhoto(el.getAttribute('data-id'), el.getAttribute('data-photo-act')); return; }
     if (window.CrmReferrals && window.CrmReferrals.handle(act, el, studioCtx())) return;
     if (act === 'party-open') { ui.partyScreen = el.getAttribute('data-id') || 'list'; ui.partyLeads = ''; ui.tab = 'today'; render(); return; }
-    if (act === 'party-back' || act === 'party-list') { ui.partyScreen = 'list'; ui.partyLeads = ''; ui.tab = 'today'; render(); return; }
+    if (act === 'party-back' || act === 'party-list') {
+      ui.partyScreen = 'list'; ui.partyLeads = ''; ui.tab = 'today';
+      if (partyDesk()) openPartyBoard();
+      render();
+      return;
+    }
     if (act === 'party-close') { ui.partyScreen = ''; ui.partyLeads = ''; render(); return; }
     if (act === 'party-leads') { ui.partyLeads = ui.partyLeads === el.getAttribute('data-id') ? '' : (el.getAttribute('data-id') || ''); render(); return; }
     if (act === 'party-print') { window.print(); return; }
@@ -12290,6 +12290,7 @@
   });
   document.getElementById('app').addEventListener('input', function (event) {
     if (window.CrmMemberInfo && window.CrmMemberInfo.onInput(event.target, ui)) return;
+    if (partyDesk() && partyDesk().onInput(event.target, partyCtx())) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.onInput(event.target, ui)) return;
     if (window.CrmClassBook && window.CrmClassBook.onInput(event.target, ui)) return;
     if (window.CrmPipeStep && window.CrmPipeStep.onInput(event.target, ui)) return;
@@ -12900,7 +12901,15 @@
       render();
       return;
     }
+    if (hash === '#parties' && partyDesk()) {
+      ui.tab = 'today';
+      ui.partyScreen = 'list';
+      openPartyBoard();
+      render();
+      return;
+    }
     if (hash === '#today') {
+      ui.partyScreen = '';
       ui.tab = 'today';
       ui.todayView = 'desk';
       render();
