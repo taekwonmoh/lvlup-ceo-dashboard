@@ -118,6 +118,30 @@ test('taking off one of its two days keeps that day off and the other going', as
   assert.deepEqual((await api('GET', '/v1/schedule/extend')).json.leftAlone, [{ id, why: 'canceled', days: [dow(plus(5))] }]);
 });
 
+test('a day of the week that was off and is put back gets the weeks it missed, and nothing else changes', async () => {
+  await turn(true);
+  const id = await makeClass(21, { weekdays: [dow(plus(3)), dow(plus(5))] });
+  await cancel(id, plus(10), plus(17));
+  await extendClasses(pool, env());
+  assert.deepEqual(await days(id), [plus(3), ...weekly(5)].sort());
+  assert.equal((await api('POST', `/v1/schedule/sessions/${await idOn(id, plus(17))}/restore`)).status, 200);
+  assert.equal((await extendClasses(pool, env())).classes, 5);
+  assert.deepEqual(await days(id), [...weekly(3).filter(day => day !== plus(10)), ...weekly(5)].sort());
+  assert.deepEqual(await days(id, 'cancelled'), [plus(10)], 'the other canceled day stays canceled');
+  assert.deepEqual((await api('GET', '/v1/schedule/extend')).json.leftAlone, []);
+  assert.equal((await extendClasses(pool, env())).classes, 0);
+});
+
+test('a class whose last day was moved to another time or day does not come back on the old one', async () => {
+  await turn(true);
+  const id = await makeClass(21, { weekdays: [dow(plus(3)), dow(plus(5))] });
+  await pool.query(`update class_sessions set starts_at = starts_at + interval '1 day', ends_at = ends_at + interval '1 day' where id = $1`, [await idOn(id, plus(17))]);
+  await extendClasses(pool, env());
+  assert.deepEqual(await days(id), [...weekly(3), ...weekly(5)].sort());
+  const on = (await pool.query(`select count(*)::int as n from class_sessions where template_id = $1 and (starts_at at time zone 'America/Chicago')::date = $2::date`, [id, plus(17)])).rows[0].n;
+  assert.equal(on, 0);
+});
+
 test('a class that moved to another weekday goes on there, and nothing is said about its old day', async () => {
   await turn(true);
   const id = await makeClass(40);

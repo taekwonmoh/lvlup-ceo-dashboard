@@ -2,8 +2,9 @@
  * Weekly classes that do not run out. Every morning, at a school that turned this on, each
  * weekly class with no last day is put on the calendar 8 weeks ahead.
  *
- * It only ever adds days after the last one a class already has, so a day somebody canceled,
- * moved, or took off stays the way they left it. A class is left alone when it
+ * Each day of the week is looked at by itself. It only ever adds days after the last one that day of
+ * the week already has, so a day somebody canceled, moved, or took off stays the way they left it. A
+ * day of the week that was off and is put back gets the weeks it missed. A class is left alone when it
  *   has a last day, is switched off, or is a belt test,
  *   has had no class on the calendar for two weeks: it stopped, and nobody asked for it back,
  *   had its last two classes canceled by a person: somebody ended it that way,
@@ -30,9 +31,11 @@ const QUIET_DAYS = 14;
 
 const PERSON = `s.status = 'cancelled' and s.cancelled_closure_id is null and s.cancel_reason is distinct from '${NOT_ON_SCHEDULE}'`;
 
-/** Open weekly classes with no last day, how far each is on the calendar, and which of its weekdays people took off its end. $1 is today. */
+/** Open weekly classes with no last day, how far each and each of its weekdays is on the calendar, and which of its weekdays people took off its end. $1 is today. */
 const OPEN = `select t.id::text as id, t.location_id, t.title, coalesce(t.weekdays, array[t.weekday])::int[] as weekdays,
     t.week_of_month, t.starts_on::text as starts_on, c.last::text as last,
+    (select json_object_agg(d.day, d.last) from (
+        select extract(dow from s.occurrence_on)::int as day, max(s.occurrence_on)::text as last from class_sessions s where s.template_id = t.id group by 1) d) as lasts,
     array(select day from (
         select extract(dow from s.occurrence_on)::int as day, ${PERSON} as off, s.status = 'scheduled' and s.occurrence_on > $1::date as comes,
                row_number() over (partition by extract(dow from s.occurrence_on) order by s.occurrence_on desc) as nth
@@ -45,6 +48,19 @@ const OPEN = `select t.id::text as id, t.location_id, t.title, coalesce(t.weekda
 
 function keeps(row: Record<string, unknown>): number[] {
   return (row.weekdays as number[]).filter(day => !(row.off_days as number[]).includes(day));
+}
+
+function stopped(row: Record<string, unknown>, today: string): boolean { return String(row.last) < addDays(today, -QUIET_DAYS); }
+/** The days up to 8 weeks ahead that are not on the calendar yet. A weekday that never was on it starts after the last class. */
+function missing(row: Record<string, unknown>, today: string): string[] {
+  if (stopped(row, today)) return [];
+  return keeps(row).flatMap(day => {
+    const last = (row.lasts as Record<string, string>)[day] || String(row.last);
+    return templateDates(
+      { weekdays: [day], weekOfMonth: row.week_of_month as number | null, startsOn: row.starts_on as string | null },
+      addDays(last < today ? today : last, 1), addDays(today, DAYS_AHEAD),
+    );
+  }).sort();
 }
 
 type Added = { schools: Record<string, number>; classes: number; failed: string[] };
@@ -61,19 +77,15 @@ export async function extendClasses(pool: SqlPool, env: ScheduleBuilderEnv, opts
   if (!scheduleBuilderEnabled(env)) return out;
   const schools = (await schoolsOn(pool)).filter(id => !opts.school || id === opts.school);
   if (!schools.length) return out;
-  const due = (await pool.query(`${OPEN} and t.location_id = any($2::text[]) and c.last < $1::date + ${DAYS_AHEAD} order by t.location_id, t.id`, [today, schools])).rows;
+  const due = (await pool.query(`${OPEN} and t.location_id = any($2::text[]) order by t.location_id, t.id`, [today, schools])).rows.filter(row => missing(row, today).length);
   for (const { id } of due) {
     try {
       const added = await withTx(pool, async db => {
         // Someone may be ending or moving this class right now. Theirs is saved first, then this looks again.
         await db.query(`select 1 from class_templates where id = $1 for update`, [id]);
         const row = (await db.query(`${OPEN} and t.id = $2`, [today, id])).rows[0];
-        if (!row || !keeps(row).length || String(row.last) < addDays(today, -QUIET_DAYS)) return null;
-        const last = String(row.last);
-        const dates = templateDates(
-          { weekdays: keeps(row), weekOfMonth: row.week_of_month, startsOn: row.starts_on },
-          addDays(last < today ? today : last, 1), addDays(today, DAYS_AHEAD),
-        );
+        const dates = row ? missing(row, today) : [];
+        if (!dates.length) return null;
         // A class can also be closed on one day by itself. Those days stay empty.
         const shut = new Set((await db.query(`select closed_on::text as on_day from class_closures where template_id = $1 and closed_on = any($2::date[])`, [id, dates])).rows.map(day => String(day.on_day)));
         return { school: String(row.location_id), n: await addSessions(db, String(id), dates.filter(day => !shut.has(day))) };
@@ -103,8 +115,8 @@ async function status(pool: SqlPool, env: ScheduleBuilderEnv, actor: Actor) {
     mayChange: mayChange(actor),
     schools: schools.map(id => ({ locationId: id, on: on.includes(id) })),
     /** Not extended, and why: 'stopped' has had no class for two weeks, 'canceled' had its last classes canceled, on every day it runs or on `days`. */
-    leftAlone: open.filter(row => (row.off_days as number[]).length || String(row.last) < addDays(today, -QUIET_DAYS))
-      .map(row => (String(row.last) < addDays(today, -QUIET_DAYS) ? { id: String(row.id), why: 'stopped' }
+    leftAlone: open.filter(row => (row.off_days as number[]).length || stopped(row, today))
+      .map(row => (stopped(row, today) ? { id: String(row.id), why: 'stopped' }
         : { id: String(row.id), why: 'canceled', days: keeps(row).length ? row.off_days as number[] : [] })),
   };
 }
