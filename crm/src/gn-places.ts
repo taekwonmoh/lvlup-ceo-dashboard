@@ -27,7 +27,7 @@ export type Payment = {
 };
 
 /** The item of a card payment with everything needed to say what goes back. */
-export const PAID_ITEM = `select i.id::text as item_id, i.cents, i.fee_cents, i.list_cents, i.price_kind, i.percent_off, i.price_reason, i.move_asked_at, i.move_asked_note, i.move_asked_session::text as asked_session, i.session_id::text as bought,
+export const PAID_ITEM = `select i.id::text as item_id, i.cents, i.fee_cents, i.list_cents, i.price_kind, i.percent_off, i.price_reason, i.needs_place_why, i.move_asked_at, i.move_asked_note, i.move_asked_session::text as asked_session, i.session_id::text as bought,
     o.id::text as order_id, o.location_id, o.invoice_number, o.method_label, o.buyer_name, o.buyer_phone, o.buyer_email, o.family_code, to_char(o.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on,
     pay.payment_ref::text as payment_ref, ${ITEM_WENT_BACK} as went_back
   from gn_order_items i join gn_orders o on o.id = i.order_id ${CAMP_PAY}`;

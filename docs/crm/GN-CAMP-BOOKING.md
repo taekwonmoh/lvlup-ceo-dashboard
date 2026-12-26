@@ -2,7 +2,7 @@
 
 Families book and pay on goninja.net. Staff book for a caller, move a child, and see what is owed back. Everything is **off** until an owner turns it on, for each program at each location. This page is the agreement between the server and the pages.
 
-Code: `crm/src/gn-orders.ts` (money), `gn-book.ts` (website), `gn-booking-staff.ts` (staff), `gn-prices.ts` (prices and switches), migration `224_gn_booking.sql`.
+Code: `crm/src/gn-orders.ts` (money), `gn-book.ts` (website), `gn-booking-staff.ts` and `gn-places.ts` (staff), `gn-answers.ts` (allergies, pickup people, the waiver), `gn-prices.ts` (prices and switches), migration `224_gn_booking.sql`.
 
 ## The rules
 
@@ -70,8 +70,8 @@ The website keeps its maintenance notice for each program that is not `true` her
 ```
 `buyer`, names, and `birthDate` can be left out while the family is still choosing. Up to 6 children and 40 places. Answer:
 ```json
-{ "locationId": "goninjaW", "today": "2027-01-04", "lines": [{ "ref": "a", "sessionId": "uuid", "name": "No School Day Camp", "when": "Fri Jan 29, 2027",
-    "child": "Riley", "listCents": 7000, "offCents": 3500, "offWords": "After School price", "cents": 3500 }],
+{ "locationId": "goninjaW", "today": "2027-01-04", "lines": [{ "ref": "a", "sessionId": "uuid", "kind": "no_school_day", "name": "No School Day Camp", "when": "Fri Jan 29, 2027",
+    "child": "Riley", "listCents": 7000, "offCents": 3500, "offWords": "After School price", "cents": 3500, "feeCents": 102 }],
   "subtotalCents": 3500, "cardFeeCents": 102, "taxCents": 0, "totalCents": 3602, "afterSchoolNotFound": [] }
 ```
 **After School price.** It is given only when a child in After School has this first and last name **and** this email or phone is a parent's. Nothing has to be asked: it is found by itself. When the page asked and sent `afterSchool: true`, a child who was not found is in `afterSchoolNotFound` by `ref`, with the full price. Show: "We could not find Riley in After School with this email or phone. Check both, or call us at (608) 602-4300." The answer is the same whether the child does not exist or only the parent is wrong.
@@ -105,7 +105,7 @@ The same three answers. 404 `not_found` when nothing was charged with this key.
 ```json
 { "invoiceNumber": "cmp...", "paidOn": "2027-01-04", "locationId": "goninjaW", "school": "Waunakee", "placeName": "Go Ninja Waunakee", "address": "...", "mapUrl": "...",
   "buyerName": "Jordan Sample",
-  "children": [{ "first": "Riley", "places": [{ "itemId": "uuid", "sessionId": "uuid", "kind": "summer_week", "name": "Summer Camp Week 1", "when": "...", "from": "...", "to": "...", "start": "07:45", "end": "16:30", "status": "on", "paidCents": 3602 }] }],
+  "children": [{ "first": "Riley", "places": [{ "itemId": "uuid", "sessionId": "uuid", "kind": "summer_week", "name": "Summer Camp Week 1", "when": "...", "from": "...", "to": "...", "start": "07:45", "end": "16:30", "status": "on", "paidCents": 3602, "wentBackCents": 0 }] }],
   "lines": [{ "label": "No School Day Camp, Fri Jan 29, 2027, Riley", "amountCents": 3500 }, { "label": "Card fee", "amountCents": 102 }], "totalCents": 3602, "methodLabel": "Visa ending 1111",
   "familyLink": "https://goninja.net/camp-spot#CODE", "goodToKnow": ["..."], "refundRule": "...",
   "phone": "...", "text": "...", "email": "...", "receiptEmail": "a@b.c" }
@@ -129,12 +129,14 @@ The code is after the `#` in the link, so it is in no log. It works when booking
 | `full` | 409 | No spot for everybody. `sessionIds` says which. Take them out and show the new total |
 | `already_on` | 409 | This child is on that date already. `places: [{ ref, sessionId }]` |
 | `other_location` | 409 | Dates of both locations in one payment |
+| `no_price` | 409 | A date without a price. `sessionIds` says which. Call |
 | `total_changed` | 409 | `quote` is the new one. Show it, then Pay with the **same** key |
 | `payment_being_checked` | 409 | An earlier payment of this family is still being checked. Do not offer Pay |
 | `key_in_use` | 409 | Refresh the page |
 | `waiver_changed` | 409 | `waiver` has the new words |
 | `school_paused` | 409 | Card payments are paused at this location |
-| `rate_limited` | 429 | Wait, or call |
+| `no_waiver` | 409 | On the private page: there is nothing to sign online |
+| `rate_limited` | 429 | Wait, or call. Paying: 8 presses in 10 minutes for one email. Quotes: 40 |
 | `captcha_failed` | 403 | |
 | `not_found` | 404 | No such link or payment |
 | `bad_key`, `bad_location`, `bad_kind`, `bad_name`, `bad_email`, `bad_phone`, `bad_child`, `bad_birth_date`, `bad_age`, `no_places`, `too_many`, `same_twice`, `allergies_needed`, `say_no_allergies`, `emergency_needed`, `bad_people`, `too_long`, `must_agree`, `must_sign`, `bad_token`, `card_not_allowed` | 400 | What was typed. `ref` says which child, when it is about one |
@@ -159,27 +161,32 @@ The side has to be on, and the login has to have the location, as for every path
 | `POST spots/:id/remove` `{ version, reason, giveBack }` | desk | As today. `giveBack`: `"rule"` (or nothing), or `"all"` (manager: we canceled) |
 | `POST moves/:itemId/done` `{ note }` | desk | A family's question about moving is answered |
 
-**Book for a caller.** For each child also `kidId` or `memberId` to use a child who is on file. `care` can be left out and asked later; the list then says "Nothing on file". `special` on a child: `{ "percentOff": 10, "reason": "Emailed on Dec 28" }` or `{ "cents": 25000, "reason": "..." }`. It replaces the early price, it is never added to it. The reason is kept with the child. Any desk login can give a percent that is in the early steps of that program, also one that has ended. Everything else needs a manager. The reason is needed: `reason_required`. `buyer.email` can be the school's own when a caller has none.
+`orders` and `GET orders/:key` answer as the website does, plus `orderId`. The roster's `may` also has `giveAllBack` and `website` (a manager).
+
+**Book for a caller.** For each child also `kidId` or `memberId` to use a child who is on file. `care` can be left out and asked later; the list then says "Nothing on file". `special` on a child: `{ "percentOff": 10, "reason": "Emailed on Dec 28" }` or `{ "cents": 25000, "reason": "..." }`. It replaces the early price, it is never added to it. The reason is kept with the child. Any desk login can give a percent that is in the early steps of that program, also one that has ended. Everything else needs a manager. The reason is needed: `reason_required`. A child with `kidId` or `memberId` keeps the name that is on file. A birth date or an `age` is needed only for a child who is new. `buyer.email` can be the school's own when a caller has none.
 
 **What `GET booking` answers.**
 ```json
-{ "locationId": "goninjaW", "programs": [{ "kind": "summer_week", "name": "Summer Camp", "on": false, "canTurnOn": false, "whyNot": "...", "openDates": 0,
+{ "locationId": "goninjaW", "programs": [{ "kind": "summer_week", "name": "Summer Camp", "on": false, "live": false, "canTurnOn": false, "whyNot": "...", "openDates": 0,
     "version": "...", "prices": [{ "from": null, "cents": 29900, "afterSchoolCents": null }, { "from": "2027-08-01", "cents": 31900, "afterSchoolCents": null }],
     "early": [{ "until": "2026-12-31", "percentOff": 10 }, { "until": "2027-02-28", "percentOff": 5 }] }],
   "refundDays": 14, "refundWords": "...", "waiverVersion": null, "waiverText": null, "cardFee": { "percentBps": 290, "fixedCents": 0, "passThrough": true },
   "may": { "switches": false, "prices": false, "dates": false, "book": true, "special": false },
   "attention": { "beingChecked": [], "withoutPlace": [], "movesAsked": [], "refundsOwed": [] } }
 ```
+- `live` is what families see now: the switch is on and nothing in `whyNot` stops it.
 - `beingChecked`: `{ orderId, buyerName, buyerPhone, invoiceNumber, totalCents, since, places: ["Riley, Summer Camp Week 1"] }`. Settled under Billing, Charges to check.
-- `withoutPlace`: `{ orderId, itemId, child, buyerName, buyerPhone, wanted, why, paidCents, paymentRef, invoiceNumber }`.
-- `movesAsked`: `{ itemId, spotId, version, child, buyerName, buyerPhone, from, to: { sessionId, when, words } | null, note, at }`.
+- `withoutPlace`: `{ orderId, itemId, child, kind, buyerName, buyerPhone, wanted, why, paidCents, paymentRef, invoiceNumber }`.
+- `movesAsked`: `{ itemId, spotId, sessionId, version, child, buyerName, buyerPhone, from, to: { sessionId, when, words } | null, note, at }`.
 - `refundsOwed`: `{ spotId, child, date, buyerName, paymentRef, refundCents, canRefund, refundNote }`. The Refund button opens the ordinary window at `POST /v1/billing/payments/:paymentRef/refund` with `amountCents`. The money comes off that child's own line.
 
 **Added to what is there now.** A session has `bookOpen`, `checking` (spots kept by payments being checked, already in `taken`), `priceCents`, `ownPriceCents`, `ownAfterSchoolCents`, and `listCents`. In a roster row `paid.how` can be `"card"`, and then `row.payment` is
-`{ orderId, itemId, invoiceNumber, paymentRef, paidOn, methodLabel, cents, wentBackCents, priceWords, reason, buyerName, buyerPhone, familyLink, refund: { daysAhead, cents, all, words }, difference: { cents, words } | null, asked: {...} | null }`.
+`{ orderId, itemId, invoiceNumber, paymentRef, paidOn, methodLabel, cents, wentBackCents, priceWords, reason, buyerName, buyerPhone, buyerEmail, familyLink, refund: { daysAhead, cents, all, words }, difference: { cents, words } | null, asked: {...} | null }`.
 A card payment cannot be changed by hand (`paid_by_card`). A row in `off` has `refund: { dueCents, wentBackCents, paymentRef }` when it was paid by card.
 
-**Moving.** The new date needs a spot. What was paid moves with the child. When the prices differ, `difference.words` says so: "Week 7 costs $18.00 more. Nothing was charged." or "... $18.00 less. Nothing was given back." Nothing is charged or given back by itself. A child who was moved less than 14 days before the first date has no refund later, because the family used the move instead.
+**Moving.** The new date needs a spot. What was paid moves with the child. When the prices differ, `difference.words` says so: "Summer Camp Week 7, Aug 2 to Aug 6, 2027 costs $20.00 more than was paid. Nothing was charged." or "... $20.00 less than was paid. Nothing was given back." It is the price without the card fee, with the same discount the family had. Nothing is charged or given back by itself. A child who was moved less than 14 days before the first date has no refund later, because the family used the move instead.
+
+`move` answers `{ row, session, from, difference }`: the row on the new date, and both dates as they are now. `place` answers `{ spotId, difference, session, attention }`, and `done` answers `{ attention }`. Refusals of `move`: `changed`, `full`, `same_date`, `other_location`, `other_program`, `already_on`, `still_here`, `canceled`, `over`. Of `place`, also `has_place` and `refunded`.
 
 **Taking off.** `remove` also answers `refund: { cents, words, paymentRef, canRefund, refundNote }`. Until the refund is pressed it stays under `refundsOwed`.
 

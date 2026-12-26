@@ -140,6 +140,10 @@ export async function keepAnswers(client: Sql, kid: KidRow, said: { answers: Car
   } else if (answers.noAllergies && !said.studentSays && !kid.no_allergies_on && !others) {
     Object.assign(set, { allergies: null, no_allergies_on: new Date(), no_allergies_by: said.by });
     words.push('no allergies');
+  } else if (answers.noAllergies && others && others !== kid.allergies) {
+    // Its own earlier answer goes. What somebody else wrote stays.
+    set.allergies = others;
+    words.push('allergies');
   }
   if (answers.emergencyPhone && (kid.emergency_phone !== answers.emergencyPhone || lower(kid.emergency_name) !== lower(answers.emergencyName))) {
     const earlier = kid.emergency_phone && kid.emergency_phone !== before?.emergencyPhone ? `Another emergency contact: ${tidy(`${kid.emergency_name ?? ''} ${kid.emergency_phone}`)}` : null;

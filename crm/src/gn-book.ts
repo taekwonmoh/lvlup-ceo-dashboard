@@ -16,7 +16,7 @@
  * off, moves nobody, and gives nothing back.
  */
 import { cleanEmail, cleanName } from './events-public.ts';
-import { audit, type Answer } from './gn-access.ts';
+import { audit, refuseCards, type Answer } from './gn-access.ts';
 import { keepAnswers, missingOf, readCare, readWaiver, studentAllergies, type Care } from './gn-answers.ts';
 import { lockLiveKid } from './gn-kids.ts';
 import {
@@ -57,6 +57,13 @@ export const readBuyer = (value: unknown): Buyer => {
   const buyer = isObject(value) ? value : {};
   return { name: cleanName(buyer.name, 'Your name'), email: cleanEmail(buyer.email), phone: readPhone(buyer.phone) };
 };
+/** A card number in any box is refused before anything is saved, also in the middle of a note. */
+function noCards(body: Record<string, unknown>): void {
+  refuseCardNumbers(body);
+  const { key, opaqueData, captchaToken, ...typed } = body;
+  try { refuseCards(typed); } catch { throw bad('card_not_allowed', 'Card numbers are not accepted here. Take the card number out of the text.'); }
+}
+
 /** While the family is still choosing: whatever is there and right. */
 const maybeBuyer = (value: unknown) => {
   const buyer = isObject(value) ? value : {};
@@ -187,8 +194,8 @@ const DECLINES_PER_HOUR = 10;
 /** Someone trying stolen cards shows up as declines. One location stops for a while, not both. */
 async function assertMayPay({ pool, env, body, ip, deps }: Ctx, email: string, locationId: string): Promise<void> {
   await assertCaptcha(env, String(body.captchaToken || ''), ip, deps.fetch as Parameters<typeof assertCaptcha>[3]);
-  await assertRateLimit(pool, env, { ip: email, endpoint: 'camp-pay:email', limit: 5 });
-  await assertRateLimit(pool, env, { ip, endpoint: 'camp-pay:ip', limit: 8 });
+  await assertRateLimit(pool, env, { ip: email, endpoint: 'camp-pay:email', limit: 8 });
+  await assertRateLimit(pool, env, { ip, endpoint: 'camp-pay:ip', limit: 12 });
   await assertRateLimit(pool, env, { ip: locationId, endpoint: 'camp-pay:location', limit: 60 });
   const declined = (await pool.query(`select count(*)::int as n from gn_orders where location_id = $1 and channel = 'online' and status = 'declined' and created_at > now() - interval '1 hour'`, [locationId])).rows[0];
   if (Number(declined.n) >= DECLINES_PER_HOUR) throw new CampRefusal(429, 'rate_limited', `Paying online is paused for a little while. ${NOTHING} Call ${PARTY_PHONE}.`);
@@ -196,7 +203,7 @@ async function assertMayPay({ pool, env, body, ip, deps }: Ctx, email: string, l
 
 async function pay(ctx: Ctx): Promise<Answer> {
   const { body, pool, env, deps, today } = ctx;
-  refuseCardNumbers(body);
+  noCards(body);
   const claimKey = campClaimKey(body.key), locationId = readLocation(body.locationId), buyer = readBuyer(body.buyer);
   const children = readChildren(body.children, today, { complete: true });
   // Asked before anything else: the spots may be gone, by this very payment, since the first press.
@@ -330,7 +337,7 @@ async function family(ctx: Ctx, parts: string[]): Promise<Answer> {
   const [code, what, id] = parts, order = await familyOrder(pool, code);
   if (method === 'GET' && parts.length === 1) return familyPage(ctx, order);
   if (method !== 'POST') throw gone();
-  refuseCardNumbers(ctx.body);
+  noCards(ctx.body);
   if (what === 'children' && parts.length === 3) await saveChild(ctx, order, id);
   else if (what === 'waiver' && parts.length === 2) await sign(ctx, order);
   else if (what === 'move' && parts.length === 2) await askToMove(ctx, order);
