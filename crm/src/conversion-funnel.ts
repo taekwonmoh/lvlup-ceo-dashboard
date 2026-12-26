@@ -64,7 +64,8 @@ export async function handleFunnel(input: {
     rows = (await pool.query(
       `select source,
               count(*) as leads,
-              count(*) filter (where trial_on is not null) as trials,
+              count(*) filter (where trial_on is not null or exists (
+                select 1 from bookings b where b.lead_id = leads.id and b.kind = 'trial' and b.status not in ('cancelled', 'late_cancel'))) as trials,
               count(*) filter (where converted_member_id is not null) as converted
          from leads ${whereSql}
          group by source`,

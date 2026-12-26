@@ -266,6 +266,7 @@ function leadMock(seed: Row[]) {
       }
       return { rows: [], rowCount: 1 };
     }
+    if (q.startsWith('select b.id from bookings b join class_sessions s')) return { rows: [], rowCount: 0 }; // no real class to move
     // The same-day intro credit is off here. It has its own file, intro-credit-db.test.ts.
     if (q.startsWith('select is_on, amount_cents from intro_credit_settings')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected sql: ' + sql);

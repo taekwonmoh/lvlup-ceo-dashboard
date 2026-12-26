@@ -163,7 +163,7 @@ const textOf = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, '
 test('the same-day intro credit: what was given by month, never called income, and saved with the amount', async () => {
   const desk = boot({ intro: { ...INTRO } });
   await desk.settle();
-  assert.match(textOf(desk.html()), /Same-day intro credit New students who enroll the same day as their intro class get this much off tuition\. A change is for new enrollments only\./);
+  assert.match(textOf(desk.html()), /Same-day intro credit New Taekwondo students who enroll the same day as their intro class get this much off their first payment\. Fitboxing does not get it\. A change is for new enrollments only\./);
   assert.match(textOf(desk.html()), /Month Students Amount Dec 2026 5 2 canceled \$300\.00 Nov 2026 1 \$100\.00 Not income\./);
   const flip = (key: string, value: string | boolean) => desk.type('mem-intro-field', { 'data-key': key }, value);
   desk.click('mem-intro-save');

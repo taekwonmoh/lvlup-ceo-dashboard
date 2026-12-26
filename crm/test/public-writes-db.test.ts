@@ -32,7 +32,7 @@ async function trialClass(over: { capacity?: number; status?: string; hours?: nu
   const starts = new Date(Date.now() + (over.hours ?? 48 + seq++) * 3600000);
   return String((await pool.query(
     `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open)
-     values ('waunakee', 'Trial class', $1, $2, $3, $4, true) returning id`,
+     values ('goninjaW', 'Trial class', $1, $2, $3, $4, true) returning id`,
     [starts.toISOString(), new Date(starts.getTime() + 2700000).toISOString(), over.capacity ?? 5, over.status || 'scheduled'],
   )).rows[0].id);
 }

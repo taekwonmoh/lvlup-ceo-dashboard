@@ -21,6 +21,7 @@ import type { ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { startBilling } from './enroll-billing.ts';
 import { CrmError, priceMoved } from './errors.ts';
+import { familyLeads, lockFamily, sameChild } from './first-class.ts';
 import { afterIntro, decideIntro, familyEmails, giveIntroCredit, introCredit, placeIntro, saveIntroSetting, startOnAt, WAITING_REQUEST, type IntroAsk } from './intro-credit.ts';
 import type { MembersPipelineEnv } from './members-pipeline.ts';
 import { assertNoPhoneText, joinName, splitName } from './names.ts';
@@ -547,14 +548,8 @@ export async function addLead(pool: SqlPool, actor: Actor | null, body: Record<s
     return await withTx(pool, async (client: Sql) => {
       // Two taps, or two people taking the same call, make one lead.
       await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`new-lead:${locationId}:${childName.toLowerCase()}`]);
-      const twin = (await client.query(
-        `select id from leads
-          where location_id = $1 and pipeline_status in ('new', 'trial_booked', 'trial_attended')
-            and lower(btrim(coalesce(nullif(btrim(child_name), ''), concat_ws(' ', first_name, last_name)))) = lower($2)
-            and (($3 <> '' and lower(email) = $3)
-              or ($4 <> '' and right(regexp_replace(coalesce(phone, ''), '\\D', '', 'g'), 10) = right($4, 10))) limit 1`,
-        [locationId, childName, guardian.email, guardian.phone],
-      )).rows[0];
+      await lockFamily(client, locationId, guardian);
+      const twin = (await familyLeads(client, locationId, guardian)).find(lead => sameChild(lead, child));
       if (twin) throw new CrmError(409, 'already_lead', `${childName} is already in your leads. Search for the name above.`);
       const leadId = String((await client.query(
         `insert into leads (location_id, guardian_name, email, phone, child_name, child_age, source, status, pipeline_status, trial_on,

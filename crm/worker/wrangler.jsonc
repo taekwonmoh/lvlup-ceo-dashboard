@@ -15,7 +15,8 @@
   // defaults to enabled = false and dry_run = true, so the cron logs planned
   // charges and does not call Authorize.net. No new text binding is added.
   // Every 5 minutes checks in students with a reservation once their class has started. It does
-  // nothing until an owner turns it on at a school. src/timers.ts keeps the two apart.
+  // nothing until an owner turns it on at a school. The same timer sends the free class messages an
+  // owner turned on. src/timers.ts keeps both apart from the daily jobs, where billing is.
   "triggers": {
     "crons": ["0 12 * * *", "*/5 * * * *"]
   },

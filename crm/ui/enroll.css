@@ -192,3 +192,5 @@
 .enl .en-done { margin-bottom: 12px; }
 .enl p { font-size: 14px; color: #3a4154; line-height: 1.45; }
 .enl p.en-need { color: #9a3412; }
+.enl .en-check { display: flex; gap: 10px; align-items: center; min-height: 44px; font-weight: 600; }
+.enl .en-check input { width: 20px; height: 20px; }
