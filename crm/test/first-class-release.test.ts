@@ -35,12 +35,14 @@ after(() => kit.pool.end());
 beforeEach(async () => {
   await kit.wipe();
   await kit.pool.query(`truncate class_templates, class_closures cascade`);
-  // Verona as it is before the release: regular classes at the new times, and 415 old first classes canceled.
+  // Verona as it is before the release: regular classes at the new times, and 380 old first classes canceled, 70 of them from two retired Saturday series that start on January 2.
   await kit.pool.query(`insert into class_templates (location_id, program, title, weekday, weekdays, start_local, duration_min, capacity, starts_on, trial_open, trial_program) values ('verona', 'tigers', '1st Class - Tigers', 2, '{2}', '16:30', 45, 2, null, true, 'tigers')`);
+  await kit.pool.query(`insert into class_templates (location_id, program, title, weekday, weekdays, start_local, duration_min, capacity, starts_on, ends_on, active, trial_open, trial_program)
+    select 'verona', 'tigers', 'Old Saturday', 6, '{6}', at::time, 30, 2, '2027-01-02', '2027-08-28', false, true, 'tigers' from unnest(array['09:30', '10:05']) at`);
   await kit.pool.query(
     `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, trial_program, template_id, occurrence_on)
-     select 'verona', '1st Class - Tigers', at, at + interval '45 minutes', 2, 'cancelled', true, 'tigers', case when n = 1 then (select id from class_templates limit 1) end, (at at time zone 'America/Chicago')::date
-       from (select n, ('2027-01-05 16:30'::timestamp + (n % 200) * interval '1 day') at time zone 'America/Chicago' as at from generate_series(1, 415) n) x`);
+     select 'verona', '1st Class - Tigers', at, at + interval '45 minutes', 2, 'cancelled', true, 'tigers', case when n = 1 then (select id from class_templates where active) when n <= 71 then (select id from class_templates where not active and start_local = case when n % 2 = 0 then time '09:30' else time '10:05' end) end, (at at time zone 'America/Chicago')::date
+       from (select n, ('2027-01-05 16:30'::timestamp + (n % 200) * interval '1 day') at time zone 'America/Chicago' as at from generate_series(1, 380) n) x`);
   for (const [dow, at, title] of TIMES) {
     await kit.pool.query(
       `insert into class_sessions (location_id, title, starts_at, ends_at, capacity)
@@ -48,13 +50,13 @@ beforeEach(async () => {
          from generate_series('2027-01-02'::timestamp, '2027-01-29', interval '1 day') d where extract(dow from d) = $3`, [title, at, dow]);
   }
 });
-const added = () => kit.count(`class_sessions s join class_templates t on t.id = s.template_id where t.starts_on = '2027-01-02' and t.trial_open`);
+const added = () => kit.count(`class_sessions s join class_templates t on t.id = s.template_id where t.starts_on = '2027-01-02' and t.trial_open and t.active`);
 
 test('Verona gets 12 weekly first classes at the new times, once, and families can book them', async () => {
   await kit.pool.query(`insert into class_closures (location_id, closed_on, bookings_policy, note) values ('verona', '2027-01-06', 'cancel', 'Closed')`);
   await run(kit.pool, sql(VERONA));
   assert.equal(await added(), 414);
-  assert.equal(await kit.count(`class_sessions s join class_templates t on t.id = s.template_id where t.starts_on = '2027-01-02' and s.status = 'cancelled'`), 4, 'the closed Wednesday');
+  assert.equal(await kit.count(`class_sessions s join class_templates t on t.id = s.template_id where t.starts_on = '2027-01-02' and t.active and s.status = 'cancelled'`), 4, 'the closed Wednesday');
   assert.equal(await kit.count(`class_sessions where status = 'cancelled' and desk_edited_at is null`), 0, 'a GymDesk load cannot bring an old one back');
   assert.equal((await kit.one(`select ends_on::text as last from class_templates where title = '1st Class - Tigers'`)).last, '2027-01-01');
   const week = (await kit.pool.query(`select extract(dow from starts_at at time zone 'America/Chicago')::int as d, to_char(starts_at at time zone 'America/Chicago', 'HH24:MI') as t, extract(epoch from ends_at - starts_at)::int / 60 as long
@@ -66,7 +68,7 @@ test('Verona gets 12 weekly first classes at the new times, once, and families c
   assert.equal(await added(), 414);
   // The app would put exactly the same classes on the calendar, so its own button adds nothing.
   const owner = kit.login('owner');
-  const id = (await kit.one(`select id from class_templates where starts_on = '2027-01-02' and weekday = 1 and start_local = '16:50'`)).id;
+  const id = (await kit.one(`select id from class_templates where starts_on = '2027-01-02' and active and weekday = 1 and start_local = '16:50'`)).id;
   const again = await kit.api('POST', `/v1/schedule/templates/${id}/publish`, { from: '2027-01-02', through: '2027-08-31' }, owner, { env: { SCHEDULE_BUILDER_ENABLED: '1' } });
   assert.deepEqual([again.json.matched, again.json.created], [35, 0], again.text);
   const columns = `title, starts_at, ends_at, capacity, status, program, waitlist_capacity, age_min, age_max, occurrence_on, credit_weight, credit_program, fee_mode, price_cents, drop_in_cents, session_kind, book_open_hours, book_close_min, cancel_cutoff_min, trial_open, trial_program`;
@@ -79,14 +81,14 @@ test('Verona gets 12 weekly first classes at the new times, once, and families c
 test('a number that is off stops it, and nothing is saved', async () => {
   const again = () => run(kit.pool, sql(VERONA));
   const none = async (why: string) => {
-    assert.equal(await kit.count(`class_templates`), 1, why);
+    assert.equal(await kit.count(`class_templates`), 3, why);
     assert.equal(await kit.count(`class_sessions where desk_edited_at is not null`), 0, why);
   };
   const { id } = await kit.one(`select id from class_sessions where status = 'cancelled' limit 1`);
   await kit.pool.query(`update class_sessions set status = 'scheduled' where id = $1`, [id]);
   await assert.rejects(again(), /STOP: 1 old first classes still run/); await none('one still runs');
   await kit.pool.query(`delete from class_sessions where id = $1`, [id]);
-  await assert.rejects(again(), /STOP: 414 canceled old first classes at Verona. Expected 415/); await none('one is missing');
+  await assert.rejects(again(), /STOP: 379 canceled old first classes at Verona. Expected 380/); await none('one is missing');
   await kit.pool.query(`delete from class_sessions where title = 'Adults'`);
   await assert.rejects(again(), /STOP: only 11 of the 12 times/); await none('another timetable');
 });
@@ -100,7 +102,7 @@ test('going back takes the new classes away, but not when a family is in one', a
   await kit.pool.query(`delete from bookings`);
   await run(kit.pool, sql(UNDO));
   assert.equal(await added(), 0);
-  assert.equal(await kit.count(`class_templates`), 1);
+  assert.equal(await kit.count(`class_templates`), 3);
   // The owner may want them after all. The old classes are marked by now, and that is fine.
   await run(kit.pool, sql(VERONA));
   assert.equal(await added(), 414);
@@ -155,7 +157,7 @@ for (const partiesFirst of [false, true]) test(`from today's database to the end
   for (const school of ['waunakee', 'eastmad', 'deforest']) { await add(school, '1st Class - Tigers', soon, '16:30'); await add(school, 'LVLUP - Beginners', soon, '17:00'); }
   await add('waunakee', 'Trial Class - New', soon, '18:00');
   for (const [dow, at, title] of TIMES) await add('verona', title, `(select g from generate_series('2027-01-02'::timestamp, '2027-01-29', interval '1 day') g where extract(dow from g) = ${dow})`, at);
-  await add('verona', 'First Class - Tigers', `(select '2027-01-02'::timestamp + (n % 200) * interval '1 day' from generate_series(1, 415) n)`, '16:30', 'cancelled');
+  await add('verona', 'First Class - Tigers', `(select '2027-01-02'::timestamp + (n % 200) * interval '1 day' from generate_series(1, 380) n)`, '16:30', 'cancelled');
   await pool.query(`insert into class_closures (location_id, closed_on, bookings_policy, note) select l, d::date, 'cancel', 'New Year' from unnest(array['waunakee','eastmad','verona','deforest']) l, unnest(array['2026-12-31','2027-01-01']) d`);
 
   const step = (name: string) => run(pool, plain(file(name)));

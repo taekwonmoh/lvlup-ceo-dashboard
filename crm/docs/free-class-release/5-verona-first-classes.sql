@@ -1,7 +1,7 @@
 -- FILE 5. Verona's first classes at the new times, from January 2 to August 31, 2027. After file 4.
 -- It adds 12 weekly first classes and their 414 classes on the calendar, 30 minutes each, beside the regular class at the same time.
 -- 2 spots each, 1 for Mini Tigers. Days the school is closed come out canceled, the same way the app does it.
--- It also ends the old first class series on January 1, and marks the 415 canceled old classes as ours, so a GymDesk class load can never bring them back.
+-- It also ends the old first class series on January 1, and marks the 380 canceled old classes as ours, so a GymDesk class load can never bring them back.
 -- Running it again changes nothing. It also works after its undo. Any number that is off stops it, and then nothing is saved.
 -- Paste the whole file and press Run. The answer must be 12 rows, January 4 to 9, all "scheduled".
 begin;
@@ -12,7 +12,7 @@ do $$
 declare
   first_day constant date := '2027-01-02';
   last_day constant date := '2027-08-31';
-  old_canceled constant int := 415;
+  old_canceled constant int := 380;
   n int;
 begin
   perform pg_advisory_xact_lock(hashtext('verona first classes 2027'));
@@ -31,7 +31,8 @@ begin
     (6, '09:30', 'First Class: Tigers (ages 4-7)', 'tigers', 4, 7, 2, 'tigers'),
     (6, '10:05', 'First Class: Beginners (ages 8+)', 'beginners', 8, null, 2, 'taekwondo');
 
-  select count(*) into n from class_templates where location_id = 'verona' and trial_open and starts_on = first_day;
+  -- Two retired Saturday series of the old timetable start on the same day. They are not active, so they do not count.
+  select count(*) into n from class_templates where location_id = 'verona' and trial_open and active and starts_on = first_day;
   if n = 12 then
     raise notice 'Already done. Nothing was changed.';
     return;
@@ -79,7 +80,7 @@ begin
     left join lateral (
       select c.id, c.note from class_closures c where c.closed_on = d.on_day and c.template_id is null and (c.location_id is null or c.location_id = t.location_id) order by c.created_at limit 1
     ) shut on true
-   where t.location_id = 'verona' and t.trial_open and t.starts_on = first_day;
+   where t.location_id = 'verona' and t.trial_open and t.active and t.starts_on = first_day;
   get diagnostics n = row_count;
   if n <> 414 then raise exception 'STOP: % classes would go on the calendar. Expected 414.', n; end if;
   raise notice 'OK: 12 weekly first classes and 414 classes added at Verona.';
@@ -87,5 +88,5 @@ end $$;
 commit;
 
 select to_char(starts_at at time zone 'America/Chicago', 'Dy Mon DD, HH12:MI AM') as class_time, title, capacity as spots, status
-  from class_sessions where template_id in (select id from class_templates where location_id = 'verona' and trial_open and starts_on = '2027-01-02')
+  from class_sessions where template_id in (select id from class_templates where location_id = 'verona' and trial_open and active and starts_on = '2027-01-02')
    and (starts_at at time zone 'America/Chicago')::date between '2027-01-04' and '2027-01-09' order by starts_at;

@@ -2,7 +2,7 @@
 -- "ok" must be true on every row that has one. A row with no "ok" is for you to read. No names, emails, or phones are shown.
 with old_verona as (
   select btrim(title) as title, status, desk_edited_at from class_sessions
-   where location_id = 'verona' and title ~* '\m(1st|first|trial|intro)\M' and (starts_at at time zone 'America/Chicago')::date >= '2027-01-02' and (template_id is null or template_id not in (select id from class_templates where starts_on = '2027-01-02' and location_id = 'verona'))
+   where location_id = 'verona' and title ~* '\m(1st|first|trial|intro)\M' and (starts_at at time zone 'America/Chicago')::date >= '2027-01-02' and (template_id is null or template_id not in (select id from class_templates where active and starts_on = '2027-01-02' and location_id = 'verona'))
 ), times (dow, at) as (
   values (1, '16:15'::time), (1, '16:50'), (1, '17:25'), (2, '16:45'), (3, '16:20'), (3, '16:55'), (3, '17:45'), (3, '19:05'), (4, '16:30'), (4, '17:05'), (6, '09:30'), (6, '10:05')
 ), named as (
@@ -23,8 +23,8 @@ union all select 4, 'crm_owner owns every table these steps change or point to',
 union all select 5, 'a few doubles at most: one child twice in one class', x.n <= 25, x.n::text
   from (select (select coalesce(sum(c - 1), 0) from (select count(*) as c from bookings where lead_id is not null and status in ('booked', 'waitlist') group by session_id, lead_id having count(*) > 1) b)
              + (select coalesce(sum(c - 1), 0) from (select count(*) as c from attendance where lead_id is not null group by session_id, lead_id having count(*) > 1) a) as n) x
-union all select 6, 'Verona from January 2: 415 canceled first classes, and none running',
-       count(*) filter (where status = 'cancelled' and desk_edited_at is null) = 415 and count(*) filter (where status = 'scheduled') = 0,
+union all select 6, 'Verona from January 2: 380 canceled first classes, and none running',
+       count(*) filter (where status = 'cancelled' and desk_edited_at is null) = 380 and count(*) filter (where status = 'scheduled') = 0,
        count(*) filter (where status = 'cancelled' and desk_edited_at is null) || ' canceled, ' || count(*) filter (where status = 'scheduled') || ' running' from old_verona
 union all select 7, 'Verona has a regular class at all 12 new first class times', count(*) = 12, count(*) || ' of 12' from times v where exists (
        select 1 from class_sessions s where s.location_id = 'verona' and s.status = 'scheduled' and s.title !~* '\m(1st|first|trial|intro)\M'
