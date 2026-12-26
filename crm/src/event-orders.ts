@@ -335,6 +335,26 @@ export async function canceledLines(db: Queryable, paid: { paymentRef: string; l
   return one ? [one] : null;
 }
 
+/**
+ * The payment lines that paid for one sign-up, taken at the register or online. An online payment
+ * has one line for each person who cost something, in the order they were signed up. Empty when the
+ * sign-up is not on this payment, or when the lines do not say which part is theirs.
+ */
+export async function spotLines(db: Queryable, paid: { paymentRef: string; lines: Array<{ lineNo: number; refId: string | null; amountCents: number; taxCents: number; feeCents: number }> }, registrationId: string): Promise<number[]> {
+  const desk = paid.lines.filter(line => line.refId === registrationId).map(line => line.lineNo);
+  if (desk.length) return desk;
+  const row = (await db.query(
+    `select r.member_id::text as member_id, l.child_name, o.attendees
+       from event_registrations r join event_orders o on o.id = r.order_id join manual_payments p on p.claim_key = o.claim_key and p.entry_type = 'payment'
+       left join leads l on l.id = r.lead_id
+      where r.id = $1 and p.payment_ref = $2 limit 1`, [registrationId, paid.paymentRef])).rows[0];
+  if (!row) return [];
+  const payers = (row.attendees as OrderAttendee[]).filter(person => person.totalCents > 0);
+  const at = payers.findIndex(person => (row.member_id ? person.memberId === row.member_id : person.name === row.child_name));
+  const line = payers.length === paid.lines.length ? paid.lines[at] : undefined;
+  return line && line.amountCents + line.taxCents + line.feeCents === payers[at].totalCents ? [line.lineNo] : [];
+}
+
 export type SignupPayment = {
   /** The school that was paid. An event for every school has none of its own. */
   locationId: string;

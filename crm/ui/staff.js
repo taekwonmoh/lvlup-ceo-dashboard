@@ -844,7 +844,7 @@
       '</nav>' + composeFab() + moreSheet() + connectSheet() +
       // From the back to the front: the class list or event, the student opened from it, then payments and messages.
       classRosterSheet() + eventDetailSheet() + drawer() + checkInBar() + walkinPaymentSheet() + qboDrawer() +
-      (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') +
+      (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') + (window.CrmEventCancel ? window.CrmEventCancel.dialog(eventCancelCtx()) : '') +
       (window.CrmBillingRun ? window.CrmBillingRun.dialog(moneyCtx()) : '') +
       (partyDesk() ? partyDesk().dialog(partyCtx()) : '') +
       composeSheet() +
@@ -1346,7 +1346,7 @@
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, contacts, or forms of the one before. */
-  function clearParties() { ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
+  function clearParties() { ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmEventCancel'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) clearParties();
@@ -5411,7 +5411,7 @@
         ? '<button type="button" class="textbtn roster-move-btn" data-act="roster-move" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Move</button>'
         : '';
       var remove = a.status !== 'cancelled'
-        ? '<button type="button" class="textbtn roster-x" data-act="roster-cancel" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Cancel</button>'
+        ? '<button type="button" class="textbtn roster-x" data-act="roster-cancel" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '"' + (window.CrmEventCancel && window.CrmEventCancel.asking(a.rid) ? ' disabled' : '') + '>Cancel</button>'
         : '';
       var owes = a.unpaid && a.status === 'registered';
       if (owes) meta += '<span class="meta roster-flag">Not paid' + (a.unpaid.amountCents ? ', ' + uiLib.money(a.unpaid.amountCents) : '') + '</span>';
@@ -5687,44 +5687,20 @@
     finish(false);
   }
 
+  function eventCancelCtx() {
+    return Object.assign(moneyCtx(), { rosterChanged: loadLiveEventRoster, wentBack: wentBackParts, eventOpen: function (id) { return ui.eventFocus === id; } });
+  }
+
   function cancelAttendee(eventId, rid) {
     store.eventRoster = store.eventRoster || {};
     var list = store.eventRoster[eventId] || [];
     var a = list.filter(function (x) { return x.rid === rid; })[0];
     if (!a) { render(); return; }
     var note = 'Removed from the roster. Nothing was charged.';
-    if (isLiveUuid(eventId) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(rid))) {
-      uiLib.api('/v1/events/' + encodeURIComponent(eventId) + '/registrations/' + encodeURIComponent(rid) + '/cancel', { method: 'POST', body: {} }).then(function (res) {
-        var body = res.body || {};
-        if (res.offline) toast('bad', 'The CRM did not answer. Check the roster to see if they were removed.');
-        else if (!res.ok) toast('bad', (body.error && body.error.message) || 'That was not saved. They are still on the roster. Try again.');
-        else if (!body.persisted) toast('bad', 'They were not removed. Event sign-ups are turned off in the CRM.');
-        else toast('ok', 'Removed from the roster.' + cancelledMoney(body));
-        loadLiveEventRoster(eventId);
-      });
-      return;
-    }
+    if (isLiveUuid(eventId) && rosterLiveUuid(rid)) { window.CrmEventCancel.open(eventCancelCtx(), { eventId: eventId, rid: rid, name: a.name }); return; }
     a.status = 'cancelled';
     save();
     toast('ok', note);
-  }
-
-  /** What happened to the money, from the CRM's own numbers. A refund is made on the whole payment. */
-  function cancelledMoney(body) {
-    if (!body.paid) return '';
-    if (body.refunded) return ' Their payment was already refunded.';
-    if (body.wentBack) {
-      return body.paymentCents
-        ? ' ' + wentBackParts(body).join(' and ') + '. There is nothing to refund.'
-        : ' Their payment had already gone back, so there is nothing to refund. Someone who handles billing has a task about it.';
-    }
-    if (!body.leftCents) return ' They paid online, and it was not refunded. Someone who handles billing has a task about it.';
-    var shared = body.people > 1 ? ' for ' + body.people + ' people' : '';
-    var back = [[body.refundedCents, 'refunded'], [body.returnedCents, 'returned by the bank'], [body.disputedCents, 'taken back in a card dispute']]
-      .filter(function (row) { return row[0]; });
-    return (back.length
-      ? back.map(function (row) { return ' ' + uiLib.money(row[0]) + ' of the ' + uiLib.money(body.paymentCents) + ' payment' + shared + ' was ' + row[1] + '.'; }).join('')
-      : ' ' + uiLib.money(body.paidCents) + ' was paid and has not been refunded.') + ' To give money back, open Transactions and refund the payment.';
   }
 
   function eventDetailSheet() {
@@ -11451,6 +11427,7 @@
     if (window.CrmFailedDesk && window.CrmFailedDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmPaymentChecks && window.CrmPaymentChecks.handle(act, el, floorCtx())) return;
     if (window.CrmTransactions && window.CrmTransactions.handle(act, el, moneyCtx())) return;
+    if (window.CrmEventCancel && window.CrmEventCancel.handle(act, el, eventCancelCtx())) return;
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmOwnerNumbers && window.CrmOwnerNumbers.handle(act, el, moneyCtx())) return;
     if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;

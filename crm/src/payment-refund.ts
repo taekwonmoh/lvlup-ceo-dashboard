@@ -2,11 +2,14 @@
  * Give money back on a payment in the ledger.
  *
  * POST /v1/billing/payments/:paymentRef/refund
- *   { amountCents, reason, idempotencyKey, confirm: true }
+ *   { amountCents, reason, idempotencyKey, confirm: true, registrationId? }
  *
  * The browser says which payment and how much. The original amount, the school, the
  * Authorize.net account, the transaction, and the card's last four all come from the ledger
  * and from Authorize.net.
+ *
+ * registrationId is one event sign-up on the payment. The money then comes off that person's
+ * part only, and never more than is left of it, so a brother's or sister's part stays paid.
  *
  * Cash and checks: recorded only. Staff hand the money back.
  * Card and bank: Authorize.net is asked for the payment's status first. A payment that has
@@ -26,7 +29,7 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
-import { canceledLines } from './event-orders.ts';
+import { canceledLines, spotLines } from './event-orders.ts';
 import {
   finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
   sweepUnrecordedRefunds, waitingText,
@@ -159,6 +162,7 @@ export async function handlePaymentRefund(input: {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertCanRefund(actor);
   const { amountCents, reason, claimKey } = readRequest(input.body);
+  const spotId = input.body.registrationId == null ? null : assertUuid(String(input.body.registrationId));
   const paid = await loadPaidPayment(pool, { paymentRef: assertUuid(input.paymentRef) });
   if (!paid || !canSeeLocation(actor, paid.locationId)) throw new CrmError(404, 'payment_not_found', 'That payment is not in the CRM.');
 
@@ -183,7 +187,16 @@ export async function handlePaymentRefund(input: {
         ? `Only ${dollars(left)} of this payment is left to give back.` : 'This whole payment was already given back.');
     }
     const leftOn = (lineNo: number) => linesTotal(paid.lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.lines.filter(line => line.lineNo === lineNo));
-    const lineNos = input.lineNos || (paid.source === 'event' && paid.lines.length > 1 ? await canceledLines(client, paid, leftOn, amountCents) : null);
+    const own = spotId ? await spotLines(client, paid, spotId) : null;
+    if (own) {
+      if (!own.length) throw new CrmError(409, 'not_this_payment', 'This payment does not say which part is theirs. Refund it in Billing, under Transactions. Nothing was sent.');
+      const theirs = own.reduce((sum, lineNo) => sum + Math.max(0, leftOn(lineNo)), 0);
+      if (amountCents > theirs) {
+        throw new CrmError(409, 'refund_exceeds_original', theirs
+          ? `Only ${dollars(theirs)} of their part is left to give back. Nothing was sent.` : 'Their part of this payment was already given back. Nothing was sent.');
+      }
+    }
+    const lineNos = own || input.lineNos || (paid.source === 'event' && paid.lines.length > 1 ? await canceledLines(client, paid, leftOn, amountCents) : null);
     const lines = lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, lineNos) : splitRefund(paid.lines, taken.lines, amountCents);
     return { left, lines };
   };

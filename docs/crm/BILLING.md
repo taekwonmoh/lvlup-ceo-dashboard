@@ -200,6 +200,29 @@ Staff with finance access:
 
 The refund request’s idempotency key is required. A timeout that might have succeeded is resolved by reading the attempt back from Authorize.net (`getTransactionDetails`) before submitting again.
 
+### Taking somebody off an event who paid
+
+Cancel on an event roster asks about the money first. Somebody who paid nothing, or who is on the waitlist, comes off at one press as before.
+
+There are two steps and the money goes first:
+
+1. `POST /v1/billing/payments/:ref/refund`, the same refund as in Transactions, with the sign-up's `registrationId`. The CRM finds that person's own lines on the payment, with their share of the card fee and the tax, and refuses more than is left on them. A second press, a reload, or a second computer can never take a brother's or sister's part.
+2. `POST /v1/events/:id/registrations/:regId/cancel` takes them off and gives the spot back.
+
+The other way round could lose somebody their spot while the school still has their money, with nobody looking at it. This way each failure leaves something a person can see and finish:
+
+| What happened | The money | The roster | What staff can do |
+|---|---|---|---|
+| Refund refused or declined | Nothing went back | Still on it | Try again, or "Take off, refund later", which puts a task in Billing |
+| One person's part of a payment that is still going through | Nothing went back. Authorize.net can only cancel the whole payment | Still on it | "Take off, refund later", then refund their part from Transactions, usually the next day |
+| The connection dropped | Not known yet | Still on it | "Check the refund" sends the same request number, so it is never a second refund |
+| Authorize.net gave no clear answer | Held, and listed under Charges to check | Still on it | "Take off the roster", which moves no money |
+| Refunded, and then taking them off failed | Went back | Still on it | "Take off the roster", which moves no money. After a reload the window says it was refunded and offers no refund |
+
+`GET /v1/events/:id/registrations/:regId/cancel` only reads. It says what was paid, what is left of their part, and whether this login can refund it here. When it cannot, it says why: refunds are not on the login, cash or a check that only an owner gives back, GymDesk took the payment, or the money already went back. When there is still money and the person cannot refund it, taking them off puts one task in Billing for the people who can.
+
+Not built: refunding everybody when a whole event is canceled. An event with people on it cannot be deleted, so today each person is taken off with this window. Moving somebody to another event keeps their payment and refunds no difference.
+
 ## Per-school routing
 
 ```

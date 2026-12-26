@@ -464,48 +464,58 @@
     return text;
   }
 
+  /**
+   * Sends one refund and says what became of it. Pressing again sends the same request number, so
+   * it is never a second refund. job: { paymentRef, memberId, amountCents, reason, key, unsure, registrationId }.
+   * Resolves to { state, message, code }. done: the money went back. gone: it was never taken.
+   * refused: a clear no, so the next try needs a new key. unclear: a person has to look it up.
+   * unsure: no answer, so the next press must send the same key.
+   */
+  function sendRefund(ctx, job) {
+    var body = { amountCents: job.amountCents, reason: job.reason, confirm: true, idempotencyKey: job.key };
+    // One person's part of a payment for several people.
+    if (job.registrationId) body.registrationId = job.registrationId;
+    return ctx.api('/v1/billing/payments/' + encodeURIComponent(job.paymentRef) + '/refund', { method: 'POST', body: body }).then(function (res) {
+      var answer = (res && res.body) || {};
+      var code = answer.error && answer.error.code;
+      var refused = res && res.status >= 400 && res.status < 500;
+      var out;
+      if (res && res.ok && answer.refunded === true) out = { state: 'done', message: doneText(ctx, answer) };
+      // Nothing is left to give back, so there is no next try.
+      else if (code === 'already_voided') out = { state: 'gone', message: answer.error.message };
+      else if (refused && (!job.unsure || code === 'refund_refused' || code === 'request_reused')) out = { state: 'refused', message: messageOf(res, 'Nothing was refunded.') };
+      else if (res && res.status === 502 && code === 'refund_unconfirmed') out = { state: 'unclear', message: answer.error.message };
+      else {
+        // Being signed out, or refused for another reason, says nothing about the first try.
+        out = { state: 'unsure', message: refused
+          ? messageOf(res, 'That did not work.') + ' The first try may still have gone through. Press the button again to find out. It will not refund twice.'
+          : 'The connection dropped, so it may or may not have gone through. Press the button again to find out. It will not refund twice.' };
+      }
+      out.code = code || '';
+      if (out.state !== 'refused') {
+        readAgain();
+        if (out.state === 'unclear' && root.CrmPaymentChecks) root.CrmPaymentChecks.readAgain();
+        if (ctx.memberChanged && job.memberId) ctx.memberChanged(job.memberId);
+      }
+      return out;
+    });
+  }
+
   function send(ctx) {
     if (refund.busy) return;
     var mine = refund;
     mine.busy = true;
     mine.message = '';
     ctx.render();
-    ctx.api('/v1/billing/payments/' + encodeURIComponent(mine.row.paymentRef) + '/refund', {
-      method: 'POST', body: { amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key },
-    }).then(function (res) {
+    sendRefund(ctx, {
+      paymentRef: mine.row.paymentRef, memberId: mine.row.memberId, amountCents: centsOf(mine.amount), reason: mine.reason, key: mine.key, unsure: mine.unsure,
+    }).then(function (out) {
       mine.busy = false;
-      var body = (res && res.body) || {};
-      var code = body.error && body.error.code;
-      var refused = res && res.status >= 400 && res.status < 500;
-      if (res && res.ok && body.refunded === true) {
-        mine.step = 'done';
-        mine.message = doneText(ctx, body);
-      } else if (code === 'already_voided') {
-        // Nothing is left to give back, so there is no next try.
-        mine.step = 'unclear';
-        mine.message = body.error.message;
-      } else if (refused && (!mine.unsure || code === 'refund_refused' || code === 'request_reused')) {
-        // A clear no. The next try is a new request.
-        mine.unsure = false;
-        mine.step = 'edit';
-        mine.key = newKey();
-        mine.message = messageOf(res, 'Nothing was refunded.');
-      } else if (res && res.status === 502 && code === 'refund_unconfirmed') {
-        mine.step = 'unclear';
-        mine.message = body.error.message;
-      } else {
-        // The same request number is sent again, so pressing the button twice cannot refund twice.
-        mine.unsure = true;
-        // Being signed out, or refused for another reason, says nothing about the first try.
-        mine.message = refused
-          ? messageOf(res, 'That did not work.') + ' The first try may still have gone through. Press the button again to find out. It will not refund twice.'
-          : 'The connection dropped, so it may or may not have gone through. Press the button again to find out. It will not refund twice.';
-      }
-      if (mine.step !== 'edit') {
-        readAgain();
-        if (mine.step === 'unclear' && root.CrmPaymentChecks) root.CrmPaymentChecks.readAgain();
-        if (ctx.memberChanged && mine.row.memberId) ctx.memberChanged(mine.row.memberId);
-      }
+      mine.message = out.message;
+      mine.unsure = out.state === 'unsure';
+      if (out.state === 'done') mine.step = 'done';
+      else if (out.state === 'gone' || out.state === 'unclear') mine.step = 'unclear';
+      else if (out.state === 'refused') { mine.step = 'edit'; mine.key = newKey(); }
       ctx.render();
     });
   }
@@ -667,5 +677,5 @@
     fill();
   }
 
-  root.CrmTransactions = { show: show, page: page, memberHtml: memberHtml, dialog: dialog, openRefund: openRefund, controlsHtml: controlsHtml, handle: handle };
+  root.CrmTransactions = { show: show, page: page, memberHtml: memberHtml, dialog: dialog, openRefund: openRefund, sendRefund: sendRefund, newKey: newKey, controlsHtml: controlsHtml, handle: handle };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

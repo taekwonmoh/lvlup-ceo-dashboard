@@ -71,12 +71,13 @@ test('removing someone says what happened to their money', async () => {
     [{ paid: false }, /Removed from the roster\./],
   ];
   for (const [money, says] of cases) {
-    const page = await events((path, method) => (method === 'POST' && path.endsWith('/cancel') ? ok({ persisted: true, ...money }) : undefined));
+    const page = await events((path, method) => (path.endsWith('/cancel') ? ok(method === 'POST' ? { persisted: true, ...money } : { ask: false, enabled: true }) : undefined));
     await page.click('roster-cancel', { 'data-event': EVENT, 'data-rid': RID });
     assert.match(page.text(), says);
   }
-  const page = await events((path, method) => (method === 'POST' && path.endsWith('/cancel') ? OFFLINE : undefined));
+  const page = await events((path, method) => (path.endsWith('/cancel') ? (method === 'POST' ? OFFLINE : ok({ ask: false, enabled: true })) : undefined));
   await page.click('roster-cancel', { 'data-event': EVENT, 'data-rid': RID });
+  assert.match(page.text(), /did not answer\. Check the roster/);
   assert.doesNotMatch(page.text(), /Removed from the roster/);
 });
 

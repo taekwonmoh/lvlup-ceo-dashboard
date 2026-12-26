@@ -44,6 +44,8 @@ import {
 import { chicagoToday, schoolLabel } from './event-links.ts';
 import { finishOrdersFor, rosterPayments, type PaymentBeingChecked, type SignupPayment } from './event-orders.ts';
 import { givenUpNote, spotMoney } from './event-checkout.ts';
+import { lookAtSpot } from './event-cancel.ts';
+import type { RefundEnv } from './refund-access.ts';
 import { lockEventForStaff, seatsTaken } from './event-seats.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { addPaymentTask } from './payment-tasks.ts';
@@ -54,7 +56,7 @@ import { isSuppressed } from './message-suppressions.ts';
 import { resendSender } from './email-resend.ts';
 import { schoolSender } from './school-senders.ts';
 
-export type EventRegistrationEnv = OutboundEnv & RegistrationBillingEnv & {
+export type EventRegistrationEnv = OutboundEnv & RegistrationBillingEnv & RefundEnv & {
   /** Gates the register / cancel / move WRITES. Default off. While off the writes draft only. */
   EVENT_REGISTRATION_ENABLED?: string;
   RESEND_API_KEY?: string;
@@ -1006,6 +1008,7 @@ async function listTransferTargets(pool: SqlPool, actor: Actor, regId: string): 
 /**
  * GET  /v1/events/:id/roster
  * POST /v1/events/:id/register
+ * GET  /v1/events/:id/registrations/:regId/cancel   what was paid, and if it can be refunded here
  * POST /v1/events/:id/registrations/:regId/cancel
  * GET  /v1/events/registrations/:id/targets
  * POST /v1/events/registrations/:id/move
@@ -1101,6 +1104,13 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     };
   }
 
+  // GET /v1/events/:id/registrations/:regId/cancel — read-only: what to ask before they come off.
+  if (method === 'GET' && parts[3] === 'registrations' && parts[5] === 'cancel') {
+    const facts = await lookAtSpot(pool, actor, env ?? {}, event, assertUuid(String(parts[4] || '')));
+    if (!facts || facts.look.status === 'cancelled') throw new CrmError(404, 'not_on_roster', 'They are not on this roster any more.');
+    return { status: 200, body: { ...facts.look, enabled } };
+  }
+
   // POST /v1/events/:id/registrations/:regId/cancel — gated.
   if (method === 'POST' && parts[3] === 'registrations' && parts[5] === 'cancel') {
     const regId = assertUuid(String(parts[4] || ''));
@@ -1109,28 +1119,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     }
     const cancelled = await cancelEventSpot(pool, event, regId, actor);
     if (!cancelled) throw new CrmError(404, 'not_found', 'That registration was not found or is already cancelled.');
-    const payment = (await rosterPayments(pool, eventId)).paid.get(regId);
-    const spot = payment && spotMoney(payment.amountCents, {
-      total: payment.paymentCents, refunded: payment.refundedCents, returned: payment.returnedCents, disputed: payment.disputedCents, seats: payment.people,
-    });
-    const paid = !!spot?.paidCents;
-    const shown = !payment || seesPayment(actor, payment);
-    const note = spot && givenUpNote(spot, 'The payment was not refunded.');
-    if (payment && note && !shown) {
-      // This login cannot see the money, so someone who can is told.
-      await addPaymentTask(pool, {
-        key: `event-cancel:${regId}`, locationId: payment.locationId, memberId: null, paymentRef: payment.paymentRef, invoiceNumber: payment.invoiceNumber,
-        title: 'Staff removed someone who paid for an event',
-        body: `${payment.name} was taken off ${event.name}. ${note}`,
-      });
-    }
-    // Nothing left to refund is not the same as refunded: the bank or the cardholder may have taken it back.
-    const gone = paid && !spot!.leftCents;
-    const refunded = gone && !spot!.returnedCents && !spot!.disputedCents;
-    return {
-      status: 200,
-      body: { enabled: true, persisted: true, charged: false, registrationId: regId, cancelled: true, paid, refunded, wentBack: gone && !refunded, ...(shown ? spot : {}) },
-    };
+    return { status: 200, body: { enabled: true, persisted: true, charged: false, registrationId: regId, cancelled: true, ...await moneyLeft(pool, env ?? {}, actor, event, regId, input.body.refundOwed === true) } };
   }
 
   throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');
@@ -1153,4 +1142,41 @@ async function cancelEventSpot(pool: SqlPool, event: { id: string; locationId: s
     );
     return true;
   });
+}
+
+/**
+ * The money of somebody who was just taken off. Whoever took them off sees it, and when they
+ * cannot refund it, or a refund they asked for could not be made, a task tells the people who can.
+ */
+async function moneyLeft(pool: SqlPool, env: RefundEnv, actor: Actor, event: PublicEvent, regId: string, refundOwed: boolean) {
+  const facts = await lookAtSpot(pool, actor, env, event, regId);
+  const payment = facts?.paid;
+  if (facts && !payment && facts.look.tells) {
+    await addPaymentTask(pool, {
+      key: `event-cancel:${regId}`, locationId: facts.school!, memberId: null, title: 'Staff removed someone who paid for an event',
+      body: `${facts.look.name} was taken off ${event.name}. GymDesk took the payment, so it has to be refunded in GymDesk. Decide about the money and tell the family.`,
+    });
+  }
+  if (!facts || !payment) return { paid: false, refunded: false, wentBack: false, told: !!facts?.look.tells };
+  const { look, shown, waitingNote } = facts;
+  const spot = spotMoney(payment.amountCents, {
+    total: payment.paymentCents, refunded: payment.refundedCents, returned: payment.returnedCents, disputed: payment.disputedCents, seats: payment.people,
+  });
+  // Their own part went back, and somebody else on the payment is still going.
+  const ownBack = facts.partLeftCents === 0 && !waitingNote;
+  const note = ownBack && spot.leftCents ? null : givenUpNote(spot, waitingNote || 'The payment was not refunded.');
+  const owed = refundOwed && !waitingNote && look.payment?.leftCents
+    ? `A refund of ${moneyLabel(look.payment.leftCents)} to ${look.payment.methodLabel} was asked for and did not go through, so nothing went back. Refund it in Billing, under Transactions, or pay the family another way, and tell them.` : '';
+  const told = !!owed || (!!note && (!shown || look.tells));
+  if (told) {
+    await addPaymentTask(pool, {
+      key: `event-cancel:${regId}`, locationId: payment.locationId, memberId: null, paymentRef: payment.paymentRef, invoiceNumber: payment.invoiceNumber,
+      title: owed ? 'Refund someone who was taken off an event' : 'Staff removed someone who paid for an event',
+      body: `${payment.name} was taken off ${event.name}. ${owed || note}`,
+    });
+  }
+  // Nothing left to refund is not the same as refunded: the bank or the cardholder may have taken it back.
+  const gone = !!spot.paidCents && (!spot.leftCents || ownBack);
+  const refunded = gone && !(look.payment ? look.payment.returnedCents || look.payment.disputedCents : spot.returnedCents || spot.disputedCents);
+  return { paid: !!spot.paidCents, refunded, wentBack: gone && !refunded, told, ...(shown ? { ...spot, waitingNote } : {}) };
 }

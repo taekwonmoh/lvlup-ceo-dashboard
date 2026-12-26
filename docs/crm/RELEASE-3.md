@@ -104,6 +104,7 @@ The next morning, look at the log once: the daily jobs ran one time, at 6:00.
 
 **Leads**
 - They can cancel a class or close a day. Instructors, the front desk, and ops cannot.
+- Cancel on an event roster asks whether to refund somebody who paid. Refund and take off is one button, for everybody who can refund today.
 - They see payments, bills, and money pages only at schools where that is on for them.
 - Schedule shows which weekly classes run out, and where to keep them going.
 
