@@ -3,17 +3,18 @@
  *
  *   GET /v1/desk/members-list?school=&view=          students who train, try, or are on hold
  *   GET /v1/desk/members-list?school=&view=canceled  the ones who left
- *   GET /v1/desk/members-list?school=&cards=1        only whose card needs a new one, for a login that sees payments
+ *   GET /v1/desk/members-list?school=&cards=1        only whose card needs a new one, and everybody's next payment, for a login that sees payments
  *
  * One query reads the table, however many students there are. Visits are counted the way the profile
  * counts them: once a day for each person, from every place a visit can be written. The price is what
- * the next bill costs after the discount, so a student who trains for free shows $0.00. A login that
+ * the next bill costs after the discount, so a student who trains for free shows $0.00. The next payment is
+ * the one the student's own page shows: none while on hold or on trial, and none after the last day. A login that
  * may not see payments gets no money field at all. Read only: nothing charges, sends, or saves.
  */
 import { ATTENDANCE_VISITS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { LOCATION_IDS } from './automations.ts';
-import { dueDateOf, scheduledCents } from './billing-plan.ts';
+import { cadenceOf, dueDateOf, scheduledCents } from './billing-plan.ts';
 import { cardProblems } from './card-problems.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
@@ -27,6 +28,7 @@ import { daysBetween, NOT_SEEN_DAYS } from './profile-alerts.ts';
 import type { SqlPool } from './query.ts';
 import { platformRoleOf } from './scope.ts';
 import { ageYears } from './testing-sheet.ts';
+import { nextPaymentDays } from './tuition-credit-routes.ts';
 
 export function isMembersListPath(method: string, parts: string[]): boolean {
   return method === 'GET' && parts[0] === 'v1' && parts[1] === 'desk' && parts[2] === 'members-list' && parts.length === 3;
@@ -99,17 +101,27 @@ const listSql = (money: boolean) => `
     ) g on true
    order by w.first_name, w.last_name, w.id`;
 
-/** The tuition of one student: every active schedule at the price of its own next bill. */
+/** How often a year each kind of bill comes, to tell the tuition from a yearly fee. */
+const A_YEAR: Record<string, number> = { weekly: 52, every_2_weeks: 26, every_4_weeks: 13, monthly: 12, every_6_months: 2, yearly: 1 };
+
+/**
+ * What one student pays: each active schedule at the price of its own next bill. Bills that come equally
+ * often are one price. The ones that come at another pace, like a yearly fee, are told apart in `alsoPays`.
+ */
 function priceOf(bills: Bill[], today: string) {
-  if (!bills.length) return { priceCents: null, cadence: '', nextPaymentOn: '' };
-  let priceCents = 0;
-  let nextPaymentOn = '';
+  const paces = new Map<string, { cents: number; aYear: number }>();
   for (const bill of bills) {
-    const due = dueDateOf({ crm_next_bill_on: bill.crm, gymdesk_next_bill_on: bill.gymdesk }) || '';
-    priceCents += scheduledCents({ amountCents: Number(bill.cents), discountBps: Number(bill.bps || 0), rate2027Cents: bill.r27 == null ? null : Number(bill.r27), rateEffectiveOn: bill.from }, due || today).amountCents;
-    if (due && (!nextPaymentOn || due < nextPaymentOn)) nextPaymentOn = due;
+    const due = dueDateOf({ crm_next_bill_on: bill.crm, gymdesk_next_bill_on: bill.gymdesk }) || today;
+    const cadence = cadenceOf(bill.cadence) || text(bill.cadence);
+    const pace = paces.get(cadence) || { cents: 0, aYear: 0 };
+    pace.cents += scheduledCents({ amountCents: Number(bill.cents), discountBps: Number(bill.bps || 0), rate2027Cents: bill.r27 == null ? null : Number(bill.r27), rateEffectiveOn: bill.from }, due).amountCents;
+    // Before the discount: a student who trains for free still has a tuition, and it is $0.
+    pace.aYear += Number(bill.cents) * (A_YEAR[cadence] || 12);
+    paces.set(cadence, pace);
   }
-  return { priceCents, cadence: text(bills[0].cadence), nextPaymentOn };
+  const [main, ...rest] = [...paces].sort((a, b) => b[1].aYear - a[1].aYear);
+  if (!main) return { priceCents: null, cadence: '', alsoPays: [] };
+  return { priceCents: main[1].cents, cadence: main[0], alsoPays: rest.filter(([, pace]) => pace.cents > 0).map(([cadence, pace]) => ({ cents: pace.cents, cadence })) };
 }
 
 export async function membersList(pool: SqlPool, actor: Actor | null, search: URLSearchParams, env: RecurringBillingEnv, now = new Date()): Promise<{ status: number; body: unknown }> {
@@ -120,9 +132,13 @@ export async function membersList(pool: SqlPool, actor: Actor | null, search: UR
   const today = chicagoToday(now);
   if (search.get('cards') === '1') {
     if (!money) return { status: 200, body: { charges: false } };
-    const problems = await cardProblems(pool, env, schools, now);
+    const [problems, next] = await Promise.all([
+      cardProblems(pool, env, schools, now),
+      // The cards are still worth knowing when the plan cannot be made. The page then says the day did not load.
+      nextPaymentDays(pool, actor, schools, today).catch(err => { console.error('members_list: next payments', err instanceof Error ? err.message : 'unknown'); return null; }),
+    ]);
     const rows = problems.size ? (await pool.query(`select id::text as id, family_id::text as family_id from members where family_id = any($1::uuid[]) and location_id = any($2::text[])`, [[...problems.keys()], schools])).rows : [];
-    return { status: 200, body: { cardProblems: Object.fromEntries(rows.map(row => [String(row.id), problems.get(String(row.family_id))])), charges: false } };
+    return { status: 200, body: { cardProblems: Object.fromEntries(rows.map(row => [String(row.id), problems.get(String(row.family_id))])), ...(next ? { nextPayments: Object.fromEntries(next) } : {}), charges: false } };
   }
   const left = search.get('view') === 'canceled';
   const rows = (await pool.query(listSql(money), [schools, today, left ? GONE : HERE])).rows as Record<string, any>[];

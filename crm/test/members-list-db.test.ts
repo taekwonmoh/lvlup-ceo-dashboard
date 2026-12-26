@@ -89,7 +89,7 @@ test('a row has the student, the parent, and the numbers of the profile', async 
   assert.deepEqual([row.firstName, row.plan, row.status, row.parent, row.phone, row.email, row.since, row.program], ['Child', 'Standard', 'active', 'Pat Sample', '6085550101', 'parent@example.test', '2025-01-05', 'Taekwondo']);
   assert.ok(row.belt && row.age >= 9);
   assert.deepEqual([row.lastClassOn, row.classes30, row.sinceBelt, row.awayDays], [plus(-3), 2, 2, 0]);
-  assert.deepEqual([row.priceCents, row.cadence, row.nextPaymentOn], [16900, 'monthly', plus(9)]);
+  assert.deepEqual([row.priceCents, row.cadence, row.alsoPays], [16900, 'monthly', []]);
   const profile = await handleWorkerRequest(new Request(`https://crm.test/v1/desk/members/${uuid(1)}`, { headers: { authorization: 'Bearer ' + DESK } }), env, undefined, { pool });
   const same = ((await profile.json()) as any).profile;
   assert.deepEqual([same.lastClassOn, same.classesLast30, same.classesSinceRank], [row.lastClassOn, row.classes30, row.sinceBelt]);
@@ -115,6 +115,54 @@ test('the price is the next bill after the discount: a comp is $0, and a new pri
   await child(5);
   const { body } = await list('school=waunakee');
   assert.deepEqual([1, 2, 3, 4, 5].map(n => of(body, n).priceCents), [0, 15210, 17900, 16900, null]);
+});
+
+/** The day the list says, which is the day the student's own page says. */
+async function nextOf(...ids: number[]) {
+  const { nextPayments } = (await list('school=waunakee&cards=1')).body;
+  for (const n of ids) {
+    const page = await handleWorkerRequest(new Request(`https://crm.test/v1/desk/members/${uuid(n)}`, { headers: { authorization: 'Bearer ' + DESK } }), env, undefined, { pool });
+    assert.equal(((await page.json()) as any).top.nextPayment?.on || '', nextPayments[uuid(n)] || '', 'student ' + n);
+  }
+  return ids.map(n => nextPayments[uuid(n)] || '');
+}
+test('the next payment is the one on the student’s page: none after the last day, on hold, or on trial', async () => {
+  await pool.query(`update merchant_accounts set billing_start_on = $1 where location_id = 'waunakee'`, [plus(-60)]);
+  await child(1); await joins(1, { cents: 16900 });
+  await child(2); const leaving = await joins(2, { cents: 8900, next: plus(23) });
+  await pool.query(`insert into scheduled_cancellations (membership_id, location_id, received_on, earliest_completion_on, effective_on) values ($1, 'waunakee', $2, $3, $3)`, [leaving, TODAY, plus(10)]);
+  await child(3, { status: 'hold' }); await joins(3, { cents: 16900, status: 'hold' });
+  await child(4, { status: 'trial' }); await joins(4, { cents: 16900, status: 'trial' });
+  await child(5); await joins(5, { cents: 16900, next: plus(400) }); // paid the year ahead
+  await child(6); await joins(6, { cents: 16900, bps: 10000 });
+  await child(7);
+  assert.deepEqual(await nextOf(1, 2, 3, 4, 5, 6, 7), [plus(9), '', '', '', plus(400), '', '']);
+  const rows = (await list('school=waunakee')).body.members;
+  assert.ok(rows.every((row: any) => !('nextPaymentOn' in row)), 'the plain date of the bill is never sent');
+  assert.deepEqual((await list('school=waunakee&cards=1', COACH)).body, { charges: false });
+});
+
+test('a yearly fee beside a monthly tuition is two prices, and a second monthly plan is one', async () => {
+  await child(1); await joins(1, { cents: 13900 });
+  await child(2); await joins(2, { cents: 16900, bps: 10000 });
+  await child(3); await joins(3, { cents: 16900 });
+  const second = async (n: number, cents: number, cadence: string, next: string) => {
+    const ms = uuid(6000 + n);
+    await pool.query(`insert into memberships (id, family_id, location_id, plan_id, status, started_on, anchor_on, biller) values ($1, $2, 'waunakee', $3, 'active', '2025-01-05', '2025-01-05', 'lvlup')`, [ms, FAMILY, PLAN]);
+    await pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [ms, uuid(n)]);
+    await pool.query(
+      `insert into imported_billing_schedules (location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence, schedule_status, crm_next_bill_on, source) values ('waunakee', $1, $2, 'Second', $3, $4, 'active', $5, 'gymdesk')`, [String(n), ms, cents, cadence, next]);
+  };
+  await second(1, 5000, 'yearly', plus(2)); // due first
+  await second(2, 5000, 'yearly', plus(2));
+  await second(3, 4000, 'monthly', plus(2));
+  const { body } = await list('school=waunakee');
+  const said = (n: number) => { const row = of(body, n); return [row.priceCents, row.cadence, row.alsoPays]; };
+  assert.deepEqual(said(1), [13900, 'monthly', [{ cents: 5000, cadence: 'yearly' }]]);
+  assert.deepEqual(said(2), [0, 'monthly', [{ cents: 5000, cadence: 'yearly' }]], 'free tuition is still the main price');
+  assert.deepEqual(said(3), [20900, 'monthly', []]);
+  await pool.query(`update merchant_accounts set billing_start_on = $1 where location_id = 'waunakee'`, [plus(-60)]);
+  assert.deepEqual(await nextOf(1, 2, 3), [plus(2), plus(2), plus(2)], 'the fee is due first, and the student’s page says that too');
 });
 
 test('who is on hold, leaving, new, away, or has a birthday this month', async () => {
