@@ -89,8 +89,9 @@
     }
     var events = (state.events || []).filter(match);
     var plans = (state.plans || []).filter(match);
+    var free = (state.freeClasses || []).filter(match);
     function rowBtn(row) {
-      var meta = row.group === 'event'
+      var meta = row.group === 'free_class' ? row.school + ' · they pick a day and a time' : row.group === 'event'
         ? ((row.date || '') + (row.school ? ' · ' + row.school : ''))
         : (row.school + ' · families can pay on this page');
       return '<button type="button" class="rowbtn compose-link-row" data-act="compose-insert-link" data-url="' + esc(row.url) + '" data-name="' + esc(row.name) + '">' +
@@ -102,11 +103,12 @@
       '<div class="split compose-sheet-head"><h2>Insert link</h2><button type="button" class="sheet-close" data-act="compose-link-close">Close</button></div>' +
       '<label>Search<input id="compose-link-query" placeholder="' + ((state.plans || []).length ? 'Event or membership' : 'Event') + '" value="' + esc(state.query || '') + '"></label>' +
       '<div class="chips compose-link-schools" role="group" aria-label="School">' + schoolChips + '</div>' +
+      (free.length ? '<h3>Free first class</h3><div class="stack">' + free.map(rowBtn).join('') + '</div>' : '') +
       '<h3>Upcoming events</h3>' +
       (events.length ? '<div class="stack">' + events.map(rowBtn).join('') + '</div>' : '<p class="quiet">No upcoming events match.</p>') +
       (!(state.plans || []).length ? '' : '<h3>Membership plans</h3>') +
       (!(state.plans || []).length ? '' : plans.length ? '<div class="stack">' + plans.map(rowBtn).join('') + '</div>' : '<p class="quiet">No membership plans match.</p>') +
-      '<p class="meta">An event link opens its sign-up page. Nothing is sent from here.</p>' +
+      '<p class="meta">' + ((state.freeClasses || []).length ? 'The family opens the page and books or signs up there.' : 'An event link opens its sign-up page.') + ' Nothing is sent from here.</p>' +
       '</div></div>';
   }
 

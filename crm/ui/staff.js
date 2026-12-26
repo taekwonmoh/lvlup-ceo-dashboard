@@ -783,7 +783,7 @@
   }
 
   function tabButton(tab, kind) {
-    var on = ui.tab === tab[0] && !(ui.partyScreen && tab[0] === 'today' && (kind !== 'short' || isIpad()) && partyMenu('railbtn'));
+    var on = ui.tab === tab[0] && !(ui.partyScreen && tab[0] === 'today' && partyMenu('railbtn'));
     var label = kind === 'short' ? tab[3] : tab[1];
     if (tab[0] === 'floor') {
       var floorHash = String(location.hash || '');
@@ -1025,9 +1025,12 @@
     return { desk: 1, page: link ? page : hash || '#today', layers: link ? [hash] : [], y: 0, from: nav.now ? entryKey(nav.now) : '' };
   }
 
+  /** A link that was cut off or damaged opens the page under it, not an empty screen. */
+  function linkId(text) { try { return decodeURIComponent(text); } catch (e) { return ''; } }
+
   function openLayers(layers) {
     var want = { class: '', event: '', member: '' };
-    (layers || []).forEach(function (layer) { var part = LAYER_HASH.exec(layer); if (part) want[part[1]] = decodeURIComponent(part[2]); });
+    (layers || []).forEach(function (layer) { var part = LAYER_HASH.exec(layer); if (part) want[part[1]] = linkId(part[2]); });
     ui.waiverScreen = '';
     if (ui.classOpen !== want.class) { ui.classOpen = want.class; ui.liveSessionRoster = null; if (want.class && liveSignedIn()) pullSessionRoster(want.class); }
     if ((ui.eventFocus || '') !== want.event) { if (want.event) openEvent(want.event); else closeEvent(); }
@@ -1608,7 +1611,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'private-lessons';
+    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'private-lessons';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       '<span class="nav-ico">' + uiLib.icon('grid') + (center() ? countBadge(center().badge(ui)) : '') + '</span><span>More</span></button>';
@@ -8293,6 +8296,7 @@
       // An older CRM does not say, so an owner is the login that sees every school.
       ui.mayCash = res.body.canTakeCash == null ? res.body.allSchools === true : res.body.canTakeCash === true;
       ui.mayCancelClass = res.body.canCancelClass !== false;
+      ui.freeClassSchools = res.body.freeClassSchools || null;
       // Instructors do not enroll anyone, so they do not get the Memberships page.
       ui.mayEnroll = res.body.canEnroll !== false;
       pullBillingSummary();
@@ -9454,6 +9458,7 @@
       schools: (data.schools || []).map(function (row) { return [row.id, row.name]; }),
       events: events,
       plans: mergeLib ? mergeLib.MEMBERSHIP_SIGNUP_LINKS : [],
+      freeClasses: mergeLib && ui.freeClassSchools ? mergeLib.freeClassLinks(ui.freeClassSchools.filter(inView), function (id) { return uiLib.school(id).name; }) : [],
     };
   }
 

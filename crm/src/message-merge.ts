@@ -172,7 +172,7 @@ export function eventSignupUrl(slug: string): string {
 
 export type SignupLink = {
   id: string;
-  group: 'event' | 'membership';
+  group: 'event' | 'membership' | 'free_class';
   name: string;
   school: string;
   locationId: string;
@@ -186,6 +186,14 @@ export type SignupLink = {
  * were here take a card in the old system. The picker hides this part while the list is empty.
  */
 export const MEMBERSHIP_SIGNUP_LINKS: SignupLink[] = [];
+
+/** The website page where a family picks a free first class, for each school that has it on. */
+export function freeClassLinks(schools: string[], schoolName: (locationId: string) => string): SignupLink[] {
+  return (schools || []).map(id => ({
+    id: 'free-' + id, group: 'free_class' as const, name: 'Book a free first class', school: schoolName(id), locationId: id,
+    url: 'https://lvlupma.com/book?location=' + (id === 'eastmad' ? 'east-madison' : encodeURIComponent(id)), payOnline: false,
+  }));
+}
 
 export function insertLinkText(link: { name: string; url: string }, channel: 'sms' | 'email'): string {
   const url = String(link.url || '').trim();

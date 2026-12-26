@@ -92,6 +92,15 @@
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(cleanSlug)) return '';
     return EVENT_SIGNUP_ORIGIN + '?slug=' + encodeURIComponent(cleanSlug);
   }
+  /** The website page where a family picks a free first class, for each school that has it on. */
+  function freeClassLinks(schools, schoolName) {
+    return (schools || []).map(function (id) {
+      return {
+        id: 'free-' + id, group: 'free_class', name: 'Book a free first class', school: schoolName ? schoolName(id) : id, locationId: id,
+        url: 'https://lvlupma.com/book?location=' + (id === 'eastmad' ? 'east-madison' : encodeURIComponent(id)), payOnline: false,
+      };
+    });
+  }
   function insertLinkText(link, channel) {
     var url = String((link && link.url) || '').trim();
     if (!url) return '';
@@ -126,6 +135,7 @@
     STAFF_MERGE_TAGS: STAFF_MERGE_TAGS,
     MEMBERSHIP_SIGNUP_LINKS: MEMBERSHIP_SIGNUP_LINKS,
     EVENT_SIGNUP_ORIGIN: EVENT_SIGNUP_ORIGIN,
+    freeClassLinks: freeClassLinks,
     participantFirstName: participantFirstName,
     memberLastName: memberLastName,
     familyLastName: familyLastName,
