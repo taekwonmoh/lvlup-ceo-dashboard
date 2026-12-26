@@ -96,3 +96,32 @@ test('every way to write "none" says nothing, and one word more says something',
   for (const some of ['NKDA. EpiPen in bag', 'No known allergies except peanuts', 'No known allergies (carries an inhaler)', 'None/Asthma', 'No nuts', 'None known, but asthma', 'No milk at this time', 'no restrictions, bee stings', 'allergic', 'Allergies', 'no longer has asthma', 'not applicable - see EpiPen'])
     assert.equal(saysSomething(some), true, some);
 });
+
+test('a real name that looks like a family word is taken, and it stops that person', () => {
+  for (const good of ['Marc Parent', 'Son Tran', 'My Nguyen', 'See Vang', 'My Her', 'Son Van Tran', 'Margaret Court', 'Elder Santos', 'Guy Sample', 'Boyfriend Rick Stone']) assert.equal(isFullName(good), true, good);
+  for (const name of ['Marc Parent', 'Son Tran', 'My Nguyen', 'See Vang']) assert.equal(closeTo(name.toUpperCase(), name), 'same', name);
+  assert.deepEqual([closeTo('Kim Tran', 'Son Tran'), closeTo('Tyler Example', 'Son Tyler'), closeTo('Casey Test', 'Son Tran')], ['family', 'close', null]);
+});
+
+test('words that tell who somebody is are not a name', () => {
+  for (const bad of ['Older brother', 'Dads girlfriend', 'Moms boyfriend', 'Court order', 'Court paper', 'See note', 'See below', 'No one', 'Pat Unknown', 'Foster parent', 'Another parent', 'My son', 'Her brother', 'My ex', 'Avery’s other parent', 'Restraining order Pat Example', 'Custody case', 'Younger sister', 'The man', 'Step parents'])
+    assert.equal(isFullName(bad), false, bad);
+});
+
+test('"Boyfriend Rick Stone" is Rick Stone at the door', () => {
+  for (const [person, near] of [['Rick Stone', 'same'], ['Rick J Stone', 'same'], ['Rick S', 'close'], ['Ricky Stone', 'close'], ['Rick Stoen', 'close'], ['Rick', 'close'], ['Kim Stone', 'family'], ['Kim Test', null]] as const) assert.equal(closeTo(person, 'Boyfriend Rick Stone'), near, person);
+  assert.equal(closeTo('Uncle Pat E', 'Pat Example'), 'close');
+});
+
+test('a wrong letter in the last name asks for an ID, and another name does not', () => {
+  for (const [person, listed] of [['Pat Exampel', 'Pat Example'], ['Pat Smyth', 'Pat Smith'], ['Pat Exmpel', 'Pat Example'], ['Patrick Exampl', 'Pat Example'], ['Pat Kline', 'Pat Cline'], ['Pat Van Dyck', 'Pat Vandyke'], ['Jon Smith', 'Jon Smit']]) {
+    assert.equal(closeTo(person, listed), 'close', person);
+    assert.equal(closeTo(listed, person), 'close', listed);
+  }
+  for (const [person, listed] of [['Pat Example', 'Pat Sample'], ['Pat Li', 'Pat Lo'], ['Pat Stone', 'Pat Park'], ['Casey Exampel', 'Pat Example'], ['Pat Fern', 'Pat Fields']]) assert.equal(closeTo(person, listed), null, person);
+});
+
+test('"No medicine" and "No food" can be what to do, so the list shows them', () => {
+  for (const some of ['No medicine', 'No food', 'No other food', 'No medication', 'No special needs', 'No allergies. No medicine', 'No food at this time', 'No drug']) assert.equal(saysSomething(some), true, some);
+  for (const none of ['No known food or drug allergies', 'No medicine allergies', 'No food restrictions', 'No medication reported', 'No other concerns', 'No other allergies', 'No special restrictions', 'No drug or medical issues', 'No medical', 'None at this time']) assert.equal(saysSomething(none), false, none);
+});
