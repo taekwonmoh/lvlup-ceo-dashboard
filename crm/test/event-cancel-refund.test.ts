@@ -134,6 +134,24 @@ test('a double press, a lost answer, and a reload are one refund', async () => {
   assert.deepEqual([refundsSent().length, (await back()).length], [1, 1]);
 });
 
+test('the same request arriving many times at once is one refund, and none of them is told no', async () => {
+  // A browser sends a request again by itself when the connection drops, while the first one is still running.
+  await allowRefunds();
+  for (let round = 1; round <= 15; round += 1) {
+    const event = await addEvent();
+    await payOnline(event, [MEMBER], 5150);
+    const seen = (await look(owner, event, await spotOf(event, MEMBER))).body;
+    const key = newKey();
+    const answers = await Promise.all([1, 2, 3, 4, 5, 6].map(() => refund(owner, seen, { idempotencyKey: key })));
+    const said = answers.map(res => res.body.error?.code ?? res.status);
+    assert.equal(said.filter(code => code === 201).length, 1, JSON.stringify(said));
+    assert.ok(said.every(code => code === 201 || code === 200 || code === 'refund_unconfirmed'), `round ${round}: ${JSON.stringify(said)}`);
+    assert.equal(refundsSent().length, round);
+    // Fifteen payments in a minute is more than a family may make.
+    await pool.query('delete from public_rate_events');
+  }
+});
+
 test('brothers and sisters on one payment: only that child’s part goes back, once, and the other stays signed up and paid', async () => {
   await allowRefunds();
   const event = await addEvent({ name: 'Movie, Pizza Night' });

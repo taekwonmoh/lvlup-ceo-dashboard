@@ -242,6 +242,10 @@ export async function handlePaymentRefund(input: {
 
   const invoiceNumber = `ref${claimKey.replace(/[^A-Za-z0-9]/g, '').slice(-17)}`;
   const held = await withTx(pool, async client => {
+    // The same request may have arrived twice. Its twin's refund is the answer, not a reason to say no.
+    await lockPayment(client, paid.paymentRef);
+    const twin = await replay(client, paid, claimKey, amountCents);
+    if (twin) return twin;
     const { left, lines } = await reserve(client);
     // The status was read before the lock. A void takes everything, so nothing may be back already.
     if (kind === 'void' && left !== paid.totalCents) throw new CrmError(409, 'not_settled', 'Part of this payment was already given back. Nothing was sent.');
@@ -257,6 +261,7 @@ export async function handlePaymentRefund(input: {
   });
   // The same request won the race. It is still running, so its answer is not known here.
   if (!held) throw new CrmError(502, 'refund_unconfirmed', 'This refund is already being sent. Wait a minute, then reload the page.');
+  if ('refunded' in held) return { status: 200, body: held };
 
   /** It was answered some other way while this request waited, such as by a notice. */
   const answeredAlready = async () => {
