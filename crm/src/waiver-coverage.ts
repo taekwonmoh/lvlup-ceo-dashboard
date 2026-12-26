@@ -177,6 +177,26 @@ function currentForSchool(versions: CoverageVersion[], templateCode: string, loc
   return current;
 }
 
+/** This school's own signature beats a shared one. Version numbers restart per school, so they are not compared across schools. */
+function latestSignature(
+  sigs: CoverageSignature[],
+  versionById: Map<string, CoverageVersion>,
+  locationId: string,
+): CoverageVersion | null {
+  let best: CoverageVersion | null = null;
+  let bestScope = -1;
+  for (const sig of sigs) {
+    const row = versionById.get(sig.versionId);
+    if (!row) continue;
+    const scope = schoolOf(row) === locationId ? 2 : schoolOf(row) ? 0 : 1;
+    if (!best || scope > bestScope || (scope === bestScope && row.versionNumber > best.versionNumber)) {
+      best = row;
+      bestScope = scope;
+    }
+  }
+  return best;
+}
+
 /** A later published version in this school's chain, including the first school wording after a shared signature. */
 function versionIsAfter(candidate: CoverageVersion, signed: CoverageVersion | null, signedNumber: number): boolean {
   if (!signed) return candidate.versionNumber > signedNumber;
@@ -247,10 +267,8 @@ export function evaluateCoverage(input: CoverageInput, opts: { generatedAt?: str
     for (const templateCode of [...applicable].sort()) {
       const cur = currentForSchool(input.templateVersions, templateCode, member.locationId);
       const sigs = sigsByMemberTemplate.get(`${member.id}\u0000${templateCode}`) ?? [];
-      const signedVersionNumber = sigs.length ? Math.max(...sigs.map(s => s.versionNumber)) : null;
-      const signedRow = sigs.length
-        ? sigs.map(s => versionById.get(s.versionId)).filter((v): v is CoverageVersion => !!v).sort((a, b) => b.versionNumber - a.versionNumber)[0] || null
-        : null;
+      const signedRow = latestSignature(sigs, versionById, member.locationId);
+      const signedVersionNumber = signedRow ? signedRow.versionNumber : (sigs.length ? Math.max(...sigs.map(s => s.versionNumber)) : null);
 
       let status: CoverageStatus;
       if (!cur) {

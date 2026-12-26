@@ -131,6 +131,42 @@ test('a new school wording does not force a new signature unless the owner asks'
   assert.equal((await api('GET', `/v1/waivers/member/${WAU}`)).json.status, 'needs_resign');
 });
 
+test('a lead or booking uses its own school, and a mismatched school or version is refused', async () => {
+  await publish('trial_class', 'deforest', words('DeForest trial'));
+  await publish('trial_class', 'waunakee', words('Waunakee trial'));
+  const lead = (await pool.query(
+    `insert into leads (location_id, guardian_name, child_name, source) values ('deforest', 'Pat Parent', 'Dee Sample', 'test') returning id`,
+  )).rows[0].id as string;
+  const session = (await pool.query(
+    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status) values ('deforest', 'Trial', now() + interval '1 day', now() + interval '1 day 1 hour', 8, 'scheduled') returning id`,
+  )).rows[0].id as string;
+  const booking = (await pool.query(
+    `insert into bookings (session_id, kind, lead_id) values ($1, 'trial', $2) returning id`,
+    [session, lead],
+  )).rows[0].id as string;
+  const deforest = (await api('GET', '/v1/waivers/text', undefined, OWNER)).json.templates.find((t: any) => t.code === 'trial_class').schools.find((s: any) => s.locationId === 'deforest');
+  const initials = Object.fromEntries(deforest.sections.filter((s: any) => s.mark === 'initials').map((s: any) => [s.id, 'PP']));
+  const checks = Object.fromEntries(deforest.sections.filter((s: any) => s.mark === 'checkbox').map((s: any) => [s.id, true]));
+  const body = (id: string, locationId: string, versionId: string) => ({
+    guardianName: 'Pat Parent', relationship: 'Parent', method: 'drawn', typedName: 'Pat Parent', consent: true, userAgent: 'Test tablet',
+    points: POINTS, locationId,
+    children: [{ participant: { id, name: 'Dee Sample', age: 9, minor: true }, templateCode: 'trial_class', subjectKind: 'trial', subjectId: id, locationId, versionId, initials, checks }],
+  });
+  const wrongSchool = await api('POST', '/v1/waivers/sign', body(lead, 'waunakee', deforest.versionId), OWNER);
+  assert.equal(wrongSchool.status, 409, JSON.stringify(wrongSchool.json));
+  assert.equal(wrongSchool.json.error.code, 'school_mismatch');
+  const wrongVersion = await api('POST', '/v1/waivers/sign', body(booking, 'deforest', 'trial_class-waunakee-v1'), OWNER);
+  assert.equal(wrongVersion.status, 409, JSON.stringify(wrongVersion.json));
+  assert.equal(wrongVersion.json.error.code, 'text_changed');
+  const signed = await api('POST', '/v1/waivers/sign', body(lead, 'deforest', deforest.versionId), OWNER);
+  assert.equal(signed.status, 200, JSON.stringify(signed.json));
+  assert.match((await pool.query(`select signed_text from waiver_signed_records where participant_id = $1`, [lead])).rows[0].signed_text, /DeForest trial/);
+  await pool.query(`delete from waiver_signed_records`);
+  await pool.query(`delete from bookings where id = $1`, [booking]);
+  await pool.query(`delete from class_sessions where id = $1`, [session]);
+  await pool.query(`delete from leads where id = $1`, [lead]);
+});
+
 test('coverage keeps a school on its own version', () => {
   const input: CoverageInput = {
     members: [
@@ -151,4 +187,23 @@ test('coverage keeps a school on its own version', () => {
   assert.equal(report.members.find(m => m.memberId === 'w')?.status, 'covered');
   assert.equal(report.members.find(m => m.memberId === 'd')?.status, 'covered');
   assert.equal(report.members.find(m => m.memberId === 'd')?.templates[0].currentVersionId, 'lvlup_membership-v2');
+});
+
+test('a newer school signature outranks an older shared signature with a higher number', () => {
+  const input: CoverageInput = {
+    members: [{ id: 'w', locationId: 'waunakee', brand: 'lvlup', subjectType: 'tkd' }],
+    rules: [{ subjectKind: 'membership', subjectType: 'tkd', templateCode: 'lvlup_membership', locationId: null, brand: '', required: true }],
+    templateVersions: [
+      { templateCode: 'lvlup_membership', versionId: 'lvlup_membership-v2', versionNumber: 2, requireResign: false, published: true, locationId: null },
+      { templateCode: 'lvlup_membership', versionId: 'lvlup_membership-waunakee-v1', versionNumber: 1, requireResign: true, published: true, locationId: 'waunakee' },
+    ],
+    signatures: [
+      { memberId: 'w', templateCode: 'lvlup_membership', versionId: 'lvlup_membership-v2', versionNumber: 2 },
+      { memberId: 'w', templateCode: 'lvlup_membership', versionId: 'lvlup_membership-waunakee-v1', versionNumber: 1 },
+    ],
+  };
+  const report = evaluateCoverage(input);
+  assert.equal(report.members[0].status, 'covered');
+  assert.equal(report.members[0].templates[0].currentVersionId, 'lvlup_membership-waunakee-v1');
+  assert.equal(report.members[0].templates[0].signedVersionNumber, 1);
 });

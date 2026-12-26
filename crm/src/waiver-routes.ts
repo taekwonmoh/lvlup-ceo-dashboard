@@ -146,19 +146,62 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
  * A signature that names a real student counts as that student's waiver. Only that family's own
  * login, or staff at the student's school, may send one. Everyone else signs by name.
  */
-/** The school whose wording this signature uses. A real student uses that student's school. */
-async function schoolForSign(pool: SqlPool, body: Record<string, unknown>): Promise<string | null> {
-  const people = [body, ...(Array.isArray(body.children) ? body.children : [])].flatMap(row => {
+function namedSchools(body: Record<string, unknown>): string[] {
+  const rows = [body, ...(Array.isArray(body.children) ? body.children : [])];
+  return [...new Set(rows.flatMap(row => {
+    const child = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>;
+    return [child.locationId, child.location_id];
+  }).map(id => String(id ?? '').trim()).filter(Boolean))];
+}
+
+function signIds(body: Record<string, unknown>): string[] {
+  const rows = [body, ...(Array.isArray(body.children) ? body.children : [])];
+  return [...new Set(rows.flatMap(row => {
     const child = (row && typeof row === 'object' ? row : {}) as Record<string, any>;
-    return [child.id, child.subjectId, child.memberId, child.participantId, child.participant?.id];
-  }).map(id => String(id ?? '').trim().toLowerCase()).filter(id => UUID.test(id));
-  if (people.length) {
-    const found = (await pool.query(`select distinct location_id from members where id = any($1::uuid[])`, [[...new Set(people)]])).rows;
-    if (found.length === 1) return String(found[0].location_id);
-    if (found.length > 1) throw new CrmError(400, 'bad_school', 'Sign one school at a time.');
+    return [child.id, child.subjectId, child.memberId, child.leadId, child.bookingId, child.participantId, child.participant?.id, child.link];
+  }).map(id => String(id ?? '').trim().toLowerCase()).filter(id => UUID.test(id)))];
+}
+
+/** The school comes from the member, lead, booking, or signed link. A browser school is never the source. */
+async function schoolForSign(pool: SqlPool, body: Record<string, unknown>): Promise<string | null> {
+  const ids = signIds(body);
+  const schools = new Set<string>();
+  if (ids.length) {
+    const found = (await pool.query(
+      `select location_id from members where id = any($1::uuid[])
+       union
+       select location_id from leads where id = any($1::uuid[])
+       union
+       select s.location_id from bookings b join class_sessions s on s.id = b.session_id where b.id = any($1::uuid[])`,
+      [ids],
+    )).rows;
+    for (const row of found) if (row.location_id) schools.add(String(row.location_id));
   }
-  const named = String(body.locationId || (Array.isArray(body.children) && body.children[0] && (body.children[0] as Record<string, unknown>).locationId) || '');
-  return named || null;
+  if (schools.size > 1) throw new CrmError(400, 'bad_school', 'Sign one school at a time.');
+  const trusted = schools.size === 1 ? [...schools][0] : null;
+  const named = namedSchools(body);
+  if (named.length > 1 || (named.length === 1 && named[0] !== trusted)) {
+    throw new CrmError(409, 'school_mismatch', 'That waiver is for a different school. Open it again before signing.');
+  }
+  return trusted;
+}
+
+function assertCurrentVersions(body: Record<string, unknown>, templates: Array<{ code: string; versions: Array<{ id: string }> }>) {
+  const asked: Array<{ code: string; versionId: string }> = [];
+  if (body.versionId) asked.push({ code: String(body.templateCode || ''), versionId: String(body.versionId) });
+  if (body.versions && typeof body.versions === 'object') {
+    for (const [code, versionId] of Object.entries(body.versions as Record<string, unknown>)) asked.push({ code, versionId: String(versionId || '') });
+  }
+  for (const row of Array.isArray(body.children) ? body.children : []) {
+    const child = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>;
+    if (child.versionId || child.version) asked.push({ code: String(child.templateCode || ''), versionId: String(child.versionId || child.version || '') });
+  }
+  for (const row of asked) {
+    const current = templates.find(template => template.code === row.code)?.versions.at(-1)?.id;
+    if (!row.versionId || !current || row.versionId !== current) {
+      throw new CrmError(409, 'text_changed', 'The waiver wording changed. Open it again before signing.');
+    }
+  }
 }
 
 async function assertMaySignFor(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>): Promise<void> {
@@ -345,8 +388,8 @@ export async function handleWaivers(input: {
         ? input.body.context as Record<string, unknown>
         : input.body;
       if (bindingEnabled(input.env) && input.pool) {
-        const locationId = String(context.locationId || input.body.locationId || '');
-        const published = await loadWaiverText(input.pool, locationId || null).catch(err => { throw rethrowDb(err); });
+        const locationId = await schoolForSign(input.pool, { ...input.body, ...context, children: context.participant ? [{ participant: context.participant, locationId: context.locationId }] : input.body.children }).catch(err => { throw rethrowDb(err); });
+        const published = await loadWaiverText(input.pool, locationId).catch(err => { throw rethrowDb(err); });
         if (published.length) state.templates = published;
       }
       const pack = api.requiredWaivers(context, state);
@@ -362,6 +405,7 @@ export async function handleWaivers(input: {
         if (published.some(row => asked.includes(row.code) && isExampleText(row))) {
           throw new CrmError(409, 'example_text', 'The school’s waiver is not ready yet. Call the school. Nothing was signed.');
         }
+        if (published.length) assertCurrentVersions(input.body, published);
       }
       const stores = !!input.pool && (bindingEnabled(input.env) || input.env?.WAIVER_SIGN_PERSIST_ENABLED === '1');
       if (stores) {
