@@ -273,6 +273,9 @@ test('a guest card sale and a sale with no school are stopped', async () => {
   await ringUp(desk, 'card');
   desk.tap('pos-guest');
   desk.tap('pos-checkout');
+  assert.match(await desk.settle(), /Choose how they are paying first/, 'the card went with the member');
+  desk.tap('pos-pay', 'card');
+  desk.tap('pos-checkout');
   assert.match(await desk.settle(), /Choose the member whose card/);
   const everywhere = register(() => paid, 'all');
   await ringUp(everywhere, 'cash');

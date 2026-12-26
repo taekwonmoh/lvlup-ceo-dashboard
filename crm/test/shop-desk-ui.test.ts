@@ -214,7 +214,7 @@ test('Charge waits while the last payment is unclear, and a page error frees the
   await lost.settle();
   lost.desk.startCharge(OTHER, 'waunakee');
   assert.match(lost.toasts.at(-1) || '', /not settled/);
-  assert.match(await lost.settle(), /Sale for Walk-in/);
+  assert.match(await lost.settle(), /Paying: <strong>Walk-in<\/strong>, cash/);
 
   const broken = boot([row(1, 'Bow', '')], { answer: path => (/manual/.test(path) ? Promise.reject(new Error('broken')) : null) });
   await broken.settle();

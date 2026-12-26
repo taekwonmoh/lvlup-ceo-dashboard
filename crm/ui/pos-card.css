@@ -1,0 +1,18 @@
+/* The register: who is paying, item tiles, the cart, and the new-card form.
+   Colors and type come from tokens.css. Loaded after portal.css. */
+
+/* Who is paying. Always the first thing on the page. */
+.pos-who { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; margin: 12px 0; padding: 10px 10px 10px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.pos-who.is-empty { border-color: var(--warn-line); background: var(--warn-bg); }
+.pos-who p { margin: 0; flex: 1 1 200px; min-width: 0; font-size: 16px; overflow-wrap: anywhere; }
+.pos-who strong { font-weight: 700; }
+.pos-who-acts { display: flex; gap: 8px; flex: none; }
+.pos-who-acts .big, .pos-find .event-actions .big { width: auto; min-height: 44px; margin: 0; padding: 8px 16px; }
+.pos-find { margin: 0 0 12px; }
+.pos-find label { display: block; margin: 0; }
+.pos-find-rows { display: grid; gap: 8px; margin: 10px 0 0; }
+.pos-find .event-actions { margin-top: 10px; }
+.pos-ways { margin: 12px 0 4px; }
+.pos-resume { max-width: 640px; margin: 16px 0; }
+.pos-resume .event-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.pos-resume .event-actions .big { width: auto; margin: 0; padding: 8px 18px; }

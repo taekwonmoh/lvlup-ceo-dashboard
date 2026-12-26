@@ -111,6 +111,10 @@
   var promoCode = '';
   /** '' until a way to pay is picked. Never cash by itself. */
   var payMethod = '';
+  /** Staff tapped a way to pay. Until then the register follows the buyer. */
+  var payPicked = false;
+  /** The name search is open. */
+  var finding = false;
   var saleSchool = '';
   var receipt = null;
   var liveDeskBoot = typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true;
@@ -199,6 +203,8 @@
     memberQuery = '';
     promoCode = '';
     payMethod = '';
+    payPicked = false;
+    finding = false;
     saleNote = '';
     receipt = null;
     answerSeen = true;
@@ -752,7 +758,64 @@
   function chargeLabel(ctx, kind, locationId, cents) {
     var method = chosenMethod();
     return checkedFor(saleOf(kind, buyer.id, method.id, locationId, cents)) ? 'We checked. Charge ' + ctx.money(cents) + ' again'
-      : 'Charge ' + ctx.money(cents) + ' to ' + method.label;
+      : 'Charge ' + ctx.money(cents) + ' to ' + methodName(method);
+  }
+
+  /** "Visa ending 1111", or "Jo’s Visa ending 1111" when the server says whose it is. Never guessed. */
+  function methodName(method) {
+    var owner = method.owner && method.owner.name ? String(method.owner.name).trim().split(/\s+/)[0] : '';
+    return (owner ? owner + '’s ' : '') + method.label;
+  }
+
+  /** What the bar at the top says after the name. The charge button uses the same words. */
+  function payingWith() {
+    var method = payMethod === 'card' ? chosenMethod() : null;
+    if (method) return methodName(method);
+    return { cash: 'cash', check: 'a check', preview: 'no charge' }[payMethod] || '';
+  }
+
+  /** Who is paying, and with what. Always the first thing on the register. */
+  function whoBar(ctx) {
+    var esc = ctx.esc;
+    var row = buyerRow(ctx);
+    var stop = saleBusy ? ' disabled' : '';
+    var name = row ? row.first + ' ' + row.last : buyer.kind === 'guest' ? (due && due.who) || 'Walk-in' : buyer.kind === 'member' ? 'Student' : '';
+    var walkIn = '<button type="button" class="big" data-act="pos-guest"' + stop + '>Walk-in</button>';
+    var bar = name
+      ? '<div class="pos-who"><p>Paying: <strong>' + esc(name) + '</strong>' + (payingWith() ? ', ' + esc(payingWith()) : '') + '</p>' +
+        '<div class="pos-who-acts"><button type="button" class="big" data-act="pos-find"' + stop + '>' + (finding ? 'Close' : 'Change') + '</button></div></div>'
+      : '<div class="pos-who is-empty"><p><strong>No one chosen</strong></p>' +
+        '<div class="pos-who-acts"><button type="button" class="big' + (finding ? '' : ' primary') + '" data-act="pos-find"' + stop + '>' + (finding ? 'Close' : 'Find student') + '</button>' + (finding ? '' : walkIn) + '</div></div>';
+    if (!finding) return bar;
+    var query = memberQuery.trim().toLowerCase();
+    var matches = query ? people(ctx).filter(function (person) {
+      return ((person.first || '') + ' ' + (person.last || '')).toLowerCase().indexOf(query) >= 0;
+    }).slice(0, 8) : [];
+    return bar + '<div class="pos-find card"><label>Student name<input id="pos-member-q" value="' + esc(memberQuery) + '" placeholder="Start typing a name" autocomplete="off"></label>' +
+      '<div class="pos-find-rows">' + matches.map(function (person) {
+        return '<button type="button" class="pos-saved-row" data-act="pos-member" data-id="' + esc(person.id) + '"><strong>' + esc(person.first + ' ' + person.last) + '</strong>' +
+          (person.school ? '<span class="meta">' + esc(schoolName(person.school)) + '</span>' : '') + '</button>';
+      }).join('') + (query && !matches.length ? '<p class="meta" role="status">No student with that name.</p>' : '') + '</div>' +
+      (buyer.kind === 'guest' ? '' : '<div class="event-actions">' + walkIn + '</div>') + '</div>';
+  }
+
+  /** The ways this buyer can pay. */
+  function payChoices(ctx) {
+    var out = [];
+    if (buyer.kind === 'member') out.push(['card', 'Card on file']);
+    if (ctx.mayCash !== false) out.push(['cash', 'Cash'], ['check', 'Check']);
+    out.push(['preview', 'No charge']);
+    return out;
+  }
+
+  function payPicker(ctx) {
+    if (buyer.kind === 'none') return '';
+    var choices = payChoices(ctx);
+    var cardless = ctx.live && !choices.some(function (row) { return row[0] !== 'preview'; });
+    return '<div class="chips pos-ways" role="group" aria-label="Payment">' + choices.map(function (row) {
+      var on = payMethod === row[0];
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-pay" data-id="' + row[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + ctx.esc(row[1]) + '</button>';
+    }).join('') + '</div>' + (cardless ? '<p class="note">A walk-in cannot pay by card at this school yet. Ask an owner to take the payment.</p>' : '');
   }
 
   /** Before cash or a check is taken from a buyer whose card may already have paid. */
@@ -794,7 +857,7 @@
   /** Read the buyer's saved methods once per buyer and school. */
   function loadSaved(ctx, locationId) {
     var row = buyerRow(ctx);
-    if (!ctx.live || !ctx.api || payMethod !== 'card' || !row || !isUuid(row.id) || !locationId) return;
+    if (!ctx.live || !ctx.api || (payMethod !== 'card' && payPicked) || !row || !isUuid(row.id) || !locationId) return;
     var key = row.id + '|' + locationId;
     if (saved && saved.key === key) return;
     saved = { key: key, state: 'loading', methods: [] };
@@ -846,12 +909,12 @@
     if (!ctx.live || payMethod !== 'card') return '';
     var row = buyerRow(ctx);
     var school = sellingSchool(ctx);
-    if (!row) return '<p class="note">Choose the member whose card you are charging.</p>';
+    if (!row) return '';
     if (!school) return '<p class="note">Choose the school making the sale to see saved cards.</p>';
     if (!saved || saved.state === 'loading') return '<p class="meta" role="status">Loading saved payment methods.</p>';
     if (saved.state === 'error') return '<p class="note">Saved payment methods did not load. <button type="button" class="textbtn" data-act="pos-saved-retry">Try again</button></p>';
     if (!saved.methods.length) {
-      return '<p class="note">' + esc(row.first) + ' has no saved payment method at ' + esc(schoolName(school)) + '. Add one on their profile, or choose another way to pay.</p>';
+      return '<p class="note">' + esc(row.first) + ' has no saved payment method at ' + esc(schoolName(school)) + '. Add one on their profile' + (ctx.mayCash === false ? ', or ask an owner to take cash or a check' : ', or choose another way to pay') + '.</p>';
     }
     return '<div class="pos-saved" role="radiogroup" aria-label="Charge to">' + saved.methods.map(function (method) {
       var gone = expiredMethod(method);
@@ -911,10 +974,12 @@
 
   function checkoutLabel(ctx, locationId, cents) {
     if (saleBusy) return 'Working…';
-    if (!ctx.live || !cents) return 'Complete sale';
-    if (payMethod === 'card') return chosenMethod() ? chargeLabel(ctx, 'item', locationId, cents) : 'Complete sale';
+    if (!ctx.live) return 'Complete sale';
+    if (cents && buyer.kind === 'none') return 'Choose who is paying';
+    if (cents && !payMethod) return 'Choose how they pay';
+    if (!cents || payMethod === 'preview') return 'Finish with no charge';
     if (payMethod === 'cash' || payMethod === 'check') return 'Record ' + ctx.money(cents) + ' ' + payMethod;
-    return 'Complete sale';
+    return chosenMethod() ? chargeLabel(ctx, 'item', locationId, cents) : 'Choose a card for ' + ctx.money(cents);
   }
 
   function cardText(card) {
@@ -941,6 +1006,8 @@
 
   /** A student pays with a saved card unless staff pick something else. Cash is never picked by itself. */
   function settlePay(ctx) {
+    // Cash and checks are for an owner. The server says who may.
+    if (ctx && ctx.mayCash === false && (payMethod === 'cash' || payMethod === 'check')) { payMethod = ''; payPicked = false; }
     if (!payMethod && buyer.kind === 'member') payMethod = 'card';
   }
 
@@ -1009,34 +1076,13 @@
       ? '<div class="split"><span>Promo</span><strong>−' + esc(money(quote.discountCents)) + '</strong></div>'
       : '';
 
-    var query = memberQuery.trim().toLowerCase();
-    var matches = people(ctx).filter(function (row) {
-      if (!query) return false;
-      return ((row.first || '') + ' ' + (row.last || '')).toLowerCase().indexOf(query) >= 0;
-    }).slice(0, 6);
-    var matchHtml = matches.map(function (row) {
-      return '<button type="button" class="chip" data-act="pos-member" data-id="' + esc(row.id) + '">' +
-        esc(row.first + ' ' + row.last) + '</button>';
-    }).join('');
-    var who = buyer.kind !== 'member'
-      ? (buyer.kind === 'guest' ? 'Walk-in' : 'no one yet')
-      : (function () {
-        var row = people(ctx).filter(function (p) { return p.id === buyer.id; })[0];
-        return row ? (row.first + ' ' + row.last) : 'Member';
-      })();
-
     var schoolChips = schoolRows().map(function (row) {
       var on = row[0] === schoolId;
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-school" data-id="' + esc(row[0]) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(row[1]) + '</button>';
     }).join('');
-    function pay(id, label) {
-      var on = payMethod === id;
-      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-pay" data-id="' + id + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
-    }
-
     var receiptHtml = receipt ? renderReceipt(ctx, receipt) : '';
 
-    return '<section class="pos-register" aria-label="Register">' +
+    return '<section class="pos-register" aria-label="Register">' + whoBar(ctx) +
       '<div class="pos-layout"><div><label>Search products<input id="pos-q" value="' + esc(productQuery) + '" placeholder="Tee, belt, or size" autocomplete="off"></label>' +
       '<div class="pos-grid">' + grid + '</div>' + moreButton(found.length) + '</div>' +
       '<div class="card pos-cart"><h2>Cart</h2>' +
@@ -1047,20 +1093,15 @@
       discountLine +
       (tax ? '<div class="split"><span>' + esc(taxLabel()) + '</span><strong>' + esc(money(tax)) + '</strong></div>' : '') +
       '<div class="pos-total"><span>Total</span><strong>' + esc(money(quote.totalCents + tax)) + '</strong></div>' +
-      '<label>Member or guest<input id="pos-member-q" value="' + esc(memberQuery) + '" placeholder="' + (ctx.live ? 'Member name' : 'Sample name') + '" autocomplete="off"></label>' +
-      '<div class="chips">' + matchHtml +
-      '<button type="button" class="chip' + (buyer.kind === 'guest' ? ' on' : '') + '" data-act="pos-guest">Guest</button></div>' +
-      '<p class="meta">Sale for ' + esc(who) + '</p>' +
-      '<div class="chips" role="group" aria-label="Payment">' + pay('cash', 'Cash') + pay('check', 'Check') + pay('card', 'Card on file') + pay('preview', 'No charge') + '</div>' +
-      savedPicker(ctx) + unclearCardHtml(ctx) +
+      payPicker(ctx) + savedPicker(ctx) + unclearCardHtml(ctx) +
       '<button type="button" class="big primary" data-act="pos-checkout"' + (lines.length && !saleBusy ? '' : ' disabled') + '>' + esc(checkoutLabel(ctx, schoolId, quote.totalCents + tax)) + '</button>' +
       '<button type="button" class="big" data-act="pos-misc">' + (due ? 'Cancel this payment' : miscOpen ? 'Hide other charge' : 'Other charge') + '</button>' +
       miscForm(ctx) +
       (saleNote ? '<p class="' + (saleUnsure || saleTwin ? 'note' : 'meta') + '" role="status">' + esc(saleNote) + '</p>' : '') +
       (saleUnsure ? '<button type="button" class="big" data-act="pos-new-sale">Start a new sale</button>' : '') +
       '<p class="meta">' + (ctx.live
-        ? 'Card on file charges right away. Cash and checks are recorded as income. No charge only updates stock.'
-        : 'Cash and No charge do not charge a card. Card on file is off in this practice register.') + '</p>' +
+        ? 'A card is charged right away. ' + (ctx.mayCash === false ? 'Only an owner can take cash or a check. ' : 'Cash and checks are recorded as income. ') + 'No charge only updates stock.'
+        : 'Nothing here charges a card. This is a practice register.') + '</p>' +
       '</div></div>' + receiptHtml + '</section>';
   }
 
@@ -1401,7 +1442,7 @@
         var gone = sale.moneyBack === 'returned';
         var said = gone ? 'The money for this sale was given back. If the items are still here, remove it. If the family kept them, update the stock.'
           : sale.moneyBack === 'unclear' ? 'The money for this sale may have gone back. Settle it under Billing, Charges to check, first.'
-          : unpaid ? 'No ' + sale.method + ' payment was saved for this sale. If the family paid, ring it up again, then remove this one.'
+          : unpaid ? 'No ' + sale.method + ' payment was saved for this sale. ' + (ctx.mayCash === false ? 'If the family paid, ask an owner to ring it up again, then remove this one.' : 'If the family paid, ring it up again, then remove this one.')
           : byHand && sale.paid ? 'The ' + sale.method + ' was recorded.' : how[sale.method] || '';
         return '<div class="pos-open-sale"><div><strong>' + esc(sale.buyerName) + '</strong> · ' + esc(schoolName(sale.locationId)) + ' · ' + esc(showWhen(sale.startedAt)) +
           '<div class="meta">' + esc(lines) + '. ' + (sale.checkInvoice ? '' : esc(said)) + '</div>' +
@@ -1459,7 +1500,7 @@
           '<div class="split"><strong>Total</strong><strong>' + esc(money(due.cents + fee)) + '</strong></div>'
         : '<label>Amount, dollars<input id="pos-misc-amt" value="' + esc(amount) + '" inputmode="decimal" placeholder="35.00"></label>' +
           (due.cents ? '' : '<p class="meta">This event has more than one price. Enter the one they chose.</p>')) +
-      '<p class="meta">Payment for ' + esc(due.who) + '. Choose cash, check, or card on file above.</p>' +
+      '<p class="meta">Payment for ' + esc(due.who) + '. ' + (ctx.mayCash === false ? 'Choose the card above. If they have none, ask an owner.' : 'Choose cash, check, or a card above.') + '</p>' +
       saveButton(ctx, sellingSchool(ctx), draft.total, 'Record payment') + '</form>';
   }
 
@@ -2332,6 +2373,16 @@
     return false;
   }
 
+  /** Somebody else pays, so the last person's card and way to pay are gone. */
+  function payFor(who) {
+    buyer = who;
+    finding = false;
+    memberQuery = '';
+    payMethod = '';
+    payPicked = false;
+    clearSaved();
+  }
+
   function handle(act, el, ctx) {
     if (!act || act.indexOf('pos-') !== 0) return false;
     if (act.indexOf('pos-sales-') === 0) return root.CrmSalesDesk ? root.CrmSalesDesk.handle(act, el, ctx, salesShop(ctx)) : false;
@@ -2349,7 +2400,7 @@
       return true;
     }
     if (act === 'pos-more') { shown += PAGE_SIZE; if (ctx && ctx.render) ctx.render(); return true; }
-    if (saleBusy && ['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-misc', 'pos-new-sale'].indexOf(act) >= 0) return true;
+    if (saleBusy && ['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-misc', 'pos-find', 'pos-new-sale'].indexOf(act) >= 0) return true;
     if (['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-misc'].indexOf(act) >= 0) dropTwin();
     // Another buyer or school is another sale. The payment the register was opened for is then not this one.
     if (due && ['pos-school', 'pos-guest', 'pos-member', 'pos-misc', 'pos-new-sale'].indexOf(act) >= 0) { due = null; miscDraft = null; miscOpen = act === 'pos-misc'; }
@@ -2368,9 +2419,17 @@
       if (ctx && ctx.render) ctx.render();
       return true;
     }
-    if (act === 'pos-pay') { payMethod = el.getAttribute('data-id') || ''; clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
-    if (act === 'pos-guest') { buyer = { kind: 'guest', id: '' }; clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
-    if (act === 'pos-member') { buyer = { kind: 'member', id: el.getAttribute('data-id') || '' }; clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-pay') { payMethod = el.getAttribute('data-id') || ''; payPicked = !!payMethod; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-find') {
+      finding = !finding;
+      memberQuery = '';
+      if (ctx && ctx.render) ctx.render();
+      var box = finding && typeof document !== 'undefined' ? document.getElementById('pos-member-q') : null;
+      if (box && box.focus) box.focus();
+      return true;
+    }
+    if (act === 'pos-guest') { payFor({ kind: 'guest', id: '' }); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-member') { payFor({ kind: 'member', id: el.getAttribute('data-id') || '' }); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-add') {
       var id = el.getAttribute('data-id');
       var card = cards(books().filter(function (row) { return row.active !== false; }), sellingSchool(ctx)).filter(function (row) { return row.id === id; })[0];
@@ -2509,6 +2568,7 @@
       note: readValue('pos-misc-note').trim(),
       taxable: isChecked('pos-misc-tax'),
     };
+    settlePay(ctx);
     var cents = dollarsToCents(draft.amount);
     if (!draft.desc) { toast(ctx, 'bad', 'Add a description.'); return; }
     if (cents == null || cents <= 0) { toast(ctx, 'bad', 'Enter an amount.'); return; }
@@ -2526,7 +2586,7 @@
       finishSale(ctx, lines, quote, draft.locationId, paid, (draft.note ? draft.note + ' ' : '') + note, payer);
     }
     if (!(ctx && ctx.live && ctx.api)) { done(null, 'Nothing was charged.'); return; }
-    var problem = taking && payMethod === 'preview' ? 'Choose cash, check, or card on file.' : saleProblem(ctx, draft.locationId, cents, draft.taxable);
+    var problem = taking && payMethod === 'preview' ? (ctx.mayCash === false ? 'Choose a card.' : 'Choose cash, check, or card on file.') : saleProblem(ctx, draft.locationId, cents, draft.taxable);
     if (problem) { stopSale(ctx, problem, saleUnsure); return; }
     var taxCents = draft.taxable && payMethod !== 'preview' ? taxOn(cents) : 0;
     // Show the full total and the card, then charge on the next tap.
@@ -2566,7 +2626,7 @@
   function startDue(what) {
     if (!startCharge(what.memberId, what.locationId)) return;
     due = what;
-    if (!what.memberId) { buyer = { kind: 'guest', id: '' }; payMethod = ''; }
+    if (!what.memberId) buyer = { kind: 'guest', id: '' };
   }
 
   /** Open the register on a member, ready to charge their saved card. */
@@ -2580,7 +2640,6 @@
     view = 'register';
     buyer = { kind: 'member', id: memberId };
     saleSchool = locationId || '';
-    payMethod = 'card';
     miscOpen = true;
     // staff.js opens the register's page right after this. That is this visit, not a new one.
     filledIn = true;
