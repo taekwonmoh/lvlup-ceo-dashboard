@@ -23,9 +23,19 @@
 .sd-words { display: grid; gap: 1px; flex: 1; min-width: 0; font-size: 13px; line-height: 1.3; color: #57575c; }
 .sd-words strong { font-size: 15px; color: #111; }
 body[data-app="staff"] .sd-choice .nav-badge { position: static; margin: 0; min-width: 22px; height: 22px; font-size: 12px; }
+/* On the dark side menu the button and its list are dark too. The phone keeps the light ones. */
+.rail .sd-now { border-color: rgba(255, 255, 255, 0.24); background: rgba(255, 255, 255, 0.05); color: #fff; }
+.rail button.sd-now:hover { border-color: rgba(255, 255, 255, 0.5); }
+.rail .sd-now:focus-visible, .rail .sd-choice:focus-visible { outline: 3px solid #fff; outline-offset: -3px; }
+.rail .sd-logo.lv { height: 44px; max-width: 100%; margin: -4px 0; object-fit: contain; content: url(../../images/lvlup-logo-white.png); }
+.rail .sd-list { border-color: #3a3a3d; background: #161618; color: #fff; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5); }
+.rail .sd-choice { border-left: 3px solid transparent; color: #fff; }
+.rail .sd-choice:hover { background: rgba(255, 255, 255, 0.08); }
+.rail .sd-choice.on { border-left-color: var(--rail-line); background: var(--rail-box); }
+.rail .sd-choice .ico, .rail .sd-words strong { color: #fff; }
+.rail .sd-words { color: #c0c0c0; }
+.rail .sd-tile { border-color: #3a3a3d; background: #0a0a0a; }
 .sd-switch.sd-more { margin: 4px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
-/* The iPad rail blurs what is behind it, and that would cut the list off. */
-body[data-app="staff"] .rail:has(.sd-switch) { -webkit-backdrop-filter: none; backdrop-filter: none; }
 body[data-app="staff"] .rail:has(.sd-list) { z-index: 46; overflow: visible; }
 body[data-app="staff"] .school-bar:has(.sd-list) { z-index: 46; overflow: visible; }
 
@@ -88,15 +98,11 @@ html[data-side="goninja"] [data-act="pos-school"]:not([data-id^="goninja"]) { di
 .sd-places button.on { background: #0a0a0a; color: #fff; }
 body[data-app="staff"] .school-bar .sd-one { padding: 0 6px; font-weight: 700; color: #111; }
 
-html[data-side="goninja"] body[data-app="staff"] .rail { background: #0a0a0a; border-right: 0; color: #c9c9cc; scrollbar-color: #3a3a3d transparent; }
-html[data-side="goninja"] body[data-app="staff"] .rail-label { color: #97979d; }
-html[data-side="goninja"] body[data-app="staff"] .rail .railbtn { color: #d6d6d9; border-radius: 11px; }
-html[data-side="goninja"] body[data-app="staff"] .rail .railbtn:hover { background: #1d1d1f; }
-html[data-side="goninja"] body[data-app="staff"] .rail .railbtn.on { background: #d80000; color: #fff; }
-html[data-side="goninja"] body[data-app="staff"] .rail .railbtn:focus-visible, html[data-side="goninja"] .rail .sd-now:focus-visible { outline: 3px solid #fff; outline-offset: -3px; }
-html[data-side="goninja"] body[data-app="staff"] .rail .nav-badge { background: #fff; color: #0a0a0a; box-shadow: none; }
-html[data-side="goninja"] body[data-app="staff"] .rail-toggle { color: #c9c9cc; }
-html[data-side="goninja"] .rail .sd-now, html[data-side="goninja"] .sd-phone .sd-now { border-color: #3a3a3d; background: #0a0a0a; color: #fff; }
+/* The side menu has the same look as LVLUP (portal.css), with the glow and the chosen page in red. */
+html[data-side="goninja"] body[data-app="staff"] .rail { --rail-glow: rgba(216, 0, 0, 0.45); --rail-line: #ef3b3b; --rail-box: rgba(216, 0, 0, 0.24); }
+/* Darker behind the logo, because half of it is red. */
+html[data-side="goninja"] .rail .sd-now { background: rgba(10, 10, 10, 0.72); }
+html[data-side="goninja"] .sd-phone .sd-now, html[data-side="goninja"] .sd-more .sd-now { border-color: #3a3a3d; background: #0a0a0a; color: #fff; }
 html[data-side="goninja"] body[data-app="staff"] .staff-tabs .nav-badge { background: #d80000; }
 html[data-side="goninja"] body[data-app="staff"] .more-sheet .rail-label { color: var(--muted); }
 
@@ -132,4 +138,4 @@ html[data-side="goninja"] body[data-app="staff"] .more-sheet .rail-label { color
   html[data-side="goninja"] body[data-app="staff"] .school-bar .cmd-launch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
   html[data-side="goninja"] body[data-app="staff"] .school-bar kbd, html[data-side="goninja"] body[data-app="staff"] .school-bar .classic-dash, html[data-side="goninja"] body[data-app="staff"] .school-bar .school-gear { display: none; }
 }
-html[data-side="goninja"] body[data-app="staff"] .sd-list .nav-badge, html[data-side="goninja"] body[data-app="staff"] .sd-more .nav-badge { background: #d80000; color: #fff; }
+html[data-side="goninja"] body[data-app="staff"] .sd-phone .nav-badge, html[data-side="goninja"] body[data-app="staff"] .sd-more .nav-badge { background: #d80000; color: #fff; }
