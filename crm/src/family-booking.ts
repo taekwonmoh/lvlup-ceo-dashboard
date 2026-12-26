@@ -53,6 +53,7 @@ import {
   memberAtHomeSchool,
   memberCanSeeEvent,
 } from './home-school.ts';
+import { usualClasses } from './usual-classes.ts';
 import {
   bookClassSeat,
   bookingEnabled,
@@ -995,8 +996,8 @@ export async function listFamilyReservations(
   };
 }
 
-/** Whether one student can book one class. `left` is null when there is no limit on it. */
-export type FamilyClassAccess = { memberId: string; allowed: boolean; reason: string; message: string; left: number | null };
+/** Whether one student can book one class. `left` is null when there is no limit on it. Classes with the same `pool` share one limit. */
+export type FamilyClassAccess = { memberId: string; allowed: boolean; reason: string; message: string; left: number | null; pool: string | null };
 
 /** For each class at a school that limits classes: which students can book it, and why not. */
 async function familyClassLimits(
@@ -1014,7 +1015,7 @@ async function familyClassLimits(
     const verdict = decide(student, cls);
     return {
       memberId: member.id, allowed: !verdict.rule, reason: verdict.rule, message: familyWords(student, cls, verdict, you === member.id, now),
-      left: verdict.limit === null ? null : Math.max(0, verdict.limit - verdict.used),
+      left: verdict.limit === null ? null : Math.max(0, verdict.limit - verdict.used), pool: verdict.pool,
     };
   })]));
   const weeks: StudentWeek[] = [];
@@ -1052,9 +1053,15 @@ export async function listFamilySchedule(
     [schools, from, to],
   );
   const limits = await familyClassLimits(pool, rows.rows.filter(row => row.status !== 'cancelled').map(row => ({ id: String(row.id), locationId: String(row.location_id) })), members, now, selfOf(family));
+  // Only a suggestion, so a problem with it never keeps the classes from loading.
+  const usual = await usualClasses(pool, family, members.filter(member => memberIsLinked(member.status)), rows.rows,
+    (memberId, sessionId) => limits?.access.get(sessionId)?.find(row => row.memberId === memberId)?.allowed !== false, now)
+    .catch(error => { console.error(JSON.stringify({ event: 'usual_classes_failed', message: String(error?.message || error).slice(0, 200) })); return null; });
   return {
     from,
     to,
+    // The classes each student usually comes to and has not booked yet. Nothing is booked until the family asks.
+    ...(usual ? { usual } : {}),
     // How many classes each student has left, one row for each student and week. Only at schools that limit classes.
     ...(limits ? { classWeeks: limits.weeks } : {}),
     // Classes the school canceled, apart from the ones a family can book.
