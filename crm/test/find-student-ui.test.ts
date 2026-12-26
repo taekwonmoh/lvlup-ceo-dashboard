@@ -22,7 +22,7 @@ const access = (on: boolean, more: object = {}) => ({ role: 'staff', platformRol
 test('Enter opens the student and checks nobody in; Check in is its own button with an Undo', async () => {
   const page = await desk('#today', hits(ana, cal));
   await page.find('alder');
-  assert.match(page.text(), /Ana Alder 10 years old · Orange Belt · .*Waunakee · Parent Pat Alder/);
+  assert.match(page.text(), /Ana Alder Age 10 · Parent Pat Alder · Orange Belt · .*Waunakee/);
   assert.match(page.text(), /Enter opens the student/);
   page.press('Enter');
   await page.settle();
@@ -54,7 +54,7 @@ test('a student at another of the login’s schools is found and opened without 
   const page = await desk('#today', hits(cal));
   page.typeInto('school-scope', 'waunakee');
   await page.find('cal');
-  assert.match(page.text(), /Cal Alder 7 years old · White Belt · .*Verona/);
+  assert.match(page.text(), /Cal Alder Age 7 · Parent Pat Alder · White Belt · .*Verona/);
   const picked = /<option value="[^"]*" selected/.exec(page.html())?.[0];
   page.press('Enter');
   await page.settle();

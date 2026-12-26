@@ -4174,6 +4174,16 @@ body[data-app="staff"] .cmd-person { display: flex; gap: 8px; align-items: cente
 body[data-app="staff"] .cmd-person .cmd-hit { flex: 1; min-width: 0; }
 body[data-app="staff"] .cmd-person > .chip { flex: none; min-height: 44px; }
 body[data-app="staff"] .cmd-person > .ci-in { flex: none; padding-right: 8px; }
+/* The age and the parent's name come a moment after the name. The room for them is there from the start, so no row moves under a finger. */
+body[data-app="staff"] .cmd-person .cmd-hit { justify-content: center; height: 60px; }
+body[data-app="staff"] .cmd-person .cmd-hit > strong { display: flex; align-items: center; max-width: 100%; }
+body[data-app="staff"] .cmd-person .cmd-hit > strong > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body[data-app="staff"] .cmd-person .cmd-hit .badge { flex: none; }
+body[data-app="staff"] .cmd-person .cmd-hit .meta { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  body[data-app="staff"] .cmd-person .cmd-hit { height: 76px; }
+  body[data-app="staff"] .cmd-person .cmd-hit .meta { -webkit-line-clamp: 2; }
+}
 body[data-app="staff"] .cmd-hit .badge { margin-left: 4px; padding: 1px 8px; background: var(--ice); vertical-align: 1px; }
 body[data-app="staff"] .cmd-top { display: flex; justify-content: space-between; align-items: center; }
 body[data-app="staff"] .cmd-top .textbtn { min-height: 44px; }

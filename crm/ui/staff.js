@@ -1568,7 +1568,8 @@
 
   function findWords(row) {
     var place = uiLib.school(row.locationId);
-    return [row.age != null && row.age !== '' ? row.age + (row.age === 1 ? ' year old' : ' years old') : '', row.belt && row.belt !== 'Member' ? row.belt : '', place && place.name ? place.name : '', row.parent ? 'Parent ' + row.parent : ''].filter(Boolean).join(' · ');
+    // The parent comes early: two students with one name are told apart by it, and a phone cuts off the end of a long line.
+    return [row.age != null && row.age !== '' ? 'Age ' + row.age : '', row.parent ? 'Parent ' + row.parent : '', row.belt && row.belt !== 'Member' ? row.belt : '', place && place.name ? place.name : ''].filter(Boolean).join(' · ');
   }
 
   /** Students and leads for what is typed. The loaded roster answers at once. The server then
@@ -1630,8 +1631,9 @@
   /** One row of Find. A tap or Enter opens it. Checking in is its own button, so a search never checks anyone in. */
   function findRow(row, index) {
     var on = index === ui.cmdActive;
-    var open = '<button type="button" id="cmd-row-' + index + '" class="cmd-hit' + (on ? ' on' : '') + '" data-act="cmd-go" data-kind="' + esc(row.kind) + '" data-id="' + esc(row.id || '') + '" data-tab="' + esc(row.tab || '') + '" data-hash="' + esc(row.hash || '') + '" data-pos="' + esc(row.pos || '') + '" data-floor="' + esc(row.floor || '') + '" data-money="' + esc(row.money || '') + '" data-settings="' + (row.settings ? '1' : '') + '" role="option" aria-selected="' + (on ? 'true' : 'false') + '"><strong>' + esc(row.title) + (row.kind === 'member' || row.kind === 'lead' ? ' ' + findBadge(row) : '') + '</strong>' + (row.hint ? '<span class="meta">' + esc(row.hint) + '</span>' : '') + '</button>';
-    if (row.kind !== 'member' || row.status === 'cancelled' || row.status === 'inactive') return open;
+    var open = '<button type="button" id="cmd-row-' + index + '" class="cmd-hit' + (on ? ' on' : '') + '" data-act="cmd-go" data-kind="' + esc(row.kind) + '" data-id="' + esc(row.id || '') + '" data-tab="' + esc(row.tab || '') + '" data-hash="' + esc(row.hash || '') + '" data-pos="' + esc(row.pos || '') + '" data-floor="' + esc(row.floor || '') + '" data-money="' + esc(row.money || '') + '" data-settings="' + (row.settings ? '1' : '') + '" role="option" aria-selected="' + (on ? 'true' : 'false') + '"><strong>' + (row.kind === 'member' || row.kind === 'lead' ? '<span>' + esc(row.title) + '</span> ' + findBadge(row) : esc(row.title)) + '</strong>' + (row.hint ? '<span class="meta">' + esc(row.hint) + '</span>' : '') + '</button>';
+    if (row.kind === 'lead' || (row.kind === 'member' && (row.status === 'cancelled' || row.status === 'inactive'))) return '<div class="cmd-person">' + open + '</div>';
+    if (row.kind !== 'member') return open;
     var button = liveDesk() && window.CrmCheckIn ? window.CrmCheckIn.buttonHtml(esc, { id: row.id, name: row.title, school: row.locationId })
       : '<button type="button" class="chip" data-act="cmd-checkin" data-id="' + esc(row.id) + '">Check in</button>';
     return '<div class="cmd-person">' + open + button + '</div>';
@@ -1644,10 +1646,10 @@
     var list = rows.length ? rows.map(findRow).join('')
       : looking ? '<p class="quiet">Looking…</p>'
       : '<p class="empty-state"><strong>Nothing matches.</strong> ' + (liveDesk() ? 'Try the last name, a parent’s name, or a phone number.' : 'Try a first name, or a page like Schedule or Pro Shop.') + '</p>';
-    // A failed roster or search is not "nothing matches". Say so, and offer the retry.
+    // A failed roster or search is not "nothing matches". Say so, and offer the retry. It goes under rows that are already there, so they stay where they are.
     var rosterFailed = (ui.cmdQuery || '').trim() && liveDesk() && ui.liveMembersState === 'error' ? liveRosterStatusHtml()
       : liveDesk() && ui.memberSearchState === 'error' ? '<p class="info-error" role="alert">The search did not load, so some people may be missing. <button type="button" class="textbtn" data-act="cmd-again">Try again</button></p>' : '';
-    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><div class="cmd-top"><label for="cmd-q">Find a student or a page</label><button type="button" class="textbtn" data-act="cmd-close">Close</button></div><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="' + (liveDesk() ? 'Name, phone, or page' : 'Riley, Schedule, Pro Shop') + '" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="cmd-list" aria-activedescendant="cmd-row-' + (ui.cmdActive || 0) + '">' + rosterFailed + '<div class="cmd-list" id="cmd-list" role="listbox" aria-label="Results">' + list + '</div><p class="meta cmd-hint">Enter opens the student. Esc closes.</p></div></div>';
+    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><div class="cmd-top"><label for="cmd-q">Find a student or a page</label><button type="button" class="textbtn" data-act="cmd-close">Close</button></div><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="' + (liveDesk() ? 'Name, phone, or page' : 'Riley, Schedule, Pro Shop') + '" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="cmd-list" aria-activedescendant="cmd-row-' + (ui.cmdActive || 0) + '">' + (rows.length ? '' : rosterFailed) + '<div class="cmd-list" id="cmd-list" role="listbox" aria-label="Results">' + list + '</div>' + (rows.length ? rosterFailed : '') + '<p class="meta cmd-hint">Enter opens the student. Esc closes.</p></div></div>';
   }
 
   /** From Find, the student opens over the page you are on, so Back returns to it. */
