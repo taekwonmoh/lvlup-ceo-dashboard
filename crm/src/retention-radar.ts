@@ -12,6 +12,7 @@
  */
 import { payingParents } from './failed-payments.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { readSide, sideSchools } from './brand-side.ts';
 import { isLocationId } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -513,7 +514,9 @@ async function listRadar(pool: Sql, actor: Actor, search: URLSearchParams, env: 
   const asOf = asDay(search.get('asOf')) || chicagoToday();
   const school = String(search.get('school') || '').trim();
   const bucket = bucketOf(search.get('bucket') || 'all');
-  const locations = scopeLocations(actor, school === 'all' ? '' : school);
+  // One side of the CRM counts and lists its own locations. No side is every location, as before.
+  const side = readSide(search);
+  const locations = side ? sideSchools(actor, side, school) : scopeLocations(actor, school === 'all' ? '' : school);
   const thresholds = await loadThresholds(pool, locations);
   const scanned = await scanMembers(pool, locations, asOf);
   await autoClearReturned(pool, scanned);

@@ -1,0 +1,54 @@
+/**
+ * Every path under /v1/goninja/, for staff. The Worker calls handleGoNinja with the parts of the
+ * path, the search, the body, and the login, beside the party board. A path it does not know is
+ * "not found". An error is thrown as everywhere, except a refusal that also says what is there
+ * now, which is answered here so the page gets both.
+ */
+import { afterSchool } from './after-school.ts';
+import { chicagoToday } from './dates.ts';
+import { door, GnRefusal, notFound, type Answer, type Ctx, type GnInput } from './gn-access.ts';
+import { findAnyone } from './gn-find.ts';
+import { changeKid, findKids, sameKid } from './gn-kids.ts';
+import { addSession, cancelSession, changeSpots, editSession, listSessions, roster, switches } from './gn-sessions.ts';
+import { addKid, changeSpot, removeSpot } from './gn-spots.ts';
+import { checkIn, pickedUp, undoVisit } from './gn-visits.ts';
+
+/** `now` is only for tests around midnight and the clock changes. */
+export async function handleGoNinja(input: GnInput, now = new Date()): Promise<Answer> {
+  const { actor, sides } = await door(input.pool, input.actor);
+  const body = input.body && typeof input.body === 'object' && !Array.isArray(input.body) ? input.body : {};
+  const ctx: Ctx = { pool: input.pool, actor, sides, search: input.search, body, now, today: chicagoToday(now) };
+  try {
+    return await run(ctx, input.method, input.parts.slice(2));
+  } catch (err) {
+    if (!(err instanceof GnRefusal)) throw err;
+    return { status: err.status, body: { error: { code: err.code, message: err.message }, ...await err.more(input.pool) } };
+  }
+}
+
+function run(ctx: Ctx, method: string, parts: string[]): Promise<Answer> {
+  const [what, id, sub] = parts;
+  const route = `${method} ${[what, id === undefined ? null : ':id', sub ?? null].filter(Boolean).join('/')}`;
+  if (parts.length > 3) throw notFound();
+  switch (route) {
+    case 'GET after-school': return afterSchool(ctx);
+    case 'POST visits': return checkIn(ctx);
+    case 'POST visits/:id/left': return pickedUp(ctx, id);
+    case 'POST visits/:id/undo': return undoVisit(ctx, id);
+    case 'POST kids': return changeKid(ctx);
+    case 'GET kids': return findKids(ctx);
+    case 'POST kids/:id': if (id !== 'same') throw notFound(); return sameKid(ctx);
+    case 'GET find': return findAnyone(ctx);
+    case 'GET sessions': return listSessions(ctx);
+    case 'POST sessions': return addSession(ctx);
+    case 'GET sessions/:id': return roster(ctx, id);
+    case 'PATCH sessions/:id': return editSession(ctx, id);
+    case 'POST sessions/:id/spots': return changeSpots(ctx, id);
+    case 'POST sessions/:id/cancel': return cancelSession(ctx, id);
+    case 'POST sessions/:id/kids': return addKid(ctx, id);
+    case 'PATCH spots/:id': return changeSpot(ctx, id);
+    case 'POST spots/:id/remove': return removeSpot(ctx, id);
+    case 'GET switches': case 'PUT switches': return switches(ctx, method);
+    default: throw notFound();
+  }
+}

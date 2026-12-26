@@ -451,7 +451,8 @@
   }
 
   function schoolRows() {
-    return mySchools ? SCHOOLS.filter(function (row) { return mySchools.indexOf(row[0]) >= 0; }) : SCHOOLS;
+    var side = root.CrmSide; // LVLUP or Go Ninja: only the locations of the side on the screen
+    return SCHOOLS.filter(function (row) { return (!mySchools || mySchools.indexOf(row[0]) >= 0) && (!side || side.holds(row[0])); });
   }
 
   function moreButton(total) {
@@ -1343,7 +1344,7 @@
     return '<section class="pos-register' + (cartBar(ctx, sale) ? ' has-bar' : '') + '" aria-label="Register">' +
       '<div class="pos-floor"><div class="pos-shelf">' + whoBar(ctx) +
       (locked() ? '<p class="note" role="status">The last payment has no answer yet, so nothing can be added or changed. Check it, or start a new sale.</p>' : earlierHtml(ctx) + openHereHtml(ctx, schoolId)) +
-      '<div class="pos-wares"' + (locked() ? ' inert' : '') + '><div class="pos-tools"><label>Search items<input id="pos-q" value="' + esc(productQuery) + '" placeholder="Shirt, belt, or size" autocomplete="off"></label>' +
+      '<div class="pos-wares"' + (locked() ? ' inert' : '') + '><div class="pos-tools"><label>Search items<input id="pos-q" value="' + esc(productQuery) + '" placeholder="' + (root.CrmSide && root.CrmSide.now() === 'goninja' ? 'Shirt or size' : 'Shirt, belt, or size') + '" autocomplete="off"></label>' +
       (miscOpen || locked() ? '' : '<button type="button" class="big" data-act="pos-misc">Other charge</button>') + '</div>' +
       '<div class="pos-items">' + grid + '</div>' + moreButton(found.length) + '</div></div>' + cartPanel(ctx, sale) + '</div>' + cartBar(ctx, sale) + '</section>';
   }
@@ -1605,9 +1606,12 @@
 
   function loadOpenSales(ctx) {
     if (!ctx.live || !ctx.api) return;
-    ctx.api('/v1/pro-shop/sales/unfinished').then(function (res) {
+    // On one side of the CRM the list is asked for that side, and holds only its locations.
+    var side = root.CrmSide && root.CrmSide.query ? root.CrmSide : null;
+    ctx.api('/v1/pro-shop/sales/unfinished' + (side ? side.query().map(function (one) { return '?' + one; }).join('') : '')).then(function (res) {
       var had = openSales.length;
       openSales = (res && res.ok && res.body && Array.isArray(res.body.sales)) ? res.body.sales : [];
+      if (side) openSales = openSales.filter(function (sale) { return side.holds(sale.locationId); });
       if ((had || openSales.length) && ctx.render) ctx.render();
     });
   }

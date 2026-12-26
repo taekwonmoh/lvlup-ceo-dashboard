@@ -11,6 +11,7 @@
  * charges, records money, or stores an amount.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { readSide, sideSchools } from './brand-side.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload, holdsCardNumber } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
@@ -200,7 +201,9 @@ export async function finishPaidSales(pool: SqlPool): Promise<{ found: number; f
  * Open sales staff should settle. A card sale counts once the charge went through, or when
  * nobody knows if it did: no clear answer came back, or the claim was never closed.
  */
-async function listUnfinished(pool: SqlPool, actor: Actor) {
+async function listUnfinished(pool: SqlPool, actor: Actor, search?: URLSearchParams) {
+  // One side of the CRM lists the sales of its own locations. No side is every school of this login, as before.
+  const side = search ? readSide(search) : null;
   const rows = (await pool.query(
     `select s.sale_key, s.location_id, s.buyer_name, s.method, s.lines, s.created_at, c.status as claim_status, c.invoice_number,
             c.amount_cents, exists (select 1 from manual_payments p where p.claim_key = '${cashKey('')}' || s.sale_key and p.entry_type = 'payment') as recorded
@@ -212,7 +215,7 @@ async function listUnfinished(pool: SqlPool, actor: Actor) {
         and (s.method <> 'card' or c.status in ('approved', 'pending')
           or (c.status = 'declined' and c.staff_reason = 'unconfirmed'))
       order by s.created_at desc limit 100`,
-    [actorSchools(actor)],
+    [side ? sideSchools(actor, side) : actorSchools(actor)],
   )).rows;
   const gone = await moneyGone(pool, rows.map(row => String(row.sale_key)));
   return {
@@ -240,12 +243,13 @@ export async function handleSaleStock(input: {
   actor: Actor | null;
   body: Record<string, unknown>;
   pool: SqlPool;
+  search?: URLSearchParams;
 }): Promise<{ status: number; body: unknown }> {
   const { method, actor, body, pool } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   try {
-    if (method === 'GET') return { status: 200, body: await listUnfinished(pool, actor) };
+    if (method === 'GET') return { status: 200, body: await listUnfinished(pool, actor, input.search) };
     const words = [body.buyerName, ...(Array.isArray(body.lines) ? body.lines : []).flatMap(line => [line?.name, line?.variant])];
     if (findCardPayload(body) || words.some(holdsCardNumber)) {
       throw new CrmError(400, 'card_not_allowed', 'A card number was typed where it does not belong. Type it only in the Card number box.');

@@ -22,6 +22,9 @@ export const OPEN_HEADS = new Set([
   'members.csv', 'midterm-refresh', 'notes', 'parties', 'pathways', 'private-lessons', 'profile', 'promotions', 'rank-events',
   'rank-refresh', 'rank-requests', 'rank-progress', 'ranks', 'retention-radar', 'reviews', 'roster', 'schedule', 'scheduled-cancellations',
   'sessions', 'statuses', 'studio', 'tags', 'testing-events', 'waivers',
+  // The Go Ninja side: check-in, pick-up, and the lists are for every login at the location. The weekly tuition, the next
+  // bill, a declined card (after-school.ts), and how a camp or a night was paid (seesPaid in gn-access.ts) check the location.
+  'goninja',
   // Messages. Amounts are left out of the text at a school without the money side.
   'automation-steps', 'automations', 'broadcasts', 'concierge', 'messages', 'outbound', 'templates',
   // The login itself, its settings, and setup jobs that keep their own checks.

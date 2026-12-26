@@ -34,8 +34,11 @@ function fits(query: string, width: number) {
   return (!min || width >= Number(min[1])) && (!max || width <= Number(max[1]));
 }
 
-/** clock is the time on the wall at the school, like '16:25'. Left out, it is the real time. */
-export function bootDesk(hash: string, first: Answer, width = 0, clock = '') {
+/**
+ * clock is the time on the wall at the school, like '16:25'. Left out, it is the real time.
+ * `saved` is what this browser already had in localStorage.
+ */
+export function bootDesk(hash: string, first: Answer, width = 0, clock = '', saved: Record<string, string> = {}) {
   let answer = first;
   const calls: string[] = [];
   /** Form fields a test has filled in, by element id. */
@@ -50,6 +53,8 @@ export function bootDesk(hash: string, first: Answer, width = 0, clock = '') {
   const body = node();
   const session = memory();
   session.setItem('test', '1');
+  const kept = memory();
+  for (const [key, value] of Object.entries(saved)) kept.setItem(key, value);
   const onWindow: Record<string, Handler[]> = {};
   const location = { href: 'https://staff.lvlupma.com/crm/' + hash, pathname: '/crm/', search: '', hash, hostname: 'staff.lvlupma.com', origin: 'https://staff.lvlupma.com' };
   /** Enough of the browser's history for the Back button. */
@@ -76,7 +81,7 @@ export function bootDesk(hash: string, first: Answer, width = 0, clock = '') {
     location, history,
     navigator: { userAgent: 'test', clipboard: null },
     sessionStorage: session,
-    localStorage: memory(),
+    localStorage: kept,
     matchMedia: (query: string) => ({ matches: width > 0 && fits(query, width), addEventListener() {}, addListener() {} }),
     innerWidth: width || 1280, innerHeight: 900, scrollY: 0, scrollTo() {},
     addEventListener: (type: string, fn: Handler) => { (onWindow[type] = onWindow[type] || []).push(fn); }, removeEventListener() {},
@@ -129,6 +134,8 @@ export function bootDesk(hash: string, first: Answer, width = 0, clock = '') {
     total: () => calls.length,
     paths: () => calls.slice(),
     answerWith(next: Answer) { answer = next; },
+    /** An event of the document, or of the window as 'window popstate'. */
+    fire(type: string, event: Record<string, unknown> = {}) { let on = true; for (const fn of (type.startsWith('window ') ? onWindow[type.slice(7)] : handlers[type]) || []) if (on) fn({ preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { on = false; }, ...event } as any); },
     async settle() { for (let i = 0; i < 400; i += 1) await new Promise((resolve) => setImmediate(resolve)); },
     click(act: string, attrs: Record<string, string> = {}) {
       const el = { getAttribute: (name: string) => (name === 'data-act' ? act : attrs[name] ?? null), closest: (_sel: string): unknown => null, classList: { contains: () => false } };

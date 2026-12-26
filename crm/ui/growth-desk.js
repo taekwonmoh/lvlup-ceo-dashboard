@@ -425,6 +425,18 @@
         : '<p class="quiet" role="status">Loading the report…</p>') + '</section>';
     }
     var report = ui.taxReport || emptyTaxReport(school);
+    // One side of the CRM: its own locations, and a total of only those.
+    var mine = ctx.sideSchools;
+    if (mine && report.rows) {
+      report = Object.assign({}, report, { rows: report.rows.filter(function (row) { return mine.indexOf(row.locationId) >= 0; }) });
+      report.totals = report.rows.reduce(function (sum, row) {
+        ['grossSalesCents', 'taxableSalesCents', 'exemptSalesCents', 'taxCollectedCents', 'paymentCount', 'unrecordedTaxCount'].forEach(function (key) { sum[key] = (sum[key] || 0) + (row[key] || 0); });
+        var kind = row.taxSource || 'none';
+        if (row.paymentCount || kind !== 'none') sum.taxSource = !sum.taxSource || sum.taxSource === kind ? kind : 'mixed';
+        return sum;
+      }, {});
+      report.totals.taxSource = report.totals.taxSource || 'none';
+    }
     if (school && school !== 'all' && report.rows) {
       report = Object.assign({}, report, { rows: report.rows.filter(function (row) { return row.locationId === school; }) });
       var filtered = report.rows[0] || {};
@@ -444,8 +456,8 @@
       ['this-month', 'This month'], ['last-month', 'Last month'], ['this-quarter', 'This quarter'],
       ['last-quarter', 'Last quarter'], ['this-year', 'This year'], ['custom', 'Custom range'],
     ];
-    var schoolOpts = '<option value="all"' + (school === 'all' ? ' selected' : '') + '>All schools</option>' +
-      TAX_SCHOOLS.map(function (id) { return '<option value="' + id + '"' + (school === id ? ' selected' : '') + '>' + esc(SCHOOLS[id]) + '</option>'; }).join('');
+    var schoolOpts = '<option value="all"' + (school === 'all' ? ' selected' : '') + '>' + (mine ? 'All locations' : 'All schools') + '</option>' +
+      TAX_SCHOOLS.filter(function (id) { return !mine || mine.indexOf(id) >= 0; }).map(function (id) { return '<option value="' + id + '"' + (school === id ? ' selected' : '') + '>' + esc(SCHOOLS[id]) + '</option>'; }).join('');
     var cards = [
       ['Total Sales', totals.grossSalesCents],
       ['Taxable Sales', totals.taxableSalesCents],
