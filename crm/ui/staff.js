@@ -4435,7 +4435,8 @@
     var shown = memberTopWho(who, desk);
     var status = shown.status;
     var pinned = orderedNotes(notesFor(who) || []).filter(function (note) { return note.pinned; })[0];
-    var rank = [who.belt, who.legacyLevel, who.collarLevel].filter(Boolean).join(' · ');
+    // "Member" is what the list says when there is no belt.
+    var rank = [who.belt === 'Member' ? '' : who.belt, who.legacyLevel, who.collarLevel].filter(Boolean).join(' · ');
     var down = ui.memberDeskError && !desk;
     var top = window.CrmMemberTop && who.role !== 'parent' ? window.CrmMemberTop : null;
     var oldHead = '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(shown.name) + '</h1><p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p></div></div>' +
