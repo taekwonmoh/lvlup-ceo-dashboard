@@ -1088,8 +1088,9 @@
   });
 
   /** Changes to an event that are not saved yet. */
-  function eventTyped() { return !!ui.eventEditor && ui.eventTyped === true; }
+  function eventTyped() { return (!!ui.eventEditor && ui.eventTyped === true) || !!(window.CrmTournamentDesk && window.CrmTournamentDesk.typed()); }
   function mayLeaveEvent() {
+    if (window.CrmTournamentDesk && !window.CrmTournamentDesk.mayLeave()) return false;
     if (!eventTyped()) return true;
     if (!window.confirm('Close without saving? What you typed will be gone.')) return false;
     ui.eventTyped = false;
@@ -1346,7 +1347,7 @@
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, contacts, or forms of the one before. */
-  function clearParties() { ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
+  function clearParties() { ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmTournamentDesk'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) clearParties();
@@ -4642,7 +4643,7 @@
   // from the stored raw onto the decorated row so edit/card/calendar keep them.
   function withEventExtras(decorated, raw) {
     if (!raw) return decorated;
-    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview', 'allSchools'].forEach(function (key) {
+    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview', 'allSchools', 'tournamentOn'].forEach(function (key) {
       if (raw[key] != null) decorated[key] = raw[key];
     });
     // The practice defaults (16 spots, free belt tests, always published) must not stand in for the saved event.
@@ -4657,6 +4658,23 @@
       event: function (id) { return catalogEvents().filter(function (item) { return item.id === id; })[0]; },
       closeEditor: function () { ui.eventTyped = false; ui.eventEditor = ''; ui.eventFocus = ''; ui.eventName = ''; ui.portalTouched = false; render(); },
     };
+  }
+
+  /** Tournaments (tournament-desk.js), on the live desk only. */
+  function tournamentDesk() { return liveEventsOn() ? window.CrmTournamentDesk || null : null; }
+  function tournamentCtx(row) {
+    var ctx = eventLiveCtx();
+    ctx.school = uiLib.school;
+    ctx.schools = previewSchools().filter(function (one) { return String(one.id).indexOf('goninja') !== 0; });
+    ctx.reloadRoster = function (id) { loadLiveEventRoster(id); };
+    ctx.unpick = function () { ui.rosterFind = null; };
+    if (!row) return ctx;
+    ctx.payOnline = row.locationId && !row.allSchools ? (ui.payOnlineSchools || []).indexOf(row.locationId) >= 0 : (ui.payOnlineSchools || []).length > 0;
+    var list = rosterAttendeesFor(row);
+    ctx.mark = rosterLoadState(row.id).status === 'ready' ? list.map(function (one) { return one.rid + one.status + (one.unpaid ? 'u' : '') + (one.payment ? one.payment.refundedCents : ''); }).join() + '.' : null;
+    ctx.findHtml = function () { return rosterFindHtml(row, list); };
+    ctx.picked = function () { return rosterFind(row.id).pick; };
+    return ctx;
   }
 
   function catalogEvents() {
@@ -4875,7 +4893,8 @@
       }).join('') + '</select></label>' +
       '<label>Location<select id="event-location">' + eventOption('all', 'All schools', ui.eventLocation) + previewSchools().map(function (row) {
         return eventOption(row.id, row.name, ui.eventLocation);
-      }).join('') + '</select></label></div>';
+      }).join('') + '</select></label></div>' +
+      (tournamentDesk() ? tournamentDesk().editorNote(ui.eventType, editing ? ui.eventEditor : '', editing ? catalogEvents().filter(function (row) { return row.id === ui.eventEditor; })[0] : { locationId: ui.eventLocation }) : '');
     var when = '<div class="event-grid"><label>Start date<input id="event-date" type="date" value="' + esc(ui.eventDate) + '"></label>' +
       '<label>Start time<input id="event-time" type="time" value="' + esc(ui.eventTime) + '"></label></div>' +
       '<div class="event-grid"><label>End date<input id="event-end-date" type="date" value="' + esc(ui.eventEndDate) + '"></label>' +
@@ -5407,7 +5426,7 @@
       var when = signed ? '<span class="meta roster-when">Signed up ' + esc(signed) + '</span>' : '';
       var flag = a.priceNote ? '<span class="meta roster-flag">' + esc(a.priceNote) + '</span>' : '';
       var meta = [rank, school, when, a.payment ? rosterPaid(a.payment) : ''].filter(Boolean).join('');
-      var move = a.status !== 'cancelled'
+      var move = a.status !== 'cancelled' && !(live && row.tournamentOn)
         ? '<button type="button" class="textbtn roster-move-btn" data-act="roster-move" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Move</button>'
         : '';
       var remove = a.status !== 'cancelled'
@@ -5455,6 +5474,9 @@
         '<button type="button" class="big" data-act="roster-mode" data-mode="member">+ Add member</button>' +
         '<button type="button" class="big" data-act="roster-mode" data-mode="guest">+ Add walk-in guest</button></div>';
     }
+
+    // A tournament needs the events of each person, so they are added above, in tournament-desk.js.
+    if (live && row.tournamentOn && tournamentDesk() && tournamentDesk().mine(row)) form = '';
 
     return summary +
       transferDialog(row) +
@@ -5747,7 +5769,8 @@
         : '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' +
       '<button type="button" class="big primary" data-act="copy-event-link" data-url="' + esc(url) + '">Copy link</button>') +
       (qr && !(liveEventsOn() && !row.published) ? '<div class="event-qr">' + qr + '</div>' : '') +
-      '<h3>Registrations</h3>' + eventRoster(row) +
+      (tournamentDesk() ? tournamentDesk().html(row, tournamentCtx(row)) : '') +
+      '<h3>' + (row.tournamentOn && tournamentDesk() && tournamentDesk().mine(row) ? 'Payments and cancellations' : 'Registrations') + '</h3>' + eventRoster(row) +
       (liveEventsOn() && rosterLoadState(row.id).status === 'ready' ? window.CrmEventsLive.resultsHtml(row, rosterAttendeesFor(row), eventLiveCtx()) : '') +
       eventEditor() +
       '</div></div>';
@@ -11812,6 +11835,7 @@
     if (act === 'bb-tour-add') { addBlackBeltTournament(el.getAttribute('data-id')); return; }
     if (act === 'bb-tour-remove') { removeBlackBeltTournament(el.getAttribute('data-id'), el.getAttribute('data-tour')); return; }
     if (act === 'bb-checklist-save') { saveBlackBeltChecklist(el.getAttribute('data-id')); return; }
+    if (tournamentDesk() && tournamentDesk().handle(act, el, eventLiveCtx())) return;
     if (liveEventsOn() && window.CrmEventsLive.handle(act, el, eventLiveCtx())) return;
     if (act === 'event-delete') { deleteEvent(el.getAttribute('data-id')); return; }
     if (act === 'event-tier-add') { syncTiersFromDom(); ui.eventTiers = (ui.eventTiers || []).concat([{ name: '', price: '0.00', cap: '', memberOnly: false }]); render(); return; }
@@ -13139,6 +13163,7 @@
     if (noteInput(event.target)) return;
     if (window.CrmMemberInfo && window.CrmMemberInfo.onInput(event.target, ui)) return;
     if (partyDesk() && partyDesk().onInput(event.target, partyCtx())) return;
+    if (tournamentDesk() && tournamentDesk().onInput(event.target, eventLiveCtx())) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.onInput(event.target, ui)) return;
     if (window.CrmClassBook && window.CrmClassBook.onInput(event.target, ui)) return;
     if (window.CrmPipeStep && window.CrmPipeStep.onInput(event.target, ui)) return;

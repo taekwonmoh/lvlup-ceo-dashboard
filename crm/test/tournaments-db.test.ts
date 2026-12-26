@@ -355,6 +355,9 @@ test('staff sign up a student, take the money at the register, and change it wit
   assert.deepEqual([added.status, added.body.entry.totalCents, added.body.charged, gateway.sent.length], [201, 8500, false, 0]);
   assert.equal((await ask(desk, 'POST', `${path}/sign-up`, { memberId: MEMBER, entry: { group: 'traditional', events: ['forms'] } })).body.error.code, 'already_registered');
   const id = added.body.registrationId;
+  const other = await addEvent({ event_type: 'clinic', name: 'Sample Clinic' });
+  assert.equal((await ask(manager, 'POST', `/v1/events/registrations/${id}/move`, { eventId: other.id, targetEventId: other.id })).body.error.code, 'tournament_move');
+  assert.deepEqual((await ask(manager, 'GET', `/v1/events/registrations/${id}/targets`)).body.targets, []);
   assert.deepEqual((await ask(manager, 'GET', `/v1/events/${event.id}/roster`)).body.attendees[0].unpaid, { amountCents: 8500 });
 
   const edit = (body: Record<string, unknown>, who = manager) => ask(who, 'POST', `${path}/entries/${id}`, body);

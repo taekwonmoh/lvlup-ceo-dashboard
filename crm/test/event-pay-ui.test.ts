@@ -15,7 +15,7 @@ const PAID = { status: 'paid', charged: true, receipt: { eventName: 'Camp', peop
 const settle = () => new Promise(resolve => setTimeout(resolve, 30));
 
 type Answer = { status: number; body: any } | null;
-type More = { tiers?: unknown[]; price?: (path: string, body: any) => Answer; note?: string };
+type More = { tiers?: unknown[]; price?: (path: string, body: any) => Answer; note?: string; tournament?: unknown };
 function page(reply: (path: string, body: any) => Answer, memory: Record<string, string> = {}, more: More = {}) {
   const typed: Record<string, string> = { 'ep-child': 'Casey Sample', 'ep-name': 'Kim Sample', 'ep-email': 'kim@example.test', 'ep-pan': PAN, 'ep-exp': '12/30', 'ep-cvv': '123', 'ep-zip': '53597' };
   // Like a real page: drawing it again throws the old boxes away, and only what is drawn can be found.
@@ -32,7 +32,7 @@ function page(reply: (path: string, body: any) => Answer, memory: Record<string,
     crypto: globalThis.crypto, setTimeout: (fn: () => void, ms: number) => (ms < 1000 ? setTimeout(fn, 0) : 0),
     CrmAcceptReady: { dispatchData: (_: unknown, done: (out: unknown) => void) => done({ messages: { resultCode: 'Ok' }, opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'token' } }) },
     sessionStorage: { getItem: (k: string) => memory[k] ?? null, setItem: (k: string, v: string) => { memory[k] = v; }, removeItem: (k: string) => { delete memory[k]; } },
-    document: { getElementById: find },
+    document: { getElementById: find, querySelector: () => null },
     fetch: async (url: string, options?: { body?: string }) => {
       const path = url.replace(`${API}/v1/public/events/camp`, '');
       const body = options?.body ? JSON.parse(options.body) : null;
@@ -45,13 +45,14 @@ function page(reply: (path: string, body: any) => Answer, memory: Record<string,
   world.globalThis = world;
   vm.runInNewContext(source, world);
   const open = (api = API) => world.CrmEventPay.open({
-    app, api, model: { slug: 'camp', title: 'Camp <b>', locationId: 'waunakee', tiers: more.tiers || [] }, when: 'Mar 22', school: 'LVLUP Waunakee', note: more.note,
+    app, api, model: { slug: 'camp', title: 'Camp <b>', locationId: 'waunakee', tiers: more.tiers || [], tournament: more.tournament }, when: 'Mar 22', school: 'LVLUP Waunakee', note: more.note,
     fieldsHtml: () => '', readFields() {}, missingField: () => '', answers: () => ({}), calendar() {}, back() { drawn = 'the event'; }, waitlist() {},
   });
   const press = async (act: string) => { app.onclick({ target: { closest: () => ({ disabled: false, getAttribute: () => act }) } }); await settle(); };
   const pays = () => calls.filter(call => call.path === '/pay').map(call => call.body);
   const pick = async (id: string) => { app.onchange({ target: { id: 'ep-tier', value: id } }); await settle(); };
-  return { app, calls, memory, get nodes() { return nodes; }, open, pays, pick, press, typed, usual };
+  const change = async (id: string, value: string | boolean, event: string | null = null) => { app.onchange({ target: { id, value, checked: value === true, getAttribute: () => event } }); await settle(); };
+  return { app, calls, memory, get nodes() { return nodes; }, change, open, pays, pick, press, typed, usual };
 }
 
 test('a guest pays once, the card number never leaves the page, and only the server says paid', async () => {
@@ -197,4 +198,53 @@ test('price options that changed while the page was open are redrawn, and the ol
   assert.equal(p.nodes['ep-pay'].disabled, true);
   await p.pick('new');
   assert.equal(p.nodes['ep-pay'].disabled, false);
+});
+
+const BELTS = [{ key: 'tigers', name: 'Tigers' }, { key: 'yellow', name: 'Yellow' }, { key: 'red', name: 'Red' }];
+const VIEW = {
+  who: 'visiting', suggested: 'traditional', extraCents: 2000, extraPackageCents: 4000,
+  events: [{ key: 'forms', name: 'Traditional <b>Forms' }, { key: 'combat', name: 'Combat Weapons' }, { key: 'xtreme', name: 'Not for them' }],
+  groups: [{ key: 'traditional', name: 'Traditional', included: ['forms'], extras: ['combat'], oneCents: 6000, packageCents: 12000 }],
+  package: { name: '2-Invitational Package', jersey: true, sizes: ['Youth S', 'Adult M'], otherDate: { name: 'Spring Invitational', startsOn: '2027-04-10' } },
+};
+test('a visiting competitor picks a belt and events, sees each line from the server, and sends the choice, never a price', async () => {
+  const asked: any[] = [];
+  const lines = [{ label: 'Traditional, 2-Invitational Package (free jersey)', cents: 12000 }, { label: 'Extra event: Combat Weapons, both dates', cents: 4000 }, { label: 'Processing fee (not refundable)', cents: 500 }];
+  const entry = { lines, totalCents: 16500, eventNames: ['Traditional Forms', 'Combat Weapons'] };
+  const people = [{ name: 'Casey Sample', amountCents: 16500, entry }];
+  const quote = { subtotalCents: 16500, discountCents: 0, feeCents: 495, totalCents: 16995, tierName: null, promoError: null, people };
+  const p = page(() => ({ status: 200, body: { status: 'paid', charged: true, receipt: { ...PAID.receipt, ...quote, eventName: 'Fall Invitational', secondDate: { name: 'Spring Invitational' } } } }), {}, {
+    tournament: { open: true, visitors: true, belts: BELTS },
+    price: (path, body) => { if (path !== '/pay-quote') return { status: 200, body: { ready: true, environment: 'live', clientKey: 'k', apiLoginId: 'l' } }; asked.push(body); return { status: 200, body: { quote: body.entry ? quote : null, full: false, tournament: body.rank ? VIEW : null } }; },
+  });
+  p.open();
+  await settle();
+  assert.match(p.app.innerHTML, /Who is competing/);
+  assert.match(p.app.innerHTML, /id="ep-born" type="date"/);
+  assert.doesNotMatch(p.app.innerHTML, /id="ep-age"/);
+  assert.match(p.nodes['ep-price'].innerHTML, /Pick the belt/);
+  await p.change('ep-rank', 'red');
+  assert.match(p.nodes['ep-picks'].innerHTML, /Traditional &lt;b&gt;Forms.*In the price.*Combat Weapons.*\+\$20\.00/s);
+  assert.doesNotMatch(p.nodes['ep-picks'].innerHTML, /Not for them/, 'only what the group may do');
+  await p.change('', true, 'forms');
+  await p.change('', true, 'combat');
+  await p.change('ep-package', true);
+  assert.match(p.nodes['ep-picks'].innerHTML, /Also signs you up for Spring Invitational on April 10, 2027\. Free jersey/);
+  assert.match(p.nodes['ep-price'].innerHTML, /Choose a jersey size/);
+  assert.equal(p.nodes['ep-pay'].disabled, true);
+  await p.change('ep-size', 'Adult M');
+  assert.deepEqual(asked.at(-1), { tierId: null, promoCode: null, rank: 'red', entry: { group: 'traditional', events: ['forms', 'combat'], package: true, jerseySize: 'Adult M' } });
+  assert.match(p.nodes['ep-price'].innerHTML, /both dates<\/dt><dd>\$40\.00.*Processing fee \(not refundable\)<\/dt><dd>\$5\.00.*Card fee<\/dt><dd>\$4\.95.*\$169\.95/s);
+  await p.press('pay');
+  assert.match(p.nodes['ep-error'].innerHTML, /birth date/);
+  p.typed['ep-born'] = '2015-06-01';
+  await p.press('pay');
+  assert.match(p.nodes['ep-error'].innerHTML, /martial arts school/);
+  p.typed['ep-school'] = 'Sample Martial Arts';
+  await p.press('pay');
+  const sent = p.pays()[0];
+  assert.deepEqual([sent.rank, sent.birthDate, sent.school, sent.entry.events, sent.expectedTotalCents], ['red', '2015-06-01', 'Sample Martial Arts', ['forms', 'combat'], 16995]);
+  assert.match(p.app.innerHTML, /Traditional Forms, Combat Weapons.*Also signed up for Spring Invitational/s);
+  // Another belt starts over, so nothing from the last one is sent.
+  assert.match(p.app.innerHTML, /Sign up someone else/);
 });

@@ -81,7 +81,12 @@
     var st = { tierId: '', promo: '', quote: null, config: null, busy: false, error: '', key: '', view: 'loading', polls: 0, noPrice: '', who: {} };
     var tiers = (m.tiers || []).filter(function (tier) { return !tier.memberOnly; });
     var turn = 0;
-    var WHO = ['ep-child', 'ep-age', 'ep-name', 'ep-email', 'ep-phone'];
+    var WHO = ['ep-child', 'ep-age', 'ep-name', 'ep-email', 'ep-phone', 'ep-born', 'ep-school'];
+    // A tournament has a price for each person, from the belt and the events. The server works it out.
+    var tourney = m.tournament || null;
+    st.pick = blankPick();
+    function blankPick() { return { rank: '', group: '', events: [], package: false, size: '', view: null }; }
+    function entryOf() { return { group: st.pick.group, events: st.pick.events, package: st.pick.package, jerseySize: st.pick.size || null }; }
 
     function remember(key) { st.key = key; try { key ? sessionStorage.setItem(saved, key) : sessionStorage.removeItem(saved); } catch (err) { /* private mode */ } }
     function remembered() { try { return sessionStorage.getItem(saved) || ''; } catch (err) { return ''; } }
@@ -105,12 +110,49 @@
     function priceHtml() {
       var q = st.quote;
       if (st.noPrice) return '<p class="note" role="alert">' + st.noPrice + '</p><button type="button" class="big" data-ep="price">Try again</button>';
+      if (!q && tourney && !st.asking) return '<p class="quiet" role="status">' + (!st.pick.rank ? 'Pick the belt to see the events.' : st.pick.wants || 'Check the events to see the total.') + '</p>';
       if (!q) return '<p class="quiet" role="status">' + (tiers.length && !st.tierId ? 'Choose a price option to see the total.' : 'Getting the price…') + '</p>';
-      return '<dl class="ep-lines"><dt>' + esc(q.tierName || m.title) + '</dt><dd>' + money(q.subtotalCents) + '</dd>' +
+      return '<dl class="ep-lines">' + priceLines(q, m.title) +
         (q.discountCents ? '<dt>' + esc(q.promoLabel || 'Promo code') + '</dt><dd>−' + money(q.discountCents) + '</dd>' : '') +
         (q.feeCents ? '<dt>Card fee</dt><dd>' + money(q.feeCents) + '</dd>' : '') +
         '<dt class="ep-total">Total</dt><dd class="ep-total">' + money(q.totalCents) + '</dd></dl>' +
         (q.promoError ? '<p class="note">' + esc(q.promoError) + '</p>' : '');
+    }
+    /** One line for each part of a tournament price. Everything else is one line. */
+    function priceLines(q, name) {
+      var entry = q.people && q.people[0] && q.people[0].entry;
+      return entry ? entry.lines.map(function (line) { return '<dt>' + esc(line.label) + '</dt><dd>' + money(line.cents) + '</dd>'; }).join('')
+        : '<dt>' + esc(q.tierName || name) + '</dt><dd>' + money(q.subtotalCents) + '</dd>';
+    }
+    /** The events this belt may enter. */
+    function picksHtml() {
+      var view = st.pick.view;
+      if (!view) return '';
+      var group = view.groups.filter(function (one) { return one.key === st.pick.group; })[0];
+      if (!view.groups.length) return '<p class="note">There is no group for this belt in this tournament. You can ' + callSchool(m.locationId) + '.</p>';
+      return (view.groups.length > 1 || !group ? '<label for="ep-group">Group<select id="ep-group"><option value="">Choose…</option>' + view.groups.map(function (one) {
+        return '<option value="' + esc(one.key) + '"' + (one === group ? ' selected' : '') + '>' + esc(one.name) + ', ' + money(one.oneCents) + '</option>';
+      }).join('') + '</select></label>' : '<p class="meta">' + esc(group.name) + ', ' + money(group.oneCents) + '</p>') +
+        (!group ? '' : '<fieldset class="ep-events"><legend>Events</legend>' + view.events.filter(function (event) { return group.included.concat(group.extras).indexOf(event.key) >= 0; }).map(function (event) {
+          var extra = group.extras.indexOf(event.key) >= 0;
+          return '<label class="check"><input type="checkbox" data-ep-event="' + esc(event.key) + '"' + (st.pick.events.indexOf(event.key) >= 0 ? ' checked' : '') + '><span>' + esc(event.name) + ' <span class="meta">' + (extra ? '+' + money(st.pick.package ? view.extraPackageCents : view.extraCents) : 'In the price') + '</span></span></label>';
+        }).join('') + '</fieldset>' +
+        (view.package && group.packageCents != null ? '<label class="check"><input type="checkbox" id="ep-package"' + (st.pick.package ? ' checked' : '') + '><span>' + esc(view.package.name) + ', ' + money(group.packageCents) + ' <span class="meta">Also signs you up for ' + esc(view.package.otherDate.name) + (view.package.otherDate.startsOn ? ' on ' + esc(new Date(view.package.otherDate.startsOn + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })) : '') + (view.package.jersey ? '. Free jersey.' : '') + '</span></span></label>' : '') +
+        (st.pick.package && view.package && view.package.jersey ? '<label for="ep-size">Jersey size<select id="ep-size"><option value="">Choose…</option>' + view.package.sizes.map(function (one) { return '<option' + (one === st.pick.size ? ' selected' : '') + '>' + esc(one) + '</option>'; }).join('') + '</select></label>' : ''));
+    }
+    function whoHtml() {
+      if (!tourney) return '<label for="ep-age"><span>Age <span class="meta">(optional)</span></span><input id="ep-age" inputmode="numeric" maxlength="2" autocomplete="off"' + kept('ep-age') + '></label>';
+      return '<label for="ep-born">Birth date<input id="ep-born" type="date"' + kept('ep-born') + '></label>' +
+        '<label for="ep-school">Martial arts school<input id="ep-school" maxlength="80" autocomplete="off"' + kept('ep-school') + '></label>' +
+        '<label for="ep-rank">Belt<select id="ep-rank"><option value="">Choose…</option>' + (tourney.belts || []).map(function (one) {
+          return '<option value="' + esc(one.key) + '"' + (one.key === st.pick.rank ? ' selected' : '') + '>' + esc(one.name) + '</option>';
+        }).join('') + '</select></label><div id="ep-picks">' + picksHtml() + '</div>';
+    }
+    function drawPicks(focus) {
+      var box = el('ep-picks');
+      if (box) box.innerHTML = picksHtml();
+      var node = focus && document.querySelector(focus);
+      if (node) node.focus();
     }
     function payLabel() {
       if (st.busy) return 'Paying… keep this page open';
@@ -158,8 +200,19 @@
       st.noPrice = '';
       refresh();
       if (tiers.length && !st.tierId) return Promise.resolve();
-      return call('/pay-quote', { tierId: st.tierId || null, promoCode: st.promo || null }).then(function (res) {
+      var asks = { tierId: st.tierId || null, promoCode: st.promo || null };
+      if (tourney) {
+        var group = st.pick.view && st.pick.view.groups.filter(function (one) { return one.key === st.pick.group; })[0];
+        st.pick.wants = group && st.pick.events.length && st.pick.package && st.pick.view.package.jersey && !st.pick.size ? 'Choose a jersey size to see the total.' : '';
+        if (st.pick.rank) asks.rank = st.pick.rank;
+        if (group && st.pick.events.length && !st.pick.wants) asks.entry = entryOf();
+        else if (st.pick.view) { st.asking = false; refresh(); return Promise.resolve(); }
+        st.asking = !!st.pick.rank;
+        refresh();
+      }
+      return call('/pay-quote', asks).then(function (res) {
         if (mine !== turn) return;
+        st.asking = false;
         if (silent(res)) { st.noPrice = 'We could not reach the school, so there is no price yet. Check your connection.'; refresh(); return; }
         useTiers(res.body.tiers);
         if (res.status !== 200) {
@@ -169,6 +222,11 @@
           return;
         }
         if (res.body.full) { full(); return; }
+        if (tourney && res.body.tournament) {
+          var first = !st.pick.view;
+          st.pick.view = res.body.tournament;
+          if (first) { st.pick.group = st.pick.view.suggested || ''; drawPicks(); }
+        }
         st.quote = res.body.quote;
         refresh();
       });
@@ -193,9 +251,9 @@
         '<p class="when">' + esc(m.title) + '</p><p class="meta">' + esc(ctx.when) + '</p><p class="where">' + esc(ctx.school) + '</p>' +
         (ctx.note ? '<p class="note" role="status">' + esc(ctx.note) + '</p>' : '') +
         '<div id="ep-tiers">' + tierHtml() + '</div>' +
-        '<h2>Who is coming</h2>' +
+        '<h2>' + (tourney ? 'Who is competing' : 'Who is coming') + '</h2>' +
         '<label for="ep-child">Name<input id="ep-child" autocomplete="off" maxlength="60"' + kept('ep-child') + '></label>' +
-        '<label for="ep-age"><span>Age <span class="meta">(optional)</span></span><input id="ep-age" inputmode="numeric" maxlength="2" autocomplete="off"' + kept('ep-age') + '></label>' +
+        whoHtml() +
         ctx.fieldsHtml() +
         '<h2>Parent or guardian</h2>' +
         '<label for="ep-name">Your name<input id="ep-name" autocomplete="name" maxlength="60"' + kept('ep-name') + '></label>' +
@@ -211,14 +269,16 @@
         '<p class="quiet">Your card goes straight to our card processor, Authorize.net. The school never sees or keeps the number.</p></div>' +
         '<div id="ep-error"></div>' +
         '<button type="button" class="big primary" id="ep-pay" data-ep="pay"></button>' +
-        '<p class="quiet">Members can sign up at the member price in the member app. Questions? You can ' + callSchool(m.locationId) + '.</p>');
+        '<p class="quiet">' + (tourney ? 'LVLUP students sign up in the member app.' : 'Members can sign up at the member price in the member app.') + ' Questions? You can ' + callSchool(m.locationId) + '.</p>');
       refresh();
     }
 
     function pay() {
       if (st.busy || !st.quote) return;
       ctx.readFields();
-      if (typed('ep-child').length < 2) { problem('Enter the name of the person who is coming.', 'ep-child'); return; }
+      if (typed('ep-child').length < 2) { problem('Enter the name of the person who is ' + (tourney ? 'competing.' : 'coming.'), 'ep-child'); return; }
+      if (tourney && !typed('ep-born')) { problem('Enter the birth date.', 'ep-born'); return; }
+      if (tourney && typed('ep-school').length < 2) { problem('Enter the martial arts school.', 'ep-school'); return; }
       var missing = ctx.missingField();
       if (missing) { problem(esc(missing) + ' is needed.'); return; }
       if (typed('ep-name').length < 2) { problem('Enter your name.', 'ep-name'); return; }
@@ -237,6 +297,7 @@
         return call('/pay', {
           key: st.key, expectedTotalCents: total, name: typed('ep-name'), email: typed('ep-email'), phone: typed('ep-phone'),
           child: typed('ep-child'), age: typed('ep-age'), tierId: st.tierId || null, promoCode: st.promo || null, formData: ctx.answers(), opaqueData: opaqueData,
+          birthDate: tourney ? typed('ep-born') : undefined, school: tourney ? typed('ep-school') : undefined, rank: tourney ? st.pick.rank : undefined, entry: tourney ? entryOf() : undefined,
         }).then(function (res) { return res && res.status < 500 ? answered(res) : lookUp(); });
       }, function (err) { problem(esc(err.message) + ' Nothing was charged.'); });
     }
@@ -292,7 +353,9 @@
       var r = body.receipt;
       page('<div role="status"><p class="kicker">' + (body.charged ? 'Paid' : 'Signed up') + '</p><h1>' + esc(r.people.map(function (p) { return p.name; }).join(', ')) + (r.people.length === 1 ? ' is' : ' are') + ' signed up</h1></div>' +
         '<p class="when">' + esc(r.eventName) + '</p><p>' + esc(ctx.when) + '</p><p class="where">' + esc(ctx.school) + '</p>' +
-        '<h2>Receipt</h2><dl class="ep-lines"><dt>' + esc(r.tierName || r.eventName) + '</dt><dd>' + money(r.subtotalCents) + '</dd>' +
+        (r.people[0] && r.people[0].entry ? '<p>' + esc(r.people[0].entry.eventNames.join(', ')) + '</p>' : '') +
+        (r.secondDate ? '<p>Also signed up for ' + esc(r.secondDate.name) + '.</p>' : '') +
+        '<h2>Receipt</h2><dl class="ep-lines">' + priceLines(r, r.eventName) +
         (r.discountCents ? '<dt>' + esc(r.promoLabel || 'Promo code') + '</dt><dd>−' + money(r.discountCents) + '</dd>' : '') +
         (r.feeCents ? '<dt>Card fee</dt><dd>' + money(r.feeCents) + '</dd>' : '') +
         '<dt class="ep-total">' + (body.charged ? 'Total paid' : 'Total') + '</dt><dd class="ep-total">' + money(r.totalCents) + '</dd></dl>' +
@@ -347,12 +410,22 @@
       else if (act === 'again') begin(st.say);
       else if (act === 'print') root.print();
       else if (act === 'calendar') ctx.calendar();
-      else if (act === 'another') { remember(''); st.promo = ''; st.tierId = ''; st.error = ''; st.who = {}; begin(); }
+      else if (act === 'another') { remember(''); st.promo = ''; st.tierId = ''; st.error = ''; st.who = {}; st.pick = blankPick(); begin(); }
       else if (act === 'back' && !st.busy) { st.view = 'left'; ctx.back(); }
       else if (act === 'waitlist') ctx.waitlist();
     };
     ctx.app.onchange = function (evt) {
       if (evt.target.id === 'ep-tier') { st.tierId = evt.target.value; st.error = ''; loadPrice(); }
+      if (!tourney) return;
+      var event = evt.target.getAttribute('data-ep-event');
+      if (evt.target.id === 'ep-rank') { st.pick = blankPick(); st.pick.rank = evt.target.value; drawPicks(); }
+      else if (evt.target.id === 'ep-group') { st.pick.group = evt.target.value; st.pick.events = []; st.pick.package = false; drawPicks('#ep-group'); }
+      else if (evt.target.id === 'ep-package') { st.pick.package = evt.target.checked; drawPicks('#ep-package'); }
+      else if (evt.target.id === 'ep-size') st.pick.size = evt.target.value;
+      else if (event) st.pick.events = st.pick.events.filter(function (one) { return one !== event; }).concat(evt.target.checked ? [event] : []);
+      else return;
+      st.error = '';
+      loadPrice();
     };
 
     // Coming back to a payment that was already sent from this tab.

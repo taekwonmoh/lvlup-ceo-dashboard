@@ -291,14 +291,17 @@ async function change(input: Input, actor: Actor, event: EventRow): Promise<Answ
   const reason = reasonOf(body.reason) || (preview ? 'Looking at the price' : null);
   if (!reason) throw refuse(409, 'reason_required', 'Write a short reason for the change.');
   const asked = assertUuid(String(parts[5] || ''));
+  // Read before the change starts, because it asks several things at once.
+  const student = (await pool.query(`select member_id::text as id from event_registrations where id = $1 and event_id = $2 and member_id is not null`, [asked, event.id])).rows[0];
+  const read = student ? (await studentFacts(pool, today.rules, [String(student.id)])).get(String(student.id)) : undefined;
   return withTx(pool, async client => {
     const spot = (await client.query(
       `select r.id::text as id, r.member_id::text as member_id, r.status, r.source from event_registrations r where r.id = $1 and r.event_id = $2`, [asked, event.id])).rows[0];
     if (!spot || spot.status === 'cancelled') throw refuse(404, 'not_found', 'That sign-up was not found, or it was canceled.');
-    const read = async (id: string) => (await client.query(`select ${ENTRY_COLUMNS}, r.event_id::text as event_id from tournament_entries t join event_registrations r on r.id = t.registration_id where t.registration_id = $1 for update of t`, [id])).rows[0];
-    let row = await read(asked);
+    const entryRow = async (id: string) => (await client.query(`select ${ENTRY_COLUMNS}, r.event_id::text as event_id from tournament_entries t join event_registrations r on r.id = t.registration_id where t.registration_id = $1 for update of t`, [id])).rows[0];
+    let row = await entryRow(asked);
     // Both dates of a package have the same events, and the money is on one of them.
-    if (row && row.pays !== true && row.other_date) row = await read(String(row.other_date)) || row;
+    if (row && row.pays !== true && row.other_date) row = await entryRow(String(row.other_date)) || row;
     const before = row ? entryFrom(row) : null;
     const paying = row ? String(row.registration_id) : asked;
     if (!row) await client.query(`select 1 from event_registrations where id = $1 for update`, [asked]);
@@ -306,7 +309,7 @@ async function change(input: Input, actor: Actor, event: EventRow): Promise<Answ
     const guest = spot.member_id ? null : guestFrom(body.guest);
     const facts: Facts = before?.who === 'visiting' || !spot.member_id
       ? visitorFacts(today.rules, guest?.rank || before?.belt) ?? (() => { throw refuse(400, 'pick_rank', 'Pick the belt of the person who is competing.'); })()
-      : (await studentFacts(client, today.rules, [String(spot.member_id)])).get(String(spot.member_id))!;
+      : read!;
     // The plan they signed up with stays, unless staff say another one.
     const kept: Facts = before && before.who !== 'visiting' ? { ...facts, who: before.who } : facts;
     const who = withPlan(kept, body.plan, reason);

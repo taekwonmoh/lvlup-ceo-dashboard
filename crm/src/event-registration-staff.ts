@@ -929,6 +929,14 @@ function moveBody(plan: MovePlan, persisted: boolean, notice: MoveNotice) {
   };
 }
 
+/** Events, the price, and the other date of a package belong to one tournament, so a move would lose them. */
+async function refuseTournamentMove(db: Sql, regId: string, targetEventId: string): Promise<void> {
+  const found = await db.query(
+    `select 1 from tournament_entries where registration_id = $1
+     union all select 1 from tournament_rules where active and (event_id = $2 or event_id = (select event_id from event_registrations where id = $1)) limit 1`, [regId, targetEventId]);
+  if (found.rowCount) throw new CrmError(409, 'tournament_move', 'A tournament sign-up cannot be moved, because the events and the price are different. Cancel this one and sign them up for the other date.');
+}
+
 async function transferRegistration(
   pool: SqlPool,
   env: EventRegistrationEnv | undefined,
@@ -942,12 +950,14 @@ async function transferRegistration(
   if (!enabled) {
     const loaded = await loadMovePair(pool, regId, targetEventId, false, today);
     for (const row of [loaded.source, loaded.target]) assertEventSchool(actor, row.location_id);
+    await refuseTournamentMove(pool, regId, targetEventId);
     const plan = decideMove(loaded, override);
     return { status: 200, body: moveBody(plan, false, NOTICE_OFF) };
   }
   const plan = await withTx(pool, async client => {
     const loaded = await loadMovePair(client, regId, targetEventId, true, today);
     for (const row of [loaded.source, loaded.target]) assertEventSchool(actor, row.location_id);
+    await refuseTournamentMove(client, regId, targetEventId);
     const decided = decideMove(loaded, override);
     await writeMove(client, loaded, decided, actor);
     return decided;
@@ -982,8 +992,10 @@ async function listTransferTargets(pool: SqlPool, actor: Actor, regId: string): 
       where id <> $1
         and cancelled_at is null
         and coalesce(ends_on, starts_on) >= $2::date
+        and not exists (select 1 from tournament_rules t where t.active and t.event_id in (events.id, $1))
+        and not exists (select 1 from tournament_entries t where t.registration_id = $4)
       order by (location_id is not distinct from $3) desc, starts_on nulls last, name`,
-    [String(current.event_id), today, school],
+    [String(current.event_id), today, school, regId],
   );
   const targets = (listed.rows as Record<string, unknown>[]).filter(row => row.location_id == null || canSeeLocation(actor, String(row.location_id))).map(row => {
     const capacity = wholeOrNull(row.capacity);
