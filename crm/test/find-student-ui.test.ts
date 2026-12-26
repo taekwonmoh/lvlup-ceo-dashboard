@@ -190,3 +190,24 @@ test('old saved links still open their pages', async () => {
     assert.match(page.html(), says, 'back to ' + hash);
   }
 });
+
+test('Back walks the stages of the pipeline one by one, and Forward goes the same way again', async () => {
+  const stages: [string, string][] = [['leads', '#leads'], ['active', '#pipeline/active'], ['hold', '#pipeline/hold'], ['canceled', '#pipeline/canceled'], ['trials', '#trials']];
+  const asked: string[] = [];
+  const page = await openDesk('#today', full, (call, query) => { if (call.path === '/v1/members/pipeline') asked.push(query.get('status') || ''); return undefined; });
+  const start = page.depth();
+  const at = () => [page.where(), page.depth() - start];
+  await page.click('tab', { 'data-tab': 'people' });
+  for (const [stage] of stages) await page.click(stage === 'leads' ? 'member-stage' : 'pipe-bucket', { 'data-stage': stage, 'data-bucket': stage });
+  assert.deepEqual(at(), ['#trials', 6]);
+  for (let i = 3; i >= 0; i -= 1) {
+    page.back(); await page.settle();
+    assert.deepEqual(at(), [stages[i][1], i + 2]);
+    assert.equal(asked[asked.length - 1], stages[i][0], 'the list of that stage is asked for');
+  }
+  page.back(); await page.settle();
+  assert.deepEqual(at(), ['#members', 1]);
+  for (let i = 0; i < 5; i += 1) { page.forward(); await page.settle(); assert.deepEqual(at(), [stages[i][1], i + 2]); }
+  // A saved link to a stage opens it.
+  assert.equal((await desk('#pipeline/hold')).where(), '#pipeline/hold');
+});

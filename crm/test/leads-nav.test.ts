@@ -33,10 +33,9 @@ test('nav count badges sit on the icon, not the full-width tab cell', () => {
 });
 
 test('#leads opens the pipeline on the leads bucket', () => {
-  assert.match(js, /location\.hash === '#leads'/);
-  assert.match(js, /hash === '#leads'/);
-  assert.match(js, /ui\.pipelineBucket = location\.hash === '#trials' \? 'trials' : 'leads'/);
-  assert.match(js, /ui\.pipelineBucket = hash === '#trials' \? 'trials' : 'leads'/);
+  assert.match(js, /stage === 'trials' \? '#trials' : '#leads'/);
+  assert.match(js, /ui\.pipelineBucket = stageOf\(location\.hash\)/);
+  assert.match(js, /ui\.pipelineBucket = stageOf\(hash\)/);
   assert.match(js, /openMemberStage\(item\.hash === '#trials' \? 'trials' : 'leads'\)/);
 });
 

@@ -419,12 +419,16 @@
     return true;
   }
 
-  if (location.hash === '#leads' || location.hash === '#trials') {
+  /** Every stage of the pipeline has its own address, so Back returns to the stage that was open. */
+  function stageHash(stage) { return stage === 'active' || stage === 'hold' || stage === 'canceled' ? '#pipeline/' + stage : stage === 'trials' ? '#trials' : '#leads'; }
+  /** The stage an address names, or ''. "#pipeline" is an old link, and has always opened on Leads. */
+  function stageOf(hash) { return hash === '#pipeline' ? 'leads' : ['leads', 'trials', 'active', 'hold', 'canceled'].filter(function (stage) { return stageHash(stage) === hash; })[0] || ''; }
+  if (stageOf(location.hash)) {
     ui.tab = 'people';
     ui.peopleView = 'pipeline';
-    ui.pipelineBucket = location.hash === '#trials' ? 'trials' : 'leads';
+    ui.pipelineBucket = stageOf(location.hash);
   }
-  if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members' || location.hash === '#legacy' || location.hash === '#cancels' || location.hash === '#pipeline' || location.hash === '#ads') {
+  if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members' || location.hash === '#legacy' || location.hash === '#cancels' || location.hash === '#ads') {
     ui.tab = 'people';
     ui.peopleView = location.hash.slice(1);
   }
@@ -878,7 +882,7 @@
    * the browser's history entry, and adds one entry when a page, a student, a class or an event
    * was opened. Typing, filters, Find, messages and payment sheets are never in an entry, so Back
    * cannot open one again or repeat what it did. An entry holds { page, layers, y, from }. */
-  var nav = { page: location.hash || '', now: null, y: 0, wantY: null, wantUntil: 0, queued: false, leaving: false, replace: false, skipHash: null };
+  var nav = { page: location.hash || '', now: null, y: 0, wantY: null, wantUntil: 0, queued: false, leaving: false, replace: false, arrived: false, skipHash: null };
   var LAYER_HASH = /^#(class|event|member)\/([^/]+)$/;
   try { history.scrollRestoration = 'manual'; } catch (err) { /* older browsers */ }
 
@@ -901,7 +905,7 @@
     var ours = function (desk, other) { return desk && desk.ownsHash(said) ? said : other; };
     if (ui.tab === 'today') return ui.partyScreen ? '#parties' : '#today';
     if (ui.tab === 'people') {
-      if (ui.peopleView === 'pipeline') return ui.pipelineBucket === 'trials' ? '#trials' : (ui.pipelineBucket || 'leads') === 'leads' ? '#leads' : '#pipeline';
+      if (ui.peopleView === 'pipeline') return stageHash(ui.pipelineBucket);
       if (ui.peopleView === 'settings') return said.indexOf('#settings') === 0 ? said : '#settings';
       if (ui.peopleView === 'belttest') return '#testing';
       if (!ui.peopleView || ui.peopleView === 'members') return said.indexOf('#members/') === 0 ? said : '#members';
@@ -937,6 +941,8 @@
     var here = { desk: 1, page: pageAddress(), layers: layersNow(), y: 0, from: '' };
     var was = ownEntry(history.state);
     nav.page = here.page;
+    var arrived = nav.arrived;
+    nav.arrived = false;
     if (!was) { // the first page. An old saved link keeps its own words until something is opened.
       nav.replace = false;
       nav.now = here;
@@ -944,6 +950,13 @@
       return;
     }
     if (entryKey(was) === entryKey(here)) { nav.replace = false; return; }
+    if (arrived) { // Back or Forward brought us here. A step added now would hold a person on this page and drop Forward.
+      nav.replace = false;
+      here.from = was.from;
+      here.y = was.y;
+      writeEntry('replaceState', here);
+      return;
+    }
     var samePage = was.page === here.page;
     // Closing what a tap opened is the same as Back, so the two never pile up.
     if (samePage && here.layers.length < was.layers.length && was.from === entryKey(here)) {
@@ -995,8 +1008,9 @@
 
   /** Puts a page, and what was open over it, back on the screen. Nothing is sent. */
   function showEntry(entry) {
-    var samePage = pageAddress() === entry.page && (entry.page !== '#pipeline' || ui.peopleView === 'pipeline');
+    var samePage = pageAddress() === entry.page;
     nav.page = entry.page;
+    nav.arrived = true;
     ui.cmdOpen = false;
     ui.moreOpen = false;
     if (!samePage) { ui.classOpen = ''; closeEvent(); closeMember(); ui.waiverScreen = ''; ui.partyScreen = ''; showPage(entry.page); }
@@ -2623,7 +2637,7 @@
       ui.pipelineLive = null;
       ui.pipelineCountAsked = true;
       pullPipeline();
-      go(stage === 'trials' ? '#trials' : stage === 'leads' ? '#leads' : '#pipeline');
+      go(stageHash(ui.pipelineBucket));
     } else {
       ui.peopleView = 'members';
       go('#members');
@@ -10766,8 +10780,7 @@
         ui.peopleView = pv;
         ui.hqDetail = '';
         if (pv === 'pipeline') {
-          var pipeHash = ui.pipelineBucket === 'trials' ? '#trials' : ((ui.pipelineBucket || 'leads') === 'leads' ? '#leads' : '#pipeline');
-          go(pipeHash);
+          go(stageHash(ui.pipelineBucket));
           pullPipeline();
         }
         else if (pv === 'ads') pullAds();
@@ -10869,8 +10882,7 @@
     if (act === 'pipe-bucket') {
       ui.pipelineBucket = el.getAttribute('data-bucket') || 'leads';
       ui.pipelineLive = null;
-      var bucketHash = ui.pipelineBucket === 'trials' ? '#trials' : (ui.pipelineBucket === 'leads' ? '#leads' : '#pipeline');
-      go(bucketHash);
+      go(stageHash(ui.pipelineBucket));
       pullPipeline();
       render();
       return;
@@ -13458,11 +13470,11 @@
       render();
       return;
     }
-    if (hash === '#leads' || hash === '#trials') {
+    if (stageOf(hash)) {
       ui.profileScreen = '';
       ui.tab = 'people';
       ui.peopleView = 'pipeline';
-      ui.pipelineBucket = hash === '#trials' ? 'trials' : 'leads';
+      ui.pipelineBucket = stageOf(hash);
       ui.drawer = '';
       ui.moreOpen = false;
       ui.pipelineLive = null;
@@ -13470,12 +13482,11 @@
       render();
       return;
     }
-    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#pipeline' || hash === '#ads' || PEOPLE_HASH[hash]) {
+    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#ads' || PEOPLE_HASH[hash]) {
       ui.profileScreen = '';
       ui.tab = 'people';
       ui.peopleView = PEOPLE_HASH[hash] || hash.slice(1);
       ui.drawer = '';
-      if (hash === '#pipeline') { ui.pipelineLive = null; pullPipeline(); }
       if (hash === '#ads') pullAds();
       render();
       return;
