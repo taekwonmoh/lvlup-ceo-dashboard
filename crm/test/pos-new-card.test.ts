@@ -6,7 +6,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { declineWords, newCardOn, readNewCard } from '../src/pos-new-card.ts';
+import { declineWords, newCardOn, readNewCard, walkInFromNote } from '../src/pos-new-card.ts';
 import {
   allowRefunds, call as rawCall, clearMoney, closeDesk, coach, desk, ENV, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, plainLead, pool, saveCard, TODAY, VERONA_MEMBER,
 } from './money-desk.ts';
@@ -258,6 +258,28 @@ test('a card number typed or swiped into a name, an item, or a note is refused, 
     assert.equal((await pool.query(`select 1 from ${table} t where t::text ~ '4111' limit 1`)).rowCount, 0, table);
   }
   assert.equal((await ask(desk, 'POST', '/v1/pro-shop/sales/stock', sale({ buyerName: 'Kim Sample 608-555-0100' }))).status, 200);
+});
+
+test('a walk-in whose charge or refund has no answer is named on Charges to check', async () => {
+  const listed = async () => {
+    await pool.query(`update billing_gateway_claims set updated_at = now() - interval '10 minutes'`);
+    return (await ask(owner, 'GET', '/v1/billing/charges-to-check')).body.charges.map((row: any) => [row.kind, row.memberId, row.memberName, row.walkIn]);
+  };
+  gateway.answer = 'drop';
+  await sell(desk, { walkIn: { name: 'Lost Larry', email: 'larry@example.test' } });
+  assert.deepEqual(await listed(), [['unclear', null, 'Lost Larry', { email: 'larry@example.test' }]]);
+  await clearMoney();
+  gateway.answer = 'approve';
+  await sell(desk, { walkIn: { name: 'Kim (Mom) Sample', email: '' } });
+  await allowRefunds();
+  for (const sent of gateway.transactions.values()) sent.status = 'settledSuccessfully';
+  gateway.answer = 'drop';
+  const lost = await ask(owner, 'POST', `/v1/billing/payments/${(await ledger())[0].payment_ref}/refund`, { idempotencyKey: newKey(), amountCents: 100, reason: 'Wrong size', confirm: true });
+  assert.equal(lost.status, 502, JSON.stringify(lost.body));
+  assert.deepEqual(await listed(), [['refund', null, 'Kim (Mom) Sample', { email: null }]]);
+  assert.deepEqual(walkInFromNote('Walk-in: Kim Sample (kim@example.test). Promo TEN10'), { name: 'Kim Sample', email: 'kim@example.test' });
+  assert.deepEqual(walkInFromNote('Walk-in: Kim Sample. Promo TEN10'), { name: 'Kim Sample', email: null });
+  assert.equal(walkInFromNote('Promo TEN10'), null);
 });
 
 test('a receipt goes to the email that was typed, once, and to nobody when it was left blank', async () => {

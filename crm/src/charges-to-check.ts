@@ -31,6 +31,7 @@ import { settleEventOrder } from './event-orders.ts';
 import { claimKeyOk } from './gateway-claim.ts';
 import { finishRefund, loadPaidPayment, lockPayment, UNCLEAR_REFUND, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
+import { walkInFromNote } from './pos-new-card.ts';
 import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, paymentFromDailyBill, recordGatewayPayment } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { canRefund } from './refund-access.ts';
@@ -74,7 +75,10 @@ export type ChargeToCheck = {
   key: string;
   locationId: string;
   memberId: string | null;
+  /** The student, or the name a walk-in gave at the register. */
   memberName: string;
+  /** Set for a walk-in, who has no profile to open. The email is there when one was typed. */
+  walkIn: { email: string | null } | null;
   amountCents: number;
   chargedAt: string;
   /** Look for this invoice number in Authorize.net. */
@@ -107,7 +111,9 @@ function maySettle(actor: Actor): boolean {
 
 export async function listChargesToCheck(db: Queryable, actor: Actor): Promise<ChargeToCheck[]> {
   const claims = await db.query(
-    `select ${CLAIM_COLUMNS}, c.kind, c.ref_trans_id, c.status, c.created_at, m.id as member_id, ${NAME} as member_name
+    `select ${CLAIM_COLUMNS}, c.kind, c.ref_trans_id, c.status, c.created_at, m.id as member_id, ${NAME} as member_name,
+            case when c.kind <> 'charge' then (select p.note from manual_payments p
+              where p.payment_ref::text = c.detail->>'refundOf' and p.entry_type = 'payment' limit 1) end as paid_note
        from billing_gateway_claims c
        left join members m on m.id::text = c.detail->>'memberId'
       where (${UNCLEAR}) or (${OLD_APPROVED}) or (${UNCLEAR_BACK})
@@ -125,29 +131,34 @@ export async function listChargesToCheck(db: Queryable, actor: Actor): Promise<C
   );
   const at = (value: unknown) => new Date(value as string).toISOString();
   return [
-    ...claims.rows.map((row): ChargeToCheck => ({
-      key: String(row.idempotency_key),
-      locationId: String(row.location_id),
-      memberId: row.member_id == null ? null : String(row.member_id),
-      memberName: String(row.member_name || ''),
-      amountCents: Number(row.amount_cents) || 0,
-      chargedAt: at(row.created_at),
-      invoiceNumber: String(row.invoice_number || ''),
-      methodLabel: String((row.detail as Record<string, unknown> | null)?.methodLabel || ''),
-      description: ((row.detail as { lines?: Array<{ description?: string }> } | null)?.lines || [])
-        .map(line => line.description).filter(Boolean).join(', '),
-      reason: '',
-      kind: row.kind === 'refund' || row.kind === 'void' ? row.kind : row.status === 'approved' ? 'not_saved' : 'unclear',
-      // For a refund, the payment it is on.
-      transactionId: row.kind === 'charge' ? (row.gateway_trans_id == null ? null : String(row.gateway_trans_id)) : String(row.ref_trans_id || ''),
-      heldId: row.kind === 'refund' && row.gateway_trans_id != null ? String(row.gateway_trans_id) : null,
-      canSettle: row.kind === 'charge' ? maySettle(actor) : canRefund(actor),
-    })),
+    ...claims.rows.map((row): ChargeToCheck => {
+      const walkIn = row.member_id == null ? walkInFromNote(row.paid_note ?? (row.detail as Record<string, unknown> | null)?.note) : null;
+      return {
+        key: String(row.idempotency_key),
+        locationId: String(row.location_id),
+        memberId: row.member_id == null ? null : String(row.member_id),
+        memberName: walkIn ? walkIn.name : String(row.member_name || ''),
+        walkIn: walkIn && { email: walkIn.email },
+        amountCents: Number(row.amount_cents) || 0,
+        chargedAt: at(row.created_at),
+        invoiceNumber: String(row.invoice_number || ''),
+        methodLabel: String((row.detail as Record<string, unknown> | null)?.methodLabel || ''),
+        description: ((row.detail as { lines?: Array<{ description?: string }> } | null)?.lines || [])
+          .map(line => line.description).filter(Boolean).join(', '),
+        reason: '',
+        kind: row.kind === 'refund' || row.kind === 'void' ? row.kind : row.status === 'approved' ? 'not_saved' : 'unclear',
+        // For a refund, the payment it is on.
+        transactionId: row.kind === 'charge' ? (row.gateway_trans_id == null ? null : String(row.gateway_trans_id)) : String(row.ref_trans_id || ''),
+        heldId: row.kind === 'refund' && row.gateway_trans_id != null ? String(row.gateway_trans_id) : null,
+        canSettle: row.kind === 'charge' ? maySettle(actor) : canRefund(actor),
+      };
+    }),
     ...recurring.rows.map((row): ChargeToCheck => ({
       key: `recurring:${row.schedule_id}:${row.bill_date}`,
       locationId: String(row.location_id),
       memberId: row.member_id == null ? null : String(row.member_id),
       memberName: String(row.member_name || ''),
+      walkIn: null,
       amountCents: Number(row.total_cents) || 0,
       chargedAt: at(row.updated_at),
       invoiceNumber: gatewayInvoiceNumber(recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)), Number(row.attempt_count) || 1),

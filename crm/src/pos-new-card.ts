@@ -123,6 +123,12 @@ export async function newCardMethod(db: Queryable, env: CollectEnv, actor: Actor
 /** Who bought it, kept on the payment. A walk-in has no profile to say so. */
 export const walkInNote = (walkIn: WalkIn) => `Walk-in: ${walkIn.name}${walkIn.email ? ` (${walkIn.email})` : ''}`;
 
+/** The walk-in named in a payment's note, or null. */
+export function walkInFromNote(note: unknown): WalkIn | null {
+  const found = String(note ?? '').match(/^Walk-in: (.+?)(?: \(([^\s()]+@[^\s()]+)\))?(?:\. Promo \S+)?$/);
+  return found ? { name: found[1], email: found[2] || null } : null;
+}
+
 /** The bank did not say no: a number, date, or code was typed wrong, or the form timed out. The page keeps what was typed. */
 export const canRetype = (code: string | null | undefined) => ['6', '7', '44', '45', '65', '78', 'E00114'].includes(String(code || ''));
 
