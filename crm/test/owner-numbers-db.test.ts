@@ -6,9 +6,10 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { addDays } from '../src/billing.ts';
 import { chicagoToday } from '../src/dates.ts';
+import { runDailyJobs } from '../src/daily-jobs.ts';
 import { liveFinancialsSummary } from '../src/financials-live.ts';
 import { howWeAreDoing, spansOf } from '../src/owner-numbers.ts';
-import { makeWorld, type World } from './billing-world.ts';
+import { ENV, makeWorld, type World } from './billing-world.ts';
 
 let w: World;
 let ref = 0;
@@ -185,6 +186,43 @@ test('a student who gave notice counts until the last day, and then under Left',
   assert.deepEqual([now.names, now.pays, now.row.left], [['Leaves', 'Stays'], ['Leaves', 'Stays'], 0]);
   assert.deepEqual((await students('waunakee', last)).names, ['Leaves', 'Stays']);
   assert.deepEqual((await students('waunakee', addDays(last, 1))).names, ['Stays']);
+});
+
+test('a student whose last day passed is under Left, with the job that ends memberships off or on', async () => {
+  const days = (n: number) => addDays(TODAY, n);
+  const cancel = async (kid: any, on: string) => assert.equal((await w.call(w.login(), 'POST', '/v1/members/pipeline/cancel', { memberId: kid.member, reason: 'moving', canceledOn: on })).body.scheduled, true);
+  const see = async (day: string) => {
+    const { names } = await students('waunakee', day);
+    const page = await doing('month', day);
+    const today = (await w.call(w.login(), 'GET', '/v1/desk/today?asOf=' + day)).body as any;
+    const cancels = today.months.reduce((sum: number, month: any) => sum + month.cancels, 0);
+    return { names, left: page.people.left.map((one: any) => [one.name.split(' ')[0], one.on]), row: find(page, 'waunakee').left, cancels };
+  };
+  await w.kid({ name: 'Stays', dueOn: days(45) });
+  const kid = await w.kid({ name: 'Leaves', dueOn: days(45) });
+  const both = await w.kid({ name: 'Both', dueOn: days(45) });
+  // Early in a month, so this day and the next two are in one month.
+  let last = days(20);
+  while (Number(last.slice(8)) > 20) last = addDays(last, 1);
+  await cancel(kid, last);
+  await cancel(both, last);
+  // One plan ended. The other goes on, so this student is still here.
+  const other = await w.kid({ name: 'Other', family: both.family, dueOn: days(45) });
+  await w.pool.query('update membership_members set member_id = $1 where membership_id = $2', [both.member, other.membership]);
+  // GymDesk's own list has the same student. That is still one person.
+  await add('imported_former_members', { location_id: 'waunakee', gymdesk_member_id: kid.gymdesk, status: 'cancelled', first_name: 'Leaves', last_name: 'Sample', canceled_on: last });
+  await w.pool.query('update recurring_billing_config set finish_memberships = false');
+  for (const off of [true, false]) {
+    // Those days ran already, so their finished steps are taken off to run them again.
+    if (!off) await w.pool.query('update recurring_billing_config set finish_memberships = true; delete from job_runs');
+    for (const n of [0, 1, 2]) {
+      const day = addDays(last, n);
+      w.at(day);
+      await runDailyJobs(w.pool as any, ENV as any, w.deps());
+      assert.deepEqual(await see(day), { names: ['Both', 'Stays'], left: [['Leaves', last]], row: 1, cancels: 1 }, `${day} ${off ? 'off' : 'on'}`);
+    }
+    assert.equal((await w.one('select status::text as status from memberships where id = $1', [kid.membership])).status, off ? 'pending_cancel' : 'cancelled');
+  }
 });
 
 test('only a student whose next bill is more than $0 pays', async () => {

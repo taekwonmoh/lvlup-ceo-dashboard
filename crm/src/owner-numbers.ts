@@ -18,7 +18,7 @@ import { CrmError } from './errors.ts';
 import { FIN_SCHOOLS, SCHOOL_META, schoolsInScope } from './financials.ts';
 import type { SqlPool } from './query.ts';
 import { lastOfMonth, stillToCome } from './still-to-come.ts';
-import { studentsNow } from './students-now.ts';
+import { leftSql, studentsNow } from './students-now.ts';
 import { listedBySchool } from './transactions.ts';
 
 export const RANGES = ['today', 'yesterday', 'week', 'month', 'last', 'year'] as const;
@@ -83,18 +83,11 @@ async function joinedPeople(pool: SqlPool, ids: string[], days: Days): Promise<P
   )).rows);
 }
 
-/** The ones who canceled here, and the ones who left while GymDesk kept the list. The same people Today counts. */
-async function leftPeople(pool: SqlPool, ids: string[], days: Days): Promise<Person[]> {
+/** The same people Today counts. */
+async function leftPeople(pool: SqlPool, ids: string[], days: Days, today: string): Promise<Person[]> {
   return people((await pool.query(
-    `select m.id::text as member_id, btrim(concat_ws(' ', m.first_name, m.last_name)) as name, m.location_id, m.canceled_on::text as on_day, '' as plan
-       from members m where m.location_id = any($1::text[]) and m.canceled_on between $2::date and $3::date
-      union all
-     select null, btrim(concat_ws(' ', f.first_name, f.last_name)), f.location_id, f.canceled_on::text, coalesce(f.plan_name, '')
-       from imported_former_members f
-      where f.location_id = any($1::text[]) and f.canceled_on between $2::date and $3::date
-        and not exists (select 1 from members m join membership_members mm on mm.member_id = m.id join memberships ms on ms.id = mm.membership_id
-                         where ms.gymdesk_member_id = f.gymdesk_member_id and m.location_id = f.location_id and m.canceled_on is not null)`,
-    [ids, days.from, days.through],
+    `select member_id, name, location_id, on_day::text as on_day, plan from ${leftSql('$4::date')} gone where location_id = any($1::text[]) and on_day between $2::date and $3::date`,
+    [ids, days.from, days.through, today],
   )).rows);
 }
 
@@ -175,7 +168,7 @@ export async function howWeAreDoing(pool: SqlPool, actor: Actor, query: { range?
     return by;
   };
   const [now, before, lastYear, first, students, coming, joined, left, listed, unlisted] = await Promise.all([
-    money(spans.now), money(spans.before), money(spans.lastYear), firstDays(pool, ids), studentsNow(pool, ids, today), stillToCome(pool, ids, today), joinedPeople(pool, ids, spans.now), leftPeople(pool, ids, spans.now),
+    money(spans.now), money(spans.before), money(spans.lastYear), firstDays(pool, ids), studentsNow(pool, ids, today), stillToCome(pool, ids, today), joinedPeople(pool, ids, spans.now), leftPeople(pool, ids, spans.now, today),
     listedBySchool(pool, ids, spans.now.from, spans.now.through), unlistedSales(pool, spans.now.from, spans.now.through, ids),
   ]);
   const add = (from: Map<string, Money>, list: string[]): Money => list.reduce((sum, id) => ({

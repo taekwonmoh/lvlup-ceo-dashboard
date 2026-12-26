@@ -32,7 +32,9 @@ test('desk today counts paid revenue and historical enrollments from started_on'
   assert.match(LEDGER_ROWS, /where lower\(mp\.status\) = 'paid'/);
   for (const sql of [src, GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS]) assert.equal(sql.includes('from pro_shop_orders'), false);
   assert.match(src, /ms\.started_on/);
-  assert.match(src, /imported_former_members/);
+  // Who left is one rule, shared with How we are doing.
+  assert.match(src, /leftSql\('\$4::date'\)/);
+  assert.match(read('../src/students-now.ts'), /imported_former_members/);
   assert.match(src, /reconstructActiveMonths/);
   assert.equal(src.includes('index === months.length - 1 ? members : 0'), false);
   assert.match(src, /joined_on/);

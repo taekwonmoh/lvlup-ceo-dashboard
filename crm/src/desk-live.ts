@@ -4,7 +4,7 @@
  * Read-only. Nothing here charges, sends, or writes.
  */
 import { joinedSql } from './owner-numbers.ts';
-import { trainsNowSql } from './students-now.ts';
+import { leftSql, trainsNowSql } from './students-now.ts';
 import { ATTENDANCE_VISITS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { addSums, collectedOf, GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS, MONEY_SUMS, NO_MONEY, readSums, type MoneySums } from './collected-revenue.ts';
@@ -318,34 +318,13 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
-  const canceledMembers = await safeQuery(
+  // The same people How we are doing lists under Left.
+  const canceled = await safeQuery(
     pool,
-    `select to_char(canceled_on, 'YYYY-MM') as month, count(*)::int as n
-       from members
-      where canceled_on is not null
-        and ($1::text[] is null or location_id = any ($1::text[]))
-        and canceled_on >= $2::date and canceled_on < $3::date
-        and canceled_on <= $4::date
-      group by 1`,
-    [scope, trendStart, trendEnd, asOf],
-  );
-  const canceledFormer = await safeQuery(
-    pool,
-    `select to_char(f.canceled_on, 'YYYY-MM') as month, count(*)::int as n
-       from imported_former_members f
-      where f.canceled_on is not null
-        and ($1::text[] is null or f.location_id = any ($1::text[]))
-        and f.canceled_on >= $2::date and f.canceled_on < $3::date
-        and f.canceled_on <= $4::date
-        and not exists (
-          select 1
-            from members m
-            join membership_members mm on mm.member_id = m.id
-            join memberships ms on ms.id = mm.membership_id
-           where ms.gymdesk_member_id = f.gymdesk_member_id
-             and m.location_id = f.location_id
-             and m.canceled_on is not null
-        )
+    `select to_char(on_day, 'YYYY-MM') as month, count(*)::int as n
+       from ${leftSql('$4::date')} gone
+      where ($1::text[] is null or location_id = any ($1::text[]))
+        and on_day >= $2::date and on_day < $3::date and on_day <= $4::date
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
@@ -401,8 +380,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const enrolledMap = new Map<string, number>();
   addMaps(enrolledMap, enrolledByMonth);
   const canceledMap = new Map<string, number>();
-  addMaps(canceledMap, canceledMembers);
-  addMaps(canceledMap, canceledFormer);
+  addMaps(canceledMap, canceled);
   const trialsMap = new Map<string, number>();
   addMaps(trialsMap, trialsLive);
   addMaps(trialsMap, trialsImported);
