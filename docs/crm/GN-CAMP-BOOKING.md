@@ -180,6 +180,10 @@ The side has to be on, and the login has to have the location, as for every path
 - `movesAsked`: `{ itemId, spotId, sessionId, version, child, buyerName, buyerPhone, from, to: { sessionId, when, words } | null, note, at }`.
 - `refundsOwed`: `{ spotId, child, date, buyerName, paymentRef, refundCents, canRefund, refundNote }`. The Refund button opens the ordinary window at `POST /v1/billing/payments/:paymentRef/refund` with `amountCents`. The money comes off that child's own line.
 
+**Who is the same child.** A payment goes on the child the desk chose, on the After School student, or on a Go Ninja child with this name and this email or phone. Otherwise the child is new. Answers are only added: a family never takes away an allergy or a "may NOT pick up" name that somebody else wrote. A pickup person who comes with a booking for a child who was here already says "added online", so staff can ask.
+
+**The page before booking opens.** `ui/camps-desk.js` does not know `paid.how` `"card"` yet and would write "Not paid yet" beside the amount and the note "Paid by card in the CRM". Its next version has to be live before the first switch is turned on.
+
 **Added to what is there now.** A session has `bookOpen`, `checking` (spots kept by payments being checked, already in `taken`), `priceCents`, `ownPriceCents`, `ownAfterSchoolCents`, and `listCents`. In a roster row `paid.how` can be `"card"`, and then `row.payment` is
 `{ orderId, itemId, invoiceNumber, paymentRef, paidOn, methodLabel, cents, wentBackCents, priceWords, reason, buyerName, buyerPhone, buyerEmail, familyLink, refund: { daysAhead, cents, all, words }, difference: { cents, words } | null, asked: {...} | null }`.
 A card payment cannot be changed by hand (`paid_by_card`). A row in `off` has `refund: { dueCents, wentBackCents, paymentRef }` when it was paid by card.
