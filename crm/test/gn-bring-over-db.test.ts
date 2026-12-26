@@ -267,7 +267,7 @@ test('GymDesk has a new first name under one number: both entries stay, it is co
   await save(plan(file(book(JAN18, '01/18/2027', 'A1', 'Avrey Sample'), book(JAN18, '01/18/2027', 'B1', 'Blake Test')), null));
   const [old] = await rows(`select id from gn_kids where first_name = 'Avrey'`);
   await pool.query(`update gn_kids set allergies = 'Peanuts', staff_changed_at = now() where id = $1`, [old.id]);
-  const line = 'children with a new first name under an old GymDesk number, the page asks staff';
+  const line = 'children with a new name under an old GymDesk number, the page asks staff';
   const newer = plan(file(book(JAN18, '01/18/2027', 'A1', 'Avery Sample'), book(JAN18, '01/18/2027', 'B1', 'Blake Test'), book(JAN29, '01/29/2027', 'B1', 'Casey Test')), null);
   const done = await save(newer);
   // Casey is a second child under Blake's number. Blake is still in the file, so nobody is asked.
@@ -314,7 +314,7 @@ test('two children with one number and one first name stay two: Mary Ann and Mar
   await clearGn();
   await save(plan(file(book(JAN18, '01/18/2027', 'F1', 'Mary Ann Sample'))));
   const done = await save(plan(file(book(JAN18, '01/18/2027', 'F1', 'Mary Beth Sample'))));
-  assert.deepEqual([done.counts['children added'], done.counts['children with a new first name under an old GymDesk number, the page asks staff']], [1, 1]);
+  assert.deepEqual([done.counts['children added'], done.counts['children with a new name under an old GymDesk number, the page asks staff']], [1, 1]);
 });
 
 test('Mary Ann and Mary Beth are not both linked to the student Mary', async () => {
@@ -328,4 +328,63 @@ test('a student who left is counted too, because the page warns about that aller
   await pool.query(`update members set status = 'cancelled' where id = $1`, [memberId]);
   const done = await save(plan(file(ROWS[1])));
   assert.equal(done.counts['children with the name of another child or student, the page asks staff'], 1);
+});
+
+const NEW_NAME = 'children with a new name under an old GymDesk number, the page asks staff', JOINED = 'children who were here twice, joined';
+const kidNames = async () => (await rows(`select btrim(concat_ws(' ', first_name, last_name)) as n from gn_kids where joined_to is null order by 1`)).map(row => row.n);
+
+test('a child with two GymDesk numbers stays one child when the first booking is over and the list is loaded again', async () => {
+  const list = file(book(JAN18, '01/18/2027', 'F1', 'Avery Sample', 'one@example.test'), book(JAN29, '01/29/2027', 'F2', 'Avery Sample', 'one@example.test'));
+  await save(plan(list));
+  assert.deepEqual(await kidNames(), ['Avery Sample']);
+  const later = await save(planBringOver({ locationId: 'goninjaW', csv: list, payments: PAYMENTS, asOf: '2027-01-20' }));
+  assert.deepEqual([await kidNames(), later.counts['children added'], later.counts['places already here'], later.counts['places not in this list, to check'], later.counts['NOW: 2027-01-29 No School Day Camp']], [['Avery Sample'], 0, 1, 0, 1]);
+  // Also when the second number is only seen in a later file.
+  await clearGn();
+  await save(plan(file(book(JAN18, '01/18/2027', 'F1', 'Avery Sample', 'one@example.test'))));
+  await save(plan(list));
+  const was = await everything();
+  await save(plan(list));
+  assert.equal(await everything(), was);
+  await save(plan(file(book(JAN29, '01/29/2027', 'F2', 'Avery Sample', ''))));
+  assert.deepEqual(await kidNames(), ['Avery Sample']);
+});
+
+test('a new last name that could be either of two children joins nobody, and the page asks about both', async () => {
+  for (const [a, b, now] of [['Mary Ann Sample', 'Mary Beth Sample', 'Mary Ann Fern'], ['Avery Sample', 'Avery Fern', 'Avery Stone']]) {
+    await clearGn();
+    await save(plan(file(book(JAN18, '01/18/2027', 'F1', a), book(JAN18, '01/18/2027', 'F1', b))));
+    await pool.query(`update gn_kids set allergies = 'Peanuts', staff_changed_at = now() where btrim(concat_ws(' ', first_name, last_name)) = $1`, [b]);
+    const newer = plan(file(book(JAN18, '01/18/2027', 'F1', now))), done = await save(newer);
+    assert.deepEqual([await kidNames(), done.counts[JOINED], done.counts['children added'], done.counts[NEW_NAME], done.counts['NOW: 2027-01-18 No School Day Camp']], [[a, b, now].sort(), 0, 1, 1, 3], now);
+    const { kids } = (await ask(front, 'GET', `sessions/${await sessionOn('2027-01-18')}`, {}, NOW)).body;
+    const [mine] = kids.filter((row: any) => `${row.kid.first} ${row.kid.last}` === now);
+    assert.deepEqual([mine.kid.allergies, mine.kid.twins.map((twin: any) => [`${twin.first} ${twin.last}`, twin.renamed]).sort()], [[], [[a, true], [b, true]].sort()]);
+    const was = await everything();
+    await save(newer);
+    assert.equal(await everything(), was);
+  }
+  // Only one of the two lines fits: a middle name was left out.
+  await clearGn();
+  await save(plan(file(book(JAN18, '01/18/2027', 'F1', 'Avery Rose Sample'), book(JAN18, '01/18/2027', 'F1', 'Avery Fern'))));
+  assert.equal((await save(plan(file(book(JAN18, '01/18/2027', 'F1', 'Avery Sample'))))).counts['children added'], 0);
+  assert.deepEqual(await kidNames(), ['Avery Fern', 'Avery Sample']);
+});
+
+test('three names under one number: a short name that fits two children stays apart, in any order of the rows', () => {
+  const day = (id: string, name: string, email?: string) => book(JAN18, '01/18/2027', id, name, email);
+  const [mary, ann, beth] = [day('F1', 'Mary Sample'), day('F1', 'Mary Ann Sample'), day('F1', 'Mary Beth Sample')];
+  const orders = (list: string[]): string[][] => (list.length < 2 ? [list] : list.flatMap((one, i) => orders(list.filter((_, at) => at !== i)).map(rest => [one, ...rest])));
+  for (const list of orders([mary, ann, beth])) {
+    const read = plan(file(...list));
+    assert.deepEqual([read.kids.length, read.spots.length, read.problems.filter(row => row.code === 'two_names').length], [3, 3, 2]);
+  }
+  // Without the third one, the short name is that child.
+  for (const list of orders([mary, ann])) assert.equal(plan(file(...list)).kids.length, 1);
+  // No email, and two children with that name: not guessed, in any order. With one of them it is that child.
+  const [a, b, none] = [day('G1', 'Avery Sample', 'one@example.test'), day('G2', 'Avery Sample', 'two@example.test'), day('G3', 'Avery Sample', '')];
+  for (const list of orders([a, b, none])) assert.deepEqual([plan(file(...list)).kids.length, plan(file(...list)).problems.filter(row => row.code === 'same_name').length], [3, 2]);
+  for (const list of orders([a, none, day('G4', 'Avery Sample', '')])) assert.equal(plan(file(...list)).kids.length, 1);
+  // A pass without a number or an email is one child on every week.
+  assert.deepEqual([plan(file(a, b, book(PASS, '06/14/2027', '', 'Avery Sample', ''))).kids.length], [3]);
 });

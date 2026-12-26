@@ -173,22 +173,34 @@ const phoneOf = (text: string): string => {
  * One child is one GymDesk number and one name. GymDesk also has some children twice, under After
  * School and under the camp, and then an allergy typed on one would be missing on the other. The
  * same name with the same email, or with no email on one of them, is one child. A brother and a
- * sister booked under one number are two children.
+ * sister booked under one number are two children, and so are Mary Ann and Mary Beth.
  */
 function joinPeople(bookings: Booking[], locationId: string, problem: (date: string, code: string, text: string) => void): Map<Person, BroughtKid> {
-  const groups: Person[][] = [];
-  const sameId = (a: Person, b: Person) => a.ids.some(id => b.ids.includes(id));
-  for (const { person } of bookings) {
-    const near = groups.filter(group => group.some(other => maybeOneName(person.name, other.name) && (sameId(person, other) || (sameName(person.name, other.name) && (!person.email || !other.email || person.email === other.email)))));
-    // A child without an email who could be either of two is not guessed.
-    const sure = near.find(group => group.some(other => sameId(person, other))) || (near.length === 1 ? near[0] : null);
-    if (sure) sure.push(person); else groups.push([person]);
-  }
+  const sameId = (a: Person[], b: Person[]) => a.some(one => one.ids.some(id => b.some(other => other.ids.includes(id))));
+  const groups: Person[][] = [...new Set(bookings.map(booking => booking.person))].map(person => [person]);
+  const joinWhere = (fits: (a: Person[], b: Person[]) => boolean) => {
+    for (let i = 0; i < groups.length; i += 1) for (let j = i + 1; j < groups.length;) {
+      if (fits(groups[i], groups[j])) { groups[i].push(...groups.splice(j, 1)[0]); j = i + 1; } else j += 1;
+    }
+  };
+  // Every step looks at all the rows, so their order in the file changes nothing.
+  // One name with one number, or with one email.
+  const isNamed = (a: Person[], b: Person[]) => sameName(a[0].name, b[0].name), emails = (group: Person[]) => group.map(person => person.email).filter(Boolean);
+  joinWhere((a, b) => isNamed(a, b) && (sameId(a, b) || emails(a).some(email => emails(b).includes(email))));
+  // One name without an email. When it could be either of two children it is not guessed.
+  const unsure = new Set(groups.filter(group => groups.filter(other => isNamed(group, other) && emails(other).length).length > 1));
+  joinWhere((a, b) => !unsure.has(a) && !unsure.has(b) && isNamed(a, b));
+  // One number, and a middle name on only one of them. Mary fits Mary Ann and Mary Beth, so then all of them stay apart.
+  const near = (a: Person[], b: Person[]) => sameId(a, b) && maybeOneName(a[0].name, b[0].name);
+  const around = new Map(groups.map(group => [group, groups.filter(other => other === group || near(group, other))]));
+  const alike = (a: Person[], b: Person[]) => around.get(a)!.length === around.get(b)!.length && around.get(a)!.every(group => around.get(b)!.includes(group));
+  const one = new Map(groups.map(group => [group, around.get(group)!.every(other => alike(group, other)) ? around.get(group)![0] : group]));
+  joinWhere((a, b) => one.get(a) === one.get(b));
   const firstDay = (group: Person[]) => bookings.find(booking => group.includes(booking.person))!.first;
   groups.forEach((group, i) => {
     const earlier = groups.slice(0, i);
-    if (earlier.some(other => sameName(other[0].name, group[0].name))) problem(firstDay(group), 'same_name', 'Two children have the same name and different emails. They were kept apart. Look whether it is one child.');
-    if (group.some(person => earlier.some(other => other.some(one => sameId(person, one))))) problem(firstDay(group), 'two_names', 'One GymDesk number has two names. They were kept apart as two children. Look whether that is right.');
+    if (earlier.some(other => other.some(a => group.some(b => sameName(a.name, b.name))))) problem(firstDay(group), 'same_name', 'Two children have the same name and different emails. They were kept apart. Look whether it is one child.');
+    if (earlier.some(other => sameId(group, other))) problem(firstDay(group), 'two_names', 'One GymDesk number has more than one name. They were kept apart as different children. Look whether that is right.');
   });
   const out = new Map<Person, BroughtKid>();
   for (const group of groups) {
@@ -252,7 +264,7 @@ export function bringOverSql(plan: BringOver, code: string | null = null): strin
 begin;
 set local lock_timeout = '10s';
 create temp table bring_over_counts (at integer generated always as identity, what text primary key, n integer not null default 0) on commit drop;
-insert into bring_over_counts (what) values ('dates added'), ('dates already here'), ('children added'), ('children updated'), ('children already here'), ('children linked to a student'), ('children who were here twice, joined'), ('children with the name of another child or student, the page asks staff'), ('children with a new first name under an old GymDesk number, the page asks staff'),
+insert into bring_over_counts (what) values ('dates added'), ('dates already here'), ('children added'), ('children updated'), ('children already here'), ('children linked to a student'), ('children who were here twice, joined'), ('children with the name of another child or student, the page asks staff'), ('children with a new name under an old GymDesk number, the page asks staff'),
   ('places added'), ('places updated'), ('places already here'), ('places staff changed or took off, left alone'), ('places on a canceled date, left out'), ('places not in this list, to check');
 create temp table bring_over_code (code text) on commit drop;
 do $bring$
@@ -262,7 +274,7 @@ declare
   loc constant text := d->>'locationId';
   expected constant text := ${code === null ? 'null' : `'${code}'`};
   p jsonb; k gn_kids%rowtype; s gn_sessions%rowtype; o gn_spots%rowtype;
-  sid uuid; kid uuid; student uuid; hits integer; seen uuid[] := '{}'; refs text[]; changes integer; made text; lines uuid[]; line uuid; kid_of jsonb := '{}'; whole text;
+  sid uuid; kid uuid; student uuid; renamed uuid; hits integer; seen uuid[] := '{}'; refs text[]; more text[]; changes integer; made text; lines uuid[]; line uuid; kid_of jsonb := '{}'; whole text;
 begin
   perform 1 from locations where id = loc;
   if not found then raise exception 'STOP: there is no location %.', loc; end if;
@@ -299,17 +311,24 @@ begin
     -- Mary Ann and Mary Beth under one number are not both the student Mary: then nobody is linked, and the page asks.
     if hits <> 1 or exists (select 1 from members m, jsonb_array_elements(d->'kids') e where m.id = student and e->>'ref' <> p->>'ref' and replace(gn_name(concat_ws(' ', m.first_name, m.last_name)), ' ', '') <> whole
         and gn_one_name(concat_ws(' ', m.first_name, m.last_name), concat_ws(' ', e->>'first', e->>'last')) and exists (select 1 from jsonb_array_elements_text(e->'numbers') n where p->'numbers' ? n)) then student := null; end if;
+    -- The same number and first name: GymDesk has a new last name for this child. Only for a child without a line of its own,
+    -- only a line that no other child in this file can be, and only when one line fits: Mary Ann and Mary Beth are two children,
+    -- and nobody can tell from here which of them has the new name. Then the page asks.
+    renamed := null;
+    if not exists (select 1 from gn_kids z where z.gymdesk_refs && refs)
+      and (select count(*) from jsonb_array_elements(d->'kids') e where gn_name(e->>'first') = gn_name(p->>'first') and exists (select 1 from jsonb_array_elements_text(e->'numbers') n where p->'numbers' ? n)) = 1 then
+      select case when count(*) filter (where one) = 1 then min(id) filter (where one) when count(*) = 1 then min(id) end::uuid into renamed from (
+        select coalesce(y.joined_to, y.id)::text as id, bool_or(gn_one_name(concat_ws(' ', y.first_name, y.last_name), concat_ws(' ', p->>'first', p->>'last'))) as one from gn_kids y
+          where exists (select 1 from unnest(y.gymdesk_refs) r where r like '%:%' and p->'numbers' ? split_part(r, ':', 1)) and gn_name(y.first_name) = gn_name(p->>'first')
+            and not exists (select 1 from jsonb_array_elements(d->'kids') e where e->'refs' ?| y.gymdesk_refs and e->>'ref' <> p->>'ref')
+            and (gn_one_name(concat_ws(' ', y.first_name, y.last_name), concat_ws(' ', p->>'first', p->>'last'))
+              or split_part(reverse(gn_name(y.last_name)), ' ', 1) <> split_part(reverse(gn_name(p->>'last')), ' ', 1))
+          group by 1) q;
+    end if;
     -- Every line this child already has: from an earlier list, as the student, and typed by hand with the same name and the same email or phone.
     lines := array(select x.id from gn_kids x where x.joined_to is null and (
-        x.id in (select coalesce(y.joined_to, y.id) from gn_kids y where y.gymdesk_ref = any (refs)
-          -- The same number and first name: GymDesk has a new last name for this child. Only for a child without a line of
-          -- its own, and only a line that no other child in this file can be: Mary Ann and Mary Beth are two children.
-          or (y.gymdesk_ref like '%:%' and split_part(y.gymdesk_ref, ':', 1) in (select jsonb_array_elements_text(p->'numbers')) and gn_name(y.first_name) = gn_name(p->>'first')
-            and not exists (select 1 from gn_kids z where z.gymdesk_ref = any (refs))
-            and not exists (select 1 from jsonb_array_elements(d->'kids') e where e->'refs' ? y.gymdesk_ref and e->>'ref' <> p->>'ref')
-            and (select count(*) from jsonb_array_elements(d->'kids') e where gn_name(e->>'first') = gn_name(p->>'first') and exists (select 1 from jsonb_array_elements_text(e->'numbers') n where p->'numbers' ? n)) = 1
-            and (gn_one_name(concat_ws(' ', y.first_name, y.last_name), concat_ws(' ', p->>'first', p->>'last'))
-              or split_part(reverse(gn_name(y.last_name)), ' ', 1) <> split_part(reverse(gn_name(p->>'last')), ' ', 1))))
+        x.id in (select coalesce(y.joined_to, y.id) from gn_kids y where y.gymdesk_refs && refs)
+        or x.id = renamed
         or x.member_id = student
         or (x.gymdesk_ref is null and x.location_id = loc and replace(gn_name(concat_ws(' ', x.first_name, x.last_name)), ' ', '') = whole
           and ((p->>'email' <> '' and lower(btrim(x.parent_email)) = p->>'email') or (length(regexp_replace(p->>'phone', '[^0-9]', '', 'g')) = 10 and regexp_replace(x.parent_phone, '[^0-9]', '', 'g') = regexp_replace(p->>'phone', '[^0-9]', '', 'g')))))
@@ -331,7 +350,10 @@ begin
         update gn_kids set member_id = student, updated_at = clock_timestamp() where id = k.id;
         update bring_over_counts set n = n + 1 where what = 'children linked to a student';
       end if;
-      if k.gymdesk_ref is null and not exists (select 1 from gn_kids where gymdesk_ref = p->>'ref') then update gn_kids set gymdesk_ref = p->>'ref' where id = k.id; end if;
+      if k.gymdesk_ref is null and not exists (select 1 from gn_kids where gymdesk_ref = p->>'ref' or p->>'ref' = any (gymdesk_refs)) then update gn_kids set gymdesk_ref = p->>'ref' where id = k.id; end if;
+      -- Another number of this child is kept too: the next list may have only that one. A new name under an old number is not.
+      select coalesce(array_agg(r order by r), '{}') into more from unnest(refs) r where not exists (select 1 from gn_kids z where r = any (z.gymdesk_refs)) and split_part(r, ':', 1) not in (select split_part(own, ':', 1) from unnest(k.gymdesk_refs) own);
+      if cardinality(more) > 0 then update gn_kids set gymdesk_refs = gymdesk_refs || more where id = k.id; end if;
       if k.source = 'gymdesk' and k.staff_changed_at is null then
         update gn_kids set first_name = p->>'first', last_name = p->>'last', parent_email = nullif(p->>'email', ''), parent_phone = nullif(p->>'phone', ''), updated_at = clock_timestamp()
           where id = k.id and (first_name, last_name, coalesce(parent_email, ''), coalesce(parent_phone, '')) is distinct from (p->>'first', p->>'last', p->>'email', p->>'phone');
@@ -339,26 +361,26 @@ begin
       end if;
       update bring_over_counts set n = n + 1 where what = case when changes > 0 then 'children updated' else 'children already here' end;
     else
-      insert into gn_kids (location_id, member_id, first_name, last_name, parent_email, parent_phone, source, gymdesk_ref, created_by, updated_by)
-        values (loc, student, p->>'first', p->>'last', nullif(p->>'email', ''), nullif(p->>'phone', ''), 'gymdesk', p->>'ref', tool, tool) returning * into k;
+      insert into gn_kids (location_id, member_id, first_name, last_name, parent_email, parent_phone, source, gymdesk_ref, gymdesk_refs, created_by, updated_by)
+        values (loc, student, p->>'first', p->>'last', nullif(p->>'email', ''), nullif(p->>'phone', ''), 'gymdesk', p->>'ref', refs, tool, tool) returning * into k;
       update bring_over_counts set n = n + 1 where what = 'children added';
       if student is not null then update bring_over_counts set n = n + 1 where what = 'children linked to a student'; end if;
     end if;
     kid_of := kid_of || jsonb_build_object(p->>'ref', k.id);
   end loop;
 
-  -- The same number with another first name, and the old name is not in this list any more. It may be a corrected
+  -- The same number with another name, and the old name is not in this list any more. It may be a corrected
   -- name or a brother or sister, so nothing is guessed: the page shows both lines and asks.
   update gn_kids x set may_be = x.may_be || q.old, updated_at = clock_timestamp() from (
       select z.id, array_agg(distinct coalesce(y.joined_to, y.id)) as old
         from jsonb_array_elements(d->'kids') v join gn_kids z on z.id = (kid_of->>(v->>'ref'))::uuid
-        join gn_kids y on y.gymdesk_ref like '%:%' and split_part(y.gymdesk_ref, ':', 1) in (select jsonb_array_elements_text(v->'numbers'))
+        join gn_kids y on exists (select 1 from unnest(y.gymdesk_refs) r where r like '%:%' and v->'numbers' ? split_part(r, ':', 1))
         join gn_kids was on was.id = coalesce(y.joined_to, y.id)
-       where not exists (select 1 from jsonb_each_text(kid_of) e where e.value::uuid = was.id) and not exists (select 1 from jsonb_array_elements(d->'kids') e where e->'refs' ? y.gymdesk_ref)
+       where not exists (select 1 from jsonb_each_text(kid_of) e where e.value::uuid = was.id) and not exists (select 1 from jsonb_array_elements(d->'kids') e where e->'refs' ?| y.gymdesk_refs)
          and not (z.may_be @> array[was.id]) and not (was.may_be @> array[z.id]) and not (z.not_same && array[was.id, was.member_id]) and not (was.not_same && array[z.id, z.member_id]) and not (z.member_id is not null and was.member_id is not null)
        group by z.id) q where x.id = q.id and x.joined_to is null;
   get diagnostics changes = row_count;
-  update bring_over_counts set n = changes where what = 'children with a new first name under an old GymDesk number, the page asks staff';
+  update bring_over_counts set n = changes where what = 'children with a new name under an old GymDesk number, the page asks staff';
 
   -- Counted, not guessed: the lists show both lines and ask whether it is one child. The same rule as findTwins in src/gn-kids.ts.
   update bring_over_counts set n = (
@@ -405,7 +427,7 @@ begin
     update bring_over_counts set n = n + changes where what = 'places not in this list, to check';
   end if;
 
-  select coalesce(sum(n), 0) into changes from bring_over_counts where what ~ '(added|updated|linked to a student|joined|to check|new first name under an old GymDesk number, the page asks staff)$';
+  select coalesce(sum(n), 0) into changes from bring_over_counts where what ~ '(added|updated|linked to a student|joined|to check|new name under an old GymDesk number, the page asks staff)$';
   insert into bring_over_counts (what, n)
     select 'NOW: ' || min(y.on_day)::text || ' ' || x.name || case when x.status = 'on' then '' else ' (canceled)' end || case when count(*) over (partition by min(y.on_day), x.name, x.status) > 1 then ' ' || left(x.id::text, 8) else '' end,
            (select count(*) from gn_spots q where q.session_id = x.id and q.status = 'on')
