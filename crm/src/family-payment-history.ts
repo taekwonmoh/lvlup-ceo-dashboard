@@ -76,8 +76,11 @@ function itemsOf(row: Row, what: string): BillingHistoryItem[] {
   }];
 }
 
-/** Families where two parents each pay a part. Read only when that table is here. */
-async function sharedBills(db: Queryable, familyIds: string[]): Promise<string[]> {
+/**
+ * Families where two parents each pay a part. Neither may see the other's money, so what cannot be
+ * put to one of them is left out. Read only when that table is here.
+ */
+export async function sharedBills(db: Queryable, familyIds: string[]): Promise<string[]> {
   const known = (await db.query(`/* old-payments */ select to_regclass('payment_splits') is not null as known`)).rows[0];
   if (known?.known !== true) return [];
   return (await db.query(`select distinct family_id::text as id from payment_splits where family_id = any($1::uuid[])`, [familyIds])).rows.map((row: Row) => String(row.id));

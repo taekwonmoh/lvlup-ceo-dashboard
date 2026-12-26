@@ -34,6 +34,7 @@ import { savedMethodLabel } from './pos-method.ts';
 import { assertUuid, isUuid, type SqlPool } from './query.ts';
 import { SCHOOL_LIST } from './school-scope.ts';
 import { fillMissingCardDetails, loadAcceptPublicConfig, onFileNote, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
+import { unknownPayment, upcomingPayments } from './upcoming-family-payments.ts';
 
 export function isMemberPaymentMethodsPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'me' || parts[2] !== 'payment-methods') return false;
@@ -120,13 +121,27 @@ export async function assertFamilyRate(pool: SqlPool, familyId: string, action: 
   if (used > limit) throw new CrmError(429, 'rate_limited', 'Too many tries. Please wait an hour, or call the front desk.');
 }
 
+/** "Sample", or "Sample and Example" for a parent of two families. */
+async function familyNames(pool: SqlPool, places: Place[]): Promise<string> {
+  const rows = (await pool.query(
+    `select distinct coalesce((select g.last_name from guardian_families gf join guardians g on g.id = gf.guardian_id
+                                where gf.family_id = f.id and btrim(coalesce(g.last_name, '')) <> '' order by case gf.role when 'payer' then 0 else 1 end, g.created_at, g.id limit 1),
+                              f.display_name, '') as name
+       from families f where f.id = any($1::uuid[]) order by 1`,
+    [[...new Set(places.map(place => place.familyId))]],
+  )).rows;
+  return [...new Set(rows.map(row => String(row.name).trim()).filter(Boolean))].join(' and ');
+}
+
 async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, places: Place[], canEdit: boolean) {
   // Schools move over from GymDesk one at a time.
   const drafting = await schoolsCharging(pool, env, new Date());
   const draftsHere = places.length > 0 && places.every(place => drafting(place.schoolId));
   const methods = [];
+  const here: Array<{ familyId: string; schoolId: string; methods: FamilyMethod[] }> = [];
   for (const place of places) {
     const list = await familyMethods(pool, place.familyId, place.schoolId);
+    here.push({ familyId: place.familyId, schoolId: place.schoolId, methods: list });
     const next = list.length && drafting(place.schoolId) ? await nextDraft(pool, place.familyId, place.schoolId) : null;
     // Several marks together mean nobody has chosen, so none of them is shown as the default.
     const decided = list.filter(m => m.isDefault).length === 1;
@@ -151,9 +166,21 @@ async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, places: Place[], 
       });
     }
   }
+  // A card may just have been saved. Whatever goes wrong here, that answer still has to reach the family.
+  const { through, lines, problems } = await upcomingPayments(pool, env, { places: here }).catch((err: unknown) => {
+    console.error(JSON.stringify({ event: 'upcoming_payments_failed', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+    return { through: '', lines: here.map(place => unknownPayment(place)), problems: [] };
+  });
   return {
     methods,
     schools: places.map(place => ({ id: place.schoolId, name: schoolName(place.schoolId), familyId: place.familyId, students: place.students })),
+    /** What is due in the next weeks, for every student. Empty means that nothing is scheduled for certain. */
+    upcoming: { through, lines },
+    /** '' when every card is fine. The list says which card, at which school. */
+    cardProblem: problems[0]?.kind ?? '',
+    cardProblems: problems,
+    /** For the top of a printed list of payments. */
+    familyName: await familyNames(pool, places),
     canEdit,
     tuitionDraftedHere: draftsHere,
     notice: draftsHere ? null
@@ -259,6 +286,9 @@ export async function handleMemberPaymentMethods(input: {
       body: {
         method: now,
         methods: after.methods,
+        upcoming: after.upcoming,
+        cardProblem: after.cardProblem,
+        cardProblems: after.cardProblems,
         replaced,
         message: saved.stillExpired && now && !now.editable
           ? 'That card was already saved, and it still has its old date, so it cannot be charged. Please call the front desk to change the date.'
