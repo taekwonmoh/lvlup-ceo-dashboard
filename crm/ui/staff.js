@@ -645,7 +645,7 @@
 
   function classicDashLink() {
     if (Date.now() >= Date.parse('2027-02-01T06:00:00.000Z')) return '';
-    return '<a class="classic-dash" href="/?classic=1#home">Classic dashboard</a>';
+    return '<a class="classic-dash" href="/classic.html#home">Classic dashboard</a>';
   }
 
   /** The live settings desk, or null in the preview studio. */

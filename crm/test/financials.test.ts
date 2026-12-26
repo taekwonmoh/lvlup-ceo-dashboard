@@ -12,7 +12,7 @@ import {
 } from '../src/financials.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const htmlPath = join(root, '..', 'index.html');
+const htmlPath = join(root, '..', 'classic.html');
 
 test('monthly equivalent normalizes 4-week, monthly, and prepaid plans', () => {
   assert.equal(monthlyEquivalentCents(22400, 'every_4_weeks'), 24267);

@@ -11,11 +11,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const html = fs.readFileSync(path.join(root, 'classic.html'), 'utf8');
 const start = html.indexOf('<script>\n/*  -  -  Core Values');
 const end = html.lastIndexOf('</script>');
 if (start < 0 || end < start) {
-  console.error('Could not find the dashboard script in index.html');
+  console.error('Could not find the dashboard script in classic.html');
   process.exit(1);
 }
 const source = html.slice(start + '<script>\n'.length, end);
@@ -109,7 +109,7 @@ const sandbox = {
     body: { appendChild() {} },
   },
   navigator: { userAgent: 'schedule-roster-test' },
-  location: { hash: '', hostname: '', search: '', origin: 'http://localhost', pathname: '/index.html' },
+  location: { hash: '', hostname: '', search: '', origin: 'http://localhost', pathname: '/classic.html' },
   localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
   sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
   firebase: {
@@ -132,7 +132,7 @@ sandbox.self = sandbox;
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
 try {
-  vm.runInContext(source, sandbox, { filename: 'index.html' });
+  vm.runInContext(source, sandbox, { filename: 'classic.html' });
 } catch (e) {
   console.error('Dashboard script failed to load:\n' + (e && e.stack || e));
   process.exit(1);

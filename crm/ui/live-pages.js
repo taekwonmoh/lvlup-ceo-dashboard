@@ -11,6 +11,7 @@
   };
   // Staff clock in on the dashboard kiosk. Payroll reads those hours.
   var CLOCK_URL = '/#clock';
+  // /#clock stays the public kiosk address. The front door opens /classic.html#clock.
 
   function live() { return root.CRM_LIVE_DESK === true; }
   function ready(kind, id) { return !live() || READY[kind].indexOf(id) >= 0; }

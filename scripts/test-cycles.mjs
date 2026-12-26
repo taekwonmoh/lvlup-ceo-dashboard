@@ -10,11 +10,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const html = fs.readFileSync(path.join(root, 'classic.html'), 'utf8');
 const start = html.indexOf('<script>\n/*  -  -  Core Values');
 const end = html.lastIndexOf('</script>');
 if (start < 0 || end < start) {
-  console.error('Could not find the dashboard script in index.html');
+  console.error('Could not find the dashboard script in classic.html');
   process.exit(1);
 }
 const source = html.slice(start + '<script>\n'.length, end);
@@ -131,7 +131,7 @@ sandbox.window = sandbox;
 sandbox.self = sandbox;
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
-vm.runInContext(source, sandbox, { filename: 'index.html' });
+vm.runInContext(source, sandbox, { filename: 'classic.html' });
 const grab = name => vm.runInContext(name, sandbox);
 const state = grab('state');
 let failed = 0;

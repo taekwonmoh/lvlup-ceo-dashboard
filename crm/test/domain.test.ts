@@ -207,7 +207,7 @@ test('Authorize.net stays on sandbox and never charges', () => {
 });
 
 test('the dashboard CRM tab stays behind crmPreview=1', async () => {
-  const html = await readFile(join(root, '..', 'index.html'), 'utf8');
+  const html = await readFile(join(root, '..', 'classic.html'), 'utf8');
   assert.match(html, /show: crmPreviewOn\(\)/);
   assert.match(html, /s === 'crm'\) return crmPreviewOn\(\)/);
   assert.match(html, /if \(crmPreviewOn\(\) && dashLocalHost\(\)\)/);

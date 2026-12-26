@@ -25,7 +25,7 @@ test('what left the phone’s top is in the menu', async () => {
   const sheet = page.html().slice(page.html().indexOf('more-sheet'));
   assert.match(sheet, /data-act="compose-open">New message/);
   assert.match(sheet, /data-view="settings">Settings/);
-  if (Date.now() < Date.parse('2027-02-01T06:00:00.000Z')) assert.match(sheet, /class="big" href="\/\?classic=1#home"/);
+  if (Date.now() < Date.parse('2027-02-01T06:00:00.000Z')) assert.match(sheet, /class="big" href="\/classic.html#home"/);
   await page.click('people-view', { 'data-view': 'settings' });
   assert.doesNotMatch(page.html(), /more-sheet/, 'the menu closes');
 });

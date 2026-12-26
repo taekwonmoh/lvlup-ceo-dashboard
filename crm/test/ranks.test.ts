@@ -305,7 +305,7 @@ test('home summary rolls up LVLUP, Go Ninja, and all schools', () => {
 });
 
 test('the preview opens on Home and can jump from a rank to curriculum', async () => {
-  const html = await readFile(join(root, '..', 'index.html'), 'utf8');
+  const html = await readFile(join(root, '..', 'classic.html'), 'utf8');
   assert.match(html, /state\.crmTab = tabMatch \? tabMatch\[1\] : 'home'/);
   assert.match(html, /function crmOpenCurriculum/);
   assert.match(html, /Mini Tigers/);
