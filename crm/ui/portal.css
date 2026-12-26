@@ -740,6 +740,7 @@ th, td { text-align: left; padding: 10px 6px; border-bottom: 1px solid var(--lin
 }
 .kpi span { display: block; color: var(--muted); font-size: 12px; font-weight: 700; }
 .kpi strong { font-size: 28px; font-weight: 750; }
+.kpi .kpi-also { margin-top: 2px; font-variant-numeric: tabular-nums; }
 .roster-row { display: flex; align-items: center; gap: 10px; }
 
 @media (min-width: 980px) {
@@ -2885,6 +2886,8 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
   color: var(--ink);
 }
 .vital-aside { color: var(--muted); font-size: 13px; font-weight: 750; }
+.vital-also { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; font-weight: 650; }
+.vital-also b { color: var(--ink); font-weight: 750; font-variant-numeric: tabular-nums; }
 .vital-delta {
   display: inline-flex;
   align-items: center;
@@ -2986,6 +2989,15 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
   font-variant-numeric: tabular-nums;
   font-size: 14px;
 }
+.vital-parts { max-width: 440px; margin: 8px 0 0; font-size: 14px; }
+.vital-parts div { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; }
+.vital-parts dt { color: var(--muted); font-weight: 650; }
+.vital-parts dd { margin: 0; font-weight: 750; font-variant-numeric: tabular-nums; }
+.vital-parts .sum { border-top: 1px solid var(--line); margin-top: 3px; padding-top: 8px; }
+.vital-parts .sum dt { color: var(--ink); font-weight: 750; }
+.vital-parts .off { padding-top: 0; font-size: 12px; }
+.vital-parts .off dd { color: var(--muted); font-weight: 650; }
+.vital-parts-note { max-width: 440px; margin: 6px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .vital-today-kicker {
   margin: 14px 0 0;
   color: var(--muted);

@@ -37,7 +37,7 @@
     var known = today && (away != null || ctx.radarError);
     return '<section class="needs-you" aria-label="What needs you"><h2>What needs you</h2>' +
       (rows.join('') || (known ? (ctx.radarError || failed === null ? '' : '<p class="quiet">Nothing is waiting.</p>') : ctx.todayError ? '<p class="quiet">This did not load.</p>' : '<p class="quiet">Loading…</p>')) +
-      (failed === null ? '<p class="quiet">Tuition to look at could not be counted. Open Failed payments to check.</p>' : '') +
+      (failed === null ? '<p class="quiet">Tuition to look at could not be counted. Open Payments to fix to check.</p>' : '') +
       (ctx.radarError ? '<p class="quiet">The list of quiet students did not load. Open Retention Radar to try again.</p>' : '') + '</section>';
   }
 

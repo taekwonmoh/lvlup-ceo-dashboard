@@ -25,6 +25,8 @@ export type TuitionLot = {
   dueOn: string | null;
   /** Null: nobody it belongs to is billed at the school that gave it any more, so it works anywhere. */
   locationId: string | null;
+  /** Only when a plan looks ahead: locationId from a later day on, as it will be then. Oldest first. */
+  later?: Array<{ on: string; locationId: string | null }>;
   expiresOn: string | null;
   createdAt: string;
   /** Not used by any bill yet, in cents. Goes down while a plan is made. */
@@ -36,6 +38,8 @@ export type CreditUse = { creditId: string; cents: number };
 /** The part of a bill this file needs. */
 export type CreditBill = {
   scheduleId: string; dueOn: string; familyId: string | null; memberIds: string[]; locationId: string;
+  /** The day it is collected, when that is not dueOn. */
+  billOn?: string;
   /** How far before the chosen date a bill can be and still be that payment, if its date was moved. */
   graceDays: number;
 };
@@ -64,10 +68,39 @@ export async function loadLots(db: Queryable, input: { on: string; families: str
   }));
 }
 
+/**
+ * Looking ahead: a credit stays at the school that gave it only while somebody it belongs to is
+ * billed there. From the day the last one moves away or ends, the bills at any school may use it.
+ * `changes` is keyed by membership, with no school when its bills stop. `ends`: the morning job
+ * ends memberships on their last day. Changes `lots`.
+ */
+export async function planCreditSchools(db: Queryable, lots: TuitionLot[], changes: Map<string, { on: string; locationId: string | null }>, ends: boolean): Promise<void> {
+  if (!lots.length) return;
+  const rows = (await db.query(
+    `select distinct c.id::text as id, c.location_id as given_at, ms.id::text as membership_id, s.location_id,
+            (select min(sc.effective_on)::text from scheduled_cancellations sc where $2 and sc.membership_id = ms.id and sc.status = 'scheduled') as ends_on
+       from tuition_credits c
+       join memberships ms on case when c.member_id is null then ms.family_id = c.family_id
+                                   else exists (select 1 from membership_members mm where mm.membership_id = ms.id and mm.member_id = c.member_id) end
+       join imported_billing_schedules s on s.membership_id = ms.id and s.schedule_status in ('active', 'paused')
+      where c.id::text = any($1::text[]) and c.schedule_id is null`,
+    [lots.map(lot => lot.id), ends],
+  )).rows.map(row => ({ id: String(row.id), givenAt: String(row.given_at), locationId: String(row.location_id), endsOn: row.ends_on == null ? null : String(row.ends_on), change: changes.get(String(row.membership_id)) }));
+  for (const lot of lots) {
+    const mine = rows.filter(row => row.id === lot.id);
+    const days = [...new Set(mine.flatMap(row => [row.change?.on, row.endsOn].filter((day): day is string => !!day)))].sort();
+    if (!days.length) continue;
+    const schoolOn = (row: typeof mine[number], day: string) => (row.endsOn && row.endsOn <= day ? null : row.change && row.change.on <= day ? row.change.locationId : row.locationId);
+    lot.later = days.map(on => ({ on, locationId: mine.some(row => schoolOn(row, on) === row.givenAt) ? mine[0].givenAt : null }));
+  }
+}
+
 /** Is this credit for this bill? A chosen payment that was skipped or closed passes its credit to the next one. */
 export function creditFits(lot: TuitionLot, bill: CreditBill): boolean {
   if (lot.scheduleId) return lot.scheduleId === bill.scheduleId && bill.dueOn >= addDays(lot.dueOn!, -bill.graceDays);
-  if (lot.locationId && lot.locationId !== bill.locationId) return false;
+  const day = bill.billOn || bill.dueOn;
+  const school = (lot.later?.filter(row => row.on <= day).at(-1) || lot).locationId;
+  if (school && school !== bill.locationId) return false;
   return lot.memberId ? bill.memberIds.includes(lot.memberId) : lot.familyId === bill.familyId;
 }
 

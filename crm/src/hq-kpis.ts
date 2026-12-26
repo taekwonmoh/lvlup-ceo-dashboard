@@ -62,9 +62,10 @@
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
-import { collectedRevenue, summaryKind } from './collected-revenue.ts';
+import { addSums, collectedOf, collectedRevenue, NO_MONEY, readSums, summaryKind, type Collected, type MoneySums } from './collected-revenue.ts';
 import { brandForLocation } from './events.ts';
 import { chicagoToday } from './dates.ts';
+import { canSeeRevenue } from './desk-vitals.ts';
 import { CrmError } from './errors.ts';
 import type { SqlPool } from './query.ts';
 
@@ -209,7 +210,10 @@ function asInstant(value: unknown): string | null {
 // Revenue — current month, per brand, bucketed.
 // ---------------------------------------------------------------------------
 
-type RevenueCell = { locationId: string; kind: string; cents: number };
+type RevenueCell = { locationId: string; kind: string } & MoneySums;
+
+/** `collected` is for the brand as a whole: what families paid, with sales tax and card fees. */
+type BrandRevenue = { byCategory: Record<string, number | null>; totalCents: number; collected: Collected };
 
 function emptyBuckets(brand: Brand): Record<string, number | null> {
   const map = MAPPING[brand];
@@ -220,11 +224,12 @@ function emptyBuckets(brand: Brand): Record<string, number | null> {
   return out;
 }
 
-function foldRevenue(rows: RevenueCell[], brands: Brand[]): Record<string, { byCategory: Record<string, number | null>; totalCents: number }> {
+function foldRevenue(rows: RevenueCell[], brands: Brand[]): Record<string, BrandRevenue> {
   const buckets: Record<Brand, Record<string, number | null>> = {
     lvlup: emptyBuckets('lvlup'),
     goninja: emptyBuckets('goninja'),
   };
+  const sums: Record<Brand, MoneySums> = { lvlup: NO_MONEY, goninja: NO_MONEY };
   for (const row of rows) {
     const brand = brandForLocation(row.locationId);
     if (!brands.includes(brand)) continue;
@@ -233,16 +238,12 @@ function foldRevenue(rows: RevenueCell[], brands: Brand[]): Record<string, { byC
     const prior = buckets[brand][bucket];
     // A null bucket has no figure until a payment in that category comes in.
     buckets[brand][bucket] = (prior ?? 0) + row.cents;
+    sums[brand] = addSums(sums[brand], row);
   }
-  const out: Record<string, { byCategory: Record<string, number | null>; totalCents: number }> = {};
+  const out: Record<string, BrandRevenue> = {};
   for (const brand of brands) {
-    const byCategory = buckets[brand];
-    let total = 0;
-    for (const bucket of MAPPING[brand].buckets) {
-      const v = byCategory[bucket];
-      if (typeof v === 'number') total += v;
-    }
-    out[brand] = { byCategory, totalCents: total };
+    // Every row went into one bucket, so this is the buckets added up.
+    out[brand] = { byCategory: buckets[brand], totalCents: sums[brand].cents, collected: collectedOf(sums[brand]) };
   }
   return out;
 }
@@ -263,8 +264,8 @@ async function loadRevenue(pool: SqlPool, scope: string[] | null, asOf: string):
   );
   const collected = await collectedRevenue(pool, scope, start, nextStart);
   return [
-    ...r.rows.map(row => ({ locationId: String(row.location_id ?? ''), kind: String(row.kind), cents: Number(row.cents) || 0 })),
-    ...collected.map(row => ({ locationId: row.locationId, kind: summaryKind(row.category), cents: row.cents })),
+    ...r.rows.map(row => ({ locationId: String(row.location_id ?? ''), kind: String(row.kind), ...readSums(row) })),
+    ...collected.map(({ category, ...row }) => ({ ...row, kind: summaryKind(category) })),
   ].filter(row => isLocationId(row.locationId));
 }
 
@@ -576,7 +577,7 @@ export type HqSummary = {
   scope: string[] | null;
   brands: Brand[];
   revenueMonth: { from: string; through: string };
-  revenue: Record<string, { byCategory: Record<string, number | null>; totalCents: number }>;
+  revenue: Record<string, BrandRevenue>;
   classesToday: ClassSlot[];
   upcomingEvents: UpcomingEvent[];
   /** Students whose birthday coincides with a class day in the look-ahead window. */
@@ -641,7 +642,7 @@ export async function handleHqSummary(ctx: {
     locationScope: locationScope.length ? locationScope : null,
     birthdayWindowDays,
   });
-  if (ctx.actor?.access && ctx.actor.access.revenue !== true) {
+  if (ctx.actor && !canSeeRevenue(ctx.actor)) {
     return {
       status: 200,
       body: { ...body, revenue: {}, revenueHidden: true },

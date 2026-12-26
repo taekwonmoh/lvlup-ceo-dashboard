@@ -53,6 +53,8 @@ test('the page says billing is off, who would be charged by family, and why the 
   assert.match(page.text(), /Automatic billing is off\. Nobody is charged by itself/);
   assert.match(page.text(), /Cancellations come by email\. Enter each one here or the family is still charged\. Older website requests are on the classic dashboard\./);
   assert.match(page.text(), /Would be charged 2 Total \$206\.00/);
+  assert.doesNotMatch(page.html(), /&lt;b&gt;Avery/, 'the families are under Show who');
+  page.click('br-fold', { 'data-id': 'who' });
   assert.match(page.html(), /&lt;b&gt;Avery/);
   assert.doesNotMatch(page.html(), /<b>Avery/);
   assert.match(page.text(), /Family total \$206\.00/);
@@ -312,14 +314,14 @@ test('a student with two plans can be answered once, from the bill', async () =>
 
 test('Failed payments opened by link loads real rows once and repeats what the server said', async () => {
   const page = desk('#failed-payments', {
-    [FAILED]: { payments: [payment(), payment({ id: 'o1', kind: 'old', memberName: 'Indigo Sample', canRetry: false })], expired: [{ familyId: 'f3', memberId: 'm3', memberName: 'Jules Sample', locationId: 'waunakee' }], chargingOn: false, unclearCount: 0, families: 3 },
+    [FAILED]: { payments: [payment(), payment({ id: 'o1', kind: 'old', memberName: 'Indigo Sample', familyId: 'f2', memberId: 'm2', canRetry: false })], expired: [{ familyId: 'f3', memberId: 'm3', memberName: 'Jules Sample', locationId: 'waunakee' }], chargingOn: false, unclearCount: 0, families: 3 },
     ['POST ' + FAILED + '/i1/retry']: { queued: true, billingEnabled: false, message: 'Automatic billing is off at this school, so this will not be tried until it is turned on.' },
   }, DESK);
   await page.settle();
   assert.equal(page.count(FAILED), 1);
   assert.match(page.html(), /&lt;i&gt;Harper/);
   assert.match(page.text(), /Automatic billing is off, so nothing is tried again by itself/);
-  assert.match(page.text(), /Expired cards .*Jules Sample/);
+  assert.match(page.text(), /Declined \(2\) .*Indigo Sample.*Card expired \(1\) .*Jules Sample/);
   assert.doesNotMatch(page.text(), /Practice list|sample names|Quinn Sample|SAMPLE-INV/);
   assert.equal((page.html().match(/data-act="fp-retry"/g) || []).length, 1, 'an old failure has no retry button');
   page.click('fp-retry', { 'data-id': 'i1' });
@@ -336,10 +338,11 @@ test('a refused failed payments list asks once and shows no sample names', async
   assert.doesNotMatch(page.text(), /Quinn|Blake|No failed payments/);
 });
 
-test('Card rescue shows this login\'s schools, hides Send when nothing can be sent, and asks before marking paid', async () => {
+test('the old Card rescue link opens Payments to fix. It shows this login\'s schools, hides Send when nothing can be sent, and asks before marking paid', async () => {
   const row = { id: 'r1', memberId: 'm1', memberName: 'Kai Sample', locationId: 'waunakee', schoolName: 'Waunakee', amountCents: 10300, declinedOn: '2027-01-02', declineReason: 'Declined', retryLabel: 'Not tried again by itself', canRetry: false, linkSent: false, linkOpened: false, cardUpdatedAt: null };
   const RESCUE = '/v1/billing/card-rescue';
   const page = desk('#card-rescue', {
+    [FAILED]: { payments: [payment({ memberName: 'Kai Sample', canRetry: false })], expired: [], chargingOn: true, unclearCount: 0 },
     [RESCUE]: { cases: [row], schools: [{ id: 'waunakee', name: 'Waunakee' }], canSaveCard: true, canSend: false },
     ['POST ' + RESCUE + '/r1/link']: { link: { url: 'https://example.test/card?t=1' } }, ['POST ' + RESCUE + '/r1/resolve']: { resolved: true, paid: true },
   }, DESK);
@@ -350,6 +353,9 @@ test('Card rescue shows this login\'s schools, hides Send when nothing can be se
   page.click('fp-link', { 'data-id': 'r1' });
   await page.settle();
   assert.match(page.html(), /value="https:\/\/example\.test\/card\?t=1"/);
+  assert.doesNotMatch(page.html(), /data-act="fp-(paid|resolve)"/, 'these two are under More');
+  page.click('fp-more', { 'data-id': 'i1' });
+  assert.match(page.html(), /data-act="fp-paid"[^]*data-act="fp-resolve"/);
   page.click('fp-paid', { 'data-id': 'r1' });
   assert.match(page.text(), /Was this really paid\?/);
   assert.equal(page.sent.length, 1);
@@ -584,7 +590,7 @@ test('a school with no start date is never called on', async () => {
 
 test('Card rescue hides the link when a family cannot save a card from it', async () => {
   const row = { id: 'r1', memberId: 'm1', memberName: 'Kai Sample', locationId: 'waunakee', schoolName: 'Waunakee', amountCents: 10300, declinedOn: '2027-01-02', declineReason: 'Declined', retryLabel: 'Not tried again by itself', canRetry: true, linkSent: false, linkOpened: false, cardUpdatedAt: null };
-  const page = desk('#card-rescue', { '/v1/billing/card-rescue': { cases: [row], schools: [{ id: 'waunakee', name: 'Waunakee' }], canSaveCard: false, canSend: false } }, DESK);
+  const page = desk('#card-rescue', { [FAILED]: { payments: [], expired: [], chargingOn: true, unclearCount: 0 }, '/v1/billing/card-rescue': { cases: [row], schools: [{ id: 'waunakee', name: 'Waunakee' }], canSaveCard: false, canSend: false } }, DESK);
   await page.settle();
   assert.match(page.text(), /open the family's profile and add it there/);
   assert.doesNotMatch(page.html(), /data-act="fp-(link|send)"/);

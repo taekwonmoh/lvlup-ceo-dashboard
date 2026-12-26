@@ -24,7 +24,7 @@ import { cardIsExpired, chosenDefault, linkDefaultSql, pickPaymentWithFallback, 
 import { countedSalesSql, importedCentsSql, importedCoversSql, importedInLedgerSql, importedPriceSql, PART_COUNTED, splitCents, TUITION_KINDS, WENT_THROUGH } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
-import { loadLots, unuse, usedCents, useLots, type CreditBill, type CreditUse, type TuitionLot } from './tuition-credits.ts';
+import { loadLots, planCreditSchools, unuse, usedCents, useLots, type CreditBill, type CreditUse, type TuitionLot } from './tuition-credits.ts';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -1042,6 +1042,15 @@ function notBillable(row: ScheduleRow, dueOn: string, on: string, holds: Hold[] 
   return null;
 }
 
+/** What a bill on or after `on` costs, and where, once a waiting change is applied. cadence is null when it stays. */
+export type PlannedChange = { on: string; locationId: string; planName: string; amountCents: number; cadence: RecurringCadence | null; /** A prepaid plan: the bills stop. */ stops: boolean };
+
+/** The schedule the way changeBillingPlan will leave it. */
+const afterChange = (row: ScheduleRow, change: PlannedChange): ScheduleRow => ({
+  ...row, locationId: change.locationId, merchantId: merchantAccountId(change.locationId, null), planName: change.planName, amountCents: change.amountCents,
+  cadence: change.cadence || row.cadence, discountBps: 0, rate2027Cents: null, rateEffectiveOn: null, changeOn: null,
+});
+
 /**
  * Every bill due on or before `on` at these schools, and what should happen to it.
  * `scheduleIds` limits it to some members. Reads only.
@@ -1059,13 +1068,19 @@ export async function planBillingRun(db: Queryable, input: {
   since?: string;
   /** A credit somebody is thinking of adding, to show what it would do. */
   tryCredit?: TuitionLot;
+  /** Plan and school changes set for a later day, to look at the bills after them. Keyed by membership. The run itself never gives this: it applies a change on its morning, before it plans. */
+  changes?: Map<string, PlannedChange>;
+  /** For a sum of first tries only: a credit that a declined bill will use stays with that bill, also when it ends before the next try. The runs until then keep it there too. */
+  keepForRetries?: boolean;
   /** For a day ahead: leave out bills an earlier run will have dealt with, so they do not use up the daily limit. */
   only?: (line: PlanLine) => boolean;
 }): Promise<BillingPlan> {
   const { on } = input;
   const config = input.config || await loadBillingConfig(db);
   // The day the money is really taken: the one staff moved the payment to, or the day it is tried again.
-  const dayFor = (line: PlanLine) => (input.since ? [input.since, line.kind === 'due' ? line.billOn : line.retryOn && line.retryOn <= on ? line.retryOn : ''].sort()[1] : on);
+  const dayFor = (line: PlanLine) => (input.since ? [input.since, line.kind === 'due' || input.keepForRetries ? line.billOn : line.retryOn && line.retryOn <= on ? line.retryOn : ''].sort()[1] : on);
+  // Who comes first for a credit. A bill that waits to be tried again keeps its place, as it does in every run until then.
+  const turnOf = (line: PlanLine) => (input.since ? [input.since, line.billOn].sort()[1] : on);
   const schools = await loadSchoolBilling(db, on, input.assume);
   const items = (await db.query(
     `select i.id::text as id, i.schedule_id::text as schedule_id, i.location_id, i.bill_date::text as due_on, i.status, i.reason, i.amount_cents, i.credit_cents,
@@ -1165,7 +1180,10 @@ export async function planBillingRun(db: Queryable, input: {
     let stored = dueOn || '';
     let waitsUntil = '';
     let theirHolds = holds.get(row.membershipId || '');
+    const planned = input.changes?.get(row.membershipId || '');
     for (let period = 0; dueOn && dueOn <= on && period < 60; period += 1) {
+      // One moved to a later day is billed after the change, and so are the ones it holds back.
+      if (planned && row.changeOn && [waitsUntil, asDay(overrides.get(`${row.membershipId}:${dueOn}`)?.new_due_on) || dueOn].sort()[1] >= planned.on) row = afterChange(row, planned);
       const line = lineFor(row, dueOn, { paidOnDay: stored });
       const next = line.nextOn;
       const day: string = dueOn;
@@ -1238,13 +1256,14 @@ export async function planBillingRun(db: Queryable, input: {
   // whole price leaves the credit alone, so what it did not need goes to the bills still open.
   const lots = await loadLots(db, { on: input.since || on, families, members: [...new Set(rows.flatMap(row => row.memberIds))], schedules: rows.map(row => row.id) });
   if (input.tryCredit) lots.push({ ...input.tryCredit });
+  if (input.changes) await planCreditSchools(db, lots, new Map([...input.changes].map(([id, change]) => [id, { on: change.on, locationId: change.stops ? null : change.locationId }])), config.finishMemberships);
   const creditsSeen = lots.map(lot => lot.id);
   // The desk takes the whole price, so no bill only the desk takes gets a credit, new or opened again. GymDesk takes the ones before the start.
   const creditable = drafts.filter(draft => draft.open && !draft.line.deskOnly && !(draft.line.kind === 'due' && beforeStart(schools, draft)));
-  takeCredits(creditable, lots, dayFor);
+  takeCredits(creditable, lots, dayFor, turnOf);
   matchGymdesk(drafts, payments.gymdesk, lots);
   const held = matchLedger(drafts, payments, lots);
-  takeCredits(creditable.filter(draft => draft.open), lots, dayFor);
+  takeCredits(creditable.filter(draft => draft.open), lots, dayFor, turnOf);
   holdUnclearGymdesk(drafts, payments.gymdesk, held);
   holdPending(drafts.filter(draft => !beforeStart(schools, draft)), await loadPending(db, { gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))], families, from: gymdeskFrom, on }), held);
   const unanswered = await unansweredBills(db, rows.map(row => row.id));
@@ -1377,7 +1396,7 @@ const beforeStart = (schools: Map<string, SchoolBilling>, { row, line }: Draft):
  * Take credits off the open bills, oldest first. A bill that waits for a person, or that is
  * no longer collected by itself, only gets a credit meant for it or what the others left.
  */
-function takeCredits(drafts: Draft[], lots: TuitionLot[], dayFor: (line: PlanLine) => string): void {
+function takeCredits(drafts: Draft[], lots: TuitionLot[], dayFor: (line: PlanLine) => string, turnOf: (line: PlanLine) => string): void {
   if (!lots.length) return;
   const take = (draft: Draft, from: TuitionLot[]) => {
     const { line } = draft;
@@ -1390,7 +1409,8 @@ function takeCredits(drafts: Draft[], lots: TuitionLot[], dayFor: (line: PlanLin
     }
     setCredit(line, line.creditCents + usedCents(uses));
   };
-  const inOrder = [...drafts].sort((a, b) => a.line.dueOn.localeCompare(b.line.dueOn));
+  // Looking ahead, a payment moved to a later day comes after the ones collected before it. In a run every day is the same.
+  const inOrder = [...drafts].sort((a, b) => turnOf(a.line).localeCompare(turnOf(b.line)) || a.line.dueOn.localeCompare(b.line.dueOn));
   for (const draft of inOrder) take(draft, lots.filter(lot => lot.scheduleId && lot.dueOn === draft.line.dueOn));
   const waits = ({ line, item }: Draft) => !!line.reason || (!!item && (item.needsStaff || !item.retryOn));
   for (const draft of [...inOrder.filter(row => !waits(row)), ...inOrder.filter(row => waits(row) && !row.line.reason && row.item?.reason !== 'payment_disputed')]) take(draft, lots);

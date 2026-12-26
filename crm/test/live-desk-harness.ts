@@ -123,6 +123,8 @@ export function bootDesk(hash: string, first: Answer, width = 0, clock = '') {
     context,
     fields,
     html: () => app.innerHTML,
+    /** Another address in the address bar, the way Back or a link does it. */
+    go(to: string) { (context.location as { hash: string }).hash = to; for (const fn of onWindow.hashchange || []) fn({}); },
     count: (path: string) => calls.filter((row) => row === path).length,
     total: () => calls.length,
     paths: () => calls.slice(),

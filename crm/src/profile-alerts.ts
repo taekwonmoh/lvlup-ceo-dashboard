@@ -70,11 +70,11 @@ async function moneyAlerts(pool: SqlPool, actor: Actor, env: RecurringBillingEnv
   const byCard = nextPayment && nextPayment.how !== 'desk' ? nextPayment : null;
   const found = await familyFailures(pool, env, { familyId: input.familyId, locationIds: LOCATION_IDS.filter(id => canSeeLocation(actor, id)), now: input.now, nextOn: byCard?.on ?? null });
   const alerts: ProfileAlert[] = found.declined.map(row => ({
-    kind: 'declined', tone: 'bad',
+    kind: 'declined', tone: row.note && row.kind === 'old' ? 'warn' : 'bad',
     title: 'Payment declined' + (row.dueOn ? ' ' + prettyDay(row.dueOn) : ''),
     text: [
       row.amountCents == null ? '' : dollars(row.amountCents) + (row.memberId && row.memberId !== input.memberId && row.memberName ? ` for ${row.memberName}` : '') + '.',
-      row.reason, row.nextText && !/not be tried again/.test(row.reason) ? row.nextText.replace(/\.?$/, '.') : '',
+      row.reason, row.note && row.kind === 'old' ? row.note : row.nextText && !/not be tried again/.test(row.reason) ? row.nextText.replace(/\.?$/, '.') : '',
     ].filter(Boolean).join(' '),
   }));
   if (found.cardExpired) alerts.push({ kind: 'card_expired', tone: 'bad', title: 'Card expired', text: 'Ask the family for a new card before the next payment.' });

@@ -17,6 +17,7 @@ import { buildChargeProfileRequest, buildGetCustomerProfileRequest, getCustomerP
 import { curriculumForRank, presentLesson } from '../../src/curriculum.ts';
 import { activeCycle } from '../../src/cycles.ts';
 import { financialReport, financialsSummary, scopeAllowed, schoolsInScope } from '../../src/financials.ts';
+import { howWeAreDoing } from '../../src/owner-numbers.ts';
 import { liveFinancialsSummary } from '../../src/financials-live.ts';
 import { handleGrowthHttp } from '../../src/growth-routes.ts';
 import { handleQuickbooksHttp } from '../../src/qbo-export-routes.ts';
@@ -2949,6 +2950,11 @@ export async function dispatchCrm(input: {
       catch (err) {
         return { status: 404, body: { error: { code: 'not_found', message: err instanceof Error ? err.message : 'Unknown scope.' } } };
       }
+      if (parts[2] === 'summary' && url.searchParams.get('view') === 'doing') {
+        // Without a school, a login gets the schools it may see. A school or brand it names is checked the way the summary is.
+        if (url.searchParams.has('scope') && !scopeAllowed(actor, scope)) throw new CrmError(403, 'forbidden', 'That scope is outside your schools.');
+        return { status: 200, body: await howWeAreDoing(pool as unknown as SqlPool, actor!, { range: url.searchParams.get('range'), scope: url.searchParams.get('scope'), list: url.searchParams.get('list') }) };
+      }
       if (!scopeAllowed(actor, scope)) throw new CrmError(403, 'forbidden', 'That scope is outside your schools.');
       const query = {
         scope,
@@ -2960,7 +2966,7 @@ export async function dispatchCrm(input: {
       };
       try {
         if (parts[2] === 'reports') return { status: 200, body: financialReport(parts[3], query) };
-        return { status: 200, body: await liveFinancialsSummary(pool as unknown as SqlPool, actor, query) };
+        return { status: 200, body: await liveFinancialsSummary(pool as unknown as SqlPool, actor, query, env) };
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unknown report.';
         const missing = /Unknown report/.test(message);

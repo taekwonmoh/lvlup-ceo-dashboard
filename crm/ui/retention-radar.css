@@ -67,7 +67,7 @@
 .rr-badge.hold_return { background: #e7f4f6; color: #0f7f93; }
 .rr-meta { color: var(--muted, #6e6e73); font-size: .86rem; font-variant-numeric: tabular-nums; }
 .rr-acts { display: flex; flex-wrap: wrap; gap: 8px; }
-.rr-acts button {
+.rr-acts button, .rr-acts a {
   font: inherit;
   min-height: 44px;
   border-radius: 12px;

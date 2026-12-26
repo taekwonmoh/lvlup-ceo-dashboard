@@ -143,9 +143,9 @@
 
   function switcher(ctx) {
     var esc = ctx.esc;
-    return '<div class="chips" role="tablist" aria-label="Floor">' + VIEWS.filter(function (item) { return ready(item[0]) && allowed(ctx, item[0]); }).map(function (item) {
+    return '<div class="chips" role="tablist" aria-label="Floor">' + VIEWS.filter(function (item) { return ready(item[0]) && allowed(ctx, item[0]) && !(ctx.live && item[0] === 'rescue'); }).map(function (item) {
       var on = view === item[0];
-      return '<button type="button" class="chip' + (on ? ' on' : '') + '" role="tab" data-act="floor-view" data-view="' + item[0] + '" aria-selected="' + (on ? 'true' : 'false') + '">' + esc(item[1]) + '</button>';
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" role="tab" data-act="floor-view" data-view="' + item[0] + '" aria-selected="' + (on ? 'true' : 'false') + '">' + esc(ctx.live && item[0] === 'dunning' ? 'Payments to fix' : item[1]) + '</button>';
     }).join('') + '</div>';
   }
 
@@ -237,8 +237,8 @@
 
   function dunningPage(ctx) {
     if (ctx.live && root.CrmFailedDesk) {
-      return '<h1>Failed payments</h1><p class="lede">Payments that were declined, tuition that waits for an answer, and expired cards. Read why before you call a family. Nothing is charged from this page.</p>' +
-        root.CrmPaymentChecks.chargesHtml(ctx) + root.CrmPaymentChecks.tasksHtml(ctx) + root.CrmPlanDesk.dueHtml(ctx) + root.CrmFailedDesk.failedHtml(ctx);
+      return '<h1>Payments to fix</h1><p class="lede">Every family with a payment that did not go through, or that will not. Read why before you call. Nothing is charged from this page.</p>' +
+        root.CrmPaymentChecks.chargesHtml(ctx) + root.CrmFailedDesk.fixHtml(ctx) + root.CrmPaymentChecks.tasksHtml(ctx) + root.CrmPlanDesk.dueHtml(ctx);
     }
     var esc = ctx.esc;
     var money = ctx.money;
@@ -265,9 +265,6 @@
   }
 
   function rescuePage(ctx) {
-    if (ctx.live && root.CrmFailedDesk) {
-      return '<h1>Card rescue</h1><p class="lede">Families whose card was declined.</p>' + root.CrmFailedDesk.rescueHtml(ctx);
-    }
     var esc = ctx.esc;
     var money = ctx.money;
     var schools = [
@@ -335,8 +332,9 @@
   }
 
   function page(ctx) {
+    if (ctx.live && view === 'rescue') view = 'dunning';
     if (!ready(view)) view = 'door';
-    var body = !allowed(ctx, view) ? '<h1>Failed payments</h1><div class="note" role="note">Your login cannot use billing. An owner can turn it on in Settings, Staff access.</div>'
+    var body = !allowed(ctx, view) ? '<h1>Payments to fix</h1><div class="note" role="note">Your login cannot use billing. An owner can turn it on in Settings, Staff access.</div>'
       : view === 'roster' ? rosterPage(ctx)
       : view === 'proshop' ? proshopPage()
       : view === 'refunds' ? refundsPage(ctx)

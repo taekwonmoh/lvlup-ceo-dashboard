@@ -1,11 +1,13 @@
-/* Failed payments and Card rescue on the live desk. Both show the bills of the daily billing
-   run. "Try again" puts a bill back in the next morning run; nothing on these pages charges
-   a card, and each message is what the server answered. */
+/* Payments to fix on the live desk: one card for each family with a declined payment, an expired
+   card, or tuition that waits for an answer. It was two pages, Failed payments and Card rescue,
+   and both old links open it. "Try again" puts a bill back in the next morning run. Nothing here
+   charges a card or sends anything by itself, and each message is what the server answered. */
 (function (root) {
   var failed = null; // { key, state: 'loading' | 'ready' | 'error', body, message }
   var rescue = null;
-  var school = 'all';
-  var form = null; // the open question on a rescue row: { id, kind: 'note' | 'paid' | 'resolve' | 'link', link }
+  var form = null; // the open question on a card: { id, kind: 'note' | 'paid' | 'resolve' | 'close' | 'link', link }
+  var more = {}; // the cards whose More is open
+  var folds = {};
   var busy = false;
 
   function messageOf(res, fallback) { return (res && res.body && res.body.error && res.body.error.message) || fallback; }
@@ -16,11 +18,9 @@
   function btn(act, label, id, extra) {
     return '<button type="button" class="big' + (extra || '') + '" data-act="' + act + '" data-id="' + id + '"' + (busy ? ' disabled' : '') + '>' + label + '</button>';
   }
-  function profile(ctx, id) { return id ? '<button type="button" class="big" data-act="open" data-id="' + ctx.esc(id) + '">Open profile</button>' : ''; }
-  function inScope(ctx, row) {
-    var scope = ctx.schoolId ? ctx.schoolId() : 'all';
-    return scope === 'all' || row.locationId === scope;
-  }
+  function profile(ctx, id, name, at) { return id ? '<button type="button" class="big" data-act="open-member" data-id="' + ctx.esc(id) + '" data-name="' + ctx.esc(name || '') + '" data-school="' + ctx.esc(at || '') + '">Open profile</button>' : ''; }
+  function scopeOf(ctx) { return ctx.schoolId ? ctx.schoolId() : 'all'; }
+  function count(n, one, many) { return Number(n).toLocaleString('en-US') + ' ' + (n === 1 ? one : many || one + 's'); }
 
   /** Loads once for each sign-in. A failed load waits for "Try again". */
   function fetchList(ctx, old, path, field, set) {
@@ -38,7 +38,7 @@
     return mine;
   }
   function loadFailed(ctx) { return fetchList(ctx, failed, '/v1/billing/failed-payments', 'payments', function (next) { failed = next; }); }
-  function loadRescue(ctx) { return fetchList(ctx, rescue, '/v1/billing/card-rescue?school=' + encodeURIComponent(school), 'cases', function (next) { rescue = next; }); }
+  function loadRescue(ctx) { return fetchList(ctx, rescue, '/v1/billing/card-rescue?school=all', 'cases', function (next) { rescue = next; }); }
 
   /** Forget what was loaded, so the page asks again when it is drawn. */
   function reload() { failed = null; rescue = null; }
@@ -48,65 +48,162 @@
     return '<p class="note" role="alert">' + ctx.esc(list.message) + ' <button type="button" class="textbtn" data-act="fp-reload">Try again</button></p>';
   }
 
-  function paymentHtml(ctx, row) {
-    var esc = ctx.esc;
-    return '<div class="card"><div class="split"><strong>' + esc(row.memberName) + '</strong><strong class="tabular">' + (row.amountCents == null ? '' : esc(ctx.money(row.amountCents))) + '</strong></div>' +
-      '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, row.dueOn ? (row.kind === 'old' ? 'failed ' : 'due ') + day(row.dueOn) : ''].filter(Boolean).join(' · ')) + '</div>' +
-      '<p>' + esc(row.reason) + '</p>' + (row.note && row.note !== row.reason ? '<p class="meta">' + esc(row.note) + '</p>' : '') +
-      '<div class="meta">' + esc(row.nextText) + (row.attempt ? ' · Tried ' + (row.attempt === 1 ? 'once' : Number(row.attempt) + ' times') : '') + '</div>' +
-      '<div class="profile-actions">' + (row.canRetry ? btn('fp-retry', 'Try again with the next run', esc(row.id), ' primary') : '') +
-      (row.kind === 'old' ? btn('fp-close', 'Mark resolved', esc(row.id)) : '') + profile(ctx, row.memberId) + '</div></div>';
+  /** What the bank answered, in words for a phone call. Anything else is shown as it came. */
+  var PLAIN = {
+    'this transaction has been declined.': 'The bank said no to this card. It did not say why.',
+    'declined.': 'The bank said no to this card. It did not say why.',
+    'the credit card has expired.': 'The card has expired.',
+    'the credit card number is invalid.': 'The card number is not right any more.',
+  };
+  function plain(text) { return PLAIN[String(text || '').trim().toLowerCase()] || text || ''; }
+  function phoneText(phone) {
+    var digits = String(phone || '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+    return digits.length === 10 ? '(' + digits.slice(0, 3) + ') ' + digits.slice(3, 6) + '-' + digits.slice(6) : String(phone || '');
   }
 
-  function failedHtml(ctx) {
+  /** An older server sends no cards. Its rows are put together by family here. */
+  function cardsOf(body, cases) {
+    if (Array.isArray(body.cards)) return body.cards;
+    var by = {};
+    var order = [];
+    function add(key, row, group) {
+      if (!by[key]) { by[key] = { key: key, familyId: row.familyId || null, memberId: row.memberId, names: row.memberName, locationId: row.locationId, locationIds: [], group: group, owedCents: 0, paymentIds: [], unclearCount: 0, cases: [], contact: null }; order.push(by[key]); }
+      if (by[key].names.split(', ').indexOf(row.memberName) < 0) by[key].names += ', ' + row.memberName;
+      if (by[key].locationIds.indexOf(row.locationId) < 0) by[key].locationIds.push(row.locationId);
+      return by[key];
+    }
+    body.payments.forEach(function (row) { add(row.familyId || row.id, row, row.kind === 'waiting' ? 'look' : 'declined').paymentIds.push(row.id); });
+    cases.forEach(function (row) {
+      var bill = body.payments.filter(function (one) { return one.memberId === row.memberId && (!one.rescueId || one.rescueId === row.id); })[0];
+      if (bill) { bill.rescueId = row.id; if (bill.followupNote == null) bill.followupNote = row.followupNote; }
+      else add('case:' + row.id, row, 'declined').cases.push({ id: row.id, amountCents: row.amountCents, declinedOn: row.declinedOn, reason: row.declineReason, followupNote: row.followupNote, memberName: row.memberName, locationId: row.locationId, memberId: row.memberId });
+    });
+    body.expired.forEach(function (row) { if (!by[row.familyId]) add(row.familyId, row, 'expired'); });
+    return order;
+  }
+
+  function questionHtml(ctx, id) {
+    if (!form || form.id !== id) return '';
+    var key = ctx.esc(id);
+    var node = document.getElementById('fp-note-' + id);
+    if (form.kind === 'link') return '<div class="note"><label>Copy this link and send it to the family<input id="fp-link" readonly value="' + ctx.esc(form.link) + '"></label>' + btn('fp-form-close', 'Done', key) + '</div>';
+    if (form.kind === 'note') return '<div class="note"><label>What happened, or who you talked to<input id="fp-note-' + key + '" maxlength="1000" value="' + ctx.esc(node ? node.value : '') + '"></label><div class="profile-actions">' + btn('fp-note-save', 'Save note', key, ' primary') + btn('fp-form-close', 'Cancel', key) + '</div></div>';
+    var ask = {
+      paid: ['Was this really paid?', 'The bill is closed and nothing tries to collect it again. This does not record any money.', 'fp-paid-yes', 'Yes, it is paid'],
+      resolve: ['Stop following up on this?', 'It leaves this list and is not tried again by itself. The family still owes it.', 'fp-resolve-yes', 'Yes, stop'],
+      close: ['Mark this resolved?', 'It leaves this list. This does not record any money, and nothing is charged.', 'fp-close-yes', 'Yes, it is resolved'],
+    }[form.kind];
+    return '<div class="note"><p><strong>' + ask[0] + '</strong> ' + ask[1] + '</p><div class="profile-actions">' + btn(ask[2], ask[3], key, ' primary') + btn('fp-form-close', 'Cancel', key) + '</div></div>';
+  }
+
+  /** The card link, the note, and the two ways to be done with it. They belong to the follow-up of one bill. */
+  function actsHtml(ctx, bill, links, extra) {
+    var id = ctx.esc(bill.rescueId || bill.id);
+    var open = more[bill.id] === true;
+    var acts = (bill.canRetry ? btn('fp-retry', 'Try again with the next run', ctx.esc(bill.id), ' primary') : bill.rescue && bill.rescue.canRetry ? btn('fp-rescue-retry', 'Try again with the next run', id, ' primary') : '') +
+      (bill.rescueId && links.save && links.send ? btn('fp-send', 'Send card link', id) : '') + (bill.rescueId && links.save ? btn('fp-link', 'Copy card link', id) : '') +
+      (bill.rescueId ? btn('fp-note', 'Add a note', id) : '');
+    var done = bill.rescueId ? btn('fp-paid', 'Mark paid', id) + btn('fp-resolve', 'Stop following up', id) : '';
+    if (bill.kind === 'old') done += btn('fp-close', 'Mark resolved', ctx.esc(bill.id));
+    if (!acts && !done && !extra) return '';
+    return '<div class="profile-actions">' + acts + (extra || '') + (done ? '<button type="button" class="big" data-act="fp-more" data-id="' + ctx.esc(bill.id) + '" aria-expanded="' + open + '">' + (open ? 'Less' : 'More') + '</button>' : '') + '</div>' +
+      (open && done ? '<div class="profile-actions fp-done">' + done + '</div>' : '') + questionHtml(ctx, bill.rescueId || bill.id) + (bill.kind === 'old' && bill.rescueId ? questionHtml(ctx, bill.id) : '');
+  }
+
+  function billHtml(ctx, bill, links, one, open) {
+    var esc = ctx.esc;
+    var facts = [one ? '' : bill.memberName, bill.planName, bill.dueOn ? (bill.kind === 'old' || bill.kind === 'case' ? 'declined ' : 'due ') + day(bill.dueOn) : '', bill.attempt ? 'tried ' + (bill.attempt === 1 ? 'once' : Number(bill.attempt) + ' times') : ''].filter(Boolean).join(' · ');
+    var link = bill.rescue && (bill.rescue.cardUpdatedAt ? 'New card saved' : bill.rescue.linkOpened ? 'They opened the card link' : bill.rescue.linkSent ? 'Card link sent' : '');
+    facts = facts.charAt(0).toUpperCase() + facts.slice(1);
+    var next = [bill.nextText, link].filter(Boolean).join(' · ');
+    return '<div class="fp-bill">' + (one ? '' : '<div class="split"><strong>' + esc(facts) + '</strong><strong class="tabular">' + (bill.amountCents == null ? '' : esc(ctx.money(bill.amountCents))) + '</strong></div>') +
+      (one && facts ? '<div class="meta">' + esc(facts) + '</div>' : '') +
+      '<p>' + esc(plain(bill.reason)) + '</p>' + (bill.note && bill.note !== bill.reason ? '<p class="meta">' + esc(bill.note) + '</p>' : '') +
+      (next ? '<p class="fp-next">' + (/^next\b/i.test(next) ? '' : '<span class="meta">Next</span> ') + esc(next) + '</p>' : '') +
+      (bill.followupNote ? '<p class="fp-note"><span class="meta">Last note</span> ' + esc(bill.followupNote) + '</p>' : '') + actsHtml(ctx, bill, links, open) + '</div>';
+  }
+
+  /** The parent who pays. Call opens the phone, and Text opens a message for you to write. Neither sends anything. */
+  function contactHtml(ctx, card) {
+    var esc = ctx.esc;
+    var who = card.contact;
+    if (!who || !(who.phone || who.email)) return '';
+    var digits = String(who.phone || '').replace(/[^\d+]/g, '');
+    return '<div class="fp-contact"><div><strong>' + esc(who.name || 'Parent') + '</strong><div class="meta">' + esc([phoneText(who.phone), who.phone ? '' : who.email].filter(Boolean).join(' · ')) + (who.noTexts ? ' · asked not to be texted' : '') + '</div></div><div class="fp-reach">' +
+      (digits ? '<a class="big" href="tel:' + esc(digits) + '" aria-label="Call ' + esc(who.name || 'the parent') + '">Call</a>' : '') +
+      (digits && !who.noTexts && card.memberId && ctx.can && ctx.can('messaging') ? '<button type="button" class="big" data-act="compose-member" data-id="' + esc(card.memberId) + '" data-channel="text">Text</button>' : '') + '</div></div>';
+  }
+
+  function cardHtml(ctx, card, links) {
+    var esc = ctx.esc;
+    var bills = card.bills;
+    // What is owed, so the cards add up to Past due. A bill that may be paid already shows its amount and is not owed.
+    var owed = bills.reduce(function (sum, bill) { return sum + (bill.owedCents || 0); }, 0);
+    var total = owed || bills.reduce(function (sum, bill) { return sum + (bill.amountCents || 0); }, 0);
+    var at = scopeOf(ctx) === 'all' ? card.locationIds.map(function (id) { return schoolName(ctx, id); }).join(', ') : '';
+    var one = bills.length === 1;
+    return '<article class="card fp-card" data-family="' + esc(card.key) + '"><div class="split"><strong class="fp-names">' + esc(card.names) + '</strong><strong class="tabular fp-total">' + (total ? esc(ctx.money(total)) : '') + '</strong></div>' +
+      '<div class="meta">' + esc([at, bills.length > 1 ? count(bills.length, 'payment') : '', !owed && total && bills.some(function (bill) { return bill.owedCents != null; }) ? 'not counted in past due' : owed && bills.some(function (bill) { return bill.amountCents && !bill.owedCents; }) ? 'the amount is what is past due' : ''].filter(Boolean).join(' · ')) + '</div>' + contactHtml(ctx, card) +
+      (card.unclearCount ? '<p>' + (card.unclearCount === 1 ? 'A charge has' : count(card.unclearCount, 'charge') + ' have') + ' no clear answer. ' + (card.unclearCount === 1 ? 'It is' : 'They are') + ' at the top of this page, under Charges to check.</p>' : '') +
+      (bills.length ? bills.map(function (bill, at) { return billHtml(ctx, bill, links, one, at === bills.length - 1 ? profile(ctx, bill.memberId || card.memberId, bill.memberName, bill.locationId) : ''); }).join('')
+        : (card.expired ? '<p>Every saved card is past its date, so the next payment will fail. Ask for a new card.</p>' : '') + '<div class="profile-actions">' + profile(ctx, card.memberId, card.names, card.locationId) + '</div>') + '</article>';
+  }
+
+  var GROUPS = [
+    ['declined', 'Declined', 'A card or bank account said no. Call these families first.'],
+    ['expired', 'Card expired', 'Nothing has failed yet. They need a new card before the next payment.'],
+    ['look', 'Needs a look', 'Somebody has to answer a question before the CRM bills these. An owner answers them under Billing, Billing run.'],
+  ];
+
+  function fold(ctx, id, title, inside) {
+    var on = folds[id] === true;
+    return '<section class="br-fold"><button type="button" class="br-fold-head" data-act="fp-fold" data-id="' + id + '" aria-expanded="' + on + '"><span>' + ctx.esc(title) + '</span><span aria-hidden="true">' + (on ? '▴' : '▾') + '</span></button>' + (on ? '<div class="br-fold-body">' + inside() + '</div>' : '') + '</section>';
+  }
+
+  /** Every family once, for the school at the top. Today counts the same cards. */
+  function fixHtml(ctx) {
     var list = loadFailed(ctx);
+    var extra = loadRescue(ctx);
     if (list.state !== 'ready') return waiting(ctx, list);
-    var payments = list.body.payments.filter(function (row) { return inScope(ctx, row); });
-    var expired = list.body.expired.filter(function (row) { return inScope(ctx, row); });
-    return '<div class="br-page">' + (list.body.chargingOn ? '' : '<div class="note" role="note">Automatic billing is off, so nothing is tried again by itself.</div>') +
-      (payments.length ? payments.map(function (row) { return paymentHtml(ctx, row); }).join('') +
-        (payments.some(function (row) { return row.kind !== 'old'; }) ? '<p class="meta">An owner can charge or close these under Billing, Billing run.</p>' : '') : '<p class="quiet">No failed payments.</p>') +
-      (expired.length ? '<h2>Expired cards</h2><p class="meta">These families have no card that still works, so the next payment will fail.</p>' + expired.map(function (row) {
-        return '<div class="card"><strong>' + ctx.esc(row.memberName) + '</strong><div class="meta">' + ctx.esc(schoolName(ctx, row.locationId)) + '</div><div class="profile-actions">' + profile(ctx, row.memberId) + '</div></div>';
-      }).join('') : '') + '</div>';
-  }
-
-  function formHtml(ctx, row) {
-    if (!form || form.id !== row.id) return '';
-    var id = ctx.esc(row.id);
-    var node = document.getElementById('fp-note-' + row.id);
-    if (form.kind === 'link') return '<label>Copy this link and send it to the family<input id="fp-link" readonly value="' + ctx.esc(form.link) + '"></label>' + btn('fp-form-close', 'Done', id);
-    if (form.kind === 'note') return '<label>Follow-up note<input id="fp-note-' + id + '" maxlength="1000" value="' + ctx.esc(node ? node.value : '') + '"></label><div class="profile-actions">' + btn('fp-note-save', 'Save note', id, ' primary') + btn('fp-form-close', 'Cancel', id) + '</div>';
-    var paid = form.kind === 'paid';
-    return '<div class="note"><p><strong>' + (paid ? 'Was this really paid?' : 'Stop following up on this?') + '</strong> ' +
-      (paid ? 'The bill is closed and nothing tries to collect it again. This does not record any money.' : 'It leaves this list and is not tried again by itself. The family still owes it.') + '</p>' +
-      '<div class="profile-actions">' + btn(paid ? 'fp-paid-yes' : 'fp-resolve-yes', paid ? 'Yes, it is paid' : 'Yes, stop', id, ' primary') + btn('fp-form-close', 'Cancel', id) + '</div></div>';
-  }
-
-  /** `links.save`: a family can save a card from the link. `links.send`: the CRM can send it. */
-  function rescueRow(ctx, row, links) {
     var esc = ctx.esc;
-    var id = esc(row.id);
-    return '<div class="card rescue-row"><div class="split"><strong>' + esc(row.memberName || 'Family') + '</strong><strong class="tabular">' + (row.amountCents == null ? '' : esc(ctx.money(row.amountCents))) + '</strong></div>' +
-      '<div class="meta">' + esc([row.schoolName || row.locationId, row.declinedOn ? 'declined ' + day(row.declinedOn) : '', row.declineReason].filter(Boolean).join(' · ')) + '</div>' +
-      '<div class="meta">' + esc([row.retryLabel, row.cardUpdatedAt ? 'New card saved' : !links.save && !row.linkSent ? '' : 'Link ' + (row.linkOpened ? 'opened' : row.linkSent ? 'sent' : 'not sent')].filter(Boolean).join(' · ')) + '</div>' +
-      (row.followupNote ? '<p class="meta">Note: ' + esc(row.followupNote) + '</p>' : '') +
-      '<div class="profile-actions">' + (row.canRetry ? btn('fp-rescue-retry', 'Try again with the next run', id, ' primary') : '') +
-      (links.save ? btn('fp-link', 'Copy card link', id) : '') + (links.save && links.send ? btn('fp-send', 'Send card link', id) : '') + btn('fp-note', 'Add a note', id) +
-      btn('fp-paid', 'Mark paid', id) + btn('fp-resolve', 'Stop following up', id) + profile(ctx, row.memberId) + '</div>' + formHtml(ctx, row) + '</div>';
-  }
-
-  function rescueHtml(ctx) {
-    var list = loadRescue(ctx);
-    if (list.state !== 'ready') return waiting(ctx, list);
+    var scope = scopeOf(ctx);
     var body = list.body;
-    var chips = (body.schools.length > 1 ? [{ id: 'all', name: 'All Schools' }] : []).concat(body.schools).map(function (item) {
-      var on = school === item.id || body.schools.length === 1;
-      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="fp-school" data-id="' + ctx.esc(item.id) + '" aria-pressed="' + on + '">' + ctx.esc(item.name) + '</button>';
-    }).join('');
-    return '<div class="chips" aria-label="Schools">' + chips + '</div>' +
-      (!body.canSaveCard ? '<p class="meta">To save a new card, open the family\'s profile and add it there. Then try the payment again from here.</p>' : body.canSend ? '' : '<div class="note" role="note">The CRM cannot text or email these links right now. Copy the link and send it yourself.</div>') +
-      (body.cases.map(function (row) { return rescueRow(ctx, row, { save: body.canSaveCard, send: body.canSend }); }).join('') || '<p class="quiet">No declined cards to follow up on.</p>');
+    var cases = extra.state === 'ready' ? extra.body.cases : [];
+    var links = { save: extra.state === 'ready' && extra.body.canSaveCard, send: extra.state === 'ready' && extra.body.canSend };
+    var here = function (row) { return scope === 'all' || row.locationId === scope; };
+    var byId = {};
+    body.payments.forEach(function (row) { byId[row.id] = row; });
+    var rescues = {};
+    cases.forEach(function (row) { rescues[row.id] = row; });
+    var cards = cardsOf(body, cases).filter(function (card) { return scope === 'all' || card.locationIds.indexOf(scope) >= 0; }).map(function (card) {
+      var bills = card.paymentIds.map(function (id) { return byId[id]; }).filter(Boolean).concat((card.cases || []).map(function (open) {
+        return { id: open.id, kind: 'case', memberId: open.memberId, memberName: open.memberName, locationId: open.locationId, planName: '', dueOn: open.declinedOn, amountCents: open.amountCents, reason: open.reason, attempt: 0, nextText: (rescues[open.id] || {}).retryLabel || '', note: null, canRetry: false, owedCents: 0, rescueId: open.id, followupNote: open.followupNote };
+      })).filter(here).map(function (bill) { return Object.assign({}, bill, { rescue: rescues[bill.rescueId] }); });
+      return Object.assign({}, card, { bills: bills, expired: card.group === 'expired' || (!bills.length && !card.unclearCount), group: !bills.length && !card.unclearCount ? 'expired' : card.group });
+    });
+    var owed = 0;
+    cards.forEach(function (card) { card.bills.forEach(function (bill) { owed += bill.owedCents || 0; }); });
+    var disputed = body.payments.filter(function (row) { return row.disputed && here(row); });
+    var gymdesk = (body.gymdesk || []).filter(here);
+    var html = '<div class="br-page fp-page">' + (body.chargingOn ? '' : '<div class="note" role="note">Automatic billing is off, so nothing is tried again by itself.</div>') +
+      (cards.length ? '<p class="fp-sum"><strong>' + count(cards.length, 'family', 'families') + '</strong>' + (owed ? ' · <strong class="tabular">' + esc(ctx.money(owed)) + '</strong> past due' : '') + '</p>' : '<p class="quiet">Nobody has a payment to fix.</p>') +
+      (extra.state === 'error' && body.payments.some(function (row) { return row.rescueId; }) ? '<p class="note" role="alert">Card links did not load. <button type="button" class="textbtn" data-act="fp-reload">Try again</button></p>' : '') +
+      (extra.state === 'ready' && cards.some(function (card) { return card.bills.some(function (bill) { return bill.rescueId; }); })
+        ? (!links.save ? '<p class="meta">To save a new card, open the family\'s profile and add it there. Then try the payment again from here.</p>' : links.send ? '' : '<div class="note" role="note">The CRM cannot text or email these links right now. Copy the link and send it yourself.</div>') : '');
+    GROUPS.forEach(function (group) {
+      var mine = cards.filter(function (card) { return card.group === group[0]; });
+      if (mine.length) html += '<h2>' + group[1] + ' (' + mine.length.toLocaleString('en-US') + ')</h2><p class="meta">' + group[2] + '</p>' + mine.map(function (card) { return cardHtml(ctx, card, links); }).join('');
+    });
+    if (disputed.length) html += fold(ctx, 'disputed', 'With the bank (' + disputed.length + ')', function () {
+      return '<p class="meta">The cardholder disputed these. Answer them in Authorize.net. They are not in the count above.</p>' + disputed.map(function (row) { return '<div class="card">' + billHtml(ctx, row, links, false, profile(ctx, row.memberId, row.memberName, row.locationId)) + '</div>'; }).join('');
+    });
+    if (gymdesk.length) html += fold(ctx, 'gymdesk', 'GymDesk could not collect (' + gymdesk.length + ', ' + ctx.money(gymdesk.reduce(function (sum, row) { return sum + row.amountCents; }, 0)) + ')', function () {
+      return '<p class="meta">From the last 60 days, with no payment since. The CRM does not bill these and they are not in Past due, because GymDesk does not say which ones somebody let go. Call the family if it is still owed, and record what they pay.</p>' + gymdesk.map(function (row) {
+        return '<div class="br-line"><strong>' + esc(row.memberName) + '</strong><span class="meta">' + esc([ctx.money(row.amountCents), row.description, 'tried ' + day(row.failedOn), scope === 'all' ? schoolName(ctx, row.locationId) : ''].filter(Boolean).join(' · ')) + '</span>' +
+          (row.memberId ? '<button type="button" class="textbtn" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(row.memberName) + '" data-school="' + esc(row.locationId) + '">Open profile</button>' : '') + '</div>';
+      }).join('');
+    });
+    return html + '</div>';
   }
 
   function post(ctx, path, body, done) {
@@ -135,16 +232,17 @@
     var one = 'card-rescue/' + encodeURIComponent(id);
     var close = function (text) { return function () { form = null; reload(); ctx.toast('ok', text); }; };
     var queued = function (body) { reload(); ctx.toast(body.billingEnabled ? 'ok' : 'bad', body.message); };
-    if (act === 'fp-reload') { school = 'all'; reload(); ctx.render(); }
-    else if (act === 'fp-school') { school = id || 'all'; form = null; ctx.render(); }
+    if (act === 'fp-reload') { reload(); ctx.render(); }
+    else if (act === 'fp-more') { more[id] = !more[id]; form = null; ctx.render(); }
+    else if (act === 'fp-fold') { folds[id] = !folds[id]; ctx.render(); }
     else if (act === 'fp-retry') post(ctx, 'failed-payments/' + encodeURIComponent(id) + '/retry', {}, queued);
-    else if (act === 'fp-close') post(ctx, 'failed-payments/' + encodeURIComponent(id) + '/resolve', {}, close('Marked resolved.'));
+    else if (act === 'fp-close-yes') post(ctx, 'failed-payments/' + encodeURIComponent(id) + '/resolve', {}, close('Marked resolved.'));
     else if (act === 'fp-rescue-retry') post(ctx, one + '/retry', {}, queued);
     else if (act === 'fp-link') {
       post(ctx, one + '/link', {}, function (body) { form = { id: id, kind: 'link', link: (body.link && (body.link.url || body.link.path)) || '' }; });
     } else if (act === 'fp-send') {
       post(ctx, one + '/send', {}, function (body) { var said = sentText(body); reload(); ctx.toast(said[0], said[1]); });
-    } else if (act === 'fp-note' || act === 'fp-paid' || act === 'fp-resolve') { form = { id: id, kind: act.slice(3) }; ctx.render(); }
+    } else if (act === 'fp-note' || act === 'fp-paid' || act === 'fp-resolve' || act === 'fp-close') { form = { id: id, kind: act.slice(3) }; ctx.render(); }
     else if (act === 'fp-form-close') { form = null; ctx.render(); }
     else if (act === 'fp-note-save') {
       var node = document.getElementById('fp-note-' + id);
@@ -155,5 +253,5 @@
     return true;
   }
 
-  root.CrmFailedDesk = { failedHtml: failedHtml, rescueHtml: rescueHtml, reload: reload, handle: handle };
+  root.CrmFailedDesk = { fixHtml: fixHtml, reload: reload, handle: handle };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

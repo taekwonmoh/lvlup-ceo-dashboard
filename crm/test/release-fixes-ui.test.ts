@@ -75,7 +75,7 @@ test('a login without the switches does not see the shop, billing, new events, o
     await page.click('cmd-open');
     page.typeInto('cmd-q', 'p');
     await page.settle();
-    assert.doesNotMatch(page.text(), /Pro Shop|Failed payments|Card rescue|Payments and balances/);
+    assert.doesNotMatch(page.text(), /Pro Shop|Failed payments|Card rescue|Payments to fix|Payments and balances/);
   }
   const events = await desk('#events', me({}, OFF, 'coach'));
   assert.match(events.text(), /Winter Camp/);

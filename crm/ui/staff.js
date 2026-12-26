@@ -752,6 +752,8 @@
       ui.liveSessionsError = '';
       ui.crmToday = null;
       ui.crmTodayError = '';
+      // These are the last school's numbers too.
+      ui.crmVitals = null;
       ui.liveLeads = null;
       ui.hqLive = null;
       ui.homeRosters = {};
@@ -765,8 +767,8 @@
     var label = kind === 'short' ? tab[3] : tab[1];
     if (tab[0] === 'floor') {
       var floorHash = String(location.hash || '');
-      if (floorHash === '#card-rescue' || floorHash === '#rescue') label = kind === 'short' ? 'Rescue' : 'Card rescue';
-      else if (floorHash === '#failed-payments' || floorHash === '#dunning') label = kind === 'short' ? 'Failed' : 'Failed payments';
+      if (!liveDesk() && (floorHash === '#card-rescue' || floorHash === '#rescue')) label = kind === 'short' ? 'Rescue' : 'Card rescue';
+      else if (/^#(failed-payments|dunning|card-rescue|rescue)$/.test(floorHash)) label = kind === 'short' ? 'To fix' : 'Payments to fix';
     }
     if (tab[0] === 'people') askPipelineCount();
     var badge = tab[0] === 'people' ? countBadge(pipelineCounts().leads) : (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '');
@@ -1337,6 +1339,7 @@
       api: uiLib.api,
       render: render,
       toast: toast,
+      schoolId: function () { return currentScope() || 'all'; },
     };
   }
 
@@ -1599,8 +1602,7 @@
       { kind: 'page', tab: 'pos', title: 'Pro Shop', hint: 'Sell an item or another charge', hash: '#pos', pos: 'register' },
       { kind: 'page', tab: 'pos', title: 'Pro Shop orders', hint: 'Mark a pickup or something to order', hash: '#fulfillment', pos: 'fulfillment' },
       { kind: 'page', tab: 'floor', title: 'Door desk', hint: 'Who is at the door', hash: '#floor' },
-      { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Declined payments, and tuition that waits for an answer', words: 'declined card bounced past due owe', hash: '#failed-payments', floor: '#failed-payments' },
-      { kind: 'page', tab: 'floor', title: 'Card rescue', hint: 'Families whose card was declined', hash: '#card-rescue', floor: '#card-rescue' },
+      { kind: 'page', tab: 'floor', title: 'Payments to fix', hint: 'Failed payments, expired cards, card rescue, and tuition that waits for an answer', words: 'declined bounced past due owe', hash: '#failed-payments', floor: '#failed-payments' },
       { kind: 'page', tab: 'inbox', title: 'Messages', hint: 'Every text and email, in and out', hash: '#messages' },
       { kind: 'page', tab: 'money', title: 'Billing', hint: 'Payments and balances', hash: '#billing' },
       { kind: 'page', tab: 'pulse', title: 'Class feedback', hint: 'How class went', hash: '#pulse' },
@@ -1661,7 +1663,7 @@
   function cmdResults() {
     var q = (ui.cmdQuery || '').trim().toLowerCase();
     var pages = cmdPages().filter(function (row) {
-      if (!q) return row.kind === 'clock' || row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments' || row.hash === '#card-rescue' || row.hash === '#settings';
+      if (!q) return row.kind === 'clock' || row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments' || row.hash === '#settings';
       // Every typed word starts a word of the page, so "riv" is a name and not Private Lessons.
       var words = (row.title + ' ' + row.hint + ' ' + (row.words || '')).toLowerCase().split(/[^a-z0-9]+/);
       return q.split(/\s+/).every(function (typed) { return words.some(function (word) { return word.indexOf(typed) === 0; }); });
@@ -6665,6 +6667,7 @@
       '<div class="card"><div class="meta">Last month</div><div class="price">' + esc(uiLib.money(fin.lastMonthCents)) + '</div></div>' +
       '<div class="card"><div class="meta">Scheduled</div><div class="price">' + esc(uiLib.money(fin.scheduledCents)) + '</div></div>' +
       '<div class="card"><div class="meta">Past due</div><div class="price">' + esc(uiLib.money(fin.pastDueCents)) + '</div></div></div>';
+    if (liveDesk() && ui.liveBilling && window.CrmOwnerNumbers) tiles = window.CrmOwnerNumbers.billingTiles(moneyCtx(), ui.liveBilling);
     var categories = fin.categories.map(function (row) {
       return '<div class="card"><div class="split"><strong>' + esc(row.name) + '</strong><span class="tabular">' + esc(uiLib.money(row.cents)) + '</span></div><div class="bar"><span style="width:' + Math.round((row.cents / max) * 100) + '%"></span></div></div>';
     }).join('');
@@ -8088,7 +8091,11 @@
 
   function pullLiveToday() {
     if (!liveDesk() || !liveSignedIn()) { ui.crmToday = null; ui.crmTodayError = ''; return; }
+    // Counted, not compared by school: a one-school login goes from "all" to its school without asking again.
+    var seq = ui.todaySeq = (ui.todaySeq || 0) + 1;
     uiLib.api('/v1/desk/today?' + liveScopeQuery()).then(function (res) {
+      // Asked again since, for another school or a reload. That answer is on the way.
+      if (seq !== ui.todaySeq) return;
       if (res.ok && res.body && (res.body.source === 'crm' || res.body.live === true)) {
         ui.crmToday = res.body;
         ui.crmTodayError = '';
@@ -8096,6 +8103,7 @@
         ui.crmVitals = {
           enabled: true,
           revenueCents: res.body.revenueCents,
+          collected: res.body.collected,
           headcount: res.body.headcount,
         };
         render();
@@ -12734,6 +12742,13 @@
     ['collected', 'stillExpected', 'pastDue'].forEach(function (key) {
       tiles[key] = { cents: list.reduce(function (sum, one) { return sum + ((one.tiles[key] && one.tiles[key].cents) || 0); }, 0) };
     });
+    // Counts and dates too, when every school sent them. Families are not added: one can owe at two schools.
+    function every(key, field) { return list.every(function (one) { return one.tiles[key] && one.tiles[key][field] != null; }); }
+    function sum(key, field) { return list.reduce(function (n, one) { return n + one.tiles[key][field]; }, 0); }
+    ['salesTax', 'cardFees'].forEach(function (key) { if (every(key, 'cents')) tiles[key] = { cents: sum(key, 'cents') }; });
+    if (every('stillExpected', 'count')) Object.assign(tiles.stillExpected, { count: sum('stillExpected', 'count'), beforeCount: every('stillExpected', 'beforeCount') ? sum('stillExpected', 'beforeCount') : 0, unsureCount: every('stillExpected', 'unsureCount') ? sum('stillExpected', 'unsureCount') : 0, from: list[0].tiles.stillExpected.from, through: list[0].tiles.stillExpected.through });
+    if (every('pastDue', 'count')) tiles.pastDue.count = sum('pastDue', 'count');
+    if (every('pastDue', 'gymdesk')) tiles.pastDue.gymdesk = list.reduce(function (all, one) { return { cents: all.cents + one.tiles.pastDue.gymdesk.cents, count: all.count + one.tiles.pastDue.gymdesk.count }; }, { cents: 0, count: 0 });
     return {
       asOf: list[0].asOf, tiles: tiles, months: add(all('months'), function (row) { return row.key; }, 'collectedCents'),
       categories: add(all('categories'), function (row) { return row.id || row.label; }, 'cents').sort(function (a, b) { return b.cents - a.cents; }),
@@ -13557,7 +13572,6 @@
     }
     if (hash === '#private-lessons') { ui.tab = 'private-lessons'; ui.moreOpen = false; pullPrivateLessons(); render(); return; }
     if (hash === '#parties') { ui.tab = 'today'; ui.partyScreen = 'list'; if (partyDesk()) openPartyBoard(); render(); return; }
-    if (hash === '#sales-tax' || hash === '#doing') { ui.tab = 'money'; ui.moneyView = hash === '#doing' ? 'doing' : 'tax'; ui.moreOpen = false; render(); return; }
     if (hash === '#schedule') { ui.tab = 'schedule'; ui.moreOpen = false; render(); return; }
     if (hash === '#events') { ui.tab = 'events'; ui.moreOpen = false; render(); return; }
     if (hash === '#inbox' || hash === '#messages' || hash === '#compose' || hash === '#audience' || hash === '#messages-history' || hash === '#messages-system') {
@@ -13571,6 +13585,7 @@
       render();
       return;
     }
+    if (hash === '#sales-tax' || hash === '#doing') { ui.tab = 'money'; ui.moneyView = hash === '#doing' ? 'doing' : 'tax'; ui.moreOpen = false; render(); return; }
     if (hash === '#billing' || hash === '#money' || hash === '#transactions' || hash === '#transactions-refund') {
       ui.tab = 'money';
       ui.moneyView = hash === '#transactions' || hash === '#transactions-refund' ? 'transactions' : 'billing';

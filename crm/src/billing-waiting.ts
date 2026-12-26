@@ -148,6 +148,8 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
         gymdeskPaid: line?.gymdeskPaid ?? [],
         /** Paid at the register since the bill was opened again. totalCents is still without it. */
         paidSinceCents: line?.deskPaidCents ?? 0,
+        /** Paid since. Nobody has to do anything: the next morning run closes it. */
+        paidSince: line?.action === 'settle',
         /** The total a person says yes to. Null when it cannot be charged now. */
         chargeNow: offer(line),
         /** A failed bill the next run would really try again if somebody asks. */
