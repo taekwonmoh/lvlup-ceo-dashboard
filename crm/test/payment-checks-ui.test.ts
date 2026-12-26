@@ -187,3 +187,23 @@ test('a held refund shows its own number, asks for none, and is read again right
   await page.press('check-charged', { 'data-key': held.key });
   assert.equal(page.calls.filter(call => call.method === 'POST').length, 1);
 });
+
+test('"It did not" for a refund of somebody who is off the event says so, and the notes under it are read again', async () => {
+  let names: string[] | undefined = ['Morgan Sample'];
+  const page = boot((path, options) => (options?.method === 'POST' ? { ok: true, body: { settled: true, charged: false, recorded: false, ...(names ? { offEvent: names } : {}) } }
+    : path.endsWith('payment-tasks') ? { ok: true, body: { tasks: [] } } : { ok: true, body: { charges: [{ ...CHARGE, kind: 'refund' }] } }));
+  await page.show('tasksHtml');
+  for (const next of [['Ana Alder', 'Ben Birch'], undefined, undefined]) {
+    await page.show('chargesHtml');
+    await page.press('check-open', { 'data-key': CHARGE.key });
+    await page.press('check-not-charged', { 'data-key': CHARGE.key });
+    names = next;
+  }
+  assert.deepEqual(page.toasts, [
+    'Marked as not refunded. It can be refunded again. Morgan Sample is off the event already, so Payments to fix has a note to refund them.',
+    'Marked as not refunded. It can be refunded again. Ana Alder and Ben Birch are off the event already, so Payments to fix has a note to refund each of them.',
+    'Marked as not refunded. It can be refunded again.',
+  ]);
+  await page.show('tasksHtml');
+  assert.equal(page.calls.filter(call => call.path.endsWith('payment-tasks')).length, 2);
+});

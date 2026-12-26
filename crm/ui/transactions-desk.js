@@ -421,6 +421,7 @@
     if (refund.step === 'edit') {
       body = '<label>Amount to give back<input id="tx-refund-amount" inputmode="decimal" autocomplete="off" value="' + esc(typed('tx-refund-amount', refund.amount)) + '"></label>' +
         '<p class="meta">Up to ' + esc(ctx.money(row.refundableCents)) + (row.taxCents ? ', sales tax included' : '') + '.</p>' +
+        (row.wentBackFor && row.wentBackFor.length ? '<p class="note">Already given back: ' + esc(row.wentBackFor.join('; ')) + '.</p>' : '') +
         '<label>Reason<input id="tx-refund-reason" maxlength="200" autocomplete="off" value="' + esc(typed('tx-refund-reason', refund.reason)) + '"></label>' + alert +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-review">Next</button>' + close + '</div>';
     } else if (refund.step === 'confirm') {
@@ -466,7 +467,8 @@
 
   /**
    * Sends one refund and says what became of it. Pressing again sends the same request number, so
-   * it is never a second refund. job: { paymentRef, memberId, amountCents, reason, key, unsure, registrationId, eventId }.
+   * it is never a second refund. job: { paymentRef, memberId, amountCents, reason, key, unsure, registrationId, eventId, leftCents }.
+   * leftCents is what the page said could still go back. When that changed since, nothing is sent.
    * Resolves to { state, message, code }. done: the money went back. gone: it was never taken.
    * refused: a clear no, so the next try needs a new key. unclear: a person has to look it up.
    * unsure: no answer, so the next press must send the same key.
@@ -475,6 +477,7 @@
     var body = { amountCents: job.amountCents, reason: job.reason, confirm: true, idempotencyKey: job.key };
     // One person's part of a payment for several people.
     if (job.registrationId) { body.registrationId = job.registrationId; body.eventId = job.eventId; }
+    if (job.leftCents != null) body.leftCents = job.leftCents;
     return ctx.api('/v1/billing/payments/' + encodeURIComponent(job.paymentRef) + '/refund', { method: 'POST', body: body }).then(function (res) {
       var answer = (res && res.body) || {};
       var code = answer.error && answer.error.code;
@@ -483,7 +486,7 @@
       if (res && res.ok && answer.refunded === true) out = { state: 'done', message: doneText(ctx, answer) };
       // Nothing is left to give back, so there is no next try.
       else if (code === 'already_voided') out = { state: 'gone', message: answer.error.message };
-      else if (refused && (!job.unsure || code === 'refund_refused' || code === 'request_reused')) out = { state: 'refused', message: messageOf(res, 'Nothing was refunded.') };
+      else if (refused && (!job.unsure || code === 'refund_refused' || code === 'request_reused' || code === 'left_changed')) out = { state: 'refused', message: messageOf(res, 'Nothing was refunded.') };
       else if (res && res.status === 502 && code === 'refund_unconfirmed') out = { state: 'unclear', message: answer.error.message };
       else {
         // Being signed out, or refused for another reason, says nothing about the first try.
@@ -494,7 +497,7 @@
       out.code = code || '';
       if (out.state !== 'refused') {
         readAgain();
-        if (out.state === 'unclear' && root.CrmPaymentChecks) root.CrmPaymentChecks.readAgain();
+        if (root.CrmPaymentChecks) root.CrmPaymentChecks.readAgain();
         if (ctx.memberChanged && job.memberId) ctx.memberChanged(job.memberId);
       }
       return out;
@@ -508,13 +511,14 @@
     mine.message = '';
     ctx.render();
     sendRefund(ctx, {
-      paymentRef: mine.row.paymentRef, memberId: mine.row.memberId, amountCents: centsOf(mine.amount), reason: mine.reason, key: mine.key, unsure: mine.unsure,
+      paymentRef: mine.row.paymentRef, memberId: mine.row.memberId, amountCents: centsOf(mine.amount), reason: mine.reason, key: mine.key, unsure: mine.unsure, leftCents: mine.row.refundableCents,
     }).then(function (out) {
       mine.busy = false;
       mine.message = out.message;
       mine.unsure = out.state === 'unsure';
       if (out.state === 'done') mine.step = 'done';
-      else if (out.state === 'gone' || out.state === 'unclear') mine.step = 'unclear';
+      // Somebody else gave money back since this was opened, so what it says is old.
+      else if (out.state === 'gone' || out.state === 'unclear' || out.code === 'left_changed') { mine.step = 'unclear'; readAgain(); }
       else if (out.state === 'refused') { mine.step = 'edit'; mine.key = newKey(); }
       ctx.render();
     });

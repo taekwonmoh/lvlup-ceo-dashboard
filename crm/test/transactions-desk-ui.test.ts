@@ -515,3 +515,25 @@ test('the refund window opens from another page with the amount and the reason f
   assert.match(refused.problem, /cannot be refunded here/);
   assert.equal(refused.html, '');
 });
+
+test('a payment for several people says whose money went back already, and one that changed while the window was open is not refunded again', async () => {
+  let answer: any = { ok: false, status: 0, offline: true, body: null };
+  const page = desk(() => answer, { ...ROW, wentBackFor: ['$51.50 for Winter Camp, <b>Riley</b>'] });
+  await page.show('page');
+  await page.press('tx-refund', { 'data-where': 'list', 'data-index': '0', 'data-ref': ROW.paymentRef });
+  assert.match(await page.show('dialog'), /Already given back: \$51\.50 for Winter Camp, &lt;b>Riley&lt;\/b>\./);
+  page.fields['tx-refund-amount'] = { value: '5' };
+  page.fields['tx-refund-reason'] = { value: 'Note' };
+  await page.press('tx-refund-review');
+  await page.press('tx-refund-send');
+  assert.equal(posts(page)[0].body.leftCents, 2110, 'the server is told what this window said could go back');
+  answer = { ok: false, status: 409, body: { error: { code: 'left_changed', message: 'Money went back on this payment after you opened this. $16.10 of it is left now. Nothing more was sent. Close this and look at the payment again.' } } };
+  await page.press('tx-refund-send');
+  const html = await page.show('dialog');
+  assert.match(html, /after you opened this\. \$16\.10 of it is left now\./);
+  assert.doesNotMatch(html, /tx-refund-(send|review|back)|Press the button again/);
+  const before = lists(page).length;
+  await page.press('tx-refund-close');
+  await page.show('page');
+  assert.equal(lists(page).length, before + 1, 'the list is read again, so the next window is right');
+});

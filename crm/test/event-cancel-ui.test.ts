@@ -272,3 +272,38 @@ test('while one Cancel is waiting for its answer, no other Cancel can be pressed
   await page.settle();
   assert.deepEqual(buttons(), [[RID, false, 'Cancel'], [RID2, false, 'Cancel']]);
 });
+
+test('a refund for a sister that is on its way: the window says to wait, and one press looks again', async () => {
+  const WAIT = 'A refund for somebody else on this payment is being sent right now. Wait a minute, then look again. Then the $51.50 for Ana Alder can be refunded too. A note about the money goes to Payments to fix.';
+  const busy = ok(LOOK({ refund: null, why: WAIT, sending: true, tells: true }, { paymentCents: 10300, people: 2 }));
+  const page = await desk({
+    look: [ok(LOOK({}, { paymentCents: 10300, people: 2 })), busy, busy, ok(LOOK({}, { paymentCents: 10300, people: 2 }))],
+    refund: [no(409, 'refund_waiting', 'A refund of $51.50 is being sent right now. Wait a minute, then look again. Nothing was sent.'), REFUNDED],
+  });
+  await page.cancel();
+  await page.tap('ec-refund', 'Take off and refund');
+  assert.match(page.box(), /being sent right now\. Wait a minute, then look again\..* Look again Take off the roster Keep on the roster/);
+  assert.doesNotMatch(page.box(), /Authorize\.net|refund later/);
+  await page.tap('ec-look', 'Look again');
+  assert.match(page.box(), /being sent right now/);
+  await page.tap('ec-look', 'Look again');
+  assert.deepEqual(page.order(), ['refund'], 'looking sends nothing');
+  await page.tap('ec-refund', 'Take off and refund $51.50');
+  assert.deepEqual(page.order(), ['refund', 'refund', 'off']);
+  assert.match(page.box(), /Ana Alder is off the roster/);
+});
+
+test('a card charge with no answer yet is asked about, and it is said again after they are off', async () => {
+  const NOTE = 'A card charge of $50.00 to Visa ending 1111 for this spot has no clear answer yet. Look for pos1 in Authorize.net, then answer it under Billing, Charges to check. If it went through and they are off, a note about it goes to Payments to fix.';
+  const page = await desk({ look: [ok(LOOK({ refund: null, why: NOTE }, null))], off: [ok({ enabled: true, persisted: true, paid: false, refunded: false, told: false, chargeNote: NOTE })] });
+  await page.cancel();
+  assert.match(page.box(), /Take Ana Alder off\?.*A card charge of \$50\.00 to Visa ending 1111 for this spot has no clear answer yet\..* Take off the roster Keep on the roster/);
+  assert.deepEqual(page.order(), []);
+  await page.tap('ec-off', 'Take off the roster');
+  assert.match(page.text(), /Removed from the roster\. A card charge of \$50\.00 to Visa ending 1111/);
+  // While it is being sent there is something to wait for, and a decline leaves nothing to ask about.
+  const soon = await desk({ look: [ok(LOOK({ refund: null, why: 'A card charge of $50.00 for this spot is being sent right now. Wait a minute, then look again.', sending: true }, null)), ok(LOOK({ refund: null, ask: false }, null))] });
+  await soon.cancel();
+  await soon.tap('ec-look', 'Look again');
+  assert.match(soon.box(), /Nothing was paid for this spot\. Take off the roster/);
+});

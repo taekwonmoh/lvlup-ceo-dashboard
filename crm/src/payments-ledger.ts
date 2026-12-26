@@ -14,6 +14,7 @@
 import type { DeskDue } from './desk-due.ts';
 import { isGoNinjaAfterschool } from './billing.ts';
 import { chicagoToday } from './dates.ts';
+import { tellIfSpotCanceled } from './event-spot-charge.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { isUuid } from './query.ts';
@@ -327,6 +328,10 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
       if (payment.due) {
         await tellIfPaidTwice(db, payment.due, {
           locationId: payment.locationId, memberId: member, paymentRef, invoiceNumber: String(payment.invoiceNumber || ''), tuitionCents: lines.reduce((sum, line) => sum + line.amount_cents, 0),
+        });
+        await tellIfSpotCanceled(db, payment.due, {
+          locationId: payment.locationId, memberId: member, paymentRef, invoiceNumber: String(payment.invoiceNumber || ''),
+          totalCents: lines.reduce((sum, line) => sum + line.amount_cents + line.tax_cents + line.fee_cents, 0), what: lines[0].description || 'an event',
         });
       }
       return { recorded: true, inserted: true, paymentRef };

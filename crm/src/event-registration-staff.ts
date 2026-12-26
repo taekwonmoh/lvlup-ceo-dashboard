@@ -44,7 +44,8 @@ import {
 import { chicagoToday, schoolLabel } from './event-links.ts';
 import { finishOrdersFor, rosterPayments, type PaymentBeingChecked, type SignupPayment } from './event-orders.ts';
 import { givenUpNote, spotMoney } from './event-checkout.ts';
-import { lookAtSpot, movedAway, REFUND_OWED_TITLE, refundOwedText } from './event-cancel.ts';
+import { lookAtSpot, movedAway } from './event-cancel.ts';
+import { closeStillOnRoster, REFUND_OWED_TITLE, refundOwedText, spotNoteOpen } from './event-money-notes.ts';
 import { lockPayment } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import type { RefundEnv } from './refund-access.ts';
@@ -1168,7 +1169,10 @@ async function cancelEventSpot(pool: SqlPool, env: RefundEnv, event: PublicEvent
         [actor.email || null, regId, event.locationId || null, JSON.stringify({ eventId: event.id, was: row.status })],
       );
     }
-    return { already, ...await moneyLeft(client, env, actor, event, regId, refundOwed) };
+    const money = await moneyLeft(client, env, actor, event, regId, refundOwed);
+    // After the payment's lock, which moneyLeft waits for: a refund being saved until then may have left this note.
+    await closeStillOnRoster(client as unknown as Queryable, regId);
+    return { already, ...money };
   });
 }
 
@@ -1189,7 +1193,7 @@ async function moneyLeft(client: Sql, env: RefundEnv, actor: Actor, event: Publi
       body: `${facts.look.name} was taken off ${event.name}. GymDesk took the payment, so it has to be refunded in GymDesk. Decide about the money and tell the family.`,
     });
   }
-  if (!facts || !payment) return { paid: false, refunded: false, wentBack: false, told: !!facts?.look.tells };
+  if (!facts || !payment) return { paid: false, refunded: false, wentBack: false, told: !!facts?.look.tells, chargeNote: facts?.chargeNote ?? '' };
   const { look, shown, waitingNote, blockedNote, partLeftCents, partBack } = facts;
   const spot = spotMoney(payment.amountCents, {
     total: payment.paymentCents, refunded: payment.refundedCents, returned: payment.returnedCents, disputed: payment.disputedCents, seats: payment.people,
@@ -1197,7 +1201,9 @@ async function moneyLeft(client: Sql, env: RefundEnv, actor: Actor, event: Publi
   // Their own part went back, and somebody else on the payment is still going.
   const ownBack = partLeftCents === 0 && !waitingNote;
   const kept = `The ${moneyLabel(partLeftCents)} for ${look.name} was not refunded.`;
-  const note = blockedNote ? `${kept} ${waitingNote ? '' : 'A refund for somebody else on this payment has to finish first. '}${blockedNote} Then decide about this money and tell the family.`
+  // A task is read later, when an answer that is on its way now has long come.
+  const note = look.sending ? (partLeftCents ? `${kept} Decide about the money and tell the family.` : `A refund for them was being sent at that moment. If it did not go through, this note says so.`)
+    : blockedNote ? `${kept} ${waitingNote ? '' : 'A refund for somebody else on this payment has to finish first. '}${blockedNote} Then decide about this money and tell the family.`
     : waitingNote ? `${waitingNote} Then tell the family.`
     : ownBack && spot.leftCents ? null
     // What went back was for somebody else on the payment.
@@ -1205,7 +1211,7 @@ async function moneyLeft(client: Sql, env: RefundEnv, actor: Actor, event: Publi
     : givenUpNote(spot, 'The payment was not refunded.');
   const owed = refundOwed && !waitingNote && !blockedNote && look.payment?.leftCents ? refundOwedText(look.payment.leftCents, look.payment.methodLabel) : '';
   const told = !!owed || (!!note && (!shown || look.tells));
-  if (told) {
+  if (told && !(await spotNoteOpen(db, regId))) {
     await addPaymentTask(db, {
       key: `event-cancel:${regId}`, locationId: payment.locationId, memberId: null, paymentRef: payment.paymentRef, invoiceNumber: payment.invoiceNumber,
       title: owed ? REFUND_OWED_TITLE : 'Staff removed someone who paid for an event',
@@ -1219,6 +1225,8 @@ async function moneyLeft(client: Sql, env: RefundEnv, actor: Actor, event: Publi
     paid: !!spot.paidCents, refunded, wentBack: gone && !refunded, told,
     /** Their own refund is not finished, so nobody can say yet if the money went back. */
     waiting: !!waitingNote,
+    /** They paid before and it went back, and a card was charged for the spot again with no answer yet. */
+    chargeNote: facts.chargeNote,
     ...(shown ? { ...spot, waitingNote, keptCents: partLeftCents } : {}),
   };
 }

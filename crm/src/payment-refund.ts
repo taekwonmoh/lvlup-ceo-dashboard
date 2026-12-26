@@ -2,7 +2,7 @@
  * Give money back on a payment in the ledger.
  *
  * POST /v1/billing/payments/:paymentRef/refund
- *   { amountCents, reason, idempotencyKey, confirm: true, registrationId?, eventId? }
+ *   { amountCents, reason, idempotencyKey, confirm: true, registrationId?, eventId?, leftCents? }
  *
  * The browser says which payment and how much. The original amount, the school, the
  * Authorize.net account, the transaction, and the card's last four all come from the ledger
@@ -11,6 +11,7 @@
  * registrationId is one event sign-up on the payment. The money then comes off that person's
  * part only, and never more than is left of it, so a brother's or sister's part stays paid.
  * eventId is the event the staff member was looking at. Somebody moved off it since is not refunded.
+ * leftCents is what the page said could still go back. When that changed since, nothing is sent.
  *
  * Cash and checks: recorded only. Staff hand the money back.
  * Card and bank: Authorize.net is asked for the payment's status first. A payment that has
@@ -30,10 +31,11 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
-import { canceledLines, spotLines } from './event-orders.ts';
-import { movedAway, tellRefundFailed } from './event-cancel.ts';
+import { movedAway } from './event-cancel.ts';
+import { tellRefundFailed } from './event-money-notes.ts';
+import { canceledLines, spotLines } from './event-spot-lines.ts';
 import {
-  finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
+  finishRefund, leftOnLine, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
   sweepUnrecordedRefunds, waitingText,
   type PaidPayment, type RefundDetail,
 } from './money-back.ts';
@@ -184,11 +186,15 @@ export async function handlePaymentRefund(input: {
     // Even a smaller one: it could be the same money asked for twice.
     if (taken.waitingCents) throw new CrmError(409, 'refund_waiting', `${waitingText(taken)} Nothing was sent.`);
     const left = Math.max(0, paid.totalCents - taken.cents);
+    // Two people can follow the same note. The second one has to see what the first one did.
+    if (input.body.leftCents != null && Number(input.body.leftCents) !== left) {
+      throw new CrmError(409, 'left_changed', `Money went back on this payment after you opened this. ${left ? `${dollars(left)} of it is left now.` : 'Nothing of it is left now.'} Nothing more was sent. Close this and look at the payment again.`);
+    }
     if (amountCents > left) {
       throw new CrmError(409, 'refund_exceeds_original', left
         ? `Only ${dollars(left)} of this payment is left to give back.` : 'This whole payment was already given back.');
     }
-    const leftOn = (lineNo: number) => linesTotal(paid.lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.lines.filter(line => line.lineNo === lineNo));
+    const leftOn = (lineNo: number) => leftOnLine(paid.lines, taken.lines, lineNo);
     const moved = spotId && input.body.eventId != null ? await movedAway(client, assertUuid(String(input.body.eventId)), spotId) : null;
     if (moved) throw new CrmError(409, 'moved', `${moved.name} was moved to ${moved.eventName} while this was open. Nothing was refunded.`);
     const own = spotId ? await spotLines(client, paid, spotId) : null;
@@ -213,7 +219,7 @@ export async function handlePaymentRefund(input: {
       if (twin) return twin;
       const held = await reserve(client);
       const saved = await saveMoneyBack(client, {
-        claimKey, type: 'refund', paid, lines: held.lines, on, transactionId: null, invoiceNumber: null, reason, actorEmail,
+        claimKey, type: 'refund', paid, lines: held.lines, on, transactionId: null, invoiceNumber: null, reason, actorEmail, ...(spotId ? { registrationId: spotId } : {}),
       });
       if (!saved) throw new CrmError(409, 'request_reused', 'That refund was already saved.');
       return held.left - amountCents;
@@ -299,7 +305,7 @@ export async function handlePaymentRefund(input: {
         `update billing_gateway_claims set status = $2, needs_staff = $3, staff_reason = $4, updated_at = now() where idempotency_key = $1 and status = 'pending'`,
         [claimKey, unclear ? 'error' : 'declined', unclear, unclear ? 'unconfirmed' : 'refused'],
       );
-      // Somebody else may have taken them off while this was being sent.
+      // Whoever it was for may be off the event by now, and then no page asks about their money again.
       if (saved.rowCount && !unclear) await tellRefundFailed(client, claimKey);
       return saved;
     });

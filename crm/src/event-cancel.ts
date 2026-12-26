@@ -8,12 +8,13 @@
  * sign-up's id, and that route decides everything again.
  */
 import { canSeeLocation, forMoney, type Actor } from './auth.ts';
-import { rosterPayments, spotLines, type SignupPayment } from './event-orders.ts';
+import { rosterPayments, type SignupPayment } from './event-orders.ts';
+import { openSpotCharge, type SpotCharge } from './event-spot-charge.ts';
+import { SPOT_NAME, spotLines } from './event-spot-lines.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { loadMoneyTaken, loadPaidPayment, waitingText } from './money-back.ts';
 import { canTakeCash, isCashMethod } from './owner-rules.ts';
 import type { Queryable } from './payment-link.ts';
-import { addPaymentTask } from './payment-tasks.ts';
 import { canRefund, cardRefundsOffText, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 
 export type SpotLook = {
@@ -45,6 +46,8 @@ export type SpotLook = {
   refund: { amountCents: number } | null;
   /** Why there is no refund to choose. */
   why: string;
+  /** Money is on its way right now, so a look in a moment says more. */
+  sending: boolean;
   /** Taking them off leaves a note for the people who can refund. */
   tells: boolean;
 };
@@ -58,6 +61,8 @@ export type SpotFacts = {
   waitingNote: string;
   /** A refund on this payment that is not finished while money of theirs is left. Nothing more can go back until it is. */
   blockedNote: string;
+  /** Card money for this spot that nobody knows the end of yet. */
+  chargeNote: string;
   paid: SignupPayment | null;
   /** What the school still has of their own part. */
   partLeftCents: number;
@@ -65,8 +70,6 @@ export type SpotFacts = {
   partBack: boolean;
 };
 
-/** SQL: who a sign-up is for. */
-const SPOT_NAME = `coalesce(nullif(btrim(concat_ws(' ', m.first_name, m.last_name)), ''), nullif(btrim(l.child_name), ''), nullif(btrim(l.guardian_name), ''), 'This guest')`;
 const TOLD = 'The people who can refund get a note about it.';
 
 /** This person's own part of a payment, and what went back on it. Null when the lines do not say which part is theirs. */
@@ -99,8 +102,10 @@ export async function lookAtSpot(db: Queryable, actor: Actor, env: RefundEnv, ev
       where r.id = $1 and r.event_id = $2`, [registrationId, event.id])).rows[0];
   if (!row) return null;
   const look: SpotLook = {
-    registrationId, eventId: event.id, eventName: event.name, name: String(row.name), status: row.status as SpotLook['status'], ask: false, payment: null, refund: null, why: '', tells: false,
+    registrationId, eventId: event.id, eventName: event.name, name: String(row.name), status: row.status as SpotLook['status'], ask: false, payment: null, refund: null, why: '', sending: false, tells: false,
   };
+  const charge = await openSpotCharge(db, registrationId);
+  const chargeNote = charge ? chargeText(charge, canSeeStatements(actor, charge.locationId) && canSeeLocation(actor, charge.locationId)) : '';
   const found = (await rosterPayments(db, event.id)).paid.get(registrationId);
   if (!found || !found.amountCents) {
     const school = event.locationId || (row.home == null ? null : String(row.home));
@@ -113,8 +118,8 @@ export async function lookAtSpot(db: Queryable, actor: Actor, env: RefundEnv, ev
         : `GymDesk took this payment${sees && cents ? ` of $${(cents / 100).toFixed(2)}` : ''}, so it has to be refunded in GymDesk.`;
       look.tells = !!school && row.payment_status !== 'unknown' && !(sees && canRefund(actor));
       if (look.tells) look.why += ` ${TOLD}`;
-    }
-    return { look, shown: sees, school, waitingNote: '', blockedNote: '', paid: null, partLeftCents: 0, partBack: false };
+    } else if (charge) Object.assign(look, { ask: true, why: chargeNote, sending: charge.state === 'sending' });
+    return { look, shown: sees, school, waitingNote: '', blockedNote: '', chargeNote, paid: null, partLeftCents: 0, partBack: false };
   }
   const shown = canSeeStatements(actor, found.locationId) && canSeeLocation(actor, found.locationId);
   const part = found.paymentRef ? await ownPart(db, found.paymentRef, registrationId) : null;
@@ -124,11 +129,12 @@ export async function lookAtSpot(db: Queryable, actor: Actor, env: RefundEnv, ev
   const waitingNote = part?.waitingCents ? waiting : '';
   const blockedNote = leftCents ? waiting : '';
   const partBack = known ? part!.refundedCents + part!.returnedCents + part!.disputedCents > 0 : found.refundedCents + found.returnedCents + found.disputedCents > 0;
-  const facts = { look, shown, school: found.locationId, waitingNote, blockedNote, paid: found, partLeftCents: leftCents, partBack };
+  look.sending = part?.taken?.waiting === 'sending' && (!!waitingNote || !!blockedNote);
+  const facts = { look, shown, school: found.locationId, waitingNote, blockedNote, chargeNote, paid: found, partLeftCents: leftCents, partBack };
   const byHand = !!part && isCashMethod(part.paid.method);
   look.ask = true;
   if (!shown) {
-    look.why = `They paid for this. ${leftCents ? `Refunds are not on your login. ${TOLD}` : waitingNote ? `A refund for them is not finished yet. ${TOLD}` : 'Their payment already went back.'}`;
+    look.why = `They paid for this. ${leftCents ? `Refunds are not on your login. ${TOLD}` : waitingNote ? `A refund for them is not finished yet. ${TOLD}` : ['Their payment already went back.', chargeNote].filter(Boolean).join(' ')}`;
     look.tells = leftCents > 0 || !!waitingNote;
     return facts;
   }
@@ -140,17 +146,20 @@ export async function lookAtSpot(db: Queryable, actor: Actor, env: RefundEnv, ev
   const { returnedCents, disputedCents } = look.payment;
   const no = (why: string, tells = false) => { look.why = why; look.tells = tells; };
   const mayRefund = canRefund(actor) && canSeeLocation(forMoney(actor), found.locationId);
-  if (blockedNote) {
+  if (blockedNote && look.sending) {
+    no(`A refund for ${waitingNote ? 'them' : 'somebody else on this payment'} is being sent right now. Wait a minute, then look again. Then the $${(leftCents / 100).toFixed(2)} for ${look.name} can be refunded too.`, true);
+  } else if (blockedNote) {
     const theirs = `$${(leftCents / 100).toFixed(2)}`;
     no(`${waitingNote ? `${waitingNote} Nothing more on this payment can go back until then.`
-      : `A refund for somebody else on this payment is not finished, so the ${theirs} for ${look.name} cannot go back yet. ${waiting}`} ${mayRefund ? 'A note about the money goes to Billing.' : TOLD}`, true);
+      : `A refund for somebody else on this payment is not finished, so the ${theirs} for ${look.name} cannot go back yet. ${waiting}`} ${mayRefund ? 'A note about the money goes to Payments to fix.' : TOLD}`, true);
   } else if (waitingNote) no(waitingNote);
   else if (!leftCents) {
     no(disputedCents ? 'The cardholder disputed this payment, so there is nothing to refund. The dispute still has to be answered in Authorize.net.'
       : returnedCents ? 'The bank took this payment back, so there is nothing to refund.' : 'There is nothing left to give back.');
+    if (charge) Object.assign(look, { why: `${look.why} ${chargeNote}`, sending: charge.state === 'sending' });
   } else if (!mayRefund) no(`Only an owner or a manager can refund. ${TOLD}`, true);
   else if (byHand && !canTakeCash(actor)) no(`Only an owner can give back cash or a check. ${TOLD}`, true);
-  else if (!byHand && !(await cardRefundsOn(db, env))) no(`${await cardRefundsOffText(db)} A note about the money goes to Billing.`, true);
+  else if (!byHand && !(await cardRefundsOn(db, env))) no(`${await cardRefundsOffText(db)} A note about the money goes to Payments to fix.`, true);
   else if (!part) no('This payment is not in the payment history yet. Look for it in Billing, under Transactions.', true);
   else if (!known) no('The CRM cannot tell which part of this payment is theirs. Refund it in Billing, under Transactions.', true);
   else if (!byHand && !part.paid.transactionId) no('This payment has no Authorize.net number, so it has to be refunded there.', true);
@@ -167,24 +176,14 @@ export async function movedAway(db: Pick<Queryable, 'query'>, eventId: string, r
   return row ? { eventId: String(row.event_id), eventName: String(row.event_name), locationId: row.location_id == null ? null : String(row.location_id), name: String(row.name) } : null;
 }
 
-/** The note for a refund that was asked for and did not go through, for somebody who is off the event. */
-export const refundOwedText = (cents: number, methodLabel: string) =>
-  `A refund of $${(cents / 100).toFixed(2)} to ${methodLabel} was asked for and did not go through, so nothing went back. Refund it in Billing, under Transactions, or pay the family another way, and tell them.`;
-export const REFUND_OWED_TITLE = 'Refund someone who was taken off an event';
-
-/**
- * A refund asked for from an event's roster did not go through. When that person is off the event
- * already, no page asks about their money again, so a task does. Call it with the payment's lock held.
- */
-export async function tellRefundFailed(db: Pick<Queryable, 'query'>, claimKey: string): Promise<void> {
-  const row = (await db.query(
-    `select c.location_id, c.amount_cents, c.detail->>'refundOf' as payment_ref, c.detail->>'methodLabel' as method_label, e.name as event_name, ${SPOT_NAME} as name
-       from billing_gateway_claims c join event_registrations r on r.id::text = c.detail->>'registrationId' and r.status = 'cancelled' join events e on e.id = r.event_id
-       left join members m on m.id = r.member_id left join leads l on l.id = r.lead_id
-      where c.idempotency_key = $1`, [claimKey])).rows[0];
-  if (!row) return;
-  await addPaymentTask(db as Queryable, {
-    key: `event-refund-failed:${claimKey}`, locationId: String(row.location_id), memberId: null, paymentRef: String(row.payment_ref), title: REFUND_OWED_TITLE,
-    body: `${row.name} was taken off ${row.event_name}. ${refundOwedText(Number(row.amount_cents), String(row.method_label))}`,
-  });
+/** What staff read when a card was sent for a spot and nobody knows yet if it was charged. */
+function chargeText(charge: SpotCharge, sees: boolean): string {
+  const after = charge.online ? 'If it went through, they go back on the roster.' : 'If it went through and they are off, a note about it goes to Payments to fix.';
+  if (!sees) return `A card may have been charged for this spot, and the answer is not known yet. ${after}`;
+  const what = charge.online ? `An online payment of ${dollars(charge.cents)} that this spot is part of` : `A card charge of ${dollars(charge.cents)}${charge.methodLabel ? ` to ${charge.methodLabel}` : ''} for this spot`;
+  if (charge.state === 'sending') return `${what} is being sent right now. Wait a minute, then look again.`;
+  return `${what} ${charge.state === 'saving' ? 'went through and is still being saved.'
+    : `has no clear answer yet. Look for ${charge.invoiceNumber || 'it'} in Authorize.net, then answer it under Billing, Charges to check.`} ${after}`;
 }
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;

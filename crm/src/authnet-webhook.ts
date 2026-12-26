@@ -35,7 +35,8 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { settleEventOrder } from './event-orders.ts';
 import { settlePartyOrder } from './party-orders.ts';
-import { DENIED_REFUND, finishRefund, loadPaidPayment, saveOutsideMoneyBack, takeFoundRefund, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
+import { tellRefundFailed } from './event-money-notes.ts';
+import { DENIED_REFUND, finishRefund, loadPaidPayment, lockPayment, saveOutsideMoneyBack, takeFoundRefund, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, recordGatewayPayment } from './payments-ledger.ts';
@@ -312,10 +313,15 @@ async function refundedPayment(client: Queryable, transId: string): Promise<{ pa
 
 /** A refund of ours that Authorize.net is holding, or the CRM has not heard the end of, by its own transaction id. */
 async function heldRefund(client: Sql, event: ParsedWebhookEvent, on: string): Promise<WebhookEffect | null> {
-  const claim = (await client.query(
+  const find = async () => (await client.query(
     `select c.idempotency_key, c.kind, c.invoice_number, c.detail, c.location_id, c.amount_cents from billing_gateway_claims c
       where ${UNCLEAR_REFUND} and c.kind = 'refund' and c.gateway_trans_id = $1 limit 1`, [event.transId])).rows[0];
-  if (!claim) return null;
+  const seen = await find();
+  if (!seen) return null;
+  // Staff may be answering it at this moment, or taking that person off an event.
+  await lockPayment(client, (seen as unknown as RefundClaim).detail.refundOf);
+  const claim = await find();
+  if (!claim) return 'our_own';
   if (event.eventType === APPROVED_EVENT && facts(event).approved) {
     await finishRefund(client, claim as unknown as RefundClaim, { transactionId: event.transId, on });
     return 'settled';
@@ -326,6 +332,9 @@ async function heldRefund(client: Sql, event: ParsedWebhookEvent, on: string): P
       where idempotency_key = $1 and status <> 'approved'`,
     [claim.idempotency_key]);
   const detail = (claim as unknown as RefundClaim).detail;
+  // Whoever is off an event gets a note of their own, which closes when they are refunded. One is enough when it was all for them.
+  const told = await tellRefundFailed(client, text(claim.idempotency_key), `(transaction ${event.transId}) was held for review in Authorize.net and then declined or canceled`);
+  if (told.whole) return 'staff_note';
   const paid = await loadPaidPayment(client, { paymentRef: detail.refundOf });
   await addPaymentTask(client, {
     key: `notice:${event.eventType}:${event.transId}`, locationId: text(claim.location_id), memberId: detail.memberId, paymentRef: detail.refundOf,

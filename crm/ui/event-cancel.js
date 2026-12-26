@@ -33,11 +33,11 @@
   function moneyText(ctx, body) {
     if (body.told) {
       return (body.wentBack ? ' Their payment had already gone back.' : body.waiting && !body.keptCents ? ' Their refund is not finished yet.'
-        : body.keptCents ? ' ' + ctx.money(body.keptCents) + ' was not refunded.' : ' Their payment was not refunded.') + ' Someone who handles billing has a task about it.';
+        : body.keptCents ? ' ' + ctx.money(body.keptCents) + ' was not refunded.' : ' Their payment was not refunded.') + ' Someone who handles billing has a task about it.' + (body.chargeNote ? ' ' + body.chargeNote : '');
     }
-    if (!body.paid) return '';
+    if (!body.paid) return body.chargeNote ? ' ' + body.chargeNote : '';
     if (body.waitingNote) return ' ' + body.waitingNote;
-    if (body.refunded) return ' Their payment was already refunded.';
+    if (body.refunded) return ' Their payment was already refunded.' + (body.chargeNote ? ' ' + body.chargeNote : '');
     if (body.wentBack) {
       return body.paymentCents
         ? ' ' + ctx.wentBack(body).join(' and ') + '. There is nothing to refund.'
@@ -148,9 +148,34 @@
       return movedOf(res) && moveTo(ctx, mine, res) ? look(ctx, mine.eventId, mine.rid) : res;
     }).then(function (res) {
       mine.busy = '';
-      if (res && res.ok && res.body) mine.look = res.body;
+      if (res && res.ok && res.body) {
+        mine.look = res.body;
+        // Another refund on this payment is a few seconds ahead. The window says so, and nothing has to be looked up.
+        if (res.body.sending) { mine.message = ''; mine.owed = false; mine.later = false; }
+      }
       else if (movedOf(res)) { mine.step = 'off'; mine.away = true; mine.message = out.message; }
       else if (res && res.status === 404) { mine.step = 'done'; mine.money = out.message; mine.message = ''; mine.gone = true; ctx.rosterChanged(mine.eventId); }
+      ctx.render();
+      mine.newWords = false;
+    });
+  }
+
+  /** What was on its way a moment ago may be there now. Only reads. */
+  function lookAgain(ctx) {
+    var mine = S;
+    if (mine.busy) return;
+    mine.busy = 'look';
+    mine.message = '';
+    mine.later = false;
+    ctx.render();
+    look(ctx, mine.eventId, mine.rid).then(function (res) {
+      return movedOf(res) && moveTo(ctx, mine, res) ? look(ctx, mine.eventId, mine.rid) : res;
+    }).then(function (res) {
+      mine.busy = '';
+      if (res && res.ok && res.body) mine.look = res.body;
+      else if (movedOf(res)) { mine.step = 'off'; mine.away = true; mine.message = errorOf(res, '') + ' Ask that school to take them off.'; }
+      else if (res && res.status === 404) { mine.step = 'done'; mine.money = errorOf(res, 'They are not on this roster any more.'); mine.gone = true; ctx.rosterChanged(mine.eventId); }
+      else mine.message = errorOf(res, 'The CRM did not answer. Try again.');
       ctx.render();
       mine.newWords = false;
     });
@@ -202,6 +227,7 @@
     function finish(body, said) {
       mine.busy = '';
       mine.message = '';
+      if (root.CrmPaymentChecks) root.CrmPaymentChecks.readAgain();
       if (mine.money) mine.step = 'done';
       else if (S === mine) { S = null; ctx.toast('ok', said || 'Removed from the roster.' + moneyText(ctx, body)); }
       ctx.rosterChanged(mine.eventId);
@@ -224,6 +250,7 @@
     var esc = ctx.esc;
     var paid = S.look.payment;
     var give = S.later ? null : S.look.refund;
+    var wait = !give && S.look.sending;
     var off = S.busy ? ' disabled' : '';
     var html = paidHtml(ctx);
     if (S.message) html += '<p class="note" role="alert">' + esc(S.message) + '</p>';
@@ -231,13 +258,14 @@
       html += '<label>Reason for the refund<input id="ec-reason" maxlength="200" autocomplete="off" value="' + esc(typedReason()) + '"' + off + '></label>' +
         '<p class="meta">' + (paid.byHand ? 'Hand over the money yourself. The refund only writes it down.'
           : esc('The refund goes back' + how(paid.methodLabel).replace(/^ (with|from) /, ' to ') + ' and can take a few days.')) + '</p>';
-    } else if (!S.message && S.look.why) html += '<p>' + esc(S.look.why) + '</p>';
+    } else if (!S.message && (S.look.why || !S.look.ask)) html += '<p>' + esc(S.look.why || 'Nothing was paid for this spot.') + '</p>';
     return html + '<div class="ec-acts">' +
       (give ? '<button type="button" class="big primary" data-act="ec-refund"' + off + '>' + (S.busy === 'refund' ? 'Refunding…' : 'Take off and refund ' + esc(ctx.money(give.amountCents))) + '</button>' : '') +
-      '<button type="button" class="big' + (give ? '' : ' primary') + '" data-act="ec-off"' + off + '>' + (S.busy === 'off' ? 'Taking off…'
+      (wait ? '<button type="button" class="big primary" data-act="ec-look"' + off + '>' + (S.busy === 'look' ? 'Looking…' : 'Look again') + '</button>' : '') +
+      '<button type="button" class="big' + (give || wait ? '' : ' primary') + '" data-act="ec-off"' + off + '>' + (S.busy === 'off' ? 'Taking off…'
         : S.owed && paid && paid.leftCents ? 'Take off, refund later' : give ? 'Take off, keep the payment' : 'Take off the roster') + '</button>' +
       '<button type="button" class="ghost" data-act="ec-close"' + off + '>Keep on the roster</button></div>' +
-      (S.owed && paid && paid.leftCents ? '<p class="meta">“Refund later” puts a task in Billing, so the money is not forgotten.</p>'
+      (S.owed && paid && paid.leftCents ? '<p class="meta">“Refund later” puts a note on Payments to fix, so the money is not forgotten.</p>'
         : give ? '<p class="meta">For a different amount, keep the payment, then refund it in Billing, under Transactions.</p>' : '');
   }
 
@@ -266,6 +294,7 @@
     if (!S || act.indexOf('ec-') !== 0) return false;
     if (act === 'ec-refund') refund(ctx);
     else if (act === 'ec-off') takeOff(ctx, S);
+    else if (act === 'ec-look') lookAgain(ctx);
     else if (act === 'ec-close') { if (!S.busy) { S = null; ctx.render(); } }
     else return false;
     return true;

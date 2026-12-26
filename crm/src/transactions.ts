@@ -62,6 +62,8 @@ export type Transaction = {
   note: string;
   recordedBy: string;
   refundedCents: number;
+  /** What the money that went back was for, on a payment with several lines: "$51.50 for Winter Camp, Riley Sample". */
+  wentBackFor: string[];
   /** A refund with no clear answer yet. */
   waitingCents: number;
   /** What to do about the refund that is waiting. */
@@ -183,6 +185,21 @@ export async function listedBySchool(db: Queryable, locations: string[], from: s
     .map(row => [String(row.location_id), (Number(row.paid) || 0) - (Number(row.returned) || 0)]));
 }
 
+/** For the refund window: who or what the money that went back was for, so nobody gives the same part back twice. */
+async function backByLine(db: Queryable, paymentRefs: string[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (!paymentRefs.length) return out;
+  const rows = (await db.query(
+    `select b.refund_of::text as ref, b.line_no, max(b.description) as description, -sum(b.total_cents)::int as cents from manual_payments b
+      where b.refund_of = any($1::uuid[]) and b.entry_type <> 'payment' and b.status = 'paid'
+        and (select count(*) from manual_payments p where p.payment_ref = b.refund_of and p.entry_type = 'payment') > 1
+      group by b.refund_of, b.line_no order by b.refund_of, b.line_no`, [paymentRefs])).rows;
+  for (const row of rows) {
+    if (Number(row.cents) > 0) out.set(String(row.ref), [...(out.get(String(row.ref)) || []), `$${(Number(row.cents) / 100).toFixed(2)} for ${row.description || 'one item'}`]);
+  }
+  return out;
+}
+
 export async function listTransactions(db: Queryable, actor: Actor, env: RefundEnv, filter: TransactionFilter): Promise<TransactionPage> {
   const values = params(filter);
   const rows = (await db.query(
@@ -198,6 +215,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
   const daily = new Set((await db.query(
     `select distinct payment_ref::text as ref from manual_payments where payment_ref = any($1::uuid[]) and entry_type = 'payment' and source = 'recurring'`,
     [rows.flatMap(row => (row.payment_ref && row.type === 'payment' ? [String(row.payment_ref)] : []))])).rows.map(row => String(row.ref)));
+  const wentBackFor = await backByLine(db, [...taken].filter(([, back]) => back.lines.length).map(([ref]) => ref));
   const mayRefund = canRefund(actor);
   const emails = receiptEmailsSending({ env: env as FollowUpEnv });
   const cards = mayRefund && await cardRefundsOn(db, env);
@@ -234,6 +252,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
       note: String(row.note || ''),
       recordedBy: String(row.recorded_by || ''),
       refundedCents,
+      wentBackFor: (paymentRef && row.type === 'payment' && wentBackFor.get(paymentRef)) || [],
       waitingCents,
       waitingNote: waitingText(back),
       monthNote: !paymentRef || !String(row.kind || '').split(', ').some(kind => TUITION_KINDS.includes(kind)) ? ''

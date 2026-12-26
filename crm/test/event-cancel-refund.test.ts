@@ -5,8 +5,11 @@
  */
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { reconcileWebhookEvent } from '../src/authnet-webhook.ts';
+import { lockPayment, takeFoundRefund } from '../src/money-back.ts';
+import { withTx } from '../src/query.ts';
 import {
-  allowRefunds, call, clearMoney, closeDesk, coach, desk, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, TODAY,
+  allowRefunds, call, clearMoney, closeDesk, coach, desk, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY,
 } from './money-desk.ts';
 
 const FLAGS = { EVENT_REGISTRATION_ENABLED: '1', EVENT_PUBLIC_BOOKING_ENABLED: '1', CARD_ON_FILE_ENABLED: '1' };
@@ -60,7 +63,8 @@ const refund = (who: string, seen: any, over: Record<string, unknown> = {}) => a
 });
 const refundsSent = () => gateway.moneySent().filter((txn: any) => txn.transactionType !== 'authCaptureTransaction' && txn.refTransId) as any[];
 const back = async () => (await pool.query(`select entry_type, description, amount_cents, fee_cents, total_cents, note from manual_payments where entry_type <> 'payment' order by recorded_at, line_no`)).rows;
-const tasks = async () => (await pool.query(`select title, body, location_id, payment_ref from billing_staff_tasks order by created_at`)).rows;
+/** The open ones, which is what the Billing page lists. */
+const tasks = async () => (await pool.query(`select title, body, location_id, payment_ref from billing_staff_tasks where status = 'open' order by created_at`)).rows;
 
 before(async () => {
   await openDesk('crm_event_cancel_refund');
@@ -514,4 +518,235 @@ test('somebody else takes them off while the refund is being sent, and then the 
   }) as typeof fetch;
   try { assert.equal((await refund(owner, seen)).body.error.code, 'refund_refused'); } finally { globalThis.fetch = real; }
   assert.deepEqual((await tasks()).map(task => task.title), ['Refund someone who was taken off an event']);
+});
+
+/** What the refund window in Transactions sends: no sign-up, and what it said could go back. */
+const fromTransactions = (who: string, row: any, amountCents: number, over: Record<string, unknown> = {}) => ask(who, 'POST', `/v1/billing/payments/${row.paymentRef}/refund`, {
+  amountCents, reason: 'Note in Billing', confirm: true, idempotencyKey: newKey(), leftCents: row.refundableCents, ...over,
+});
+const rowOf = async (who: string, paymentRef: string) => (await ask(who, 'GET', '/v1/billing/transactions?limit=50')).body.transactions.find((row: any) => row.paymentRef === paymentRef);
+/** Hours went by, so an answer that did not come is on Charges to check. */
+const later = () => pool.query(`update billing_gateway_claims set created_at = now() - interval '20 minutes', updated_at = now() - interval '20 minutes'`);
+const answerCheck = async (who: string, key: string, body: Record<string, unknown>) => {
+  const said = await ask(who, 'POST', `/v1/billing/charges-to-check/${encodeURIComponent(key)}`, body);
+  assert.equal(said.body.settled, true, JSON.stringify(said.body));
+  return said.body;
+};
+
+test('the note to refund somebody closes when their money has gone back, and a second person cannot take it off the brother or sister', async () => {
+  await allowRefunds();
+  const event = await addEvent();
+  await payOnline(event, [MEMBER, SIBLING], 10300, false);
+  const [riley, morgan] = [await spotOf(event, MEMBER), await spotOf(event, SIBLING)];
+  const seen = (await look(owner, event, riley)).body;
+  assert.equal((await refund(owner, seen)).body.error.code, 'not_settled');
+  await takeOff(owner, event, riley, { refundOwed: true });
+  assert.equal((await tasks()).length, 1);
+  for (const txn of gateway.transactions.values()) txn.status = 'settledSuccessfully';
+  // Two people have the payment open.
+  const mine = await rowOf(owner, seen.payment.paymentRef);
+  const other = await rowOf(manager, seen.payment.paymentRef);
+  assert.deepEqual([mine.refundableCents, mine.wentBackFor], [10300, []]);
+  assert.equal((await fromTransactions(owner, mine, 5150)).status, 201);
+  assert.deepEqual(await tasks(), [], 'nobody is asked to do it again');
+  const second = await fromTransactions(manager, other, 5150);
+  assert.deepEqual([second.status, second.body.error.code], [409, 'left_changed'], JSON.stringify(second.body));
+  assert.match(second.body.error.message, /Money went back on this payment after you opened this\. \$51\.50 of it is left now\. Nothing more was sent/);
+  assert.equal(refundsSent().length, 1);
+  // Opened again, it says whose money went back.
+  assert.deepEqual((await rowOf(manager, seen.payment.paymentRef)).wentBackFor, ['$51.50 for Winter Camp, Riley Sample']);
+  assert.deepEqual((await look(owner, event, morgan)).body.refund, { amountCents: 5150 });
+  // The same request again is still answered from what was saved.
+  const key = newKey();
+  const now = await rowOf(owner, seen.payment.paymentRef);
+  assert.equal((await fromTransactions(owner, now, 100, { idempotencyKey: key })).status, 201);
+  assert.deepEqual([(await fromTransactions(owner, now, 100, { idempotencyKey: key })).body.duplicate, refundsSent().length], [true, 2]);
+});
+
+test('the note says how much is left after a part went back, and closes with the rest, cash too', async () => {
+  await allowRefunds();
+  const event = await addEvent();
+  await payOnline(event, [MEMBER], 5150);
+  const rid = await spotOf(event, MEMBER);
+  const ref = (await look(owner, event, rid)).body.payment.paymentRef;
+  assert.equal((await takeOff(desk, event, rid)).body.told, true);
+  assert.equal((await fromTransactions(owner, await rowOf(owner, ref), 2000)).status, 201);
+  const [task, ...more] = await tasks();
+  assert.equal(more.length, 0);
+  assert.match(task.body, /^Riley Sample was taken off Winter Camp\. \$20\.00 of the \$51\.50 paid went back, and \$31\.50 is still at the school\./);
+  assert.equal((await fromTransactions(owner, await rowOf(owner, ref), 3150)).status, 201);
+  assert.deepEqual(await tasks(), []);
+
+  const cash = await addEvent({ name: 'Clinic' });
+  const paid = await payAtDesk(cash, 'cash');
+  const cashRef = (await look(owner, cash, paid)).body.payment.paymentRef;
+  assert.equal((await takeOff(manager, cash, paid)).body.told, true);
+  assert.equal((await fromTransactions(owner, await rowOf(owner, cashRef), 5000)).status, 201);
+  assert.deepEqual(await tasks(), []);
+});
+
+test('a refund sent from Transactions that did not go through: whoever is off the event gets a note, and the person who answers is told', async () => {
+  await allowRefunds();
+  const event = await addEvent();
+  await payOnline(event, [MEMBER, SIBLING, THIRD], 15450);
+  const [riley, morgan] = [await spotOf(event, MEMBER), await spotOf(event, SIBLING)];
+  const ref = (await look(owner, event, riley)).body.payment.paymentRef;
+  const key = newKey();
+  gateway.answer = 'hold';
+  assert.equal((await fromTransactions(owner, await rowOf(owner, ref), 15450, { idempotencyKey: key })).body.error.code, 'refund_unconfirmed');
+  gateway.answer = 'approve';
+  const off = (await takeOff(desk, event, morgan)).body;
+  assert.deepEqual([off.waiting, off.told, (await tasks()).length], [true, false, 0]);
+  for (const txn of gateway.transactions.values()) if (txn.status === 'FDSPendingReview') txn.status = 'declined';
+  await later();
+  const said = await answerCheck(owner, `refund:${key}`, { outcome: 'not_charged' });
+  assert.deepEqual(said.offEvent, ['Morgan Sample']);
+  const [task, ...more] = await tasks();
+  assert.equal(more.length, 0);
+  assert.equal(task.title, 'Refund someone who was taken off an event');
+  assert.match(task.body, /^Morgan Sample was taken off Winter Camp\. A refund of \$154\.50 to Visa ending 1111 was asked for and did not go through, so nothing went back\. \$51\.50 of it was for Morgan Sample\./);
+  assert.equal(task.payment_ref, ref);
+  // Refused again: still one note. Then it works, and the note is gone.
+  gateway.answer = 'decline';
+  assert.equal((await fromTransactions(owner, await rowOf(owner, ref), 5150)).body.error.code, 'refund_refused');
+  gateway.answer = 'approve';
+  assert.equal((await tasks()).length, 1);
+  assert.equal((await fromTransactions(owner, await rowOf(owner, ref), 5150)).status, 201);
+  assert.deepEqual([await tasks(), (await look(owner, event, riley)).body.payment.leftCents], [[], 5150]);
+});
+
+test('a card charged at the desk with no answer is not "paid nothing", and once it is known, somebody who is off is not forgotten', async () => {
+  await allowRefunds();
+  await saveCard(FAMILY, 'waunakee', '001');
+  const method = (await pool.query(`select id from payment_profiles where family_id = $1`, [FAMILY])).rows[0].id;
+  for (const answer of ['charged', 'not_charged'] as const) {
+    const event = await addEvent();
+    const rid = (await ask(desk, 'POST', `/v1/events/${event.id}/register`, { memberId: MEMBER })).body.registrationId as string;
+    const key = newKey();
+    gateway.answer = 'drop';
+    const sale = await ask(owner, 'POST', '/v1/pos/charge', {
+      locationId: 'waunakee', memberId: MEMBER, paymentMethodId: method, idempotencyKey: key, due: { registrationId: rid }, expectedTotalCents: 5000,
+      lineItems: [{ kind: 'misc', category: 'events', description: 'Winter Camp', amountCents: 5000, qty: 1 }],
+    });
+    gateway.answer = 'approve';
+    assert.equal(sale.body.error?.code, 'charge_unconfirmed', JSON.stringify(sale.body));
+    const seen = (await look(desk, event, rid)).body;
+    assert.deepEqual([seen.ask, seen.payment, seen.refund, seen.sending], [true, null, null, false]);
+    assert.match(seen.why, /^A card charge of \$50\.00 to Visa ending 1111 for this spot has no clear answer yet\. Look for pos\w+ in Authorize\.net/);
+    const hidden = (await look(coach, event, rid)).body;
+    assert.equal(hidden.ask, true);
+    assert.doesNotMatch(JSON.stringify(hidden), /50\.00|1111/);
+    const off = (await takeOff(desk, event, rid)).body;
+    assert.deepEqual([off.paid, off.told], [false, false]);
+    assert.match(off.chargeNote, /has no clear answer yet/);
+    await later();
+    await answerCheck(owner, key, answer === 'charged' ? { outcome: 'charged', transactionId: '700000001' } : { outcome: 'not_charged' });
+    const told = await tasks();
+    if (answer === 'not_charged') { assert.deepEqual(told, []); continue; }
+    assert.deepEqual(told.map(task => task.title), ['Paid for an event spot that was canceled']);
+    assert.match(told[0].body, /^\$50\.00 was taken for Winter Camp, and the spot is canceled\. Nothing was refunded\./);
+    gateway.transactions.set('700000001', { status: 'settledSuccessfully', amount: '50.00', login: 'login-waunakee' });
+    assert.equal((await fromTransactions(owner, await rowOf(owner, told[0].payment_ref), 5000)).status, 201);
+    assert.deepEqual(await tasks(), []);
+  }
+});
+
+test('refunded from the roster and never taken off: a note says so until they are off', async () => {
+  await allowRefunds();
+  const event = await addEvent();
+  await payOnline(event, [MEMBER, SIBLING], 10300);
+  const [riley, morgan] = [await spotOf(event, MEMBER), await spotOf(event, SIBLING)];
+  // The page was left while the refund was being sent.
+  assert.equal((await refund(owner, (await look(owner, event, riley)).body)).status, 201);
+  const [task, ...more] = await tasks();
+  assert.equal(more.length, 0);
+  assert.equal(task.title, 'Refunded, and still on an event roster');
+  assert.match(task.body, /^Riley Sample was refunded for Winter Camp and is still on the roster\./);
+  assert.equal((await takeOff(owner, event, riley)).body.refunded, true);
+  assert.deepEqual(await tasks(), []);
+  // The same when a refund that was held is approved the next day, and when the family gives up the spot.
+  const key = newKey();
+  gateway.answer = 'hold';
+  await refund(owner, (await look(owner, event, morgan)).body, { idempotencyKey: key });
+  gateway.answer = 'approve';
+  assert.deepEqual(await tasks(), []);
+  for (const txn of gateway.transactions.values()) if (txn.status === 'FDSPendingReview') txn.status = 'refundPendingSettlement';
+  await later();
+  await answerCheck(owner, `refund:${key}`, { outcome: 'charged' });
+  assert.match((await tasks())[0].body, /^Morgan Sample was refunded for Winter Camp and is still on the roster/);
+  assert.equal((await ask(parent, 'POST', `/v1/family/event-registrations/${morgan}/cancel`, {})).status, 200);
+  assert.deepEqual(await tasks(), []);
+  // Money given back from Transactions to somebody who is still coming is nobody's mistake.
+  const clinic = await addEvent({ name: 'Clinic' });
+  await payOnline(clinic, [MEMBER], 5150);
+  const ref = (await look(owner, clinic, await spotOf(clinic, MEMBER))).body.payment.paymentRef;
+  assert.equal((await fromTransactions(owner, await rowOf(owner, ref), 5150)).status, 201);
+  assert.deepEqual(await tasks(), []);
+});
+
+test('while a sister is being refunded the window says to wait a moment, and does not send anybody to Authorize.net', async () => {
+  await allowRefunds();
+  const event = await addEvent();
+  await payOnline(event, [MEMBER, SIBLING], 10300);
+  const [riley, morgan] = [await spotOf(event, MEMBER), await spotOf(event, SIBLING)];
+  const [his, hers] = [(await look(owner, event, riley)).body, (await look(manager, event, morgan)).body];
+  const real = globalThis.fetch;
+  let looked = 0;
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (String(init?.body).includes('refundTransaction') && !looked++) {
+      const no = await refund(owner, his);
+      assert.equal(no.body.error.code, 'refund_waiting');
+      assert.match(no.body.error.message, /^A refund of \$51\.50 is being sent right now\. Wait a minute, then look again\. Nothing was sent\.$/);
+      const now = (await look(owner, event, riley)).body;
+      assert.deepEqual([now.sending, now.refund, now.tells], [true, null, true]);
+      assert.match(now.why, /^A refund for somebody else on this payment is being sent right now\./);
+      assert.doesNotMatch(now.why, /Authorize\.net|Charges to check/);
+    }
+    return real(url, init);
+  }) as typeof fetch;
+  try { assert.equal((await refund(manager, hers)).status, 201); } finally { globalThis.fetch = real; }
+  assert.equal(looked, 1);
+  const then = (await look(owner, event, riley)).body;
+  assert.deepEqual([then.sending, then.refund], [false, { amountCents: 5150 }]);
+});
+
+test('Authorize.net has a refund after all that was marked as not sent: the note to refund it closes, and opens again if it is declined there', async () => {
+  await allowRefunds();
+  const event = await addEvent();
+  await payOnline(event, [MEMBER], 5150);
+  const rid = await spotOf(event, MEMBER);
+  const key = newKey();
+  gateway.answer = 'drop';
+  await refund(owner, (await look(owner, event, rid)).body, { idempotencyKey: key });
+  gateway.answer = 'approve';
+  await takeOff(owner, event, rid);
+  await later();
+  await answerCheck(owner, `refund:${key}`, { outcome: 'not_charged' });
+  assert.equal((await tasks())[0].title, 'Refund someone who was taken off an event');
+  const claim = (await pool.query(`select idempotency_key, kind, invoice_number, detail from billing_gateway_claims where idempotency_key = $1`, [`refund:${key}`])).rows[0];
+  await withTx(pool as any, client => takeFoundRefund(client, claim, { transactionId: '700000009', on: TODAY, held: true }));
+  assert.deepEqual((await tasks()).map(task => task.title), ['A refund marked as not sent is in Authorize.net']);
+  const notice = { notificationId: 'n-held-1', eventType: 'net.authorize.payment.fraud.declined', payload: { id: '700000009', entityName: 'transaction' }, transId: '700000009' };
+  assert.equal(await withTx(pool as any, client => reconcileWebhookEvent(client, notice, TODAY)), 'staff_note');
+  const task = (await tasks()).find(row => row.title === 'Refund someone who was taken off an event')!;
+  assert.match(task.body, /\(transaction 700000009\) was held for review in Authorize\.net and then declined or canceled, so nothing went back/);
+  assert.equal((await tasks()).length, 2, 'one note for him, and not a second one that never closes');
+});
+
+test('taken off in the same moment the refund is saved: no note is left that says they are still on the roster', async () => {
+  await allowRefunds();
+  const event = await addEvent();
+  await payOnline(event, [MEMBER], 5150);
+  const rid = await spotOf(event, MEMBER);
+  const ref = (await look(owner, event, rid)).body.payment.paymentRef;
+  let off: Promise<{ status: number; body: any }> | null = null;
+  // The refund holds the payment, reads the roster, and writes the note while the other press waits for it.
+  await withTx(pool as any, async client => {
+    await lockPayment(client, ref);
+    off = takeOff(manager, event, rid);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await client.query(`insert into billing_staff_tasks (idempotency_key, location_id, invoice_number, title, body) values ($1, 'waunakee', '', 'Refunded, and still on an event roster', 'x')`, [`event-refunded-on-roster:${rid}`]);
+  });
+  assert.equal((await off!).status, 200);
+  assert.deepEqual((await tasks()).filter(task => /still on/.test(task.title)), []);
 });

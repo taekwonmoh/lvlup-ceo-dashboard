@@ -35,7 +35,7 @@ import type { Queryable } from './payment-link.ts';
 import { walkInFromNote } from './walk-in.ts';
 import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, paymentFromDailyBill, recordGatewayPayment } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
-import { tellRefundFailed } from './event-cancel.ts';
+import { tellRefundFailed } from './event-money-notes.ts';
 import { canRefund } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
@@ -272,7 +272,11 @@ function audit(db: Queryable, actor: Actor, action: string, locationId: string, 
   );
 }
 
-type Settled = { settled: true; charged: boolean; recorded: boolean };
+type Settled = {
+  settled: true; charged: boolean; recorded: boolean;
+  /** Who the refund was for and is off the event already. A task says to refund them. */
+  offEvent?: string[];
+};
 
 /**
  * A tuition charge of the daily run went through: save it, close the bill and its card
@@ -364,9 +368,9 @@ async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<stri
     );
     await settleEventOrder(db, key, { charged: false });
     await settlePartyOrder(db, key, { charged: false });
-    if (back) await tellRefundFailed(db, key);
+    const told = back ? await tellRefundFailed(db, key) : null;
     await log(back ? 'refund_checked_not_sent' : 'charge_checked_not_charged');
-    return { settled: true, charged: false, recorded: false };
+    return { settled: true, charged: false, recorded: false, ...(told?.names.length ? { offEvent: told.names } : {}) };
   }
   if (back) {
     // A void has no transaction of its own. It ends the payment's.
