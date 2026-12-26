@@ -181,7 +181,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
   const mayRefund = canRefund(actor);
   const emails = receiptEmailsSending({ env: env as FollowUpEnv });
   const cards = mayRefund && await cardRefundsOn(db, env);
-  const camps = mayRefund ? await campsOf(db, rows, taken) : new Map<string, CampPart[]>();
+  const camps = mayRefund ? await campsOf(db, rows, taken, actor) : new Map<string, CampPart[]>();
   const transactions = rows.map((row): Transaction => {
     const paymentRef = row.payment_ref == null ? null : String(row.payment_ref);
     const amountCents = Number(row.total_cents) || 0;
@@ -232,7 +232,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
 }
 
 /** The children and dates of the camp payments on this page. */
-async function campsOf(db: Queryable, rows: Record<string, unknown>[], taken: Map<string, MoneyTaken>): Promise<Map<string, CampPart[]>> {
+async function campsOf(db: Queryable, rows: Record<string, unknown>[], taken: Map<string, MoneyTaken>, actor: Actor): Promise<Map<string, CampPart[]>> {
   const lines = (await db.query(
     `select payment_ref::text as ref, line_no, ref_id, (amount_cents + tax_cents + fee_cents)::int as cents from manual_payments
       where payment_ref = any($1::uuid[]) and entry_type = 'payment' and source = 'camp' order by line_no`,
@@ -243,7 +243,7 @@ async function campsOf(db: Queryable, rows: Record<string, unknown>[], taken: Ma
     const back = taken.get(ref)?.lines ?? [];
     out.set(ref, await campParts(db, { totalCents: own.reduce((sum, line) => sum + line.cents, 0), lines: own }, lineNo => ({
       paid: own.find(line => line.lineNo === lineNo)?.cents ?? 0, back: linesTotal(back.filter(line => line.lineNo === lineNo)),
-    })));
+    }), actor));
   }
   return out;
 }

@@ -39,7 +39,7 @@ test('a late week and one in time at the same price: the refund is written on th
   assert.deepEqual(await wentBack(), [['Far, Riley', 30767]]);
   assert.deepEqual((await attention()).refundsOwed, []);
   const late = (await ledger()).find(line => line.description?.startsWith('Near') && line.entry_type === 'payment')!.ref_id;
-  assert.deepEqual(code(await refund(off.paymentRef, 30767, late)), [409, 'already_back']);
+  assert.deepEqual(code(await refund(off.paymentRef, 30767, late)), [409, 'nothing_owed']);
 });
 
 test('two children on one date, one taken off late and one in time', async () => {
@@ -253,7 +253,7 @@ test('the price never says which dates a child is on, and paying says only that 
   assert.equal(gateway.moneySent().length, 1);
   // The desk hears which child and which date.
   const desk = await ask(front, 'POST', `${STAFF}/orders/quote`, { locationId: 'goninjaW', buyer, children: [kid([id, two])] });
-  assert.deepEqual([...code(desk), desk.body.places], [409, 'already_on', [{ ref: 'a', sessionId: id }]]);
+  assert.deepEqual([...code(desk), desk.body.places], [409, 'already_on', [{ ref: 'a', sessionId: id, checking: false }]]);
   assert.match(desk.body.error.message, /Riley is already on Summer Camp Week 1/);
 });
 
@@ -306,7 +306,7 @@ test('the stranger: a paid booking puts nobody on another family’s pickup list
   // The private page cannot get around it either.
   const link = familyCode(paid), page = (await family(link)).body.children[0];
   assert.deepEqual([page.youCanPickUp, page.pickupWords], [false, 'We will call the parent we have on file before you can pick up.']);
-  const more = await family(link, `/children/${page.id}`, { care: { pickup: [...story.pickup, { name: 'Terry Stranger', phone: '608-555-0165', relation: 'Friend' }], allergies: '', noAllergies: true } });
+  const more = await family(link, `/children/${page.id}`, { version: page.version, allergyGone: true, care: { pickup: [...story.pickup, { name: 'Terry Stranger', phone: '608-555-0165', relation: 'Friend' }], allergies: '', noAllergies: true } });
   assert.equal(more.status, 200, JSON.stringify(more.body));
   const after = (await rowOf(id, 'Casey')).kid;
   assert.deepEqual([after.pickup, after.mayNot, after.allergies.map((one: any) => one.text), after.told[0].pickup.map((one: any) => one.name)], [[], [], ['Bee stings'], ['Terry Stranger']]);

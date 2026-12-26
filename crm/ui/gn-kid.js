@@ -195,7 +195,7 @@
     var who = function (list) { return list.map(function (person) { return person.name + (person.relation ? ' (' + person.relation + ')' : ''); }).join(', '); };
     var can = (one.pickup || []).slice();
     if (one.payer) can.unshift(one.payer);
-    return [can.length ? who(can) + ' can pick up' : '', (one.mayNot || []).length ? notWords(one.mayNot) : '', one.emergency ? 'Emergency contact ' + [one.emergency.name, one.emergency.phone].filter(Boolean).join(' ') : '', one.waiver && !people ? 'Waiver signed by ' + one.waiver.signer + ', not a parent on file' : ''].filter(Boolean).join('. ');
+    return [can.length ? who(can) + ' can pick up' : '', (one.tookOff || []).length ? 'Our staff took ' + one.tookOff.join(' and ') + ' off the list earlier' : '', (one.mayNot || []).length ? notWords(one.mayNot) : '', one.emergency ? 'Emergency contact ' + [one.emergency.name, one.emergency.phone].filter(Boolean).join(' ') : '', one.waiver && !people ? 'Waiver signed by ' + one.waiver.signer + ', not a parent on file' : ''].filter(Boolean).join('. ');
   }
   function twinWords(kid) { return notWords(twinNot(kid)) + '. That was about another ' + fullName(kid) + ' on file. Ask if it is the same child.'; }
   /** In a table column there is only room for who may and who may not. */

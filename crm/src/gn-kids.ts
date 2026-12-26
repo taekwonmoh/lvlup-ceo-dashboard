@@ -23,6 +23,7 @@ import {
   audit, GnRefusal, isDesk, needDesk, needManager, notFound, notOn, readPhone, readText, refuse, refuseCards, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { AFTER_SCHOOL_AT, ageOn, closeTo, isDay, maybeOneName, nameWords, fullNameKind, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
+import { takenOffAfter } from './gn-answers.ts';
 import { loadTold, releaseHeld, waitingNames, type Told } from './gn-told.ts';
 import { loadMoneyTaken } from './money-back.ts';
 import { joinName } from './names.ts';
@@ -343,10 +344,14 @@ export async function saveFacts(client: Sql, actor: Actor, row: KidRow, version:
     if (page.length) throw refuse(409, 'has_allergies', `The student’s page says: ${page.map(item => item.text).join('. ')}. Change it there. Nothing was saved.`);
   }
   const set = changed.map(([column], i) => `${column} = $${i + 3}${isJson(column) ? '::jsonb' : ''}`);
+  // Who is not on the two lists any more, so a family that saves its private page does not bring the person back.
+  const both = <T>(column: string) => (facts.has(column) ? { before: list<T>(row[column]), after: facts.get(column) as T[] } : undefined);
+  const off = takenOffAfter(row, { pickup: both<Person>('pickup'), mayNot: both<MayNot>('may_not') });
+  if (off) set.push(`taken_off = $${changed.length + 3}::jsonb`);
   if (facts.has('no_allergies_on')) set.push(`no_allergies_by = ${facts.get('no_allergies_on') ? '$2' : 'null'}`);
   await client.query(
     `update gn_kids set ${set.join(', ')}, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`,
-    [row.id, actor.email, ...changed.map(([column, value]) => (isJson(column) ? JSON.stringify(value) : value))]);
+    [row.id, actor.email, ...changed.map(([column, value]) => (isJson(column) ? JSON.stringify(value) : value)), ...(off ? [off] : [])]);
   const said = [...new Set(changed.map(([column]) => LABELS[column]))];
   await audit(client, {
     by: actor.email, action: 'gn_kid_changed', entity: 'gn_kid', id: String(row.id), locationId: String(row.location_id), text: `Changed ${said.join(', ')}.`,

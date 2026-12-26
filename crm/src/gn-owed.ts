@@ -4,11 +4,17 @@
  * Every child on every date is one line. Money goes back only for a child who was taken off, up to
  * what was owed when that was pressed, or for a child who was paid for and never had a spot. So a
  * week that a child still comes to never pays for another one. Only a payment nobody touched can go
- * back whole without naming a child: then the lists ask whether the children still come. Once a part
- * went back, the rest is the money of the children who are left, and goes only when they are off the
- * list too.
+ * back whole without naming a child: then the lists ask whether the children still come. When one of
+ * the children is off the list already and another one comes, that has to say it is for everybody: a
+ * page from before this rule fills in the whole amount and names nobody. Once a part went back, the
+ * rest is the money of the children who are left, and goes only when they are off the list too.
+ *
+ * A child who was taken off too late is owed nothing. An owner or a manager can still give the money
+ * of that child back, by choosing the child and saying so (`anyway`).
  */
+import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { isManager } from './gn-access.ts';
 import { placeWords } from './gn-prices.ts';
 import type { Sql } from './query.ts';
 
@@ -36,33 +42,62 @@ export async function campLines(db: Db, paid: Paid, left: (lineNo: number) => nu
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const no = (code: string, message: string) => new CrmError(409, code, `${message} Nothing was sent.`);
 
+/** Who the money is for, as the refund window says it. */
+export type CampAsk = {
+  itemId: string | null;
+  /** The whole payment, chosen as that, also for the children who still come. */
+  everybody: boolean;
+  /** More than is owed for this child, who is off the list. */
+  anyway: boolean;
+};
+export const readCampAsk = (body: Record<string, unknown>): CampAsk => ({ itemId: body.itemId == null || body.itemId === '' ? null : String(body.itemId), everybody: body.everybody === true, anyway: body.anyway === true });
+/** Money that went back at the bank. Nobody chose anything. */
+export const OUTSIDE: CampAsk = { itemId: null, everybody: true, anyway: false };
+
 /**
  * The lines one refund comes off, or a refusal. `itemId`: the child and date staff pressed Refund
  * on. Without it, an amount that is exactly owed on one line, or on all of them, finds its own. Null
  * is every line: the whole of a payment nobody touched, or all that is left when nobody of it comes.
  */
-export async function campRefundLines(db: Db, paid: Paid, left: (lineNo: number) => number, refundCents: number, itemId: string | null): Promise<number[] | null> {
+export async function campRefundLines(db: Db, paid: Paid, left: (lineNo: number) => number, refundCents: number, ask: CampAsk, actor: Actor | null): Promise<number[] | null> {
+  const { itemId } = ask;
   const lines = await campLines(db, paid, left), rest = paid.lines.reduce((sum, line) => sum + Math.max(0, left(line.lineNo)), 0);
   if (itemId !== null) {
     const line = lines.find(one => one.itemId === itemId);
     if (!line) throw no('not_this_payment', 'This child is not in this payment. Refresh the page and look again.');
     if (line.state === 'on') throw no('still_on_list', `${line.child} is on the list for this date. Take the child off the list first.`);
-    if (!line.owedCents) throw no('already_back', left(line.lineNo) > 0 ? `Nothing is owed for ${line.child} on this date.` : 'This was already given back.');
-    if (refundCents > line.owedCents) throw no('refund_exceeds_original', `Only ${dollars(line.owedCents)} is owed for ${line.child} on this date.`);
+    const still = Math.max(0, left(line.lineNo));
+    if (!still) throw no('already_back', 'This was already given back.');
+    if (refundCents > still) throw no('refund_exceeds_original', `Only ${dollars(line.owedCents || still)} is ${line.owedCents ? 'owed' : 'left'} for ${line.child} on this date.`);
+    if (refundCents <= line.owedCents) return [line.lineNo];
+    if (!ask.anyway) throw line.owedCents ? no('refund_exceeds_original', `Only ${dollars(line.owedCents)} is owed for ${line.child} on this date.`) : no('nothing_owed', `By the rule nothing goes back for ${line.child} on this date. ${ANYWAY}`);
+    onlyManager(actor);
     return [line.lineNo];
   }
   const owed = lines.filter(line => line.owedCents > 0);
   const same = owed.find(line => line.owedCents === refundCents);
   if (same) return [same.lineNo];
-  const coming = lines.filter(line => line.state === 'on' && left(line.lineNo) > 0);
-  if (refundCents === rest && (rest === paid.totalCents || !coming.length)) return null;
+  const coming = lines.filter(line => line.state === 'on' && left(line.lineNo) > 0), away = lines.filter(line => line.state !== 'on' && left(line.lineNo) > 0);
+  if (refundCents === rest && coming.length && away.length && !ask.everybody) {
+    throw no('which_child', `${away[0].child} is off the list for ${await dateOf(db, away[0])}, and this payment is also for ${await whoComes(db, coming)}, still on the list. Reload this page and choose the child.`);
+  }
+  if (refundCents === rest && (rest === paid.totalCents || !coming.length)) {
+    if (away.some(line => line.owedCents < left(line.lineNo))) onlyManager(actor);
+    return null;
+  }
   if (owed.length && owed.reduce((sum, line) => sum + line.owedCents, 0) === refundCents && owed.every(line => line.owedCents === left(line.lineNo))) return owed.map(line => line.lineNo);
   if (owed.length === 1 && refundCents < owed[0].owedCents) return [owed[0].lineNo];
   if (owed.length === 1) throw no('refund_exceeds_original', `Only ${dollars(owed[0].owedCents)} is owed, for ${owed[0].child}. To give back more, take another child off the list first.`);
   if (owed.length) throw no('which_child', 'Which child is this for? Open the Camps page and press Refund on that child, so the money comes off the right date.');
+  // Off the list already, and too late: taking the child off again is not possible, so that is not the advice.
+  if (away.length) throw no('nothing_owed', `${away[0].child} is off the list for ${await dateOf(db, away[0])} already. By the rule nothing goes back. ${ANYWAY}`);
   if (rest < paid.totalCents && coming.length) throw no('take_off_first', `${dollars(paid.totalCents - rest)} of this payment went back already. What is left is for ${await whoComes(db, coming)}, still on the list. Take the child off the list first, then press Refund on the Camps page.`);
   throw no('take_off_first', 'This payment is for camp dates. Part of it can go back only for a child who is off the list. Take the child off the list first, then press Refund on the Camps page.');
 }
+
+const onlyManager = (actor: Actor | null) => { if (!actor || !isManager(actor)) throw new CrmError(403, 'forbidden', 'Only an owner or a manager can give back more than the rule says. Nothing was sent.'); };
+const ANYWAY = 'An owner or a manager can still give it back: reload this page, press Refund, and choose the child.';
+const dateOf = async (db: Db, line: CampLine) => (await namesOf(db, [line])).get(line.sessionId)?.words ?? 'this date';
 
 async function namesOf(db: Db, lines: CampLine[]): Promise<Map<string, { name: string; words: string }>> {
   const rows = (await db.query(
@@ -75,11 +110,13 @@ async function whoComes(db: Db, lines: CampLine[]): Promise<string> {
 }
 
 /** One child on one date of a payment, for the refund window of Billing. */
-export type CampPart = { itemId: string; child: string; name: string; date: string; state: CampLine['state']; paidCents: number; wentBackCents: number; leftCents: number; owedCents: number };
-export async function campParts(db: Db, paid: Paid, cents: (lineNo: number) => { paid: number; back: number }): Promise<CampPart[]> {
+export type CampPart = { itemId: string; child: string; name: string; date: string; state: CampLine['state']; paidCents: number; wentBackCents: number; leftCents: number; owedCents: number;
+  /** What this login may give back for the child, who is off the list. More than is owed only for an owner or a manager, and the page sends `anyway`. */
+  mayGiveCents: number };
+export async function campParts(db: Db, paid: Paid, cents: (lineNo: number) => { paid: number; back: number }, actor: Actor | null): Promise<CampPart[]> {
   const lines = await campLines(db, paid, lineNo => cents(lineNo).paid - cents(lineNo).back), dates = await namesOf(db, lines);
   return lines.map(line => {
-    const { paid: paidCents, back } = cents(line.lineNo), date = dates.get(line.sessionId);
-    return { itemId: line.itemId, child: `${line.child} ${line.last}`.trim(), name: date?.name ?? '', date: date?.words ?? '', state: line.state, paidCents, wentBackCents: back, leftCents: Math.max(0, paidCents - back), owedCents: line.owedCents };
+    const { paid: paidCents, back } = cents(line.lineNo), date = dates.get(line.sessionId), leftCents = Math.max(0, paidCents - back);
+    return { itemId: line.itemId, child: `${line.child} ${line.last}`.trim(), name: date?.name ?? '', date: date?.words ?? '', state: line.state, paidCents, wentBackCents: back, leftCents, owedCents: line.owedCents, mayGiveCents: line.state === 'on' ? 0 : actor && isManager(actor) ? leftCents : line.owedCents };
   });
 }

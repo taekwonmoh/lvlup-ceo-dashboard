@@ -44,7 +44,7 @@ test('answers can be corrected, and what staff or another family wrote is never 
   const id = await addWeek(), link = familyCode(await pay({ children: [kid([id])] })), child = (await family(link)).body.children[0].id;
   const [spot] = await spots();
   await pool.query(`update gn_kids set allergies = 'Peanuts. Bee stings', may_not = '[{"name":"Terry Test","note":"Court order"}]', pickup = pickup || '[{"name":"Alex Desk","phone":"(608) 555-0170","relation":"Aunt"}]' where id = $1`, [spot.kid_id]);
-  const save = (care: unknown) => family(link, `/children/${child}`, { care });
+  const save = async (care: unknown) => family(link, `/children/${child}`, { care, version: (await family(link)).body.children[0].version, allergyGone: true });
   const changed = await save({ allergies: 'Tree nuts', pickup: [{ name: 'Lee Test', phone: '608-555-0171', relation: 'Neighbor' }], mayNot: [{ name: 'Robin Test', note: 'Ask us' }] });
   assert.equal(changed.status, 200, JSON.stringify(changed.body));
   const row = async () => (await pool.query(`select * from gn_kids where id = $1`, [spot.kid_id])).rows[0];

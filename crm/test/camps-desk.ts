@@ -113,12 +113,16 @@ export async function afterSchoolStudent(over: { first?: string; last?: string; 
 }
 export { PARTY_ENV };
 
+/** One child on the private page, and saving it as that page does: with the version it was shown. */
+export const childOnPage = async (link: string, n = 0) => (await family(link)).body.children[n];
+export const saveAs = (link: string, page: any, care: Record<string, unknown>, more: Record<string, unknown> = {}) => family(link, `/children/${page.id}`, { care: { ...page.answers, ...care }, version: page.version, ...more });
+
 /** The payment company settled every charge, so a part of one can go back. */
 export const settleAll = () => { for (const sent of gateway.transactions.values()) sent.status = 'settledSuccessfully'; };
 let press = 0;
-/** The ordinary refund of Billing. `itemId`: one child on one date. */
-export const refund = (paymentRef: string, amountCents: number, itemId?: string, who = owner, env?: Record<string, string>) =>
-  askDesk(who, 'POST', `/v1/billing/payments/${paymentRef}/refund`, { confirm: true, amountCents, reason: 'Family trip', idempotencyKey: `refund-camps-${String(press += 1).padStart(6, '0')}`, itemId }, env);
+/** The ordinary refund of Billing. `itemId`: one child on one date. `more`: what else the window says, like `everybody`. */
+export const refund = (paymentRef: string, amountCents: number, itemId?: string, who = owner, env?: Record<string, string>, more: Record<string, unknown> = {}) =>
+  askDesk(who, 'POST', `/v1/billing/payments/${paymentRef}/refund`, { confirm: true, amountCents, reason: 'Family trip', idempotencyKey: `refund-camps-${String(press += 1).padStart(6, '0')}`, itemId, ...more }, env);
 export const rowOf = async (id: string, first = 'Riley') => (await roster(id)).kids.find((one: any) => one.kid.first === first);
 export const takeOff = async (id: string, first = 'Riley', more = {}) => { const row = await rowOf(id, first); return ask(owner, 'POST', `${STAFF}/spots/${row.spotId}/remove`, { version: row.version, reason: 'Family trip', ...more }); };
 /** What went back on each line of the payments, by date and child. */

@@ -333,12 +333,19 @@
     var parts = campOf(row);
     return row.refundableCents === row.amountCents || !parts.some(function (part) { return part.state === 'on' && part.leftCents > 0; });
   }
+  /** What may go back for one child. An owner or a manager may give more than is owed to a child who is off the list. */
+  function mayGive(part) { return Math.max(part.owedCents, part.mayGiveCents || 0); }
+  /** The most is more than the rule says. The API hears that this was meant. */
+  function isAnyway() {
+    var part = (campOf(refund.row) || []).filter(function (one) { return one.itemId === refund.itemId; })[0];
+    return !!part && centsOf(refund.amount) > part.owedCents;
+  }
   function choosePart(ctx, id) {
     var part = campOf(refund.row).filter(function (one) { return one.itemId === id; })[0];
     refund.part = id;
     refund.itemId = part ? part.itemId : '';
-    refund.most = part ? Math.min(part.owedCents, refund.row.refundableCents) : id === 'all' ? refund.row.refundableCents : 0;
-    refund.amount = refund.most ? dollars(refund.most) : '';
+    refund.most = part ? Math.min(mayGive(part), refund.row.refundableCents) : id === 'all' ? refund.row.refundableCents : 0;
+    refund.amount = refund.most ? dollars(part && part.owedCents ? Math.min(part.owedCents, refund.most) : refund.most) : '';
     refund.message = '';
     // The box on the page still has the amount of the part before.
     var node = document.getElementById('tx-refund-amount');
@@ -356,7 +363,8 @@
     var back = part.wentBackCents ? ctx.money(part.wentBackCents) + ' went back already. ' : '';
     if (part.owedCents) return back + (part.state === 'no_place' ? 'Paid, and never had a spot. ' : 'Off the list. ') + ctx.money(part.owedCents) + ' is still to give back.';
     if (part.state === 'on') return back + 'Still on the list. ' + ctx.money(part.leftCents) + ' is for this child.';
-    return back + (part.leftCents ? 'Off the list. Nothing is owed.' : back ? '' : 'Off the list.');
+    if (mayGive(part)) return back + 'Off the list. By the rule nothing goes back. You can still give back ' + ctx.money(mayGive(part)) + '.';
+    return back + (part.leftCents ? 'Off the list. By the rule nothing goes back. Only an owner or a manager can change that.' : back ? '' : 'Off the list.');
   }
   function campHtml(ctx) {
     var parts = campOf(refund.row);
@@ -366,9 +374,9 @@
     if (!refund.choose) return '<ul class="tx-parts">' + parts.filter(function (part) { return part.itemId === refund.itemId; }).map(function (part) { return '<li class="tx-part">' + line(part) + '</li>'; }).join('') + '</ul>';
     var pick = function (id, html) { return '<button type="button" class="tx-part' + (refund.part === id ? ' on' : '') + '" data-act="tx-refund-part" data-id="' + esc(id) + '" aria-pressed="' + (refund.part === id) + '"' + (refund.busy ? ' disabled' : '') + '>' + html + '</button>'; };
     var all = mayAll(refund.row);
-    var choices = parts.some(function (part) { return part.owedCents > 0; });
+    var choices = parts.some(mayGive);
     return (wentBack(parts) ? '<p class="note">' + esc(ctx.money(wentBack(parts))) + ' of this payment went back already.</p>' : '') +
-      '<p class="tx-parts-head"><strong>' + (choices || all ? 'Which child is this for?' : 'Nothing can go back now') + '</strong></p><ul class="tx-parts">' + parts.map(function (part) { return '<li>' + (part.owedCents ? pick(part.itemId, line(part)) : '<div class="tx-part still">' + line(part) + '</div>') + '</li>'; }).join('') +
+      '<p class="tx-parts-head"><strong>' + (choices || all ? 'Which child is this for?' : 'Nothing can go back now') + '</strong></p><ul class="tx-parts">' + parts.map(function (part) { return '<li>' + (mayGive(part) ? pick(part.itemId, line(part)) : '<div class="tx-part still">' + line(part) + '</div>') + '</li>'; }).join('') +
       (all && refund.row.refundableCents ? '<li>' + pick('all', '<span><strong>' + (wentBack(parts) ? 'All that is left' : 'The whole payment') + '</strong><span>' + esc(ctx.money(refund.row.refundableCents)) + '</span>' + (parts.some(function (part) { return part.state === 'on'; }) ? '<span>The kids stay on the list until somebody takes them off. Camps asks about it under Needs a look.</span>' : '') + '</span>') + '</li>' : '') + '</ul>' +
       (choices || all ? '' : '<p class="meta">To give back money for a child who is on the list, take the child off on the Camps page first. The refund is the next step there.</p>');
   }
@@ -398,7 +406,7 @@
     } else if (refund.step === 'confirm') {
       var forWho = (campOf(row) || []).filter(function (part) { return part.itemId === refund.itemId; })[0];
       body = '<p><strong>' + (byHand ? 'Record ' + esc(ctx.money(centsOf(refund.amount))) + ' given back?' : 'Give back ' + esc(ctx.money(centsOf(refund.amount))) + ' to ' + esc(row.method) + '?') + '</strong></p>' +
-        (forWho ? '<p>For ' + esc(forWho.child) + ', ' + esc(forWho.date) + '.</p>' : '') + '<p class="meta">' + esc(refund.reason) + '</p>' +
+        (forWho ? '<p>For ' + esc(forWho.child) + ', ' + esc(forWho.date) + '.</p>' : '') + (forWho && isAnyway() ? '<p class="note">By the rule ' + (forWho.owedCents ? 'only ' + esc(ctx.money(forWho.owedCents)) + ' goes' : 'nothing goes') + ' back for this child. You give it back anyway.</p>' : '') + '<p class="meta">' + esc(refund.reason) + '</p>' +
         (byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>'
           : centsOf(refund.amount) === row.amountCents ? '<p class="meta">If the payment has not settled yet, the charge is canceled instead.</p>' : '') + alert +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-send"' + off + '>' + (refund.busy ? 'Sending…' : byHand ? 'Record it' : 'Refund now') + '</button>' +
@@ -444,7 +452,7 @@
     mine.message = '';
     ctx.render();
     ctx.api('/v1/billing/payments/' + encodeURIComponent(mine.row.paymentRef) + '/refund', {
-      method: 'POST', body: Object.assign({ amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key }, mine.itemId ? { itemId: mine.itemId } : {}),
+      method: 'POST', body: Object.assign({ amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key }, mine.itemId ? { itemId: mine.itemId } : {}, isAnyway() ? { anyway: true } : {}, mine.part === 'all' ? { everybody: true } : {}),
     }).then(function (res) {
       mine.busy = false;
       var body = (res && res.body) || {};

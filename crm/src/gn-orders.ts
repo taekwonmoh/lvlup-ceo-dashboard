@@ -29,7 +29,7 @@ import { careOf, waiverOf, type Care, type Signed } from './gn-answers.ts';
 import { KID, kidOfStudent, lockLiveKid, type KidRow } from './gn-kids.ts';
 import { CAMP_PAY, familyLink, ITEM_WENT_BACK } from './gn-places.ts';
 import { bookSettings, CampRefusal, goodToKnow, loadPrices, placeWords, priceOf, refundWords, whenWords, type Price, type PriceBook, type Special } from './gn-prices.ts';
-import { findSessions, lockSessions, type Session } from './gn-sessions.ts';
+import { BEING_CHECKED, findSessions, lockSessions, type Session } from './gn-sessions.ts';
 import { keepOrHold, whoCounts } from './gn-told.ts';
 import { sameName, type GnLocation, type Kind } from './gn-words.ts';
 import { CLAIM_ANSWER, whyDeclined, type CardAnswer, type PartyDeps } from './party-orders.ts';
@@ -58,17 +58,19 @@ export type CampQuote = {
 
 export type CampOrder = {
   id: string; claimKey: string; locationId: GnLocation; merchantLocationId: string; channel: 'online' | 'desk'; buyer: Buyer; quote: CampQuote; totalCents: number; invoiceNumber: string;
-  methodLabel: string | null; last4: string | null; transactionId: string | null; status: 'checking' | 'paid' | 'declined'; familyCode: string; recordedBy: string; createdOn: string; createdAt: string;
+  methodLabel: string | null; last4: string | null; transactionId: string | null; status: 'checking' | 'paid' | 'declined';
+  /** Declined on the website a moment ago. Until this is over the website still says that it is being checked. */
+  held: boolean; familyCode: string; recordedBy: string; createdOn: string; createdAt: string;
 };
 
 const maybe = (value: unknown) => (value == null ? null : String(value));
 const digits = (value: unknown) => String(value ?? '').replace(/\D/g, '').slice(-10);
-const ORDER = `select o.*, to_char(o.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as created_on from gn_orders o`;
+const ORDER = `select o.*, (o.status = 'declined' and o.held_until > clock_timestamp()) as held, to_char(o.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as created_on from gn_orders o`;
 
 const orderOf = (row: Record<string, any>): CampOrder => ({
   id: String(row.id), claimKey: String(row.claim_key), locationId: row.location_id, merchantLocationId: String(row.merchant_location_id), channel: row.channel,
   buyer: { name: String(row.buyer_name), email: String(row.buyer_email), phone: String(row.buyer_phone) }, quote: row.quote, totalCents: Number(row.total_cents), invoiceNumber: String(row.invoice_number),
-  methodLabel: maybe(row.method_label), last4: maybe(row.last4), transactionId: maybe(row.transaction_id), status: row.status, familyCode: String(row.family_code), recordedBy: String(row.recorded_by),
+  methodLabel: maybe(row.method_label), last4: maybe(row.last4), transactionId: maybe(row.transaction_id), status: row.status, held: row.held === true, familyCode: String(row.family_code), recordedBy: String(row.recorded_by),
   createdOn: String(row.created_on), createdAt: new Date(row.created_at).toISOString(),
 });
 
@@ -122,17 +124,22 @@ async function inAfterSchool(db: Db, children: OrderChild[], buyer: Contact | nu
   return found;
 }
 
+/** A date a child has already. `checking`: only in a payment that nobody knows the end of, so the child is on no list. */
+export type There = { ref: string; sessionId: string; checking: boolean };
 /** Children in this payment who have a place on a date already, or one that is being checked. */
-async function alreadyThere(db: Db, sessions: Session[], children: OrderChild[], buyer: Contact | null): Promise<Array<{ ref: string; sessionId: string }>> {
+export async function alreadyThere(db: Db, sessionIds: string[], children: Array<Pick<OrderChild, 'ref' | 'first' | 'last' | 'birthDate' | 'sessionIds' | 'kidId' | 'memberId'>>, buyer: Contact | null): Promise<There[]> {
   const rows = (await db.query(
-    `select p.session_id::text as session_id, k.id::text as kid_id, k.member_id::text as member_id, coalesce(m.first_name, k.first_name) as first, coalesce(m.last_name, k.last_name) as last, coalesce(m.birth_date, k.birth_date)::text as birth_date,
+    `select false as checking, p.session_id::text as session_id, k.id::text as kid_id, k.member_id::text as member_id, coalesce(m.first_name, k.first_name) as first, coalesce(m.last_name, k.last_name) as last, coalesce(m.birth_date, k.birth_date)::text as birth_date,
             jsonb_build_array(jsonb_build_object('email', k.parent_email, 'phone', k.parent_phone)) || case when m.id is null then '[]' else ${PARENTS} end as contacts
        from gn_spots p join gn_kids k on k.id = p.kid_id left join members m on m.id = k.member_id where p.status = 'on' and p.session_id = any($1::uuid[])
      union all
-     select i.session_id::text, c.asked_kid_id::text, coalesce(c.asked_member_id, c.after_school_member_id)::text, c.first_name, c.last_name, c.birth_date::text, jsonb_build_array(jsonb_build_object('email', o.buyer_email, 'phone', o.buyer_phone))
-       from gn_order_items i join gn_orders o on o.id = i.order_id join gn_order_kids c on c.id = i.order_kid_id where o.status = 'checking' and i.session_id = any($1::uuid[])`, [sessions.map(session => session.id)])).rows;
-  return children.flatMap(child => child.sessionIds.filter(id => rows.some(row => row.session_id === id && (
-    (child.kidId && row.kid_id === child.kidId) || (child.memberId && row.member_id === child.memberId) || (buyer && isThisChild(row as OnFile, child, buyer))))).map(sessionId => ({ ref: child.ref, sessionId })));
+     select true, i.session_id::text, c.asked_kid_id::text, coalesce(c.asked_member_id, c.after_school_member_id)::text, c.first_name, c.last_name, c.birth_date::text, jsonb_build_array(jsonb_build_object('email', o.buyer_email, 'phone', o.buyer_phone))
+       from gn_order_items i join gn_orders o on o.id = i.order_id join gn_order_kids c on c.id = i.order_kid_id where o.status = 'checking' and i.session_id = any($1::uuid[])`, [sessionIds])).rows;
+  return children.flatMap(child => child.sessionIds.flatMap(sessionId => {
+    const hits = rows.filter(row => row.session_id === sessionId && (
+      (child.kidId && row.kid_id === child.kidId) || (child.memberId && row.member_id === child.memberId) || (buyer && isThisChild(row as OnFile, child, buyer))));
+    return hits.length ? [{ ref: child.ref, sessionId, checking: hits.every(row => row.checking) }] : [];
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -204,9 +211,12 @@ function assertPlaces(sessions: Map<string, Session>, children: OrderChild[]): v
 
 /** The desk hears which child is on which date already. */
 async function assertNotThere(db: Db, sessions: Map<string, Session>, children: OrderChild[], buyer: Contact | null): Promise<void> {
-  const places = await alreadyThere(db, [...sessions.values()], children, buyer);
+  const places = await alreadyThere(db, [...sessions.keys()], children, buyer);
   if (!places.length) return;
-  const words = places.map(place => `${children.find(child => child.ref === place.ref)!.first} is already on ${placeWords(sessions.get(place.sessionId)!)}.`).join(' ');
+  const words = places.map(place => {
+    const first = children.find(child => child.ref === place.ref)!.first, date = placeWords(sessions.get(place.sessionId)!);
+    return place.checking ? `A payment for ${first} on ${date} is still being checked. Look at it under Needs a look first.` : `${first} is already on ${date}.`;
+  }).join(' ');
   throw new CampRefusal(409, 'already_on', `${words} ${NOTHING}`, { places });
 }
 
@@ -238,28 +248,60 @@ type Draft = ChargeCamp & { quote: CampQuote; itemIds: string[]; invoiceNumber: 
 // What Pay says to a stranger. Whoever knows a child's name, birth date, and a parent's phone number
 // could press Pay with a card that is refused, week by week, and hear from a different answer which
 // week the child is on. So the website has one answer for "this child is on that date" and for "the
-// bank said no": the same words, the same status, the same saved order, and it takes as long.
+// bank said no": the same words, the same status, the same saved order, and it takes as long. A real
+// try keeps its spots while the bank thinks, and anybody can read how many are left. So a no keeps
+// them just as long, whether a card was sent or not (held_until), and until then everything on the
+// website says that the payment is being checked. No job looks at it, because nothing was sent.
+//
+// This is not perfect. The bank never sees a try that was answered here, so somebody who reads the
+// list of tries of the card can tell. The first such try closes the child on the website for 24
+// hours and staff see who typed it, so nobody can go on week by week.
 // ---------------------------------------------------------------------------
 
 const DECLINED_ONLINE = `We could not book this online. ${NOTHING} Check the card number, the date, the code, and the ZIP code, or use another card. If it does not work, call us at ${PARTY_PHONE}.`;
-/** An answer without a charge never comes faster than this, so nobody can tell that no card was sent. Only tests change it. */
+/** A no on the website never comes faster than this after the order was saved, and never frees its spots earlier. Only tests change it. */
 export const declineFloor = { ms: 3000 };
-const notBefore = async (start: number) => { const wait = start + declineFloor.ms - Date.now(); if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait)); };
+/** SQL: how long a try without a card keeps its spots. A slow bank is copied from one of its own last answers, never longer than 20 seconds. */
+const HOLD = `greatest($2::numeric, coalesce((select x.ms from (select extract(epoch from (o.updated_at - o.created_at)) * 1000 as ms from gn_orders o
+    where o.channel = 'online' and o.status = 'declined' and o.updated_at < o.created_at + interval '20 seconds' and exists (select 1 from billing_gateway_claims c where c.idempotency_key = o.claim_key)
+    order by o.created_at desc limit 20) x order by random() limit 1), 0)) * interval '1 millisecond'`;
+/** Waits until the spots of a declined payment are free, so the answer and the number of spots change together. */
+async function whenFree(db: Db, claimKey: string): Promise<void> {
+  const row = (await db.query(`select extract(epoch from (held_until - clock_timestamp())) * 1000 as ms from gn_orders where claim_key = $1`, [claimKey])).rows[0], ms = Number(row?.ms ?? 0);
+  if (ms > 0) await new Promise(resolve => setTimeout(resolve, Math.ceil(ms) + 1));
+}
 /** The order is saved as declined, and no card is asked for anything. */
 class NotOnline extends Error {}
 
-type Stop = { id: string; first_name: string; last_name: string; birth_date: string | null };
-/** Whether the website books nothing for one of these children now, whatever else was typed. */
-async function stopOf(client: Sql, children: OrderChild[]): Promise<Stop | null> {
-  const rows = (await client.query(`select b.id::text as id, b.first_name, b.last_name, b.birth_date::text as birth_date from gn_book_stops b where b.until > now() order by b.created_at limit 5000`)).rows as Stop[];
-  return rows.find(row => children.some(child => sameName(`${row.first_name} ${row.last_name}`, `${child.first} ${child.last}`) && (!row.birth_date || !child.birthDate || row.birth_date === child.birthDate))) ?? null;
+export type Stop = { id: string; first_name: string; last_name: string; birth_date: string | null; session_ids: string[]; buyer_email: string; buyer_phone: string };
+const STOP = `select b.*, b.id::text as id, b.birth_date::text as birth_date, b.session_ids::text[] as session_ids, b.until > now() as closed, o.buyer_name, o.buyer_phone, o.buyer_email from gn_book_stops b join gn_orders o on o.id = b.order_id`;
+/** `where` is SQL from this folder about `b` and `o`, never something typed. */
+export const findStops = async (db: Db, where: string, values: unknown[]) => (await db.query(`${STOP} where ${where}`, values)).rows as Array<Stop & Record<string, any>>;
+/** Where the child of a stop is now, of the dates it is about. Nothing: the reason for it is gone. */
+export const stillThere = (db: Db, stop: Stop): Promise<There[]> => alreadyThere(db, stop.session_ids,
+  [{ ref: stop.id, first: stop.first_name, last: stop.last_name, birthDate: stop.birth_date, sessionIds: stop.session_ids, kidId: null, memberId: null }], { email: stop.buyer_email, phone: stop.buyer_phone });
+
+/**
+ * The open stops of these children. One whose child is on none of its dates any more ends here: the
+ * payment it was about did not go through, or staff took the child off.
+ */
+async function openStops(client: Sql, children: Array<Pick<OrderChild, 'first' | 'last' | 'birthDate'>>): Promise<Stop[]> {
+  const rows = (await findStops(client, 'b.until > now() order by b.created_at limit 5000', []))
+    .filter(row => children.some(child => sameName(`${row.first_name} ${row.last_name}`, `${child.first} ${child.last}`) && (!row.birth_date || !child.birthDate || row.birth_date === child.birthDate)));
+  const open: Stop[] = [];
+  for (const row of rows) {
+    if ((await stillThere(client, row)).length) open.push(row);
+    else await client.query(`update gn_book_stops set until = least(until, now()) where id = $1`, [row.id]);
+  }
+  return open;
 }
 
 /** Whether this press has to be answered without a charge. The first one closes the child on the website for 24 hours, and the desk hears of it. */
 async function answersNo(client: Sql, draft: Draft, sessions: Map<string, Session>, plan: Plan): Promise<boolean> {
-  const stop = await stopOf(client, draft.children), places = stop ? [] : await alreadyThere(client, [...sessions.values()], draft.children, draft.buyer);
+  const [stop] = await openStops(client, draft.children), places = stop ? [] : await alreadyThere(client, [...sessions.keys()], draft.children, draft.buyer);
   if (!stop && !places.length) return false;
   const orderId = await saveOrder(client, draft, plan, 'declined');
+  await client.query(`update gn_orders set held_until = created_at + ${HOLD} where id = $1`, [orderId, declineFloor.ms]);
   if (stop) await client.query(`update gn_book_stops set tries = tries + 1 where id = $1`, [stop.id]);
   for (const child of draft.children.filter(one => places.some(place => place.ref === one.ref))) {
     await client.query(
@@ -280,7 +322,7 @@ function placeClaimStore(pool: SqlPool, draft: Draft): ClaimStore {
         if ((await client.query(`select 1 from gn_orders where claim_key = $1`, [draft.claimKey])).rowCount) return 'exists';
         checkDates(sessions, ids, draft.locationId, draft.may);
         if (isPerson(draft.buyer.email) && (await client.query(
-          `select 1 from gn_orders where location_id = $1 and lower(buyer_email) = lower($2) and status = 'checking' limit 1`, [draft.locationId, draft.buyer.email])).rowCount) {
+          `select 1 from gn_orders o where location_id = $1 and lower(buyer_email) = lower($2) and ${BEING_CHECKED} limit 1`, [draft.locationId, draft.buyer.email])).rowCount) {
           throw new CampRefusal(409, 'payment_being_checked', 'An earlier payment of yours is still being checked. Do not pay again. Call us and we will tell you if it went through.');
         }
         if (draft.channel === 'desk') await assertNotThere(client, sessions, draft.children, draft.buyer);
@@ -335,9 +377,9 @@ export async function samePress(pool: SqlPool, claimKey: string, answer: (order:
 }
 
 export async function chargeCamp(pool: SqlPool, env: PartyEnv, deps: PartyDeps, input: ChargeCamp): Promise<Answer> {
-  const { claimKey, locationId, buyer, today } = input, start = Date.now();
+  const { claimKey, locationId, buyer, today } = input;
   const declined = async (why?: string) => {
-    if (input.channel === 'online') await notBefore(start);
+    if (input.channel === 'online') await whenFree(pool, claimKey);
     return campAnswer(pool, (await loadCampOrder(pool, 'claim_key', claimKey))!, deps, why);
   };
   const sessions = await readDates(pool, locationId, input.children, input.may);
@@ -401,9 +443,13 @@ export async function settleCampOrder(client: Sql, claimKey: string, answer: Car
   if (!order) return null;
   if (!answer.charged) {
     if (order.status !== 'checking') return order;
-    // Its places are free again by this alone: only a payment that is being checked keeps them.
-    await client.query(`update gn_orders set status = 'declined', updated_at = now() where id = $1`, [order.id]);
-    return { ...order, status: 'declined' };
+    // Its places are free again by this alone: only a payment that is being checked keeps them. On the
+    // website that is not before a try without a card would free them.
+    await client.query(`update gn_orders set status = 'declined', updated_at = clock_timestamp(), held_until = case when channel = 'online' then created_at + $2::numeric * interval '1 millisecond' end where id = $1`, [order.id, declineFloor.ms]);
+    // Somebody else may have tried the same child and date meanwhile. That child is on no list, so the website books again.
+    const kids = (await client.query(`select first_name, last_name, birth_date::text as birth_date from gn_order_kids where order_id = $1`, [order.id])).rows;
+    await openStops(client, kids.map(kid => ({ first: String(kid.first_name), last: String(kid.last_name), birthDate: kid.birth_date ?? null })));
+    return loadCampOrder(client, 'id', order.id);
   }
   const card = { methodLabel: answer.methodLabel || order.methodLabel, last4: answer.last4 || order.last4, transactionId: answer.transactionId || order.transactionId };
   if (order.status !== 'paid') await putOnLists(client, order);
@@ -418,7 +464,7 @@ async function putOnLists(client: Sql, order: CampOrder): Promise<void> {
   const kids = (await client.query(`select c.*, c.birth_date::text as birth_date, c.no_allergies_on::text as no_allergies_on from gn_order_kids c where c.order_id = $1 order by c.n for update`, [order.id])).rows;
   const sessions = await lockSessions(client, items.map(item => item.session_id));
   // A payment that is being checked has its places. One that was saved as a no lost them, and takes them only while there is room.
-  const kept = order.status === 'checking';
+  const kept = order.status === 'checking' || order.held;
   const added = new Map<string, number>();
   for (const child of kids) {
     const kid = await childOnFile(client, order, child);
@@ -597,7 +643,7 @@ const CHECKING = 'Your payment is being checked. Do not pay again. Your spots ar
 /** The same on the first answer, a second press, or a reload. Only the desk hears why the bank said no. */
 export async function campAnswer(db: Db, order: CampOrder, deps: PartyDeps, declined?: string): Promise<Answer> {
   if (order.status === 'paid') return { status: 200, body: { status: 'paid', confirmation: await campConfirmation(db, order, await orderPlaces(db, order.id), deps) } };
-  if (order.status === 'checking') return { status: 202, body: { status: 'checking', message: CHECKING, invoiceNumber: order.invoiceNumber, school: partyPlace(order.locationId).school } };
+  if (order.status === 'checking' || order.held) return { status: 202, body: { status: 'checking', message: CHECKING, invoiceNumber: order.invoiceNumber, school: partyPlace(order.locationId).school } };
   return { status: 402, body: { status: 'declined', error: { code: 'charge_declined', message: order.channel === 'online' ? DECLINED_ONLINE : declined || `${order.methodLabel || 'Your card'} was not charged. Nothing was booked. Try another card, or call us at ${PARTY_PHONE}.` } } };
 }
 

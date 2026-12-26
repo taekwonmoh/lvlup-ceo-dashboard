@@ -15,13 +15,16 @@
  * barred by it, and no press alone releases the child: staff write what they checked and with whom.
  *
  * A part that is on file already is not asked about, so a family that books again with the same
- * answers asks nothing of anybody.
+ * answers asks nothing of anybody. What waits is saved (`waits`), and a family that saves its private
+ * page again adds only what it changed. So an answer staff gave stays an answer. Somebody staff took
+ * off the pickup list stays off, also on a child of this very booking, until the family types the
+ * person as new: then that name waits for a call like any other.
  */
 import { createHash } from 'node:crypto';
 import { afterSchoolStudents } from './after-school.ts';
 import { chicagoToday } from './dates.ts';
 import { audit, needCamps, needDesk, notFound, readText, refuse, type Answer, type Ctx, type Db } from './gn-access.ts';
-import { careOf, keepAnswers, studentAllergies, waiverOf, type Care } from './gn-answers.ts';
+import { careOf, keepAnswers, studentAllergies, takenOffOf, waiverOf, wasTakenOff, type Care } from './gn-answers.ts';
 import { loadKid, loadKids, lockLiveKid, type KidRow, type KidView, type MayNot, type Person } from './gn-kids.ts';
 import { sameName, tidy } from './gn-words.ts';
 import { PARTY_PHONE } from './party-words.ts';
@@ -39,6 +42,8 @@ export type Told = {
   noAllergies: boolean;
   /** Who paid, when that is not a parent on file. Then this name is not in `pickup` again. */
   payer: { name: string; phone: string; relation: string } | null;
+  /** Of `pickup`: staff took this person off the list earlier. */
+  tookOff: string[];
   /** Signed online by somebody who is not a parent on file, and no waiver is on file. */
   waiver: { signer: string; on: string } | null;
   /** The date is over, or the child was taken off. Then only the "may NOT pick up" names wait. */
@@ -48,26 +53,37 @@ export const TOLD_PARTS = ['pickup', 'may_not', 'emergency', 'no_allergies', 'pa
 
 const digits = (value: unknown) => String(value ?? '').replace(/\D/g, '').slice(-10);
 const has = (list: Array<{ name: string }>, name: string) => list.some(one => sameName(one.name, name));
-const versionOf = (care: Care, signer: unknown) => createHash('sha256').update(JSON.stringify([care.pickup.map(p => [p.name, p.phone, p.relation]), care.mayNot.map(p => [p.name, p.note]), care.emergencyName, care.emergencyPhone, care.noAllergies, signer ?? null])).digest('hex').slice(0, 12);
+/** What of one booking waits for a parent on file, before looking at what is on the child. */
+type Waits = { pickup?: string[]; mayNot?: string[]; emergency?: boolean; noAllergies?: boolean; payer?: boolean; waiver?: boolean };
+const waitsOf = (row: Record<string, any>): Waits => row.waits ?? {};
+/** Only what is there, and null when nothing is. */
+const saveWaits = (waits: Waits): string | null => {
+  const kept = Object.entries(waits).filter(([, value]) => (Array.isArray(value) ? value.length > 0 : value === true));
+  return kept.length ? JSON.stringify(Object.fromEntries(kept)) : null;
+};
+const named = (names: string[] | undefined, name: string) => (names ?? []).some(one => sameName(one, name));
+const saidOf = (care: Care, signer: unknown) => createHash('sha256').update(JSON.stringify([care.pickup.map(p => [p.name, p.phone, p.relation]), care.mayNot.map(p => [p.name, p.note]), care.emergencyName, care.emergencyPhone, care.noAllergies, signer ?? null])).digest('hex').slice(0, 12);
+const versionOf = (row: Record<string, any>) => createHash('sha256').update(saidOf(careOf(row), row.waiver_signer) + saveWaits(waitsOf(row))).digest('hex').slice(0, 12);
 
 /** What of one booking is not on the child yet. Null when there is nothing to ask. */
 function toldOf(row: Record<string, any>, kid: KidView): Told | null {
-  const care = careOf(row), over = row.live !== true;
-  const own = row.made_kid === true && String(row.kid_id) === kid.kidId;
+  const care = careOf(row), over = row.live !== true, waits = waitsOf(row);
+  const own = row.held === true && row.made_kid === true && String(row.kid_id) === kid.kidId;
   // The parent on a line that this booking made is only the person who typed it.
   const parents = own ? [] : kid.parents;
-  const pickup = over ? [] : care.pickup.filter(person => !has(kid.pickup, person.name) && !has(parents, person.name));
-  const mayNot = care.mayNot.filter(person => !has(kid.mayNot, person.name)).map(person => ({ ...person, parent: has(parents, person.name) }));
+  const pickup = over ? [] : care.pickup.filter(person => named(waits.pickup, person.name) && !has(kid.pickup, person.name) && !has(parents, person.name));
+  const mayNot = care.mayNot.filter(person => named(waits.mayNot, person.name) && !has(kid.mayNot, person.name)).map(person => ({ ...person, parent: has(parents, person.name) }));
   const known = [...kid.emergency, ...parents];
-  const emergency = !over && care.emergencyPhone && !known.some(person => digits(person.phone) === digits(care.emergencyPhone)) ? { name: care.emergencyName || '', phone: care.emergencyPhone } : null;
-  const noAllergies = !over && care.noAllergies && !kid.allergies.length && !kid.noAllergiesOn;
-  const payer = !over && (own ? kid.twins.length > 0 : !has(parents, row.buyer_name) && !has(kid.pickup, row.buyer_name));
-  const signed = over || kid.waiver.on ? null : waiverOf(row);
+  const emergency = !over && waits.emergency && care.emergencyPhone && !known.some(person => digits(person.phone) === digits(care.emergencyPhone)) ? { name: care.emergencyName || '', phone: care.emergencyPhone } : null;
+  const noAllergies = !over && waits.noAllergies === true && care.noAllergies && !kid.allergies.length && !kid.noAllergiesOn;
+  const payer = !over && waits.payer === true && (own ? kid.twins.length > 0 : !has(parents, row.buyer_name) && !has(kid.pickup, row.buyer_name));
+  const signed = over || !waits.waiver || kid.waiver.on ? null : waiverOf(row);
   if (!pickup.length && !mayNot.length && !emergency && !noAllergies && !payer && !signed) return null;
   return {
-    own, orderKidId: String(row.id), version: versionOf(care, row.waiver_signer), at: new Date(row.created_at).toISOString(), buyerName: String(row.buyer_name), buyerPhone: String(row.buyer_phone),
+    own, orderKidId: String(row.id), version: versionOf(row), at: new Date(row.created_at).toISOString(), buyerName: String(row.buyer_name), buyerPhone: String(row.buyer_phone),
     pickup: payer ? pickup.filter(person => !sameName(person.name, row.buyer_name)) : pickup, mayNot, emergency, noAllergies,
     payer: payer ? { name: String(row.buyer_name), phone: String(row.buyer_phone), relation: care.pickup.find(person => sameName(person.name, row.buyer_name))?.relation || '' } : null,
+    tookOff: pickup.filter(person => wasTakenOff(row.taken_off?.pickup ?? [], person.name)).map(person => person.name),
     waiver: signed ? { signer: signed.signer, on: chicagoToday(signed.on) } : null, over,
   };
 }
@@ -78,15 +94,15 @@ function toldOf(row: Record<string, any>, kid: KidView): Told | null {
  * counts one day longer, because a child may be picked up after midnight. Without a date that is
  * live, only an answer with a "may NOT pick up" name waits, and the date it was typed for is shown.
  */
-const WAITING = `select c.*, c.id::text as id, c.kid_id::text as kid_id, c.no_allergies_on::text as no_allergies_on, coalesce(k.joined_to, k.id)::text as live_id, o.buyer_name, o.buyer_phone, o.created_at, o.location_id, place.live, place.session_id::text as session_id, place.kind
-    from gn_order_kids c join gn_kids k on k.id = c.kid_id join gn_orders o on o.id = c.order_id
+const WAITING = `select c.*, c.id::text as id, c.kid_id::text as kid_id, c.no_allergies_on::text as no_allergies_on, coalesce(k.joined_to, k.id)::text as live_id, live_kid.taken_off, o.buyer_name, o.buyer_phone, o.created_at, o.location_id, place.live, place.session_id::text as session_id, place.kind
+    from gn_order_kids c join gn_kids k on k.id = c.kid_id join gn_kids live_kid on live_kid.id = coalesce(k.joined_to, k.id) join gn_orders o on o.id = c.order_id
     join lateral (select * from (select coalesce(p.session_id, i.session_id) as session_id, s.kind, i.n,
            exists (select 1 from gn_session_days d where d.session_id = s.id and d.on_day >= $2::date - 1)
              and coalesce(p.status = 'on' or k.joined_to is not null and exists (select 1 from gn_spots q where q.session_id = s.id and q.kid_id = k.joined_to and q.status = 'on'), false) as live
          from gn_order_items i
          left join lateral (select x.session_id, x.status from gn_spots x where x.order_item_id = i.id order by (x.status = 'on') desc, x.off_at desc nulls last limit 1) p on true
          join gn_sessions s on s.id = coalesce(p.session_id, i.session_id) where i.order_kid_id = c.id) every order by live desc, n limit 1) place on true
-   where c.held and c.told_answer is null and (place.live or jsonb_array_length(c.may_not) > 0)`;
+   where c.waits is not null and (place.live or c.waits ? 'mayNot')`;
 
 /** Puts them on each child. The twins have to be there first. */
 export async function loadTold(db: Db, kids: KidView[], today: string): Promise<void> {
@@ -98,9 +114,9 @@ export async function loadTold(db: Db, kids: KidView[], today: string): Promise<
   }
   // Typed about another line that may be this child: the name is a warning here too, until staff say who is who.
   const twins = kids.flatMap(kid => kid.twins).filter(twin => twin.kidId);
-  const others = twins.length ? (await db.query(`${WAITING} and coalesce(k.joined_to, k.id) = any($1::uuid[]) and jsonb_array_length(c.may_not) > 0 order by o.created_at, c.n`, [[...new Set(twins.map(twin => twin.kidId))], today])).rows : [];
+  const others = twins.length ? (await db.query(`${WAITING} and coalesce(k.joined_to, k.id) = any($1::uuid[]) and c.waits ? 'mayNot' order by o.created_at, c.n`, [[...new Set(twins.map(twin => twin.kidId))], today])).rows : [];
   for (const row of others) for (const twin of twins.filter(one => one.kidId === row.live_id)) {
-    twin.toldMayNot.push(...careOf(row).mayNot.filter(person => !has(twin.mayNot, person.name)).map(person => ({ ...person, buyerName: String(row.buyer_name) })));
+    twin.toldMayNot.push(...careOf(row).mayNot.filter(person => named(waitsOf(row).mayNot, person.name) && !has(twin.mayNot, person.name)).map(person => ({ ...person, buyerName: String(row.buyer_name) })));
   }
 }
 
@@ -146,8 +162,11 @@ async function hasTwin(client: Sql, kidId: string): Promise<boolean> {
 }
 
 type Row = Record<string, any>;
-const parts = (care: Care) => JSON.stringify([care.pickup, care.mayNot, care.emergencyName, care.emergencyPhone, care.noAllergies]);
 const NOBODY: Care = { allergies: null, noAllergies: false, emergencyName: null, emergencyPhone: null, pickup: [], mayNot: [] };
+const contactOf = (care: Care) => `${tidy(care.emergencyName).toLowerCase()}|${digits(care.emergencyPhone)}`;
+/** Allergies other bookings of this child say. A page that takes its own answer back does not take theirs. */
+const alsoSaid = async (client: Sql, kid: KidRow, orderKidId: unknown): Promise<string[]> => (await client.query(
+  `select c.allergies from gn_order_kids c join gn_kids k on k.id = c.kid_id where coalesce(k.joined_to, k.id) = $1 and c.id <> $2 and c.allergies is not null`, [kid.id, orderKidId])).rows.map(row => String(row.allergies));
 
 /**
  * Saves the answers of one booked child on the child of the lists, who is locked, or holds them.
@@ -156,9 +175,8 @@ const NOBODY: Care = { allergies: null, noAllergies: false, emergencyName: null,
  */
 export async function keepOrHold(client: Sql, kid: KidRow, row: Row, said: { care: Care; before: Care | null; by: string; buyerName: string; desk?: boolean; waiver: ReturnType<typeof waiverOf> }): Promise<void> {
   const { care, before, by } = said, own = row.made_kid === true && String(row.kid_id) === String(kid.id);
-  const studentSays = await studentAllergies(client, kid.member_id);
   if (said.desk || (own && !(await hasTwin(client, String(kid.id))))) {
-    await keepAnswers(client, kid, { answers: care, before, by, from: own ? null : said.buyerName, studentSays, waiver: said.waiver });
+    await letCount(client, kid, row, said, own);
     return;
   }
   // Somebody staff confirmed earlier, and the same family takes off again, goes.
@@ -168,10 +186,36 @@ export async function keepOrHold(client: Sql, kid: KidRow, row: Row, said: { car
   const signs = !!said.waiver && !kid.waiver_on && !own && (await parentNames(client, kid)).some(name => sameName(name, said.waiver!.signer));
   await keepAnswers(client, kid, {
     answers: { ...NOBODY, allergies: care.allergies, noAllergies: own && care.noAllergies, pickup: fewer ? stays : [] }, before: fewer ? { ...NOBODY, pickup: applied!.pickup } : null,
-    by, from: said.buyerName, studentSays, waiver: signs ? said.waiver : null,
+    by, from: said.buyerName, studentSays: await studentAllergies(client, kid.member_id), waiver: signs ? said.waiver : null,
   });
-  const again = !row.held || !before || parts(before) !== parts(care) || (!!said.waiver && !signs && !kid.waiver_on);
-  await client.query(`update gn_order_kids set held = true, told_answer = case when $2 then null else told_answer end, applied = $3::jsonb where id = $1`, [row.id, again, applied ? JSON.stringify({ ...applied, pickup: stays }) : null]);
+  // Only what is new is asked about, and what waited already. The rest was answered, or it counted.
+  const now = waitsOf(row), fresh = {
+    pickup: care.pickup.filter(person => !before || !has(before.pickup, person.name)).map(person => person.name), mayNot: care.mayNot.filter(person => !before || !has(before.mayNot, person.name)).map(person => person.name),
+    emergency: !!care.emergencyPhone && (!before || contactOf(before) !== contactOf(care)), noAllergies: care.noAllergies && !before?.noAllergies, payer: !row.held, waiver: !!said.waiver && !signs && !kid.waiver_on,
+  };
+  const waits: Waits = {
+    pickup: [...care.pickup.filter(person => named(now.pickup, person.name)).map(person => person.name), ...fresh.pickup], mayNot: [...(now.mayNot ?? []), ...fresh.mayNot],
+    emergency: now.emergency || fresh.emergency, noAllergies: (now.noAllergies || fresh.noAllergies) && care.noAllergies, payer: now.payer || fresh.payer, waiver: now.waiver || fresh.waiver,
+  };
+  await client.query(
+    `update gn_order_kids set held = true, told_answer = case when $2 then null else told_answer end, applied = $3::jsonb, waits = $4::jsonb where id = $1`,
+    [row.id, saveWaits(fresh) !== null, applied ? JSON.stringify({ ...applied, pickup: stays }) : null, saveWaits(waits)]);
+}
+
+/**
+ * The answers of a family about its own child count at once. All but one: a person staff took off the
+ * pickup list, and the family types as new, waits until somebody called. Staff on the phone with the
+ * caller are that somebody.
+ */
+async function letCount(client: Sql, kid: KidRow, row: Row, said: { care: Care; before: Care | null; by: string; buyerName: string; desk?: boolean; waiver: ReturnType<typeof waiverOf> }, own: boolean): Promise<void> {
+  const { care, before } = said, off = takenOffOf(kid).pickup, now = waitsOf(row);
+  const ask = said.desk ? [] : care.pickup.filter(person => (before ? !has(before.pickup, person.name) || named(now.pickup, person.name) : true) && wasTakenOff(off, person.name)).map(person => person.name);
+  await keepAnswers(client, kid, {
+    answers: { ...care, pickup: care.pickup.filter(person => !named(ask, person.name)) }, before, by: said.by, from: own ? null : said.buyerName,
+    studentSays: await studentAllergies(client, kid.member_id), waiver: said.waiver, alsoSaid: before?.allergies ? await alsoSaid(client, kid, row.id) : [],
+  });
+  const waits = saveWaits({ ...now, pickup: ask, emergency: now.emergency && !!before && contactOf(before) === contactOf(care) });
+  await client.query(`update gn_order_kids set waits = $2::jsonb, told_answer = case when $3 then null else told_answer end where id = $1`, [row.id, waits, ask.some(name => !named(now.pickup, name))]);
 }
 
 /** The parents on file of a child: the family of the student, or the one written on the line. */
@@ -183,45 +227,61 @@ async function parentNames(db: Db, kid: KidRow): Promise<string[]> {
 /** Staff said a line that a booking made is another child. Then its own answers are the only ones, and go on it. */
 export async function releaseHeld(client: Sql, kidId: string): Promise<void> {
   const rows = (await client.query(
-    `select c.*, c.id::text as id, c.no_allergies_on::text as no_allergies_on, o.buyer_name from gn_order_kids c join gn_orders o on o.id = c.order_id where c.kid_id = $1 and c.made_kid and c.held and c.told_answer is null`, [kidId])).rows;
+    `select c.*, c.id::text as id, c.no_allergies_on::text as no_allergies_on, o.buyer_name from gn_order_kids c join gn_orders o on o.id = c.order_id where c.kid_id = $1 and c.made_kid and c.held`, [kidId])).rows;
   if (!rows.length || await hasTwin(client, kidId)) return;
   for (const row of rows) {
     const kid = await lockLiveKid(client, kidId);
     if (!kid || String(kid.id) !== kidId) return;
-    await keepAnswers(client, kid, { answers: careOf(row), before: null, by: 'Online', from: null, studentSays: null, waiver: waiverOf(row) });
-    await client.query(`update gn_order_kids set held = false where id = $1`, [row.id]);
+    // Staff may have written down another emergency contact on the line meanwhile. That one stays, and they ask about the one that was typed.
+    const care = careOf(row), other = kid.emergency_phone && care.emergencyPhone && digits(kid.emergency_phone) !== digits(care.emergencyPhone);
+    await letCount(client, kid, { ...row, waits: other ? { emergency: true } : null }, { care: other ? { ...care, emergencyName: null, emergencyPhone: null } : care, before: null, by: 'Online', buyerName: String(row.buyer_name), waiver: waiverOf(row) }, true);
+    await client.query(`update gn_order_kids set held = false${other ? `, waits = coalesce(waits, '{}') || '{"emergency": true}'` : ''} where id = $1`, [row.id]);
   }
 }
 
 export type Counted = { name: string; counts: boolean; words: string | null };
 /** What of one booked child counts now, for the page of who paid. */
-export type WhoCounts = { payer: boolean; pickup: Counted[]; mayNot: Counted[] };
+export type WhoCounts = { payer: boolean; pickup: Counted[]; mayNot: Counted[]; emergency: { counts: boolean; words: string | null } | null };
 
 /**
  * Who may pick up a child, and who may not, by the names this family typed: whether each one counts
  * at the door already, and what happens next when it does not. A line made by a booking that waits
  * says that nobody does. Somebody who is not a parent on file does not hear which of the names are on
- * file already: a stranger could type names here until one of them counts.
+ * file already: a stranger could type names here until one of them counts. A parent also hears when
+ * staff took a person off, or wrote down another emergency contact.
  */
 export async function whoCounts(db: Db, orderId: string): Promise<Map<string, WhoCounts>> {
   const rows = (await db.query(
-    `select c.id::text as id, c.pickup as said_pickup, c.may_not as said_may_not, c.told_answer, o.buyer_name, c.held and c.told_answer is null and c.made_kid and c.kid_id = k.id as waits, k.pickup, k.may_not, k.member_id, k.parent_name,
-            coalesce((select jsonb_agg(concat_ws(' ', g.first_name, g.last_name)) from guardian_families gf join guardians g on g.id = gf.guardian_id where gf.family_id = m.family_id), '[]') as parents,
-            coalesce((select jsonb_agg(concat_ws(' ', x.first_name, x.last_name)) from member_contacts x where x.family_id = m.family_id and x.kind = 'pickup' and (x.member_id is null or x.member_id = m.id)), '[]') as contacts
+    `select c.id::text as id, c.pickup as said_pickup, c.may_not as said_may_not, c.emergency_phone as said_phone, c.told_answer, c.applied, c.waits, o.buyer_name, c.held and c.made_kid and c.kid_id = k.id as nobody, k.pickup, k.may_not, k.taken_off, k.member_id, k.parent_name, k.emergency_phone,
+            coalesce((select jsonb_agg(jsonb_build_object('name', concat_ws(' ', g.first_name, g.last_name), 'phone', g.phone)) from guardian_families gf join guardians g on g.id = gf.guardian_id where gf.family_id = m.family_id), '[]') as parents,
+            coalesce((select jsonb_agg(jsonb_build_object('name', concat_ws(' ', x.first_name, x.last_name), 'phone', x.phone, 'kind', x.kind)) from member_contacts x where x.family_id = m.family_id and x.kind in ('pickup', 'emergency') and (x.member_id is null or x.member_id = m.id)), '[]') as contacts
        from gn_order_kids c join gn_orders o on o.id = c.order_id left join gn_kids x on x.id = c.kid_id left join gn_kids k on k.id = coalesce(x.joined_to, x.id) left join members m on m.id = k.member_id where c.order_id = $1`, [orderId])).rows;
   return new Map(rows.map(row => {
-    const names: unknown[] = row.waits ? [] : [...(row.parents.length ? row.parents : [row.parent_name]), ...row.contacts, ...(row.pickup ?? []).map((person: Person) => person.name)];
-    const barred = (row.may_not ?? []) as MayNot[], can = (name: unknown) => names.some(one => sameName(one, name)) && !has(barred, String(name)), payer = can(row.buyer_name), answered = row.told_answer != null, hears = payer || row.told_answer === 'used';
+    const parents = row.parents as Array<{ name: string; phone: string }>, contacts = row.contacts as Array<{ name: string; phone: string; kind: string }>, waits = waitsOf(row), off = takenOffOf(row);
+    const names: unknown[] = row.nobody ? [] : [...(parents.length ? parents.map(one => one.name) : [row.parent_name]), ...contacts.filter(one => one.kind === 'pickup').map(one => one.name), ...(row.pickup ?? []).map((person: Person) => person.name)];
+    const barred = (row.may_not ?? []) as MayNot[], can = (name: unknown) => names.some(one => sameName(one, name)) && !has(barred, String(name)), payer = can(row.buyer_name);
+    const hears = payer || row.told_answer === 'used', knows = (name: string) => hears || has(row.applied?.pickup ?? [], name), open = row.told_answer == null;
+    const phones = [row.emergency_phone, ...parents.map(one => one.phone), ...contacts.filter(one => one.kind === 'emergency').map(one => one.phone)].map(digits);
+    const known = hears && !row.nobody && phones.includes(digits(row.said_phone));
     return [String(row.id), {
       payer,
       pickup: ((row.said_pickup ?? []) as Person[]).map(({ name }) => {
-        const counts = hears && can(name);
-        return { name, counts, words: counts ? null : answered ? `${name} is not on the pickup list. Call us at ${PARTY_PHONE}.` : payer ? `We will call you before ${name} can pick up.` : `We will call the parent we have on file before ${name} can pick up.` };
+        const counts = knows(name) && can(name);
+        return { name, counts, words: counts ? null
+          : payer && !named(waits.pickup, name) && wasTakenOff(off.pickup, name) ? `Our staff took ${name} off the list. Call us at ${PARTY_PHONE} to change that.`
+          : named(waits.pickup, name) || (!hears && open) ? (payer ? `We will call you before ${name} can pick up.` : `We will call the parent we have on file before ${name} can pick up.`)
+          : `${name} is not on the pickup list. Call us at ${PARTY_PHONE}.` };
       }),
       mayNot: ((row.said_may_not ?? []) as MayNot[]).map(({ name }) => {
         const counts = hears && has(barred, name);
-        return { name, counts, words: counts ? null : answered ? `This does not count. Call us at ${PARTY_PHONE}.` : `We will call you before this counts. If it is urgent, call ${PARTY_PHONE} now.` };
+        return { name, counts, words: counts ? null
+          : named(waits.mayNot, name) || (!hears && open) ? `We will call you before this counts. If it is urgent, call ${PARTY_PHONE} now.`
+          : payer && wasTakenOff(off.mayNot, name) ? `Our staff took ${name} off this list. Call us at ${PARTY_PHONE} to change that.`
+          : `This does not count. Call us at ${PARTY_PHONE}.` };
       }),
+      emergency: !row.said_phone ? null : { counts: known, words: known ? null
+        : waits.emergency || (!hears && open) ? (payer ? 'We will call you before we use this contact.' : 'We will call the parent we have on file before we use this contact.')
+        : payer ? `Our staff wrote down another emergency contact. Call us at ${PARTY_PHONE} to change that.` : `This contact does not count. Call us at ${PARTY_PHONE}.` },
     }];
   }));
 }
@@ -242,7 +302,7 @@ export async function answerTold(ctx: Ctx, id: string): Promise<Answer> {
     const row = (await client.query(`${WAITING} and c.id = $1`, [id, today])).rows[0];
     const view = await loadKid(client, actor, today, String(kid.id)), told = row ? toldOf(row, view) : null;
     if (!told || told.version !== body.version) throw refuse(409, 'changed', 'This was answered or changed just now. Nothing was saved. Look again.');
-    if (row.made_kid && row.kid_id === String(kid.id)) throw refuse(409, 'same_child_first', `Another child has this name. Say first whether it is the same child. Nothing was saved.`);
+    if (told.own) throw refuse(409, 'same_child_first', `Another child has this name. Say first whether it is the same child. Nothing was saved.`);
     const used = (part: string) => use.includes(part);
     const people = [...(used('pickup') ? told.pickup : []), ...(used('payer') && told.payer ? [{ ...told.payer, relation: told.payer.relation || 'Paid online' }] : [])];
     // A name that is set aside opens the door again, so it is written down what staff checked, and with whom.
@@ -257,11 +317,11 @@ export async function answerTold(ctx: Ctx, id: string): Promise<Answer> {
     if (use.length) await keepAnswers(client, kid, { answers: care, before: null, by: actor.email, from: told.buyerName, studentSays: await studentAllergies(client, kid.member_id), waiver: used('waiver') && told.waiver ? waiverOf(row) : null });
     const before = row.applied as Care | null;
     await client.query(
-      `update gn_order_kids set told_answer = $2, told_at = clock_timestamp(), told_by = $3, applied = $4::jsonb, told_checked = $5::jsonb where id = $1`,
+      `update gn_order_kids set told_answer = $2, told_at = clock_timestamp(), told_by = $3, applied = $4::jsonb, told_checked = $5::jsonb, waits = null where id = $1`,
       [id, use.length ? 'used' : 'not_used', actor.email, use.length || before ? JSON.stringify({ ...NOBODY, pickup: [...(before?.pickup ?? []), ...care.pickup] }) : null, checked ? JSON.stringify(checked) : null]);
     // The same person said the same with another booking: one answer is enough.
-    const twins = (await client.query(`${WAITING} and coalesce(k.joined_to, k.id) = $1 and c.id <> $3`, [kid.id, today, id])).rows.filter(one => sameName(one.buyer_name, row.buyer_name) && digits(one.buyer_phone) === digits(row.buyer_phone) && versionOf(careOf(one), one.waiver_signer) === told.version);
-    for (const one of twins) await client.query(`update gn_order_kids set told_answer = $2, told_at = clock_timestamp(), told_by = $3, told_checked = $4::jsonb where id = $1`, [one.id, use.length ? 'used' : 'not_used', actor.email, checked ? JSON.stringify(checked) : null]);
+    const twins = (await client.query(`${WAITING} and coalesce(k.joined_to, k.id) = $1 and c.id <> $3`, [kid.id, today, id])).rows.filter(one => sameName(one.buyer_name, row.buyer_name) && digits(one.buyer_phone) === digits(row.buyer_phone) && saidOf(careOf(one), one.waiver_signer) === saidOf(careOf(row), row.waiver_signer));
+    for (const one of twins) await client.query(`update gn_order_kids set told_answer = $2, told_at = clock_timestamp(), told_by = $3, told_checked = $4::jsonb, waits = null where id = $1`, [one.id, use.length ? 'used' : 'not_used', actor.email, checked ? JSON.stringify(checked) : null]);
     await audit(client, {
       by: actor.email, action: use.length ? 'gn_told_used' : 'gn_told_not_used', entity: 'gn_kid', id: String(kid.id), locationId: String(kid.location_id),
       text: use.length ? `Asked a parent on file about what ${told.buyerName} typed on the website, and used it.` : `Did not use what ${told.buyerName} typed on the website.${checked ? ` Checked: ${checked.what}, with ${checked.with}.` : ''}`, more: { orderKidId: id, use, told, checked },

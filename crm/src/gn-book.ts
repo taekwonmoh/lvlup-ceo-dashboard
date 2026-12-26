@@ -12,14 +12,16 @@
  *
  * docs/crm/GN-CAMP-BOOKING.md is the agreement with the pages. The browser names dates, people,
  * and a card token. Prices, spots, the fee, and who is in After School are read here. No answer
- * says who is on a list, and Pay answers for a child who is on a date as for a card that was refused. The After School price is the one thing that says a child is in After
- * School, so it is given only when the name, the birth date, and a parent's phone or email are all
- * the ones on file. The private page works when booking is off, moves nobody, and gives nothing back.
+ * says who is on a list, and Pay answers for a child who is on a date as for a card that was
+ * refused (what is left of a sign is in gn-orders.ts). The After School price is the one thing that
+ * says a child is in After School, so it is given only when the name, the birth date, and a parent's
+ * phone or email are all the ones on file. The private page works when booking is off, moves nobody,
+ * and gives nothing back.
  */
 import { createHash } from 'node:crypto';
 import { cleanEmail, cleanName } from './events-public.ts';
 import { audit, refuseCards, type Answer } from './gn-access.ts';
-import { careOf, missingOf, readCare, readWaiver, waiverOf, type Care } from './gn-answers.ts';
+import { careOf, careVersion, missingOf, readCare, readWaiver, saysAll, waiverOf, type Care } from './gn-answers.ts';
 import { lockLiveKid } from './gn-kids.ts';
 import {
   campAnswer, campClaimKey, campConfirmation, chargeCamp, isSamePress, loadCampOrder, orderPlaces, pickupWords, placeView, quoteCamp, readCampOrder, samePress, type Buyer, type CampOrder, type OrderChild, type Place,
@@ -215,7 +217,7 @@ async function assertMayPay({ pool, env, body, ip, deps }: Ctx, email: string, l
   // For each child too, whatever email is typed. The name is not written there.
   for (const child of children) await assertRateLimit(pool, env, { ip: childKey(child), endpoint: 'camp-pay:child', limit: 6 });
   await assertRateLimit(pool, env, { ip: locationId, endpoint: 'camp-pay:location', limit: 60 });
-  const declined = (await pool.query(`select count(*)::int as n from gn_orders where location_id = $1 and channel = 'online' and status = 'declined' and created_at > now() - interval '1 hour'`, [locationId])).rows[0];
+  const declined = (await pool.query(`select count(*)::int as n from gn_orders where location_id = $1 and channel = 'online' and status = 'declined' and (held_until is null or held_until <= clock_timestamp()) and created_at > now() - interval '1 hour'`, [locationId])).rows[0];
   if (Number(declined.n) >= DECLINES_PER_HOUR) throw new CampRefusal(429, 'rate_limited', `Paying online is paused for a little while. ${NOTHING} Call ${PARTY_PHONE}.`);
 }
 
@@ -275,7 +277,7 @@ async function familyPage(ctx: Ctx, order: CampOrder): Promise<Answer> {
         const mine = places.filter(place => place.orderKidId === kid.id), care = careOf(kid), signed = waiverOf(kid);
         const comes = mine.some(place => place.status === 'on');
         return {
-          id: kid.id, first: kid.first_name, last: kid.last_name, ...pickupWords(who.get(kid.id)?.payer !== false), answers: care, who: { pickup: who.get(kid.id)?.pickup ?? [], mayNot: who.get(kid.id)?.mayNot ?? [] }, missing: comes ? missingOf(care, { needed: !!settings.waiver, signed: !!signed }) : [],
+          id: kid.id, first: kid.first_name, last: kid.last_name, ...pickupWords(who.get(kid.id)?.payer !== false), answers: care, version: careVersion(care), who: { pickup: who.get(kid.id)?.pickup ?? [], mayNot: who.get(kid.id)?.mayNot ?? [], emergency: who.get(kid.id)?.emergency ?? null }, missing: comes ? missingOf(care, { needed: !!settings.waiver, signed: !!signed }) : [],
           waiver: signed ? { signedOn: chicagoToday(signed.on), signer: signed.signer } : settings.waiver ? 'needed' : 'at_desk',
           places: mine.map(place => {
             const to = place.asked?.sessionId ? asked.get(place.asked.sessionId) : null;
@@ -292,7 +294,14 @@ async function familyPage(ctx: Ctx, order: CampOrder): Promise<Answer> {
   };
 }
 
-/** The answers of one child, on this page and on the child the staff lists show. The child is locked first, as everywhere. */
+const CHANGED = 'Somebody changed this just now. Look again, then save.';
+/**
+ * The answers of one child, on this page and on the child the staff lists show. The child is locked
+ * first, as everywhere. `version` is what the page showed: two parents can have it open, and the
+ * older page would put its older answers back. An allergy is only taken back, or loses a word, when
+ * the page asked and says so (`allergyGone`). A page from before all this sends no version. It may
+ * save, but never so that a written allergy is gone.
+ */
 async function saveChild(ctx: Ctx, order: CampOrder, childId: string): Promise<void> {
   const { pool, body } = ctx;
   const seen = isUuid(childId) ? (await pool.query(`${ORDER_KIDS} where c.id = $1 and c.order_id = $2`, [childId, order.id])).rows[0] : null;
@@ -301,10 +310,15 @@ async function saveChild(ctx: Ctx, order: CampOrder, childId: string): Promise<v
     const kid = seen.kid_id ? await lockLiveKid(client, seen.kid_id) : null;
     await client.query(`select id from gn_order_kids where id = $1 for update`, [childId]);
     const row = (await client.query(`${ORDER_KIDS} where c.id = $1`, [childId])).rows[0], before = careOf(row);
+    if (body.version !== undefined && body.version !== careVersion(before)) throw new CampRefusal(409, 'changed', CHANGED);
     const care: Care = readCare(isObject(body.care) ? body.care : body, { ref: childId, first: row.first_name, last: row.last_name }, { before, mustAnswer: false });
     // An answer that was given can be changed, and never emptied.
     if ((before.allergies || before.noAllergies) && !care.allergies && !care.noAllergies) throw bad('allergies_needed', `Tell us about allergies for ${row.first_name}, or choose “No allergies”.`, childId);
     if (before.emergencyPhone && (!care.emergencyPhone || !care.emergencyName)) throw bad('emergency_needed', `Type the name and phone number of an emergency contact for ${row.first_name}.`, childId);
+    if (before.allergies && !saysAll(care.allergies, before.allergies)) {
+      if (body.version === undefined) throw new CampRefusal(409, 'changed', `“${before.allergies}” is on file for ${row.first_name}. Reload this page and look again, then save. If it is not right any more, call us at ${PARTY_PHONE}.`);
+      if (body.allergyGone !== true) throw new CampRefusal(409, 'allergy_on_file', `“${before.allergies}” is on file. Is that not right any more?`, { ref: childId, allergies: before.allergies });
+    }
     await client.query(
       `update gn_order_kids set allergies = $2, no_allergies_on = $3, emergency_name = $4, emergency_phone = $5, pickup = $6::jsonb, may_not = $7::jsonb where id = $1`,
       [childId, care.allergies, care.noAllergies ? row.no_allergies_on ?? ctx.today : null, care.emergencyName, care.emergencyPhone, JSON.stringify(care.pickup), JSON.stringify(care.mayNot)]);
@@ -318,8 +332,10 @@ async function sign(ctx: Ctx, order: CampOrder): Promise<void> {
   const signature = readWaiver(settings, body)!;
   await withTx(pool, async client => {
     const rows = (await client.query(`${ORDER_KIDS} where c.order_id = $1 and c.waiver_signed_at is null order by c.kid_id, c.n`, [order.id])).rows;
-    for (const row of rows) {
-      const kid = row.kid_id ? await lockLiveKid(client, row.kid_id) : null;
+    for (const { id, kid_id: kidId } of rows) {
+      const kid = kidId ? await lockLiveKid(client, kidId) : null;
+      // Read under the lock: the other parent may be saving the answers now.
+      const row = (await client.query(`${ORDER_KIDS} where c.id = $1`, [id])).rows[0];
       const saved = (await client.query(
         `update gn_order_kids set waiver_signed_at = now(), waiver_signer = $2, waiver_version = $3, waiver_text_hash = $4 where id = $1 and waiver_signed_at is null returning waiver_signed_at, waiver_signer, waiver_version`,
         [row.id, signature.signer, signature.version, signature.hash])).rows[0];
@@ -354,7 +370,13 @@ async function family(ctx: Ctx, parts: string[]): Promise<Answer> {
   if (method === 'GET' && parts.length === 1) return familyPage(ctx, order);
   if (method !== 'POST') throw gone();
   noCards(ctx.body);
-  if (what === 'children' && parts.length === 3) await saveChild(ctx, order, id);
+  if (what === 'children' && parts.length === 3) {
+    try { await saveChild(ctx, order, id); } catch (err) {
+      // The newest answers come with it, so the page can show them and keep what was typed.
+      if (err instanceof CampRefusal && err.code === 'changed') throw new CampRefusal(409, 'changed', err.message, { ref: id, page: (await familyPage(ctx, order)).body });
+      throw err;
+    }
+  }
   else if (what === 'waiver' && parts.length === 2) await sign(ctx, order);
   else if (what === 'move' && parts.length === 2) await askToMove(ctx, order);
   else throw gone();

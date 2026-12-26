@@ -3,14 +3,16 @@
  * pick up, who may not, and the waiver. And how that goes on the child the staff lists show.
  *
  * What a family types is added. It never takes an allergy or a "may not pick up" name away that
- * somebody else wrote, and a page with a private link shows only what that family typed there.
+ * somebody else wrote, and a page with a private link shows only what that family typed there. When
+ * the family saves again, only what it changed counts: somebody staff took off the list, or another
+ * emergency contact staff wrote down, is not undone because the family corrects something else.
  */
 import { createHash } from 'node:crypto';
 import { cleanName } from './events-public.ts';
 import { audit, type Db } from './gn-access.ts';
 import type { KidRow, MayNot, Person } from './gn-kids.ts';
 import { CampRefusal, type BookSettings } from './gn-prices.ts';
-import { isFullName, nameWords, sameName, saysSomething, tidy } from './gn-words.ts';
+import { isFullName, maybeOneName, nameWords, sameName, saysSomething, tidy } from './gn-words.ts';
 import { readWords } from './party-book.ts';
 import type { Sql } from './query.ts';
 
@@ -122,7 +124,8 @@ export async function studentAllergies(db: Db, memberId: unknown): Promise<strin
 }
 
 const lower = (text: unknown) => tidy(text).toLowerCase();
-const without = <T extends { name: string }>(list: T[], names: Array<{ name: string }>) => list.filter(person => !names.some(one => sameName(one.name, person.name)));
+const has = (list: Array<{ name: string }>, name: string) => list.some(one => sameName(one.name, name));
+const without = <T extends { name: string }>(list: T[], names: Array<{ name: string }>) => list.filter(person => !has(names, person.name));
 
 const around = (text: string | null) => `. ${lower(text)}. `;
 const hasAnswer = (text: string | null, answer: string) => around(text).includes(around(answer));
@@ -132,45 +135,98 @@ function withoutAnswer(text: string | null, answer: string | null): string | nul
   const at = around(text).indexOf(around(answer)), whole = `. ${tidy(text)}. `;
   return `${whole.slice(0, at)}. ${whole.slice(at + around(answer).length)}`.replace(/^[.\s]+|[.\s]+$/g, '') || null;
 }
+const allWords = (text: string | null) => lower(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+/** Whether every word of one answer is still somewhere in the other text. */
+export const saysAll = (text: string | null, answer: string | null): boolean => { const said = allWords(text); return allWords(answer).every(word => said.includes(word)); };
 
+/** Which answers somebody has seen. A page that saves sends it back, so an older page never puts an older answer on the child. */
+export const careVersion = (care: Care): string => createHash('sha256').update(JSON.stringify([
+  care.allergies, care.noAllergies, care.emergencyName, care.emergencyPhone, care.pickup.map(person => [person.name, person.phone, person.relation]), care.mayNot.map(person => [person.name, person.note]),
+])).digest('hex').slice(0, 16);
+
+/** The names staff took off the two lists of a child. */
+export type TakenOff = { pickup: string[]; mayNot: string[] };
+export const takenOffOf = (kid: Pick<KidRow, 'taken_off'> | Record<string, any>): TakenOff => ({ pickup: kid.taken_off?.pickup ?? [], mayNot: kid.taken_off?.mayNot ?? [] });
+/** A middle name does not make another person of somebody who was taken off. */
+export const wasTakenOff = (names: string[], name: string): boolean => names.some(one => maybeOneName(one, name));
+/** What to save after a list changed: who left it, and nobody who is on it again. Null when it stays as it is. */
+export function takenOffAfter(kid: KidRow, change: { pickup?: { before: Person[]; after: Person[] }; mayNot?: { before: MayNot[]; after: MayNot[] } }): string | null {
+  const now = takenOffOf(kid), next = { ...now };
+  for (const key of ['pickup', 'mayNot'] as const) {
+    const one = change[key];
+    if (one) next[key] = [...new Set([...now[key], ...without<{ name: string }>(one.before, one.after).map(person => person.name)])].filter(name => !one.after.some(person => maybeOneName(person.name, name)));
+  }
+  const kept = Object.fromEntries(Object.entries(next).filter(([, names]) => names.length)), json = JSON.stringify(kept);
+  return json === JSON.stringify(Object.fromEntries(Object.entries(now).filter(([, names]) => names.length))) ? null : json;
+}
+
+type Keep = {
+  answers: Care; before: Care | null; by: string; from: string | null; studentSays: string | null; waiver: { on: Date; signer: string; version: string } | null;
+  /** Allergies another booking of this child still says. They stay when this family takes its own answer back. */
+  alsoSaid?: string[];
+};
 /**
  * Adds the answers to a child that is already locked. `before` is what the same family said last
- * time, so a corrected answer replaces its own old one and nothing else. `from` is who booked,
- * written next to a pickup person when the child was here before.
+ * time: then only the difference is saved, so a corrected answer replaces its own old one and
+ * nothing else. Without it every answer is new. `from` is who booked, written next to a pickup
+ * person when the child was here before.
  */
-export async function keepAnswers(client: Sql, kid: KidRow, said: { answers: Care; before: Care | null; by: string; from: string | null; studentSays: string | null; waiver: { on: Date; signer: string; version: string } | null }): Promise<void> {
+export async function keepAnswers(client: Sql, kid: KidRow, said: Keep): Promise<void> {
   const { answers, before } = said;
   const set: Record<string, unknown> = {};
   const words: string[] = [];
-  // Whole answers are compared, so "nuts" is not taken for something in "peanuts".
-  const others = withoutAnswer(kid.allergies ?? null, before?.allergies ?? null);
-  if (answers.allergies) {
-    const next = hasAnswer(others, answers.allergies) ? others : [others, answers.allergies].filter(Boolean).join('. ');
-    if (next !== kid.allergies) {
-      Object.assign(set, { allergies: next, no_allergies_on: null, no_allergies_by: null });
+  const onFile = (kid.allergies ?? null) as string | null;
+  if (answers.allergies && before?.allergies === answers.allergies) {
+    // Not changed. Staff may have written more about it. Only when its words are gone they are added again: that can only make somebody more careful.
+    if (!saysAll([onFile, said.studentSays].filter(Boolean).join('. '), answers.allergies)) {
+      Object.assign(set, { allergies: [onFile, answers.allergies].filter(Boolean).join('. '), no_allergies_on: null, no_allergies_by: null });
       words.push('allergies');
     }
-  } else if (answers.noAllergies && !said.studentSays && !kid.no_allergies_on && !others) {
-    Object.assign(set, { allergies: null, no_allergies_on: new Date(), no_allergies_by: said.by });
-    words.push('no allergies');
-  } else if (answers.noAllergies && others && others !== kid.allergies) {
-    // Its own earlier answer goes. What somebody else wrote stays.
-    set.allergies = others;
-    words.push('allergies');
+  } else {
+    // Whole answers are compared, so "nuts" is not taken for something in "peanuts". Its own earlier answer goes, unless another booking of the child says it too. What somebody else wrote stays.
+    const own = before?.allergies ?? null, others = own && (said.alsoSaid ?? []).some(text => hasAnswer(text, own)) ? onFile : withoutAnswer(onFile, own);
+    if (answers.allergies) {
+      const next = hasAnswer(others, answers.allergies) ? others : [others, answers.allergies].filter(Boolean).join('. ');
+      if (next !== onFile) {
+        Object.assign(set, { allergies: next, no_allergies_on: null, no_allergies_by: null });
+        words.push('allergies');
+      }
+    } else if (answers.noAllergies && !before?.noAllergies) {
+      if (!said.studentSays && !kid.no_allergies_on && !others) {
+        Object.assign(set, { allergies: null, no_allergies_on: new Date(), no_allergies_by: said.by });
+        words.push('no allergies');
+      } else if (others && others !== onFile) {
+        set.allergies = others;
+        words.push('allergies');
+      }
+    }
   }
-  if (answers.emergencyPhone && (kid.emergency_phone !== answers.emergencyPhone || lower(kid.emergency_name) !== lower(answers.emergencyName))) {
-    const earlier = kid.emergency_phone && kid.emergency_phone !== before?.emergencyPhone ? `Another emergency contact: ${tidy(`${kid.emergency_name ?? ''} ${kid.emergency_phone}`)}` : null;
+  const contact = (care: Pick<Care, 'emergencyName' | 'emergencyPhone'> | null) => `${lower(care?.emergencyName)}|${care?.emergencyPhone ?? ''}`;
+  if (answers.emergencyPhone && contact(answers) !== contact(before) && contact(answers) !== `${lower(kid.emergency_name)}|${kid.emergency_phone ?? ''}`) {
+    const earlier = kid.emergency_phone && kid.emergency_phone !== before?.emergencyPhone && kid.emergency_phone !== answers.emergencyPhone ? `Another emergency contact: ${tidy(`${kid.emergency_name ?? ''} ${kid.emergency_phone}`)}` : null;
     set.emergency_name = answers.emergencyName;
     set.emergency_phone = answers.emergencyPhone;
     if (earlier && !String(kid.note ?? '').includes(earlier)) set.note = [kid.note, earlier].filter(Boolean).join('\n');
     words.push('emergency contact');
   }
   const pickup = (Array.isArray(kid.pickup) ? kid.pickup : []) as Person[], mayNot = (Array.isArray(kid.may_not) ? kid.may_not : []) as MayNot[];
-  const typedElsewhere = without(pickup, before?.pickup ?? []);
-  const nextPickup = [...typedElsewhere, ...without(answers.pickup, typedElsewhere).map(person => (said.from ? { ...person, relation: [person.relation, 'added online'].filter(Boolean).join(', ') } : person))];
-  const nextMayNot = [...mayNot, ...without(answers.mayNot, mayNot)];
+  const signed = (person: Person): Person => (said.from ? { ...person, relation: [person.relation, 'added online'].filter(Boolean).join(', ') } : person);
+  const earlier = (name: string) => before?.pickup.find(person => sameName(person.name, name));
+  const gone = without(before?.pickup ?? [], answers.pickup);
+  const nextPickup = [
+    ...without(pickup, gone).map(person => {
+      const own = earlier(person.name), now = own && answers.pickup.find(one => sameName(one.name, person.name));
+      // A new phone number of the same person. One that staff wrote down stays until the family changes its own.
+      return own && now && JSON.stringify([own.name, own.phone, own.relation]) !== JSON.stringify([now.name, now.phone, now.relation]) ? signed(now) : person;
+    }),
+    ...without(answers.pickup, [...pickup, ...(before?.pickup ?? [])]).map(signed),
+  ];
+  const nextMayNot = [...mayNot, ...without(answers.mayNot, [...mayNot, ...(before?.mayNot ?? [])])];
   if (JSON.stringify(nextPickup) !== JSON.stringify(pickup)) { set.pickup = JSON.stringify(nextPickup); words.push('who can pick up'); }
   if (nextMayNot.length !== mayNot.length) { set.may_not = JSON.stringify(nextMayNot); words.push('who may NOT pick up'); }
+  // Nobody is taken off by this. Whoever is put on the list again was confirmed by a person.
+  const off = takenOffAfter(kid, { pickup: { before: [], after: nextPickup }, mayNot: { before: [], after: nextMayNot } });
+  if (off) set.taken_off = off;
   if (said.waiver && (!kid.waiver_on || !String(kid.waiver_note ?? '').includes(said.waiver.version))) {
     set.waiver_on = said.waiver.on;
     set.waiver_note = `Signed online by ${said.waiver.signer}, waiver ${said.waiver.version}`;
@@ -178,12 +234,12 @@ export async function keepAnswers(client: Sql, kid: KidRow, said: { answers: Car
   }
   const columns = Object.keys(set);
   if (!columns.length) return;
-  const cast = (column: string, i: number) => (column === 'pickup' || column === 'may_not' ? `$${i}::jsonb` : column === 'waiver_on' || column === 'no_allergies_on' ? `($${i}::timestamptz at time zone 'America/Chicago')::date` : `$${i}`);
+  const cast = (column: string, i: number) => (column === 'pickup' || column === 'may_not' || column === 'taken_off' ? `$${i}::jsonb` : column === 'waiver_on' || column === 'no_allergies_on' ? `($${i}::timestamptz at time zone 'America/Chicago')::date` : `$${i}`);
   await client.query(
     `update gn_kids set ${columns.map((column, i) => `${column} = ${cast(column, i + 3)}`).join(', ')}, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`,
     [kid.id, said.by, ...columns.map(column => set[column])]);
   await audit(client, {
     by: said.by, action: 'gn_kid_answered', entity: 'gn_kid', id: String(kid.id), locationId: String(kid.location_id), text: `The family told us: ${words.join(', ')}.`,
-    more: { changes: Object.fromEntries(columns.filter(column => column !== 'no_allergies_by').map(column => [column, { from: kid[column] ?? null, to: set[column] ?? null }])) },
+    more: { changes: Object.fromEntries(columns.filter(column => column !== 'no_allergies_by' && column !== 'taken_off').map(column => [column, { from: kid[column] ?? null, to: set[column] ?? null }])) },
   });
 }

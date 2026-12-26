@@ -82,7 +82,7 @@ test('Billing says what went back, for whom, and which child and date the rest i
   const before = (await billing(ref)).camp;
   assert.deepEqual(before.map((line: any) => [line.child, line.name, line.state, line.paidCents, line.wentBackCents, line.owedCents]), [['Riley Sample', 'One', 'on', 30767, 0, 0], ['Riley Sample', 'Two', 'on', 30767, 0, 0]]);
   const { itemId } = (await takeOff(two)).body.refund;
-  assert.deepEqual((await billing(ref)).camp[1], { ...before[1], state: 'off', owedCents: 30767 });
+  assert.deepEqual((await billing(ref)).camp[1], { ...before[1], state: 'off', owedCents: 30767, mayGiveCents: 30767 });
   await refund(ref, 30767, itemId);
   const after = (await billing(ref)).camp;
   assert.deepEqual(after.map((line: any) => [line.name, line.state, line.wentBackCents, line.leftCents, line.owedCents]), [['One', 'on', 0, 30767, 0], ['Two', 'off', 30767, 0, 0]]);

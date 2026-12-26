@@ -100,6 +100,7 @@ create table if not exists gn_orders (
   status text not null default 'checking' check (status in ('checking', 'paid', 'declined')),
   family_code text not null unique default replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''),
   recorded_by text not null,
+  held_until timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -108,6 +109,7 @@ create index if not exists gn_orders_checking_idx on gn_orders (location_id, cre
 create index if not exists gn_orders_buyer_idx on gn_orders (location_id, lower(buyer_email));
 
 comment on table gn_orders is 'A payment for Go Ninja camps and nights. checking: nobody knows yet whether the card was charged, so its places are kept and it is never charged again.';
+comment on column gn_orders.held_until is 'Only for a payment on the website that was declined. Until then it still counts as being checked, and its places as taken, so the number of spots says nothing about whether a card was sent. Nothing has to end it.';
 comment on column gn_orders.family_code is 'In the private link of the family. Whoever has it sees this booking.';
 
 -- What the family typed. gn_kids is what staff read; the private page shows only this.
@@ -140,6 +142,7 @@ create table if not exists gn_order_kids (
   told_by text,
   told_checked jsonb check (jsonb_typeof(told_checked) = 'object'),
   applied jsonb check (jsonb_typeof(applied) = 'object'),
+  waits jsonb check (jsonb_typeof(waits) = 'object'),
   unique (order_id, n),
   constraint gn_order_kids_allergy_answer_chk check (allergies is null or no_allergies_on is null),
   constraint gn_order_kids_waiver_chk check ((waiver_signed_at is null) = (waiver_signer is null) and (waiver_signed_at is null) = (waiver_text_hash is null))
@@ -147,8 +150,8 @@ create table if not exists gn_order_kids (
 
 comment on table gn_order_kids is 'A child of one payment, as the family typed it, with the answers they gave. kid_id is the child on the lists. It can be a row that was joined to another one.';
 comment on column gn_order_kids.held is 'Typed on the website about a child we already had, or who has the same name as one. Anybody can type that, so who can pick up, who may not, and the emergency contact wait here until staff asked a parent on file.';
-comment on column gn_order_kids.applied is 'What of a held answer is on the child now. told_answer is what staff pressed, and is empty again when the family changes something.';
-
+comment on column gn_order_kids.applied is 'What of a held answer is on the child now. told_answer is what staff pressed, and is empty again when the family types something new.';
+comment on column gn_order_kids.waits is 'What staff have to ask a parent about: the names, and which of the other parts. Empty: nothing. An answer staff gave, or a person staff took off, is not asked about again because the family saves something else.';
 comment on column gn_order_kids.told_checked is 'Who somebody typed online may NOT pick up, what staff checked about it, and with whom.';
 
 -- One child on one date, and what it cost. Its line in the payments has this id as ref_id.
@@ -182,7 +185,9 @@ comment on column gn_order_items.needs_place is 'The money came and there was no
 
 -- Somebody tried to pay online for a child who is on that date already. It can be the family, and it
 -- can be a stranger who asks week by week. So the page gets the same answer as for a card the bank
--- refused, no card is charged, and every date of this child answers the same until `until`.
+-- refused, no card is charged, and every date of this child answers the same until `until`. It ends
+-- earlier when the child is on none of these dates any more. The bank itself never sees such a try,
+-- so somebody who can look at the card's own list of tries can still tell.
 create table if not exists gn_book_stops (
   id uuid primary key default gen_random_uuid(),
   location_id text not null references locations (id) check (location_id in ('goninjaW', 'goninjaV')),
@@ -202,6 +207,11 @@ create table if not exists gn_book_stops (
 create index if not exists gn_book_stops_until_idx on gn_book_stops (until);
 
 comment on table gn_book_stops is 'A child who is booked already, and somebody tried to pay online again. Staff look at it under Needs a look. Until it ends, or staff open it, the website books no date for this child.';
+
+-- The people staff took off the two lists of a child, by name. A family that saves its private page
+-- again does not bring them back.
+alter table gn_kids add column if not exists taken_off jsonb not null default '{}' check (jsonb_typeof(taken_off) = 'object');
+comment on column gn_kids.taken_off is 'Names staff took off who can pick up, and who may not: {pickup: [...], mayNot: [...]}. A name leaves this when staff put the person back.';
 
 -- What staff checked before somebody left with a child, when a name was typed online as "may NOT pick up".
 alter table gn_visits add column if not exists told_checked jsonb check (jsonb_typeof(told_checked) = 'object');
@@ -243,7 +253,7 @@ create or replace function gn_join_kids(keep_id uuid, gone_id uuid, who text) re
 language plpgsql set search_path = public, pg_temp as $join$
 declare
   k gn_kids%rowtype; g gn_kids%rowtype; a gn_spots%rowtype; b gn_spots%rowtype; v gn_visits%rowtype; w gn_visits%rowtype; also text[] := '{}'; a_left integer; b_left integer; takes boolean; pays gn_spots%rowtype; goes gn_spots%rowtype;
-  one_parent boolean; kind text; more jsonb := '[]'; names text[] := '{}'; phones text[] := '{}'; emails text[] := '{}';
+  one_parent boolean; kind text; more jsonb := '[]'; off_names jsonb := '[]'; names text[] := '{}'; phones text[] := '{}'; emails text[] := '{}';
   -- What gn-bring-over.ts writes on a place that is not in the newest list.
   missing constant text := 'Not in the newest GymDesk list. It may be canceled or moved there. Please check.';
 begin
@@ -283,6 +293,10 @@ begin
      and not exists (select 1 from gn_order_kids c where c.kid_id = gone_id and c.held and c.told_answer is null) then
     more := jsonb_build_array(jsonb_build_object('name', g.parent_name, 'phone', coalesce(g.parent_phone, ''), 'relation', 'Parent'));
   end if;
+  -- Somebody staff took off one of the two lines does not come back from the other one. The note says so.
+  select coalesce(jsonb_agg(distinct x), '[]') into off_names from jsonb_array_elements_text(coalesce(k.taken_off->'pickup', '[]') || coalesce(g.taken_off->'pickup', '[]')) x;
+  also := also || array(select 'Staff took this person off the pickup list of one of the two lines: ' || (y->>'name') from jsonb_array_elements(k.pickup || g.pickup) y
+    where exists (select 1 from jsonb_array_elements_text(off_names) x where gn_name(x) = gn_name(y->>'name')));
   if (g.emergency_name is not null or g.emergency_phone is not null) and (k.emergency_name is not null or k.emergency_phone is not null)
      and (g.emergency_name, g.emergency_phone) is distinct from (k.emergency_name, k.emergency_phone) then
     also := also || ('Another emergency contact: ' || concat_ws(' ', g.emergency_name, g.emergency_phone));
@@ -298,7 +312,13 @@ begin
     allergies = case when k.allergies is null then g.allergies when g.allergies is null or lower(btrim(g.allergies)) = lower(btrim(k.allergies)) then k.allergies else k.allergies || '. ' || g.allergies end,
     no_allergies_on = case when k.allergies is null and g.allergies is null then coalesce(k.no_allergies_on, g.no_allergies_on) end,
     no_allergies_by = case when k.allergies is null and g.allergies is null then case when k.no_allergies_on is not null then k.no_allergies_by else g.no_allergies_by end end,
-    pickup = k.pickup || coalesce((select jsonb_agg(x) from jsonb_array_elements(g.pickup || more) x where not exists (select 1 from jsonb_array_elements(k.pickup) y where gn_name(y->>'name') = gn_name(x->>'name') and coalesce(x->>'phone', '') in ('', y->>'phone'))), '[]'),
+    pickup = coalesce((select jsonb_agg(z.person order by z.n) from (
+        select y.person, y.n from jsonb_array_elements(k.pickup) with ordinality y(person, n)
+        union all
+        select x.person, 1000 + x.n from jsonb_array_elements(g.pickup || more) with ordinality x(person, n)
+         where not exists (select 1 from jsonb_array_elements(k.pickup) y where gn_name(y->>'name') = gn_name(x.person->>'name') and coalesce(x.person->>'phone', '') in ('', y->>'phone'))) z
+      where not exists (select 1 from jsonb_array_elements_text(off_names) t where gn_name(t) = gn_name(z.person->>'name'))), '[]'),
+    taken_off = jsonb_strip_nulls(jsonb_build_object('pickup', nullif(off_names, '[]'), 'mayNot', (select jsonb_agg(distinct x) from jsonb_array_elements_text(coalesce(k.taken_off->'mayNot', '[]') || coalesce(g.taken_off->'mayNot', '[]')) x))),
     may_not = k.may_not || coalesce((select jsonb_agg(x) from jsonb_array_elements(g.may_not) x where not (k.may_not @> jsonb_build_array(x))), '[]'),
     birth_date = coalesce(k.birth_date, g.birth_date), age = coalesce(k.age, g.age),
     parent_name = case when one_parent then coalesce(k.parent_name, g.parent_name) else k.parent_name end,

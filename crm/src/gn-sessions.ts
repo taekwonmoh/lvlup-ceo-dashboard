@@ -42,10 +42,17 @@ export type SessionView = Session & {
 // Reading.
 // ---------------------------------------------------------------------------
 
+/**
+ * SQL about order `o`: its places count as taken. A payment on the website that was declined keeps
+ * them for a moment too, the same moment whether a card was sent or not (see "What Pay says to a
+ * stranger" in gn-orders.ts). Everything that asks whether a payment is being checked asks this.
+ */
+export const BEING_CHECKED = `(o.status = 'checking' or o.status = 'declined' and o.held_until > clock_timestamp())`;
+
 const SESSION = `select s.id::text as id, s.location_id, s.kind, s.name, s.spots, s.status, s.book_open, s.price_cents, s.after_school_cents, d.days, d.first_day, d.last_day, c.checking,
     (select count(*)::int from gn_spots p where p.session_id = s.id and p.status = 'on') + c.checking as taken
   from gn_sessions s
-  join lateral (select count(*)::int as checking from gn_order_items i join gn_orders o on o.id = i.order_id where i.session_id = s.id and o.status = 'checking') c on true
+  join lateral (select count(*)::int as checking from gn_order_items i join gn_orders o on o.id = i.order_id where i.session_id = s.id and ${BEING_CHECKED}) c on true
   join lateral (select min(x.on_day)::text as first_day, max(x.on_day)::text as last_day,
       jsonb_agg(jsonb_build_object('on', x.on_day::text, 'start', to_char(x.start_time, 'HH24:MI'), 'end', to_char(x.end_time, 'HH24:MI')) order by x.on_day) as days
     from gn_session_days x where x.session_id = s.id) d on d.first_day is not null`;

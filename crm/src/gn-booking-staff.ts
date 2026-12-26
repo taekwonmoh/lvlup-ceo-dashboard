@@ -25,7 +25,7 @@ import { readCare } from './gn-answers.ts';
 import { campAnswers, readBuyer, readChildren } from './gn-book.ts';
 import { lockLiveKid, mayUseKid, mayUseStudent } from './gn-kids.ts';
 import {
-  campAnswer, campClaimKey, chargeCamp, dropRefundedPlaces, giveSpot, isSamePress, loadCampOrder, quoteCamp, readCampOrder, samePress, type CampOrder, type OrderChild,
+  campAnswer, campClaimKey, chargeCamp, dropRefundedPlaces, findStops, giveSpot, isSamePress, loadCampOrder, quoteCamp, readCampOrder, samePress, stillThere, type CampOrder, type OrderChild,
 } from './gn-orders.ts';
 import { differenceWords, mayRefund, moveDifference, PAID_ITEM } from './gn-places.ts';
 import {
@@ -144,16 +144,24 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
   };
 }
 
-/** Somebody paid online, or tried to, for a child who is on that date already. The page of that person says only that it did not work. */
+/**
+ * Somebody paid online, or tried to, for a child who is on that date already. The page of that
+ * person says only that it did not work. Where the child is now is looked up again here, so the
+ * words are true on the day somebody reads them.
+ */
 async function bookStops({ pool }: Ctx, locationId: GnLocation): Promise<Record<string, unknown>[]> {
-  const rows = (await pool.query(
-    `select b.id::text as id, b.first_name, b.last_name, b.session_ids::text[] as session_ids, b.tries, b.created_at, b.until, b.until > now() as closed, o.buyer_name, o.buyer_phone, o.buyer_email
-       from gn_book_stops b join gn_orders o on o.id = b.order_id where b.location_id = $1 and b.seen_at is null and b.created_at > now() - interval '30 days' order by b.created_at limit 200`, [locationId])).rows;
+  const rows = await findStops(pool, `b.location_id = $1 and b.seen_at is null and b.created_at > now() - interval '30 days' order by b.created_at limit 200`, [locationId]);
   const sessions = rows.length ? new Map((await findSessions(pool, 's.id = any($1::uuid[])', [[...new Set(rows.flatMap(row => row.session_ids))]])).map(session => [session.id, session])) : new Map<string, Session>();
-  return rows.map(row => ({
-    id: row.id, child: `${row.first_name} ${row.last_name}`.trim(), buyerName: row.buyer_name, buyerPhone: row.buyer_phone, buyerEmail: row.buyer_email, tries: Number(row.tries), at: new Date(row.created_at).toISOString(),
-    until: new Date(row.until).toISOString(), closed: row.closed === true, asked: row.session_ids.map((id: string) => placeWords(sessions.get(id)!)),
-    words: `${row.first_name} is on ${row.session_ids.length > 1 ? 'these dates' : 'this date'} already. Nothing was charged, and the website only said that it did not work. ${row.closed ? 'It books nothing for this child until it opens again.' : 'The website books for this child again.'}`,
+  return Promise.all(rows.map(async row => {
+    const there = await stillThere(pool, row), first = row.first_name, on = there.some(one => !one.checking), closed = row.closed === true && there.length > 0;
+    const why = on ? `${first} is on ${there.length > 1 ? 'these dates' : 'this date'} already.`
+      : there.length ? `A payment for ${first} is still being checked, so nobody knows yet whether ${first} is on this date.`
+      : `${first} is on no list for this. The earlier payment did not go through, or ${first} was taken off.`;
+    return {
+      id: row.id, child: `${first} ${row.last_name}`.trim(), buyerName: row.buyer_name, buyerPhone: row.buyer_phone, buyerEmail: row.buyer_email, tries: Number(row.tries), at: new Date(row.created_at).toISOString(),
+      until: new Date(row.until).toISOString(), closed, state: on ? 'on' : there.length ? 'checking' : 'off', asked: row.session_ids.map((id: string) => placeWords(sessions.get(id)!)),
+      words: `${why} Nothing was charged for this try, and the website only said that it did not work. ${closed ? 'It books nothing for this child until it opens again.' : 'The website books for this child again.'}`,
+    };
   }));
 }
 

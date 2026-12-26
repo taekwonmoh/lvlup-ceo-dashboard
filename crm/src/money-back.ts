@@ -10,7 +10,7 @@
 import { reopenRefundedBills, reopenReturnedBill, reopenSettledBills } from './billing-items.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { campRefundLines } from './gn-owed.ts';
+import { campRefundLines, OUTSIDE } from './gn-owed.ts';
 import type { Queryable } from './payment-link.ts';
 import { splitCents, TUITION_KINDS } from './payments-ledger.ts';
 import { addPaymentTask } from './payment-tasks.ts';
@@ -407,7 +407,7 @@ async function campLinesOf(client: Sql, paid: PaidPayment, taken: MoneyLine[], c
   const all = paid.lines.map(line => line.lineNo);
   if (paid.source !== 'camp') return all;
   const left = (lineNo: number) => linesTotal(paid.lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.filter(line => line.lineNo === lineNo));
-  try { return await campRefundLines(client, paid, left, cents, null) ?? all; } catch (err) {
+  try { return await campRefundLines(client, paid, left, cents, OUTSIDE, null) ?? all; } catch (err) {
     if (err instanceof CrmError) return all;
     throw err;
   }
