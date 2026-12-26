@@ -137,7 +137,7 @@ function makeMock(): Mock {
       return { rows: [{ ok: schools.has(String(params[1])) }], rowCount: 1 };
     }
     // Staff marked nobody here "Did not come".
-    if (q.includes("status = 'no_show' limit 1")) return { rows: [], rowCount: 0 };
+    if (q.includes("status = 'no_show' or (")) return { rows: [], rowCount: 0 };
     // Double-book pre-check.
     if (q.includes('from bookings where session_id') && q.includes('and member_id =') && q.includes("'booked', 'waitlist'")) {
       if (state.blindHeldCheck) return empty;

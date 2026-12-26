@@ -518,6 +518,45 @@ test('after Did not come a family cannot book the class again, and staff who do 
   assert.match(JSON.stringify(await res.json()), /not at this class, so it cannot be booked again/);
 });
 
+test('where classes are limited: a check-in by the system is one class, and a missed class staff cancel stays "Did not come"', async () => {
+  await turnOn();
+  await bookLate();
+  await pool.query(`update locations set class_limits_on = true where id = 'waunakee'`);
+  await pool.query(`insert into class_access_plans (name_key, name, plan_group, per_week) values ('kids', 'Kids', 'standard', 1)`);
+  await pool.query(`insert into class_access_titles (title_key, title, kind) values ('kids', 'Kids', 'regular')`);
+  try {
+    // Both in the same week, and long enough over that nobody can still come.
+    const [first, second] = [await makeClass({ hours: 2 }), await makeClass({ hours: 1.9 })];
+    const seats = [await book(first), await book(second)];
+    assert.deepEqual(await run(), { checkedIn: 2, already: 0, refused: 0, failed: 0 }, 'a full week never keeps a booked student out');
+    const row = async (id: string) => (await roster(id)).roster[0];
+    const at = async (id: string) => { const { bySystem, accessNote, missed } = await row(id); return [bySystem, accessNote, missed]; };
+    assert.deepEqual([await at(first), await at(second)], [[true, '', false], [true, 'Class 2 this week. The membership gives 1.', false]]);
+    assert.equal((await api('POST', `/v1/bookings/${seats[0]}/cancel`, {})).json.error.code, 'already_attended');
+    // A missed class still uses up a class of the week.
+    assert.equal((await came(seats[0], false)).status, 200);
+    assert.deepEqual([(await row(first)).status, await at(first), (await at(second))[1]], ['no_show', [false, '', true], 'Class 2 this week. The membership gives 1.']);
+    // Staff cancel it: the week has room again, and nobody can book their way back in.
+    assert.equal((await api('POST', `/v1/bookings/${seats[0]}/cancel`, {})).status, 200);
+    assert.equal((await at(second))[1], '');
+    assert.equal(await countClassCredits(pool, ANA), 1);
+    await pool.query(`update class_sessions set ends_at = now() + interval '10 minutes' where id = $1`, [first]);
+    await came(seats[1], false);
+    await api('POST', `/v1/bookings/${seats[1]}/cancel`, {});
+    for (const [way, by, ask] of WAYS_IN.filter(([, who]) => who === 'family')) {
+      assert.match(JSON.stringify((await ask(first)).json), /not at this class, so it cannot be booked again/, `${by}, ${way}`);
+    }
+    // A newer seat, as from a GymDesk file, is not checked in.
+    await book(first);
+    assert.deepEqual(await run(), { checkedIn: 0, already: 0, refused: 1, failed: 0 });
+    assert.deepEqual([(await row(first)).notInBecause, await countClassCredits(pool, ANA)], ['booked_again', 0]);
+  } finally {
+    await pool.query(`update locations set class_limits_on = false`);
+    await pool.query(`delete from class_access_plans where name_key = 'kids'`);
+    await pool.query(`delete from class_access_titles where title_key = 'kids'`);
+  }
+});
+
 test('nobody books a class that is over', async () => {
   await turnOn();
   await bookLate();
@@ -732,6 +771,10 @@ test('another GymDesk file does not undo Did not come, and a seat moved to a new
   await came(booking, false);
   await load(id, 's1');
   assert.equal((await one(`select status from bookings`)).status, 'no_show');
+  // Nor does it bring back a missed class that staff canceled, so it would use up a class again.
+  await pool.query(`update bookings set status = 'cancelled'`);
+  await load(id, 's1');
+  assert.equal((await one(`select status from bookings`)).status, 'cancelled');
   await load(next, 's2');
   assert.deepEqual(await one(`select status, auto_checkin_at from bookings`), { status: 'booked', auto_checkin_at: null });
 });

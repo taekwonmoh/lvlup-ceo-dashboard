@@ -112,7 +112,7 @@ function makeMock() {
       return { rows, rowCount: rows.length };
     }
     // Staff marked nobody here "Did not come".
-    if (q.includes("status = 'no_show' limit 1")) return { rows: [], rowCount: 0 };
+    if (q.includes("status = 'no_show' or (")) return { rows: [], rowCount: 0 };
     if (q.includes('from bookings where session_id') && q.includes('and member_id =')) {
       const held = bookings.find(b => b.session_id === String(params[0]) && b.member_id === String(params[1]));
       return held ? { rows: [{ id: held.id, status: held.status }], rowCount: 1 } : empty;

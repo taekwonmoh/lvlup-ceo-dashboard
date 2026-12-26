@@ -553,7 +553,8 @@ test('nobody is turned away at the door, and staff see a note', async () => {
   const [a, b, c] = [await lesson(today, { time: '08:00' }), await lesson(today, { time: '09:00' }), await lesson(today, { time: '10:00' })];
   const punch = (sessionId?: string, who = ivy) => api('POST', '/v1/checkins', { memberId: who.id, locationId: 'waunakee', source: 'staff', ...(sessionId ? { sessionId } : {}) });
   assert.equal((await punch(a)).json.accessNote, undefined);
-  await desk(b, ivy.id);
+  // Written here, because at night this class is over and nobody can book it.
+  await pool.query(`insert into bookings (session_id, kind, member_id, status) values ($1, 'member', $2, 'booked')`, [b, ivy.id]);
   assert.equal((await punch(b)).json.accessNote, undefined, 'a booking and its check-in are one class');
   const third = await punch(c);
   assert.deepEqual([third.status, third.json.result, third.json.accessNote], [201, 'recorded', 'Class 3 this week. The membership gives 2.']);
@@ -1057,7 +1058,7 @@ test('the older paths and the desk give the seat too, and staff can give it with
   assert.equal((await desk(waits.full, waits.ivy.id)).json.error.code, 'already_booked', 'no seat is open');
 });
 
-test('canceling a seat in a class that has begun moves nobody up, and with the switch off it still does', async () => {
+test('canceling a seat in a class that has begun moves nobody up, with the switch on and off', async () => {
   for (const on of [true, false]) {
     for (const path of ['/v1/class-bookings', '/v1/bookings']) {
       await limitsOn('waunakee', on);
@@ -1067,10 +1068,9 @@ test('canceling a seat in a class that has begun moves nobody up, and with the s
       assert.equal((await desk(cls, ivy.id)).json.bookings[0].status, 'waitlist');
       await pool.query(`update class_sessions set starts_at = now() - interval '2 hours', ends_at = now() - interval '1 hour' where id = $1`, [cls]);
       const res = await api('POST', `${path}/${seat.id}/cancel`, {});
-      const moves = !on && path === '/v1/class-bookings';
-      assert.deepEqual([res.status, res.json.cancelled, Boolean(res.json.promotedBookingId)], [200, true, moves], `${path} ${on}`);
-      assert.deepEqual([await status(cls, ada.id), await status(cls, ivy.id)], ['cancelled', moves ? 'booked' : 'waitlist'], `${path} ${on}`);
-      assert.equal((await loadStudents(pool, [ivy.id], today, today)).get(ivy.id)!.visits.length, moves ? 1 : 0);
+      assert.deepEqual([res.status, res.json.cancelled, res.json.promotedBookingId ?? null], [200, true, null], `${path} ${on}`);
+      assert.deepEqual([await status(cls, ada.id), await status(cls, ivy.id)], ['cancelled', 'waitlist'], `${path} ${on}`);
+      assert.equal((await loadStudents(pool, [ivy.id], today, today)).get(ivy.id)!.visits.length, 0);
     }
   }
 });

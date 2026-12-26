@@ -45,7 +45,7 @@ import { lockEventForSignup } from './event-seats.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess } from './schedule-booking.ts';
-import { MARKED_ABSENT } from './booking-again.ts';
+import { DID_NOT_COME, MARKED_ABSENT } from './booking-again.ts';
 import {
   assertFamilyHomeSchoolClass,
   assertMemberCanRegisterEvent,
@@ -287,12 +287,12 @@ async function previewClassSeats(
   const ids = members.map(m => m.id);
   const held = await db.query(
     `select member_id, status from bookings
-     where session_id = $1 and member_id = any($2::uuid[]) and status in ('booked', 'waitlist', 'no_show')`,
+     where session_id = $1 and member_id = any($2::uuid[]) and (status in ('booked', 'waitlist') or ${DID_NOT_COME('bookings')})`,
     [session.id, ids],
   );
   const heldRows = held.rows as Array<{ member_id: string; status: string }>;
-  const alreadyIds = new Set(heldRows.filter(r => r.status !== 'no_show').map(r => String(r.member_id)));
-  const absentIds = new Set(heldRows.filter(r => r.status === 'no_show').map(r => String(r.member_id)));
+  const alreadyIds = new Set(heldRows.filter(r => r.status === 'booked' || r.status === 'waitlist').map(r => String(r.member_id)));
+  const absentIds = new Set(heldRows.filter(r => r.status !== 'booked' && r.status !== 'waitlist').map(r => String(r.member_id)));
 
   const bookedRow = await db.query(
     `select count(*)::int as n from bookings where session_id = $1 and status = 'booked'`,
