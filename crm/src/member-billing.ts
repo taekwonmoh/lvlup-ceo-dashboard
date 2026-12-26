@@ -21,6 +21,7 @@ import {
   type ChargeEnv,
 } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
+import { oldPayments } from './family-payment-history.ts';
 import { chosenDefault, linkDefaultSql } from './payment-link.ts';
 import type { SqlPool } from './query.ts';
 
@@ -58,6 +59,16 @@ export type BillingHistoryItem = {
   label: string;
   invoiceNumber?: string;
   locationId?: string;
+  /** First name of the student, or students, it was for. */
+  who?: string;
+  /** What it was for, and how it was paid, in words. */
+  what?: string;
+  method?: string;
+  /** In amountCents already. Negative on a refund. */
+  taxCents?: number;
+  feeCents?: number;
+  /** What this line adds to the money the family paid: below zero on a refund, 0 on a credit, a planned payment, or one that failed. */
+  moneyCents?: number;
 };
 
 function num(value: unknown): number {
@@ -80,6 +91,7 @@ function chargeHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
     label,
     invoiceNumber: row.invoice_number ? String(row.invoice_number) : undefined,
     locationId: row.location_id ? String(row.location_id) : undefined,
+    moneyCents: mapped === 'paid' ? num(row.amount_cents) : 0,
   };
 }
 
@@ -102,8 +114,10 @@ const LINE_BREAK = '\u001f';
 /** A payment the school took: card, cash, or check. The amount includes tax and fee. */
 function paymentHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
   const back = String(row.entry_type || 'payment') !== 'payment';
-  const what = [whatFor(row.description), String(row.method_label || '')].filter(Boolean).join(' · ');
+  const was = whatFor(row.description), method = String(row.method_label || '');
+  const what = [was, method].filter(Boolean).join(' · ');
   const label = back ? 'Money returned' : 'Payment';
+  const sign = back ? -1 : 1;
   return {
     id: String(row.id || ''),
     kind: back ? 'refund' : 'charge',
@@ -113,6 +127,12 @@ function paymentHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
     label: what ? `${label}: ${what}` : label,
     invoiceNumber: row.invoice_number ? String(row.invoice_number) : undefined,
     locationId: row.location_id ? String(row.location_id) : undefined,
+    what: was || undefined,
+    method: method || undefined,
+    who: row.who ? String(row.who) : undefined,
+    taxCents: sign * Math.abs(num(row.tax_cents)),
+    feeCents: sign * Math.abs(num(row.fee_cents)),
+    moneyCents: sign * Math.abs(num(row.amount_cents)),
   };
 }
 
@@ -129,6 +149,8 @@ function adjustmentHistoryItem(row: Record<string, unknown>): BillingHistoryItem
     amountCents: amount,
     status: kind === 'refund' ? 'returned' : 'posted',
     label: row.reason ? `${label} — ${String(row.reason)}` : label,
+    // Only the older refunds that reached the card are read here. A credit moves no money.
+    moneyCents: kind === 'refund' || kind === 'void' ? -Math.abs(amount) : 0,
   };
 }
 
@@ -140,16 +162,17 @@ function creditHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
     date: String(row.occurred_on || ''),
     amountCents: num(row.amount_cents),
     status: 'posted',
+    moneyCents: 0,
     label: row.action === 'applied' ? `Credit used on the ${due} tuition payment` : `Credit given back from the ${due} tuition payment`,
   };
 }
 
 /**
  * The member's billing history: recurring tuition charges (from the write-ahead
- * charge ledger, scoped to their family's memberships) and any refunds / credits
- * / adjustments posted to their family. Most recent first. Read-only.
+ * charge ledger, scoped to their family's memberships), what they paid in GymDesk, and any
+ * refunds / credits / adjustments posted to their family. Most recent first. Read-only.
  */
-export async function billingHistory(pool: SqlPool, input: MemberBillingActor): Promise<{ items: BillingHistoryItem[] }> {
+export async function billingHistory(pool: SqlPool, input: MemberBillingActor): Promise<{ items: BillingHistoryItem[]; askSchool: boolean }> {
   const familyIds = memberFamilyScope(input.actor);
   const charges = await pool.query(
     `select l.id::text as id,
@@ -172,6 +195,9 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
     `select payment_ref::text as id, entry_type, location_id,
             to_char(paid_on, 'YYYY-MM-DD') as paid_on,
             sum(total_cents)::int as amount_cents,
+            sum(tax_cents)::int as tax_cents,
+            sum(fee_cents)::int as fee_cents,
+            string_agg(distinct (select m.first_name from members m where m.id = member_id), ' and ') as who,
             min(invoice_number) as invoice_number,
             min(method_label) as method_label,
             coalesce(string_agg(description, chr(31) order by line_no), '') as description
@@ -179,7 +205,7 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
       where family_id = any($1::uuid[]) and status = 'paid'
       group by payment_ref, entry_type, location_id, paid_on
       order by paid_on desc
-      limit 300`,
+      limit 3000`,
     [familyIds],
   );
   const adjustments = await pool.query(
@@ -207,13 +233,15 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
       limit 300`,
     [familyIds],
   );
+  const old = await oldPayments(pool, familyIds);
   const items = [
+    ...old.items,
     ...charges.rows.map(chargeHistoryItem),
     ...payments.rows.map(paymentHistoryItem),
     ...adjustments.rows.map(adjustmentHistoryItem),
     ...credits.rows.map(creditHistoryItem),
   ].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id.localeCompare(b.id)));
-  return { items };
+  return { items, askSchool: old.askSchool };
 }
 
 export type MemberBalance = {
@@ -441,6 +469,8 @@ export type MemberBillingSummary = {
   items: BillingHistoryItem[];
   balance: MemberBalance;
   cardsOnFile: MaskedCardOnFile[];
+  /** Some earlier payments could not be tied to this family for certain, so they are not listed and the page says to ask the school. */
+  askSchoolAboutEarlier?: true;
   charged: false;
   preview: true;
 };
@@ -457,6 +487,7 @@ export async function memberBillingSummary(pool: SqlPool, input: MemberBillingAc
     items: history.items,
     balance,
     cardsOnFile: cards,
+    ...(history.askSchool ? { askSchoolAboutEarlier: true as const } : {}),
     charged: false,
     preview: true,
   };
