@@ -1,0 +1,658 @@
+/**
+ * The party board for staff. Go Ninja Waunakee and Go Ninja Verona only.
+ *
+ *   GET   /v1/parties/board?locationId=&from=&to=       every time, and what needs a look
+ *   POST  /v1/parties/times, /times/weekly, /times/:id/close, /times/:id/open
+ *   GET   /v1/parties/pay-config?locationId=            POST /v1/parties/quote
+ *   POST  /v1/parties/bookings                          by card, or paid another way (owner)
+ *   GET   /v1/parties/orders/:key                       POST /v1/parties/orders/:id/time
+ *   GET   /v1/parties/bookings/:id                      PATCH to change details
+ *   POST  /v1/parties/bookings/:id/move, /cancel, /guests   PATCH /guests/:guestId
+ *   GET   /v1/parties/settings/:locationId              PUT, owner only
+ *
+ * A party at another location is "not found". Canceling moves no money: the refund is the
+ * ordinary one in Transactions. Every change is written to audit_log, never with card data.
+ */
+import { randomBytes } from 'node:crypto';
+import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { merchantAccountFor } from './billing.ts';
+import { CrmError } from './errors.ts';
+import { cleanEmail, cleanName } from './events-public.ts';
+import { readChild, readChildName, readDetails, readExpected, readHost, readLocation, readPhone, readWords, refuseCardNumbers, sayNothingCharged } from './party-book.ts';
+import {
+  birthdayChildren, birthdayWaiver, countChildren, extraChildren, isCanceled, isToddler, loadParty, lockParty, partyGuests, sha256, signed, spotsLeft, type GuestRow, type PartyRow,
+} from './party-guests.ts';
+import {
+  auditParty, chargeParty, hostOf, orderOf, partyAnswer, partyClaimKey, quoteParty, readPartyOrder, samePress, writeParty, type Answer, type PartyDeps, type PartyOrder,
+} from './party-orders.ts';
+import {
+  addTime, addWeekly, closeTime, isFree, LIVE, lockLocation, lockSlots, NOTHING, openTime, openTimeCount, partyCardForm, partyPrice, partySettings, readDay, readSlot, setSlot,
+  slotTaken, whenSql, whyNotOn, type PartyEnv, type PartySettings, type Slot,
+} from './party-times.ts';
+import {
+  dollars, EXTRA_CHILD_CENTS, guestLink, hostLink, MAX_CHILDREN, partyPlace, partyWhen, type BoardTime, type Child, type PartyGuest, type PartyMay,
+} from './party-words.ts';
+import { closePaymentTask } from './payment-tasks.ts';
+import { loadMerchantFee } from './pos-method.ts';
+import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { canRefund, cardRefundsOn } from './refund-access.ts';
+import { canDiscount, canEnroll, platformRoleOf } from './scope.ts';
+import { assertSwitch, isOwnerActor } from './staff-access.ts';
+import { readOpaqueData } from './staff-payment-vault.ts';
+
+type Db = Pick<Sql, 'query'>;
+const refuse = (status: number, code: string, message: string) => new CrmError(status, code, message);
+const notFound = () => refuse(404, 'not_found', 'That party was not found.');
+const maybe = (value: unknown) => (value == null || value === '' ? null : String(value));
+
+// ---------------------------------------------------------------------------
+// Who may do what.
+// ---------------------------------------------------------------------------
+
+const isDesk = (actor: Actor) => canEnroll(platformRoleOf(actor));
+const isManager = (actor: Actor) => canDiscount(platformRoleOf(actor));
+const takesPayment = (actor: Actor) => { try { assertSwitch(actor, 'pos'); return isDesk(actor); } catch { return false; } };
+
+const needDesk = (actor: Actor) => { if (!isDesk(actor)) throw refuse(403, 'forbidden', 'An instructor login can look at parties and cannot change them.'); };
+const needManager = (actor: Actor) => { if (!isManager(actor)) throw refuse(403, 'forbidden', 'Only an owner or a manager can do this.'); };
+const needOwner = (actor: Actor) => { if (!isOwnerActor(actor)) throw refuse(403, 'forbidden', 'Only an owner can do this.'); };
+
+export function partyMay(actor: Actor): PartyMay & { changeSettings: boolean } {
+  const [desk, manager, owner] = [isDesk(actor), isManager(actor), isOwnerActor(actor)];
+  return { times: manager, book: desk, takeCard: takesPayment(actor), outside: owner, move: manager, cancel: manager, settings: manager, changeSettings: owner };
+}
+
+/** A location on this login. Somebody else's is not there at all. */
+function mine(actor: Actor, locationId: unknown): string {
+  const id = readLocation(locationId);
+  if (!canSeeLocation(actor, id)) throw refuse(404, 'not_found', 'That location was not found.');
+  return id;
+}
+
+async function mySlot(pool: Db, actor: Actor, slotId: unknown): Promise<Slot> {
+  const slot = await readSlot(pool, slotId);
+  if (!slot || !slot.locationId.startsWith('goninja') || !canSeeLocation(actor, slot.locationId)) throw refuse(404, 'not_found', 'That time was not found.');
+  return slot;
+}
+
+async function myParty(pool: Db, actor: Actor, id: string): Promise<PartyRow> {
+  const party = isUuid(id) ? await loadParty(pool, 'id', id) : null;
+  if (!party || !party.location_id.startsWith('goninja') || !canSeeLocation(actor, party.location_id)) throw notFound();
+  return party;
+}
+
+// ---------------------------------------------------------------------------
+// The board.
+// ---------------------------------------------------------------------------
+
+/** SQL: what already went back on the payment of order `o`: refunded, voided, returned by the bank, or disputed. */
+const WENT_BACK = `coalesce((select -sum(b.amount_cents + b.tax_cents + b.fee_cents) from manual_payments b
+   where b.entry_type in ('refund', 'void', 'return', 'chargeback') and b.status = 'paid' and b.refund_of = pay.payment_ref), 0)::int`;
+/** SQL: join the ledger payment of order `o` as `pay`. */
+const LEDGER = `left join lateral (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1) pay on true`;
+
+const childName = (party: PartyRow) => String(party.child_name || party.child_first || '').trim();
+
+async function board(pool: SqlPool, env: PartyEnv, actor: Actor, search: URLSearchParams): Promise<Answer> {
+  const locationId = mine(actor, search.get('locationId'));
+  const [from, to] = [readDay(search.get('from')), readDay(search.get('to'))];
+  if (to < from || Date.parse(to) - Date.parse(from) > 400 * 86_400_000) throw refuse(400, 'bad_date', 'Choose up to 400 days.');
+  const desk = isDesk(actor);
+  const rows = (await pool.query(
+    `select s.id as slot_id, ${whenSql('s')}, s.status as slot_status, s.closed_reason, s.closed_note, o.checking, b.id as booking_id,
+            to_char(now() at time zone 'America/Chicago', 'YYYY-MM-DD') as today
+       from party_slots s
+       left join party_bookings b on b.slot_id = s.id and b.${LIVE}
+       left join lateral (select true as checking from party_orders o where o.slot_id = s.id and o.status = 'checking' limit 1) o on true
+      where s.location_id = $1 and s.status <> 'inactive'
+        and s.starts_at >= ($2::date::timestamp at time zone 'America/Chicago') and s.starts_at < (($3::date + 1)::timestamp at time zone 'America/Chicago')
+      order by s.starts_at`, [locationId, from, to])).rows;
+  const ids = rows.map(row => row.booking_id).filter(Boolean);
+  const parties = new Map((await pool.query(`select b.* from party_bookings b where b.id = any($1::uuid[])`, [ids])).rows.map(row => [String(row.id), row as PartyRow]));
+  const guests = new Map<string, GuestRow[]>();
+  for (const guest of (await pool.query(`select booking_id, status, is_birthday_child, counts_toward_cap, waiver_accepted from party_rsvps where booking_id = any($1::uuid[])`, [ids])).rows) {
+    guests.set(String(guest.booking_id), [...guests.get(String(guest.booking_id)) || [], guest]);
+  }
+  const times: BoardTime[] = rows.map(row => {
+    const party = row.booking_id ? parties.get(String(row.booking_id))! : null;
+    const state = party ? 'booked' : row.checking || row.closed_reason === 'paying' ? 'checking' : row.slot_status === 'open' ? 'open' : 'closed';
+    return {
+      slotId: String(row.slot_id), date: row.date, time: row.time, end: row.end, state, reason: state === 'closed' ? (row.closed_reason === 'gymdesk' ? 'gymdesk' : 'staff') : null,
+      note: desk ? maybe(row.closed_note) : null, party: party ? boardParty(party, guests.get(party.id) || [], desk) : null,
+    };
+  });
+  const settings = await partySettings(pool, locationId);
+  const today = (await pool.query(`select to_char(now() at time zone 'America/Chicago', 'YYYY-MM-DD') as today`)).rows[0].today;
+  return {
+    status: 200,
+    body: {
+      locationId, school: partyPlace(locationId).school, bookingOn: settings.bookingOn, today, may: partyMay(actor), times,
+      attention: desk ? await attention(pool, env, actor, locationId) : { paidWithoutTime: [], beingChecked: [], needsCheck: [], refundsOwed: [] },
+    },
+  };
+}
+
+function boardParty(party: PartyRow, guests: GuestRow[], desk: boolean): BoardTime['party'] {
+  const list = guests.filter(guest => guest.status === 'rsvp');
+  const ready = list.filter(signed).length;
+  // A birthday child who is not on the list yet still has to sign.
+  const all = list.length + Math.max(0, birthdayChildren(party) - list.filter(guest => guest.is_birthday_child).length);
+  return {
+    id: party.id, childName: childName(party), childAge: String(party.child_age ?? ''), hostName: party.host_name,
+    ...(desk ? { hostPhone: party.host_phone || '', hostEmail: party.host_email, paid: party.payment_source ?? undefined } : {}),
+    children: countChildren(party, guests), maxChildren: MAX_CHILDREN, needsCheck: party.needs_check === true, needsCheckReason: desk ? party.needs_check_reason ?? null : null,
+    waiversSigned: ready, waiversMissing: all - ready,
+  };
+}
+
+async function attention(pool: SqlPool, env: PartyEnv, actor: Actor, locationId: string) {
+  const orders = (await pool.query(
+    `select o.*, to_char(o.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as created_on from party_orders o
+      where o.location_id = $1 and (o.needs_time or o.status = 'checking') order by o.created_at limit 200`, [locationId])).rows.map(orderOf);
+  const check = (await pool.query(
+    `select b.id, b.child_name, b.needs_check_reason, ${whenSql('s')} from party_bookings b join party_slots s on s.id = b.slot_id
+      where b.location_id = $1 and b.needs_check and b.status = 'booked' order by s.starts_at limit 200`, [locationId])).rows;
+  const owed = (await pool.query(
+    `select * from (select b.id, b.child_name, ${whenSql('s')}, s.starts_at, b.refund_due_cents, pay.payment_ref, ${WENT_BACK} as went_back
+       from party_bookings b join party_slots s on s.id = b.slot_id join party_orders o on o.id = b.order_id ${LEDGER}
+      where b.location_id = $1 and b.status in ('canceled', 'cancelled') and b.payment_source = 'card' and b.refund_due_cents > 0) x
+      where x.refund_due_cents > x.went_back order by x.starts_at limit 200`, [locationId])).rows;
+  const may = canRefund(actor) && await cardRefundsOn(pool, env);
+  return {
+    paidWithoutTime: orders.filter(order => order.needsTime).map(order => ({
+      orderId: order.id, childName: `${order.details.child.first} ${order.details.child.last}`, hostName: order.buyerName, hostPhone: order.buyerPhone, hostEmail: order.buyerEmail,
+      invoiceNumber: order.invoiceNumber, totalCents: order.totalCents, paidOn: order.createdOn, wanted: { date: order.quote.date, time: order.quote.time },
+    })),
+    beingChecked: orders.filter(order => order.status === 'checking').map(order => ({
+      orderId: order.id, date: order.quote.date, time: order.quote.time, hostName: order.buyerName, invoiceNumber: order.invoiceNumber, since: order.createdAt,
+    })),
+    needsCheck: check.map(row => ({ id: row.id, date: row.date, time: row.time, childName: row.child_name, reason: row.needs_check_reason })),
+    refundsOwed: owed.map(row => ({
+      id: row.id, childName: row.child_name, date: row.date, paymentRef: maybe(row.payment_ref), refundCents: Number(row.refund_due_cents) - Number(row.went_back), canRefund: may && !!row.payment_ref,
+    })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// One party.
+// ---------------------------------------------------------------------------
+
+/** What is kept and what goes back, by the rule, when the party is canceled today. */
+export function cancelMath(party: PartyRow, settings: PartySettings, feeCents: number | null = null) {
+  const daysAhead = Number(party.days_ahead);
+  const paidCents = party.payment_source === 'card' ? Number(party.order_cents) || 0 : 0;
+  const fee = Math.min(paidCents, feeCents ?? (daysAhead >= settings.fullRefundDays ? 0 : settings.cancelFeeCents));
+  const refundCents = paidCents - fee;
+  const away = daysAhead === 0 ? 'today' : `${daysAhead} ${daysAhead === 1 ? 'day' : 'days'} away`;
+  const text = party.payment_source !== 'card' ? ELSEWHERE
+    : fee ? `The party is ${away}. ${money(fee)} is kept and ${money(refundCents)} goes back.` : `The party is ${away}. All of the ${money(paidCents)} goes back.`;
+  return { daysAhead, paidCents, feeCents: fee, refundCents, text };
+}
+const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+const ELSEWHERE = 'This party was not paid in the CRM. Give any money back where it was paid.';
+
+async function paymentOf(db: Db, party: PartyRow): Promise<string | null> {
+  if (!party.claim_key) return null;
+  return maybe((await db.query(`select payment_ref from manual_payments where claim_key = $1 and entry_type = 'payment' limit 1`, [party.claim_key])).rows[0]?.payment_ref);
+}
+
+async function partyView(db: Db, actor: Actor, id: string): Promise<Record<string, unknown>> {
+  const party = (await loadParty(db, 'id', id))!;
+  const guests = await partyGuests(db, id);
+  const settings = await partySettings(db, party.location_id);
+  const desk = isDesk(actor);
+  const counted = countChildren(party, guests);
+  const card = party.payment_source === 'card';
+  const child: Child = { first: party.child_first || childName(party), last: party.child_last || '', age: ageOf(party.child_age) };
+  const base = {
+    id, version: party.version, status: isCanceled(party) ? 'canceled' : 'booked', locationId: party.location_id, school: partyPlace(party.location_id).school, slotId: party.slot_id,
+    date: party.date, time: party.time, end: party.end, hostName: party.host_name, child, secondChild: party.second_child ?? null, allergies: party.allergies || '',
+    childrenExpected: party.children_expected ?? null, counted, spotsLeft: spotsLeft(counted), extraChildren: extraChildren(counted),
+    needsCheck: party.needs_check === true, birthdayWaiver: birthdayWaiver(party, guests, settings), guests: guests.map(guest => guestView(guest, desk)), may: partyMay(actor),
+  };
+  if (!desk) return { ...base, needsCheckReason: null, payment: null, history: [] };
+  const history = (await db.query(
+    `select at, actor_email, detail->>'text' as text from audit_log where entity_type = 'party_booking' and entity_id = $1 and detail->>'text' is not null order by at desc limit 100`, [id])).rows;
+  return {
+    ...base, hostEmail: party.host_email, hostPhone: party.host_phone || '', notes: party.notes || '', extraDueAtPartyCents: extraChildren(counted) * EXTRA_CHILD_CENTS,
+    paid: party.payment_source ?? null, outsideNote: party.outside_note ?? null, needsCheckReason: party.needs_check_reason ?? null,
+    payment: card ? { invoiceNumber: party.invoice_number, totalCents: Number(party.order_cents), methodLabel: party.card_label || 'Card', paidOn: party.paid_on, paymentRef: await paymentOf(db, party) } : null,
+    guestLink: guestLink(party.guest_code), hostLink: hostLink(party.host_code), cancelPreview: cancelMath(party, settings),
+    ...(isCanceled(party) ? { canceledAt: party.canceled_at, cancelReason: party.cancel_reason, cancelFeeCents: party.cancel_fee_cents, refundDueCents: party.refund_due_cents } : {}),
+    history: history.map(row => ({ at: new Date(row.at).toISOString(), by: row.actor_email, text: row.text })),
+  };
+}
+
+const ageOf = (value: unknown): number | string => (/^\d{1,2}$/.test(String(value ?? '')) ? Number(value) : String(value ?? ''));
+
+function guestView(guest: GuestRow, desk: boolean): PartyGuest {
+  return {
+    id: guest.id, first: guest.child_first, last: guest.child_last, age: String(guest.child_age ?? ''), toddler: guest.participant_role === 'toddler', isBirthdayChild: guest.is_birthday_child === true,
+    parentName: guest.parent_name, ...(desk ? { parentEmail: guest.parent_email, parentPhone: guest.parent_phone ?? null } : {}), allergyNote: guest.allergy_note || '',
+    waiver: signed(guest) ? 'signed' : 'at_desk', waiverSigner: signed(guest) ? guest.waiver_signer_name : null,
+    waiverSignedAt: guest.waiver_signed_at ? new Date(guest.waiver_signed_at).toISOString() : null, status: guest.status === 'rsvp' ? 'rsvp' : 'cancelled',
+  };
+}
+
+const changed = () => refuse(409, 'changed', 'Somebody else changed this party just now. Nothing was saved. Look at it again.');
+const assertVersion = (party: PartyRow, version: unknown) => { if (version !== party.version) throw changed(); };
+const assertBooked = (party: PartyRow) => { if (isCanceled(party)) throw refuse(409, 'canceled', 'This party was canceled. Nothing was changed.'); };
+
+// ---------------------------------------------------------------------------
+// Booking for a family that calls.
+// ---------------------------------------------------------------------------
+
+type Input = { method: string; parts: string[]; search: URLSearchParams; body: Record<string, unknown>; pool: SqlPool; env: PartyEnv; actor: Actor; deps?: PartyDeps };
+
+const noPrice = () => refuse(409, 'no_price', `This location has no party price. ${NOTHING}`);
+
+function readWaive(actor: Actor, body: Record<string, unknown>): boolean {
+  if (body.waiveLateFee === true) needManager(actor);
+  return body.waiveLateFee === true;
+}
+
+async function book(input: Input): Promise<Answer> {
+  const { actor, body, pool, env, deps = {} } = input;
+  refuseCardNumbers(body);
+  const claimKey = partyClaimKey(body.key);
+  const outside = body.pay === 'outside';
+  if (outside) needOwner(actor);
+  else if (body.pay !== 'card') throw refuse(400, 'bad_pay', 'Choose how the party is paid.');
+  else assertSwitch(actor, 'pos');
+  const waiveLateFee = readWaive(actor, body);
+  const slot = await mySlot(pool, actor, body.slotId);
+  const host = readHost(body);
+  const details = readDetails(body, null);
+  if (outside) {
+    const note = readWords(body.outsideNote, 200, 'The note');
+    if (note.length < 3) throw refuse(400, 'note_required', 'Write how this party was paid.');
+    const id = await withTx(pool, async client => {
+      const locked = (await lockSlots(client, [slot.id])).get(slot.id);
+      const earlier = (await client.query(`select id, slot_id from party_bookings where client_key = $1`, [claimKey])).rows[0];
+      if (earlier) {
+        if (String(earlier.slot_id) !== slot.id) throw refuse(409, 'key_in_use', 'Refresh the page and start again.');
+        return String(earlier.id);
+      }
+      if (!isFree(locked)) throw slotTaken();
+      const made = await writeParty(client, { slot: locked, host, details, paid: 'outside', outsideNote: note, clientKey: claimKey, by: actor.email });
+      await auditParty(client, made, slot.locationId, actor.email, 'party_booked', `Booked for the family. Paid another way: ${note}`, { slotId: slot.id });
+      return made;
+    });
+    return { status: 200, body: { status: 'paid', bookingId: id, booking: await partyView(pool, actor, id) } };
+  }
+  const known = async (order: PartyOrder): Promise<Answer> => {
+    if (order.channel !== 'desk' || order.slotId !== slot.id) throw refuse(409, 'key_in_use', 'Refresh the page and start again.');
+    return deskAnswer(pool, order, deps);
+  };
+  const earlier = await readPartyOrder(pool, claimKey);
+  if (earlier) return known(earlier);
+  return samePress(pool, claimKey, known, async () => {
+    const opaqueData = readOpaqueData({ opaqueData: body.opaqueData });
+    if (!isFree(slot)) throw slotTaken();
+    const price = await partyPrice(pool, slot.locationId);
+    if (!price) throw noPrice();
+    if (!(await partyCardForm(pool, env, slot.locationId, deps.fetch)).ready) throw refuse(409, 'no_card_account', 'Cards cannot be taken for this location right now.');
+    return withBookingId(pool, claimKey, await chargeParty(pool, env, deps, {
+      claimKey, slot, settings: await partySettings(pool, slot.locationId), price, channel: 'desk', host, details, expectedTotalCents: body.expectedTotalCents, opaqueData, waiveLateFee, minDays: 0,
+      recordedBy: actor.email,
+    }));
+  });
+}
+
+async function withBookingId(pool: SqlPool, claimKey: string, answer: Answer): Promise<Answer> {
+  if (answer.status !== 200) return answer;
+  const row = (await pool.query(`select booking_id from party_orders where claim_key = $1`, [claimKey])).rows[0];
+  return { ...answer, body: { ...answer.body, bookingId: maybe(row?.booking_id) } };
+}
+
+const deskAnswer = async (pool: SqlPool, order: PartyOrder, deps: PartyDeps): Promise<Answer> =>
+  withBookingId(pool, order.claimKey, await partyAnswer(pool, order, await partySettings(pool, order.locationId), deps));
+
+// ---------------------------------------------------------------------------
+// Changing a party.
+// ---------------------------------------------------------------------------
+
+async function editParty(input: Input, id: string): Promise<Answer> {
+  const { actor, body, pool } = input;
+  await myParty(pool, actor, id);
+  await withTx(pool, async client => {
+    const party = (await lockParty(client, 'id', id))!;
+    assertVersion(party, body.version);
+    const set: Record<string, unknown> = {};
+    const said: string[] = [];
+    const change = (column: string, value: unknown, label: string) => {
+      if (JSON.stringify(party[column] ?? '') === JSON.stringify(value ?? '')) return;
+      set[column] = value;
+      said.push(label);
+    };
+    if ('hostName' in body) change('host_name', cleanName(body.hostName, 'The name'), 'name');
+    if ('hostEmail' in body) change('host_email', cleanEmail(body.hostEmail), 'email');
+    if ('hostPhone' in body) change('host_phone', body.hostPhone ? readPhone(body.hostPhone) : '', 'phone');
+    const child = (value: unknown, who: string): Child => {
+      // A party from GymDesk may have no age yet, and only a first name.
+      const row = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+      if (party.payment_source !== 'gymdesk') return readChild(value, who);
+      const name = readChildName({ first: row.first, last: row.last || 'x' }, who);
+      const age = row.age == null || row.age === '' ? '' : readChild({ first: 'x', last: 'x', age: row.age }, who).age;
+      return { first: name.first, last: row.last ? name.last : '', age };
+    };
+    if ('child' in body) {
+      const kid = child(body.child, 'the birthday child');
+      change('child_first', kid.first, 'birthday child');
+      change('child_last', kid.last, 'birthday child');
+      change('child_age', String(kid.age), 'age');
+      change('child_name', `${kid.first} ${kid.last}`.trim(), 'birthday child');
+    }
+    if ('secondChild' in body) {
+      const kid = body.secondChild ? child(body.secondChild, 'the second birthday child') : null;
+      if (kid && !party.second_child && spotsLeft(countChildren(party, await partyGuests(client, id))) < 1) throw partyFull(0);
+      const same = (a: Child | null, b: Child | null) => `${a?.first}|${a?.last}|${a?.age}` === `${b?.first}|${b?.last}|${b?.age}`;
+      if (!same(kid, party.second_child)) { set.second_child = kid ? JSON.stringify(kid) : null; said.push('second birthday child'); }
+    }
+    if ('allergies' in body) change('allergies', readWords(body.allergies, 500, 'Allergies'), 'allergies');
+    if ('notes' in body) change('notes', readWords(body.notes, 1000, 'Notes'), 'notes');
+    if ('childrenExpected' in body) change('children_expected', body.childrenExpected == null || body.childrenExpected === '' ? null : readExpected(body.childrenExpected), 'children expected');
+    if (body.clearNeedsCheck === true && party.needs_check) { set.needs_check = false; set.needs_check_reason = null; said.push('looked at and right'); }
+    const columns = Object.keys(set);
+    if (!columns.length) return;
+    await client.query(
+      `update party_bookings set ${columns.map((column, index) => `${column} = $${index + 2}`).join(', ')}, staff_changed_at = now(), updated_at = clock_timestamp() where id = $1`, [id, ...Object.values(set)]);
+    await auditParty(client, id, party.location_id, actor.email, 'party_changed', `Changed: ${[...new Set(said)].join(', ')}.`, { before: Object.fromEntries(columns.map(column => [column, party[column] ?? null])), after: set });
+  });
+  return { status: 200, body: await partyView(pool, actor, id) };
+}
+
+const readOldTime = (value: unknown): 'open' | 'closed' => {
+  if (value !== 'open' && value !== 'closed') throw refuse(400, 'bad_old_time', 'Say if the old time opens for others or stays closed.');
+  return value;
+};
+/** The time a party leaves. One that has passed is never opened. */
+const leaveTime = (client: Sql, slot: Slot, oldTime: 'open' | 'closed', by: string) =>
+  setSlot(client, slot.id, oldTime === 'open' && !slot.past ? { status: 'open', by } : { status: 'closed', reason: 'staff', by });
+
+async function moveParty(input: Input, id: string): Promise<Answer> {
+  const { actor, body, pool } = input;
+  const seen = await myParty(pool, actor, id);
+  const oldTime = readOldTime(body.oldTime);
+  const target = await mySlot(pool, actor, body.slotId);
+  if (target.locationId !== seen.location_id) throw refuse(409, 'other_location', 'Choose a time at the same location.');
+  await withTx(pool, async client => {
+    const slots = await lockSlots(client, [seen.slot_id, target.id]);
+    const party = (await lockParty(client, 'id', id))!;
+    assertBooked(party);
+    // Its time moved between reading and locking, so these are not the right locks.
+    if (party.slot_id !== seen.slot_id) throw changed();
+    assertVersion(party, body.version);
+    const [from, to] = [slots.get(party.slot_id)!, slots.get(target.id)];
+    if (!isFree(to)) throw refuse(409, 'slot_taken', 'That time is not open any more. Nothing was changed. Choose another time.');
+    await client.query(
+      `update party_bookings b set slot_id = s.id, party_starts_at = s.starts_at, party_ends_at = s.ends_at, moved_at = now(), moved_by = $3, staff_changed_at = now(), updated_at = clock_timestamp()
+         from party_slots s where b.id = $1 and s.id = $2`, [id, to.id, actor.email]);
+    await leaveTime(client, from, oldTime, actor.email);
+    await setSlot(client, to.id, { status: 'closed', reason: party.payment_source === 'gymdesk' ? 'gymdesk' : 'booked', by: actor.email });
+    await auditParty(client, id, party.location_id, actor.email, 'party_moved', `Moved from ${partyWhen(from.date, from.time)} to ${partyWhen(to.date, to.time)}. The old time ${oldTime === 'open' && !from.past ? 'is open for others' : 'stays closed'}.`, { fromSlotId: from.id, toSlotId: to.id });
+  });
+  return { status: 200, body: await partyView(pool, actor, id) };
+}
+
+async function cancelParty(input: Input, id: string): Promise<Answer> {
+  const { actor, body, pool, env } = input;
+  const seen = await myParty(pool, actor, id);
+  const oldTime = readOldTime(body.oldTime);
+  const reason = readWords(body.reason, 200, 'The reason');
+  if (reason.length < 3) throw refuse(400, 'reason_required', 'Write why the party is canceled.');
+  const fee = body.feeCents ?? null;
+  if (fee !== null && (typeof fee !== 'number' || !Number.isInteger(fee) || fee < 0)) throw refuse(400, 'bad_fee', 'Enter the fee that is kept.');
+  const math = await withTx(pool, async client => {
+    const from = (await lockSlots(client, [seen.slot_id])).get(seen.slot_id)!;
+    const party = (await lockParty(client, 'id', id))!;
+    assertBooked(party);
+    if (party.slot_id !== seen.slot_id) throw changed();
+    assertVersion(party, body.version);
+    const out = cancelMath(party, await partySettings(client, party.location_id), fee as number | null);
+    const card = party.payment_source === 'card';
+    await client.query(
+      `update party_bookings set status = 'canceled', flow_state = 'canceled', canceled_at = now(), canceled_by = $2, cancel_reason = $3, cancel_fee_cents = $4, refund_due_cents = $5,
+              needs_check = false, staff_changed_at = now(), updated_at = clock_timestamp() where id = $1`, [id, actor.email, reason, card ? out.feeCents : null, card ? out.refundCents : null]);
+    await leaveTime(client, from, oldTime, actor.email);
+    await auditParty(client, id, party.location_id, actor.email, 'party_canceled', `Canceled: ${reason}. ${card ? `${money(out.feeCents)} is kept and ${money(out.refundCents)} is to be refunded.` : 'It was not paid in the CRM.'}`,
+      { slotId: from.id, paidCents: out.paidCents, feeCents: out.feeCents, refundCents: out.refundCents, byRule: fee === null });
+    return { ...out, card };
+  });
+  const paymentRef = math.card ? await paymentOf(pool, seen) : null;
+  const may = !!paymentRef && math.refundCents > 0 && canRefund(actor) && await cardRefundsOn(pool, env);
+  const text = !math.card ? ELSEWHERE : math.refundCents ? `The party is canceled. ${money(math.refundCents)} still has to be refunded. No money has moved yet.` : 'The party is canceled. Nothing goes back.';
+  return { status: 200, body: { booking: await partyView(pool, actor, id), refundCents: math.refundCents, paymentRef, canRefund: may, text } };
+}
+
+const partyFull = (room: number) => refuse(409, 'party_full', room ? `There is room for ${room} more ${room === 1 ? 'child' : 'children'}. Nothing was saved.` : 'The guest list is full. Nothing was saved.');
+
+async function saveGuest(input: Input, id: string, guestId: string | null): Promise<Answer> {
+  const { actor, body, pool } = input;
+  await myParty(pool, actor, id);
+  await withTx(pool, async client => {
+    const party = (await lockParty(client, 'id', id))!;
+    assertBooked(party);
+    const guests = await partyGuests(client, id);
+    const old = guestId ? guests.find(guest => guest.id === guestId) : null;
+    if (guestId && !old) throw refuse(404, 'not_found', 'That guest was not found.');
+    if (old && body.remove === true) {
+      await client.query(`update party_rsvps set status = 'cancelled', staff_changed_at = now() where id = $1`, [old.id]);
+      await auditParty(client, id, party.location_id, actor.email, 'party_guest_removed', `Took ${old.child_first} off the guest list.`, { guestId: old.id });
+      return;
+    }
+    const kid = readChildName(body, 'the child');
+    // A guest from GymDesk may have no age.
+    const age = body.age == null || body.age === '' ? '' : Number(body.age);
+    if (age === '' ? old?.child_age !== '' : !Number.isInteger(age) || age < 0 || age > 17) throw refuse(400, 'bad_child', `Enter the age of ${kid.first}.`);
+    const toddler = isToddler(age);
+    const others = countChildren(party, guests.filter(guest => guest !== old));
+    // A birthday child is counted with or without a row.
+    if (!toddler && !old?.is_birthday_child && others + 1 > MAX_CHILDREN) throw partyFull(spotsLeft(others));
+    const parentEmail = body.parentEmail ? cleanEmail(body.parentEmail) : '';
+    const values = [kid.first, kid.last, String(age), cleanName(body.parentName, 'The name of the parent'), parentEmail, body.parentPhone ? readPhone(body.parentPhone) : null,
+      readWords(body.allergyNote, 500, 'Allergies'), toddler ? 'toddler' : 'participant', !toddler];
+    if (old) {
+      // Another child is on this line now, so what was signed for the first one does not count.
+      const renamed = `${old.child_first} ${old.child_last}`.toLowerCase() !== `${kid.first} ${kid.last}`.toLowerCase();
+      await client.query(
+        `update party_rsvps set child_first = $2, child_last = $3, child_age = $4, parent_name = $5, parent_email = $6, parent_phone = $7, allergy_note = $8, participant_role = $9,
+                counts_toward_cap = $10, status = 'rsvp', staff_changed_at = now()${renamed ? `, waiver_accepted = false, waiver_signed_at = null, waiver_signer_name = '', waiver_version = null, waiver_text_hash = null` : ''}
+          where id = $1`, [old.id, ...values]);
+    } else {
+      await client.query(
+        `insert into party_rsvps (booking_id, guest_token_hash, child_first, child_last, child_age, parent_name, parent_email, parent_phone, allergy_note, participant_role, counts_toward_cap,
+                                  status, waiver_document_code, staff_changed_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'rsvp', 'birthday_waiver_guest', now())`, [id, sha256(`${id}:${randomBytes(24).toString('hex')}:0`), ...values]);
+    }
+    await auditParty(client, id, party.location_id, actor.email, old ? 'party_guest_changed' : 'party_guest_added', `${old ? 'Changed' : 'Added'} ${kid.first} on the guest list.`, { guestId: old?.id ?? null });
+  });
+  return { status: 200, body: await partyView(pool, actor, id) };
+}
+
+/** A paid order whose time was gone gets a time, and becomes a party. */
+async function giveTime(input: Input, orderId: string): Promise<Answer> {
+  const { actor, body, pool } = input;
+  const found = isUuid(orderId) ? (await pool.query(`select location_id, claim_key from party_orders where id = $1`, [orderId])).rows[0] : null;
+  if (!found || !canSeeLocation(actor, found.location_id)) throw refuse(404, 'not_found', 'That payment was not found.');
+  const target = await mySlot(pool, actor, body.slotId);
+  if (target.locationId !== found.location_id) throw refuse(409, 'other_location', 'Choose a time at the location that was paid.');
+  const id = await withTx(pool, async client => {
+    const order = orderOf((await client.query(`select o.*, to_char(o.created_at, 'YYYY-MM-DD') as created_on from party_orders o where o.id = $1 for update of o`, [orderId])).rows[0]);
+    if (!order.needsTime || order.bookingId) throw refuse(409, 'already_booked', 'This payment already has its party. Nothing was changed.');
+    const slot = (await lockSlots(client, [target.id])).get(target.id);
+    if (!isFree(slot)) throw refuse(409, 'slot_taken', 'That time is not open any more. Nothing was changed. Choose another time.');
+    const made = await writeParty(client, { slot, host: hostOf(order), details: order.details, paid: 'card', order, by: actor.email });
+    await client.query(`update party_orders set booking_id = $2, needs_time = false, updated_at = now() where id = $1`, [order.id, made]);
+    await closePaymentTask(client as never, `party-paid-no-time:${order.id}`);
+    await auditParty(client, made, slot.locationId, actor.email, 'party_booked', `Paid ${dollars(order.totalCents)} for ${partyWhen(order.quote.date, order.quote.time)}, which was gone. Staff gave it ${partyWhen(slot.date, slot.time)}.`, { orderId: order.id, slotId: slot.id });
+    return made;
+  });
+  return { status: 200, body: await partyView(pool, actor, id) };
+}
+
+// ---------------------------------------------------------------------------
+// The switch.
+// ---------------------------------------------------------------------------
+
+async function settingsView(input: Input, locationId: string): Promise<Answer> {
+  const { pool, env, actor, deps = {} } = input;
+  const settings = await partySettings(pool, locationId);
+  const why = await whyNotOn(pool, env, locationId, deps.fetch);
+  const fee = await loadMerchantFee(pool, merchantAccountFor(locationId).merchantLocationId);
+  return {
+    status: 200,
+    body: {
+      locationId, bookingOn: settings.bookingOn, minDaysOnline: settings.minDaysOnline, lateFeeCents: settings.lateFeeCents, cancelFeeCents: settings.cancelFeeCents, fullRefundDays: settings.fullRefundDays,
+      priceCents: (await partyPrice(pool, locationId))?.cents ?? null, cardFee: { percentBps: fee.cardFeeBps, fixedCents: fee.cardFeeFixedCents ?? 0, passThrough: fee.passThrough },
+      waiverVersion: settings.waiver?.version ?? null, waiverText: settings.waiver?.text ?? null, openTimes: await openTimeCount(pool, locationId), canTurnOn: !why, whyNot: why?.message ?? null, canChange: isOwnerActor(actor),
+    },
+  };
+}
+
+async function saveSettings(input: Input, locationId: string): Promise<Answer> {
+  const { pool, env, actor, body, deps = {} } = input;
+  if ('bookingOn' in body && typeof body.bookingOn !== 'boolean') throw refuse(400, 'bad_switch', 'Turn booking on or off.');
+  if ('waiverText' in body && body.waiverText != null && typeof body.waiverText !== 'string') throw refuse(400, 'bad_waiver', 'Paste the words of the waiver.');
+  if (body.bookingOn === true) {
+    const why = await whyNotOn(pool, env, locationId, deps.fetch);
+    if (why) throw why;
+  }
+  await withTx(pool, async client => {
+    await lockLocation(client, locationId);
+    const before = await partySettings(client, locationId);
+    await client.query(`insert into party_settings (location_id, updated_by) values ($1, $2) on conflict (location_id) do nothing`, [locationId, actor.email]);
+    if (typeof body.bookingOn === 'boolean' && body.bookingOn !== before.bookingOn) {
+      await client.query(`update party_settings set booking_on = $2, updated_by = $3, updated_at = now() where location_id = $1`, [locationId, body.bookingOn, actor.email]);
+      await auditParty(client, null, locationId, actor.email, body.bookingOn ? 'party_booking_on' : 'party_booking_off', `Turned booking on the website ${body.bookingOn ? 'on' : 'off'}.`, {}, 'party_settings');
+    }
+    if ('waiverText' in body) {
+      // Kept exactly as pasted. The words in force are in the history, so what was signed can always be read.
+      const text = typeof body.waiverText === 'string' && body.waiverText.trim() ? body.waiverText : null;
+      if (text && text.length > 40_000) throw refuse(400, 'bad_waiver', 'That waiver is too long.');
+      if (text !== (before.waiver?.text ?? null)) {
+        const version = text ? (await client.query(
+          `select to_char(now() at time zone 'America/Chicago', 'YYYY-MM-DD') || '-' || (1 + (select count(*) from audit_log where entity_type = 'party_settings' and action = 'party_waiver_saved' and location_id = $1
+              and (at at time zone 'America/Chicago')::date = (now() at time zone 'America/Chicago')::date)) as version`, [locationId])).rows[0].version : null;
+        await client.query(`update party_settings set waiver_text = $2, waiver_version = $3, updated_by = $4, updated_at = now() where location_id = $1`, [locationId, text, version, actor.email]);
+        await auditParty(client, null, locationId, actor.email, 'party_waiver_saved', text ? `Saved waiver ${version}.` : 'Took the waiver away.', { version, waiverText: text }, 'party_settings');
+      }
+    }
+  });
+  return settingsView(input, locationId);
+}
+
+// ---------------------------------------------------------------------------
+// Paths.
+// ---------------------------------------------------------------------------
+
+/** Paths the screens before this one used. A cached page is told to reload. */
+const OLD = new Set(['roster', 'waivers', 'change-requests', 'rsvp', 'staff', 'child-name']);
+const refresh = (): Answer => ({ status: 410, body: { error: { code: 'moved', message: 'Refresh the page to use the new party screen.' } } });
+
+/** Null for GET /v1/parties and GET /v1/parties/bookings, which older pages still read. */
+export async function handlePartyStaff(input: Input): Promise<Answer | null> {
+  const { method, parts, search, body, pool, env, actor, deps = {} } = input;
+  const [what, id, sub, last] = parts.slice(2);
+  if (!what || (what === 'bookings' && !id && method === 'GET')) return null;
+  assertStaff(actor);
+  if (OLD.has(what)) return refresh();
+  const path = `${method} ${what}`;
+  const depth = parts.length - 2;
+  if (path === 'GET board' && depth === 1) return board(pool, env, actor, search);
+
+  if (what === 'times' && method === 'POST') {
+    if (depth === 1 || (id === 'weekly' && depth === 2)) {
+      const locationId = mine(actor, body.locationId);
+      needManager(actor);
+      if (depth === 1) {
+        const slot = await withTx(pool, async client => {
+          const made = await addTime(client, { locationId, date: body.date, time: body.time, by: actor.email });
+          await auditParty(client, made.id, locationId, actor.email, 'party_time_added', `Added ${partyWhen(made.date, made.time)}.`, {}, 'party_slot');
+          return made;
+        });
+        return { status: 201, body: { slotId: slot.id } };
+      }
+      const preview = body.preview !== false;
+      return withTx(pool, async client => {
+        const out = await addWeekly(client, { locationId, weekday: body.weekday, time: body.time, from: body.from, to: body.to, preview, by: actor.email });
+        if (!preview && out.added) await auditParty(client, null, locationId, actor.email, 'party_times_added', `Added ${out.added} weekly times.`, { weekday: body.weekday, time: body.time, from: body.from, to: body.to, added: out.added }, 'party_slot');
+        return { status: 200, body: { ...out } };
+      });
+    }
+    if (depth === 3 && (sub === 'close' || sub === 'open')) {
+      const slot = await mySlot(pool, actor, id);
+      needManager(actor);
+      const now = await withTx(pool, async client => {
+        const done = sub === 'close' ? await closeTime(client, slot.id, body.note, actor.email) : await openTime(client, slot.id, slot.locationId, actor.email);
+        await auditParty(client, slot.id, slot.locationId, actor.email, sub === 'close' ? 'party_time_closed' : 'party_time_opened', `${sub === 'close' ? 'Closed' : 'Opened'} ${partyWhen(slot.date, slot.time)}.`, { before: slot.reason || slot.status, note: done.note }, 'party_slot');
+        return done;
+      });
+      return { status: 200, body: { slotId: now.id, state: now.status === 'open' ? 'open' : 'closed', note: now.note } };
+    }
+  }
+
+  if (path === 'GET pay-config' && depth === 1) {
+    const locationId = mine(actor, search.get('locationId'));
+    needDesk(actor);
+    assertSwitch(actor, 'pos');
+    return { status: 200, body: { ...await partyCardForm(pool, env, locationId, deps.fetch) } };
+  }
+  if (path === 'POST quote' && depth === 1) {
+    const slot = await mySlot(pool, actor, body.slotId);
+    needDesk(actor);
+    return sayNothingCharged(async () => {
+      const waive = readWaive(actor, body);
+      if (!isFree(slot)) throw slotTaken();
+      const price = await partyPrice(pool, slot.locationId);
+      if (!price) throw noPrice();
+      return { status: 200, body: { ...await quoteParty(pool, slot, await partySettings(pool, slot.locationId), price, waive) } };
+    });
+  }
+
+  if (what === 'orders') {
+    if (method === 'GET' && depth === 2) {
+      needDesk(actor);
+      const order = await readPartyOrder(pool, partyClaimKey(id));
+      if (!order || !canSeeLocation(actor, order.locationId)) throw refuse(404, 'not_found', `There is no such payment. ${NOTHING}`);
+      return deskAnswer(pool, order, deps);
+    }
+    if (method === 'POST' && depth === 3 && sub === 'time') {
+      needManager(actor);
+      return giveTime(input, id);
+    }
+  }
+
+  if (what === 'settings' && depth === 2 && (method === 'GET' || method === 'PUT')) {
+    const locationId = mine(actor, id);
+    if (method === 'PUT') needOwner(actor);
+    else needManager(actor);
+    return method === 'PUT' ? saveSettings(input, locationId) : settingsView(input, locationId);
+  }
+
+  if (what === 'bookings') {
+    if (method === 'POST' && depth === 1) {
+      needDesk(actor);
+      return sayNothingCharged(() => book(input));
+    }
+    // The screens before this one named a party by its key and not by its id.
+    if (depth > 2 && !isUuid(id)) return refresh();
+    if (method === 'GET' && depth === 2) {
+      await myParty(pool, actor, id);
+      return { status: 200, body: await partyView(pool, actor, id) };
+    }
+    if (depth >= 2 && (method === 'POST' || method === 'PATCH')) {
+      await myParty(pool, actor, id);
+      needDesk(actor);
+      if (method === 'PATCH' && depth === 2) return editParty(input, id);
+      if (method === 'POST' && depth === 3 && (sub === 'move' || sub === 'cancel')) {
+        needManager(actor);
+        return sub === 'move' ? moveParty(input, id) : cancelParty(input, id);
+      }
+      if (method === 'POST' && depth === 3 && sub === 'guests') return saveGuest(input, id, null);
+      if (method === 'PATCH' && depth === 4 && sub === 'guests') return saveGuest(input, id, last);
+      if (depth === 3 && (sub === 'refund' || sub === 'staff' || sub === 'child-name')) return refresh();
+    }
+  }
+  throw refuse(404, 'not_found', 'Not found.');
+}

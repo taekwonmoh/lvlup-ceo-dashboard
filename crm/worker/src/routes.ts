@@ -157,8 +157,9 @@ import { isStaffMePath, staffMe } from '../../src/staff-me.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
-import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
-import { handlePartyFlowHttp } from '../../src/party-flow-http.ts';
+import { handlePartyRsvp, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
+import { handlePartyBook } from '../../src/party-book.ts';
+import { handlePartyStaff } from '../../src/party-staff.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
 import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath } from '../../src/public-enroll.ts';
 import { handleFinanceSnapshot, handleWebsiteHandoff, isFinanceSnapshotPath, isWebsiteHandoffPath } from '../../src/website-handoff.ts';
@@ -220,10 +221,8 @@ export type CrmRuntimeEnv = {
   EVENT_PUBLIC_BOOKING_ENABLED?: string;
   PARTY_RSVP_ENABLED?: string;
   PARTY_HOST_VIEW_DAYS?: string;
-  /** Go Ninja public birthday-party booking COMPLETION (parties). Off ('0') ships the
-   *  complete step dark: it returns {disabled:true}, writes nothing, and can never
-   *  charge. Listing the catalog, recording a pending booking, the ICS, and the receipt
-   *  payload stay available. Payment is always a PREVIEW / no-charge intent. */
+  /** Booking a Go Ninja birthday party on the website. A location also needs its own switch,
+   *  party_settings.booking_on, which an owner turns on from the party board. */
   PARTY_BOOKING_ENABLED?: string;
   /** Public per-school "join" landing pages: a cold web prospect becomes a lead. Off ('0')
    *  validates + echoes and writes no lead; on records the lead (source 'join_page'). */
@@ -1065,30 +1064,11 @@ export async function dispatchCrm(input: {
         actor: null,
       });
     }
-    // Public Go Ninja birthday-party booking (parties). No auth: a website visitor picks
-    // a party slot + package for a Go Ninja location, enters the birthday child + guest
-    // count, selects add-ons (laser tag, gaga ball, headbands per guest), signs a host
-    // waiver, and reaches a PREVIEW / no-charge checkout under an opaque booking key —
-    // reading ONLY their own booking. The COMPLETE step is gated by PARTY_BOOKING_ENABLED
-    // and, even on, records only a payment INTENT (charged stays false by a DB CHECK).
+    // Booking a Go Ninja birthday party: open times, paying, and the guest and host pages. No
+    // auth. Off for each location until an owner turns it on, and the older paths under this
+    // base, which could book a party without payment, answer 410.
     if (isPartyBookingPath(parts)) {
-      let flowActor: { role?: string } | null = null;
-      if (parts[3] === 'host' && parts[5] === 'staff') {
-        try { flowActor = await signIn(); }
-        catch { flowActor = null; }
-      }
-      const flow = await handlePartyFlowHttp({
-        method,
-        parts,
-        body: await readJson(),
-        search: url.searchParams,
-        env,
-        pool: pool as unknown as SqlPool,
-        actor: flowActor,
-        clientIp: input.clientIp,
-      });
-      if (flow) return flow;
-      return await handlePartyBooking({
+      return await handlePartyBook({
         method,
         parts,
         search: url.searchParams,
@@ -1096,6 +1076,7 @@ export async function dispatchCrm(input: {
         env,
         pool: pool as unknown as SqlPool,
         clientIp: input.clientIp,
+        deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
       });
     }
     // Remaining GymDesk website links (schedule, shop, prepaid, party widgets,
@@ -2517,32 +2498,22 @@ export async function dispatchCrm(input: {
         env,
       });
     }
-    // Staff list of real party bookings (parties). Read-only, scoped to the
-    // actor's Go Ninja schools. Never charges. Wired before /v1/parties/rsvp.
-    if (isStaffPartyListPath(method, parts)) {
-      return await listStaffPartyBookings(pool as unknown as SqlPool, actor, url.searchParams.get('locationId') || '');
-    }
-    if (parts[1] === 'parties' && (parts[2] === 'roster' || parts[2] === 'waivers' || parts[2] === 'bookings' || parts[2] === 'change-requests')) {
-      const roster = await handlePartyFlowHttp({
+    // The party board. It answers null for the two lists that pages from before it still read.
+    if (parts[0] === 'v1' && parts[1] === 'parties') {
+      const party = await handlePartyStaff({
         method,
         parts,
-        body: method === 'GET' ? {} : await readJson(),
         search: url.searchParams,
+        body: method === 'GET' ? {} : await readJson(),
         env,
         pool: pool as unknown as SqlPool,
         actor,
+        deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
       });
-      if (roster) return roster;
+      if (party) return party;
     }
-    if (parts[0] === 'v1' && parts[1] === 'parties' && parts[2] === 'rsvp') {
-      return handlePartyRsvp({
-        method,
-        parts,
-        search: url.searchParams,
-        body: await readJson(),
-        env,
-        actor,
-      });
+    if (isStaffPartyListPath(method, parts)) {
+      return await listStaffPartyBookings(pool as unknown as SqlPool, actor, url.searchParams.get('locationId') || '');
     }
     // Events importer (events-import). A staff/admin-scoped preview route that copies
     // FUTURE events from the current dashboard's Firebase `ceo/events` export into the

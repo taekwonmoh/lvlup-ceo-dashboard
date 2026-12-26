@@ -1,0 +1,312 @@
+/**
+ * The guest page and the host page of a birthday party. No login: each has a link with a code
+ * nobody can guess. They keep working when booking on the website is off.
+ *
+ *   GET  /v1/public/party-booking/party/:guestCode
+ *   POST /v1/public/party-booking/party/:guestCode/rsvp                a family says who is coming
+ *   GET  /v1/public/party-booking/party/:guestCode/rsvp/:submitKey     what this family said
+ *   POST /v1/public/party-booking/party/:guestCode/rsvp/:submitKey     change it, or nobody comes
+ *   GET  /v1/public/party-booking/host/:hostCode
+ *   POST /v1/public/party-booking/host/:hostCode/waiver
+ *
+ * One row for each child. A family sees only its own row. The family that booked sees first
+ * names, ages, and who signed, never another family's email, phone, or allergy words. A waiver
+ * counts as signed only when the words saved for this location were on the page.
+ */
+import { createHash } from 'node:crypto';
+import { CrmError } from './errors.ts';
+import { cleanEmail, cleanName } from './events-public.ts';
+import { readChildName, readPhone, readWords } from './party-book.ts';
+import type { Answer } from './party-orders.ts';
+import { minutesBefore } from './party-orders.ts';
+import { partySettings, whenSql, type PartyEnv, type PartySettings } from './party-times.ts';
+import {
+  cancelRuleWords, COUNTS_FROM_AGE, EXTRA_CHILD_CENTS, guestGoodToKnow, guestLink, hostGoodToKnow, INCLUDED_CHILDREN, MAX_CHILDREN, PARTY_EMAIL, PARTY_PHONE, PARTY_TEXT,
+  partyPlace, SET_UP_MINUTES,
+} from './party-words.ts';
+import { assertRateLimit } from './public-guard.ts';
+import { withTx, type Sql, type SqlPool } from './query.ts';
+
+type Db = Pick<Sql, 'query'>;
+export const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+const gone = () => new CrmError(404, 'not_found', `This link does not work. Ask the family that invited you, or call us at ${PARTY_PHONE}.`);
+const contacts = { phone: PARTY_PHONE, text: PARTY_TEXT, email: PARTY_EMAIL };
+
+// ---------------------------------------------------------------------------
+// The party and who is on its list. Staff use these too.
+// ---------------------------------------------------------------------------
+
+export type GuestRow = Record<string, any>;
+export type PartyRow = Record<string, any> & { id: string; status: unknown; location_id: string; date: string; time: string; end: string; started: boolean };
+
+const PARTY = `select b.*, ${whenSql('s')}, s.starts_at <= now() as started, o.invoice_number, o.method_label as card_label, o.total_cents as order_cents, o.claim_key,
+    to_char(o.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on,
+    (s.starts_at at time zone 'America/Chicago')::date - (now() at time zone 'America/Chicago')::date as days_ahead,
+    to_char(b.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as version
+  from party_bookings b join party_slots s on s.id = b.slot_id left join party_orders o on o.id = b.order_id`;
+
+/** `by` is a column this file names, never something typed. */
+export async function loadParty(db: Db, by: 'id' | 'guest_code' | 'host_code', value: string): Promise<PartyRow | null> {
+  return (await db.query(`${PARTY} where b.${by} = $1`, [value])).rows[0] as PartyRow ?? null;
+}
+
+/** Locks the party first, so two families taking the last spot are counted one after the other. */
+export async function lockParty(client: Sql, by: 'id' | 'guest_code' | 'host_code', value: string): Promise<PartyRow | null> {
+  if (!(await client.query(`select id from party_bookings where ${by} = $1 for update`, [value])).rowCount) return null;
+  return loadParty(client, by, value);
+}
+
+export async function partyGuests(db: Db, bookingId: string): Promise<GuestRow[]> {
+  return (await db.query(`select * from party_rsvps where booking_id = $1 order by is_birthday_child desc, rsvped_at, created_at, guest_token_hash`, [bookingId])).rows;
+}
+
+export const isCanceled = (party: { status: unknown }) => party.status !== 'booked';
+export const birthdayChildren = (party: PartyRow) => (party.second_child ? 2 : 1);
+const coming = (guests: GuestRow[]) => guests.filter(guest => guest.status === 'rsvp');
+
+/** Children who take a spot: the birthday child, or two, and every guest of 4 and up. */
+export function countChildren(party: PartyRow, guests: GuestRow[]): number {
+  const list = coming(guests);
+  const listed = list.filter(guest => guest.is_birthday_child).length;
+  return Math.max(0, birthdayChildren(party) - listed) + list.filter(guest => guest.counts_toward_cap).length;
+}
+export const spotsLeft = (counted: number) => Math.max(0, MAX_CHILDREN - counted);
+export const extraChildren = (counted: number) => Math.max(0, counted - INCLUDED_CHILDREN);
+
+/** Under 4 is on the list and takes no spot. An unknown age, from GymDesk, takes one. */
+export const isToddler = (age: unknown) => age !== '' && age != null && Number(age) < COUNTS_FROM_AGE;
+
+export const signed = (guest: GuestRow) => guest.waiver_accepted === true;
+
+type State = 'open' | 'full' | 'closed' | 'canceled';
+const stateOf = (party: PartyRow, counted: number): State =>
+  (isCanceled(party) ? 'canceled' : party.started ? 'closed' : spotsLeft(counted) < 1 ? 'full' : 'open');
+
+const secondFirst = (party: PartyRow): string | null => party.second_child?.first || null;
+const childFirst = (party: PartyRow): string => String(party.child_first || party.child_name || '').trim();
+
+// ---------------------------------------------------------------------------
+// The guest page.
+// ---------------------------------------------------------------------------
+
+async function guestView(db: Db, party: PartyRow): Promise<Record<string, unknown>> {
+  const counted = countChildren(party, await partyGuests(db, party.id));
+  const state = stateOf(party, counted);
+  if (state === 'canceled') return { state, childFirst: childFirst(party), ...contacts };
+  const { waiver } = await partySettings(db, party.location_id);
+  const place = partyPlace(party.location_id);
+  return {
+    state, childFirst: childFirst(party), secondChildFirst: secondFirst(party), school: place.school, date: party.date, time: party.time, end: party.end,
+    address: place.address, mapUrl: place.mapUrl, goodToKnow: guestGoodToKnow(party.location_id, !!waiver), spotsLeft: spotsLeft(counted), waiver, ...contacts,
+  };
+}
+
+type Kid = { first: string; last: string; age: number };
+function readKids(value: unknown, least: number): Kid[] {
+  if (!Array.isArray(value) || value.length < least || value.length > 6) throw new CrmError(400, 'bad_child', least ? 'Add 1 to 6 children.' : 'Add up to 6 children.');
+  return value.map((child, index) => {
+    const name = readChildName(child, value.length > 1 ? `child ${index + 1}` : 'your child');
+    const age = Number((child as Record<string, unknown>).age);
+    if ((child as Record<string, unknown>).age == null || (child as Record<string, unknown>).age === '' || !Number.isInteger(age) || age < 0 || age > 17) throw new CrmError(400, 'bad_child', `Enter the age of ${name.first}.`);
+    return { ...name, age };
+  });
+}
+
+/** The signature, when these are the words this location has now. `null` when it has none and families sign at the desk. */
+function readSignature(settings: PartySettings, value: unknown): { signer: string; version: string; hash: string } | null | 'changed' {
+  if (!settings.waiver) return null;
+  const body = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+  if (body.agreed !== true) throw new CrmError(400, 'must_sign', 'Read the waiver, type your name, and check the box.');
+  if (body.version !== settings.waiver.version) return 'changed';
+  return { signer: cleanName(body.signerName, 'The name of the parent who signs'), version: settings.waiver.version, hash: sha256(settings.waiver.text) };
+}
+const waiverChanged = (settings: PartySettings): Answer => ({
+  status: 409, body: { error: { code: 'waiver_changed', message: 'The waiver changed. Nothing was saved. Read it again and sign.' }, waiver: settings.waiver },
+});
+
+const sameChild = (guest: GuestRow, kid: Kid) => `${guest.child_first} ${guest.child_last}`.trim().toLowerCase() === `${kid.first} ${kid.last}`.trim().toLowerCase();
+
+async function saveRsvp(pool: SqlPool, code: string, submitKey: unknown, body: Record<string, unknown>, change: boolean): Promise<Answer> {
+  const key = String(submitKey ?? '');
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(key)) throw new CrmError(400, 'bad_key', 'Refresh the page and try again. Nothing was saved.');
+  return withTx(pool, async client => {
+    const party = await lockParty(client, 'guest_code', code);
+    if (!party) throw gone();
+    const guests = await partyGuests(client, party.id);
+    const keyHash = sha256(`${party.id}:${key}`);
+    const mine = guests.filter(guest => guest.submit_key_hash === keyHash);
+    if (!change && mine.length) return rsvpAnswer(client, party, mine);
+    if (change && !mine.length) throw gone();
+    if (isCanceled(party)) throw new CrmError(409, 'party_canceled', 'This party was canceled. Nothing was saved.');
+    if (party.started) throw new CrmError(409, 'rsvp_closed', 'This party has started, so the list is closed. Nothing was saved.');
+    const kids = readKids(body.children, change ? 0 : 1);
+    const settings = await partySettings(client, party.location_id);
+    const was = coming(mine);
+    // Taking a child off, or fixing an age, does not ask a parent to sign the same words again.
+    const signedBefore = change && !body.waiver && settings.waiver
+      && kids.every(kid => was.some(guest => sameChild(guest, kid) && signed(guest) && guest.waiver_version === settings.waiver!.version));
+    const signature = kids.length && !signedBefore ? readSignature(settings, body.waiver) : null;
+    if (signature === 'changed') return waiverChanged(settings);
+    const parent = kids.length || body.parentName
+      ? { name: cleanName(body.parentName, 'Your name'), email: cleanEmail(body.email), phone: body.phone ? readPhone(body.phone) : null }
+      : { name: String(mine[0].parent_name), email: String(mine[0].parent_email), phone: mine[0].parent_phone as string | null };
+    const allergies = readWords(body.allergyNote, 500, 'Allergies');
+    const others = countChildren(party, guests.filter(guest => !mine.includes(guest)));
+    const need = kids.filter(kid => !isToddler(kid.age)).length;
+    if (need && others + need > MAX_CHILDREN) {
+      const room = spotsLeft(others);
+      throw new CrmError(409, 'party_full', room ? `There is room for ${room} more ${room === 1 ? 'child' : 'children'}. Nothing was saved.` : 'The guest list is full. Nothing was saved. Ask the family that invited you.');
+    }
+    for (const [index, kid] of kids.entries()) {
+      const sign = signature ?? was.filter(guest => sameChild(guest, kid) && signed(guest))
+        .map(guest => ({ signer: guest.waiver_signer_name, version: guest.waiver_version, hash: guest.waiver_text_hash, at: guest.waiver_signed_at }))[0];
+      const toddler = isToddler(kid.age);
+      await client.query(
+        `insert into party_rsvps (booking_id, submit_key_hash, guest_token_hash, child_first, child_last, child_age, parent_name, parent_email, parent_phone, allergy_note, status,
+                                  participant_role, counts_toward_cap, waiver_document_code, waiver_signer_name, waiver_accepted, waiver_signed_at, waiver_version, waiver_text_hash)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'rsvp', $11, $12, 'birthday_waiver_guest', $13, $14, case when $14 then coalesce($15::timestamptz, now()) end, $16, $17)
+         on conflict (guest_token_hash) do update set child_first = excluded.child_first, child_last = excluded.child_last, child_age = excluded.child_age,
+           parent_name = excluded.parent_name, parent_email = excluded.parent_email, parent_phone = excluded.parent_phone, allergy_note = excluded.allergy_note, status = 'rsvp',
+           participant_role = excluded.participant_role, counts_toward_cap = excluded.counts_toward_cap, waiver_signer_name = excluded.waiver_signer_name,
+           waiver_accepted = excluded.waiver_accepted, waiver_signed_at = excluded.waiver_signed_at, waiver_version = excluded.waiver_version, waiver_text_hash = excluded.waiver_text_hash`,
+        [party.id, keyHash, sha256(`${party.id}:${key}:${index}`), kid.first, kid.last, String(kid.age), parent.name, parent.email, parent.phone, allergies,
+          toddler ? 'toddler' : 'participant', !toddler, sign?.signer ?? '', !!sign, sign && 'at' in sign ? sign.at : null, sign?.version ?? null, sign?.hash ?? null]);
+    }
+    const kept = kids.map((_, index) => sha256(`${party.id}:${key}:${index}`));
+    await client.query(`update party_rsvps set status = 'cancelled' where booking_id = $1 and submit_key_hash = $2 and not guest_token_hash = any($3::text[])`, [party.id, keyHash, kept]);
+    return rsvpAnswer(client, party, (await partyGuests(client, party.id)).filter(guest => guest.submit_key_hash === keyHash));
+  });
+}
+
+const ageOf = (value: unknown) => (value === '' || value == null ? null : Number(value));
+const waiverState = (guests: GuestRow[]) => (guests.length && guests.every(signed) ? 'signed' : 'at_desk');
+
+async function rsvpAnswer(db: Db, party: PartyRow, mine: GuestRow[]): Promise<Answer> {
+  const list = coming(mine);
+  return {
+    status: 200,
+    body: {
+      saved: true, children: list.map(guest => ({ first: guest.child_first, last: guest.child_last, age: ageOf(guest.child_age), countsTowardSpots: guest.counts_toward_cap === true })),
+      waiver: waiverState(list), party: await guestView(db, party),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The host page.
+// ---------------------------------------------------------------------------
+
+/** The birthday child, or both, as rows on the list. A row from GymDesk or the desk is used when there is one. */
+const birthdayRows = (guests: GuestRow[]) => coming(guests).filter(guest => guest.is_birthday_child);
+
+export function birthdayWaiver(party: PartyRow, guests: GuestRow[], settings: PartySettings): 'signed' | 'needed' | 'at_desk' {
+  if (birthdayRows(guests).filter(signed).length >= birthdayChildren(party)) return 'signed';
+  return settings.waiver ? 'needed' : 'at_desk';
+}
+
+async function hostView(db: Db, party: PartyRow): Promise<Answer> {
+  const guests = await partyGuests(db, party.id);
+  const settings = await partySettings(db, party.location_id);
+  const counted = countChildren(party, guests);
+  const extra = extraChildren(counted);
+  const place = partyPlace(party.location_id);
+  const card = party.payment_source === 'card';
+  return {
+    status: 200,
+    body: {
+      state: stateOf(party, counted), childFirst: childFirst(party), secondChildFirst: secondFirst(party), hostName: party.host_name, school: place.school,
+      date: party.date, time: party.time, end: party.end, setUpFrom: minutesBefore(party.time, SET_UP_MINUTES), address: place.address, mapUrl: place.mapUrl,
+      paid: party.payment_source ?? null, invoiceNumber: card ? party.invoice_number : null, totalCents: card ? Number(party.order_cents) : null,
+      guestLink: guestLink(party.guest_code), counted, spotsLeft: spotsLeft(counted), includedChildren: INCLUDED_CHILDREN, extraChildren: extra, extraDueAtPartyCents: extra * EXTRA_CHILD_CENTS,
+      guests: coming(guests).filter(guest => !guest.is_birthday_child).map(guest => ({
+        first: guest.child_first, lastInitial: String(guest.child_last || '').trim().slice(0, 1).toUpperCase(), age: ageOf(guest.child_age), toddler: guest.participant_role === 'toddler',
+        waiver: signed(guest) ? 'signed' : 'at_desk', hasAllergyNote: !!String(guest.allergy_note || '').trim(),
+      })),
+      birthdayWaiver: birthdayWaiver(party, guests, settings), waiver: settings.waiver, goodToKnow: hostGoodToKnow(party.location_id), cancelRule: cancelRuleWords(settings), ...contacts,
+    },
+  };
+}
+
+async function signForBirthdayChild(pool: SqlPool, code: string, body: Record<string, unknown>): Promise<Answer> {
+  return withTx(pool, async client => {
+    const party = await lockParty(client, 'host_code', code);
+    if (!party) throw gone();
+    if (isCanceled(party)) throw new CrmError(409, 'party_canceled', 'This party was canceled. Nothing was saved.');
+    const settings = await partySettings(client, party.location_id);
+    const signature = readSignature(settings, body);
+    if (!signature) throw new CrmError(409, 'no_waiver', 'You will sign the waiver at the front desk.');
+    if (signature === 'changed') return waiverChanged(settings);
+    const second = party.second_child as { first: string; last: string; age: unknown } | null;
+    const children = [{ first: childFirst(party), last: String(party.child_last || ''), age: party.child_age }, ...(second ? [second] : [])];
+    const free = birthdayRows(await partyGuests(client, party.id));
+    for (const [index, child] of children.entries()) {
+      const at = free.findIndex(guest => String(guest.child_first).toLowerCase() === child.first.toLowerCase());
+      const row = at >= 0 ? free.splice(at, 1)[0] : children.length === 1 ? free.shift() : undefined;
+      const sign = [signature.signer, signature.version, signature.hash];
+      if (row) {
+        if (!signed(row)) await client.query(
+          `update party_rsvps set waiver_document_code = 'birthday_waiver_host', waiver_accepted = true, waiver_signed_at = now(), waiver_signer_name = $2, waiver_version = $3, waiver_text_hash = $4 where id = $1`, [row.id, ...sign]);
+        continue;
+      }
+      await client.query(
+        `insert into party_rsvps (booking_id, guest_token_hash, child_first, child_last, child_age, parent_name, parent_email, parent_phone, status, is_birthday_child,
+                                  waiver_document_code, waiver_accepted, waiver_signed_at, waiver_signer_name, waiver_version, waiver_text_hash)
+         values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), 'rsvp', true, 'birthday_waiver_host', true, now(), $9, $10, $11)
+         on conflict (guest_token_hash) do update set status = 'rsvp', child_first = excluded.child_first, child_last = excluded.child_last, waiver_accepted = true, waiver_signed_at = now(),
+           waiver_signer_name = excluded.waiver_signer_name, waiver_version = excluded.waiver_version, waiver_text_hash = excluded.waiver_text_hash`,
+        [party.id, sha256(`${party.id}:birthday:${index}`), child.first, child.last, String(child.age ?? ''), party.host_name, party.host_email, party.host_phone || '', ...sign]);
+    }
+    return hostView(client, party);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Paths.
+// ---------------------------------------------------------------------------
+
+const CODE = /^[0-9a-f]{32}$/;
+
+/** Null when the path is not one of these. A wrong code never says whether the party exists. */
+export async function handleGuestPath(input: { method: string; parts: string[]; body: Record<string, unknown>; pool: SqlPool; env: PartyEnv; ip: string }): Promise<Answer | null> {
+  const { method, parts, body, pool, env, ip } = input;
+  const [what, code = '', sub, key] = parts.slice(3);
+  if (parts.length < 5 || (what !== 'party' && what !== 'host')) return null;
+  const column = what === 'party' ? 'guest_code' : 'host_code';
+  const known = async (): Promise<PartyRow> => {
+    const party = CODE.test(code) ? await loadParty(pool, column, code) : null;
+    if (party && party.location_id.startsWith('goninja')) return party;
+    await assertRateLimit(pool, env, { ip, endpoint: 'party-code:ip', limit: 30 });
+    throw gone();
+  };
+  const mayWrite = async (party: PartyRow) => {
+    await assertRateLimit(pool, env, { ip, endpoint: 'party-rsvp:ip', limit: 20 });
+    await assertRateLimit(pool, env, { ip: party.id, endpoint: 'party-rsvp:party', limit: 60 });
+  };
+  if (method === 'GET' && parts.length === 5) {
+    const party = await known();
+    return what === 'party' ? { status: 200, body: await guestView(pool, party) } : hostView(pool, party);
+  }
+  if (what === 'host') {
+    if (method !== 'POST' || sub !== 'waiver' || parts.length !== 6) return null;
+    await mayWrite(await known());
+    return signForBirthdayChild(pool, code, body);
+  }
+  if (sub !== 'rsvp' || parts.length > 7) return null;
+  const party = await known();
+  if (method === 'POST') {
+    await mayWrite(party);
+    return saveRsvp(pool, code, key ?? body.submitKey, body, key !== undefined);
+  }
+  if (method !== 'GET' || key === undefined) return null;
+  const mine = (await partyGuests(pool, party.id)).filter(guest => guest.submit_key_hash === sha256(`${party.id}:${key}`));
+  if (!mine.length) throw gone();
+  const list = coming(mine);
+  const first = list[0] || mine[0];
+  return {
+    status: 200,
+    body: {
+      parentName: first.parent_name, email: first.parent_email, phone: first.parent_phone, allergyNote: first.allergy_note, waiver: waiverState(list),
+      children: list.map(guest => ({ first: guest.child_first, last: guest.child_last, age: ageOf(guest.child_age) })),
+    },
+  };
+}
