@@ -10,7 +10,9 @@
 .badge.warn { background: var(--warn-bg); color: var(--warn-ink); }
 .mt-in { grid-column: 1 / -1; }
 .mt-in > .big { width: 100%; margin: 0; }
-.mt-in > .ci-in { display: flex; align-items: center; justify-content: center; min-height: 48px; border-radius: 12px; background: var(--green-bg); }
+/* Check in, "Checking in…" and the time take the same room, so nothing beside or under them moves. */
+body[data-app="staff"] .mt-in > :is(.big, .ci-in) { box-sizing: border-box; min-height: 48px; }
+.mt-in > .ci-in { display: flex; align-items: center; justify-content: center; border-radius: 12px; background: var(--green-bg); text-align: center; white-space: normal; }
 .mt-next { font-size: 15px; line-height: 1.4; }
 .mt-next > strong, .mt-next > span { white-space: nowrap; }
 .mt-bad { color: var(--bad); font-weight: 600; }
@@ -22,13 +24,17 @@
 .mt-alert.warn { background: var(--warn-bg); border-color: var(--warn-line); }
 .mt-alert.warn > i { background: var(--warn); }
 .mt-alert.info { background: var(--accent-soft); border-color: transparent; }
-.mt-kids { display: flex; flex-wrap: wrap; gap: 8px; }
-.mt-kid { display: inline-flex; align-items: center; gap: 4px; min-height: 48px; padding: 2px 4px 2px 0; border: 1px solid var(--line); border-radius: 999px; background: #fff; }
-.mt-kid-name { min-height: 44px; padding: 0 8px 0 16px; border: 0; border-radius: 999px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mt-family-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; margin-bottom: 8px; }
+.mt-family-head > strong { font-size: 15px; }
+.mt-kids { border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.mt-kid { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 4px 8px 4px 0; box-sizing: border-box; }
+.mt-kid + .mt-kid { border-top: 1px solid var(--line); }
+.mt-kid-name { flex: 1; min-width: 0; min-height: 44px; padding: 0 8px 0 16px; border: 0; background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .mt-kid-name .meta { display: block; line-height: 1.2; }
-.mt-kid > .chip { min-height: 40px; margin: 0; }
-.mt-kid > .ci-in { padding: 0 12px 0 4px; font-size: 14px; }
-.mt-all { min-height: 48px; margin: 0; }
+.mt-kid > :is(.chip, .ci-in) { flex: none; box-sizing: border-box; width: 116px; margin: 0; text-align: center; }
+.mt-kid > .chip { min-height: 44px; }
+.mt-kid > .ci-in { font-size: 14px; line-height: 1.2; white-space: normal; }
+.mt-all { min-height: 44px; margin: 0; }
 .mt-links { display: flex; gap: 0; margin: 0 -4px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); }
 .mt-links::-webkit-scrollbar { display: none; }
 .mt-links > button { flex: 1 0 auto; min-height: 44px; padding: 0 10px; border: 0; background: none; color: var(--accent); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
@@ -54,6 +60,5 @@ body[data-app="staff"] :is(.drawer, .ipad-split-detail) .profile-bar > * { width
 @media (min-width: 761px) {
   .mt-head { grid-template-columns: auto minmax(0, 1fr) auto; }
   .mt-in { grid-column: auto; }
-  .mt-in > .big { width: auto; min-width: 128px; }
-  .mt-in > .ci-in { padding: 0 16px; }
+  body[data-app="staff"] .mt-in > :is(.big, .ci-in) { width: 148px; min-width: 0; padding-inline: 8px; }
 }

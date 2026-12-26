@@ -39,8 +39,10 @@
   }
 
   var ICON = { bad: '!', warn: '!', info: 'i' };
-  function alertsHtml(ctx, pack) {
-    var rows = ((pack && pack.top && pack.top.alerts) || []).filter(function (row) { return pack.canSeeMoney === true || !/^(declined|card_|money_)/.test(row.kind); });
+  /** `away`: only "Not seen for 20 days". A check-in takes that one off the page, so it is drawn under the
+   * brothers and sisters, whose buttons must not move. */
+  function alertsHtml(ctx, pack, away) {
+    var rows = ((pack && pack.top && pack.top.alerts) || []).filter(function (row) { return (row.kind === 'not_seen') === !!away && (pack.canSeeMoney === true || !/^(declined|card_|money_)/.test(row.kind)); });
     if (!rows.length) return '';
     return '<ul class="mt-alerts" aria-label="What to know">' + rows.map(function (row) {
       return '<li class="mt-alert ' + (ICON[row.tone] ? row.tone : 'info') + '"' + (row.tone === 'bad' ? ' role="alert"' : '') + '><i aria-hidden="true">' + (ICON[row.tone] || 'i') + '</i><span><strong>' + ctx.esc(row.title) + '</strong> ' + ctx.esc(row.text) + '</span></li>';
@@ -58,17 +60,19 @@
       return { id: kid.id, name: nameOf(kid), school: kid.locationId, status: kid.status };
     })).filter(function (row) { return row.school && row.school === who.school && !LEFT[row.status] && row.status !== 'hold' && !root.CrmCheckIn.isIn(row.id); });
   }
+  /** Each child has a row, and every button and time is as wide as the next, so nothing moves in a check-in. */
   function familyHtml(ctx, who, pack) {
     var kids = siblings(ctx, who, pack);
     if (!kids.length) return '';
     var esc = ctx.esc;
     var waiting = toCheckIn(ctx, who, pack);
-    return '<div class="mt-kids" role="group" aria-label="Brothers and sisters">' + kids.map(function (kid) {
+    return '<div class="mt-family" role="group" aria-label="Brothers and sisters"><div class="mt-family-head"><strong>Brothers and sisters</strong>' +
+      (waiting.length > 1 ? '<button type="button" class="chip mt-all" data-act="mt-all">Check in all ' + waiting.length + '</button>' : '') + '</div><div class="mt-kids">' + kids.map(function (kid) {
       var name = nameOf(kid);
       var note = [STATUS[kid.status] || '', kid.locationId !== who.school ? ctx.school(kid.locationId).name : ''].filter(Boolean).join(' · ');
       return '<div class="mt-kid"><button type="button" class="mt-kid-name" data-act="mt-open" data-id="' + esc(kid.id) + '" data-name="' + esc(name) + '" data-school="' + esc(kid.locationId) + '"><strong>' + esc(kid.firstName || name) + '</strong>' + (note ? '<span class="meta">' + esc(note) + '</span>' : '') + '</button>' +
         (LEFT[kid.status] || kid.status === 'hold' ? '' : root.CrmCheckIn.buttonHtml(esc, { id: kid.id, name: name, school: kid.locationId }, { cls: 'chip' })) + '</div>';
-    }).join('') + (waiting.length > 1 ? '<button type="button" class="chip mt-all" data-act="mt-all">Check in all ' + waiting.length + '</button>' : '') + '</div>';
+    }).join('') + '</div></div>';
   }
 
   var PARTS = [['attendance', 'Attendance'], ['belt', 'Belt'], ['payments', 'Payments'], ['family', 'Family'], ['messages', 'Messages'], ['notes', 'Notes']];
@@ -80,7 +84,7 @@
 
   /** who: { id, name, school, status, belt } and whatever ctx.face needs. pack is GET /v1/desk/members/:id, or null while it loads. */
   function html(ctx, who, pack) {
-    return '<header class="member-top">' + headHtml(ctx, who, pack) + nextHtml(ctx, pack) + alertsHtml(ctx, pack) + familyHtml(ctx, who, pack) + linksHtml(pack) + '</header>';
+    return '<header class="member-top">' + headHtml(ctx, who, pack) + nextHtml(ctx, pack) + alertsHtml(ctx, pack) + familyHtml(ctx, who, pack) + alertsHtml(ctx, pack, true) + linksHtml(pack) + '</header>';
   }
 
   /* ---- the family's messages ---- */

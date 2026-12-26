@@ -66,7 +66,7 @@ test('a sister is checked in from her brother’s page, and each child of Check 
     return undefined;
   });
   assert.doesNotMatch(top(page), /Fay/, 'a brother at a school this login may not open is not named');
-  assert.match(top(page), /Abe Check in Gus Canceled Check in all 2/);
+  assert.match(top(page), /Brothers and sisters Check in all 2 Abe Check in Gus Canceled/);
   await page.click('ci-go', { 'data-id': ABE, 'data-name': 'Abe Alder', 'data-school': 'waunakee' });
   assert.deepEqual(taken, [ABE]);
   assert.match(drawer(page), /<strong>Abe Alder<\/strong> In at/);
