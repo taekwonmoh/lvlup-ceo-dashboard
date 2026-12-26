@@ -34,6 +34,7 @@ let family = 1;         // brothers and sisters of the open student
 let away = false;       // the open student was not seen for a while, until today
 let elsewhere = false;  // checked in today, but not for this class
 let search = { wait: 0, fails: false };
+let byHand = false;     // the system does not check this class in by itself
 let cardsWait = -1;     // how long whose card has a problem takes. Below zero this login does not ask
 async function answer(path: string, method: string, body: any, query = new URLSearchParams()): Promise<Reply> {
   if (cardsWait >= 0) {
@@ -49,7 +50,7 @@ async function answer(path: string, method: string, body: any, query = new URLSe
   if (path === '/v1/schedule/sessions') return ok({ sessions: [{ id: KIDS, title: second ? 'Color Belts' : 'Kids Class', time: second ? SOON : NOW, date: TODAY, dur: 45, locationId: 'waunakee', capacity: 20, booked: second ? 18 : 14, waitlisted: 0, checkedIn: Object.keys(came).length, status: 'scheduled', instructor: 'Kim' },
     ...(second ? [{ id: KIDS.replace(/1$/, '2'), title: 'Mini Tigers', time: SOON, date: TODAY, dur: 45, locationId: 'waunakee', capacity: 20, booked: 5, waitlisted: 0, checkedIn: 0, status: 'scheduled', instructor: 'Lee' }] : [])] });
   const list = path.startsWith('/v1/desk/class-list/');
-  if (list || path.endsWith('/roster')) return ok({ ...(list ? { date: TODAY, status: 'scheduled', autoCheckin: true, canSeeLeads: true, instructor: 'Kim' } : {}), canMark, roster: kids.map((kid, i) => ({ id: 'b' + i, memberId: kid.id, firstName: kid.name.split(' ')[0], lastName: kid.name.split(' ')[1], status: 'booked', kind: 'member', checkedInAt: came[kid.id] || null, inThisClass: !elsewhere && !!came[kid.id], attendance: '', bySystem: false, notInBecause: '',
+  if (list || path.endsWith('/roster')) return ok({ ...(list ? { date: TODAY, status: 'scheduled', autoCheckin: !byHand, canSeeLeads: true, instructor: 'Kim' } : {}), canMark, roster: kids.map((kid, i) => ({ id: 'b' + i, memberId: kid.id, firstName: kid.name.split(' ')[0], lastName: kid.name.split(' ')[1], status: 'booked', kind: 'member', checkedInAt: came[kid.id] || null, inThisClass: !elsewhere && !!came[kid.id], attendance: '', bySystem: false, notInBecause: '',
     ...(list ? { age: '9', belt: 'Orange Belt', marks: { medical: i % 5 ? '' : 'Peanuts', firstClass: i % 7 === 2, awayDays: i % 4 === 1 ? 21 : 0 } } : {}), ...(cardsWait >= 0 && query.get('cards') && i % 3 === 0 ? { cardProblem: i3(kid.id) } : {}) })) });
   if (path === '/v1/members') return ok({ members: kids.map(kid => ({ id: kid.id, firstName: kid.name.split(' ')[0], lastName: kid.name.split(' ')[1], locationId: 'waunakee', status: 'active' })) });
   if (path === '/v1/members/search') {
@@ -57,6 +58,7 @@ async function answer(path: string, method: string, body: any, query = new URLSe
     if (search.fails) return { status: 500, body: {} };
     return ok({ members: kids.map((kid, i) => ({ id: kid.id, kind: 'student', name: kid.name, locationId: 'waunakee', status: search.wait && i === 2 ? 'cancelled' : search.wait && i === 3 ? 'hold' : 'active', rank: i % 2 ? 'White' : 'Black Belt Recommended', age: 9, parent: i % 3 ? 'Pat' : 'Alexandria Montgomery-Sample' })) });
   }
+  if (path.startsWith('/v1/checkins/') && method === 'DELETE') { came = {}; return ok({ result: 'undone' }); }
   if (path === '/v1/checkins' && method === 'POST') { await pause(200); taken.push(body.memberId); came[body.memberId] = new Date().toISOString(); return ok({ result: 'recorded', id: 'c' + taken.length, checkedInAt: came[body.memberId] }); }
   if (path === '/v1/messages/conversations') { await pause(chatsWait); return ok({ conversations: Array.from({ length: 4 }, (_, i) => ({ id: 'v' + i, memberId: ANA, name: 'Pat', address: 'pat@example.test', channel: 'email', lastFrom: 'them', preview: 'Hello ' + i, at: new Date().toISOString(), unread: 0 })) }); }
   if (path === '/v1/desk/members/' + ANA) return ok({ memberId: ANA, familyId: 'f1', locationId: 'waunakee', canSeeMoney: true, memberships: [], payments: [], attendance: [], contacts: [], profile: PROFILE,
@@ -349,4 +351,31 @@ test('a tap right after the rows moved is ignored, and the next one gets the chi
   const [, there] = await finger(450);
   await saved(1);
   assert.deepEqual(taken, [there]);
+});
+
+test('a double tap on Undo does not check the same child in again, and the next tap does', { skip }, async () => {
+  byHand = true;
+  try {
+    for (const width of [375, 1440]) {
+      await open('#today', width, 812);
+      await until(`document.querySelector('.home-class-list [data-act="cl-rest"]')`);
+      await run(`document.querySelector('.home-class-list [data-act="cl-rest"]').click(); document.querySelector('.home-class-list [data-act="cl-rest-yes"]').click()`);
+      await until(`document.querySelectorAll('.home-class-list [data-act="cl-undo"]').length === 14`);
+      await pause(500);
+      const row = `document.querySelectorAll('.home-class-list .cl-item')[3]`;
+      const tap = (act: string) => run(`(() => { const at = ${row}.querySelector('[data-act="${act}"]').getBoundingClientRect();
+        document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })); })()`);
+      await run(`${row}.scrollIntoView({ block: 'center' })`);
+      const before = taken.length;
+      await tap('cl-undo');
+      // The second tap comes the moment Check in stands where Undo was.
+      await run(`(async () => { for (let i = 0; i < 400 && !${row}.querySelector('[data-act="ci-go"]'); i += 1) await new Promise(done => setTimeout(done, 5)); })()`);
+      await tap('ci-go');
+      await pause(450);
+      assert.equal(taken.length, before, 'not checked in again at ' + width);
+      await tap('ci-go');
+      await saved(before + 1);
+      assert.equal(taken.length, before + 1);
+    }
+  } finally { byHand = false; }
 });
