@@ -345,6 +345,19 @@ test('the school’s daily limit does not take a new try off the page', async ()
   }
 });
 
+test('the page asks the database each thing once, however many days it looks at', async () => {
+  const today = chicagoToday();
+  await w.startOn('waunakee', addDays(today, -60));
+  const kid = await w.kid({ dueOn: addDays(today, 3) });
+  for (const days of [5, 7, 9]) await w.kid({ family: kid.family, dueOn: addDays(today, days), card: false });
+  const email = (await w.one('select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1', [kid.family])).email;
+  const login = w.login({ role: 'guardian', email, familyIds: [kid.family], canFinance: false, platformRole: 'family' });
+  const real = w.pool.query, asked: string[] = [];
+  (w.pool as any).query = function (sql: string, params: unknown[]) { asked.push(JSON.stringify([sql, params ?? []])); return (real as any).call(w.pool, sql, params); };
+  try { assert.equal((await w.call(login, 'GET', '/v1/me/payment-methods')).body.upcoming.lines.length, 5); } finally { (w.pool as any).query = real; }
+  assert.ok(asked.length <= 100, `${asked.length} questions`);
+});
+
 test('a disputed payment, and one GymDesk may have, are not the family’s card to fix', async () => {
   const kid = await w.kid({ dueOn: '2027-01-04' });
   w.answers.set(kid.profile, ['decline']);
