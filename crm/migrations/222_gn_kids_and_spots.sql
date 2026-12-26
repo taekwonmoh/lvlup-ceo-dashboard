@@ -5,6 +5,29 @@
 -- Additive and idempotent. Safe to re-run. Does not charge, send, or delete rows, and adds none.
 -- Safe to apply before the new Worker.
 
+-- A name to compare: no capitals, accents, marks, or endings like Jr., and "Sample, Pat" is
+-- "pat sample". nameWords in src/gn-words.ts says the same, and a test holds them together.
+create or replace function gn_name(name text) returns text language sql immutable parallel safe set search_path = pg_catalog as $name$
+  select btrim(regexp_replace(regexp_replace(' ' || regexp_replace(
+    translate(replace(replace(replace(replace(replace(replace(replace(regexp_replace(lower(normalize(regexp_replace(btrim(regexp_replace(coalesce(name, ''), '\s+', ' ', 'g')), '^([^,]+),\s*([^,]+)$', '\2 \1'), NFKD)),
+      '[\u0300-\u036f''’‘`.]', '', 'g'), 'æ', 'ae'), 'Æ', 'ae'), 'œ', 'oe'), 'Œ', 'oe'), 'ß', 'ss'), 'þ', 'th'), 'Þ', 'th'), 'øØłŁđĐðÐı', 'oollddddi'),
+    '[\x01-\x2f\x3a-\x60\x7b-\xbf\u2000-\u206f]+', ' ', 'g') || ' ', ' (jr|sr|ii|iii|mr|mrs|ms|dr)(?= )', '', 'g'), ' +', ' ', 'g'))
+$name$;
+
+-- The words of a gn_name, and every row of words next to each other as one: o, brien, and obrien.
+create or replace function gn_runs(folded text) returns text[] language sql immutable parallel safe set search_path = pg_catalog as $runs$
+  select coalesce(array_agg(array_to_string(w[i:j], '')), '{}') from (select string_to_array(folded, ' ') as w) q, generate_subscripts(w, 1) i, generate_series(i, cardinality(w)) j
+$runs$;
+
+-- Two children may be one: the same name, also when only one of them has a middle name.
+create or replace function gn_one_name(a text, b text) returns boolean language sql immutable parallel safe set search_path = public, pg_catalog, pg_temp as $one$
+  select replace(x, ' ', '') <> '' and (replace(x, ' ', '') = replace(y, ' ', '')
+      or (x like '% %' and y like '% %' and (string_to_array(x, ' ') <@ gn_runs(y) or string_to_array(y, ' ') <@ gn_runs(x))))
+    from (select gn_name(a) as x, gn_name(b) as y) q
+$one$;
+
+revoke all on function gn_name(text), gn_runs(text), gn_one_name(text, text) from public;
+
 -- One child, once, so an allergy is written in one place. A camp child is not a student: no
 -- membership, no bill, no automatic message. member_id links the student when there is one.
 create table if not exists gn_kids (
@@ -43,6 +66,7 @@ create table if not exists gn_kids (
   joined_by text,
   joined_at timestamptz,
   not_same uuid[] not null default '{}',
+  may_be uuid[] not null default '{}',
   constraint gn_kids_allergy_answer_chk check (allergies is null or no_allergies_on is null)
 );
 
@@ -58,6 +82,8 @@ comment on column gn_kids.days is 'After School days. Empty means every school d
 comment on column gn_kids.joined_to is
   'This row was the same child as another one. Everything moved there. The row stays, and no list shows it.';
 comment on column gn_kids.not_same is 'Rows with the same name that staff said are another child.';
+comment on column gn_kids.may_be is
+  'Rows under the same GymDesk number whose name is not in the newest list any more. It may be this child under an older name, so the page asks.';
 comment on column gn_kids.staff_changed_at is 'Staff changed this child in the CRM. Loading a newer GymDesk list never overwrites it.';
 
 -- One child on one camp week or night.
@@ -100,5 +126,6 @@ alter table gn_spots enable row level security;
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
     execute 'revoke all on gn_kids, gn_spots from anon, authenticated';
+    execute 'revoke all on function gn_name(text), gn_runs(text), gn_one_name(text, text) from anon, authenticated';
   end if;
 end $$;

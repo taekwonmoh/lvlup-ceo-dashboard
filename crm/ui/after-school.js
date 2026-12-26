@@ -36,7 +36,7 @@
     return (kid.memberId ? '<button type="button" class="gn-name"' + k.foundId(kid) + ' data-act="ak-open" data-id="' + ctx.esc(kid.memberId) + '">' + name + '</button>' : '<strong class="gn-name">' + name + '</strong>') +
       '<span class="gn-quiet">' + (kid.age != null ? 'Age ' + ctx.esc(kid.age) : 'Age: ' + k.NOTHING) + '</span>' +
       (kid.startsLater ? '<span class="gn-tag">Starts ' + k.dayText(kid.startsOn) + '</span>' : '') +
-      (kid.lastDay && Date.parse(kid.lastDay) - Date.parse(ctx.today) < 30 * 86400000 ? '<span class="gn-tag warn">Last day ' + k.dayText(kid.lastDay, { month: 'short', day: 'numeric', year: 'numeric' }) + '</span>' : '');
+      (kid.lastDay && Date.parse(kid.lastDay) - Date.parse(ctx.today) < 30 * 86400000 ? '<span class="gn-tag warn">Last day ' + k.dayText(kid.lastDay, { month: 'short', day: 'numeric', year: 'numeric' }) + '</span>' : '') + k.noteHtml(ctx, kid);
   }
   function editButton(ctx, kid, may) {
     return kit().sameButton(ctx, kid, may, kid.memberId) + kit().button(ctx, 'ak-edit', 'Edit<span class="gn-sr"> ' + ctx.esc(kit().fullName(kid)) + '</span>', { id: 'ak-edit-' + kid.memberId, 'data-id': kid.memberId }, 'textbtn');

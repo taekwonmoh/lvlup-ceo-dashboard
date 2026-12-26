@@ -61,7 +61,7 @@ export function bootDesk(hash: string, first: Answer, width = 0, saved: Record<s
     localStorage: kept,
     matchMedia: (query: string) => ({ matches: width > 0 && fits(query, width), addEventListener() {}, addListener() {} }),
     innerWidth: width || 1280, innerHeight: 900, scrollY: 0, scrollTo() {},
-    addEventListener() {}, removeEventListener() {},
+    addEventListener: (type: string, fn: Handler) => listen('window ' + type, fn), removeEventListener() {},
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     requestAnimationFrame: () => 0,
     document: {
@@ -104,6 +104,8 @@ export function bootDesk(hash: string, first: Answer, width = 0, saved: Record<s
     total: () => calls.length,
     paths: () => calls.slice(),
     answerWith(next: Answer) { answer = next; },
+    /** An event of the document, or of the window as 'window popstate'. */
+    fire(type: string, event: Record<string, unknown> = {}) { let on = true; for (const fn of handlers[type] || []) if (on) fn({ preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { on = false; }, ...event } as any); },
     async settle() { for (let i = 0; i < 400; i += 1) await new Promise((resolve) => setImmediate(resolve)); },
     click(act: string, attrs: Record<string, string> = {}) {
       const el = { getAttribute: (name: string) => (name === 'data-act' ? act : attrs[name] ?? null), closest: (_sel: string): unknown => null, classList: { contains: () => false } };

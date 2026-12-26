@@ -16,7 +16,11 @@ A switch at the logo: LVLUP, Go Ninja, or Both. The Go Ninja side is red and bla
 
 **Who may not pick up.** That name is never shown as somebody who can. A name that is close to it (Bob for Robert, or the same last name) stops the pickup until staff look at a photo ID and say it is another person. The list keeps that an ID was looked at.
 
-**One child, two entries.** When two entries have the same name, each one shows the allergies and the "may NOT pick up" names of the other. "Same child?" puts them together, or keeps them apart for good. Putting together cannot be undone on the page.
+**One child, two entries.** When two entries have the same name, each one shows the allergies and the "may NOT pick up" names of the other. That is also so when the other entry is at a location this login does not have: the page then shows only the allergies and those names, and only a login with both locations can put the two together. "Same child?" puts them together, or says they are two children. "Two children" can be taken back in Edit. Putting together cannot be undone on the page: it keeps both parents, and both can pick up.
+
+**Who can stop somebody at the door.** "May NOT pick up" takes a first and a last name. "Dad" is not taken, because it stops nobody. That goes in "Other note", which is on every list and on the paper.
+
+**Picked up, and back the same day.** Press "Came back". The first visit stays on the line.
 
 **Two iPads.** The lists are read again every 30 seconds while they are on the screen, and before printing. The paper says when the list was read.
 

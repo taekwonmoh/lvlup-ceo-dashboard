@@ -262,3 +262,36 @@ test('the tool writes private files outside the code, first the check and then t
     assert.match(tool('--dates-only', '--check-only').stdout, /Only the dates are made[\s\S]*Dates: 16/);
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
+
+test('GymDesk has a new first name under one number: both entries stay, it is counted, and the page asks', async () => {
+  await save(plan(file(book(JAN18, '01/18/2027', 'A1', 'Avrey Sample'), book(JAN18, '01/18/2027', 'B1', 'Blake Test')), null));
+  const [old] = await rows(`select id from gn_kids where first_name = 'Avrey'`);
+  await pool.query(`update gn_kids set allergies = 'Peanuts', staff_changed_at = now() where id = $1`, [old.id]);
+  const line = 'children with a new first name under an old GymDesk number, the page asks staff';
+  const newer = plan(file(book(JAN18, '01/18/2027', 'A1', 'Avery Sample'), book(JAN18, '01/18/2027', 'B1', 'Blake Test'), book(JAN29, '01/29/2027', 'B1', 'Casey Test')), null);
+  const done = await save(newer);
+  // Casey is a second child under Blake's number. Blake is still in the file, so nobody is asked.
+  assert.deepEqual([done.counts['children added'], done.counts[line], done.counts['places not in this list, to check']], [2, 1, 1]);
+  const roster = async () => (await ask(front, 'GET', `sessions/${await sessionOn('2027-01-18')}`, {}, NOW)).body;
+  const { kids } = await roster();
+  assert.deepEqual(kids.map((row: any) => [row.kid.first, row.kid.twins.map((twin: any) => [twin.first, twin.renamed, twin.allergies])]), [['Avery', [['Avrey', true, ['Peanuts']]]], ['Avrey', [['Avery', true, []]]], ['Blake', []]]);
+  // The same file again asks once, and after "Yes" nothing is left to ask.
+  assert.equal((await save(newer)).counts[line], 0);
+  const joined = await ask(front, 'POST', 'kids/same', { one: { kidId: kids[0].kid.kidId }, other: { kidId: kids[1].kid.kidId }, same: true });
+  assert.equal(joined.status, 200, JSON.stringify(joined.body));
+  const after = (await roster()).kids;
+  assert.deepEqual([after.length, after[0].kid.allergies[0].text, after[0].kid.twins, after[0].note || ''], [2, 'Peanuts', [], '']);
+  const third = await save(newer);
+  assert.deepEqual([third.counts['children added'], third.counts[line], (await rows(`select 1 from gn_kids where joined_to is null`)).length], [0, 0, 3]);
+});
+
+test('a student is linked with an accent or a middle name when the number or the email says so, and asked about when nothing does', async () => {
+  const byEmail = await addStudent({ first: 'Zoë', last: 'Van Dyke', parentEmail: 'z1@example.test' });
+  const byNumber = await addStudent({ first: 'Avery Rose', gymdeskId: 'A1', parentEmail: 'other@example.test' });
+  await addStudent({ first: 'Blake Lee', parentEmail: 'b1@example.test' });
+  const done = await save(plan(file(book(JAN18, '01/18/2027', 'Z1', 'Zoe Vandyke'), book(JAN18, '01/18/2027', 'A1', 'Avery Sample'), book(JAN18, '01/18/2027', 'B1', 'Blake Sample')), null));
+  assert.deepEqual([done.counts['children linked to a student'], done.counts['children with the name of another child or student, the page asks staff']], [2, 1]);
+  assert.deepEqual((await rows(`select first_name, member_id from gn_kids order by first_name`)).map(row => row.member_id), [byNumber.memberId, null, byEmail.memberId]);
+  const roster = (await ask(front, 'GET', `sessions/${await sessionOn('2027-01-18')}`, {}, NOW)).body;
+  assert.deepEqual(roster.kids.find((row: any) => row.kid.first === 'Blake').kid.twins.map((twin: any) => twin.first), ['Blake Lee']);
+});

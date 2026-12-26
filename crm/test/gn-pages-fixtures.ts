@@ -84,6 +84,7 @@ export function ninja(more: Row = {}) {
     if (at[0] === 'visits') {
       if (!at[1]) {
         const one = body.program === 'session' ? S.sessions.flatMap((row: Row) => row.kids).find((row: Row) => row.spotId === body.spotId).kid : S.after.find((row: Row) => row.memberId === body.memberId);
+        if (one.visit?.leftAt && body.again === one.visit.id) one.visit = { id: id(900 + (S.visits += 1)), arrivedAt: TODAY + 'T23:10:00.000Z', arrivedBy: 'Sam Test', leftAt: null, pickedUpBy: null, how: null, releasedBy: null, earlier: [one.visit] };
         one.visit ||= { id: id(900 + (S.visits += 1)), arrivedAt: TODAY + 'T21:10:00.000Z', arrivedBy: 'Sam Test', leftAt: null, pickedUpBy: null, how: null, releasedBy: null };
         return ok({ visit: one.visit, kidId: one.kidId || id(1999) }, 201);
       }
@@ -103,7 +104,11 @@ export function ninja(more: Row = {}) {
     if (path === '/v1/goninja/kids/same') {
       const isOne = (who: Row, row: Row) => (who.kidId ? row.kidId === who.kidId : row.memberId === who.memberId);
       const one = everybody().find((row) => isOne(body.one, row))!;
-      for (const row of everybody()) if (isOne(body.one, row) || isOne(body.other, row)) row.twins = [];
+      for (const row of everybody()) if (isOne(body.one, row) || isOne(body.other, row)) {
+        if (body.same === null) [row.twins, row.apart] = [row.apart || [], []];
+        else if (body.same === false) [row.twins, row.apart] = [[], row.twins || []];
+        else row.twins = [];
+      }
       return ok({ kid: one });
     }
     if (path === '/v1/goninja/find') {

@@ -194,6 +194,7 @@
 
   function use(options) {
     host = options;
+    if (host.steps && root.addEventListener) { root.addEventListener('popstate', onBack); root.addEventListener('hashchange', onHash); }
     var saved = recall();
     if (!saved) return;
     picked.goninja = saved.goninja || 'all';
@@ -444,12 +445,56 @@
   /** The page goes to what was asked for: the list that was opened, or the week somebody came back from.
    *  It runs after the page is back at the height it had. */
   function show() {
+    step();
     var node = showing;
     showing = null;
     if (node && node.scrollIntoView) node.scrollIntoView({ block: node.tagName === 'H2' ? 'start' : 'center' });
   }
   /** After the next draw the cursor goes here. `still`: true leaves the page where it is, 'show' brings the page there. */
   function focusOn(id, still) { focusId = id; focusStill = still || false; focusAt = Date.now(); }
+
+  /* ---- the browser's Back on the Go Ninja side ----
+   * The pages write their own address over the last one. `step` looks after each draw and makes a new
+   * address of it, so Back goes one page back. When something is open on top, Back closes that first,
+   * and a form with something typed asks. `host.steps` is false once the CRM does this for every page. */
+  var last = '';     // the address on the screen
+  var going = false; // the browser went there itself
+  function stepping() { return !!(host && host.steps && side === 'goninja' && root.history && root.history.pushState && root.addEventListener); }
+  function step() {
+    if (!stepping()) { last = ''; return; }
+    var hash = String(root.location.hash || '');
+    var mark = function (how, words) { try { root.history[how]({ gn: 1 }, '', words || '#today'); } catch (err) { /* file preview */ } };
+    if (last && last !== hash && !going) { mark('replaceState', last); mark('pushState', hash); }
+    else if (!root.history.state || !root.history.state.gn) mark('replaceState', hash);
+    last = hash;
+  }
+  /** What is open on top of the page: true when it was told to close. */
+  function closeTop() {
+    var enroll = root.document.getElementById('enroll-desk-root');
+    if (enroll && enroll.children && enroll.children.length) { root.document.dispatchEvent(new root.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; }
+    var open = root.document.querySelectorAll('.drawer [data-act="close"], .sheet-back, .cmd-back');
+    if (!open.length) return false;
+    open[open.length - 1].click();
+    return true;
+  }
+  function onBack(event) {
+    if (!stepping() || !last || !event.state || !event.state.gn) return; // a pressed link has no mark: it is not Back
+    var was = last;
+    if (root.document.querySelector('.drawer, .sheet-back, .cmd-back, #enroll-desk-root > *')) {
+      root.history.pushState({ gn: 1 }, '', was);
+      closeTop();
+      return;
+    }
+    going = true;
+    root.setTimeout(function () { going = false; }, 1000);
+    var list = /^(#(?:camps|nights))\/([\w-]+)$/.exec(was);
+    if (list && root.location.hash === list[1]) focusOn('cd-open-' + list[2], 'show');
+  }
+  /** Back closed something, so the page under it stays: the other parts of the CRM do not hear of it. */
+  function onHash(event) {
+    if (stepping() && event.newURL && event.newURL !== root.location.href) event.stopImmediatePropagation();
+    else if (going) root.setTimeout(function () { going = false; }, 0); // after the page was opened
+  }
 
   /* ---- taps and keys ---- */
   function handle(act, el, ctx) {

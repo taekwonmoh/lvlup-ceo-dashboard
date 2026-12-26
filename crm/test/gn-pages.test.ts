@@ -653,3 +653,199 @@ test('leaving the CRM asks first when something is typed and not saved', async (
   assert.equal((week.desk.context.CrmCampsDesk as any).dirty(), true);
   assert.equal(camps.dirty(), false);
 });
+
+/** A browser that keeps its addresses. `back` does what the button does: popstate, then hashchange. */
+function browser(page: Page) {
+  const at = page.desk.context.location as any;
+  const list = [{ hash: at.hash, state: null as any }];
+  let i = 0;
+  const put = (state: any, hash: string) => { at.hash = hash; at.href = at.origin + '/crm/' + hash; return { hash, state }; };
+  page.desk.context.history = {
+    get state() { return list[i].state; },
+    replaceState: (state: any, _: string, hash: string) => { list[i] = put(state, hash); },
+    pushState: (state: any, _: string, hash: string) => { list.splice(i + 1, 99, put(state, hash)); i += 1; },
+  };
+  const doc = page.desk.context.document as any;
+  const open = () => [...page.html().matchAll(/class="sheet-back" data-act="([\w-]+)"|<div class="drawer"[\s\S]*?data-act="(close)"/g)].map(hit => ({ click: () => page.desk.click(hit[1] || hit[2]) }));
+  doc.querySelectorAll = (css: string) => (css.includes('.sheet-back') ? open() : []);
+  doc.querySelector = (css: string) => (css.includes('.sheet-back') ? open()[0] || null : null);
+  return {
+    list, left: () => i < 0,
+    async back() {
+      i -= 1;
+      assert.ok(i >= 0, 'Back left the CRM');
+      Object.assign(at, { hash: list[i].hash, href: at.origin + '/crm/' + list[i].hash });
+      const went = at.href;
+      page.desk.fire('window popstate', { state: list[i].state });
+      page.desk.fire('window hashchange', { newURL: went });
+      await page.desk.settle();
+    },
+  };
+}
+
+test('Back goes one page back on the Go Ninja side, closes what is open first, and asks when something is typed', async () => {
+  const page = await boot('#today');
+  const web = browser(page);
+  await page.press('cmd-close');
+  await page.press('gh-go', { 'data-hash': '#afterschool' });
+  await page.press('tab', { 'data-tab': 'camps' });
+  await page.press('cd-open', { 'data-id': WEEK, 'data-kind': 'summer_week' });
+  assert.deepEqual(web.list.map(one => one.hash), ['#today', '#afterschool', '#camps', '#camps/' + WEEK]);
+  // A form with something typed asks, and the page under it stays.
+  const spot = page.S.sessions[4].kids[0].spotId;
+  await page.press('cd-facts', { 'data-id': spot });
+  page.desk.typeInto('gk-f-grade', '5th');
+  await web.back();
+  page.has('What you typed is not saved.');
+  assert.match(page.html(), /id="cd-title"/);
+  await page.press('gk-leave', {});
+  await page.press('gk-close');
+  await page.press('gk-leave', { 'data-yes': '1' });
+  // A form with nothing typed closes.
+  await page.press('cd-facts', { 'data-id': spot });
+  await web.back();
+  assert.equal(page.html().includes('gn-sheet'), false);
+  assert.match(page.html(), /id="cd-title"/);
+  await web.back();
+  assert.equal((page.desk.context.location as any).hash, '#camps');
+  assert.equal(page.html().includes('All camps'), false);
+  await web.back();
+  page.has('Waunakee · 6 kids');
+  // The page of a child is closed by Back too, and the list is under it.
+  await page.press('ak-open', { 'data-id': MILO });
+  assert.match(page.html(), /class="drawer"/);
+  await web.back();
+  assert.equal(page.html().includes('class="drawer"'), false);
+  page.has('Waunakee · 6 kids');
+  await web.back();
+  page.has('See all');
+  // The other side keeps the addresses it had.
+  const both = await boot('#today', {}, 'goninjaW');
+  await both.press('sd-set', { 'data-side': 'both' });
+  const web2 = browser(both);
+  await both.press('tab', { 'data-tab': 'events' });
+  assert.equal(web2.list.length, 1);
+});
+
+test('an iPad that stays open overnight moves to the new day by itself, and a typed form stays', async () => {
+  const page = await boot('#today');
+  page.S.sessions[0].base.days[0].on = '2020-01-01';
+  await page.press('gh-go', { 'data-hash': '#afterschool' });
+  await page.press('ak-edit', { 'data-id': MILO });
+  page.desk.typeInto('gk-f-grade', '5th');
+  const asked = () => page.S.calls.filter((row: any) => /after-school|desk\/today|goninja\/sessions/.test(row.path)).map((row: any) => row.path + '?' + row.query);
+  const before = asked().length;
+  page.desk.fire('visibilitychange');
+  await page.desk.settle();
+  assert.equal(asked().length, before, 'the same day asks nothing again');
+  vm.runInContext('Date = class extends Date { constructor(...at) { if (at.length) super(...at); else super(Date.now()); } }; wait(864e5)', page.desk.context as any);
+  page.desk.fire('visibilitychange');
+  await page.desk.settle();
+  const tomorrow = new Date(Date.now() + 864e5).toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  assert.ok(asked().slice(before).some((path: string) => path.startsWith('/v1/desk/today?asOf=' + tomorrow)), asked().slice(before).join(' '));
+  assert.ok(asked().slice(before).some((path: string) => path.startsWith('/v1/goninja/after-school')));
+  assert.equal((page.desk.context.CrmGnKid as any).dirty(), true);
+  // A login without the two sides is today's CRM: nothing moves.
+  const old = await boot('#today', { sides: null });
+  vm.runInContext('Date = class extends Date { constructor(...at) { if (at.length) super(...at); else super(Date.now()); } }; wait(864e5)', old.desk.context as any);
+  const n = old.S.calls.length;
+  old.desk.fire('visibilitychange');
+  await old.desk.settle();
+  assert.equal(old.S.calls.length, n);
+});
+
+test('two people change one sign-up: only what was typed is sent, the rest shows what is there now', async () => {
+  const page = await boot('#camps/' + WEEK);
+  const row = page.S.sessions[4].kids[0];
+  const path = 'PATCH /v1/goninja/spots/' + row.spotId;
+  await page.press('cd-spot', { 'data-id': row.spotId });
+  page.desk.typeInto('cd-f-arrives', 'Bus 9');
+  page.S.replies[path] = no(409, 'changed', 'Somebody else changed this sign-up. Look again. Nothing was saved.', { row: { ...row, version: 'v2', note: 'Leaves at noon', arrives: 'Walks', paid: { how: 'gymdesk', cents: 9900, note: 'Check 12' } } });
+  await page.press('cd-spot-save');
+  assert.deepEqual(page.sent().at(-1).body, { version: 'v1', arrives: 'Bus 9' });
+  page.has('Now on file');
+  page.has('Getting here: Walks');
+  page.has('Note: Leaves at noon');
+  page.has('Paid: Paid in GymDesk, $99.00, Check 12');
+  assert.match(page.html(), /id="cd-f-note"[^>]*value="Leaves at noon"/);
+  assert.match(page.html(), /id="cd-f-arrives"[^>]*value="Bus 9"/);
+  assert.match(page.html(), /id="cd-f-paid"[^>]*value="99\.00"/);
+  delete page.S.replies[path];
+  await page.press('cd-spot-save');
+  assert.deepEqual(page.sent().at(-1).body, { version: 'v2', arrives: 'Bus 9' });
+});
+
+test('"No, two children" says what it hides and asks once more, and Edit has the way back', async () => {
+  const page = await boot('#afterschool');
+  page.S.after[1].twins = [twinOf({ canJoin: true })];
+  page.wait(61000);
+  await page.press('cmd-close');
+  await page.press('gk-same', { 'data-kid': id(1002) });
+  await page.press('gk-same-no');
+  assert.equal(page.sent().length, 0);
+  page.has('Only the other one has: Bee stings. May NOT pick up: Casey Blocked.');
+  await page.press('gk-sure-back');
+  page.has('Yes, one child');
+  await page.press('gk-same-no');
+  await page.press('gk-same-no');
+  assert.equal(page.sent().at(-1).body.same, false);
+  assert.equal(page.text().includes('Another Ivy'), false);
+  await page.press('ak-edit', { 'data-id': id(2002) });
+  page.has('Said to be another child');
+  page.has('Bee stings. May NOT pick up: Casey Blocked');
+  await page.press('gk-apart', { 'data-at': '0' });
+  assert.deepEqual(page.sent().at(-1).body, { one: { kidId: id(1002) }, other: { kidId: id(1900) }, same: null });
+  await page.press('gk-close');
+  page.has('Another Ivy Fern on file has: Bee stings.');
+  // The other entry is at a location this login cannot open: it warns, and only an owner puts them together.
+  page.S.after[1].twins = [twinOf({ canJoin: false, parentName: '' })];
+  page.wait(61000);
+  await page.press('cmd-close');
+  await page.press('gk-same', { 'data-kid': id(1002) });
+  page.has('The other entry is at a location you cannot open. If it is one child, ask an owner to put them together.');
+  assert.equal(page.html().includes('gk-same-yes'), false);
+  await page.press('gk-close');
+  // GymDesk has a new first name for this child.
+  page.S.after[1].twins = [twinOf({ canJoin: true, renamed: true, first: 'Ivey' })];
+  page.wait(61000);
+  await page.press('cmd-close');
+  page.has('Ivey Fern, maybe the same child, has: Bee stings.');
+  await page.press('gk-same', { 'data-kid': id(1002) });
+  page.has('GymDesk has a new first name under the number of Ivy Fern and Ivey Fern.');
+});
+
+test('a child who was picked up can be checked in again, and the first visit stays in sight', async () => {
+  const page = await boot('#afterschool');
+  const key = 'after_school-' + id(2004);
+  assert.match(page.html(), new RegExp(`id="gk-back-${key}"[^>]*>Came back`));
+  await page.press('gk-back', { 'data-key': key });
+  assert.deepEqual(page.sent().at(-1).body, { program: 'after_school', memberId: id(2004), again: id(302) });
+  page.has('Here since');
+  page.has('Before that: here');
+  page.has('by Robin Hale');
+});
+
+test('"Other note" is on every list of the child, in the pickup sheet and on paper', async () => {
+  const note = 'Blue inhaler in the bag';
+  const after = await boot('#afterschool');
+  after.S.after[2].note = note;
+  after.wait(61000);
+  await after.press('cmd-close');
+  after.has('Note: ' + note);
+  await after.press('gk-pick', { 'data-key': 'after_school-' + id(2003) });
+  assert.match(after.text(after.html().split('id="gk-title"')[1]), new RegExp(note));
+  const home = await boot('#today');
+  home.S.after[2].note = note;
+  home.wait(61000);
+  await home.press('cmd-close');
+  home.has('Note: ' + note);
+  for (const [hash, at] of [['#camps/' + WEEK, 4], ['#nights/' + NIGHT, 0]] as const) {
+    const page = await boot(hash);
+    Object.assign(page.S.sessions[at].kids[0], { note: 'Pays at the door' }).kid.note = note;
+    page.wait(61000);
+    await page.press('cmd-close');
+    const [screen, paper] = page.html().split('class="gn-print"');
+    assert.match(page.text(screen), new RegExp('Note: ' + note), hash);
+    assert.match(page.text(paper), new RegExp('Note: ' + note + ' Note: Pays at the door'), hash);
+  }
+});

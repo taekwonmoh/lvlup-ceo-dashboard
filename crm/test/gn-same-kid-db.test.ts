@@ -155,3 +155,121 @@ test('the name and the times of a date can be changed, and two people at once do
   await pool.query(`update gn_sessions set status = 'canceled' where id = $1`, [id]);
   assert.deepEqual(code(await send({ name: 'Again' })), [409, 'canceled']);
 });
+
+const allergic = { ...avery, allergies: 'Peanuts', may_not: JSON.stringify([{ name: 'Pat Example', note: 'Court paper' }]) };
+const texts = (kid: any) => kid.twins.map((twin: any) => [twin.allergies, twin.mayNot.map((who: any) => who.name), twin.canJoin, twin.parentName]);
+
+test('an entry at a location this login does not have still warns, and stops the person at the door', async () => {
+  // The other Avery is only at Verona. The third one is a student at LVLUP.
+  await putKid(await addDate({ locationId: 'goninjaV', on: [day(3)] }), { ...allergic, location_id: 'goninjaV', parent_name: 'Kim Verona' });
+  const { memberId } = await addStudent({ first: 'Avery' });
+  const lvlupAvery = await addStudent({ first: 'Avery', locationId: 'waunakee', plan: null, medical: 'Bee stings' });
+  await addStudent({ first: 'Avery', locationId: 'waunakee', plan: null });
+  const visit = (await ask(front, 'POST', 'visits', { program: 'after_school', memberId })).body.visit.id;
+  const [kid] = await school();
+  // Nothing else of the other entry is told: no parent. A third student with nothing to warn about is left out.
+  assert.deepEqual(texts(kid).sort(), [[['Bee stings'], [], false, ''], [['Peanuts'], ['Pat Example'], false, '']]);
+  assert.deepEqual(code(await ask(front, 'POST', `visits/${visit}/left`, { name: 'Pat Example', parentSaidYes: true })), [409, 'may_not_pick_up']);
+  // Only a login with both locations puts them together. This one can say it is another child.
+  const other = { kidId: kid.twins.find((twin: any) => twin.kidId).kidId };
+  assert.deepEqual(code(await ask(front, 'POST', 'kids/same', { one: { memberId }, other, same: true })), [404, 'not_found']);
+  const stranger = await putKid(null, { first_name: 'Casey', location_id: 'goninjaV' });
+  assert.deepEqual(code(await ask(front, 'POST', 'kids/same', { one: { memberId }, other: { kidId: stranger.kidId }, same: false })), [404, 'not_found']);
+  assert.deepEqual((await school(both))[0].twins.map((twin: any) => twin.canJoin).sort(), [false, true]);
+  assert.equal((await ask(front, 'POST', 'kids/same', { one: { memberId }, other: { memberId: lvlupAvery.memberId }, same: false })).status, 200);
+  assert.deepEqual(texts((await school())[0]), [[['Peanuts'], ['Pat Example'], false, '']]);
+  const joined = await ask(both, 'POST', 'kids/same', { one: { memberId }, other, same: true });
+  assert.deepEqual([joined.status, joined.body.kid?.allergies[0].text], [200, 'Peanuts'], JSON.stringify(joined.body));
+});
+
+test('an After School child whose entry was made at Verona is changed by the Waunakee desk', async () => {
+  const { memberId } = await addStudent({ first: 'Avery', plan: null, locationId: 'waunakee' });
+  const { membershipId } = await addStudent({ first: 'Blake' });
+  await pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membershipId, memberId]);
+  const { kidId } = await putKid(null, { ...avery, location_id: 'goninjaV', member_id: memberId, parent_name: null, parent_phone: null });
+  const kid = (await school()).find((row: any) => row.first === 'Avery');
+  const byKid = await ask(front, 'POST', 'kids', { kidId, version: kid.version, allergies: 'Milk' });
+  assert.equal(byKid.status, 200, JSON.stringify(byKid.body));
+  const byStudent = await ask(front, 'POST', 'kids', { memberId, version: byKid.body.kid.version, grade: '2nd' });
+  assert.equal(byStudent.status, 200, JSON.stringify(byStudent.body));
+  assert.equal((await ask(front, 'POST', 'visits', { program: 'after_school', memberId })).status, 201);
+  // The membership ended today, and the child is still here.
+  await pool.query(`update memberships set ends_on = $2 where id = $1`, [membershipId, day(-1)]);
+  assert.equal((await ask(front, 'POST', 'kids', { kidId, version: byStudent.body.kid.version, grade: '3rd' })).status, 200);
+  const stranger = await putKid(null, { location_id: 'goninjaV' });
+  assert.deepEqual(code(await ask(front, 'POST', 'kids', { kidId: stranger.kidId, version: null, grade: '2nd' })), [404, 'not_found']);
+});
+
+test('a middle name, an accent, and a space are asked about, on the list and when a child is added', async () => {
+  const camp = await addDate({ on: [day(3)] });
+  for (const [typed, student] of [[['Avery Rose', 'Sample'], ['Avery', 'Sample']], [['Zoë', 'Van Dyke'], ['Zoe', 'Vandyke']], [['Kai', 'Sørensen'], ['Kai', 'Sorensen']]]) {
+    const { kidId } = await putKid(camp, { first_name: typed[0], last_name: typed[1], allergies: 'Peanuts' });
+    const { memberId } = await addStudent({ first: student[0], last: student[1] });
+    assert.deepEqual((await school()).find((row: any) => row.memberId === memberId).twins.map((twin: any) => twin.kidId), [kidId], typed.join(' '));
+    assert.deepEqual(code(await ask(front, 'POST', `sessions/${camp}/kids`, { key: newKey(), memberId })), [409, 'same_on_list']);
+    assert.equal((await ask(front, 'POST', 'kids/same', { one: { memberId }, other: { kidId }, same: true })).status, 200);
+  }
+});
+
+test('"No, two children" can be taken back, and an allergy on the other one is not put away in passing', async () => {
+  const { camp, kidId, memberId } = await twoLines();
+  const answer = (same: boolean | null, who = front) => ask(who, 'POST', 'kids/same', { one: { memberId }, other: { kidId }, same });
+  const no = await answer(false);
+  assert.deepEqual([no.body.kid.twins, no.body.kid.apart.map((twin: any) => twin.allergies)], [[], [['Peanuts']]]);
+  assert.deepEqual(code(await answer(null, coach)), [403, 'forbidden']);
+  const back = await answer(null);
+  assert.deepEqual([back.status, back.body.kid?.apart, back.body.kid?.twins.length], [200, [], 1], JSON.stringify(back.body));
+  assert.equal((await roster(camp)).kids[0].kid.twins.length, 1);
+  assert.deepEqual((await history('gn_kid')).map(line => line.action).filter(action => action !== 'gn_kid_changed'), ['gn_kids_not_same', 'gn_kids_ask_again']);
+  // Said from the other side, about a student without an entry of ours, and taken back from this side.
+  const { memberId: blake } = await addStudent({ first: 'Blake' });
+  const typed = await putKid(camp, { first_name: 'Blake', allergies: 'Milk' });
+  await ask(front, 'POST', 'kids/same', { one: { kidId: typed.kidId }, other: { memberId: blake }, same: false });
+  const row = async () => (await school()).find((one: any) => one.memberId === blake);
+  assert.deepEqual([(await row()).twins.length, (await row()).apart.length], [0, 1]);
+  assert.equal((await ask(front, 'POST', 'kids/same', { one: { memberId: blake }, other: { kidId: typed.kidId }, same: null })).status, 200);
+  assert.deepEqual([(await row()).twins.length, (await row()).apart.length], [1, 0]);
+  // "Two children" while adding: the list still asks, because the other one has an allergy.
+  const added = await ask(front, 'POST', `sessions/${camp}/kids`, { key: newKey(), memberId: blake, sameChildOk: true });
+  assert.deepEqual([added.status, added.body.row?.kid.twins.length], [201, 1], JSON.stringify(added.body));
+});
+
+test('put together keeps both parents apart: an email stays with its own parent, and both can pick up', async () => {
+  const camp = await addDate({ on: [TODAY] });
+  const kim = await putKid(camp, { ...avery, parent_name: 'Kim Test', parent_phone: '(555) 010-0110', parent_email: null });
+  const lee = await putKid(null, { ...avery, parent_name: 'Lee Test', parent_phone: '(555) 010-0120', parent_email: 'lee@example.test', birth_date: '2019-05-02', age: null, grade: '2nd' });
+  const visit = (await ask(front, 'POST', 'visits', { program: 'session', spotId: kim.spotId })).body.visit.id;
+  const joined = await ask(front, 'POST', 'kids/same', { one: { kidId: kim.kidId }, other: { kidId: lee.kidId }, same: true });
+  assert.equal(joined.status, 200, JSON.stringify(joined.body));
+  const { kid } = joined.body;
+  assert.deepEqual([kid.parents[0].name, kid.parents[0].phone, kid.parents[0].email || '', kid.grade], ['Kim Test', '(555) 010-0110', '', '2nd']);
+  assert.deepEqual(kid.pickup.map((who: any) => [who.name, who.phone, who.relation]), [['Lee Test', '(555) 010-0120', 'Parent']]);
+  assert.match(kid.note, /Another parent: Lee Test \(555\) 010-0120 lee@example\.test/);
+  assert.equal((await ask(front, 'POST', `visits/${visit}/left`, { name: 'Lee Test' })).body.visit?.how, 'pickup');
+
+  // The other way round: the parent of the entry that goes is not on the student's page.
+  await clearGn();
+  const other = await addDate({ on: [TODAY] });
+  const typed = await putKid(other, { ...avery, parent_name: 'Kim Test', parent_phone: '(555) 010-0110' });
+  const { memberId } = await addStudent({ first: 'Avery' });
+  const here = (await ask(front, 'POST', 'visits', { program: 'session', spotId: typed.spotId })).body.visit.id;
+  assert.equal((await ask(front, 'POST', 'kids/same', { one: { memberId }, other: { kidId: typed.kidId }, same: true })).status, 200);
+  assert.equal((await ask(front, 'POST', `visits/${here}/left`, { name: 'Kim Test' })).body.visit?.how, 'pickup');
+
+  // One parent, written once with a phone and once with an email: one parent with both, and no note.
+  await clearGn();
+  const a = await putKid(null, { ...avery, parent_name: 'Kim O Test', parent_phone: '(555) 010-0110' }), b = await putKid(null, { ...avery, parent_name: 'Kim O’Test', parent_phone: '555-010-0110', parent_email: 'kim@example.test' });
+  const one = (await ask(front, 'POST', 'kids/same', { one: { kidId: a.kidId }, other: { kidId: b.kidId }, same: true })).body.kid;
+  assert.deepEqual([one.parents.length, one.parents[0].email, one.pickup, one.note || ''], [1, 'kim@example.test', [], '']);
+});
+
+test('checked in again after the pickup under the other entry: both lines stay, and the child is here', async () => {
+  const camp = await addDate({ on: [TODAY] });
+  const [a, b] = [await putKid(camp, avery), await putKid(camp, avery)];
+  const first = (await ask(front, 'POST', 'visits', { program: 'session', spotId: a.spotId })).body.visit.id;
+  await ask(front, 'POST', `visits/${first}/left`, { name: 'Jordan Sample' });
+  await ask(front, 'POST', 'visits', { program: 'session', spotId: b.spotId });
+  assert.equal((await ask(front, 'POST', 'kids/same', { one: { kidId: a.kidId }, other: { kidId: b.kidId }, same: true })).status, 200);
+  const list = await roster(camp), { visit } = list.kids[0].kid;
+  assert.deepEqual([visit.leftAt, visit.earlier.length, visit.earlier[0].pickedUpBy, list.session.here], [null, 1, 'Jordan Sample', { in: 1, pickedUp: 0 }]);
+});

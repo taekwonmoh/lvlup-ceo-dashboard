@@ -101,8 +101,9 @@ export async function sessionViews(db: Db, actor: Actor, sessions: Session[], to
   const spots = ids.length ? (await db.query(`select session_id::text as session_id, kid_id::text as kid_id from gn_spots where status = 'on' and session_id = any($1::uuid[])`, [ids])).rows : [];
   const { byKid } = await loadKids(db, actor, today, { kidIds: [...new Set(spots.map(spot => String(spot.kid_id)))] });
   const visits = ids.length ? (await db.query(
-    `select session_id::text as session_id, count(*) filter (where left_at is null)::int as "in", count(left_at)::int as "pickedUp"
-       from gn_visits where session_id = any($1::uuid[]) and on_day = $2 and undone_at is null group by 1`, [ids, today])).rows : [];
+    // Children, not lines: one who was picked up and came back is here.
+    `select session_id::text as session_id, count(*) filter (where is_in)::int as "in", count(*) filter (where not is_in)::int as "pickedUp"
+       from (select session_id, kid_id, bool_or(left_at is null) as is_in from gn_visits where session_id = any($1::uuid[]) and on_day = $2 and undone_at is null group by 1, 2) q group by 1`, [ids, today])).rows : [];
   const book = await loadPrices(db);
   return sessions.map(session => {
     const price = priceOf(book, session, today, { inAfterSchool: false });

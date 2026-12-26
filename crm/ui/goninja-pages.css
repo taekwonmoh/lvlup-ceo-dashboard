@@ -55,6 +55,7 @@ button.gn-name:hover { text-decoration-color: #111; }
 .gn-wrong.box.stop { border: 2px solid #b00000; font-size: 17px; }
 .gn-fact { display: block; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .gn-fact > span:first-child { color: #5f5f66; }
+.gn-note { display: block; margin-top: 2px; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
 .gn-table .gn-quiet { display: block; }
 .gn-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 2px 0; }
 p.gn-line { margin: 8px 0 12px; }
