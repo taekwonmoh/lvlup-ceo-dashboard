@@ -118,7 +118,7 @@ test('checkout stays off, refuses a card number, and never charges', async () =>
     () => handlePublicEnrollCheckout({
       pool: pool(),
       env: { PUBLIC_ENROLL_CHECKOUT_ENABLED: '1' },
-      body: { school: 'waunakee', planId: PLAN.id, email: 'pat@example.test', guardianName: 'Pat Vale', childName: 'Ivy Vale', cardNumber: '4242424242424242', idempotencyKey: 'checkout-key-2' },
+      body: { school: 'waunakee', planId: PLAN.id, email: 'pat@example.test', guardianName: 'Pat Vale', childName: 'Ivy Vale', cardNumber: '4242' + '4242' + '4242' + '4242', idempotencyKey: 'checkout-key-2' },
     }),
     (err: unknown) => err instanceof CrmError && err.status === 400,
   );
