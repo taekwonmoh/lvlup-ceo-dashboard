@@ -319,7 +319,9 @@
       if (row.id === 'clock') return head + ctx.clock(where === 'more' ? 'big' : 'railbtn').replace(/Clock in or out/, where === 'ipad' && !ctx.wide ? row.short : row.title);
       var on = row.id === page;
       if (where === 'more') return head + '<button type="button" class="big' + (on ? ' primary' : '') + '"' + attrs(row) + (on ? ' aria-current="page"' : '') + '>' + row.title + badge(ctx, row) + '</button>';
-      return head + '<button type="button" class="railbtn' + (on ? ' on' : '') + '"' + attrs(row) + (on ? ' aria-current="page"' : '') + '><span class="nav-ico">' + ctx.icon(row.icon) + badge(ctx, row) + '</span><span>' + (where === 'ipad' && !ctx.wide ? row.short || row.title : row.title) + '</span></button>';
+      var mark = badge(ctx, row);
+      var onIcon = where === 'ipad' && !ctx.wide;
+      return head + '<button type="button" class="railbtn' + (on ? ' on' : '') + '"' + attrs(row) + (on ? ' aria-current="page"' : '') + '><span class="nav-ico">' + ctx.icon(row.icon) + (onIcon ? mark : '') + '</span><span>' + (where === 'ipad' && !ctx.wide ? row.short || row.title : row.title) + '</span>' + (onIcon ? '' : mark) + '</button>';
     }).join('');
   }
   /** The More sheet of the Go Ninja side: the switch first, then every page that is not in the bar. */

@@ -731,8 +731,10 @@
     var html = primary.map(function (item) {
       if (item[0] === 'leads') {
         var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
+        var leadsBadge = countBadge(pipelineCounts().leads);
+        var leadsOnIcon = !railIsExpanded();
         return '<button type="button" class="railbtn' + (leadsOn ? ' on' : '') + '" data-act="member-stage" data-stage="leads"' + (leadsOn ? ' aria-current="page"' : '') + '>' +
-          '<span class="nav-ico">' + uiLib.icon(item[2]) + countBadge(pipelineCounts().leads) + '</span><span>Leads</span></button>';
+          '<span class="nav-ico">' + uiLib.icon(item[2]) + (leadsOnIcon ? leadsBadge : '') + '</span><span>Leads</span>' + (leadsOnIcon ? '' : leadsBadge) + '</button>';
       }
       var tab = myTabs().filter(function (row) { return row[0] === item[0]; })[0];
       return (tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short') : '') + (item[0] === 'events' ? partyMenu('railbtn') : '');
@@ -813,8 +815,11 @@
     }
     if (tab[0] === 'people') askPipelineCount();
     var badge = tab[0] === 'people' ? countBadge(pipelineCounts().leads) : (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '');
+    // A wide side-menu row keeps the icon clear and puts the count on the right, the way Leads already does.
+    // The phone bar and the narrow iPad strip keep the count on the icon.
+    var onIcon = kind === 'short';
     return '<button type="button" class="' + (kind === 'short' ? 'navbtn' : 'railbtn') + (on ? ' on' : '') + '" data-act="tab" data-tab="' + tab[0] + '"' + (on ? ' aria-current="page"' : '') + '>' +
-      '<span class="nav-ico">' + uiLib.icon(tab[2]) + badge + '</span><span>' + esc(label) + '</span></button>';
+      '<span class="nav-ico">' + uiLib.icon(tab[2]) + (onIcon ? badge : '') + '</span><span>' + esc(label) + '</span>' + (onIcon ? '' : badge) + '</button>';
   }
 
   function render() { if (window.CrmSteady) window.CrmSteady.around(renderNow); else renderNow(); }

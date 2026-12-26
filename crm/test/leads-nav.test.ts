@@ -23,13 +23,16 @@ test('Members exposes Leads in the rail, the More menu, and a three-way switch',
   assert.match(js, /Members pipeline/);
 });
 
-test('nav count badges sit on the icon, not the full-width tab cell', () => {
-  assert.match(js, /<span class="nav-ico">' \+ uiLib\.icon\(tab\[2\]\) \+ badge/);
+test('nav count badges sit on the icon in the phone bar, and on the right of a wide side-menu row', () => {
+  assert.match(js, /<span class="nav-ico">' \+ uiLib\.icon\(tab\[2\]\) \+ \(onIcon \? badge : ''\)/);
+  assert.match(js, /onIcon \? '' : badge/);
   assert.match(css, /\.nav-ico[^{]*\{[^}]*position:\s*relative/s);
   assert.match(css, /\.nav-ico \.nav-badge \{[^}]*position:\s*absolute/s);
   assert.match(css, /\.railbtn \.nav-ico \{[^}]*margin-right:\s*10px/s);
+  assert.match(css, /\.rail \.railbtn > \.nav-badge \{[^}]*margin-left:\s*auto/s);
+  assert.match(css, /\.rail \.railbtn:not\(\.rail-sub\) > \.nav-badge \{ margin-right: 8px; \}/);
   assert.doesNotMatch(css, /\.navbtn \.nav-badge \{[^}]*right:\s*6px/);
-  assert.match(js, /data-stage="leads"[\s\S]*?<span class="nav-ico">' \+ uiLib\.icon\(item\[2\]\) \+ countBadge/);
+  assert.match(js, /data-stage="leads"[\s\S]*?<span class="nav-ico">' \+ uiLib\.icon\(item\[2\]\) \+ \(leadsOnIcon \? leadsBadge : ''\)/);
 });
 
 test('#leads opens the pipeline on the leads bucket', () => {
