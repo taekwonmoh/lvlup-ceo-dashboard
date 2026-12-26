@@ -165,6 +165,41 @@ test('a yearly fee beside a monthly tuition is two prices, and a second monthly 
   assert.deepEqual(await nextOf(1, 2, 3), [plus(2), plus(2), plus(2)], 'the fee is due first, and the student’s page says that too');
 });
 
+test('a bill at a second school is only for a login that has it too, and is never added to the price', async () => {
+  const VERONA = uuid(906);
+  await pool.query(`insert into plans (id, location_id, name, program, amount_cents, interval) values ($1, 'verona', 'Verona team', 'taekwondo', 12000, 'monthly') on conflict do nothing`, [VERONA]);
+  const second = async (n: number, cadence: string) => {
+    const ms = uuid(7000 + n);
+    await pool.query(`insert into memberships (id, family_id, location_id, plan_id, status, started_on, anchor_on, biller) values ($1, $2, 'verona', $3, 'active', '2026-01-05', '2026-01-05', 'lvlup')`, [ms, FAMILY, VERONA]);
+    await pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [ms, uuid(n)]);
+    await pool.query(
+      `insert into imported_billing_schedules (location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence, schedule_status, crm_next_bill_on, source) values ('verona', $1, $2, 'Verona team', 12000, $3, 'active', $4, 'gymdesk')`, [String(n), ms, cadence, plus(2)]);
+  };
+  await child(1); await joins(1, { cents: 34400 }); await second(1, 'monthly');
+  await child(2); await joins(2, { cents: 34400 }); await second(2, 'every_4_weeks');
+  await child(3); await second(3, 'monthly');
+  await child(4); await joins(4, { cents: 9900 }); await second(4, 'monthly'); // the other school costs more
+  const said = (body: any, n: number) => { const row = of(body, n); return [row.priceCents, row.cadence, row.priceSchool || '', row.alsoPays]; };
+  const one = (await list('school=waunakee')).body;
+  assert.deepEqual([1, 2, 3, 4].map(n => said(one, n)), [[34400, 'monthly', '', []], [34400, 'monthly', '', []], [null, '', '', []], [9900, 'monthly', '', []]]);
+  assert.doesNotMatch(JSON.stringify(one.members), /12000|46400|verona"/);
+  assert.equal(of(one, 1).plan, 'Standard', 'the membership is the one the price is for');
+  const other = [{ cents: 12000, cadence: 'monthly', school: 'verona' }];
+  for (const who of [token({ locationIds: ['waunakee', 'verona'] }), OWNER]) {
+    for (const query of ['school=waunakee', 'school=all']) {
+      const { body } = await list(query, who);
+      assert.deepEqual(said(body, 1), [34400, 'monthly', '', other]);
+      assert.deepEqual(said(body, 2), [34400, 'monthly', '', [{ cents: 12000, cadence: 'every_4_weeks', school: 'verona' }]]);
+      assert.deepEqual(said(body, 3), [12000, 'monthly', 'verona', []]);
+      assert.deepEqual(said(body, 4), [9900, 'monthly', '', other]);
+    }
+  }
+  assert.deepEqual((await list('school=verona', token({ locationIds: ['verona'] }))).body.members, [], 'the student is at Waunakee');
+  // The next payment keeps to the same schools.
+  await pool.query(`update merchant_accounts set billing_start_on = $1 where location_id in ('waunakee', 'verona')`, [plus(-60)]);
+  assert.deepEqual(await nextOf(1, 3), [plus(9), '']);
+});
+
 test('who is on hold, leaving, new, away, or has a birthday this month', async () => {
   await child(1); const held = await joins(1);
   const placed = (await pool.query(`insert into family_holds (family_id, location_id, member_id, start_on, end_on, placed_by_email) values ($1, 'waunakee', $2, $3, $4, 'parent@example.test') returning id`, [FAMILY, uuid(1), plus(-3), plus(20)])).rows[0].id;

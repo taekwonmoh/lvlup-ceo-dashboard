@@ -98,6 +98,16 @@ test('money is there only when the server sends it, and a student who trains for
   assert.match(page.html(), /ml-c-price num">\$169\.00<span class="meta">4 weeks</);
 });
 
+test('a bill at a second school names the school, on the page and in the file', async () => {
+  const rows = [who(1, 'Ana', { priceCents: 34400, cadence: 'monthly', alsoPays: [{ cents: 12000, cadence: 'every_4_weeks', school: 'verona' }] }), who(2, 'Ben', { priceCents: 12000, cadence: 'monthly', priceSchool: 'verona', alsoPays: [] })];
+  const { page } = await members({}, (call, query) => call.path === '/v1/desk/members-list' && !query.get('cards') ? ok({ today: TODAY, seesMoney: true, members: rows, canceled: 0 }) : undefined);
+  assert.match(page.html(), /ml-c-price num">\$344\.00<span class="meta">\+ \$120\.00 \/ 4 weeks<\/span><span class="meta ml-at">at Verona</);
+  assert.match(page.html(), /ml-c-price num">\$120\.00<span class="meta ml-at">at Verona</);
+  const file: string = (page.context as any).CrmMembersList.csv(rows);
+  assert.match(file, /,344\.00,month,\$120\.00 \/ 4 weeks at Verona,/);
+  assert.match(file, /,120\.00,month at Verona,,/);
+});
+
 test('until the cards and the next payments are here the page says so, and a failed answer is not a list with nobody in it', async () => {
   const broken = (call: Sent, query: URLSearchParams) => call.path === '/v1/desk/members-list' && query.get('cards') ? { status: 500, body: {} } : undefined;
   const { page } = await members({ seesMoney: true, canDownload: true }, broken);

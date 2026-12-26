@@ -40,6 +40,7 @@ body[data-app="staff"] .ml-table .ml-c-pick { width: 44px; padding: 0; text-alig
 /* The day and the card come a moment after the list. Both columns are as wide as their longest words from the start,
  * or another column gets narrower then, its words break, and the row grows. */
 .ml-table td:is(.ml-c-next, .ml-c-card)::after { display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 700; }
+.ml-table .ml-at { min-width: 84px; white-space: normal; }
 .ml-table td.ml-c-next::after { content: "Nov 28, 2027"; }
 .ml-table td.ml-c-card::after { content: "Declined"; }
 .ml-table th.num, .ml-table td.num { width: 1%; }
@@ -102,6 +103,8 @@ body[data-app="staff"] .ml-table .ml-c-pick { width: 44px; padding: 0; text-alig
   body[data-app="staff"] .ml-table[data-by="price"] .ml-c-last, body[data-app="staff"] .ml-table[data-by="next"] .ml-c-last, body[data-app="staff"] .ml-table[data-by="card"] .ml-c-last { display: none; }
   body[data-app="staff"] .ml-table[data-by="plan"] .ml-c-plan, body[data-app="staff"] .ml-table[data-by="month"] .ml-c-month, body[data-app="staff"] .ml-table[data-by="belts"] .ml-c-belts, body[data-app="staff"] .ml-table[data-by="since"] .ml-c-since,
   body[data-app="staff"] .ml-table[data-by="price"] .ml-c-price, body[data-app="staff"] .ml-table[data-by="next"] .ml-c-next, body[data-app="staff"] .ml-table[data-by="card"] .ml-c-card { display: block; width: auto; max-width: 120px; padding-left: 10px; color: var(--muted); font-size: 13px; text-align: right; }
+  /* "+ $120.00 / 4 weeks" has to fit. */
+  body[data-app="staff"] .ml-table[data-by="price"] .ml-c-price { max-width: 142px; }
   .ml-bar { bottom: calc(92px + env(safe-area-inset-bottom)); gap: 6px; padding: 8px 8px 8px 14px; }
   .ml-bar strong { margin-right: 2px; }
   .ml-bar [data-act="ml-download"] { display: none; }

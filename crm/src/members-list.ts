@@ -8,7 +8,8 @@
  * One query reads the table, however many students there are. Visits are counted the way the profile
  * counts them: once a day for each person, from every place a visit can be written. The price is what
  * the next bill costs after the discount, so a student who trains for free shows $0.00. The next payment is
- * the one the student's own page shows: none while on hold or on trial, and none after the last day. A login that
+ * the one the student's own page shows: none while on hold or on trial, and none after the last day. A bill at a
+ * second school is only there for a login that has that school too, and it is never added to the price. A login that
  * may not see payments gets no money field at all. Read only: nothing charges, sends, or saves.
  */
 import { ATTENDANCE_VISITS } from './attendance-days.ts';
@@ -49,13 +50,14 @@ const GONE = ['cancelled', 'inactive'];
 const HERE = ['active', 'trial', 'hold'];
 
 /** What one bill costs on the day it is next due. */
-type Bill = { cents: number; bps: number; r27: number | null; from: string | null; crm: string | null; gymdesk: string | null; cadence: string };
+type Bill = { cents: number; bps: number; r27: number | null; from: string | null; crm: string | null; gymdesk: string | null; cadence: string; school: string };
 
+/** $4 is every school of this login, also when it asks for one of them. */
 const MONEY_COLUMNS = `,
          (select json_agg(json_build_object('cents', s.amount_cents, 'bps', coalesce(s.discount_bps, 0), 'r27', s.rate_2027_cents, 'from', s.rate_effective_on::text,
-                                            'crm', s.crm_next_bill_on::text, 'gymdesk', s.gymdesk_next_bill_on::text, 'cadence', s.billing_cadence) order by coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on), s.id)
+                                            'crm', s.crm_next_bill_on::text, 'gymdesk', s.gymdesk_next_bill_on::text, 'cadence', s.billing_cadence, 'school', s.location_id) order by coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on), s.id)
             from imported_billing_schedules s
-           where s.schedule_status = 'active' and s.membership_id in (
+           where s.schedule_status = 'active' and s.location_id = any($4::text[]) and s.membership_id in (
                  select ms.id from membership_members mm join memberships ms on ms.id = mm.membership_id where mm.member_id = w.id and ms.status::text not in ('cancelled', 'superseded'))) as bills,
          (select json_build_object('type', pp.method_type, 'month', pp.exp_month, 'year', pp.exp_year)
             from (select id as profile_id, is_default from payment_profiles where family_id = w.family_id
@@ -87,7 +89,7 @@ const listSql = (money: boolean) => `
     left join came c on c.member_id = w.id
     left join belts b on b.member_id = w.id
     left join lateral (
-      select (array_agg(pl.name order by case when ms.status::text in ('active', 'past_due') then 0 else 1 end, ms.started_on desc nulls last))[1] as plan,
+      select (array_agg(pl.name order by case when ms.status::text in ('active', 'past_due') then 0 else 1 end, ms.location_id is distinct from w.location_id, ms.started_on desc nulls last))[1] as plan,
              min(ms.started_on)::text as first_on,
              case when bool_and(sc.id is not null) filter (where ms.status::text in ('trial', 'active', 'hold', 'past_due', 'pending_cancel')) then max(sc.effective_on)::text end as cancels_on
         from membership_members mm join memberships ms on ms.id = mm.membership_id left join plans pl on pl.id = ms.plan_id
@@ -105,23 +107,28 @@ const listSql = (money: boolean) => `
 const A_YEAR: Record<string, number> = { weekly: 52, every_2_weeks: 26, every_4_weeks: 13, monthly: 12, every_6_months: 2, yearly: 1 };
 
 /**
- * What one student pays: each active schedule at the price of its own next bill. Bills that come equally
- * often are one price. The ones that come at another pace, like a yearly fee, are told apart in `alsoPays`.
+ * What one student pays: each active schedule at the price of its own next bill. Bills at one school that come
+ * equally often are one price. The ones that come at another pace, like a yearly fee, and the ones of a second
+ * school are told apart in `alsoPays`. A school is named only where it is not the student's own.
  */
-function priceOf(bills: Bill[], today: string) {
-  const paces = new Map<string, { cents: number; aYear: number }>();
+function priceOf(bills: Bill[], today: string, home: string) {
+  const paces = new Map<string, { cents: number; aYear: number; cadence: string; school: string }>();
   for (const bill of bills) {
     const due = dueDateOf({ crm_next_bill_on: bill.crm, gymdesk_next_bill_on: bill.gymdesk }) || today;
     const cadence = cadenceOf(bill.cadence) || text(bill.cadence);
-    const pace = paces.get(cadence) || { cents: 0, aYear: 0 };
+    const key = bill.school + ' ' + cadence;
+    const pace = paces.get(key) || { cents: 0, aYear: 0, cadence, school: bill.school };
     pace.cents += scheduledCents({ amountCents: Number(bill.cents), discountBps: Number(bill.bps || 0), rate2027Cents: bill.r27 == null ? null : Number(bill.r27), rateEffectiveOn: bill.from }, due).amountCents;
     // Before the discount: a student who trains for free still has a tuition, and it is $0.
     pace.aYear += Number(bill.cents) * (A_YEAR[cadence] || 12);
-    paces.set(cadence, pace);
+    paces.set(key, pace);
   }
-  const [main, ...rest] = [...paces].sort((a, b) => b[1].aYear - a[1].aYear);
+  const [main, ...rest] = [...paces.values()].sort((a, b) => Number(b.school === home) - Number(a.school === home) || b.aYear - a.aYear);
   if (!main) return { priceCents: null, cadence: '', alsoPays: [] };
-  return { priceCents: main[1].cents, cadence: main[0], alsoPays: rest.filter(([, pace]) => pace.cents > 0).map(([cadence, pace]) => ({ cents: pace.cents, cadence })) };
+  return {
+    priceCents: main.cents, cadence: main.cadence, ...(main.school === home ? {} : { priceSchool: main.school }),
+    alsoPays: rest.filter(pace => pace.cents > 0).map(pace => ({ cents: pace.cents, cadence: pace.cadence, ...(pace.school === home ? {} : { school: pace.school }) })),
+  };
 }
 
 export async function membersList(pool: SqlPool, actor: Actor | null, search: URLSearchParams, env: RecurringBillingEnv, now = new Date()): Promise<{ status: number; body: unknown }> {
@@ -141,7 +148,7 @@ export async function membersList(pool: SqlPool, actor: Actor | null, search: UR
     return { status: 200, body: { cardProblems: Object.fromEntries(rows.map(row => [String(row.id), problems.get(String(row.family_id))])), ...(next ? { nextPayments: Object.fromEntries(next) } : {}), charges: false } };
   }
   const left = search.get('view') === 'canceled';
-  const rows = (await pool.query(listSql(money), [schools, today, left ? GONE : HERE])).rows as Record<string, any>[];
+  const rows = (await pool.query(listSql(money), [schools, today, left ? GONE : HERE, ...(money ? [schoolsOf(actor, '')] : [])])).rows as Record<string, any>[];
   const canceled = left ? rows.length
     : Number((await pool.query(`select count(*)::int as n from members where location_id = any($1::text[]) and status::text = any($2::text[])`, [schools, GONE])).rows[0].n);
   const month = today.slice(5, 7);
@@ -164,7 +171,7 @@ export async function membersList(pool: SqlPool, actor: Actor | null, search: UR
           parent: text(row.parent), phone: text(row.phone), email: text(row.email),
           since: text(row.since), isNew: row.joined === true && !left, birthdayOn: !left && text(row.birth_date).slice(5, 7) === month ? text(row.birth_date).slice(5) : '',
           lastClassOn: text(row.last_on), awayDays: away >= NOT_SEEN_DAYS ? away : 0, classes30: Number(row.last_30), sinceBelt: row.since_belt == null ? null : Number(row.since_belt),
-          ...(money ? { ...priceOf(row.bills || [], today), cardType: text(row.card?.type), cardExpires: row.card?.year && row.card?.month ? `${row.card.year}-${String(row.card.month).padStart(2, '0')}` : '' } : {}),
+          ...(money ? { ...priceOf(row.bills || [], today, text(row.location_id)), cardType: text(row.card?.type), cardExpires: row.card?.year && row.card?.month ? `${row.card.year}-${String(row.card.month).padStart(2, '0')}` : '' } : {}),
         };
       }),
       charges: false,

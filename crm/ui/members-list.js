@@ -144,8 +144,11 @@
     return MONTHS[Number(on.slice(5, 7)) - 1] + ' ' + Number(on.slice(8, 10)) + (on.slice(0, 4) === today.slice(0, 4) ? '' : ', ' + on.slice(0, 4));
   }
   var EVERY = { every_4_weeks: ' / 4 weeks', weekly: ' / week', every_2_weeks: ' / 2 weeks', every_6_months: ' / 6 months', yearly: ' / year' };
-  /** A yearly fee beside a monthly tuition: two prices, never one sum. */
-  function alsoPays(row) { return (row.alsoPays || []).map(function (one) { return at.ctx.money(one.cents) + (EVERY[one.cadence] || ' / month'); }); }
+  function schoolName(id) { return at.ctx.school(id).name; }
+  /** A yearly fee beside a monthly tuition, or a bill at a second school: two prices, never one sum. */
+  function alsoPays(row) { return (row.alsoPays || []).map(function (one) { return [at.ctx.money(one.cents) + (EVERY[one.cadence] || ' / month'), one.school ? 'at ' + schoolName(one.school) : '']; }); }
+  /** The school has its own line, so the column stays narrow. */
+  function atSchool(words) { return words ? '<span class="meta ml-at">' + at.ctx.esc(words) + '</span>' : ''; }
   function cardWords(row) { return row.cardExpires ? row.cardExpires.slice(5) + '/' + row.cardExpires.slice(2, 4) : row.cardType === 'bank' ? 'Bank' : ''; }
   function phone(row) { return row.phone && root.CrmMemberInfo ? root.CrmMemberInfo.address(row.phone) : row.phone || ''; }
 
@@ -174,7 +177,7 @@
     var esc = at.ctx.esc;
     var age = row.age == null ? '' : 'Age ' + row.age;
     var more = [row.belt || row.program, row.parent].filter(Boolean).join(' · ');
-    return (problem(row) ? '<b class="ml-bad ml-card">' + esc(problem(row)) + (age || more ? ' · ' : '') + '</b>' : '') + esc(age) + (more ? '<span class="ml-far">' + (age ? ' · ' : '') + esc(more) + '</span>' : '');
+    return (problem(row) ? '<b class="ml-bad ml-card">' + esc(problem(row)) + (age ? ' · ' : '') + '</b>' : '') + esc(age) + (more ? '<span class="ml-far">' + (age || problem(row) ? ' · ' : '') + esc(more) + '</span>' : '');
   }
 
   function cell(row, column, key) {
@@ -194,7 +197,7 @@
     if (column.key === 'month') return String(row.classes30);
     if (column.key === 'belts') return row.sinceBelt == null ? '' : String(row.sinceBelt);
     if (column.key === 'since') return esc(day(row.since, today));
-    if (column.key === 'price') return row.priceCents == null ? '' : esc(at.ctx.money(row.priceCents)) + (EVERY[row.cadence] ? '<span class="meta">' + esc(EVERY[row.cadence].slice(3)) + '</span>' : '') + alsoPays(row).map(function (words) { return '<span class="meta">+ ' + esc(words) + '</span>'; }).join('');
+    if (column.key === 'price') return row.priceCents == null ? '' : esc(at.ctx.money(row.priceCents)) + (EVERY[row.cadence] ? '<span class="meta">' + esc(EVERY[row.cadence].slice(3)) + '</span>' : '') + atSchool(row.priceSchool ? 'at ' + schoolName(row.priceSchool) : '') + alsoPays(row).map(function (one) { return '<span class="meta">+ ' + esc(one[0]) + '</span>' + atSchool(one[1]); }).join('');
     if (column.key === 'next') return at.next || !here(row) ? esc(day(nextOn(row), today)) : '<span class="meta">' + (at.lateError ? 'Not loaded' : '…') + '</span>';
     return problem(row) ? '<b class="ml-bad"' + (cardWords(row) ? ' title="' + esc(problem(row) + ', ' + cardWords(row)) + '"' : '') + '>' + esc(problem(row).replace(/^Card (\w)/, function (all, first) { return first.toUpperCase(); })) + '</b>' : esc(cardWords(row));
   }
@@ -322,7 +325,7 @@
       .concat(money ? ['Price', 'Billed', 'Also pays', 'Next payment', 'Card expires', 'Card problem'] : [])];
     rows.forEach(function (row) {
       lines.push([row.firstName, row.lastName, at.ctx.school(row.school).name, status[row.status] || row.status, row.age, row.program, row.belt, row.plan, row.parent, phone(row), row.email, row.since, row.lastClassOn, row.classes30, row.sinceBelt, row.leavingOn || row.canceledOn]
-        .concat(money ? [row.priceCents == null ? '' : (row.priceCents / 100).toFixed(2), row.priceCents == null ? '' : (EVERY[row.cadence] || ' / month').slice(3), alsoPays(row).join(', '), at.next || !here(row) ? nextOn(row) : 'Not loaded', row.cardExpires, problem(row)] : []));
+        .concat(money ? [row.priceCents == null ? '' : (row.priceCents / 100).toFixed(2), row.priceCents == null ? '' : (EVERY[row.cadence] || ' / month').slice(3) + (row.priceSchool ? ' at ' + schoolName(row.priceSchool) : ''), alsoPays(row).map(function (one) { return one.join(' ').trim(); }).join(', '), at.next || !here(row) ? nextOn(row) : 'Not loaded', row.cardExpires, problem(row)] : []));
     });
     return '\ufeff' + lines.map(function (line) { return line.map(csvCell).join(','); }).join('\r\n') + '\r\n';
   }
