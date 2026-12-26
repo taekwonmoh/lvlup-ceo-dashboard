@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { refuseCards } from '../src/gn-access.ts';
-import { ageOn, clockWords, mayBe, nameWords, phoneWords, plusDays, sameName, saysSomething, signUpWords } from '../src/gn-words.ts';
+import { ageOn, clockWords, closeTo, mayBe, nameWords, phoneWords, plusDays, sameName, saysSomething, signUpWords } from '../src/gn-words.ts';
 
 test('spots left, full, and more signed up than fit', () => {
   const say = (taken: number, spots: number, state = {}) => { const { signUp, words } = signUpWords(taken, spots, state); return `${signUp}: ${words}`; };
@@ -27,6 +27,12 @@ test('somebody who may be on the "may not" list is stopped, and somebody else is
   for (const name of ['Jordan Sample', 'Pat Example', 'Casey Test', '']) assert.ok(!mayBe(name, 'Pat Sample'), name);
   assert.ok(mayBe('Pat Example', 'Pat'), 'only a first name is known');
   assert.ok(mayBe('Pat Lee Sample', 'Patrick Lee'), 'a second last name');
+});
+
+test('how close a name is: the same stops, close and the same last name ask for an ID', () => {
+  for (const [person, near] of [['Pat Sample', 'same'], ['Pat J. Sample', 'same'], ['Sample, Pat', 'same'], ['Patrick Sample', 'close'], ['Pat', 'close'], ['Robert Sample', 'family'], ['Robert Sample-Test', 'family'], ['Pat Example', null], ['Casey Test', null], ['', null]] as const) assert.equal(closeTo(person, 'Pat Sample'), near, person);
+  assert.equal(closeTo('Pat Example', 'Pat'), 'close');
+  assert.equal(closeTo('Bill Sample', 'William Sample'), 'family');
 });
 
 test('"none" on a student page says nothing, and an allergy does', () => {

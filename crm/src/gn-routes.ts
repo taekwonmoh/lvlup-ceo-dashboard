@@ -7,8 +7,9 @@
 import { afterSchool } from './after-school.ts';
 import { chicagoToday } from './dates.ts';
 import { door, GnRefusal, notFound, type Answer, type Ctx, type GnInput } from './gn-access.ts';
-import { changeKid, findKids } from './gn-kids.ts';
-import { addSession, cancelSession, changeSpots, listSessions, roster, switches } from './gn-sessions.ts';
+import { findAnyone } from './gn-find.ts';
+import { changeKid, findKids, sameKid } from './gn-kids.ts';
+import { addSession, cancelSession, changeSpots, editSession, listSessions, roster, switches } from './gn-sessions.ts';
 import { addKid, changeSpot, removeSpot } from './gn-spots.ts';
 import { checkIn, pickedUp, undoVisit } from './gn-visits.ts';
 
@@ -36,9 +37,12 @@ function run(ctx: Ctx, method: string, parts: string[]): Promise<Answer> {
     case 'POST visits/:id/undo': return undoVisit(ctx, id);
     case 'POST kids': return changeKid(ctx);
     case 'GET kids': return findKids(ctx);
+    case 'POST kids/:id': if (id !== 'same') throw notFound(); return sameKid(ctx);
+    case 'GET find': return findAnyone(ctx);
     case 'GET sessions': return listSessions(ctx);
     case 'POST sessions': return addSession(ctx);
     case 'GET sessions/:id': return roster(ctx, id);
+    case 'PATCH sessions/:id': return editSession(ctx, id);
     case 'POST sessions/:id/spots': return changeSpots(ctx, id);
     case 'POST sessions/:id/cancel': return cancelSession(ctx, id);
     case 'POST sessions/:id/kids': return addKid(ctx, id);

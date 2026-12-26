@@ -54,9 +54,10 @@ export const closeGn = () => pool.end();
 
 /** Everything a test made, and the side on for all staff with camps on at both locations. */
 export async function clearGn(): Promise<void> {
-  for (const table of ['gn_visits', 'gn_spots', 'gn_kids', 'gn_session_days', 'gn_sessions', 'audit_log', 'recurring_billing_items', 'recurring_billing_runs', 'imported_billing_schedules', 'scheduled_cancellations',
+  for (const table of ['party_bookings', 'party_slots', 'gn_visits', 'gn_spots', 'gn_kids', 'gn_session_days', 'gn_sessions', 'audit_log', 'recurring_billing_items', 'recurring_billing_runs', 'imported_billing_schedules', 'scheduled_cancellations',
     'membership_members', 'memberships', 'member_contacts', 'guardian_families', 'guardians', 'members', 'families']) {
-    await pool.query(table === 'gn_visits' ? `update gn_visits set copied_from = null` : 'select 1');
+    if (table === 'gn_visits') await pool.query(`update gn_visits set copied_from = null`);
+    if (table === 'gn_kids') await pool.query(`update gn_kids set joined_to = null`);
     await pool.query(`delete from ${table}`);
   }
   await pool.query(`insert into crm_sides (open_to) values ('staff') on conflict (only_row) do update set open_to = 'staff'`);

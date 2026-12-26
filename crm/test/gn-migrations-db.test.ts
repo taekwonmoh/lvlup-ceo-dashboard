@@ -31,6 +31,8 @@ test('every table is closed to the public, has words that say what it is, and is
   }
   const open = await pool.query(`select grantee, table_name from information_schema.role_table_grants where table_name like 'gn\\_%' and grantee in ('anon', 'authenticated', 'PUBLIC')`);
   assert.deepEqual(open.rows, []);
+  const runs = await pool.query(`select grantee from information_schema.role_routine_grants where routine_name = 'gn_join_kids' and grantee in ('anon', 'authenticated', 'PUBLIC')`);
+  assert.deepEqual(runs.rows, []);
 });
 
 test('a date starts at 40, and the database itself refuses what makes no sense', async () => {

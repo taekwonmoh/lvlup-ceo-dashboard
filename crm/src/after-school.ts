@@ -10,7 +10,7 @@
 import { canSeeStatements } from './family-scope.ts';
 import { isGoNinjaAfterschool } from './billing.ts';
 import { dueDateOf, scheduledCents } from './billing-plan.ts';
-import { isManager, needAfterSchool, refuse, type Answer, type Ctx, type Db } from './gn-access.ts';
+import { isDesk, isManager, needAfterSchool, refuse, type Answer, type Ctx, type Db } from './gn-access.ts';
 import { loadKids, type KidView } from './gn-kids.ts';
 import { loadVisits } from './gn-visits.ts';
 import { AFTER_SCHOOL_AT, isDay, plusDays, WEEKDAYS, weekdayOf } from './gn-words.ts';
@@ -63,7 +63,7 @@ export async function afterSchool(ctx: Ctx): Promise<Answer> {
   const students = await afterSchoolStudents(pool, on);
   const visits = await loadVisits(pool, { on, sessionId: null });
   // A child who was here stays on that day's list, also when the membership ended since.
-  const { byKid, byMember } = await loadKids(pool, actor, today, { memberIds: students.map(student => student.memberId), kidIds: [...visits.keys()] });
+  const { byKid, byMember } = await loadKids(pool, actor, today, { memberIds: students.map(student => student.memberId), kidIds: [...visits.keys()], twins: true });
   const money = canSeeStatements(actor), weekday = WEEKDAYS[weekdayOf(on) - 1];
   const kids: Row[] = students.map(student => {
     const kid = byMember.get(student.memberId)!;
@@ -83,7 +83,7 @@ export async function afterSchool(ctx: Ctx): Promise<Answer> {
     body: {
       locationId: AFTER_SCHOOL_AT, on, canCheckIn: on === today, count: kids.filter(kid => !kid.startsLater).length,
       here: lines.filter(visit => !visit.leftAt).length, pickedUp: lines.filter(visit => visit.leftAt).length,
-      may: { facts: true, takeOffMayNot: isManager(actor), money }, kids,
+      may: { facts: true, same: isDesk(actor), takeOffMayNot: isManager(actor), money }, kids,
     },
   };
 }

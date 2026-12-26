@@ -14,7 +14,7 @@ const words = (reply: Reply) => reply.body.error?.message;
 
 async function kidHere(over: Record<string, unknown> = {}): Promise<{ id: string; kidId: string; spotId: string; session: string }> {
   const session = await addDate();
-  const made = await putKid(session, { first_name: 'Avery', pickup: JSON.stringify([{ name: 'Casey Sample', phone: '', relation: 'Aunt' }]), may_not: JSON.stringify([{ name: 'Pat Sample', note: 'Court paper in the file' }]), ...over });
+  const made = await putKid(session, { first_name: 'Avery', pickup: JSON.stringify([{ name: 'Casey Sample', phone: '', relation: 'Aunt' }]), may_not: JSON.stringify([{ name: 'Pat Example', note: 'Court paper in the file' }]), ...over });
   const visit = await here(made.spotId, coach);
   assert.equal(visit.status, 201, JSON.stringify(visit.body));
   return { ...made, session, id: visit.body.visit.id };
@@ -48,7 +48,7 @@ test('two staff press Picked up at once: one line, and the second is told who wa
 });
 
 test('somebody on the "may NOT pick up" list is stopped, however the name is written, and there is no way past it', async () => {
-  const { id, kidId } = await kidHere();
+  const { id, kidId } = await kidHere({ may_not: JSON.stringify([{ name: 'Pat Sample', note: '' }]) });
   for (const [name, over] of [['Pat Sample', {}], ['  PAT SAMPLE ', { parentSaidYes: true }], ['Patrick Sample', { parentSaidYes: true }], ['Sample, Pat', {}], ['Pat', { parentSaidYes: true }]] as const) {
     const stopped = await left(id, name, lead, over);
     assert.deepEqual(code(stopped), [409, 'may_not_pick_up'], name);
@@ -65,6 +65,35 @@ test('somebody on the "may NOT pick up" list is stopped, however the name is wri
   assert.equal(listed.status, 200, JSON.stringify(listed.body));
   const [line] = await lines(), saved = (await pool.query(`select updated_at from gn_kids where id = $1`, [kidId])).rows[0].updated_at;
   if (taken.status === 200) assert.ok(line.left_at <= saved); else assert.deepEqual([...code(taken), line.left_at], [409, 'may_not_pick_up', null]);
+});
+
+test('a parent whose name is close to one on the "may NOT" list is asked for an ID, and is not stuck', async () => {
+  // Bob is written down as Robert on the pickup list. Only the last name gives it away.
+  for (const [listed, person, first] of [['Bob Sample', 'Robert Sample', 'check_id'], ['Mary Sample', 'Mark Sample', 'may_not_pick_up'], ['Christina Sample', 'Chris Sample', 'may_not_pick_up']]) {
+    await clearGn();
+    const { id } = await kidHere({ parent_name: person, may_not: JSON.stringify([{ name: listed, note: '' }]) });
+    const asked = await left(id, person);
+    assert.deepEqual([...code(asked), asked.body.near], [409, first, [listed]], person);
+    assert.match(words(asked), new RegExp(`${listed}.*may NOT pick up Avery`));
+    // A yes from the parent, or a look at another name, does not answer it.
+    assert.equal((await left(id, person, front, { parentSaidYes: true })).status, 409);
+    assert.equal((await left(id, person, front, { isNot: ['Somebody Else'] })).status, 409);
+    assert.deepEqual(code(await left(id, listed, front, { isNot: [listed], parentSaidYes: true })), [409, 'may_not_pick_up']);
+    const gone = await left(id, person, front, { isNot: [listed] });
+    assert.deepEqual([gone.status, gone.body.visit?.how, gone.body.visit?.idChecked], [200, 'parent', [listed]], JSON.stringify(gone.body));
+    assert.deepEqual((await lines())[0].id_checked, [listed]);
+  }
+  await clearGn();
+  // Somebody who is not on the list needs both: the ID and the parent.
+  const { id } = await kidHere({ may_not: JSON.stringify([{ name: 'Bob Sample', note: '' }]) });
+  assert.deepEqual(code(await left(id, 'Robert Sample', front, { isNot: ['Bob Sample'] })), [409, 'not_on_list']);
+  assert.equal((await left(id, 'Robert Sample', front, { isNot: ['Bob Sample'], parentSaidYes: true })).status, 200);
+});
+
+test('a parent who is also on the "may NOT" list is marked wherever the name is', async () => {
+  const { kidId, session } = await kidHere({ parent_name: 'Pat Sample', emergency_name: 'Pat J. Sample', pickup: JSON.stringify([{ name: 'Pat Sample', phone: '', relation: 'Dad' }, { name: 'Casey Sample', phone: '', relation: 'Aunt' }]), may_not: JSON.stringify([{ name: 'Pat Sample', note: '' }]) });
+  const { kid } = (await ask(front, 'GET', `sessions/${session}`)).body.kids[0];
+  assert.deepEqual([kid.kidId, kid.parents[0].barred, kid.emergency[0].barred, kid.pickup.map((one: any) => one.barred === true)], [kidId, true, true, [true, false]]);
 });
 
 test('somebody who is not on the list needs a yes from the parent, and that is saved', async () => {

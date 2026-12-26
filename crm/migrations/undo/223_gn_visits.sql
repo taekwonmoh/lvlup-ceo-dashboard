@@ -11,6 +11,7 @@ begin
   end if;
 end $guard$;
 
+drop function if exists gn_join_kids(uuid, uuid, text);
 drop table if exists gn_visits;
 
 delete from schema_migrations where name = '223_gn_visits.sql';

@@ -39,6 +39,10 @@ create table if not exists gn_kids (
   created_at timestamptz not null default now(),
   updated_by text,
   updated_at timestamptz not null default now(),
+  joined_to uuid references gn_kids (id),
+  joined_by text,
+  joined_at timestamptz,
+  not_same uuid[] not null default '{}',
   constraint gn_kids_allergy_answer_chk check (allergies is null or no_allergies_on is null)
 );
 
@@ -51,6 +55,9 @@ comment on column gn_kids.allergies is
 comment on column gn_kids.no_allergies_on is 'The day a parent said there are none. no_allergies_by is the login that wrote it down.';
 comment on column gn_kids.may_not is 'People who may not pick this child up: [{name, note}].';
 comment on column gn_kids.days is 'After School days. Empty means every school day.';
+comment on column gn_kids.joined_to is
+  'This row was the same child as another one. Everything moved there. The row stays, and no list shows it.';
+comment on column gn_kids.not_same is 'Rows with the same name that staff said are another child.';
 comment on column gn_kids.staff_changed_at is 'Staff changed this child in the CRM. Loading a newer GymDesk list never overwrites it.';
 
 -- One child on one camp week or night.

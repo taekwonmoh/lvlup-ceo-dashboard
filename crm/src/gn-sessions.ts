@@ -5,6 +5,7 @@
  *   GET  /v1/goninja/sessions/:id?on=                        one roster, also for printing
  *   POST /v1/goninja/sessions/:id/spots                      how many children fit
  *   POST /v1/goninja/sessions, /sessions/:id/cancel          add or cancel a date
+ *   PATCH /v1/goninja/sessions/:id                           its name and its times
  *   GET, PUT /v1/goninja/switches                            owner only
  *
  * How many children fit is a number any staff login at the location can change, at any time.
@@ -175,7 +176,7 @@ export async function rosterRows(db: Db, actor: Actor, today: string, sessionId:
   const spots = (await db.query(
     `select p.id::text as id, p.kid_id::text as kid_id, p.arrives, p.note, p.source, p.paid_how, p.paid_cents, p.paid_note, ${versionSql('p.updated_at')} as version
        from gn_spots p where p.session_id = $1 and p.status = 'on' and ($2::uuid is null or p.id = $2)`, [sessionId, spotId])).rows;
-  const { byKid } = await loadKids(db, actor, today, { kidIds: spots.map(spot => String(spot.kid_id)) });
+  const { byKid } = await loadKids(db, actor, today, { kidIds: spots.map(spot => String(spot.kid_id)), twins: true });
   const visits = await loadVisits(db, { on, sessionId });
   return spots.map(spot => ({
     spotId: spot.id, version: spot.version, arrives: spot.arrives ?? null, note: spot.note || '', source: spot.source,
@@ -198,7 +199,7 @@ export async function roster(ctx: Ctx, id: string): Promise<Answer> {
     status: 200,
     body: {
       session: await sessionView(pool, actor, id, today), on, canCheckIn: session.status === 'on' && on === today,
-      may: { spots: true, addKid: isDesk(actor), facts: true, takeOffMayNot: isManager(actor), cancelDate: isManager(actor), paidOther: isOwnerActor(actor) },
+      may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), cancelDate: isManager(actor), paidOther: isOwnerActor(actor) },
       kids: await rosterRows(pool, actor, today, id, on),
       off: off.map(row => ({ spotId: row.id, name: `${row.first_name} ${row.last_name}`.trim(), by: name(row.off_by), at: row.off_at ? new Date(row.off_at).toISOString() : null, reason: row.off_reason || '' })),
       changes: await spotChanges(pool, id, 20),
@@ -210,14 +211,18 @@ export async function roster(ctx: Ctx, id: string): Promise<Answer> {
 // Add or cancel a date.
 // ---------------------------------------------------------------------------
 
+function checkTimes(start: unknown, end: unknown): void {
+  if ((start && !isTime(start)) || (end && !isTime(end))) throw refuse(400, 'bad_time', 'Check the times. Nothing was saved.');
+  if (end && (!start || end <= start)) throw refuse(400, 'bad_time', 'The end has to be after the start. Nothing was saved.');
+}
+
 function readDays(value: unknown, today: string): Day[] {
   if (!Array.isArray(value) || !value.length || value.length > 10) throw refuse(400, 'bad_date', 'Choose 1 to 10 days. Nothing was saved.');
   const days = value.map(one => {
     const day = { on: one?.on, start: one?.start || null, end: one?.end || null } as Day;
     if (!isDay(day.on)) throw refuse(400, 'bad_date', 'Check the date. Nothing was saved.');
     if (day.on < today) throw refuse(400, 'bad_date', 'That date is in the past. Nothing was saved.');
-    if ((day.start && !isTime(day.start)) || (day.end && !isTime(day.end))) throw refuse(400, 'bad_time', 'Check the times. Nothing was saved.');
-    if (day.end && (!day.start || day.end <= day.start)) throw refuse(400, 'bad_time', 'The end has to be after the start. Nothing was saved.');
+    checkTimes(day.start, day.end);
     return day;
   }).sort((a, b) => a.on.localeCompare(b.on));
   if (new Set(days.map(day => day.on)).size !== days.length) throw refuse(400, 'bad_date', 'The same day is there twice. Nothing was saved.');
@@ -253,6 +258,38 @@ export async function addSession(ctx: Ctx): Promise<Answer> {
     return { id, status: 201 };
   });
   return { status: made.status, body: { session: await sessionView(pool, actor, made.id, today) } };
+}
+
+const timesOf = (days: Day[]) => days.map(day => [day?.on, day?.start || null, day?.end || null]);
+
+/** The name and the times of a date that is there. The same times go on every day of it. `was` is what the person saw. */
+export async function editSession(ctx: Ctx, id: string): Promise<Answer> {
+  const { pool, actor, body, today } = ctx;
+  await mySession(ctx, id);
+  needManager(actor, 'change a date');
+  refuseCards(body);
+  const name = tidy(readText(body.name, 80, 'The name'));
+  if (!name) throw refuse(400, 'bad_name', 'Type a name for this date. Nothing was saved.');
+  const start = body.start || null, end = body.end || null;
+  checkTimes(start, end);
+  const was = body.was as { name?: unknown; days?: Day[] } | undefined;
+  await withTx(pool, async client => {
+    const session = await lockSession(client, id);
+    assertLive(session, today);
+    const next = session.days.map(day => ({ on: day.on, start, end })) as Day[];
+    const same = (seen: unknown, days: Day[]) => JSON.stringify(seen) === JSON.stringify(timesOf(days));
+    if (session.name === name && same(timesOf(next), session.days)) return;
+    if (tidy(was?.name) !== session.name || !Array.isArray(was?.days) || !same(timesOf(was.days), session.days)) {
+      throw new GnRefusal(409, 'changed', 'Somebody else changed this date just now. Nothing was saved. Look again.', withSession(actor, id, today));
+    }
+    await client.query(`update gn_sessions set name = $2, updated_by = $3, updated_at = clock_timestamp() where id = $1`, [id, name, actor.email]);
+    await client.query(`update gn_session_days set start_time = $2, end_time = $3 where session_id = $1`, [id, start, end]);
+    await audit(client, {
+      by: actor.email, action: 'gn_session_changed', entity: 'gn_session', id, locationId: session.locationId, text: 'Changed the name or the times of this date.',
+      more: { from: { name: session.name, days: timesOf(session.days) }, to: { name, days: timesOf(next) } },
+    });
+  });
+  return { status: 200, body: { session: await sessionView(pool, actor, id, today) } };
 }
 
 export async function cancelSession(ctx: Ctx, id: string): Promise<Answer> {

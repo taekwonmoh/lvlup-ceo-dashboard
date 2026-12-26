@@ -89,7 +89,7 @@ export function nameWords(name: unknown): string[] {
 export const sameName = (a: unknown, b: unknown): boolean => { const x = nameWords(a).join(' '); return x !== '' && x === nameWords(b).join(' '); };
 
 /**
- * Whether the person at the door may be somebody on the "may not pick up" list. It stops too
+ * Whether the person at the door may be somebody on the "may not pick up" list. It asks too
  * often on purpose: a nickname, a middle name, or a second last name must not let them past.
  */
 export function mayBe(person: unknown, listed: unknown): boolean {
@@ -99,4 +99,18 @@ export function mayBe(person: unknown, listed: unknown): boolean {
   const [first, ...last] = who, [notFirst, ...notLast] = not;
   const startsTheSame = first.startsWith(notFirst) || notFirst.startsWith(first) || (first.length > 2 && first.slice(0, 3) === notFirst.slice(0, 3));
   return startsTheSame && last.some(word => notLast.includes(word));
+}
+
+/**
+ * How close the person at the door is to a name on the "may not pick up" list.
+ *   same    it is that name, also with a middle name. Nobody gets past.
+ *   close   it may be that person under a short name: Pat and Patrick. Staff look at an ID.
+ *   family  only the last name is the same. Bob and Robert look like this, so staff look too.
+ */
+export function closeTo(person: unknown, listed: unknown): 'same' | 'close' | 'family' | null {
+  const [who, not] = [nameWords(person), nameWords(listed)];
+  if (sameName(person, listed)) return 'same';
+  if (who.length > 1 && not.length > 1 && (not.every(word => who.includes(word)) || who.every(word => not.includes(word)))) return 'same';
+  if (mayBe(person, listed)) return 'close';
+  return who.slice(1).some(word => not.slice(1).includes(word)) ? 'family' : null;
 }

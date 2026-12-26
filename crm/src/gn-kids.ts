@@ -3,18 +3,24 @@
  *
  *   POST /v1/goninja/kids      what staff write down: allergies, pickup people, grade, days, waiver
  *   GET  /v1/goninja/kids?q=   find a child to add to a camp or a night
+ *   POST /v1/goninja/kids/same two lines with one name: the same child, or another one
  *
  * A linked student's name, birth date, and parents come from the student's page. Allergies,
  * pickup people, and emergency contacts are shown from both places, each marked with where it
  * is from, and only Go Ninja's own are written here. A fact nobody has given is empty, and the
  * page says "Nothing on file". It never says "None".
+ *
+ * A child who came in two ways, from a camp list and as a student, can have two lines. An allergy
+ * or a "may not pick up" on one must not be missed on the other, so each shows what the other
+ * says until staff say whether it is one child.
  */
+import { afterSchoolStudents } from './after-school.ts';
 import { canSeeLocation, type Actor } from './auth.ts';
 import { asDay } from './dates.ts';
 import {
   audit, GnRefusal, isDesk, needDesk, needManager, notFound, notOn, readPhone, readText, refuse, refuseCards, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
-import { AFTER_SCHOOL_AT, ageOn, isDay, nameWords, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
+import { AFTER_SCHOOL_AT, ageOn, closeTo, isDay, nameWords, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
 import { joinName } from './names.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 import { SCHOOL_LIST } from './school-scope.ts';
@@ -22,13 +28,17 @@ import { SCHOOL_LIST } from './school-scope.ts';
 type From = 'student' | 'goninja';
 export type Person = { name: string; phone: string; relation: string };
 export type MayNot = { name: string; note: string };
+/** Another line with the same name, and nobody said yet whether it is the same child. */
+export type Twin = { kidId: string | null; memberId: string | null; first: string; last: string; age: number | null; parentName: string; allergies: string[]; noAllergiesOn: string | null; mayNot: MayNot[] };
+/** `barred`: this name is on the "may not pick up" list, so no page says this person can pick up. */
+type Barred = { barred?: true };
 export type KidView = {
   kidId: string | null; memberId: string | null; version: string | null; first: string; last: string; age: number | null; birthDate: string | null;
   allergies: Array<{ text: string; from: From }>; noAllergiesOn: string | null;
-  parents: Array<{ name: string; phone: string; email?: string }>;
-  pickup: Array<Person & { from: From }>; mayNot: MayNot[]; emergency: Array<Person & { from: From }>;
+  parents: Array<{ name: string; phone: string; email?: string } & Barred>;
+  pickup: Array<Person & { from: From } & Barred>; mayNot: MayNot[]; emergency: Array<Person & { from: From } & Barred>;
   grade: string | null; school: string | null; arrives: string | null; days: string[] | null;
-  waiver: { on: string | null; note: string | null }; note: string; visit: unknown;
+  waiver: { on: string | null; note: string | null }; note: string; visit: unknown; twins: Twin[];
 };
 
 export type KidRow = Record<string, any>;
@@ -45,7 +55,7 @@ const words = (value: unknown): string => String(value ?? '').trim();
 export type Kids = { byKid: Map<string, KidView>; byMember: Map<string, KidView> };
 
 /** Every list reads children here, so an allergy looks the same on all of them. */
-export async function loadKids(db: Db, actor: Actor, today: string, want: { kidIds?: string[]; memberIds?: string[] }): Promise<Kids> {
+export async function loadKids(db: Db, actor: Actor, today: string, want: { kidIds?: string[]; memberIds?: string[]; twins?: boolean }): Promise<Kids> {
   const rows = (await db.query(`${KID} where k.id = any($1::uuid[]) or k.member_id = any($2::uuid[])`, [want.kidIds || [], want.memberIds || []])).rows;
   const memberIds = [...new Set([...want.memberIds || [], ...rows.map(row => row.member_id).filter(Boolean).map(String)])];
   const members = memberIds.length ? (await db.query(
@@ -80,7 +90,7 @@ export async function loadKids(db: Db, actor: Actor, today: string, want: { kidI
       mayNot: list<MayNot>(row?.may_not),
       emergency: [...mine<Person & { from: From }>('emergency'), ...(row?.emergency_name || row?.emergency_phone ? [{ name: words(row.emergency_name), phone: words(row.emergency_phone), relation: '', from: 'goninja' as const }] : [])],
       grade: row?.grade ?? null, school: row?.school ?? null, arrives: row?.arrives ?? null, days: row?.days?.length ? WEEKDAYS.filter(day => row.days.includes(day)) : null,
-      waiver: { on: row?.waiver_on ?? null, note: row?.waiver_note ?? null }, note: words(row?.note), visit: null,
+      waiver: { on: row?.waiver_on ?? null, note: row?.waiver_note ?? null }, note: words(row?.note), visit: null, twins: [],
     };
   };
   const byMemberId = new Map(members.map(row => [String(row.id), row]));
@@ -91,11 +101,48 @@ export async function loadKids(db: Db, actor: Actor, today: string, want: { kidI
     if (made.memberId) byMember.set(made.memberId, made);
   }
   for (const [id, member] of byMemberId) if (!byMember.has(id)) byMember.set(id, view(null, member));
+  const all = [...new Set([...byKid.values(), ...byMember.values()])];
+  if (want.twins) await findTwins(db, actor, today, all);
+  for (const kid of all) {
+    const listed = [...kid.mayNot, ...kid.twins.flatMap(twin => twin.mayNot)];
+    for (const person of [...kid.parents, ...kid.pickup, ...kid.emergency]) if (listed.some(one => closeTo(person.name, one.name) === 'same')) person.barred = true;
+  }
   return { byKid, byMember };
 }
 
+/** Puts the other lines with the same name on each child. Only lines this login may see, and never two students. */
+async function findTwins(db: Db, actor: Actor, today: string, kids: KidView[]): Promise<void> {
+  if (!kids.length) return;
+  const names = [...new Set(kids.map(kid => `${kid.first} ${kid.last}`.toLowerCase()))];
+  const rows = (await db.query(
+    `select k.id::text as kid_id, k.member_id::text as member_id, coalesce(m.first_name, k.first_name) as first, coalesce(m.last_name, k.last_name) as last, k.not_same::text[] as not_same,
+            array(select k.location_id union select m.location_id where m.id is not null union select s.location_id from gn_spots p join gn_sessions s on s.id = p.session_id where p.kid_id = k.id and p.status = 'on') as places
+       from gn_kids k left join members m on m.id = k.member_id where k.joined_to is null
+     union all
+     select null, m.id::text, m.first_name, m.last_name, '{}', array[m.location_id] from members m
+      where lower(btrim(m.first_name) || ' ' || btrim(m.last_name)) = any($1::text[]) and m.status::text not in ('cancelled', 'inactive') and not exists (select 1 from gn_kids k where k.member_id = m.id)`, [names])).rows
+    .filter(row => (row.places as string[]).some(place => canSeeLocation(actor, place)));
+  const apart = new Map(rows.filter(row => row.kid_id).map(row => [String(row.kid_id), row.not_same as string[]]));
+  const pairs = kids.map(kid => ({
+    kid, others: rows.filter(row => (row.kid_id ? row.kid_id !== kid.kidId : row.member_id !== kid.memberId) && !(row.member_id && kid.memberId) && sameName(`${row.first} ${row.last}`, `${kid.first} ${kid.last}`)
+      && !(row.kid_id && kid.kidId && (row.not_same.includes(kid.kidId) || apart.get(kid.kidId)?.includes(row.kid_id)))),
+  })).filter(pair => pair.others.length);
+  if (!pairs.length) return;
+  const others = pairs.flatMap(pair => pair.others);
+  const { byKid, byMember } = await loadKids(db, actor, today, { kidIds: others.map(row => row.kid_id).filter(Boolean), memberIds: others.filter(row => !row.kid_id).map(row => row.member_id) });
+  for (const { kid, others: mine } of pairs) {
+    kid.twins = mine.map(row => {
+      const other = (row.kid_id ? byKid.get(row.kid_id) : byMember.get(row.member_id))!;
+      return {
+        kidId: other.kidId, memberId: other.memberId, first: other.first, last: other.last, age: other.age, parentName: other.parents[0]?.name || '',
+        allergies: other.allergies.map(item => item.text), noAllergiesOn: other.noAllergiesOn, mayNot: other.mayNot,
+      };
+    });
+  }
+}
+
 export async function loadKid(db: Db, actor: Actor, today: string, kidId: string): Promise<KidView> {
-  const kid = (await loadKids(db, actor, today, { kidIds: [kidId] })).byKid.get(kidId);
+  const kid = (await loadKids(db, actor, today, { kidIds: [kidId], twins: true })).byKid.get(kidId);
   if (!kid) throw notFound();
   return kid;
 }
@@ -106,14 +153,26 @@ export async function lockKid(client: Sql, kidId: string): Promise<KidRow | null
   return (await client.query(`${KID} where k.id = $1`, [kidId])).rows[0];
 }
 
+/** The same, after two lines were put together: then it is the line that stayed. */
+export async function lockLiveKid(client: Sql, kidId: string): Promise<KidRow | null> {
+  const row = await lockKid(client, kidId);
+  return row?.joined_to ? lockKid(client, String(row.joined_to)) : row;
+}
+
+const liveKidId = async (db: Db, kidId: string): Promise<string> => (isUuid(kidId) ? (await db.query(`select coalesce(joined_to, id)::text as id from gn_kids where id = $1`, [kidId])).rows[0]?.id : null) ?? kidId;
+
 /** The row of a student, made now when there is none. Two people at once get the same one. */
 export async function kidOfStudent(client: Sql, memberId: string, locationId: GnLocation, by: string): Promise<KidRow> {
+  return (await lockKid(client, await rowOfStudent(client, memberId, locationId, by)))!;
+}
+
+async function rowOfStudent(client: Sql, memberId: string, locationId: string, by: string): Promise<string> {
   await client.query(
     `insert into gn_kids (location_id, member_id, first_name, last_name, created_by, updated_by)
      select $2, m.id, m.first_name, m.last_name, $3, $3 from members m where m.id = $1 on conflict (member_id) do nothing`, [memberId, locationId, by]);
   const row = (await client.query(`select id from gn_kids where member_id = $1`, [memberId])).rows[0];
   if (!row) throw notFound();
-  return (await lockKid(client, String(row.id)))!;
+  return String(row.id);
 }
 
 // ---------------------------------------------------------------------------
@@ -274,22 +333,77 @@ export async function changeKid(ctx: Ctx): Promise<Answer> {
   const { pool, actor, body, today } = ctx;
   refuseCards(body);
   const facts = readFacts(actor, body, today);
-  let kidId = body.kidId == null ? '' : String(body.kidId);
+  let kidId = body.kidId == null ? '' : await liveKidId(pool, String(body.kidId));
   const memberId = kidId || body.memberId == null ? '' : String(body.memberId);
   if (!kidId && !isUuid(memberId)) throw notFound();
   if (kidId) await needKid(pool, ctx, kidId);
   else {
     const student = (await pool.query(`select m.location_id, k.id as kid_id from members m left join gn_kids k on k.member_id = m.id where m.id = $1`, [memberId])).rows[0];
     if (student?.kid_id) { kidId = String(student.kid_id); await needKid(pool, ctx, kidId); }
-    else if (!student || student.location_id !== AFTER_SCHOOL_AT || !canSeeLocation(actor, AFTER_SCHOOL_AT)) throw notFound();
+    // Everybody on the After School list can be written down, also a student of another school.
+    else if (!student || !canSeeLocation(actor, AFTER_SCHOOL_AT) || (student.location_id !== AFTER_SCHOOL_AT && !(await afterSchoolStudents(pool, today, memberId)).length)) throw notFound();
   }
   const saved = await withTx(pool, async client => {
-    const row = kidId ? await lockKid(client, kidId) : await kidOfStudent(client, memberId, AFTER_SCHOOL_AT, actor.email);
+    const row = kidId ? await lockLiveKid(client, kidId) : await kidOfStudent(client, memberId, AFTER_SCHOOL_AT, actor.email);
     if (!row) throw notFound();
     await saveFacts(client, actor, row, body.version, facts, today);
     return String(row.id);
   });
   return { status: 200, body: { kid: await loadKid(pool, actor, today, saved) } };
+}
+
+/** A child the search can show this login: a Go Ninja child of its locations, or its own student. */
+export async function mayUseKid(ctx: Ctx, kidId: string): Promise<void> {
+  const kid = isUuid(kidId) ? (await ctx.pool.query(`select m.location_id from gn_kids k join members m on m.id = k.member_id where k.id = $1`, [kidId])).rows[0] : null;
+  if (kid && canSeeLocation(ctx.actor, String(kid.location_id))) return;
+  await needKid(ctx.pool, ctx, kidId);
+}
+
+export async function mayUseStudent(ctx: Ctx, memberId: string): Promise<void> {
+  const student = isUuid(memberId) ? (await ctx.pool.query(`select location_id from members where id = $1`, [memberId])).rows[0] : null;
+  if (!student || !canSeeLocation(ctx.actor, String(student.location_id))) throw notFound();
+}
+
+/** Two lines with one name. "Same" puts them together and keeps every fact of both. "Not the same" stops asking. */
+export async function sameKid(ctx: Ctx): Promise<Answer> {
+  const { pool, actor, body, today } = ctx;
+  needDesk(actor, 'say whether this is one child');
+  if (typeof body.same !== 'boolean') throw refuse(400, 'bad_answer', 'Choose whether it is one child. Nothing was saved.');
+  const two: Which[] = [];
+  for (const one of [body.one, body.other] as Array<Record<string, unknown> | undefined>) {
+    const kidId = one?.kidId ? await liveKidId(pool, String(one.kidId)) : '', memberId = kidId ? '' : String(one?.memberId ?? '');
+    if (kidId) await mayUseKid(ctx, kidId); else await mayUseStudent(ctx, memberId);
+    two.push({ kidId, memberId });
+  }
+  const kidId = await withTx(pool, client => decide(client, actor, two[0], two[1], body.same === true));
+  return { status: 200, body: { kid: await loadKid(pool, actor, today, kidId) } };
+}
+
+type Which = { kidId: string; memberId: string };
+/** The line that counts after. Reads without holding the children: gn_join_kids holds the dates first, as everywhere. */
+export async function decide(client: Sql, actor: Actor, one: Which, other: Which, same: boolean): Promise<string> {
+  const known = one.kidId || other.kidId;
+  if (!known) throw refuse(400, 'both_students', 'Both are students. Look at their pages in Members. Nothing was saved.');
+  const place = String((await client.query(`select location_id from gn_kids where id = $1`, [known])).rows[0]?.location_id);
+  const ids: string[] = [];
+  for (const which of [one, other]) ids.push(which.kidId || await rowOfStudent(client, which.memberId, place, actor.email));
+  if (ids[0] === ids[1]) return ids[0];
+  const rows = (await client.query(
+    `select k.id::text as id, k.member_id, k.location_id, coalesce(m.first_name, k.first_name) as first, coalesce(m.last_name, k.last_name) as last
+       from gn_kids k left join members m on m.id = k.member_id where k.id = any($1::uuid[]) order by k.member_id is null, k.created_at, k.id`, [ids])).rows;
+  const [stays, goes] = rows;
+  if (rows.length !== 2 || !sameName(`${stays.first} ${stays.last}`, `${goes.first} ${goes.last}`)) throw refuse(409, 'not_one_name', 'These two do not have the same name. Nothing was saved. Look again.');
+  if (!same) {
+    const hit = await client.query(`update gn_kids set not_same = array_append(not_same, $2::uuid) where id = $1 and not ($2::uuid = any (not_same))`, [ids[0], ids[1]]);
+    if (hit.rowCount) await audit(client, { by: actor.email, action: 'gn_kids_not_same', entity: 'gn_kid', id: ids[0], locationId: String(stays.location_id), text: 'Said that another line with this name is another child.', more: { other: ids[1] } });
+    return ids[0];
+  }
+  if (goes.member_id) throw refuse(400, 'both_students', 'Both are students. Look at their pages in Members. Nothing was saved.');
+  try { await client.query(`select gn_join_kids($1, $2, $3)`, [stays.id, goes.id, actor.email]); } catch (err) {
+    if (/cannot be joined/.test(String((err as Error).message))) throw refuse(409, 'changed', 'Somebody else changed this child just now. Nothing was saved. Look again.');
+    throw err;
+  }
+  return String(stays.id);
 }
 
 export type Found = { kidId: string | null; memberId: string | null; first: string; last: string; age: number | null; parentName: string; school: string };
@@ -299,7 +413,7 @@ const schoolName = (id: unknown) => SCHOOL_LIST.find(school => school.id === id)
 const FIND = `select x.*, coalesce(nullif(x.parent_typed, ''), (select btrim(concat_ws(' ', g.first_name, g.last_name)) from guardian_families gf join guardians g on g.id = gf.guardian_id
       where gf.family_id = x.family_id order by (gf.role = 'payer') desc, g.first_name, g.id limit 1), '') as parent_name
   from (select k.id::text as kid_id, null::text as member_id, k.location_id, k.first_name, k.last_name, k.birth_date::text as birth_date, k.age, k.parent_name as parent_typed, k.parent_phone, k.parent_email, null::uuid as family_id, true as live
-          from gn_kids k where k.member_id is null and k.location_id = any($1::text[])
+          from gn_kids k where k.member_id is null and k.joined_to is null and k.location_id = any($1::text[])
         union all
         select k.id::text, m.id::text, m.location_id, m.first_name, m.last_name, m.birth_date::text, null, '', null, null, m.family_id, m.status::text not in ('cancelled', 'inactive')
           from members m left join gn_kids k on k.member_id = m.id where m.location_id = any($1::text[])) x`;

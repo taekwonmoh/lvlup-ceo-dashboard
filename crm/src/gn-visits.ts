@@ -7,15 +7,16 @@
  *
  * The day is always today, by the server. Each line says which login pressed it. An undo closes
  * the line and, for a pick up, writes a new one with the same arrival, so both stay.
- * The "may not pick up" list is read while the child is locked. There is no way past it here.
+ * The "may not pick up" list is read while the child is locked. There is no way past a name on it.
+ * A name that is only close to one, like a parent with the same last name, needs a look at an ID.
  */
 import { afterSchoolStudents } from './after-school.ts';
 import { GnRefusal, needAfterSchool, needCamps, notFound, refuse, staffNames, type Answer, type Ctx, type Db } from './gn-access.ts';
-import { kidOfStudent, loadKid, lockKid, type KidView } from './gn-kids.ts';
-import { AFTER_SCHOOL_AT, clockWords, mayBe, nameWords, sameName, tidy } from './gn-words.ts';
+import { kidOfStudent, loadKid, lockLiveKid, type KidView } from './gn-kids.ts';
+import { AFTER_SCHOOL_AT, clockWords, closeTo, nameWords, sameName, tidy } from './gn-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
-export type Visit = { id: string; arrivedAt: string; arrivedBy: string; leftAt: string | null; pickedUpBy: string | null; how: string | null; releasedBy: string | null };
+export type Visit = { id: string; arrivedAt: string; arrivedBy: string; leftAt: string | null; pickedUpBy: string | null; how: string | null; releasedBy: string | null; idChecked: string[] };
 type VisitRow = Record<string, any>;
 
 const VISIT = `select v.*, v.id::text as id, v.kid_id::text as kid_id, v.on_day::text as on_day from gn_visits v`;
@@ -25,7 +26,7 @@ async function views(db: Db, rows: VisitRow[]): Promise<Visit[]> {
   const name = await staffNames(db, rows.flatMap(row => [row.arrived_by, row.released_by]));
   return rows.map(row => ({
     id: row.id, arrivedAt: iso(row.arrived_at)!, arrivedBy: name(row.arrived_by), leftAt: iso(row.left_at), pickedUpBy: row.picked_up_by ?? null,
-    how: row.picked_up_how ?? null, releasedBy: row.released_by ? name(row.released_by) : null,
+    how: row.picked_up_how ?? null, releasedBy: row.released_by ? name(row.released_by) : null, idChecked: row.id_checked ?? [],
   }));
 }
 
@@ -83,8 +84,7 @@ async function kidOnDate(client: Sql, sessionId: string, spotId: string, today: 
   const session = (await client.query(`select status, exists (select 1 from gn_session_days d where d.session_id = s.id and d.on_day = $2) as today from gn_sessions s where s.id = $1 for share of s`, [sessionId, today])).rows[0];
   if (session.status === 'canceled') throw refuse(409, 'canceled', 'This date was canceled.');
   if (!session.today) throw refuse(409, 'not_today', 'This camp is not today.');
-  const kidId = String((await client.query(`select kid_id::text as id from gn_spots where id = $1`, [spotId])).rows[0].id);
-  await lockKid(client, kidId);
+  const kidId = String((await lockLiveKid(client, String((await client.query(`select kid_id::text as id from gn_spots where id = $1`, [spotId])).rows[0].id)))!.id);
   const spot = (await client.query(`select status from gn_spots where id = $1 for share`, [spotId])).rows[0];
   if (spot.status !== 'on') throw refuse(409, 'changed', 'This child was taken off the list just now. Look again.');
   return kidId;
@@ -105,24 +105,37 @@ async function myVisit(ctx: Ctx, id: string): Promise<VisitRow> {
 
 /** Child first, then the line, as everywhere. */
 async function lockVisit(client: Sql, visit: VisitRow): Promise<VisitRow> {
-  await lockKid(client, visit.kid_id);
+  await lockLiveKid(client, visit.kid_id);
   await client.query(`select id from gn_visits where id = $1 for update`, [visit.id]);
   return (await client.query(`${VISIT} where v.id = $1`, [visit.id])).rows[0];
 }
 
-/** How this person may take the child, or the refusal in words. */
-export function whoIsHere(kid: KidView, typed: unknown, parentSaidYes: boolean): { name: string; how: 'parent' | 'pickup' | 'parent_said_yes' } {
+type Release = { name: string; how: 'parent' | 'pickup' | 'parent_said_yes'; idChecked: string[] };
+
+/**
+ * How this person may take the child, or the refusal in words. `isNot` is the names on the
+ * "may not" list that staff compared with an ID. It opens nothing for a name that is the same.
+ */
+export function whoIsHere(kid: KidView, typed: unknown, parentSaidYes: boolean, isNot: unknown = []): Release {
   const name = tidy(typed), first = kid.first;
   if (name.length > 80 || /[<>@]|\d{4}/.test(name)) throw refuse(400, 'bad_name', 'Type the first and last name of the person who is here.');
-  const stop = kid.mayNot.find(person => sameName(person.name, name)) || kid.mayNot.find(person => mayBe(name, person.name));
-  if (stop) {
-    const who = sameName(stop.name, name) ? `${stop.name} may NOT pick up ${first}.` : `“${name}” is close to ${stop.name}, who may NOT pick up ${first}.`;
-    throw refuse(409, 'may_not_pick_up', `${who} Do not let ${first} leave. Call the parent.`);
+  const looked = Array.isArray(isNot) ? isNot.map(tidy) : [];
+  const listed = [...kid.mayNot, ...kid.twins.flatMap(twin => twin.mayNot)].map(person => ({ name: person.name, near: closeTo(name, person.name) }));
+  const same = listed.find(person => person.near === 'same');
+  if (same) throw refuse(409, 'may_not_pick_up', `${same.name} may NOT pick up ${first}. Do not let ${first} leave. Call the parent.`);
+  const near = listed.filter(person => person.near), open = near.filter(person => !looked.includes(tidy(person.name)));
+  if (open.length) {
+    const names = [...new Set(open.map(person => person.name))], who = names.join(' and ');
+    const isClose = open.some(person => person.near === 'close');
+    throw new GnRefusal(409, isClose ? 'may_not_pick_up' : 'check_id', isClose
+      ? `“${name}” is close to ${who}, who may NOT pick up ${first}. Do not let ${first} leave. Call the parent. If a photo ID shows it is somebody else, say so below.`
+      : `${who} may NOT pick up ${first} and has the same last name. Look at a photo ID. Is ${name} somebody else?`, async () => ({ near: names }));
   }
-  if (kid.parents.some(person => sameName(person.name, name))) return { name, how: 'parent' };
-  if (kid.pickup.some(person => sameName(person.name, name))) return { name, how: 'pickup' };
+  const idChecked = [...new Set(near.map(person => person.name))];
+  if (kid.parents.some(person => sameName(person.name, name))) return { name, how: 'parent', idChecked };
+  if (kid.pickup.some(person => sameName(person.name, name))) return { name, how: 'pickup', idChecked };
   if (nameWords(name).length < 2) throw refuse(400, 'bad_name', 'Type the first and last name of the person who is here.');
-  if (parentSaidYes) return { name, how: 'parent_said_yes' };
+  if (parentSaidYes) return { name, how: 'parent_said_yes', idChecked };
   throw refuse(409, 'not_on_list', `${name} is not on ${first}’s pickup list. Call the parent first.`);
 }
 
@@ -138,8 +151,8 @@ export async function pickedUp(ctx: Ctx, id: string): Promise<Answer> {
       throw new GnRefusal(409, 'already_picked_up', `${kid.first} was already picked up at ${clockWords(new Date(was.leftAt!), now)} by ${was.pickedUpBy}. ${was.releasedBy} saved it.`, async () => ({ visit: was }));
     }
     if (row.on_day !== today) throw refuse(409, 'day_over', 'This was another day. It cannot be changed here.');
-    const { name, how } = whoIsHere(kid, body.name, body.parentSaidYes === true);
-    await client.query(`update gn_visits set left_at = clock_timestamp(), picked_up_by = $2, picked_up_how = $3, released_by = $4 where id = $1`, [id, name, how, actor.email]);
+    const { name, how, idChecked } = whoIsHere(kid, body.name, body.parentSaidYes === true, body.isNot);
+    await client.query(`update gn_visits set left_at = clock_timestamp(), picked_up_by = $2, picked_up_how = $3, released_by = $4, id_checked = $5 where id = $1`, [id, name, how, actor.email, idChecked.length ? idChecked : null]);
   });
   return { status: 200, body: { visit: await one(pool, id) } };
 }
