@@ -44,8 +44,8 @@ test('iPad rail covers the front-desk primary views and can expand', () => {
   assert.match(js, /data-act="rail-toggle"/);
   assert.match(js, /is-expanded/);
   assert.match(js, /is-collapsed/);
-  assert.match(js, /data-stage="leads"' \+ \(leadsOn \? ' aria-current="page"' : ''\) \+ '>' \+\s*'<span class="nav-ico">' \+ uiLib\.icon\(item\[2\]\) \+ countBadge/);
-  assert.match(ipad, /\.railbtn > span:not\(\.nav-ico\)/);
+  assert.match(js, /data-stage="leads"' \+ \(leadsOn \? ' aria-current="page"' : ''\) \+ '>' \+\s*'<span class="nav-ico">' \+ uiLib\.icon\(item\[2\]\) \+ \(leadsOnIcon \? leadsBadge : ''\)/);
+  assert.match(ipad, /\.railbtn > span:not\(\.nav-ico\):not\(\.nav-badge\)/);
 });
 
 test('iPad landscape uses master-detail for members and the class roster', () => {
