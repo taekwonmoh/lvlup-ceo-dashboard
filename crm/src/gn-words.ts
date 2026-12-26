@@ -7,6 +7,8 @@ import { dayWords } from './party-words.ts';
 
 export const GN_LOCATIONS = ['goninjaW', 'goninjaV'] as const;
 export type GnLocation = (typeof GN_LOCATIONS)[number];
+/** What gn_join_kids writes on a line that was closed, because the child was on the list twice. */
+export const ONE_CHILD_TWICE = 'The same child was on this list twice.';
 export const isGnLocation = (id: unknown): id is GnLocation => (GN_LOCATIONS as readonly unknown[]).includes(id);
 /** After School is only in Waunakee. */
 export const AFTER_SCHOOL_AT: GnLocation = 'goninjaW';

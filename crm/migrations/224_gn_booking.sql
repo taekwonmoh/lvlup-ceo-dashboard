@@ -214,6 +214,12 @@ alter table gn_kids add column if not exists taken_off jsonb not null default '{
 comment on column gn_kids.taken_off is 'Names staff took off who can pick up, and who may not: {pickup: [...], mayNot: [...]}. A name leaves this when staff put the person back.';
 
 -- What staff checked before somebody left with a child, when a name was typed online as "may NOT pick up".
+-- A waiver is with the company of one location. waiver_on and waiver_note are for the location of the line.
+alter table gn_kids add column if not exists waivers jsonb not null default '{}' check (jsonb_typeof(waivers) = 'object');
+comment on column gn_kids.waivers is 'Waivers signed for another location than location_id: {"goninjaV": {"on": "2027-02-01", "note": "..."}}. The one for location_id is in waiver_on and waiver_note.';
+alter table gn_order_kids add column if not exists waivers jsonb not null default '{}' check (jsonb_typeof(waivers) = 'object');
+comment on column gn_order_kids.waivers is 'Signed online for a date at the other location, booked with a free credit: {"goninjaV": {"at", "signer", "version", "hash"}}. The one for the location of the payment is in the waiver_ columns.';
+
 alter table gn_visits add column if not exists told_checked jsonb check (jsonb_typeof(told_checked) = 'object');
 comment on column gn_visits.told_checked is 'Somebody typed online that this person may NOT pick up: the names, what staff checked, and with whom.';
 
@@ -228,6 +234,8 @@ alter table gn_spots add column if not exists moved_from uuid references gn_spot
 alter table gn_spots add column if not exists moved_difference_cents integer;
 alter table gn_spots add column if not exists kept_back_cents integer check (kept_back_cents >= 0);
 alter table gn_spots add column if not exists kept_price_cents integer check (kept_price_cents >= 0);
+alter table gn_spots add column if not exists after_cancel_at timestamptz;
+alter table gn_spots add column if not exists after_cancel_by text;
 alter table gn_spots drop constraint if exists gn_spots_paid_how_check;
 alter table gn_spots add constraint gn_spots_paid_how_check check (paid_how in ('not_paid', 'gymdesk', 'other', 'card', 'credit'));
 alter table gn_spots drop constraint if exists gn_spots_card_chk;
@@ -237,6 +245,7 @@ create index if not exists gn_spots_items_idx on gn_spots (order_item_id) where 
 
 comment on column gn_spots.order_item_id is 'Paid by card in the CRM: paid_how is card, and this is the payment. Every other paid_how is a note for the desk, never CRM income.';
 comment on column gn_spots.refund_due_cents is 'What was owed back when the child was taken off, by the rule or by a manager. The refund itself is in the payments.';
+comment on column gn_spots.after_cancel_at is 'We canceled the date after this child was taken off without money and without a credit, and an owner or a manager answered what goes back. Until then it is under Needs a look.';
 comment on column gn_spots.used_move is 'The child was moved too late for a refund, so there is none later either.';
 comment on column gn_spots.moved_difference_cents is 'After a move: what the new date costs more, or less, than was paid. Nobody was charged or given anything for it.';
 comment on column gn_spots.kept_back_cents is 'The money went back and staff said the child still comes. How much had gone back then, without what an owner or a manager gave back on purpose while the child kept the spot, so the page asks again when more does.';
@@ -297,7 +306,7 @@ $left$;
 create or replace function gn_join_kids(keep_id uuid, gone_id uuid, who text) returns void
 language plpgsql set search_path = public, pg_temp as $join$
 declare
-  k gn_kids%rowtype; g gn_kids%rowtype; a gn_spots%rowtype; b gn_spots%rowtype; v gn_visits%rowtype; w gn_visits%rowtype; also text[] := '{}'; a_left integer; b_left integer; takes boolean; closed uuid[] := '{}'; pays gn_spots%rowtype; goes gn_spots%rowtype;
+  k gn_kids%rowtype; g gn_kids%rowtype; a gn_spots%rowtype; b gn_spots%rowtype; v gn_visits%rowtype; w gn_visits%rowtype; also text[] := '{}'; a_left integer; b_left integer; takes boolean; signed jsonb; closed uuid[] := '{}'; pays gn_spots%rowtype; goes gn_spots%rowtype;
   one_parent boolean; kind text; more jsonb := '[]'; off_names jsonb := '[]'; names text[] := '{}'; phones text[] := '{}'; emails text[] := '{}';
   -- What gn-bring-over.ts writes on a place that is not in the newest list.
   missing constant text := 'Not in the newest GymDesk list. It may be canceled or moved there. Please check.';
@@ -351,7 +360,9 @@ begin
   if lower(btrim(g.grade)) <> lower(btrim(k.grade)) then also := also || ('Another grade: ' || g.grade); end if;
   if lower(btrim(g.school)) <> lower(btrim(k.school)) then also := also || ('Another school: ' || g.school); end if;
   if lower(btrim(g.arrives)) <> lower(btrim(k.arrives)) then also := also || ('Another way of getting here: ' || g.arrives); end if;
-  if lower(btrim(g.waiver_note)) <> lower(btrim(k.waiver_note)) then also := also || ('Another waiver note: ' || g.waiver_note); end if;
+  -- A waiver counts for the location it was signed for, and the two lines can have two locations.
+  signed := g.waivers || case when g.waiver_on is not null or g.waiver_note is not null then jsonb_build_object(g.location_id, jsonb_strip_nulls(jsonb_build_object('on', g.waiver_on, 'note', g.waiver_note))) else '{}' end;
+  if lower(btrim(signed->k.location_id->>'note')) <> lower(btrim(k.waiver_note)) then also := also || ('Another waiver note: ' || (signed->k.location_id->>'note')); end if;
 
   update gn_kids set
     allergies = case when k.allergies is null then g.allergies when g.allergies is null or lower(btrim(g.allergies)) = lower(btrim(k.allergies)) then k.allergies else k.allergies || '. ' || g.allergies end,
@@ -373,7 +384,7 @@ begin
     emergency_name = case when k.emergency_name is null and k.emergency_phone is null then g.emergency_name else k.emergency_name end,
     emergency_phone = case when k.emergency_name is null and k.emergency_phone is null then g.emergency_phone else k.emergency_phone end,
     grade = coalesce(k.grade, g.grade), school = coalesce(k.school, g.school), arrives = coalesce(k.arrives, g.arrives), days = coalesce(k.days, g.days),
-    waiver_on = coalesce(k.waiver_on, g.waiver_on), waiver_note = coalesce(k.waiver_note, g.waiver_note),
+    waiver_on = coalesce(k.waiver_on, (signed->k.location_id->>'on')::date), waiver_note = coalesce(k.waiver_note, signed->k.location_id->>'note'), waivers = (signed - k.location_id) || k.waivers,
     note = nullif(concat_ws(E'\n', k.note, case when g.note is distinct from k.note then g.note end, nullif(array_to_string(also, E'\n'), '')), ''),
     not_same = array(select distinct x from unnest(k.not_same || g.not_same) x where x not in (keep_id, gone_id)),
     may_be = array(select distinct x from unnest(k.may_be || g.may_be) x where x not in (keep_id, gone_id)),
@@ -387,14 +398,15 @@ begin
     -- One payment stays on the place. The one with more money left in it counts, and the one that is
     -- there when it is the same. A payment that went back pays for nothing any more, and what is left
     -- of the other card payment is owed back. Under the lock of a refund, so none is on its way unseen.
+    -- Money beats a free credit, also when it was paid in GymDesk or another way: then the credit is free again.
     perform pg_advisory_xact_lock(hashtext('refund:' || ref)) from (select distinct p.payment_ref::text as ref from manual_payments p
       where p.entry_type = 'payment' and p.ref_id in (a.order_item_id::text, b.order_item_id::text) order by 1) r;
     a_left := gn_item_left(a.order_item_id);
     b_left := gn_item_left(b.order_item_id);
-    takes := b.paid_how <> 'not_paid' and (a.paid_how = 'not_paid' or (a.credit_id is not null and b_left > 0) or (a.order_item_id is not null and (b.order_item_id is not null and b_left > a_left or b.order_item_id is null and a_left = 0)));
+    takes := b.paid_how <> 'not_paid' and (a.paid_how = 'not_paid' or (a.credit_id is not null and (b_left > 0 or b.paid_how in ('gymdesk', 'other'))) or (a.order_item_id is not null and (b.order_item_id is not null and b_left > a_left or b.order_item_id is null and a_left = 0)));
     if takes then pays := b; goes := a; else pays := a; goes := b; end if;
     -- Without a card payment the closed line keeps what was written on it.
-    if a.order_item_id is null and b.order_item_id is null then goes := b; end if;
+    if a.order_item_id is null and b.order_item_id is null and not (takes and a.credit_id is not null) then goes := b; end if;
     update gn_spots set status = 'off', off_by = who, off_at = clock_timestamp(), off_reason = 'The same child was on this list twice.',
       paid_how = goes.paid_how, paid_cents = goes.paid_cents, order_item_id = goes.order_item_id, credit_id = goes.credit_id, kept_back_cents = goes.kept_back_cents, kept_price_cents = goes.kept_price_cents, used_move = goes.used_move, moved_difference_cents = goes.moved_difference_cents,
       refund_due_cents = case when goes.order_item_id is not null then case when takes then a_left else b_left end end,
@@ -414,7 +426,10 @@ begin
   update gn_credits set kid_id = keep_id where kid_id = gone_id;
   update gn_credits c set used_spot_id = (select p.id from gn_spots p where p.credit_id = c.id and p.status = 'on') where c.kid_id = keep_id and c.used_spot_id is not null
      and exists (select 1 from gn_spots p where p.credit_id = c.id and p.status = 'on' and p.id <> c.used_spot_id);
-  update gn_credits c set used_spot_id = null, used_by = null, used_at = null where c.used_spot_id = any (closed) and not exists (select 1 from gn_spots p where p.credit_id = c.id and p.status = 'on');
+  with free as (
+    update gn_credits c set used_spot_id = null, used_by = null, used_at = null where c.used_spot_id = any (closed) and not exists (select 1 from gn_spots p where p.credit_id = c.id and p.status = 'on') returning c.id, c.location_id)
+  insert into audit_log (actor_email, action, entity_type, entity_id, location_id, at, detail)
+    select who, 'gn_credit_back', 'gn_credit', free.id, free.location_id, clock_timestamp(), jsonb_build_object('text', 'The free credit is there again. The child was on one list twice, and the other line was paid for.', 'kidId', keep_id) from free;
 
   -- Checked in twice at one time is one visit, and the line that says who picked the child up counts.
   -- Picked up under one and checked in later under the other is a child who came back: both lines stay.

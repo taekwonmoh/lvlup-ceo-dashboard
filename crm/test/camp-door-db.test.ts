@@ -310,14 +310,14 @@ test('the signature of a stranger is not the waiver of a child we know: it waits
   const paid = await pay({ children: [casey([id])], buyer: { name: 'Sam Stranger', email: 'sam@example.test', phone: '608-555-0177' }, waiver: sign('Sam Stranger') });
   assert.equal(paid.status, 200, JSON.stringify(paid.body));
   const { kid: child } = await rowOf(id, 'Casey');
-  assert.deepEqual([child.waiver, child.told[0].waiver], [{ on: null, note: null }, { signer: 'Sam Stranger', on: TODAY }]);
+  assert.deepEqual([child.waiver, child.told[0].waiver], [{ on: null, note: null, at: 'goninjaW' }, { signer: 'Sam Stranger', on: TODAY, where: 'Waunakee' }]);
   assert.equal((await roster(id)).session.missing.waiver, 1);
   assert.deepEqual((await card(student)).told[0].waiver.signer, 'Sam Stranger');
   const [look] = (await attention()).told;
   // Only the waiver is used: nobody is put on the pickup list with it.
   const used = await told(look, { use: ['waiver'], asked: true });
   assert.equal(used.status, 200, JSON.stringify(used.body));
-  assert.deepEqual([used.body.kid.waiver, used.body.kid.pickup, (await roster(id)).session.missing.waiver], [{ on: TODAY, note: 'Signed online by Sam Stranger, waiver 2026-12-26-vtest' }, [], 0]);
+  assert.deepEqual([used.body.kid.waiver, used.body.kid.pickup, (await roster(id)).session.missing.waiver], [{ on: TODAY, note: 'Signed online by Sam Stranger, waiver 2026-12-26-vtest', at: 'goninjaW' }, [], 0]);
 });
 
 test('a parent on file signs: it counts at once. Signed later on the private page by somebody else: it waits, also after an answer', async () => {

@@ -7,22 +7,13 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { allowRefunds, gateway, pool } from './money-desk.ts';
 import {
-  addWeek, afterSchoolStudent, ask, attention, buyer, care, clearCamps, closeCamps, code, day, family, familyCode, front, kid, lead, ledger, openCamps, outside, owner, pay, refund, roster, rowOf, settleAll, spots, STAFF, taken, takeOff, wentBack, type DateOver,
+  addWeek, afterSchoolStudent, ask, attention, buyer, care, clearCamps, closeCamps, code, day, family, familyCode, front, kid, later, lead, ledger, night, openCamps, outside, owner, pay, refund, roster, rowOf, settleAll, spots, STAFF, taken, takeOff, wentBack,
 } from './camps-desk.ts';
 
 before(() => openCamps('crm_camp_credits'));
 after(closeCamps);
 beforeEach(async () => { await clearCamps(); await allowRefunds(); });
 
-/** A night that starts this many hours from now, by the clock in Wisconsin. */
-async function night(hours: number, over: DateOver = {}): Promise<string> {
-  const wall = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(Date.now() + hours * 3_600_000 + 60_000));
-  const part = (type: string) => wall.find(one => one.type === type)!.value;
-  const id = await addWeek({ kind: 'parent_night_out', name: 'Parent Night Out', on: `${part('year')}-${part('month')}-${part('day')}`, ...over });
-  await pool.query(`update gn_session_days set start_time = $2::time, end_time = null where session_id = $1`, [id, `${part('hour')}:${part('minute')}`]);
-  return id;
-}
-const later = async (id: string, hours: number) => { const other = await night(hours); await pool.query(`update gn_session_days d set on_day = o.on_day, start_time = o.start_time from gn_session_days o where d.session_id = $1 and o.session_id = $2`, [id, other]); await pool.query(`delete from gn_session_days where session_id = $1`, [other]); await pool.query(`delete from gn_sessions where id = $1`, [other]); };
 const refOf = async () => String((await ledger()).find(line => line.entry_type === 'payment')!.payment_ref);
 const credits = async (who = front) => (await ask(who, 'GET', `${STAFF}/credits`)).body;
 const use = (id: string, sessionId: string, who = front) => ask(who, 'POST', `${STAFF}/credits/${id}/use`, { sessionId });

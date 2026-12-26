@@ -22,7 +22,7 @@
 import { createHash } from 'node:crypto';
 import { cleanEmail, cleanName } from './events-public.ts';
 import { audit, refuseCards, type Answer } from './gn-access.ts';
-import { careOf, careVersion, missingOf, readCare, readWaiver, saysAll, waiverOf, type Care } from './gn-answers.ts';
+import { careOf, careVersion, missingOf, readCare, readWaiver, saysAll, signaturesOf, type Care } from './gn-answers.ts';
 import { creditDate, findCredits, putOnWithCredit, type Credit } from './gn-credits.ts';
 import { lockLiveKid } from './gn-kids.ts';
 import {
@@ -263,9 +263,15 @@ const ORDER_KIDS = `select c.*, c.id::text as id, c.birth_date::text as birth_da
 /** A no-school day or a night moves until 24 hours before. After that there is a credit. */
 const canAsk = (place: Place, { today, now }: Pick<Ctx, 'today' | 'now'>) => place.status === 'on' && place.session.from > today && (!hasCredits(place.session.kind) || inTime(place.session, now, 0));
 
+/** The settings of each location, the one of the payment first. */
+async function bothPlaces(pool: SqlPool, first: GnLocation): Promise<Map<GnLocation, BookSettings>> {
+  return new Map(await Promise.all([first, ...GN_LOCATIONS.filter(id => id !== first)].map(async id => [id, await bookSettings(pool, id)] as const)));
+}
+const waiverAt = (settings: BookSettings) => { const place = partyPlace(settings.locationId); return settings.waiver && { ...settings.waiver, locationId: settings.locationId, school: place.school, placeName: place.placeName }; };
+
 async function familyPage(ctx: Ctx, order: CampOrder): Promise<Answer> {
   const { pool, today, now, deps } = ctx;
-  const places = await orderPlaces(pool, order.id), settings = await bookSettings(pool, order.locationId);
+  const all = await bothPlaces(pool, order.locationId), settings = all.get(order.locationId)!, places = await orderPlaces(pool, order.id);
   const kids = (await pool.query(`${ORDER_KIDS} where c.order_id = $1 order by c.n`, [order.id])).rows;
   const base = await campConfirmation(pool, order, places, deps), who = await whoCounts(pool, order.id);
   // Any date of the same programs with room, on the website or not: staff look at it and call.
@@ -274,16 +280,29 @@ async function familyPage(ctx: Ctx, order: CampOrder): Promise<Answer> {
   const credits = (await findCredits(pool, 'c.order_item_id = any($1::uuid[])', [places.map(place => place.itemId)])).filter(credit => !credit.moneyBack || credit.state === 'used');
   const used = await usedWith(pool, credits), openFor = await creditDates(ctx, credits);
   const asked = new Map((await findSessions(pool, 's.id = any($1::uuid[])', [places.map(place => place.asked?.sessionId).filter(Boolean)])).map(session => [session.id, session]));
+  const bookedOf = (kidId: string) => credits.filter(credit => used.has(credit.usedSpotId ?? '') && places.some(place => place.orderKidId === kidId && place.itemId === credit.itemId));
+  // Each location is another company with its own waiver, so a signature counts only for the dates there.
+  const papers = new Map(kids.map(kid => {
+    const signed = signaturesOf(kid, order.locationId), at = [...new Set([...(places.some(place => place.orderKidId === kid.id && place.status === 'on') ? [order.locationId] : []), ...bookedOf(kid.id).map(credit => used.get(credit.usedSpotId!)!.locationId)])];
+    return [String(kid.id), at.map(id => {
+      const one = signed.find(signature => signature.at === id), place = partyPlace(id);
+      return { locationId: id, school: place.school, placeName: place.placeName, state: one ? 'signed' as const : all.get(id)!.waiver ? 'needed' as const : 'at_desk' as const, signedOn: one ? chicagoToday(one.on) : null, signer: one?.signer ?? null };
+    })] as const;
+  }));
+  const toSign = [...all.values()].filter(one => kids.some(kid => papers.get(String(kid.id))!.some(paper => paper.locationId === one.locationId && paper.state === 'needed')))
+    .map(one => ({ ...waiverAt(one)!, children: kids.filter(kid => papers.get(String(kid.id))!.some(paper => paper.locationId === one.locationId && paper.state === 'needed')).map(kid => String(kid.first_name)) }));
   return {
     status: 200,
     body: {
-      ...base, today, waiver: settings.waiver,
+      // `waiver` is the one to sign now, also for a page from before there could be two. `waivers` is all of them.
+      ...base, today, waiver: toSign[0] ?? waiverAt(settings), waivers: toSign,
       children: kids.map(kid => {
-        const mine = places.filter(place => place.orderKidId === kid.id), care = careOf(kid), signed = waiverOf(kid);
-        const booked = credits.filter(credit => used.has(credit.usedSpotId ?? '') && mine.some(place => place.itemId === credit.itemId)), comes = mine.some(place => place.status === 'on') || booked.length > 0;
+        const mine = places.filter(place => place.orderKidId === kid.id), care = careOf(kid), paper = papers.get(String(kid.id))!, needed = paper.some(one => one.state === 'needed');
+        const signed = signaturesOf(kid, order.locationId).find(one => !paper.length || paper.some(at => at.locationId === one.at));
+        const booked = bookedOf(kid.id), comes = mine.some(place => place.status === 'on') || booked.length > 0;
         return {
-          id: kid.id, first: kid.first_name, last: kid.last_name, ...pickupWords(who.get(kid.id)?.payer !== false), answers: care, version: careVersion(care), who: { pickup: who.get(kid.id)?.pickup ?? [], mayNot: who.get(kid.id)?.mayNot ?? [], emergency: who.get(kid.id)?.emergency ?? null }, missing: comes ? missingOf(care, { needed: !!settings.waiver, signed: !!signed }) : [],
-          waiver: signed ? { signedOn: chicagoToday(signed.on), signer: signed.signer } : settings.waiver ? 'needed' : 'at_desk',
+          id: kid.id, first: kid.first_name, last: kid.last_name, ...pickupWords(who.get(kid.id)?.payer !== false), answers: care, version: careVersion(care), who: { pickup: who.get(kid.id)?.pickup ?? [], mayNot: who.get(kid.id)?.mayNot ?? [], emergency: who.get(kid.id)?.emergency ?? null }, missing: comes ? missingOf(care, { needed, signed: false }) : [],
+          waiver: needed ? 'needed' : signed ? { signedOn: chicagoToday(signed.on), signer: signed.signer } : !comes && settings.waiver ? 'needed' : 'at_desk', waivers: paper,
           places: [...mine.map(place => {
             const to = place.asked?.sessionId ? asked.get(place.asked.sessionId) : null, credit = credits.find(one => one.itemId === place.itemId);
             const back = owedBack(place.session, now, settings.refundDays, { how: 'card', cents: place.paidCents, wentBackCents: place.wentBackCents, usedMove: place.usedMove });
@@ -376,24 +395,33 @@ async function saveChild(ctx: Ctx, order: CampOrder, childId: string): Promise<v
     await client.query(
       `update gn_order_kids set allergies = $2, no_allergies_on = $3, emergency_name = $4, emergency_phone = $5, pickup = $6::jsonb, may_not = $7::jsonb where id = $1`,
       [childId, care.allergies, care.noAllergies ? row.no_allergies_on ?? ctx.today : null, care.emergencyName, care.emergencyPhone, JSON.stringify(care.pickup), JSON.stringify(care.mayNot)]);
-    if (kid) await keepOrHold(client, kid, row, { care, before, by: 'Online', buyerName: order.buyer.name, waiver: null });
+    if (kid) await keepOrHold(client, kid, row, { care, before, by: 'Online', buyerName: order.buyer.name, waivers: [] });
   });
 }
 
+/** Children of a booking who come to the other location with a free credit, and nobody signed for that location. */
+const COMES_THERE = `not (c.waivers ? $2) and exists (select 1 from gn_order_items i join gn_credits g on g.order_item_id = i.id join gn_spots p on p.id = g.used_spot_id join gn_sessions s on s.id = p.session_id
+   where i.order_kid_id = c.id and p.status = 'on' and s.location_id = $2)`;
+/**
+ * For one location: each one is another company with its own waiver. The page says which one, and a
+ * page from before that is known by the version of the words it showed.
+ */
 async function sign(ctx: Ctx, order: CampOrder): Promise<void> {
-  const { pool, body } = ctx, settings = await bookSettings(pool, order.locationId);
+  const { pool, body } = ctx, all = await bothPlaces(pool, order.locationId);
+  const at = isGnLocation(body.locationId) ? body.locationId : [...all.values()].find(one => one.waiver && one.waiver.version === body.version)?.locationId ?? order.locationId, settings = all.get(at)!, here = at === order.locationId;
   if (!settings.waiver) throw new CampRefusal(409, 'no_waiver', 'You will sign the waiver at the front desk.');
-  const signature = readWaiver(settings, body)!;
+  const signature = readWaiver({ waiver: waiverAt(settings) }, body)!;
   await withTx(pool, async client => {
-    const rows = (await client.query(`${ORDER_KIDS} where c.order_id = $1 and c.waiver_signed_at is null order by c.kid_id, c.n`, [order.id])).rows;
+    const rows = (await client.query(`${ORDER_KIDS} where c.order_id = $1 and ${here ? 'c.waiver_signed_at is null' : COMES_THERE} order by c.kid_id, c.n`, here ? [order.id] : [order.id, at])).rows;
     for (const { id, kid_id: kidId } of rows) {
       const kid = kidId ? await lockLiveKid(client, kidId) : null;
       // Read under the lock: the other parent may be saving the answers now.
       const row = (await client.query(`${ORDER_KIDS} where c.id = $1`, [id])).rows[0];
-      const saved = (await client.query(
-        `update gn_order_kids set waiver_signed_at = now(), waiver_signer = $2, waiver_version = $3, waiver_text_hash = $4 where id = $1 and waiver_signed_at is null returning waiver_signed_at, waiver_signer, waiver_version`,
-        [row.id, signature.signer, signature.version, signature.hash])).rows[0];
-      if (saved && kid) await keepOrHold(client, kid, row, { care: careOf(row), before: careOf(row), by: 'Online', buyerName: order.buyer.name, waiver: waiverOf(saved) });
+      const saved = (await client.query(here
+        ? `update gn_order_kids set waiver_signed_at = now(), waiver_signer = $2, waiver_version = $3, waiver_text_hash = $4 where id = $1 and waiver_signed_at is null returning *`
+        : `update gn_order_kids set waivers = waivers || jsonb_build_object($5::text, jsonb_build_object('at', now(), 'signer', $2::text, 'version', $3::text, 'hash', $4::text)) where id = $1 and not (waivers ? $5) returning *`,
+        [row.id, signature.signer, signature.version, signature.hash, ...(here ? [] : [at])])).rows[0];
+      if (saved && kid) await keepOrHold(client, kid, row, { care: careOf(row), before: careOf(row), by: 'Online', buyerName: order.buyer.name, waivers: signaturesOf(saved, order.locationId).filter(one => one.at === at) });
     }
   });
 }

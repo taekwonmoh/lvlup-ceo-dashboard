@@ -22,7 +22,7 @@ import { decide, kidOfStudent, loadKids, lockLiveKid, mayUseKid, mayUseStudent, 
 import { assertLive, findSessions, lockSession, lockSessions, mySession, rosterRows, sessionView, withSession, type RosterRow, type Session } from './gn-sessions.ts';
 import { closeCredit, findCredits, freeCredit, makeCredit } from './gn-credits.ts';
 import { assertNothingWaiting, assertStillPaid, lockItem, moveDifference, refundAnswer, spotPayments, withGiveBack } from './gn-places.ts';
-import { bookSettings, daysUntil, hasCredits, inTime, owedBack, type PaidFor } from './gn-prices.ts';
+import { bookSettings, daysUntil, hasCredits, inTime, owedBack, type OwedBack, type PaidFor } from './gn-prices.ts';
 import { stillHereSql } from './gn-visits.ts';
 import { KIND_NAMES, maybeOneName, placeWords, plusDays, signUpWords, tidy, whenWords } from './gn-words.ts';
 import { dollars } from './party-words.ts';
@@ -126,7 +126,7 @@ export async function addKid(ctx: Ctx, sessionId: string): Promise<Answer> {
       if (twins.length && !isOther) throw new GnRefusal(409, 'same_on_list', `${twins[0].first} ${twins[0].last} is already on this list. Is it the same child?`, async () => ({ kids: twins }));
       for (const twin of await withoutWarning(client, actor, today, twins)) await decide(client, actor, { kidId: String(child.id), memberId: '' }, { kidId: twin.kidId!, memberId: '' }, false);
       assertRoom(session, ctx);
-      const said = readFacts(actor, facts, today);
+      const said = readFacts(actor, { waiverAt: session.locationId, ...facts }, today);
       if (said.size) await saveFacts(client, actor, child, body.version ?? facts.version, said, today);
     }
     const columns = [...spot.keys()];
@@ -211,6 +211,27 @@ export async function changeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
   return { status: 200, body: { row: await row(pool, actor, ctx, sessionId, spotId), session: await sessionView(pool, actor, sessionId, today) } };
 }
 
+/**
+ * What a window said when it was opened. The clock goes on, and somebody else may give money back or
+ * change the date meanwhile, so what goes back can be another thing now. Then nothing is saved, and the
+ * page shows what holds now. Under the locks. A page from before this sends nothing.
+ */
+const stale = (ctx: Ctx, sessionId: string, spotId: string, words: string) => new GnRefusal(409, 'changed', `${words} Nothing was saved. Look again.`,
+  async db => ({ row: await row(db, ctx.actor, ctx, sessionId, spotId), session: await sessionView(db, ctx.actor, sessionId, ctx.today) }));
+function assertSaw(ctx: Ctx, at: { sessionId: string; spotId: string }, due: OwedBack | null): void {
+  const { saw } = ctx.body;
+  if (!isObject(saw) || (Number(saw.cents ?? 0) === (due?.cents ?? 0) && (saw.credit === true) === (due?.credit === true))) return;
+  throw stale(ctx, at.sessionId, at.spotId, `What the family gets is not what this window said. Now: ${due?.words || 'Nobody paid for this.'}`);
+}
+/** The same for a move: what had gone back, whether there is a refund after it, and the date the family asks for. */
+function assertSawMove(ctx: Ctx, at: { sessionId: string; spotId: string }, now: { wentBackCents: number; late: boolean; askedAt: string | null }): void {
+  const { saw } = ctx.body;
+  if (!isObject(saw)) return;
+  if (typeof saw.wentBackCents === 'number' && saw.wentBackCents !== now.wentBackCents) throw stale(ctx, at.sessionId, at.spotId, 'What went back for this child changed meanwhile.');
+  if (typeof saw.late === 'boolean' && saw.late !== now.late) throw stale(ctx, at.sessionId, at.spotId, now.late ? 'It is too late for a refund now, so there is none after this move either.' : 'There is still a refund for this date now.');
+  if (saw.askedAt !== undefined && (saw.askedAt ?? null) !== now.askedAt) throw stale(ctx, at.sessionId, at.spotId, 'The family wrote something else about moving meanwhile.');
+}
+
 export async function removeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
   const { pool, actor, body, today, now } = ctx;
   const sessionId = await whereIsSpot(ctx, spotId);
@@ -230,6 +251,7 @@ export async function removeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
     const paid = spot.order_item_id ? (await spotPayments(client, [spotId], now)).get(spotId)! : null;
     const { refundDays } = await bookSettings(client, session.locationId), terms = paidFor(spot, paid);
     const due = terms ? owedBack(session, now, refundDays, terms, giveBack) : null;
+    assertSaw(ctx, { sessionId, spotId }, due);
     // Never a credit and money: no refund is on its way, and until this is saved none can start.
     if (due?.credit && paid) await assertNothingWaiting(client, paid.itemId);
     await client.query(
@@ -299,9 +321,9 @@ export async function moveSpot(ctx: Ctx, spotId: string): Promise<Answer> {
     const item = spot.order_item_id ? (await client.query(`select * from gn_order_items where id = $1 for update`, [spot.order_item_id])).rows[0] : null;
     if (item) await assertNothingWaiting(client, String(item.id));
     const difference = item ? await moveDifference(client, item, to, spot) : null;
-    const { refundDays } = await bookSettings(client, from.locationId);
     // Summer Camp: too late for a refund and moved instead, so there is none later either.
-    const usedMove = !!item && !hasCredits(from.kind) && (spot.used_move === true || daysUntil(from, today) < refundDays);
+    const paid = item ? (await spotPayments(client, [spotId], ctx.now)).get(spotId)! : null, usedMove = paid?.late === true;
+    if (paid) assertSawMove(ctx, { sessionId, spotId }, { wentBackCents: paid.wentBackCents, late: usedMove, askedAt: paid.asked?.at ?? null });
     await client.query(
       `update gn_spots set status = 'off', off_by = $2, off_at = clock_timestamp(), off_reason = $3, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`, [spotId, actor.email, `Moved to ${placeWords(to)}`]);
     const id = String((await client.query(
@@ -339,7 +361,10 @@ export async function putBack(ctx: Ctx, spotId: string): Promise<Answer> {
     const item = (await client.query(`select * from gn_order_items where id = $1 for update`, [spot.order_item_id])).rows[0];
     if ((await client.query(`select 1 from gn_spots where (order_item_id = $1 and status = 'on') or moved_from = $2`, [item.id, spotId])).rowCount) throw refuse(409, 'changed', `${first} is on a list for this payment already. Nothing was changed.`);
     const credit = (await client.query(`select id::text as id, used_spot_id from gn_credits where from_spot_id = $1 and ended_at is null for update`, [spotId])).rows[0];
-    if (credit?.used_spot_id) throw refuse(409, 'credit_used', `${first} is on another date with the free credit from this one. Take ${first} off there first. Nothing was changed.`);
+    if (credit?.used_spot_id) {
+      const there = (await client.query(`select 1 from gn_spots where id = $1 and status = 'on'`, [credit.used_spot_id])).rowCount;
+      throw refuse(409, 'credit_used', `${there ? `${first} is on another date with the free credit from this one. Take ${first} off there first.` : `The free credit from this date was used up on another date. An owner or a manager can give it back there first, under Taken off the list.`} Nothing was changed.`);
+    }
     if (moving && credit) throw refuse(409, 'use_credit', `${first} has a free credit from this date. Use the credit for the other date. Nothing was changed.`);
     if (moving && hasCredits(from.kind) && !Number(spot.refund_due_cents ?? 0)) throw refuse(409, 'use_credit', 'This was taken off too late to move the payment. An owner or a manager can give a free credit for another date. Nothing was changed.');
     await assertStillPaid(client, String(item.id), Number(spot.kept_back_cents ?? 0));
@@ -350,8 +375,8 @@ export async function putBack(ctx: Ctx, spotId: string): Promise<Answer> {
     const was = moving ? null : (await spotPayments(client, [spotId], ctx.now)).get(spotId)?.difference ?? null;
     const difference = moving ? await moveDifference(client, item, to, spot) : null, differenceCents = difference?.cents ?? (was ? (was.cents < 0 ? -was.openCents : was.cents) : 0);
     const { refundDays } = await bookSettings(client, from.locationId);
-    // Taken off in time and moved instead of refunded: then the new date has its own refund rule.
-    const usedMove = !hasCredits(from.kind) && (spot.used_move === true || moving && !Number(spot.refund_due_cents ?? 0) && daysUntil(from, today) < refundDays);
+    // Taken off in time and moved instead of refunded, or we canceled: then the new date has its own refund rule.
+    const usedMove = !hasCredits(from.kind) && from.status !== 'canceled' && (spot.used_move === true || moving && !Number(spot.refund_due_cents ?? 0) && daysUntil(from, today) < refundDays);
     await client.query(
       `update gn_spots set refund_due_cents = null, off_reason = off_reason || $3, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`,
       [spotId, actor.email, moving ? `. Later put on ${placeWords(to)}` : '. Put back later']);

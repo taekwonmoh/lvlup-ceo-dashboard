@@ -25,7 +25,7 @@ import { priceCharge } from './billing-rules.ts';
 import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { sqlClaimStore, type ClaimStore } from './gateway-claim.ts';
 import { audit, type Answer, type Db } from './gn-access.ts';
-import { careOf, waiverOf, type Care, type Signed } from './gn-answers.ts';
+import { careOf, signaturesOf, type Care, type Signed } from './gn-answers.ts';
 import { KID, kidOfStudent, lockLiveKid, type KidRow } from './gn-kids.ts';
 import { familyLink } from './gn-places.ts';
 import { CAMP_PAY, ITEM_WENT_BACK } from './gn-paid.ts';
@@ -533,7 +533,7 @@ async function childOnFile(client: Sql, order: CampOrder, child: Record<string, 
     await audit(client, { by: order.recordedBy, action: 'gn_kid_added', entity: 'gn_kid', id: String(id), locationId: order.locationId, text: 'Added this child with a booking.', more: { orderId: order.id } });
   }
   await client.query(`update gn_order_kids set kid_id = $2, made_kid = $3 where id = $1`, [child.id, kid.id, isNew]);
-  await keepOrHold(client, kid, { ...child, kid_id: String(kid.id), made_kid: isNew }, { care: careOf(child), before: null, by: order.recordedBy, buyerName: order.buyer.name, desk: order.channel === 'desk', waiver: waiverOf(child) });
+  await keepOrHold(client, kid, { ...child, kid_id: String(kid.id), made_kid: isNew }, { care: careOf(child), before: null, by: order.recordedBy, buyerName: order.buyer.name, desk: order.channel === 'desk', waivers: signaturesOf(child, order.locationId) });
   return (await client.query(`${KID} where k.id = $1`, [kid.id])).rows[0] as KidRow;
 }
 

@@ -8,6 +8,7 @@
  * emergency contact staff wrote down, is not undone because the family corrects something else.
  */
 import { createHash } from 'node:crypto';
+import { chicagoToday } from './dates.ts';
 import { cleanName } from './events-public.ts';
 import { audit, type Db } from './gn-access.ts';
 import type { KidRow, MayNot, Person } from './gn-kids.ts';
@@ -104,7 +105,19 @@ export const missingOf = (care: Care, waiver: { needed: boolean; signed: boolean
 export const careOf = (child: Record<string, any>): Care => ({
   allergies: child.allergies ?? null, noAllergies: !!child.no_allergies_on, emergencyName: child.emergency_name ?? null, emergencyPhone: child.emergency_phone ?? null, pickup: child.pickup ?? [], mayNot: child.may_not ?? [],
 });
-export const waiverOf = (child: Record<string, any>) => (child.waiver_signed_at ? { on: new Date(child.waiver_signed_at), signer: String(child.waiver_signer), version: String(child.waiver_version) } : null);
+/** A signature counts for one location: each one is another company, with its own waiver. */
+export type Signature = { at: string; on: Date; signer: string; version: string };
+/** Every signature of a row of gn_order_kids. `orderAt` is the location of the payment. Another one is there when a free credit was used at the other location. */
+export const signaturesOf = (child: Record<string, any>, orderAt: string): Signature[] => [
+  ...(child.waiver_signed_at ? [{ at: orderAt, on: new Date(child.waiver_signed_at), signer: String(child.waiver_signer), version: String(child.waiver_version) }] : []),
+  ...Object.entries((child.waivers ?? {}) as Record<string, { at: string; signer: string; version: string }>).map(([at, one]) => ({ at, on: new Date(one.at), signer: one.signer, version: one.version })),
+];
+/** The waivers on file for a child of the lists, by location. */
+export type WaiverOnFile = { on: string | null; note: string | null };
+export const waiversOf = (kid: KidRow | null | undefined): Record<string, WaiverOnFile> => (!kid ? {} : {
+  ...Object.fromEntries(Object.entries((kid.waivers ?? {}) as Record<string, Partial<WaiverOnFile>>).map(([at, one]) => [at, { on: one.on ?? null, note: one.note ?? null }])),
+  ...(kid.waiver_on || kid.waiver_note ? { [String(kid.location_id)]: { on: kid.waiver_on ?? null, note: kid.waiver_note ?? null } } : {}),
+});
 
 // ---------------------------------------------------------------------------
 // The waiver.
@@ -171,7 +184,7 @@ export function takenOffAfter(kid: KidRow, change: { pickup?: { before: Person[]
 }
 
 type Keep = {
-  answers: Care; before: Care | null; by: string; from: string | null; studentSays: string | null; waiver: { on: Date; signer: string; version: string } | null;
+  answers: Care; before: Care | null; by: string; from: string | null; studentSays: string | null; waivers: Signature[];
   /** Allergies another booking of this child still says. They stay when this family takes its own answer back. */
   alsoSaid?: string[];
   /** What somebody who is not confirmed typed about a name that is on the “may NOT pick up” list already. It goes in the note of the child, with who typed it, and never next to the name. */
@@ -250,14 +263,21 @@ export async function keepAnswers(client: Sql, kid: KidRow, said: Keep): Promise
   // Nobody is taken off by this. Whoever is put on the list again was confirmed by a person.
   const off = takenOffAfter(kid, { pickup: { before: [], after: nextPickup }, mayNot: { before: [], after: nextMayNot } });
   if (off) set.taken_off = off;
-  if (said.waiver && (!kid.waiver_on || !String(kid.waiver_note ?? '').includes(said.waiver.version))) {
-    set.waiver_on = said.waiver.on;
-    set.waiver_note = `Signed online by ${said.waiver.signer}, waiver ${said.waiver.version}`;
-    words.push('waiver');
+  const filed = waiversOf(kid), elsewhere = { ...(kid.waivers ?? {}) } as Record<string, WaiverOnFile>;
+  for (const signed of said.waivers) {
+    const there = filed[signed.at];
+    if (there?.on && String(there.note ?? '').includes(signed.version)) continue;
+    const note = `Signed online by ${signed.signer}, waiver ${signed.version}`;
+    if (signed.at === String(kid.location_id)) Object.assign(set, { waiver_on: signed.on, waiver_note: note });
+    else {
+      elsewhere[signed.at] = { on: chicagoToday(signed.on), note };
+      set.waivers = JSON.stringify(elsewhere);
+    }
+    if (!words.includes('waiver')) words.push('waiver');
   }
   const columns = Object.keys(set);
   if (!columns.length) return;
-  const cast = (column: string, i: number) => (column === 'pickup' || column === 'may_not' || column === 'taken_off' ? `$${i}::jsonb` : column === 'waiver_on' || column === 'no_allergies_on' ? `($${i}::timestamptz at time zone 'America/Chicago')::date` : `$${i}`);
+  const cast = (column: string, i: number) => (column === 'pickup' || column === 'may_not' || column === 'taken_off' || column === 'waivers' ? `$${i}::jsonb` : column === 'waiver_on' || column === 'no_allergies_on' ? `($${i}::timestamptz at time zone 'America/Chicago')::date` : `$${i}`);
   await client.query(
     `update gn_kids set ${columns.map((column, i) => `${column} = ${cast(column, i + 3)}`).join(', ')}, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`,
     [kid.id, said.by, ...columns.map(column => set[column])]);

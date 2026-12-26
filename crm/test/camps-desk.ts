@@ -60,6 +60,17 @@ export async function addWeek(over: DateOver = {}): Promise<string> {
   return id;
 }
 
+/** A night that starts this many hours from now, by the clock in Wisconsin. */
+export async function night(hours: number, over: DateOver = {}): Promise<string> {
+  const wall = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(Date.now() + hours * 3_600_000 + 60_000));
+  const part = (type: string) => wall.find(one => one.type === type)!.value;
+  const id = await addWeek({ kind: 'parent_night_out', name: 'Parent Night Out', on: `${part('year')}-${part('month')}-${part('day')}`, ...over });
+  await pool.query(`update gn_session_days set start_time = $2::time, end_time = null where session_id = $1`, [id, `${part('hour')}:${part('minute')}`]);
+  return id;
+}
+/** Now that date starts in this many hours. */
+export const later = async (id: string, hours: number): Promise<void> => { const other = await night(hours); await pool.query(`update gn_session_days d set on_day = o.on_day, start_time = o.start_time from gn_session_days o where d.session_id = $1 and o.session_id = $2`, [id, other]); await pool.query(`delete from gn_session_days where session_id = $1`, [other]); await pool.query(`delete from gn_sessions where id = $1`, [other]); };
+
 export const buyer = { name: 'Jordan Sample', email: 'jordan@example.test', phone: '608-555-0123' };
 export const care = { allergies: 'Peanuts', noAllergies: false, emergencyName: 'Pat Sample', emergencyPhone: '608-555-0124', pickup: [{ name: 'Pat Sample', phone: '608-555-0124', relation: 'Grandparent' }], mayNot: [] };
 export const kid = (sessionIds: string[], over: Record<string, unknown> = {}) => ({ ref: 'a', first: 'Riley', last: 'Sample', birthDate: '2017-05-02', sessionIds, care, ...over });

@@ -24,10 +24,10 @@ import { createHash } from 'node:crypto';
 import { afterSchoolStudents } from './after-school.ts';
 import { chicagoToday } from './dates.ts';
 import { audit, needCamps, needDesk, notFound, readText, refuse, type Answer, type Ctx, type Db } from './gn-access.ts';
-import { careOf, keepAnswers, studentAllergies, takenOffOf, waiverOf, wasTakenOff, type Care } from './gn-answers.ts';
+import { careOf, keepAnswers, signaturesOf, studentAllergies, takenOffOf, waiversOf, wasTakenOff, type Care, type Signature } from './gn-answers.ts';
 import { loadKid, loadKids, lockLiveKid, type KidRow, type KidView, type MayNot, type Person } from './gn-kids.ts';
 import { sameName, tidy } from './gn-words.ts';
-import { PARTY_PHONE } from './party-words.ts';
+import { PARTY_PHONE, partyPlace } from './party-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
 export type Told = {
@@ -44,8 +44,8 @@ export type Told = {
   payer: { name: string; phone: string; relation: string } | null;
   /** Of `pickup`: staff took this person off the list earlier. */
   tookOff: string[];
-  /** Signed online by somebody who is not a parent on file, and no waiver is on file. */
-  waiver: { signer: string; on: string } | null;
+  /** Signed online by somebody who is not a parent on file, and no waiver is on file for that location. `where` is "Verona", or both. */
+  waiver: { signer: string; on: string; where: string } | null;
   /** The date is over, or the child was taken off. Then only the "may NOT pick up" names wait. */
   over: boolean;
 };
@@ -63,7 +63,11 @@ const saveWaits = (waits: Waits): string | null => {
 };
 const named = (names: string[] | undefined, name: string) => (names ?? []).some(one => sameName(one, name));
 const saidOf = (care: Care, signer: unknown) => createHash('sha256').update(JSON.stringify([care.pickup.map(p => [p.name, p.phone, p.relation]), care.mayNot.map(p => [p.name, p.note]), care.emergencyName, care.emergencyPhone, care.noAllergies, signer ?? null])).digest('hex').slice(0, 12);
-const versionOf = (row: Record<string, any>) => createHash('sha256').update(saidOf(careOf(row), row.waiver_signer) + saveWaits(waitsOf(row))).digest('hex').slice(0, 12);
+/** Who signed for which location. */
+const signersOf = (row: Record<string, any>): unknown => { const signed = signaturesOf(row, String(row.location_id)); return signed.length ? signed.map(one => [one.at, one.signer]) : null; };
+const versionOf = (row: Record<string, any>) => createHash('sha256').update(saidOf(careOf(row), signersOf(row)) + saveWaits(waitsOf(row))).digest('hex').slice(0, 12);
+/** The signatures of a booking for a location that has none on file for the child. */
+const newSignatures = (row: Record<string, any>, kid: Pick<KidView, 'waivers'>): Signature[] => signaturesOf(row, String(row.location_id)).filter(one => !kid.waivers[one.at]?.on);
 
 /** What of one booking is not on the child yet. Null when there is nothing to ask. */
 function toldOf(row: Record<string, any>, kid: KidView): Told | null {
@@ -77,14 +81,14 @@ function toldOf(row: Record<string, any>, kid: KidView): Told | null {
   const emergency = !over && waits.emergency && care.emergencyPhone && !known.some(person => digits(person.phone) === digits(care.emergencyPhone)) ? { name: care.emergencyName || '', phone: care.emergencyPhone } : null;
   const noAllergies = !over && waits.noAllergies === true && care.noAllergies && !kid.allergies.length && !kid.noAllergiesOn;
   const payer = !over && waits.payer === true && (own ? kid.twins.length > 0 : !has(parents, row.buyer_name) && !has(kid.pickup, row.buyer_name));
-  const signed = over || !waits.waiver || kid.waiver.on ? null : waiverOf(row);
-  if (!pickup.length && !mayNot.length && !emergency && !noAllergies && !payer && !signed) return null;
+  const signed = over || !waits.waiver ? [] : newSignatures(row, kid);
+  if (!pickup.length && !mayNot.length && !emergency && !noAllergies && !payer && !signed.length) return null;
   return {
     own, orderKidId: String(row.id), version: versionOf(row), at: new Date(row.created_at).toISOString(), buyerName: String(row.buyer_name), buyerPhone: String(row.buyer_phone),
     pickup: payer ? pickup.filter(person => !sameName(person.name, row.buyer_name)) : pickup, mayNot, emergency, noAllergies,
     payer: payer ? { name: String(row.buyer_name), phone: String(row.buyer_phone), relation: care.pickup.find(person => sameName(person.name, row.buyer_name))?.relation || '' } : null,
     tookOff: pickup.filter(person => wasTakenOff(row.taken_off?.pickup ?? [], person.name)).map(person => person.name),
-    waiver: signed ? { signer: signed.signer, on: chicagoToday(signed.on) } : null, over,
+    waiver: signed.length ? { signer: [...new Set(signed.map(one => one.signer))].join(' and '), on: chicagoToday(signed[0].on), where: signed.map(one => partyPlace(one.at).school).join(' and ') } : null, over,
   };
 }
 
@@ -92,15 +96,16 @@ function toldOf(row: Record<string, any>, kid: KidView): Told | null {
  * SQL: answers that wait. $1 is the children, $2 is today. `live`: the child still comes. When two
  * lines on one date were joined, one of the two places is gone and the child still comes. A night
  * counts one day longer, because a child may be picked up after midnight. Without a date that is
- * live, only an answer with a "may NOT pick up" name waits, and the date it was typed for is shown.
+ * live, only an answer with a "may NOT pick up" name waits, and the date it was typed for is shown. A
+ * date the child comes to with the free credit of that payment is live too, also at the other location.
  */
-const WAITING = `select c.*, c.id::text as id, c.kid_id::text as kid_id, c.no_allergies_on::text as no_allergies_on, coalesce(k.joined_to, k.id)::text as live_id, live_kid.taken_off, o.buyer_name, o.buyer_phone, o.created_at, o.location_id, place.live, place.session_id::text as session_id, place.kind
+const WAITING = `select c.*, c.id::text as id, c.kid_id::text as kid_id, c.no_allergies_on::text as no_allergies_on, coalesce(k.joined_to, k.id)::text as live_id, live_kid.taken_off, o.buyer_name, o.buyer_phone, o.created_at, o.location_id, place.live, place.session_id::text as session_id, place.kind, place.location_id as place_at
     from gn_order_kids c join gn_kids k on k.id = c.kid_id join gn_kids live_kid on live_kid.id = coalesce(k.joined_to, k.id) join gn_orders o on o.id = c.order_id
-    join lateral (select * from (select coalesce(p.session_id, i.session_id) as session_id, s.kind, i.n,
+    join lateral (select * from (select coalesce(p.session_id, i.session_id) as session_id, s.kind, s.location_id, i.n,
            exists (select 1 from gn_session_days d where d.session_id = s.id and d.on_day >= $2::date - 1)
              and coalesce(p.status = 'on' or k.joined_to is not null and exists (select 1 from gn_spots q where q.session_id = s.id and q.kid_id = k.joined_to and q.status = 'on'), false) as live
          from gn_order_items i
-         left join lateral (select x.session_id, x.status from gn_spots x where x.order_item_id = i.id order by (x.status = 'on') desc, x.off_at desc nulls last limit 1) p on true
+         left join lateral (select x.session_id, x.status from gn_spots x where x.order_item_id = i.id or x.status = 'on' and x.credit_id in (select g.id from gn_credits g where g.order_item_id = i.id) order by (x.status = 'on') desc, x.off_at desc nulls last limit 1) p on true
          join gn_sessions s on s.id = coalesce(p.session_id, i.session_id) where i.order_kid_id = c.id) every order by live desc, n limit 1) place on true
    where c.waits is not null and (place.live or c.waits ? 'mayNot')`;
 
@@ -133,10 +138,12 @@ export function readChecked(value: unknown, names: string[]): Checked | null {
   return what.length >= 3 && who.length >= 2 ? { names: [...new Set(names)], what, with: who } : null;
 }
 
+/** Where an answer is asked about: at the location the child comes to, and otherwise where it was paid. */
+const ASKED_AT = `(case when place.live then place.location_id else o.location_id end)`;
 /** For Needs a look: every child of a location with an answer that waits. */
 export async function toldRows(ctx: Ctx, locationId: string): Promise<Record<string, unknown>[]> {
   const { pool, actor, today } = ctx;
-  const ids = (await pool.query(`${WAITING} and o.location_id = $1 order by o.created_at, c.n limit 200`, [locationId, today])).rows;
+  const ids = (await pool.query(`${WAITING} and ${ASKED_AT} = $1 order by o.created_at, c.n limit 200`, [locationId, today])).rows;
   const { byKid } = await loadKids(pool, actor, today, { kidIds: [...new Set(ids.map(row => String(row.live_id)))], twins: true });
   return ids.flatMap(row => {
     const kid = byKid.get(String(row.live_id)), told = kid?.told.find(one => one.orderKidId === row.id);
@@ -173,7 +180,7 @@ const alsoSaid = async (client: Sql, kid: KidRow, orderKidId: unknown): Promise<
  * `row` is the gn_order_kids row before the change, `before` what it said earlier. `desk`: staff
  * typed it with the caller on the phone, so it counts.
  */
-export async function keepOrHold(client: Sql, kid: KidRow, row: Row, said: { care: Care; before: Care | null; by: string; buyerName: string; desk?: boolean; waiver: ReturnType<typeof waiverOf> }): Promise<void> {
+export async function keepOrHold(client: Sql, kid: KidRow, row: Row, said: { care: Care; before: Care | null; by: string; buyerName: string; desk?: boolean; waivers: Signature[] }): Promise<void> {
   const { care, before, by } = said, own = row.made_kid === true && String(row.kid_id) === String(kid.id);
   if (said.desk || (own && !(await hasTwin(client, String(kid.id))))) {
     await letCount(client, kid, row, said, own);
@@ -183,15 +190,16 @@ export async function keepOrHold(client: Sql, kid: KidRow, row: Row, said: { car
   const applied = row.applied as Care | null, stays = (applied?.pickup ?? []).filter(person => has(care.pickup, person.name));
   const fewer = !!applied && stays.length < applied.pickup.length;
   // A signature counts by itself only from a parent on file. On a line this booking made, the parent is only who typed it.
-  const signs = !!said.waiver && !kid.waiver_on && !own && (await parentNames(client, kid)).some(name => sameName(name, said.waiver!.signer));
+  const filed = waiversOf(kid), unsigned = said.waivers.filter(one => !filed[one.at]?.on), parents = unsigned.length && !own ? await parentNames(client, kid) : [];
+  const signs = unsigned.filter(one => parents.some(name => sameName(name, one.signer)));
   await keepAnswers(client, kid, {
     answers: { ...NOBODY, allergies: care.allergies, noAllergies: own && care.noAllergies, pickup: fewer ? stays : [] }, before: before || fewer ? { ...NOBODY, pickup: fewer ? applied!.pickup : [], mayNot: before?.mayNot ?? [] } : null, aboutNot: care.mayNot,
-    by, from: said.buyerName, studentSays: await studentAllergies(client, kid.member_id), waiver: signs ? said.waiver : null,
+    by, from: said.buyerName, studentSays: await studentAllergies(client, kid.member_id), waivers: signs,
   });
   // Only what is new is asked about, and what waited already. The rest was answered, or it counted.
   const now = waitsOf(row), fresh = {
     pickup: care.pickup.filter(person => !before || !has(before.pickup, person.name)).map(person => person.name), mayNot: care.mayNot.filter(person => !before || !has(before.mayNot, person.name)).map(person => person.name),
-    emergency: !!care.emergencyPhone && (!before || contactOf(before) !== contactOf(care)), noAllergies: care.noAllergies && !before?.noAllergies, payer: !row.held, waiver: !!said.waiver && !signs && !kid.waiver_on,
+    emergency: !!care.emergencyPhone && (!before || contactOf(before) !== contactOf(care)), noAllergies: care.noAllergies && !before?.noAllergies, payer: !row.held, waiver: unsigned.length > signs.length,
   };
   const waits: Waits = {
     pickup: [...care.pickup.filter(person => named(now.pickup, person.name)).map(person => person.name), ...fresh.pickup], mayNot: [...(now.mayNot ?? []), ...fresh.mayNot],
@@ -208,13 +216,13 @@ export async function keepOrHold(client: Sql, kid: KidRow, row: Row, said: { car
  * the child, so does every name that is added later: the page is only as safe as its link. Staff on the
  * phone with the caller are that somebody.
  */
-async function letCount(client: Sql, kid: KidRow, row: Row, said: { care: Care; before: Care | null; by: string; buyerName: string; desk?: boolean; waiver: ReturnType<typeof waiverOf> }, own: boolean): Promise<void> {
+async function letCount(client: Sql, kid: KidRow, row: Row, said: { care: Care; before: Care | null; by: string; buyerName: string; desk?: boolean; waivers: Signature[] }, own: boolean): Promise<void> {
   const { care, before } = said, off = takenOffOf(kid).pickup, now = waitsOf(row), guarded = !!before && (before.mayNot.length > 0 || (Array.isArray(kid.may_not) && kid.may_not.length > 0));
   const isNew = (name: string) => !before || !has(before.pickup, name) || named(now.pickup, name), listed = (Array.isArray(kid.pickup) ? kid.pickup : []) as Person[];
   const ask = said.desk ? [] : care.pickup.filter(({ name }) => isNew(name) && !has(listed, name) && (guarded || wasTakenOff(off, name))).map(person => person.name);
   await keepAnswers(client, kid, {
     answers: { ...care, pickup: care.pickup.filter(person => !named(ask, person.name)) }, before, by: said.by, from: own ? null : said.buyerName,
-    studentSays: await studentAllergies(client, kid.member_id), waiver: said.waiver, alsoSaid: before?.allergies ? await alsoSaid(client, kid, row.id) : [],
+    studentSays: await studentAllergies(client, kid.member_id), waivers: said.waivers, alsoSaid: before?.allergies ? await alsoSaid(client, kid, row.id) : [],
   });
   const waits = saveWaits({ ...now, pickup: ask, emergency: now.emergency && !!before && contactOf(before) === contactOf(care) });
   await client.query(`update gn_order_kids set waits = $2::jsonb, told_answer = case when $3 then null else told_answer end where id = $1`, [row.id, waits, ask.some(name => !named(now.pickup, name))]);
@@ -229,14 +237,14 @@ async function parentNames(db: Db, kid: KidRow): Promise<string[]> {
 /** Staff said a line that a booking made is another child. Then its own answers are the only ones, and go on it. */
 export async function releaseHeld(client: Sql, kidId: string): Promise<void> {
   const rows = (await client.query(
-    `select c.*, c.id::text as id, c.no_allergies_on::text as no_allergies_on, o.buyer_name from gn_order_kids c join gn_orders o on o.id = c.order_id where c.kid_id = $1 and c.made_kid and c.held`, [kidId])).rows;
+    `select c.*, c.id::text as id, c.no_allergies_on::text as no_allergies_on, o.buyer_name, o.location_id from gn_order_kids c join gn_orders o on o.id = c.order_id where c.kid_id = $1 and c.made_kid and c.held`, [kidId])).rows;
   if (!rows.length || await hasTwin(client, kidId)) return;
   for (const row of rows) {
     const kid = await lockLiveKid(client, kidId);
     if (!kid || String(kid.id) !== kidId) return;
     // Staff may have written down another emergency contact on the line meanwhile. That one stays, and they ask about the one that was typed.
     const care = careOf(row), other = kid.emergency_phone && care.emergencyPhone && digits(kid.emergency_phone) !== digits(care.emergencyPhone);
-    await letCount(client, kid, { ...row, waits: other ? { emergency: true } : null }, { care: other ? { ...care, emergencyName: null, emergencyPhone: null } : care, before: null, by: 'Online', buyerName: String(row.buyer_name), waiver: waiverOf(row) }, true);
+    await letCount(client, kid, { ...row, waits: other ? { emergency: true } : null }, { care: other ? { ...care, emergencyName: null, emergencyPhone: null } : care, before: null, by: 'Online', buyerName: String(row.buyer_name), waivers: signaturesOf(row, String(row.location_id)) }, true);
     await client.query(`update gn_order_kids set held = false${other ? `, waits = coalesce(waits, '{}') || '{"emergency": true}'` : ''} where id = $1`, [row.id]);
   }
 }
@@ -291,9 +299,12 @@ export async function whoCounts(db: Db, orderId: string): Promise<Map<string, Wh
 /** Staff talked to a parent on file. `use` names the parts that are right. Nothing chosen: none of it is used. */
 export async function answerTold(ctx: Ctx, id: string): Promise<Answer> {
   const { pool, actor, body, today } = ctx;
-  const seen = isUuid(id) ? (await pool.query(`select c.kid_id::text as kid_id, o.location_id from gn_order_kids c join gn_orders o on o.id = c.order_id where c.id = $1`, [id])).rows[0] : null;
+  const seen = isUuid(id) ? (await pool.query(
+    `select c.kid_id::text as kid_id, o.location_id, array(select s.location_id from gn_order_items i join gn_credits g on g.order_item_id = i.id join gn_spots p on p.id = g.used_spot_id join gn_sessions s on s.id = p.session_id where i.order_kid_id = c.id and p.status = 'on') as also
+       from gn_order_kids c join gn_orders o on o.id = c.order_id where c.id = $1`, [id])).rows[0] : null;
   if (!seen?.kid_id) throw notFound();
-  needCamps(ctx, String(seen.location_id));
+  // Paid at one location, and the child comes to the other one with a free credit: that desk answers it too.
+  needCamps(ctx, (seen.also as string[]).find(at => ctx.sides.camps.includes(at)) ?? String(seen.location_id));
   needDesk(actor, 'answer this');
   const use = Array.isArray(body.use) ? body.use.map(String) : [];
   if (!use.every(part => (TOLD_PARTS as readonly string[]).includes(part))) throw refuse(400, 'bad_answer', 'Choose what is right. Nothing was saved.');
@@ -316,13 +327,13 @@ export async function answerTold(ctx: Ctx, id: string): Promise<Answer> {
     };
     const both = care.pickup.find(person => has([...care.mayNot, ...view.mayNot], person.name));
     if (both) throw refuse(409, 'bad_people', `${both.name} would be on both lists. Choose one. Nothing was saved.`);
-    if (use.length) await keepAnswers(client, kid, { answers: care, before: null, by: actor.email, from: told.buyerName, studentSays: await studentAllergies(client, kid.member_id), waiver: used('waiver') && told.waiver ? waiverOf(row) : null });
+    if (use.length) await keepAnswers(client, kid, { answers: care, before: null, by: actor.email, from: told.buyerName, studentSays: await studentAllergies(client, kid.member_id), waivers: used('waiver') && told.waiver ? newSignatures(row, view) : [] });
     const before = row.applied as Care | null;
     await client.query(
       `update gn_order_kids set told_answer = $2, told_at = clock_timestamp(), told_by = $3, applied = $4::jsonb, told_checked = $5::jsonb, waits = null where id = $1`,
       [id, use.length ? 'used' : 'not_used', actor.email, use.length || before ? JSON.stringify({ ...NOBODY, pickup: [...(before?.pickup ?? []), ...care.pickup] }) : null, checked ? JSON.stringify(checked) : null]);
     // The same person said the same with another booking: one answer is enough.
-    const twins = (await client.query(`${WAITING} and coalesce(k.joined_to, k.id) = $1 and c.id <> $3`, [kid.id, today, id])).rows.filter(one => sameName(one.buyer_name, row.buyer_name) && digits(one.buyer_phone) === digits(row.buyer_phone) && saidOf(careOf(one), one.waiver_signer) === saidOf(careOf(row), row.waiver_signer));
+    const twins = (await client.query(`${WAITING} and coalesce(k.joined_to, k.id) = $1 and c.id <> $3`, [kid.id, today, id])).rows.filter(one => sameName(one.buyer_name, row.buyer_name) && digits(one.buyer_phone) === digits(row.buyer_phone) && saidOf(careOf(one), signersOf(one)) === saidOf(careOf(row), signersOf(row)));
     for (const one of twins) await client.query(`update gn_order_kids set told_answer = $2, told_at = clock_timestamp(), told_by = $3, told_checked = $4::jsonb, waits = null where id = $1`, [one.id, use.length ? 'used' : 'not_used', actor.email, checked ? JSON.stringify(checked) : null]);
     await audit(client, {
       by: actor.email, action: use.length ? 'gn_told_used' : 'gn_told_not_used', entity: 'gn_kid', id: String(kid.id), locationId: String(kid.location_id),

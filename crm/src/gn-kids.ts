@@ -22,8 +22,8 @@ import { asDay, chicagoToday } from './dates.ts';
 import {
   audit, GnRefusal, isDesk, needDesk, needManager, notFound, notOn, readPhone, readText, refuse, refuseCards, staffNames, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
-import { AFTER_SCHOOL_AT, ageOn, closeTo, isDay, maybeOneName, nameWords, fullNameKind, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
-import { takenOffAfter } from './gn-answers.ts';
+import { AFTER_SCHOOL_AT, ageOn, closeTo, isDay, isGnLocation, maybeOneName, nameWords, fullNameKind, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
+import { takenOffAfter, waiversOf } from './gn-answers.ts';
 import { loadTold, releaseHeld, waitingNames, type Told } from './gn-told.ts';
 import { loadMoneyTaken } from './money-back.ts';
 import { joinName } from './names.ts';
@@ -56,7 +56,10 @@ export type KidView = {
   parents: Array<{ name: string; phone: string; email?: string } & OnFile>;
   pickup: Array<Person & { from: From } & OnFile>; mayNot: MayNot[]; emergency: Array<Person & { from: From } & Barred>;
   grade: string | null; school: string | null; arrives: string | null; days: string[] | null;
-  waiver: { on: string | null; note: string | null }; note: string; visit: unknown; twins: Twin[];
+  /** For the location `at`: the one of the list the child is on, and otherwise the one of the child. */
+  waiver: { on: string | null; note: string | null; at: string | null };
+  /** Every waiver on file, by location. Each location is another company. */
+  waivers: Record<string, { on: string | null; note: string | null }>; note: string; visit: unknown; twins: Twin[];
   /** Staff said these are another child. The page can bring the question back. */
   apart: Twin[];
   /** Typed on the website and not confirmed by a parent on file. See gn-told.ts. */
@@ -85,6 +88,9 @@ export function askIdOf(kid: KidView, person: { name: string } & Added, since: s
 // ---------------------------------------------------------------------------
 // Reading.
 // ---------------------------------------------------------------------------
+
+/** The child as the list of one location shows it: only a waiver of that location counts there. */
+export const atLocation = (kid: KidView, at: string): KidView => ({ ...kid, waiver: { ...(kid.waivers[at] ?? { on: null, note: null }), at } });
 
 export type Kids = { byKid: Map<string, KidView>; byMember: Map<string, KidView> };
 
@@ -127,7 +133,7 @@ export async function loadKids(db: Db, actor: Actor, today: string, want: { kidI
       mayNot: list<MayNot>(row?.may_not),
       emergency: [...mine<Person & { from: From }>('emergency'), ...(row?.emergency_name || row?.emergency_phone ? [{ name: words(row.emergency_name), phone: words(row.emergency_phone), relation: '', from: 'goninja' as const }] : [])],
       grade: row?.grade ?? null, school: row?.school ?? null, arrives: row?.arrives ?? null, days: row?.days?.length ? WEEKDAYS.filter(day => row.days.includes(day)) : null,
-      waiver: { on: row?.waiver_on ?? null, note: row?.waiver_note ?? null }, note: words(row?.note), visit: null, twins: [], apart: [], told: [],
+      waiver: { on: row?.waiver_on ?? null, note: row?.waiver_note ?? null, at: row ? String(row.location_id) : null }, waivers: waiversOf(row), note: words(row?.note), visit: null, twins: [], apart: [], told: [],
     };
   };
   const byMemberId = new Map(members.map(row => [String(row.id), row]));
@@ -278,7 +284,7 @@ export async function guardPagePickup(db: Db, actor: Actor, familyId: string, ne
 type Facts = Map<string, unknown>;
 const LABELS: Record<string, string> = {
   allergies: 'allergies and medical', no_allergies_on: 'allergies and medical', pickup: 'who can pick up', may_not: 'who may NOT pick up', grade: 'grade', school: 'school',
-  arrives: 'how they get here', days: 'days', emergency_name: 'emergency contact', emergency_phone: 'emergency contact', waiver_on: 'waiver', waiver_note: 'waiver', note: 'note',
+  arrives: 'how they get here', days: 'days', emergency_name: 'emergency contact', emergency_phone: 'emergency contact', waiver_on: 'waiver', waiver_note: 'waiver', waivers: 'waiver', note: 'note',
   first_name: 'name', last_name: 'name', birth_date: 'birth date', age: 'age', parent_name: 'parent', parent_phone: 'parent', parent_email: 'parent',
 };
 const WHO = ['first', 'last', 'birthDate', 'age', 'parentName', 'parentPhone', 'parentEmail'];
@@ -345,6 +351,10 @@ export function readFacts(actor: Actor, body: Record<string, unknown>, today: st
     facts.set('waiver_on', on);
   }
   text('waiverNote', 'waiver_note', 200, 'The waiver note');
+  if ((facts.has('waiver_on') || facts.has('waiver_note')) && has('waiverAt') && body.waiverAt !== null) {
+    if (!isGnLocation(body.waiverAt)) throw refuse(400, 'bad_location', 'Choose Waunakee or Verona. Nothing was saved.');
+    facts.set(WAIVER_AT, body.waiverAt);
+  }
   text('note', 'note', 4000, 'The note');
   if (WHO.some(has)) {
     needDesk(actor, 'change a child’s name or parent');
@@ -375,7 +385,17 @@ export function readFacts(actor: Actor, body: Record<string, unknown>, today: st
   return facts;
 }
 
-const isJson = (column: string) => column === 'pickup' || column === 'may_not';
+const isJson = (column: string) => column === 'pickup' || column === 'may_not' || column === 'waivers';
+/** Not a column: the location the waiver was typed for. */
+const WAIVER_AT = 'waiver_at';
+/** A waiver of the other location is not the one in waiver_on, so it goes in `waivers`. */
+function placeWaiver(typed: Facts, row: KidRow): Facts {
+  const at = typed.get(WAIVER_AT) as string | undefined, facts: Facts = new Map([...typed].filter(([column]) => column !== WAIVER_AT));
+  if (!at || at === String(row.location_id)) return facts;
+  const was = waiversOf(row)[at] ?? { on: null, note: null }, next = { on: facts.has('waiver_on') ? facts.get('waiver_on') : was.on, note: facts.has('waiver_note') ? facts.get('waiver_note') : was.note };
+  const others = Object.entries((row.waivers ?? {}) as Record<string, unknown>).filter(([place]) => place !== at);
+  return new Map([...[...facts].filter(([column]) => column !== 'waiver_on' && column !== 'waiver_note'), ['waivers', Object.fromEntries(next.on || next.note ? [...others, [at, next]] : others)] as [string, unknown]]);
+}
 /** Key order in saved json is not the order it was sent in. */
 const plain = (value: unknown): string => JSON.stringify(value ?? null, (_, inner) => (inner && typeof inner === 'object' && !Array.isArray(inner) ? Object.fromEntries(Object.entries(inner).sort()) : inner));
 
@@ -383,7 +403,8 @@ const plain = (value: unknown): string => JSON.stringify(value ?? null, (_, inne
  * Saves the facts on a child that is already locked. `version` is what the person saw. A row
  * that only exists because the child was checked in has nothing in it, so it matches null too.
  */
-export async function saveFacts(client: Sql, actor: Actor, row: KidRow, version: unknown, facts: Facts, today: string): Promise<boolean> {
+export async function saveFacts(client: Sql, actor: Actor, row: KidRow, version: unknown, typed: Facts, today: string): Promise<boolean> {
+  const facts = placeWaiver(typed, row);
   const untouched = row.source === 'crm' && !row.staff_changed_at;
   if ((version ?? null) !== row.version && !((version ?? null) === null && untouched)) {
     throw new GnRefusal(409, 'changed', 'Somebody else changed this child just now. Nothing was saved. Look again.', async db => ({ kid: await loadKid(db, actor, today, String(row.id)) }));
@@ -429,7 +450,7 @@ export async function saveFacts(client: Sql, actor: Actor, row: KidRow, version:
 
 /** A child who is not a student. The desk types the name, a parent, and an age or a birth date. */
 export async function newKid(client: Sql, actor: Actor, locationId: GnLocation, typed: Record<string, unknown>, extra: Record<string, unknown>, today: string): Promise<string> {
-  const facts = readFacts(actor, { ...extra, first: '', last: '', ...typed }, today);
+  const facts = placeWaiver(readFacts(actor, { ...extra, first: '', last: '', ...typed }, today), { location_id: locationId });
   if (!facts.get('birth_date') && facts.get('age') == null) throw refuse(400, 'bad_age', 'Type the child’s birth date or age. Nothing was saved.');
   if (!facts.get('parent_name') || !facts.get('parent_phone')) throw refuse(400, 'bad_child', 'Type a parent’s name and phone number. Nothing was saved.');
   checkMayNot(facts, { first: facts.get('first_name'), last: facts.get('last_name') }, []);
@@ -482,7 +503,8 @@ export async function changeKid(ctx: Ctx): Promise<Answer> {
     await saveFacts(client, actor, row, body.version, facts, today);
     return String(row.id);
   });
-  return { status: 200, body: { kid: await loadKid(pool, actor, today, saved) } };
+  const kid = await loadKid(pool, actor, today, saved);
+  return { status: 200, body: { kid: isGnLocation(body.waiverAt) ? atLocation(kid, body.waiverAt) : kid } };
 }
 
 /** A child the search can show this login: a Go Ninja child of its locations, or its own student. */

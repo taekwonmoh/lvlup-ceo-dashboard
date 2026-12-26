@@ -28,12 +28,12 @@ import { lockLiveKid, mayUseKid, mayUseStudent } from './gn-kids.ts';
 import {
   campAnswer, campClaimKey, chargeCamp, dropRefundedPlaces, findStops, giveSpot, isSamePress, loadCampOrder, quoteCamp, readCampOrder, samePress, stillThere, type CampOrder, type OrderChild,
 } from './gn-orders.ts';
-import { assertStillPaid, mayRefund, moveDifference, spotPayments, withGiveBack } from './gn-places.ts';
+import { assertNothingWaiting, assertStillPaid, mayRefund, moveDifference, refundAnswer, spotPayments, withGiveBack } from './gn-places.ts';
 import { PAID_ITEM } from './gn-paid.ts';
 import {
-  ANY_DAY, bookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, MIN_AGE, priceVersion, refundRules, refundText, refundWords, switchColumn, whyClosed, type Special,
+  ANY_DAY, bookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, owedBack, MIN_AGE, priceVersion, refundRules, refundText, refundWords, switchColumn, whyClosed, type Special,
 } from './gn-prices.ts';
-import { assertLive, findSessions, lockSessions, mySession, sessionView, withSession, type Session } from './gn-sessions.ts';
+import { assertLive, findSessions, LEFT_WITH_NOTHING, lockSessions, mySession, sessionView, withSession, type Session } from './gn-sessions.ts';
 import { lockSpot, whereIsSpot } from './gn-spots.ts';
 import { toldRows } from './gn-told.ts';
 import { isDay, isKind, KIND_NAMES, KINDS, placeWords, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
@@ -46,6 +46,7 @@ import { isUuid, withTx, type Sql } from './query.ts';
 import { assertSwitch, isOwnerActor } from './staff-access.ts';
 import { readOpaqueData } from './staff-payment-vault.ts';
 
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 /** A login at the desk that may take a card at the register. */
 const takesPayment = (actor: Actor) => { try { assertSwitch(actor, 'pos'); return isDesk(actor); } catch { return false; } };
@@ -104,11 +105,17 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
       where p.status = 'off' and x.location_id = $1 and p.refund_due_cents > 0 and x.went_back < x.cents + x.fee_cents order by p.off_at, p.id limit 200`, [locationId])).rows;
   // Given back, canceled, or taken back by the bank, and the child is still on the list: with that payment, or with a free credit from it.
   const back = (await pool.query(
-    `select x.*, p.id::text as spot_id, p.session_id::text as session_now, ${versionSql('p.updated_at')} as version,
+    `select x.*, p.id::text as spot_id, p.session_id::text as session_now, p.credit_id is not null as by_credit, ${versionSql('p.updated_at')} as version,
             (select b.entry_type from manual_payments b where b.refund_of = x.payment_ref::uuid and b.ref_id = x.item_id and b.entry_type <> 'payment' and b.status = 'paid' order by b.recorded_at desc limit 1) as how
        from gn_spots p left join gn_credits c on c.id = p.credit_id join lateral (${PAID_ITEM} where i.id = coalesce(p.order_item_id, c.order_item_id)) x on true
       where p.status = 'on' and x.location_id = $1 and x.went_back - x.given_back > coalesce(p.kept_back_cents, 0) and exists (select 1 from gn_session_days d where d.session_id = p.session_id and d.on_day >= $2::date) order by p.id limit 200`, [locationId, today])).rows;
-  const ids = [...without.map(row => row.bought), ...asked.flatMap(row => [row.session_now, row.asked_session]), ...owed.map(row => row.session_now), ...back.map(row => row.session_now)].filter(Boolean);
+  // Taken off by the usual rule without money and without a credit, and then we canceled the date.
+  const canceled = (await pool.query(
+    `select p.id::text as spot_id, p.session_id::text as session_now, p.paid_how, p.off_at, p.order_item_id::text as item_id, ${versionSql('p.updated_at')} as version, x.cents, x.fee_cents, x.went_back, x.buyer_name, x.buyer_phone, x.invoice_number,
+            coalesce(m.first_name, k.first_name) || ' ' || coalesce(m.last_name, k.last_name) as child, k.parent_name, k.parent_phone
+       from gn_spots p join gn_sessions s on s.id = p.session_id join gn_kids k on k.id = p.kid_id left join members m on m.id = k.member_id left join lateral (${PAID_ITEM} where i.id = p.order_item_id) x on true
+      where s.location_id = $1 and ${LEFT_WITH_NOTHING} order by p.off_at, p.id limit 200`, [locationId])).rows;
+  const ids = [...canceled.map(row => row.session_now), ...without.map(row => row.bought), ...asked.flatMap(row => [row.session_now, row.asked_session]), ...owed.map(row => row.session_now), ...back.map(row => row.session_now)].filter(Boolean);
   const sessions = new Map((ids.length ? await findSessions(pool, 's.id = any($1::uuid[])', [[...new Set(ids)]]) : []).map(session => [session.id, session]));
   const names = new Map((await pool.query(`select i.id::text as id, c.first_name || ' ' || c.last_name as name from gn_order_items i join gn_order_kids c on c.id = i.order_kid_id where i.id = any($1::uuid[])`,
     [[...without, ...asked, ...owed, ...back].map(row => row.item_id)])).rows.map(row => [String(row.id), String(row.name)]));
@@ -117,6 +124,9 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
   const taken = await loadMoneyTaken(pool, [...new Set([...without, ...owed].map(row => row.payment_ref).filter(Boolean).map(String))]);
   const paidBy = (row: Record<string, any>) => { const waitingNote = waitingText(taken.get(String(row.payment_ref))); return { canRefund: refund.can && !!row.payment_ref && !waitingNote, refundNote: refund.note, waitingNote: waitingNote || null }; };
   const words = (id: string) => placeWords(sessions.get(id)!);
+  // What a window says about the money before anybody presses. The answer is checked against it.
+  const pays = await spotPayments(pool, [...asked, ...back].map(row => String(row.spot_id)), ctx.now);
+  const byCredit = new Map(back.filter(row => row.by_credit).map(row => [row.spot_id, owedBack(sessions.get(row.session_now)!, ctx.now, 0, { how: 'credit', cents: 0, wentBackCents: 0, usedMove: false })]));
   const iso = (value: unknown) => new Date(value as string).toISOString();
   return {
     beingChecked: checking.map(row => ({
@@ -131,6 +141,7 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
       const to = row.asked_session ? sessions.get(row.asked_session)! : null;
       return {
         itemId: row.item_id, spotId: row.spot_id, sessionId: row.session_now, version: row.version, child: names.get(row.item_id), buyerName: row.buyer_name, buyerPhone: row.buyer_phone, from: words(row.session_now),
+        kind: sessions.get(row.session_now)!.kind, wentBackCents: Number(row.went_back), late: pays.get(row.spot_id)?.late === true,
         to: to ? { sessionId: to.id, when: placeWords(to), words: signUpWords(to.taken, to.spots, { canceled: to.status === 'canceled', over: to.to < today }).words } : null, note: row.move_asked_note || '', at: iso(row.move_asked_at),
       };
     }),
@@ -139,8 +150,16 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
     })),
     moneyBack: back.map(row => ({
       spotId: row.spot_id, itemId: row.item_id, sessionId: row.session_now, kind: sessions.get(row.session_now)!.kind, version: row.version, child: names.get(row.item_id), date: words(row.session_now), buyerName: row.buyer_name, buyerPhone: row.buyer_phone,
-      invoiceNumber: row.invoice_number, paidCents: Number(row.cents) + Number(row.fee_cents), wentBackCents: Number(row.went_back), words: `${WENT_BACK[row.how] ?? 'The money went back.'} Is this child still coming?`,
+      invoiceNumber: row.invoice_number, paidCents: Number(row.cents) + Number(row.fee_cents), wentBackCents: Number(row.went_back), how: row.by_credit ? 'credit' : 'card', refund: byCredit.get(row.spot_id) ?? pays.get(row.spot_id)?.refund ?? null, words: `${WENT_BACK[row.how] ?? 'The money went back.'} Is this child still coming?`,
     })),
+    canceled: canceled.map(row => {
+      const card = row.item_id !== null, leftCents = card ? Math.max(0, Number(row.cents) + Number(row.fee_cents) - Number(row.went_back)) : 0;
+      return {
+        spotId: row.spot_id, itemId: row.item_id, sessionId: row.session_now, kind: sessions.get(row.session_now)!.kind, version: row.version, child: String(row.child).trim(), date: words(row.session_now), paidHow: row.paid_how, leftCents, wentBackCents: Number(row.went_back ?? 0),
+        buyerName: row.buyer_name ?? row.parent_name ?? '', buyerPhone: row.buyer_phone ?? row.parent_phone ?? '', invoiceNumber: row.invoice_number ?? null, canGive: isManager(actor),
+        words: card ? `Taken off earlier without a refund, and then we canceled the date. ${dollars(leftCents)} of the payment is still here.` : `Taken off earlier, and then we canceled the date. This was paid ${row.paid_how === 'gymdesk' ? 'in GymDesk' : 'another way'}, so money goes back there.`,
+      };
+    }),
     told: await toldRows(ctx, locationId),
     bookStops: await bookStops(ctx, locationId),
   };
@@ -204,6 +223,38 @@ export async function keepSpot(ctx: Ctx, spotId: string): Promise<Answer> {
     return session.locationId;
   });
   return { status: 200, body: { session: await sessionView(pool, actor, sessionId, today), attention: await attention(ctx, place) } };
+}
+
+/**
+ * We canceled a date after this child was taken off without money and without a credit. `giveBack`:
+ * all that is left of the card payment goes back. It is written down as owed, and staff press the
+ * ordinary refund. False: the family was asked, or got its money another way, and nothing goes back here.
+ */
+export async function answerCanceled(ctx: Ctx, spotId: string): Promise<Answer> {
+  const { pool, actor, body, env, today } = ctx, sessionId = await whereIsSpot(ctx, spotId);
+  needManager(actor, 'say what goes back');
+  refuseCards(body);
+  const give = body.giveBack;
+  if (typeof give !== 'boolean') throw refuse(400, 'bad_answer', 'Choose whether the money goes back. Nothing was saved.');
+  const place = await withTx(pool, async client => {
+    const { session, spot, first } = await lockSpot(ctx, client, sessionId, spotId, null, 'off');
+    if (!(await client.query(`select 1 from gn_spots p join gn_sessions s on s.id = p.session_id where p.id = $1 and ${LEFT_WITH_NOTHING}`, [spotId])).rowCount) throw refuse(409, 'changed', 'This was answered already, or it changed. Nothing was saved. Look again.');
+    if (give && !spot.order_item_id) throw refuse(409, 'not_paid', 'This was not paid by card here. Give the money back where it was paid, then press Done. Nothing was saved.');
+    let cents: number | null = null;
+    if (spot.order_item_id) {
+      await assertNothingWaiting(client, String(spot.order_item_id));
+      const now = (await client.query(`${PAID_ITEM} where i.id = $1`, [spot.order_item_id])).rows[0];
+      if (typeof body.wentBackCents === 'number' && body.wentBackCents !== Number(now.went_back)) throw refuse(409, 'changed', 'What went back changed meanwhile. Nothing was saved. Look again.');
+      if (give) cents = Number(now.cents) + Number(now.fee_cents) - Number(now.went_back);
+    }
+    await client.query(`update gn_spots set refund_due_cents = coalesce($2, refund_due_cents), after_cancel_at = clock_timestamp(), after_cancel_by = $3, updated_by = $3, updated_at = clock_timestamp() where id = $1`, [spotId, cents, actor.email]);
+    await audit(client, {
+      by: actor.email, action: 'gn_spot_after_cancel', entity: 'gn_spot', id: spotId, locationId: session.locationId,
+      text: `We canceled ${placeWords(session)} after ${first} was taken off. ${cents ? `${dollars(cents)} is to be refunded.` : 'Nothing goes back here.'}`, more: { sessionId, kidId: String(spot.kid_id), itemId: spot.order_item_id ?? null, refundDueCents: cents },
+    });
+    return session.locationId;
+  });
+  return { status: 200, body: { session: await sessionView(pool, actor, sessionId, today), refund: give ? await refundAnswer(pool, env, actor, spotId) : null, attention: await attention(ctx, place) } };
 }
 
 export async function saveBooking(ctx: Ctx): Promise<Answer> {
@@ -491,6 +542,9 @@ export async function moveAnswered(ctx: Ctx, itemId: string): Promise<Answer> {
   refuseCards(body);
   const note = readText(body.note, 200, 'The note');
   await withTx(pool, async (client: Sql) => {
+    // The family may have asked for something else since this window was opened. Nobody read that yet.
+    const now = (await client.query(`select move_asked_at from gn_order_items where id = $1 for update`, [itemId])).rows[0]?.move_asked_at;
+    if (typeof body.askedAt === 'string' && now && new Date(now).toISOString() !== body.askedAt) throw refuse(409, 'changed', 'The family wrote something else about moving meanwhile. Nothing was changed. Look again.');
     const done = await client.query(`update gn_order_items set move_asked_at = null, move_asked_session = null, move_asked_note = null where id = $1 and move_asked_at is not null`, [itemId]);
     if (!done.rowCount) return;
     const spot = (await client.query(`select id::text as id from gn_spots where order_item_id = $1 and status = 'on'`, [itemId])).rows[0];

@@ -6,7 +6,7 @@
 import type { Actor } from './auth.ts';
 import { isManager, refuse, type Db } from './gn-access.ts';
 import { evenedOf, evenedParts, openCents, PAID_ITEM, SPOT_ITEMS, type Kept } from './gn-paid.ts';
-import { bookSettings, fullPrice, loadPrices, owedBack, type OwedBack } from './gn-prices.ts';
+import { bookSettings, fullPrice, hasCredits, inTime, loadPrices, owedBack, type OwedBack } from './gn-prices.ts';
 import { placeWords } from './gn-words.ts';
 import { findSessions, type Session } from './gn-sessions.ts';
 import { loadMoneyTaken, lockPayment } from './money-back.ts';
@@ -19,7 +19,7 @@ export const familyLink = (code: string) => `https://goninja.net/camp-spot#${cod
 
 export type Payment = {
   orderId: string; itemId: string; invoiceNumber: string; paymentRef: string | null; paidOn: string; methodLabel: string; cents: number; wentBackCents: number; /** Of that, given back while the child kept the spot. */ keptSpotCents: number; priceWords: string; reason: string | null;
-  /** Of keptSpotCents, what evened out a cheaper date. */ evenedCents: number; buyerName: string; buyerPhone: string; buyerEmail: string; familyLink: string; refund: OwedBack; /** See PaidFor in gn-prices.ts. */ ended: boolean; difference: Difference | null;
+  /** Of keptSpotCents, what evened out a cheaper date. */ evenedCents: number; /** Summer Camp: too late for a refund, so there is none after a move either. */ late: boolean; buyerName: string; buyerPhone: string; buyerEmail: string; familyLink: string; refund: OwedBack; /** See PaidFor in gn-prices.ts. */ ended: boolean; difference: Difference | null;
   asked: { sessionId: string | null; when: string | null; note: string; at: string } | null;
 };
 
@@ -40,7 +40,7 @@ export async function spotPayments(db: Db, spotIds: string[], now: Date): Promis
     out.set(row.spot_id, {
       orderId: row.order_id, itemId: row.item_id, invoiceNumber: row.invoice_number, paymentRef: row.payment_ref ?? null, paidOn: row.paid_on, methodLabel: row.method_label || 'Card', cents, wentBackCents, keptSpotCents: Number(row.given_back), evenedCents: Number(row.evened),
       priceWords: `${PRICE_WORDS[row.price_kind]}${row.percent_off ? `, ${row.percent_off}% off` : ''}`, reason: row.price_reason ?? null, buyerName: row.buyer_name, buyerPhone: row.buyer_phone, buyerEmail: row.buyer_email,
-      familyLink: familyLink(row.family_code), refund: owedBack(session, now, refundDays, { how: 'card', cents, wentBackCents, usedMove: row.used_move === true, ended }), ended,
+      familyLink: familyLink(row.family_code), late: !hasCredits(session.kind) && !inTime(session, now, refundDays, row.used_move === true), refund: owedBack(session, now, refundDays, { how: 'card', cents, wentBackCents, usedMove: row.used_move === true, ended }), ended,
       difference: row.moved_difference_cents ? differenceOf(session, Number(row.moved_difference_cents), before, since) : null,
       asked: row.move_asked_at ? { sessionId: wanted?.id ?? null, when: wanted ? placeWords(wanted) : null, note: row.move_asked_note || '', at: new Date(row.move_asked_at).toISOString() } : null,
     });

@@ -76,9 +76,9 @@ export async function makeCredit(client: Sql, made: { spotId: string; kidId: str
 }
 
 /** The child was taken off the date in time, or we canceled: the credit pays for another date again. */
-export async function freeCredit(client: Sql, spot: { creditId: string; spotId: string; session: Session; by: string }): Promise<void> {
+export async function freeCredit(client: Sql, spot: { creditId: string; spotId: string; session: Session; by: string; why?: string }): Promise<void> {
   await client.query(`update gn_credits set used_spot_id = null, used_by = null, used_at = null where id = $1 and used_spot_id = $2`, [spot.creditId, spot.spotId]);
-  await audit(client, { by: spot.by, action: 'gn_credit_back', entity: 'gn_credit', id: spot.creditId, locationId: spot.session.locationId, text: `The free credit is there again, after ${placeWords(spot.session)}.`, more: { spotId: spot.spotId } });
+  await audit(client, { by: spot.by, action: 'gn_credit_back', entity: 'gn_credit', id: spot.creditId, locationId: spot.session.locationId, text: `The free credit is there again, after ${placeWords(spot.session)}${spot.why ? `: ${spot.why}` : '.'}`, more: { spotId: spot.spotId } });
 }
 
 export async function closeCredit(client: Sql, end: { creditId: string; locationId: string; why: string; by: string }): Promise<void> {
@@ -165,6 +165,14 @@ export async function giveCredit(ctx: Ctx): Promise<Answer> {
   await withTx(pool, async client => {
     const { session, spot, kid } = await lockSpot(ctx, client, sessionId, spotId, null, 'off');
     if (!hasCredits(session.kind)) throw refuse(409, 'other_program', 'Summer Camp has no credits. Move the child to another week. Nothing was changed.');
+    if (spot.credit_id) {
+      // Booked with a free credit and taken off too late: that credit was used up. The same one is open again, never a second one.
+      const credit = (await client.query(`select id::text as id, used_spot_id::text as used_spot_id, ended_at from gn_credits where id = $1 for update`, [spot.credit_id])).rows[0];
+      if (credit.ended_at || credit.used_spot_id !== spotId) throw refuse(409, 'changed', 'This free credit is there again already, it is used on another date, or it ended. Nothing was changed.');
+      await freeCredit(client, { creditId: credit.id, spotId, session, by: actor.email, why: reason });
+      await client.query(`update gn_spots set updated_by = $2, updated_at = clock_timestamp() where id = $1`, [spotId, actor.email]);
+      return;
+    }
     if (!['card', 'gymdesk', 'other'].includes(spot.paid_how)) throw refuse(409, 'not_paid', 'Nobody paid for this date, so there is nothing to give a credit for. Nothing was changed.');
     if ((await client.query(`select 1 from gn_credits where from_spot_id = $1 and ended_at is null union all select 1 from gn_spots where moved_from = $1 or (order_item_id = $2 and status = 'on')`, [spotId, spot.order_item_id])).rowCount) throw refuse(409, 'changed', 'This child has a credit or a spot for it already. Nothing was changed.');
     if (spot.order_item_id) await assertStillPaid(client, String(spot.order_item_id), Number(spot.kept_back_cents ?? 0));
@@ -188,8 +196,11 @@ export async function endCredit(ctx: Ctx, id: string): Promise<Answer> {
     await lockLiveKid(client, String((await client.query(`select kid_id from gn_credits where id = $1`, [id])).rows[0].kid_id));
     const credit = (await client.query(`select * from gn_credits where id = $1 for update`, [id])).rows[0];
     if (credit.ended_at) throw gone();
-    if (credit.used_spot_id) throw refuse(409, 'used', 'This free credit is used on another date. Take the child off that date first. Nothing was changed.');
+    // Used up on a date the child was taken off too late. Whoever comes with it is taken off first.
+    const usedOn = credit.used_spot_id ? (await client.query(`select id::text as id, status, session_id::text as session_id from gn_spots where id = $1`, [credit.used_spot_id])).rows[0] : null;
+    if (usedOn?.status === 'on') throw refuse(409, 'used', 'This free credit is used on another date. Take the child off that date first. Nothing was changed.');
     if (money && !credit.order_item_id) throw refuse(409, 'not_paid', 'This was not paid by card here, so give the money back where it was paid, and end the credit without that. Nothing was changed.');
+    if (usedOn) await freeCredit(client, { creditId: id, spotId: usedOn.id, session: (await findSessions(client, 's.id = $1', [usedOn.session_id]))[0], by: actor.email, why: reason });
     if (money) {
       const from = (await client.query(`select * from gn_spots where id = $1 for update`, [mine.fromSpotId])).rows[0];
       await assertStillPaid(client, String(credit.order_item_id), Number(from.kept_back_cents ?? 0));
