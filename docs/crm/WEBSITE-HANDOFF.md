@@ -102,6 +102,14 @@ GET /api/crm/v1/public/schedule/print?school={school}
 GET /api/crm/v1/public/party-playbook/roster?school={school}
 ```
 
+## Membership checkout
+
+`POST /v1/public/enroll/quote` prices a website plan from the catalog. The browser cannot send the amount. One coupon code may come off that price. When the school's same-day intro credit is on, the quote also shows that credit for a new Taekwondo student whose intro class was today. East Madison stays off until an owner turns the credit on there.
+
+`POST /v1/public/enroll/checkout` accepts an Accept.js token only. `PUBLIC_ENROLL_CHECKOUT_ENABLED` stays `0`. While it is off the answer is the quote, `charged: false`, and nothing is saved. The live Authorize.net gateway is refused even if the flag is later turned on for a sandbox check.
+
+The public plan list is still only plans marked On the website. A yearly All-In plan can be marked for sale. Changing a price that current members pay copies the plan, so those members keep the old row.
+
 ## What stays off
 
 Contact, roster, checkout, login, printed classes, the party-roster line, and the public class grid all return `disabled: true` until their own flag is `1`. Go Ninja login accepts only an `@example.test` sandbox mailbox and does not send mail. A connection string that names a denied live project is refused before a write.

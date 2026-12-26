@@ -170,6 +170,14 @@ import { handlePartyStaff } from '../../src/party-staff.ts';
 import { handleGoNinja } from '../../src/gn-routes.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
 import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath } from '../../src/public-enroll.ts';
+import {
+  handlePublicEnrollAccept,
+  handlePublicEnrollCheckout,
+  handlePublicEnrollQuote,
+  isPublicEnrollAcceptPath,
+  isPublicEnrollCheckoutPath,
+  isPublicEnrollQuotePath,
+} from '../../src/public-enroll-checkout.ts';
 import { handleFinanceSnapshot, handleWebsiteHandoff, isFinanceSnapshotPath, isWebsiteHandoffPath } from '../../src/website-handoff.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
@@ -239,6 +247,8 @@ export type CrmRuntimeEnv = {
    *  writes nothing; on creates a member + membership from the person's own attended trial
    *  and sandbox-vaults the card. Never charges; the live gateway is always refused. */
   PUBLIC_ENROLL_ENABLED?: string;
+  /** Public membership checkout with Accept.js. Off quotes and does not charge. On still refuses the live gateway. */
+  PUBLIC_ENROLL_CHECKOUT_ENABLED?: string;
   /** Public class grid for lvlupma.com/schedule. Off returns hours only. */
   PUBLIC_SCHEDULE_ENABLED?: string;
   /** Printable Go Ninja class list. Off returns the unpublished payload. */
@@ -1128,6 +1138,15 @@ export async function dispatchCrm(input: {
     // staff finish at the desk. It never creates a member, takes a card, or charges.
     if (isPublicEnrollPath(method, parts)) {
       return await handlePublicEnroll({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
+    }
+    if (isPublicEnrollAcceptPath(method, parts)) {
+      return await handlePublicEnrollAccept({ search: url.searchParams, pool: pool as unknown as SqlPool, env });
+    }
+    if (isPublicEnrollQuotePath(method, parts)) {
+      return await handlePublicEnrollQuote({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
+    }
+    if (isPublicEnrollCheckoutPath(method, parts)) {
+      return await handlePublicEnrollCheckout({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
     }
     // Family handoff page. The token is signed at the desk and carries no phone
     // or email. The page asks for those fields here, then complete reuses the

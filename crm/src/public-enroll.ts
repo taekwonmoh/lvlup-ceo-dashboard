@@ -18,6 +18,7 @@ import { hasTwelveMonthTerm, listPlans, PREPAID_12MO_DISCOUNT_BPS, PUBLIC_PLAN }
 import { nameParts, saveEnrollmentRequest } from './enroll-household.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
 import { introMaybe, introPlan, introSetting } from './intro-credit.ts';
+import { yearlyPublicPlans } from './public-enroll-checkout.ts';
 import type { Queryable } from './payment-link.ts';
 import { payWords } from './plan-offers.ts';
 import { assertRateLimit, assertCaptcha, assertPublicWriteLimits, WEBSITE_PROXY_IP, type PublicGuardEnv } from './public-guard.ts';
@@ -49,7 +50,9 @@ export async function handlePublicEnrollPlans(input: {
   const result = await listPlans(input.pool, { locationId: school, publicOnly: true });
   const body = (result.body && typeof result.body === 'object') ? result.body as Record<string, unknown> : {};
   const intro = await introSetting(input.pool as unknown as Queryable, school);
-  return { status: result.status, body: { ...body, school, ...(intro.on ? { introCredit: { amountCents: intro.amountCents } } : {}), charged: false as const } };
+  const yearly = await yearlyPublicPlans(input.pool, school);
+  const plans = Array.isArray(body.plans) ? [...body.plans as unknown[], ...yearly] : yearly;
+  return { status: result.status, body: { ...body, plans, school, ...(intro.on ? { introCredit: { amountCents: intro.amountCents } } : {}), charged: false as const } };
 }
 
 function str(v: unknown, max: number): string {
