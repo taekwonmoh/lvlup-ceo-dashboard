@@ -145,6 +145,7 @@ img.jn-logo {
   color: var(--muted);
 }
 .cr-note, .pb-note, .jn-note, .cu-note { font-size: 0.85rem; margin: 0.85rem 0 0; }
+.jn-offer { margin: 0 0 1rem; padding: 0.7rem 0.85rem; border: 1px solid var(--line-2); border-radius: 12px; font-weight: 550; }
 .cr-amount { font-size: 2rem; font-weight: 650; margin: 0 0 0.25rem; }
 
 .cr-card label, .pb-field span, .jn-field span {

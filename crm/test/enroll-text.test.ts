@@ -266,6 +266,8 @@ function leadMock(seed: Row[]) {
       }
       return { rows: [], rowCount: 1 };
     }
+    // The same-day intro credit is off here. It has its own file, intro-credit-db.test.ts.
+    if (q.startsWith('select is_on, amount_cents from intro_credit_settings')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected sql: ' + sql);
   };
   const client = { query, release: () => {} };

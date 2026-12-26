@@ -4,7 +4,8 @@
  * in one transaction. Nothing here charges a card or sends a message.
  *
  *   POST /v1/enroll/household                 enroll one or more students
- *   POST /v1/enroll/quote                     what the picked memberships will bill, and when
+ *   POST /v1/enroll/quote                     what the picked memberships will bill, when, and the same-day intro credit
+ *   POST /v1/enroll/intro-credit              turn the same-day intro credit on or off for a school
  *   GET  /v1/enroll/memberships?locationId=   the Memberships page
  *   GET  /v1/enroll/requests?locationId=      website requests waiting for staff
  *   POST /v1/enroll/requests/:id/decline      close a request without enrolling
@@ -14,21 +15,23 @@
 import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { schoolsCharging } from './billing-next-run.ts';
-import { feeCentsFor, merchantAccountId } from './billing-plan.ts';
+import { feeCentsFor, merchantAccountId, planBillingRun } from './billing-plan.ts';
 import { findCardPayload } from './card-guard.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { startBilling } from './enroll-billing.ts';
 import { CrmError, priceMoved } from './errors.ts';
+import { afterIntro, decideIntro, familyEmails, giveIntroCredit, introCredit, placeIntro, saveIntroSetting, startOnAt, WAITING_REQUEST, type IntroAsk } from './intro-credit.ts';
 import type { MembersPipelineEnv } from './members-pipeline.ts';
 import { assertNoPhoneText, joinName, splitName } from './names.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
 import { billAfter, payWords, planToSell } from './plan-offers.ts';
 import { loadMerchantFee } from './pos-method.ts';
-import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import type { Queryable } from './payment-link.ts';
+import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { membershipsView } from './school-settings.ts';
 import { canDiscount, canEnroll, platformRoleOf } from './scope.ts';
-import { creditFits, loadLots } from './tuition-credits.ts';
+import { creditFits, loadLots, useLots, usedCents } from './tuition-credits.ts';
 
 export type Guardian = { first: string; last: string; email: string; phone: string };
 export type Student = { first: string; last: string; birthDate: string | null };
@@ -50,25 +53,10 @@ export function nameParts(full: unknown): { first: string; last: string } {
  * matching name, because phones get shared and recycled. Details already on file are kept.
  */
 export async function matchHousehold(client: Sql, guardian: Guardian, familyName: string): Promise<{ familyId: string; existing: boolean }> {
-  const email = guardian.email.trim().toLowerCase();
-  const phone = normalizeDeliveryAddress(guardian.phone);
-  const digits = phone.replace(/\D/g, '').slice(-10);
+  const { email, phone, digits } = contactOf(guardian);
   // Two people enrolling the same family at once wait here, so the second finds the first's family.
   await client.query(`select pg_advisory_xact_lock(hashtext($1))`, ['household:' + (email || digits)]);
-  const found = await client.query(
-    `select g.id, lower(g.email) = $1 as by_email, gf.family_id
-       from guardians g
-       left join guardian_families gf on gf.guardian_id = g.id
-      where ($1 <> '' and $1 in (lower(g.email), lower(g.email_2), lower(g.secondary_email)))
-         or ($2 <> '' and right(regexp_replace(g.phone, '\\D', '', 'g'), 10) = $2
-             and (lower(g.last_name) = lower($4) or lower(g.first_name) = lower($3)))
-      order by (lower(g.email) = $1) desc,
-               (select count(*) from members m where m.family_id = gf.family_id and m.status = 'active') desc,
-               gf.family_id nulls last
-      limit 1`,
-    [email, digits, guardian.first, guardian.last],
-  );
-  const match = found.rows[0];
+  const match = await findHousehold(client, guardian);
   let guardianId = match ? String(match.id) : '';
   if (match?.by_email) {
     await client.query(
@@ -100,25 +88,36 @@ export async function matchHousehold(client: Sql, guardian: Guardian, familyName
   return { familyId, existing: false };
 }
 
+function contactOf(guardian: Guardian): { email: string; phone: string; digits: string } {
+  const phone = normalizeDeliveryAddress(guardian.phone);
+  return { email: guardian.email.trim().toLowerCase(), phone, digits: phone.replace(/\D/g, '').slice(-10) };
+}
+
+/** The parent this would match, and their family. Reads only. */
+async function findHousehold(db: Sql, guardian: Guardian): Promise<Record<string, any> | undefined> {
+  const { email, digits } = contactOf(guardian);
+  const found = await db.query(
+    `select g.id, lower(g.email) = $1 as by_email, gf.family_id
+       from guardians g
+       left join guardian_families gf on gf.guardian_id = g.id
+      where ($1 <> '' and $1 in (lower(g.email), lower(g.email_2), lower(g.secondary_email)))
+         or ($2 <> '' and right(regexp_replace(g.phone, '\\D', '', 'g'), 10) = $2
+             and (lower(g.last_name) = lower($4) or lower(g.first_name) = lower($3)))
+      order by (lower(g.email) = $1) desc,
+               (select count(*) from members m where m.family_id = gf.family_id and m.status = 'active') desc,
+               gf.family_id nulls last
+      limit 1`,
+    [email, digits, guardian.first, guardian.last],
+  );
+  return found.rows[0];
+}
+
 /**
  * Find this student in the family, or add them. A student who left comes back on the same record.
  * `enrolledAt` is the school when they already have a membership with this brand.
  */
 export async function saveStudent(client: Sql, familyId: string, locationId: string, student: Student): Promise<{ memberId: string; enrolledAt: string; enrolledSchool?: string }> {
-  const found = await client.query(
-    `select m.id, l.name as school, m.location_id,
-            exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
-                     where mm.member_id = m.id and ms.status in ('active', 'hold', 'pending_cancel', 'past_due')) as enrolled
-       from members m
-       join locations l on l.id = m.location_id
-       join locations here on here.id = $2 and here.brand = l.brand
-      where m.family_id = $1 and lower(m.first_name) = lower($3)
-        and (m.birth_date is null or $4::date is null or m.birth_date = $4::date)
-      order by enrolled desc, (m.location_id = $2) desc, m.created_at
-      limit 1`,
-    [familyId, locationId, student.first, student.birthDate],
-  );
-  const row = found.rows[0];
+  const row = await findStudent(client, familyId, locationId, student);
   if (row?.enrolled) return { memberId: String(row.id), enrolledAt: String(row.school), enrolledSchool: String(row.location_id) };
   if (row) {
     await client.query(
@@ -136,6 +135,24 @@ export async function saveStudent(client: Sql, familyId: string, locationId: str
     [familyId, locationId, student.first, student.last || student.first, student.birthDate],
   );
   return { memberId: String(added.rows[0].id), enrolledAt: '' };
+}
+
+/** The record saveStudent would use. Reads only. */
+async function findStudent(db: Sql, familyId: string, locationId: string, student: Student): Promise<Record<string, any> | undefined> {
+  const found = await db.query(
+    `select m.id, l.name as school, m.location_id,
+            exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
+                     where mm.member_id = m.id and ms.status in ('active', 'hold', 'pending_cancel', 'past_due')) as enrolled
+       from members m
+       join locations l on l.id = m.location_id
+       join locations here on here.id = $2 and here.brand = l.brand
+      where m.family_id = $1 and lower(m.first_name) = lower($3)
+        and (m.birth_date is null or $4::date is null or m.birth_date = $4::date)
+      order by enrolled desc, (m.location_id = $2) desc, m.created_at
+      limit 1`,
+    [familyId, locationId, student.first, student.birthDate],
+  );
+  return found.rows[0];
 }
 
 /** The waiver a parent signed as a lead goes with the student, so nobody has to sign it again. */
@@ -178,9 +195,15 @@ function realDay(value: string): boolean {
   return DATE_RE.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value + 'T12:00:00Z').toISOString().slice(0, 10) === value;
 }
 
-function cleanStudent(raw: unknown, today: string): Student & { planId: string; quotedCents: number | null } {
+/** What the form says about the intro class: null for no answer, 'no', or the day. */
+const introAnswer = (value: unknown): string | null => text(value, 10) || null;
+
+type FormStudent = Student & { planId: string; quotedCents: number | null; introOn: string | null; quotedCreditCents: number | null };
+
+function cleanStudent(raw: unknown, today: string): FormStudent {
   const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const student = { first: text(s.firstName), last: text(s.lastName), birthDate: text(s.birthDate), planId: text(s.planId), quotedCents: s.quotedCents == null ? null : Number(s.quotedCents) };
+  const student = { first: text(s.firstName), last: text(s.lastName), birthDate: text(s.birthDate), planId: text(s.planId), quotedCents: s.quotedCents == null ? null : Number(s.quotedCents),
+    introOn: introAnswer(s.introOn), quotedCreditCents: s.quotedCreditCents == null ? null : Number(s.quotedCreditCents) };
   if (!student.first || !student.last) throw new CrmError(400, 'bad_student', 'Enter the student’s first and last name.');
   assertNoPhoneText(joinName(student.first, student.last));
   if (!realDay(student.birthDate) || student.birthDate >= today || student.birthDate < '1900-01-01') {
@@ -206,32 +229,133 @@ function cleanTerms(body: Record<string, unknown>, who: Actor, today: string): {
 
 const lessDiscount = (cents: number, discount: number) => Math.round(cents * (100 - discount) / 100);
 
+/** The first name on a request. Its days count for that student, and for the only student on the form when staff fixed the name. */
+async function requestChild(db: Sql, requestId: string | null): Promise<string> {
+  const row = requestId ? (await db.query(`select children->0->>'firstName' as first from enrollment_requests where id = $1`, [requestId])).rows[0] : null;
+  return String(row?.first || '').trim().toLowerCase();
+}
+
+type QuoteStudent = { first: string; last: string; birthDate: string | null; planId: string; introOn: string | null };
+
+/** Fill in what is on the form so far. Nothing here has to be finished. */
+function quoteStudents(body: Record<string, unknown>): QuoteStudent[] | null {
+  if (!Array.isArray(body.students)) return null;
+  return body.students.map(raw => {
+    const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const birthDate = text(s.birthDate, 10);
+    return { first: text(s.firstName), last: text(s.lastName), birthDate: realDay(birthDate) ? birthDate : null, planId: text(s.planId), introOn: introAnswer(s.introOn) };
+  });
+}
+
 /** What the memberships on the form will bill, and when. Reads only. */
 async function quoteEnrollment(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>): Promise<DispatchResult> {
   const locationId = text(body.locationId);
   const who = assertEnroller(actor, locationId);
   const { firstPaymentOn, discount } = cleanTerms(body, who, chicagoToday());
-  const planIds = Array.isArray(body.planIds) ? body.planIds.map(id => text(id)) : [];
+  const students = quoteStudents(body);
+  const planIds = students ? students.map(row => row.planId) : Array.isArray(body.planIds) ? body.planIds.map(id => text(id)) : [];
   if (!planIds.length || planIds.length > 8) throw new CrmError(400, 'bad_plan', 'Pick a membership.');
   const fee = await loadMerchantFee(pool, merchantAccountId(locationId, null));
-  const lines: Array<{ amountCents: number; cardCents: number; bankCents: number } & Record<string, unknown>> = [];
+  const lines: QuoteLine[] = [];
   for (const planId of planIds) {
     const plan = await planToSell(pool, who, planId, locationId);
     const amountCents = lessDiscount(plan.amount_cents, discount);
     lines.push({
-      planId: plan.id, planName: plan.name, amountCents, pays: payWords(plan.interval), nextPaymentOn: billAfter(firstPaymentOn, plan.interval),
+      planId: plan.id, planName: plan.name, amountCents, pays: payWords(plan.interval), nextPaymentOn: billAfter(firstPaymentOn, plan.interval), program: plan.program,
       cardCents: amountCents + feeCentsFor(amountCents, 'card', fee), bankCents: amountCents + feeCentsFor(amountCents, 'bank', fee),
     });
   }
+  const dueCents = students ? await quoteIntro(pool, { body, locationId, firstPaymentOn, students, lines, fee }) : null;
   const sum = (key: 'amountCents' | 'cardCents' | 'bankCents') => lines.reduce((total, line) => total + line[key], 0);
-  return { status: 200, body: { firstPaymentOn, lines, amountCents: sum('amountCents'), cardCents: sum('cardCents'), bankCents: sum('bankCents'), charged: false } };
+  return {
+    status: 200,
+    body: { firstPaymentOn, lines: lines.map(({ program: _program, ...line }) => line), amountCents: sum('amountCents'), cardCents: sum('cardCents'), bankCents: sum('bankCents'), ...(dueCents === null ? {} : { dueCents }), charged: false },
+  };
 }
 
-/** Tuition credit already on file for these students. It lowers their payments below the price just quoted. */
+type QuoteLine = { amountCents: number; cardCents: number; bankCents: number; program: string | null } & Record<string, unknown>;
+
+/** Add the same-day intro credit, and other credit on the account, to each line. Null, and nothing added, when the offer applies to nobody on the form. */
+async function quoteIntro(pool: SqlPool, input: {
+  body: Record<string, unknown>; locationId: string; firstPaymentOn: string; students: QuoteStudent[]; lines: QuoteLine[]; fee: Awaited<ReturnType<typeof loadMerchantFee>>;
+}): Promise<number | null> {
+  const { body, locationId, firstPaymentOn, students, lines, fee } = input;
+  const db = pool as unknown as Queryable;
+  const g = (body.guardian && typeof body.guardian === 'object' ? body.guardian : {}) as Record<string, unknown>;
+  const guardian = { first: text(g.firstName), last: text(g.lastName), email: text(g.email, 200).toLowerCase(), phone: text(g.phone, 40) };
+  const id = (value: unknown) => (isUuid(String(value || '')) ? String(value) : null);
+  const requestId = id(body.requestId);
+  const [family, asked] = [guardian.email || guardian.phone ? await findHousehold(pool, guardian) : undefined, await requestChild(pool, requestId)];
+  const familyId = family?.family_id ? String(family.family_id) : null;
+  const now = new Date();
+  const startOn = await startOnAt(db, locationId, firstPaymentOn);
+  const rows = [];
+  for (const [index, student] of students.entries()) {
+    const line = lines[index];
+    const member = familyId && student.first ? await findStudent(pool, familyId, locationId, student) : undefined;
+    const intro = await introCredit(db, {
+      locationId, planName: String(line.planName), amountCents: line.amountCents, memberId: member ? String(member.id) : null, familyId, guardianEmail: guardian.email, child: student,
+      program: String(line.program || ''), leadId: id(body.leadId), requestId: students.length === 1 || student.first.toLowerCase() === asked ? requestId : null, answer: student.introOn, who: 'staff', now,
+      onlyStudent: students.length === 1,
+    });
+    const place = placeIntro({ startOn, firstPaymentOn, hasSchedule: line.amountCents > 0 });
+    rows.push({ line, intro, place, memberId: member ? String(member.id) : '' });
+  }
+  if (rows.every(row => row.intro.code === 'off' || row.intro.code === 'free')) return null;
+  const other = await otherCredit(pool, { familyId, locationId, on: firstPaymentOn, bills: rows.map(row => ({
+    memberId: row.memberId, cents: row.place.now ? afterIntro(row.line.amountCents, row.intro.creditCents, row.place).dueCents : 0,
+  })) });
+  return rows.reduce((total, { line, intro, place }, index) => {
+    const { dueCents, carryCents } = afterIntro(line.amountCents, intro.creditCents, place);
+    const due = dueCents - other[index];
+    Object.assign(line, {
+      ...(intro.code === 'off' || intro.code === 'free' ? {} : { intro: { code: intro.code, words: intro.words, hint: intro.hint, question: intro.question, days: intro.days, creditCents: intro.creditCents, ...place } }),
+      otherCreditCents: other[index], dueCents: due, carryCents, cardCents: due + feeCentsFor(due, 'card', fee), bankCents: due + feeCentsFor(due, 'bank', fee),
+    });
+    return total + due;
+  }, 0);
+}
+
+/** Credit already on the account that these first payments would use, after the family's own bills due by then. */
+async function otherCredit(pool: SqlPool, input: { familyId: string | null; locationId: string; on: string; bills: Array<{ memberId: string; cents: number }> }): Promise<number[]> {
+  const none = input.bills.map(() => 0);
+  const db = pool as unknown as Queryable;
+  if (!input.familyId || !input.bills.some(bill => bill.cents > 0)) return none;
+  const today = chicagoToday();
+  const lots = await loadLots(db, { on: today, families: [input.familyId], members: input.bills.map(bill => bill.memberId).filter(Boolean), schedules: [] });
+  if (!lots.length) return none;
+  const theirs = (await pool.query(
+    `select s.id::text as id, s.location_id from imported_billing_schedules s join memberships ms on ms.id = s.membership_id where ms.family_id = $1 and s.schedule_status = 'active'`, [input.familyId],
+  )).rows;
+  if (theirs.length) {
+    const plan = await planBillingRun(db, { on: input.on, since: today, locationIds: [...new Set(theirs.map(row => String(row.location_id)))], scheduleIds: theirs.map(row => String(row.id)) });
+    for (const use of plan.lines.flatMap(line => line.creditUses)) {
+      const lot = lots.find(row => row.id === use.creditId);
+      if (lot) lot.left -= use.cents;
+    }
+  }
+  return input.bills.map(bill => usedCents(useLots(lots.filter(lot => lot.left > 0), {
+    scheduleId: '', dueOn: input.on, familyId: input.familyId, memberIds: bill.memberId ? [bill.memberId] : [], locationId: input.locationId, graceDays: 0,
+  }, bill.cents, input.on)));
+}
+
+/** The first payment of each new membership as the billing run will ask for it, before a card fee. Reads only. */
+async function firstPayments(pool: SqlPool, input: { familyId: string; locationId: string; on: string }): Promise<Map<string, { dueCents: number; creditCents: number }>> {
+  const theirs = (await pool.query(
+    `select s.id::text as id, s.location_id from imported_billing_schedules s join memberships ms on ms.id = s.membership_id where ms.family_id = $1 and s.schedule_status = 'active'`, [input.familyId],
+  )).rows;
+  if (!theirs.length) return new Map();
+  const plan = await planBillingRun(pool as unknown as Queryable, { on: input.on, since: chicagoToday(), locationIds: [...new Set(theirs.map(row => String(row.location_id)))], scheduleIds: theirs.map(row => String(row.id)) });
+  return new Map(plan.lines.filter(line => line.membershipId && line.kind === 'due' && line.dueOn === input.on && line.locationId === input.locationId)
+    .map(line => [line.membershipId!, { dueCents: line.tuitionCents, creditCents: line.creditCents }]));
+}
+
+/** Tuition credit already on file for these students, without the intro credit just given. It lowers their payments below the price just quoted. */
 async function unusedCredit(db: SqlPool, who: { familyId: string; memberIds: string[]; locationId: string; on: string }): Promise<number> {
   const lots = await loadLots(db as never, { on: who.on, families: [who.familyId], members: who.memberIds, schedules: [] });
   const bill = { scheduleId: '', dueOn: who.on, familyId: who.familyId, memberIds: who.memberIds, locationId: who.locationId, graceDays: 0 };
-  return lots.filter(lot => !lot.scheduleId && creditFits(lot, bill)).reduce((sum, lot) => sum + lot.left, 0);
+  const intro = new Set((await db.query(`select credit_id::text as id from intro_credits where credit_id = any($1::uuid[])`, [lots.map(lot => lot.id)])).rows.map(row => String(row.id)));
+  return lots.filter(lot => !lot.scheduleId && !intro.has(lot.id) && creditFits(lot, bill)).reduce((sum, lot) => sum + lot.left, 0);
 }
 
 export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env: AdsEnv & ChargeEnv): Promise<DispatchResult> {
@@ -263,8 +387,10 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
         if (request.status !== 'new') throw new CrmError(409, 'already_done', 'Someone already finished this request.');
       }
       const { familyId, existing } = await matchHousehold(client, guardian, joinName(students[0].first, students[0].last));
-      const members = [];
+      const members: Array<{ memberId: string; introCredit?: unknown } & Record<string, unknown>> = [];
       let billingReady = true;
+      const asked = await requestChild(client, requestId);
+      const now = new Date();
       for (const student of students) {
         const plan = await planToSell(client, who, student.planId, locationId, { hold: true });
         const amountCents = lessDiscount(plan.amount_cents, discount);
@@ -274,6 +400,13 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
           throw new CrmError(409, 'already_member', `${student.first} already has a membership at ${enrolledAt}. Nothing new was saved.`,
             canSeeLocation(who, String(enrolledSchool)) ? { memberId } : {});
         }
+        // Decided before the trial is replaced and the lead is converted, because both are how we know.
+        const ask: IntroAsk = {
+          locationId, planName: plan.name, program: String(plan.program || ''), amountCents, memberId, familyId, guardianEmail: guardian.email, child: student,
+          leadId, requestId: students.length === 1 || student.first.toLowerCase() === asked ? requestId : null, answer: student.introOn, who: 'staff', now,
+          onlyStudent: students.length === 1,
+        };
+        const intro = await decideIntro(client, ask, student.quotedCreditCents);
         await client.query(
           `update memberships set status = 'superseded'
             where status = 'trial' and id in (select membership_id from membership_members where member_id = $1)`,
@@ -287,14 +420,18 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
         )).rows[0].id);
         await client.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membershipId, memberId]);
         if (!await startBilling(client, membershipId, amountCents)) billingReady = false;
+        const introCreditGiven = await giveIntroCredit(client, intro, ask, { memberId, familyId, membershipId, firstPaymentOn, hasSchedule: amountCents > 0, by: who.email });
         await client.query(
           `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
            values ($1, 'member_enrolled', 'member', $2, $3, $4::jsonb)`,
-          [who.email, memberId, locationId, JSON.stringify({ membershipId, planId: plan.id, amountCents, discountPercent: discount, leadId, requestId })],
+          [who.email, memberId, locationId, JSON.stringify({
+            membershipId, planId: plan.id, amountCents, discountPercent: discount, leadId, requestId,
+            ...(introCreditGiven.introCredit ? { introCredit: { ...introCreditGiven.introCredit, introOn: intro.introOn, answer: student.introOn } } : {}),
+          })],
         );
         members.push({
           memberId, membershipId, name: joinName(student.first, student.last), planName: plan.name, amountCents,
-          pays: payWords(plan.interval), nextPaymentOn: billAfter(firstPaymentOn, plan.interval),
+          pays: payWords(plan.interval), nextPaymentOn: billAfter(firstPaymentOn, plan.interval), ...introCreditGiven,
         });
       }
       if (leadId) {
@@ -307,6 +444,15 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
         await client.query(
           `update enrollment_requests set status = 'enrolled', family_id = $2, decided_by = $3, decided_at = now() where id = $1`,
           [requestId, familyId, who.email],
+        );
+      }
+      // Each child has a request of their own. One that somebody else is finishing now is left to them.
+      const emails = await familyEmails(client as unknown as Queryable, familyId, guardian.email);
+      for (const student of students.filter((_, i) => members[i].introCredit)) {
+        await client.query(
+          `update enrollment_requests set status = 'enrolled', family_id = $4, decided_by = $5, decided_at = now()
+            where id in (select r.id from enrollment_requests r where ${WAITING_REQUEST} for update skip locked)`,
+          [locationId, emails, student.first.toLowerCase(), familyId, who.email],
         );
       }
       return { familyId, existing, members, billingReady };
@@ -325,6 +471,15 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
   // The family is saved. If this cannot be read, the desk is told to take payments itself.
   const autoBilling = await schoolsCharging(pool, env, new Date()).then(charging => charging(locationId), () => false);
   const creditCents = await unusedCredit(pool, { familyId: out.familyId, memberIds: (out.members as Array<{ memberId: string }>).map(row => row.memberId), locationId, on: firstPaymentOn }).catch(() => 0);
+  // The figure on the screen is the one the billing run will ask for, with any other credit the family has.
+  const saved = out.members as Array<{ membershipId: string; amountCents: number; dueCents?: number; otherCreditCents?: number; introCredit?: { takenBy: string; creditCents: number; now: boolean } }>;
+  if (saved.some(row => row.introCredit)) {
+    const due = await firstPayments(pool, { familyId: out.familyId, locationId, on: firstPaymentOn }).catch(() => new Map());
+    for (const row of saved) {
+      const line = row.introCredit?.now ? due.get(row.membershipId) : undefined;
+      if (line) Object.assign(row, { dueCents: line.dueCents, otherCreditCents: Math.max(0, line.creditCents - Math.min(row.introCredit!.creditCents, row.amountCents)) });
+    }
+  }
   return {
     status: 201,
     body: {
@@ -336,23 +491,25 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
 
 /**
  * A website or phone-page signup waits here, one request per student. A second try for the
- * same student updates the first. A signup from a texted link is only updated from that link.
+ * same student updates the first, and every day it was sent is kept for the same-day intro credit.
+ * A signup from a texted link is only updated from that link.
  */
 export async function saveEnrollmentRequest(db: Sql, row: {
   locationId: string; planId: string | null; term: string; leadId: string | null; guardian: Guardian;
   child: { firstName: string; lastName: string; birthDate: string; age: string };
-}): Promise<void> {
+}, now = new Date()): Promise<void> {
   const from = row.leadId ? 'lead:' + row.leadId : 'web:' + row.guardian.email.toLowerCase();
   await db.query(
-    `insert into enrollment_requests (location_id, plan_id, term, lead_id, guardian_first_name, guardian_last_name, email, phone, children, request_key)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
+    `insert into enrollment_requests (location_id, plan_id, term, lead_id, guardian_first_name, guardian_last_name, email, phone, children, request_key, sent_days)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, array[$11::date])
      on conflict (location_id, request_key) where status = 'new' do update
        set plan_id = excluded.plan_id, term = excluded.term, email = excluded.email,
            guardian_first_name = excluded.guardian_first_name, guardian_last_name = excluded.guardian_last_name,
-           phone = coalesce(nullif(excluded.phone, ''), enrollment_requests.phone), children = excluded.children`,
+           phone = coalesce(nullif(excluded.phone, ''), enrollment_requests.phone), children = excluded.children,
+           sent_days = (select array_agg(distinct d order by d) from unnest(enrollment_requests.sent_days || excluded.sent_days) d)`,
     [
       row.locationId, row.planId, row.term, row.leadId, row.guardian.first, row.guardian.last, row.guardian.email, row.guardian.phone,
-      JSON.stringify([row.child]), from + ':' + row.child.firstName.toLowerCase(),
+      JSON.stringify([row.child]), from + ':' + row.child.firstName.toLowerCase(), chicagoToday(now),
     ],
   );
 }
@@ -421,7 +578,7 @@ export async function addLead(pool: SqlPool, actor: Actor | null, body: Record<s
 
 export function isEnrollHouseholdPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'enroll') return false;
-  if (parts[2] === 'household' || parts[2] === 'quote' || parts[2] === 'new-lead') return method === 'POST' && parts.length === 3;
+  if (parts[2] === 'household' || parts[2] === 'quote' || parts[2] === 'new-lead' || parts[2] === 'intro-credit') return method === 'POST' && parts.length === 3;
   if (parts[2] === 'memberships') return method === 'GET' && parts.length === 3;
   if (parts[2] === 'lead') return method === 'GET' && parts.length === 4;
   if (parts[2] !== 'requests') return false;
@@ -433,6 +590,7 @@ export async function handleEnrollHousehold(ctx: {
 }): Promise<DispatchResult> {
   if (ctx.parts[2] === 'new-lead') return addLead(ctx.pool, ctx.actor, ctx.body, ctx.env);
   if (ctx.parts[2] === 'household') return enrollHousehold(ctx.pool, ctx.actor, ctx.body, ctx.env);
+  if (ctx.parts[2] === 'intro-credit') return saveIntroSetting(ctx.pool, ctx.actor, ctx.body);
   if (ctx.parts[2] === 'quote') return quoteEnrollment(ctx.pool, ctx.actor, ctx.body);
   if (ctx.parts[2] === 'memberships') {
     const locationId = ctx.search.get('locationId') || '';

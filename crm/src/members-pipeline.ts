@@ -43,6 +43,7 @@ import { keepMemberships, scheduleMemberCancel } from './scheduled-cancel.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
 import { copyLeadWaivers, matchHousehold, nameParts, saveStudent } from './enroll-household.ts';
+import { dropIntroCredit } from './intro-credit.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -522,7 +523,7 @@ export async function insertConvertedMember(client: Sql, row: ConvertibleLead): 
   return { memberId, familyId, enrolledAt };
 }
 
-function leadToMemberName(row: ConvertibleLead): { first: string; last: string } {
+export function leadToMemberName(row: ConvertibleLead): { first: string; last: string } {
   const first = String(row.first_name || '').trim();
   const last = String(row.last_name || '').trim();
   if (first) return { first, last: last || first };
@@ -758,6 +759,7 @@ export async function cancelMember(
   await withTx(pool, async client => {
     for (const membershipId of await ownMemberships(client, String(row.id), ['trial', 'active', 'hold', 'past_due', 'pending_cancel'])) {
       await endMembership(client, { membershipId, endsOn: canceledOn, today });
+      await dropIntroCredit(client, { membershipId, by: staff.email });
     }
     await client.query(
       `update members

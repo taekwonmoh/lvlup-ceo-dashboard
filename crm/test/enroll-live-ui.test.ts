@@ -14,13 +14,14 @@ const quote = (cents: number) => ok({ firstPaymentOn: '2026-12-24', amountCents:
 async function form(answer: (path: string, body: any) => Res | undefined, leadId?: string) {
   const sent: { path: string; body: any }[] = [];
   const opened: string[] = [];
+  const focused: string[] = [];
   const parts: Record<string, any> = { '.en-scroll': { scrollTop: 0 }, '[role=alert]': { scrollIntoView() {} }, '[data-enl-quote]': { innerHTML: '' } };
   const host: any = { id: '', innerHTML: '', remove() {}, querySelector: (sel: string) => parts[sel] ?? null };
   let there = false;
   const context: any = {
     console, Date, Promise, Number, setTimeout: (fn: () => void) => { setImmediate(fn); return 1; }, clearTimeout() {}, confirm: () => true,
-    document: { getElementById: () => (there ? host : null), createElement: () => host, body: { appendChild() { there = true; } }, addEventListener() {}, removeEventListener() {},
-      querySelector: (sel: string) => (sel.includes('data-enl-error') && host.innerHTML.includes('data-enl-error') ? { remove() { host.innerHTML = host.innerHTML.replace(/<div data-enl-error>.*?<\/p>/, ''); } } : sel === '[data-enl-hits]' ? { innerHTML: '' } : null) },
+    document: { getElementById: () => (there ? host : null), createElement: () => host, body: { appendChild() { there = true; } }, addEventListener() {}, removeEventListener() {}, activeElement: null,
+      querySelector: (sel: string) => (sel.startsWith('.enl-intro') ? { focus: () => focused.push(sel) } : sel.includes('data-enl-error') && host.innerHTML.includes('data-enl-error') ? { remove() { host.innerHTML = host.innerHTML.replace(/<div data-enl-error>.*?<\/p>/, ''); } } : sel === '[data-enl-hits]' ? { innerHTML: '' } : null) },
   };
   context.window = context;
   vm.runInNewContext(readFileSync(new URL('../ui/enroll-live.js', import.meta.url), 'utf8'), context);
@@ -34,10 +35,13 @@ async function form(answer: (path: string, body: any) => Res | undefined, leadId
   }, 'waunakee', leadId);
   await settle();
   return {
-    sent, opened, html: () => host.innerHTML + parts['[data-enl-quote]'].innerHTML,
+    sent, opened, focused,
+    /** The keyboard is on this answer button. */
+    standOn: (i: string, id: string) => { context.document.activeElement = { getAttribute: (name: string) => ({ 'data-enl-act': 'intro', 'data-i': i, 'data-id': id } as Record<string, string>)[name] ?? null }; },
+    price: () => String(parts['[data-enl-quote]'].innerHTML), html: () => host.innerHTML + parts['[data-enl-quote]'].innerHTML,
     type: async (key: string, value: string) => { host.oninput({ target: { value, getAttribute: () => key } }); await settle(); },
     typeNow: (key: string, value: string) => host.oninput({ target: { value, getAttribute: () => key } }),
-    click: async (act: string, id = '') => { host.onclick({ target: { classList: { contains: () => false }, closest: () => ({ getAttribute: (name: string) => (name === 'data-id' ? id : act) }) } }); await settle(); },
+    click: async (act: string, id = '', i = '0') => { host.onclick({ target: { classList: { contains: () => false }, closest: () => ({ getAttribute: (name: string) => (name === 'data-id' ? id : name === 'data-i' ? i : act) }) } }); await settle(); },
     saves: () => sent.filter(row => row.path === '/v1/enroll/household'),
   };
 }
@@ -118,4 +122,144 @@ test('a message goes away when somebody fixes what it was about, and the box bei
   f.typeNow('g.email', 'pat@example.test');
   assert.doesNotMatch(f.html(), /Enter the parent’s email/);
   assert.ok(f.html().length > before - 200, 'only the message was taken off');
+});
+
+/* ---- the same-day intro credit ---- */
+
+const TODAY = '2026-12-24';
+type Intro = { code: string; words: string; question?: string; hint?: string; days?: string[]; creditCents?: number; takenBy?: string; now?: boolean };
+const quoted = (intros: Intro[], over: Record<string, any> = {}, price = 20900) => {
+  const lines = intros.map(intro => {
+    const creditCents = intro.creditCents || 0;
+    const dueCents = Math.max(0, price - creditCents) - (over.otherCreditCents || 0);
+    return { planName: 'LVLUP Monthly', amountCents: price, pays: 'a month', nextPaymentOn: '2027-01-24', otherCreditCents: 0, dueCents, carryCents: Math.max(0, creditCents - price), cardCents: dueCents, bankCents: dueCents, ...over, intro: { hint: '', question: '', days: [], creditCents: 0, takenBy: 'crm', ...intro } };
+  });
+  const sum = (key: 'amountCents' | 'dueCents') => lines.reduce((total, line) => total + line[key], 0);
+  return ok({ firstPaymentOn: TODAY, amountCents: sum('amountCents'), dueCents: sum('dueCents'), cardCents: sum('dueCents'), bankCents: sum('dueCents'), lines });
+};
+/** Answers like the server for a student with nothing on file. */
+const introServer = (takenBy: string, days = [TODAY]) => (path: string, body: any) => path !== '/v1/enroll/quote' ? undefined : quoted(body.students.map((s: any) => {
+  const question = `Was ${s.firstName}’s intro class today?`;
+  if (!s.firstName) return { code: 'ask', words: 'Enter the student’s name to see if the same-day intro credit applies.' };
+  if (s.introOn === 'no') return { code: 'said_no', words: 'No intro credit: the intro class was not today.', question, days };
+  return s.introOn ? { code: 'given', words: 'Intro class today: $100 off.', question, days, creditCents: 10000, takenBy, now: true } : { code: 'ask', words: question, question, days, hint: 'They are booked for 5:00 PM today.' };
+}));
+const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+test('nobody is enrolled before the intro class question is answered, and no answer is picked for them', async () => {
+  const f = await form(introServer('crm'));
+  await f.type('s0.planId', 'p6');
+  assert.match(text(f.html()), /Enter the student’s name to see if the same-day intro credit applies/);
+  await f.type('s0.firstName', '<b>Ana');
+  assert.match(f.html(), /Was &lt;b&gt;Ana’s intro class today\?/);
+  assert.doesNotMatch(f.html(), /<b>Ana/);
+  assert.match(text(f.html()), /They are booked for 5:00 PM today\./);
+  assert.equal(f.html().match(/aria-pressed="false"/g)!.length, 2);
+  assert.doesNotMatch(f.html(), /aria-pressed="true"/);
+  await f.click('enroll');
+  assert.equal(f.saves().length, 0);
+  assert.match(text(f.html()), /Answer the intro class question for &lt;b&gt;Ana, then press Enroll/);
+});
+
+test('Yes takes $100.00 off on the screen, and the answer and the credit go with the enrollment', async () => {
+  const answer = introServer('crm');
+  const f = await form((path, body) => path === '/v1/enroll/household' ? ok({
+    persisted: true, firstPaymentOn: TODAY, billingReady: true, autoBilling: true, creditCents: 0,
+    members: [{ memberId: 'm1', name: 'Ana Sample', planName: 'LVLUP Monthly', amountCents: 20900, pays: 'a month', dueCents: 10900, carryCents: 0, otherCreditCents: 0, introCredit: { code: 'given', words: '', creditCents: 10000, takenBy: 'crm', now: true } }],
+  }) : answer(path, body));
+  await f.type('s0.planId', 'p6');
+  await f.type('s0.firstName', 'Ana');
+  await f.click('intro', TODAY);
+  const seen = text(f.html());
+  assert.match(seen, /Ana · LVLUP Monthly \$209\.00/);
+  assert.match(seen, /Same-day intro credit −\$100\.00 Intro class today: \$100 off\./);
+  assert.match(seen, /First payment \$109\.00/);
+  assert.match(f.html(), /aria-pressed="true"[^>]*>Yes</);
+  assert.doesNotMatch(seen, /GymDesk/);
+  await f.click('enroll');
+  assert.deepEqual([f.saves()[0].body.students[0].introOn, f.saves()[0].body.students[0].quotedCents, f.saves()[0].body.students[0].quotedCreditCents], [TODAY, 20900, 10000]);
+  assert.match(text(f.html()), /First payment for Ana: \$109\.00 \. That is \$209\.00 less the \$100\.00 same-day intro credit\./);
+});
+
+test('a price below the credit never goes under $0 and says where the rest goes', async () => {
+  const at = async (now: boolean) => {
+    const f = await form(path => path === '/v1/enroll/quote' ? quoted([{ code: 'given', words: 'Intro class today: $100 off.', creditCents: 10000, takenBy: 'crm', now }], now ? {} : { dueCents: 5900, carryCents: 10000 }, 5900) : undefined);
+    f.typeNow('s0.firstName', 'Ana');
+    await f.type('s0.planId', 'p6');
+    return text(f.html());
+  };
+  const crm = await at(true);
+  assert.match(crm, /Same-day intro credit −\$59\.00/);
+  assert.match(crm, /\$41\.00 is left for the next payment\./);
+  assert.match(crm, /First payment \$0\.00/);
+  const later = await at(false);
+  assert.match(later, /taken at the desk at the full price\. The \$100\.00 waits and comes off the first payment charged here/);
+  assert.doesNotMatch(later, /−\$/);
+});
+
+test('answering for the second child keeps the keyboard on the second child', async () => {
+  const f = await form(introServer('crm'));
+  await f.type('s0.planId', 'p6');
+  await f.type('s0.firstName', 'Ana');
+  await f.click('student-add');
+  await f.type('s1.planId', 'p6');
+  await f.type('s1.firstName', 'Ben');
+  await f.click('intro', TODAY, '0');
+  f.focused.length = 0;
+  f.standOn('1', 'no');
+  await f.click('intro', 'no', '1');
+  assert.ok(f.focused.length);
+  assert.deepEqual([...new Set(f.focused)], ['.enl-intro [data-i="1"][data-id="no"]']);
+});
+
+test('changing the student drops the answer, and other credit has its own line', async () => {
+  const f = await form(introServer('crm'));
+  await f.type('s0.planId', 'p6');
+  await f.type('s0.firstName', 'Ana');
+  await f.click('intro', 'no');
+  assert.match(text(f.html()), /No intro credit: the intro class was not today\./);
+  await f.type('s0.firstName', 'Ben');
+  assert.match(text(f.price()), /Was Ben’s intro class today\?/);
+  assert.doesNotMatch(f.price(), /aria-pressed="true"/);
+  const other = await form(path => path === '/v1/enroll/quote' ? quoted([{ code: 'given', words: 'Intro class today: $100 off.', creditCents: 10000, now: true }], { otherCreditCents: 4100 }) : undefined);
+  await other.type('s0.planId', 'p6');
+  assert.match(text(other.html()), /Other credit on the account −\$41\.00[\s\S]*First payment \$68\.00/);
+});
+
+test('a sign-up sent on another day offers that day, and a form left open past midnight asks again', async () => {
+  let stale = true;
+  const f = await form((path, body) => {
+    if (path !== '/v1/enroll/quote') return undefined;
+    if (body.students[0].introOn && stale) { stale = false; return no(400, 'bad_intro_day', 'Answer again.'); }
+    return introServer('crm', ['2026-12-21', TODAY])(path, body);
+  });
+  await f.type('s0.planId', 'p6');
+  await f.type('s0.firstName', 'Ana');
+  assert.match(text(f.html()), /Yes, Dec 21 Yes, today No/);
+  await f.click('intro', '2026-12-21');
+  assert.match(text(f.price()), /Was Ana’s intro class today\?/);
+  assert.doesNotMatch(f.price(), /aria-pressed="true"/);
+});
+
+test('a school without the offer shows nothing about it and is not asked again for each letter', async () => {
+  const f = await form(() => undefined);
+  await f.type('s0.planId', 'p6');
+  const before = f.sent.length;
+  await f.type('s0.firstName', 'Ana');
+  await f.type('g.email', 'pat@example.test');
+  assert.equal(f.sent.length, before);
+  assert.doesNotMatch(f.html(), /intro/);
+  assert.match(text(f.html()), /First payment \$1,100\.00/);
+});
+
+test('the offer moved while the form was open: the new answer is shown before anyone is enrolled', async () => {
+  let on = true;
+  const f = await form((path, body) => path === '/v1/enroll/household' ? (on = false, no(409, 'intro_credit_changed', 'The same-day intro credit changed since you looked. Nothing was saved. Check the price, then press Enroll again.')) : on ? introServer('crm')(path, body) : undefined);
+  await f.type('s0.planId', 'p6');
+  await f.type('s0.firstName', 'Ana');
+  await f.click('intro', TODAY);
+  await f.click('enroll');
+  assert.match(text(f.html()), /changed since you looked/);
+  assert.match(text(f.html()), /First payment \$1,100\.00/);
+  assert.doesNotMatch(f.html(), /is enrolled/);
 });

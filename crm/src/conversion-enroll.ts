@@ -64,7 +64,8 @@ import { findCardPayload } from './card-guard.ts';
 import { prepareCharge, type ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { insertConvertedMember, type ConvertibleLead } from './members-pipeline.ts';
+import { decideIntro, giveIntroCredit, type IntroAsk, type IntroResult } from './intro-credit.ts';
+import { insertConvertedMember, leadToMemberName, type ConvertibleLead } from './members-pipeline.ts';
 import { merchantAccountFor } from './billing.ts';
 import { assertMaySell, inGroups, ON_THE_LIST, TUITION_INTERVALS } from './plan-offers.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -328,6 +329,8 @@ export type ConvertWithPlanInput = {
   teamAddons?: unknown;
   /** An EXISTING vaulted CIM payment profile row id (uuid). A reference only. */
   paymentProfileRef?: string | null;
+  /** Staff only: was the intro class today? 'no', or the day. A family's answer is not read. */
+  introOn?: string | null;
   actor: Actor | null;
   /** 'staff' = the convert-with-plan desk route; 'self_serve' = /v1/enroll/convert. */
   mode: EnrollActorMode;
@@ -535,11 +538,17 @@ export async function convertWithPlan(
   const billingIntentStatus = engaged ? 'active' : 'recorded';
   const tuitionCents = monthlyCents;
 
-  let result: { memberId: string; membershipId: string; enrollmentId: string };
+  let result: { memberId: string; membershipId: string; enrollmentId: string; intro: IntroResult };
   try {
     result = await withTx(pool, async (client: Sql) => {
       const { memberId, familyId, enrolledAt } = await insertConvertedMember(client, lead);
       if (enrolledAt) throw new CrmError(409, 'already_member', `This student already has a membership at ${enrolledAt}.`);
+      const ask: IntroAsk = {
+        locationId: String(lead.location_id), planName: String(plan.name), program: String(plan.program || ''), amountCents: billingAmountCents, memberId, familyId, guardianEmail: String(lead.email || ''),
+        child: { ...leadToMemberName(lead), birthDate: null }, leadId: String(lead.id), requestId: null, attended: current === 'trial_attended',
+        answer: input.mode === 'staff' ? input.introOn || null : null, who: input.mode === 'staff' ? 'staff' : 'parent', now: new Date(), onlyStudent: true,
+      };
+      const intro = await decideIntro(client, ask);
       if (paymentProfileRef) await assertFamilyProfile(client, paymentProfileRef, familyId, String(lead.location_id));
 
       // Attach the plan: one membership, one plan, one rate. payment_method_on_file
@@ -559,6 +568,7 @@ export async function convertWithPlan(
       );
       // The first month is due today. If the family pays it at the desk, the daily run counts that payment.
       if (!isPrepaid) await ensureBillingSchedule(client, { membershipId, amountCents: billingAmountCents, cadence: String(plan.interval), firstBillOn: today });
+      const given = await giveIntroCredit(client, intro, ask, { memberId, familyId, membershipId, firstPaymentOn: today, hasSchedule: !isPrepaid, by: String(actor.email || '') });
 
       const enrollment = await client.query(
         `insert into conversion_enrollments
@@ -587,7 +597,7 @@ export async function convertWithPlan(
           prepaidDiscountBps,
         ],
       );
-      return { memberId, membershipId, enrollmentId: String(enrollment.rows[0].id) };
+      return { memberId, membershipId, enrollmentId: String(enrollment.rows[0].id), intro: given };
     });
   } catch (err) {
     rethrowDb(err);
@@ -609,6 +619,7 @@ export async function convertWithPlan(
       monthlyRateCents: monthlyCents,
       // What the intent would bill: the monthly rate, or the prepaid lump (−15%).
       billingAmountCents,
+      ...result!.intro,
       prepaidDiscountBps,
       tuitionAmountCents: tuitionCents,
       teamAddonPlanIds: teamAddonIds,
@@ -673,6 +684,7 @@ export async function handleConversionEnroll(ctx: {
     paymentMethod: (body.paymentMethod ?? body.payment_method) == null ? undefined : String(body.paymentMethod ?? body.payment_method),
     teamAddons: body.teamAddons ?? body.team_addons,
     paymentProfileRef: (body.paymentProfileRef ?? body.payment_profile_ref ?? body.paymentProfileId ?? null) as string | null,
+    introOn: body.introOn == null ? null : String(body.introOn),
     actor: ctx.actor,
     mode,
   });

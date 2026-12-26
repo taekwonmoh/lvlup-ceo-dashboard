@@ -55,7 +55,7 @@ export async function assertRateLimit(pool: Sql, env: PublicGuardEnv, input: { i
  * The one address Cloudflare reports for every call another Worker makes, so for every visitor who
  * comes through the website's own proxy. A limit on it would lock out the whole website.
  */
-const WEBSITE_PROXY_IP = '2a06:98c0:3600::103';
+export const WEBSITE_PROXY_IP = '2a06:98c0:3600::103';
 
 /**
  * Limits for public writes: the visitor's address, then the email typed in, then what is being

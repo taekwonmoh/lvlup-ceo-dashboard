@@ -85,38 +85,94 @@
     });
   }
 
-  /** What will be billed, and when, worked out by the server from the boxes on the form now. */
-  function askQuote() {
+  /** What will be billed, and when, worked out by the server from the boxes on the form now. `keep` leaves the old box up until the new one is here. */
+  function askQuote(keep) {
     clearTimeout(quoteTimer);
     var mine = at;
     if (!at || at.done || at.kind !== 'member') return;
-    var ids = at.students.map(function (s) { return s.planId; }).filter(Boolean);
+    var priced = at.students.filter(function (s) { return s.planId; });
     var ask = at.quoteAsked = (at.quoteAsked || 0) + 1;
     at.quote = null;
-    paintQuote();
-    if (!ids.length || !at.firstPaymentOn) return;
+    if (!keep) paintQuote();
+    if (!priced.length || !at.firstPaymentOn) return;
     quoteTimer = setTimeout(function () {
-      ctx.api('/v1/enroll/quote', { method: 'POST', body: { locationId: mine.schoolId, planIds: ids, firstPaymentOn: mine.firstPaymentOn, discountPercent: mine.discountPercent } }).then(function (res) {
+      ctx.api('/v1/enroll/quote', { method: 'POST', body: {
+        locationId: mine.schoolId, firstPaymentOn: mine.firstPaymentOn, discountPercent: mine.discountPercent, guardian: mine.guardian, leadId: mine.leadId || null, requestId: mine.requestId || null,
+        students: priced.map(function (s) { return { firstName: s.firstName, lastName: s.lastName, birthDate: s.birthDate, planId: s.planId, introOn: s.introOn }; }),
+      } }).then(function (res) {
         if (at !== mine || at.quoteAsked !== ask) return;
+        // The form was open past midnight, so the answer was for another day. Ask again.
+        if (codeOf(res) === 'bad_intro_day' && dropAnswers()) { askQuote(); return; }
         at.quote = res.ok && res.body && res.body.lines ? res.body : { error: said(res, 'The price could not be worked out.') };
+        at.quotedFor = priced;
         paintQuote();
       });
     }, 250);
+  }
+  function codeOf(res) { return (res.body && res.body.error && res.body.error.code) || ''; }
+  function dropAnswers() {
+    var had = at.students.filter(function (s) { return s.introOn; });
+    had.forEach(function (s) { s.introOn = ''; });
+    return had.length > 0;
+  }
+  /** Who is on the form decides the same-day intro credit. A school without the offer has nothing to look up again. */
+  function askIntro() {
+    if (at.quote && at.quote.lines && !at.quote.lines.some(function (line) { return line.intro; })) return;
+    askQuote(true);
+  }
+  function minus(label, cents) { return '<div class="en-review-row off"><span>' + label + '</span><span>−' + money(cents) + '</span></div>'; }
+  function shortDay(iso) { return new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }); }
+
+  /** "Was their intro class today?" Nothing is picked until somebody picks it. */
+  function introAskHtml(intro, s) {
+    var i = at.students.indexOf(s);
+    var id = 'enl-intro-' + i;
+    var picks = intro.days.map(function (iso) { return [iso, intro.days.length === 1 ? 'Yes' : iso === ctx.today ? 'Yes, today' : 'Yes, ' + shortDay(iso)]; }).concat([['no', 'No']]);
+    return '<div class="enl-intro"><strong id="' + id + '">' + esc(intro.question) + '</strong>' + (intro.hint ? '<span class="en-note">' + esc(intro.hint) + '</span>' : '') +
+      '<div class="enl-intro-picks" role="group" aria-labelledby="' + id + '">' + picks.map(function (pick) {
+        return '<button type="button" class="en-chip' + (s.introOn === pick[0] ? ' on' : '') + '" data-enl-act="intro" data-i="' + i + '" data-id="' + esc(pick[0]) + '" aria-pressed="' + (s.introOn === pick[0]) + '"' + (at.busy ? ' disabled' : '') + '>' + esc(pick[1]) + '</button>';
+      }).join('') + '</div></div>';
+  }
+  function introHtml(line, s) {
+    var intro = line.intro;
+    if (!intro) return '';
+    return (intro.days.length ? introAskHtml(intro, s) : '') +
+      (intro.creditCents ? (intro.now ? minus('Same-day intro credit', intro.creditCents - line.carryCents) : '') : '') +
+      (intro.code === 'ask' && intro.days.length ? '' : '<p class="en-note">' + esc(intro.words) + '</p>') +
+      (intro.creditCents ? introWhere(line.carryCents, intro) : '');
+  }
+  /** Where the rest of the credit goes, or who takes it off when the CRM does not charge this payment. */
+  function introWhere(carryCents, intro) {
+    if (intro.takenBy !== 'crm') return '<p class="en-need">This membership is paid in full up front, so take the ' + money(intro.creditCents) + ' off yourself when you collect it.</p>';
+    if (!intro.now) return '<p class="en-need">The first payment is taken at the desk at the full price. The ' + money(intro.creditCents) + ' waits and comes off the first payment charged here.</p>';
+    return carryCents ? '<p class="en-note">' + money(carryCents) + ' is left for the next payment.</p>' : '';
   }
   function quoteHtml() {
     var q = at.quote;
     if (!q) return '';
     if (q.error) return '<p class="en-need" role="alert">' + esc(q.error) + '</p>';
-    return '<div class="en-review"><div class="en-label">What they will pay</div>' + q.lines.map(function (line) {
-      return '<div class="en-review-row"><span>' + esc(line.planName) + '</span><span>' + money(line.amountCents) + '</span></div>' +
+    var due = q.dueCents == null ? q.amountCents : q.dueCents;
+    return '<div class="en-review"><div class="en-label">What they will pay</div>' + q.lines.map(function (line, i) {
+      var s = (at.quotedFor || [])[i] || {};
+      return '<div class="en-review-row"><span>' + esc((line.intro && s.firstName ? s.firstName + ' · ' : '') + line.planName) + '</span><span>' + money(line.amountCents) + '</span></div>' + introHtml(line, s) +
+        (line.otherCreditCents ? minus('Other credit on the account', line.otherCreditCents) : '') +
         (line.amountCents ? '<p class="en-note">First payment ' + esc(day(q.firstPaymentOn)) + '. Next payment ' + esc(day(line.nextPaymentOn)) + ', then ' + esc(line.pays.split(',')[0].replace(/^a /, 'every ')) + '.</p>' : '');
-    }).join('') + '<div class="en-review-row big"><span>First payment</span><span>' + money(q.amountCents) + '</span></div>' +
-      (q.cardCents > q.amountCents || q.bankCents > q.amountCents ? '<p class="en-note">With the fee: ' + money(q.cardCents) + ' by card, ' + money(q.bankCents) + ' by bank account.</p>' : '') + '</div>';
+    }).join('') + '<div class="en-review-row big"><span>First payment</span><span>' + money(due) + '</span></div>' +
+      (q.cardCents > due || q.bankCents > due ? '<p class="en-note">With the fee: ' + money(q.cardCents) + ' by card, ' + money(q.bankCents) + ' by bank account.</p>' : '') + '</div>';
   }
   function paintQuote() {
     var host = document.getElementById('enroll-desk-root');
     var box = host && host.querySelector('[data-enl-quote]');
-    if (box) box.innerHTML = quoteHtml();
+    if (!box) return;
+    var on = document.activeElement;
+    var held = on && on.getAttribute && on.getAttribute('data-enl-act') === 'intro' ? on : null;
+    box.innerHTML = quoteHtml();
+    if (held) focusPick(held.getAttribute('data-i'), held.getAttribute('data-id'));
+  }
+  /** Drawing the box again takes the focus off the answer somebody was on. It goes back to that same one. */
+  function focusPick(i, id) {
+    var pick = document.querySelector('.enl-intro [data-i="' + i + '"][data-id="' + id + '"]');
+    if (pick) pick.focus({ preventScroll: true });
   }
 
   /** What was already picked on the form stays when the lead does not say otherwise. */
@@ -216,9 +272,10 @@
     if (d.trialOn) return '<div class="en-done"><div class="en-done-mark">✓</div><div><strong>' + esc(d.name) + ' has a trial on ' + esc(day(d.trialOn)) + '.</strong></div></div>' + '<div class="en-actions">' + button('close', 'Done', 'primary') + '</div>';
     return '<div class="en-done"><div class="en-done-mark">✓</div><div>' + d.members.map(function (m) {
       return '<strong>' + esc(m.name) + ' is enrolled.</strong><span class="en-note">' + esc(m.planName + ', ' + money(m.amountCents) + (m.pays ? ' ' + m.pays : '')) + '</span>';
-    }).join('') + '</div></div>' +
+    }).join('') + '</div></div>' + d.members.map(introDone).join('') +
       (d.existingFamily ? '<p>Added to the family already on file. The contact details on file were kept.</p>' : '') +
       (d.members.every(function (m) { return m.amountCents === 0; }) ? '<p>Nothing to pay with this discount.</p>'
+        : d.members.every(function (m) { return (m.dueCents == null ? m.amountCents : m.dueCents) === 0; }) ? '<p>Nothing is due ' + esc(day(d.firstPaymentOn)) + '.' + nextPayments(d) + '</p>'
         : d.billingReady && d.autoBilling ? '<p>First payment: ' + esc(day(d.firstPaymentOn)) + '.' + nextPayments(d) + ' Save a card on the profile before then.</p>'
         : d.billingReady ? '<p class="en-need">First payment due: ' + esc(day(d.firstPaymentOn)) + '. Automatic billing is not on at this school yet, so no card will be charged. Take the payment at the desk.</p>'
         : '<p class="en-need">Payments are not set up yet. This membership will not be charged until billing is set up for it.</p>') +
@@ -234,6 +291,19 @@
     at.existing = '';
     var node = document.querySelector('#enroll-desk-root [data-enl-error]');
     if (node) node.remove();
+  }
+
+  function firstName(m) { return String(m.name).split(' ')[0]; }
+
+  /** What the family pays first, once the student is enrolled. */
+  function introDone(m) {
+    var intro = m.introCredit;
+    if (!intro) return '';
+    if (!intro.creditCents) return '<p>' + esc(m.name + '. ' + intro.words) + '</p>';
+    if (!intro.now || intro.takenBy !== 'crm') return introWhere(m.carryCents, intro);
+    var name = firstName(m);
+    return '<p><strong>' + esc(m.dueCents ? 'First payment for ' + name + ': ' + money(m.dueCents) : 'Nothing to pay now for ' + name) + '</strong>. That is ' + money(m.amountCents) + ' less the ' + money(intro.creditCents - m.carryCents) + ' same-day intro credit' +
+      (m.otherCreditCents ? ' and ' + money(m.otherCreditCents) + ' of other credit' : '') + '.' + (m.carryCents ? ' ' + money(m.carryCents) + ' is left for the next payment.' : '') + '</p>';
   }
   function render() {
     var host = document.getElementById('enroll-desk-root');
@@ -262,7 +332,10 @@
     else if (key !== 'schoolId') at[key] = value;
     if (key !== 'leadQuery') clearError();
     if (key === 'leadQuery') findLeads(value);
+    // The answer was about the student whose name was here.
+    if (/^s\d+\.firstName$/.test(key)) at.students[Number(parts[0].slice(1))].introOn = '';
     if (/\.planId$/.test(key) || key === 'firstPaymentOn' || key === 'discountPercent') askQuote();
+    else if (/^s\d+\.(firstName|lastName|birthDate)$/.test(key) || key === 'g.email' || key === 'g.phone') askIntro();
   }
   function nextPayments(d) {
     var dates = d.members.filter(function (m) { return m.amountCents > 0 && m.nextPaymentOn; }).map(function (m) { return m.nextPaymentOn; });
@@ -272,7 +345,7 @@
   function onChange(event) {
     if (event.target.getAttribute('data-enl') !== 'schoolId') return;
     at.schoolId = event.target.value;
-    at.students.forEach(function (s) { s.planId = ''; });
+    at.students.forEach(function (s) { s.planId = ''; s.introOn = ''; });
     at.leadId = ''; at.requestId = ''; at.requests = []; at.hits = null; at.leadQuery = ''; at.error = ''; at.note = '';
     loadSchool();
   }
@@ -353,7 +426,8 @@
     if (act === 'student-add') { at.students.push({ lastName: at.students[0].lastName, planId: '' }); render(); return; }
     if (act === 'student-drop') { at.students.splice(Number(el.getAttribute('data-i')), 1); render(); askQuote(); return; }
     if (act === 'old-prices') { oldPrices(); return; }
-    if (act === 'lead-clear') { at.leadId = ''; at.leadQuery = ''; at.hits = null; render(); return; }
+    if (act === 'intro') { at.students[Number(el.getAttribute('data-i'))].introOn = id; at.error = ''; render(); askQuote(true); focusPick(el.getAttribute('data-i'), id); return; }
+    if (act === 'lead-clear') { at.leadId = ''; at.leadQuery = ''; at.hits = null; render(); askIntro(); return; }
     if (act === 'lead-pick') {
       pickLead(id);
       return;
@@ -408,9 +482,11 @@
         render();
         return;
       }
+      var open = priced ? lines.map(function (line, i) { return line.intro && line.intro.code === 'ask' && line.intro.days.length ? at.students[i].firstName : ''; }).filter(Boolean) : [];
+      if (open.length) { at.error = 'Answer the intro class question for ' + open.join(' and ') + ', then press Enroll.'; render(); return; }
       send('/v1/enroll/household', { method: 'POST', body: {
         locationId: at.schoolId, guardian: at.guardian, firstPaymentOn: at.firstPaymentOn, discountPercent: at.discountPercent,
-        students: at.students.map(function (s, i) { return Object.assign({}, s, priced ? { quotedCents: lines[i].amountCents } : {}); }),
+        students: at.students.map(function (s, i) { return Object.assign({}, s, priced ? { quotedCents: lines[i].amountCents } : {}, priced && lines[i].intro ? { quotedCreditCents: lines[i].intro.creditCents } : {}); }),
         leadId: at.leadId || null, requestId: at.requestId || null,
       } }, 'Nothing was saved. Try again.', function (body) {
         if (!body.persisted) { at.error = 'Nothing was saved. Try again.'; return; }
@@ -418,7 +494,10 @@
         ctx.reload();
       }, 'No answer came back, so this may have been saved. Look the student up before you try again.', function (res) {
         at.existing = (res.body && res.body.memberId) || '';
-        if (res.body && res.body.error && res.body.error.code === 'price_changed') loadSchool(!!at.oldPlans);
+        var code = codeOf(res);
+        if (code === 'price_changed') loadSchool(!!at.oldPlans);
+        if (code === 'bad_intro_day') dropAnswers();
+        if (code === 'intro_credit_changed' || code === 'intro_answer_needed' || code === 'bad_intro_day') askQuote();
       });
       return;
     }
@@ -441,7 +520,7 @@
     var state = { busy: false, error: '', done: false };
     function draw() {
       host.innerHTML = '<div class="enp lvlup">' + (state.done
-        ? '<div class="enp-done"><div class="enp-check">✓</div><h1>We got it</h1><p>The school will finish signing up ' + esc(form.child) + ' with you. You are not enrolled yet, and nothing was charged.</p></div>'
+        ? '<div class="enp-done"><div class="enp-check">✓</div><h1>We got it</h1><p>The school will finish signing up ' + esc(form.child) + ' with you. You are not enrolled yet, and nothing was charged.</p>' + (state.introWords ? '<p>' + esc(state.introWords) + '</p>' : '') + '</div>'
         : '<div class="enp-intro"><h1 class="enp-h1">Finish signing up</h1><p class="enp-sub">Check these details and send them to the school. No payment is taken here.</p></div><div class="enp-card">' +
           [['child', 'Student’s first and last name', 'text'], ['birthDate', 'Student’s birthday', 'date'], ['parent', 'Your first and last name', 'text'], ['email', 'Your email', 'email'], ['phone', 'Your mobile number', 'tel']].map(function (f) {
             return '<label class="enp-field"><span>' + f[1] + '</span><input type="' + f[2] + '" name="' + f[0] + '" value="' + esc(form[f[0]]) + '"></label>';
@@ -458,7 +537,7 @@
       state.busy = true; state.error = ''; draw();
       call('/v1/public/enroll/complete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Object.assign({ token: claims.t }, form)) }).then(function (res) {
         state.busy = false;
-        if (res.ok && res.body.persisted) state.done = true;
+        if (res.ok && res.body.persisted) { state.done = true; state.introWords = res.body.introWords || ''; }
         else state.error = (res.body.error && res.body.error.message) || 'This was not sent. Try again, or call the school.';
         draw();
       });

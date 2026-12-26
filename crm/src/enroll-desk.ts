@@ -15,6 +15,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { chicagoToday } from './dates.ts';
 import { nameParts, saveEnrollmentRequest } from './enroll-household.ts';
+import { introMaybe, introPlan, introSetting } from './intro-credit.ts';
 import { bookTrial, membersPipelineWriteEnabled, type MembersPipelineEnv } from './members-pipeline.ts';
 import { birthDay } from './public-enroll.ts';
 import { assertUuid, isUuid, type Sql, type SqlPool } from './query.ts';
@@ -286,7 +287,16 @@ export async function publicEnrollComplete(
     guardian: { ...guardian, email, phone: normalizeDeliveryAddress(body.phone) },
     child: { firstName: child.first, lastName: child.last || guardian.last, birthDate: birthDay(body.birthDate), age: '' },
   });
-  return { status: 201, body: { persisted: true, pending: true, charged: false } };
+  const introWords = await introForLink(pool, { school: claims.school, plan: String(claims.plan || '') });
+  return { status: 201, body: { persisted: true, pending: true, ...(introWords ? { introWords } : {}), charged: false } };
+}
+
+/** The same sentence for everybody, like the public page. Staff look at the class when they finish it. */
+async function introForLink(pool: SqlPool, input: { school: string; plan: string }): Promise<string> {
+  const setting = await introSetting(pool as unknown as Queryable, input.school);
+  if (!setting.on) return '';
+  const plan = isUuid(input.plan) ? (await pool.query(`select name, amount_cents, program::text as program from plans where id = $1`, [input.plan])).rows[0] : null;
+  return !plan || introPlan(String(plan.name), Number(plan.amount_cents), String(plan.program || '')) ? introMaybe(setting.amountCents) : '';
 }
 
 async function phoneOnLead(pool: Queryable, leadId: string, locationId: string): Promise<string> {
