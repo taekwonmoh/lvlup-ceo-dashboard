@@ -356,3 +356,7 @@ The same switch. The notice on goninja.net comes back by itself, the next time a
 ## Two notes about one person
 
 When two notes about somebody who may NOT pick up do not fit in one, the child keeps two rows with that name (`may_not`), so nothing is lost. The list and the paper say the name once (`CrmGnKid.notNames`). The child's page shows both notes.
+
+## Which file may import which
+
+The payment code asks `gn-owed.ts` and `gn-paid.ts` whom a camp payment is for. Those two import no page, no price and no list (`gn-prices.ts`, `gn-sessions.ts`, `gn-places.ts`, `party-*.ts`), because the pages take payments themselves. `test/import-circle.test.ts` checks it. With a circle some files find words of another file that are not there yet, and do not start.

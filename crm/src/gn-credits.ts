@@ -18,11 +18,12 @@ import {
   audit, GnRefusal, isManager, needDesk, needManager, notFound, readText, refuse, refuseCards, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { lockLiveKid } from './gn-kids.ts';
-import { assertStillPaid, PAID_ITEM, refundAnswer } from './gn-places.ts';
-import { hasCredits, placeWords, whenWords } from './gn-prices.ts';
+import { assertStillPaid, refundAnswer } from './gn-places.ts';
+import { PAID_ITEM } from './gn-paid.ts';
+import { hasCredits } from './gn-prices.ts';
 import { assertLive, findSessions, lockSessions, mySession, sessionView, withSession, type Session } from './gn-sessions.ts';
 import { lockSpot, row, whereIsSpot } from './gn-spots.ts';
-import { KIND_NAMES, signUpWords, type GnLocation, type Kind } from './gn-words.ts';
+import { KIND_NAMES, placeWords, signUpWords, whenWords, type GnLocation, type Kind } from './gn-words.ts';
 import { dollars, partyPlace } from './party-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 

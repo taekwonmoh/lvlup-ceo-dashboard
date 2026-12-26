@@ -22,9 +22,9 @@ import { decide, kidOfStudent, loadKids, lockLiveKid, mayUseKid, mayUseStudent, 
 import { assertLive, findSessions, lockSession, lockSessions, mySession, rosterRows, sessionView, withSession, type RosterRow, type Session } from './gn-sessions.ts';
 import { closeCredit, findCredits, freeCredit, makeCredit } from './gn-credits.ts';
 import { assertNothingWaiting, assertStillPaid, lockItem, moveDifference, refundAnswer, spotPayments, withGiveBack } from './gn-places.ts';
-import { bookSettings, daysUntil, hasCredits, inTime, owedBack, placeWords, whenWords, type PaidFor } from './gn-prices.ts';
+import { bookSettings, daysUntil, hasCredits, inTime, owedBack, type PaidFor } from './gn-prices.ts';
 import { stillHereSql } from './gn-visits.ts';
-import { KIND_NAMES, maybeOneName, plusDays, signUpWords, tidy } from './gn-words.ts';
+import { KIND_NAMES, maybeOneName, placeWords, plusDays, signUpWords, tidy, whenWords } from './gn-words.ts';
 import { dollars } from './party-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 

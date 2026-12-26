@@ -25,11 +25,11 @@
  * number now, somebody else gave money back meanwhile, and nothing is sent until the person looked
  * again. Two managers with the same window open would give the same money twice otherwise.
  */
+import { placeWords } from './gn-words.ts';
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { audit, isManager } from './gn-access.ts';
-import { spotPayments } from './gn-places.ts';
-import { placeWords } from './gn-prices.ts';
+import { openDifference } from './gn-paid.ts';
 import type { Sql } from './query.ts';
 
 type Db = Pick<Sql, 'query'>;
@@ -142,8 +142,6 @@ export async function campRefundLines(db: Db, paid: Paid, left: (lineNo: number)
   throw no('take_off_first', `This payment is for camp dates, so it has to be clear for which child a part of it is. ${KEEPS} To give back all that was paid for a child, take the child off the list first.`);
 }
 
-/** What of a cheaper date after a move nobody gave back yet. */
-const openDifference = async (db: Db, spotId: string | null | undefined): Promise<number> => (spotId ? (await spotPayments(db, [spotId], new Date())).get(spotId)?.difference?.openCents ?? 0 : 0);
 /** Which of the two a part is, when the page did not say: the open difference while it fits in there, and a lower price otherwise. Ask it under the lock, before the refund is saved. */
 export async function keptForOf(db: Db, ask: CampAsk, refundCents: number): Promise<KeptFor> {
   if (ask.keptFor) return ask.keptFor;

@@ -29,11 +29,11 @@ import {
   campAnswer, campClaimKey, campConfirmation, chargeCamp, isSamePress, loadCampOrder, orderPlaces, pickupWords, placeView, quoteCamp, readCampOrder, samePress, type Buyer, type CampOrder, type OrderChild, type Place,
 } from './gn-orders.ts';
 import {
-  bookingOff, bookSettings, CampRefusal, goodToKnow, hasCredits, inTime, loadPrices, MAX_AGE, MIN_AGE, onWebsite, owedBack, placeWords, priceOf, programsOn, refundRules, refundText, refundWords, stepWords, whenWords, type BookSettings,
+  bookingOff, bookSettings, CampRefusal, goodToKnow, hasCredits, inTime, loadPrices, MAX_AGE, MIN_AGE, onWebsite, owedBack, priceOf, programsOn, refundRules, refundText, refundWords, stepWords, type BookSettings,
 } from './gn-prices.ts';
 import { findSessions, readSession, type Session } from './gn-sessions.ts';
 import { keepOrHold, whoCounts } from './gn-told.ts';
-import { ageOn, GN_LOCATIONS, isDay, isGnLocation, isKind, KIND_NAMES, KINDS, nameWords, sameName, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
+import { ageOn, GN_LOCATIONS, isDay, isGnLocation, isKind, KIND_NAMES, KINDS, nameWords, placeWords, sameName, signUpWords, tidy, whenWords, type GnLocation, type Kind } from './gn-words.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { readPhone, readWords, refuseCardNumbers } from './party-book.ts';

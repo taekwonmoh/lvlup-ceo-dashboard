@@ -5,23 +5,14 @@
  */
 import type { Actor } from './auth.ts';
 import { isManager, refuse, type Db } from './gn-access.ts';
-import { bookSettings, fullPrice, loadPrices, owedBack, placeWords, type OwedBack } from './gn-prices.ts';
+import { evenedOf, evenedParts, openCents, PAID_ITEM, SPOT_ITEMS, type Kept } from './gn-paid.ts';
+import { bookSettings, fullPrice, loadPrices, owedBack, type OwedBack } from './gn-prices.ts';
+import { placeWords } from './gn-words.ts';
 import { findSessions, type Session } from './gn-sessions.ts';
 import { loadMoneyTaken, lockPayment } from './money-back.ts';
 import { dollars } from './party-words.ts';
 import { type Sql, type SqlPool } from './query.ts';
 import { canRefund, cardRefundsOffText, cardRefundsOn } from './refund-access.ts';
-
-/** SQL: join the ledger payment of order `o` as `pay`. */
-export const CAMP_PAY = `left join lateral (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1) pay on true`;
-const itemBack = (payment: string, item: string, more = '') => `coalesce((select -sum(b.amount_cents + b.tax_cents + b.fee_cents) from manual_payments b
-   where b.entry_type in ('refund', 'void', 'return', 'chargeback') and b.status = 'paid' and b.refund_of = ${payment} and b.ref_id = ${item}${more}), 0)::int`;
-/** Of that, what an owner or a manager gave back while the child stays on the list. Nobody has to say again that the child comes. */
-const KEPT = ` and exists (select 1 from billing_gateway_claims g where g.idempotency_key = b.claim_key and g.detail->>'keepsSpot' = 'true')`;
-/** Of that, what evened out a cheaper date after a move (gn-owed.ts). Every other part made the price lower, such as an early price given later. */
-const EVENED = ` and exists (select 1 from billing_gateway_claims g where g.idempotency_key = b.claim_key and g.detail->>'keepsSpot' = 'true' and g.detail->>'keptFor' = 'difference')`;
-/** SQL: what already went back for item `i`: refunded, voided, returned by the bank, or disputed. */
-export const ITEM_WENT_BACK = itemBack('pay.payment_ref', 'i.id::text');
 
 /** The private page of a family. The code is after the #, so it is in no log. */
 export const familyLink = (code: string) => `https://goninja.net/camp-spot#${code}`;
@@ -32,12 +23,6 @@ export type Payment = {
   asked: { sessionId: string | null; when: string | null; note: string; at: string } | null;
 };
 
-/** The item of a card payment with everything needed to say what goes back. */
-export const PAID_ITEM = `select i.id::text as item_id, i.cents, i.fee_cents, i.list_cents, i.price_kind, i.percent_off, i.price_reason, i.needs_place_why, i.move_asked_at, i.move_asked_note, i.move_asked_session::text as asked_session, i.session_id::text as bought,
-    o.id::text as order_id, o.location_id, o.invoice_number, o.method_label, o.buyer_name, o.buyer_phone, o.buyer_email, o.family_code, to_char(o.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on,
-    pay.payment_ref::text as payment_ref, ${ITEM_WENT_BACK} as went_back, ${itemBack('pay.payment_ref', 'i.id::text', KEPT)} as given_back, ${itemBack('pay.payment_ref', 'i.id::text', EVENED)} as evened
-  from gn_order_items i join gn_orders o on o.id = i.order_id ${CAMP_PAY}`;
-
 const PRICE_WORDS: Record<string, string> = { full: 'Full price', early: 'Early price', after_school: 'After School price', special: 'Special price' };
 
 /** Card payments of these places, by place. */
@@ -45,20 +30,18 @@ export async function spotPayments(db: Db, spotIds: string[], now: Date): Promis
   const out = new Map<string, Payment>();
   if (!spotIds.length) return out;
   const rows = (await db.query(
-    `select x.*, p.id::text as spot_id, p.session_id::text as session_now, p.used_move, p.moved_difference_cents, p.kept_back_cents, p.kept_price_cents, ${itemBack('x.payment_ref::uuid', 'x.item_id', `${EVENED} and b.recorded_at < p.created_at`)} as evened_before,
-            (select greatest(0, coalesce(m.kept_back_cents, 0) - coalesce(m.kept_price_cents, 0)) from gn_spots m where m.id = p.moved_from) as kept_before from gn_spots p join lateral (${PAID_ITEM} where i.id = p.order_item_id) x on true where p.id = any($1::uuid[])`, [spotIds])).rows;
+    SPOT_ITEMS, [spotIds])).rows;
   if (!rows.length) return out;
   const { refundDays } = await bookSettings(db, String(rows[0].location_id));
   const sessions = new Map((await findSessions(db, 's.id = any($1::uuid[])', [[...rows.map(row => row.session_now), ...rows.map(row => row.asked_session).filter(Boolean)]])).map(session => [session.id, session]));
   for (const row of rows) {
-    // What evened out a cheaper date before the last move, and since. A lower price is the family's price, and is in neither.
-    const evened = evenedOf(row, row), before = Math.min(evened, Number(row.evened_before) + Number(row.kept_before ?? 0));
+    const { before, since } = evenedParts(row);
     const cents = Number(row.cents) + Number(row.fee_cents), wentBackCents = Number(row.went_back), session = sessions.get(row.session_now)!, ended = !stillPays({ cents, wentBackCents, keptSpotCents: Number(row.given_back) }, Number(row.kept_back_cents ?? 0)), wanted = row.asked_session ? sessions.get(row.asked_session) : null;
     out.set(row.spot_id, {
       orderId: row.order_id, itemId: row.item_id, invoiceNumber: row.invoice_number, paymentRef: row.payment_ref ?? null, paidOn: row.paid_on, methodLabel: row.method_label || 'Card', cents, wentBackCents, keptSpotCents: Number(row.given_back), evenedCents: Number(row.evened),
       priceWords: `${PRICE_WORDS[row.price_kind]}${row.percent_off ? `, ${row.percent_off}% off` : ''}`, reason: row.price_reason ?? null, buyerName: row.buyer_name, buyerPhone: row.buyer_phone, buyerEmail: row.buyer_email,
       familyLink: familyLink(row.family_code), refund: owedBack(session, now, refundDays, { how: 'card', cents, wentBackCents, usedMove: row.used_move === true, ended }), ended,
-      difference: row.moved_difference_cents ? differenceOf(session, Number(row.moved_difference_cents), before, evened - before) : null,
+      difference: row.moved_difference_cents ? differenceOf(session, Number(row.moved_difference_cents), before, since) : null,
       asked: row.move_asked_at ? { sessionId: wanted?.id ?? null, when: wanted ? placeWords(wanted) : null, note: row.move_asked_note || '', at: new Date(row.move_asked_at).toISOString() } : null,
     });
   }
@@ -68,12 +51,6 @@ export async function spotPayments(db: Db, spotIds: string[], now: Date): Promis
 /** Whether what is left of a payment still pays for the place. Money that went back for a child who was off the list, or at the bank, ends it, unless staff said the child comes (`keptCents`). */
 export const stillPays = (paid: Pick<Payment, 'cents' | 'wentBackCents' | 'keptSpotCents'>, keptCents: number): boolean => paid.wentBackCents - paid.keptSpotCents <= keptCents && paid.wentBackCents < paid.cents;
 
-type Kept = { kept_back_cents?: unknown; kept_price_cents?: unknown };
-/** Of what went back outside the CRM and staff said the child comes: what evened out a cheaper date. The rest made the price lower. */
-const keptEvened = (spot: Kept) => Math.max(0, Number(spot.kept_back_cents ?? 0) - Number(spot.kept_price_cents ?? 0));
-/** What went back to even out a cheaper date while the child kept the spot: given back here, or in Authorize.net and staff said the child comes. */
-const evenedOf = (item: Record<string, any>, spot: Kept) => Number(item.evened) + Math.min(keptEvened(spot), Math.max(0, Number(item.went_back) - Number(item.given_back)));
-
 /** `openCents`: what of a lower price nobody gave back yet. */
 export type Difference = { cents: number; openCents: number; words: string };
 /** `before`: a part that went back before the move, so the new date is compared with what was left. `since`: after it. */
@@ -81,7 +58,7 @@ function differenceOf(to: Session, cents: number, before = 0, since = 0): Differ
   const full = (amount: number) => `$${(amount / 100).toFixed(2)}`;
   const paid = `than was paid${before ? `, after the ${full(before)} that went back earlier` : ''}`, gave = since ? `${full(since)} was given back, and the child kept the spot.` : '';
   return cents > 0 ? { cents, openCents: 0, words: `${placeWords(to)} costs ${full(cents)} more ${paid}. Nothing was charged.${gave && ` ${gave}`}` }
-    : { cents, openCents: Math.max(0, -cents - since), words: `${placeWords(to)} costs ${full(-cents)} less ${paid}. ${gave || 'Nothing was given back.'}` };
+    : { cents, openCents: openCents(cents, since), words: `${placeWords(to)} costs ${full(-cents)} less ${paid}. ${gave || 'Nothing was given back.'}` };
 }
 
 /**

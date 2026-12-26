@@ -11,7 +11,7 @@ import { chicagoInstant, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import type { Db } from './gn-access.ts';
 import type { Session } from './gn-sessions.ts';
-import { KIND_NAMES, KINDS, plusDays, type GnLocation, type Kind } from './gn-words.ts';
+import { KIND_NAMES, KINDS, placeWords, plusDays, shortDay, whenWords, type GnLocation, type Kind } from './gn-words.ts';
 import { merchantAccountFor } from './billing.ts';
 import { takesCards, type PartyEnv } from './party-times.ts';
 import { clock, dayWords, dollars, PARTY_PHONE, PARTY_TEXT } from './party-words.ts';
@@ -103,17 +103,7 @@ export function priceOf(book: PriceBook, session: Priced, today: string, child: 
 // Words.
 // ---------------------------------------------------------------------------
 
-/** "Feb 28, 2027" */
-const shortDay = (day: string) => dayWords(day).replace(/^\S+ /, '');
 export const stepWords = (step: Step) => `${step.percentOff}% off through ${shortDay(step.until)}`;
-
-/** "Fri Jan 29, 2027", or "Jun 14 to Jun 18, 2027". */
-export function whenWords(session: Pick<Session, 'from' | 'to'>): string {
-  if (session.from === session.to) return dayWords(session.from);
-  const start = shortDay(session.from);
-  return `${session.from.slice(0, 4) === session.to.slice(0, 4) ? start.replace(/, \d{4}$/, '') : start} to ${shortDay(session.to)}`;
-}
-export const placeWords = (session: Pick<Session, 'name' | 'from' | 'to'>) => `${session.name}, ${whenWords(session)}`;
 
 const daysApart = (from: string, to: string) => Math.round((Date.parse(to + 'T12:00:00Z') - Date.parse(from + 'T12:00:00Z')) / 86_400_000);
 /** Whole calendar days in Wisconsin until the first day. Negative once it began. */

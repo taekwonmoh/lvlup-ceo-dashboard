@@ -28,14 +28,15 @@ import { lockLiveKid, mayUseKid, mayUseStudent } from './gn-kids.ts';
 import {
   campAnswer, campClaimKey, chargeCamp, dropRefundedPlaces, findStops, giveSpot, isSamePress, loadCampOrder, quoteCamp, readCampOrder, samePress, stillThere, type CampOrder, type OrderChild,
 } from './gn-orders.ts';
-import { assertStillPaid, mayRefund, moveDifference, PAID_ITEM, spotPayments, withGiveBack } from './gn-places.ts';
+import { assertStillPaid, mayRefund, moveDifference, spotPayments, withGiveBack } from './gn-places.ts';
+import { PAID_ITEM } from './gn-paid.ts';
 import {
-  ANY_DAY, bookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, MIN_AGE, placeWords, priceVersion, refundRules, refundText, refundWords, switchColumn, whyClosed, type Special,
+  ANY_DAY, bookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, MIN_AGE, priceVersion, refundRules, refundText, refundWords, switchColumn, whyClosed, type Special,
 } from './gn-prices.ts';
 import { assertLive, findSessions, lockSessions, mySession, sessionView, withSession, type Session } from './gn-sessions.ts';
 import { lockSpot, whereIsSpot } from './gn-spots.ts';
 import { toldRows } from './gn-told.ts';
-import { isDay, isKind, KIND_NAMES, KINDS, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
+import { isDay, isKind, KIND_NAMES, KINDS, placeWords, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
 import { loadMoneyTaken, waitingText } from './money-back.ts';
 import { closePaymentTask } from './payment-tasks.ts';
 import { merchantAccountFor } from './billing.ts';
