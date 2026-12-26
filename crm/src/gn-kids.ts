@@ -34,7 +34,7 @@ export type MayNot = { name: string; note: string };
  * Another line that may be the same child: the same name, a middle name on one of them, or a new
  * name under the old GymDesk number (`renamed`). `canJoin`: this login may put the two together.
  */
-export type Twin = { canJoin: boolean; renamed: boolean; kidId: string | null; memberId: string | null; first: string; last: string; age: number | null; parentName: string; allergies: string[]; noAllergiesOn: string | null; mayNot: MayNot[] };
+export type Twin = { canJoin: boolean; renamed: boolean; kidId: string | null; memberId: string | null; first: string; last: string; age: number | null; parentName: string; /** A parent is on file at a location this login does not have, so the name is not told. */ parentElsewhere: boolean; allergies: string[]; noAllergiesOn: string | null; mayNot: MayNot[] };
 /** `barred`: this name is on the "may not pick up" list, so no page says this person can pick up. */
 type Barred = { barred?: true };
 export type KidView = {
@@ -122,7 +122,7 @@ type Ids = { kidId: string | null; memberId: string | null };
 /** Staff said these two are not one child. A line that does not exist yet is known by its student. */
 const saidApart = (a: Ids, aNot: string[], b: Ids, bNot: string[]): boolean => aNot.some(id => id === b.kidId || id === b.memberId) || bNot.some(id => id === a.kidId || id === a.memberId);
 
-/** Puts the other lines that may be the same child on each child, from every location. */
+/** Puts the other lines that may be the same child on each child, from every location. A student who left counts too: the allergy on that page is still true. */
 async function findTwins(db: Db, actor: Actor, today: string, kids: KidView[]): Promise<void> {
   if (!kids.length) return;
   const mine = kids.map(kid => kid.kidId).filter(Boolean) as string[];
@@ -134,7 +134,7 @@ async function findTwins(db: Db, actor: Actor, today: string, kids: KidView[]): 
          from gn_kids k left join members m on m.id = k.member_id where k.joined_to is null
        union all
        select null, m.id::text, m.first_name, m.last_name, '{}', '{}', array[m.location_id] from members m
-        where m.status::text not in ('cancelled', 'inactive') and not exists (select 1 from gn_kids k where k.member_id = m.id))
+        where not exists (select 1 from gn_kids k where k.member_id = m.id))
      select e.* from every e cross join lateral (select gn_name(concat_ws(' ', e.first, e.last)) as n offset 0) f cross join lateral (select gn_runs(f.n) as runs, string_to_array(f.n, ' ') as words offset 0) w
       where e.kid_id = any($2::text[]) or e.may_be && $2::text[] or e.kid_id in (select unnest(may_be)::text from gn_kids where id = any($2::uuid[]))
          or exists (select 1 from asked a where replace(a.n, ' ', '') = replace(f.n, ' ', '') or (cardinality(a.words) > 1 and cardinality(w.words) > 1 and (a.words <@ w.runs or w.words <@ a.runs)))`,
@@ -155,7 +155,7 @@ async function findTwins(db: Db, actor: Actor, today: string, kids: KidView[]): 
     for (const row of found) {
       const other = (row.kid_id ? byKid.get(row.kid_id) : byMember.get(row.member_id!))!, seen = row.places.some(place => canSeeLocation(actor, place)), students = !!(row.member_id && kid.memberId);
       const twin: Twin = {
-        canJoin: seen && !students, renamed: renamed(row), kidId: other.kidId, memberId: other.memberId, first: other.first, last: other.last, age: other.age, parentName: seen ? other.parents[0]?.name || '' : '',
+        canJoin: seen && !students, renamed: renamed(row), kidId: other.kidId, memberId: other.memberId, first: other.first, last: other.last, age: other.age, parentName: seen ? other.parents[0]?.name || '' : '', parentElsewhere: !seen && other.parents.length > 0,
         allergies: other.allergies.map(item => item.text), noAllergiesOn: seen ? other.noAllergiesOn : null, mayNot: other.mayNot,
       };
       // Two students are two pages and never one line, so they matter only when the other page has a warning.
@@ -377,8 +377,7 @@ export async function changeKid(ctx: Ctx): Promise<Answer> {
   else {
     const student = (await pool.query(`select m.location_id, k.id as kid_id from members m left join gn_kids k on k.member_id = m.id where m.id = $1`, [memberId])).rows[0];
     if (student?.kid_id) { kidId = String(student.kid_id); await needKid(pool, ctx, kidId); }
-    // Everybody on the After School list can be written down, also a student of another school.
-    else if (!student || !canSeeLocation(actor, AFTER_SCHOOL_AT) || (student.location_id !== AFTER_SCHOOL_AT && !(await afterSchoolStudents(pool, today, memberId)).length)) throw notFound();
+    else if (!student || !canSeeLocation(actor, AFTER_SCHOOL_AT) || (student.location_id !== AFTER_SCHOOL_AT && !(await onAfterSchool(ctx, memberId)))) throw notFound();
   }
   const saved = await withTx(pool, async client => {
     const row = kidId ? await lockLiveKid(client, kidId) : await kidOfStudent(client, memberId, AFTER_SCHOOL_AT, actor.email);
@@ -398,8 +397,12 @@ export async function mayUseKid(ctx: Ctx, kidId: string): Promise<void> {
 
 export async function mayUseStudent(ctx: Ctx, memberId: string): Promise<void> {
   const student = isUuid(memberId) ? (await ctx.pool.query(`select location_id from members where id = $1`, [memberId])).rows[0] : null;
-  if (!student || !canSeeLocation(ctx.actor, String(student.location_id))) throw notFound();
+  if (student && canSeeLocation(ctx.actor, String(student.location_id))) return;
+  if (!student || !(await onAfterSchool(ctx, memberId))) throw notFound();
 }
+/** Everybody on the After School list can be used by the Waunakee desk, also a student of another school. */
+const onAfterSchool = async (ctx: Pick<Ctx, 'pool' | 'actor' | 'today'>, memberId: string): Promise<boolean> =>
+  canSeeLocation(ctx.actor, AFTER_SCHOOL_AT) && (await afterSchoolStudents(ctx.pool, ctx.today, memberId)).length > 0;
 
 /**
  * Two lines that may be one child. `same`: true puts them together and keeps every fact of both,
@@ -488,19 +491,23 @@ export type Found = { kidId: string | null; memberId: string | null; first: stri
 export type OnList = Found & { allergies: string[]; noAllergiesOn: string | null; mayNot: { name: string; note: string }[] };
 const schoolName = (id: unknown) => SCHOOL_LIST.find(school => school.id === id)?.name || '';
 
-/** SQL: Go Ninja children and students at locations $1, one row for each child. */
+/** SQL: Go Ninja children and students at locations $1, and the students $2, one row for each child. */
 const FIND = `select x.*, coalesce(nullif(x.parent_typed, ''), (select btrim(concat_ws(' ', g.first_name, g.last_name)) from guardian_families gf join guardians g on g.id = gf.guardian_id
       where gf.family_id = x.family_id order by (gf.role = 'payer') desc, g.first_name, g.id limit 1), '') as parent_name
   from (select k.id::text as kid_id, null::text as member_id, k.location_id, k.first_name, k.last_name, k.birth_date::text as birth_date, k.age, k.parent_name as parent_typed, k.parent_phone, k.parent_email, null::uuid as family_id, true as live
           from gn_kids k where k.member_id is null and k.joined_to is null and k.location_id = any($1::text[])
         union all
         select k.id::text, m.id::text, m.location_id, m.first_name, m.last_name, m.birth_date::text, null, '', null, null, m.family_id, m.status::text not in ('cancelled', 'inactive')
-          from members m left join gn_kids k on k.member_id = m.id where m.location_id = any($1::text[])) x`;
+          from members m left join gn_kids k on k.member_id = m.id where m.location_id = any($1::text[]) or m.id = any($2::uuid[])) x`;
 const found = (row: Record<string, any>, today: string): Found => ({
   kidId: row.kid_id ?? null, memberId: row.member_id ?? null, first: words(row.first_name), last: words(row.last_name), age: ageOn(row.birth_date, today) ?? (row.age == null ? null : Number(row.age)),
   parentName: words(row.parent_name), school: schoolName(row.location_id),
 });
-const mySchools = (actor: Actor) => SCHOOL_LIST.map(school => school.id as string).filter(id => canSeeLocation(actor, id));
+/** What FIND takes: the locations of this login, and everybody on the After School list when it has Waunakee. */
+async function mine(db: Db, actor: Actor, today: string): Promise<[string[], string[]]> {
+  const schools = SCHOOL_LIST.map(school => school.id as string).filter(id => canSeeLocation(actor, id));
+  return [schools, schools.includes(AFTER_SCHOOL_AT) ? (await afterSchoolStudents(db, today)).map(student => student.memberId) : []];
+}
 
 export async function findKids(ctx: Ctx): Promise<Answer> {
   needDesk(ctx.actor, 'add a child');
@@ -508,14 +515,14 @@ export async function findKids(ctx: Ctx): Promise<Answer> {
   if (q.replace(/[^\p{L}]/gu, '').length < 2) return { status: 200, body: { kids: [] } };
   const like = q.replace(/[\\%_]/g, '\\$&') + '%';
   const rows = (await ctx.pool.query(
-    `${FIND} where x.first_name ilike $2 or x.last_name ilike $2 or btrim(concat_ws(' ', x.first_name, x.last_name)) ilike $2
-      order by x.live desc, (x.location_id = $3) desc, x.first_name, x.last_name, x.kid_id, x.member_id limit 10`, [mySchools(ctx.actor), like, ctx.search.get('locationId') || ''])).rows;
+    `${FIND} where x.first_name ilike $3 or x.last_name ilike $3 or btrim(concat_ws(' ', x.first_name, x.last_name)) ilike $3
+      order by x.live desc, (x.location_id = $4) desc, x.first_name, x.last_name, x.kid_id, x.member_id limit 10`, [...await mine(ctx.pool, ctx.actor, ctx.today), like, ctx.search.get('locationId') || ''])).rows;
   return { status: 200, body: { kids: rows.map(row => found(row, ctx.today)) } };
 }
 
 /** Children already in the CRM with this name and this parent, so nobody gets a second allergy line. */
 export async function sameChild(db: Db, actor: Actor, today: string, typed: Record<string, unknown>): Promise<Found[]> {
-  const rows = (await db.query(`${FIND} where gn_one_name(concat_ws(' ', x.first_name, x.last_name), $2) limit 50`, [mySchools(actor), tidy(`${typed.first} ${typed.last}`)])).rows;
+  const rows = (await db.query(`${FIND} where gn_one_name(concat_ws(' ', x.first_name, x.last_name), $3) limit 50`, [...await mine(db, actor, today), tidy(`${typed.first} ${typed.last}`)])).rows;
   const digits = (value: unknown) => String(value ?? '').replace(/\D/g, '').slice(-10);
   const phone = digits(typed.parentPhone), email = tidy(typed.parentEmail).toLowerCase();
   const out: Found[] = [];
