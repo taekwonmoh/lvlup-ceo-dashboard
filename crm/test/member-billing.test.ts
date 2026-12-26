@@ -43,6 +43,11 @@ function makePool(store: Store): SqlPool & { seen: string[] } {
     const fams = firstArray(params);
     const inScope = (familyId: string) => fams.includes(familyId);
 
+    // Whose parent this login is: only of the family it asks for, when it is one of theirs.
+    if (q.includes('from guardians g join guardian_families gf')) {
+      return { rows: String(params[0]) === 'parent@example.com' ? (params[1] as string[]).filter(id => id !== FAM_B).map(id => ({ id })) : [], rowCount: 1 };
+    }
+
     if (q.includes('from billing_charge_ledger') && q.includes('join memberships') && q.includes("status = 'failed'")) {
       const rows = store.ledger.filter(r => inScope(r.familyId) && r.status === 'failed');
       const past = rows.reduce((s, r) => s + r.amountCents, 0);
@@ -201,6 +206,19 @@ test('staff, admin, and anonymous actors without member identity are rejected', 
   await assert.rejects(() => billingHistory(pool, { actor: null }), (e: unknown) => e instanceof CrmError && e.status === 401);
   // A member/guardian with no linked family (synchronous guard).
   assert.throws(() => memberFamilyScope(member([])), (e: unknown) => e instanceof CrmError && e.status === 403);
+});
+
+test('only the families this login is a parent of are read, whatever else it is part of', async () => {
+  const pool = makePool(seeded());
+  // A parent of family A who is a student in family B.
+  const both = await memberBillingSummary(pool, { actor: member([FAM_A, FAM_B]) });
+  assert.ok(!both.items.some(item => item.id === 'L-B1' || item.id === 'ADJ-B1'));
+  assert.deepEqual([both.balance.openingOwedCents, both.cardsOnFile.length], [3000, 1]);
+  assert.equal((await payBalance(pool, GATE_OFF, { actor: member([FAM_A, FAM_B]), amountCents: 100 })).outstandingCents, 15000);
+  const student = { ...member([FAM_A], 'member'), email: 'student@example.com' };
+  for (const ask of [() => memberBillingSummary(pool, { actor: student }), () => payBalance(pool, GATE_OFF, { actor: student, amountCents: 100 })]) {
+    await assert.rejects(ask, (e: unknown) => e instanceof CrmError && e.code === 'guardian_only');
+  }
 });
 
 test('memberBillingSummary bundles history + balance + cards, charged:false', async () => {

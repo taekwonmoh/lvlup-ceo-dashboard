@@ -24,6 +24,23 @@ export async function withTx<T>(pool: SqlPool, fn: (client: Sql) => Promise<T>):
 }
 
 /**
+ * The same question asked again gets the first answer, without asking the database. Only for work
+ * that writes nothing, and only while one request is answered.
+ */
+export function readOnce(db: Pick<Sql, 'query'>): Pick<Sql, 'query'> {
+  const known = new Map<string, Awaited<ReturnType<Sql['query']>>>();
+  return {
+    query: async (text, params) => {
+      const key = JSON.stringify([text, params ?? []]);
+      if (!known.has(key)) known.set(key, await db.query(text, params));
+      const { rows, rowCount } = known.get(key)!;
+      // Every caller gets rows of its own, so nobody changes what the next one reads.
+      return { rows: structuredClone(rows), rowCount };
+    },
+  };
+}
+
+/**
  * Several reads that all see the database as it was at one moment. What somebody else saves in
  * between is in none of them. Inside a transaction, or with a stand-in, the reads run as they are.
  */
