@@ -509,7 +509,7 @@ test('the refund window of Billing says what went back, for whom, and which chil
   whole.has('Which child is this for?');
   whole.has('Still on the list. $307.67 is for this child.');
   whole.has('The whole payment $615.34');
-  assert.match(whole.html(), /id="tx-refund-amount"[^>]*value="615\.34"/);
+  assert.doesNotMatch(whole.html(), /id="tx-refund-amount"/, 'nothing is chosen for the person: a part for one child, or the whole payment');
 
   await ask(owner, 'POST', `${STAFF}/spots/${row.spotId}/remove`, { version: row.version, reason: 'Vacation' });
   const owed = await money();
