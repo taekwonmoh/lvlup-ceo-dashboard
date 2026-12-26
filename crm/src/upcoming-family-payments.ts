@@ -75,7 +75,7 @@ export type CardProblem = {
   retryCents: number | null;
   /** What happens to a declined payment now. new_card: nothing, until a card that works is saved. Null when this page cannot say. */
   then: 'try_again' | 'new_card' | 'school' | null;
-  /** First names, when the try was on a card that is not this family's. The student was in another household then. */
+  /** First names, when more than one payment did not go through, or when the try was on a card that is not this family's (the student was in another household then). */
   who: string;
 };
 
@@ -333,9 +333,10 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       const dues = here.filter(line => (line.kind === 'no_card' || line.kind === 'charge') && !line.again);
       const next = dues[0] || null;
       const base = { familyId: place.familyId, schoolId: place.schoolId, nextOn: next?.day ?? null, nextCents: next?.amountCents ?? null };
-      const bad = failed.find(row => row.schoolId === place.schoolId);
-      if (bad) {
-        found.push({ kind: 'declined', ...base, method: bad.method, methodId: bad.methodId, expMonth: null, expYear: null, declinedOn: bad.on, declinedCents: bad.cents, retryOn: bad.again?.on ?? null, retryCents: bad.again?.cents ?? null, then: bad.then, who: bad.who });
+      // Each payment that did not go through is said, with the child's name when there is more than one.
+      const bads = failed.filter(row => row.schoolId === place.schoolId);
+      if (bads.length) {
+        for (const bad of bads) found.push({ kind: 'declined', ...base, method: bad.method, methodId: bad.methodId, expMonth: null, expYear: null, declinedOn: bad.on, declinedCents: bad.cents, retryOn: bad.again?.on ?? null, retryCents: bad.again?.cents ?? null, then: bad.then, who: bad.who || (bads.length > 1 ? bad.child : '') });
         continue;
       }
       const stuck = dues.find(line => line.kind === 'no_card' && line.why === 'expired');
@@ -380,7 +381,7 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       if (!line || line.action === 'settle' || line.gymdeskShows || line.gymdeskPaid.length || line.newMethod || !NEEDS_CARD.has(line.reason)) return [];
       const again = tries.get(String(row.id)) || null, why = stuck.has(String(row.id)) ? stuck.get(String(row.id))! : line.reason;
       return [{
-        schoolId: String(row.location_id), on: asDay(row.tried_on)!, cents: Number(row.total_cents), again,
+        schoolId: String(row.location_id), on: asDay(row.tried_on)!, cents: Number(row.total_cents), again, child: whoIs(line.memberIds),
         then: again ? 'try_again' as const : NO_CARD.has(why) ? 'new_card' as const : why === 'retry_later' ? null : 'school' as const,
         ...(row.ours === true ? { method: String(row.method_label || ''), methodId: String(row.profile_id), who: '' } : { method: '', methodId: null, who: whoIs(line.memberIds) }),
       }];

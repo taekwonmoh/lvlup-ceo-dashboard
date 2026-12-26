@@ -272,6 +272,20 @@ async function declined(input: Parameters<typeof w.kid>[0] = {}) {
   return { kid, card: `Visa ending ${kid.profile.slice(-4)}` };
 }
 
+test('two children whose payments were declined are both said, each with a name', async () => {
+  const kid = await w.kid({ name: 'Kai', dueOn: '2027-01-04' });
+  await w.kid({ name: 'Ben', family: kid.family, card: false, dueOn: '2027-01-05', cents: 15000 });
+  w.answers.set(kid.profile, Array(8).fill('decline'));
+  await w.at('2027-01-04').run();
+  w.at('2027-01-05');
+  assert.deepEqual((await page(kid)).problems.map(row => row.who), [''], 'one alone needs no name');
+  await w.at('2027-01-05').run();
+  w.at('2027-01-06');
+  const { problems } = await page(kid);
+  assert.deepEqual(problems.map(row => [row.kind, row.who, row.declinedCents]).sort(), [['declined', 'Ben', 15000], ['declined', 'Kai', 10000]]);
+  assert.deepEqual(new Set(problems.map(row => row.method)), new Set([`Visa ending ${kid.profile.slice(-4)}`]));
+});
+
 test('after a student is moved, the new household never sees the card the other one was declined on', async () => {
   const today = chicagoToday();
   await w.startOn('waunakee', addDays(today, -60));
