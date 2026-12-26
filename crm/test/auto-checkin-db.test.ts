@@ -788,18 +788,18 @@ test('the 5 minute timer never runs the daily jobs, and an unknown timer runs no
   const [log, error] = [console.log, console.error];
   console.log = console.error = () => {};
   try {
-    await runTimer(AUTO_CHECKIN_CRON, watched, env());
+    await runTimer({ cron: AUTO_CHECKIN_CRON }, watched, env());
     // Who to check in, then whether a free class message is on. Nothing else.
     assert.deepEqual([seen.length, /auto_checkin_on/.test(seen[0]), /from first_class_settings/.test(seen[1])], [2, true, true]);
     assert.ok(!seen.some(sql => /billing|job_runs/.test(sql)));
     seen.length = 0;
-    for (const cron of ['*/15 * * * *', '* * * * *', undefined]) await runTimer(cron, watched, env());
+    for (const cron of ['*/15 * * * *', '* * * * *', undefined]) await runTimer({ cron }, watched, env());
     assert.equal(seen.length, 0);
-    await runTimer('0 12 * * *', watched, env()).catch(() => undefined);
+    await runTimer({ cron: '0 12 * * *' }, watched, env(), { now: new Date('2027-01-05T12:00:05Z') }).catch(() => undefined);
     assert.ok(seen.length > 0 && !seen.some(sql => /auto_checkin_on/.test(sql)));
   } finally { console.log = log; console.error = error; }
   for (const file of ['wrangler.jsonc', 'wrangler.production.jsonc.example']) {
-    assert.match(readFileSync(new URL('../worker/' + file, import.meta.url), 'utf8'), /"crons": \["0 12 \* \* \*", "\*\/5 \* \* \* \*"\]/);
+    assert.match(readFileSync(new URL('../worker/' + file, import.meta.url), 'utf8'), /"crons": \["0 11 \* \* \*", "0 12 \* \* \*", "\*\/5 \* \* \* \*"\]/);
   }
 });
 

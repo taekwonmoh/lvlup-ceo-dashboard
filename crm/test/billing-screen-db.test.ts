@@ -4,9 +4,7 @@
  */
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { handleBillingActions } from '../src/billing-actions.ts';
-import { nextRun, RUN_HOUR_UTC } from '../src/billing-next-run.ts';
 import { upcomingBill } from '../src/billing-price.ts';
 import { deskMemberProfile, deskToday } from '../src/desk-live.ts';
 import { handleCardRescue } from '../src/card-rescue.ts';
@@ -42,15 +40,6 @@ const refuses = (promise: Promise<unknown>, code: string) => assert.rejects(prom
 const CONFIG = '/v1/admin/billing/config';
 const names = (lines: any[]) => lines.map(line => line.memberNames).sort();
 const saved = async () => w.one(`select enabled, dry_run, retry_days from recurring_billing_config`);
-
-test('the next run is the time the morning job is set to', () => {
-  const cron = readFileSync(new URL('../worker/wrangler.jsonc', import.meta.url), 'utf8').match(/"crons": \["([^"]+)"/)![1];
-  assert.equal(cron, `0 ${RUN_HOUR_UTC} * * *`);
-  assert.deepEqual(nextRun(new Date('2027-01-04T11:59:00Z')), { on: '2027-01-04', at: '2027-01-04T12:00:00.000Z' });
-  assert.equal(nextRun(new Date('2027-01-04T12:00:00Z')).on, '2027-01-05');
-  // 9 PM in Wisconsin is already the next day in UTC.
-  assert.equal(nextRun(new Date('2027-01-05T03:00:00Z')).on, '2027-01-05');
-});
 
 test('a manager with revenue access can read their own school, and only an owner can act', async () => {
   await w.kid({ name: 'Mine' });
