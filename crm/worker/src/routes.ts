@@ -177,6 +177,8 @@ import {
   isPublicEnrollAcceptPath,
   isPublicEnrollCheckoutPath,
   isPublicEnrollQuotePath,
+  handlePublicEnrollWaiver,
+  isPublicEnrollWaiverPath,
 } from '../../src/public-enroll-checkout.ts';
 import { handleFinanceSnapshot, handleWebsiteHandoff, isFinanceSnapshotPath, isWebsiteHandoffPath } from '../../src/website-handoff.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
@@ -1147,6 +1149,9 @@ export async function dispatchCrm(input: {
     }
     if (isPublicEnrollCheckoutPath(method, parts)) {
       return await handlePublicEnrollCheckout({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
+    }
+    if (isPublicEnrollWaiverPath(method, parts)) {
+      return await handlePublicEnrollWaiver({ search: url.searchParams, pool: pool as unknown as SqlPool });
     }
     // Family handoff page. The token is signed at the desk and carries no phone
     // or email. The page asks for those fields here, then complete reuses the

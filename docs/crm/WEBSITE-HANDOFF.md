@@ -106,7 +106,7 @@ GET /api/crm/v1/public/party-playbook/roster?school={school}
 
 `POST /v1/public/enroll/quote` prices a website plan from the catalog. The browser cannot send the amount. One coupon code may come off that price. When the school's same-day intro credit is on, the quote also shows that credit for a new Taekwondo student whose intro class was today. East Madison stays off until an owner turns the credit on there.
 
-`POST /v1/public/enroll/checkout` accepts an Accept.js token only. `PUBLIC_ENROLL_CHECKOUT_ENABLED` stays `0`. While it is off the answer is the quote, `charged: false`, and nothing is saved. The live Authorize.net gateway is refused even if the flag is later turned on for a sandbox check.
+`POST /v1/public/enroll/checkout` accepts an Accept.js token only. `PUBLIC_ENROLL_CHECKOUT_ENABLED` stays `0`. While it is off the answer is the quote, `charged: false`, and nothing is saved. When the switch is on, the school's configured Authorize.net gateway vaults the card, takes the first payment, and saves the family, student, membership, waiver, and billing schedule. A repeated idempotency key does not charge again.
 
 The public plan list is still only plans marked On the website. A yearly All-In plan can be marked for sale. Changing a price that current members pay copies the plan, so those members keep the old row.
 

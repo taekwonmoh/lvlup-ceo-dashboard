@@ -65,7 +65,9 @@ test('the quote uses the catalog price and ignores no browser price because a pr
   });
   assert.equal(quote.listCents, 22400);
   assert.equal(quote.dueTodayCents, 22400);
-  assert.equal(quote.introCreditCents, 10000);
+  assert.equal(quote.introOfferCents, 10000);
+  assert.equal(quote.introCreditCents, 0);
+  assert.equal(quote.dueTodayCents, 22400);
   assert.equal(quote.dueIfIntroTodayCents, 12400);
   assert.equal(quote.charged, false);
   await assert.rejects(
@@ -79,7 +81,7 @@ test('East Madison does not get the intro credit when the school setting is off'
     pool: pool({ introOn: false }),
     body: { school: 'eastmad', planId: PLAN.id },
   });
-  assert.equal(quote.introCreditCents, 0);
+  assert.equal(quote.introOfferCents, 0);
   assert.equal(quote.dueIfIntroTodayCents, 22400);
 });
 
@@ -106,7 +108,7 @@ test('checkout stays off, refuses a card number, and never charges', async () =>
   const closed = await handlePublicEnrollCheckout({
     pool: pool(),
     env: { PUBLIC_ENROLL_CHECKOUT_ENABLED: '0' },
-    body: { school: 'waunakee', planId: PLAN.id, email: 'pat@example.test', guardianName: 'Pat Vale', childName: 'Ivy Vale' },
+      body: { school: 'waunakee', planId: PLAN.id, email: 'pat@example.test', guardianName: 'Pat Vale', childName: 'Ivy Vale', idempotencyKey: 'checkout-key-1', waiver: { agreed: true, signature: 'Pat Vale' } },
   });
   const body = closed.body as { disabled: boolean; charged: boolean; persisted: boolean };
   assert.equal(body.disabled, true);
@@ -116,18 +118,54 @@ test('checkout stays off, refuses a card number, and never charges', async () =>
     () => handlePublicEnrollCheckout({
       pool: pool(),
       env: { PUBLIC_ENROLL_CHECKOUT_ENABLED: '1' },
-      body: { school: 'waunakee', planId: PLAN.id, email: 'pat@example.test', guardianName: 'Pat Vale', childName: 'Ivy Vale', cardNumber: '4242424242424242' },
+      body: { school: 'waunakee', planId: PLAN.id, email: 'pat@example.test', guardianName: 'Pat Vale', childName: 'Ivy Vale', cardNumber: '4242424242424242', idempotencyKey: 'checkout-key-2' },
     }),
     (err: unknown) => err instanceof CrmError && err.status === 400,
   );
   const open = await handlePublicEnrollCheckout({
-    pool: pool(),
+    pool: checkoutPool(),
     env: { PUBLIC_ENROLL_CHECKOUT_ENABLED: '1', AUTHORIZENET_MODE: 'sandbox' },
+    vault: async () => ({ created: true, mode: 'sandbox', customerProfileId: '111', customerPaymentProfileId: '222', duplicate: false, messages: [], raw: {} }),
+    charge: async () => ({ submitted: true, approved: true, mode: 'sandbox', transactionId: 'txn-1', responseCode: '1', authCode: null, avsResultCode: null, messages: [], brand: null, last4: null, raw: {}, paymentProfileType: 'card' }),
     body: {
-      school: 'waunakee', planId: PLAN.id, email: 'pat@example.test', guardianName: 'Pat Vale', childName: 'Ivy Vale',
+      school: 'waunakee', planId: PLAN.id, email: 'pat@example.test', guardianName: 'Pat Vale', childName: 'Ivy Vale', childAge: '8',
+      birthDate: '2018-01-01', idempotencyKey: 'checkout-key-3',
+      waiver: { agreed: true, signature: 'Pat Vale', guardianName: 'Pat Vale', relationship: 'Parent', versionId: 'v1' },
       opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'sandbox-opaque-token-value' },
     },
   });
-  assert.equal((open.body as { charged: boolean }).charged, false);
+  assert.equal(open.status, 201);
+  assert.equal((open.body as { charged: boolean }).charged, true);
   assert.equal((open.body as { quote: { dueTodayCents: number } }).quote.dueTodayCents, 22400);
 });
+
+function checkoutPool() {
+  const rows = new Map<string, { status: string; response: unknown }>();
+  const query = async (sql: string, params?: unknown[]) => {
+      if (/from plans p/i.test(sql)) return { rows: [PLAN], rowCount: 1 };
+      if (/from intro_credit_settings/i.test(sql)) return { rows: [], rowCount: 0 };
+      if (/from family_discount_rules/i.test(sql)) return { rows: [{ percent_off: 30, starts_at_member: 3 }], rowCount: 1 };
+      if (/from guardians/i.test(sql)) return { rows: [], rowCount: 0 };
+      if (/insert into public_enroll_checkouts/i.test(sql)) {
+        rows.set(String(params?.[0]), { status: 'pending', response: null });
+        return { rows: [{ idempotency_key: params?.[0] }], rowCount: 1 };
+      }
+      if (/from public_enroll_checkouts/i.test(sql)) {
+        const row = rows.get(String(params?.[0]));
+        return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+      }
+      if (/update public_enroll_checkouts/i.test(sql)) return { rows: [], rowCount: 1 };
+      if (/insert into guardians/i.test(sql)) return { rows: [{ id: 'g1' }], rowCount: 1 };
+      if (/insert into families/i.test(sql)) return { rows: [{ id: 'f1' }], rowCount: 1 };
+      if (/from members m/i.test(sql)) return { rows: [], rowCount: 0 };
+      if (/insert into members/i.test(sql)) return { rows: [{ id: 'm1' }], rowCount: 1 };
+      if (/insert into memberships/i.test(sql)) return { rows: [{ id: 'ms1' }], rowCount: 1 };
+      if (/from memberships ms join plans/i.test(sql)) return { rows: [{ location_id: 'waunakee', plan_name: PLAN.name, existing: null, family_count: 1 }], rowCount: 1 };
+      if (/insert into imported_billing_schedules/i.test(sql)) return { rows: [{ id: 'sch1' }], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+  };
+  return {
+    query,
+    connect: async () => ({ query, release() {} }),
+  } as unknown as SqlPool;
+}
