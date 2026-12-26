@@ -3,6 +3,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { signToken } from '../src/auth.ts';
 import { chicagoToday } from '../src/dates.ts';
+import { noteForCoach } from '../src/first-class-desk.ts';
 import { firstClassKit, SECRET, type Kit } from './first-class-kit.ts';
 
 let kit: Kit; let desk: string; let coach: string; let owner: string;
@@ -434,4 +435,71 @@ test('canceling a class while the desk books it never breaks either one', async 
     assert.equal(await kit.count(`bookings b join class_sessions s on s.id = b.session_id where b.status = 'booked' and s.status = 'cancelled'`), 0, 'nobody is left in the canceled class');
     assert.ok(await kit.count(`bookings where status = 'booked'`) <= 1);
   }
+});
+
+test('a child who enrolled before the class is not one to confirm. The desk is asked if they still need the spot', async () => {
+  const { classId, id } = await booked({ capacity: 1 });
+  const lead = (await kit.one(`select id from leads`)).id;
+  assert.equal((await kit.api('POST', `/v1/leads/${lead}/convert`, {}, desk)).status, 200);
+  const enrolled = async () => (await list()).tasks.map((row: any) => [row.kind, row.id, row.people[0].first, row.people[0].enrolled]);
+  assert.deepEqual(await enrolled(), [['enrolled', id, 'Ava', true]]);
+  assert.equal((await kit.api('GET', '/v1/public/first-classes?school=verona')).json.classes.length, 0);
+  // Still coming: asked once. A new time brings the question back.
+  assert.equal((await api(`${id}/called`, { stop: true })).status, 200);
+  assert.deepEqual(await enrolled(), []);
+  await kit.pool.query(`update bookings set call_done_at = null`);
+  // A class the school moved comes first: nobody told them the new time.
+  await kit.pool.query(`update bookings set call_reason = 'school_moved'`);
+  assert.deepEqual((await list()).tasks.map((row: any) => [row.kind, row.people[0].flags.includes('Already enrolled')]), [['school_moved', true]]);
+  await kit.pool.query(`update bookings set call_reason = null`);
+  assert.equal((await api(`${id}/cancel`, {})).status, 200);
+  assert.deepEqual(await enrolled(), []);
+  assert.deepEqual((await kit.api('GET', '/v1/public/first-classes?school=verona')).json.classes.map((row: any) => row.id), [classId], 'the spot is open again');
+  assert.equal((await kit.one(`select pipeline_status from leads`)).pipeline_status, 'converted', 'and the child stays enrolled');
+});
+
+test('a brother booked in the same press is still one to confirm when the other child enrolled', async () => {
+  const classId = await kit.klass({ capacity: 5 });
+  assert.equal((await kit.book([{ first: 'Ava', classId }, { first: 'Ben', classId }])).status, 200);
+  const ava = (await kit.one(`select id from leads where first_name = 'Ava'`)).id;
+  assert.equal((await kit.api('POST', `/v1/leads/${ava}/convert`, {}, desk)).status, 200);
+  assert.deepEqual((await list()).tasks.map((row: any) => [row.kind, row.people.map((p: any) => p.first)]).sort(), [['enrolled', ['Ava']], ['new', ['Ben']]]);
+});
+
+test('a phone number in a note is hidden from a coach however it is written, and dates, ages and addresses are not', () => {
+  for (const written of ['608/555/0999', '608 – 555 – 0999', '608—555—0999', '(608) / 555 / 0999', '1-608/555-0999', '608_555_0999', '608·555·0999', '555/0999', '608‑555‑0999', '+1 608.555.0999']) {
+    assert.equal(noteForCoach(`Call ${written} first`), 'Call (phone hidden) first', written);
+  }
+  for (const fine of ['Born 12/05/2019', 'Born 1/12/2020', 'Since 01–02–2026', 'School year 2025/2026', 'School year 2025–2026', 'Age 6, was at 1100 Frank H Street, Suite 8', 'On 2026-12-28 at 4:30', '3/4 of the class', 'Ages 5–7, 4/5/2026']) {
+    assert.equal(noteForCoach(fine), fine);
+  }
+});
+
+test('a coach sees the families in the People list without an email, and cannot find one by email', async () => {
+  await booked();
+  const people = async (token: string, more = '') => (await kit.api('GET', '/v1/members/pipeline?status=trials&location=verona' + more, undefined, token));
+  assert.equal((await people(desk)).json.rows[0].email, 'dana@example.test');
+  const seen = await people(coach);
+  assert.deepEqual([seen.json.rows.length, seen.json.rows[0].name, seen.json.rows[0].email], [1, 'Ava Example', null]);
+  assert.doesNotMatch(seen.text, /example\.test|555/);
+  assert.deepEqual([(await people(desk, '&q=dana@')).json.rows.length, (await people(coach, '&q=dana@')).json.rows.length, (await people(coach, '&q=ava')).json.rows.length], [1, 0, 1]);
+});
+
+test('a regular class with members in it is marked only when staff say so, and one that has the mark is not asked about again', async () => {
+  const manager = kit.login('school_lead');
+  const id = String((await kit.one(`insert into class_templates (location_id, program, title, weekday, start_local, duration_min, capacity) values ('verona', 'taekwondo', 'Beginners', 2, '17:05', 30, 20) returning id`)).id);
+  const klass = await kit.klass({ template: id, open: false, title: 'Beginners', capacity: 20 });
+  const f = (await kit.one(`insert into families default values returning id`)).id;
+  const m = (await kit.one(`insert into members (family_id, location_id, first_name, last_name) values ($1, 'verona', 'Mia', 'Member') returning id`, [f])).id;
+  await kit.pool.query(`insert into bookings (session_id, kind, member_id, status) values ($1, 'member', $2, 'booked')`, [klass, m]);
+  const mark = (over = {}) => api('series/' + id, { on: true, program: 'beginners', ageMin: 8, ageMax: '', ...over }, manager, 'PATCH');
+  assert.equal((await api('series/' + id, undefined, manager)).json.membersBooked, 1);
+  const first = await mark();
+  assert.deepEqual([first.status, first.json.error?.code], [409, 'members_booked'], first.text);
+  assert.match(first.json.error.message, /^1 student who is a member is booked/);
+  assert.equal(await kit.count(`class_sessions where trial_open`), 0, 'nothing was changed');
+  assert.equal((await mark({ membersBooked: true })).status, 200);
+  assert.equal(await kit.count(`bookings where status = 'booked'`), 1, 'the member keeps the spot');
+  assert.equal((await mark({ ageMin: 7 })).status, 200, 'a class that has the mark already is not asked about again');
+  assert.equal((await mark({ on: false })).status, 200);
 });

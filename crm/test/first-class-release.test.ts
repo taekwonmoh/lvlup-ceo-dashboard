@@ -108,7 +108,6 @@ test('going back takes the new classes away, but not when a family is in one', a
 
 // --- the whole release, the way production runs it ------------------------------------------
 
-const NAME = 'crm_fc_release_steps';
 const STEPS = [['1-intro-credit', '187_intro_credit.sql'], ['2-free-class-booking', '188_free_class_booking.sql'], ['3-auto-check-in', '198_auto_checkin.sql']];
 
 test('each step is the migration itself, word for word', () => {
@@ -118,7 +117,22 @@ test('each step is the migration itself, word for word', () => {
   }
 });
 
-test('from today\'s database to the end, in order, by the role that owns the tables, twice', async t => {
+test('the written steps: GymDesk is opened again before its times are waited for, and the deploy names its own version', () => {
+  const readme = readFileSync(new URL('../docs/free-class-release/README.md', import.meta.url), 'utf8');
+  const back = readme.slice(readme.indexOf('- **Everything**'));
+  const at = (text: string) => { const i = back.indexOf(text); assert.ok(i > 0, text); return i; };
+  assert.ok(at('open first class booking again at all four schools') < at('turn off booking at all four schools'));
+  assert.ok(at('turn off booking at all four schools') < at("see GymDesk's times"));
+  assert.ok(at("see GymDesk's times") < at('wrangler triggers deploy') && at('wrangler triggers deploy') < at('wrangler rollback'));
+  const deploys = readme.match(/npx wrangler deploy .*/g) || [];
+  assert.equal(deploys.length, 2);
+  for (const line of deploys) assert.match(line, /--keep-vars --var CRM_BUILD_VERSION:\$\(git rev-parse HEAD\)$/);
+  assert.match(readme, /`version` must be the commit you wrote down/);
+});
+
+// The parties release may go first, and puts 198 in. These steps are the same either way.
+for (const partiesFirst of [false, true]) test(`from today's database to the end, in order, by the role that owns the tables, twice${partiesFirst ? ', after the parties release' : ''}`, async t => {
+  const NAME = 'crm_fc_release_steps' + (partiesFirst ? '_after' : '');
   bootstrapDatabase(NAME);
   const pool = new pg.Pool({ connectionString: `postgres://crm:crm@127.0.0.1:5432/${NAME}` });
   t.after(async () => {
@@ -130,7 +144,7 @@ test('from today\'s database to the end, in order, by the role that owns the tab
   await pool.query(`grant crm_app to crm_plain_owner with admin option`).catch(() => undefined);
   await pool.query(`grant create, temp on database ${NAME} to crm_plain_owner; alter schema public owner to crm_plain_owner`);
   await run(pool, `begin; set local role crm_plain_owner; create table schema_migrations (name text primary key, applied_at timestamptz not null default now()); commit`);
-  for (const name of (await listMigrationFiles()).filter(item => !STEPS.some(step => step[1] === item))) {
+  for (const name of (await listMigrationFiles()).filter(item => !STEPS.some(step => step[1] === item && !(partiesFirst && item === '198_auto_checkin.sql')))) {
     await run(pool, `begin; set local role crm_plain_owner;\n${readFileSync(`${migrationsDir}/${name}`, 'utf8')}\n; insert into schema_migrations (name) values ('${name}'); commit`);
   }
   await run(pool, `begin; set local role crm_plain_owner; alter default privileges in schema public grant all on tables to anon, authenticated; commit`);
@@ -151,6 +165,7 @@ test('from today\'s database to the end, in order, by the role that owns the tab
 
   const before = await step('0-before');
   assert.deepEqual(wrong(before), []);
+  assert.match(before.find(row => row.n === 19)?.answer, partiesFirst ? /^yes, it came with the parties release/ : /^no, file 3 puts it in/);
   assert.match(before.find(row => row.n === 21)?.answer, /^Trial Class - New \(20\)$/, 'a name 188 does not know is shown before anything changes');
   await assert.rejects(step('2-free-class-booking'), /STOP\. 187_intro_credit\.sql is not in yet/);
   await assert.rejects(step('3-auto-check-in'), /STOP\. 188_free_class_booking\.sql is not in yet/);
@@ -169,6 +184,8 @@ test('from today\'s database to the end, in order, by the role that owns the tab
   assert.equal(await count(`first_class_settings where booking_on`), 1, 'and turns no school off');
   assert.deepEqual(wrong(await step('4-check')), ['free class booking and all its messages are off at the four schools']);
   assert.equal((await step('undo-5-verona-first-classes'))[0].result, 'The new Verona first classes are gone.');
+
+  assert.deepEqual(wrong(await step('0-before')).slice(0, 1), ['the database is at 195, and 187 and 188 are not in yet'], 'a release that is in already says so');
 
   async function count(from: string) { return Number((await pool.query(`select count(*)::int as n from ${from}`)).rows[0].n); }
 });

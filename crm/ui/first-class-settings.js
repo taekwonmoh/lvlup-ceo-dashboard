@@ -76,7 +76,7 @@
     var c = st.body.checks;
     var can = st.body.canChange;
     var rows = [
-      { ok: c.spots > 0, stop: true, text: c.spots > 0 ? many(c.kinds.length, 'kind') + ' of first class marked, ' + many(c.spots, 'open spot') + ' in the next 4 weeks.' : 'No first class has an open spot in the next 4 weeks. Mark the classes in Schedule.', more: c.kinds.join('; '), go: c.spots > 0 ? '' : schedule() },
+      { ok: c.spots > 0, stop: true, text: c.spots > 0 ? many(c.kinds.length, 'kind') + ' of first class marked, ' + many(c.spots, 'open spot') + ' in the next 4 weeks.' : 'No first class has an open spot in the next 4 weeks. Add the first classes in Schedule.', more: c.kinds.join('; '), go: c.spots > 0 ? '' : schedule() },
     ];
     var mail = st.body.messages.filter(function (item) { return item.key === 'confirm_email'; })[0];
     var goes = st.body.sending.email && !st.body.sending.test;

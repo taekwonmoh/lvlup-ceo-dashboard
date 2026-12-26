@@ -600,9 +600,12 @@ function typedContact(typed: Typed | null, lead: Row, requestId: string): Row | 
   return email || phone ? { requestId, by: joinName(typed.parent?.first || '', typed.parent?.last || ''), email, phone } : null;
 }
 
+/** What people write between the parts of a phone number: a space, a dot, a slash, or any kind of dash. A date has two digits in the middle, so it stays. */
+const GAP = '[\\s./_\\u00b7\\u2022\\u2010-\\u2015\\u2212-]*';
+const PHONE_IN_NOTE = new RegExp(`(?<!\\d)(?:\\+?1${GAP})?(?:\\(?\\d{3}\\)?${GAP})?\\d{3}${GAP}\\d{4}(?!\\d)`, 'g');
 /** A family may type a phone or an email in the note. A coach reads the rest of it. */
 export function noteForCoach(note: string): string {
-  return note.replace(/[^\s@,;:()<>]+@[^\s@,;()<>]+\.[a-z]{2,}/gi, '(email hidden)').replace(/(?<!\d)(?:\+?1[\s.-]*)?(?:\(?\d{3}\)?[\s.-]*)?\d{3}[\s.-]*\d{4}(?!\d)/g, '(phone hidden)');
+  return note.replace(/[^\s@,;:()<>]+@[^\s@,;()<>]+\.[a-z]{2,}/gi, '(email hidden)').replace(PHONE_IN_NOTE, '(phone hidden)');
 }
 
 /** One line about a booking. A coach gets no phone, email, or parent contact. */
@@ -622,6 +625,7 @@ function view(row: Row, contact: boolean, flags: string[] = []): Row {
 
 const MOVED = 'Moved by the family';
 const MEMBER = 'May already be a member';
+const ENROLLED = 'Already enrolled';
 /** Things worth knowing before the class. Only staff see these; the website never says a family is known. */
 async function flagsFor(db: Sql, rows: Row[], now: Date): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>(rows.map(row => [String(row.id), []]));
@@ -724,11 +728,21 @@ async function deskTasks(pool: SqlPool, schools: string[] | null, bookings: (whe
     const reason = moved ? '' : String(row.call_reason || '');
     const backOn = !moved && !reason && row.moved_from && new Date(row.moved_from).getTime() === new Date(row.starts_at).getTime();
     const key = moved || reason || backOn ? `m:${row.id}` : `r:${row.first_class_request_id}`;
-    const person = view(row, true, (flags.get(String(row.id)) || []).filter(flag => flag !== MOVED));
+    // They joined before the class. There is nothing to confirm, and the desk is asked about the spot below.
+    if (row.converted_member_id && key.startsWith('r:')) continue;
+    const person = view(row, true, [...(row.converted_member_id ? [ENROLLED] : []), ...(flags.get(String(row.id)) || []).filter(flag => flag !== MOVED)]);
     if (seen.has(key)) { seen.get(key)!.people.push(person); continue; }
     const task = { kind: moved ? 'moved' : reason || (backOn ? 'back_on' : 'new'), id: String(row.id), locationId: String(row.location_id), at: new Date(moved ? row.family_changed_at : row.created_at).toISOString(), people: [person] };
     seen.set(key, task);
     out.push(task);
+  }
+  // Enrolled, and still in a small class that another family could have. The desk cancels it, or says they are coming.
+  const enrolled = await bookings(
+    `b.status = 'booked' and s.status = 'scheduled' and l.converted_member_id is not null and b.call_done_at is null and s.starts_at > $2::timestamptz
+     and not exists (select 1 from attendance a where a.session_id = s.id and a.lead_id = l.id)`, [at]);
+  for (const row of enrolled) {
+    if (seen.has(`m:${row.id}`)) continue;
+    out.push({ kind: 'enrolled', id: String(row.id), locationId: String(row.location_id), at: new Date(row.created_at).toISOString(), people: [view(row, true)] });
   }
   // Nobody should ask a family to join when the child already did, another way.
   const joined = async (rows: Row[]) => { const found = await flagsFor(pool, rows, now); return (row: Row) => (found.get(String(row.id)) || []).filter(flag => flag === MEMBER); };
@@ -788,10 +802,18 @@ async function deskTasks(pool: SqlPool, schools: string[] | null, bookings: (whe
 
 // --- the mark on a class series ----------------------------------------------------------
 
+/** Members booked in the coming classes of a weekly class. */
+async function membersBooked(db: Sql, templateId: string): Promise<number> {
+  return Number((await db.query(
+    `select count(distinct b.member_id)::int as n from bookings b join class_sessions s on s.id = b.session_id
+      where s.template_id = $1 and s.starts_at > now() and s.status = 'scheduled' and b.member_id is not null and b.status in ('booked', 'waitlist')`, [templateId],
+  )).rows[0].n);
+}
+
 /** Marks a weekly class as a free first class, or takes the mark off. Its coming classes follow. */
 export async function setSeriesMark(pool: SqlPool, actor: Actor | null, templateId: string, body: Row): Promise<Row> {
   return withTx(pool, async db => {
-    const row = (await db.query(`select id, location_id, capacity from class_templates where id = $1 for update`, [assertUuid(templateId)])).rows[0];
+    const row = (await db.query(`select id, location_id, capacity, trial_open from class_templates where id = $1 for update`, [assertUuid(templateId)])).rows[0];
     if (!row) throw new CrmError(404, 'not_found', 'Not found.');
     const locationId = String(row.location_id);
     const staff = staffAt(actor, locationId);
@@ -811,6 +833,11 @@ export async function setSeriesMark(pool: SqlPool, actor: Actor | null, template
       if (!isFirstClassProgram(body.program)) throw new CrmError(400, 'bad_program', 'Pick the class type.');
       if (ageMin == null) throw new CrmError(400, 'bad_age', 'Enter the youngest age.');
       if (ageMax != null && ageMax < ageMin) throw new CrmError(400, 'bad_age', 'The oldest age is younger than the youngest.');
+    }
+    // Members do not see or book a first class. A regular class that has members in it is marked only when staff say so.
+    const inIt = on && row.trial_open !== true && body.membersBooked !== true ? await membersBooked(db, templateId) : 0;
+    if (inIt) {
+      throw new CrmError(409, 'members_booked', `${inIt === 1 ? '1 student who is a member is' : `${inIt} students who are members are`} booked in this class, and members do not see or book a free first class. Make a separate first class next to the regular one.`);
     }
     const values = [templateId, on, on ? body.program : null, ageMin, ageMax];
     // Turning the mark off leaves the ages: the class may need them for its own students.
@@ -833,5 +860,5 @@ export async function readSeriesMark(pool: SqlPool, actor: Actor | null, templat
   const row = (await pool.query(`select location_id, trial_open, trial_program, age_min, age_max, capacity from class_templates where id = $1`, [assertUuid(templateId)])).rows[0];
   if (!row) throw new CrmError(404, 'not_found', 'Not found.');
   staffAt(actor, String(row.location_id));
-  return { on: row.trial_open === true, program: row.trial_program, ageMin: row.age_min, ageMax: row.age_max, spots: Number(row.capacity), here: isFirstClassSchool(row.location_id) };
+  return { on: row.trial_open === true, program: row.trial_program, ageMin: row.age_min, ageMax: row.age_max, spots: Number(row.capacity), membersBooked: await membersBooked(pool, templateId), here: isFirstClassSchool(row.location_id) };
 }

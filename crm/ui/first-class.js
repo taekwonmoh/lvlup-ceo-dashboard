@@ -169,6 +169,7 @@
     if (t.kind === 'back_on') return ['The class is back on: ' + p.name + ', ' + p.when + '. They may think it is canceled.', 'Call them.'];
     if (t.kind === 'promoted') return ['A spot opened: ' + p.name + ' was on the waiting list and is now booked for ' + p.when + '.', 'Call them. Nobody has told them.'];
     if (t.kind === 'school_moved') return ['The class time changed: ' + p.name + ' is now booked for ' + p.when + '.', 'Call them. Nobody has told them.'];
+    if (t.kind === 'enrolled') return ['Already enrolled: ' + p.name + ' still has a free class on ' + p.when + '.', 'If they do not need it, cancel it. Another family can have the spot.'];
     if (t.kind === 'came') return ['Call ' + p.name + ': came to a first class ' + p.when + ' and has not joined yet.', 'Ask how it went and help them join. ' + callText(t)];
     if (t.kind === 'missed') return ['Call back: ' + p.name + ' did not come ' + p.when + '.', callText(t)];
     if (t.kind === 'canceled') return ['Call back: ' + p.name + ' canceled ' + p.when + '.', ''];
@@ -189,6 +190,8 @@
     var p = t.people[0];
     var acts = ['new', 'back_on', 'promoted', 'school_moved'].indexOf(t.kind) >= 0 ? button('fc-confirm', 'Confirmed', ' data-id="' + esc(t.id) + '"', 'big primary')
       : t.kind === 'moved' ? button('fc-confirm', 'Got it', ' data-id="' + esc(t.id) + '"')
+      : t.kind === 'enrolled' ? button('fc-ask', 'Cancel this class', ' data-id="' + esc(t.id) + '" data-at="' + esc(p.startsAt) + '" data-name="' + esc(p.first || p.name) + '" data-ask="cancel" data-task="1"') +
+        button('fc-keep', 'They are still coming', ' data-id="' + esc(t.id) + '" data-name="' + esc(p.first || p.name) + '"')
       : t.kind === 'came' ? button('fc-enroll', 'Enroll now', ' data-id="' + esc(p.leadId) + '"', 'big primary') + doneButtons(t)
       : t.people.map(function (person) {
         return button('fc-book', t.requestId ? 'Book a class' + (t.people.length > 1 ? ' for ' + esc(person.first) : '') : 'Book a new time',
@@ -197,7 +200,7 @@
     return '<li class="fc-task"><strong>' + esc(words[0]) + '</strong>' + (words[1] ? '<span class="meta">' + esc(words[1]) + '</span>' : '') +
       '<span class="meta">' + [contact(p), p.texts ? 'Texts are OK' : '', ctx.scope === 'all' ? esc(ctx.school(t.locationId).name) : ''].filter(Boolean).join(' · ') + '</span>' +
       (p.note ? '<span class="meta">Note: ' + esc(p.note) + '</span>' : '') + (p.flags || []).map(function (flag) { return '<span class="badge fc-flag">' + esc(flag) + '</span>'; }).join('') + t.people.map(typedHtml).join('') + noteHtml(t.id) +
-      '<div class="fc-acts">' + acts + '</div>' + t.people.map(function (person) { return pickerHtml('t:' + t.id + person.leadId); }).join('') + '</li>';
+      '<div class="fc-acts">' + acts + '</div>' + (t.kind === 'enrolled' ? askHtml(t.id) : '') + t.people.map(function (person) { return pickerHtml('t:' + t.id + person.leadId); }).join('') + '</li>';
   }
 
   /** After "Not real": the other bookings that may be from the same person. */
@@ -257,7 +260,7 @@
     if (pick.first) return firstHtml(pick.first);
     return '<div class="card fc-pick"><label>' + (pick.mode === 'move' ? 'Move ' + esc(pick.name) + ' to' : 'First class for ' + esc(pick.name)) +
       (pick.classes ? '<select id="fc-class" data-fc="classId" data-fc-spot="pick">' + optionsHtml(pick.classes, pick.classId, 'Pick a class') + '</select>' : '<span class="meta" tabindex="-1" data-fc-spot="pick">' + (pick.error ? '' : 'Loading classes…') + '</span>') + '</label>' +
-      (pick.classes && !pick.classes.length ? '<p>There are no first classes in the next 4 weeks. Mark one in Schedule.</p>' : '') +
+      (pick.classes && !pick.classes.length ? '<p>There are no first classes in the next 4 weeks. Add one in Schedule.</p>' : '') +
       (warn ? '<p class="fc-warn" role="status">' + esc(warn) + '</p>' : '') + (pick.error ? '<p class="info-error" role="alert">' + esc(pick.error) + '</p>' : '') +
       '<div class="fc-acts">' + button('fc-go', state.busy ? 'Saving…' : warn ? (pick.mode === 'move' ? 'Move anyway' : 'Book anyway') : pick.mode === 'move' ? 'Move' : 'Book', '', 'big primary') + button('fc-close', 'Never mind', '', 'textbtn') + '</div></div>';
   }
@@ -357,11 +360,11 @@
     if (act === 'fc-walkin' || act === 'fc-new') { ctx.book(act === 'fc-walkin'); return true; }
     if (act === 'fc-enroll') { ctx.enroll(id); return true; }
     if (act === 'fc-here' || act === 'fc-absent' || act === 'fc-undo') return mark(ctx, act.slice(3), { id: id, at: at, name: name });
-    if (act === 'fc-ask') { state.ask = { id: id, what: el.getAttribute('data-ask'), name: name, when: words(at) }; pick = null; state.focus = 'ask'; draw(ctx); return true; }
+    if (act === 'fc-ask') { state.ask = { id: id, what: el.getAttribute('data-ask'), name: name, when: words(at), task: el.getAttribute('data-task') === '1' }; pick = null; state.focus = 'ask'; draw(ctx); return true; }
     if (act === 'fc-ask-no') { state.focus = state.ask ? state.ask.id : ''; state.ask = null; draw(ctx); return true; }
     if (act === 'fc-sure' && state.ask) {
       var asked = state.ask;
-      var spot = { id: asked.id };
+      var spot = { id: asked.id, focus: asked.task ? 'tasks' : '' };
       return post(ctx, encodeURIComponent(asked.id) + '/' + asked.what, {}, function (saved) {
         state.ask = null;
         state.more = '';
@@ -385,6 +388,7 @@
       }, { id: 'others', focus: 'tasks' });
     }
     if (act === 'fc-confirm' || act === 'fc-called') return post(ctx, encodeURIComponent(id) + '/' + act.slice(3), stopBody(el), function () { ctx.toast('ok', stopBody(el).stop ? 'No more calls for this family.' : 'Done.'); }, { id: id, focus: 'tasks' });
+    if (act === 'fc-keep') return post(ctx, encodeURIComponent(id) + '/called', { stop: true }, function () { ctx.toast('ok', name + ' keeps the class.'); }, { id: id, focus: 'tasks' });
     if (act === 'fc-theirs' || act === 'fc-not-theirs') {
       var yes = act === 'fc-theirs';
       var lead = el.getAttribute('data-lead') || '';

@@ -104,10 +104,11 @@
     if (d.scope === 'one' || isNinja(d.schools[0])) return '';
     return '<div class="cc-first"><label class="checkline"><input type="checkbox" data-sl="firstOn"' + (d.firstOn ? ' checked' : '') + '>This is a free first class</label>' +
       (d.firstOn ? '<div class="cc-reason">' + field('Class type', select(esc, 'firstProgram', FIRST_TYPES, d.firstProgram)) + '</div>' +
-        '<p class="meta">Families see this class online when free class booking is on for this school, with the spots and ages above. The youngest age is needed. A blank oldest age means no top age.</p>' : '') + '</div>';
+        '<p class="meta">Families see this class online when free class booking is on for this school, with the spots and ages above. The youngest age is needed. A blank oldest age means no top age.</p>' +
+        '<p class="meta"><strong>Members will not see or book this class.</strong> Make a separate first class next to the regular one.</p>' : '') + '</div>';
   }
   function saveFirst(ctx, id, d) {
-    return post(ctx, '/v1/first-classes/series/' + encodeURIComponent(id), { on: d.firstOn, program: d.firstProgram, ageMin: d.ageMin, ageMax: d.ageMax }, 'PATCH');
+    return post(ctx, '/v1/first-classes/series/' + encodeURIComponent(id), { on: d.firstOn, program: d.firstProgram, ageMin: d.ageMin, ageMax: d.ageMax, membersBooked: d.membersBooked === true }, 'PATCH');
   }
 
   function formHtml(ctx) {
@@ -142,7 +143,9 @@
         field('Oldest age', input(esc, 'ageMax', d.ageMax, 'inputmode="numeric"')) +
         field('Families can cancel up to this many minutes before', input(esc, 'cancelCutoffMin', d.cancelCutoffMin, 'inputmode="numeric"'))) + '</div>' +
       firstHtml(esc, d) + (!oneDay && d.others.length ? '<p class="meta">Also teaching: ' + esc(d.others.join(', ')) + '</p>' : '') +
-      button('sched-save', at.busy ? 'Saving…' : 'Save class', '', 'big primary') + button('sched-close', 'Close') + '</section>';
+      (at.ask === 'first' ? '<div class="card" id="sched-ask" role="alert"><p>' + people(d.inIt) + (d.inIt === 1 ? ' is' : ' are') + ' booked in this class. They keep their spots, but members will not see or book it any more. Make it a free first class?</p>' +
+        button('sched-save', at.busy ? 'Saving…' : 'Yes, make it a first class', ' data-sure="1"', 'big primary') + button('sched-ask-no', 'No') + '</div>'
+        : button('sched-save', at.busy ? 'Saving…' : 'Save class', '', 'big primary') + button('sched-close', 'Close')) + '</section>';
   }
 
   /** `compose` is there only for a login that may send messages. */
@@ -306,7 +309,18 @@
     return ' ' + classes(days.length) + ' you changed on ' + (days.length === 1 ? 'its' : 'their') + ' own ' + (days.length === 1 ? 'was' : 'were') + ' left as ' + (days.length === 1 ? 'it was' : 'they were') + ' (' + shown + (days.length > 4 ? '; and ' + (days.length - 4) + ' more' : '') + ').';
   }
 
+  /** Asks once more, before anything is saved, when members are booked in a regular class that is about to get the mark. */
   function saveDraft(ctx) {
+    var d = at.draft;
+    if (d.scope === 'one' || !d.templateId || !d.firstOn || d.membersBooked || isFirst(template(d.templateId)) || isNinja(d.schools[0])) return saveNow(ctx);
+    return ctx.api('/v1/first-classes/series/' + encodeURIComponent(d.templateId)).then(function (res) {
+      d.inIt = (res.ok && res.body && Number(res.body.membersBooked)) || 0;
+      if (!d.inIt) return saveNow(ctx);
+      at.ask = 'first';
+    });
+  }
+
+  function saveNow(ctx) {
     var d = at.draft;
     if (d.scope === 'one') {
       return post(ctx, '/v1/schedule/sessions/' + encodeURIComponent(d.sessionId), {
@@ -430,6 +444,8 @@
         if (!String(at.draft.ageMin == null ? '' : at.draft.ageMin).trim()) { ctx.toast('bad', 'Enter the youngest age for the free first class.'); return true; }
       }
       if (!at.draft.schools.length) { ctx.toast('bad', 'Pick a school.'); return true; }
+      at.draft.membersBooked = Boolean(el.getAttribute('data-sure'));
+      at.ask = '';
       return run(ctx, function () { return saveDraft(ctx); });
     }
     if (act === 'sched-sub') {
@@ -527,7 +543,7 @@
     else if (key === 'copyFrom') { at.copy = { from: el.value, to: '', through: at.copy.through }; }
     else if (key === 'copyTo') at.copy.to = el.value;
     else if (key === 'copyThrough') at.copy.through = el.value;
-    else if (key === 'firstOn') at.draft.firstOn = el.checked;
+    else if (key === 'firstOn') { at.draft.firstOn = el.checked; at.ask = ''; }
     else { at.draft[key] = el.value; redraw = false; }
     if (redraw) { host.ui.holdScroll = true; host.render(); }
   }

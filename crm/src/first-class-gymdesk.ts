@@ -107,10 +107,13 @@ async function plan(db: Sql, locationId: string, bookings: string, leads: string
        from external_ids e join membership_members mm on mm.member_id = e.entity_id join memberships ms on ms.id = mm.membership_id left join plans p on p.id = ms.plan_id
       where e.system = 'gymdesk' and e.entity_type = 'member' and e.value = any($1::text[]) group by 1`, [ids],
   )).rows.map(row => [String(row.value), row.running === true]));
+  const refOf = (row: (typeof parsed.rows)[number]) => registrationRef(locationId, row.memberId || row.leadId, row.className.replace(/\s+/g, ' '), row.bookedOn, parseClock(row.classTime || '') || '');
+  // Looked up by name and not by day: the desk may have moved a child to an earlier class that is over by now.
   const refs = new Map((await db.query(
-    `select b.gymdesk_ref, b.id, b.lead_id, b.status, b.desk_edited_at, b.family_changed_at, s.status = 'scheduled' as running, s.starts_at <= $2::timestamptz as started
-       from bookings b join class_sessions s on s.id = b.session_id where b.gymdesk_ref is not null and s.location_id = $1 and (s.starts_at at time zone 'America/Chicago')::date >= ($2::timestamptz at time zone 'America/Chicago')::date`,
-    [locationId, now.toISOString()],
+    `select b.gymdesk_ref, b.id, b.lead_id, b.status, b.desk_edited_at, b.family_changed_at, s.starts_at, s.status = 'scheduled' as running, s.starts_at <= $2::timestamptz as started,
+            (s.starts_at at time zone 'America/Chicago')::date < ($2::timestamptz at time zone 'America/Chicago')::date as before_today
+       from bookings b join class_sessions s on s.id = b.session_id where b.gymdesk_ref = any($3::text[]) and s.location_id = $1`,
+    [locationId, now.toISOString(), [...new Set(parsed.rows.map(refOf))]],
   )).rows.map(row => [String(row.gymdesk_ref), row]));
   const known = new Map((await db.query(
     `select e.value, e.entity_id, l.pipeline_status, l.converted_member_id is not null or l.pipeline_status = 'converted' as enrolled,
@@ -119,7 +122,7 @@ async function plan(db: Sql, locationId: string, bookings: string, leads: string
   )).rows.map(row => [String(row.value), row]));
   const asked = new Set((await db.query(
     `select request_key from first_class_requests where location_id = $1 and kind = 'ask' and request_key = any($2::uuid[])`,
-    [locationId, parsed.rows.map(row => callKey(registrationRef(locationId, row.memberId || row.leadId, row.className.replace(/\s+/g, ' '), row.bookedOn, parseClock(row.classTime || '') || '')))],
+    [locationId, parsed.rows.map(row => callKey(refOf(row)))],
   )).rows.map(row => String(row.request_key)));
   // One person can be in the file twice for one class: canceled, then booked again. The row that still stands is the answer.
   const standing = new Map<string, { row: (typeof parsed.rows)[number]; rank: number }>();
@@ -129,9 +132,9 @@ async function plan(db: Sql, locationId: string, bookings: string, leads: string
     const personId = row.memberId || row.leadId;
     if (members.get(personId)) { out.ignored.members += 1; continue; }
     const clock = parseClock(row.classTime || '') || '';
-    const ref = registrationRef(locationId, personId, row.className.replace(/\s+/g, ' '), row.bookedOn, clock);
+    const ref = refOf(row);
     // A class that already started today is over, in GymDesk or here. The next one that day is not theirs, and nobody has to call.
-    if ((row.bookedOn === today && clock && clock <= clockNow) || refs.get(ref)?.started) { out.ignored.past += 1; continue; }
+    if ((row.bookedOn === today && clock && clock <= clockNow) || (refs.get(ref)?.started && !refs.get(ref)?.before_today)) { out.ignored.past += 1; continue; }
     const rank = CANCELED.test(row.status) ? 0 : /^wait/.test(row.status) ? 1 : 2;
     const had = standing.get(ref);
     if (!had) standing.set(ref, { row, rank });
@@ -151,6 +154,13 @@ async function plan(db: Sql, locationId: string, bookings: string, leads: string
       ref, personId, person, name: person.child || person.parent, bookingId: '', leadId: lead ? String(lead.entity_id) : '', overFull: false, oldTime: null as Planned['oldTime'],
       closed: (lead?.pipeline_status !== 'lost' ? '' : lead.not_real ? 'not_real' : 'closed') as Planned['closed'],
     };
+    // They had their class on an earlier day than GymDesk says. It was marked, or it is on Today to be marked. Nothing is left to add, cancel, or open again.
+    const over = refs.get(ref);
+    if (over?.before_today) {
+      if (canceled) out.ignored.canceled += 1;
+      else out.rows.push({ ...base, action: ['cancelled', 'late_cancel'].includes(String(over.status)) ? 'canceled_here' : 'here', leadId: String(over.lead_id || base.leadId), sessionId: '', what: row.className, when: chicagoWhen(over.starts_at), closed: '' });
+      continue;
+    }
     if (!session) {
       // Only a class whose name looks like a first class is worth staff looking at.
       const mine = refs.get(ref);

@@ -288,3 +288,30 @@ test('both ways in name a booking the same, and another school or a bad file is 
   assert.equal((await send('preview', '')).status, 400);
   assert.equal((await send('preview', 'hello')).status, 400);
 });
+
+test('a child the desk moved to an earlier day, who came or did not, is not added or asked about again', async () => {
+  const day = on(9);
+  await klass(day, '16:30', 5);
+  const files: [string, string] = [[HEAD, row('p1', day), row('p2', day), row('p3', day)].join('\n'), [LEADS, lead('p1', 'Ava'), lead('p2', 'Ben', '6085550102'), lead('p3', 'Cy', '6085550103')].join('\n')];
+  assert.equal((await send('save', ...files)).json.add, 3);
+  // The desk moved them to a class that was two days ago. One came, one did not, one was not marked.
+  const earlier = await kit.klass({ hours: -48, capacity: 5, title: '1st Class - Tigers' });
+  await kit.pool.query(`update bookings set session_id = $1, desk_edited_at = now()`, [earlier]);
+  const of = async (first: string) => (await kit.one(`select b.id from bookings b join leads l on l.id = b.lead_id where l.first_name = $1`, [first])).id;
+  assert.equal((await kit.api('POST', `/v1/first-classes/${await of('Ava')}/here`, {}, desk)).status, 200);
+  assert.equal((await kit.api('POST', `/v1/first-classes/${await of('Ben')}/absent`, {}, desk)).status, 200);
+  await kit.pool.query(`update leads set pipeline_status = 'lost' where first_name = 'Ava'`);
+  const all = async () => JSON.stringify([(await kit.pool.query(`select id, session_id, status, lead_id from bookings order by id`)).rows, (await kit.pool.query(`select id, pipeline_status from leads order by id`)).rows, await kit.count('first_class_requests')]);
+  const was = await all();
+  // First while a class still fits, then when nothing does. Then GymDesk cancels its copy.
+  for (const step of ['fits', 'no class', 'canceled']) {
+    if (step === 'no class') await kit.pool.query(`update class_sessions set status = 'cancelled' where id <> $1`, [earlier]);
+    const text: [string, string] = step === 'canceled' ? [files[0].replaceAll(',Booked,', ',Canceled,'), files[1]] : files;
+    for (const how of ['preview', 'save']) {
+      const got = (await send(how, ...text)).json;
+      assert.deepEqual([got.add, got.noClass, got.cancel, got.here], [0, 0, 0, step === 'canceled' ? 0 : 3], `${step} ${how} ${JSON.stringify(got.rows)}`);
+    }
+    assert.equal(await all(), was, step);
+  }
+  assert.equal((await tasks()).filter((task: any) => task.kind === 'ask').length, 0);
+});

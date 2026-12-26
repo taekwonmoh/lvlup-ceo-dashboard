@@ -266,3 +266,74 @@ test('Today shows the card above the calls, and a screen without the feature is 
   assert.match(html, /Book a first class.*CARD.*What needs you CALLS/);
   assert.doesNotMatch(html, /Nothing is waiting/);
 });
+
+test('a child who enrolled before the class: the desk frees the spot, or says they are still coming', async () => {
+  const row = booking({ enrolled: true, startsAt: new Date(NOW + 48 * 3_600_000).toISOString(), when: 'Thu, Jan 7 at 4:30 PM' });
+  const p = page({ '/v1/first-classes/desk': desk({ tasks: [task('enrolled', { id: 'b1' }, [row])] }), '/v1/first-classes/b1/': { ok: true, told: null } });
+  await p.first.load(p.ctx);
+  assert.match(plain(p.first.tasksHtml(p.ctx)), /Already enrolled: Ava Example still has a free class on Thu, Jan 7 at 4:30 PM\. If they do not need it, cancel it\. Another family can have the spot\. .* Cancel this class They are still coming/);
+  const button = /<button[^>]*data-act="fc-ask"[^>]*>/.exec(p.first.tasksHtml(p.ctx))![0];
+  const attrs = Object.fromEntries([...button.matchAll(/(data-[a-z]+)="([^"]*)"/g)].map(m => [m[1], m[2]]));
+  p.first.handle('fc-ask', el(attrs), p.ctx);
+  assert.match(plain(p.first.tasksHtml(p.ctx)), /Cancel Ava\u2019s class on .*\? Cancel the class Keep it/);
+  p.first.handle('fc-sure', el({}), p.ctx);
+  await tick(); await tick();
+  p.first.handle('fc-keep', el({ 'data-id': 'b1', 'data-name': 'Ava' }), p.ctx);
+  await tick(); await tick();
+  assert.deepEqual(p.calls.filter(call => call.method === 'POST').map(call => [call.path, call.body]), [['/v1/first-classes/b1/cancel', {}], ['/v1/first-classes/b1/called', { stop: true }]]);
+  assert.deepEqual(p.said.map(item => item[1]), ['Ava\u2019s class is canceled.', 'Ava keeps the class.']);
+});
+
+/** The Schedule form for one weekly class, with a made-up server. */
+function schedule(membersBooked: number, over: Record<string, unknown> = {}) {
+  const calls: Array<{ path: string; method: string; body: any }> = []; const said: string[][] = [];
+  const listeners: Record<string, (event: any) => void> = {};
+  const document = { addEventListener(name: string, fn: (event: any) => void) { listeners[name] = fn; }, getElementById: () => null };
+  const context = vm.createContext({ document, Date, Promise, JSON, Object, Math, String, Number, Array, Boolean, encodeURIComponent, setTimeout });
+  vm.runInContext(code('schedule-live.js'), context);
+  const row = { id: 't1', location_id: 'verona', title: 'Beginners', program: 'taekwondo', weekdays: [4], start_local: '17:05', duration_min: 30, capacity: 20, instructors: [], age_min: 8, active: true, trial_open: false, ...over };
+  const ctx: any = {
+    esc: (value: unknown) => String(value ?? ''), schools: ['verona'], schoolId: 'verona', asOf: '2027-01-02', sessions: [], ui: {}, render() {}, reloadSessions() {}, toast: (...args: string[]) => said.push(args),
+    rules: { prettyDate: String, prettyTime: String },
+    async api(path: string, options: any = {}) {
+      calls.push({ path, method: options.method || 'GET', body: options.body && JSON.parse(JSON.stringify(options.body)) });
+      const body = path.includes('/first-classes/series/') ? (options.method ? { ok: true, booked: 0 } : { on: false, membersBooked }) : path === '/v1/schedule/templates' ? { templates: [row] } : path === '/v1/schedule/staff' ? { staff: [] } : path === '/v1/schedule/closures' ? { closures: [] } : { persisted: true, sessions: {} };
+      return { ok: true, status: 200, body };
+    },
+  };
+  const tool = (context as any).CrmScheduleLive;
+  const type = (key: string, set: object) => listeners.change({ type: 'change', target: { getAttribute: (name: string) => (name === 'data-sl' ? key : null), ...set } });
+  const settle = async () => { for (let i = 0; i < 12; i++) await tick(); };
+  return { tool, ctx, calls, said, type, settle, writes: () => calls.filter(call => call.method !== 'GET').map(call => call.path) };
+}
+
+test('marking a weekly class says that members lose it, and asks once more when members are booked in it', async () => {
+  const s = schedule(3);
+  await s.tool.load(s.ctx);
+  s.tool.handle('sched-edit-series', el({ 'data-id': 't1' }), s.ctx);
+  s.tool.panelHtml(s.ctx);
+  assert.doesNotMatch(plain(s.tool.panelHtml(s.ctx)), /Members will not see/);
+  s.type('firstOn', { checked: true }); s.type('firstProgram', { value: 'beginners' });
+  assert.match(plain(s.tool.panelHtml(s.ctx)), /Members will not see or book this class\. Make a separate first class next to the regular one\./);
+  s.tool.handle('sched-save', el({}), s.ctx); await s.settle();
+  assert.deepEqual(s.writes(), [], 'nothing is saved before the answer');
+  assert.match(plain(s.tool.panelHtml(s.ctx)), /3 students are booked in this class\. They keep their spots, but members will not see or book it any more\. Make it a free first class\? Yes, make it a first class No/);
+  s.tool.handle('sched-ask-no', el({}), s.ctx);
+  assert.doesNotMatch(plain(s.tool.panelHtml(s.ctx)), /3 students/);
+  s.tool.handle('sched-save', el({}), s.ctx); await s.settle();
+  s.tool.handle('sched-save', el({ 'data-sure': '1' }), s.ctx); await s.settle();
+  assert.deepEqual(s.writes(), ['/v1/schedule/templates/t1', '/v1/first-classes/series/t1']);
+  assert.equal(s.calls.find(call => call.path.includes('series') && call.method === 'PATCH')!.body.membersBooked, true);
+  assert.equal(s.said.at(-1)![0], 'ok');
+});
+
+test('a first class next to the regular one, or one that has the mark already, is saved in one press', async () => {
+  for (const s of [schedule(0), schedule(1, { trial_open: true, trial_program: 'beginners' })]) {
+    await s.tool.load(s.ctx);
+    s.tool.handle('sched-edit-series', el({ 'data-id': 't1' }), s.ctx);
+    s.tool.panelHtml(s.ctx);
+    s.type('firstOn', { checked: true }); s.type('firstProgram', { value: 'beginners' });
+    s.tool.handle('sched-save', el({}), s.ctx); await s.settle();
+    assert.deepEqual(s.writes(), ['/v1/schedule/templates/t1', '/v1/first-classes/series/t1']);
+  }
+});

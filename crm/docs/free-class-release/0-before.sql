@@ -11,8 +11,8 @@ with old_verona as (
          'first class : ages 8 - adult', '1st class : ages 8 - adult', '1st class : teen/adults (13+)', 'first class - adults (18+)', 'trial class - fitboxing') as kept
     from class_sessions where location_id in ('waunakee', 'eastmad', 'verona', 'deforest') and status = 'scheduled' and starts_at > now() and title ~* '\m(1st|first|trial|intro)\M' group by 1, 2
 )
-select 1 as n, 'the database is at 195, and 187, 188, and 198 are not in yet' as what,
-       exists (select 1 from schema_migrations where name = '195_tuition_receipt_choices.sql') and not exists (select 1 from schema_migrations where name in ('187_intro_credit.sql', '188_free_class_booking.sql', '198_auto_checkin.sql')) as ok,
+select 1 as n, 'the database is at 195, and 187 and 188 are not in yet' as what,
+       exists (select 1 from schema_migrations where name = '195_tuition_receipt_choices.sql') and not exists (select 1 from schema_migrations where name in ('187_intro_credit.sql', '188_free_class_booking.sql')) as ok,
        (select max(name) || ', ' || count(*) || ' recorded' from schema_migrations) as answer
 union all select 2, 'this login may act as crm_owner', pg_has_role(current_user, 'crm_owner', 'member'), current_user::text
 union all select 3, 'crm_owner may make tables, and record the steps',
@@ -33,6 +33,8 @@ union all select 7, 'Verona has a regular class at all 12 new first class times'
 union all select 8, 'December 31 and January 1 are closed at all four schools', count(*) = 8, count(*) || ' of 8'
   from (select distinct l.id, c.closed_on from locations l join class_closures c on c.template_id is null and (c.location_id is null or c.location_id = l.id)
          where l.id in ('waunakee', 'eastmad', 'verona', 'deforest') and c.closed_on in ('2026-12-31', '2027-01-01')) x
+union all select 19, 'is automatic check-in (198) in already? Both answers are fine', null,
+       case when exists (select 1 from schema_migrations where name = '198_auto_checkin.sql') then 'yes, it came with the parties release. Run file 3 anyway' else 'no, file 3 puts it in' end
 union all select 20, 'classes families will be offered at ' || school, null, string_agg(title || ' (' || n || ')', ', ' order by title) from named where kept group by school
 union all select 21, 'sounds like a first class but will NOT be offered at ' || school || '. A real one: write it down, and mark it in Schedule once the new CRM pages are live', null, string_agg(title || ' (' || n || ')', ', ' order by title) from named where not kept group by school
 union all select 22, 'families with a booking on a canceled Verona first class. They come up on Today to be called', null, count(*)::text

@@ -83,7 +83,7 @@ export async function saveFirstClassSettings(pool: SqlPool, actor: Actor | null,
   const before = await readFirstClassSettings(pool, actor, env, school, now);
   if (body.booking === true && !before.on) {
     if (!before.checks.links) throw new CrmError(409, 'no_links', 'Private links are not set up, so families could not change their class. Ask whoever runs the CRM to set CRM_TOKEN_SECRET.');
-    if (!before.checks.spots) throw new CrmError(409, 'no_classes', 'No first class has an open spot in the next 4 weeks. Mark the classes in Schedule first.');
+    if (!before.checks.spots) throw new CrmError(409, 'no_classes', 'No first class has an open spot in the next 4 weeks. Add the first classes in Schedule first.');
     if (body.anyway !== true && (before.checks.unread.length || !before.checks.waiver || !before.checks.gymdeskChecked || !before.checks.gymdeskClosed)) {
       throw new CrmError(409, 'not_done', 'Some steps are not done yet. Turn it on anyway?');
     }
