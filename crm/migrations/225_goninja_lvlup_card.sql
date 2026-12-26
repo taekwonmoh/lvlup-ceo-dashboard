@@ -23,7 +23,7 @@ create table if not exists goninja_card_choices (
 );
 create index if not exists goninja_card_choices_profile_idx on goninja_card_choices (profile_id);
 comment on table goninja_card_choices is
-  'Which LVLUP method Go Ninja uses for a family with several, when the CRM cannot tell. A person chose it.';
+  'Which LVLUP school a person chose to pay for Go Ninja, by the method they picked there. The family''s default at that school is charged, and this very method only while there is none.';
 
 alter table goninja_card_choices enable row level security;
 

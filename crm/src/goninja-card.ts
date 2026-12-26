@@ -7,6 +7,8 @@
  *
  * - Two LVLUP accounts: the one a person chose, then the school in the same town, then the one school
  *   where the family has an active student. Still not clear: nothing is charged and staff choose.
+ * - At that account the family's default is charged, also when they changed it after a person chose. With no
+ *   default that works there, and another method that does: the very one a person chose, or staff choose.
  * - A bill that was tried stays on the account it was tried on. A decline never moves it to another one.
  *   Only a card the family saves at Go Ninja, or a choice a person makes after the try, does that.
  * - One switch, recurring_billing_config.goninja_uses_lvlup_card. Off: every school uses its own account only.
@@ -111,8 +113,8 @@ export function needsDefault(here: SavedProfile[], on: string): boolean {
 /** What the rule needs to know about these families. */
 export type CardRule = {
   on: boolean;
-  /** Keyed `family:account`. */
-  choices: Map<string, { profileId: string; at: string }>;
+  /** Keyed `family:account` of Go Ninja. `account` is the LVLUP one a person chose. */
+  choices: Map<string, { profileId: string; account: string; at: string }>;
   /** LVLUP accounts where the family has an active student. */
   active: Map<string, Set<string>>;
 };
@@ -126,7 +128,8 @@ export async function ruleIsOn(db: Queryable): Promise<boolean> {
 export async function loadCardRule(db: Queryable, families: string[], on: boolean): Promise<CardRule> {
   if (!on || !families.length) return RULE_OFF;
   const choices = (await db.query(
-    `select family_id::text as family_id, location_id, profile_id::text as profile_id, chosen_at from goninja_card_choices where family_id = any($1::uuid[])`, [families],
+    `select c.family_id::text as family_id, c.location_id, c.profile_id::text as profile_id, pp.location_id as account, c.chosen_at
+       from goninja_card_choices c join payment_profiles pp on pp.id = c.profile_id where c.family_id = any($1::uuid[])`, [families],
   )).rows;
   const students = (await db.query(
     `select distinct family_id::text as family_id, location_id from members where family_id = any($1::uuid[]) and status::text = 'active' and location_id = any($2::text[])`,
@@ -136,7 +139,7 @@ export async function loadCardRule(db: Queryable, families: string[], on: boolea
   for (const row of students) active.set(String(row.family_id), (active.get(String(row.family_id)) || new Set()).add(String(row.location_id)));
   return {
     on,
-    choices: new Map(choices.map(row => [`${row.family_id}:${MERCHANT_ROUTES[String(row.location_id)]}`, { profileId: String(row.profile_id), at: new Date(row.chosen_at as string).toISOString() }])),
+    choices: new Map(choices.map(row => [`${row.family_id}:${MERCHANT_ROUTES[String(row.location_id)]}`, { profileId: String(row.profile_id), account: String(row.account), at: new Date(row.chosen_at as string).toISOString() }])),
     active,
   };
 }
@@ -152,18 +155,6 @@ export async function assertCanCarry(db: Queryable, env: SubmitChargeEnv, accoun
     throw new CrmError(409, 'lvlup_account_not_ready', `The payment account of ${accountName(account)}, where this payment method is saved, is not ready. Nothing was charged.`);
   }
 }
-
-/**
- * SQL: nobody has to ask this family for a card for that school, because the rule is on and a method of
- * theirs at LVLUP can be charged. For lists about cards. The plan of the billing run says which one.
- */
-export const LVLUP_COVERS = (school: string, family: string, on: string): string => `(${school} like 'goninja%'
-      and exists (select 1 from recurring_billing_config where id = 1 and goninja_uses_lvlup_card)
-      and exists (select 1 from payment_profiles lp where lp.link_status = 'confirmed' and lp.payment_profile_id is not null
-                     and lp.location_id in (${LVLUP_ACCOUNTS.map(account => `'${account}'`).join(', ')})
-                     and (lp.family_id = ${family} or exists (select 1 from payment_profile_links ll where ll.profile_id = lp.id and ll.family_id = ${family} and ll.merchant_location_id = lp.location_id))
-                     and (lp.method_type = 'bank' or lp.exp_month is null or lp.exp_year is null
-                       or (make_date(lp.exp_year::int, lp.exp_month::int, 1) + interval '1 month')::date > ${on})))`;
 
 /** An earlier try of the same bill. */
 export type Tried = { account: string; at: string | null };
@@ -208,23 +199,18 @@ export function pickFamilyMethod(profiles: SavedProfile[], ask: {
   if (own.profile || !rule.on || !ask.familyId || !isGoNinjaAccount(account)) return own;
   // One of their own could be charged, once somebody says which or makes it the default.
   if (profiles.some(profile => profile.locationId === account && canCharge(profile, on))) return own;
-  const at = (carrier: string): PickedMethod => {
+  const usable = usableAtLvlup(profiles, on);
+  const at = (carrier: string, wanted?: string): PickedMethod => {
     const picked = pickAt(profiles, carrier, autopay || 'card', on);
     if (picked.profile) return { ...picked, borrowed: true };
-    // Usable cards and no default there. Anything else was looked at before.
+    const said = usable.find(profile => profile.id === wanted && profile.locationId === carrier);
+    if (said) return { profile: said, type: said.methodType === 'bank' ? 'bank' : 'card', account: carrier, borrowed: true, isDefault: false, reason: 'no_saved_method' };
     return { ...own, reason: 'choose_lvlup_card' };
   };
-  const usable = usableAtLvlup(profiles, on);
-  const accounts = [...new Set(usable.map(profile => profile.locationId))].filter(carrier => {
-    // An expired default blocks the others there, as it does for LVLUP itself.
-    const picked = pickAt(profiles, carrier, autopay || 'card', on);
-    return !!picked.profile || picked.reason === 'no_default_method';
-  });
+  // Every school with a method that works. Where the default has expired a person has to say which other one: no other school is charged in its place.
+  const accounts = [...new Set(usable.map(profile => profile.locationId))];
   const choice = rule.choices.get(`${ask.familyId}:${account}`);
-  const chosen = choice && usable.find(profile => profile.id === choice.profileId);
-  if (chosen && (!tried || tried.account === chosen.locationId || (!!tried.at && choice.at > tried.at))) {
-    return { profile: chosen, type: chosen.methodType === 'bank' ? 'bank' : 'card', account: chosen.locationId, borrowed: true, isDefault: false, reason: 'no_saved_method' };
-  }
+  if (choice && accounts.includes(choice.account) && (!tried || tried.account === choice.account || (!!tried.at && choice.at > tried.at))) return at(choice.account, choice.profileId);
   if (!accounts.length) return own;
   if (tried) return accounts.includes(tried.account) ? at(tried.account) : { ...own, reason: 'choose_lvlup_card' };
   if (accounts.length === 1) return at(accounts[0]);
@@ -243,3 +229,44 @@ export async function borrowedMethod(db: Queryable, familyId: string | null, acc
   const picked = pickFamilyMethod(profiles, { familyId, account, on, autopay: null, rule: await loadCardRule(db, [familyId], true) });
   return picked.borrowed ? picked : picked.reason === 'choose_lvlup_card' ? 'choose' : null;
 }
+
+/** What a person can choose from: at each LVLUP school the family's default, or every method that works where there is none. */
+export function lvlupChoices(profiles: SavedProfile[], on: string): SavedProfile[] {
+  const usable = usableAtLvlup(profiles, on);
+  return [...new Set(usable.map(profile => profile.locationId))].flatMap(account => {
+    const { profile } = pickAt(profiles, account, 'card', on);
+    return profile ? [profile] : usable.filter(row => row.locationId === account);
+  });
+}
+
+/** `family:school` of Go Ninja. covered: an LVLUP method pays there. choose: there are some, and a person has to say which. */
+export type LvlupCover = { covered: string[]; choose: string[] };
+
+/** For lists about cards: the same answer the billing run gives, for every family. Empty while the rule is off. */
+export async function lvlupCover(db: Queryable, on: string): Promise<LvlupCover> {
+  const out: LvlupCover = { covered: [], choose: [] };
+  if (!(await ruleIsOn(db))) return out;
+  const families = (await db.query(
+    `select f.id::text as id from families f
+      where (exists (select 1 from members m where m.family_id = f.id and m.location_id like 'goninja%') or exists (select 1 from memberships ms where ms.family_id = f.id and ms.location_id like 'goninja%'))
+        and exists (select 1 from payment_profiles pp where pp.location_id = any($1::text[]) and pp.link_status = 'confirmed'
+                     and (pp.family_id = f.id or exists (select 1 from payment_profile_links l where l.profile_id = pp.id and l.family_id = f.id)))`,
+    [LVLUP_ACCOUNTS],
+  )).rows.map(row => String(row.id));
+  if (!families.length) return out;
+  const profiles = await loadProfiles(db, families);
+  const rule = await loadCardRule(db, families, true);
+  for (const familyId of families) {
+    for (const [school, account] of Object.entries(MERCHANT_ROUTES)) {
+      if (!isGoNinjaAccount(account)) continue;
+      const picked = pickFamilyMethod(profiles.get(familyId) || [], { familyId, account, on, autopay: null, rule });
+      if (picked.borrowed) out.covered.push(`${familyId}:${school}`);
+      else if (picked.reason === 'choose_lvlup_card') out.choose.push(`${familyId}:${school}`);
+    }
+  }
+  return out;
+}
+
+/** SQL: this family at this school is one of `keys`. The keys are ids from our own tables. */
+export const coverSql = (school: string, family: string, keys: string[]): string =>
+  (keys.length ? `coalesce(${family}::text || ':' || ${school} in (${keys.map(key => `'${key.replace(/[^\w:-]/g, '')}'`).join(', ')}), false)` : 'false');

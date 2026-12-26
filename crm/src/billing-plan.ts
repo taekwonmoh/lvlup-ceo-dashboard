@@ -187,15 +187,34 @@ export type SchoolBilling = {
 /** Card accounts to treat as already on, to look at the first run before turning one on. */
 export type AssumeOn = Map<string, { startOn: string; dayCapCents: number | null }>;
 
+/** SQL: what card account `account` charged, or may have charged, on day `day`: the school's own bills, and the Go Ninja bills it carried. */
+const usedOnDaySql = (account: string, day: string) => `coalesce((select sum(i.total_cents) from recurring_billing_items i
+                       where i.live_claim and i.status in ('planned', 'charged', 'unconfirmed')
+                         and (i.attempted_at at time zone 'America/Chicago')::date = ${day}
+                         and (${account} = i.merchant_location_id
+                           or ${account} = coalesce((select mr.merchant_location_id from merchant_routes mr where mr.location_id = i.location_id), i.location_id))), 0)::int`;
+
+/**
+ * Keeps the daily limits while a bill is taken. The plan read them a moment ago, and another run can be
+ * charging on the same account since. Until this transaction ends nobody else takes a bill on these
+ * accounts, always locked in the same order, so what is read here is still so when the bill is saved.
+ * False when the bill does not fit any more.
+ */
+export async function takeRoom(client: Queryable, line: Pick<PlanLine, 'merchantLocationId' | 'method' | 'totalCents'>, on: string): Promise<boolean> {
+  const accounts = [...new Set([line.merchantLocationId, line.method?.merchantLocationId || line.merchantLocationId])].sort();
+  for (const account of accounts) await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`billing-day-limit:${account}`]);
+  return !(await client.query(
+    `select 1 from merchant_accounts a where a.location_id = any($1::text[]) and a.billing_day_cap_cents is not null
+        and ${usedOnDaySql('a.location_id', '$2::date')} + $3::int > a.billing_day_cap_cents`,
+    [accounts, on, line.totalCents],
+  )).rows.length;
+}
+
 /** Keyed by merchant account. */
 export async function loadSchoolBilling(db: Queryable, on: string, assume?: AssumeOn): Promise<Map<string, SchoolBilling>> {
   const rows = (await db.query(
     `select a.location_id, a.billing_paused, a.tuition_billing_on, a.environment, a.billing_start_on::text as start_on, a.billing_day_cap_cents,
-            coalesce((select sum(i.total_cents) from recurring_billing_items i
-                       where i.live_claim and i.status in ('planned', 'charged', 'unconfirmed')
-                         and (i.attempted_at at time zone 'America/Chicago')::date = $1::date
-                         and (a.location_id = i.merchant_location_id
-                           or a.location_id = coalesce((select mr.merchant_location_id from merchant_routes mr where mr.location_id = i.location_id), i.location_id))), 0)::int as used_cents,
+            ${usedOnDaySql('a.location_id', '$1::date')} as used_cents,
             (exists (select 1 from merchant_routes mr where mr.merchant_location_id = a.location_id)
              and not exists (select 1 from merchant_routes mr where mr.merchant_location_id = a.location_id and not ${gymdeskLoadedSql('mr.location_id', 'a.billing_start_on', '$1::date')})) as gymdesk_loaded
        from (select location_id, billing_paused, tuition_billing_on, environment, billing_day_cap_cents,
@@ -1045,6 +1064,11 @@ export async function planBillingRun(db: Queryable, input: {
   paidBefore?: Map<string, CreditUse[]>;
   /** For a day ahead, for the list of coming payments only: what is over or closed by `on` counts as over. The desk asks about today, so it never gives this: a payment is not taken during a hold because the hold ends later. */
   promise?: boolean;
+  /**
+   * For the whole time from `since` to `on` in one look: each bill gets the answer of its own day, the way one
+   * run after another would. Without it an older month only waits for a person, because a newer one is due by `on`.
+   */
+  eachDay?: boolean;
   /** For a day ahead: leave out bills an earlier run will have dealt with, so they do not use up the daily limit. */
   only?: (line: PlanLine) => boolean;
 }): Promise<BillingPlan> {
@@ -1142,7 +1166,7 @@ export async function planBillingRun(db: Queryable, input: {
       : { ...current, locationId: item.locationId, merchantId: merchantAccountId(item.locationId, null) };
     // Looking ahead to a day inside a hold does not put an older bill on hold today. A promise is about the day itself: a hold that is over by then stops nothing, and one that has started by then does.
     const now = input.since || on;
-    const at = input.promise ? [now, on].sort()[1] : now;
+    const at = input.eachDay ? [now, item.retryOn || ''].sort()[1] : input.promise ? [now, on].sort()[1] : now;
     const running = holds.get(row.membershipId || '')?.filter(hold => hold.startOn <= at && (!hold.endOn || hold.endOn >= at));
     // One only the desk takes is never tried by itself, so a hold after its day does not stop the desk either. One over its day does until it ends.
     const stop = deskTakes(schools, row, item.dueOn) ? notBillable(row, item.dueOn, on, running)
@@ -1278,8 +1302,11 @@ export async function planBillingRun(db: Queryable, input: {
   }
 
   // 3. What is left is charged, or needs a person.
-  const lastDue = new Map<string, string>();
-  for (const draft of drafts) if (draft.line.kind === 'due') lastDue.set(draft.row.id, draft.line.dueOn);
+  const answerOn = (line: PlanLine) => (input.eachDay ? dayFor(line) : on);
+  const dues = new Map<string, string[]>();
+  for (const { row, line } of drafts) if (line.kind === 'due') dues.set(row.id, [...(dues.get(row.id) || []), line.dueOn]);
+  /** A newer month of the same plan is due by then, so this one is not charged by itself any more. */
+  const hasNewer = ({ row, line }: Draft) => !!dues.get(row.id)?.some(day => day > line.dueOn && day <= answerOn(line));
   // Memberships with a bill to charge today. A new card does not bring an older one forward as well.
   const trying = new Set(drafts.filter(draft => draft.open && (!draft.item || (!draft.item.needsStaff && draft.item.retryOn && draft.item.retryOn <= on)))
     .map(draft => draft.row.membershipId));
@@ -1323,7 +1350,7 @@ export async function planBillingRun(db: Queryable, input: {
       else if (item.status === 'skipped') decide(item.reason === 'gymdesk_pending' ? 'gymdesk_let_go' : (item.reason || 'late') as PlanReason);
       // Out of tries, or a person stopped or answered it. A new card does not change that.
       else if (item.needsStaff || !item.retryOn) decide(item.status === 'error' ? (item.reason === 'record_not_found' ? 'record_not_found' : 'charge_error') : item.reason === 'answered_not_charged' ? 'answered_not_charged' : 'declined');
-      else if (item.retryOn <= on && daysApart(item.retryOn, on) > config.maxDaysLate) decide('late');
+      else if (item.retryOn <= on && daysApart(item.retryOn, answerOn(line)) > config.maxDaysLate) decide('late');
       else if (item.retryOn > on && (!line.newMethod || trying.has(row.membershipId))) { line.action = 'skip'; line.reason = 'retry_later'; }
       // It leaves the daily run now, so a new card is only charged when a person does it, under Needs attention.
       else if (!picked.method) { decide(picked.reason); askForCard(); }
@@ -1335,16 +1362,16 @@ export async function planBillingRun(db: Queryable, input: {
     if (draft.holdUnclear) decide('gymdesk_hold');
     // Whatever its age, a bill only the desk takes says why it waits. So does one whose payment went back: "late" would hide that most of it may be paid.
     else if (held.has(draft) && (line.deskOnly || draft.tied || held.get(draft) === 'charge_unanswered')) {
-      decide(held.get(draft)!, lastDue.get(row.id)! > line.dueOn || (!!draft.tied && !line.deskOnly && daysApart(lateFrom, on) > config.maxDaysLate));
+      decide(held.get(draft)!, hasNewer(draft) || (!!draft.tied && !line.deskOnly && daysApart(lateFrom, answerOn(line)) > config.maxDaysLate));
     }
     else if (beforeStart(schools, draft)) decide('before_start', true);
     // GymDesk may still take this one. "Late" would hide that, however old it is.
-    else if (held.get(draft) === 'gymdesk_pending') decide('gymdesk_pending', lastDue.get(row.id)! > line.dueOn || daysApart(lateFrom, on) > config.maxDaysLate);
+    else if (held.get(draft) === 'gymdesk_pending') decide('gymdesk_pending', hasNewer(draft) || daysApart(lateFrom, answerOn(line)) > config.maxDaysLate);
     // Not an older bill nobody collected: it was, on the other plan.
-    else if (held.get(draft) === 'other_plan_charged') decide('other_plan_charged', lastDue.get(row.id)! > line.dueOn);
+    else if (held.get(draft) === 'other_plan_charged') decide('other_plan_charged', hasNewer(draft));
     else if (covered && !row.otherPlans.length && !held.has(draft)) settle(line, 'account_credit', []);
-    else if (lastDue.get(row.id)! > line.dueOn) decide(held.get(draft) === 'payment_month_unclear' ? 'payment_month_unclear' : cash ? 'unpaid_in_person' : 'older_period', true);
-    else if (daysApart(lateFrom, on) > config.maxDaysLate) decide(cash ? 'unpaid_in_person' : 'late', true);
+    else if (hasNewer(draft)) decide(held.get(draft) === 'payment_month_unclear' ? 'payment_month_unclear' : cash ? 'unpaid_in_person' : 'older_period', true);
+    else if (daysApart(lateFrom, answerOn(line)) > config.maxDaysLate) decide(cash ? 'unpaid_in_person' : 'late', true);
     else if (held.has(draft)) decide(held.get(draft)!);
     else if (row.otherPlans.length) { decide('second_plan'); line.otherPlans = row.otherPlans; }
     else if (cash) { line.action = 'skip'; line.reason = 'pays_in_person'; line.moveTo = null; }

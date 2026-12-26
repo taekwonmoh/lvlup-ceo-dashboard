@@ -7,7 +7,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { listFailedPayments } from '../src/failed-payments.ts';
 import { handleBillingActions } from '../src/billing-actions.ts';
+import { planBillingRun } from '../src/billing-plan.ts';
+import { chargeLine, startRun } from '../src/daily-recurring-billing.ts';
 import { chicagoToday } from '../src/dates.ts';
+import { cardRulePreview } from '../src/goninja-card-desk.ts';
 import { ENV, gymdeskFile, makeWorld, type Kid, type KidInput, type World } from './billing-world.ts';
 
 let w: World;
@@ -130,6 +133,8 @@ test('two LVLUP accounts: the same town, then the one school they go to, then st
   assert.equal((await w.call(staffOf('goninjaW'), 'POST', path, { scheduleId: ask.schedule, profileId: 'x' })).status, 403);
   const listed = await w.call(owner(), 'GET', `${path}?scheduleId=${ask.schedule}`);
   assert.deepEqual(listed.body.methods.map((method: any) => method.label).sort(), [`Visa ending ${last4(picked)}, saved at LVLUP DeForest`, `Visa ending ${last4(String(Number(picked) - 1))}, saved at LVLUP East Madison`].sort());
+  const refusedText = (await w.call(staffOf('goninjaW'), 'GET', `${path}?scheduleId=${ask.schedule}`)).body.error.message;
+  assert.match(refusedText, /Ask an owner to choose\.$/);
   const other = listed.body.methods.find((method: any) => /DeForest/.test(method.label));
   const mine = (await w.one('select id from payment_profiles where payment_profile_id = $1', [verona])).id;
   assert.equal((await w.call(owner(), 'POST', path, { scheduleId: ask.schedule, profileId: mine })).status, 404);
@@ -247,6 +252,151 @@ test('it has to fit in the daily limit of both schools, and counts in both', asy
   assert.deepEqual(w.charges.map(charge => charge.cents), [11900]);
   await w.at('2027-01-06').run();
   assert.deepEqual(sent().at(-1), ['waunakee', lvlup.profile, 10000]);
+});
+
+test('the limit is looked at again when the bill is taken, so two runs at once never pass it', async () => {
+  await set('waunakee', 'billing_day_cap_cents = 20000');
+  const theirs = await ninja();
+  await card(theirs.family, 'waunakee');
+  const lvlup = await w.kid({ dueOn: DUE });
+  // The Go Ninja run planned while there was room. Then the LVLUP run took it.
+  const { lines, config } = await planBillingRun(w.pool, { on: DUE, locationIds: ['goninjaW'], env: ENV as any });
+  await w.at(DUE).run({ locationIds: ['waunakee'] });
+  assert.deepEqual(sent(), [['waunakee', lvlup.profile, 10000]]);
+  const runId = await startRun(w.pool as any, { on: DUE, mode: 'live', triggeredBy: 'manual', actorEmail: null, locationIds: ['goninjaW'] });
+  const left = await chargeLine({ pool: w.pool as any, env: ENV as any, deps: w.deps(), runId, on: DUE, now: new Date(DUE + 'T12:00:00Z'), config }, lines.find(line => line.scheduleId === theirs.schedule)!);
+  assert.deepEqual([left.status, left.reason, w.charges.length], ['leftover', 'over_day_cap', 1]);
+  assert.equal(await w.nextBill(theirs), DUE, 'it waits for the next morning');
+
+  // Really at once, with room for three of the eight.
+  for (let round = 0; round < 3; round += 1) {
+    w.charges.length = 0;
+    const day = `2027-01-1${round}`;
+    await w.pool.query(`update imported_billing_schedules set schedule_status = 'paused'`);
+    await set('waunakee', 'billing_day_cap_cents = 35000');
+    for (let i = 0; i < 4; i += 1) {
+      await w.kid({ dueOn: day });
+      await card((await ninja({ dueOn: day, cents: 10000 })).family, 'waunakee');
+    }
+    w.at(day);
+    await Promise.all([w.run({ locationIds: ['waunakee'] }), w.run({ locationIds: ['goninjaW'] })]);
+    assert.ok(w.charges.reduce((sum, charge) => sum + charge.cents, 0) <= 35000, JSON.stringify(sent()));
+  }
+});
+
+test('Charge now by an owner still goes past a full daily limit', async () => {
+  await set('waunakee', 'billing_day_cap_cents = 5000');
+  const kid = await ninja();
+  const profile = await card(kid.family, 'waunakee');
+  w.at(DUE);
+  await w.run();
+  assert.deepEqual(sent(), []);
+  assert.equal((await chargeNow(kid, { expectedMethod: `Visa ending ${last4(profile)}, saved at LVLUP Waunakee` })).status, 200);
+  assert.deepEqual(sent(), [['waunakee', profile, 11900]]);
+});
+
+const CHOICE = '/v1/admin/billing/goninja-card/choice';
+const choicesOf = async (kid: Kid) => (await w.call(owner(), 'GET', `${CHOICE}?scheduleId=${kid.schedule}`)).body as { chosenId: string | null; methods: Array<{ id: string; label: string }> };
+const choose = async (kid: Kid, profile: string) => {
+  const id = (await choicesOf(kid)).methods.find(method => method.label.includes(last4(profile)))!.id;
+  const done = await w.call(owner(), 'POST', CHOICE, { scheduleId: kid.schedule, profileId: id });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+};
+const makeDefault = async (profile: string) => {
+  await w.pool.query(`update payment_profiles set is_default = payment_profile_id = $1 where (family_id, location_id) = (select family_id, location_id from payment_profiles where payment_profile_id = $1)`, [profile]);
+};
+
+test('staff choose the school, and the family\'s own default there is charged, also after they change it', async () => {
+  const kid = await ninja(), again = await ninja();
+  const old = await card(kid.family, 'eastmad'), declined = await card(again.family, 'eastmad');
+  await card(kid.family, 'deforest'); await card(again.family, 'deforest');
+  await choose(kid, old); await choose(again, declined);
+  const fresh = await card(kid.family, 'eastmad');
+  await makeDefault(fresh);
+  w.answers.set(declined, ['decline']);
+  await w.at(DUE).run();
+  assert.deepEqual(sent().sort(), [['eastmad', fresh, 11900], ['eastmad', declined, 11900]].sort());
+  // The retry too: same school, the card the family made its default since.
+  const newer = await card(again.family, 'eastmad');
+  await makeDefault(newer);
+  await w.through('2027-01-06', '2027-01-08');
+  assert.deepEqual(sent().at(-1), ['eastmad', newer, 11900]);
+});
+
+test('with no default there, the very card staff chose is charged, and a choice can be changed', async () => {
+  const kid = await ninja();
+  const one = await card(kid.family, 'eastmad'), two = await card(kid.family, 'eastmad'), far = await card(kid.family, 'deforest');
+  await w.pool.query('update payment_profiles set is_default = false where family_id = $1 and location_id = $2', [kid.family, 'eastmad']);
+  assert.equal((await choicesOf(kid)).methods.length, 3);
+  await choose(kid, one);
+  await choose(kid, two);
+  await w.at(DUE).run();
+  assert.deepEqual(sent(), [['eastmad', two, 11900]]);
+  // Once there is a default, only that one is offered for that school.
+  await makeDefault(one);
+  const now = await choicesOf(kid);
+  assert.deepEqual(now.methods.map(method => method.label.match(/\d{4}/)![0]).sort(), [last4(one), last4(far)].sort());
+  assert.equal(now.chosenId, now.methods.find(method => method.label.includes(last4(one)))!.id);
+  await choose(kid, far);
+  await w.through('2027-01-06', '2027-02-05');
+  assert.deepEqual(sent().at(-1), ['deforest', far, 11900]);
+});
+
+test('an expired default at LVLUP with another good card there: staff choose, no other school is charged, and the family stays on the lists', async () => {
+  const kid = await ninja();
+  const expired = await card(kid.family, 'waunakee', { expYear: 2020 }), good = await card(kid.family, 'waunakee');
+  await makeDefault(expired);
+  const lists = async () => {
+    const checks = (await w.call(owner(), 'GET', '/v1/admin/billing/preflight')).body.checks;
+    const noCard = checks.find((check: any) => check.id === 'no_saved_method').rows.find((row: any) => row.familyId === kid.family);
+    const filtered = (await w.call(owner(), 'GET', `/v1/members?cardExpired=true&asOf=${DUE}`)).body.members.some((row: any) => row.id === kid.member);
+    const roster = (await w.call(owner(), 'GET', '/v1/members')).body.members.find((row: any) => row.id === kid.member).cardExpired;
+    return [noCard?.detail ?? null, filtered, roster];
+  };
+  await rule(false);
+  assert.deepEqual(await lists(), ['None is saved.', true, true]);
+  await rule(true);
+  const [detail, ...listed] = await lists();
+  assert.match(String(detail), /LVLUP.*An owner has to choose/);
+  assert.deepEqual(listed, [true, true]);
+  await card(kid.family, 'deforest');
+  await w.at(DUE).run();
+  assert.deepEqual(sent(), []);
+  assert.equal((await preview(kid)).noMethod, 'choose_lvlup_card');
+  await choose(kid, good);
+  assert.deepEqual(await lists(), [null, false, false]);
+  await w.run();
+  assert.deepEqual(sent(), [['waunakee', good, 11900]]);
+});
+
+test('the card that pays for Go Ninja runs out soon: the family is on the list of cards running out', async () => {
+  const kid = await ninja();
+  await card(kid.family, 'waunakee', { expYear: 2027 });
+  await w.pool.query('update payment_profiles set exp_month = 1 where family_id = $1', [kid.family]);
+  const soon = async () => (await w.call(owner(), 'GET', `/v1/members?cardExpired=soon&asOf=${DUE}`)).body.members.some((row: any) => row.id === kid.member);
+  assert.equal(await soon(), true);
+});
+
+test('the owner\'s list has every payment the next 40 mornings really charge', async () => {
+  await set('goninja_waunakee', 'pass_through = true, card_fee_bps = 100');
+  const early = await ninja({ dueOn: '2027-01-09' }), late = await ninja({ dueOn: '2027-01-05' }), weekly = await ninja({ dueOn: '2027-01-12', cadence: 'weekly', cents: 3000 });
+  // Too old for a run to charge by itself, so not promised. The month after it is.
+  const old = await ninja({ dueOn: '2027-01-01' });
+  const ask = await ninja({ dueOn: '2027-01-12' });
+  for (const kid of [early, late, weekly, old]) await card(kid.family, 'waunakee');
+  await card(ask.family, 'eastmad'); await card(ask.family, 'deforest');
+  const look = await cardRulePreview(w.pool as any, ENV as any, new Date('2027-01-08T18:00:00Z'));
+  assert.deepEqual([look.from, look.through], ['2027-01-08', '2027-02-17']);
+  await w.through('2027-01-09', '2027-02-17');
+  const of = (kid: Kid) => w.charges.filter(charge => charge.profile === byFamily.get(kid.family));
+  const byFamily = new Map((await w.rows(`select family_id::text as family, payment_profile_id as profile from payment_profiles where location_id = 'waunakee'`)).map(row => [row.family, row.profile]));
+  const listed = (kid: Kid) => look.families.find(row => row.familyId === kid.family)!;
+  for (const kid of [early, late, weekly, old]) {
+    assert.ok(of(kid).length, kid.name);
+    assert.deepEqual([kid.name, listed(kid).count, listed(kid).dueCents, listed(kid).firstOn], [kid.name, of(kid).length, of(kid).reduce((sum, charge) => sum + charge.cents, 0), of(kid)[0].at]);
+  }
+  assert.equal(look.totalCents, w.charges.reduce((sum, charge) => sum + charge.cents, 0));
+  assert.deepEqual([listed(ask).account, listed(ask).count, listed(ask).choices, listed(ask).scheduleId, listed(early).choices], [null, 2, 2, ask.schedule, 1]);
 });
 
 test('LVLUP is paused while a run is going: the next Go Ninja bill there waits, and one on its own card goes on', async () => {

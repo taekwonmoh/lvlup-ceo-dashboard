@@ -513,7 +513,7 @@
     var on = config.goninjaUsesLvlupCard;
     return '<div class="card"><div class="split"><strong>Go Ninja can use a card saved at LVLUP</strong><span class="badge' + (on ? ' ok' : '') + '">' + (on ? 'On' : 'Off') + '</span></div>' +
       '<p class="meta">When a family has no card or bank account at Go Ninja that works, their Go Ninja payments are charged to the one saved at their LVLUP school. The money goes to that LVLUP account. Reports and receipts still say Go Ninja. LVLUP never uses a card saved at Go Ninja.</p>' +
-      '<div class="profile-actions">' + btn('br-ask', on ? 'See the families' : 'See the families and turn on', ' data-kind="ninja_card"') + (on ? btn('br-ninja-off', 'Turn off', busy ? ' disabled' : '') : '') + '</div></div>';
+      '<div class="profile-actions br-row">' + btn('br-ask', on ? 'See the families' : 'See the families and turn on', ' data-kind="ninja_card"') + (on ? btn('br-ninja-off', 'Turn off', busy ? ' disabled' : '') : '') + '</div></div>';
   }
 
   /** The next 40 days, by family. */
@@ -525,18 +525,20 @@
       .concat(look.accounts.filter(function (row) { return row.dayCapCents != null; }).map(function (row) { return { name: row.name, cents: row.dayCapCents }; }));
     return '<p><strong>' + (look.familyCount ? count(look.familyCount, 'family', 'families') + ', ' + esc(ctx.money(look.totalCents)) + ' due by ' + esc(day(look.through)) + '.' : 'No family has a Go Ninja payment that would use this by ' + esc(day(look.through)) + '.') + '</strong></p>' +
       look.accounts.map(function (row) { return '<p>' + esc(ctx.money(row.totalCents)) + ' goes to the account of ' + esc(row.name) + '.' + (row.paused ? ' Payments are paused there, so nothing is charged until they start again.' : '') + '</p>'; }).join('') +
-      (limits.length ? '<p class="note">A payment has to fit in the daily limit of both schools: ' + esc(limits.map(function (row) { return row.name + ' ' + ctx.money(row.cents); }).join(', ')) + '.</p>' : '') +
-      (look.chooseCount ? '<p class="note">' + count(look.chooseCount, 'family has', 'families have') + ' cards at more than one LVLUP school. Nothing is charged until somebody chooses on this page.</p>' : '') +
+      (limits.length ? '<p class="note">A payment has to fit in the daily limit of both schools: ' + esc(limits.map(function (row) { return row.name + ' ' + ctx.money(row.cents); }).join(', ')) + '.' +
+        (look.accounts.some(function (row) { return row.dayCapCents != null; }) ? ' These payments use up part of the LVLUP limit, so an LVLUP family’s own payment can wait until the next morning. Raise that limit first if it is close.' : '') + '</p>' : '') +
+      (look.chooseCount ? '<p class="note">' + count(look.chooseCount, 'family has', 'families have') + ' more than one card at LVLUP that could pay. Nothing is charged for them until you choose one below.</p>' : '') +
       (look.families.length ? '<div class="br-scroll">' + look.families.map(function (row) {
         return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.dueCents)) + '</strong></div><div class="meta">' +
-          esc([schoolName(ctx, row.locationId), row.firstOn ? 'from ' + day(row.firstOn) : '', count(row.count, 'payment')].filter(Boolean).join(' · ')) + '</div><p>' + esc(row.methodLabel || 'Somebody has to choose which card.') + '</p></div>';
+          esc([schoolName(ctx, row.locationId), row.firstOn ? 'from ' + day(row.firstOn) : '', count(row.count, 'payment')].filter(Boolean).join(' · ')) + '</div><div class="split br-pays"><span>' + esc(row.methodLabel || 'You have to choose which card.') + '</span>' +
+          (row.choices > 1 ? '<button type="button" class="textbtn" data-act="br-ask" data-kind="lvlup_card" data-list="1" data-id="' + esc(row.scheduleId) + '">' + (row.methodLabel ? 'Change' : 'Choose') + '</button>' : '') + '</div></div>';
       }).join('') + '</div>' : '');
   }
 
   function ninjaChoices(ctx) {
     var esc = ctx.esc;
     if (!ask.methods) return ask.message ? '' : '<p class="quiet" role="status">Loading the cards.</p>';
-    return '<p>This family has no card at Go Ninja that works, and more than one at LVLUP. Which one pays for Go Ninja?</p><fieldset class="wallet-choices"><legend>Charge Go Ninja payments to</legend>' + ask.methods.map(function (method) {
+    return '<p>This family has no card at Go Ninja that works, and more than one at LVLUP. Which one pays for Go Ninja? If they change their default card at that school later, the new default is used.</p><fieldset class="wallet-choices"><legend>Charge Go Ninja payments to</legend>' + ask.methods.map(function (method) {
       return '<label><input type="radio" name="br-lvlup" data-act="br-lvlup" data-id="' + esc(method.id) + '"' + (ask.pick === method.id ? ' checked' : '') + '> ' + esc(method.label) + '</label>';
     }).join('') + '</fieldset><p class="meta">Nothing is charged now. Ask the family first.</p>';
   }
@@ -820,7 +822,12 @@
     }
     if (kind === 'lvlup_card') {
       return send(ctx, 'goninja-card/choice', 'POST', { scheduleId: bill.row.scheduleId, profileId: ask.pick }, function (res, mine) {
-        if (res.ok) return finish(ctx, 'Saved. Nothing was charged.');
+        if (res.ok) {
+          finish(ctx, 'Saved. Nothing was charged.');
+          // Chosen from the list of families, so the list comes back.
+          if (mine.list) { ask = { kind: 'ninja_card', message: '' }; loadNinja(ctx); }
+          return;
+        }
         if (noAnswer(res)) return lost(mine);
         mine.message = messageOf(res, 'That was not saved.');
       });
@@ -951,9 +958,10 @@
         var totals = cells.preview.body.totals;
         ask = { kind: kind, id: oneSchool(ctx), message: '', count: totals.readyCount, cents: totals.readyCents };
       } else {
-        var found = el.getAttribute('data-pick') === '1' ? findPlan(id) : findBill(id, el.getAttribute('data-tried') === '1', el.getAttribute('data-due'));
+        var listed = el.getAttribute('data-list') === '1' && ask && ask.look ? ask.look.families.filter(function (row) { return row.scheduleId === id; })[0] : null;
+        var found = listed ? { row: { scheduleId: id, memberNames: listed.memberNames, locationId: listed.locationId, dueOn: listed.firstOn } } : el.getAttribute('data-pick') === '1' ? findPlan(id) : findBill(id, el.getAttribute('data-tried') === '1', el.getAttribute('data-due'));
         if (!found) return true;
-        ask = { kind: kind, target: found, message: '' };
+        ask = { kind: kind, target: found, message: '', list: !!listed };
         if (kind === 'lvlup_card') lookUp(ctx, '/choice?scheduleId=' + encodeURIComponent(found.row.scheduleId), function (mine, body) { mine.methods = body.methods; mine.pick = body.chosenId || ''; });
       }
       ctx.render();

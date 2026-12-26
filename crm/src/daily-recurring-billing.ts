@@ -20,7 +20,7 @@ import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays, isGoNinjaAfterschool } from './billing.ts';
 import {
-  gatewayInvoiceNumber, loadBillingConfig, merchantAccountId, methodStillChosen, planBillingRun, scheduledCents,
+  gatewayInvoiceNumber, loadBillingConfig, merchantAccountId, methodStillChosen, planBillingRun, scheduledCents, takeRoom,
   type BillingPlan, type PlanLine, type RecurringConfig,
 } from './billing-plan.ts';
 import { chargeUnconfirmed } from './billing-collect.ts';
@@ -167,7 +167,7 @@ function plannedStatus(line: PlanLine): LineStatus {
 
 /** Somebody else changed or claimed this bill since the plan was made. */
 export class Changed extends Error {
-  readonly reason: 'already_handled' | 'price_changed' | 'method_changed' | 'credit_changed';
+  readonly reason: 'already_handled' | 'price_changed' | 'method_changed' | 'credit_changed' | 'over_day_cap';
   constructor(reason: Changed['reason'] = 'already_handled') {
     super(reason);
     this.reason = reason;
@@ -197,7 +197,7 @@ export async function useCredit(client: Sql, line: PlanLine, input: { on: string
   if (!(await settleCredits(client, line, { on: input.on, by: input.by || 'billing run' }))) throw new Changed('credit_changed');
 }
 
-/** A price, credit, or payment method that changed under the run is looked at again next time. Anything else was dealt with elsewhere. */
+/** A price, credit, or payment method that changed under the run, or a daily limit another run used up, is looked at again next time. Anything else was dealt with elsewhere. */
 const changedLine = (line: PlanLine, { reason }: Changed): RunLine => runLine(line, reason === 'already_handled' ? 'skipped' : 'leftover', { reason });
 
 /** SQL: the bill has a row already, and costs something else now: a credit, a part paid, or a new price after its money went back. */
@@ -339,7 +339,7 @@ export async function skipLine(ctx: RunContext, line: PlanLine): Promise<RunLine
 type Claim = { itemId: string; attempt: number; firstFailedOn: string | null; /** The family's list did not have this month before this try. */ newRow: boolean };
 
 /** Take the bill before the card is charged. Changed when it was already taken, or is not what the plan saw. */
-async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Changed> {
+async function claimLine(ctx: RunContext, line: PlanLine, pastLimit: boolean): Promise<Claim | Changed> {
   const method = line.method!;
   const values = [ctx.runId, line.tuitionCents, line.feeCents, line.totalCents, ctx.now.toISOString(), method.profileId, method.label, line.creditCents, method.merchantLocationId];
   try {
@@ -351,6 +351,7 @@ async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Chang
       }
       if (!(await methodStillChosen(client, line, ctx.on))) throw new Changed('method_changed');
       if (await newCredit(client, line, ctx.on)) throw new Changed('credit_changed');
+      if (!(await takeRoom(client, line, ctx.on)) && !pastLimit) throw new Changed('over_day_cap');
       const row = (line.itemId
         ? await client.query(
           `update recurring_billing_items
@@ -410,11 +411,14 @@ export function chargeOutcome(err: unknown): 'declined' | 'unconfirmed' | 'setup
   return ACCOUNT_CODES.has(code) || (/^E\d{5}$/.test(code) && code !== 'E00027') ? 'record' : 'declined';
 }
 
-/** Charge one line that the plan, or a person, said to charge. The caller has checked every rule. */
-export async function chargeLine(ctx: RunContext, line: PlanLine): Promise<RunLine> {
+/**
+ * Charge one line that the plan, or a person, said to charge. The caller has checked every rule.
+ * `pastLimit`: an owner pressed Charge now for this one bill, which may go past a daily limit.
+ */
+export async function chargeLine(ctx: RunContext, line: PlanLine, { pastLimit = false } = {}): Promise<RunLine> {
   const method = line.method;
   if (!method || !(line.totalCents > 0) || (line.kind === 'due' && !(line.moveTo || line.nextOn))) return runLine(line, plannedStatus(line));
-  const claim = await claimLine(ctx, line);
+  const claim = await claimLine(ctx, line, pastLimit);
   if (claim instanceof Changed) return changedLine(line, claim);
   const done = { itemId: claim.itemId, attempt: claim.attempt, reason: null };
   let approved: { transactionId?: string | null } | null = null;

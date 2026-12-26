@@ -38,8 +38,8 @@ test('live desk index cache-busts every script and stylesheet', () => {
   const assets = [...html.matchAll(/\b(?:href|src)="(\.\/[^"]+)"/g)].map((row) => row[1]);
   assert.ok(assets.length >= 20);
   // One tag for all of them, so that a page never runs with a new file beside an old one.
-  for (const asset of assets) assert.match(asset, /\?v=20270106-ninja-card$/, asset);
-  for (const file of ['staff.js', 'party-desk.js', 'member-top.js', 'owner-numbers.js', 'class-limits.js', 'memberships-desk.js', 'pos-card.js']) assert.ok(assets.includes(`./ui/${file}?v=20270106-ninja-card`), file);
+  for (const asset of assets) assert.match(asset, /\?v=20270106-ninja-card2$/, asset);
+  for (const file of ['staff.js', 'party-desk.js', 'member-top.js', 'owner-numbers.js', 'class-limits.js', 'memberships-desk.js', 'pos-card.js']) assert.ok(assets.includes(`./ui/${file}?v=20270106-ninja-card2`), file);
 });
 
 test('live studio merge never appends sample catalog students', () => {

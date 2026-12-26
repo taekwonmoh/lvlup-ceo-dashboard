@@ -966,8 +966,8 @@ test('Go Ninja on LVLUP cards: the owner sees the families and the money first, 
   const look = {
     on: false, from: '2027-01-04', through: '2027-02-13', familyCount: 1, totalCents: 23800, chooseCount: 1,
     families: [
-      { familyId: 'f1', memberId: 'm1', memberNames: '<b>Avery</b>', locationId: 'goninjaW', account: 'waunakee', accountName: 'LVLUP Waunakee', methodLabel: label, dueCents: 23800, count: 2, firstOn: NEXT },
-      { familyId: 'f2', memberId: 'm2', memberNames: 'Blair Sample', locationId: 'goninjaW', account: null, accountName: null, methodLabel: null, dueCents: 11900, count: 1, firstOn: NEXT },
+      { familyId: 'f1', memberId: 'm1', memberNames: '<b>Avery</b>', locationId: 'goninjaW', account: 'waunakee', accountName: 'LVLUP Waunakee', methodLabel: label, dueCents: 23800, count: 2, firstOn: NEXT, choices: 1, scheduleId: 's8' },
+      { familyId: 'f2', memberId: 'm2', memberNames: 'Blair Sample', locationId: 'goninjaW', account: null, accountName: null, methodLabel: null, dueCents: 11900, count: 1, firstOn: NEXT, choices: 2, scheduleId: 's9' },
     ],
     accounts: [{ account: 'waunakee', name: 'LVLUP Waunakee', familyCount: 1, totalCents: 23800, dayCapCents: 100, paused: true }], schools: [{ locationId: 'goninjaW', dayCapCents: 100, billingOn: true }],
   };
@@ -981,7 +981,8 @@ test('Go Ninja on LVLUP cards: the owner sees the families and the money first, 
   assert.match(page.text(), /1 family, \$238\.00 due by/);
   assert.match(page.text(), /\$238\.00 goes to the account of LVLUP Waunakee\. Payments are paused there/);
   assert.match(page.text(), /daily limit of both schools: .*\$1\.00/);
-  assert.match(page.text(), /1 family has cards at more than one LVLUP school/);
+  assert.match(page.text(), /an LVLUP family’s own payment can wait until the next morning/);
+  assert.match(page.text(), /1 family has more than one card at LVLUP that could pay/);
   assert.ok(page.text().includes(label));
   assert.match(page.html(), /&lt;b&gt;Avery/);
   assert.equal(page.sent.length, 0);
@@ -990,6 +991,39 @@ test('Go Ninja on LVLUP cards: the owner sees the families and the money first, 
   assert.deepEqual(page.sent.map(row => row.body), [{ goninjaUsesLvlupCard: true, confirm: true, expectedFamilies: 1, expectedCents: 23800 }]);
   assert.match(page.text(), /The list changed since you looked/);
   assert.equal(page.count(B + 'goninja-card'), 2, 'the new list is shown');
+});
+
+test('from the owner\'s list a card is chosen or changed before the bill is due, and the list comes back', async () => {
+  const label = 'Visa ending 1234, saved at LVLUP East Madison';
+  const family = { familyId: 'f1', memberId: 'm1', locationId: 'goninjaW', dueCents: 11900, count: 1, firstOn: NEXT };
+  const look = {
+    on: true, from: '2027-01-04', through: '2027-02-13', familyCount: 1, totalCents: 11900, chooseCount: 1, accounts: [], schools: [],
+    families: [
+      { ...family, memberNames: 'Avery Sample', account: 'eastmad', accountName: 'LVLUP East Madison', methodLabel: label, choices: 2, scheduleId: 's8' },
+      { ...family, memberNames: 'Blair Sample', account: null, accountName: null, methodLabel: null, choices: 2, scheduleId: 's9' },
+      { ...family, memberNames: 'Casey Sample', account: 'waunakee', accountName: 'LVLUP Waunakee', methodLabel: 'Visa ending 9999, saved at LVLUP Waunakee', choices: 1, scheduleId: 's10' },
+    ],
+  };
+  const page = desk('#billing-run', all({
+    [B + 'goninja-card']: look,
+    [B + 'goninja-card/choice']: { chosenId: 'p1', methods: [{ id: 'p1', label }, { id: 'p2', label: 'Visa ending 2222, saved at LVLUP DeForest' }] },
+    ['POST ' + B + 'goninja-card/choice']: { chosen: true },
+  }));
+  await page.settle();
+  page.click('br-ask', { 'data-kind': 'ninja_card' });
+  await page.settle();
+  assert.match(page.html(), /data-id="s8">Change</);
+  assert.match(page.html(), /data-id="s9">Choose</);
+  assert.doesNotMatch(page.html(), /data-id="s10"/);
+  page.click('br-ask', { 'data-kind': 'lvlup_card', 'data-list': '1', 'data-id': 's8' });
+  await page.settle();
+  assert.match(page.text(), /Avery Sample/);
+  assert.match(page.html(), /data-id="p1" checked/);
+  page.click('br-lvlup', { 'data-id': 'p2' });
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent, [{ path: B + 'goninja-card/choice', body: { scheduleId: 's8', profileId: 'p2' } }]);
+  assert.match(page.text(), /Casey Sample/, 'the list is back');
 });
 
 test('a family with cards at two LVLUP schools: staff choose one, and nothing is charged', async () => {

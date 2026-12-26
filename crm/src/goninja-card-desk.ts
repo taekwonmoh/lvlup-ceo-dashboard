@@ -1,6 +1,7 @@
 /**
- * The owner's look at the Go Ninja card rule before turning it on, and the choice staff make when the
- * CRM cannot tell which LVLUP method a family wants used. The rule itself is in goninja-card.ts.
+ * The owner's look at the Go Ninja card rule before turning it on, and the choice an owner makes when the
+ * CRM cannot tell which LVLUP method a family wants used. It can be made before the rule is on, and before
+ * a bill is due, and it can be changed. The rule itself is in goninja-card.ts.
  *
  *   GET  /v1/admin/billing/goninja-card                      which families, which account, and how much
  *   GET  /v1/admin/billing/goninja-card/choice?scheduleId=   the methods to choose from
@@ -12,9 +13,10 @@ import { canSeeLocation, type Actor } from './auth.ts';
 import { LOCATION_IDS } from './automations.ts';
 import { addDays, merchantAccountKey } from './billing.ts';
 import { loadBillingConfig, loadSchoolBilling, planBillingRun, type PlanLine } from './billing-plan.ts';
+import { nextRun } from './billing-next-run.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { accountName, isGoNinjaAccount, loadCardRule, loadProfiles, LVLUP_ACCOUNTS, pickFamilyMethod, savedAtLabel, usableAtLvlup } from './goninja-card.ts';
+import { accountName, isGoNinjaAccount, loadCardRule, loadProfiles, lvlupChoices, LVLUP_ACCOUNTS, pickFamilyMethod, savedAtLabel } from './goninja-card.ts';
 import { savedMethodLabel } from './pos-method.ts';
 import { assertUuid, withTx, type SqlPool } from './query.ts';
 import type { SubmitChargeEnv } from './authorize.ts';
@@ -28,31 +30,35 @@ export type CardRuleFamily = {
   /** The LVLUP account, or null while staff have to choose. */
   account: string | null; accountName: string | null; methodLabel: string | null;
   dueCents: number; count: number; firstOn: string | null;
+  /** How many methods an owner could choose from, and the bill to say it with. */
+  choices: number; scheduleId: string;
 };
 
 /** What the rule does to the bills of the next 40 days, whether it is on or not. */
 export async function cardRulePreview(pool: SqlPool, env: SubmitChargeEnv, now: Date) {
-  const today = chicagoToday(now);
+  const today = chicagoToday(now), run = nextRun(now).on;
   const through = addDays(today, CARD_RULE_DAYS);
   const saved = await loadBillingConfig(pool);
-  const { lines, schools } = await planBillingRun(pool, { on: through, since: today, locationIds: NINJA, env, promise: true, config: { ...saved, goninjaUsesLvlupCard: true, maxDaysLate: 10000 } });
+  const { lines, schools } = await planBillingRun(pool, { on: through, since: run, eachDay: true, locationIds: NINJA, env, promise: true, config: { ...saved, goninjaUsesLvlupCard: true } });
+  const profiles = await loadProfiles(pool, [...new Set(lines.flatMap(line => line.familyId || []))]);
   const families = new Map<string, CardRuleFamily>();
   for (const line of lines) {
     const borrowed = !!line.method && line.method.merchantLocationId !== line.merchantLocationId;
     // Over the limit of one day is still due. The next runs take it.
-    const due = line.action === 'charge' || line.reason === 'over_day_cap' || line.reason === 'retry_later';
-    const choose = line.noMethod === 'choose_lvlup_card' && (line.action === 'no_method' || line.action === 'decide');
+    const due = line.action === 'charge' || line.reason === 'over_day_cap';
+    const choose = line.reason === 'choose_lvlup_card';
     if (!line.familyId || !(choose || (borrowed && due))) continue;
     const account = borrowed ? line.method!.merchantLocationId : null;
     const key = `${line.familyId}:${line.locationId}:${account}`;
     const row = families.get(key) || {
       familyId: line.familyId, memberId: line.memberId, memberNames: '', locationId: line.locationId,
       account, accountName: account && accountName(account), methodLabel: line.method?.label ?? null, dueCents: 0, count: 0, firstOn: null,
+      choices: lvlupChoices(profiles.get(line.familyId) || [], run).length, scheduleId: line.scheduleId,
     };
     row.memberNames = [...new Set([...row.memberNames.split(', '), ...line.memberNames.split(', ')])].filter(Boolean).join(', ');
     row.dueCents += line.totalCents;
     row.count += 1;
-    row.firstOn = [row.firstOn, dayOf(line, today)].filter((day): day is string => !!day).sort()[0] ?? null;
+    row.firstOn = [row.firstOn, dayOf(line, run)].filter((day): day is string => !!day).sort()[0] ?? null;
     families.set(key, row);
   }
   const rows = [...families.values()].sort((a, b) => a.memberNames.localeCompare(b.memberNames));
@@ -78,7 +84,8 @@ export async function cardRulePreview(pool: SqlPool, env: SubmitChargeEnv, now: 
   };
 }
 
-const dayOf = (line: PlanLine, today: string) => [today, line.kind === 'retry' ? line.retryOn || line.dueOn : line.billOn].sort()[1];
+/** The morning that charges it. */
+const dayOf = (line: PlanLine, run: string) => [run, line.kind === 'retry' ? line.retryOn || line.dueOn : line.billOn].sort()[1];
 
 /** Before the rule is turned on, the owner has to have seen today's list. */
 export async function checkCardRuleChange(pool: SqlPool, env: SubmitChargeEnv, body: Record<string, unknown>, change: { was: boolean; wanted: boolean | null }, now: Date): Promise<void> {
@@ -99,12 +106,12 @@ async function choices(pool: SqlPool, actor: Actor, rawId: unknown, on: string) 
   if (!row || !row.family_id || !canSeeLocation(actor, String(row.location_id))) throw new CrmError(404, 'not_found', 'That bill was not found.');
   const familyId = String(row.family_id), locationId = String(row.location_id);
   const account = merchantAccountKey(locationId);
-  if (!isGoNinjaAccount(account) || !(await loadBillingConfig(pool)).goninjaUsesLvlupCard) throw new CrmError(409, 'not_used', 'Go Ninja does not use payment methods saved at LVLUP right now. Nothing was changed.');
+  if (!isGoNinjaAccount(account)) throw new CrmError(409, 'not_used', 'Only a Go Ninja bill can use a payment method saved at LVLUP. Nothing was changed.');
   const profiles = (await loadProfiles(pool, [familyId])).get(familyId) || [];
-  const usable = usableAtLvlup(profiles, on);
+  const usable = lvlupChoices(profiles, on);
   // Which LVLUP schools a family pays at is theirs to know only for a login that sees those schools.
   if (usable.some(profile => !canSeeLocation(actor, profile.locationId))) {
-    throw new CrmError(403, 'ask_lvlup', 'This family has payment methods at an LVLUP school you cannot see. Ask an owner or that school to choose.');
+    throw new CrmError(403, 'ask_lvlup', 'This family has payment methods at an LVLUP school you cannot see. Ask an owner to choose.');
   }
   const now = pickFamilyMethod(profiles, { familyId, account, on, autopay: null, rule: await loadCardRule(pool, [familyId], true) });
   return {
@@ -118,7 +125,7 @@ export async function cardChoices(pool: SqlPool, actor: Actor, scheduleId: unkno
   return { chosenId, methods };
 }
 
-/** A person says which one. A bill that was declined on another account may use it from now on. */
+/** A person says which one: that school, and that very method while the family has no default there. A bill that was declined on another account may use it from now on. */
 export async function chooseCard(pool: SqlPool, actor: Actor, body: Record<string, unknown>, now: Date) {
   const { familyId, locationId, methods } = await choices(pool, actor, body.scheduleId, chicagoToday(now));
   const method = methods.find(row => row.id === String(body.profileId || ''));
