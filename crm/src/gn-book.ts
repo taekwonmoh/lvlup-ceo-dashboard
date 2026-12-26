@@ -12,10 +12,11 @@
  *
  * docs/crm/GN-CAMP-BOOKING.md is the agreement with the pages. The browser names dates, people,
  * and a card token. Prices, spots, the fee, and who is in After School are read here. No answer
- * says who is on a list. The After School price is the one thing that says a child is in After
+ * says who is on a list, and Pay answers for a child who is on a date as for a card that was refused. The After School price is the one thing that says a child is in After
  * School, so it is given only when the name, the birth date, and a parent's phone or email are all
  * the ones on file. The private page works when booking is off, moves nobody, and gives nothing back.
  */
+import { createHash } from 'node:crypto';
 import { cleanEmail, cleanName } from './events-public.ts';
 import { audit, refuseCards, type Answer } from './gn-access.ts';
 import { careOf, missingOf, readCare, readWaiver, waiverOf, type Care } from './gn-answers.ts';
@@ -27,8 +28,8 @@ import {
   bookingOff, bookSettings, CampRefusal, goodToKnow, loadPrices, MAX_AGE, MIN_AGE, onWebsite, owedBack, placeWords, priceOf, programsOn, refundWords, stepWords, whenWords, type BookSettings,
 } from './gn-prices.ts';
 import { findSessions, readSession, type Session } from './gn-sessions.ts';
-import { keepOrHold, payerCanPickUp } from './gn-told.ts';
-import { ageOn, GN_LOCATIONS, isDay, isGnLocation, isKind, KIND_NAMES, KINDS, sameName, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
+import { keepOrHold, whoCounts } from './gn-told.ts';
+import { ageOn, GN_LOCATIONS, isDay, isGnLocation, isKind, KIND_NAMES, KINDS, nameWords, sameName, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { readPhone, readWords, refuseCardNumbers } from './party-book.ts';
@@ -204,12 +205,15 @@ async function quote(ctx: Ctx): Promise<Answer> {
   return { status: 200, body: { ...await quoteCamp(pool, { locationId, children, buyer, today, channel: 'online', may }) } };
 }
 
+const childKey = (child: OrderChild) => createHash('sha256').update(`camp-child:${nameWords(`${child.first} ${child.last}`).join('')}`).digest('hex').slice(0, 32);
 const DECLINES_PER_HOUR = 10;
 /** Someone trying stolen cards shows up as declines. One location stops for a while, not both. */
-async function assertMayPay({ pool, env, body, ip, deps }: Ctx, email: string, locationId: string): Promise<void> {
+async function assertMayPay({ pool, env, body, ip, deps }: Ctx, email: string, locationId: string, children: OrderChild[]): Promise<void> {
   await assertCaptcha(env, String(body.captchaToken || ''), ip, deps.fetch as Parameters<typeof assertCaptcha>[3]);
   await assertRateLimit(pool, env, { ip: email, endpoint: 'camp-pay:email', limit: 8 });
   await assertRateLimit(pool, env, { ip, endpoint: 'camp-pay:ip', limit: 12 });
+  // For each child too, whatever email is typed. The name is not written there.
+  for (const child of children) await assertRateLimit(pool, env, { ip: childKey(child), endpoint: 'camp-pay:child', limit: 6 });
   await assertRateLimit(pool, env, { ip: locationId, endpoint: 'camp-pay:location', limit: 60 });
   const declined = (await pool.query(`select count(*)::int as n from gn_orders where location_id = $1 and channel = 'online' and status = 'declined' and created_at > now() - interval '1 hour'`, [locationId])).rows[0];
   if (Number(declined.n) >= DECLINES_PER_HOUR) throw new CampRefusal(429, 'rate_limited', `Paying online is paused for a little while. ${NOTHING} Call ${PARTY_PHONE}.`);
@@ -234,7 +238,7 @@ async function pay(ctx: Ctx): Promise<Answer> {
     checkAges(children, await findSessions(pool, 's.id = any($1::uuid[])', [children.flatMap(child => child.sessionIds)]));
     const waiver = body.waiver ? readWaiver(settings, body.waiver) : null;
     const opaqueData = readOpaqueData({ opaqueData: body.opaqueData });
-    await assertMayPay(ctx, buyer.email, locationId);
+    await assertMayPay(ctx, buyer.email, locationId, children);
     return chargeCamp(pool, env, deps, { claimKey, locationId, channel: 'online', buyer, children, waiver, today, expectedTotalCents: body.expectedTotalCents, opaqueData, recordedBy: 'Online', may });
   });
 }
@@ -258,7 +262,7 @@ async function familyPage(ctx: Ctx, order: CampOrder): Promise<Answer> {
   const { pool, today, deps } = ctx;
   const places = await orderPlaces(pool, order.id), settings = await bookSettings(pool, order.locationId);
   const kids = (await pool.query(`${ORDER_KIDS} where c.order_id = $1 order by c.n`, [order.id])).rows;
-  const base = await campConfirmation(pool, order, places, deps), may = await payerCanPickUp(pool, order.id);
+  const base = await campConfirmation(pool, order, places, deps), who = await whoCounts(pool, order.id);
   // Any date of the same programs with room, on the website or not: staff look at it and call.
   const moving = [...new Set(places.filter(place => canAsk(place, today)).map(place => place.session.kind))];
   const dates = moving.length ? (await findSessions(pool, `s.location_id = $1 and s.kind = any($2::text[]) and s.status = 'on' and d.first_day::date > $3::date`, [order.locationId, moving, today])).filter(one => one.taken < one.spots) : [];
@@ -271,7 +275,7 @@ async function familyPage(ctx: Ctx, order: CampOrder): Promise<Answer> {
         const mine = places.filter(place => place.orderKidId === kid.id), care = careOf(kid), signed = waiverOf(kid);
         const comes = mine.some(place => place.status === 'on');
         return {
-          id: kid.id, first: kid.first_name, last: kid.last_name, ...pickupWords(may.get(kid.id) !== false), answers: care, missing: comes ? missingOf(care, { needed: !!settings.waiver, signed: !!signed }) : [],
+          id: kid.id, first: kid.first_name, last: kid.last_name, ...pickupWords(who.get(kid.id)?.payer !== false), answers: care, who: { pickup: who.get(kid.id)?.pickup ?? [], mayNot: who.get(kid.id)?.mayNot ?? [] }, missing: comes ? missingOf(care, { needed: !!settings.waiver, signed: !!signed }) : [],
           waiver: signed ? { signedOn: chicagoToday(signed.on), signer: signed.signer } : settings.waiver ? 'needed' : 'at_desk',
           places: mine.map(place => {
             const to = place.asked?.sessionId ? asked.get(place.asked.sessionId) : null;

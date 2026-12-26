@@ -23,6 +23,9 @@ alter table gn_spots drop constraint if exists gn_spots_paid_how_check;
 alter table gn_spots add constraint gn_spots_paid_how_check check (paid_how in ('not_paid', 'gymdesk', 'other'));
 alter table gn_spots drop column if exists order_item_id, drop column if exists refund_due_cents, drop column if exists used_move, drop column if exists moved_from, drop column if exists moved_difference_cents, drop column if exists kept_back_cents;
 
+alter table gn_visits drop column if exists told_checked;
+
+drop table if exists gn_book_stops;
 drop table if exists gn_order_items;
 drop table if exists gn_order_kids;
 drop table if exists gn_orders;

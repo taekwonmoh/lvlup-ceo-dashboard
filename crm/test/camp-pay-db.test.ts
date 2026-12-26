@@ -94,7 +94,7 @@ test('one press that arrives five times at once charges once', async () => {
 
 test('two families want the last spot: one is charged, and the other hears that it is full and nothing was charged', async () => {
   const id = await addWeek({ spots: 1 });
-  const answers = await Promise.all(Array.from({ length: 8 }, (_, i) => pay({ children: [kid([id], { first: 'Riley' })], buyer: { ...buyer, email: `family${i}@example.test`, phone: `608-555-01${40 + i}` }, expectedTotalCents: 30767 })));
+  const answers = await Promise.all(Array.from({ length: 8 }, (_, i) => pay({ children: [kid([id], { first: `Riley${String.fromCharCode(65 + i)}` })], buyer: { ...buyer, email: `family${i}@example.test`, phone: `608-555-01${40 + i}` }, expectedTotalCents: 30767 })));
   assert.deepEqual(answers.map(answer => answer.status).sort(), [200, 409, 409, 409, 409, 409, 409, 409]);
   for (const no of answers.filter(answer => answer.status !== 200)) {
     assert.deepEqual([no.body.error.code, no.body.sessionIds], ['full', [id]]);
@@ -117,7 +117,7 @@ test('three weeks with one full: nothing is booked, nothing is charged, and the 
 
 test('families who want the same weeks in another order never wait for each other', async () => {
   const ids = [await addWeek({ spots: 5 }), await addWeek({ from: 67, spots: 5 }), await addWeek({ from: 74, spots: 5 })];
-  const answers = await Promise.all(Array.from({ length: 8 }, (_, i) => pay({ children: [kid(i % 2 ? ids : [...ids].reverse())], buyer: { ...buyer, email: `f${i}@example.test`, phone: `608-555-01${60 + i}` }, expectedTotalCents: 92301 })));
+  const answers = await Promise.all(Array.from({ length: 8 }, (_, i) => pay({ children: [kid(i % 2 ? ids : [...ids].reverse(), { first: `Kid${String.fromCharCode(65 + i)}` })], buyer: { ...buyer, email: `f${i}@example.test`, phone: `608-555-01${60 + i}` }, expectedTotalCents: 92301 })));
   assert.deepEqual([answers.filter(answer => answer.status === 200).length, answers.filter(answer => answer.body.error?.code === 'full').length], [5, 3]);
   assert.deepEqual([await taken(ids[0]), await taken(ids[1]), await taken(ids[2]), gateway.moneySent().length], [5, 5, 5, 5]);
 });
@@ -319,15 +319,17 @@ test('After School price: only with the child’s name, birth date, and a parent
   assert.ok(!JSON.stringify(paid.body).includes('member'));
 });
 
-test('the same child is not sold the same date twice, and somebody else with that name is', async () => {
+test('the same child is not sold the same date twice, and online it looks like a card that was refused', async () => {
   const [one, two] = [await addWeek(), await addWeek({ from: 67 })];
   assert.equal((await pay({ children: [kid([one])] })).status, 200);
   const twice = await pay({ children: [kid([one, two])], expectedTotalCents: 61534 });
-  assert.deepEqual([...code(twice), twice.body], [409, 'call_us', { error: { code: 'call_us', message: 'We could not book this online. Nothing was charged. Call us at (608) 602-4300.' } }]);
+  assert.deepEqual([...code(twice), Object.keys(twice.body)], [402, 'charge_declined', ['status', 'error']]);
+  assert.match(twice.body.error.message, /^We could not book this online\. Nothing was charged\. .*call us at \(608\) 602-4300\.$/);
   assert.equal(gateway.moneySent().length, 1);
+  await pool.query('delete from gn_book_stops'); // staff opened it again
   assert.equal((await pay({ children: [kid([two])] })).status, 200);
   assert.equal((await pool.query('select 1 from gn_kids')).rowCount, 1, 'the same family and name is the same child');
-  assert.equal((await pay({ children: [kid([one])], buyer: { name: 'Lee Other', email: 'lee@example.test', phone: '608-555-0188' } })).status, 200);
+  assert.equal((await pay({ children: [kid([one], { birthDate: '2016-04-04' })], buyer: { name: 'Lee Other', email: 'lee@example.test', phone: '608-555-0188' } })).status, 200);
   assert.deepEqual([(await pool.query('select 1 from gn_kids')).rowCount, await taken(one)], [2, 2]);
 });
 
@@ -416,7 +418,7 @@ const orderRowFamily = async () => (await pool.query(`select family_code from gn
 test('ten declined cards in an hour stop paying online at that location only', async () => {
   const [w, v] = [await addWeek(), await addWeek({ locationId: 'goninjaV' })];
   gateway.answer = 'decline';
-  for (let i = 0; i < 10; i += 1) assert.equal((await pay({ children: [kid([w])], buyer: { ...buyer, email: `d${i}@example.test` }, expectedTotalCents: 30767 })).status, 402);
+  for (let i = 0; i < 10; i += 1) assert.equal((await pay({ children: [kid([w], { first: `Kid${String.fromCharCode(65 + i)}` })], buyer: { ...buyer, email: `d${i}@example.test` }, expectedTotalCents: 30767 })).status, 402);
   gateway.answer = 'approve';
   const stop = await pay({ children: [kid([w])], buyer: { ...buyer, email: 'last@example.test' }, expectedTotalCents: 30767 });
   assert.deepEqual(code(stop), [429, 'rate_limited']);

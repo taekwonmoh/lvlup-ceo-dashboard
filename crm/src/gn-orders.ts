@@ -30,7 +30,7 @@ import { KID, kidOfStudent, lockLiveKid, type KidRow } from './gn-kids.ts';
 import { CAMP_PAY, familyLink, ITEM_WENT_BACK } from './gn-places.ts';
 import { bookSettings, CampRefusal, goodToKnow, loadPrices, placeWords, priceOf, refundWords, whenWords, type Price, type PriceBook, type Special } from './gn-prices.ts';
 import { findSessions, lockSessions, type Session } from './gn-sessions.ts';
-import { keepOrHold, payerCanPickUp } from './gn-told.ts';
+import { keepOrHold, whoCounts } from './gn-told.ts';
 import { sameName, type GnLocation, type Kind } from './gn-words.ts';
 import { CLAIM_ANSWER, whyDeclined, type CardAnswer, type PartyDeps } from './party-orders.ts';
 import { NOTHING, type PartyEnv } from './party-times.ts';
@@ -202,11 +202,10 @@ function assertPlaces(sessions: Map<string, Session>, children: OrderChild[]): v
   throw new CampRefusal(409, 'full', `${words} Nothing was booked and nothing was charged.`, { sessionIds: short.map(session => session.id) });
 }
 
-/** The website never says which child, or which date: whoever typed the name may be anybody. The desk hears all of it. */
-async function assertNotThere(db: Db, sessions: Map<string, Session>, children: OrderChild[], buyer: Contact | null, channel: 'online' | 'desk'): Promise<void> {
+/** The desk hears which child is on which date already. */
+async function assertNotThere(db: Db, sessions: Map<string, Session>, children: OrderChild[], buyer: Contact | null): Promise<void> {
   const places = await alreadyThere(db, [...sessions.values()], children, buyer);
   if (!places.length) return;
-  if (channel === 'online') throw new CampRefusal(409, 'call_us', `We could not book this online. ${NOTHING} Call us at ${PARTY_PHONE}.`);
   const words = places.map(place => `${children.find(child => child.ref === place.ref)!.first} is already on ${placeWords(sessions.get(place.sessionId)!)}.`).join(' ');
   throw new CampRefusal(409, 'already_on', `${words} ${NOTHING}`, { places });
 }
@@ -214,12 +213,12 @@ async function assertNotThere(db: Db, sessions: Map<string, Session>, children: 
 /**
  * The price of a set of dates. Spots are looked at too, so a family hears about a full week before
  * typing a card. Whether a child is on a date already is only said to the desk. The website looks
- * at that when somebody pays, before the card is charged.
+ * at that when somebody pays, before the card is charged, and then answers as if the bank said no.
  */
 export async function quoteCamp(db: Db, input: { locationId: string; children: OrderChild[]; buyer: Contact | null; today: string; channel: 'online' | 'desk'; may: (session: Session) => boolean }): Promise<CampQuote> {
   const sessions = await readDates(db, input.locationId, input.children, input.may);
   assertPlaces(sessions, input.children);
-  if (input.channel === 'desk') await assertNotThere(db, sessions, input.children, input.buyer, 'desk');
+  if (input.channel === 'desk') await assertNotThere(db, sessions, input.children, input.buyer);
   return (await planCamp(db, { ...input, sessions })).quote;
 }
 
@@ -235,36 +234,77 @@ const totalChanged = (quote: CampQuote) => new CampRefusal(409, 'total_changed',
 
 type Draft = ChargeCamp & { quote: CampQuote; itemIds: string[]; invoiceNumber: string; merchant: string };
 
+// ---------------------------------------------------------------------------
+// What Pay says to a stranger. Whoever knows a child's name, birth date, and a parent's phone number
+// could press Pay with a card that is refused, week by week, and hear from a different answer which
+// week the child is on. So the website has one answer for "this child is on that date" and for "the
+// bank said no": the same words, the same status, the same saved order, and it takes as long.
+// ---------------------------------------------------------------------------
+
+const DECLINED_ONLINE = `We could not book this online. ${NOTHING} Check the card number, the date, the code, and the ZIP code, or use another card. If it does not work, call us at ${PARTY_PHONE}.`;
+/** An answer without a charge never comes faster than this, so nobody can tell that no card was sent. Only tests change it. */
+export const declineFloor = { ms: 3000 };
+const notBefore = async (start: number) => { const wait = start + declineFloor.ms - Date.now(); if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait)); };
+/** The order is saved as declined, and no card is asked for anything. */
+class NotOnline extends Error {}
+
+type Stop = { id: string; first_name: string; last_name: string; birth_date: string | null };
+/** Whether the website books nothing for one of these children now, whatever else was typed. */
+async function stopOf(client: Sql, children: OrderChild[]): Promise<Stop | null> {
+  const rows = (await client.query(`select b.id::text as id, b.first_name, b.last_name, b.birth_date::text as birth_date from gn_book_stops b where b.until > now() order by b.created_at limit 5000`)).rows as Stop[];
+  return rows.find(row => children.some(child => sameName(`${row.first_name} ${row.last_name}`, `${child.first} ${child.last}`) && (!row.birth_date || !child.birthDate || row.birth_date === child.birthDate))) ?? null;
+}
+
+/** Whether this press has to be answered without a charge. The first one closes the child on the website for 24 hours, and the desk hears of it. */
+async function answersNo(client: Sql, draft: Draft, sessions: Map<string, Session>, plan: Plan): Promise<boolean> {
+  const stop = await stopOf(client, draft.children), places = stop ? [] : await alreadyThere(client, [...sessions.values()], draft.children, draft.buyer);
+  if (!stop && !places.length) return false;
+  const orderId = await saveOrder(client, draft, plan, 'declined');
+  if (stop) await client.query(`update gn_book_stops set tries = tries + 1 where id = $1`, [stop.id]);
+  for (const child of draft.children.filter(one => places.some(place => place.ref === one.ref))) {
+    await client.query(
+      `insert into gn_book_stops (location_id, order_id, first_name, last_name, birth_date, session_ids) values ($1, $2, $3, $4, $5, $6::uuid[])`,
+      [draft.locationId, orderId, child.first, child.last, child.birthDate, places.filter(place => place.ref === child.ref).map(place => place.sessionId)]);
+  }
+  return true;
+}
+
 /** The claim is saved together with every place, so a card is only charged for places that are kept. */
 function placeClaimStore(pool: SqlPool, draft: Draft): ClaimStore {
   return {
     ...sqlClaimStore(pool),
-    insertPending: row => withTx(pool, async client => {
-      const ids = idsOf(draft.children);
-      const sessions = await lockSessions(client, ids);
-      if ((await client.query(`select 1 from gn_orders where claim_key = $1`, [draft.claimKey])).rowCount) return 'exists';
-      checkDates(sessions, ids, draft.locationId, draft.may);
-      if (isPerson(draft.buyer.email) && (await client.query(
-        `select 1 from gn_orders where location_id = $1 and lower(buyer_email) = lower($2) and status = 'checking' limit 1`, [draft.locationId, draft.buyer.email])).rowCount) {
-        throw new CampRefusal(409, 'payment_being_checked', 'An earlier payment of yours is still being checked. Do not pay again. Call us and we will tell you if it went through.');
-      }
-      await assertNotThere(client, sessions, draft.children, draft.buyer, draft.channel);
-      assertPlaces(sessions, draft.children);
-      // Somebody may have changed a price between the quote and now.
-      const plan = await planCamp(client, { ...draft, sessions });
-      if (plan.quote.totalCents !== draft.quote.totalCents) throw totalChanged(plan.quote);
-      await saveOrder(client, draft, plan);
-      return sqlClaimStore(client).insertPending(row);
-    }),
+    insertPending: async row => {
+      const saved = await withTx(pool, async client => {
+        const ids = idsOf(draft.children);
+        const sessions = await lockSessions(client, ids);
+        if ((await client.query(`select 1 from gn_orders where claim_key = $1`, [draft.claimKey])).rowCount) return 'exists';
+        checkDates(sessions, ids, draft.locationId, draft.may);
+        if (isPerson(draft.buyer.email) && (await client.query(
+          `select 1 from gn_orders where location_id = $1 and lower(buyer_email) = lower($2) and status = 'checking' limit 1`, [draft.locationId, draft.buyer.email])).rowCount) {
+          throw new CampRefusal(409, 'payment_being_checked', 'An earlier payment of yours is still being checked. Do not pay again. Call us and we will tell you if it went through.');
+        }
+        if (draft.channel === 'desk') await assertNotThere(client, sessions, draft.children, draft.buyer);
+        assertPlaces(sessions, draft.children);
+        // Somebody may have changed a price between the quote and now.
+        const plan = await planCamp(client, { ...draft, sessions });
+        if (plan.quote.totalCents !== draft.quote.totalCents) throw totalChanged(plan.quote);
+        // Last of all, so every other answer is the same for a child who is on a date and one who is not.
+        if (draft.channel === 'online' && await answersNo(client, draft, sessions, plan)) return null;
+        await saveOrder(client, draft, plan, 'checking');
+        return sqlClaimStore(client).insertPending(row);
+      });
+      if (saved === null) throw new NotOnline();
+      return saved;
+    },
   };
 }
 
-async function saveOrder(client: Sql, draft: Draft, plan: Plan): Promise<void> {
+async function saveOrder(client: Sql, draft: Draft, plan: Plan, status: 'checking' | 'declined'): Promise<string> {
   const { buyer, waiver } = draft;
   const orderId = (await client.query(
-    `insert into gn_orders (claim_key, location_id, merchant_location_id, channel, buyer_name, buyer_email, buyer_phone, quote, total_cents, invoice_number, recorded_by)
-     values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11) returning id`,
-    [draft.claimKey, draft.locationId, draft.merchant, draft.channel, buyer.name, buyer.email, buyer.phone, JSON.stringify(plan.quote), plan.quote.totalCents, draft.invoiceNumber, draft.recordedBy])).rows[0].id;
+    `insert into gn_orders (claim_key, location_id, merchant_location_id, channel, buyer_name, buyer_email, buyer_phone, quote, total_cents, invoice_number, recorded_by, status)
+     values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12) returning id`,
+    [draft.claimKey, draft.locationId, draft.merchant, draft.channel, buyer.name, buyer.email, buyer.phone, JSON.stringify(plan.quote), plan.quote.totalCents, draft.invoiceNumber, draft.recordedBy, status])).rows[0].id;
   const kids = new Map<string, string>();
   for (const [n, child] of draft.children.entries()) {
     const care = child.care;
@@ -280,6 +320,7 @@ async function saveOrder(client: Sql, draft: Draft, plan: Plan): Promise<void> {
       `insert into gn_order_items (id, order_id, order_kid_id, n, session_id, list_cents, cents, fee_cents, price_kind, percent_off, price_reason) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [draft.itemIds[n], orderId, kids.get(child.ref), n + 1, session.id, price.listCents, price.cents, plan.quote.lines[n].feeCents, price.kind, price.percentOff, price.reason]);
   }
+  return String(orderId);
 }
 
 /** The same press can arrive twice at once. The second one finds its own places taken, so any refusal is checked against the order first. */
@@ -294,7 +335,11 @@ export async function samePress(pool: SqlPool, claimKey: string, answer: (order:
 }
 
 export async function chargeCamp(pool: SqlPool, env: PartyEnv, deps: PartyDeps, input: ChargeCamp): Promise<Answer> {
-  const { claimKey, locationId, buyer, today } = input;
+  const { claimKey, locationId, buyer, today } = input, start = Date.now();
+  const declined = async (why?: string) => {
+    if (input.channel === 'online') await notBefore(start);
+    return campAnswer(pool, (await loadCampOrder(pool, 'claim_key', claimKey))!, deps, why);
+  };
   const sessions = await readDates(pool, locationId, input.children, input.may);
   const plan = await planCamp(pool, { ...input, sessions });
   const { quote } = plan;
@@ -319,6 +364,7 @@ export async function chargeCamp(pool: SqlPool, env: PartyEnv, deps: PartyDeps, 
       fee: await loadMerchantFee(pool, merchant), runOn: today, detail: payment,
     }, { store: placeClaimStore(pool, { ...input, quote, itemIds, invoiceNumber, merchant }), fetch: deps.fetch });
   } catch (err) {
+    if (err instanceof NotOnline) return declined();
     // A database problem after the card was sent. The order says it is being checked.
     const saved = await loadCampOrder(pool, 'claim_key', claimKey).catch(() => null);
     if (saved) return campAnswer(pool, saved, deps);
@@ -340,8 +386,8 @@ export async function chargeCamp(pool: SqlPool, env: PartyEnv, deps: PartyDeps, 
   }
   const unknown = result.charged || result.unconfirmed === true || result.inFlight || result.staffReason === 'unconfirmed';
   if (unknown) return now().catch(async () => campAnswer(pool, (await loadCampOrder(pool, 'claim_key', claimKey))!, deps));
-  const saved = await withTx(pool, client => settleCampOrder(client, claimKey, { charged: false }));
-  return campAnswer(pool, saved!, deps, whyDeclined(result));
+  await withTx(pool, client => settleCampOrder(client, claimKey, { charged: false }));
+  return declined(whyDeclined(result));
 }
 
 // ---------------------------------------------------------------------------
@@ -529,10 +575,10 @@ export async function campConfirmation(db: Db, order: CampOrder, places: Place[]
   const children = [...new Set(places.map(one => one.orderKidId))].map(id => places.filter(one => one.orderKidId === id));
   const call = places.filter(one => one.status === 'call');
   const live = places.some(one => one.status === 'on');
-  const kinds = [...new Set(places.map(one => one.session.kind))], may = await payerCanPickUp(db, order.id);
+  const kinds = [...new Set(places.map(one => one.session.kind))], who = await whoCounts(db, order.id);
   return {
     invoiceNumber: order.invoiceNumber, paidOn: order.createdOn, locationId: order.locationId, school: place.school, placeName: place.placeName, address: place.address, mapUrl: place.mapUrl, buyerName: order.buyer.name,
-    children: children.map(mine => ({ first: mine[0].first, ...pickupWords(may.get(mine[0].orderKidId) !== false), places: mine.map(placeView) })),
+    children: children.map(mine => ({ first: mine[0].first, ...pickupWords(who.get(mine[0].orderKidId)?.payer !== false), pickup: who.get(mine[0].orderKidId)?.pickup ?? [], mayNot: who.get(mine[0].orderKidId)?.mayNot ?? [], places: mine.map(placeView) })),
     lines: [
       ...order.quote.lines.map(line => ({ label: `${line.name}, ${line.when}, ${line.child}`, amountCents: line.cents })),
       ...(order.quote.cardFeeCents ? [{ label: 'Card fee', amountCents: order.quote.cardFeeCents }] : []),
@@ -548,11 +594,11 @@ export async function campConfirmation(db: Db, order: CampOrder, places: Place[]
 
 const CHECKING = 'Your payment is being checked. Do not pay again. Your spots are kept while we find out if it went through.';
 
-/** The same on the first answer, a second press, or a reload. */
+/** The same on the first answer, a second press, or a reload. Only the desk hears why the bank said no. */
 export async function campAnswer(db: Db, order: CampOrder, deps: PartyDeps, declined?: string): Promise<Answer> {
   if (order.status === 'paid') return { status: 200, body: { status: 'paid', confirmation: await campConfirmation(db, order, await orderPlaces(db, order.id), deps) } };
   if (order.status === 'checking') return { status: 202, body: { status: 'checking', message: CHECKING, invoiceNumber: order.invoiceNumber, school: partyPlace(order.locationId).school } };
-  return { status: 402, body: { status: 'declined', error: { code: 'charge_declined', message: declined || `${order.methodLabel || 'Your card'} was not charged. Nothing was booked. Try another card, or call us at ${PARTY_PHONE}.` } } };
+  return { status: 402, body: { status: 'declined', error: { code: 'charge_declined', message: order.channel === 'online' ? DECLINED_ONLINE : declined || `${order.methodLabel || 'Your card'} was not charged. Nothing was booked. Try another card, or call us at ${PARTY_PHONE}.` } } };
 }
 
 /** Whether a key that is known already is this very press: the same family, children, and dates. */

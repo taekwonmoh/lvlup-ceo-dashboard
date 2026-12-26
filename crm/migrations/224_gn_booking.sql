@@ -138,6 +138,7 @@ create table if not exists gn_order_kids (
   told_answer text check (told_answer in ('used', 'not_used')),
   told_at timestamptz,
   told_by text,
+  told_checked jsonb check (jsonb_typeof(told_checked) = 'object'),
   applied jsonb check (jsonb_typeof(applied) = 'object'),
   unique (order_id, n),
   constraint gn_order_kids_allergy_answer_chk check (allergies is null or no_allergies_on is null),
@@ -147,6 +148,8 @@ create table if not exists gn_order_kids (
 comment on table gn_order_kids is 'A child of one payment, as the family typed it, with the answers they gave. kid_id is the child on the lists. It can be a row that was joined to another one.';
 comment on column gn_order_kids.held is 'Typed on the website about a child we already had, or who has the same name as one. Anybody can type that, so who can pick up, who may not, and the emergency contact wait here until staff asked a parent on file.';
 comment on column gn_order_kids.applied is 'What of a held answer is on the child now. told_answer is what staff pressed, and is empty again when the family changes something.';
+
+comment on column gn_order_kids.told_checked is 'Who somebody typed online may NOT pick up, what staff checked about it, and with whom.';
 
 -- One child on one date, and what it cost. Its line in the payments has this id as ref_id.
 create table if not exists gn_order_items (
@@ -176,6 +179,33 @@ create index if not exists gn_order_items_place_idx on gn_order_items (order_id)
 
 comment on table gn_order_items is 'One child on one date in a payment. session_id is what was bought, and stays when the child moves. Where the child is now is in gn_spots.';
 comment on column gn_order_items.needs_place is 'The money came and there was no spot. Staff give the child another date, or give the money back.';
+
+-- Somebody tried to pay online for a child who is on that date already. It can be the family, and it
+-- can be a stranger who asks week by week. So the page gets the same answer as for a card the bank
+-- refused, no card is charged, and every date of this child answers the same until `until`.
+create table if not exists gn_book_stops (
+  id uuid primary key default gen_random_uuid(),
+  location_id text not null references locations (id) check (location_id in ('goninjaW', 'goninjaV')),
+  order_id uuid not null references gn_orders (id),
+  first_name text not null,
+  last_name text not null,
+  birth_date date,
+  session_ids uuid[] not null,
+  tries integer not null default 1 check (tries > 0),
+  created_at timestamptz not null default now(),
+  until timestamptz not null default now() + interval '24 hours',
+  seen_at timestamptz,
+  seen_by text,
+  constraint gn_book_stops_seen_chk check ((seen_at is null) = (seen_by is null))
+);
+
+create index if not exists gn_book_stops_until_idx on gn_book_stops (until);
+
+comment on table gn_book_stops is 'A child who is booked already, and somebody tried to pay online again. Staff look at it under Needs a look. Until it ends, or staff open it, the website books no date for this child.';
+
+-- What staff checked before somebody left with a child, when a name was typed online as "may NOT pick up".
+alter table gn_visits add column if not exists told_checked jsonb check (jsonb_typeof(told_checked) = 'object');
+comment on column gn_visits.told_checked is 'Somebody typed online that this person may NOT pick up: the names, what staff checked, and with whom.';
 
 -- ---------------------------------------------------------------------------
 -- A place paid by card.
@@ -341,10 +371,11 @@ alter table gn_price_steps enable row level security;
 alter table gn_orders enable row level security;
 alter table gn_order_kids enable row level security;
 alter table gn_order_items enable row level security;
+alter table gn_book_stops enable row level security;
 
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
-    execute 'revoke all on gn_prices, gn_price_steps, gn_orders, gn_order_kids, gn_order_items from anon, authenticated';
+    execute 'revoke all on gn_prices, gn_price_steps, gn_orders, gn_order_kids, gn_order_items, gn_book_stops from anon, authenticated';
     execute 'revoke all on function gn_join_kids(uuid, uuid, text), gn_item_left(uuid) from anon, authenticated';
   end if;
 end $$;

@@ -1,6 +1,7 @@
 /** The pretend desk from money-desk.ts with Go Ninja camps on, prices set, and invented families. No network. */
 import { runDailyJobs } from '../src/daily-jobs.ts';
 import { reconcileWebhookEvent } from '../src/authnet-webhook.ts';
+import { declineFloor } from '../src/gn-orders.ts';
 import { plusDays } from '../src/gn-words.ts';
 import { withTx } from '../src/query.ts';
 import { clearMoney, closeDesk, ENV, gateway, openDesk, pool, TODAY } from './money-desk.ts';
@@ -21,6 +22,7 @@ export const EARLY = `insert into gn_price_steps (location_id, kind, until_day, 
   ('goninjaW', 'summer_week', '2026-12-31', 10), ('goninjaW', 'summer_week', '2027-02-28', 5), ('goninjaV', 'summer_week', '2026-12-31', 10), ('goninjaV', 'summer_week', '2027-02-28', 5)`;
 
 export async function openCamps(db: string): Promise<void> {
+  declineFloor.ms = 0;
   await openDesk(db);
   await pool.query(`update merchant_accounts set client_key = 'public-client-key', api_login_id = 'login-' || replace(location_id, '_', '-')`);
 }
@@ -31,7 +33,7 @@ export async function clearCamps(): Promise<void> {
   await pool.query(`update gn_visits set copied_from = null`);
   await pool.query(`update gn_spots set moved_from = null`);
   await pool.query(`update gn_kids set joined_to = null`);
-  for (const table of ['gn_visits', 'gn_spots', 'gn_order_items', 'gn_order_kids', 'gn_orders', 'gn_kids', 'gn_session_days', 'gn_sessions', 'gn_prices', 'gn_price_steps', 'public_rate_events', 'job_runs']) await pool.query(`delete from ${table}`);
+  for (const table of ['gn_visits', 'gn_spots', 'gn_book_stops', 'gn_order_items', 'gn_order_kids', 'gn_orders', 'gn_kids', 'gn_session_days', 'gn_sessions', 'gn_prices', 'gn_price_steps', 'public_rate_events', 'job_runs']) await pool.query(`delete from ${table}`);
   await pool.query(`delete from membership_members where member_id in (select id from members where location_id like 'goninja%')`);
   await pool.query(`delete from memberships where location_id like 'goninja%'`);
   await pool.query(`delete from members where location_id like 'goninja%'`);

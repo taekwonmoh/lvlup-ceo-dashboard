@@ -23,7 +23,7 @@ import {
   audit, GnRefusal, isDesk, needDesk, needManager, notFound, notOn, readPhone, readText, refuse, refuseCards, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { AFTER_SCHOOL_AT, ageOn, closeTo, isDay, maybeOneName, nameWords, isFullName, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
-import { loadTold, releaseHeld, type Told } from './gn-told.ts';
+import { loadTold, releaseHeld, waitingNames, type Told } from './gn-told.ts';
 import { loadMoneyTaken } from './money-back.ts';
 import { joinName } from './names.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
@@ -36,9 +36,9 @@ export type MayNot = { name: string; note: string };
  * Another line that may be the same child: the same name, a middle name on one of them, or a new
  * name under the old GymDesk number (`renamed`). `canJoin`: this login may put the two together.
  */
-export type Twin = { canJoin: boolean; renamed: boolean; kidId: string | null; memberId: string | null; first: string; last: string; age: number | null; parentName: string; /** A parent is on file at a location this login does not have, so the name is not told. */ parentElsewhere: boolean; allergies: string[]; noAllergiesOn: string | null; mayNot: MayNot[] };
+export type Twin = { canJoin: boolean; renamed: boolean; kidId: string | null; memberId: string | null; first: string; last: string; age: number | null; parentName: string; /** A parent is on file at a location this login does not have, so the name is not told. */ parentElsewhere: boolean; allergies: string[]; noAllergiesOn: string | null; mayNot: MayNot[]; /** Typed online about this other line, and not answered. */ toldMayNot: Array<MayNot & { buyerName: string }> };
 /** `barred`: this name is on the "may not pick up" list, so no page says this person can pick up. */
-type Barred = { barred?: true };
+type Barred = { barred?: true; /** Somebody typed online that this person may NOT pick up. Nobody is asked by calling this person. */ toldNot?: true };
 export type KidView = {
   kidId: string | null; memberId: string | null; version: string | null; first: string; last: string; age: number | null; birthDate: string | null;
   allergies: Array<{ text: string; from: From }>; noAllergiesOn: string | null;
@@ -115,8 +115,11 @@ export async function loadKids(db: Db, actor: Actor, today: string, want: { kidI
   const all = [...new Set([...byKid.values(), ...byMember.values()])];
   if (want.twins) { await findTwins(db, actor, today, all); await loadTold(db, all, today); }
   for (const kid of all) {
-    const listed = [...kid.mayNot, ...kid.twins.flatMap(twin => twin.mayNot)];
-    for (const person of [...kid.parents, ...kid.pickup, ...kid.emergency]) if (listed.some(one => closeTo(person.name, one.name) === 'same')) person.barred = true;
+    const listed = [...kid.mayNot, ...kid.twins.flatMap(twin => twin.mayNot)], waits = waitingNames(kid);
+    for (const person of [...kid.parents, ...kid.pickup, ...kid.emergency]) {
+      if (listed.some(one => closeTo(person.name, one.name) === 'same')) person.barred = true;
+      if (waits.some(one => closeTo(person.name, one.name) === 'same')) person.toldNot = true;
+    }
   }
   return { byKid, byMember };
 }
@@ -160,7 +163,7 @@ async function findTwins(db: Db, actor: Actor, today: string, kids: KidView[]): 
       const other = (row.kid_id ? byKid.get(row.kid_id) : byMember.get(row.member_id!))!, seen = row.places.some(place => canSeeLocation(actor, place)), students = !!(row.member_id && kid.memberId);
       const twin: Twin = {
         canJoin: seen && !students, renamed: renamed(row), kidId: other.kidId, memberId: other.memberId, first: other.first, last: other.last, age: other.age, parentName: seen ? other.parents[0]?.name || '' : '', parentElsewhere: !seen && other.parents.length > 0,
-        allergies: other.allergies.map(item => item.text), noAllergiesOn: seen ? other.noAllergiesOn : null, mayNot: other.mayNot,
+        allergies: other.allergies.map(item => item.text), noAllergiesOn: seen ? other.noAllergiesOn : null, mayNot: other.mayNot, toldMayNot: [],
       };
       // Two students are two pages and never one line, so they matter only when the other page has a warning.
       if (students && !twin.allergies.length && !twin.mayNot.length) continue;

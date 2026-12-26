@@ -11,6 +11,7 @@
  *   POST /v1/goninja/orders/:id/place       a spot for a child who was paid for and has none
  *   POST /v1/goninja/moves/:itemId/done     a family's question about moving is answered
  *   POST /v1/goninja/spots/:id/keep         the money went back, and the child still comes
+ *   POST /v1/goninja/book-stops/:id         somebody tried to book a child online who is on the date already
  *
  * Only an owner turns booking on or saves a waiver. A manager sets prices and opens dates. Nothing
  * here gives money back: it says what is owed, and staff press the ordinary refund.
@@ -139,7 +140,38 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
       invoiceNumber: row.invoice_number, paidCents: Number(row.cents) + Number(row.fee_cents), wentBackCents: Number(row.went_back), words: `${WENT_BACK[row.how] ?? 'The money went back.'} Is this child still coming?`,
     })),
     told: await toldRows(ctx, locationId),
+    bookStops: await bookStops(ctx, locationId),
   };
+}
+
+/** Somebody paid online, or tried to, for a child who is on that date already. The page of that person says only that it did not work. */
+async function bookStops({ pool }: Ctx, locationId: GnLocation): Promise<Record<string, unknown>[]> {
+  const rows = (await pool.query(
+    `select b.id::text as id, b.first_name, b.last_name, b.session_ids::text[] as session_ids, b.tries, b.created_at, b.until, b.until > now() as closed, o.buyer_name, o.buyer_phone, o.buyer_email
+       from gn_book_stops b join gn_orders o on o.id = b.order_id where b.location_id = $1 and b.seen_at is null and b.created_at > now() - interval '30 days' order by b.created_at limit 200`, [locationId])).rows;
+  const sessions = rows.length ? new Map((await findSessions(pool, 's.id = any($1::uuid[])', [[...new Set(rows.flatMap(row => row.session_ids))]])).map(session => [session.id, session])) : new Map<string, Session>();
+  return rows.map(row => ({
+    id: row.id, child: `${row.first_name} ${row.last_name}`.trim(), buyerName: row.buyer_name, buyerPhone: row.buyer_phone, buyerEmail: row.buyer_email, tries: Number(row.tries), at: new Date(row.created_at).toISOString(),
+    until: new Date(row.until).toISOString(), closed: row.closed === true, asked: row.session_ids.map((id: string) => placeWords(sessions.get(id)!)),
+    words: `${row.first_name} is on ${row.session_ids.length > 1 ? 'these dates' : 'this date'} already. Nothing was charged, and the website only said that it did not work. ${row.closed ? 'It books nothing for this child until it opens again.' : 'The website books for this child again.'}`,
+  }));
+}
+
+/** Staff looked at it. `open`: it was the family, and the website books for this child again. */
+export async function answerBookStop(ctx: Ctx, id: string): Promise<Answer> {
+  const { pool, actor, body } = ctx;
+  const stop = isUuid(id) ? (await pool.query(`select location_id from gn_book_stops where id = $1`, [id])).rows[0] : null;
+  if (!stop) throw notFound();
+  needCamps(ctx, stop.location_id);
+  needDesk(actor, 'answer this');
+  if (typeof body.open !== 'boolean') throw refuse(400, 'bad_answer', 'Choose an answer. Nothing was saved.');
+  await withTx(pool, async client => {
+    const done = await client.query(
+      `update gn_book_stops set seen_at = clock_timestamp(), seen_by = $2, until = case when $3 then least(until, now()) else until end where id = $1 and seen_at is null`, [id, actor.email, body.open]);
+    if (!done.rowCount) return;
+    await audit(client, { by: actor.email, action: 'gn_book_stop_answered', entity: 'gn_book_stop', id, locationId: stop.location_id, text: body.open ? 'Opened booking on the website for this child again.' : 'Looked at who tried to book this child. The website stays closed for the child until the 24 hours are over.' });
+  });
+  return { status: 200, body: { attention: await attention(ctx, stop.location_id) } };
 }
 const WENT_BACK: Record<string, string> = { refund: 'The money went back.', void: 'The payment was canceled, so no money was taken.', return: 'The bank took the money back.', chargeback: 'The cardholder disputed the payment, and the bank took the money back.' };
 
