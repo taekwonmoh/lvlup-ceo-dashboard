@@ -509,3 +509,49 @@ test('two children and a payment nobody can place: neither next bill is promised
   const said = await days(ada, '2027-01-28', '2027-03-01');
   assert.deepEqual([w.charges, promisedBy(said, '2027-03-01')], [[], []]);
 });
+
+test('a declined payment is not promised on a day when a hold has started by then', async () => {
+  // Declined Jan 12 and tried again Jan 15, which is the first day of the hold.
+  const kid = await w.kid({ name: 'Ada', dueOn: '2027-01-12' });
+  w.answers.set(kid.profile, ['decline']);
+  await w.at('2027-01-12').run();
+  await hold(kid, '2027-01-15', '2027-02-14');
+  w.at('2027-01-13');
+  const upcoming = await page(kid);
+  assert.deepEqual(upcoming.lines.filter(line => line.kind === 'charge' && line.day! < '2027-02-14'), []);
+  assert.ok(upcoming.problems.every(problem => problem.retryOn !== '2027-01-15'), 'nor in the notice');
+  const said = await days(kid, '2027-01-13', '2027-02-14');
+  assert.deepEqual([promisedBy(said, '2027-02-13'), w.charges.length], [[], 1], 'and nothing was taken but the first try');
+});
+
+test('a declined payment is still promised when the hold starts the day after it', async () => {
+  const kid = await w.kid({ name: 'Ada', dueOn: '2027-01-12' });
+  w.answers.set(kid.profile, ['decline']);
+  await w.at('2027-01-12').run();
+  await hold(kid, '2027-01-16', '2027-02-14');
+  w.at('2027-01-13');
+  assert.deepEqual(short((await page(kid)).lines)[0], ['charge', '2027-01-15', 'Ada', 10000]);
+  await w.through('2027-01-13', '2027-01-15');
+  assert.deepEqual(w.charges.map(charge => [charge.at, charge.cents]), [['2027-01-12', 10000], ['2027-01-15', 10000]]);
+});
+
+test('a family credit at a school the family leaves is used at the other school from that day, and the page says so', async () => {
+  const ada = await w.kid({ name: 'Ada', dueOn: '2027-01-14', cents: 5000 });
+  const ben = await w.kid({ name: 'Ben', family: ada.family, location: 'eastmad', dueOn: '2027-01-20', card: false });
+  await w.pool.query(`insert into tuition_credits (family_id, location_id, amount_cents, remaining_cents, reason, note) values ($1, 'eastmad', 20000, 20000, 'manual_staff', 'Helped at camp')`, [ada.family]);
+  await w.pool.query(`update memberships set status = 'pending_cancel' where id = $1`, [ben.membership]);
+  await w.pool.query(`insert into scheduled_cancellations (membership_id, location_id, received_on, earliest_completion_on, effective_on, created_by) values ($1, 'eastmad', '2026-12-26', '2027-01-25', '2027-01-25', 'lead@example.test')`, [ben.membership]);
+  await w.pool.query('update recurring_billing_config set finish_memberships = true');
+  await w.at('2027-01-14').run();
+  await w.at('2027-01-20').run();
+  w.at('2027-01-22');
+  const { lines } = await page(ada, ENV, ['waunakee', 'eastmad']);
+  assert.deepEqual(short(lines.filter(line => line.who === 'Ada')), [['covered', '2027-02-14', 'Ada', 0]]);
+  for (let day = '2027-01-22'; day <= '2027-02-14'; day = addDays(day, 1)) {
+    w.at(day);
+    await runDueCancellations(w.pool as any, { asOf: day, actorEmail: 'system' } as any);
+    await w.run();
+  }
+  assert.deepEqual(w.charges.filter(charge => charge.at > '2027-01-20'), [], 'and the run took nothing');
+  await w.pool.query('update recurring_billing_config set finish_memberships = false');
+});

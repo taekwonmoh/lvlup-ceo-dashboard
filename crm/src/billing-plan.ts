@@ -1159,9 +1159,10 @@ export async function planBillingRun(db: Queryable, input: {
     // Owed to the school it was billed at, even if the student has moved since.
     const row = item.locationId === current.locationId ? current
       : { ...current, locationId: item.locationId, merchantId: merchantAccountId(item.locationId, null) };
-    // Looking ahead to a day inside a hold does not put an older bill on hold today. For a promise, a hold that is over by then stops nothing.
+    // Looking ahead to a day inside a hold does not put an older bill on hold today. A promise is about the day itself: a hold that is over by then stops nothing, and one that has started by then does.
     const now = input.since || on;
-    const running = holds.get(row.membershipId || '')?.filter(hold => hold.startOn <= now && (!hold.endOn || hold.endOn >= (input.promise ? [now, on].sort()[1] : now)));
+    const at = input.promise ? [now, on].sort()[1] : now;
+    const running = holds.get(row.membershipId || '')?.filter(hold => hold.startOn <= at && (!hold.endOn || hold.endOn >= at));
     // One only the desk takes is never tried by itself, so a hold after its day does not stop the desk either. One over its day does until it ends.
     const stop = deskTakes(schools, row, item.dueOn) ? notBillable(row, item.dueOn, on, running)
       : notBillable(row, item.dueOn, on, holds.get(row.membershipId || '')) || (running?.length ? { reason: 'on_hold' as const } : null);
@@ -1259,7 +1260,7 @@ export async function planBillingRun(db: Queryable, input: {
   const lots = await loadLots(db, { on: input.since || on, families, members: [...new Set(rows.flatMap(row => row.memberIds))], schedules: rows.map(row => row.id) });
   if (input.tryCredit) lots.push({ ...input.tryCredit });
   for (const use of [...(input.paidBefore?.values() || [])].flat()) for (const lot of lots) if (lot.id === use.creditId) lot.left = Math.max(0, lot.left - use.cents);
-  if (input.changes) await planCreditSchools(db, lots, new Map([...input.changes].map(([id, change]) => [id, { on: change.on, locationId: change.stops ? null : change.locationId }])), config.finishMemberships);
+  if (input.changes || input.promise) await planCreditSchools(db, lots, new Map([...(input.changes || [])].map(([id, change]) => [id, { on: change.on, locationId: change.stops ? null : change.locationId }])), config.finishMemberships);
   const creditsSeen = lots.map(lot => lot.id);
   // The desk takes the whole price, so no bill only the desk takes gets a credit, new or opened again. GymDesk takes the ones before the start.
   const creditable = drafts.filter(draft => draft.open && !draft.line.deskOnly && !(draft.line.kind === 'due' && beforeStart(schools, draft)));
