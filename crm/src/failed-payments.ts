@@ -24,7 +24,7 @@ import { CrmError } from './errors.ts';
 import { unpaidGymdeskFailures } from './gymdesk-unpaid.ts';
 import { importedCentsSql, importedCoversSql } from './payments-ledger.ts';
 import { rethrowDb, type SqlPool } from './query.ts';
-import { assertSwitch } from './staff-access.ts';
+import { assertMayCloseDeclined, assertSwitch, mayCloseDeclined } from './staff-access.ts';
 
 export type FailedPayment = {
   id: string;
@@ -311,8 +311,9 @@ export async function handleFailedPayments(input: {
       const list = await listFailedPayments(pool, env, ids, now);
       const parents = await payingParents(pool, list.cards.flatMap(card => card.familyId || []));
       for (const card of list.cards) card.contact = (card.familyId && parents.get(card.familyId)) || null;
-      return { status: 200, body: { ...list, gymdesk: await unpaidGymdeskFailures(pool, ids, chicagoToday(now)) } };
+      return { status: 200, body: { ...list, mayClose: mayCloseDeclined(actor), gymdesk: await unpaidGymdeskFailures(pool, ids, chicagoToday(now)) } };
     }
+    if (parts[4] === 'resolve') assertMayCloseDeclined(actor);
     const id = parts[3];
     if (!/^[0-9a-f-]{36}$/i.test(id)) throw new CrmError(400, 'bad_id', 'Unknown failed payment.');
     const table = parts[4] === 'retry' ? 'recurring_billing_items' : 'billing_dunning';
@@ -321,9 +322,12 @@ export async function handleFailedPayments(input: {
     if (parts[4] === 'retry') {
       return { status: 200, body: await tryNextRun(pool, env, { itemId: id, locationId: String(row.location_id), actorEmail: actor.email, now }) };
     }
+    // Closed and written down in one step, so there is always a name with it.
     const closed = await pool.query(
-      `update billing_dunning set status = 'resolved', resolved_at = $2::date, next_retry_on = null, updated_at = now() where id = $1 and status = 'open' returning id`,
-      [id, chicagoToday(now)],
+      `with done as (update billing_dunning set status = 'resolved', resolved_at = $2::date, next_retry_on = null, updated_at = now() where id = $1 and status = 'open' returning id, location_id)
+       insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+       select $3, 'declined_payment_closed', 'billing_dunning', id, location_id, '{}'::jsonb from done returning id`,
+      [id, chicagoToday(now), actor.email],
     );
     if (!closed.rowCount) throw new CrmError(409, 'already_closed', 'This one is already closed.');
     return { status: 200, body: { resolved: true, charged: false } };

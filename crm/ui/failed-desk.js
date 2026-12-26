@@ -103,8 +103,8 @@
     var acts = (bill.canRetry ? btn('fp-retry', 'Try again with the next run', ctx.esc(bill.id), ' primary') : bill.rescue && bill.rescue.canRetry ? btn('fp-rescue-retry', 'Try again with the next run', id, ' primary') : '') +
       (bill.rescueId && links.save && links.send ? btn('fp-send', 'Send card link', id) : '') + (bill.rescueId && links.save ? btn('fp-link', 'Copy card link', id) : '') +
       (bill.rescueId ? btn('fp-note', 'Add a note', id) : '');
-    var done = bill.rescueId ? btn('fp-paid', 'Mark paid', id) + btn('fp-resolve', 'Stop following up', id) : '';
-    if (bill.kind === 'old') done += btn('fp-close', 'Mark resolved', ctx.esc(bill.id));
+    var done = !links.close ? '' : bill.rescueId ? btn('fp-paid', 'Mark paid', id) + btn('fp-resolve', 'Stop following up', id) : '';
+    if (links.close && bill.kind === 'old') done += btn('fp-close', 'Mark resolved', ctx.esc(bill.id));
     if (!acts && !done && !extra) return '';
     return '<div class="profile-actions">' + acts + (extra || '') + (done ? '<button type="button" class="big" data-act="fp-more" data-id="' + ctx.esc(bill.id) + '" aria-expanded="' + open + '">' + (open ? 'Less' : 'More') + '</button>' : '') + '</div>' +
       (open && done ? '<div class="profile-actions fp-done">' + done + '</div>' : '') + questionHtml(ctx, bill.rescueId || bill.id) + (bill.kind === 'old' && bill.rescueId ? questionHtml(ctx, bill.id) : '');
@@ -169,7 +169,8 @@
     var scope = scopeOf(ctx);
     var body = list.body;
     var cases = extra.state === 'ready' ? extra.body.cases : [];
-    var links = { save: extra.state === 'ready' && extra.body.canSaveCard, send: extra.state === 'ready' && extra.body.canSend };
+    // An older server does not say who may close one. It checks by itself.
+    var links = { close: body.mayClose !== false, save: extra.state === 'ready' && extra.body.canSaveCard, send: extra.state === 'ready' && extra.body.canSend };
     var here = function (row) { return scope === 'all' || row.locationId === scope; };
     var byId = {};
     body.payments.forEach(function (row) { byId[row.id] = row; });

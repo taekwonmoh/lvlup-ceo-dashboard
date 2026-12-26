@@ -269,6 +269,13 @@ test('Payments to fix: a server that does not say what is owed gets no words abo
   assert.match((await fixDesk('#failed-payments')).text(), /Casey Other .*not counted in past due/);
 });
 
+test('Payments to fix: the front desk follows up, and has no button to close a payment', async () => {
+  const page = await open('#failed-payments', (path, _body, method) => (path === '/v1/billing/failed-payments' && method === 'GET' ? ok({ ...FIX, mayClose: false }) : undefined));
+  assert.match(page.text(), /Avery Sample/);
+  if (/data-act="fp-more" data-id="b1"/.test(page.html())) await page.click('fp-more', { 'data-id': 'b1' });
+  assert.doesNotMatch(page.html(), /data-act="fp-(paid|resolve|close)"/);
+});
+
 test('Payments to fix: nothing is closed without a question first', async () => {
   const page = await fixDesk('#failed-payments');
   assert.doesNotMatch(page.html(), /data-act="fp-(paid|resolve|close)"/);

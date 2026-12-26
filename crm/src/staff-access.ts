@@ -232,6 +232,12 @@ export function actorFromStaffRow(row: StoredAccessRow & {
   };
 }
 
+/** Owner's rule: a school lead, an owner, or an admin closes a declined payment. The front desk and instructors follow up on it. */
+export const mayCloseDeclined = (actor: Actor): boolean => actor.role === 'admin' || (actor.platformRole !== 'front_desk' && actor.platformRole !== 'coach');
+export function assertMayCloseDeclined(actor: Actor): void {
+  if (!mayCloseDeclined(actor)) throw new CrmError(403, 'forbidden', 'Only a school lead or an owner can close a declined payment. Add a note, and ask them.');
+}
+
 const SWITCH_FALLBACK: Record<AccessKey, 'finance' | 'staff'> = {
   revenue: 'finance',
   billing: 'finance',

@@ -25,7 +25,7 @@ import { billsWaiting, tryNextRun } from './billing-waiting.ts';
 import { CrmError } from './errors.ts';
 import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
-import { assertSwitch } from './staff-access.ts';
+import { assertMayCloseDeclined, assertSwitch } from './staff-access.ts';
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { addDays } from './holds.ts';
@@ -904,6 +904,7 @@ export async function handleCardRescue(input: {
     return { status: 200, body: { saved: true as const, locationId: school, charged: false as const } };
   }
 
+  if (parts[4] === 'resolve') assertMayCloseDeclined(actor);
   const id = parts[3] || '';
   if (!/^[0-9a-f-]{36}$/i.test(id)) throw new CrmError(400, 'bad_id', 'Unknown rescue case.');
   const current = await loadCase(pool, id);
