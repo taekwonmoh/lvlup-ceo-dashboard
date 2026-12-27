@@ -110,17 +110,18 @@ test('booking applies the program tag and replaces another PROGRAM tag', async (
   assert.equal(names.includes('KEEP ME'), true);
 });
 
-test('Here applies the tag, starts the attended journey, and does not send unapproved thank-you wording', async () => {
+test('Here applies the tag, starts the attended journey, and sends the approved thank-you', async () => {
   await on();
   const { id, leadId } = await booked();
   const desk = kit.login('front_desk');
   assert.equal((await kit.api('POST', `/v1/first-classes/${id}/here`, {}, desk, { env: ENV })).status, 200);
   assert.deepEqual(await tagsOf(leadId), ['PROGRAM - TIGERS']);
   const journey = await kit.one(`select outcome, track, status from first_class_followup_journeys where booking_id = $1`, [id]);
-  assert.deepEqual(journey, { outcome: 'attended', track: 'kids', status: 'active' });
-  assert.equal(mail.length + texts.length, 0, 'thank-you wording is not owner-approved');
-  const skipped = await kit.one(`select status, skip_reason from first_class_followup_steps where step_key = 'thank_you'`);
-  assert.equal(skipped.skip_reason, 'unapproved');
+  assert.equal(journey.outcome, 'attended');
+  assert.equal(journey.track, 'kids');
+  const step = await kit.one(`select status, skip_reason from first_class_followup_steps where step_key = 'thank_you'`);
+  assert.equal(step.status, 'done');
+  assert.equal(step.skip_reason, null);
 });
 
 test('approved thank-you wording sends once, and a second Here does not send again', async () => {
@@ -172,22 +173,34 @@ test('a day later with no reply creates a staff task; a reply stops it', async (
   void leadId;
 });
 
-test('no-show day 2 creates a staff task, day 5 skips missing soft wording, rebook stops the journey', async () => {
+test('no-show day 2 creates a staff task, day 5 sends the approved text, rebook stops the journey', async () => {
   await on();
   const { id, leadId } = await booked();
+  await kit.pool.query(`update leads set text_consent_at = now() where id = $1`, [leadId]);
   await kit.api('POST', `/v1/first-classes/${id}/absent`, {}, kit.login('front_desk'));
   await runFirstClassFollowups(kit.pool as never, ENV, new Date(Date.now() + 2 * 86_400_000 + 1000), deps());
   assert.equal(await kit.count(`first_class_followup_tasks where kind = 'noshow_day2'`), 1);
   await runFirstClassFollowups(kit.pool as never, ENV, new Date(Date.now() + 5 * 86_400_000 + 1000), deps());
-  assert.equal((await kit.one(`select skip_reason from first_class_followup_steps where step_key = 'noshow_day5'`)).skip_reason, 'unapproved');
+  assert.equal((await kit.one(`select status from first_class_followup_steps where step_key = 'noshow_day5'`)).status, 'done');
+  assert.equal(texts.some(row => String(row.text || row.body || '').includes('just checking in')), true);
+  assert.equal((await kit.one(`select status from first_class_followup_journeys where booking_id = $1`, [id])).status, 'done');
+});
 
+test('a rebook before day 5 stops the no-show text', async () => {
+  await on();
+  const { id, leadId } = await booked();
+  await kit.pool.query(`update leads set text_consent_at = now() where id = $1`, [leadId]);
+  await kit.api('POST', `/v1/first-classes/${id}/absent`, {}, kit.login('front_desk'));
   const next = await kit.klass({ at: await noon(2), capacity: 9 });
   await kit.pool.query(
     `insert into bookings (session_id, kind, lead_id, status, booked_at) values ($1, 'trial', $2, 'booked', now())`,
     [next, leadId],
   );
   await afterFirstClassBooked(kit.pool as never, leadId);
-  assert.equal((await kit.one(`select status, stop_reason from first_class_followup_journeys where booking_id = $1`, [id])).stop_reason, 'rebooked');
+  texts = [];
+  await runFirstClassFollowups(kit.pool as never, ENV, new Date(Date.now() + 5 * 86_400_000 + 1000), deps());
+  assert.equal(texts.some(row => String(row.text || row.body || '').includes('just checking in')), false);
+  assert.equal((await kit.one(`select stop_reason from first_class_followup_journeys where booking_id = $1`, [id])).stop_reason, 'rebooked');
 });
 
 test('enrolled applies the program tag and sends no thank-you or no-show follow-up', async () => {
@@ -321,13 +334,27 @@ test('a staff hold keeps a family on GymDesk follow-ups without reading GymDesk'
   assert.equal(await kit.count(`first_class_followup_journeys`), 0);
 });
 
-test('the day-5 no-show draft stays unapproved', () => {
+test('the day-5 no-show text is approved and stays off the live Dec 25 set', () => {
   const words = noshowDay5Text({
     school: 'verona', parent: 'Dana', first: 'Ava', adult: false, grown: false, program: 'tigers', when: '', time: '', link: '',
   });
-  assert.match(words, /just checking in/);
+  assert.equal(words, "Hi Dana, just checking in. If Ava still wants to try a class, reply and we'll find a time that works. - Team LVLUP");
   assert.equal(APPROVED_WORDS.has('noshow_day5_text:child'), false);
-  assert.equal([...APPROVED_WORDS].some(line => line.startsWith('noshow_day5')), false);
+});
+
+test('newly approved confirmations stay off while follow-ups are off', async () => {
+  await kit.pool.query(`update first_class_settings set messages = '{"confirm_email":true}'::jsonb where location_id = 'verona'`);
+  const classId = await kit.klass({ at: await noon(3), capacity: 9, program: 'fitboxing', ageMin: 12, ageMax: null });
+  const got = await kit.book([{ classId, age: '16' }], { parent: { email: 'box@example.test' } });
+  assert.equal(got.status, 200, got.text);
+  const id = String((await kit.one(`select id from bookings where session_id = $1`, [classId])).id);
+  const { sendConfirmation } = await import('../src/first-class-messages.ts');
+  assert.equal((await sendConfirmation(kit.pool as never, ENV, [id], await noon(0), deps())).email, false);
+  assert.equal(mail.length, 0);
+  await on();
+  assert.equal((await sendConfirmation(kit.pool as never, ENV, [id], await noon(0), deps())).email, true);
+  assert.match(JSON.stringify(mail[0]), /loan you gloves/);
+  assert.equal(JSON.stringify(mail[0]).includes('wraps'), false);
 });
 
 test('migration 243 can run twice and keeps newsletter_studio', async () => {
@@ -466,7 +493,7 @@ test('a follow-up text held overnight is dropped if the family enrolled', async 
   await dropStaleTexts(kit.pool as never, (deps() as any).log, morning);
   await runFirstClassMessages(kit.pool as never, ENV, morning, deps());
   assert.equal(texts.length, 0);
-  assert.equal((await kit.one(`select status, reason from outbound_message_log`)).reason, 'out_of_date');
+  assert.equal((await kit.one(`select reason from outbound_message_log where channel = 'sms'`)).reason, 'out_of_date');
 });
 
 test('a bot mark starts the same follow-up as a staff mark', async () => {

@@ -516,11 +516,14 @@ async function runStep(db: Sql, env: FollowupEnv, deps: OutboundDeps, step: Row,
     await openTask(db, journey, 'attended_day1', 'Follow up after the first class');
   } else if (key === 'noshow_day2') {
     await openTask(db, journey, 'noshow_day2', 'Call to rebook the first class');
-  } else if (key === 'noshow_day5') {
-    // Draft wording is in noshowDay5Text. It is not owner-approved, so nothing is sent.
-    void (person ? noshowDay5Text(person) : '');
-    await db.query(`update first_class_followup_steps set status = 'skipped', skip_reason = 'unapproved', done_at = now() where id = $1`, [step.id]);
-    return;
+  } else if (key === 'noshow_day5' && person) {
+    const text = noshowDay5Text(person);
+    if (!wordingApproved('noshow_day5_text', [person])) {
+      await db.query(`update first_class_followup_steps set status = 'skipped', skip_reason = 'unapproved', done_at = now() where id = $1`, [step.id]);
+      return;
+    }
+    if (!smsChannelEnabled(env)) return;
+    await sendApproved(db, env, deps, { ...booking, journey_id: journey.id }, person, 'noshow_day5_text', 'noshow_day5_text', null, text, `day5 ${new Date(booking.starts_at).toISOString().slice(0, 16)}`, now);
   }
   await db.query(`update first_class_followup_steps set status = 'done', done_at = now() where id = $1 and status = 'pending'`, [step.id]);
   const left = (await db.query(
@@ -602,7 +605,7 @@ export async function stillWantedFollowup(db: Sql, bookingId: string, to: string
     const person = personOf({} as FollowupEnv, booking);
     if (!person) return false;
     if (journey.outcome === 'attended') return wordingApproved('after_class_text', [person]);
-    if (journey.outcome === 'no_show') return wordingApproved('missed_text', [person]);
+    if (journey.outcome === 'no_show') return wordingApproved('missed_text', [person]) || wordingApproved('noshow_day5_text', [person]);
     void now;
     return false;
   } catch {

@@ -17,7 +17,7 @@ The switch is `crm_feature_flags.first_class_followups`. It starts off. No Worke
 |---|---|
 | Booked | Apply the program tag. |
 | Here | Reapply the program tag. Thank-you email and SMS if that wording is approved. Start the kids, adult, or Fitboxing trial track. After one day with no family reply, create a staff task. |
-| Did not come | Rebook email and SMS if that wording is approved. Staff task on day 2. Soft SMS on day 5 only if approved wording exists. Stop if they book again or start a membership. |
+| Did not come | Rebook email and SMS if that wording is approved. Staff task on day 2. Soft SMS on day 5. Stop if they book again, reply, or start a membership. |
 | Enrolled | Apply the program tag only. No thank-you, trial, or no-show follow-up. |
 | Undo | Cancel pending follow-ups for that booking. |
 
@@ -64,28 +64,23 @@ A new first class booked in the CRM, with no import marker and no hold, can star
 
 ## Message wording
 
-Only owner-approved wording may be sent. The approved set is still the Dec 25, 2026 list in `APPROVED_WORDS`:
+Only owner-approved wording may be sent. `APPROVED_WORDS` is still the Dec 25, 2026 live set: child booking confirmation email and text, child reminder text, and child missed text. Those can still go out on the existing paths while `first_class_followups` is off.
 
-| Wording | Approved |
-|---|---|
-| Booking confirmation, child email and text | Yes |
-| Reminder, child text | Yes |
-| Did not come, child text (`missed_text:child`) | Yes |
-| After-class thank-you email and SMS | No |
-| Did not come email | No |
-| Adult, Mini Tigers, Fitboxing, and two-child versions | No |
-| Kids, adult, and Fitboxing trial follow-up copy from the automation catalog | No |
-| Soft day-5 no-show SMS | Draft only. Not approved. |
+Mike approved the rest of the first-class wording on Dec 27, 2026, including the day-5 text. That set is `FOLLOWUP_APPROVED_WORDS`. Existing live paths send it only when `first_class_followups` is on. The new journey sends the thank-you, missed, and day-5 messages only while that switch is on.
 
-Unapproved steps are stored and skipped. Invented text is not treated as approved.
+Fitboxing booking confirmation, after Mike's change:
 
-### Day-5 draft for Mike
+`We'll loan you gloves, or you can bring your own or purchase ours before class.`
 
-Not approved. Do not add it to `APPROVED_WORDS` until he reads these exact words.
+Day-5 text:
 
 Child: `Hi Dana, just checking in. If Ava still wants to try a class, reply and we'll find a time that works. - Team LVLUP`
 
 Adult: `Hi Dana, just checking in. If you still want to try a class, reply and we'll find a time that works. - Team LVLUP`
+
+The trial catalog copy is approved as wording, and the workflows `book_attended`, `noshow_rebook`, `trial_kids`, `trial_adult`, and `trial_fitboxing` stay disabled. The new journey records the trial step and does not send the catalog messages, so a family does not get both the thank-you and a catalog after-class email.
+
+Unapproved steps are stored and skipped. Invented text is not treated as approved.
 
 ## Release
 
