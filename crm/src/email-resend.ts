@@ -74,6 +74,14 @@ export async function sendViaResend(msg: EmailMessage, deps: ResendDeps): Promis
   // Extra RFC headers (e.g. List-Unsubscribe / List-Unsubscribe-Post). Resend's
   // `headers` field passes them through onto the outgoing message verbatim.
   if (msg.headers && Object.keys(msg.headers).length) body.headers = msg.headers;
+  if (msg.attachments && msg.attachments.length) {
+    body.attachments = msg.attachments.map(file => ({
+      filename: file.filename,
+      content: file.content,
+      ...(file.contentType ? { content_type: file.contentType } : {}),
+      ...(file.contentId ? { content_id: file.contentId } : {}),
+    }));
+  }
 
   let res: Response;
   let text: string;

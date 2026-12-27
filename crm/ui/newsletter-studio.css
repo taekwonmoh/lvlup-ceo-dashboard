@@ -1,0 +1,40 @@
+/* Newsletter studio. White page, blue only on actions and the selected control. */
+.nl-studio { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif; color: #111827; background: #ffffff; }
+.nl-studio h1 { margin: 0 0 4px; font-size: 28px; letter-spacing: -0.03em; }
+.nl-studio .nl-lede { margin: 0 0 16px; color: #6b7280; }
+.nl-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr) 280px; gap: 16px; align-items: start; }
+.nl-card { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 16px; padding: 14px; }
+.nl-card h2 { margin: 0 0 10px; font-size: 15px; }
+.nl-list { display: flex; flex-direction: column; gap: 6px; }
+.nl-list button, .nl-tool, .nl-chip { min-height: 40px; border: 1px solid #e5e7eb; background: #ffffff; border-radius: 12px; padding: 8px 10px; text-align: left; color: #111827; }
+.nl-list button.on, .nl-chip.on { border-color: #0058f8; color: #0058f8; }
+.nl-toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.nl-tool { min-width: 40px; text-align: center; }
+.nl-editor { min-height: 320px; border: 1px solid #e5e7eb; border-radius: 16px; padding: 16px; background: #ffffff; outline: none; }
+.nl-editor img { max-width: 100%; height: auto; cursor: pointer; }
+.nl-editor img.nl-on { outline: 2px solid #0058f8; }
+.nl-editor a.nl-btn { display: inline-block; padding: 10px 14px; border-radius: 12px; background: #0058f8; color: #ffffff; text-decoration: none; }
+.nl-drop { border: 1px dashed #d1d5db; border-radius: 12px; padding: 10px; color: #6b7280; margin-top: 8px; }
+.nl-drop.on { border-color: #0058f8; }
+.nl-preview-frame { width: 100%; min-height: 420px; border: 1px solid #e5e7eb; border-radius: 16px; background: #ffffff; }
+.nl-preview-frame.phone { max-width: 390px; margin: 0 auto; display: block; }
+.nl-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.nl-actions .big { width: auto; }
+.nl-meta { color: #6b7280; font-size: 13px; }
+.nl-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.nl-field input, .nl-field select, .nl-field textarea { min-height: 40px; border: 1px solid #e5e7eb; border-radius: 12px; padding: 8px 10px; background: #ffffff; }
+.nl-image-bar { display: none; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.nl-image-bar.on { display: flex; }
+.nl-confirm { margin-top: 12px; padding: 12px; border: 1px solid #e5e7eb; border-radius: 12px; }
+
+@media (min-width: 768px) and (max-width: 1180px) {
+  .nl-layout { grid-template-columns: 200px minmax(0, 1fr); }
+  .nl-side { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .nl-editor { min-height: 280px; }
+}
+
+@media (max-width: 767px) {
+  .nl-layout { grid-template-columns: 1fr; }
+  .nl-studio h1 { font-size: 24px; }
+  .nl-editor { min-height: 240px; }
+}

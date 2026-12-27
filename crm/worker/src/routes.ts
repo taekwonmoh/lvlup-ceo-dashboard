@@ -62,6 +62,7 @@ import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublic
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
+import { handleNewsletters, isNewsletterImageUpload, isNewsletterPath } from '../../src/newsletter-studio.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
 import { handleGuardianEdit, isGuardianEditPath } from '../../src/guardian-edit.ts';
 import { handleMyReceipts, handleStaffReceipts, isMyReceiptsPath, isStaffReceiptsPath } from '../../src/tuition-receipts.ts';
@@ -1170,6 +1171,21 @@ export async function dispatchCrm(input: {
     if (method === 'POST' && url.pathname === '/v1/auth/session') {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
+    if (isNewsletterPath(method, parts) && String(input.authorization || '').includes('lvlupbot_')) {
+      const raw = isNewsletterImageUpload(method, parts);
+      return await handleNewsletters({
+        method,
+        parts,
+        actor: null,
+        authorization: input.authorization,
+        search: url.searchParams,
+        body: raw || method === 'GET' || method === 'HEAD' ? {} : await readJson(),
+        rawBody: raw ? await input.readRawBody?.() : undefined,
+        contentType: input.contentType,
+        env,
+        pool: pool as unknown as SqlPool,
+      });
+    }
     let actor = await signIn();
     assertRouteAccess(method, parts, actor);
     // From here a money route sees only the schools where this login has the money side.
@@ -1209,6 +1225,21 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         env,
         pool: pool as unknown as Queryable,
+      });
+    }
+    if (isNewsletterPath(method, parts)) {
+      const raw = isNewsletterImageUpload(method, parts);
+      return await handleNewsletters({
+        method,
+        parts,
+        actor,
+        authorization: input.authorization,
+        search: url.searchParams,
+        body: raw || method === 'GET' || method === 'HEAD' ? {} : await readJson(),
+        rawBody: raw ? await input.readRawBody?.() : undefined,
+        contentType: input.contentType,
+        env,
+        pool: pool as unknown as SqlPool,
       });
     }
     // Staff-written email and SMS. Checked before the platform messages routes.

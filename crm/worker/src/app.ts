@@ -268,7 +268,10 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       return withCors(json(200, healthBody(env, db), secrets), request);
     }
 
-    const photoUpload = request.method === 'PUT' && /^\/v1\/me\/photos\/uploads\/[0-9a-f-]{36}$/i.test(url.pathname);
+    const photoUpload = request.method === 'PUT' && (
+      /^\/v1\/me\/photos\/uploads\/[0-9a-f-]{36}$/i.test(url.pathname)
+      || url.pathname === '/v1/newsletters/images'
+    );
     let rawBytes: Uint8Array | null = null;
     let cached: string | null = null;
     const readRawBody = async () => {

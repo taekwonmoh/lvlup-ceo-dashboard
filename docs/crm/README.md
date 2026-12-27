@@ -45,6 +45,7 @@ Mike Moh wants to replace GymDesk with a CRM and member platform that the staff 
 | [FINANCIALS.md](FINANCIALS.md) | Spark-style Financials screen: metric definitions, LVLUP additions, and the open questions. |
 | [PORTAL-PREVIEW.md](PORTAL-PREVIEW.md) | How to open the member portal and the staff front-desk preview. |
 | [WAIVERS.md](WAIVERS.md) | Waiver templates, attachment rules, and signing. Binding records stay behind `WAIVER_BINDING_ENABLED`, which defaults off. |
+| [NEWSLETTER-STUDIO.md](NEWSLETTER-STUDIO.md) | Visual newsletters with images in the body. The `newsletter_studio` switch starts off. |
 
 ## Decision in one paragraph
 

@@ -268,7 +268,7 @@
     composeLinkSchool: 'all',
     composeFocusId: '',
     composeCursor: null,
-    inboxView: location.hash === '#inbox' ? 'family' : ((location.hash === '#messages-history') ? 'history' : ((location.hash === '#messages-system') ? 'system' : ((location.hash === '#compose' || location.hash === '#audience' || location.hash === '#messages') ? 'compose' : 'family'))),
+    inboxView: location.hash === '#inbox' ? 'family' : ((location.hash === '#messages-history') ? 'history' : ((location.hash === '#messages-system') ? 'system' : ((location.hash === '#newsletters') ? 'newsletters' : ((location.hash === '#compose' || location.hash === '#audience' || location.hash === '#messages') ? 'compose' : 'family')))),
     // Admin / Settings console. Staff, locations, and programs can read live.
     // GymDesk-style policy tabs stay on the sample document.
     adminTab: 'staff',
@@ -494,11 +494,12 @@
     if (gateHit) ui.classOpen = gateHit.id;
   }
   if (location.hash === '#shift' || location.hash === '#tasks' || startParams.get('tab') === 'shift') ui.tab = 'shift';
-  if (location.hash === '#inbox' || location.hash === '#messages' || location.hash === '#compose' || location.hash === '#audience' || location.hash === '#messages-history' || location.hash === '#messages-system') {
+    if (location.hash === '#inbox' || location.hash === '#messages' || location.hash === '#compose' || location.hash === '#audience' || location.hash === '#messages-history' || location.hash === '#messages-system' || location.hash === '#newsletters') {
     ui.tab = 'inbox';
     if (location.hash === '#inbox') ui.inboxView = 'family';
     else if (location.hash === '#messages-history') ui.inboxView = 'history';
     else if (location.hash === '#messages-system') ui.inboxView = 'system';
+    else if (location.hash === '#newsletters') ui.inboxView = 'newsletters';
     else ui.inboxView = 'compose';
   }
   if (location.hash === '#radar' || location.hash === '#retention') ui.tab = 'radar';
@@ -905,6 +906,9 @@
     if (window.CrmStudio) window.CrmStudio.placeQuick();
     if (window.CrmMessageCompose) {
       window.CrmMessageCompose.trackFocus(['msg-body', 'msg-subject', 'staff-draft', 'review-message']);
+    }
+    if (ui.tab === 'inbox' && ui.inboxView === 'newsletters' && window.CrmNewsletterStudio) {
+      window.CrmNewsletterStudio.bind({ live: true, api: uiLib.api, render: render, toast: toast, schools: previewSchools() });
     }
     if (ui.composeFocusId) {
       var focused = document.getElementById(ui.composeFocusId);
@@ -7919,8 +7923,12 @@
       tabBtn('history', 'All messages') +
       tabBtn('family', 'Conversations' + (center() ? countBadge(center().badge(ui)) : '')) +
       (can('messaging') ? tabBtn('compose', 'Compose') : '') +
+      (window.CrmNewsletterStudio && window.CrmNewsletterStudio.on() ? tabBtn('newsletters', 'Newsletters') : '') +
       (pageReady('inbox', 'system') ? tabBtn('system', 'System emails') : '') +
       '</div>';
+    if (view === 'newsletters') {
+      return '<h1>Messages</h1>' + subTabs + (window.CrmNewsletterStudio ? window.CrmNewsletterStudio.html() : '');
+    }
     if (view === 'compose') {
       return '<h1>Messages</h1>' + subTabs + (ui.composeOpen ? '<p class="lede">Quick Compose is open. Close it to keep writing here.</p>' : composeFormHtml('page'));
     }
@@ -8168,6 +8176,9 @@
     if (sideNow() !== 'both' && window.CrmSide.waiting()) return;
     if (center() && ui.tab === 'inbox') center().pull(centerCtx());
     if (ui.inboxView === 'family') pullThreads();
+    if (window.CrmNewsletterStudio && liveDesk() && liveSignedIn()) {
+      window.CrmNewsletterStudio.pull({ live: true, api: uiLib.api, render: render, toast: toast, schools: previewSchools() });
+    }
   }
 
   function emailOn(school, code) {
@@ -11650,6 +11661,10 @@
       render();
       return;
     }
+    if (el.getAttribute('data-nl') && window.CrmNewsletterStudio) {
+      window.CrmNewsletterStudio.handle({ live: true, api: uiLib.api, render: render, toast: toast, schools: previewSchools() }, el);
+      return;
+    }
     if (window.CrmPosDesk && window.CrmPosDesk.handle(act, el, posCtx())) return;
     if (window.CrmFloorDesk && window.CrmFloorDesk.handle(act, el, floorCtx())) return;
     if (window.CrmFailedDesk && window.CrmFailedDesk.handle(act, el, moneyCtx())) return;
@@ -12056,9 +12071,9 @@
     }
     if (act === 'inbox-view') {
       var nextInbox = el.getAttribute('data-view') || 'family';
-      ui.inboxView = (nextInbox === 'history' || nextInbox === 'system' || nextInbox === 'compose') ? nextInbox : 'family';
+      ui.inboxView = (nextInbox === 'history' || nextInbox === 'system' || nextInbox === 'compose' || nextInbox === 'newsletters') ? nextInbox : 'family';
       pullInbox();
-      var inboxHash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
+      var inboxHash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : (ui.inboxView === 'newsletters' ? '#newsletters' : '#messages')));
       go(inboxHash);
       render();
       return;
