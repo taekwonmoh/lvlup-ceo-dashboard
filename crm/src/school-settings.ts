@@ -662,7 +662,7 @@ async function savePlan(
     // The website never lists a row GymDesk called grandfathered. Sold to new people, it is not one.
     const plain = row.grandfathered === true && (forSale || (next.publicSale === true && !before.publicSale));
     if (next.offered) {
-      if (!TUITION_INTERVALS.includes(String(row.interval))) bad('Only a membership that bills every 4 weeks, every month, or every 6 months can be for sale.');
+      if (!TUITION_INTERVALS.includes(String(row.interval)) && String(row.interval) !== 'yearly') bad('Only a membership that bills every 4 weeks, every month, every 6 months, or once a year can be for sale.');
       await assertNotForSaleTwice(db, locationId, { name: next.name, interval: row.interval }, planId);
     }
     const split = row.used && (forSale || plain || ['name', 'priceCents'].some(key => next[key] !== before[key]));

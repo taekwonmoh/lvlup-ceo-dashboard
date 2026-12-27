@@ -102,6 +102,30 @@ GET /api/crm/v1/public/schedule/print?school={school}
 GET /api/crm/v1/public/party-playbook/roster?school={school}
 ```
 
+## Membership checkout
+
+`POST /v1/public/enroll/quote` prices a website plan from the catalog. The browser cannot send the amount. One coupon code may come off that price. The $100 same-day intro credit is on at all four LVLUP schools, including East Madison. The quote shows the verified credit in the amount due. If the credit cannot be verified online, the quote says the school will confirm it and does not subtract it.
+
+Online enrollment shows and records the selected school's membership waiver through `loadWaiverText(pool, school)`. Pull request 423 has not landed on main. Release it first, including migration 240, so each school can publish its own wording. A school with no wording of its own still uses the shared wording. Checkout rejects sample wording and rejects a signature whose version is not that school's current version. The signature is stored in `waiver_signed_records` with the school version, signed text, signer, guardian, and relationship.
+
+`POST /v1/public/enroll/checkout` accepts an Accept.js token only. The switch is `crm_feature_flags.public_enroll_checkout`, default off. While it is off the answer is the quote, `charged: false`, and nothing is saved. When the switch is on, charging still needs `BILLING_CHARGES_ENABLED`, the school's `tuition_billing_on`, and `billing_paused` off. A held payment or a gateway error is stored as unclear, with any transaction id, and another charge is blocked. Only a definite decline can be retried. An existing family signs in through the member portal. The student is added to that verified family. The default card stays unless the family chooses to replace it. The family discount is 30% at Waunakee and 50% at Verona, East Madison, and DeForest, starting with the third paying member. A coupon use is reserved before the charge.
+
+The public plan list is still only plans marked On the website. Do not change a plan row that current members already pay. Publish a new website row when the public price must differ from the current member price.
+
+Release order, later and only with owner approval:
+
+1. Land pull request 423, apply `240_school_waiver_wording.sql`, and deploy that Worker.
+2. Apply `233_public_enroll_checkout.sql`. Leave `public_enroll_checkout` off.
+3. Deploy this Worker. Do not add a Worker variable for checkout.
+4. In the plan catalog, for each school, publish website rows and leave existing member contracts on their current rows:
+   - Waunakee Flex $224.00 every 4 weeks, Committed $1,310.40 for 6 months, All-In $2,299 yearly.
+   - Verona Flex $209.00 every 4 weeks, Committed $1,222.65 for 6 months, All-In $2,099 yearly.
+   - East Madison Flex $199.00 every 4 weeks, Committed $1,164.15 for 6 months, All-In $1,999 yearly.
+   - DeForest Flex $199.00 every 4 weeks, Committed $1,164.15 for 6 months, All-In $1,999 yearly.
+   Mini Tigers stays $119 where it is offered. Yearly All-In rows do not exist yet and must be created. Do not rewrite existing memberships.
+5. Publish each school's membership waiver wording.
+6. After the owner approves, turn on `crm_feature_flags.public_enroll_checkout`.
+
 ## What stays off
 
 Contact, roster, checkout, login, printed classes, the party-roster line, and the public class grid all return `disabled: true` until their own flag is `1`. Go Ninja login accepts only an `@example.test` sandbox mailbox and does not send mail. A connection string that names a denied live project is refused before a write.

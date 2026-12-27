@@ -577,6 +577,22 @@ export async function classOfLeads(db: Sql, leadIds: string[]): Promise<Map<stri
 
 // --- the desk list -------------------------------------------------------------------
 
+async function introFollowUps(pool: SqlPool, schools: string[] | null): Promise<Row[]> {
+  try {
+    const rows = (await pool.query(
+      `select location_id, child_name, status from public_enroll_checkouts
+        where intro_follow_up = true and status in ('charged', 'reconcile')
+          and ($1::text[] is null or location_id = any($1))
+        order by updated_at desc limit 50`,
+      [schools],
+    )).rows;
+    return rows.map(row => ({ school: String(row.location_id), childName: String(row.child_name), status: String(row.status), reconcile: row.status === 'reconcile' }));
+  } catch (err) {
+    if (notMigrated(err)) return [];
+    throw err;
+  }
+}
+
 export function schoolsFor(actor: Actor, locationId: string): string[] | null {
   if (locationId && locationId !== 'all') {
     if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
@@ -691,7 +707,7 @@ export async function firstClassDesk(pool: SqlPool, actor: Actor | null, locatio
   const schools = schoolsFor(actor, locationId);
   const desk = worksTheDesk(actor);
   const today = chicagoToday(now);
-  const empty = { today: [], unmarked: [], tasks: [], canBook: desk, asOf: now.toISOString() };
+  const empty = { today: [], unmarked: [], tasks: [], introFollowUps: [], canBook: desk, asOf: now.toISOString() };
   try {
     const bookings = async (where: string, params: unknown[] = []) => (await pool.query(`${LIST} and ${where} order by s.starts_at, l.child_name, b.id limit 300`, [schools, ...params])).rows;
     const day = await bookings(`(s.starts_at at time zone 'America/Chicago')::date = $2::date and s.status = 'scheduled' and b.status in ('booked', 'no_show')`, [today]);
@@ -712,6 +728,7 @@ export async function firstClassDesk(pool: SqlPool, actor: Actor | null, locatio
       tasks: desk ? await deskTasks(pool, schools, bookings, now) : [],
       followupsOn,
       holds: followupsOn ? await listFollowupHolds(pool, schools) : [],
+      introFollowUps: desk ? await introFollowUps(pool, schools) : [],
     };
   } catch (err) {
     if (notMigrated(err)) return empty;

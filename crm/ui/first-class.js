@@ -231,9 +231,13 @@
   function tasksHtml(ctx) {
     var tasks = (state.data && state.data.tasks) || [];
     var hold = holdHtml(ctx);
-    if (!tasks.length) return hold + othersHtml();
+    var credits = (state.data && state.data.introFollowUps) || [];
+    var creditHtml = credits.length ? '<ul class="fc-list fc-tasks" aria-label="Intro credits to confirm">' + credits.map(function (row) {
+      return '<li class="fc-task"><strong>Confirm the intro credit for ' + esc(row.childName || 'this student') + '</strong><span class="meta">' + esc(row.reconcile ? 'Payment needs reconciliation' : 'Enrolled online') + (ctx.scope === 'all' ? ' · ' + esc(ctx.school(row.school).name) : '') + '</span></li>';
+    }).join('') + '</ul>' : '';
+    if (!tasks.length) return hold + othersHtml() + creditHtml;
     var shown = state.all ? tasks : tasks.slice(0, 5);
-    return hold + othersHtml() + '<ul class="fc-list fc-tasks" tabindex="-1" data-fc-spot="tasks" aria-label="First class families to call">' + shown.map(function (t) { return taskHtml(t, ctx); }).join('') + '</ul>' +
+    return hold + othersHtml() + creditHtml + '<ul class="fc-list fc-tasks" tabindex="-1" data-fc-spot="tasks" aria-label="First class families to call">' + shown.map(function (t) { return taskHtml(t, ctx); }).join('') + '</ul>' +
       (tasks.length > 5 ? button('fc-all', state.all ? 'Show fewer' : 'Show all ' + tasks.length, '', 'textbtn') : '');
   }
 
