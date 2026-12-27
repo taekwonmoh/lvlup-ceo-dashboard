@@ -45,6 +45,9 @@ Mike Moh wants to replace GymDesk with a CRM and member platform that the staff 
 | [FINANCIALS.md](FINANCIALS.md) | Spark-style Financials screen: metric definitions, LVLUP additions, and the open questions. |
 | [PORTAL-PREVIEW.md](PORTAL-PREVIEW.md) | How to open the member portal and the staff front-desk preview. |
 | [WAIVERS.md](WAIVERS.md) | Waiver templates, attachment rules, and signing. Binding records stay behind `WAIVER_BINDING_ENABLED`, which defaults off. |
+| [BOT-ACCESS.md](BOT-ACCESS.md) | Scoped bot credentials, newsletters, participant email, and selected session copy. Switches stay off. |
+| [PARTY-CONCIERGE.md](PARTY-CONCIERGE.md) | How Kiki processes a newly paid birthday party. The switch stays off. |
+| [FIRST-CLASS-FOLLOWUPS.md](FIRST-CLASS-FOLLOWUPS.md) | Follow-ups after a person reports a first-class outcome. The switch stays off. |
 
 ## Decision in one paragraph
 

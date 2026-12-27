@@ -105,7 +105,7 @@ export async function writeParty(client: Sql, party: NewParty): Promise<string> 
        (slot_id, package_id, location_id, brand, host_name, host_email, host_phone, child_name, child_first, child_last, child_age, second_child, guest_count, children_expected,
         guest_capacity, allergies, notes, status, flow_state, details_complete, payment_status, payment_source, order_id, outside_note, client_key, created_by,
         booking_key, access_key_hash, package_name, party_starts_at, party_ends_at, party_price_cents, fee_cents, tax_cents, subtotal_cents, total_cents)
-     select s.id, $2, s.location_id, 'goninja', $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, ${MAX_CHILDREN}, $13, $14, 'booked', 'paid', true, 'paid', $15, $16, $17, $18, $19,
+     select s.id, $2, s.location_id, case when s.location_id in ('goninjaW', 'goninjaV') then 'goninja' else 'lvlup' end, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, ${MAX_CHILDREN}, $13, $14, 'booked', 'paid', true, 'paid', $15, $16, $17, $18, $19,
             $20, $21, $22, s.starts_at, s.ends_at, $23, $24, 0, $25, $26
        from party_slots s where s.id = $1 returning id`,
     [

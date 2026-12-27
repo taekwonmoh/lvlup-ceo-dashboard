@@ -184,6 +184,13 @@ import {
   isGrokAtaStaffPath,
 } from '../../src/grok-ata.ts';
 import { handleConversations, isConversationPath } from '../../src/conversations.ts';
+import { authenticateBot, looksLikeBotToken } from '../../src/bot-auth.ts';
+import { handleCrmFlags, handleOwnerBots, isCrmFlagsPath, isOwnerBotPath } from '../../src/bot-admin.ts';
+import { handleBotRoutes, isBotPath, refuseBotOnStaffRoute } from '../../src/bot-routes.ts';
+import { handleOwnerPartyReview, handlePartyConcierge, isOwnerPartyReviewPath, isPartyConciergePath } from '../../src/party-concierge.ts';
+import { handleNewsletter, isNewsletterPath } from '../../src/html-newsletter.ts';
+import { handleParticipants, isParticipantPath } from '../../src/participant-mail.ts';
+import { handleSessionCopy, isSessionCopyPath } from '../../src/session-copy.ts';
 import { handleEmailInbound, isEmailInboundPath, type SvixHeaders } from '../../src/email-inbound.ts';
 import { handleTwilioInbound, isTwilioInboundPath } from '../../src/sms-inbound.ts';
 import { handleUnsubscribe, isUnsubscribePath } from '../../src/unsubscribe.ts';
@@ -1170,8 +1177,43 @@ export async function dispatchCrm(input: {
     if (method === 'POST' && url.pathname === '/v1/auth/session') {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
+    // Bot credentials are not staff logins. They are handled before Firebase sign-in
+    // and cannot open any staff route.
+    if (looksLikeBotToken(input.authorization)) {
+      if (!isBotPath(parts)) refuseBotOnStaffRoute();
+      const bot = await authenticateBot(pool as unknown as SqlPool, input.authorization);
+      if (isPartyConciergePath(parts)) {
+        return await handlePartyConcierge({
+          method, parts, bot, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, search: url.searchParams,
+        });
+      }
+      return await handleBotRoutes({
+        method, parts, search: url.searchParams, bot,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool, env,
+      });
+    }
+    if (isBotPath(parts)) throw new CrmError(401, 'unauthorized', 'Sign in required.');
     let actor = await signIn();
     assertRouteAccess(method, parts, actor);
+    if (isCrmFlagsPath(method, parts)) return await handleCrmFlags(pool as unknown as SqlPool, actor);
+    if (isOwnerBotPath(method, parts)) {
+      return await handleOwnerBots({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
+    if (isOwnerPartyReviewPath(method, parts)) {
+      return await handleOwnerPartyReview({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
+    if (isNewsletterPath(method, parts)) {
+      return await handleNewsletter({ actor, body: await readJson(), env, pool: pool as unknown as SqlPool });
+    }
+    if (isParticipantPath(method, parts)) {
+      return await handleParticipants({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), env, pool: pool as unknown as SqlPool,
+      });
+    }
+    if (isSessionCopyPath(method, parts)) {
+      return await handleSessionCopy({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool });
+    }
     // From here a money route sees only the schools where this login has the money side.
     actor = actorForRoute(method, parts, actor, url.searchParams);
     const viewAs = viewAsFamilyDecision(env, actor, input.viewAsFamily || url.searchParams.get('viewAsFamily'));

@@ -4,9 +4,21 @@
 -- Additive. Existing signatures stay. Waiver checks stay paused.
 -- Nothing here sends a message or writes Firebase, Storage, or GymDesk.
 
-alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check;
-alter table crm_feature_flags add constraint crm_feature_flags_key_check
-  check (key in ('profile_edit', 'member_self_edit', 'public_enroll_checkout', 'waiver_easy_sign'));
+-- A second run must not narrow this check after a later migration has added keys.
+do $$
+declare
+  def text;
+begin
+  select pg_get_constraintdef(oid) into def
+    from pg_constraint
+   where conname = 'crm_feature_flags_key_check'
+     and conrelid = 'crm_feature_flags'::regclass;
+  if def is null or def not like '%bot_access%' then
+    alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check;
+    alter table crm_feature_flags add constraint crm_feature_flags_key_check
+      check (key in ('profile_edit', 'member_self_edit', 'public_enroll_checkout', 'waiver_easy_sign'));
+  end if;
+end $$;
 
 insert into crm_feature_flags (key, enabled, note) values
   ('waiver_easy_sign', false, 'Easy waiver signing stays off until the owner turns it on.')
