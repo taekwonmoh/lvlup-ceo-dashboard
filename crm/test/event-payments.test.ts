@@ -1068,3 +1068,100 @@ test('a student on a family hold cannot pay for a belt test on those days, and n
     await pool.query(`delete from memberships where id = $1`, [membership]);
   }
 });
+
+const KIDS = [{ name: 'Casey Sample', age: 9 }, { name: 'Drew Sample', age: '6' }];
+test('a guest pays for several children at once: one charge, a spot and a price for each, and all of them or none', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent({ capacity: 3 });
+  const priced = (people?: number) => ask('', 'POST', `/v1/public/events/${event.slug}/pay-quote`, { people });
+  const two = (await priced(2)).body;
+  assert.deepEqual([two.quote.totalCents, two.quote.subtotalCents, two.quote.people.map((person: any) => person.listCents), two.short], [13390, 13000, [6500, 6500], null]);
+  assert.equal((await priced()).body.quote.totalCents, 6695);
+  for (const people of [0, 7, 1.5, 'two']) assert.equal((await priced(people as number)).body.error.code, 'too_many_children');
+
+  // The total for one child is never enough for two.
+  assert.equal((await guestPay(event, { children: KIDS, expectedTotalCents: 6695 })).body.error.code, 'total_changed');
+  const key = newKey();
+  const answers = await Promise.all([1, 2, 3].map(() => guestPay(event, { children: KIDS, expectedTotalCents: 13390, key })));
+  const res = answers.find(one => one.body.status === 'paid')!;
+  assert.deepEqual(res.body.receipt.people, [{ name: 'Casey Sample', amountCents: 6500 }, { name: 'Drew Sample', amountCents: 6500 }]);
+  assert.equal(gateway.moneySent().length, 1);
+  assert.equal((await order(key)).seats, 2);
+  assert.equal(await registered(event.id), 2);
+  assert.deepEqual((await roster(event.id)).map(row => [row.status, row.amount_paid_cents, row.payment_status]), [['registered', 6695, 'paid'], ['registered', 6695, 'paid']]);
+  assert.deepEqual((await pool.query(`select child_name, child_age, guardian_name from leads order by child_name`)).rows,
+    [{ child_name: 'Casey Sample', child_age: '9', guardian_name: 'Kim Sample' }, { child_name: 'Drew Sample', child_age: '6', guardian_name: 'Kim Sample' }]);
+
+  // One spot is left, so two more do not fit, and nothing is charged or held.
+  const more = [{ name: 'Ash Sample', age: 7 }, { name: 'Bay Sample', age: 8 }];
+  assert.equal((await priced(2)).body.short, 1);
+  const late = await guestPay(event, { children: more, expectedTotalCents: 13390 });
+  assert.deepEqual([late.body.error.code, gateway.moneySent().length, await registered(event.id)], ['event_full', 1, 2]);
+  assert.match(late.body.error.message, /Only 1 spot is left, and you picked 2 people\. Nothing was charged/);
+  // A child who is already in stops the whole payment.
+  const wide = await addEvent();
+  const email = 'lee@example.test'; // One email may only press Pay a few times an hour.
+  await guestPay(wide, { expectedTotalCents: 6695, email });
+  const again = await guestPay(wide, { email, children: [more[0], KIDS[0]], expectedTotalCents: 13390 });
+  assert.deepEqual([again.body.error.code, await registered(wide.id), gateway.moneySent().length], ['already_registered', 1, 2]);
+});
+
+test('a decline gives back every child’s spot, and a list that is not right is refused before any charge', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent({ capacity: 2 });
+  gateway.answer = 'decline';
+  const no = await guestPay(event, { children: KIDS, expectedTotalCents: 13390 });
+  assert.deepEqual([no.status, await registered(event.id), (await roster(event.id)).length], [402, 0, 0]);
+  assert.match(no.body.error.message, /or text \(608\) 200-2480 and say it is for LVLUP Waunakee/);
+  assert.doesNotMatch(no.body.error.message, /call/i);
+  gateway.answer = 'approve';
+  gateway.sent.length = 0;
+  const six = Array.from({ length: 7 }, (_, i) => ({ name: `Child ${'abcdefg'[i]}`, age: 8 }));
+  for (const [children, code] of [
+    [[], 'bad_children'], ['Casey', 'bad_children'], [six, 'too_many_children'], [[KIDS[0], { name: 'casey  sample', age: 5 }], 'same_child'],
+    [[KIDS[0], { name: '', age: 5 }], 'bad_children'], [[KIDS[0], { name: 'Drew' }], 'bad_children'], [[KIDS[0], { name: 'x@example.test', age: 5 }], 'bad_children'],
+  ] as const) assert.equal((await guestPay(event, { children, expectedTotalCents: 13390 })).body.error.code, code, JSON.stringify(children).slice(0, 60));
+  assert.equal(gateway.moneySent().length, 0);
+});
+
+test('a price option with one spot left does not take two children, and a limited promo code is one use for the family', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent();
+  const half = (await pool.query(`insert into event_price_tiers (event_id, name, amount_cents, member_only, capacity, sort) values ($1, 'Half', 3000, false, 1, 0) returning id`, [event.id])).rows[0].id;
+  const res = await guestPay(event, { children: KIDS, tierId: half, expectedTotalCents: 6180 });
+  assert.equal(res.body.error.code, 'tier_full');
+  assert.match(res.body.error.message, /Only 1 spot is left at that price, and you picked 2 people\. Nothing was charged/);
+  assert.equal(await registered(event.id), 0);
+  await pool.query(`insert into discount_definitions (code, label, value_kind, value_percent, applies_to, trigger, usage_limit_total) values ('HALFOFF', 'Half off', 'percent', 50, 'event', 'code', 1)`);
+  const plain = await addEvent();
+  const paid = await guestPay(plain, { children: KIDS, promoCode: 'HALFOFF', expectedTotalCents: 6695 });
+  assert.deepEqual([paid.body.status, paid.body.receipt.discountCents, await registered(plain.id)], ['paid', 6500, 2]);
+});
+
+test('a belt test is for members, however staff marked it: no guest pays for one', async () => {
+  await turnOn('waunakee');
+  for (const over of [{ event_type: 'belt_test' }, { rank_advancement: true }, { event_type: 'other', name: 'Belt Testing' }, { audience: 'members' }]) {
+    const event = await addEvent(over);
+    const shown = (await ask('', 'GET', `/v1/public/events/${event.slug}`)).body.event;
+    assert.deepEqual([shown.audience, shown.payment.online], ['members', false], JSON.stringify(over));
+    const res = await guestPay(event, { expectedTotalCents: 6695 });
+    assert.equal(res.body.error.code, 'members_only');
+    assert.match(res.body.error.message, /Sign in to the member app/);
+  }
+  assert.equal(gateway.moneySent().length, 0);
+});
+
+test('a canceled event takes no payment, and someone who paid before can still look theirs up', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent();
+  const key = newKey();
+  await guestPay(event, { expectedTotalCents: 6695, key });
+  await pool.query('update events set cancelled_at = now(), published = false where id = $1', [event.id]);
+  assert.equal((await ask('', 'GET', `/v1/public/events/${event.slug}/orders/${key}`)).body.status, 'paid');
+  assert.equal((await guestPay(event, { expectedTotalCents: 6695, key })).body.status, 'paid', 'the same press again is the same answer');
+  for (const res of [
+    await ask('', 'GET', `/v1/public/events/${event.slug}`), await ask('', 'POST', `/v1/public/events/${event.slug}/pay-quote`, {}),
+    await guestPay(event, { expectedTotalCents: 6695, email: 'new@example.test' }),
+  ]) assert.deepEqual([res.status, res.body.error.code, res.body.error.message], [409, 'cancelled', 'This event was canceled.']);
+  assert.equal(gateway.moneySent().length, 1);
+});

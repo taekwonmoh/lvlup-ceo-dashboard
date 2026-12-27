@@ -204,6 +204,19 @@ test('public link, free: the guest gets one email, and pressing again keeps one 
   assert.equal(gateway.emails.length, 2);
 });
 
+test('public link, several children: one email that names them all, free or paid, and pressing again sends nothing', async () => {
+  const children = [{ name: 'Casey Sample', age: 9 }, { name: 'Drew Sample', age: 6 }];
+  const event = await addEvent();
+  const res = await book(event, { children });
+  assert.deepEqual([res.status, res.body.confirmation], [201, { status: 'sent', to: ['kim@example.test'] }]);
+  assert.match(last().subject, /^Casey Sample and Drew Sample are signed up/);
+  assert.equal((await book(event, { children })).body.booking.already, true);
+  assert.equal(gateway.emails.length, 1);
+  const paid = await guestPay(await addEvent(PRICED), { children, expectedTotalCents: 7210 });
+  assert.deepEqual([paid.body.status, gateway.emails.length], ['paid', 2], JSON.stringify(paid.body));
+  assert.match(last().subject, /^Casey Sample and Drew Sample are signed up/);
+});
+
 test('public link: the waitlist, and then a spot when one opened before they pressed again', async () => {
   const event = await addEvent({ capacity: 1, registered: 1 });
   assert.equal((await book(event)).body.booking.status, 'waitlisted');

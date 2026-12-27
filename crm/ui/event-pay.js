@@ -12,7 +12,8 @@
 (function (root) {
   // Card details are typed here, so an API named in the link is never trusted.
   var APIS = ['https://lvlup-crm-api-prod.mike-moh.workers.dev', 'https://lvlup-crm-api.mike-moh.workers.dev'];
-  var PHONES = { waunakee: '(608) 850-7094', eastmad: '(608) 400-0048', verona: '(608) 497-8118', deforest: '(608) 571-1990' };
+  // This page never says to call. The four LVLUP schools share one text number, so say which school.
+  var SCHOOLS = { waunakee: 'LVLUP Waunakee', eastmad: 'LVLUP East Madison', verona: 'LVLUP Verona', deforest: 'LVLUP DeForest', goninjaW: 'Go Ninja Waunakee', goninjaV: 'Go Ninja Verona' };
 
   function trusted(api) { return APIS.indexOf(api) >= 0 || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(api); }
   function esc(value) {
@@ -24,9 +25,43 @@
   function el(id) { return document.getElementById(id); }
   function typed(id) { var node = el(id); return node ? String(node.value || '').trim() : ''; }
 
-  function callSchool(locationId) {
-    var phone = PHONES[locationId];
-    return phone ? 'call the school at ' + phone : 'call the school';
+  function textSchool(locationId) {
+    var name = SCHOOLS[locationId];
+    if (!name) return 'ask your school';
+    return 'text ' + (locationId.indexOf('goninja') === 0 ? '(608) 200-5253' : '(608) 200-2480') + ' and say it is for ' + name;
+  }
+
+  // Who is coming, one box for each child. The free form and the pay form both use these.
+  // way: { pre: what the ids start with, act: the attribute its buttons use, name, age, max }
+  function kidId(way, what, i) { return way.pre + what + (i ? '-' + (i + 1) : ''); }
+  function kidRows(kids, way) {
+    var many = kids.length > 1;
+    return kids.map(function (kid, i) {
+      var name = kidId(way, 'child', i);
+      var age = kidId(way, 'age', i);
+      var boxes = '<label for="' + name + '">' + (many ? 'Name' : way.name) + '<input id="' + name + '" autocomplete="off" maxlength="60" value="' + esc(kid.name) + '"></label>' +
+        '<label for="' + age + '"><span>' + (many ? 'Age' : way.age) + '</span><input id="' + age + '" inputmode="numeric" maxlength="2" autocomplete="off" value="' + esc(kid.age) + '"></label>';
+      return many ? '<fieldset class="kid"><legend>Child ' + (i + 1) + '</legend>' + boxes + '<button type="button" class="text" ' + way.act + '="drop-child" data-i="' + i + '">Take child ' + (i + 1) + ' off</button></fieldset>' : boxes;
+    }).join('') + (kids.length < way.max ? '<button type="button" class="big" ' + way.act + '="add-child">Add another child</button>'
+      : way.max > 1 ? '<p class="quiet">One sign-up can bring ' + way.max + ' children. Sign up the others after this one.</p>' : '');
+  }
+  /** What is typed now. A box that is not on the page keeps what it had. */
+  function readKids(kids, way) {
+    return kids.map(function (kid, i) {
+      return el(kidId(way, 'child', i)) ? { name: typed(kidId(way, 'child', i)).replace(/\s+/g, ' '), age: typed(kidId(way, 'age', i)) } : kid;
+    });
+  }
+  /** Several children each need a name and an age, and nobody is listed twice. */
+  function kidProblem(kids, way) {
+    if (kids.length < 2) return null;
+    for (var i = 0; i < kids.length; i += 1) {
+      if (kids[i].name.length < 2) return { text: 'Enter the name of child ' + (i + 1) + '.', at: kidId(way, 'child', i) };
+      if (!/^\d{1,2}$/.test(kids[i].age) || Number(kids[i].age) < 2) return { text: 'Enter the age of child ' + (i + 1) + '.', at: kidId(way, 'age', i) };
+      for (var j = 0; j < i; j += 1) {
+        if (kids[j].name.toLowerCase() === kids[i].name.toLowerCase()) return { text: kids[i].name + ' is listed twice. Add a last name if they are two children.', at: kidId(way, 'child', i) };
+      }
+    }
+    return null;
   }
 
   function newKey() {
@@ -78,10 +113,11 @@
     var m = ctx.model;
     var base = ctx.api + '/v1/public/events/' + encodeURIComponent(m.slug);
     var saved = 'eventPay:' + m.slug;
-    var st = { tierId: '', promo: '', quote: null, config: null, busy: false, error: '', key: '', view: 'loading', polls: 0, noPrice: '', who: {} };
+    var st = { tierId: '', promo: '', quote: null, config: null, busy: false, error: '', key: '', view: 'loading', polls: 0, noPrice: '', short: 0, who: {}, kids: [{ name: '', age: '' }] };
+    var way = { pre: 'ep-', act: 'data-ep', name: 'Name', age: 'Age <span class="meta">(optional)</span>', max: m.maxChildren || 1 };
     var tiers = (m.tiers || []).filter(function (tier) { return !tier.memberOnly; });
     var turn = 0;
-    var WHO = ['ep-child', 'ep-age', 'ep-name', 'ep-email', 'ep-phone'];
+    var WHO = ['ep-name', 'ep-email', 'ep-phone'];
 
     function remember(key) { st.key = key; try { key ? sessionStorage.setItem(saved, key) : sessionStorage.removeItem(saved); } catch (err) { /* private mode */ } }
     function remembered() { try { return sessionStorage.getItem(saved) || ''; } catch (err) { return ''; } }
@@ -105,8 +141,10 @@
     function priceHtml() {
       var q = st.quote;
       if (st.noPrice) return '<p class="note" role="alert">' + st.noPrice + '</p><button type="button" class="big" data-ep="price">Try again</button>';
+      if (st.short) return '<p class="note" role="alert">Only ' + (st.short === 1 ? '1 spot is' : st.short + ' spots are') + ' left. Take a child off to sign up.</p>';
       if (!q) return '<p class="quiet" role="status">' + (tiers.length && !st.tierId ? 'Choose a price option to see the total.' : 'Getting the price…') + '</p>';
-      return '<dl class="ep-lines"><dt>' + esc(q.tierName || m.title) + '</dt><dd>' + money(q.subtotalCents) + '</dd>' +
+      var n = (q.people || []).length;
+      return '<dl class="ep-lines"><dt>' + esc(q.tierName || m.title) + (n > 1 ? ', ' + n + ' children at ' + money(q.people[0].listCents) + ' each' : '') + '</dt><dd>' + money(q.subtotalCents) + '</dd>' +
         (q.discountCents ? '<dt>' + esc(q.promoLabel || 'Promo code') + '</dt><dd>−' + money(q.discountCents) + '</dd>' : '') +
         (q.feeCents ? '<dt>Card fee</dt><dd>' + money(q.feeCents) + '</dd>' : '') +
         '<dt class="ep-total">Total</dt><dd class="ep-total">' + money(q.totalCents) + '</dd></dl>' +
@@ -156,9 +194,10 @@
       var mine = (turn += 1);
       st.quote = null;
       st.noPrice = '';
+      st.short = 0;
       refresh();
       if (tiers.length && !st.tierId) return Promise.resolve();
-      return call('/pay-quote', { tierId: st.tierId || null, promoCode: st.promo || null }).then(function (res) {
+      return call('/pay-quote', { tierId: st.tierId || null, promoCode: st.promo || null, people: st.kids.length > 1 ? st.kids.length : undefined }).then(function (res) {
         if (mine !== turn) return;
         if (silent(res)) { st.noPrice = 'We could not reach the school, so there is no price yet. Check your connection.'; refresh(); return; }
         useTiers(res.body.tiers);
@@ -169,13 +208,14 @@
           return;
         }
         if (res.body.full) { full(); return; }
+        if (res.body.short) { st.short = Number(res.body.short); refresh(); return; }
         st.quote = res.body.quote;
         refresh();
       });
     }
 
     /** What they typed, so a payment that did not go through does not make them start over. Never the card. */
-    function keepWho() { WHO.forEach(function (id) { if (el(id)) st.who[id] = typed(id); }); }
+    function keepWho() { st.kids = readKids(st.kids, way); WHO.forEach(function (id) { if (el(id)) st.who[id] = typed(id); }); }
     function kept(id) { return ' value="' + esc(st.who[id] || '') + '"'; }
 
     /** Say something on the form, going back to it first when another page is up. */
@@ -194,8 +234,7 @@
         (ctx.note ? '<p class="note" role="status">' + esc(ctx.note) + '</p>' : '') +
         '<div id="ep-tiers">' + tierHtml() + '</div>' +
         '<h2>Who is coming</h2>' +
-        '<label for="ep-child">Name<input id="ep-child" autocomplete="off" maxlength="60"' + kept('ep-child') + '></label>' +
-        '<label for="ep-age"><span>Age <span class="meta">(optional)</span></span><input id="ep-age" inputmode="numeric" maxlength="2" autocomplete="off"' + kept('ep-age') + '></label>' +
+        '<div id="ep-kids">' + kidRows(st.kids, way) + '</div>' +
         ctx.fieldsHtml() +
         '<h2>Parent or guardian</h2>' +
         '<label for="ep-name">Your name<input id="ep-name" autocomplete="name" maxlength="60"' + kept('ep-name') + '></label>' +
@@ -211,14 +250,17 @@
         '<p class="quiet">Your card goes straight to our card processor, Authorize.net. The school never sees or keeps the number.</p></div>' +
         '<div id="ep-error"></div>' +
         '<button type="button" class="big primary" id="ep-pay" data-ep="pay"></button>' +
-        '<p class="quiet">Members can sign up at the member price in the member app. Questions? You can ' + callSchool(m.locationId) + '.</p>');
+        '<p class="quiet">Members can sign up at the member price in the member app. Questions? You can ' + textSchool(m.locationId) + '.</p>');
       refresh();
     }
 
     function pay() {
       if (st.busy || !st.quote) return;
       ctx.readFields();
-      if (typed('ep-child').length < 2) { problem('Enter the name of the person who is coming.', 'ep-child'); return; }
+      keepWho();
+      if (st.kids.length === 1 && st.kids[0].name.length < 2) { problem('Enter the name of the person who is coming.', 'ep-child'); return; }
+      var kid = kidProblem(st.kids, way);
+      if (kid) { problem(esc(kid.text), kid.at); return; }
       var missing = ctx.missingField();
       if (missing) { problem(esc(missing) + ' is needed.'); return; }
       if (typed('ep-name').length < 2) { problem('Enter your name.', 'ep-name'); return; }
@@ -236,7 +278,7 @@
         if (!st.key) remember(newKey());
         return call('/pay', {
           key: st.key, expectedTotalCents: total, name: typed('ep-name'), email: typed('ep-email'), phone: typed('ep-phone'),
-          child: typed('ep-child'), age: typed('ep-age'), tierId: st.tierId || null, promoCode: st.promo || null, formData: ctx.answers(), opaqueData: opaqueData,
+          child: st.kids[0].name, age: st.kids[0].age, children: st.kids.length > 1 ? st.kids : undefined, tierId: st.tierId || null, promoCode: st.promo || null, formData: ctx.answers(), opaqueData: opaqueData,
         }).then(function (res) { return res && res.status < 500 ? answered(res) : lookUp(); });
       }, function (err) { problem(esc(err.message) + ' Nothing was charged.'); });
     }
@@ -260,7 +302,13 @@
       if (body.status === 'checking') { checking(body.message); return; }
       // A clear no. The next press is a new payment.
       remember('');
-      if (body.error && body.error.code === 'event_full') { full(); return; }
+      if (body.error && body.error.code === 'event_full') {
+        if (st.kids.length < 2) { full(); return; }
+        // There may be room for some of them. The price says so, or that it is full.
+        backToForm(esc(said(res, '')));
+        loadPrice();
+        return;
+      }
       if (body.quote) st.quote = body.quote;
       useTiers(body.tiers);
       backToForm(esc(said(res, 'That did not go through. Nothing was charged.')));
@@ -282,7 +330,7 @@
       st.view = 'checking';
       st.busy = false;
       page('<h1>Your payment is being checked</h1><p class="when">' + esc(m.title) + '</p><p class="note" role="status">' + esc(message) + '</p>' +
-        '<p>This page looks again by itself. You can also ' + callSchool(m.locationId) + '.</p>' +
+        '<p>This page looks again by itself. You can also ' + textSchool(m.locationId) + '.</p>' +
         '<button type="button" class="big primary" data-ep="look">Check again</button><button type="button" class="big" data-ep="back">Back to the event</button>');
       if ((st.polls += 1) <= 8) setTimeout(function () { if (st.view === 'checking' && st.key) lookUp(); }, 5000);
     }
@@ -300,13 +348,14 @@
       var r = body.receipt;
       page('<div role="status"><p class="kicker">' + (body.charged ? 'Paid' : 'Signed up') + '</p><h1>' + esc(r.people.map(function (p) { return p.name; }).join(', ')) + (r.people.length === 1 ? ' is' : ' are') + ' signed up</h1></div>' +
         '<p class="when">' + esc(r.eventName) + '</p><p>' + esc(ctx.when) + '</p><p class="where">' + esc(ctx.school) + '</p>' +
-        '<h2>Receipt</h2><dl class="ep-lines"><dt>' + esc(r.tierName || r.eventName) + '</dt><dd>' + money(r.subtotalCents) + '</dd>' +
+        '<h2>Receipt</h2><dl class="ep-lines">' + (r.people.length > 1 ? r.people.map(function (p) { return '<dt>' + esc(p.name) + '</dt><dd>' + money(p.amountCents) + '</dd>'; }).join('')
+          : '<dt>' + esc(r.tierName || r.eventName) + '</dt><dd>' + money(r.subtotalCents) + '</dd>') +
         (r.discountCents ? '<dt>' + esc(r.promoLabel || 'Promo code') + '</dt><dd>−' + money(r.discountCents) + '</dd>' : '') +
         (r.feeCents ? '<dt>Card fee</dt><dd>' + money(r.feeCents) + '</dd>' : '') +
         '<dt class="ep-total">' + (body.charged ? 'Total paid' : 'Total') + '</dt><dd class="ep-total">' + money(r.totalCents) + '</dd></dl>' +
         '<p class="meta">' + [r.methodLabel, r.paidOn ? new Date(r.paidOn + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '', 'Receipt ' + r.invoiceNumber].filter(Boolean).map(esc).join(' · ') + '</p>' +
         (mailed(body.confirmation) ? '<p>' + esc(mailed(body.confirmation)) + '</p>' : '') +
-        '<p class="quiet">Keep a copy: print this page or take a picture of it. To cancel, ' + callSchool(m.locationId) + '.</p>' +
+        '<p class="quiet">Keep a copy: print this page or take a picture of it. To cancel, ' + textSchool(m.locationId) + '.</p>' +
         '<button type="button" class="big primary" data-ep="print">Print or save</button>' +
         (ctx.calendar ? '<button type="button" class="big" data-ep="calendar">Add to calendar</button>' : '') +
         '<button type="button" class="big" data-ep="another">Sign up someone else</button>');
@@ -330,12 +379,12 @@
           st.view = 'offline';
           st.say = html || '';
           page('<button type="button" class="text" data-ep="back">Back</button><h1>We could not reach the school</h1>' +
-            '<p role="status">' + (st.key ? '' : 'Nothing was charged. ') + 'Check your connection and try again, or ' + callSchool(m.locationId) + '.</p><button type="button" class="big primary" data-ep="again">Try again</button>');
+            '<p role="status">' + (st.key ? '' : 'Nothing was charged. ') + 'Check your connection and try again, or ' + textSchool(m.locationId) + '.</p><button type="button" class="big primary" data-ep="again">Try again</button>');
           return;
         }
         if (!res.body.ready) {
           st.view = 'closed';
-          page('<button type="button" class="text" data-ep="back">Back</button><h1>Paying online is not available</h1>' + (html ? '<p class="note" role="alert">' + html + '</p>' : '') + '<p>To sign up, ' + callSchool(m.locationId) + '.</p>');
+          page('<button type="button" class="text" data-ep="back">Back</button><h1>Paying online is not available</h1>' + (html ? '<p class="note" role="alert">' + html + '</p>' : '') + '<p>To sign up, ' + textSchool(m.locationId) + '.</p>');
           return;
         }
         st.config = res.body;
@@ -345,18 +394,31 @@
       });
     }
 
+    /** Only the boxes for the children are drawn again, so a typed card stays where it is. */
+    function kidsNow(next, at) {
+      if (st.busy) return;
+      st.kids = next;
+      st.error = '';
+      el('ep-kids').innerHTML = kidRows(st.kids, way);
+      var box = el(kidId(way, 'child', at));
+      if (box) box.focus();
+      loadPrice();
+    }
+
     ctx.app.onclick = function (evt) {
       var node = evt.target.closest('[data-ep]');
       if (!node || node.disabled) return;
       var act = node.getAttribute('data-ep');
       if (act === 'pay') pay();
       else if (act === 'promo') applyPromo();
+      else if (act === 'add-child') { keepWho(); kidsNow(st.kids.concat([{ name: '', age: '' }]), st.kids.length); }
+      else if (act === 'drop-child') { keepWho(); kidsNow(st.kids.filter(function (_, i) { return i !== Number(node.getAttribute('data-i')); }), 0); }
       else if (act === 'look') { st.polls = 0; lookUp(); }
       else if (act === 'price') loadPrice();
       else if (act === 'again') begin(st.say);
       else if (act === 'print') root.print();
       else if (act === 'calendar') ctx.calendar();
-      else if (act === 'another') { remember(''); st.promo = ''; st.tierId = ''; st.error = ''; st.who = {}; begin(); }
+      else if (act === 'another') { remember(''); st.promo = ''; st.tierId = ''; st.error = ''; st.who = {}; st.kids = [{ name: '', age: '' }]; begin(); }
       else if (act === 'back' && !st.busy) { st.view = 'left'; ctx.back(); }
       else if (act === 'waitlist') ctx.waitlist();
     };
@@ -382,5 +444,5 @@
     }
   }
 
-  root.CrmEventPay = { open: open, trusted: trusted, callSchool: callSchool, pending: function (slug) { try { return !!sessionStorage.getItem('eventPay:' + slug); } catch (err) { return false; } } };
+  root.CrmEventPay = { open: open, trusted: trusted, textSchool: textSchool, kidRows: kidRows, readKids: readKids, kidProblem: kidProblem, pending: function (slug) { try { return !!sessionStorage.getItem('eventPay:' + slug); } catch (err) { return false; } } };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

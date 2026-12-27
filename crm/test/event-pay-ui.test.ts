@@ -15,7 +15,7 @@ const PAID = { status: 'paid', charged: true, receipt: { eventName: 'Camp', peop
 const settle = () => new Promise(resolve => setTimeout(resolve, 30));
 
 type Answer = { status: number; body: any } | null;
-type More = { tiers?: unknown[]; price?: (path: string, body: any) => Answer; note?: string };
+type More = { tiers?: unknown[]; price?: (path: string, body: any) => Answer; note?: string; model?: Record<string, unknown> };
 function page(reply: (path: string, body: any) => Answer, memory: Record<string, string> = {}, more: More = {}) {
   const typed: Record<string, string> = { 'ep-child': 'Casey Sample', 'ep-name': 'Kim Sample', 'ep-email': 'kim@example.test', 'ep-pan': PAN, 'ep-exp': '12/30', 'ep-cvv': '123', 'ep-zip': '53597' };
   // Like a real page: drawing it again throws the old boxes away, and only what is drawn can be found.
@@ -23,7 +23,7 @@ function page(reply: (path: string, body: any) => Answer, memory: Record<string,
   let drawn = '';
   const calls: { path: string; body: any }[] = [];
   const app: any = { get innerHTML() { return drawn; }, set innerHTML(html: string) { drawn = html; nodes = {}; } };
-  const find = (id: string) => (nodes[id] || drawn.includes(`id="${id}"`)
+  const find = (id: string) => (nodes[id] || [drawn, ...Object.values(nodes).map(node => node.innerHTML)].some(html => html.includes(`id="${id}"`))
     ? (nodes[id] ??= { get value() { return typed[id] || ''; }, focus() {}, scrollIntoView() {}, innerHTML: '', textContent: '' }) : null);
   const usual: Record<string, Answer> = {
     '/pay-config': { status: 200, body: { ready: true, environment: 'live', clientKey: 'k', apiLoginId: 'l' } }, '/pay-quote': { status: 200, body: { quote: QUOTE, full: false } },
@@ -45,10 +45,10 @@ function page(reply: (path: string, body: any) => Answer, memory: Record<string,
   world.globalThis = world;
   vm.runInNewContext(source, world);
   const open = (api = API) => world.CrmEventPay.open({
-    app, api, model: { slug: 'camp', title: 'Camp <b>', locationId: 'waunakee', tiers: more.tiers || [] }, when: 'Mar 22', school: 'LVLUP Waunakee', note: more.note,
+    app, api, model: { slug: 'camp', title: 'Camp <b>', locationId: 'waunakee', tiers: more.tiers || [], ...more.model }, when: 'Mar 22', school: 'LVLUP Waunakee', note: more.note,
     fieldsHtml: () => '', readFields() {}, missingField: () => '', answers: () => ({}), calendar() {}, back() { drawn = 'the event'; }, waitlist() {},
   });
-  const press = async (act: string) => { app.onclick({ target: { closest: () => ({ disabled: false, getAttribute: () => act }) } }); await settle(); };
+  const press = async (act: string, i = '') => { app.onclick({ target: { closest: () => ({ disabled: false, getAttribute: (name: string) => (name === 'data-i' ? i : act) }) } }); await settle(); };
   const pays = () => calls.filter(call => call.path === '/pay').map(call => call.body);
   const pick = async (id: string) => { app.onchange({ target: { id: 'ep-tier', value: id } }); await settle(); };
   return { app, calls, memory, get nodes() { return nodes; }, open, pays, pick, press, typed, usual };
@@ -197,4 +197,74 @@ test('price options that changed while the page was open are redrawn, and the ol
   assert.equal(p.nodes['ep-pay'].disabled, true);
   await p.pick('new');
   assert.equal(p.nodes['ep-pay'].disabled, false);
+});
+
+const forTwo = (people: number) => ({ ...QUOTE, subtotalCents: 6500 * people, feeCents: 195 * people, totalCents: 6695 * people, people: Array.from({ length: people }, () => ({ listCents: 6500 })) });
+const several = (more: Record<string, unknown> = {}) => page(() => ({ status: 200, body: { ...PAID, receipt: { ...PAID.receipt, ...forTwo(2), people: [{ name: 'Casey Sample', amountCents: 6500 }, { name: 'Drew Sample', amountCents: 6500 }] } } }), {}, {
+  model: { maxChildren: 6 }, price: (path, body) => (path === '/pay-quote' ? { status: 200, body: { quote: forTwo(body.people || 1), full: false, ...(more.quote as object) } } : { status: 200, body: { ready: true, environment: 'live', clientKey: 'k', apiLoginId: 'l' } }),
+});
+
+test('several children on one payment: a box and a price for each, the typed card stays, and one charge with all of them', async () => {
+  const p = several();
+  p.open();
+  await settle();
+  assert.match(p.app.innerHTML, /data-ep="add-child">Add another child/);
+  const card = p.nodes['ep-pan'];
+  await p.press('add-child');
+  assert.match(p.nodes['ep-kids'].innerHTML, /Child 1[\s\S]*value="Casey Sample"[\s\S]*Child 2[\s\S]*id="ep-child-2"/);
+  assert.equal(p.nodes['ep-pan'], card, 'the card boxes were not drawn again');
+  assert.match(p.nodes['ep-price'].innerHTML, /2 children at \$65\.00 each<\/dt><dd>\$130\.00/);
+  assert.equal(p.nodes['ep-pay'].textContent, 'Pay $133.90');
+
+  await p.press('pay');
+  assert.match(p.nodes['ep-error'].innerHTML, /Enter the age of child 1\./);
+  p.typed['ep-age'] = '9';
+  await p.press('pay');
+  assert.match(p.nodes['ep-error'].innerHTML, /Enter the name of child 2\./);
+  Object.assign(p.typed, { 'ep-child-2': 'casey sample', 'ep-age-2': '6' });
+  await p.press('pay');
+  assert.match(p.nodes['ep-error'].innerHTML, /casey sample is listed twice/);
+  assert.equal(p.pays().length, 0);
+  p.typed['ep-child-2'] = 'Drew Sample';
+  await p.press('pay');
+  assert.deepEqual([p.pays().length, p.pays()[0].expectedTotalCents, p.pays()[0].children], [1, 13390, [{ name: 'Casey Sample', age: '9' }, { name: 'Drew Sample', age: '6' }]]);
+  assert.match(p.app.innerHTML, /Casey Sample, Drew Sample are signed up/);
+  assert.match(p.app.innerHTML, /<dt>Drew Sample<\/dt><dd>\$65\.00/);
+});
+
+test('taking a child off asks for the price again, six is the most, and one child is sent the same as before', async () => {
+  const p = several();
+  p.open();
+  await settle();
+  for (let i = 0; i < 5; i += 1) await p.press('add-child');
+  assert.doesNotMatch(p.nodes['ep-kids'].innerHTML, /data-ep="add-child"/);
+  assert.match(p.nodes['ep-kids'].innerHTML, /One sign-up can bring 6 children/);
+  for (let i = 5; i > 0; i -= 1) await p.press('drop-child', String(i));
+  assert.equal(p.nodes['ep-pay'].textContent, 'Pay $66.95');
+  await p.press('pay');
+  assert.deepEqual([p.pays()[0].child, 'children' in p.pays()[0]], ['Casey Sample', false]);
+  const old = page(() => null);
+  old.open();
+  await settle();
+  assert.doesNotMatch(old.app.innerHTML, /add-child/, 'a CRM that takes one child at a time does not offer more');
+});
+
+test('fewer spots than children says so and does not let them pay', async () => {
+  const p = several({ quote: { short: 1, quote: forTwo(2) } });
+  p.open();
+  await settle();
+  assert.match(p.nodes['ep-price'].innerHTML, /Only 1 spot is left\. Take a child off/);
+  assert.equal(p.nodes['ep-pay'].disabled, true);
+});
+
+test('the pay page says to text, never to call, and names the right school', async () => {
+  for (const [locationId, says] of [['verona', /text \(608\) 200-2480 and say it is for LVLUP Verona/], ['goninjaV', /text \(608\) 200-5253 and say it is for Go Ninja Verona/]] as const) {
+    const p = page(() => ({ status: 200, body: PAID }), {}, { model: { locationId } });
+    p.open();
+    await settle();
+    assert.match(p.app.innerHTML, says);
+    await p.press('pay');
+    assert.match(p.app.innerHTML, says);
+    assert.doesNotMatch(p.app.innerHTML, /\bcall\b/i);
+  }
 });

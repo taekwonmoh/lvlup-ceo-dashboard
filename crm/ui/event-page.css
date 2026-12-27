@@ -91,3 +91,30 @@ body[data-brand="goninja"] .event-body .text { color: #d80000; }
 .event-body #ep-pay { font-variant-numeric: tabular-nums; }
 @media (min-width: 700px) { .event-page[data-step="pay"] { width: min(560px, 100%); } }
 @media print { .event-body .big, .event-body .quiet { display: none; } .event-page { box-shadow: none; } }
+
+/* One box for each child, when there are several */
+.event-body .kid { border: 1px solid #d5deea; border-radius: 12px; margin: 12px 0 0; padding: 0 14px 14px; min-width: 0; }
+.event-body .kid legend { font-weight: 700; padding: 0 6px; margin-left: -6px; }
+.event-body .kid label:first-of-type { margin-top: 4px; }
+.event-body .kid .text { min-height: 44px; }
+
+/* Go Ninja: red, black, and white. No blue is left anywhere. */
+body[data-app="event"][data-brand="goninja"] { background: #111111; color: #111111; --accent: #d80000; }
+body[data-brand="goninja"] .event-page { box-shadow: none; }
+body[data-brand="goninja"] .event-page .event-banner-media { background: linear-gradient(120deg, #111111 0 58%, #d80000 58%); }
+/* The drawn pictures for each kind of event are LVLUP blue. A photo staff added still shows. */
+body[data-brand="goninja"] .event-page .event-banner-img[src*="images/event-banners/"],
+body[data-brand="goninja"] .event-page .event-banner-art { display: none; }
+body[data-brand="goninja"] .event-page .event-banner-logo { height: 64px; }
+body[data-brand="goninja"] .event-page .event-banner-loc { background: #111111; }
+body[data-brand="goninja"] .event-body .big { background: #111111; color: #ffffff; }
+body[data-brand="goninja"] .event-body .big.primary { background: #d80000; }
+body[data-brand="goninja"] .event-body input[type="checkbox"] { accent-color: #d80000; }
+body[data-brand="goninja"] .quiet, body[data-brand="goninja"] .meta { color: #525252; }
+body[data-brand="goninja"] .note { background: #fdecec; color: #8f0000; }
+body[data-brand="goninja"] .event-body input:focus-visible,
+body[data-brand="goninja"] .event-body select:focus-visible,
+body[data-brand="goninja"] .event-body button:focus-visible { outline-color: #d80000; }
+body[data-brand="goninja"] .event-body input:not([type="checkbox"]),
+body[data-brand="goninja"] .event-body .kid,
+body[data-brand="goninja"] .ep-lines { border-color: #d4d4d4; }
