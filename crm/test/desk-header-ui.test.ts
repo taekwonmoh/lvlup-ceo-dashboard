@@ -61,3 +61,15 @@ test('the link picker of a message has no membership part while there is no page
   assert.match(page.text(), /Insert link/);
   assert.doesNotMatch(page.html(), /Membership plans|gymdesk\.com/i);
 });
+
+test('Retention Radar is under People, after Members and Leads', async () => {
+  const page = await openDesk('#today', full, () => undefined, 1440);
+  const html = page.html();
+  const rail = html.slice(html.indexOf('<p class="rail-label">Desk</p>'));
+  assert.ok(rail.length > 100, 'the rail is drawn with its headings');
+  const desk = rail.slice(0, rail.indexOf('<p class="rail-label">People</p>'));
+  const people = rail.slice(rail.indexOf('<p class="rail-label">People</p>'), rail.indexOf('<p class="rail-label">Shop'));
+  assert.doesNotMatch(desk, /Retention Radar/, 'it is no longer under Desk');
+  const at = ['>Members<', '>Leads<', '>Retention Radar<', '>Memberships<'].map(word => people.indexOf(word));
+  assert.ok(at.every((where, i) => where > (at[i - 1] ?? -1)), 'Members, Leads, Retention Radar, Memberships: ' + at.join(' '));
+});
