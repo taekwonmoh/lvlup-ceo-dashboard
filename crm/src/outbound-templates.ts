@@ -58,6 +58,7 @@ export type RenderedTemplate = {
   textBody: string;
   /** Optional HTML receipt. Plain text stays the fallback. */
   html?: string;
+  attachments?: { cid: string; filename: string; contentType: string; contentBase64: string }[];
 };
 
 const CALL_SCHEME = new RegExp(['t', 'e', 'l'].join('') + ':', 'i');

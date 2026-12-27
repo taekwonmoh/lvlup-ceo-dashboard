@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Newsletter studio sample</title>
+<link rel="stylesheet" href="../ui/newsletter-studio.css">
+<style>
+  body { margin: 0; background: #ffffff; color: #111827; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 20px 16px 40px; }
+  .mail { max-width: 600px; margin: 24px auto 0; border: 1px solid #e5e7eb; border-radius: 16px; padding: 20px; background: #ffffff; }
+  .mail img.logo { width: 120px; height: auto; display: block; }
+  .mail img.photo { width: 100%; max-width: 480px; height: auto; display: block; margin: 12px 0; }
+  .btn { display: inline-block; padding: 12px 18px; border-radius: 12px; background: #0058f8; color: #fff; text-decoration: none; }
+  .phone .mail { max-width: 390px; }
+  .only-mail .nl-studio { display: none; }
+  .only-editor .mail { display: none; }
+</style>
+</head>
+<body>
+<script>
+  var view = new URLSearchParams(location.search).get('view');
+  if (view === 'email') document.body.classList.add('only-mail');
+  if (view === 'editor') document.body.classList.add('only-editor');
+  if (new URLSearchParams(location.search).get('phone') === '1') document.body.classList.add('phone');
+</script>
+<div class="wrap" id="page">
+  <section class="nl-studio">
+    <h1>Newsletters</h1>
+    <p class="nl-lede">Sample data only. Write once, preview, then send or schedule in Chicago time.</p>
+    <div class="nl-layout">
+      <aside class="nl-card">
+        <h2>Drafts</h2>
+        <div class="nl-list">
+          <button type="button" class="on">Spring news<div class="nl-meta">draft</div></button>
+          <button type="button">New LVLUP newsletter</button>
+          <button type="button">New Go Ninja newsletter</button>
+        </div>
+        <h2>Templates</h2>
+        <div class="nl-list">
+          <button type="button">LVLUP weekly</button>
+          <button type="button">Go Ninja weekly</button>
+        </div>
+      </aside>
+      <div class="nl-card">
+        <label class="nl-field">Subject<input value="This week at LVLUP"></label>
+        <div class="nl-toolbar">
+          <button type="button" class="nl-tool">H1</button>
+          <button type="button" class="nl-tool">B</button>
+          <button type="button" class="nl-tool">List</button>
+          <button type="button" class="nl-tool">Link</button>
+          <button type="button" class="nl-tool">Button</button>
+          <button type="button" class="nl-tool">{first}</button>
+          <button type="button" class="nl-tool">Image</button>
+        </div>
+        <div class="nl-editor">
+          <h1>This week at LVLUP</h1>
+          <p>Hi Ava,</p>
+          <p>Here is what is coming up at the school. 2027 tuition includes all belt tests.</p>
+          <img class="photo" alt="Class photo" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='220'%3E%3Crect width='480' height='220' fill='%23f3f4f6'/%3E%3Ctext x='240' y='118' text-anchor='middle' font-family='sans-serif' font-size='22' fill='%23111827'%3EClass photo%3C/text%3E%3C/svg%3E" width="480">
+          <p><a class="nl-btn" href="https://lvlupma.com">See the schedule</a></p>
+        </div>
+        <div class="nl-drop">Drop or paste an image here.</div>
+        <div class="nl-actions">
+          <button type="button" class="big">Desktop preview</button>
+          <button type="button" class="big">Phone preview</button>
+          <button type="button" class="big">Send a test to me</button>
+          <button type="button" class="big">Send now</button>
+        </div>
+      </div>
+      <aside class="nl-card nl-side">
+        <h2>Audience</h2>
+        <div class="nl-toolbar">
+          <button type="button" class="nl-chip on">verona</button>
+          <button type="button" class="nl-chip">eastmad</button>
+        </div>
+        <p class="nl-meta">2 addresses. Families that share an email are counted once.</p>
+      </aside>
+    </div>
+  </section>
+  <article class="mail" id="mail">
+    <img class="logo" src="../../images/lvlup-logo.png" alt="LVLUP Martial Arts">
+    <h1>This week at LVLUP</h1>
+    <p>Hi Ava,</p>
+    <p>Here is what is coming up at the school. 2027 tuition includes all belt tests.</p>
+    <img class="photo" alt="Class photo" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='220'%3E%3Crect width='480' height='220' fill='%23f3f4f6'/%3E%3Ctext x='240' y='118' text-anchor='middle' font-family='sans-serif' font-size='22' fill='%23111827'%3EClass photo%3C/text%3E%3C/svg%3E">
+    <p><a class="btn" href="https://lvlupma.com">See the schedule</a></p>
+    <p class="nl-meta">LVLUP Martial Arts<br>Verona, WI<br>Unsubscribe</p>
+  </article>
+</div>
+</body>
+</html>

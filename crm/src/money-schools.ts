@@ -26,7 +26,7 @@ export const OPEN_HEADS = new Set([
   // bill, a declined card (after-school.ts), and how a camp or a night was paid (seesPaid in gn-access.ts) check the location.
   'goninja',
   // Messages. Amounts are left out of the text at a school without the money side.
-  'automation-steps', 'automations', 'broadcasts', 'concierge', 'messages', 'outbound', 'templates',
+  'automation-steps', 'automations', 'broadcasts', 'concierge', 'messages', 'newsletters', 'outbound', 'templates',
   // The login itself, its settings, and setup jobs that keep their own checks.
   'admin', 'auth', 'bot', 'content', 'crm-flags', 'curriculum', 'cycles', 'devices', 'forms', 'import', 'imports', 'integrations', 'jobs', 'locations', 'me',
   'owner',

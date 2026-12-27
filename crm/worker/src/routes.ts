@@ -62,6 +62,7 @@ import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublic
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
+import { handleNewsletters, isNewsletterImageUpload, isNewsletterPath as isNewsletterStudioPath } from '../../src/newsletter-studio.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
 import { handleGuardianEdit, isGuardianEditPath } from '../../src/guardian-edit.ts';
 import { handleMyReceipts, handleStaffReceipts, isMyReceiptsPath, isStaffReceiptsPath } from '../../src/tuition-receipts.ts';
@@ -188,7 +189,7 @@ import { authenticateBot, looksLikeBotToken } from '../../src/bot-auth.ts';
 import { handleCrmFlags, handleOwnerBots, isCrmFlagsPath, isOwnerBotPath } from '../../src/bot-admin.ts';
 import { handleBotRoutes, isBotPath, refuseBotOnStaffRoute } from '../../src/bot-routes.ts';
 import { handleOwnerPartyReview, handlePartyConcierge, isOwnerPartyReviewPath, isPartyConciergePath } from '../../src/party-concierge.ts';
-import { handleNewsletter, isNewsletterPath } from '../../src/html-newsletter.ts';
+import { handleNewsletter, isNewsletterPath as isHtmlNewsletterPath } from '../../src/html-newsletter.ts';
 import { handleParticipants, isParticipantPath } from '../../src/participant-mail.ts';
 import { handleSessionCopy, isSessionCopyPath } from '../../src/session-copy.ts';
 import { handleEmailInbound, isEmailInboundPath, type SvixHeaders } from '../../src/email-inbound.ts';
@@ -1180,6 +1181,23 @@ export async function dispatchCrm(input: {
     // Bot credentials are not staff logins. They are handled before Firebase sign-in
     // and cannot open any staff route.
     if (looksLikeBotToken(input.authorization)) {
+      // The one path outside /v1/bot a bot may use: the newsletter studio, to prepare a draft.
+      // The studio checks the bot switch, the credential and its scope itself, and refuses every send.
+      if (isNewsletterStudioPath(method, parts)) {
+        const raw = isNewsletterImageUpload(method, parts);
+        return await handleNewsletters({
+          method,
+          parts,
+          actor: null,
+          authorization: input.authorization,
+          search: url.searchParams,
+          body: raw || method === 'GET' || method === 'HEAD' ? {} : await readJson(),
+          rawBody: raw ? await input.readRawBody?.() : undefined,
+          contentType: input.contentType,
+          env,
+          pool: pool as unknown as SqlPool,
+        });
+      }
       if (!isBotPath(parts)) refuseBotOnStaffRoute();
       const bot = await authenticateBot(pool as unknown as SqlPool, input.authorization);
       if (isPartyConciergePath(parts)) {
@@ -1203,7 +1221,7 @@ export async function dispatchCrm(input: {
     if (isOwnerPartyReviewPath(method, parts)) {
       return await handleOwnerPartyReview({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
     }
-    if (isNewsletterPath(method, parts)) {
+    if (isHtmlNewsletterPath(method, parts)) {
       return await handleNewsletter({ actor, body: await readJson(), env, pool: pool as unknown as SqlPool });
     }
     if (isParticipantPath(method, parts)) {
@@ -1251,6 +1269,21 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         env,
         pool: pool as unknown as Queryable,
+      });
+    }
+    if (isNewsletterStudioPath(method, parts)) {
+      const raw = isNewsletterImageUpload(method, parts);
+      return await handleNewsletters({
+        method,
+        parts,
+        actor,
+        authorization: input.authorization,
+        search: url.searchParams,
+        body: raw || method === 'GET' || method === 'HEAD' ? {} : await readJson(),
+        rawBody: raw ? await input.readRawBody?.() : undefined,
+        contentType: input.contentType,
+        env,
+        pool: pool as unknown as SqlPool,
       });
     }
     // Staff-written email and SMS. Checked before the platform messages routes.

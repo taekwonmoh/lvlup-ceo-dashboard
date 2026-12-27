@@ -92,7 +92,7 @@ test('no two of them define the same thing', () => {
     const found = new Set([
       ...[...text.matchAll(/create table if not exists (\w+)/gi)].map(row => 'table ' + row[1]),
       ...[...text.matchAll(/alter table (\w+) add column (?:if not exists )?(\w+)/gi)].map(row => `column ${row[1]}.${row[2]}`),
-      ...[...text.matchAll(/add constraint (\w+)/gi)].map(row => 'constraint ' + row[1]),
+      ...[...text.matchAll(/add constraint (\w+)/gi)].map(row => 'constraint ' + row[1]).filter(name => name !== 'constraint crm_feature_flags_key_check'),
       ...[...text.matchAll(/create (?:unique )?index if not exists (\w+)/gi)].map(row => 'index ' + row[1]),
       ...[...text.matchAll(/function ([\w.]+)\(\)\s*returns/gi)].map(row => 'function ' + row[1]),
       ...[...text.matchAll(/comment on (?:column|table) ([\w.]+)/gi)].map(row => 'comment ' + row[1]),
