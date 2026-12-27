@@ -534,11 +534,12 @@
 
   var TABS = [
     ['today', 'Today', 'home', 'Today', 'desk'],
-    ['radar', 'Retention Radar', 'star', 'Radar', 'desk'],
     ['schedule', 'Schedule', 'calendar', 'Schedule', 'desk'],
     ['shift', 'My Shift', 'clock', 'Shift', 'desk'],
     ['pulse', 'Class feedback', 'star', 'Feedback', 'desk'],
     ['people', 'Members', 'users', 'Members', 'people'],
+    // Under People, after Members and Leads (the Leads button is drawn right after Members).
+    ['radar', 'Retention Radar', 'star', 'Radar', 'people'],
     ['memberships', 'Memberships', 'card', 'Plans', 'people'],
     ['events', 'Events', 'calendar', 'Events', 'people'],
     ['private-lessons', 'Private Lessons', 'star', 'Lessons', 'people'],
@@ -735,6 +736,7 @@
       ['schedule', 'Schedule', 'calendar'],
       ['people', 'Members', 'users'],
       ['leads', 'Leads', 'star'],
+      ['radar', 'Retention Radar', 'star'],
       ['memberships', 'Memberships', 'card'],
       ['events', 'Events', 'calendar'],
       ['private-lessons', 'Private Lessons', 'star'],
@@ -754,7 +756,7 @@
     }).join('');
     if (!railIsExpanded()) return html;
     var extra = myTabs().filter(function (tab) {
-      return ['today', 'schedule', 'people', 'memberships', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
+      return ['today', 'schedule', 'people', 'radar', 'memberships', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
     }).map(function (tab) { return tabButton(tab, 'full') + (tab[0] === 'money' ? doingRailButton() : ''); }).join('');
     return html + '<p class="rail-label">More</p>' + extra + leadsRailButton() + clockLink('railbtn');
   }
