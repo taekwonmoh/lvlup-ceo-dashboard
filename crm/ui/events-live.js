@@ -50,6 +50,31 @@
     });
   }
 
+  /**
+   * The link staff share, as the server gave it. Nothing here makes one up: a made-up link does not open.
+   * note is what to say with it, or instead of it. Practice rows have their own sample link.
+   */
+  function link(row) {
+    if (row.bookOnGoNinja) return { url: '', note: 'Families book this one on goninja.net.' };
+    if (!row.publicUrl) return { url: '', note: 'No link yet. Publish this event to get one.' };
+    var guests = (row.tiers || []).filter(function (tier) { return !tier.memberOnly; }).map(function (tier) { return Number(tier.amountCents) || 0; });
+    var free = guests.length ? guests.every(function (cents) { return !cents; }) : !Number(row.nonMemberPriceCents);
+    return {
+      url: row.publicUrl,
+      note: row.membersOnly || row.audience === 'members' ? 'Members only. Guests are told to sign in to the member app.' : free ? 'Free online: anyone with this link can sign up.' : '',
+    };
+  }
+  function linkNote(row, esc) { var note = link(row).note; return note ? '<p class="meta link-note">' + esc(note) + '</p>' : ''; }
+  function copyButton(row, esc, main) {
+    var share = link(row);
+    return share.url ? '<button type="button" class="big' + (main ? ' primary' : '') + '" data-act="copy-event-link" data-url="' + esc(share.url) + '" data-note="' + esc(share.note) + '">Copy link</button>' : '';
+  }
+
+  function membersBox(on) {
+    return '<label class="checkline"><input id="event-members" type="checkbox"' + (on ? ' checked' : '') + '>Members only</label>' +
+      '<p class="meta">Guests cannot sign up on the link. Families sign up in the member app. Belt tests always work this way.</p>';
+  }
+
   function badge(row) { return row.published ? '<span class="badge portal">Published</span>' : '<span class="badge">Draft</span>'; }
 
   function publishButton(row, today, esc) {
@@ -138,5 +163,5 @@
     return true;
   }
 
-  root.CrmEventsLive = { save: save, remove: remove, badge: badge, publishButton: publishButton, toggles: toggles, resultsHtml: resultsHtml, handle: handle };
+  root.CrmEventsLive = { save: save, remove: remove, badge: badge, link: link, linkNote: linkNote, copyButton: copyButton, membersBox: membersBox, publishButton: publishButton, toggles: toggles, resultsHtml: resultsHtml, handle: handle };
 })(window);
