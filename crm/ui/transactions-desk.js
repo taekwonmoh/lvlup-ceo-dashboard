@@ -396,7 +396,7 @@
       var row = found.row;
       if (typeof about.wentBackCents === 'number' && about.wentBackCents !== goneOf(row)) return MEANWHILE;
       refund = { row: row, about: about, key: newKey(), step: 'edit', most: 0, itemId: '', amount: '', reason: about.reason || '', message: '', busy: false };
-      var problem = fill(ctx);
+      var problem = fillRefund(ctx);
       if (problem) refund = null;
       ctx.render();
       return problem;
@@ -422,7 +422,7 @@
     });
   }
   /** Amounts from the payment as it was just read, never from the page that opened the window. */
-  function fill(ctx) {
+  function fillRefund(ctx) {
     var row = refund.row;
     var about = refund.about;
     refund.most = Math.min(about.maxCents || row.refundableCents, row.refundableCents);
@@ -457,7 +457,7 @@
       if (found.row) {
         mine.row = found.row;
         if (mine.about) {
-          problem = fill(ctx);
+          problem = fillRefund(ctx);
           var why = document.getElementById('tx-refund-reason');
           if (why && mine.about.keptFor && mine.about.keptFor !== mine.keptFor) why.value = ''; // the reason was for what went back meanwhile
         }
