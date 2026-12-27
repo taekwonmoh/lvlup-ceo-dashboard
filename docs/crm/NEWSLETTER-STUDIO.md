@@ -1,0 +1,43 @@
+# Newsletter studio
+
+The CRM can write a branded newsletter with images in the body, pick an audience, preview it, and send or schedule it. The switch is `crm_feature_flags.newsletter_studio`. It starts **off**. While it is off, Messages does not show Newsletters, and `/v1/newsletters` answers `newsletter_studio_off`.
+
+This change does not send a real email, does not apply the migration to a live database, and does not add a Worker binding.
+
+## What staff can do
+
+- Write with headings, bold, italic, lists, links, buttons, and `{first}` / `{last}` / `{family_last}`.
+- Upload a JPEG, PNG, or WebP from a computer or phone, or drop or paste an image into the body. Resize, align, set alt text, and make the image a link.
+- Start from the LVLUP or Go Ninja starter, save a template, or duplicate a past draft.
+- Choose one or more schools by name, a built-in audience, members, leads, a saved group, and program or rank when that data is on file.
+- A saved group or a built-in audience is the list. All active members are added only when staff also check that box.
+- Built-in audiences, with no saved group required: Active Taekwondo students (`plans.program = taekwondo`), Athlete Development (`plans.tier = adp`, program `leadership`, or plan access `athlete_development`), Competition Team (plan access `competition_team`), and black belts (current rank is a degree black belt). Competition Team is uncertain when a school stored the team only as an add-on name and never wrote plan access. Red/Black is not counted as a black belt. Mini Tigers and Tigers are not Active Taekwondo students.
+- Lead statuses default to new, booked, showed, and no show. Enrolled and cold stay out unless staff check them.
+- See the recipient summary before sending or scheduling. Families that share an email get one copy. A school lead only sees their schools.
+- Preview desktop and phone, send a test to the signed-in staff email, and confirm before a real send.
+- Send now or schedule in America/Chicago. A scheduled newsletter is locked. Staff can change the time, or cancel the schedule and then edit.
+- Read sent history, including failures. Opens and clicks show when Resend reports `email.opened` or `email.clicked`.
+
+Delivered mail embeds images as `cid:` attachments so Gmail and Apple Mail can show them without opening a staff URL. The browser preview uses the same pictures as data URLs, because a mail client address cannot load in the page. The LVLUP header is the official Martial Arts wordmark from the website, kept transparent and colored so it reads on white. PNG and WebP uploads keep transparency.
+
+Unsubscribe uses the existing `/v1/unsubscribe` link and `List-Unsubscribe` headers. A send or test is refused when that link cannot be built. A bounce or complaint is stored on the suppression list. The same `sendId` and address is not sent twice. Delivery sends up to 40 addresses at a time and keeps going for a short time budget, on an immediate send and on the 5-minute timer. A send interrupted mid-batch is retried with the same idempotency key. An unclear provider result is stored as `uncertain` and shown in sent history.
+
+## Overlap with pull request 425
+
+Pull request 425 adds a smaller HTML newsletter at `POST /v1/messages/newsletter`, behind `html_newsletter`. That path still asks staff to paste HTML and member ids. This studio is a separate switch, separate tables, and `/v1/newsletters`. The plain-text `POST /v1/messages/send` path is unchanged.
+
+Safe release order: apply pull request 425 migrations, then pull request 426 migration 243, then this migration 250, then deploy the Worker. Migration 250 rebuilds the feature-flag check from every key already allowed or stored, plus `newsletter_studio`, so it does not drop `first_class_followups` or the 425 keys. If 242 or 243 is applied after 250, re-apply 250. The Worker can deploy before 250: a bounce webhook still records the bounce if the studio tables are not there yet.
+
+A bot from 425 with `messages.draft` can create a draft here, save it, and preview it. It cannot send, schedule, send a test, upload an image, copy a draft, or read the send history. Its preview holds counts and the reason each held contact was held, filled in with a made-up person: no name, email, record id, or unsubscribe link of a family. Each bot action is written to `crm_bot_audit` as `bot_newsletter_...`, and the credential's last-used time is updated. A bot's draft can name only the bot's own schools.
+
+## Release
+
+Do not merge or deploy from this pull request.
+
+1. Apply `crm/migrations/250_newsletter_studio.sql` to the CRM database only. Safe to run again.
+2. Deploy the Worker. Do not add a variable or binding.
+3. Leave `newsletter_studio` off until the owner has seen the pictures and turns it on.
+4. Email delivery still needs `EMAIL_DELIVERY_ENABLED=1`. Test mode still uses the allowlist.
+5. Point the Resend webhook at `/v1/webhooks/resend-inbound` if opens and clicks should appear. Bounces already use that route.
+
+Undo is `crm/migrations/undo/250_newsletter_studio.sql`, and only when no draft or send is stored.

@@ -79,7 +79,7 @@
     var tools = '<div class="chips" aria-label="Class tools">' + tool(at.draft && (at.draft.templateId || at.draft.sessionId) ? 'edit' : 'class', 'sched-new', 'Add a class') + (ctx.mayCancel === false ? '' : tool('cancel', 'sched-exceptions', 'Cancel classes')) + tool('copy', 'sched-copy', 'Copy from school') + '</div>' + backOnHtml(ctx);
     if (at.view === 'class') return tools + formHtml(ctx);
     if (at.view === 'cancel') return tools + cancelHtml(ctx);
-    if (at.view === 'copy') return tools + copyHtml(ctx);
+    if (at.view === 'copy') return tools + copyHtml(ctx) + (root.CrmTools ? root.CrmTools.copyHtml() : '');
     if (live.templates == null) return tools + '<p class="quiet">' + (live.failed ? 'The class list could not be loaded. Refresh to try again.' : 'Loading classes…') + '</p>';
     var blocks = schools(ctx).map(function (id) {
       var rows = live.templates.filter(function (row) { return row.location_id === id && row.active !== false && (!row.ends_on || row.ends_on >= ctx.asOf); });

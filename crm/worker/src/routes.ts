@@ -62,6 +62,7 @@ import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublic
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
+import { handleNewsletters, isNewsletterImageUpload, isNewsletterPath as isNewsletterStudioPath } from '../../src/newsletter-studio.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
 import { handleGuardianEdit, isGuardianEditPath } from '../../src/guardian-edit.ts';
 import { handleMyReceipts, handleStaffReceipts, isMyReceiptsPath, isStaffReceiptsPath } from '../../src/tuition-receipts.ts';
@@ -171,6 +172,18 @@ import { handlePartyStaff } from '../../src/party-staff.ts';
 import { handleGoNinja } from '../../src/gn-routes.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
 import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath } from '../../src/public-enroll.ts';
+import {
+  handlePublicEnrollAccept,
+  handlePublicEnrollCheckout,
+  handlePublicEnrollQuote,
+  isPublicEnrollAcceptPath,
+  isPublicEnrollCheckoutPath,
+  isPublicEnrollQuotePath,
+  handlePublicEnrollWaiver,
+  isPublicEnrollWaiverPath,
+  handleOnlineEnrollFinish,
+  isOnlineEnrollFinishPath,
+} from '../../src/public-enroll-checkout.ts';
 import { handleFinanceSnapshot, handleWebsiteHandoff, isFinanceSnapshotPath, isWebsiteHandoffPath } from '../../src/website-handoff.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
@@ -184,6 +197,13 @@ import {
   isGrokAtaStaffPath,
 } from '../../src/grok-ata.ts';
 import { handleConversations, isConversationPath } from '../../src/conversations.ts';
+import { authenticateBot, looksLikeBotToken } from '../../src/bot-auth.ts';
+import { handleCrmFlags, handleOwnerBots, isCrmFlagsPath, isOwnerBotPath } from '../../src/bot-admin.ts';
+import { handleBotRoutes, isBotPath, refuseBotOnStaffRoute } from '../../src/bot-routes.ts';
+import { handleOwnerPartyReview, handlePartyConcierge, isOwnerPartyReviewPath, isPartyConciergePath } from '../../src/party-concierge.ts';
+import { handleNewsletter, isNewsletterPath as isHtmlNewsletterPath } from '../../src/html-newsletter.ts';
+import { handleParticipants, isParticipantPath } from '../../src/participant-mail.ts';
+import { handleSessionCopy, isSessionCopyPath } from '../../src/session-copy.ts';
 import { handleEmailInbound, isEmailInboundPath, type SvixHeaders } from '../../src/email-inbound.ts';
 import { handleTwilioInbound, isTwilioInboundPath } from '../../src/sms-inbound.ts';
 import { handleUnsubscribe, isUnsubscribePath } from '../../src/unsubscribe.ts';
@@ -240,6 +260,7 @@ export type CrmRuntimeEnv = {
    *  writes nothing; on creates a member + membership from the person's own attended trial
    *  and sandbox-vaults the card. Never charges; the live gateway is always refused. */
   PUBLIC_ENROLL_ENABLED?: string;
+  /** Public membership checkout with Accept.js. The switch is crm_feature_flags.public_enroll_checkout, default off. Charging still needs BILLING_CHARGES_ENABLED and the school's gateway mode. */
   /** Public class grid for lvlupma.com/schedule. Off returns hours only. */
   PUBLIC_SCHEDULE_ENABLED?: string;
   /** Printable Go Ninja class list. Off returns the unpublished payload. */
@@ -1130,6 +1151,22 @@ export async function dispatchCrm(input: {
     if (isPublicEnrollPath(method, parts)) {
       return await handlePublicEnroll({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
     }
+    if (isPublicEnrollAcceptPath(method, parts)) {
+      return await handlePublicEnrollAccept({ search: url.searchParams, pool: pool as unknown as SqlPool, env, clientIp: input.clientIp, visitor: input.visitor });
+    }
+    if (isPublicEnrollQuotePath(method, parts)) {
+      return await handlePublicEnrollQuote({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp, visitor: input.visitor, authorization: input.authorization, verifySession: input.authorization ? signIn : undefined });
+    }
+    if (isPublicEnrollCheckoutPath(method, parts)) {
+      return await handlePublicEnrollCheckout({
+        body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp, visitor: input.visitor, userAgent: input.userAgent,
+        authorization: input.authorization, verifySession: input.authorization ? signIn : undefined,
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
+      });
+    }
+    if (isPublicEnrollWaiverPath(method, parts)) {
+      return await handlePublicEnrollWaiver({ search: url.searchParams, pool: pool as unknown as SqlPool, env, clientIp: input.clientIp, visitor: input.visitor });
+    }
     // Family handoff page. The token is signed at the desk and carries no phone
     // or email. The page asks for those fields here, then complete reuses the
     // pipeline convert (still gated by MEMBERS_PIPELINE_WRITE_ENABLED).
@@ -1170,8 +1207,60 @@ export async function dispatchCrm(input: {
     if (method === 'POST' && url.pathname === '/v1/auth/session') {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
+    // Bot credentials are not staff logins. They are handled before Firebase sign-in
+    // and cannot open any staff route.
+    if (looksLikeBotToken(input.authorization)) {
+      // The one path outside /v1/bot a bot may use: the newsletter studio, to prepare a draft.
+      // The studio checks the bot switch, the credential and its scope itself, and refuses every send.
+      if (isNewsletterStudioPath(method, parts)) {
+        const raw = isNewsletterImageUpload(method, parts);
+        return await handleNewsletters({
+          method,
+          parts,
+          actor: null,
+          authorization: input.authorization,
+          search: url.searchParams,
+          body: raw || method === 'GET' || method === 'HEAD' ? {} : await readJson(),
+          rawBody: raw ? await input.readRawBody?.() : undefined,
+          contentType: input.contentType,
+          env,
+          pool: pool as unknown as SqlPool,
+        });
+      }
+      if (!isBotPath(parts)) refuseBotOnStaffRoute();
+      const bot = await authenticateBot(pool as unknown as SqlPool, input.authorization);
+      if (isPartyConciergePath(parts)) {
+        return await handlePartyConcierge({
+          method, parts, bot, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, search: url.searchParams,
+        });
+      }
+      return await handleBotRoutes({
+        method, parts, search: url.searchParams, bot,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool, env,
+      });
+    }
+    if (isBotPath(parts)) throw new CrmError(401, 'unauthorized', 'Sign in required.');
     let actor = await signIn();
     assertRouteAccess(method, parts, actor);
+    if (isCrmFlagsPath(method, parts)) return await handleCrmFlags(pool as unknown as SqlPool, actor);
+    if (isOwnerBotPath(method, parts)) {
+      return await handleOwnerBots({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
+    if (isOwnerPartyReviewPath(method, parts)) {
+      return await handleOwnerPartyReview({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
+    if (isHtmlNewsletterPath(method, parts)) {
+      return await handleNewsletter({ actor, body: await readJson(), env, pool: pool as unknown as SqlPool });
+    }
+    if (isParticipantPath(method, parts)) {
+      return await handleParticipants({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), env, pool: pool as unknown as SqlPool,
+      });
+    }
+    if (isSessionCopyPath(method, parts)) {
+      return await handleSessionCopy({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool });
+    }
     // From here a money route sees only the schools where this login has the money side.
     actor = actorForRoute(method, parts, actor, url.searchParams);
     const viewAs = viewAsFamilyDecision(env, actor, input.viewAsFamily || url.searchParams.get('viewAsFamily'));
@@ -1209,6 +1298,21 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         env,
         pool: pool as unknown as Queryable,
+      });
+    }
+    if (isNewsletterStudioPath(method, parts)) {
+      const raw = isNewsletterImageUpload(method, parts);
+      return await handleNewsletters({
+        method,
+        parts,
+        actor,
+        authorization: input.authorization,
+        search: url.searchParams,
+        body: raw || method === 'GET' || method === 'HEAD' ? {} : await readJson(),
+        rawBody: raw ? await input.readRawBody?.() : undefined,
+        contentType: input.contentType,
+        env,
+        pool: pool as unknown as SqlPool,
       });
     }
     // Staff-written email and SMS. Checked before the platform messages routes.
@@ -1598,6 +1702,10 @@ export async function dispatchCrm(input: {
     }
     if (isPaymentTasksPath(method, parts)) {
       return await handlePaymentTasks({ method, parts, actor, db: pool as unknown as Queryable });
+    }
+    // A note on that list about an online enrollment payment: finish it with the payment already taken, or clear it. Never charges.
+    if (isOnlineEnrollFinishPath(method, parts)) {
+      return await handleOnlineEnrollFinish({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool, followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) });
     }
     if (isPaymentControlsPath(method, parts)) {
       return await handlePaymentControls({ method, actor, body: method === 'GET' ? {} : await readJson(), db: pool as unknown as Queryable, env });

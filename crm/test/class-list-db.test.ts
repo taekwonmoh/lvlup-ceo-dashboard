@@ -207,6 +207,14 @@ test('a trial at Go Ninja is only a name on the list: families do not book those
 
 test('the list knows when the system checks the class in, and who said "Did not come"', async () => {
   const id = await makeClass({ minutes: -10 });
+  // Keep the class on today's Chicago date even in the first minutes after midnight.
+  await pool.query(
+    `update class_sessions
+        set starts_at = greatest(($1::date)::timestamp at time zone 'America/Chicago', now() - interval '10 minutes'),
+            ends_at = now() + interval '35 minutes'
+      where id = $2`,
+    [TODAY, id],
+  );
   await child(1); await child(2);
   await book(id, uuid(1), 'no_show'); await book(id, uuid(2), 'waitlist');
   assert.equal((await list(id)).body.autoCheckin, false);

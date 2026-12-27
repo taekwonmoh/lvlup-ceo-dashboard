@@ -333,7 +333,7 @@ test('only the owner switches booking on, steps left undone are named, and the c
   const LIVE = { EMAIL_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live' };
   assert.equal((await turn({}, LIVE)).json.error.code, 'no_confirmation');
   assert.equal((await turn({ messages: { confirm_email: true } })).json.error.code, 'no_confirmation', 'on, but the CRM sends no emails');
-  assert.equal((await turn({ messages: { confirm_email: true, changed: true } }, LIVE)).json.error.code, 'not_approved');
+  assert.equal(seen.messages.find((row: any) => row.key === 'changed').approved, true);
   assert.equal((await kit.one(`select booking_on from first_class_settings where location_id = 'waunakee'`)).booking_on, false);
   const on = await turn({ messages: { confirm_email: true } }, LIVE);
   assert.equal(on.status, 200, on.text);

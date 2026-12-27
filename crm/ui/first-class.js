@@ -3,7 +3,7 @@
 (function (root) {
   var LVLUP = ['waunakee', 'eastmad', 'verona', 'deforest'];
   var HERE_FROM = 2 * 3600000;
-  var state = { data: null, error: '', scope: '', asked: 0, all: false, more: '', ask: null, first: null, others: null, busy: '', note: null, focus: '' };
+  var state = { data: null, error: '', scope: '', asked: 0, all: false, more: '', ask: null, first: null, others: null, busy: '', note: null, focus: '', holdEmail: '' };
   var pick = null; // { key, mode, leadId, bookingId, locationId, requestId, name, classes, error, classId, warn, first }
 
   function esc(value) {
@@ -214,11 +214,30 @@
   }
 
   /** Rows for "What needs you", or '' when there is nothing. */
+  function holdHtml(ctx) {
+    if (!(state.data && state.data.canBook && state.data.followupsOn) || !ctx.scope || ctx.scope === 'all') return '';
+    var holds = state.data.holds || [];
+    var list = holds.length ? '<ul class="fc-list">' + holds.map(function (row) {
+      return '<li class="fc-row"><div class="fc-body"><strong>' + esc(row.family_email) + '</strong><span class="meta">' + esc(row.location_id || '') + '</span></div></li>';
+    }).join('') + '</ul>' : '<p class="quiet">No holds at this school.</p>';
+    var owner = ctx.owner ? button('fc-hold-auto', 'Release automatic hold', '', 'textbtn') : '';
+    return '<section class="card fc-card"><h2>GymDesk follow-up hold</h2>' +
+      '<p class="meta">Hold a family that GymDesk is still following up. Attendance and program tags still record. CRM follow-up messages stay off for that email.</p>' +
+      list +
+      '<label>Family email<input id="fc-hold-email" type="email" maxlength="200" placeholder="family@example.test" value="' + esc(state.holdEmail) + '"></label>' +
+      '<div class="fc-acts">' + button('fc-hold', 'Hold this family') + button('fc-hold-clear', 'Release hold', '', 'textbtn') + owner + '</div></section>';
+  }
+
   function tasksHtml(ctx) {
     var tasks = (state.data && state.data.tasks) || [];
-    if (!tasks.length) return othersHtml();
+    var hold = holdHtml(ctx);
+    var credits = (state.data && state.data.introFollowUps) || [];
+    var creditHtml = credits.length ? '<ul class="fc-list fc-tasks" aria-label="Intro credits to confirm">' + credits.map(function (row) {
+      return '<li class="fc-task"><strong>Confirm the intro credit for ' + esc(row.childName || 'this student') + '</strong><span class="meta">' + esc(row.reconcile ? 'Payment needs reconciliation' : 'Enrolled online') + (ctx.scope === 'all' ? ' · ' + esc(ctx.school(row.school).name) : '') + '</span></li>';
+    }).join('') + '</ul>' : '';
+    if (!tasks.length) return hold + othersHtml() + creditHtml;
     var shown = state.all ? tasks : tasks.slice(0, 5);
-    return othersHtml() + '<ul class="fc-list fc-tasks" tabindex="-1" data-fc-spot="tasks" aria-label="First class families to call">' + shown.map(function (t) { return taskHtml(t, ctx); }).join('') + '</ul>' +
+    return hold + othersHtml() + creditHtml + '<ul class="fc-list fc-tasks" tabindex="-1" data-fc-spot="tasks" aria-label="First class families to call">' + shown.map(function (t) { return taskHtml(t, ctx); }).join('') + '</ul>' +
       (tasks.length > 5 ? button('fc-all', state.all ? 'Show fewer' : 'Show all ' + tasks.length, '', 'textbtn') : '');
   }
 
@@ -266,6 +285,7 @@
   }
 
   function onInput(target, ctx) {
+    if (target && target.id === 'fc-hold-email') { state.holdEmail = String(target.value || ''); return true; }
     if (state.others && target && target.getAttribute && target.getAttribute('data-act') === 'fc-other') { state.others.picked[target.getAttribute('data-id')] = target.checked; return true; }
     if (!pick || !target || !target.getAttribute || target.getAttribute('data-fc') !== 'classId') return false;
     if (pick.classId === target.value) return true;
@@ -404,6 +424,22 @@
         requestId: el.getAttribute('data-request') || '', name: name,
       });
       return true;
+    }
+    if (act === 'fc-hold' || act === 'fc-hold-clear' || act === 'fc-hold-auto') {
+      var email = String(state.holdEmail || (root.document.getElementById('fc-hold-email') || {}).value || '').trim();
+      if (!email) { ctx.toast('bad', 'Type the family email.'); return true; }
+      state.holdEmail = email;
+      state.busy = act;
+      draw(ctx);
+      var body = { locationId: ctx.scope, email: email, clear: act === 'fc-hold-clear', releaseAutomatic: act === 'fc-hold-auto' };
+      return ctx.api('/v1/first-classes/holds', { method: 'POST', body: body }).then(function (res) {
+        state.busy = '';
+        if (!res.ok) { ctx.toast('bad', said(res, 'The hold did not save.')); draw(ctx); return; }
+        if (act === 'fc-hold-clear' && !(res.body && res.body.cleared)) ctx.toast('bad', 'No hold was released.');
+        else ctx.toast('ok', act === 'fc-hold-clear' ? 'Hold released.' : act === 'fc-hold-auto' ? 'Automatic hold released. Old messages stay stopped.' : 'This family stays with GymDesk follow-ups.');
+        if (act !== 'fc-hold-clear' || (res.body && res.body.cleared)) state.holdEmail = '';
+        load(ctx);
+      });
     }
     if (act === 'fc-close') { pick = null; draw(ctx); return true; }
     if (act === 'fc-go' && pick) return go(ctx);

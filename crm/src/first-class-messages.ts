@@ -12,6 +12,7 @@
  */
 import { toE164 } from './automation-run.ts';
 import { scheduledSendingOn } from './class-reminders.ts';
+import { featureOn } from './feature-flags.ts';
 import { chicagoToday, chicagoWhen } from './dates.ts';
 import { isValidEmail } from './email-send.ts';
 import { phone10 } from './ads-leads.ts';
@@ -37,15 +38,32 @@ export const TIMED_KEYS: readonly MessageKey[] = ['reminder_email', 'reminder_te
 export const FOLLOW_UP_KEYS: readonly MessageKey[] = ['after_class', 'missed', 'unfinished'];
 
 /** Each thing that can be sent, by channel. */
-type Wording = 'confirm_email' | 'confirm_text' | 'reminder_email' | 'reminder_text' | 'changed_email' | 'changed_text' | 'after_class_email' | 'after_class_text' | 'missed_email' | 'missed_text' | 'unfinished_email' | 'unfinished_text';
+type Wording = 'confirm_email' | 'confirm_text' | 'reminder_email' | 'reminder_text' | 'changed_email' | 'changed_text' | 'after_class_email' | 'after_class_text' | 'missed_email' | 'missed_text' | 'unfinished_email' | 'unfinished_text' | 'noshow_day5_text';
 type Version = 'child' | 'mini_tigers' | 'adult' | 'fitboxing' | 'several';
 
+const VERSIONS: Version[] = ['child', 'mini_tigers', 'adult', 'fitboxing', 'several'];
+const reviewed = (wording: Wording) => VERSIONS.map(version => `${wording}:${version}`);
+
 /**
- * The wordings the owner read and said yes to on Dec 25, 2026: the child version of these four,
- * word for word. Nothing else reaches a family, whatever the switches say. Add a line only after
- * he has read those exact words. test/first-class-messages.test.ts holds the approved text.
+ * The wordings the owner read and said yes to on Dec 25, 2026. Existing live paths may still
+ * send these while first_class_followups is off.
  */
 export const APPROVED_WORDS = new Set<string>(['confirm_email:child', 'confirm_text:child', 'reminder_text:child', 'missed_text:child']);
+
+/**
+ * Wordings Mike approved on Dec 27, 2026, including the Fitboxing glove line and the day-5 text.
+ * Existing live paths send these only when first_class_followups is on. The new journey sends
+ * the follow-up ones only while that switch is on.
+ */
+export const FOLLOWUP_APPROVED_WORDS = new Set<string>([
+  ...reviewed('confirm_email'), ...reviewed('confirm_text'),
+  ...reviewed('reminder_email'), ...reviewed('reminder_text'),
+  ...reviewed('changed_email'), ...reviewed('changed_text'),
+  ...reviewed('after_class_email'), ...reviewed('after_class_text'),
+  ...reviewed('missed_email'), ...reviewed('missed_text'),
+  ...reviewed('unfinished_email'), ...reviewed('unfinished_text'),
+  ...reviewed('noshow_day5_text'),
+]);
 
 /** Which version of a message these people would read. The texts are the same for every child. */
 function versionOf(wording: Wording, people: Person[]): Version {
@@ -56,7 +74,20 @@ function versionOf(wording: Wording, people: Person[]): Version {
   if (one.adult || one.grown || one.program === 'adults') return 'adult';
   return one.program === 'mini_tigers' && wording.endsWith('_email') ? 'mini_tigers' : 'child';
 }
-const approved = (wording: Wording, people: Person[]): boolean => APPROVED_WORDS.has(`${wording}:${versionOf(wording, people)}`);
+const keyOf = (wording: Wording, people: Person[]) => `${wording}:${versionOf(wording, people)}`;
+/** Live paths: the Dec 25 words, or a Dec 27 wording only while the follow-up switch is on. */
+const approved = (wording: Wording, people: Person[], followupsOn = false): boolean => {
+  const key = keyOf(wording, people);
+  return APPROVED_WORDS.has(key) || (followupsOn && FOLLOWUP_APPROVED_WORDS.has(key));
+};
+/** True when the owner approved this wording for the new follow-up journey. */
+export function wordingApproved(wording: string, people: Person[]): boolean {
+  const key = keyOf(wording as Wording, people);
+  return APPROVED_WORDS.has(key) || FOLLOWUP_APPROVED_WORDS.has(key);
+}
+async function followupsOn(db: Sql): Promise<boolean> {
+  return featureOn(db, 'first_class_followups');
+}
 
 const SITE = 'https://lvlupma.com';
 const VIDEO = `${SITE}/watch?v=120`;
@@ -103,7 +134,7 @@ export function confirmEmail(people: Person[]): Words {
       `${one.adult ? "You're" : `${one.first} is`} all set for a free first class at ${place(one)}: ${one.when}.`,
       where,
       box
-        ? "Wear clothes you can sweat in and bring water. We'll help with gloves and wraps. Arrive 10 minutes early so we can welcome you."
+        ? "Wear clothes you can sweat in and bring water. We'll loan you gloves, or you can bring your own or purchase ours before class. Arrive 10 minutes early so we can welcome you."
         : 'Wear comfortable workout clothes and bring water. No uniform needed. Arrive 10 minutes early so we can welcome you.',
       change, bye,
     ]);
@@ -199,6 +230,13 @@ export function missedText(person: Person): string {
   return `We missed ${person.adult ? 'you' : person.first} at ${place(person)}. Want a new time? Just reply. - Team LVLUP`;
 }
 
+/** Day-5 no-show text. Approved on Dec 27, 2026. Sent only by the follow-up journey. */
+export function noshowDay5Text(person: Person): string {
+  return person.adult
+    ? `Hi ${person.parent}, just checking in. If you still want to try a class, reply and we'll find a time that works. - Team LVLUP`
+    : `Hi ${person.parent}, just checking in. If ${person.first} still wants to try a class, reply and we'll find a time that works. - Team LVLUP`;
+}
+
 export function unfinishedEmail(school: FirstClassSchool, parent: string): Words {
   return email('Still want to try a free class?', school, [
     `Hey ${parent},`,
@@ -217,8 +255,8 @@ export function messageSamples(school: FirstClassSchool, creditCents: number): A
   const mini: Person = { ...kid, program: 'mini_tigers' };
   const box: Person = { ...adult, program: 'fitboxing' };
   const two = [kid, { ...kid, first: 'Ben', when: 'Tue, Jan 5 at 5:15 PM' }];
-  const mail = (about: string, wording: Wording, people: Person[], words: Words) => ({ about, ...words, approved: approved(wording, people) });
-  const text = (about: string, wording: Wording, people: Person[], words: string) => ({ about, text: words, approved: approved(wording, people) });
+  const mail = (about: string, wording: Wording, people: Person[], words: Words) => ({ about, ...words, approved: wordingApproved(wording, people) });
+  const text = (about: string, wording: Wording, people: Person[], words: string) => ({ about, text: words, approved: wordingApproved(wording, people) });
   return [
     { key: 'confirm_email', name: 'Booking confirmation, email', when: 'Right after they book', samples: [
       mail('Child', 'confirm_email', [kid], confirmEmail([kid])), mail('Mini Tigers', 'confirm_email', [mini], confirmEmail([mini])), mail('Adult', 'confirm_email', [adult], confirmEmail([adult])),
@@ -312,6 +350,10 @@ async function rowsFor(db: Sql, env: FirstClassMessageEnv, ids: string[], press 
 
 export type Told = { email: boolean; text: boolean };
 
+export function firstClassEmailFooter(env: FirstClassMessageEnv, to: string): string {
+  return footer(env, to);
+}
+
 function footer(env: FirstClassMessageEnv, to: string): string {
   const base = String(env.CRM_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
   const token = base ? unsubscribeToken(unsubscribeSecret(env), to, 'all') : null;
@@ -344,7 +386,8 @@ async function send(db: Sql, env: FirstClassMessageEnv, deps: OutboundDeps, inpu
   const once = (to: string) => noticeOccurrence(input.occurrence, to);
   const base = { template: input.kind, locationId: input.school, entityId: input.entity, fields: {}, previewNote: input.note, now, requiresAutomation: input.followUp };
   // The last door before a family: words the owner has not approved stop here.
-  const say = (channel: 'email' | 'text') => approved((/_(email|text)$/.test(input.wording) ? input.wording : `${input.wording}_${channel}`) as Wording, input.people);
+  const later = await followupsOn(db);
+  const say = (channel: 'email' | 'text') => approved((/_(email|text)$/.test(input.wording) ? input.wording : `${input.wording}_${channel}`) as Wording, input.people, later);
   if (input.email && say('email') && isValidEmail(input.email.to) && !(input.typed && await hadEnough(db, 'email', input.email.to))) {
     const text = input.followUp ? input.email.words.text + footer(env, input.email.to) : input.email.words.text;
     told.email = reached(await sendMemberNotice(env, { ...base, occurrence: once(input.email.to), channel: 'email', to: input.email.to, ...(input.followUp ? { marketing: true, marketingOptIn: true } : {}), renderedOverride: { subject: input.email.words.subject, text, textBody: text } }, deps));
@@ -359,11 +402,12 @@ async function send(db: Sql, env: FirstClassMessageEnv, deps: OutboundDeps, inpu
 export async function confirmationOn(db: Sql, env: FirstClassMessageEnv, school: FirstClassSchool): Promise<(program: string | null) => Told> {
   const { messages } = await firstClassSettings(db, school);
   const real = String(env.OUTBOUND_MODE || '').trim() !== 'redirect';
+  const later = await followupsOn(db);
   return program => {
     const child = [{ program, adult: false } as Person];
     return {
-      email: real && messages.confirm_email === true && emailChannelEnabled(env) && approved('confirm_email', child),
-      text: real && messages.confirm_text === true && smsChannelEnabled(env) && approved('confirm_text', child),
+      email: real && messages.confirm_email === true && emailChannelEnabled(env) && approved('confirm_email', child, later),
+      text: real && messages.confirm_text === true && smsChannelEnabled(env) && approved('confirm_text', child, later),
     };
   };
 }
@@ -445,9 +489,16 @@ export async function introCreditCents(db: Sql, school: string): Promise<number>
  */
 export async function dropStaleTexts(db: Sql, log: OutboundLog, now: Date): Promise<void> {
   for (const held of await log.due(now.toISOString())) {
-    const key = SWITCH[String(held.preview || '')];
-    if (!key || !held.id || !isFirstClassSchool(held.locationId)) continue;
+    if (!held.id || !isFirstClassSchool(held.locationId)) continue;
     const [, entity, occurrence = ''] = held.idempotencyKey.split(':');
+    if (String(held.preview || '').startsWith('Free class follow-up.')) {
+      const { stillWantedFollowup } = await import('./first-class-followups.ts');
+      const journeyId = String(held.preview || '').trim().split(/\s+/).at(-1) || '';
+      if (!isUuid(entity) || !isUuid(journeyId) || !await stillWantedFollowup(db, entity, String(held.payload?.to || ''), now, journeyId)) await log.markDropped(held.id, 'out_of_date');
+      continue;
+    }
+    const key = SWITCH[String(held.preview || '')];
+    if (!key) continue;
     if (!isUuid(entity) || !await stillTrue(db, key, { note: String(held.preview), school: held.locationId, entity, occurrence, to: String(held.payload?.to || '') }, now)) await log.markDropped(held.id, 'out_of_date');
   }
 }
@@ -455,12 +506,13 @@ export async function dropStaleTexts(db: Sql, log: OutboundLog, now: Date): Prom
 async function stillTrue(db: Sql, key: MessageKey, held: { note: string; school: FirstClassSchool; entity: string; occurrence: string; to: string }, now: Date): Promise<boolean> {
   if ((await firstClassSettings(db, held.school)).messages[key] !== true) return false;
   const wording = (/_text$/.test(key) ? key : `${key}_text`) as Wording;
+  const later = await followupsOn(db);
   if (key === 'unfinished') {
     const row = (await db.query(
       `select ${WHO} from first_class_requests r join leads l on l.id = r.lead_ids[1]
         where r.id = $1 and r.kind = 'unfinished' and r.handled_at is null and not exists (select 1 from bookings b where b.lead_id = any(r.lead_ids) and b.created_at > r.created_at)`, [held.entity],
     )).rows[0];
-    return !!row && whoToTell(row).phone === held.to && approved(wording, []);
+    return !!row && whoToTell(row).phone === held.to && approved(wording, [], later);
   }
   const row = (await db.query(
     `select b.status = 'booked' and s.status = 'scheduled' as booked, b.status, s.starts_at, s.trial_program, ${WHO}
@@ -468,7 +520,7 @@ async function stillTrue(db: Sql, key: MessageKey, held: { note: string; school:
   )).rows[0];
   if (!row) return false;
   const who = whoToTell(row);
-  if (who.phone !== held.to || !approved(wording, [{ program: row.trial_program, adult: who.adult, grown: who.grown } as Person])) return false;
+  if (who.phone !== held.to || !approved(wording, [{ program: row.trial_program, adult: who.adult, grown: who.grown } as Person], later)) return false;
   const at = new Date(row.starts_at);
   // The key holds the class time the words were written for.
   if (!held.occurrence.includes(at.toISOString().slice(0, 16).replace(/:/g, '-'))) return false;
@@ -530,6 +582,8 @@ export async function runFirstClassMessages(db: Sql, env: FirstClassMessageEnv, 
       and exists (select 1 from attendance a where a.session_id = s.id and a.lead_id = l.id and a.status in ('present', 'late')) and ${NEWER}`, [now.toISOString()])) {
     // "Thanks for coming in today" is wrong tomorrow.
     if (chicagoToday(new Date(row.startsAt)) !== today) continue;
+    const { skipLegacyFirstClassFollowup } = await import('./first-class-followups.ts');
+    if (await skipLegacyFirstClassFollowup(db)) continue;
     count(await send(db, env, deps, {
       school: row.school, wording: 'after_class', people: [row.person], entity: row.id, occurrence: `after ${row.startsAt.slice(0, 16)}`, kind: 'automation', note: NOTES.after, followUp: true,
       email: { to: row.email, words: afterClassEmail(row.person, await introCreditCents(db, row.school)) }, text: { to: row.phone, words: afterClassText(row.person) },
@@ -538,6 +592,8 @@ export async function runFirstClassMessages(db: Sql, env: FirstClassMessageEnv, 
   if (hour >= 10) {
     for (const row of await find(on('missed'), `b.status = 'no_show' and l.converted_member_id is null and b.call_done_at is null and ${NEWER}
         and (s.starts_at at time zone 'America/Chicago')::date = $2::date - 1`, [today])) {
+      const { skipLegacyFirstClassFollowup } = await import('./first-class-followups.ts');
+      if (await skipLegacyFirstClassFollowup(db)) continue;
       count(await send(db, env, deps, {
         school: row.school, wording: 'missed', people: [row.person], entity: row.id, occurrence: `missed ${row.startsAt.slice(0, 16)}`, kind: 'automation', note: NOTES.missed, followUp: true,
         email: { to: row.email, words: missedEmail(row.person) }, text: { to: row.phone, words: missedText(row.person) },

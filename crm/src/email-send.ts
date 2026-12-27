@@ -45,6 +45,8 @@ export type EmailMessage = {
   headers?: Record<string, string>;
   /** The mail service sends one email for one key, however often it is asked within 24 hours. */
   idempotencyKey?: string;
+  /** Inline images. `contentId` is the cid used in the HTML. */
+  attachments?: { filename: string; content: string; contentType?: string; contentId?: string }[];
 };
 
 export type EmailSender = (msg: EmailMessage) => Promise<{ providerMessageId: string }>;
@@ -250,6 +252,7 @@ export async function sendEmail(
     ...(req.replyTo != null ? { replyTo: req.replyTo } : {}),
     ...(Object.keys(unsubHeaders).length ? { headers: unsubHeaders } : {}),
     ...(req.idempotencyKey ? { idempotencyKey: req.idempotencyKey } : {}),
+    ...(req.attachments && req.attachments.length ? { attachments: req.attachments } : {}),
   };
   const { providerMessageId } = await deps.sender(message);
   return { sent: true, kind: req.kind, providerMessageId, originalMasked: plan.originalMasked, deliveredTo: plan.to };

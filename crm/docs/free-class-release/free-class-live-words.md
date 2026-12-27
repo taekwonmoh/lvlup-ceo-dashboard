@@ -49,7 +49,9 @@ Reminder: Ava's free class at LVLUP Waunakee is tomorrow at 4:30 PM. Arrive 10 m
 We missed Ava at LVLUP Waunakee. Want a new time? Just reply. - Team LVLUP
 ```
 
-## Waiting for a yes
+## Approved on December 27
+
+These words may be sent on the existing first-class paths only while `first_class_followups` is on. The December 25 words above can still go out while that switch is off.
 
 **Booking confirmation, email: Mini Tigers** (right after they book)
 
@@ -81,7 +83,7 @@ Subject: You're booked for Fitboxing! Here's what to expect
 Hey Dana,
 You're all set for a free first class at LVLUP Waunakee: Tue, Jan 5 at 4:30 PM.
 Where: 1100 Frank H Street, Suite 8, Waunakee, WI 53597
-Wear clothes you can sweat in and bring water. We'll help with gloves and wraps. Arrive 10 minutes early so we can welcome you.
+Wear clothes you can sweat in and bring water. We'll loan you gloves, or you can bring your own or purchase ours before class. Arrive 10 minutes early so we can welcome you.
 Something come up? Change or cancel here: (their private link) Or just reply to this email.
 See you soon,
 Team LVLUP
@@ -253,6 +255,8 @@ Still want to try a free class at LVLUP Waunakee? Pick a time: https://lvlupma.c
 ```
 
 - The $100 line in "After class" is there only while the same-day credit is on at that school. It is never in a Fitboxing message.
-- Two children: no confirmation email until their words are approved. Each child gets the approved texts.
-- Mini Tigers: no confirmation email until that one line is approved. They get the approved texts.
-- Adults and Fitboxing: nothing until their words are approved.
+- December 27 words stay off the existing live paths until `first_class_followups` is on.
+
+## Waiting for a yes
+
+The trial follow-up catalog (`trial_kids`, `trial_adult`, `trial_fitboxing`) stays unused. Those workflows stay disabled. The new journey does not send that catalog copy, so a family does not get a second after-class message.

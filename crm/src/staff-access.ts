@@ -335,7 +335,7 @@ export function capabilityForRoute(method: string, parts: string[]): AccessKey |
   if (head === 'reports') return 'reports';
   if (head === 'pro-shop' || head === 'pos' || head === 'shop') return 'pos';
   if (head === 'events' && parts[2] === 'admin' && method !== 'GET') return 'events';
-  if (head === 'automations' || head === 'outbound' || head === 'audience' || head === 'messages' || head === 'messaging') {
+  if (head === 'automations' || head === 'outbound' || head === 'audience' || head === 'messages' || head === 'messaging' || head === 'newsletters') {
     if (method !== 'GET' && method !== 'HEAD') return 'messaging';
   }
   return null;

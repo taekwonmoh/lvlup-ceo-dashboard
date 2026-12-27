@@ -37,8 +37,9 @@ function fits(query: string, width: number) {
 /**
  * clock is the time on the wall at the school, like '16:25'. Left out, it is the real time.
  * `saved` is what this browser already had in localStorage.
+ * `signedOut` boots the page with no login at all, as a kiosk or a new phone opens it.
  */
-export function bootDesk(hash: string, first: Answer, width = 0, clock = '', saved: Record<string, string> = {}) {
+export function bootDesk(hash: string, first: Answer, width = 0, clock = '', saved: Record<string, string> = {}, signedOut = false) {
   let answer = first;
   const calls: string[] = [];
   /** Form fields a test has filled in, by element id. */
@@ -119,7 +120,7 @@ export function bootDesk(hash: string, first: Answer, width = 0, clock = '', sav
   for (const [, code] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInContext(code, context);
   const files = [...html.matchAll(/<script src="\.\/([^"?]+)[^"]*"/g)].map((row) => row[1]);
   for (const file of files) {
-    if (file === 'ui/staff.js') {
+    if (file === 'ui/staff.js' && !signedOut) {
       (context.CrmUi as { setFirebaseIdToken: (value: string) => void }).setFirebaseIdToken('aaa.bbb.ccc');
     }
     vm.runInContext(read('../' + file), context, { filename: file });

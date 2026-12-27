@@ -1,6 +1,6 @@
 /**
  * Annual Tracker earned-revenue checks.
- * Loads the real functions from index.html (no network) and, when the
+ * Loads the real functions from classic.html (no network) and, when the
  * Nov 6 2026 Firebase dumps are on disk, checks those figures too.
  *
  *   node scripts/test-annual-tracker.mjs
@@ -12,11 +12,11 @@ import { fileURLToPath } from 'node:url';
 import { buildPlannerBaseline } from './push_gymdesk_data.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const html = fs.readFileSync(path.join(root, 'classic.html'), 'utf8');
 const start = html.indexOf('<script>\n/*  -  -  Core Values');
 const end = html.lastIndexOf('</script>');
 if (start < 0 || end < start) {
-  console.error('Could not find the dashboard script in index.html');
+  console.error('Could not find the dashboard script in classic.html');
   process.exit(1);
 }
 const source = html.slice(start + '<script>\n'.length, end);
@@ -106,7 +106,7 @@ sandbox.self = sandbox;
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
 try {
-  vm.runInContext(source, sandbox, { filename: 'index.html' });
+  vm.runInContext(source, sandbox, { filename: 'classic.html' });
 } catch (e) {
   console.error('Dashboard script failed to load:\n' + (e && e.stack || e));
   process.exit(1);

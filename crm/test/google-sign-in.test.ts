@@ -89,11 +89,14 @@ test('Google sign-in stays off on the main staff page and index.html', () => {
   const clock = boot('https://staff.lvlupma.com/index.html#clock');
   assert.equal(clock.CrmGoogleSignIn.enabled(), false);
 
-  const html = readFileSync(join(root, '../../index.html'), 'utf8');
-  assert.match(html, /window\.STAFF_CRM_FRONT_DOOR = false/);
+  const door = readFileSync(join(root, '../../index.html'), 'utf8');
+  assert.match(door, /staff-front-door\.js/);
+  assert.equal(door.includes('google-sign-in.js'), false);
+  const html = readFileSync(join(root, '../../classic.html'), 'utf8');
   assert.match(html, /const EVENTS_CRM_WRITER = false/);
   assert.equal(html.includes('google-sign-in.js'), false);
   assert.equal(html.includes('CRM_GOOGLE_SIGNIN_ENABLED = true'), false);
+  assert.equal(html.includes('STAFF_CRM_FRONT_DOOR'), false);
   assert.equal(readFileSync(join(root, '../preview/staff.html'), 'utf8').includes('google-sign-in.js'), true);
 });
 

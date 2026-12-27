@@ -102,6 +102,47 @@ GET /api/crm/v1/public/schedule/print?school={school}
 GET /api/crm/v1/public/party-playbook/roster?school={school}
 ```
 
+## Membership checkout
+
+`POST /v1/public/enroll/quote` prices a website plan from the catalog. The browser cannot send the amount. One coupon code may come off that price. The $100 same-day intro credit is on at all four LVLUP schools, including East Madison. The quote shows the verified credit in the amount due. If the credit cannot be verified online, the quote says the school will confirm it and does not subtract it. A sign-in that belongs to another family gets the public price, not an error.
+
+Online enrollment shows and records the selected school's membership waiver through `loadWaiverText(pool, school)`. Pull request 423 has not landed on main. Release it first, including migration 240, so each school can publish its own wording. A school with no wording of its own still uses the shared wording. Checkout rejects sample wording and rejects a signature whose version is not that school's current version. The signature is stored in `waiver_signed_records` with the school version, signed text, signer, guardian, and relationship.
+
+`POST /v1/public/enroll/checkout` accepts an Accept.js token only. The switch is `crm_feature_flags.public_enroll_checkout`, default off.
+
+While the switch is off, `accept-config`, `quote`, `waiver`, and `checkout` all give the same answer, `200` with `{ enabled: false, checkoutEnabled: false, disabled: true, persisted: false, charged: false, message }`. They read nothing but the switch, write nothing, and do not call Authorize.net. `GET /v1/public/enroll/plans` is not part of this and stays as it was.
+
+When the switch is on:
+
+- Only `waunakee`, `eastmad`, `verona`, and `deforest` enroll here. A Go Ninja school or any other id is refused.
+- The school must have its `merchant_accounts` row with `tuition_billing_on` true and `billing_paused` false, and the account's sandbox or live setting must match the Worker. Charging still needs `BILLING_CHARGES_ENABLED`.
+- The school's "Most to charge in one day" limit (`billing_day_cap_cents`) holds an online enrollment back. What the morning run took that day and the other online enrollments of that day count. Staff get a note when a family was stopped by it.
+- The checkout must send `displayedListCents`, the list price the page showed. A missing or different price answers `409 price_changed` and nothing is charged.
+- Tries are counted in the database (`public_rate_events`), with no Worker setting: a visitor 6 an hour and 12 a day, an email 5 an hour and 8 a day, a school 10 an hour. At 30 tries in one day a school closes itself until the next day, and after 5 declined or refused cards in an hour paying pauses there. Staff get a note for both. Price checks, coupon guesses (8 an hour for a visitor), and page loads have their own counts. The numbers are `ENROLL_LIMITS` in `crm/src/public-enroll-checkout.ts`. The website passes the visitor on in `x-lvlup-visitor`.
+- The one-time token is charged first. The card is kept only after approval, from that same payment. A declined or refused card is never stored. If keeping the card fails, the enrollment still stands and staff get a note to ask the family for a card before the next bill.
+- A known email that is not signed in, a sign-in that belongs to another family, a student who already trains there, and a payment for that student that is still open all get one answer: `409 enroll_not_online`, the same words each time.
+- A payment with no clear answer, a payment that was taken but not saved, and a payment that is still being taken when the Worker stops are notes on Payments to look at for that school. The note is written before the card is touched and stays until a person closes it. Staff answer it there: "It was paid: finish enrollment" saves the enrollment with the payment already taken, and "Not paid, or given back" lets the family start again. Neither calls Authorize.net. `POST /v1/billing/online-enrollments/:taskId/finish`.
+- A paid enrollment is written to the payments ledger, tied to that membership and the day it paid for, and the family gets the receipt a one-time purchase gets, through the existing receipt switches. Staff get a note that a family enrolled. No other message is sent to the family.
+- The first bill of the schedule is one period after the payment.
+
+An existing family signs in through the member portal. The student is added to that verified family. The default card stays unless the family chooses to replace it. The family discount is 30% at Waunakee and 50% at Verona, East Madison, and DeForest, starting with the third paying member. A coupon use is reserved before the charge.
+
+The public plan list is still only plans marked On the website. Do not change a plan row that current members already pay. Publish a new website row when the public price must differ from the current member price.
+
+Release order, later and only with owner approval:
+
+1. Land pull request 423, apply `240_school_waiver_wording.sql`, and deploy that Worker.
+2. Apply `233_public_enroll_checkout.sql`. Leave `public_enroll_checkout` off.
+3. Deploy this Worker. Do not add a Worker variable for checkout.
+4. In the plan catalog, for each school, publish website rows and leave existing member contracts on their current rows:
+   - Waunakee Flex $224.00 every 4 weeks, Committed $1,310.40 for 6 months, All-In $2,299 yearly.
+   - Verona Flex $209.00 every 4 weeks, Committed $1,222.65 for 6 months, All-In $2,099 yearly.
+   - East Madison Flex $199.00 every 4 weeks, Committed $1,164.15 for 6 months, All-In $1,999 yearly.
+   - DeForest Flex $199.00 every 4 weeks, Committed $1,164.15 for 6 months, All-In $1,999 yearly.
+   Mini Tigers stays $119 where it is offered. Yearly All-In rows do not exist yet and must be created. Do not rewrite existing memberships.
+5. Publish each school's membership waiver wording.
+6. After the owner approves, turn on `crm_feature_flags.public_enroll_checkout`.
+
 ## What stays off
 
 Contact, roster, checkout, login, printed classes, the party-roster line, and the public class grid all return `disabled: true` until their own flag is `1`. Go Ninja login accepts only an `@example.test` sandbox mailbox and does not send mail. A connection string that names a denied live project is refused before a write.

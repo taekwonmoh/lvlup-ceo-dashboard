@@ -268,7 +268,7 @@
     composeLinkSchool: 'all',
     composeFocusId: '',
     composeCursor: null,
-    inboxView: location.hash === '#inbox' ? 'family' : ((location.hash === '#messages-history') ? 'history' : ((location.hash === '#messages-system') ? 'system' : ((location.hash === '#compose' || location.hash === '#audience' || location.hash === '#messages') ? 'compose' : 'family'))),
+    inboxView: location.hash === '#inbox' ? 'family' : ((location.hash === '#messages-history') ? 'history' : ((location.hash === '#messages-system') ? 'system' : ((location.hash === '#newsletters') ? 'newsletters' : ((location.hash === '#compose' || location.hash === '#audience' || location.hash === '#messages') ? 'compose' : 'family')))),
     // Admin / Settings console. Staff, locations, and programs can read live.
     // GymDesk-style policy tabs stay on the sample document.
     adminTab: 'staff',
@@ -494,11 +494,12 @@
     if (gateHit) ui.classOpen = gateHit.id;
   }
   if (location.hash === '#shift' || location.hash === '#tasks' || startParams.get('tab') === 'shift') ui.tab = 'shift';
-  if (location.hash === '#inbox' || location.hash === '#messages' || location.hash === '#compose' || location.hash === '#audience' || location.hash === '#messages-history' || location.hash === '#messages-system') {
+    if (location.hash === '#inbox' || location.hash === '#messages' || location.hash === '#compose' || location.hash === '#audience' || location.hash === '#messages-history' || location.hash === '#messages-system' || location.hash === '#newsletters') {
     ui.tab = 'inbox';
     if (location.hash === '#inbox') ui.inboxView = 'family';
     else if (location.hash === '#messages-history') ui.inboxView = 'history';
     else if (location.hash === '#messages-system') ui.inboxView = 'system';
+    else if (location.hash === '#newsletters') ui.inboxView = 'newsletters';
     else ui.inboxView = 'compose';
   }
   if (location.hash === '#radar' || location.hash === '#retention') ui.tab = 'radar';
@@ -645,7 +646,18 @@
 
   function classicDashLink() {
     if (Date.now() >= Date.parse('2027-02-01T06:00:00.000Z')) return '';
-    return '<a class="classic-dash" href="/?classic=1#home">Classic dashboard</a>';
+    return '<a class="classic-dash" href="/classic.html#home">Classic dashboard</a>';
+  }
+
+  /**
+   * Under the sign-in card. staff.lvlupma.com used to show the dashboard's own sign-in with a
+   * link to the clock, and a kiosk or a home screen icon may still open the bare address. So a
+   * person who is not signed in to the CRM can always reach the PIN clock from here. The clock
+   * link has no end date. The dashboard link ends when the one in the header does.
+   */
+  function signedOutWays() {
+    return '<p class="signin-ways"><a href="/classic.html#clock">Clock in or out</a>' +
+      (classicDashLink() ? '<a href="/classic.html">Classic dashboard</a>' : '') + '</p>';
   }
 
   /** The live settings desk, or null in the preview studio. */
@@ -824,6 +836,7 @@
 
   function render() { if (window.CrmSteady) window.CrmSteady.around(renderNow); else renderNow(); }
   function renderNow() {
+    if (window.CrmTools && liveSignedIn()) window.CrmTools.ensure({ api: uiLib.api, render: render });
     if (window.CrmLivePages) window.CrmLivePages.settle(ui);
     if (liveDesk() && window.CrmSide) window.CrmSide.settle(ui);
     ensureProductivity();
@@ -847,6 +860,7 @@
         uiLib.header('staff') +
         '<main class="live-signin">' +
         (window.CrmGoogleSignIn ? window.CrmGoogleSignIn.cardHtml(esc) : uiLib.signCard('staff')) +
+        signedOutWays() +
         '</main>' +
         uiLib.toast(ui.toast);
       return;
@@ -905,6 +919,9 @@
     if (window.CrmStudio) window.CrmStudio.placeQuick();
     if (window.CrmMessageCompose) {
       window.CrmMessageCompose.trackFocus(['msg-body', 'msg-subject', 'staff-draft', 'review-message']);
+    }
+    if (ui.tab === 'inbox' && ui.inboxView === 'newsletters' && window.CrmNewsletterStudio) {
+      window.CrmNewsletterStudio.bind({ live: true, api: uiLib.api, render: render, toast: toast, schools: previewSchools() });
     }
     if (ui.composeFocusId) {
       var focused = document.getElementById(ui.composeFocusId);
@@ -979,7 +996,7 @@
       if (!ui.peopleView || ui.peopleView === 'members') return said.indexOf('#members/') === 0 ? said : '#members';
       return '#' + ui.peopleView;
     }
-    if (ui.tab === 'inbox') return { family: '#inbox', history: '#messages-history', system: '#messages-system' }[ui.inboxView] || '#messages';
+    if (ui.tab === 'inbox') return { family: '#inbox', history: '#messages-history', system: '#messages-system', newsletters: '#newsletters' }[ui.inboxView] || '#messages';
     if (ui.tab === 'money') return { run: '#billing-run', transactions: '#transactions', tax: '#sales-tax', doing: '#doing' }[ui.moneyView] || '#billing';
     if (ui.tab === 'pos') return ours(window.CrmPosDesk, '#pos');
     if (ui.tab === 'floor') return ours(window.CrmFloorDesk, '#floor');
@@ -2584,7 +2601,7 @@
   /** What the free first class code may use from this page. */
   function firstCtx() {
     return {
-      ui: ui, api: uiLib.api, render: render, toast: toast, scope: store.schoolScope || 'all', school: uiLib.school,
+      ui: ui, api: uiLib.api, render: render, toast: toast, scope: store.schoolScope || 'all', school: uiLib.school, owner: !!(store.me && (store.me.platformRole === 'owner' || store.me.role === 'admin')),
       enroll: function (leadId) { openEnrollment(leadId); },
       book: function (here) { openEnrollment('', here ? 'walk-in' : 'trial'); },
       changed: function () {
@@ -6658,6 +6675,7 @@
       classComposeActions(cls) +
       (ownList ? ownList.html(cls, classListCtx(isIpadLandscape() && ui.tab === 'schedule' ? 'side' : 'sheet')) : liveDesk() ? liveRosterHtml(cls) : '<ul class="roster-list">' + names + '</ul>' + wait) +
       (window.CrmScheduler ? window.CrmScheduler.rosterExtra(cls, schedCtx()) : '') +
+      (window.CrmTools ? window.CrmTools.participantHtml(cls.id) : '') +
       (liveDesk() ? '' : '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button>') + '</div>';
   }
 
@@ -7901,7 +7919,7 @@
     ui.moreOpen = false;
     ui.drawer = '';
     ui.profileScreen = '';
-    var hash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
+    var hash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : (ui.inboxView === 'newsletters' ? '#newsletters' : '#messages')));
     go(hash);
     pullInbox();
     render();
@@ -7919,10 +7937,14 @@
       tabBtn('history', 'All messages') +
       tabBtn('family', 'Conversations' + (center() ? countBadge(center().badge(ui)) : '')) +
       (can('messaging') ? tabBtn('compose', 'Compose') : '') +
+      (window.CrmNewsletterStudio && window.CrmNewsletterStudio.on() ? tabBtn('newsletters', 'Newsletters') : '') +
       (pageReady('inbox', 'system') ? tabBtn('system', 'System emails') : '') +
       '</div>';
+    if (view === 'newsletters') {
+      return '<h1>Messages</h1>' + subTabs + (window.CrmNewsletterStudio ? window.CrmNewsletterStudio.html() : '');
+    }
     if (view === 'compose') {
-      return '<h1>Messages</h1>' + subTabs + (ui.composeOpen ? '<p class="lede">Quick Compose is open. Close it to keep writing here.</p>' : composeFormHtml('page'));
+      return '<h1>Messages</h1>' + subTabs + (ui.composeOpen ? '<p class="lede">Quick Compose is open. Close it to keep writing here.</p>' : composeFormHtml('page')) + (window.CrmTools ? window.CrmTools.newsletterHtml() : '');
     }
     if (view === 'history') {
       return '<h1>Messages</h1>' + subTabs + (center() ? center().logHtml(centerCtx()) : historyBlocked() || historyView());
@@ -8168,6 +8190,9 @@
     if (sideNow() !== 'both' && window.CrmSide.waiting()) return;
     if (center() && ui.tab === 'inbox') center().pull(centerCtx());
     if (ui.inboxView === 'family') pullThreads();
+    if (window.CrmNewsletterStudio && liveDesk() && liveSignedIn()) {
+      window.CrmNewsletterStudio.pull({ live: true, api: uiLib.api, render: render, toast: toast, schools: previewSchools() });
+    }
   }
 
   function emailOn(school, code) {
@@ -11011,6 +11036,11 @@
   }
 
   function onClick(event) {
+    var newsletterEl = event.target.closest('[data-nl]');
+    if (newsletterEl && window.CrmNewsletterStudio) {
+      window.CrmNewsletterStudio.handle({ live: true, api: uiLib.api, render: render, toast: toast, schools: previewSchools() }, newsletterEl);
+      return;
+    }
     var waiverEl = event.target.closest('[data-act]');
     if (waiverEl && liveDesk() && window.CrmWaiversLive.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
     if (waiverEl && window.CrmWaivers && window.CrmWaivers.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
@@ -11461,6 +11491,7 @@
     })) return;
     if (center() && center().handle(act, el, centerCtx())) return;
     if (settingsDesk() && settingsDesk().handle(act, el, settingsCtx())) return;
+    if (window.CrmTools && window.CrmTools.handle({ api: uiLib.api }, act, el)) return;
     if (membershipsDesk() && membershipsDesk().handle(act, el, settingsCtx())) return;
     if (act === 'msg-send-cancel') { captureMsgDraft(); ui.msgReview = null; ui.holdScroll = true; render(); return; }
     if (act === 'thread-open') { openThread(el.getAttribute('data-id')); return; }
@@ -11648,6 +11679,10 @@
       var posHash = posTab === 'inventory' ? '#inventory' : (posTab === 'fulfillment' ? '#fulfillment' : '#pos');
       go(posHash);
       render();
+      return;
+    }
+    if (el.getAttribute('data-nl') && window.CrmNewsletterStudio) {
+      window.CrmNewsletterStudio.handle({ live: true, api: uiLib.api, render: render, toast: toast, schools: previewSchools() }, el);
       return;
     }
     if (window.CrmPosDesk && window.CrmPosDesk.handle(act, el, posCtx())) return;
@@ -12056,9 +12091,9 @@
     }
     if (act === 'inbox-view') {
       var nextInbox = el.getAttribute('data-view') || 'family';
-      ui.inboxView = (nextInbox === 'history' || nextInbox === 'system' || nextInbox === 'compose') ? nextInbox : 'family';
+      ui.inboxView = (nextInbox === 'history' || nextInbox === 'system' || nextInbox === 'compose' || nextInbox === 'newsletters') ? nextInbox : 'family';
       pullInbox();
-      var inboxHash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
+      var inboxHash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : (ui.inboxView === 'newsletters' ? '#newsletters' : '#messages')));
       go(inboxHash);
       render();
       return;
@@ -13960,12 +13995,13 @@
     if (hash === '#parties') { ui.tab = 'today'; ui.partyScreen = 'list'; if (partyDesk()) openPartyBoard(); render(); return; }
     if (hash === '#schedule') { ui.tab = 'schedule'; ui.moreOpen = false; render(); return; }
     if (hash === '#events') { ui.tab = 'events'; ui.moreOpen = false; render(); return; }
-    if (hash === '#inbox' || hash === '#messages' || hash === '#compose' || hash === '#audience' || hash === '#messages-history' || hash === '#messages-system') {
+    if (hash === '#inbox' || hash === '#messages' || hash === '#compose' || hash === '#audience' || hash === '#messages-history' || hash === '#messages-system' || hash === '#newsletters') {
       ui.tab = 'inbox';
       ui.moreOpen = false;
       if (hash === '#inbox') ui.inboxView = 'family';
       else if (hash === '#messages-history') ui.inboxView = 'history';
       else if (hash === '#messages-system') ui.inboxView = 'system';
+      else if (hash === '#newsletters') ui.inboxView = 'newsletters';
       else ui.inboxView = 'compose';
       pullInbox();
       render();
