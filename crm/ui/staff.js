@@ -1378,6 +1378,7 @@
       school: uiLib.school,
       people: deskPeople,
       findPeople: shopPeople,
+      person: findPerson,
       mayCash: mayCash(),
       store: store,
       schoolId: function () { return currentScope() || 'all'; },

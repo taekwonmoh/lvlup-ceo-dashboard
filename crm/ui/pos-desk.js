@@ -107,7 +107,7 @@
   var invQuery = '';
   var invFilter = 'all';
   var cart = [];
-  /** 'none' until somebody says who is paying, 'guest' for a walk-in, or 'member'. */
+  /** 'none' until somebody says who is paying, 'guest' for a walk-in, or 'member'. `row` is the member's name and school, kept for a student the loaded list does not have. */
   var buyer = nobody();
   var promoCode = '';
   /** '' until a way to pay is picked. Never cash by itself. */
@@ -232,6 +232,9 @@
   }
 
   function nobody() { return { kind: 'none', id: '' }; }
+
+  /** A member whose name came with the payment, so it is known even when the student list is not. */
+  function named(id, name) { return { kind: 'member', id: id, row: name ? { id: id, first: name, last: '', school: '' } : null }; }
 
   /** A charge or a payment is on its way, or its answer never came. Nothing may empty the sale then. */
   function waiting() { return saleBusy || locked(); }
@@ -657,10 +660,13 @@
     return gn ? 'gn_retail' : 'retail';
   }
 
+  function fullName(row) { return ((row.first || '') + ' ' + (row.last || '')).trim(); }
+
   function buyerLabel(ctx) {
     if (buyer.kind !== 'member') return (buyer.kind === 'guest' && due && due.who) || 'Walk-in';
-    var row = people(ctx).filter(function (p) { return p.id === buyer.id; })[0];
-    return row ? (row.first + ' ' + row.last) : 'Walk-in';
+    var row = buyerRow(ctx);
+    // saleProblem stops this sale. It is never a walk-in's.
+    return row ? fullName(row) : 'Student';
   }
 
   /**
@@ -931,7 +937,7 @@
   function whoName(ctx) {
     if (sent && waiting()) return sent.payer.name;
     var row = buyerRow(ctx);
-    return row ? row.first + ' ' + row.last : buyer.kind === 'guest' ? (due && due.who) || 'Walk-in' : buyer.kind === 'member' ? 'Student' : '';
+    return row ? fullName(row) : buyer.kind === 'guest' ? (due && due.who) || 'Walk-in' : buyer.kind === 'member' ? 'Student' : '';
   }
 
   /** Who is paying, and with what. Always the first thing on the register, and at the top of the open cart sheet. */
@@ -965,7 +971,7 @@
       : found.state === 'loading' ? 'Looking…' : 'No student matches.' + (ctx.findPeople ? ' Try the last name, a parent’s name, or a phone number.' : '');
     return '<div class="pos-find card"><label>Student name<input id="pos-member-q" value="' + esc(memberQuery) + '" placeholder="' + (ctx.findPeople && ctx.live ? 'Name, parent or phone number' : 'Start typing a name') + '" autocomplete="off"></label>' +
       '<div class="pos-find-rows">' + matches.map(function (person) {
-        return '<button type="button" class="pos-saved-row" data-act="pos-member" data-id="' + esc(person.id) + '"><strong>' + esc((person.first + ' ' + person.last).trim()) + '</strong>' +
+        return '<button type="button" class="pos-saved-row" data-act="pos-member" data-id="' + esc(person.id) + '"><strong>' + esc(fullName(person)) + '</strong>' +
           (person.about || person.school ? '<span class="meta">' + esc(person.about || schoolName(person.school)) + '</span>' : '') + '</button>';
       }).join('') + (note ? '<p class="meta" role="status">' + esc(note) + '</p>' : '') + '</div>' +
       (buyer.kind === 'guest' ? '' : '<div class="event-actions">' + walkIn + '</div>') + '</div>';
@@ -1015,9 +1021,15 @@
     savedId = '';
   }
 
+  /**
+   * The member who pays. A student only the search found is not in the loaded list, so the page is asked once
+   * (`ctx.person`) and the answer stays with the sale: the next search may not have them.
+   */
   function buyerRow(ctx) {
     if (buyer.kind !== 'member') return null;
-    return people(ctx).filter(function (row) { return row.id === buyer.id; })[0] || null;
+    var row = people(ctx).filter(function (one) { return one.id === buyer.id; })[0];
+    if (!row && !buyer.row && ctx && ctx.person) buyer.row = ctx.person(buyer.id) || null;
+    return row || buyer.row || null;
   }
 
   function today() {
@@ -1933,7 +1945,7 @@
         if (saleBusy || saleUnsure) { toast(ctx, 'bad', 'The last sale on the register is not settled. Finish it first.'); return; }
         view = 'register';
         resetSale();
-        buyer = sale.memberId ? { kind: 'member', id: sale.memberId } : { kind: 'guest', id: '' };
+        buyer = sale.memberId ? named(sale.memberId, sale.buyerName) : { kind: 'guest', id: '' };
         saleSchool = sale.locationId;
       },
     };
@@ -2409,6 +2421,8 @@
     if (!totalCents) return '';
     if (earlierOpen()) return STILL_ASKING;
     if (buyer.kind === 'none') return 'Say who is paying first. Find the student, or tap Walk-in.';
+    // Money that is saved without its student cannot be found again on their profile.
+    if (buyer.kind === 'member' && !buyerRow(ctx)) return 'This student did not load. Tap Change and find them again.';
     if (!payMethod) return 'Choose how they are paying first.';
     if (payMethod === 'new') return newCardOn(ctx) ? '' : 'New cards are not taken at the register at this school.';
     if (payMethod !== 'card') return '';
@@ -2910,7 +2924,7 @@
       return true;
     }
     if (act === 'pos-guest') { payFor({ kind: 'guest', id: '' }); if (ctx && ctx.render) ctx.render(); return true; }
-    if (act === 'pos-member') { payFor({ kind: 'member', id: el.getAttribute('data-id') || '' }); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-member') { payFor({ kind: 'member', id: el.getAttribute('data-id') || '' }); buyerRow(ctx); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-cart-open' || act === 'pos-cart-close') { cartOpen = act === 'pos-cart-open'; finding = false; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-sizes') { sizesFor = sizesFor === el.getAttribute('data-id') ? '' : el.getAttribute('data-id'); noneLeft = ''; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-add') {
@@ -3130,7 +3144,7 @@
   function startDue(what) {
     if (!startCharge(what.memberId, what.locationId)) return;
     due = what;
-    if (!what.memberId) buyer = { kind: 'guest', id: '' };
+    buyer = what.memberId ? named(what.memberId, what.who) : { kind: 'guest', id: '' };
   }
 
   /** Open the register on a member, ready to charge their saved card. */
