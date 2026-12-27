@@ -1,0 +1,41 @@
+/**
+ * Database switches. They default off. A missing row is off.
+ * New settings live here so the Worker does not need another binding.
+ */
+import type { Sql } from './query.ts';
+
+export const FEATURE_KEYS = [
+  'profile_edit',
+  'member_self_edit',
+  'public_enroll_checkout',
+  'waiver_easy_sign',
+  'bot_access',
+  'html_newsletter',
+  'participant_email',
+  'session_copy',
+  'party_concierge',
+] as const;
+
+export type FeatureKey = (typeof FEATURE_KEYS)[number];
+
+export async function featureOn(db: Sql, key: FeatureKey): Promise<boolean> {
+  try {
+    const row = (await db.query(`select enabled from crm_feature_flags where key = $1`, [key])).rows[0];
+    return row?.enabled === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function featureMap(db: Sql): Promise<Record<FeatureKey, boolean>> {
+  const out = Object.fromEntries(FEATURE_KEYS.map(key => [key, false])) as Record<FeatureKey, boolean>;
+  try {
+    const rows = (await db.query(`select key, enabled from crm_feature_flags where key = any($1::text[])`, [FEATURE_KEYS])).rows;
+    for (const row of rows) {
+      if ((FEATURE_KEYS as readonly string[]).includes(String(row.key))) out[row.key as FeatureKey] = row.enabled === true;
+    }
+  } catch {
+    /* a database that has not applied 234 keeps every new switch off */
+  }
+  return out;
+}

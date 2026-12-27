@@ -1,0 +1,118 @@
+/**
+ * Party concierge queue. Synthetic paid parties only. No TinyURL call and no email.
+ */
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import { signToken } from '../src/auth.ts';
+import { migrate } from '../src/migrate.ts';
+import { partyTitle } from '../src/party-concierge.ts';
+import { handleWorkerRequest, type CrmWorkerEnv } from '../worker/src/app.ts';
+import { bootstrapDatabase } from './bootstrap.ts';
+
+const NAME = 'crm_party_concierge';
+const SECRET = 'test-only-secret';
+const uuid = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+
+let pool: pg.Pool;
+let botToken = '';
+
+const env = () => ({
+  AUTHORIZENET_MODE: 'sandbox', CRM_TOKEN_SECRET: SECRET, CRM_ALLOW_LOCAL_TOKENS: '1',
+}) as unknown as CrmWorkerEnv;
+
+async function api(method: string, path: string, body?: unknown, token?: string) {
+  const res = await handleWorkerRequest(new Request('https://crm.test' + path, {
+    method,
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
+    body: body == null ? undefined : JSON.stringify(body),
+  }), env(), undefined, { pool });
+  const text = await res.text();
+  return { status: res.status, json: text ? JSON.parse(text) : null };
+}
+
+const owner = () => signToken({
+  role: 'admin', platformRole: 'owner', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true,
+} as never, SECRET);
+
+async function addParty(id: string, over: Record<string, unknown> = {}) {
+  const n = Number(id.slice(-2));
+  const slot = uuid(n + 50);
+  const start = `2027-03-${String(10 + n).padStart(2, '0')}T16:00:00Z`;
+  const end = `2027-03-${String(10 + n).padStart(2, '0')}T17:45:00Z`;
+  await pool.query(
+    `insert into party_slots (id, location_id, starts_at, ends_at, status) values ($1, 'goninjaW', $2, $3, 'closed')`,
+    [slot, start, end],
+  );
+  await pool.query(
+    `insert into party_bookings (id, slot_id, location_id, host_name, host_email, child_name, child_first, child_last, child_age, guest_count, status, payment_status, charged, access_key_hash, brand, guest_code, host_code, source, created_at)
+     values ($1, $2, 'goninjaW', $3, $4, $5, $6, $7, '8', 12, $8, $9, false, 'hash', 'goninja', $10, $11, $12, $13)`,
+    [id, slot, over.host || 'Alex Sample', over.email || 'alex.sample@example.test', over.child || 'Riley Sample', over.first || 'Riley', over.last || 'Sample',
+      over.status || 'booked', over.paid || 'paid', over.guest || ('guest' + id.slice(-4)), over.hostCode || ('host' + id.slice(-4)), over.source || null, over.created || new Date().toISOString()],
+  );
+}
+
+before(async () => {
+  bootstrapDatabase(NAME);
+  pool = new pg.Pool({ connectionString: `postgres://crm:crm@127.0.0.1:5432/${NAME}` });
+  await migrate(pool);
+  await pool.query(`update crm_feature_flags set enabled = true where key in ('bot_access', 'party_concierge')`);
+  const made = await api('POST', '/v1/owner/bots', { name: 'Kiki', schools: ['goninjaW', 'waunakee'], scopes: ['party.concierge'] }, owner());
+  botToken = made.json.token;
+});
+
+after(async () => { await pool.end(); });
+
+test('party titles use the child name, or the host family when the child is unknown', () => {
+  assert.equal(partyTitle({ child_first: 'Riley', child_last: 'Sample' }), "Riley Sample's Birthday Party");
+  assert.equal(partyTitle({ host_last: 'Sample' }), 'Sample Family Birthday Party');
+});
+
+test('only a newly paid host booking is listed, and a short link cannot use the host page', async () => {
+  const primed = await api('GET', '/v1/bot/parties/ready', undefined, botToken);
+  assert.equal(primed.status, 200, JSON.stringify(primed.json));
+  await addParty(uuid(1));
+  await addParty(uuid(2), { paid: 'unpaid', guest: 'guest0002', hostCode: 'host0002' });
+  await addParty(uuid(3), { source: 'gymdesk_import', guest: 'guest0003', hostCode: 'host0003' });
+  await addParty(uuid(4), { status: 'canceled', guest: 'guest0004', hostCode: 'host0004' });
+  const ready = await api('GET', '/v1/bot/parties/ready', undefined, botToken);
+  assert.equal(ready.status, 200, JSON.stringify(ready.json));
+  assert.deepEqual(ready.json.parties.map((row: { id: string }) => row.id), [uuid(1)]);
+  assert.equal(ready.json.parties[0].guestLink.includes('host'), false);
+  assert.equal(ready.json.parties[0].autoEmail, true);
+
+  const claim = await api('POST', '/v1/bot/parties/' + uuid(1) + '/claim', {}, botToken);
+  assert.equal(claim.status, 200, JSON.stringify(claim.json));
+  const again = await api('POST', '/v1/bot/parties/' + uuid(1) + '/claim', {}, botToken);
+  assert.equal(again.status, 200);
+
+  const bad = await api('POST', '/v1/bot/parties/' + uuid(1) + '/short-link', {
+    shortUrl: 'https://goninja.live/sample0314',
+    destination: 'https://goninja.net/party-host#host0001',
+  }, botToken);
+  assert.equal(bad.status, 400);
+
+  const guest = ready.json.parties[0].guestLink;
+  const saved = await api('POST', '/v1/bot/parties/' + uuid(1) + '/short-link', {
+    shortUrl: 'https://goninja.live/sample0314', destination: guest, alias: 'sample0314',
+  }, botToken);
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  const renamed = await api('POST', '/v1/bot/parties/' + uuid(1) + '/rename', { title: "Riley Sample's Birthday Party" }, botToken);
+  assert.equal(renamed.json.party.shortUrl, 'https://goninja.live/sample0314');
+
+  const mail = await api('GET', '/v1/bot/parties/' + uuid(1) + '/confirmation', undefined, botToken);
+  assert.equal(mail.status, 200, JSON.stringify(mail.json));
+  assert.match(mail.json.text, /Share the RSVP page:\nhttps:\/\/goninja\.live\/sample0314/);
+  assert.equal(mail.json.needsReview, false);
+
+  const sent = await api('POST', '/v1/bot/parties/' + uuid(1) + '/emailed', {}, botToken);
+  assert.equal(sent.json.sent, true);
+  const twice = await api('POST', '/v1/bot/parties/' + uuid(1) + '/emailed', {}, botToken);
+  assert.equal(twice.json.duplicate, true);
+});
+
+test('party concierge stays off until its switch is on', async () => {
+  await pool.query(`update crm_feature_flags set enabled = false where key = 'party_concierge'`);
+  const ready = await api('GET', '/v1/bot/parties/ready', undefined, botToken);
+  assert.equal(ready.status, 409);
+});

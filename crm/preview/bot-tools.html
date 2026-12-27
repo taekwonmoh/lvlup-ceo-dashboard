@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRM bot tools sample</title>
+<link rel="stylesheet" href="../ui/tokens.css">
+<link rel="stylesheet" href="../ui/crm-tools.css">
+<style>
+  body { margin: 0; background: #fff; color: #111827; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif; }
+  main { max-width: 880px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.6rem; margin: 0 0 8px; }
+  .lede { color: #6b7280; }
+  .card { border: 1px solid #e5e7eb; border-radius: 16px; padding: 16px 20px; margin: 16px 0; background: #fff; }
+  .big { min-height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid #e5e7eb; background: #fff; font: inherit; }
+  .primary { background: #0058f8; color: #fff; border-color: #0058f8; }
+  nav { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0; }
+  nav a { color: #0058f8; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bot access and staff tools</h1>
+  <p class="lede">Sample data only. No live credential, message, or party is shown.</p>
+  <nav>
+    <a href="#bots">Bot credentials</a>
+    <a href="#newsletter">Newsletter</a>
+    <a href="#participants">Participants</a>
+    <a href="#copy">Copy sessions</a>
+    <a href="#party">Party concierge</a>
+  </nav>
+
+  <section class="card" id="bots">
+    <h2>Bot credentials</h2>
+    <p>Each bot has its own credential, limited to schools and actions. The secret is shown once.</p>
+    <p><strong>Sample desk bot</strong> · Waunakee · first-class attendance</p>
+    <p class="bot-token">Shown once: <code>lvlupbot_sample_not_a_real_token</code></p>
+    <button class="big" type="button">Revoke</button>
+  </section>
+
+  <section class="card crm-tool" id="newsletter">
+    <h2>HTML newsletter</h2>
+    <p class="meta">Preview before sending. Images use https.</p>
+    <label>Subject<input value="This week at Waunakee"></label>
+    <label>HTML<textarea rows="5">&lt;p&gt;Belt testing is Saturday.&lt;/p&gt;&lt;img src="https://staff.lvlupma.com/images/lvlup-logo.png" alt="LVLUP"&gt;</textarea></label>
+    <label>Plain text<textarea rows="3">Belt testing is Saturday.</textarea></label>
+    <div class="crm-tool-actions"><button class="big" type="button">Preview</button><button class="big primary" type="button">Send newsletter</button></div>
+    <div class="nl-preview"><p>Preview ready for 2 sample families.</p></div>
+  </section>
+
+  <section class="card crm-tool" id="participants">
+    <h2>Email participants</h2>
+    <p class="meta">Kids class · booked 3 · attended 2. Canceled bookings are left out.</p>
+    <p>Riley Sample · member · booked</p>
+    <p>Jordan Sample · guest · booked</p>
+    <div class="crm-tool-actions"><button class="big" type="button">Preview</button><button class="big primary" type="button">Send</button></div>
+  </section>
+
+  <section class="card crm-tool" id="copy">
+    <h2>Copy selected sessions</h2>
+    <p class="meta">Belt test at Waunakee → East Madison and Verona. Preview first. Nothing is overwritten.</p>
+    <p>Would copy 2 · skip 0</p>
+    <div class="crm-tool-actions"><button class="big" type="button">Preview copy</button><button class="big primary" type="button">Copy sessions</button></div>
+  </section>
+
+  <section class="card" id="party">
+    <h2>Party concierge</h2>
+    <p>Riley Sample's Birthday Party · Go Ninja Waunakee · paid</p>
+    <p>Guest RSVP page only. The private host page is not in the short link.</p>
+    <p>Suggested link: https://goninja.live/sample0314</p>
+    <p>Kiki creates the TinyURL, then emails the host from the Go Ninja account.</p>
+  </section>
+</main>
+</body>
+</html>
