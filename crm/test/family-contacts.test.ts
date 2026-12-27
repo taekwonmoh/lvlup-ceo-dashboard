@@ -101,6 +101,18 @@ test('nobody reaches another family, and a contact never becomes a login', async
   assert.equal(await lookupParentByEmail(pool as any, 'dana@example.test'), null);
 });
 
+test('family sign-in knows a guardian by the main email and the secondary email, and by no other stored address', async () => {
+  // Who may sign in as a parent of a family is not widened by a release whose switches are off.
+  const family = (await pool.query(`insert into families (display_name) values ('Cedar family') returning id`)).rows[0].id as string;
+  const guardian = (await pool.query(
+    `insert into guardians (email, secondary_email, email_2, first_name, last_name)
+     values ('main.cedar@example.test', 'also.cedar@example.test', 'second.cedar@example.test', 'Cam', 'Cedar') returning id`)).rows[0].id as string;
+  await pool.query(`insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer')`, [family, guardian]);
+  assert.deepEqual((await lookupParentByEmail(pool as any, 'Main.Cedar@example.test'))?.familyIds, [family]);
+  assert.deepEqual((await lookupParentByEmail(pool as any, 'also.cedar@example.test'))?.familyIds, [family]);
+  assert.equal(await lookupParentByEmail(pool as any, 'second.cedar@example.test'), null);
+});
+
 test('bad input is refused and a family can add only so many', async () => {
   for (const [body, code] of [
     [{ ...dana, phone: '12' }, 'bad_phone'], [{ ...dana, email: 'nope' }, 'bad_email'], [{ ...dana, lastName: '' }, 'bad_name'],

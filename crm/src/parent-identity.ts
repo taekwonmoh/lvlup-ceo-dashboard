@@ -94,8 +94,7 @@ export async function lookupParentByEmail(db: ParentQuery, email: string): Promi
          from guardians g
          join guardian_families gf on gf.guardian_id = g.id
         where lower(g.email) = $1
-           or (g.secondary_email is not null and lower(g.secondary_email) = $1)
-           or (g.email_2 is not null and lower(g.email_2) = $1)`,
+           or (g.secondary_email is not null and lower(g.secondary_email) = $1)`,
       [normalized],
     );
     const members = await db.query(
