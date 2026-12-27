@@ -3,13 +3,18 @@
 --
 -- Numbered 243. 224 through 231 are reserved. 232, 240, and 241 are applied.
 -- 233 is in pull request 422. Pull request 425 uses 234, 235, 236, and 242.
+-- Pull request 428 uses 250 and adds newsletter_studio.
 --
 -- Additive. Does not send a message, charge a card, write Firebase, or call ATA.
 -- Existing automation workflows stay disabled. See docs/crm/FIRST-CLASS-FOLLOWUPS.md.
+--
+-- The key check is widened, never narrowed. A second run keeps every flag row
+-- already on the table, including waiver_easy_sign and newsletter_studio.
 
-alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check;
-alter table crm_feature_flags add constraint crm_feature_flags_key_check
-  check (key in (
+do $$
+declare
+  keys text[];
+  known text[] := array[
     'profile_edit',
     'member_self_edit',
     'public_enroll_checkout',
@@ -19,8 +24,17 @@ alter table crm_feature_flags add constraint crm_feature_flags_key_check
     'participant_email',
     'session_copy',
     'party_concierge',
-    'first_class_followups'
-  ));
+    'first_class_followups',
+    'newsletter_studio'
+  ];
+  quoted text;
+begin
+  select coalesce(array_agg(distinct key), '{}') into keys from crm_feature_flags;
+  select array_agg(distinct k order by k) into keys from unnest(known || keys) as k;
+  select string_agg(quote_literal(k), ', ' order by k) into quoted from unnest(keys) as k;
+  execute 'alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check';
+  execute 'alter table crm_feature_flags add ' || 'constraint crm_feature_flags_key_check check (key in (' || quoted || '))';
+end $$;
 
 insert into crm_feature_flags (key, enabled, note) values
   ('first_class_followups', false, 'First-class follow-ups stay off until the owner turns them on.')
@@ -98,12 +112,31 @@ create table if not exists first_class_followup_tasks (
 create index if not exists first_class_followup_tasks_school_idx
   on first_class_followup_tasks (location_id, status, created_at desc);
 
+-- Staff can hold a family the import markers cannot classify. GymDesk is not read.
+create table if not exists first_class_followup_holds (
+  id uuid primary key default gen_random_uuid(),
+  booking_id uuid references bookings (id),
+  family_email text not null default '',
+  reason text not null default 'gymdesk',
+  created_at timestamptz not null default now(),
+  cleared_at timestamptz
+);
+
+create index if not exists first_class_followup_holds_email_idx
+  on first_class_followup_holds (family_email)
+  where cleared_at is null;
+
+create index if not exists first_class_followup_holds_booking_idx
+  on first_class_followup_holds (booking_id)
+  where cleared_at is null and booking_id is not null;
+
 alter table first_class_followup_journeys enable row level security;
 alter table first_class_followup_steps enable row level security;
 alter table first_class_followup_tasks enable row level security;
+alter table first_class_followup_holds enable row level security;
 
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
-    execute 'revoke all on first_class_followup_journeys, first_class_followup_steps, first_class_followup_tasks from anon, authenticated';
+    execute 'revoke all on first_class_followup_journeys, first_class_followup_steps, first_class_followup_tasks, first_class_followup_holds from anon, authenticated';
   end if;
 end $$;

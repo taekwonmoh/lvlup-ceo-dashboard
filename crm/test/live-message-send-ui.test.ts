@@ -116,7 +116,7 @@ test('quiet hours and held families show in the review, with no send button', as
 test('an older API or messages turned off shows no send button and posts nothing', async () => {
   for (const health of [{ ...HEALTH, staffMessages: undefined }, { ...HEALTH, outboundMode: 'test' }, { ...HEALTH, smsDelivery: '0' }]) {
     const { desk, posts } = await compose({ health });
-    assert.doesNotMatch(desk.html(), /data-act="msg-send"/);
+    assert.doesNotMatch(desk.html(), /data-act="msg-send"|Preview/);
     assert.match(desk.html(), /nothing can be sent yet|turned off right now/);
     desk.click('msg-send');
     desk.click('msg-send-confirm');

@@ -9,6 +9,7 @@ The switch is `crm_feature_flags.first_class_followups`. It starts off. No Worke
 - Marking Here or Did not come records attendance, updates the lead, and puts the family on the staff call list.
 - `runFirstClassMessages` can send after-class and missed messages when those school switches are on. Most of that wording is still unapproved.
 - Program tags were not applied at first-class booking.
+- GymDesk first-class bookings were imported into the CRM. Those rows keep `bookings.source = 'gymdesk_import'` and `bookings.gymdesk_ref`.
 
 ## Outcomes
 
@@ -34,9 +35,32 @@ Other `PROGRAM - *` tags on that profile are replaced. Unrelated tags stay.
 
 ## Family rule
 
-All lead and member records that share an email are one family. The email is trimmed and compared without regard to case. Once anyone on that email has a live membership, sales and trial follow-ups stop for every record on that email. The same check runs again before every scheduled message. When this switch is on, the existing after-class and missed scan also skips a family that already has a membership, and it does not send a second thank-you or rebook.
+All lead and member records that share an email are one family. The email is trimmed and compared without regard to case. Once anyone on that email has a live membership, sales and trial follow-ups stop for every record on that email. The same check runs again before every scheduled message. The existing after-class and missed scan also skips a family that already has a membership.
 
 Follow-ups also stop when the family replies, rebooks, or enrolls. Opt-outs and quiet hours still apply. A repeated mark does not send the same message twice. Turning the switch on does not backfill classes that were already marked.
+
+## GymDesk transition
+
+GymDesk still runs its own automations for families already in progress. The CRM does not read or write live GymDesk.
+
+An imported first class still records attendance and still gets the program tag. It does not start a CRM thank-you, trial track, rebook message, day-5 text, or staff follow-up task. The existing after-class and missed scan also skips that booking, so the family is not messaged twice.
+
+If a family is still in a GymDesk automation and the CRM cannot see that from the import markers, staff add a hold. The hold uses the booking id or the family email. GymDesk is not contacted.
+
+```sql
+insert into first_class_followup_holds (booking_id, family_email, reason)
+values (null, 'family@example.test', 'gymdesk');
+```
+
+Clear the hold after GymDesk has finished that family:
+
+```sql
+update first_class_followup_holds
+   set cleared_at = now()
+ where family_email = 'family@example.test' and cleared_at is null;
+```
+
+A new first class booked in the CRM, with no import marker and no hold, can start the CRM follow-ups once the switch is on.
 
 ## Bot operator
 
@@ -45,6 +69,7 @@ Follow-ups also stop when the family replies, rebooks, or enrolls. Opt-outs and 
 3. Record only a staff reply: Here, Did not come, or Undo. Do not mark from a guess or from automatic check-in.
 4. A bot cannot send a family message. Approved wording goes out from the CRM after the mark, through the same send door as other first-class messages.
 5. If the family already replied, rebooked, or enrolled, the next scheduled step stops.
+6. An imported GymDesk booking, or a family on a hold, records the mark and the tag only.
 
 ## Message wording
 
@@ -59,17 +84,30 @@ Only owner-approved wording may be sent. The approved set is still the Dec 25, 2
 | Did not come email | No |
 | Adult, Mini Tigers, Fitboxing, and two-child versions | No |
 | Kids, adult, and Fitboxing trial follow-up copy from the automation catalog | No |
-| Soft day-5 no-show SMS | Missing. No existing approved wording. |
+| Soft day-5 no-show SMS | Draft only. Not approved. |
 
 Unapproved steps are stored and skipped. Invented text is not treated as approved.
+
+### Day-5 draft for Mike
+
+Not approved. Do not add it to `APPROVED_WORDS` until he reads these exact words.
+
+Child: `Hi Dana, just checking in. If Ava still wants to try a class, reply and we'll find a time that works. - Team LVLUP`
+
+Adult: `Hi Dana, just checking in. If you still want to try a class, reply and we'll find a time that works. - Team LVLUP`
 
 ## Release
 
 Do not merge or deploy from this pull request.
 
+Safe order across the open pull requests:
+
 1. Apply pull request 425 first: migrations 234, 235, 236, and 242. Keep `waiver_easy_sign`.
-2. Apply `243_first_class_followups.sql` to the CRM database only. Do not apply it to Supabase project `xxyndswrierztzdbjvrd`.
-3. Deploy the Worker. Do not add a Worker variable.
-4. Leave `first_class_followups` off until the owner turns it on.
-5. Do not turn on the old automation workflows to get these follow-ups.
-6. Approve any missing wording before those messages can go out.
+2. Apply `243_first_class_followups.sql`. It widens the feature-flag check and keeps every key already on the table, including `newsletter_studio` if migration 250 already ran. A second run of 243 is safe.
+3. Apply pull request 428 migration 250. As written, 250 rewrites the key check and does not list `first_class_followups`. If 243 already inserted that row, update 250 to keep `first_class_followups` before applying it, or re-apply 243 after 250.
+4. A second run of 242 keeps every flag key already on the table, including `first_class_followups`.
+5. Deploy the Worker. Do not add a Worker variable.
+6. Leave `first_class_followups` off until the owner turns it on.
+7. Do not turn on the old automation workflows to get these follow-ups.
+8. Approve any missing wording before those messages can go out.
+9. Leave GymDesk automations on for families already in progress until those journeys finish. Hold any family the import markers miss.

@@ -2,7 +2,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { firstClassKit, SECRET, type Kit } from './first-class-kit.ts';
-import { APPROVED_WORDS, runFirstClassMessages } from '../src/first-class-messages.ts';
+import { APPROVED_WORDS, noshowDay5Text, runFirstClassMessages } from '../src/first-class-messages.ts';
 import {
   afterFirstClassBooked, afterLeadEnrolled, familyHasMembership, reportFirstClassOutcome,
   runFirstClassFollowups, stopFollowupsOnReply,
@@ -39,7 +39,7 @@ beforeEach(async () => {
   approveReal();
   mail = []; texts = [];
   await kit.wipe();
-  await kit.pool.query(`truncate outbound_message_log, inbound_messages, first_class_followup_tasks, first_class_followup_steps, first_class_followup_journeys, entity_tags, membership_members, memberships, members, guardian_families, guardians, families cascade`);
+  await kit.pool.query(`truncate outbound_message_log, inbound_messages, first_class_followup_holds, first_class_followup_tasks, first_class_followup_steps, first_class_followup_journeys, entity_tags, membership_members, memberships, members, guardian_families, guardians, families cascade`);
   await kit.pool.query(`update crm_feature_flags set enabled = false where key = 'first_class_followups'`);
   await kit.pool.query(`update first_class_settings set messages = '{}'::jsonb where location_id = 'verona'`);
 });
@@ -290,6 +290,72 @@ test('opt-out and quiet hours still hold a follow-up text', async () => {
   await kit.api('POST', `/v1/first-classes/${id}/absent`, {}, kit.login('front_desk'));
   await runFirstClassFollowups(kit.pool as never, ENV, await noon(0), deps());
   assert.equal(texts.length, 0);
+});
+
+test('an imported GymDesk booking records attendance and tags, and starts no follow-up', async () => {
+  await on();
+  approveAll();
+  const { id, leadId } = await booked();
+  await kit.pool.query(`update bookings set source = 'gymdesk_import', gymdesk_ref = $2 where id = $1`, [id, 'a'.repeat(64)]);
+  const at = await noon(0);
+  const staff = { role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['verona'], familyIds: [], memberId: null } as never;
+  await markFirstClass(kit.pool as never, staff, id, 'here', {}, at, ENV, 'staff', deps());
+  assert.equal((await kit.one(
+    `select a.status from attendance a join bookings b on b.session_id = a.session_id and b.lead_id = a.lead_id where b.id = $1`,
+    [id],
+  )).status, 'present');
+  assert.equal((await tagsOf(leadId)).includes('PROGRAM - TIGERS'), true);
+  assert.equal(await kit.count(`first_class_followup_journeys where booking_id = $1`, [id]), 0);
+  assert.equal(mail.length + texts.length, 0);
+});
+
+test('a staff hold keeps a family on GymDesk follow-ups without reading GymDesk', async () => {
+  await on();
+  const { id, leadId } = await booked();
+  await kit.pool.query(
+    `insert into first_class_followup_holds (booking_id, family_email, reason) values ($1, 'dana@example.test', 'gymdesk')`,
+    [id],
+  );
+  await kit.api('POST', `/v1/first-classes/${id}/here`, {}, kit.login('front_desk'));
+  assert.equal((await tagsOf(leadId)).includes('PROGRAM - TIGERS'), true);
+  assert.equal(await kit.count(`first_class_followup_journeys`), 0);
+});
+
+test('the day-5 no-show draft stays unapproved', () => {
+  const words = noshowDay5Text({
+    school: 'verona', parent: 'Dana', first: 'Ava', adult: false, grown: false, program: 'tigers', when: '', time: '', link: '',
+  });
+  assert.match(words, /just checking in/);
+  assert.equal(APPROVED_WORDS.has('noshow_day5_text:child'), false);
+  assert.equal([...APPROVED_WORDS].some(line => line.startsWith('noshow_day5')), false);
+});
+
+test('migration 243 can run twice and keeps newsletter_studio', async () => {
+  const { readFileSync } = await import('node:fs');
+  const sql = readFileSync(new URL('../migrations/243_first_class_followups.sql', import.meta.url), 'utf8');
+  await kit.pool.query(
+    `alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check`,
+  );
+  await kit.pool.query(
+    `alter table crm_feature_flags add constraint crm_feature_flags_key_check check (key in (
+      'profile_edit', 'member_self_edit', 'public_enroll_checkout', 'waiver_easy_sign',
+      'bot_access', 'html_newsletter', 'participant_email', 'session_copy', 'party_concierge',
+      'first_class_followups', 'newsletter_studio'
+    ))`,
+  );
+  await kit.pool.query(
+    `insert into crm_feature_flags (key, enabled, note) values ('newsletter_studio', false, 'off') on conflict (key) do nothing`,
+  );
+  const again = readFileSync(new URL('../migrations/242_bot_feature_flags.sql', import.meta.url), 'utf8');
+  await kit.pool.query(sql);
+  await kit.pool.query(again);
+  await kit.pool.query(sql);
+  const check = (await kit.one(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'crm_feature_flags_key_check'`)).def;
+  assert.match(check, /newsletter_studio/);
+  assert.match(check, /first_class_followups/);
+  assert.match(check, /waiver_easy_sign/);
+  assert.equal((await kit.one(`select enabled from crm_feature_flags where key = 'newsletter_studio'`)).enabled, false);
+  assert.equal((await kit.one(`select enabled from crm_feature_flags where key = 'first_class_followups'`)).enabled, false);
 });
 
 test('a bot mark starts the same follow-up as a staff mark', async () => {

@@ -14,7 +14,7 @@ import { isValidEmail } from './email-send.ts';
 import { phone10 } from './ads-leads.ts';
 import { toE164 } from './automation-run.ts';
 import {
-  afterClassEmail, afterClassText, introCreditCents, missedEmail, missedText,
+  afterClassEmail, afterClassText, introCreditCents, missedEmail, missedText, noshowDay5Text,
   wordingApproved, type FirstClassMessageEnv, type Person,
 } from './first-class-messages.ts';
 import { isFirstClassSchool, type FirstClassSchool } from './first-class-titles.ts';
@@ -63,11 +63,38 @@ async function switchedOn(db: Sql): Promise<boolean> {
   return featureOn(db, 'first_class_followups');
 }
 
+/**
+ * Imported GymDesk first classes, and families still on a GymDesk automation,
+ * stay with GymDesk. Attendance and program tags still record.
+ * Markers: bookings.source = gymdesk_import, or bookings.gymdesk_ref is set.
+ * A staff hold covers a family the markers cannot classify. GymDesk is not read.
+ */
+export async function heldForGymdesk(db: Sql, bookingId: string, email: unknown): Promise<boolean> {
+  const key = normalizeEmail(email);
+  try {
+    const row = (await db.query(
+      `select 1 where exists (
+          select 1 from bookings b
+           where b.id = $1::uuid
+             and (b.source = 'gymdesk_import' or b.gymdesk_ref is not null)
+        ) or exists (
+          select 1 from first_class_followup_holds h
+           where h.cleared_at is null
+             and (h.booking_id = $1::uuid or ($2 <> '' and h.family_email = $2))
+        )`,
+      [bookingId, key],
+    )).rows[0];
+    return !!row;
+  } catch {
+    return false;
+  }
+}
+
 async function loadBooking(db: Sql, bookingId: string): Promise<Row | null> {
   return (await db.query(
-    `select b.id, b.lead_id, b.status, b.session_id, s.location_id, s.starts_at, s.ends_at, s.trial_program,
+    `select b.id, b.lead_id, b.status, b.session_id, b.source, b.gymdesk_ref, s.location_id, s.starts_at, s.ends_at, s.trial_program,
             l.email, l.phone, l.child_age, l.child_name, l.first_name, l.guardian_name, l.guardian_first_name,
-            l.text_consent_at, l.converted_member_id, l.pipeline_status,
+            l.text_consent_at, l.converted_member_id, l.pipeline_status, l.source as lead_source,
             exists (select 1 from attendance a where a.session_id = b.session_id and a.lead_id = b.lead_id and a.status in ('present', 'late')) as attended
        from bookings b join class_sessions s on s.id = b.session_id join leads l on l.id = b.lead_id
       where b.id = $1 and b.kind = 'trial'`,
@@ -231,6 +258,7 @@ export async function reportFirstClassOutcome(
       return;
     }
     await applyProgramTagsForLead(pool, String(row.lead_id));
+    if (await heldForGymdesk(pool, bookingId, row.email)) return;
     if (row.converted_member_id || row.pipeline_status === 'converted' || await familyHasMembership(pool, row.email)) {
       await stopFollowupsForEmail(pool, row.email, 'enrolled');
       return;
@@ -314,6 +342,7 @@ async function stillOpen(db: Sql, journey: Row, booking: Row, now: Date): Promis
   if (journey.status !== 'active') return 'stopped';
   if (booking.converted_member_id || booking.pipeline_status === 'converted') return 'enrolled';
   if (await familyHasMembership(db, booking.email || journey.family_email)) return 'family_member';
+  if (await heldForGymdesk(db, String(booking.id), booking.email || journey.family_email)) return 'gymdesk';
   if (await familyReplied(db, booking, new Date(journey.started_at))) return 'replied';
   if (journey.outcome === 'no_show' && await rebooked(db, booking)) return 'rebooked';
   if (journey.outcome === 'attended' && booking.status === 'no_show') return 'corrected';
@@ -406,7 +435,8 @@ async function runStep(db: Sql, env: FollowupEnv, deps: OutboundDeps, step: Row,
   } else if (key === 'noshow_day2') {
     await openTask(db, journey, 'noshow_day2', 'Call to rebook the first class');
   } else if (key === 'noshow_day5') {
-    // No owner-approved soft day-5 wording exists. The step is stored and skipped.
+    // Draft wording is in noshowDay5Text. It is not owner-approved, so nothing is sent.
+    void (person ? noshowDay5Text(person) : '');
     await db.query(`update first_class_followup_steps set status = 'skipped', skip_reason = 'unapproved', done_at = now() where id = $1`, [step.id]);
     return;
   }
@@ -455,10 +485,10 @@ export async function runFirstClassFollowups(
 
 /** Used by the existing after-class and missed scan when the follow-up switch is on. */
 export async function skipLegacyFirstClassFollowup(db: Sql, leadEmail: unknown, bookingId: string): Promise<boolean> {
-  if (!await switchedOn(db)) return false;
   if (await familyHasMembership(db, leadEmail)) return true;
+  if (await heldForGymdesk(db, bookingId, leadEmail)) return true;
+  if (!await switchedOn(db)) return false;
   // The new follow-ups own thank-you and rebook. The old scan must not send them again,
   // and it must not backfill a class that was marked before the switch went on.
-  void bookingId;
   return true;
 }

@@ -28,8 +28,8 @@ export const OPEN_HEADS = new Set([
   // Messages. Amounts are left out of the text at a school without the money side.
   'automation-steps', 'automations', 'broadcasts', 'concierge', 'messages', 'outbound', 'templates',
   // The login itself, its settings, and setup jobs that keep their own checks.
-  'admin', 'auth', 'content', 'curriculum', 'cycles', 'devices', 'forms', 'import', 'imports', 'integrations', 'jobs', 'locations', 'me',
-  'photos', 'public', 'settings', 'social', 'staff', 'staff-schedule', 'tasks', 'timeclock', 'unsubscribe', 'webhooks',
+  'admin', 'auth', 'bot', 'content', 'crm-flags', 'curriculum', 'cycles', 'devices', 'forms', 'import', 'imports', 'integrations', 'jobs', 'locations', 'me',
+  'owner', 'photos', 'public', 'settings', 'social', 'staff', 'staff-schedule', 'tasks', 'timeclock', 'unsubscribe', 'webhooks',
 ]);
 
 /** Named so a test can tell a route that was thought about from one nobody listed. */

@@ -203,6 +203,13 @@ export function missedText(person: Person): string {
   return `We missed ${person.adult ? 'you' : person.first} at ${place(person)}. Want a new time? Just reply. - Team LVLUP`;
 }
 
+/** Draft for Mike to review. Not in APPROVED_WORDS, so it is never sent. */
+export function noshowDay5Text(person: Person): string {
+  return person.adult
+    ? `Hi ${person.parent}, just checking in. If you still want to try a class, reply and we'll find a time that works. - Team LVLUP`
+    : `Hi ${person.parent}, just checking in. If ${person.first} still wants to try a class, reply and we'll find a time that works. - Team LVLUP`;
+}
+
 export function unfinishedEmail(school: FirstClassSchool, parent: string): Words {
   return email('Still want to try a free class?', school, [
     `Hey ${parent},`,

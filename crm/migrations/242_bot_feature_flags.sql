@@ -8,13 +8,21 @@
 
 -- Widen the check 241 wrote. The constraint name stays the one 241 owns, so a
 -- readiness scan does not see two migrations defining it. A second run keeps
--- every existing flag row, including waiver_easy_sign.
+-- every existing flag row, including waiver_easy_sign and any later key.
 do $$
+declare
+  keys text[];
+  known text[] := array[
+    'profile_edit', 'member_self_edit', 'public_enroll_checkout', 'waiver_easy_sign',
+    'bot_access', 'html_newsletter', 'participant_email', 'session_copy', 'party_concierge'
+  ];
+  quoted text;
 begin
+  select coalesce(array_agg(distinct key), '{}') into keys from crm_feature_flags;
+  select array_agg(distinct k) into keys from unnest(known || keys) as k;
+  select string_agg(quote_literal(k), ', ' order by k) into quoted from unnest(keys) as k;
   execute 'alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check';
-  execute 'alter table crm_feature_flags add ' || 'constraint crm_feature_flags_key_check check (key in ('
-    || '''profile_edit'', ''member_self_edit'', ''public_enroll_checkout'', ''waiver_easy_sign'', '
-    || '''bot_access'', ''html_newsletter'', ''participant_email'', ''session_copy'', ''party_concierge''))';
+  execute 'alter table crm_feature_flags add ' || 'constraint crm_feature_flags_key_check check (key in (' || quoted || '))';
 end $$;
 
 insert into crm_feature_flags (key, enabled, note) values

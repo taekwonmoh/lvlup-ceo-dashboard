@@ -1,4 +1,5 @@
 -- Undo 243 only when the follow-up switch is still off and no journey was written.
+-- The key check keeps every flag row that is still on the table, including newsletter_studio.
 
 do $$
 begin
@@ -10,6 +11,7 @@ begin
   end if;
 end $$;
 
+drop table if exists first_class_followup_holds;
 drop table if exists first_class_followup_tasks;
 drop table if exists first_class_followup_steps;
 drop table if exists first_class_followup_journeys;
@@ -24,16 +26,16 @@ delete from tags
 
 delete from crm_feature_flags where key = 'first_class_followups';
 
-alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check;
-alter table crm_feature_flags add constraint crm_feature_flags_key_check
-  check (key in (
-    'profile_edit',
-    'member_self_edit',
-    'public_enroll_checkout',
-    'waiver_easy_sign',
-    'bot_access',
-    'html_newsletter',
-    'participant_email',
-    'session_copy',
-    'party_concierge'
-  ));
+do $$
+declare
+  keys text[];
+  quoted text;
+begin
+  select coalesce(array_agg(distinct key order by key), array[
+    'profile_edit', 'member_self_edit', 'public_enroll_checkout', 'waiver_easy_sign',
+    'bot_access', 'html_newsletter', 'participant_email', 'session_copy', 'party_concierge'
+  ]) into keys from crm_feature_flags;
+  select string_agg(quote_literal(k), ', ' order by k) into quoted from unnest(keys) as k;
+  execute 'alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check';
+  execute 'alter table crm_feature_flags add constraint crm_feature_flags_key_check check (key in (' || quoted || '))';
+end $$;
