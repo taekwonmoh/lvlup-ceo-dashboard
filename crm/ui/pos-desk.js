@@ -103,6 +103,7 @@
   var view = 'register';
   var productQuery = '';
   var memberQuery = '';
+  var FIND_ROWS = 8;
   var invQuery = '';
   var invFilter = 'all';
   var cart = [];
@@ -954,14 +955,19 @@
     var esc = ctx.esc;
     var walkIn = '<button type="button" class="big" data-act="pos-guest">Walk-in</button>';
     var query = memberQuery.trim().toLowerCase();
-    var matches = query ? people(ctx).filter(function (person) {
+    // The desk asks the server too: a parent, a phone number, and a student the loaded list does not have yet.
+    var found = !query ? { rows: [] } : ctx.findPeople ? ctx.findPeople(query) : { rows: people(ctx).filter(function (person) {
       return ((person.first || '') + ' ' + (person.last || '')).toLowerCase().indexOf(query) >= 0;
-    }).slice(0, 8) : [];
-    return '<div class="pos-find card"><label>Student name<input id="pos-member-q" value="' + esc(memberQuery) + '" placeholder="Start typing a name" autocomplete="off"></label>' +
+    }) };
+    var matches = found.rows.slice(0, FIND_ROWS);
+    var note = !query ? '' : found.state === 'error' ? 'The search did not load, so some students may be missing. Type again to retry.'
+      : matches.length ? (found.more || found.rows.length > FIND_ROWS ? 'More students match. Type more of the name.' : '')
+      : found.state === 'loading' ? 'Looking…' : 'No student matches.' + (ctx.findPeople ? ' Try the last name, a parent’s name, or a phone number.' : '');
+    return '<div class="pos-find card"><label>Student name<input id="pos-member-q" value="' + esc(memberQuery) + '" placeholder="' + (ctx.findPeople && ctx.live ? 'Name, parent or phone number' : 'Start typing a name') + '" autocomplete="off"></label>' +
       '<div class="pos-find-rows">' + matches.map(function (person) {
-        return '<button type="button" class="pos-saved-row" data-act="pos-member" data-id="' + esc(person.id) + '"><strong>' + esc(person.first + ' ' + person.last) + '</strong>' +
-          (person.school ? '<span class="meta">' + esc(schoolName(person.school)) + '</span>' : '') + '</button>';
-      }).join('') + (query && !matches.length ? '<p class="meta" role="status">No student with that name.</p>' : '') + '</div>' +
+        return '<button type="button" class="pos-saved-row" data-act="pos-member" data-id="' + esc(person.id) + '"><strong>' + esc((person.first + ' ' + person.last).trim()) + '</strong>' +
+          (person.about || person.school ? '<span class="meta">' + esc(person.about || schoolName(person.school)) + '</span>' : '') + '</button>';
+      }).join('') + (note ? '<p class="meta" role="status">' + esc(note) + '</p>' : '') + '</div>' +
       (buyer.kind === 'guest' ? '' : '<div class="event-actions">' + walkIn + '</div>') + '</div>';
   }
 

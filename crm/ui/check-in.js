@@ -299,11 +299,12 @@
     if (q.length < 2) { door.hits = null; door.state = ''; drawTyping(ctx); return; }
     door.state = 'loading';
     drawTyping(ctx);
-    ctx.api('/v1/members/search?q=' + encodeURIComponent(q) + '&limit=10').then(function (res) {
+    ctx.api('/v1/members/search?q=' + encodeURIComponent(q) + '&limit=25').then(function (res) {
       if (seq !== door.seq) return;
       var ok = res.ok && res.body && Array.isArray(res.body.members);
       door.state = ok ? 'ready' : 'error';
       door.hits = ok ? res.body.members : null;
+      door.more = ok && (res.body.more == null ? res.body.members.length >= 10 : res.body.more === true);
       drawTyping(ctx);
     });
   }
@@ -319,6 +320,7 @@
         return '<div class="ci-row"><button type="button" class="ci-who" data-act="ci-profile"' + attrs(esc, { id: hit.id, name: hit.name, school: hit.locationId }) + '><strong>' + esc(hit.name) + '</strong><span class="meta">' + esc(about) + '</span></button>' +
           buttonHtml(esc, { id: hit.id, name: hit.name, school: hit.locationId }) + '</div>';
       }).join('') || '<p class="empty-state"><strong>No one matches.</strong> Try the last name, a parent’s name, or a phone number.</p>';
+      if (door.more) body += '<p class="quiet">More students match. Type more of the name.</p>';
     }
     var arrivals = (ctx.today && ctx.today.recentCheckins) || [];
     var list = arrivals.filter(function (row) { return row.date === ctx.todayOn; }).map(function (row) {

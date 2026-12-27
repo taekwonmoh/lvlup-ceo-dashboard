@@ -161,9 +161,7 @@
     liveMembersState: '',
     liveMembersError: '',
     liveMembersSeq: 0,
-    memberSearchHits: [],
-    memberSearchQuery: '',
-    memberSearchSeq: 0,
+    studentSearches: {},
     liveBilling: null,
     billingError: '',
     liveShifts: null,
@@ -1231,12 +1229,11 @@
     return {
       ui: ui, esc: esc, api: uiLib.api, render: function () { ui.holdScroll = true; render(); }, rules: rules, school: uiLib.school,
       today: store.today, now: clockNow(), where: where || 'sheet', can: can, checkIn: checkInCtx(), toast: toast,
-      openMember: openMember, compose: can('messaging') ? openQuickCompose : null,
+      openMember: openMember, compose: can('messaging') ? openQuickCompose : null, manySchools: severalSchools(), side: sideNow() === 'both' ? '' : sideNow(),
       // lead: { id, name, parent, age, locationId, status }. Opens the trials page at that lead.
       openLead: function (lead) {
         ui.classOpen = '';
-        ui.memberSearchHits = [lead].concat((ui.memberSearchHits || []).filter(function (row) { return row.id !== lead.id; }));
-        goLead(lead.id);
+        goLead(lead.id, lead);
       },
       enroll: !ui.actorCoach ? function (leadId) { ui.classOpen = ''; openEnrollment(leadId); } : null,
       // Today's card of first classes, the calls, and the pipeline say the same child came.
@@ -1254,7 +1251,10 @@
     return {
       ui: ui, esc: esc, api: uiLib.api, render: function () { ui.holdScroll = true; render(); }, rules: rules, school: uiLib.school,
       today: store.today, scope: store.schoolScope || 'all', can: can, seesMoney: can('billing'), toast: toast, money: uiLib.money,
-      openMember: openMember, compose: can('messaging') ? openQuickCompose : null,
+      openMember: openMember, compose: can('messaging') ? openQuickCompose : null, manySchools: severalSchools(),
+      // Students the open list does not have: on hold, canceled, found by a second parent, or at another school.
+      search: function (query, everywhere, drawn) { return studentSearch('members', query, { place: everywhere ? '' : currentScope(), side: sideNow(), find: true, drawn: drawn }); },
+      searchAgain: function () { searchAgain('members'); },
       beside: isIpadLandscape() && !!ui.drawer, ready: !!ui.deskAnswered,
       view: membersView(said),
       setView: function (view) { go(view ? '#members/' + encodeURIComponent(view) : '#members', false); ui.holdScroll = true; render(); },
@@ -1347,12 +1347,37 @@
     }, studioCtx());
   }
 
+  /** Who can pay at the register: any student of this login's schools, the school that is picked first. `state` says why the list may be short. */
+  function shopPeople(query) {
+    ensureLiveMembers();
+    var asked = studentSearch('shop', query, { find: true });
+    var here = currentScope();
+    var rows = deskPeople().filter(function (row) { return row && row.role !== 'parent' && nameFar(row, query) < ONLY_SCHOOL; }).map(function (row) {
+      var name = memberNameParts(row);
+      return { id: row.id, first: name.first, last: name.last, school: memberSchoolId(row), status: row.status || '', parent: '', far: nameFar(row, query) };
+    });
+    var seen = {};
+    rows.forEach(function (row) { seen[row.id] = row; });
+    searchRows(asked).forEach(function (hit) {
+      if (hit.kind === 'lead') return;
+      if (seen[hit.id]) seen[hit.id].parent = hit.parent;
+      else rows.push({ id: hit.id, first: hit.title, last: '', school: hit.locationId, status: hit.status, parent: hit.parent, far: 2 });
+    });
+    rows.sort(function (a, b) { return a.far - b.far || (b.school === here ? 1 : 0) - (a.school === here ? 1 : 0); });
+    return {
+      rows: rows.map(function (row) { return Object.assign(row, { about: [uiLib.school(row.school).name, row.parent ? 'Parent ' + row.parent : ''].filter(Boolean).join(' · ') + statusBit(row.status) }); }),
+      more: asked.more,
+      state: asked.state === 'error' || ui.liveMembersState === 'error' ? 'error' : asked.state === 'loading' || liveRosterPending() ? 'loading' : 'ready',
+    };
+  }
+
   function posCtx() {
     return {
       esc: esc,
       money: uiLib.money,
       school: uiLib.school,
       people: deskPeople,
+      findPeople: shopPeople,
       mayCash: mayCash(),
       store: store,
       schoolId: function () { return currentScope() || 'all'; },
@@ -1407,7 +1432,7 @@
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, children, contacts, or forms of the one before. */
-  function clearParties() { ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchool'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
+  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchool'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) clearParties();
@@ -1892,23 +1917,24 @@
   /** Students and leads for what is typed. The loaded roster answers at once. The server then
    * adds age, a parent's name, leads, canceled students, and people at the login's other schools. */
   function findPeople(q) {
-    var hits = mergeMemberSearchHits(q, true).filter(function (hit) { return inSide(hit.locationId); });
-    var starts = function (name) { return String(name || '').toLowerCase().split(' ').some(function (_, i, words) { return words.slice(i).join(' ').indexOf(q) === 0; }) ? 0 : 1; };
+    var hits = searchRows(findSearch());
     var people = roster().filter(function (row) {
       if (!row || row.role === 'parent') return false;
       if (liveDesk() && !maySeeSchool(memberSchoolId(row))) return false;
       if (!inSide(memberSchoolId(row))) return false;
       return memberMatchesQuery(row, q);
     }).map(function (row) {
-      return { kind: 'member', id: row.id, title: memberNameParts(row).name || 'Student', belt: row.belt || '', locationId: memberSchoolId(row), parent: row.guardianName || '', status: row.status || '' };
-    });
-    people.sort(function (a, b) { return starts(a.title) - starts(b.title); });
-    people = people.slice(0, 25);
+      return { kind: 'member', id: row.id, title: memberNameParts(row).name || 'Student', belt: row.belt || '', locationId: memberSchoolId(row), parent: row.guardianName || '', status: row.status || '', far: nameFar(row, q) };
+    }).sort(function (a, b) { return a.far - b.far; });
+    // "Madison" is a child first. Everybody at East Madison comes after the ones the server knows.
+    var onlySchool = people.filter(function (row) { return row.far === ONLY_SCHOOL; });
+    people = people.filter(function (row) { return row.far !== ONLY_SCHOOL; }).slice(0, 25);
     hits.forEach(function (hit) {
       var known = people.filter(function (row) { return row.id === hit.id; })[0];
       if (known) { known.age = hit.age; known.parent = hit.parent || known.parent; if (hit.belt) known.belt = hit.belt; known.status = hit.status || known.status; }
       else if (people.length < 25) people.push(hit);
     });
+    onlySchool.forEach(function (row) { if (people.length < 25 && !people.some(function (one) { return one.id === row.id; })) people.push(row); });
     people.forEach(function (row) { row.hint = findWords(row); });
     return people;
   }
@@ -1968,14 +1994,15 @@
   function cmdPalette() {
     if (!ui.cmdOpen) return '';
     var rows = cmdResults();
-    var looking = liveDesk() && (ui.cmdQuery || '').trim().length > 1 && ui.memberSearchState === 'loading';
+    var asked = findSearch().state;
+    var looking = asked === 'loading';
     var list = rows.length ? rows.map(findRow).join('')
       : looking ? '<p class="quiet">Looking…</p>'
-      : liveDesk() && (ui.cmdQuery || '').trim() && (ui.liveMembersState === 'error' || ui.memberSearchState === 'error') ? ''
+      : liveDesk() && (ui.cmdQuery || '').trim() && (ui.liveMembersState === 'error' || asked === 'error') ? ''
       : '<p class="empty-state"><strong>Nothing matches.</strong> ' + (liveDesk() ? 'Try the last name, a parent’s name, or a phone number.' : 'Try a first name, or a page like Schedule or Pro Shop.') + '</p>';
     // A failed roster or search is not "nothing matches". Say so, and offer the retry. It goes under rows that are already there, so they stay where they are.
     var rosterFailed = (ui.cmdQuery || '').trim() && liveDesk() && ui.liveMembersState === 'error' ? liveRosterStatusHtml()
-      : liveDesk() && ui.memberSearchState === 'error' ? '<p class="info-error" role="alert">The search did not load, so some people may be missing. <button type="button" class="textbtn" data-act="cmd-again">Try again</button></p>' : '';
+      : asked === 'error' ? '<p class="info-error" role="alert">The search did not load, so some people may be missing. <button type="button" class="textbtn" data-act="cmd-again">Try again</button></p>' : '';
     var ninja = sideNow() === 'goninja';
     if (ninja && (ui.cmdQuery || '').trim()) rosterFailed += window.CrmSide.findNote(sideCtx());
     return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><div class="cmd-top"><label for="cmd-q">' + (ninja ? 'Find a child, a family or a page' : 'Find a student or a page') + '</label><button type="button" class="textbtn" data-act="cmd-close">Close</button></div><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="' + (liveDesk() ? 'Name, phone, or page' : 'Riley, Schedule, Pro Shop') + '" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="cmd-list" aria-activedescendant="cmd-row-' + (ui.cmdActive || 0) + '">' + (rows.length ? '' : rosterFailed) + '<div class="cmd-list" id="cmd-list" role="listbox" aria-label="Results">' + list + '</div>' + (rows.length ? rosterFailed : '') + '<p class="meta cmd-hint">Enter opens the student. Esc closes.</p></div></div>';
@@ -1994,8 +2021,8 @@
   }
 
   /** A lead opens in Leads, with their card first. */
-  function goLead(id) {
-    var hit = (ui.memberSearchHits || []).filter(function (row) { return row.id === id; })[0];
+  function goLead(id, lead) {
+    var hit = lead || searchHit(id);
     ui.foundLead = hit ? { kind: 'lead', id: hit.id, name: hit.name, guardianName: hit.parent, childAge: hit.age, locationId: hit.locationId, pipelineStatus: hit.status } : null;
     openMemberStage(hit && hit.status !== 'new' ? 'trials' : 'leads');
     ui.leadPick = id;
@@ -2023,7 +2050,6 @@
     ui.cmdQuery = '';
     ui.cmdActive = 0;
     ui.cmdAll = false;
-    ui.memberSearchState = '';
     ensureLiveMembers();
     ui.holdScroll = true;
     render();
@@ -2722,9 +2748,17 @@
   }
 
   function memberMatchesQuery(row, query) {
-    var q = String(query || '').trim().toLowerCase();
-    if (!q) return true;
-    return memberSearchText(row).indexOf(q) >= 0;
+    if (!String(query || '').trim()) return true;
+    return uiLib.nameFinds(memberSearchText(row), query);
+  }
+
+  var ONLY_SCHOOL = 3;
+  /** How near a match is: the name starts like this, the name has it, the family has it, or only the school is called that. */
+  function nameFar(row, query) {
+    var name = memberNameParts(row).name;
+    if ((' ' + uiLib.nameWords(name).join(' ')).indexOf(' ' + uiLib.nameWords(query).join(' ')) >= 0) return 0;
+    if (uiLib.nameFinds(name, query)) return 1;
+    return uiLib.nameFinds([name, row.familyName, row.familyLast, row.guardianName].join(' '), query) ? 2 : ONLY_SCHOOL;
   }
 
   function liveRosterPending() {
@@ -2771,10 +2805,15 @@
     return next;
   }
 
+  /** A row of the last answer of any search on the page. */
+  function searchHit(id) {
+    return Object.keys(ui.studentSearches).reduce(function (found, slot) { return found || ui.studentSearches[slot].hits.filter(function (row) { return row.id === id; })[0] || null; }, null);
+  }
+
   /** Someone Find returned who is not in the loaded roster, such as a canceled student. */
   function searchPerson(id) {
-    var hit = (ui.memberSearchHits || []).filter(function (row) { return row.id === id && row.kind !== 'lead'; })[0];
-    if (hit) return mapMember({ id: hit.id, name: hit.name, locationId: hit.locationId, status: hit.status, planName: hit.membership || '', rankName: hit.rank || '', familyId: hit.familyId, familyName: hit.familyName });
+    var hit = searchHit(id);
+    if (hit && hit.kind !== 'lead') return mapMember({ id: hit.id, name: hit.name, locationId: hit.locationId, status: hit.status, planName: hit.membership || '', rankName: hit.rank || '', familyId: hit.familyId, familyName: hit.familyName });
     return (ui.knownPeople && ui.knownPeople[id]) || null;
   }
 
@@ -3051,7 +3090,7 @@
         var meta = esc((liveDesk() && row.status === 'trial' ? [row.belt === 'Member' ? '' : row.belt, 'Trial'] : [row.belt, row.tag]).filter(Boolean).join(' · ') + (liveDesk() ? '' : statusBit) + ' · ' + uiLib.school(row.school).name);
         if (studio) return studio.line(studioCtx(), row, 'open', meta, view === 'members' ? viewAsButton(row) : '');
         return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar belt-gold">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
-      }).join('') : '<p class="empty-state"><strong>No one in this view.</strong> ' + (liveDesk() && ui.filter === 'trial' ? 'New families with a trial class booked are under Trials.' : 'Clear the search or switch the filter.') + '</p>')) + '</div>';
+      }).join('') : nobodyHere())) + '</div>';
   }
 
   function chip(id, label) {
@@ -3062,11 +3101,25 @@
     return liveDesk() && window.CrmViewAs ? window.CrmViewAs.buttonHtml(esc, who, wide) : '';
   }
 
+  /** "Search all schools" counts for the words it was pressed for. */
+  function peopleWide() { return !!ui.peopleWide && ui.peopleWide === ui.query.trim(); }
+  function peopleSearch() { return studentSearch('people', ui.query, { place: peopleWide() ? '' : currentScope(), side: sideNow(), find: true }); }
+  function nobodyHere() {
+    var asked = liveDesk() && ui.query.trim() ? peopleSearch().state : '';
+    if (asked === 'loading') return '<p class="quiet" role="status">Looking…</p>';
+    if (asked === 'error') return tryAgainHtml('The search did not load.', 'people-again');
+    return '<p class="empty-state"><strong>No one in this view.</strong> ' + (liveDesk() && ui.filter === 'trial' ? 'New families with a trial class booked are under Trials.' : 'Clear the search or switch the filter.') + '</p>' +
+      (asked && currentScope() !== 'all' && !peopleWide() && severalSchools() ? everySchoolButton('people-everywhere') : '');
+  }
+
   function filtered() {
     var q = ui.query.trim().toLowerCase();
     var source = roster();
+    // The server also knows who has this parent, email, or phone number.
+    var known = {};
+    if (q) peopleSearch().hits.forEach(function (hit) { known[hit.id] = true; });
     if (liveDesk()) {
-      source = source.filter(function (row) { return row && row.role !== 'parent' && inView(memberSchoolId(row)); });
+      source = source.filter(function (row) { return row && row.role !== 'parent' && (inView(memberSchoolId(row)) || (peopleWide() && inSide(memberSchoolId(row)) && maySeeSchool(memberSchoolId(row)))); });
     } else if (window.CrmStudio) {
       source = window.CrmStudio.scoped(window.CrmStudio.merged(source), ui.listScope || 'all');
     }
@@ -3075,8 +3128,8 @@
       if (row.role === 'parent') return false;
       var isLead = row.status === 'lead' || row.role === 'lead' || row.tag === 'Trial';
       // Trial students are in this list only when the Trial filter asks for them.
-      if (leads ? !isLead : isLead && ui.filter !== 'trial') return false;
-      if (q && !memberMatchesQuery(row, q) && String(row.tag || '').toLowerCase().indexOf(q) < 0) return false;
+      if (leads ? !isLead : isLead && ui.filter !== 'trial' && !(q && ui.filter === 'all' && liveDesk())) return false;
+      if (q && !known[row.id] && !memberMatchesQuery(row, q) && String(row.tag || '').toLowerCase().indexOf(q) < 0) return false;
       if (ui.filter === 'active') return row.status === 'active' || row.status === 'past_due';
       if (ui.filter === 'hold') return row.status === 'hold';
       if (ui.filter === 'cancelled') return row.status === 'cancelled' || row.status === 'canceled';
@@ -5682,15 +5735,17 @@
       return '<button type="button" class="rowbtn roster-hit" data-act="roster-pick" data-event="' + esc(row.id) + '" data-id="' + esc(hit.id) + '" data-name="' + esc(hit.name) + '" data-about="' + esc(about) + '"' + (on ? ' disabled' : '') + '>' +
         '<span><strong>' + esc(hit.name) + '</strong><span class="meta">' + esc(on ? 'Already on the roster' : about) + '</span></span></button>';
     }).join('');
-    var place = school && !find.all ? ' at ' + uiLib.school(school).name : '';
+    var wide = find.all || (currentScope() || 'all') === 'all';
+    var place = school && !wide ? ' at ' + uiLib.school(school).name : '';
+    var more = !find.all && (!wide || sideNow() !== 'both');
     var several = !ui.allowedSchools || ui.allowedSchools.length > 1;
     return '<label for="roster-q">Student' + esc(place) + '</label><input id="roster-q" type="search" data-event="' + esc(row.id) + '" autocomplete="off" placeholder="Name, parent or phone number" value="' + esc(find.q) + '">' +
       (find.state === 'loading' && !hits ? '<p class="quiet" role="status">Looking…</p>' : '') +
       (find.state === 'error' ? tryAgainHtml('The search did not load.', 'roster-find') : '') +
       (find.state === 'ready' && !hits ? '<p class="quiet">No student matches' + esc(place) + '.</p>' : '') +
       (hits ? '<div class="stack roster-hits">' + hits + '</div>' : '') +
-      (find.hits && find.hits.length >= 10 ? '<p class="quiet">The first ' + find.hits.length + '. Type more of the name.</p>' : '') +
-      (school && several && find.q.trim().length > 1 && !find.all ? '<button type="button" class="textbtn" data-act="roster-everywhere" data-event="' + esc(row.id) + '">Look at my other schools too</button>' : '');
+      (find.more ? '<p class="quiet">The first ' + find.hits.length + '. Type more of the name.</p>' : '') +
+      (school && several && find.q.trim().length > 1 && more ? '<button type="button" class="textbtn" data-act="roster-everywhere" data-event="' + esc(row.id) + '">Search all schools</button>' : '');
   }
 
   function pullRosterFind() {
@@ -5698,14 +5753,17 @@
     if (!find) return;
     var row = catalogEvents().filter(function (item) { return item.id === find.event; })[0] || {};
     var seq = find.seq += 1;
+    // All Schools at the top means every school here too, with the event's own school first.
+    var wide = find.all || (currentScope() || 'all') === 'all';
     if (find.q.trim().length < 2) { find.hits = null; find.state = ''; keepTyping(); return; }
     // Drawn again when the answer comes, not on every letter.
     if (!find.hits) { find.state = 'loading'; }
-    uiLib.api('/v1/members/search?q=' + encodeURIComponent(find.q.trim()) + '&limit=25' + (row.locationId && !row.allSchools && !find.all ? '&locationId=' + encodeURIComponent(row.locationId) : '')).then(function (res) {
+    uiLib.api('/v1/members/search?q=' + encodeURIComponent(find.q.trim()) + '&limit=25' + (row.locationId && !row.allSchools ? (wide ? '&near=' : '&locationId=') + encodeURIComponent(row.locationId) : '') + (wide && !find.all && sideNow() !== 'both' ? '&side=' + sideNow() : '')).then(function (res) {
       if (ui.rosterFind !== find || seq !== find.seq) return;
       var ok = res.ok && res.body && Array.isArray(res.body.members);
       find.state = ok ? 'ready' : 'error';
       find.hits = ok ? res.body.members : null;
+      find.more = ok && (res.body.more == null ? res.body.members.length >= 10 : res.body.more === true);
       keepTyping();
     });
   }
@@ -9443,11 +9501,12 @@
     };
   }
 
-  function audStudents() {
+  function audStudents(everySchool) {
     if (liveDesk()) ensureLiveMembers();
     return deskPeople().filter(function (row) {
-      if (!row || row.role === 'parent' || !inView(memberSchoolId(row))) return false;
-      if (!inSide(memberSchoolId(row))) return false;
+      if (!row || row.role === 'parent' || !inSide(memberSchoolId(row))) return false;
+      if (everySchool) return maySeeSchool(memberSchoolId(row));
+      if (!inView(memberSchoolId(row))) return false;
       if (ui.audSchool && ui.audSchool !== 'all' && memberSchoolId(row) !== ui.audSchool) return false;
       return true;
     }).map(function (row) {
@@ -9468,24 +9527,28 @@
   }
 
   function audStudentMatches(student, query) {
-    var q = String(query || '').trim().toLowerCase();
-    if (!q) return true;
-    if (student.row && memberMatchesQuery(student.row, q)) return true;
-    return [student.name, student.familyName, student.guardianName, student.schoolName, student.locationId]
-      .join(' ').toLowerCase().indexOf(q) >= 0;
+    if (!String(query || '').trim()) return true;
+    if (student.row && memberMatchesQuery(student.row, query)) return true;
+    return uiLib.nameFinds([student.name, student.familyName, student.guardianName, student.schoolName].join(' '), query);
   }
 
+  /** The one school of the message box, or 'all'. "Search all schools" counts for the words it was pressed for. */
+  function composeWide() { return !!ui.audWide && ui.audWide === (ui.audQuery || '').trim(); }
+  function composePlace() { return composeWide() ? 'all' : ui.audSchool && ui.audSchool !== 'all' ? ui.audSchool : currentScope() || 'all'; }
+  function composeSearch() { return studentSearch('compose', ui.audQuery, { place: composePlace(), side: sideNow() }); }
+
+  var PICKS = 12;
+  /** The nearest names first, so the ones left out are never the ones that were typed. */
   function composePickStudents() {
     var q = (ui.audQuery || '').trim();
-    var local = audStudents().filter(function (s) { return audStudentMatches(s, q); });
+    var local = audStudents(composeWide()).filter(function (s) { return audStudentMatches(s, q); });
+    if (!q) return local.slice(0, PICKS);
+    local.forEach(function (s) { s.far = nameFar(s.row, q); });
     var seen = {};
-    local.forEach(function (s) { seen[s.memberId] = true; });
-    mergeMemberSearchHits(q).forEach(function (hit) {
-      if (seen[hit.id]) return;
-      if (!inSide(hit.locationId)) return;
-      if (ui.audSchool && ui.audSchool !== 'all' && hit.locationId !== ui.audSchool) return;
-      if (!inView(hit.locationId)) return;
-      seen[hit.id] = true;
+    local.forEach(function (s) { seen[s.memberId] = s; });
+    searchRows(composeSearch()).forEach(function (hit) {
+      // The server found the parent, which the loaded roster does not have.
+      if (seen[hit.id]) { seen[hit.id].far = Math.min(seen[hit.id].far, 2); return; }
       local.push({
         memberId: hit.id,
         name: hit.title,
@@ -9495,9 +9558,24 @@
         familyName: hit.familyName || '',
         guardianName: '',
         schoolName: hit.schoolName || '',
+        far: nameFar({ name: hit.title }, q) < 2 ? 1 : 2,
       });
     });
-    return local.slice(0, 12);
+    local.sort(function (a, b) { return a.far - b.far; });
+    ui.audMore = local.length > PICKS || composeSearch().more;
+    return local.slice(0, PICKS);
+  }
+
+  /** Under the names: that there are more, or why there are none. */
+  function composePicksNote(count) {
+    var q = (ui.audQuery || '').trim();
+    if (!liveDesk() || q.length < 2) return count ? '' : '<p class="quiet">No match.</p>';
+    var asked = composeSearch().state;
+    if (asked === 'error') return tryAgainHtml('The search did not load, so some students may be missing.', 'aud-again');
+    if (count) return ui.audMore ? '<p class="quiet">More students match. Type more of the name.</p>' : '';
+    if (asked === 'loading') return '<p class="quiet" role="status">Looking…</p>';
+    var place = composePlace();
+    return '<p class="quiet">No student matches' + (place === 'all' ? '' : ' at ' + esc(uiLib.school(place).name)) + '.</p>' + (place !== 'all' && severalSchools() ? everySchoolButton('aud-everywhere') : '');
   }
 
   function audResolveSample() {
@@ -9561,7 +9639,7 @@
       var on = inBasket[s.memberId];
       return '<button type="button" class="rowbtn aud-pick' + (on ? ' on' : '') + '" data-act="aud-basket" data-id="' + esc(s.memberId) + '" data-name="' + esc(s.name) + '">' +
         '<span class="box" aria-hidden="true"></span><span><strong>' + esc(s.name) + '</strong>' +
-        '<span class="meta">' + esc(((liveDesk() ? s.row && s.row.program : s.program) || '') + ' · ' + uiLib.school(s.locationId).name) + '</span></span></button>';
+        '<span class="meta">' + esc([liveDesk() ? s.row && s.row.program : s.program, uiLib.school(s.locationId).name].filter(Boolean).join(' · ')) + '</span></span></button>';
     }).join('');
     var basketList = ui.basket.length ? ui.basket.map(function (b) {
       return '<span class="basket-chip">' + esc(b.name) + '<button type="button" class="basket-x" data-act="aud-basket" data-id="' + esc(b.memberId) + '" data-name="' + esc(b.name) + '" aria-label="Remove ' + esc(b.name) + '">×</button></span>';
@@ -9624,7 +9702,7 @@
       channelToggle +
       '<section class="card msg-compose"><div class="split"><h2>Recipients · ' + n + '</h2>' + (n ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>') + '</div>' +
       '<label>Search students<input id="aud-query" placeholder="Search students or families" value="' + esc(ui.audQuery) + '"></label>' +
-      '<div class="stack compose-picks">' + (rosterStatus || pickRows || '<p class="quiet">No match.</p>') + '</div>' +
+      '<div class="stack compose-picks">' + (rosterStatus || pickRows + composePicksNote(students.length)) + '</div>' +
       recipientChips +
       (onlyDestination() ? '<p class="meta msg-only">Only to <strong>' + esc(ui.msgOnly.name + ', ' + window.CrmMemberInfo.address(ui.msgOnly.address)) + '</strong> <button type="button" class="textbtn" data-act="msg-only-clear">Use everyone on file instead</button></p>' : '') +
       segment +
@@ -9812,7 +9890,7 @@
       var on = inBasket[s.memberId];
       return '<button type="button" class="rowbtn aud-pick' + (on ? ' on' : '') + '" data-act="aud-basket" data-id="' + esc(s.memberId) + '" data-name="' + esc(s.name) + '">' +
         '<span class="box" aria-hidden="true"></span><span><strong>' + esc(s.name) + '</strong>' +
-        '<span class="meta">' + esc(((liveDesk() ? s.row && s.row.program : s.program) || '') + ' · ' + uiLib.school(s.locationId).name) + '</span></span></button>';
+        '<span class="meta">' + esc([liveDesk() ? s.row && s.row.program : s.program, uiLib.school(s.locationId).name].filter(Boolean).join(' · ')) + '</span></span></button>';
     }).join('');
     var basketList = ui.basket.length ? ui.basket.map(function (b) {
       return '<span class="basket-chip">' + esc(b.name) + '<button type="button" class="basket-x" data-act="aud-basket" data-id="' + esc(b.memberId) + '" data-name="' + esc(b.name) + '" aria-label="Remove ' + esc(b.name) + '">×</button></span>';
@@ -9837,7 +9915,7 @@
       '<section class="aud-basket"><div class="split"><h2>Recipients · ' + ui.basket.length + '</h2>' + (ui.basket.length ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '') + '</div>' +
       '<div class="basket-chips">' + basketList + '</div>' +
       '<label>Search members<input id="aud-query" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.audQuery) + '"></label>' +
-      '<div class="stack">' + (rosterStatus || pickRows || '<p class="quiet">No match.</p>') + '</div></section>' +
+      '<div class="stack">' + (rosterStatus || pickRows + composePicksNote(students.length)) + '</div></section>' +
       '<section class="card review-compose"><h2>The ask</h2>' +
       '<div class="review-channels"><span class="meta">Channel</span><div class="chips">' + channelChips + '</div></div>' +
       '<label>Message<textarea id="review-message" rows="3" placeholder="Hi {{first}}, would you leave us a quick Google review? {{link}}">' + esc(ui.reviewMessage) + '</textarea></label>' +
@@ -11160,6 +11238,10 @@
     if (act === 'roster-mode') { ui.rosterAdd = el.getAttribute('data-mode') || ''; ui.rosterFind = null; ui.holdScroll = true; render(); return; }
     if (act === 'roster-pick') { rosterFind(el.getAttribute('data-event')).pick = { id: el.getAttribute('data-id'), name: el.getAttribute('data-name'), about: el.getAttribute('data-about') || '' }; ui.holdScroll = true; render(); return; }
     if (act === 'roster-unpick') { rosterFind(el.getAttribute('data-event')).pick = null; ui.holdScroll = true; render(); return; }
+    if (act === 'people-everywhere') { ui.peopleWide = ui.query.trim(); ui.holdScroll = true; render(); return; }
+    if (act === 'people-again') { searchAgain('people'); ui.holdScroll = true; render(); return; }
+    if (act === 'aud-everywhere') { captureMsgDraft(); ui.audWide = (ui.audQuery || '').trim(); ui.holdScroll = true; render(); return; }
+    if (act === 'aud-again') { captureMsgDraft(); searchAgain('compose'); ui.holdScroll = true; render(); return; }
     if (act === 'roster-everywhere') { rosterFind(el.getAttribute('data-event')).all = true; pullRosterFind(); return; }
     if (act === 'roster-find') { pullRosterFind(); return; }
     if (act === 'roster-register') { ui.holdScroll = true; registerAttendee(el.getAttribute('data-event'), el.getAttribute('data-kind')); return; }
@@ -11644,7 +11726,7 @@
     if (act === 'cmd-open') { openFind(); return; }
     if (act === 'cmd-close') { ui.cmdOpen = false; render(); return; }
     if (act === 'cmd-checkin') { checkInPerson(el.getAttribute('data-id'), false); return; }
-    if (act === 'cmd-again') { ui.holdScroll = true; pullMemberSearch(ui.cmdQuery); render(); focusFind(); return; }
+    if (act === 'cmd-again') { ui.holdScroll = true; searchAgain('find'); render(); focusFind(); return; }
     if (act === 'cmd-go') {
       var cmdKind = el.getAttribute('data-kind') || 'page';
       if (cmdKind === 'more') { showAllFound(); return; }
@@ -13021,22 +13103,54 @@
     };
   }
 
-  /** everySchool is Find. The other lists stay on the school that is picked, and on current students. */
-  function mergeMemberSearchHits(query, everySchool) {
-    var q = String(query || '').trim().toLowerCase();
-    if (!q || ui.memberSearchQuery !== q) return [];
-    return (ui.memberSearchHits || []).filter(function (hit) {
-      if (!hit || !hit.id) return false;
-      if (everySchool) return maySeeSchool(hit.locationId);
-      if (hit.kind === 'lead' || hit.status === 'cancelled' || hit.status === 'inactive') return false;
-      return !liveDesk() || inView(hit.locationId);
-    }).map(function (hit) {
+  /**
+   * Asks the server for the students that match, from the draw of the box that needs them. Every box has its own answer
+   * (`slot`), so Find over a message never takes the message's rows. The server knows what the loaded roster does not:
+   * parents, emails, phone numbers, and students who left. `at.place` is one school, and nothing is every school of this
+   * login. `at.side` is LVLUP or Go Ninja. `at.find` adds leads and the ones who left.
+   */
+  function studentSearch(slot, query, at) {
+    var now = ui.studentSearches[slot] || (ui.studentSearches[slot] = { key: '', state: '', hits: [], more: false });
+    var q = String(query || '').trim().slice(0, 80);
+    var params = ['q=' + encodeURIComponent(q), 'limit=25'];
+    if (at.find) params.push('find=1');
+    if (at.place && at.place !== 'all') params.push('locationId=' + encodeURIComponent(at.place));
+    if (at.side && at.side !== 'both') params.push('side=' + at.side);
+    var key = liveDesk() && liveSignedIn() && q.length > 1 ? params.join('&') : '';
+    if (now.key === key) return now;
+    now.key = key;
+    now.hits = [];
+    now.more = false;
+    now.state = key ? 'loading' : '';
+    if (key) uiLib.api('/v1/members/search?' + key).then(function (res) {
+      // Another person signed in while this one was asked. The box on the page asks again.
+      if (ui.studentSearches[slot] !== now) { keepTyping(); return; }
+      if (now.key !== key) return;
+      var ok = res.ok && res.body && Array.isArray(res.body.members);
+      now.state = ok ? 'ready' : 'error';
+      // A page that is newer than the server, or older, never shows a school this login or this side does not have.
+      now.hits = ok ? res.body.members.filter(function (hit) { return hit && hit.id && maySeeSchool(hit.locationId) && (!at.side || inSide(hit.locationId)) && (!at.place || at.place === 'all' || hit.locationId === at.place); }) : [];
+      now.more = ok && (res.body.more == null ? res.body.members.length >= 25 : res.body.more === true);
+      (at.drawn || keepTyping)();
+    });
+    return now;
+  }
+  function searchAgain(slot) { if (ui.studentSearches[slot]) ui.studentSearches[slot].key = '-'; }
+  function findSearch() { return studentSearch('find', ui.cmdQuery, { side: sideNow(), find: true }); }
+  /** The schools this login can search on this side. */
+  function severalSchools() { return previewSchools().filter(function (row) { return inSide(row.id) && maySeeSchool(row.id); }).length > 1; }
+  function everySchoolButton(act) {
+    return '<button type="button" class="big" data-act="' + act + '">' + (sideNow() === 'goninja' ? 'Search both locations' : 'Search all schools') + '</button>';
+  }
+
+  /** An answer as the rows of a list. */
+  function searchRows(search) {
+    return search.hits.map(function (hit) {
       var place = uiLib.school(hit.locationId);
       return {
         kind: hit.kind === 'lead' ? 'lead' : 'member',
         id: hit.id,
         title: hit.name || 'Student',
-        hint: (hit.rank || 'Student') + (place && place.name ? ' · ' + place.name : ''),
         belt: hit.rank || '',
         age: hit.age,
         parent: hit.parent || '',
@@ -13046,37 +13160,6 @@
         schoolName: place && place.name ? place.name : '',
         program: hit.membership || '',
       };
-    });
-  }
-
-  function pullMemberSearch(query) {
-    var q = String(query || '').trim();
-    ui.memberSearchSeq += 1;
-    if (!liveDesk() || !liveSignedIn() || q.length < 2) {
-      ui.memberSearchHits = [];
-      ui.memberSearchQuery = q.toLowerCase();
-      ui.memberSearchState = '';
-      return;
-    }
-    var seq = ui.memberSearchSeq;
-    ui.memberSearchState = 'loading';
-    uiLib.api('/v1/members/search?q=' + encodeURIComponent(q) + '&limit=25&find=1').then(function (res) {
-      if (seq !== ui.memberSearchSeq) return;
-      var ok = res.ok && res.body && Array.isArray(res.body.members);
-      ui.memberSearchState = ok ? 'ready' : 'error';
-      ui.memberSearchQuery = q.toLowerCase();
-      ui.memberSearchHits = ok ? res.body.members : [];
-      ui.holdScroll = true;
-      var box = document.activeElement;
-      var activeId = box && box.id;
-      var caret = -1;
-      try { caret = box && typeof box.selectionStart === 'number' ? box.selectionStart : -1; } catch (err) { /* inputs without selection */ }
-      render();
-      var again = activeId && document.getElementById(activeId);
-      if (again) {
-        again.focus();
-        if (caret >= 0) try { again.setSelectionRange(caret, caret); } catch (err) { /* inputs without selection */ }
-      }
     });
   }
 
@@ -13489,7 +13572,6 @@
       ui.cmdAll = false;
       ui.holdScroll = true;
       ensureLiveMembers();
-      pullMemberSearch(ui.cmdQuery);
       render();
       var typed = document.getElementById('cmd-q');
       if (typed) { typed.focus(); typed.setSelectionRange(typed.value.length, typed.value.length); }
@@ -13510,7 +13592,6 @@
         if (event.target.id === 'people-q') ui.rosterPage = 1;
         if (event.target.id === 'people-q' && liveDesk()) {
           ensureLiveMembers();
-          pullMemberSearch(ui.query);
         }
       }
       render();
@@ -13554,7 +13635,6 @@
       ui.audQuery = event.target.value;
       ui.holdScroll = true;
       ensureLiveMembers();
-      pullMemberSearch(ui.audQuery);
       render();
       var ab = document.getElementById('aud-query');
       if (ab) { ab.focus(); ab.setSelectionRange(ab.value.length, ab.value.length); }
