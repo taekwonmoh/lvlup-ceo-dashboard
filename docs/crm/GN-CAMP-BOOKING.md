@@ -2,7 +2,7 @@
 
 Families book and pay on goninja.net. Staff book for a caller, move a child, and see what is owed back. Everything is **off** until an owner turns it on, for each program at each location. This page is the agreement between the server and the pages.
 
-Code: `crm/src/gn-orders.ts` (money), `gn-book.ts` (website), `gn-booking-staff.ts` and `gn-places.ts` (staff), `gn-answers.ts` (allergies, pickup people, the waiver), `gn-prices.ts` (prices and switches), `gn-owed.ts` (what may be refunded), `gn-credits.ts` (free credits), `gn-told.ts` (answers that wait for a call), migration `224_gn_booking.sql`.
+Code: `crm/src/gn-orders.ts` (money), `gn-book.ts` (website), `gn-booking-staff.ts` and `gn-places.ts` (staff), `gn-answers.ts` (allergies, pickup people, the waiver), `gn-prices.ts` (prices and switches), `gn-owed.ts` (what may be refunded), `gn-credits.ts` (free credits), `gn-told.ts` (answers that wait for a call), `gn-book-email.ts` (the booking email), migrations `224_gn_booking.sql` and `225_gn_book_email.sql`.
 
 ## The rules
 
@@ -34,6 +34,8 @@ In `gn_settings`, one row for each location, all off to start: `book_weeks_on`, 
 1. its switch is on, and Camps (`camps_on`) and the Go Ninja side are on,
 2. the location's own card account is connected and card payments are on,
 3. at least one date is opened with `bookOpen`. **Every date starts closed**, so a new date is never sold by accident.
+
+The booking email has its own switch, `book_email_on`, also off to start. See "The booking email".
 
 No new environment setting. Turning a switch off never touches a child who is on a list or a private link.
 
@@ -119,7 +121,7 @@ The same three answers. 404 `not_found` when nothing was charged with this key.
 { "invoiceNumber": "cmp...", "paidOn": "2027-01-04", "locationId": "goninjaW", "school": "Waunakee", "placeName": "Go Ninja Waunakee", "address": "...", "mapUrl": "...",
   "buyerName": "Jordan Sample",
   "children": [{ "first": "Riley", "youCanPickUp": true, "pickupWords": null,
-    "pickup": [{ "name": "Pat Sample", "counts": false, "words": "We will call you before Pat Sample can pick up." }], "mayNot": [{ "name": "...", "counts": false, "words": "We will call you before this counts. If it is urgent, call (608) 602-4300 now." }],
+    "pickup": [{ "name": "Pat Sample", "counts": false, "words": "We will call you before Pat Sample can pick up." }], "mayNot": [{ "name": "...", "counts": false, "words": "We will call you before this counts. If it is urgent, text (608) 200-5253 now." }],
     "places": [{ "itemId": "uuid", "sessionId": "uuid", "kind": "summer_week", "name": "Summer Camp Week 1", "when": "...", "from": "...", "to": "...", "start": "07:45", "end": "16:30", "status": "on", "paidCents": 3602, "wentBackCents": 0 }] }],
   "lines": [{ "label": "No School Day Camp, Fri Jan 29, 2027, Riley", "amountCents": 3500 }, { "label": "Card fee", "amountCents": 102 }], "totalCents": 3602, "methodLabel": "Visa ending 1111",
   "familyLink": "https://goninja.net/camp-spot#CODE", "goodToKnow": ["..."], "refundRule": "...", "refundRules": [{ "kinds": ["no_school_day"], "name": "No School Day Camp", "words": "..." }],
@@ -153,7 +155,7 @@ The code is after the `#` in the link, so it is in no log. It works when booking
 | `full` | 409 | No spot for everybody. `sessionIds` says which. Take them out and show the new total |
 | `already_on` | 409 | Staff only: this child is on that date already. `places: [{ ref, sessionId }]` |
 | `other_location` | 409 | Dates of both locations in one payment |
-| `no_price` | 409 | A date without a price. `sessionIds` says which. Call |
+| `no_price` | 409 | A date without a price. `sessionIds` says which. Text |
 | `total_changed` | 409 | `quote` is the new one. Show it, then Pay with the **same** key |
 | `payment_being_checked` | 409 | An earlier payment of this family is still being checked. Do not offer Pay |
 | `key_in_use` | 409 | Refresh the page |
@@ -163,7 +165,7 @@ The code is after the `#` in the link, so it is in no log. It works when booking
 | `allergy_on_file` | 409 | On the private page: ask, then send `allergyGone: true` |
 | `credit_no` | 409 | On the private page: the date could not be booked with the credit. The words say what to do |
 | `no_waiver` | 409 | On the private page: there is nothing to sign online |
-| `rate_limited` | 429 | Wait, or call. Paying: 8 presses in 10 minutes for one email, 6 for one child. Quotes: 200 in 10 minutes for one connection. The message says how many minutes to wait |
+| `rate_limited` | 429 | Wait, or text. Paying: 8 presses in 10 minutes for one email, 6 for one child. Quotes: 200 in 10 minutes for one connection. The message says how many minutes to wait |
 | `captcha_failed` | 403 | |
 | `not_found` | 404 | No such link or payment |
 | `bad_key`, `bad_location`, `bad_kind`, `bad_name`, `bad_email`, `bad_phone`, `bad_child`, `bad_birth_date`, `bad_age`, `no_places`, `too_many`, `same_twice`, `allergies_needed`, `say_no_allergies`, `emergency_needed`, `bad_people`, `full_name_needed`, `note_too_long`, `too_long`, `must_agree`, `must_sign`, `bad_token`, `card_not_allowed` | 400 | What was typed. `ref` says which child, when it is about one |
@@ -172,10 +174,18 @@ The code is after the `#` in the link, so it is in no log. It works when booking
 
 The side has to be on, and the login has to have the location, as for every path there.
 
+**Payments at the location.** An owner can take payments off a login at one location and leave them at another (Team, "Payments"). Without them at the location a path is about, the server answers like this:
+
+- 403 `no_money_here`, and nothing is written: `PUT booking`, `PUT prices`, `sessions/:id/price`, `pay-config`, `orders/quote`, `orders`, `GET orders/:key`, `orders/:id/place`, `spots/:id/move`, `/back`, `/keep`, `/canceled`, `/remove` with `giveBack` `"all"` or `"credit"`, `moves/:id/done`, and giving, using, or ending a free credit. A credit is used only on a date where the login has payments too.
+- `GET booking`: the switches, the waiver, the refund rule, and `attention.told` and `bookStops`. `may.paid` is false. No price, no card fee, and nothing else under `attention`.
+- `GET sessions` and the roster: no price fields, no `payment`, `paid`, `rule`, `refund`, or credit, and no private link. `GET credits` leaves out that location. `GET kids/spots` has the date with `paid: null`.
+- `remove` by the usual rule still works. The answer says nothing about money, and what is owed waits under Needs a look for somebody who has payments.
+- Opening a date, the number of spots, check-in, pickup, allergies, and waivers do not ask for payments.
+
 | Path | Who | What |
 |---|---|---|
 | `GET booking?locationId=` | desk | Switches, prices, steps, waiver version, `may`, and `attention` |
-| `PUT booking` `{ locationId, on: { summer_week: true }, waiverText }` | owner | Turn a program on or off. Save the waiver words. Refused with why: `no_card_account`, `camps_off`, `no_dates` |
+| `PUT booking` `{ locationId, on: { summer_week: true }, waiverText, emailOn }` | owner | Turn a program on or off. Save the waiver words. Turn the booking email on or off. Refused with why: `no_card_account`, `camps_off`, `no_dates`, `email_not_ready` |
 | `PUT prices` `{ locationId, kind, was, prices: [{ from, cents, afterSchoolCents }], early: [{ until, percentOff }] }` | manager | The usual price, and the early steps. `from` is the first camp day the price is for, or null. `was` is `version` from the last answer |
 | `POST sessions/:id/booking` `{ open }` | manager | Open or close one date on the website |
 | `POST sessions/:id/price` `{ cents, afterSchoolCents, was: { cents, afterSchoolCents } }` | manager | Its own price. null is the usual one |
@@ -209,9 +219,10 @@ The side has to be on, and the login has to have the location, as for every path
     "version": "...", "prices": [{ "from": null, "cents": 29900, "afterSchoolCents": null }, { "from": "2027-08-01", "cents": 31900, "afterSchoolCents": null }],
     "early": [{ "until": "2026-12-31", "percentOff": 10 }, { "until": "2027-02-28", "percentOff": 5 }] }],
   "refundDays": 14, "refundWords": "...", "refundRules": [], "waiverVersion": null, "waiverText": null, "cardFee": { "percentBps": 290, "fixedCents": 0, "passThrough": true },
-  "may": { "switches": false, "prices": false, "dates": false, "book": true, "special": false },
+  "may": { "paid": true, "switches": false, "prices": false, "dates": false, "book": true, "special": false },
   "attention": { "beingChecked": [], "withoutPlace": [], "movesAsked": [], "refundsOwed": [], "moneyBack": [], "canceled": [], "told": [], "bookStops": [] } }
 ```
+- An owner also gets `bookEmail: { on, whyNot, sample: { subject, text } }`, the switch of the booking email and an example with made-up names.
 - `live` is what families see now: the switch is on and nothing in `whyNot` stops it.
 - `beingChecked`: `{ orderId, buyerName, buyerPhone, invoiceNumber, totalCents, since, places: ["Riley, Summer Camp Week 1"] }`. Settled under Billing, Charges to check.
 - `withoutPlace`: `{ orderId, itemId, child, kind, buyerName, buyerPhone, wanted, why, paidCents, paymentRef, invoiceNumber, canRefund, refundNote, canGive, waitingNote }`. While a refund is on its way or nobody knows if it went through, `canGive` is false and `waitingNote` says so: no date is given until it is clear.
@@ -280,7 +291,7 @@ A refund made in Authorize.net, a chargeback, or a late bank notice is only writ
 - while such a name waits, the rule of the pickup window is the same as for a name that counts: everybody who is not on file since an earlier day needs a photo ID.
 - what waits is saved with the booking (`gn_order_kids.waits`). A family that saves its page again asks only about what is new.
 - somebody staff took off the pickup list is remembered (`gn_kids.taken_off`) and does not come back by itself, also not from another booking or from another line that is put together with this one. When the family types the person as new, the row says "Our staff took Vee Colt off the list earlier". Putting the person back on the child's page ends it.
-- the family reads on the confirmation and on its private page which names do not count yet, with the number to call. A payer who is not a parent on file never learns which names are on file.
+- the family reads on the confirmation and on its private page which names do not count yet, with the number to text. A payer who is not a parent on file never learns which names are on file.
 
 **The waiver on the lists.** `kid.waiver` is `{ on, note, at }` for the location of the list, and `kid.waivers` has one for each location that is signed. A child who signed only for Waunakee is missing one at Verona, and the list says "Signed for Waunakee, not for Verona". `PUT kids/:id` takes `waiverAt` (a location) with a waiver that is signed at the desk. In the database `gn_kids.waiver_on` is for the location of the line (`location_id`), and `gn_kids.waivers` has the other one.
 
@@ -301,7 +312,8 @@ A card payment cannot be changed by hand (`paid_by_card`). A row in `off` has `r
 - Never the money **and** the credit. While a credit is open or used, a refund for that spot is refused (`has_credit`). When the money went back anyway (a chargeback), the credit cannot be used, and a date that was booked with it is under `moneyBack`.
 - The new date is taken off 24 hours or more ahead, or we cancel it: the credit is open again. Less than 24 hours ahead: it is used up. When we cancel that date later, or a manager presses **Give the credit back**, the same credit is open again.
 - The answers of the child go along. The waiver does not, when the new date is at the other location.
-- Refusals: `used`, `changed`, `same_date`, `other_program`, `already_on`, `full`, `refunded`, `refund_waiting`, `refund_owed`, `not_paid`, `reason_required`.
+- A line that was closed because one child was on the list twice gives no credit (`same_child_twice`). The child still has the spot.
+- Refusals: `used`, `changed`, `same_child_twice`, `same_date`, `other_program`, `already_on`, `full`, `refunded`, `refund_waiting`, `refund_owed`, `not_paid`, `reason_required`.
 
 **Taking off.** `remove` also answers `credit` (the free credit, or null) and `refund: { cents, words, paymentRef, invoiceNumber, canRefund, refundNote }`. Until the refund is pressed it stays under `refundsOwed`.
 
@@ -311,19 +323,46 @@ One payment is one card charge and one key, `camp:` and the key of the press. It
 
 Lost answers are finished by staff in Charges to check, by the bank's own notice, or by the daily job `camp_orders`. When money arrives and the spot is gone, the child is under `withoutPlace` and there is a payment task. The money is never lost and never counted twice.
 
+## The booking email
+
+One email for each payment, to the person who paid, right after the payment went through. It says the first names of the children, the program, dates and times, the place, what was paid, the waiver step, the private page, the refund rule, and "reply to this email or text (608) 200-5253". The words are in `bookedWords` in `gn-book-email.ts`. It is Go Ninja only: the sender is the Go Ninja one the receipts use, and nothing in it says LVLUP or asks anybody to call. The card receipt is another email and is not changed.
+
+- **Off** at both locations until an owner turns it on under Camps, Prices and booking, **Booking email**. The page shows an example first. `gn_settings.book_email_on`.
+- Turning it on is for payments from then on. Nobody who paid before is written to.
+- `gn_orders.book_email` says what happened: `sent`, `off`, `no_email` (the desk typed the school's own address), `bounced`, `not_sent`, `nothing`, or `before`. Empty: the morning job `camp_orders` tries once more, for a week.
+- The same press, a page that asks again, and the morning job never send a second one. `transactional_messages` has one row for each payment, kind `camp_confirmation`.
+- A payment that was being checked gets it from the next morning job, after somebody knows that the card was charged. When no spot was left it waits until the desk gives a date.
+- When it cannot be sent, the payment and the list stand, and the desk gets a task to text the private page to the family.
+- Without migration 225 nothing is sent, and the switch says that the database is not ready.
+
 ## Release
 
 Nothing changes for a family in part 1. Do the parts in this order.
 
 ### 1. Put it live, switched off
 
-1. **Branches.** Merge the newest `origin/main`, the Go Ninja side, the party booking branch, and this one. When another branch changed the same `crm/ui` file, raise its version tag in `crm/index.html`. Run every test on the final merge.
-   The website's `main` has changes this branch does not have, also `js/cutover.js`. On Dec 26 the merge had conflicts in `styles.css`, `styles.min.css`, `script.js`, `script.min.js`, `summer-camp.html`, and eight more pages that both sides changed (`index.html`, `after-school.html`, `birthday-parties.html`, `movement-academy.html`, and four under `blog/`). Keep the camp buttons and the notice of this branch, and the rest of `main`. Keep `PROVIDER` in `js/cutover.js` at `'gymdesk'`: `'crm'` opens an older camp form that knows nothing of these prices, spots, and questions. After the merge make `script.min.js` and `styles.min.css` again and run `node --test test/cutover.test.js`.
-2. **Migrations** 221 to 224, in order. 224 (`crm/migrations/224_gn_booking.sql`) can run twice, and the Worker that is live today works with it. Every switch and every date is off.
-3. **Worker.** The staff pages of today work with it.
+1. **Branches.** `claude/crm-gn-camps` has the newest `origin/main` of Dec 27, 2026 in it, with the Go Ninja side and the parties. Every `crm/ui` file has the tag `20270114-camps`. When `main` moves again, merge it first and raise the tag. Run every test on the final merge.
+   The website is another branch with its own merge. Keep `PROVIDER` in its `js/cutover.js` at `'gymdesk'`: `'crm'` opens an older camp form that knows nothing of these prices, spots, and questions.
+2. **Database.** 212, 220, 221, 222, and 223 are in production already. Two files are new: `224_gn_booking.sql`, then `225_gn_book_email.sql`. The Worker that is live today works with both. Every switch and every date is off.
+   Paste each one into the Supabase SQL editor by hand, one at a time. **Never `npm run migrate` on production**: it would also run files that were left out on purpose, like 156.
+
+   ```sql
+   begin;
+   set local role crm_owner;
+   -- all of 224_gn_booking.sql here
+   insert into schema_migrations (name) values ('224_gn_booking.sql') on conflict (name) do nothing;
+   commit;
+   ```
+
+   Then the same with `225_gn_book_email.sql`. Look: `select name from schema_migrations where name ~ '^22[0-5]_' order by 1;` shows 220 to 225.
+   224 also adds three columns of `party_rsvps` that 212 got a few hours after it was first written. Where 212 was complete, that part does nothing.
+   Both files were tried on Dec 27 on an empty database with the migrations of `main` (208 files): each one twice, 224 again after 225, both undo files, and both files again. Every time the tables were the same as before.
+3. **Worker.** The staff pages of today work with it. No new variable, secret, or timer. Do not put it live between 4:30 and 7:30 in the morning, when the daily jobs run.
 4. **Staff pages.** With the Worker from before they show no new button.
 5. **goninja.net.** It asks the Worker which programs are on. All are off, so every page keeps the notice it has today.
-6. **Look.** Open goninja.net/summer-camp: the notice is there. Open Camps in the CRM: every date says "Not on the website".
+6. **Look.** Open goninja.net/summer-camp: the notice is there. Open Camps in the CRM as an owner: every date says "Not on the website", and Booking email says "Off".
+7. **Who sees it.** The Go Ninja side is open to owners, and to logins an owner named (`GO-NINJA-SIDE.md`). The front desk cannot open Camps or Book for a caller until its login is named. Do not set `open_to` to `'staff'` for this. Families can book while it says `'owners'`.
+8. **Card accounts.** `whyNot` on the Prices and booking part says when a location cannot take cards. Each location needs its own Authorize.net login and key in the Worker, and its public client key. Nobody can see that from the code, so read it there before part 4.
 
 ### 2. Load the GymDesk list and compare
 
@@ -338,7 +377,9 @@ Do this for one location, right before it opens. If a date opens first, it can b
 
 ### 3. The words
 
-The owner reads the waiver, changes what he wants, and saves it under Camps, Booking, for each location. Without a saved waiver booking works, and families are told to sign at the front desk. No email or text of this package exists yet. A family gets the ordinary card receipt.
+The owner reads the waiver, changes what he wants, and saves it under Camps, Booking, for each location. Without a saved waiver booking works, and families are told to sign at the front desk. A family gets the ordinary card receipt.
+
+The owner also reads the example of the booking email there, and turns it on when the words are right. He sends himself one with his own payment in part 5, and replies to it, to see that the reply lands where the desk reads it. Without a reply address for the location (`RESEND_REPLY_TO_GONINJAW`, `RESEND_REPLY_TO_GONINJAV`) replies go to the address it was sent from. No reminder, moved, or refund message of this package exists yet, and no text.
 
 ### 4. Turn on one program at one location
 
@@ -366,14 +407,16 @@ One program at one location at a time. Look at "Needs a look" on the Camps page 
 
 ## Turn it off
 
-The same switch. The notice on goninja.net comes back by itself, the next time a page is opened. A page that is open already is told "not open" when it asks for a total or presses Pay, and nothing is charged. To stop one date only, close that date. Paid children stay on the lists. Private links, refunds, moves, and Book for a caller keep working. A payment that is being checked is still finished.
+The booking email has its own switch and can be off while booking is on.
+
+To stop booking: the same switch. The notice on goninja.net comes back by itself, the next time a page is opened. A page that is open already is told "not open" when it asks for a total or presses Pay, and nothing is charged. To stop one date only, close that date. Paid children stay on the lists. Private links, refunds, moves, and Book for a caller keep working. A payment that is being checked is still finished.
 
 ## Go back
 
 1. **Turn the switches off first**, for every program and location.
-2. **goninja.net:** publish the version from before. The notice was already back, so families see no change. The private links of families who paid stop opening, so call them, or leave the site as it is.
+2. **goninja.net:** publish the version from before. The notice was already back, so families see no change. The private links of families who paid stop opening, so write to them, or leave the site as it is.
 3. **Staff pages and Worker:** go back to the version from before, the pages first. This is safe while nobody has paid. **After the first real payment do not take the Worker back**: the old one does not know that a card payment belongs to a child, so it cannot show it, move it, or say what is owed. Leave the switches off and repair it instead.
-4. **The database stays as it is.** The old Worker works with migration 224. `crm/migrations/undo/224_gn_booking.sql` is only for a database with no camp payment, no saved waiver, and no changed price. It stops when there is one, and when a switch is on. Put the older Worker back first.
+4. **The database stays as it is.** The old Worker works with migrations 224 and 225. The undo files are only for a database with no camp payment, no saved waiver, and no changed price. First `crm/migrations/undo/225_gn_book_email.sql`, then `224_gn_booking.sql`. Each one stops, and changes nothing, when there is such a record, when a switch is on, or when a booking email went out. Put the older Worker back first.
 
 ## Two notes about one person
 

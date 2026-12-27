@@ -2,7 +2,7 @@
 
 `crm/scripts/gn-bring-over.ts` reads a GymDesk bookings file for one Go Ninja location and writes SQL that puts its camp weeks, no-school days, Parent Night Out dates, and the children on them in the CRM. It works offline. It never connects to a database, sends a message, or charges anything. What a family paid is a note on the list and is not CRM income.
 
-It needs migrations 221 to 223. It can run before the pages are on: nobody sees the lists until an owner turns the location on.
+It needs migrations 221 to 223, which are in production. It can run before the pages are on: nobody sees the lists until an owner turns the location on.
 
 ## The dates
 
