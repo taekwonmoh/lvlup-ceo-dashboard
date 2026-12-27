@@ -79,6 +79,18 @@ export function emailReplyToForSchool(env: object | undefined, locationId: strin
 }
 
 /**
+ * A reply to this school's email lands where somebody reads it. False for the placeholder addresses
+ * above, which receive no mail, and for a no-reply. Then the email gives the phone number instead.
+ */
+export function replyReachesSchool(env: object | undefined, locationId: string): boolean {
+  // The CRM gets a copy of every reply, once incoming email is set up.
+  if (inboundEmailDomain(env)) return true;
+  const address = emailReplyToForSchool(env, locationId).replace(/^.*<([^<>]+)>\s*$/, '$1').trim().toLowerCase();
+  const domain = address.split('@')[1] || '';
+  return !!domain && !/^(no|do-?not)-?reply@/.test(address) && !SCHOOL_SENDERS.some(school => school.fromEmail.endsWith(`@${domain}`));
+}
+
+/**
  * The address families are told to write to about holds and cancelling: the one staff typed in
  * Settings, or the school's own reply address when that is set up. Never the address mail is
  * only sent from, a brand address, or a no-reply: a cancellation sent there could go unread.

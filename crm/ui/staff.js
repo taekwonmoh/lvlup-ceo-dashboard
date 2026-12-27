@@ -5646,7 +5646,7 @@
         '<button type="button" class="big" data-act="roster-mode" data-mode="">Cancel</button></div></div>';
     } else if (mode === 'guest') {
       form = '<div class="roster-add"><label>Guest name<input id="roster-guest-name" type="text" placeholder="Walk-in name" maxlength="60"></label>' +
-        '<div class="roster-add-grid"><label>Email <span class="meta">(optional)</span><input id="roster-guest-email" type="email" placeholder="for a receipt"></label>' +
+        '<div class="roster-add-grid"><label>Email <span class="meta">(optional)</span><input id="roster-guest-email" type="email" placeholder="for the sign-up email"></label>' +
         '<label>Age <span class="meta">(optional)</span><input id="roster-guest-age" type="number" min="2" max="99" inputmode="numeric"></label></div>' + priceNote +
         '<div class="roster-add-actions"><button type="button" class="big primary" data-act="roster-register" data-event="' + esc(row.id) + '" data-kind="guest">Add guest</button>' +
         '<button type="button" class="big" data-act="roster-mode" data-mode="">Cancel</button></div></div>';
@@ -5724,6 +5724,20 @@
     if (caret >= 0) try { again.setSelectionRange(caret, caret); } catch (err) { /* inputs without selection */ }
   }
 
+  // What happened to the email about a sign-up, in the CRM's own answer.
+  function signupEmailWords(mail) {
+    if (!mail) return '';
+    if (mail.status === 'sent') return (mail.to && mail.to.length ? ' An email went to ' + mail.to.join(' and ') + '.' : ' An email was sent.') +
+      (mail.bounced ? ' ' + mail.bounced.join(' and ') + ' does not work. Ask the family for a new one.' : '');
+    return {
+      later: ' The email did not go out yet. The CRM tries again tomorrow morning.',
+      no_email: ' There is no email on file, so no email was sent.',
+      bounced: ' The email on file does not work, so no email was sent.',
+      with_payment: ' The email goes out when you take the payment, or tomorrow morning.',
+      only_with_payment: ' The email goes out when you take the payment.'
+    }[mail.status] || '';
+  }
+
   // Add a member or a walk-in guest to an event roster. Optimistic / demo-first; when
   // the event is persisted (live + uuid) it also POSTs the gated register endpoint.
   function registerAttendee(eventId, kind) {
@@ -5775,7 +5789,7 @@
         else {
           ui.rosterAdd = '';
           ui.rosterFind = null;
-          toast('ok', noteFor(answer.draft && answer.draft.status));
+          toast('ok', noteFor(answer.draft && answer.draft.status) + signupEmailWords(answer.confirmation));
         }
         loadLiveEventRoster(eventId);
       });
@@ -5859,10 +5873,10 @@
     if (target.full) note = (note ? note + ' ' : '') + 'Staff confirmed this move onto a full event.';
     var nextStatus = attendee.status === 'waitlisted' && !target.full ? 'registered' : attendee.status;
     var movedNote = 'Moved to ' + target.title + '. ' + priceDeltaText(delta);
-    function finish(saved) {
+    function finish(saved, mail) {
       applyLocalMove(eventId, rid, target, note, nextStatus);
       closeMove();
-      toast('ok', saved ? 'Moved in the CRM. Nothing was charged or refunded.' : movedNote);
+      toast('ok', saved ? 'Moved in the CRM. Nothing was charged or refunded.' + signupEmailWords(mail) : movedNote);
       render();
     }
     if (isLiveUuid(eventId) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(rid))) {
@@ -5878,7 +5892,7 @@
         }
         if (res.body && res.body.priceNote) note = res.body.priceNote;
         if (res.body && res.body.status) nextStatus = res.body.status;
-        finish(!!(res.body && res.body.persisted));
+        finish(!!(res.body && res.body.persisted), res.body && res.body.confirmation);
         loadLiveEventRoster(eventId);
         if (target && target.id) loadLiveEventRoster(target.id);
       });

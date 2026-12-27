@@ -86,6 +86,8 @@ import {
   type CheckoutDeps, type CheckoutEnv,
 } from './event-checkout.ts';
 import { ORDER_MONEY_BACK, readEventOrder } from './event-orders.ts';
+import { receiptEmailsSending } from './payment-followup.ts';
+import { earlierSignupEmail, emailSignup, noteSignup, type SignupEmail } from './event-signup-email.ts';
 import {
   assertBookingWindow,
   loadSchoolBookingSettings,
@@ -532,6 +534,8 @@ export type FamilyEventResult = {
   results: EventMemberOutcome[];
   /** Validated SmartPages custom-field answers (echoed; not persisted). */
   formData: Record<string, string>;
+  /** What happened to the email about it. Only when something was saved. */
+  confirmation?: SignupEmail;
 };
 
 type EventRow = {
@@ -647,8 +651,9 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
 export async function registerFamilyForEvent(
   pool: SqlPool,
   env: FamilyBookingEnv | null | undefined,
-  input: { actor: Actor | null; eventId: unknown; memberIds: unknown; tier?: unknown; formData?: unknown; waitlist?: unknown },
+  input: { actor: Actor | null; eventId: unknown; memberIds: unknown; tier?: unknown; formData?: unknown; waitlist?: unknown; followUp?: CheckoutDeps['followUp'] },
 ): Promise<FamilyEventResult> {
+  const by = { email: input.actor?.email || '', followUp: input.followUp };
   const actor = requireFamilyActor(input.actor);
   const members = await resolveFamilySelection(pool, actor, input.memberIds);
   const event = await loadPublicEventById(pool, String(input.eventId == null ? '' : input.eventId));
@@ -715,7 +720,7 @@ export async function registerFamilyForEvent(
 
   // Asked for the waitlist: a place in line only, never a spot, and nothing is charged.
   if (waitlist) {
-    const saved = await joinEventWaitlist(pool, event.id, members, priceCents > 0);
+    const { now: saved, note } = await joinEventWaitlist(pool, event.id, members, priceCents > 0, by);
     const results = members.map(member => ({
       memberId: member.id, memberName: memberName(member), result: saved.get(member.id) || 'waitlisted' as const, tierId, priceCents, priceLabel: label, charged: false as const,
     }));
@@ -723,6 +728,7 @@ export async function registerFamilyForEvent(
     return {
       mode: 'live', enabled: true, eventId: event.id, name: event.name, tierId, persisted: true, charged: false,
       registered, waitlisted: results.length - registered, subtotalCents: 0, subtotalLabel: priceLabel(0), formData, results,
+      confirmation: await signupEmailOf(pool, input.followUp, note, event.id, members),
     };
   }
 
@@ -754,9 +760,11 @@ export async function registerFamilyForEvent(
   });
 
   const persisted = familyEventWriteEnabled(env);
+  let confirmation: SignupEmail | undefined;
   if (persisted) {
-    const saved = await saveEventSeats(pool, event.id, members, privateLesson);
+    const { out: saved, note } = await saveEventSeats(pool, event.id, members, privateLesson, by);
     for (const row of results) row.result = saved.get(row.memberId) || row.result;
+    confirmation = await signupEmailOf(pool, input.followUp, note, event.id, members);
   }
   const registered = results.filter(r => r.result === 'registered').length;
   const subtotalCents = results.reduce((sum, r) => sum + r.priceCents, 0);
@@ -775,14 +783,24 @@ export async function registerFamilyForEvent(
     subtotalLabel: priceLabel(subtotalCents),
     results,
     formData,
+    ...(confirmation ? { confirmation } : {}),
   };
 }
 
+/** Send it now, or say what happened the first time when they pressed again and nobody new signed up. */
+async function signupEmailOf(pool: SqlPool, followUp: CheckoutDeps['followUp'], note: string | null, eventId: string, members: FamilyMember[]): Promise<SignupEmail> {
+  if (note || !receiptEmailsSending(followUp)) return emailSignup(pool, followUp, note);
+  const rows = await pool.query(`select id::text as id from event_registrations where event_id = $1 and member_id = any($2::uuid[]) and status <> 'cancelled'`, [eventId, members.map(member => member.id)])
+    .catch(() => ({ rows: [] }));
+  return earlierSignupEmail(pool, followUp, rows.rows.map(row => String(row.id))).catch(() => ({ status: 'none' as const, to: [] }));
+}
+
 /** Writes free seats under a lock on the event, so the last spot goes to one family. */
-async function saveEventSeats(pool: SqlPool, eventId: string, members: FamilyMember[], privateLesson: boolean): Promise<Map<string, 'registered' | 'waitlisted'>> {
+async function saveEventSeats(pool: SqlPool, eventId: string, members: FamilyMember[], privateLesson: boolean, by: { email: string; followUp?: CheckoutDeps['followUp'] }): Promise<{ out: Map<string, 'registered' | 'waitlisted'>; note: string | null }> {
   return withTx(pool, async client => {
     let left = await lockEventForSignup(client, eventId, privateLesson);
     const out = new Map<string, 'registered' | 'waitlisted'>();
+    const added = [];
     for (const member of members) {
       const have = (await client.query(
         `select status from event_registrations where event_id = $1 and member_id = $2 and status <> 'cancelled' limit 1`,
@@ -790,17 +808,18 @@ async function saveEventSeats(pool: SqlPool, eventId: string, members: FamilyMem
       )).rows[0];
       if (have) { out.set(member.id, have.status === 'waitlisted' ? 'waitlisted' : 'registered'); continue; }
       const status = left > 0 ? 'registered' : 'waitlisted';
-      await client.query(
-        `insert into event_registrations (event_id, member_id, family_id, status) values ($1, $2, $3, $4)`,
+      const row = await client.query(
+        `insert into event_registrations (event_id, member_id, family_id, status) values ($1, $2, $3, $4) returning id`,
         [eventId, member.id, member.familyId, status],
       );
+      added.push({ id: String(row.rows[0]?.id), status });
       if (status === 'registered') {
         left -= 1;
         await client.query(`update events set registered = coalesce(registered, 0) + 1 where id = $1`, [eventId]);
       }
       out.set(member.id, status);
     }
-    return out;
+    return { out, note: await noteSignup(client, by.followUp, { eventId, saved: added, email: by.email }) };
   });
 }
 
@@ -1628,7 +1647,7 @@ export async function handleFamilyBooking(input: {
     if (parts[2] === 'event-checkout') {
       const family = requireFamilyActor(actor);
       if (method === 'GET') {
-        return parts[3] === 'config' ? await familyPayConfig(pool, env, search.get('school') || '', deps) : await readFamilyOrder(pool, family, parts[3]);
+        return parts[3] === 'config' ? await familyPayConfig(pool, env, search.get('school') || '', deps) : await readFamilyOrder(pool, family, parts[3], deps);
       }
       const members = await resolveFamilySelection(pool, family, body.memberIds);
       const event = await loadPublicEventById(pool, String(body.eventId ?? ''));
@@ -1672,6 +1691,7 @@ export async function handleFamilyBooking(input: {
       tier: body.tier ?? body.tierId ?? body.tier_id,
       formData: body.formData ?? body.form_data,
       waitlist: body.waitlist,
+      followUp: deps.followUp,
     });
     return { status: 200, body: { registration: result, charges: false } };
   } catch (err) {

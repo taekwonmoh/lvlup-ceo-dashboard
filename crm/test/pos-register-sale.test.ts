@@ -390,5 +390,8 @@ test('the register says when a receipt reached nobody, and offers to type an add
   assert.match(await ring('bounced'), /The email on file does not work.*data-act="tx-receipt"/s);
   const sent = await ring('sent');
   assert.match(sent, /The receipt was emailed\./);
+  const slow = await ring('sending');
+  assert.match(slow, /The receipt email is still going out\./);
+  assert.doesNotMatch(slow, /data-act="tx-receipt"/, 'a second one now could arrive twice');
   assert.doesNotMatch(sent + await ring('off'), /data-act="tx-receipt"/);
 });

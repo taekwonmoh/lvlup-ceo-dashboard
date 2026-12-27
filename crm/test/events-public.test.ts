@@ -291,6 +291,7 @@ function makeWritePool(seed: Seed = {}): { pool: SqlPool; calls: string[] } {
     if (sql.includes('from event_orders')) return { rows: [{ taken: 0 }], rowCount: 1 };
     if (sql.startsWith('select capacity')) return { rows: [{ capacity: 20, registered: 0, published: true, cancelled_at: null, last_day: null }], rowCount: 1 };
     if (sql.startsWith('select family_id from members')) return { rows: [{ family_id: 'fam-1' }], rowCount: 1 };
+    if (sql.startsWith('select r.id::text as id, r.status from event_registrations')) return { rows: [], rowCount: 0 };
     if (sql.startsWith('insert into leads')) return { rows: [{ id: 'lead-1' }], rowCount: 1 };
     if (sql.startsWith('insert into event_registrations')) return { rows: [{ id: 'reg-1' }], rowCount: 1 };
     if (sql.startsWith('update events set registered')) return { rows: [], rowCount: 1 };

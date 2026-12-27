@@ -439,7 +439,7 @@
       ? (result.persisted ? 'You’re on the waitlist' : 'You’re on the waitlist')
       : (result.persisted ? 'You’re registered' : 'You’re booked');
     var footnote = result.persisted
-      ? 'The school has your sign-up.'
+      ? 'The school has your sign-up.' + emailWords(result.mail)
       : 'Preview only. This does not hold a live spot. Nothing was charged.';
     return '<div class="event-body"><p class="kicker">Confirmed</p><h1>' + esc(heading) + '</h1>' +
       '<p class="when">' + esc(m.title) + '</p><p>' + esc(when(m)) + '</p>' +
@@ -477,13 +477,21 @@
     readCustomFieldInputs();
   }
 
+  function emailWords(mail) {
+    if (!mail) return '';
+    if (mail.status === 'sent') return mail.to && mail.to.length ? ' We sent an email to ' + mail.to.join(' and ') + '.' : ' We sent an email about it.';
+    if (mail.status === 'later') return ' The email about it did not go out yet. We will try again.';
+    if (mail.status === 'no_email') return ' There is no email on file, so no email was sent.';
+    return mail.status === 'bounced' ? ' Your email address does not work, so no email was sent.' : '';
+  }
+
   function finish(m, name, buyerKind) {
     var left = spots(m);
     var full = hasCapacity(m) && left === 0;
     var localStatus = full ? 'waitlisted' : 'registered';
     var priceLabel = dueLabel(m);
-    function show(status, persisted) {
-      ui.result = { status: status, name: name, buyer: buyerKind, priceLabel: priceLabel, persisted: !!persisted };
+    function show(status, persisted, mail) {
+      ui.result = { mail: mail, status: status, name: name, buyer: buyerKind, priceLabel: priceLabel, persisted: !!persisted };
       if (status === 'registered') ui.extra += 1;
       ui.results = null;
       ui.step = 'done';
@@ -504,7 +512,7 @@
       fetch(apiBase + '/v1/public/events/' + encodeURIComponent(slug) + '/book', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
       }).then(function (r) { return r.json(); }).then(function (j) {
-        if (j && j.booking && j.persisted === true) show(j.booking.status, true);
+        if (j && j.booking && j.persisted === true) show(j.booking.status, true, j.confirmation);
         else refuse(j && j.error && j.error.message, j && j.error && j.error.code);
       }).catch(function () { refuse(''); });
       return;

@@ -287,6 +287,14 @@
       if ((st.polls += 1) <= 8) setTimeout(function () { if (st.view === 'checking' && st.key) lookUp(); }, 5000);
     }
 
+    // What the server says happened to the email. Nothing when it does not say.
+    function mailed(mail) {
+      if (!mail) return '';
+      if (mail.status === 'sent') return mail.to && mail.to.length ? 'We sent an email to ' + mail.to.join(' and ') + '.' : 'We sent an email about it.';
+      if (mail.status === 'later') return 'The email about it did not go out yet. We will try again.';
+      return mail.status === 'bounced' ? 'Your email address does not work, so no email was sent.' : '';
+    }
+
     function done(body) {
       st.view = 'done';
       var r = body.receipt;
@@ -297,6 +305,7 @@
         (r.feeCents ? '<dt>Card fee</dt><dd>' + money(r.feeCents) + '</dd>' : '') +
         '<dt class="ep-total">' + (body.charged ? 'Total paid' : 'Total') + '</dt><dd class="ep-total">' + money(r.totalCents) + '</dd></dl>' +
         '<p class="meta">' + [r.methodLabel, r.paidOn ? new Date(r.paidOn + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '', 'Receipt ' + r.invoiceNumber].filter(Boolean).map(esc).join(' · ') + '</p>' +
+        (mailed(body.confirmation) ? '<p>' + esc(mailed(body.confirmation)) + '</p>' : '') +
         '<p class="quiet">Keep a copy: print this page or take a picture of it. To cancel, ' + callSchool(m.locationId) + '.</p>' +
         '<button type="button" class="big primary" data-ep="print">Print or save</button>' +
         (ctx.calendar ? '<button type="button" class="big" data-ep="calendar">Add to calendar</button>' : '') +

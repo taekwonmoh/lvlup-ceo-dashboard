@@ -1054,7 +1054,7 @@ export async function dispatchCrm(input: {
           parts,
           search: url.searchParams,
           body: publicBody,
-          actor: viewer ? { role: viewer.role, memberId: viewer.memberId } : null,
+          actor: viewer ? { role: viewer.role, memberId: viewer.memberId, email: viewer.email, familyIds: viewer.familyIds } : null,
           pool: pool as unknown as SqlPool,
           env,
           clientIp: input.clientIp,
@@ -1546,6 +1546,7 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
     if (parts[0] === 'v1' && parts[1] === 'events') {

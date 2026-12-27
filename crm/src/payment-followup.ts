@@ -38,9 +38,10 @@ import {
   type Recipient,
   type Brand,
   type ReceiptItem,
+  type SignupWords,
   type TuitionWords,
 } from './transactional.ts';
-import { schoolPhone, schoolSender } from './school-senders.ts';
+import { replyReachesSchool, schoolPhone, schoolSender } from './school-senders.ts';
 import { retryScheduleFromEnv, type RetrySchedule } from './dunning-config.ts';
 
 export type FollowUpEnv = {
@@ -149,6 +150,8 @@ export type PaymentEvent = {
   paidBy?: string | null;
   /** What went back on the sale since, on a copy sent later. */
   givenBackCents?: number;
+  /** A sign-up for an event. `amountCents` is 0 when nothing was paid. */
+  signup?: SignupWords;
 };
 
 export type ActivityEntry = {
@@ -222,6 +225,7 @@ function activitySummary(event: PaymentEvent, kind: ActivityEntry['kind']): stri
   const what = String(event.purpose || 'Payment').slice(0, 80);
   if (event.outcome === 'voided') return `Email that a ${amount} charge (${what}) at ${school} was canceled before it settled.`;
   if (kind === 'refund_receipt') return `Refund receipt for ${amount} (${what}) at ${school}.`;
+  if (event.signup) return `Sign-up email${event.amountCents ? ` and receipt for ${amount}` : ''} (${String(event.signup.eventName || 'Event').slice(0, 80)}) at ${school}.`;
   if (kind === 'payment_failed') return `Payment notice for ${amount} (${what}) at ${school}.`;
   return `Receipt for ${amount} (${what}) at ${school}.`;
 }
@@ -310,6 +314,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
           paidBy: event.paidBy,
           givenBackCents: event.givenBackCents,
           ...(event.tuition ? { tuition: event.tuition, membersUrl: memberCardUpdateUrl(env) } : {}),
+          ...(event.signup ? { signup: { ...event.signup, canReply: replyReachesSchool(env, event.locationId) } } : {}),
         },
       });
       if (out.receipt.status === 'sent' || out.receipt.status === 'duplicate') {
