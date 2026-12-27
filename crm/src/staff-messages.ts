@@ -109,7 +109,7 @@ export function readSendId(value: unknown): string {
   return id;
 }
 
-function readMemberIds(value: unknown, max: number): string[] {
+export function readMemberIds(value: unknown, max: number): string[] {
   const ids = [...new Set((Array.isArray(value) ? value : []).map(id => String(id ?? '').trim().toLowerCase()))];
   if (!ids.length) throw new CrmError(400, 'empty_audience', 'Add at least one recipient first.');
   if (ids.length > max) throw new CrmError(400, 'too_many_recipients', `Send to ${max} students or fewer at a time.`);
@@ -118,7 +118,7 @@ function readMemberIds(value: unknown, max: number): string[] {
 }
 
 /** Destinations staff ticked, or null to use each family's defaults. */
-function readTo(value: unknown): Set<string> | null {
+export function readTo(value: unknown): Set<string> | null {
   if (value == null) return null;
   if (!Array.isArray(value) || value.length > PREVIEW_MAX * 2) throw new CrmError(400, 'bad_to', 'Send the destinations as a list.');
   return new Set(value.map(address => String(address ?? '').trim().toLowerCase()));
@@ -228,7 +228,7 @@ function toTarget(row: Record<string, unknown>, channel: Channel): Target {
   };
 }
 
-async function loadTargets(pool: Sql, actor: Actor, ids: string[], channel: Channel): Promise<Target[]> {
+export async function loadTargets(pool: Sql, actor: Actor, ids: string[], channel: Channel): Promise<Target[]> {
   const rows = (await pool.query(
     `select ${CONTACT_COLUMNS} from members m ${CONTACT_JOINS} where m.id = any($1::uuid[])`,
     [ids],
@@ -258,10 +258,10 @@ async function suppressedSet(pool: Sql, channel: Channel, targets: Target[]): Pr
   return new Set(rows.map(row => String(row.address)));
 }
 
-type Sendable = { target: Target; addresses: string[]; subject: string; text: string };
+export type Sendable = { target: Target; addresses: string[]; subject: string; text: string; html?: string };
 
 /** Split recipients into who can receive this message and who is held, with the reason. */
-async function planRecipients(
+export async function planRecipients(
   pool: Sql,
   channel: Channel,
   subject: string,
@@ -293,7 +293,7 @@ async function planRecipients(
 }
 
 /** Deliver to every address for one recipient. Sent when at least one address accepted it. */
-async function deliverTo(
+export async function deliverTo(
   env: OutboundEnv,
   deps: OutboundDeps,
   channel: Channel,
@@ -314,7 +314,7 @@ async function deliverTo(
       idempotencyKey: outboundIdempotencyKey(STAFF_MESSAGE_KEY, recipientKey(address), sendId),
       memberId: item.target.lead ? null : item.target.memberId,
       fields: {},
-      renderedOverride: { subject: item.subject, text: item.text, textBody: item.text },
+      renderedOverride: { subject: item.subject, text: item.text, textBody: item.text, ...(item.html ? { html: item.html } : {}) },
       recordText: true,
       now,
     }, deps);

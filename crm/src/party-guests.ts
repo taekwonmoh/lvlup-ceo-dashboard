@@ -89,6 +89,18 @@ const stateOf = (party: PartyRow, counted: number): State =>
 
 const secondFirst = (party: PartyRow): string | null => party.second_child?.first || null;
 const childFirst = (party: PartyRow): string => String(party.child_first || party.child_name || '').trim();
+const displayTitle = (party: PartyRow): string => {
+  const saved = String(party.party_title || '').trim();
+  if (saved) return saved;
+  const first = String(party.child_first || '').trim();
+  const last = String(party.child_last || '').trim();
+  if (first && last) return `${first} ${last}'s Birthday Party`;
+  const child = String(party.child_name || '').trim();
+  if (child.includes(' ')) return `${child}'s Birthday Party`;
+  const hostLast = String(party.host_name || '').trim().split(/\s+/).slice(-1)[0] || 'Family';
+  return `${hostLast} Family Birthday Party`;
+};
+const schoolBrand = (locationId: string): 'goninja' | 'lvlup' => (locationId === 'goninjaW' || locationId === 'goninjaV' ? 'goninja' : 'lvlup');
 
 // ---------------------------------------------------------------------------
 // The guest page.
@@ -98,11 +110,11 @@ async function guestView(db: Db, party: PartyRow): Promise<Record<string, unknow
   const guests = await partyGuests(db, party.id);
   const counted = countChildren(party, guests);
   const state = stateOf(party, counted);
-  if (state === 'canceled') return { state, childFirst: childFirst(party), ...contacts };
+  if (state === 'canceled') return { state, childFirst: childFirst(party), title: displayTitle(party), brand: schoolBrand(party.location_id), ...contacts };
   const { waiver } = await partySettings(db, party.location_id);
   const place = partyPlace(party.location_id);
   return {
-    state, childFirst: childFirst(party), secondChildFirst: secondFirst(party), school: place.school, date: party.date, time: party.time, end: party.end,
+    state, childFirst: childFirst(party), title: displayTitle(party), brand: schoolBrand(party.location_id), secondChildFirst: secondFirst(party), school: place.school, date: party.date, time: party.time, end: party.end,
     address: place.address, mapUrl: place.mapUrl, goodToKnow: guestGoodToKnow(party.location_id, !!waiver), spotsLeft: spotsLeft(counted),
     // A family that said yes in GymDesk takes no new spot, so it can still answer here.
     listedCanAnswer: coming(guests).some(unclaimed), waiver, ...contacts,
@@ -357,7 +369,7 @@ async function hostView(db: Db, party: PartyRow): Promise<Answer> {
   return {
     status: 200,
     body: {
-      state: stateOf(party, counted), childFirst: childFirst(party), secondChildFirst: secondFirst(party), hostName: party.host_name, school: place.school,
+      state: stateOf(party, counted), childFirst: childFirst(party), title: displayTitle(party), brand: schoolBrand(party.location_id), secondChildFirst: secondFirst(party), hostName: party.host_name, school: place.school,
       date: party.date, time: party.time, end: party.end, setUpFrom: minutesBefore(party.time, SET_UP_MINUTES), address: place.address, mapUrl: place.mapUrl,
       paid: party.payment_source ?? null, invoiceNumber: card ? party.invoice_number : null, totalCents: card ? Number(party.order_cents) : null,
       guestLink: guestLink(party.guest_code), counted, spotsLeft: spotsLeft(counted), includedChildren: INCLUDED_CHILDREN, extraChildren: extra, extraDueAtPartyCents: extra * EXTRA_CHILD_CENTS,

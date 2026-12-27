@@ -5,7 +5,7 @@
   var MENU = [
     ['info', 'School info'], ['booking', 'Class booking'], ['free_classes', 'Free classes'], ['payments', 'Payments'], ['memberships', 'Memberships'],
     ['checkin', 'Check-in'], ['messages', 'Messages'], ['waivers', 'Waivers'], ['shop', 'Pro shop'], ['import', 'Import'],
-    ['staff', 'Staff access'], ['connections', 'Connections'], ['history', 'History'],
+    ['staff', 'Staff access'], ['bots', 'Bot access'], ['connections', 'Connections'], ['history', 'History'],
   ];
 
   /* kind: switch, whole, decimal (scale), span (minutes), text, limit (whole or no limit), date */
@@ -456,6 +456,7 @@
     var sc = schoolState(ctx);
     if (!ctx.signedIn) return '<p class="quiet">Sign in to see settings.</p>';
     if (page === 'staff') return staffHtml(ctx);
+    if (page === 'bots') return root.CrmBotDesk ? root.CrmBotDesk.page(ctx) : '<p class="quiet">Bot access is not loaded.</p>';
     if (page === 'waivers') return link('Waiver wording and which waivers a student needs.', '#waivers', 'Open waivers');
     if (page === 'shop') return link('Items, prices, and stock. Sales tax is under Payments.', '#pos', 'Open the pro shop');
     if (page === 'import') return ctx.importHtml();
@@ -484,10 +485,11 @@
     // it sells sessions. They are still in Both, for every location.
     var menu = MENU.filter(function (row) {
       if (ctx.ninja && row[0] === 'memberships') return false;
+      if (row[0] === 'bots' && !(root.CrmTools && root.CrmTools.flag('bot_access'))) return false;
       return row[0] === 'import' ? ctx.importHtml : row[0] !== 'free_classes' || root.CrmFirstClassSettings;
     });
     var here = menu.filter(function (row) { return row[0] === st.page; })[0] || menu[0];
-    var place = here[0] === 'staff' || !sc ? '' : ' · ' + ctx.school(sc.id);
+    var place = here[0] === 'staff' || here[0] === 'bots' || !sc ? '' : ' · ' + ctx.school(sc.id);
     return '<h1>Settings</h1><div class="set-desk"><nav class="set-menu" aria-label="Settings pages">' + menu.map(function (row) {
       var on = row[0] === here[0];
       return '<button type="button" data-act="set-page" data-id="' + row[0] + '"' + (on ? ' class="on" aria-current="page"' : '') + '>' + row[1] + (unsaved(ctx, sc, row[0]) ? '<i title="Not saved">•</i>' : '') + '</button>';
@@ -622,6 +624,8 @@
 
   /** Returns true when it handled the click. */
   function handle(act, el, ctx) {
+    if (String(act || '').indexOf('bot-') === 0 && root.CrmBotDesk) { root.CrmBotDesk.handle(ctx, act, el); return true; }
+    if (act === 'bot-create' && root.CrmBotDesk) { root.CrmBotDesk.handle(ctx, act, el); return true; }
     if (String(act || '').indexOf('lim-') === 0 && root.CrmClassLimits && root.CrmClassLimits.handle(act, el, ctx, schoolState(ctx), tools)) return true;
     if (root.CrmFirstClassSettings && ctx.scope && root.CrmFirstClassSettings.handle(act, el, ctx, ctx.scope)) return true;
     if (String(act || '').indexOf('set-') !== 0) return false;

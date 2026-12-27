@@ -824,6 +824,7 @@
 
   function render() { if (window.CrmSteady) window.CrmSteady.around(renderNow); else renderNow(); }
   function renderNow() {
+    if (window.CrmTools && liveSignedIn()) window.CrmTools.ensure({ api: uiLib.api, render: render });
     if (window.CrmLivePages) window.CrmLivePages.settle(ui);
     if (liveDesk() && window.CrmSide) window.CrmSide.settle(ui);
     ensureProductivity();
@@ -6658,6 +6659,7 @@
       classComposeActions(cls) +
       (ownList ? ownList.html(cls, classListCtx(isIpadLandscape() && ui.tab === 'schedule' ? 'side' : 'sheet')) : liveDesk() ? liveRosterHtml(cls) : '<ul class="roster-list">' + names + '</ul>' + wait) +
       (window.CrmScheduler ? window.CrmScheduler.rosterExtra(cls, schedCtx()) : '') +
+      (window.CrmTools ? window.CrmTools.participantHtml(cls.id) : '') +
       (liveDesk() ? '' : '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button>') + '</div>';
   }
 
@@ -7922,7 +7924,7 @@
       (pageReady('inbox', 'system') ? tabBtn('system', 'System emails') : '') +
       '</div>';
     if (view === 'compose') {
-      return '<h1>Messages</h1>' + subTabs + (ui.composeOpen ? '<p class="lede">Quick Compose is open. Close it to keep writing here.</p>' : composeFormHtml('page'));
+      return '<h1>Messages</h1>' + subTabs + (ui.composeOpen ? '<p class="lede">Quick Compose is open. Close it to keep writing here.</p>' : composeFormHtml('page')) + (window.CrmTools ? window.CrmTools.newsletterHtml() : '');
     }
     if (view === 'history') {
       return '<h1>Messages</h1>' + subTabs + (center() ? center().logHtml(centerCtx()) : historyBlocked() || historyView());
@@ -11461,6 +11463,7 @@
     })) return;
     if (center() && center().handle(act, el, centerCtx())) return;
     if (settingsDesk() && settingsDesk().handle(act, el, settingsCtx())) return;
+    if (window.CrmTools && window.CrmTools.handle({ api: uiLib.api }, act, el)) return;
     if (membershipsDesk() && membershipsDesk().handle(act, el, settingsCtx())) return;
     if (act === 'msg-send-cancel') { captureMsgDraft(); ui.msgReview = null; ui.holdScroll = true; render(); return; }
     if (act === 'thread-open') { openThread(el.getAttribute('data-id')); return; }
