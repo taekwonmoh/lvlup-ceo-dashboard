@@ -9,7 +9,8 @@
 -- Existing automation workflows stay disabled. See docs/crm/FIRST-CLASS-FOLLOWUPS.md.
 --
 -- The key check is widened, never narrowed. A second run keeps every flag row
--- already on the table, including waiver_easy_sign and newsletter_studio.
+-- already on the table, including waiver_easy_sign and newsletter_studio, and
+-- every name the check already allows.
 
 do $$
 declare
@@ -27,9 +28,20 @@ declare
     'first_class_followups',
     'newsletter_studio'
   ];
+  def text;
   quoted text;
 begin
   select coalesce(array_agg(distinct key), '{}') into keys from crm_feature_flags;
+  -- Widen, never narrow: a name the check already allows stays allowed, with or without a saved row.
+  select pg_get_constraintdef(c.oid) into def
+    from pg_constraint c
+    join pg_class t on t.oid = c.conrelid
+   where t.relname = 'crm_feature_flags'
+     and t.relnamespace = 'public'::regnamespace
+     and c.conname = 'crm_feature_flags_key_check';
+  if def is not null then
+    keys := keys || array(select (regexp_matches(def, '''([a-z0-9_]+)''', 'g'))[1]);
+  end if;
   select array_agg(distinct k order by k) into keys from unnest(known || keys) as k;
   select string_agg(quote_literal(k), ', ' order by k) into quoted from unnest(keys) as k;
   execute 'alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check';
