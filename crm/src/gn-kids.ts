@@ -22,7 +22,8 @@ import { asDay, chicagoToday } from './dates.ts';
 import {
   audit, GnRefusal, isDesk, needDesk, needManager, notFound, notOn, readPhone, readText, refuse, refuseCards, staffNames, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
-import { AFTER_SCHOOL_AT, ageOn, closeTo, isDay, maybeOneName, nameWords, fullNameKind, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
+import { AFTER_SCHOOL_AT, ageOn, closeTo, isDay, maybeOneName, nameLettersSql, nameWords, fullNameKind, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
+import { escapeLike } from './member-search.ts';
 import { joinName } from './names.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 import { SCHOOL_LIST } from './school-scope.ts';
@@ -596,10 +597,11 @@ export async function findKids(ctx: Ctx): Promise<Answer> {
   needDesk(ctx.actor, 'add a child');
   const q = tidy(ctx.search.get('q'));
   if (q.replace(/[^\p{L}]/gu, '').length < 2) return { status: 200, body: { kids: [] } };
-  const like = q.replace(/[\\%_]/g, '\\$&') + '%';
+  const words = nameWords(q);
+  if (!words.length) return { status: 200, body: { kids: [] } };
   const rows = (await ctx.pool.query(
-    `${FIND} where x.first_name ilike $3 or x.last_name ilike $3 or btrim(concat_ws(' ', x.first_name, x.last_name)) ilike $3
-      order by x.live desc, (x.location_id = $4) desc, x.first_name, x.last_name, x.kid_id, x.member_id limit 10`, [...await mine(ctx.pool, ctx.actor, ctx.today), like, ctx.search.get('locationId') || ''])).rows;
+    `${FIND} where ' ' || ${nameLettersSql(`concat_ws(' ', x.first_name, x.last_name)`)} like all($3::text[])
+      order by x.live desc, (x.location_id = $4) desc, x.first_name, x.last_name, x.kid_id, x.member_id limit 10`, [...await mine(ctx.pool, ctx.actor, ctx.today), words.map(word => '% ' + escapeLike(word) + '%'), ctx.search.get('locationId') || ''])).rows;
   return { status: 200, body: { kids: rows.map(row => found(row, ctx.today)) } };
 }
 

@@ -2807,6 +2807,8 @@ export async function dispatchCrm(input: {
         limit: url.searchParams.get('limit'),
         find: url.searchParams.get('find'),
         locationId: url.searchParams.get('locationId'),
+        side: url.searchParams.get('side'),
+        near: url.searchParams.get('near'),
       });
     }
 
@@ -2856,7 +2858,8 @@ export async function dispatchCrm(input: {
         return { status: 200, body: { members: [] } };
       }
       const rows = await listMembers(pool, scopedLocation || undefined);
-      const visible = actor.role === 'admin' ? rows : rows.filter(r => canSeeLocation(actor, r.location_id));
+      // Also for an owner login that was narrowed to some schools.
+      const visible = rows.filter(r => canSeeLocation(actor, r.location_id));
       const ranked = await attachPortalRanks(pool, visible);
       return { status: 200, body: { members: ranked.map(r => memberView(r, actor)) } };
     }
