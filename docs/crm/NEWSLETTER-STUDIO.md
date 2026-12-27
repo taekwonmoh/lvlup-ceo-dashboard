@@ -28,7 +28,7 @@ Pull request 425 adds a smaller HTML newsletter at `POST /v1/messages/newsletter
 
 Safe release order: apply pull request 425 migrations, then pull request 426 migration 243, then this migration 250, then deploy the Worker. Migration 250 rebuilds the feature-flag check from every key already allowed or stored, plus `newsletter_studio`, so it does not drop `first_class_followups` or the 425 keys. If 242 or 243 is applied after 250, re-apply 250. The Worker can deploy before 250: a bounce webhook still records the bounce if the studio tables are not there yet.
 
-A bot from 425 with `messages.draft` can create a draft here. It cannot send or schedule.
+A bot from 425 with `messages.draft` can create a draft here, save it, and preview it. It cannot send, schedule, send a test, upload an image, copy a draft, or read the send history. Its preview holds counts and the reason each held contact was held, filled in with a made-up person: no name, email, record id, or unsubscribe link of a family. Each bot action is written to `crm_bot_audit` as `bot_newsletter_...`, and the credential's last-used time is updated. A bot's draft can name only the bot's own schools.
 
 ## Release
 

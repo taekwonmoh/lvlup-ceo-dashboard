@@ -6,6 +6,7 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { auditBot } from './bot-auth.ts';
 import { CrmError } from './errors.ts';
 import { isValidEmail } from './email-send.ts';
 import { newsletterStudioOn } from './newsletter-flag.ts';
@@ -55,7 +56,7 @@ type Input = {
   now?: Date;
 };
 
-type BotDraftActor = { email: string; locationIds: string[]; bot: true };
+type BotDraftActor = { id: string; name: string; email: string; locationIds: string[]; bot: true };
 
 export function isNewsletterPath(method: string, parts: string[]): boolean {
   return parts[0] === 'v1' && parts[1] === 'newsletters';
@@ -121,10 +122,12 @@ async function botFromAuth(pool: Sql, authorization: string | undefined): Promis
       throw new CrmError(401, 'unauthorized', 'Sign in required.');
     }
     const scopes = (row.scopes as string[]).map(String);
-    if (!scopes.includes('messages.draft') && !scopes.includes('newsletter.draft')) {
+    // The one action an owner can grant that covers a draft. No other name opens the studio.
+    if (!scopes.includes('messages.draft')) {
       throw new CrmError(403, 'bot_scope', 'This bot cannot do that.');
     }
-    return { email: 'bot:' + String(row.name), locationIds: (row.location_ids as string[]).map(String), bot: true };
+    await pool.query(`update crm_bot_credentials set last_used_at = now() where id = $1`, [row.id]);
+    return { id: String(row.id), name: String(row.name), email: 'bot:' + String(row.name), locationIds: (row.location_ids as string[]).map(String), bot: true };
   } catch (err) {
     if (err instanceof CrmError) throw err;
     return null;
@@ -466,19 +469,53 @@ async function queueSend(
   return { send: fresh, plan };
 }
 
-export async function handleNewsletters(input: Input): Promise<{ status: number; body: unknown; bytes?: Uint8Array; contentType?: string }> {
+type StudioAnswer = { status: number; body: unknown; bytes?: Uint8Array; contentType?: string };
+
+/**
+ * What a bot may do in the studio, and the name each action is written down under.
+ * Anything not named here is refused: a bot prepares a draft and reads nothing about a family.
+ */
+function botAction(method: string, parts: string[]): string | null {
+  const [, , third, fourth] = parts;
+  if (parts.length === 2) return method === 'GET' ? 'list' : method === 'POST' ? 'create' : null;
+  if (parts.length === 3 && method === 'GET' && third === 'status') return 'status';
+  if (parts.length === 3 && method === 'GET' && third === 'templates') return 'templates';
+  if (parts.length === 4 && method === 'GET' && third === 'audience' && fourth === 'options') return 'audience_options';
+  if (!isUuid(third || '')) return null;
+  if (parts.length === 3) return method === 'GET' ? 'read' : method === 'PATCH' ? 'save' : null;
+  if (parts.length === 4 && method === 'POST' && fourth === 'preview') return 'preview';
+  return null;
+}
+
+/** A made-up person for a bot's preview, so no family's name is merged into what it reads. */
+const BOT_PREVIEW_PERSON = { first: 'Alex', last: 'Example', familyLast: 'Example', name: 'Alex Example' };
+
+export async function handleNewsletters(input: Input): Promise<StudioAnswer> {
   const bot = await botFromAuth(input.pool, input.authorization);
+  if (!bot) return serveNewsletters(input, null);
+  const action = botAction(input.method, input.parts);
+  if (action !== 'status') await requireOn(input.pool);
+  if (!action) {
+    const sendish = ['send', 'schedule', 'reschedule', 'continue', 'retry-uncertain', 'test', 'cancel'].includes(input.parts[3] || '') || (input.method !== 'GET' && input.parts[2] === 'images');
+    throw sendish
+      ? new CrmError(403, 'bot_cannot_send', 'A bot can prepare a draft. A person sends it.')
+      : new CrmError(403, 'bot_scope', 'This bot cannot do that.');
+  }
+  const answer = await serveNewsletters(input, bot);
+  // Every bot action is written down, like the ones under /v1/bot.
+  const draftId = isUuid(input.parts[2] || '') ? input.parts[2]
+    : String((answer.body as { draft?: { id?: string } } | null)?.draft?.id || '') || null;
+  await auditBot(input.pool, { id: bot.id, name: bot.name, email: bot.email, locationIds: bot.locationIds, scopes: ['messages.draft'] }, 'bot_newsletter_' + action, null, 'newsletter_draft', draftId);
+  return answer;
+}
+
+async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promise<StudioAnswer> {
   if (input.method === 'GET' && input.parts[2] === 'status' && input.parts.length === 3) {
     if (!input.actor && !bot) throw new CrmError(401, 'unauthorized', 'Sign in required.');
     return { status: 200, body: { on: await newsletterStudioOn(input.pool) } };
   }
   await requireOn(input.pool);
   const actor = asActor(input.actor, bot);
-  const writing = input.method !== 'GET' && input.method !== 'HEAD';
-  if (bot && writing) {
-    const sendish = ['send', 'schedule', 'reschedule', 'continue', 'retry-uncertain', 'test', 'cancel'].includes(input.parts[3] || '') || input.parts[2] === 'images';
-    if (sendish) throw new CrmError(403, 'bot_cannot_send', 'A bot can prepare a draft. A person sends it.');
-  }
 
   if (input.method === 'GET' && input.parts.length === 2) {
     const rows = (await input.pool.query(
@@ -496,7 +533,10 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
     const row = (await input.pool.query(
       `insert into newsletter_studio_drafts (created_by, brand, subject, html, audience, bot_prepared)
        values ($1, $2, $3, $4, $5::jsonb, $6) returning *`,
-      [actor.email, brand, readSubject(input.body.subject) || starter.subject, input.body.html ? readHtml(input.body.html) : starter.html, JSON.stringify(input.body.audience || { presets: ['active_taekwondo'], includeMembers: false, includeLeads: false }), !!bot],
+      [actor.email, brand, readSubject(input.body.subject) || starter.subject, input.body.html ? readHtml(input.body.html) : starter.html, JSON.stringify(bot
+        // A bot's draft names only the bot's own schools, so a person who sends it is not handed a wider list.
+        ? readAudience(input.body.audience || { presets: ['active_taekwondo'], includeMembers: false, includeLeads: false }, actor)
+        : input.body.audience || { presets: ['active_taekwondo'], includeMembers: false, includeLeads: false }), !!bot],
     )).rows[0];
     return { status: 200, body: { draft: draftOut(row) } };
   }
@@ -625,10 +665,13 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
     const sample = plan.ready[0];
     const html = readHtml(input.body.html || draft.html);
     const previewImages = await previewImageMap(input.pool, imageIdsInHtml(html));
-    const previewUnsub = unsubUrl(input.env, sample?.email || actor.email) || '';
-    const previewBody = sample
+    // A bot gets counts and its own words back. No family's name, email, record id, or
+    // unsubscribe link: the preview is filled with a made-up person.
+    const shown = bot ? (sample ? { ...BOT_PREVIEW_PERSON, locationId: sample.locationId } : null) : sample;
+    const previewUnsub = unsubUrl(input.env, bot ? actor.email : sample?.email || actor.email) || '';
+    const previewBody = shown
       ? (deliveredParts({
-        brand: brandOf(draft.brand), html, person: sample, locationId: sample.locationId,
+        brand: brandOf(draft.brand), html, person: shown, locationId: shown.locationId,
         unsubscribeUrl: previewUnsub, preview: true, previewImages,
       })?.html || wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub }))
       : wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub });
@@ -638,7 +681,7 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
       body: {
         recipientCount: plan.recipientCount,
         familyCount: plan.familyCount,
-        held: plan.held,
+        held: bot ? plan.held.map(row => ({ reason: row.reason })) : plan.held,
         summary: {
           schools: audience.locationIds.map(id => SCHOOL_NAMES[id] || id),
           presets: audience.presets.map(id => BUILTIN_AUDIENCES.find(row => row.id === id)?.name || id),
@@ -653,7 +696,7 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
           ready: plan.recipientCount,
           held: plan.held.length,
         },
-        sample: sample ? { name: sample.name, email: sample.email } : null,
+        sample: bot ? null : sample ? { name: sample.name, email: sample.email } : null,
         html: previewBody,
         deliveryOn: emailChannelEnabled(input.env),
         testMode: outboundRestricted(input.env),

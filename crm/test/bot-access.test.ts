@@ -120,6 +120,62 @@ test('a bot credential opens the newsletter studio to prepare a draft, and nothi
     const test = await api('POST', '/v1/newsletters/' + draft.json.draft.id + '/test', {}, token);
     assert.deepEqual([test.status, test.json.error.code], [403, 'bot_cannot_send']);
     assert.equal((await pool.query(`select count(*)::int as n from newsletter_studio_sends`)).rows[0].n, 0);
+
+    // A bot reads nothing about a family in the studio: the routes under /v1/bot strip email and
+    // phone, and the preview here must not hand them back.
+    const family = (await pool.query(`insert into families (display_name) values ('Studio family') returning id`)).rows[0].id;
+    const other = (await pool.query(`insert into families (display_name) values ('Held family') returning id`)).rows[0].id;
+    const plan = (await pool.query(`insert into plans (location_id, name, program, amount_cents, interval) values ('waunakee', 'Standard', 'taekwondo', 100, 'monthly') returning id`)).rows[0].id;
+    for (const [fam, first, last, email] of [[family, 'Quinn', 'Harborview', 'quinn.parent@example.test'], [other, 'Rowan', 'Millbrook', 'rowan.parent@example.test']] as const) {
+      const kid = (await pool.query(`insert into members (family_id, location_id, first_name, last_name, birth_date, status) values ($1, 'waunakee', $2, $3, '2016-05-01', 'active') returning id`, [fam, first, last])).rows[0].id;
+      const guardian = (await pool.query(`insert into guardians (email, first_name, last_name) values ($1, 'Pat', $2) returning id`, [email, last])).rows[0].id;
+      await pool.query(`insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer')`, [fam, guardian]);
+      const membership = (await pool.query(`insert into memberships (family_id, location_id, plan_id, status, started_on, anchor_on) values ($1, 'waunakee', $2, 'active', '2026-01-01', '2026-01-01') returning id`, [fam, plan])).rows[0].id;
+      await pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membership, kid]);
+    }
+    await pool.query(`insert into message_suppressions (channel, address, reason) values ('email', 'rowan.parent@example.test', 'email_unsubscribe')`);
+    const audience = { locationIds: ['waunakee'], presets: ['active_taekwondo'], includeMembers: false, includeLeads: false };
+    const saved = await api('PATCH', '/v1/newsletters/' + draft.json.draft.id, { html: '<p>Hi {first}, see you at class.</p>', audience }, token);
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    // A person sees who the sample is and who is held. That is what the bot must not get.
+    const mine = await api('POST', '/v1/newsletters/' + draft.json.draft.id + '/preview', { audience }, owner());
+    assert.equal(mine.status, 200, JSON.stringify(mine.json));
+    assert.match(JSON.stringify(mine.json), /quinn\.parent@example\.test/);
+    assert.match(JSON.stringify(mine.json.held), /rowan\.parent@example\.test/);
+    const preview = await api('POST', '/v1/newsletters/' + draft.json.draft.id + '/preview', { audience }, token);
+    assert.equal(preview.status, 200, JSON.stringify(preview.json));
+    const read = JSON.stringify(preview.json);
+    for (const word of ['example.test', 'Quinn', 'Harborview', 'Rowan', 'Millbrook', family, other]) {
+      assert.equal(read.includes(word), false, 'the bot preview must not hold ' + word);
+    }
+    assert.equal(preview.json.sample, null);
+    assert.deepEqual(preview.json.held, [{ reason: 'opted_out' }]);
+    assert.equal(preview.json.recipientCount, 1, 'the counts are still there');
+    assert.match(preview.json.html, /Hi Alex/, 'filled with a made-up person');
+    assert.equal(/unsubscribe\?[^"]*quinn/i.test(preview.json.html), false);
+    // Only what a draft needs. History holds recipients, images and copies are for people.
+    for (const [method, path] of [
+      ['GET', '/v1/newsletters/history'], ['GET', '/v1/newsletters/history/' + draft.json.draft.id],
+      ['GET', '/v1/newsletters/images/' + draft.json.draft.id], ['POST', '/v1/newsletters/' + draft.json.draft.id + '/duplicate'],
+      ['POST', '/v1/newsletters/templates'],
+    ] as const) {
+      const refused = await api(method, path, method === 'POST' ? { name: 'x' } : undefined, token);
+      assert.deepEqual([refused.status, refused.json.error.code], [403, 'bot_scope'], path);
+    }
+    // A draft cannot name a school the bot was not given.
+    const wide = await api('POST', '/v1/newsletters', { brand: 'lvlup', subject: 'Wide', audience: { locationIds: ['verona'] } }, token);
+    assert.equal(wide.status, 404, JSON.stringify(wide.json));
+    // Every studio action of the bot is written down, and the credential shows it was used.
+    const actions = (await pool.query(`select action, entity_id from crm_bot_audit where bot_name = 'Draft writer' order by at`)).rows;
+    for (const action of ['bot_newsletter_status', 'bot_newsletter_create', 'bot_newsletter_save', 'bot_newsletter_preview']) {
+      assert.equal(actions.some(row => row.action === action), true, action + ' is in the bot audit');
+    }
+    assert.equal(actions.find(row => row.action === 'bot_newsletter_preview').entity_id, draft.json.draft.id);
+    assert.equal(actions.some(row => /send|test|history|duplicate/.test(row.action)), false, 'a refused action is not written as done');
+    assert.notEqual((await pool.query(`select last_used_at from crm_bot_credentials where name = 'Draft writer'`)).rows[0].last_used_at, null);
+    // The scope name the studio once also accepted cannot be granted, so it opens nothing.
+    const dead = await api('POST', '/v1/owner/bots', { name: 'Dead scope', schools: ['waunakee'], scopes: ['newsletter.draft'] }, owner());
+    assert.deepEqual([dead.status, dead.json.error.code], [400, 'bad_scope']);
     // The pasted-HTML newsletter of the other pull request is a staff route, like every other one.
     for (const [method, path] of [['POST', '/v1/messages/newsletter'], ['GET', '/v1/messages'], ['GET', '/v1/members'], ['GET', '/v1/owner/bots']] as const) {
       const refused = await api(method, path, method === 'POST' ? {} : undefined, token);
