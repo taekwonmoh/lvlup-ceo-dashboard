@@ -95,6 +95,49 @@ test('a bot cannot use a staff route, another school, or an action it was not gi
   assert.equal(audit.some(row => row.action === 'bot_first_class_read'), true);
 });
 
+test('a bot credential opens the newsletter studio to prepare a draft, and nothing else outside /v1/bot', async () => {
+  const made = await api('POST', '/v1/owner/bots', { name: 'Draft writer', schools: ['waunakee'], scopes: ['messages.draft'] }, owner());
+  assert.equal(made.status, 200, JSON.stringify(made.json));
+  const token = made.json.token;
+  const reader = (await api('POST', '/v1/owner/bots', { name: 'No drafts', schools: ['waunakee'], scopes: ['first_class.read'] }, owner())).json.token;
+
+  // The studio has its own switch. While it is off the bot is told so, and nothing is saved.
+  const status = await api('GET', '/v1/newsletters/status', undefined, token);
+  assert.deepEqual([status.status, status.json.on], [200, false]);
+  const early = await api('POST', '/v1/newsletters', { brand: 'lvlup', subject: 'Too early' }, token);
+  assert.equal(early.status >= 400 && early.status < 500, true, JSON.stringify(early.json));
+  assert.equal((await pool.query(`select count(*)::int as n from newsletter_studio_drafts`)).rows[0].n, 0);
+
+  await pool.query(`update crm_feature_flags set enabled = true where key = 'newsletter_studio'`);
+  try {
+    const wrongScope = await api('POST', '/v1/newsletters', { brand: 'lvlup', subject: 'Not mine' }, reader);
+    assert.deepEqual([wrongScope.status, wrongScope.json.error.code], [403, 'bot_scope']);
+    const draft = await api('POST', '/v1/newsletters', { brand: 'lvlup', subject: 'This week at the school' }, token);
+    assert.equal(draft.status < 300, true, JSON.stringify(draft.json));
+    assert.equal(draft.json.draft.botPrepared, true);
+    const send = await api('POST', '/v1/newsletters/' + draft.json.draft.id + '/send', {}, token);
+    assert.deepEqual([send.status, send.json.error.code], [403, 'bot_cannot_send']);
+    const test = await api('POST', '/v1/newsletters/' + draft.json.draft.id + '/test', {}, token);
+    assert.deepEqual([test.status, test.json.error.code], [403, 'bot_cannot_send']);
+    assert.equal((await pool.query(`select count(*)::int as n from newsletter_studio_sends`)).rows[0].n, 0);
+    // The pasted-HTML newsletter of the other pull request is a staff route, like every other one.
+    for (const [method, path] of [['POST', '/v1/messages/newsletter'], ['GET', '/v1/messages'], ['GET', '/v1/members'], ['GET', '/v1/owner/bots']] as const) {
+      const refused = await api(method, path, method === 'POST' ? {} : undefined, token);
+      assert.equal(refused.status, 403, path + ' ' + JSON.stringify(refused.json));
+    }
+  } finally {
+    await pool.query(`update crm_feature_flags set enabled = false where key = 'newsletter_studio'`);
+  }
+  // With bot access off, the same credential is refused at the studio too.
+  await pool.query(`update crm_feature_flags set enabled = false where key = 'bot_access'`);
+  try {
+    const off = await api('GET', '/v1/newsletters/status', undefined, token);
+    assert.deepEqual([off.status, off.json.error.code], [409, 'bot_access_off']);
+  } finally {
+    await pool.query(`update crm_feature_flags set enabled = true where key = 'bot_access'`);
+  }
+});
+
 test('revoke and the off switch stop the bot', async () => {
   const made = await api('POST', '/v1/owner/bots', {
     name: 'Short lived', schools: ['waunakee'], scopes: ['inbox.read'],
