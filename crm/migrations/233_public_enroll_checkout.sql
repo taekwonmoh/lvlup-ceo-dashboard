@@ -32,3 +32,11 @@ create index if not exists public_enroll_checkouts_student_idx
 create unique index if not exists public_enroll_checkouts_open_student_idx
   on public_enroll_checkouts (location_id, lower(email), lower(child_name))
   where status in ('pending', 'unclear', 'reconcile');
+
+alter table public_enroll_checkouts enable row level security;
+
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    execute 'revoke all on public_enroll_checkouts from anon, authenticated';
+  end if;
+end $$;
