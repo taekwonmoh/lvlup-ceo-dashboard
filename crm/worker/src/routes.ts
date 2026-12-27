@@ -1184,7 +1184,7 @@ export async function dispatchCrm(input: {
       const bot = await authenticateBot(pool as unknown as SqlPool, input.authorization);
       if (isPartyConciergePath(parts)) {
         return await handlePartyConcierge({
-          method, parts, bot, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool,
+          method, parts, bot, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, search: url.searchParams,
         });
       }
       return await handleBotRoutes({

@@ -9,17 +9,15 @@
  * POST /v1/bot/parties/:id/short-link
  * POST /v1/bot/parties/:id/rename
  * GET  /v1/bot/parties/:id/confirmation
+ * POST /v1/bot/parties/:id/sending
  * POST /v1/bot/parties/:id/emailed
  * POST /v1/bot/parties/:id/fail
  */
+import { randomBytes } from 'node:crypto';
 import { CrmError } from './errors.ts';
 import { featureOn } from './feature-flags.ts';
-import { guestLink, hostLink, MAX_CHILDREN, partyPlace } from './party-words.ts';
-import { choosePartyAlias, partyAliasBase } from './tinyurl.ts';
-import {
-  CANCEL_POLICY_LINE, DROPOFF_LINE, HEADCOUNT_FAQ, INCLUDED_LINE, INVITATION_LINK,
-  PERKS_LINE, SEATING_LINE, SOCKS_LINE, TIP_LINE, defaultTemplate, parkingLine, renderTemplate,
-} from './party-flow.ts';
+import { guestLink, MAX_CHILDREN } from './party-words.ts';
+import { partyAliasBase } from './tinyurl.ts';
 import { assertUuid, type Sql } from './query.ts';
 import { auditBot, botCan, type BotActor } from './bot-auth.ts';
 
@@ -27,6 +25,10 @@ const CLAIM_MS = 15 * 60 * 1000;
 
 export function isPartyConciergePath(parts: string[]): boolean {
   return parts[0] === 'v1' && parts[1] === 'bot' && parts[2] === 'parties';
+}
+
+export function partyBrand(locationId: string): 'goninja' | 'lvlup' {
+  return locationId === 'goninjaW' || locationId === 'goninjaV' ? 'goninja' : 'lvlup';
 }
 
 export function partyTitle(row: { child_first?: unknown; child_last?: unknown; child_name?: unknown; host_name?: unknown; host_last?: unknown; party_title?: unknown }): string {
@@ -48,19 +50,21 @@ function hostLastOf(row: Record<string, unknown>): string {
   return parts.length ? parts[parts.length - 1] : '';
 }
 
+function templateName(locationId: string): string | null {
+  if (locationId === 'goninjaW') return 'Waunakee GoNinja Party Confirmation';
+  if (locationId === 'goninjaV') return 'Verona GoNinja Party Confirmation';
+  return null;
+}
+
 async function requireSwitch(db: Sql) {
   if (!(await featureOn(db, 'party_concierge'))) {
     throw new CrmError(409, 'party_concierge_off', 'Party concierge is off.');
-  }
-  const settings = (await db.query(`select since from crm_party_concierge_settings where id = true`)).rows[0];
-  if (!settings?.since) {
-    await db.query(`update crm_party_concierge_settings set since = now() where id = true and since is null`);
   }
 }
 
 async function sinceOf(db: Sql): Promise<string> {
   const row = (await db.query(`select since from crm_party_concierge_settings where id = true`)).rows[0];
-  if (!row?.since) throw new CrmError(409, 'party_concierge_off', 'Party concierge is off.');
+  if (!row?.since) throw new CrmError(409, 'party_concierge_off', 'Party concierge has no start time yet.');
   return new Date(row.since).toISOString();
 }
 
@@ -95,7 +99,7 @@ function qualify(row: Record<string, unknown>, since: string): boolean {
 }
 
 function view(row: Record<string, unknown>, job: Record<string, unknown> | null) {
-  const brand = String(row.brand || (String(row.location_id).startsWith('goninja') ? 'goninja' : 'lvlup'));
+  const brand = partyBrand(String(row.location_id));
   const guest = guestLink(String(row.guest_code));
   return {
     id: String(row.id),
@@ -118,6 +122,7 @@ function view(row: Record<string, unknown>, job: Record<string, unknown> | null)
     autoEmail: brand === 'goninja',
     needsReview: brand !== 'goninja',
     fromAccount: brand === 'goninja' ? 'goninja' : 'lvlup',
+    templateName: templateName(String(row.location_id)),
     status: job ? String(job.status) : 'queued',
     emailState: job ? String(job.email_state) : 'unsent',
     claimedUntil: job?.claimed_until ? new Date(String(job.claimed_until)).toISOString() : null,
@@ -141,6 +146,31 @@ async function ensureJob(db: Sql, id: string) {
   return jobOf(db, id);
 }
 
+/** A send that started and was not confirmed must not be offered again. */
+async function holdUnconfirmedSends(db: Sql) {
+  await db.query(
+    `update crm_party_concierge
+        set email_state = 'needs_review', status = 'failed',
+            email_error = coalesce(email_error, 'Send started and was not confirmed.'),
+            updated_at = now()
+      where email_state = 'sending'
+        and (claimed_until is null or claimed_until < now())`,
+  );
+}
+
+function claimTokenOf(body: Record<string, unknown>, search?: URLSearchParams): string {
+  return String(body.claimToken || search?.get('claimToken') || '').trim();
+}
+
+function assertClaim(job: Record<string, unknown> | null, token: string) {
+  if (!token || !job?.claim_token || String(job.claim_token) !== token) {
+    throw new CrmError(409, 'claim_token', 'Use the claim token from this run.');
+  }
+  if (!job.claimed_until || new Date(String(job.claimed_until)).getTime() <= Date.now()) {
+    throw new CrmError(409, 'claim_expired', 'This claim has ended.');
+  }
+}
+
 function assertGuestDestination(url: string, guestCode: string, hostCode: string) {
   if (!url.startsWith('https://')) throw new CrmError(400, 'bad_link', 'Save an https short link.');
   if (url.includes(hostCode) || /party-host/i.test(url)) {
@@ -158,11 +188,13 @@ export async function handlePartyConcierge(input: {
   bot: BotActor;
   body: Record<string, unknown>;
   pool: Sql;
+  search?: URLSearchParams;
 }): Promise<{ status: number; body: unknown }> {
   await requireSwitch(input.pool);
   botCan(input.bot, 'party.concierge');
   const since = await sinceOf(input.pool);
   const { method, parts, bot, body, pool } = input;
+  await holdUnconfirmedSends(pool);
 
   if (method === 'GET' && parts.length === 4 && parts[3] === 'ready') {
     const rows = (await pool.query(
@@ -175,7 +207,7 @@ export async function handlePartyConcierge(input: {
          left join crm_party_concierge j on j.booking_id = b.id
         where ${PAID}
           and b.location_id = any($2::text[])
-          and (j.booking_id is null or j.email_state <> 'sent')
+          and (j.booking_id is null or j.email_state not in ('sent', 'sending', 'needs_review'))
           and (j.status is null or j.status in ('queued', 'failed', 'claimed', 'linked'))
         order by b.created_at, b.id
         limit 50`,
@@ -187,41 +219,42 @@ export async function handlePartyConcierge(input: {
 
   const id = assertUuid(parts[3] || '');
   const party = await loadPaid(pool, id, bot);
-  const sinceMs = Date.parse(since);
-  if (!qualify(party, since) && method !== 'GET') {
-    throw new CrmError(409, 'not_ready', 'Only a newly paid host booking can be processed.');
+  if (!qualify(party, since)) {
+    throw new CrmError(404, 'not_found', 'Not found.');
   }
   if (method === 'GET' && parts.length === 4) {
-    if (!qualify(party, since) && new Date(String(party.created_at)).getTime() < sinceMs) {
-      throw new CrmError(404, 'not_found', 'Not found.');
-    }
     const job = await jobOf(pool, id);
-    return { status: 200, body: { party: view(party, job), hostLink: hostLink(String(party.host_code)) } };
+    await auditBot(pool, bot, 'bot_party_read', String(party.location_id), 'party', id);
+    return { status: 200, body: { party: view(party, job) } };
   }
 
   if (method === 'POST' && parts[4] === 'claim') {
-    if (!qualify(party, since)) throw new CrmError(409, 'not_ready', 'Only a newly paid host booking can be processed.');
     await ensureJob(pool, id);
+    const current = await jobOf(pool, id);
+    if (current?.email_state === 'sending' || current?.email_state === 'needs_review' || current?.email_state === 'sent') {
+      throw new CrmError(409, 'needs_review', 'This party needs a person to check the host email before another send.');
+    }
+    const token = randomBytes(24).toString('hex');
     const claimed = await pool.query(
       `update crm_party_concierge
-          set status = 'claimed', claimed_by = $2, claimed_until = now() + ($3 || ' milliseconds')::interval, updated_at = now()
+          set status = 'claimed', claimed_by = $2, claim_token = $4,
+              claimed_until = now() + ($3 || ' milliseconds')::interval, updated_at = now()
         where booking_id = $1
-          and email_state <> 'sent'
-          and (claimed_until is null or claimed_until < now() or claimed_by = $2)
+          and email_state not in ('sent', 'sending', 'needs_review')
+          and (claimed_until is null or claimed_until < now())
         returning *`,
-      [id, bot.email, String(CLAIM_MS)],
+      [id, bot.email, String(CLAIM_MS), token],
     );
     if (!claimed.rowCount) throw new CrmError(409, 'claimed', 'Another run already claimed this party.');
     await auditBot(pool, bot, 'bot_party_claim', String(party.location_id), 'party', id);
-    return { status: 200, body: { party: view(party, claimed.rows[0]) } };
+    return { status: 200, body: { party: view(party, claimed.rows[0]), claimToken: token } };
   }
 
   const job = await ensureJob(pool, id);
-  if (job.claimed_by && job.claimed_by !== bot.email && job.claimed_until && new Date(job.claimed_until).getTime() > Date.now()) {
-    throw new CrmError(409, 'claimed', 'Another run already claimed this party.');
-  }
+  const token = claimTokenOf(body, input.search);
 
   if (method === 'POST' && parts[4] === 'short-link') {
+    assertClaim(job, token);
     const shortUrl = String(body.shortUrl || '').trim();
     const destination = String(body.destination || guestLink(String(party.guest_code))).trim();
     if (destination !== guestLink(String(party.guest_code))) {
@@ -233,8 +266,9 @@ export async function handlePartyConcierge(input: {
     }
     const alias = String(body.alias || '').trim() || null;
     await pool.query(
-      `update crm_party_concierge set short_url = $2, short_alias = $3, status = 'linked', updated_at = now() where booking_id = $1`,
-      [id, shortUrl, alias],
+      `update crm_party_concierge set short_url = $2, short_alias = $3, status = 'linked', updated_at = now()
+        where booking_id = $1 and claim_token = $4`,
+      [id, shortUrl, alias, token],
     );
     await pool.query(
       `update party_bookings set short_url = $2, short_alias = coalesce($3, short_alias), short_status = 'verified', short_target = $4, public_url = $4 where id = $1`,
@@ -245,6 +279,7 @@ export async function handlePartyConcierge(input: {
   }
 
   if (method === 'POST' && parts[4] === 'rename') {
+    assertClaim(job, token);
     const title = String(body.title || '').trim();
     if (!title || title.length > 80) throw new CrmError(400, 'bad_name', 'Write a party title under 80 characters.');
     await pool.query(`update party_bookings set party_title = $2, updated_at = now() where id = $1`, [id, title]);
@@ -254,49 +289,48 @@ export async function handlePartyConcierge(input: {
   }
 
   if (method === 'GET' && parts[4] === 'confirmation') {
+    assertClaim(job, token);
     const current = await jobOf(pool, id);
     const short = String(current?.short_url || '');
     if (!short) throw new CrmError(409, 'need_link', 'Save the short link before the confirmation.');
-    const brand = String(party.brand || 'goninja');
-    const place = String(party.location_id).startsWith('goninja') ? partyPlace(String(party.location_id)) : { address: '', placeName: 'LVLUP', school: 'LVLUP' };
-    const fields = {
-      partyName: partyTitle(party),
-      when: `${party.party_date} ${party.party_time}`,
-      shortLink: short,
-      school: place.placeName,
-      tipLine: TIP_LINE,
-      headcountFaq: HEADCOUNT_FAQ,
-      seating: SEATING_LINE,
-      parking: String(party.location_id).startsWith('goninja') ? parkingLine(String(party.location_id)) : '',
-      tipLink: '',
-      hostLink: hostLink(String(party.host_code)),
-      address: place.address,
-      socks: SOCKS_LINE,
-      dropoff: DROPOFF_LINE,
-      guestDropoff: '',
-      included: INCLUDED_LINE,
-      perks: PERKS_LINE,
-      invitationLink: INVITATION_LINK,
-      cancelPolicy: CANCEL_POLICY_LINE,
-    };
-    const template = defaultTemplate('confirmation', String(party.location_id).startsWith('goninja') ? String(party.location_id) : 'goninjaW');
-    const text = brand === 'goninja' ? renderTemplate(template.body, fields) : `${partyTitle(party)}\n\nShare the RSVP page:\n${short}\n`;
-    if (!text.includes('\n' + short + '\n') && !text.endsWith('\n' + short) && !text.includes('Share the RSVP page:\n' + short)) {
-      throw new CrmError(500, 'bad_template', 'The short link must sit on its own line.');
-    }
+    const brand = partyBrand(String(party.location_id));
     return {
       status: 200,
       body: {
         to: String(party.host_email),
-        subject: brand === 'goninja' ? renderTemplate(template.subject, fields) : 'Your party',
-        text,
+        templateName: templateName(String(party.location_id)),
         shortLink: short,
+        text: short,
         autoEmail: brand === 'goninja',
         needsReview: brand !== 'goninja',
         fromAccount: brand === 'goninja' ? 'goninja' : 'lvlup',
         sent: current?.email_state === 'sent',
+        emailState: current?.email_state || 'unsent',
       },
     };
+  }
+
+  if (method === 'POST' && parts[4] === 'sending') {
+    assertClaim(job, token);
+    if (partyBrand(String(party.location_id)) !== 'goninja' && body.reviewedByMike !== true) {
+      await pool.query(`update crm_party_concierge set email_state = 'needs_review', updated_at = now() where booking_id = $1`, [id]);
+      throw new CrmError(409, 'needs_review', 'LVLUP party emails wait for Mike to review them.');
+    }
+    if (!job.short_url) throw new CrmError(409, 'need_link', 'Save the short link before sending.');
+    if (job.email_state === 'sent') return { status: 200, body: { reserved: false, sent: true } };
+    if (job.email_state === 'sending' && String(job.claim_token) === token) {
+      return { status: 200, body: { reserved: true, duplicate: true } };
+    }
+    const reserved = await pool.query(
+      `update crm_party_concierge
+          set email_state = 'sending', updated_at = now()
+        where booking_id = $1 and claim_token = $2 and email_state in ('unsent', 'failed')
+        returning *`,
+      [id, token],
+    );
+    if (!reserved.rowCount) throw new CrmError(409, 'needs_review', 'This host email is already in progress or needs review.');
+    await auditBot(pool, bot, 'bot_party_sending', String(party.location_id), 'party', id);
+    return { status: 200, body: { reserved: true, duplicate: false } };
   }
 
   if (method === 'POST' && parts[4] === 'emailed') {
@@ -304,16 +338,15 @@ export async function handlePartyConcierge(input: {
     if (current?.email_state === 'sent') {
       return { status: 200, body: { recorded: true, duplicate: true, sent: true } };
     }
-    if (String(party.brand || 'goninja') !== 'goninja' && body.reviewedByMike !== true) {
-      await pool.query(`update crm_party_concierge set email_state = 'needs_review', updated_at = now() where booking_id = $1`, [id]);
-      throw new CrmError(409, 'needs_review', 'LVLUP party emails wait for Mike to review them.');
+    assertClaim(current, token);
+    if (current?.email_state !== 'sending') {
+      throw new CrmError(409, 'not_sending', 'Reserve the send before recording that the host was emailed.');
     }
-    if (!current?.short_url) throw new CrmError(409, 'need_link', 'Save the short link before recording the email.');
     await pool.query(
       `update crm_party_concierge
           set email_state = 'sent', status = 'done', emailed_at = now(), email_error = null, updated_at = now()
-        where booking_id = $1 and email_state <> 'sent'`,
-      [id],
+        where booking_id = $1 and claim_token = $2 and email_state = 'sending'`,
+      [id, token],
     );
     await auditBot(pool, bot, 'bot_party_emailed', String(party.location_id), 'party', id);
     return { status: 200, body: { recorded: true, duplicate: false, sent: true } };
@@ -322,18 +355,27 @@ export async function handlePartyConcierge(input: {
   if (method === 'POST' && parts[4] === 'fail') {
     const current = await jobOf(pool, id);
     if (current?.email_state === 'sent') throw new CrmError(409, 'already_sent', 'This host was already emailed.');
+    assertClaim(current, token);
     const reason = String(body.reason || 'failed').slice(0, 200);
+    if (current?.email_state === 'sending' || current?.email_state === 'needs_review') {
+      await pool.query(
+        `update crm_party_concierge
+            set status = 'failed', email_state = 'needs_review', email_error = $2, updated_at = now()
+          where booking_id = $1 and claim_token = $3`,
+        [id, reason, token],
+      );
+      await auditBot(pool, bot, 'bot_party_fail', String(party.location_id), 'party', id, { reason, retry: false });
+      return { status: 200, body: { recorded: true, retry: false, needsReview: true } };
+    }
     await pool.query(
       `update crm_party_concierge
-          set status = 'failed', email_state = case when email_state = 'sent' then email_state else 'failed' end,
-              email_error = $2, claimed_until = now(), updated_at = now()
-        where booking_id = $1`,
-      [id, reason],
+          set status = 'failed', email_state = 'failed', email_error = $2, claimed_until = now(), claim_token = null, updated_at = now()
+        where booking_id = $1 and claim_token = $3 and email_state in ('unsent', 'failed')`,
+      [id, reason, token],
     );
-    await auditBot(pool, bot, 'bot_party_fail', String(party.location_id), 'party', id, { reason });
+    await auditBot(pool, bot, 'bot_party_fail', String(party.location_id), 'party', id, { reason, retry: true });
     return { status: 200, body: { recorded: true, retry: true } };
   }
 
-  void choosePartyAlias;
   throw new CrmError(404, 'not_found', 'Not found.');
 }

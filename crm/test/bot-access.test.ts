@@ -60,6 +60,11 @@ test('only an owner can create a credential, and the hash is stored', async () =
   await pool.query(`update crm_feature_flags set enabled = true where key = 'bot_access'`);
   const denied = await api('POST', '/v1/owner/bots', { name: 'Desk bot', schools: ['waunakee'], scopes: ['first_class.read'] }, desk());
   assert.equal(denied.status, 403);
+  const schoolAdmin = signToken({
+    role: 'admin', platformRole: 'school_lead', email: 'lead@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false,
+  } as never, SECRET);
+  const adminDenied = await api('POST', '/v1/owner/bots', { name: 'Lead bot', schools: ['waunakee'], scopes: ['first_class.read'] }, schoolAdmin);
+  assert.equal(adminDenied.status, 403);
   const made = await api('POST', '/v1/owner/bots', {
     name: 'Desk bot', schools: ['waunakee'], scopes: ['first_class.read', 'first_class.attendance'],
   }, owner());

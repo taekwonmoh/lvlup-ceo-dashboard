@@ -81,12 +81,20 @@ test('only a newly paid host booking is listed, and a short link cannot use the 
   assert.equal(ready.json.parties[0].guestLink.includes('host'), false);
   assert.equal(ready.json.parties[0].autoEmail, true);
 
+  const unpaid = await api('GET', '/v1/bot/parties/' + uuid(2), undefined, botToken);
+  assert.equal(unpaid.status, 404);
+  const imported = await api('GET', '/v1/bot/parties/' + uuid(3), undefined, botToken);
+  assert.equal(imported.status, 404);
+
   const claim = await api('POST', '/v1/bot/parties/' + uuid(1) + '/claim', {}, botToken);
   assert.equal(claim.status, 200, JSON.stringify(claim.json));
+  assert.equal(typeof claim.json.claimToken, 'string');
   const again = await api('POST', '/v1/bot/parties/' + uuid(1) + '/claim', {}, botToken);
-  assert.equal(again.status, 200);
+  assert.equal(again.status, 409);
+  const token = claim.json.claimToken;
 
   const bad = await api('POST', '/v1/bot/parties/' + uuid(1) + '/short-link', {
+    claimToken: token,
     shortUrl: 'https://goninja.live/sample0314',
     destination: 'https://goninja.net/party-host#host0001',
   }, botToken);
@@ -94,21 +102,53 @@ test('only a newly paid host booking is listed, and a short link cannot use the 
 
   const guest = ready.json.parties[0].guestLink;
   const saved = await api('POST', '/v1/bot/parties/' + uuid(1) + '/short-link', {
-    shortUrl: 'https://goninja.live/sample0314', destination: guest, alias: 'sample0314',
+    claimToken: token, shortUrl: 'https://goninja.live/sample0314', destination: guest, alias: 'sample0314',
   }, botToken);
   assert.equal(saved.status, 200, JSON.stringify(saved.json));
-  const renamed = await api('POST', '/v1/bot/parties/' + uuid(1) + '/rename', { title: "Riley Sample's Birthday Party" }, botToken);
+  const renamed = await api('POST', '/v1/bot/parties/' + uuid(1) + '/rename', { claimToken: token, title: "Riley Sample's Birthday Party" }, botToken);
   assert.equal(renamed.json.party.shortUrl, 'https://goninja.live/sample0314');
+  assert.equal(renamed.json.party.title, "Riley Sample's Birthday Party");
+  const one = await api('GET', '/v1/bot/parties/' + uuid(1), undefined, botToken);
+  assert.equal(one.json.hostLink, undefined);
+  assert.equal(JSON.stringify(one.json).includes('host0001'), false);
 
-  const mail = await api('GET', '/v1/bot/parties/' + uuid(1) + '/confirmation', undefined, botToken);
+  const mail = await api('GET', '/v1/bot/parties/' + uuid(1) + '/confirmation?claimToken=' + token, undefined, botToken);
   assert.equal(mail.status, 200, JSON.stringify(mail.json));
-  assert.match(mail.json.text, /Share the RSVP page:\nhttps:\/\/goninja\.live\/sample0314/);
+  assert.equal(mail.json.templateName, 'Waunakee GoNinja Party Confirmation');
+  assert.equal(mail.json.shortLink, 'https://goninja.live/sample0314');
+  assert.equal(String(mail.json.text).includes('party-host'), false);
   assert.equal(mail.json.needsReview, false);
 
-  const sent = await api('POST', '/v1/bot/parties/' + uuid(1) + '/emailed', {}, botToken);
+  const reserved = await api('POST', '/v1/bot/parties/' + uuid(1) + '/sending', { claimToken: token }, botToken);
+  assert.equal(reserved.status, 200, JSON.stringify(reserved.json));
+  const sent = await api('POST', '/v1/bot/parties/' + uuid(1) + '/emailed', { claimToken: token }, botToken);
   assert.equal(sent.json.sent, true);
-  const twice = await api('POST', '/v1/bot/parties/' + uuid(1) + '/emailed', {}, botToken);
+  const twice = await api('POST', '/v1/bot/parties/' + uuid(1) + '/emailed', { claimToken: token }, botToken);
   assert.equal(twice.json.duplicate, true);
+});
+
+test('a send that started is held for review instead of being offered again', async () => {
+  await addParty(uuid(5), { guest: 'guest0005', hostCode: 'host0005' });
+  const claim = await api('POST', '/v1/bot/parties/' + uuid(5) + '/claim', {}, botToken);
+  const token = claim.json.claimToken;
+  const guest = (await api('GET', '/v1/bot/parties/' + uuid(5), undefined, botToken)).json.party.guestLink;
+  await api('POST', '/v1/bot/parties/' + uuid(5) + '/short-link', {
+    claimToken: token, shortUrl: 'https://goninja.live/sample0315', destination: guest, alias: 'sample0315',
+  }, botToken);
+  const reserved = await api('POST', '/v1/bot/parties/' + uuid(5) + '/sending', { claimToken: token }, botToken);
+  assert.equal(reserved.status, 200, JSON.stringify(reserved.json));
+  const failed = await api('POST', '/v1/bot/parties/' + uuid(5) + '/fail', { claimToken: token, reason: 'gmail timeout' }, botToken);
+  assert.equal(failed.json.retry, false);
+  assert.equal(failed.json.needsReview, true);
+  const ready = await api('GET', '/v1/bot/parties/ready', undefined, botToken);
+  assert.equal(ready.json.parties.some((row: { id: string }) => row.id === uuid(5)), false);
+  const reclaim = await api('POST', '/v1/bot/parties/' + uuid(5) + '/claim', {}, botToken);
+  assert.equal(reclaim.status, 409);
+});
+
+test('turning the switch on records the start time before Kiki calls', async () => {
+  const since = (await pool.query(`select since from crm_party_concierge_settings where id = true`)).rows[0].since;
+  assert.ok(since);
 });
 
 test('party concierge stays off until its switch is on', async () => {

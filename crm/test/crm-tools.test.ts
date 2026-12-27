@@ -69,13 +69,16 @@ test('participant lists include guests, drop canceled bookings, and split attend
     `insert into attendance (session_id, member_id, location_id, attended_on, status, source) values ($1, $2, 'waunakee', '2027-03-20', 'present', 'staff')`,
     [SESSION, MEMBER],
   );
-  const booked = await api('GET', '/v1/schedule/sessions/' + SESSION + '/participants?group=booked', undefined, staff());
-  assert.equal(booked.status, 200, JSON.stringify(booked.json));
-  assert.equal(booked.json.participants.some((row: { kind: string }) => row.kind === 'guest'), true);
-  assert.equal(booked.json.participants.some((row: { kind: string }) => row.kind === 'member'), true);
+  await pool.query(`insert into bookings (session_id, kind, member_id, status) values ($1, 'member', $2, 'waitlist')`, [SESSION, MEMBER]).catch(() => undefined);
+  const confirmed = await api('GET', '/v1/schedule/sessions/' + SESSION + '/participants', undefined, staff());
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.json));
+  assert.equal(confirmed.json.group, 'confirmed');
+  assert.equal(confirmed.json.participants.some((row: { kind: string }) => row.kind === 'guest'), true);
+  assert.equal(confirmed.json.participants.some((row: { kind: string }) => row.kind === 'member'), true);
+  assert.equal(confirmed.json.participants.every((row: { status: string }) => row.status === 'booked'), true);
   const attended = await api('GET', '/v1/schedule/sessions/' + SESSION + '/participants?group=attended', undefined, staff());
   assert.equal(attended.json.participants.length, 1);
-  const preview = await api('POST', '/v1/schedule/sessions/' + SESSION + '/participants/email?group=booked', {
+  const preview = await api('POST', '/v1/schedule/sessions/' + SESSION + '/participants/email?group=confirmed', {
     subject: 'Class note', body: 'See you Saturday.', sendId: uuid(8), confirm: false,
   }, staff());
   assert.equal(preview.status, 200, JSON.stringify(preview.json));
@@ -99,6 +102,19 @@ test('session copy preview does not write, and a second copy is skipped', async 
   assert.equal(again.json.copied, 0);
   const cross = await api('POST', '/v1/schedule/sessions/copy/preview', { sessionIds: [SESSION], toLocationIds: ['goninjaW'] }, staff());
   assert.equal(cross.status, 400);
+});
+
+test('a copied session keeps the Chicago clock time across daylight saving', async () => {
+  await pool.query(`update crm_feature_flags set enabled = true where key = 'session_copy'`);
+  const preview = await api('POST', '/v1/schedule/sessions/copy/preview', {
+    sessionIds: [SESSION], toLocationIds: ['eastmad'], dates: { [SESSION]: '2027-03-14' },
+  }, staff());
+  assert.equal(preview.status, 200, JSON.stringify(preview.json));
+  const row = preview.json.copies[0];
+  const clock = new Date(row.startsAt).toLocaleTimeString('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hour12: false });
+  const day = new Date(row.startsAt).toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  assert.equal(day, '2027-03-14');
+  assert.equal(clock, '17:00');
 });
 
 test('newsletter preview sanitizes HTML and does not send', async () => {

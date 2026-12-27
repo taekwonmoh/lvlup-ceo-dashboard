@@ -83,7 +83,7 @@ async function sessionParticipants(db: Sql, sessionId: string): Promise<{ locati
       kind: row.member_id ? 'member' as const : 'guest' as const,
       name: String(row.name),
       email: isValidEmail(row.email) ? String(row.email).trim() : null,
-      booked: row.status === 'booked' || row.status === 'waitlist' || row.status === 'no_show',
+      booked: row.status === 'booked',
       attended: row.attended === true,
       status: String(row.status),
     })),
@@ -125,8 +125,11 @@ async function eventParticipants(db: Sql, eventId: string): Promise<{ locationId
 
 function filterGroup(people: Participant[], group: string): Participant[] {
   if (group === 'attended') return people.filter(person => person.attended);
-  if (group === 'booked' || group === '') return people.filter(person => person.booked);
-  throw new CrmError(400, 'bad_group', 'Use booked or attended.');
+  if (group === 'waitlist') return people.filter(person => person.status === 'waitlist');
+  if (group === 'no_show') return people.filter(person => person.status === 'no_show');
+  if (group === 'booked') return people.filter(person => person.booked || person.status === 'waitlist' || person.status === 'no_show');
+  if (group === 'confirmed' || group === '') return people.filter(person => person.booked);
+  throw new CrmError(400, 'bad_group', 'Use confirmed, booked, waitlist, no_show, or attended.');
 }
 
 function dedupe(people: Participant[]): { ready: Participant[]; held: { id: string; name: string; reason: string }[] } {
@@ -160,7 +163,7 @@ export async function handleParticipants(input: {
   const loaded = event ? await eventParticipants(input.pool, id) : await sessionParticipants(input.pool, id);
   if (!loaded.locationId) throw new CrmError(404, 'not_found', 'Not found.');
   const staff = staffAt(input.actor, loaded.locationId);
-  const group = String(input.search.get('group') || input.body.group || 'booked');
+  const group = String(input.search.get('group') || input.body.group || 'confirmed');
   const chosen = filterGroup(loaded.people, group);
   if (input.method === 'GET') {
     return {

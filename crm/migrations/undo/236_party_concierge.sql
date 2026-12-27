@@ -7,8 +7,9 @@ begin
   end if;
 end $$;
 
+drop trigger if exists crm_party_concierge_since on crm_feature_flags;
+drop function if exists crm_party_concierge_mark_since();
 drop table if exists crm_party_concierge;
 drop table if exists crm_party_concierge_settings;
 alter table party_bookings drop column if exists party_title;
-
-delete from crm_feature_flags where key = 'party_concierge';
+-- The party_concierge flag row belongs to 242. Undo of 236 leaves it.

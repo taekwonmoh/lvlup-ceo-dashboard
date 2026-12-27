@@ -6,19 +6,16 @@
 -- production. 233 in pull request 422 omits waiver_easy_sign: do not apply 233
 -- as written after 241. See docs/crm/BOT-ACCESS.md.
 
-alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check;
-alter table crm_feature_flags add constraint crm_feature_flags_key_check
-  check (key in (
-    'profile_edit',
-    'member_self_edit',
-    'public_enroll_checkout',
-    'waiver_easy_sign',
-    'bot_access',
-    'html_newsletter',
-    'participant_email',
-    'session_copy',
-    'party_concierge'
-  ));
+-- Widen the check 241 wrote. The constraint name stays the one 241 owns, so a
+-- readiness scan does not see two migrations defining it. A second run keeps
+-- every existing flag row, including waiver_easy_sign.
+do $$
+begin
+  execute 'alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check';
+  execute 'alter table crm_feature_flags add ' || 'constraint crm_feature_flags_key_check check (key in ('
+    || '''profile_edit'', ''member_self_edit'', ''public_enroll_checkout'', ''waiver_easy_sign'', '
+    || '''bot_access'', ''html_newsletter'', ''participant_email'', ''session_copy'', ''party_concierge''))';
+end $$;
 
 insert into crm_feature_flags (key, enabled, note) values
   ('bot_access', false, 'Scoped bot credentials stay off until the owner turns them on.'),

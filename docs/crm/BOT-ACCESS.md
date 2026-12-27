@@ -22,7 +22,7 @@ Staff Google sign-in is unchanged. A bot token is not a staff login. A bot token
 
 ## Create a bot credential
 
-Only an owner can create, list, or revoke a credential. The plaintext is shown once. The database stores a SHA-256 hash.
+Only the platform owner can create, list, or revoke a credential. A school admin cannot. The plaintext is shown once. The database stores a SHA-256 hash.
 
 1. Apply migrations 234, 235, 236, and 242. Leave every new switch off.
 2. After review, set `crm_feature_flags.bot_access` to true.
