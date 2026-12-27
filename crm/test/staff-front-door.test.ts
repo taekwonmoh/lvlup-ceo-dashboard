@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { bootDesk, REFUSED } from './live-desk-harness.ts';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const repo = join(root, '../..');
@@ -82,4 +83,24 @@ test('the CRM classic link and the clock link do not loop', () => {
   assert.equal(manifest.scope, './');
   const classicManifest = JSON.parse(readFileSync(join(repo, 'classic-manifest.json'), 'utf8'));
   assert.equal(classicManifest.start_url, './classic.html');
+});
+
+test('nobody signed in: the page the root opens still leads to the clock and the classic dashboard', async () => {
+  // Before this release the bare address showed the dashboard sign-in with a link to the clock kiosk.
+  // A kiosk or a home screen icon that opens the bare address must not end on a page with no way on.
+  const desk = bootDesk('', () => REFUSED, 0, '', {}, true);
+  await desk.settle();
+  const html = desk.html();
+  assert.match(html, /Sign in with Google/);
+  assert.match(html, /<a href="\/classic\.html#clock">Clock in or out<\/a>/);
+  assert.match(html, /<a href="\/classic\.html">Classic dashboard<\/a>/);
+  // Both addresses are ones the front door leaves alone, so the links cannot loop back here.
+  assert.equal(dest('/classic.html', '', '#clock'), null);
+  assert.equal(dest('/classic.html'), null);
+  // The clock link has no end date: the PIN clock has no other home.
+  const staff = readFileSync(join(repo, 'crm/ui/staff.js'), 'utf8');
+  const ways = staff.slice(staff.indexOf('function signedOutWays()'), staff.indexOf('/** The live settings desk'));
+  assert.match(ways, /'<p class="signin-ways"><a href="\/classic\.html#clock">Clock in or out<\/a>' \+/, 'the clock link is not behind the date');
+  const css = readFileSync(join(repo, 'crm/index.html'), 'utf8');
+  assert.match(css, /\.signin-ways a \{[^}]*min-height: 44px/, 'big enough for a finger on a kiosk');
 });

@@ -649,6 +649,17 @@
     return '<a class="classic-dash" href="/classic.html#home">Classic dashboard</a>';
   }
 
+  /**
+   * Under the sign-in card. staff.lvlupma.com used to show the dashboard's own sign-in with a
+   * link to the clock, and a kiosk or a home screen icon may still open the bare address. So a
+   * person who is not signed in to the CRM can always reach the PIN clock from here. The clock
+   * link has no end date. The dashboard link ends when the one in the header does.
+   */
+  function signedOutWays() {
+    return '<p class="signin-ways"><a href="/classic.html#clock">Clock in or out</a>' +
+      (classicDashLink() ? '<a href="/classic.html">Classic dashboard</a>' : '') + '</p>';
+  }
+
   /** The live settings desk, or null in the preview studio. */
   function settingsDesk() { return uiLib.dataMode() === 'live' ? window.CrmSettingsDesk || null : null; }
   /** What each school sells. It runs on real prices, so the preview studio does not have it. */
@@ -849,6 +860,7 @@
         uiLib.header('staff') +
         '<main class="live-signin">' +
         (window.CrmGoogleSignIn ? window.CrmGoogleSignIn.cardHtml(esc) : uiLib.signCard('staff')) +
+        signedOutWays() +
         '</main>' +
         uiLib.toast(ui.toast);
       return;
