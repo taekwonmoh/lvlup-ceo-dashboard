@@ -380,13 +380,6 @@ export function claimsFromAccess(input: {
   };
 }
 
-/** Classic dashboard link stays through January 2027 (Chicago). */
-export const CLASSIC_DASHBOARD_UNTIL_MS = Date.parse('2027-02-01T06:00:00.000Z');
-
-export function classicDashboardOpen(nowMs: number): boolean {
-  return nowMs < CLASSIC_DASHBOARD_UNTIL_MS;
-}
-
 export function staffAccessLookupEnabled(env: { STAFF_ACCESS_LOOKUP_ENABLED?: string } | undefined): boolean {
   return env?.STAFF_ACCESS_LOOKUP_ENABLED === '1';
 }

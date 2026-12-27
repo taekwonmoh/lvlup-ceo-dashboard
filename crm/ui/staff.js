@@ -644,8 +644,9 @@
     return scope === 'all' || scope === locationId;
   }
 
+  // No end date. Tasks, the staff schedule, time off and inventory still live in the classic
+  // dashboard, so the link stays until those pages have moved into the CRM.
   function classicDashLink() {
-    if (Date.now() >= Date.parse('2027-02-01T06:00:00.000Z')) return '';
     return '<a class="classic-dash" href="/classic.html#home">Classic dashboard</a>';
   }
 
@@ -653,7 +654,7 @@
    * Under the sign-in card. staff.lvlupma.com used to show the dashboard's own sign-in with a
    * link to the clock, and a kiosk or a home screen icon may still open the bare address. So a
    * person who is not signed in to the CRM can always reach the PIN clock from here. The clock
-   * link has no end date. The dashboard link ends when the one in the header does.
+   * link and the dashboard link have no end date.
    */
   function signedOutWays() {
     return '<p class="signin-ways"><a href="/classic.html#clock">Clock in or out</a>' +
