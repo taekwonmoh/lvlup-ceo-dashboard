@@ -59,6 +59,19 @@ async function booked(over: Record<string, unknown> = {}, student: Record<string
   return { id: String(row.id), leadId: String(row.lead_id), classId };
 }
 
+/**
+ * Staff mark these classes at noon. `booked()` starts the class ten minutes before the real clock,
+ * which is after noon whenever the tests run in the afternoon, and the desk then refuses the mark
+ * ("That class has not started yet."). Start the class before the marking time as well.
+ */
+async function startedBefore(classId: string, at: Date) {
+  await kit.pool.query(
+    `update class_sessions set starts_at = least(starts_at, $2::timestamptz - interval '10 minutes'),
+                               ends_at = least(ends_at, $2::timestamptz + interval '35 minutes') where id = $1`,
+    [classId, at],
+  );
+}
+
 async function on() {
   await kit.pool.query(`update crm_feature_flags set enabled = true where key = 'first_class_followups'`);
 }
@@ -127,8 +140,9 @@ test('Here applies the tag, starts the attended journey, and sends the approved 
 test('approved thank-you wording sends once, and a second Here does not send again', async () => {
   await on();
   approveAll();
-  const { id } = await booked();
+  const { id, classId } = await booked();
   const at = await noon(0);
+  await startedBefore(classId, at);
   const staff = { role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['verona'], familyIds: [], memberId: null } as never;
   await markFirstClass(kit.pool as never, staff, id, 'here', {}, at, ENV, 'staff', deps());
   await runFirstClassFollowups(kit.pool as never, ENV, at, deps());
@@ -141,8 +155,9 @@ test('approved thank-you wording sends once, and a second Here does not send aga
 
 test('Did not come starts rebook follow-up, and approved missed text can send', async () => {
   await on();
-  const { id } = await booked();
+  const { id, classId } = await booked();
   const at = await noon(0);
+  await startedBefore(classId, at);
   const staff = { role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['verona'], familyIds: [], memberId: null } as never;
   await markFirstClass(kit.pool as never, staff, id, 'absent', {}, at, ENV, 'staff', deps());
   const journey = await kit.one(`select outcome, status from first_class_followup_journeys where booking_id = $1`, [id]);
@@ -247,8 +262,9 @@ test('Mike family rule: one membership on the email stops follow-ups for every r
 test('undo cancels pending follow-ups, and a correction does not duplicate messages', async () => {
   await on();
   approveAll();
-  const { id } = await booked();
+  const { id, classId } = await booked();
   const at = await noon(0);
+  await startedBefore(classId, at);
   const staff = { role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['verona'], familyIds: [], memberId: null } as never;
   await markFirstClass(kit.pool as never, staff, id, 'here', {}, at, ENV, 'staff', deps());
   await runFirstClassFollowups(kit.pool as never, ENV, at, deps());
