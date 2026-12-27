@@ -108,7 +108,7 @@ test('family app, free: one email that names both students, to the parent and th
   assert.equal(last().text, [
     'Hi Jordan,', '', 'Riley and Morgan are signed up for Kick Camp.', '', `When: ${DAY}, 8:00 AM to 12:00 PM`, `Where: LVLUP Waunakee, ${STREET}`, '',
     'Need to change something? Just reply to this email.', '', 'See you there!', '', '- Team LVLUP'].join('\n'));
-  assert.doesNotMatch(JSON.stringify(last()), /tel:|sms:|Paid|Receipt number|\(608\)/);
+  assert.doesNotMatch(JSON.stringify(last()), /(tel|sms):|Paid|Receipt number|\(608\)/);
 
   const again = await family(event, { memberIds: [MEMBER, SIBLING] });
   assert.deepEqual(again.body.registration.confirmation, { status: 'sent', to: [] });
