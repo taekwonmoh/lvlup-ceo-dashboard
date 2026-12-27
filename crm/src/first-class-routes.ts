@@ -17,7 +17,8 @@ import {
   bookAtDesk, calledFirstClass, cancelFirstClass, closeRequest, confirmFirstClass, deskAt, firstClassDesk, markFirstClass, moveFirstClass, notRealFirstClass, openForStaff, readSeriesMark, saveTypedContact, setSeriesMark, type Mark,
 } from './first-class-desk.ts';
 import { previewGymdesk, saveGymdesk } from './first-class-gymdesk.ts';
-import { afterFirstClassBooked, clearFollowupHold, listFollowupHolds, placeFollowupHold } from './first-class-followups.ts';
+import { afterFirstClassBooked, clearFollowupHold, followupsAreOn, listFollowupHolds, placeFollowupHold, releaseAutomaticHold } from './first-class-followups.ts';
+import { schoolsFor } from './first-class-desk.ts';
 import { confirmationOn, confirmationSent, sendChange, sendConfirmation, type FirstClassMessageEnv, type Told } from './first-class-messages.ts';
 import { noticeDepsFor } from './member-notices.ts';
 import { readFirstClassSettings, saveFirstClassSettings } from './first-class-settings.ts';
@@ -297,12 +298,26 @@ export async function handleFirstClassStaff(ctx: {
     if (method === 'POST' && head === 'requests' && id && action === 'done' && parts.length === 5) return ok(await closeRequest(pool, actor, id, body, now));
     if (method === 'POST' && head === 'requests' && id && action === 'contact' && parts.length === 5) return ok(await saveTypedContact(pool, actor, id, body));
     if (head === 'holds' && parts.length === 3) {
+      if (!await followupsAreOn(pool)) throw new CrmError(409, 'followups_off', 'First-class follow-ups are off.');
       const school = String(body.locationId || ctx.search.get('locationId') || '');
-      deskAt(actor, school);
-      if (method === 'GET') return ok({ holds: await listFollowupHolds(pool, school) });
-      if (method === 'POST' && body.clear === true) return ok({ cleared: await clearFollowupHold(pool, body.email) });
+      const owner = actor?.platformRole === 'owner' || (actor?.role === 'admin' && !(actor.locationIds || []).length);
+      if (method === 'GET') {
+        if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+        if (school && school !== 'all') deskAt(actor, school);
+        else if (!owner) throw new CrmError(403, 'forbidden', 'Pick a school.');
+        const schools = school && school !== 'all' ? [school] : schoolsFor(actor, school || 'all');
+        return ok({ holds: await listFollowupHolds(pool, schools) });
+      }
+      if (!school || school === 'all') throw new CrmError(400, 'bad_school', 'Pick a school.');
+      const staff = deskAt(actor, school);
+      if (method === 'POST' && body.releaseAutomatic === true) {
+        if (!owner) throw new CrmError(403, 'forbidden', 'Only the owner can release automatic GymDesk suppression.');
+        await releaseAutomaticHold(pool, body.email, school, staff.email || '');
+        return ok({ released: true });
+      }
+      if (method === 'POST' && body.clear === true) return ok({ cleared: await clearFollowupHold(pool, body.email, school, staff.email || '') });
       if (method === 'POST') {
-        await placeFollowupHold(pool, body.email, body.bookingId ? String(body.bookingId) : null);
+        await placeFollowupHold(pool, body.email, body.bookingId ? String(body.bookingId) : null, school, staff.email || '');
         return ok({ held: true });
       }
     }

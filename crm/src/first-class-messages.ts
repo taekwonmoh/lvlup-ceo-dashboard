@@ -462,9 +462,10 @@ export async function dropStaleTexts(db: Sql, log: OutboundLog, now: Date): Prom
   for (const held of await log.due(now.toISOString())) {
     if (!held.id || !isFirstClassSchool(held.locationId)) continue;
     const [, entity, occurrence = ''] = held.idempotencyKey.split(':');
-    if (String(held.preview || '') === 'Free class follow-up.') {
+    if (String(held.preview || '').startsWith('Free class follow-up.')) {
       const { stillWantedFollowup } = await import('./first-class-followups.ts');
-      if (!isUuid(entity) || !await stillWantedFollowup(db, entity, String(held.payload?.to || ''), now)) await log.markDropped(held.id, 'out_of_date');
+      const journeyId = String(held.preview || '').trim().split(/\s+/).at(-1) || '';
+      if (!isUuid(entity) || !isUuid(journeyId) || !await stillWantedFollowup(db, entity, String(held.payload?.to || ''), now, journeyId)) await log.markDropped(held.id, 'out_of_date');
       continue;
     }
     const key = SWITCH[String(held.preview || '')];

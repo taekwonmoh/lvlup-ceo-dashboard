@@ -116,10 +116,23 @@ create index if not exists first_class_followup_tasks_school_idx
 create table if not exists first_class_followup_holds (
   id uuid primary key default gen_random_uuid(),
   booking_id uuid references bookings (id),
+  location_id text references locations (id),
   family_email text not null default '',
   reason text not null default 'gymdesk',
   created_at timestamptz not null default now(),
   cleared_at timestamptz
+);
+
+alter table first_class_followup_holds add column if not exists location_id text references locations (id);
+
+-- An owner can release automatic GymDesk suppression for one family. Old messages are not restarted.
+create table if not exists first_class_followup_releases (
+  id uuid primary key default gen_random_uuid(),
+  family_email text not null,
+  location_id text references locations (id),
+  released_by text not null,
+  released_at timestamptz not null default now(),
+  unique (family_email)
 );
 
 create index if not exists first_class_followup_holds_email_idx
@@ -134,9 +147,10 @@ alter table first_class_followup_journeys enable row level security;
 alter table first_class_followup_steps enable row level security;
 alter table first_class_followup_tasks enable row level security;
 alter table first_class_followup_holds enable row level security;
+alter table first_class_followup_releases enable row level security;
 
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
-    execute 'revoke all on first_class_followup_journeys, first_class_followup_steps, first_class_followup_tasks, first_class_followup_holds from anon, authenticated';
+    execute 'revoke all on first_class_followup_journeys, first_class_followup_steps, first_class_followup_tasks, first_class_followup_holds, first_class_followup_releases from anon, authenticated';
   end if;
 end $$;

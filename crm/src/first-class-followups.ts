@@ -11,6 +11,7 @@
  */
 import { featureOn } from './feature-flags.ts';
 import { isValidEmail } from './email-send.ts';
+import { CrmError } from './errors.ts';
 import { phone10 } from './ads-leads.ts';
 import { toE164 } from './automation-run.ts';
 import {
@@ -89,8 +90,8 @@ export async function familyEmails(db: Sql, email: unknown): Promise<string[]> {
       [key],
     )).rows;
     return [...new Set([key, ...rows.map(row => String(row.email))])];
-  } catch {
-    return [key];
+  } catch (err) {
+    throw err;
   }
 }
 
@@ -125,32 +126,39 @@ export async function heldForGymdesk(db: Sql, bookingId: string, email: unknown)
            where coalesce(btrim(v), '') <> ''
         )
         select 1 where exists (
-          select 1 from bookings b
-           where (b.id = $1::uuid or b.lead_id in (select lead_id from mine)
-                  or b.lead_id in (
-                    select l.id from leads l
-                     where lower(btrim(coalesce(l.email, ''))) in (select email from emails)
-                        or lower(btrim(coalesce(l.secondary_email, ''))) in (select email from emails)
-                  ))
-             and (b.source = 'gymdesk_import' or b.gymdesk_ref is not null)
-        ) or exists (
-          select 1 from leads l
-           where (l.id in (select lead_id from mine)
-                  or lower(btrim(coalesce(l.email, ''))) in (select email from emails)
-                  or lower(btrim(coalesce(l.secondary_email, ''))) in (select email from emails))
-             and l.source = 'gymdesk_lead'
-        ) or exists (
-          select 1 from external_ids e
-           where e.system = 'gymdesk'
-             and (
-               (e.entity_type = 'booking' and e.entity_id = $1::uuid)
-               or (e.entity_type = 'lead' and e.entity_id in (select lead_id from mine))
-             )
-        ) or exists (
           select 1 from first_class_followup_holds h
            where h.cleared_at is null
              and (h.booking_id = $1::uuid or ($2 <> '' and lower(btrim(h.family_email)) = $2)
                   or lower(btrim(h.family_email)) in (select email from emails))
+        ) or (
+          not exists (
+            select 1 from first_class_followup_releases r
+             where lower(btrim(r.family_email)) in (select email from emails)
+          ) and (
+            exists (
+              select 1 from bookings b
+               where (b.id = $1::uuid or b.lead_id in (select lead_id from mine)
+                      or b.lead_id in (
+                        select l.id from leads l
+                         where lower(btrim(coalesce(l.email, ''))) in (select email from emails)
+                            or lower(btrim(coalesce(l.secondary_email, ''))) in (select email from emails)
+                      ))
+                 and (b.source = 'gymdesk_import' or b.gymdesk_ref is not null)
+            ) or exists (
+              select 1 from leads l
+               where (l.id in (select lead_id from mine)
+                      or lower(btrim(coalesce(l.email, ''))) in (select email from emails)
+                      or lower(btrim(coalesce(l.secondary_email, ''))) in (select email from emails))
+                 and l.source = 'gymdesk_lead'
+            ) or exists (
+              select 1 from external_ids e
+               where e.system = 'gymdesk'
+                 and (
+                   (e.entity_type = 'booking' and e.entity_id = $1::uuid)
+                   or (e.entity_type = 'lead' and e.entity_id in (select lead_id from mine))
+                 )
+            )
+          )
         )`,
       [bookingId, key],
     )).rows[0];
@@ -434,7 +442,7 @@ async function sendApproved(
   if (emailWords && wordingApproved(wordingEmail, [person]) && isValidEmail(toEmail) && emailChannelEnabled(env)) {
     await sendMemberNotice(env, {
       template: 'automation', channel: 'email', locationId: school, to: toEmail, entityId: String(booking.id),
-      occurrence: `${occurrence} ${toEmail}`, fields: {}, previewNote: 'Free class follow-up.',
+      occurrence: `${occurrence} ${toEmail}`, fields: {}, previewNote: `Free class follow-up. ${String(booking.journey_id || '')}`,
       renderedOverride: {
         subject: emailWords.subject,
         text: emailWords.text + firstClassEmailFooter(env, toEmail),
@@ -446,7 +454,7 @@ async function sendApproved(
   if (textWords && wordingApproved(wordingText, [person]) && phone && smsChannelEnabled(env)) {
     await sendMemberNotice(env, {
       template: 'automation', channel: 'sms', locationId: school, to: phone, entityId: String(booking.id),
-      occurrence: `${occurrence} ${phone}`, fields: {}, previewNote: 'Free class follow-up.',
+      occurrence: `${occurrence} ${phone}`, fields: {}, previewNote: `Free class follow-up. ${String(booking.journey_id || '')}`,
       renderedOverride: { subject: '', text: textWords, textBody: textWords },
       requiresAutomation: true, now,
     }, deps);
@@ -486,7 +494,7 @@ async function runStep(db: Sql, env: FollowupEnv, deps: OutboundDeps, step: Row,
       return;
     }
     if (!emailChannelEnabled(env) && !smsChannelEnabled(env)) return;
-    await sendApproved(db, env, deps, booking, person, 'after_class_email', 'after_class_text', mail, text, `thankyou ${new Date(booking.starts_at).toISOString().slice(0, 16)}`, now);
+    await sendApproved(db, env, deps, { ...booking, journey_id: journey.id }, person, 'after_class_email', 'after_class_text', mail, text, `thankyou ${new Date(booking.starts_at).toISOString().slice(0, 16)}`, now);
   } else if (key === 'trial_followup') {
     // Catalog trial copy is not owner-approved first-class wording, so nothing is sent.
     await db.query(`update first_class_followup_steps set status = 'skipped', skip_reason = 'unapproved', done_at = now() where id = $1`, [step.id]);
@@ -499,7 +507,7 @@ async function runStep(db: Sql, env: FollowupEnv, deps: OutboundDeps, step: Row,
       return;
     }
     if (!emailChannelEnabled(env) && !smsChannelEnabled(env)) return;
-    await sendApproved(db, env, deps, booking, person, 'missed_email', 'missed_text', mail, text, `rebook ${new Date(booking.starts_at).toISOString().slice(0, 16)}`, now);
+    await sendApproved(db, env, deps, { ...booking, journey_id: journey.id }, person, 'missed_email', 'missed_text', mail, text, `rebook ${new Date(booking.starts_at).toISOString().slice(0, 16)}`, now);
   } else if (key === 'attended_day1') {
     if (await familyReplied(db, booking, new Date(journey.started_at))) {
       await stopJourney(db, String(journey.id), 'replied');
@@ -571,21 +579,22 @@ export async function skipLegacyFirstClassFollowup(db: Sql, leadEmail: unknown, 
   }
 }
 
-/** A text held overnight is sent only if the follow-up is still true in the morning. */
-export async function stillWantedFollowup(db: Sql, bookingId: string, to: string, now: Date): Promise<boolean> {
+/** A text held overnight is sent only if the journey that queued it is still true in the morning. */
+export async function stillWantedFollowup(db: Sql, bookingId: string, to: string, now: Date, journeyId = ''): Promise<boolean> {
   try {
     if (!await switchedOn(db)) return false;
     const booking = await loadBooking(db, bookingId);
     if (!booking) return false;
+    if (!booking.text_consent_at) return false;
+    if (toE164(booking.phone) !== to) return false;
     if (await heldForGymdesk(db, bookingId, booking.email)) return false;
     if (booking.converted_member_id || booking.pipeline_status === 'converted') return false;
     if (await familyHasMembershipOnAny(db, booking.email)) return false;
     if (await isSuppressed(db, 'sms', to)) return false;
-    const journey = (await db.query(
-      `select * from first_class_followup_journeys where booking_id = $1 and status = 'active' order by started_at desc limit 1`,
-      [bookingId],
-    )).rows[0];
-    if (!journey) return false;
+    const journey = journeyId
+      ? (await db.query(`select * from first_class_followup_journeys where id = $1::uuid and booking_id = $2`, [journeyId, bookingId])).rows[0]
+      : null;
+    if (!journey || journey.status !== 'active') return false;
     if (await familyReplied(db, booking, new Date(journey.started_at))) return false;
     if (journey.outcome === 'no_show' && await rebooked(db, booking)) return false;
     if (journey.outcome === 'attended' && (!booking.attended || booking.status === 'no_show')) return false;
@@ -601,38 +610,99 @@ export async function stillWantedFollowup(db: Sql, bookingId: string, to: string
   }
 }
 
-export async function placeFollowupHold(db: Sql, email: unknown, bookingId: string | null): Promise<void> {
-  const key = normalizeEmail(email);
-  if (!key && !bookingId) return;
+async function holdsReady(db: Sql): Promise<boolean> {
+  try {
+    return await switchedOn(db);
+  } catch {
+    return false;
+  }
+}
+
+async function emailAtSchool(db: Sql, email: string, school: string): Promise<boolean> {
+  const row = (await db.query(
+    `select 1 from leads l
+      where l.location_id = $2
+        and ($1 in (lower(btrim(coalesce(l.email, ''))), lower(btrim(coalesce(l.secondary_email, '')))))
+      limit 1`,
+    [email, school],
+  )).rows[0];
+  return !!row;
+}
+
+async function bookingAtSchool(db: Sql, bookingId: string, school: string): Promise<boolean> {
+  const row = (await db.query(
+    `select 1 from bookings b join class_sessions s on s.id = b.session_id
+      where b.id = $1::uuid and s.location_id = $2`,
+    [bookingId, school],
+  )).rows[0];
+  return !!row;
+}
+
+async function auditHold(db: Sql, actorEmail: string, action: string, holdId: string | null, school: string): Promise<void> {
   await db.query(
-    `insert into first_class_followup_holds (booking_id, family_email, reason)
-     values ($1::uuid, $2, 'gymdesk')`,
-    [bookingId, key],
+    `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+     values ($1, $2, 'followup_hold', $3::uuid, $4, $5::jsonb)`,
+    [actorEmail || null, action, holdId, school, JSON.stringify({ school })],
   );
 }
 
-export async function clearFollowupHold(db: Sql, email: unknown): Promise<number> {
+export async function placeFollowupHold(db: Sql, email: unknown, bookingId: string | null, school: string, actorEmail: string): Promise<void> {
+  if (!await holdsReady(db)) throw new CrmError(409, 'followups_off', 'First-class follow-ups are off.');
   const key = normalizeEmail(email);
-  if (!key) return 0;
+  if (!isValidEmail(key)) throw new CrmError(400, 'bad_email', 'Type a family email.');
+  if (bookingId && !await bookingAtSchool(db, bookingId, school)) throw new CrmError(404, 'not_found', 'Not found.');
+  if (!await emailAtSchool(db, key, school)) throw new CrmError(404, 'not_found', 'Not found.');
+  const id = String((await db.query(
+    `insert into first_class_followup_holds (booking_id, location_id, family_email, reason)
+     values ($1::uuid, $2, $3, 'gymdesk') returning id`,
+    [bookingId, school, key],
+  )).rows[0].id);
+  await auditHold(db, actorEmail, 'first_class_hold', id, school);
+}
+
+export async function clearFollowupHold(db: Sql, email: unknown, school: string, actorEmail: string): Promise<number> {
+  if (!await holdsReady(db)) throw new CrmError(409, 'followups_off', 'First-class follow-ups are off.');
+  const key = normalizeEmail(email);
+  if (!isValidEmail(key)) throw new CrmError(400, 'bad_email', 'Type a family email.');
+  if (!await emailAtSchool(db, key, school)) throw new CrmError(404, 'not_found', 'Not found.');
   const done = await db.query(
     `update first_class_followup_holds set cleared_at = now()
-      where cleared_at is null and lower(btrim(family_email)) = $1`,
-    [key],
+      where cleared_at is null and lower(btrim(family_email)) = $1 and location_id = $2
+      returning id`,
+    [key, school],
   );
+  for (const row of done.rows) await auditHold(db, actorEmail, 'first_class_hold_clear', String(row.id), school);
   return done.rowCount || 0;
 }
 
-export async function listFollowupHolds(db: Sql, locationId: string): Promise<Row[]> {
+export async function listFollowupHolds(db: Sql, schools: string[] | null): Promise<Row[]> {
+  if (!await holdsReady(db)) throw new CrmError(409, 'followups_off', 'First-class follow-ups are off.');
   return (await db.query(
-    `select h.id, h.family_email, h.booking_id, h.created_at
+    `select h.id, h.family_email, h.booking_id, h.location_id, h.created_at
        from first_class_followup_holds h
-       left join bookings b on b.id = h.booking_id
-       left join class_sessions s on s.id = b.session_id
-       left join leads l on l.id = b.lead_id
       where h.cleared_at is null
-        and ($1 = '' or s.location_id = $1 or l.location_id = $1 or h.booking_id is null)
+        and ($1::text[] is null or h.location_id = any($1::text[]))
       order by h.created_at desc
       limit 50`,
-    [locationId],
+    [schools],
   )).rows;
+}
+
+export async function releaseAutomaticHold(db: Sql, email: unknown, school: string, actorEmail: string): Promise<void> {
+  if (!await holdsReady(db)) throw new CrmError(409, 'followups_off', 'First-class follow-ups are off.');
+  const key = normalizeEmail(email);
+  if (!isValidEmail(key)) throw new CrmError(400, 'bad_email', 'Type a family email.');
+  if (!await emailAtSchool(db, key, school)) throw new CrmError(404, 'not_found', 'Not found.');
+  const id = String((await db.query(
+    `insert into first_class_followup_releases (family_email, location_id, released_by)
+     values ($1, $2, $3)
+     on conflict (family_email) do update set released_at = now(), released_by = excluded.released_by, location_id = excluded.location_id
+     returning id`,
+    [key, school, actorEmail],
+  )).rows[0].id);
+  await auditHold(db, actorEmail, 'first_class_hold_release_auto', id, school);
+}
+
+export async function followupsAreOn(db: Sql): Promise<boolean> {
+  return holdsReady(db);
 }

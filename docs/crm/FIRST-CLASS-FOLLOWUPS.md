@@ -47,7 +47,7 @@ An imported first class still records attendance and still gets the program tag.
 
 The existing after-class and missed scan also skips that family, so they are not messaged twice.
 
-Staff of that school can place or release a hold from Today, under GymDesk follow-up hold. The email is stored trimmed and lowercase. A coach cannot place a hold.
+Staff of that school can place or release a hold from Today, under GymDesk follow-up hold, while `first_class_followups` is on. The email is stored trimmed and lowercase. A hold at one school still stops CRM follow-ups for that family at the other schools. School staff see and release only their own school's holds. The owner can see every school. A coach cannot place a hold. The owner can release automatic GymDesk suppression for one family. That does not restart old messages.
 
 A text that waited overnight is checked again in the morning before it goes out: the switch, enrollment, a reply, a rebook, undo, a GymDesk hold, an opt-out, and approved wording.
 

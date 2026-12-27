@@ -401,15 +401,54 @@ test('rebooking a missed GymDesk class in the CRM does not start follow-ups', as
 });
 
 test('desk staff can place and release a family hold; a coach cannot', async () => {
+  await on();
+  await booked();
   const desk = kit.login('front_desk');
+  assert.equal((await kit.api('POST', '/v1/first-classes/holds', { locationId: 'verona', email: 'not-an-email' }, desk)).status, 400);
   const held = await kit.api('POST', '/v1/first-classes/holds', { locationId: 'verona', email: ' Dana@Example.TEST ' }, desk);
   assert.equal(held.status, 200, held.text);
-  assert.equal((await kit.one(`select family_email from first_class_followup_holds where cleared_at is null`)).family_email, 'dana@example.test');
+  assert.equal((await kit.one(`select family_email, location_id from first_class_followup_holds where cleared_at is null`)).family_email, 'dana@example.test');
+  const listed = await kit.api('GET', '/v1/first-classes/holds?locationId=verona', undefined, desk);
+  assert.equal(listed.json.holds.length, 1);
+  const audit = await kit.one(`select detail::text as detail from audit_log where action = 'first_class_hold' order by at desc limit 1`);
+  assert.equal(String(audit.detail).includes('dana@example.test'), false);
   const coach = kit.login('coach');
-  assert.equal((await kit.api('POST', '/v1/first-classes/holds', { locationId: 'verona', email: 'other@example.test' }, coach)).status, 403);
+  assert.equal((await kit.api('POST', '/v1/first-classes/holds', { locationId: 'verona', email: 'dana@example.test' }, coach)).status, 403);
+  const other = kit.login('front_desk', ['eastmad']);
+  assert.equal((await kit.api('GET', '/v1/first-classes/holds?locationId=eastmad', undefined, other)).json.holds.length, 0);
+  assert.equal((await kit.api('POST', '/v1/first-classes/holds', { locationId: 'eastmad', email: 'dana@example.test', clear: true }, other)).status, 404);
+  const missing = await kit.api('POST', '/v1/first-classes/holds', { locationId: 'verona', email: 'nobody@example.test', clear: true }, desk);
+  assert.equal(missing.status, 404);
   const cleared = await kit.api('POST', '/v1/first-classes/holds', { locationId: 'verona', email: 'dana@example.test', clear: true }, desk);
   assert.equal(cleared.status, 200, cleared.text);
+  assert.equal(cleared.json.cleared, 1);
+  const again = await kit.api('POST', '/v1/first-classes/holds', { locationId: 'verona', email: 'dana@example.test', clear: true }, desk);
+  assert.equal(again.json.cleared, 0);
   assert.equal(await kit.count(`first_class_followup_holds where cleared_at is null`), 0);
+});
+
+test('hold routes stay closed while the switch is off', async () => {
+  await booked();
+  const desk = kit.login('front_desk');
+  assert.equal((await kit.api('POST', '/v1/first-classes/holds', { locationId: 'verona', email: 'dana@example.test' }, desk)).status, 409);
+  assert.equal((await kit.api('GET', '/v1/first-classes/holds?locationId=verona', undefined, desk)).status, 409);
+});
+
+test('an owner can release automatic GymDesk suppression without restarting old messages', async () => {
+  await on();
+  approveAll();
+  const { id, leadId } = await booked();
+  await kit.pool.query(`update bookings set source = 'gymdesk_import', gymdesk_ref = $2 where id = $1`, [id, 'c'.repeat(64)]);
+  await kit.pool.query(`update leads set source = 'gymdesk_lead' where id = $1`, [leadId]);
+  const desk = kit.login('front_desk');
+  assert.equal((await kit.api('POST', '/v1/first-classes/holds', { locationId: 'verona', email: 'dana@example.test', releaseAutomatic: true }, desk)).status, 403);
+  const owner = kit.login('owner');
+  const released = await kit.api('POST', '/v1/first-classes/holds', { locationId: 'verona', email: 'dana@example.test', releaseAutomatic: true }, owner);
+  assert.equal(released.status, 200, released.text);
+  await kit.api('POST', `/v1/first-classes/${id}/here`, {}, desk);
+  assert.equal(await kit.count(`first_class_followup_journeys`), 1);
+  const audit = await kit.one(`select detail::text as detail from audit_log where action = 'first_class_hold_release_auto' order by at desc limit 1`);
+  assert.equal(String(audit.detail).includes('@'), false);
 });
 
 test('a follow-up text held overnight is dropped if the family enrolled', async () => {

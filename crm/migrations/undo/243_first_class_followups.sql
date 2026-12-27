@@ -11,6 +11,7 @@ begin
   end if;
 end $$;
 
+drop table if exists first_class_followup_releases;
 drop table if exists first_class_followup_holds;
 drop table if exists first_class_followup_tasks;
 drop table if exists first_class_followup_steps;

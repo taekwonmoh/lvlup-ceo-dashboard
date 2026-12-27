@@ -705,9 +705,13 @@ export async function firstClassDesk(pool: SqlPool, actor: Actor | null, locatio
                      where n.lead_id = l.id and n.kind = 'trial' and n.status = 'booked' and ns.status = 'scheduled' and (ns.starts_at at time zone 'America/Chicago')::date >= $2::date))`, [today]);
     const flags = desk ? await flagsFor(pool, [...day, ...unmarked], now) : new Map<string, string[]>();
     const line = (row: Row) => view(row, desk, flags.get(String(row.id)) || []);
+    const { followupsAreOn, listFollowupHolds } = await import('./first-class-followups.ts');
+    const followupsOn = desk ? await followupsAreOn(pool) : false;
     return {
       ...empty, today: day.map(line), unmarked: unmarked.map(line),
       tasks: desk ? await deskTasks(pool, schools, bookings, now) : [],
+      followupsOn,
+      holds: followupsOn ? await listFollowupHolds(pool, schools) : [],
     };
   } catch (err) {
     if (notMigrated(err)) return empty;

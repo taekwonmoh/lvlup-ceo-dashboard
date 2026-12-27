@@ -2585,7 +2585,7 @@
   /** What the free first class code may use from this page. */
   function firstCtx() {
     return {
-      ui: ui, api: uiLib.api, render: render, toast: toast, scope: store.schoolScope || 'all', school: uiLib.school,
+      ui: ui, api: uiLib.api, render: render, toast: toast, scope: store.schoolScope || 'all', school: uiLib.school, owner: !!(store.me && (store.me.platformRole === 'owner' || store.me.role === 'admin')),
       enroll: function (leadId) { openEnrollment(leadId); },
       book: function (here) { openEnrollment('', here ? 'walk-in' : 'trial'); },
       changed: function () {
