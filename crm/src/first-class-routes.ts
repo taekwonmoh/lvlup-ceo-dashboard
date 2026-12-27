@@ -14,10 +14,10 @@ import type { Actor } from './auth.ts';
 import { chicagoToday, dayLabel } from './dates.ts';
 import { CrmError } from './errors.ts';
 import {
-  bookAtDesk, calledFirstClass, cancelFirstClass, closeRequest, confirmFirstClass, firstClassDesk, markFirstClass, moveFirstClass, notRealFirstClass, openForStaff, readSeriesMark, saveTypedContact, setSeriesMark, type Mark,
+  bookAtDesk, calledFirstClass, cancelFirstClass, closeRequest, confirmFirstClass, deskAt, firstClassDesk, markFirstClass, moveFirstClass, notRealFirstClass, openForStaff, readSeriesMark, saveTypedContact, setSeriesMark, type Mark,
 } from './first-class-desk.ts';
 import { previewGymdesk, saveGymdesk } from './first-class-gymdesk.ts';
-import { afterFirstClassBooked } from './first-class-followups.ts';
+import { afterFirstClassBooked, clearFollowupHold, listFollowupHolds, placeFollowupHold } from './first-class-followups.ts';
 import { confirmationOn, confirmationSent, sendChange, sendConfirmation, type FirstClassMessageEnv, type Told } from './first-class-messages.ts';
 import { noticeDepsFor } from './member-notices.ts';
 import { readFirstClassSettings, saveFirstClassSettings } from './first-class-settings.ts';
@@ -296,6 +296,16 @@ export async function handleFirstClassStaff(ctx: {
     }
     if (method === 'POST' && head === 'requests' && id && action === 'done' && parts.length === 5) return ok(await closeRequest(pool, actor, id, body, now));
     if (method === 'POST' && head === 'requests' && id && action === 'contact' && parts.length === 5) return ok(await saveTypedContact(pool, actor, id, body));
+    if (head === 'holds' && parts.length === 3) {
+      const school = String(body.locationId || ctx.search.get('locationId') || '');
+      deskAt(actor, school);
+      if (method === 'GET') return ok({ holds: await listFollowupHolds(pool, school) });
+      if (method === 'POST' && body.clear === true) return ok({ cleared: await clearFollowupHold(pool, body.email) });
+      if (method === 'POST') {
+        await placeFollowupHold(pool, body.email, body.bookingId ? String(body.bookingId) : null);
+        return ok({ held: true });
+      }
+    }
     if (method === 'POST' && head === 'book' && parts.length === 3) {
       const out = await bookAtDesk(pool, actor, body, now, env);
       const told = !out.mark && new Date(out.startsAt) > now && out.kind !== 'same' ? await sendConfirmation(pool, env, [out.bookingId], now) : { email: false, text: false };

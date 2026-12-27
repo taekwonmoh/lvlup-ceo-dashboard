@@ -14,9 +14,10 @@ import { isValidEmail } from './email-send.ts';
 import { phone10 } from './ads-leads.ts';
 import { toE164 } from './automation-run.ts';
 import {
-  afterClassEmail, afterClassText, introCreditCents, missedEmail, missedText, noshowDay5Text,
+  afterClassEmail, afterClassText, firstClassEmailFooter, introCreditCents, missedEmail, missedText, noshowDay5Text,
   wordingApproved, type FirstClassMessageEnv, type Person,
 } from './first-class-messages.ts';
+import { isSuppressed } from './message-suppressions.ts';
 import { isFirstClassSchool, type FirstClassSchool } from './first-class-titles.ts';
 import { linkToken, ageNumber } from './first-class.ts';
 import { noticeDepsFor, sendMemberNotice } from './member-notices.ts';
@@ -35,28 +36,69 @@ export function normalizeEmail(value: unknown): string {
   return String(value ?? '').trim().toLowerCase();
 }
 
-/** True when any lead or member on this email already has a live membership. */
+const EMAIL_MATCH = (alias: string, fields: string[]) =>
+  fields.map(field => `lower(btrim(coalesce(${alias}.${field}, ''))) = $1`).join(' or ');
+
+/** True when any lead or member sharing this email already has a live membership. */
 export async function familyHasMembership(db: Sql, email: unknown): Promise<boolean> {
   const key = normalizeEmail(email);
   if (!key) return false;
   const row = (await db.query(
     `select 1 where exists (
         select 1 from leads l
-         where lower(btrim(l.email)) = $1 and (l.converted_member_id is not null or l.pipeline_status = 'converted')
+         where (${EMAIL_MATCH('l', ['email', 'secondary_email'])})
+           and (l.converted_member_id is not null or l.pipeline_status = 'converted')
       ) or exists (
         select 1 from guardians g
           join guardian_families gf on gf.guardian_id = g.id
-          join members m on m.family_id = gf.family_id
-          join memberships ms on ms.family_id = m.family_id
-         where lower(btrim(g.email)) = $1 and ms.status::text in ${LIVE_MEMBERSHIP}
+          join memberships ms on ms.family_id = gf.family_id
+         where (${EMAIL_MATCH('g', ['email', 'secondary_email', 'email_2'])})
+           and ms.status::text in ${LIVE_MEMBERSHIP}
       ) or exists (
         select 1 from members m
           join memberships ms on ms.family_id = m.family_id
-         where lower(btrim(m.email)) = $1 and ms.status::text in ${LIVE_MEMBERSHIP}
+         where lower(btrim(coalesce(m.email, ''))) = $1 and ms.status::text in ${LIVE_MEMBERSHIP}
       )`,
     [key],
   )).rows[0];
   return !!row;
+}
+
+/** Emails that belong with this address: the lead, its second email, and the guardians on that family. */
+export async function familyEmails(db: Sql, email: unknown): Promise<string[]> {
+  const key = normalizeEmail(email);
+  if (!key) return [];
+  try {
+    const rows = (await db.query(
+      `select distinct lower(btrim(v)) as email from (
+          select l.email as v from leads l
+           where lower(btrim(coalesce(l.email, ''))) = $1 or lower(btrim(coalesce(l.secondary_email, ''))) = $1
+          union all
+          select l.secondary_email from leads l
+           where lower(btrim(coalesce(l.email, ''))) = $1 or lower(btrim(coalesce(l.secondary_email, ''))) = $1
+          union all
+          select g.email from guardians g
+           where $1 in (lower(btrim(coalesce(g.email, ''))), lower(btrim(coalesce(g.secondary_email, ''))), lower(btrim(coalesce(g.email_2, ''))))
+          union all
+          select g.secondary_email from guardians g
+           where $1 in (lower(btrim(coalesce(g.email, ''))), lower(btrim(coalesce(g.secondary_email, ''))), lower(btrim(coalesce(g.email_2, ''))))
+          union all
+          select g.email_2 from guardians g
+           where $1 in (lower(btrim(coalesce(g.email, ''))), lower(btrim(coalesce(g.secondary_email, ''))), lower(btrim(coalesce(g.email_2, ''))))
+        ) x where coalesce(btrim(v), '') <> ''`,
+      [key],
+    )).rows;
+    return [...new Set([key, ...rows.map(row => String(row.email))])];
+  } catch {
+    return [key];
+  }
+}
+
+async function familyHasMembershipOnAny(db: Sql, email: unknown): Promise<boolean> {
+  for (const one of await familyEmails(db, email)) {
+    if (await familyHasMembership(db, one)) return true;
+  }
+  return false;
 }
 
 async function switchedOn(db: Sql): Promise<boolean> {
@@ -66,27 +108,55 @@ async function switchedOn(db: Sql): Promise<boolean> {
 /**
  * Imported GymDesk first classes, and families still on a GymDesk automation,
  * stay with GymDesk. Attendance and program tags still record.
- * Markers: bookings.source = gymdesk_import, or bookings.gymdesk_ref is set.
- * A staff hold covers a family the markers cannot classify. GymDesk is not read.
+ * A lookup error holds the family: a failed check must not send.
+ * GymDesk is not read.
  */
 export async function heldForGymdesk(db: Sql, bookingId: string, email: unknown): Promise<boolean> {
   const key = normalizeEmail(email);
   try {
     const row = (await db.query(
-      `select 1 where exists (
-          select 1 from bookings b
+      `with mine as (
+          select b.id, b.lead_id, l.email, l.secondary_email, l.source
+            from bookings b join leads l on l.id = b.lead_id
            where b.id = $1::uuid
+        ), emails as (
+          select lower(btrim(v)) as email from mine,
+            lateral (values (mine.email), (mine.secondary_email), ($2)) as x(v)
+           where coalesce(btrim(v), '') <> ''
+        )
+        select 1 where exists (
+          select 1 from bookings b
+           where (b.id = $1::uuid or b.lead_id in (select lead_id from mine)
+                  or b.lead_id in (
+                    select l.id from leads l
+                     where lower(btrim(coalesce(l.email, ''))) in (select email from emails)
+                        or lower(btrim(coalesce(l.secondary_email, ''))) in (select email from emails)
+                  ))
              and (b.source = 'gymdesk_import' or b.gymdesk_ref is not null)
+        ) or exists (
+          select 1 from leads l
+           where (l.id in (select lead_id from mine)
+                  or lower(btrim(coalesce(l.email, ''))) in (select email from emails)
+                  or lower(btrim(coalesce(l.secondary_email, ''))) in (select email from emails))
+             and l.source = 'gymdesk_lead'
+        ) or exists (
+          select 1 from external_ids e
+           where e.system = 'gymdesk'
+             and (
+               (e.entity_type = 'booking' and e.entity_id = $1::uuid)
+               or (e.entity_type = 'lead' and e.entity_id in (select lead_id from mine))
+             )
         ) or exists (
           select 1 from first_class_followup_holds h
            where h.cleared_at is null
-             and (h.booking_id = $1::uuid or ($2 <> '' and h.family_email = $2))
+             and (h.booking_id = $1::uuid or ($2 <> '' and lower(btrim(h.family_email)) = $2)
+                  or lower(btrim(h.family_email)) in (select email from emails))
         )`,
       [bookingId, key],
     )).rows[0];
     return !!row;
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -259,7 +329,7 @@ export async function reportFirstClassOutcome(
     }
     await applyProgramTagsForLead(pool, String(row.lead_id));
     if (await heldForGymdesk(pool, bookingId, row.email)) return;
-    if (row.converted_member_id || row.pipeline_status === 'converted' || await familyHasMembership(pool, row.email)) {
+    if (row.converted_member_id || row.pipeline_status === 'converted' || await familyHasMembershipOnAny(pool, row.email)) {
       await stopFollowupsForEmail(pool, row.email, 'enrolled');
       return;
     }
@@ -301,7 +371,7 @@ export async function afterFirstClassBooked(pool: SqlPool, leadId: string): Prom
       [leadId],
     )).rows[0];
     if (booked) for (const row of open) await stopJourney(pool, String(row.id), 'rebooked');
-    if (lead?.email && await familyHasMembership(pool, lead.email)) await stopFollowupsForEmail(pool, lead.email, 'enrolled');
+    if (lead?.email && await familyHasMembershipOnAny(pool, lead.email)) await stopFollowupsForEmail(pool, lead.email, 'enrolled');
   } catch {
     /* booking stays saved */
   }
@@ -341,7 +411,7 @@ export async function afterLeadEnrolled(pool: SqlPool, leadId: string): Promise<
 async function stillOpen(db: Sql, journey: Row, booking: Row, now: Date): Promise<string | null> {
   if (journey.status !== 'active') return 'stopped';
   if (booking.converted_member_id || booking.pipeline_status === 'converted') return 'enrolled';
-  if (await familyHasMembership(db, booking.email || journey.family_email)) return 'family_member';
+  if (await familyHasMembershipOnAny(db, booking.email || journey.family_email)) return 'family_member';
   if (await heldForGymdesk(db, String(booking.id), booking.email || journey.family_email)) return 'gymdesk';
   if (await familyReplied(db, booking, new Date(journey.started_at))) return 'replied';
   if (journey.outcome === 'no_show' && await rebooked(db, booking)) return 'rebooked';
@@ -365,7 +435,11 @@ async function sendApproved(
     await sendMemberNotice(env, {
       template: 'automation', channel: 'email', locationId: school, to: toEmail, entityId: String(booking.id),
       occurrence: `${occurrence} ${toEmail}`, fields: {}, previewNote: 'Free class follow-up.',
-      renderedOverride: { subject: emailWords.subject, text: emailWords.text, textBody: emailWords.text },
+      renderedOverride: {
+        subject: emailWords.subject,
+        text: emailWords.text + firstClassEmailFooter(env, toEmail),
+        textBody: emailWords.text + firstClassEmailFooter(env, toEmail),
+      },
       marketing: true, marketingOptIn: true, requiresAutomation: true, now,
     }, deps);
   }
@@ -485,10 +559,80 @@ export async function runFirstClassFollowups(
 
 /** Used by the existing after-class and missed scan when the follow-up switch is on. */
 export async function skipLegacyFirstClassFollowup(db: Sql, leadEmail: unknown, bookingId: string): Promise<boolean> {
-  if (await familyHasMembership(db, leadEmail)) return true;
-  if (await heldForGymdesk(db, bookingId, leadEmail)) return true;
-  if (!await switchedOn(db)) return false;
-  // The new follow-ups own thank-you and rebook. The old scan must not send them again,
-  // and it must not backfill a class that was marked before the switch went on.
-  return true;
+  try {
+    if (await familyHasMembershipOnAny(db, leadEmail)) return true;
+    if (await heldForGymdesk(db, bookingId, leadEmail)) return true;
+    if (!await switchedOn(db)) return false;
+    // The new follow-ups own thank-you and rebook. The old scan must not send them again,
+    // and it must not backfill a class that was marked before the switch went on.
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+/** A text held overnight is sent only if the follow-up is still true in the morning. */
+export async function stillWantedFollowup(db: Sql, bookingId: string, to: string, now: Date): Promise<boolean> {
+  try {
+    if (!await switchedOn(db)) return false;
+    const booking = await loadBooking(db, bookingId);
+    if (!booking) return false;
+    if (await heldForGymdesk(db, bookingId, booking.email)) return false;
+    if (booking.converted_member_id || booking.pipeline_status === 'converted') return false;
+    if (await familyHasMembershipOnAny(db, booking.email)) return false;
+    if (await isSuppressed(db, 'sms', to)) return false;
+    const journey = (await db.query(
+      `select * from first_class_followup_journeys where booking_id = $1 and status = 'active' order by started_at desc limit 1`,
+      [bookingId],
+    )).rows[0];
+    if (!journey) return false;
+    if (await familyReplied(db, booking, new Date(journey.started_at))) return false;
+    if (journey.outcome === 'no_show' && await rebooked(db, booking)) return false;
+    if (journey.outcome === 'attended' && (!booking.attended || booking.status === 'no_show')) return false;
+    if (journey.outcome === 'no_show' && booking.status !== 'no_show') return false;
+    const person = personOf({} as FollowupEnv, booking);
+    if (!person) return false;
+    if (journey.outcome === 'attended') return wordingApproved('after_class_text', [person]);
+    if (journey.outcome === 'no_show') return wordingApproved('missed_text', [person]);
+    void now;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export async function placeFollowupHold(db: Sql, email: unknown, bookingId: string | null): Promise<void> {
+  const key = normalizeEmail(email);
+  if (!key && !bookingId) return;
+  await db.query(
+    `insert into first_class_followup_holds (booking_id, family_email, reason)
+     values ($1::uuid, $2, 'gymdesk')`,
+    [bookingId, key],
+  );
+}
+
+export async function clearFollowupHold(db: Sql, email: unknown): Promise<number> {
+  const key = normalizeEmail(email);
+  if (!key) return 0;
+  const done = await db.query(
+    `update first_class_followup_holds set cleared_at = now()
+      where cleared_at is null and lower(btrim(family_email)) = $1`,
+    [key],
+  );
+  return done.rowCount || 0;
+}
+
+export async function listFollowupHolds(db: Sql, locationId: string): Promise<Row[]> {
+  return (await db.query(
+    `select h.id, h.family_email, h.booking_id, h.created_at
+       from first_class_followup_holds h
+       left join bookings b on b.id = h.booking_id
+       left join class_sessions s on s.id = b.session_id
+       left join leads l on l.id = b.lead_id
+      where h.cleared_at is null
+        and ($1 = '' or s.location_id = $1 or l.location_id = $1 or h.booking_id is null)
+      order by h.created_at desc
+      limit 50`,
+    [locationId],
+  )).rows;
 }

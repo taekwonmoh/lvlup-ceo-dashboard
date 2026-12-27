@@ -323,6 +323,10 @@ async function rowsFor(db: Sql, env: FirstClassMessageEnv, ids: string[], press 
 
 export type Told = { email: boolean; text: boolean };
 
+export function firstClassEmailFooter(env: FirstClassMessageEnv, to: string): string {
+  return footer(env, to);
+}
+
 function footer(env: FirstClassMessageEnv, to: string): string {
   const base = String(env.CRM_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
   const token = base ? unsubscribeToken(unsubscribeSecret(env), to, 'all') : null;
@@ -456,9 +460,15 @@ export async function introCreditCents(db: Sql, school: string): Promise<number>
  */
 export async function dropStaleTexts(db: Sql, log: OutboundLog, now: Date): Promise<void> {
   for (const held of await log.due(now.toISOString())) {
-    const key = SWITCH[String(held.preview || '')];
-    if (!key || !held.id || !isFirstClassSchool(held.locationId)) continue;
+    if (!held.id || !isFirstClassSchool(held.locationId)) continue;
     const [, entity, occurrence = ''] = held.idempotencyKey.split(':');
+    if (String(held.preview || '') === 'Free class follow-up.') {
+      const { stillWantedFollowup } = await import('./first-class-followups.ts');
+      if (!isUuid(entity) || !await stillWantedFollowup(db, entity, String(held.payload?.to || ''), now)) await log.markDropped(held.id, 'out_of_date');
+      continue;
+    }
+    const key = SWITCH[String(held.preview || '')];
+    if (!key) continue;
     if (!isUuid(entity) || !await stillTrue(db, key, { note: String(held.preview), school: held.locationId, entity, occurrence, to: String(held.payload?.to || '') }, now)) await log.markDropped(held.id, 'out_of_date');
   }
 }

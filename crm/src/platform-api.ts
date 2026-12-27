@@ -913,8 +913,12 @@ export async function handlePlatform(input: {
     const row = lead.rows[0];
     staffSchool(actor, row.location_id);
     const result = await withTx(pool, async client => convertLead(client, row, body, actor.email));
-    const { afterLeadEnrolled } = await import('./first-class-followups.ts');
-    await afterLeadEnrolled(pool, String(row.id));
+    try {
+      const { afterLeadEnrolled } = await import('./first-class-followups.ts');
+      await afterLeadEnrolled(pool, String(row.id));
+    } catch {
+      /* the member is already saved */
+    }
     return { status: 200, body: result };
   }
 

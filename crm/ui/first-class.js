@@ -214,11 +214,20 @@
   }
 
   /** Rows for "What needs you", or '' when there is nothing. */
+  function holdHtml(ctx) {
+    if (!(state.data && state.data.canBook) || !ctx.scope || ctx.scope === 'all') return '';
+    return '<section class="card fc-card"><h2>GymDesk follow-up hold</h2>' +
+      '<p class="meta">Hold a family that GymDesk is still following up. Attendance and program tags still record. CRM follow-up messages stay off for that email.</p>' +
+      '<label>Family email<input id="fc-hold-email" type="email" maxlength="200" placeholder="family@example.test"></label>' +
+      '<div class="fc-acts">' + button('fc-hold', 'Hold this family') + button('fc-hold-clear', 'Release hold', '', 'textbtn') + '</div></section>';
+  }
+
   function tasksHtml(ctx) {
     var tasks = (state.data && state.data.tasks) || [];
-    if (!tasks.length) return othersHtml();
+    var hold = holdHtml(ctx);
+    if (!tasks.length) return hold + othersHtml();
     var shown = state.all ? tasks : tasks.slice(0, 5);
-    return othersHtml() + '<ul class="fc-list fc-tasks" tabindex="-1" data-fc-spot="tasks" aria-label="First class families to call">' + shown.map(function (t) { return taskHtml(t, ctx); }).join('') + '</ul>' +
+    return hold + othersHtml() + '<ul class="fc-list fc-tasks" tabindex="-1" data-fc-spot="tasks" aria-label="First class families to call">' + shown.map(function (t) { return taskHtml(t, ctx); }).join('') + '</ul>' +
       (tasks.length > 5 ? button('fc-all', state.all ? 'Show fewer' : 'Show all ' + tasks.length, '', 'textbtn') : '');
   }
 
@@ -404,6 +413,18 @@
         requestId: el.getAttribute('data-request') || '', name: name,
       });
       return true;
+    }
+    if (act === 'fc-hold' || act === 'fc-hold-clear') {
+      var email = String((root.document.getElementById('fc-hold-email') || {}).value || '').trim();
+      if (!email) { ctx.toast('bad', 'Type the family email.'); return true; }
+      state.busy = act;
+      draw(ctx);
+      return ctx.api('/v1/first-classes/holds', { method: 'POST', body: { locationId: ctx.scope, email: email, clear: act === 'fc-hold-clear' } }).then(function (res) {
+        state.busy = '';
+        if (!res.ok) { ctx.toast('bad', said(res, 'The hold did not save.')); draw(ctx); return; }
+        ctx.toast('ok', act === 'fc-hold-clear' ? 'Hold released.' : 'This family stays with GymDesk follow-ups.');
+        draw(ctx);
+      });
     }
     if (act === 'fc-close') { pick = null; draw(ctx); return true; }
     if (act === 'fc-go' && pick) return go(ctx);

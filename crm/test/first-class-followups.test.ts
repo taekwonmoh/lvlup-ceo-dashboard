@@ -2,7 +2,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { firstClassKit, SECRET, type Kit } from './first-class-kit.ts';
-import { APPROVED_WORDS, noshowDay5Text, runFirstClassMessages } from '../src/first-class-messages.ts';
+import { APPROVED_WORDS, dropStaleTexts, noshowDay5Text, runFirstClassMessages } from '../src/first-class-messages.ts';
 import {
   afterFirstClassBooked, afterLeadEnrolled, familyHasMembership, reportFirstClassOutcome,
   runFirstClassFollowups, stopFollowupsOnReply,
@@ -39,7 +39,7 @@ beforeEach(async () => {
   approveReal();
   mail = []; texts = [];
   await kit.wipe();
-  await kit.pool.query(`truncate outbound_message_log, inbound_messages, first_class_followup_holds, first_class_followup_tasks, first_class_followup_steps, first_class_followup_journeys, entity_tags, membership_members, memberships, members, guardian_families, guardians, families cascade`);
+  await kit.pool.query(`truncate outbound_message_log, message_suppressions, inbound_messages, first_class_followup_holds, first_class_followup_tasks, first_class_followup_steps, first_class_followup_journeys, entity_tags, membership_members, memberships, members, guardian_families, guardians, families cascade`);
   await kit.pool.query(`update crm_feature_flags set enabled = false where key = 'first_class_followups'`);
   await kit.pool.query(`update first_class_settings set messages = '{}'::jsonb where location_id = 'verona'`);
 });
@@ -356,6 +356,78 @@ test('migration 243 can run twice and keeps newsletter_studio', async () => {
   assert.match(check, /waiver_easy_sign/);
   assert.equal((await kit.one(`select enabled from crm_feature_flags where key = 'newsletter_studio'`)).enabled, false);
   assert.equal((await kit.one(`select enabled from crm_feature_flags where key = 'first_class_followups'`)).enabled, false);
+});
+
+test('a secondary email membership stops follow-ups for the family', async () => {
+  await on();
+  const first = await booked();
+  await kit.api('POST', `/v1/first-classes/${first.id}/here`, {}, kit.login('front_desk'));
+  const family = (await kit.pool.query(`insert into families (display_name) values ('Sample family') returning id`)).rows[0];
+  const guardian = (await kit.pool.query(
+    `insert into guardians (first_name, last_name, email, secondary_email) values ('Pat', 'Example', 'pat@example.test', 'Dana@Example.TEST') returning id`,
+  )).rows[0];
+  await kit.pool.query(`insert into guardian_families (guardian_id, family_id, role) values ($1, $2, 'payer')`, [guardian.id, family.id]);
+  const member = (await kit.pool.query(
+    `insert into members (family_id, location_id, first_name, last_name, status) values ($1, 'verona', 'Sam', 'Example', 'active') returning id`,
+    [family.id],
+  )).rows[0];
+  const plan = (await kit.pool.query(
+    `insert into plans (location_id, name, program, amount_cents, interval) values ('verona', 'Sample plan', 'taekwondo', 0, 'monthly') returning id`,
+  )).rows[0];
+  await kit.pool.query(
+    `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on)
+     values ($1, 'verona', $2, 'active', 'lvlup', current_date, current_date)`,
+    [family.id, plan.id],
+  );
+  await kit.pool.query(`insert into membership_members (membership_id, member_id) select id, $1 from memberships where family_id = $2`, [member.id, family.id]);
+  assert.equal(await familyHasMembership(kit.pool as never, 'dana@example.test'), true);
+  await runFirstClassFollowups(kit.pool as never, ENV, new Date(Date.now() + 86_400_000), deps());
+  assert.equal((await kit.one(`select stop_reason from first_class_followup_journeys where booking_id = $1`, [first.id])).stop_reason, 'family_member');
+});
+
+test('rebooking a missed GymDesk class in the CRM does not start follow-ups', async () => {
+  await on();
+  const { id, leadId } = await booked();
+  await kit.pool.query(`update bookings set source = 'gymdesk_import', gymdesk_ref = $2 where id = $1`, [id, 'b'.repeat(64)]);
+  await kit.pool.query(`update leads set source = 'gymdesk_lead' where id = $1`, [leadId]);
+  await kit.api('POST', `/v1/first-classes/${id}/absent`, {}, kit.login('front_desk'));
+  const next = await kit.klass({ at: await noon(2), capacity: 9 });
+  const moved = await kit.api('POST', `/v1/first-classes/${id}/move`, { classId: next }, kit.login('front_desk'));
+  assert.equal(moved.status, 200, moved.text);
+  const again = String(moved.json.bookingId);
+  await kit.pool.query(`update class_sessions set starts_at = now() - interval '10 minutes', ends_at = now() + interval '35 minutes' where id = $1`, [next]);
+  await kit.api('POST', `/v1/first-classes/${again}/here`, {}, kit.login('front_desk'));
+  assert.equal(await kit.count(`first_class_followup_journeys`), 0);
+});
+
+test('desk staff can place and release a family hold; a coach cannot', async () => {
+  const desk = kit.login('front_desk');
+  const held = await kit.api('POST', '/v1/first-classes/holds', { locationId: 'verona', email: ' Dana@Example.TEST ' }, desk);
+  assert.equal(held.status, 200, held.text);
+  assert.equal((await kit.one(`select family_email from first_class_followup_holds where cleared_at is null`)).family_email, 'dana@example.test');
+  const coach = kit.login('coach');
+  assert.equal((await kit.api('POST', '/v1/first-classes/holds', { locationId: 'verona', email: 'other@example.test' }, coach)).status, 403);
+  const cleared = await kit.api('POST', '/v1/first-classes/holds', { locationId: 'verona', email: 'dana@example.test', clear: true }, desk);
+  assert.equal(cleared.status, 200, cleared.text);
+  assert.equal(await kit.count(`first_class_followup_holds where cleared_at is null`), 0);
+});
+
+test('a follow-up text held overnight is dropped if the family enrolled', async () => {
+  await on();
+  const { id, leadId } = await booked();
+  await kit.pool.query(`update leads set text_consent_at = now() where id = $1`, [leadId]);
+  const night = await noon(0, '22:00');
+  const staff = { role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['verona'], familyIds: [], memberId: null } as never;
+  await markFirstClass(kit.pool as never, staff, id, 'absent', {}, night, ENV, 'staff', deps());
+  assert.equal(texts.length, 0);
+  assert.equal(await kit.count(`outbound_message_log where status = 'deferred'`), 1);
+  await kit.pool.query(`update leads set pipeline_status = 'converted', status = 'enrolled' where id = $1`, [leadId]);
+  await afterLeadEnrolled(kit.pool as never, leadId);
+  const morning = await noon(1, '09:00');
+  await dropStaleTexts(kit.pool as never, (deps() as any).log, morning);
+  await runFirstClassMessages(kit.pool as never, ENV, morning, deps());
+  assert.equal(texts.length, 0);
+  assert.equal((await kit.one(`select status, reason from outbound_message_log`)).reason, 'out_of_date');
 });
 
 test('a bot mark starts the same follow-up as a staff mark', async () => {
