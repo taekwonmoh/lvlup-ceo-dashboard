@@ -53,9 +53,10 @@ create table if not exists public_enroll_checkouts (
   updated_at timestamptz not null default now()
 );
 
--- What the family typed (never the card or its token), kept only while a payment has no clear
--- answer or was taken but not saved, so staff can finish that enrollment without a second charge.
--- Emptied as soon as the checkout is settled.
+-- What the family typed, kept only while a payment has no clear answer or was taken but not
+-- saved, so staff can finish that enrollment without a second charge. Never a card number and
+-- never the one-time card token. After an approved payment it also holds the two Authorize.net
+-- profile ids of the kept card. Emptied as soon as the checkout is settled.
 alter table public_enroll_checkouts add column if not exists request jsonb;
 
 create index if not exists public_enroll_checkouts_student_idx
