@@ -17,7 +17,9 @@ import {
   bookAtDesk, calledFirstClass, cancelFirstClass, closeRequest, confirmFirstClass, firstClassDesk, markFirstClass, moveFirstClass, notRealFirstClass, openForStaff, readSeriesMark, saveTypedContact, setSeriesMark, type Mark,
 } from './first-class-desk.ts';
 import { previewGymdesk, saveGymdesk } from './first-class-gymdesk.ts';
+import { afterFirstClassBooked } from './first-class-followups.ts';
 import { confirmationOn, confirmationSent, sendChange, sendConfirmation, type FirstClassMessageEnv, type Told } from './first-class-messages.ts';
+import { noticeDepsFor } from './member-notices.ts';
 import { readFirstClassSettings, saveFirstClassSettings } from './first-class-settings.ts';
 import {
   FIRST_CLASS_PLACES, askForTime, bookingFromToken, bookOnline, cancelByLink, formStamp, formStampOk, linkedBooking, linksReady, linkToken, moveByLink,
@@ -150,6 +152,7 @@ async function answer(ctx: Parameters<typeof handleFirstClassPublic>[0], now: Da
     if (await easySignEnabled(pool)) await requireTrialSignature(pool, form, body);
     const booked = before || await bookOnline(pool, env, form, now, visitor);
     if (await easySignEnabled(pool)) await saveTrialSignatures(pool, form, body, booked, ctx);
+    for (const row of booked.classes) await afterFirstClassBooked(pool, row.leadId);
     return { status: 200, body: await bookedAnswer(pool, env, booked, now) };
   }
   if (action !== 'mine') throw new CrmError(404, 'not_found', 'Not found.');
@@ -159,6 +162,8 @@ async function answer(ctx: Parameters<typeof handleFirstClassPublic>[0], now: Da
   if (parts.length !== 5) throw new CrmError(404, 'not_found', 'Not found.');
   if (step === 'move') {
     const { changed } = await moveByLink(pool, bookingId, body.classId, now);
+    const lead = (await pool.query(`select lead_id from bookings where id = $1`, [bookingId])).rows[0];
+    if (lead?.lead_id) await afterFirstClassBooked(pool, String(lead.lead_id));
     const told = changed ? await sendChange(pool, env, bookingId, 'moved', now) : { email: false, text: false };
     return { status: 200, body: { ok: true, told, ...await showLink(pool, bookingId, now) } };
   }
@@ -292,14 +297,14 @@ export async function handleFirstClassStaff(ctx: {
     if (method === 'POST' && head === 'requests' && id && action === 'done' && parts.length === 5) return ok(await closeRequest(pool, actor, id, body, now));
     if (method === 'POST' && head === 'requests' && id && action === 'contact' && parts.length === 5) return ok(await saveTypedContact(pool, actor, id, body));
     if (method === 'POST' && head === 'book' && parts.length === 3) {
-      const out = await bookAtDesk(pool, actor, body, now);
+      const out = await bookAtDesk(pool, actor, body, now, env);
       const told = !out.mark && new Date(out.startsAt) > now && out.kind !== 'same' ? await sendConfirmation(pool, env, [out.bookingId], now) : { email: false, text: false };
       return ok({ ...out, told });
     }
     if (method === 'POST' && parts.length === 4) {
       // Here the id comes first: /v1/first-classes/:id/here
       const booking = head;
-      if (id === 'here' || id === 'absent' || id === 'undo') return ok(await markFirstClass(pool, actor, booking, id as Mark, body, now));
+      if (id === 'here' || id === 'absent' || id === 'undo') return ok(await markFirstClass(pool, actor, booking, id as Mark, body, now, env, 'staff', noticeDepsFor(pool, env)));
       if (id === 'confirm') return ok(await confirmFirstClass(pool, actor, booking));
       if (id === 'called') return ok(await calledFirstClass(pool, actor, booking, body, now));
       if (id === 'not-real') return ok(await notRealFirstClass(pool, actor, booking, body, now));

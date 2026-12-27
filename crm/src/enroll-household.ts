@@ -22,6 +22,7 @@ import { chicagoToday } from './dates.ts';
 import { startBilling } from './enroll-billing.ts';
 import { CrmError, priceMoved } from './errors.ts';
 import { familyLeads, lockFamily, sameChild } from './first-class.ts';
+import { afterLeadEnrolled } from './first-class-followups.ts';
 import { isFirstClassSchool } from './first-class-titles.ts';
 import { afterIntro, decideIntro, familyEmails, giveIntroCredit, introCredit, placeIntro, saveIntroSetting, startOnAt, WAITING_REQUEST, type IntroAsk } from './intro-credit.ts';
 import type { MembersPipelineEnv } from './members-pipeline.ts';
@@ -502,6 +503,11 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
     // The family is saved. A missed ad report must not look like a failed enrollment.
     await queueAdStage(pool, { leadId, locationId, stage: 'enrolled', actionSource: 'system_generated', email: leadEmail }).catch(() => {});
   }
+  for (const row of (out.members as Array<{ memberId: string }>)) {
+    const lead = (await pool.query(`select id from leads where converted_member_id = $1`, [row.memberId])).rows[0];
+    if (lead) await afterLeadEnrolled(pool, String(lead.id));
+  }
+  if (leadId) await afterLeadEnrolled(pool, leadId);
   // The family is saved. If this cannot be read, the desk is told to take payments itself.
   const autoBilling = await schoolsCharging(pool, env, new Date()).then(charging => charging(locationId), () => false);
   const creditCents = await unusedCredit(pool, { familyId: out.familyId, memberIds: (out.members as Array<{ memberId: string }>).map(row => row.memberId), locationId, on: firstPaymentOn }).catch(() => 0);

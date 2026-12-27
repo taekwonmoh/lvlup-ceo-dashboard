@@ -42,7 +42,7 @@ Only an owner can create, list, or revoke a credential. The plaintext is shown o
 
 Allowed actions: `first_class.read`, `first_class.attendance`, `inbox.read`, `inbox.draft`, `hold_cancel.read`, `hold_cancel.request`, `messages.preview`, `messages.draft`, `schedule.prepare`, `events.prepare`, `party.concierge`.
 
-A bot can read first-class bookings and mark here, absent, or undo. It can read unread inbox conversations and save a reply draft. It can read hold and cancel requests and create a pending request. It can preview a message and save a draft. It can prepare a schedule or event change. It cannot send a family message, refund, charge, cancel a membership, or place or approve a hold. It cannot create or widen its own credential.
+A bot can read first-class bookings and mark here, absent, or undo. When `first_class_followups` is on, that mark is the staff reply that starts the follow-ups in [FIRST-CLASS-FOLLOWUPS.md](FIRST-CLASS-FOLLOWUPS.md). A bot still cannot send the family message. It can read unread inbox conversations and save a reply draft. It can read hold and cancel requests and create a pending request. It can preview a message and save a draft. It can prepare a schedule or event change. It cannot send a family message, refund, charge, cancel a membership, or place or approve a hold. It cannot create or widen its own credential.
 
 Every bot action is written to `crm_bot_audit` and `audit_log` under `bot:<name>`.
 

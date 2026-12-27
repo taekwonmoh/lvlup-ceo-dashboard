@@ -105,7 +105,7 @@ test('revoke and the off switch stop the bot', async () => {
 
 test('feature flag keys still include waiver_easy_sign', async () => {
   const keys = (await pool.query(`select key from crm_feature_flags order by key`)).rows.map(row => row.key);
-  for (const key of ['profile_edit', 'member_self_edit', 'waiver_easy_sign', 'bot_access', 'html_newsletter', 'participant_email', 'session_copy', 'party_concierge']) {
+  for (const key of ['profile_edit', 'member_self_edit', 'waiver_easy_sign', 'bot_access', 'html_newsletter', 'participant_email', 'session_copy', 'party_concierge', 'first_class_followups']) {
     assert.equal(keys.includes(key), true, key);
   }
   const check = (await pool.query(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'crm_feature_flags_key_check'`)).rows[0].def;

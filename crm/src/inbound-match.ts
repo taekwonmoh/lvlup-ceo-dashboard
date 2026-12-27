@@ -174,6 +174,10 @@ export async function recordInbound(pool: Queryable, message: InboundMessage): P
       message.keyword || null, match.memberId, match.name, match.relation, message.subject ? message.subject.slice(0, 200) : null,
     ],
   );
+  try {
+    const { stopFollowupsOnReply } = await import('./first-class-followups.ts');
+    await stopFollowupsOnReply(pool as never, message.from, message.channel);
+  } catch { /* a follow-up stop must not lose the inbound row */ }
   if (!match.locationId || !mark) return;
   // "How much is it?" and then "Sorry, for Verona": the school gets the question too. Only
   // what was sent to this same number moves. The note at the end says which one that was.

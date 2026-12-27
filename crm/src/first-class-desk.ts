@@ -14,6 +14,7 @@ import {
   addNote, ageFits, ageNumber, cancelBooking, cleanName, comingTrials, familyLeads, fillSpots, lockBooking, lockClasses, lockFamily, lockWithClass, notMigrated, openClasses, putInClass, sameChild, syncLead,
   withTxAgain, CONSENT_WORDS, type HeldClass, type OpenClass, type Typed,
 } from './first-class.ts';
+import { afterFirstClassBooked, reportFirstClassOutcome, type FollowupEnv } from './first-class-followups.ts';
 import { firstClassLabel, isFirstClassProgram, isFirstClassSchool } from './first-class-titles.ts';
 import { joinName, splitName } from './names.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
@@ -113,8 +114,8 @@ function assertNotMoved(booking: Booking, shown: unknown) {
 
 export type Mark = 'here' | 'absent' | 'undo';
 
-export async function markFirstClass(pool: SqlPool, actor: Actor | null, id: string, mark: Mark, body: Row, now: Date): Promise<Row> {
-  return withTx(pool, async db => {
+export async function markFirstClass(pool: SqlPool, actor: Actor | null, id: string, mark: Mark, body: Row, now: Date, env: FollowupEnv = {}, reportedBy: 'staff' | 'bot' = 'staff', deps?: import('./outbound.ts').OutboundDeps): Promise<Row> {
+  const result = await withTx(pool, async db => {
     const { staff, booking } = await lockedFor(db, actor, id, staffAt);
     assertNotMoved(booking, body.startsAt);
     if (mark === 'undo') {
@@ -124,7 +125,7 @@ export async function markFirstClass(pool: SqlPool, actor: Actor | null, id: str
       await db.query(`update bookings set status = 'booked', call_done_at = null, calls_done = 0 where id = $1`, [id]);
       await syncLead(db, booking.leadId, { undo: true });
       await audit(db, staff, 'first_class_undo', id, booking.locationId);
-      return { ok: true, mark: '' };
+      return { ok: true, mark: '' as const };
     }
     if (booking.classStatus !== 'scheduled' || booking.status === 'cancelled' || booking.status === 'late_cancel') {
       throw new CrmError(409, 'canceled', 'That class was canceled. The list is updated.');
@@ -158,6 +159,8 @@ export async function markFirstClass(pool: SqlPool, actor: Actor | null, id: str
     await audit(db, staff, mark === 'here' ? 'first_class_here' : 'first_class_absent', id, booking.locationId, { classOn: chicagoToday(booking.startsAt) });
     return { ok: true, mark };
   });
+  await reportFirstClassOutcome(pool, env, id, mark, now, reportedBy, deps);
+  return result;
 }
 
 /** A class marked "Did not come" long ago can still be corrected when the child has a newer one, because the first class decides the intro credit. */
@@ -243,7 +246,10 @@ export async function moveFirstClass(pool: SqlPool, actor: Actor | null, id: str
     await syncLead(db, booking.leadId);
     if (booking.status === 'booked') await fillSpots(db, [booking.sessionId], now);
     await audit(db, staff, 'first_class_moved', bookingId, booking.locationId, { to: row.startsAt });
-    return { ok: true, bookingId, moved: !missed };
+    return { ok: true, bookingId, moved: !missed, leadId: booking.leadId };
+  }).then(async out => {
+    if (out.leadId) await afterFirstClassBooked(pool, String(out.leadId));
+    return out;
   });
 }
 
@@ -402,7 +408,7 @@ async function deskLead(db: Sql, staff: Actor, locationId: string, body: Row): P
 }
 
 /** Books by phone, at the desk, or for a walk-in. `here` marks them at the same time. */
-export async function bookAtDesk(pool: SqlPool, actor: Actor | null, body: Row, now: Date): Promise<Row> {
+export async function bookAtDesk(pool: SqlPool, actor: Actor | null, body: Row, now: Date, env: FollowupEnv = {}): Promise<Row> {
   const classId = String(body.classId ?? '').toLowerCase();
   if (!isUuid(classId)) throw new CrmError(400, 'bad_class', 'Pick a time.');
   const found = (await pool.query(`select location_id from class_sessions where id = $1`, [classId])).rows[0];
@@ -456,7 +462,8 @@ export async function bookAtDesk(pool: SqlPool, actor: Actor | null, body: Row, 
     await audit(db, staff, kind === 'moved' ? 'first_class_moved' : 'first_class_booked', bookingId, locationId, { at: row.startsAt });
     return { bookingId, leadId, kind, name: String(lead.child_name || first), when: chicagoWhen(row.startsAt), startsAt: row.startsAt };
   });
-  const mark = body.here === true ? (await markFirstClass(pool, actor, saved.bookingId, 'here', {}, now)).mark : '';
+  await afterFirstClassBooked(pool, saved.leadId);
+  const mark = body.here === true ? (await markFirstClass(pool, actor, saved.bookingId, 'here', {}, now, env, 'staff', undefined)).mark : '';
   return { ok: true, ...saved, mark };
 }
 

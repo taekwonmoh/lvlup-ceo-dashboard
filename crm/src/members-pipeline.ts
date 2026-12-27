@@ -583,6 +583,8 @@ export async function convertTrial(
   } catch (err) {
     rethrowDb(err);
   }
+  const { afterLeadEnrolled } = await import('./first-class-followups.ts');
+  await afterLeadEnrolled(pool, String(row.id));
   if (adsConversionsEnabled(env)) {
     try {
       await queueAdStage(pool, {

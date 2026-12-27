@@ -1,0 +1,307 @@
+/** First-class follow-ups after a person reports the outcome. Synthetic data, fake senders, no live writes. */
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { firstClassKit, SECRET, type Kit } from './first-class-kit.ts';
+import { APPROVED_WORDS, runFirstClassMessages } from '../src/first-class-messages.ts';
+import {
+  afterFirstClassBooked, afterLeadEnrolled, familyHasMembership, reportFirstClassOutcome,
+  runFirstClassFollowups, stopFollowupsOnReply,
+} from '../src/first-class-followups.ts';
+import { applyProgramTagsForLead, programTagFor } from '../src/program-tags.ts';
+import { noticeDepsFor } from '../src/member-notices.ts';
+import { markFirstClass } from '../src/first-class-desk.ts';
+
+const REAL = [...APPROVED_WORDS];
+function approveAll() {
+  for (const what of ['confirm', 'reminder', 'changed', 'after_class', 'missed', 'unfinished']) {
+    for (const how of ['email', 'text']) {
+      for (const who of ['child', 'mini_tigers', 'adult', 'fitboxing', 'several']) APPROVED_WORDS.add(`${what}_${how}:${who}`);
+    }
+  }
+}
+function approveReal() { APPROVED_WORDS.clear(); for (const line of REAL) APPROVED_WORDS.add(line); }
+
+let kit: Kit;
+let mail: any[] = [];
+let texts: any[] = [];
+const ENV = {
+  CRM_TOKEN_SECRET: SECRET, EMAIL_DELIVERY_ENABLED: '1', SMS_DELIVERY_ENABLED: '1', AUTOMATION_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live',
+  EMAIL_FROM_LVLUP: 'desk@example.test', TWILIO_MESSAGING_SERVICE_SID: 'MG' + '0'.repeat(32),
+} as any;
+const deps = () => ({
+  ...noticeDepsFor(kit.pool as never, ENV),
+  emailSender: async (msg: any) => { mail.push(msg); return { providerMessageId: 'm' + mail.length }; },
+  smsSender: async (msg: any) => { texts.push(msg); return { providerMessageId: 't' + texts.length }; },
+}) as never;
+
+before(async () => { kit = await firstClassKit('crm_fc_followups'); });
+beforeEach(async () => {
+  approveReal();
+  mail = []; texts = [];
+  await kit.wipe();
+  await kit.pool.query(`truncate outbound_message_log, inbound_messages, first_class_followup_tasks, first_class_followup_steps, first_class_followup_journeys, entity_tags, membership_members, memberships, members, guardian_families, guardians, families cascade`);
+  await kit.pool.query(`update crm_feature_flags set enabled = false where key = 'first_class_followups'`);
+  await kit.pool.query(`update first_class_settings set messages = '{}'::jsonb where location_id = 'verona'`);
+});
+after(async () => { approveReal(); await kit.pool.end(); });
+
+const noon = async (days: number, clock = '12:00') => (await kit.one(
+  `select (((now() at time zone 'America/Chicago')::date + $1::int + $2::time) at time zone 'America/Chicago') as at`,
+  [days, clock],
+)).at as Date;
+
+async function booked(over: Record<string, unknown> = {}, student: Record<string, unknown> = {}) {
+  const classId = await kit.klass({ at: await noon(2), capacity: 9, ...over });
+  const got = await kit.book([{ last: 'Example', classId, ...student }], { texts: true });
+  assert.equal(got.status, 200, got.text);
+  const row = await kit.one(`select b.id, b.lead_id from bookings b where b.session_id = $1`, [classId]);
+  await kit.pool.query(`update class_sessions set starts_at = now() - interval '10 minutes', ends_at = now() + interval '35 minutes' where id = $1`, [classId]);
+  return { id: String(row.id), leadId: String(row.lead_id), classId };
+}
+
+async function on() {
+  await kit.pool.query(`update crm_feature_flags set enabled = true where key = 'first_class_followups'`);
+}
+
+const tagsOf = async (leadId: string) => (await kit.pool.query(
+  `select t.name from entity_tags e join tags t on t.id = e.tag_id where e.lead_id = $1 order by t.name`,
+  [leadId],
+)).rows.map(row => String(row.name));
+
+test('program tags map Mini Tigers, Tigers, Beginners, Adult, and Fitboxing', () => {
+  assert.deepEqual(programTagFor('mini_tigers', '4').tags, ['PROGRAM - MINI TIGERS']);
+  assert.deepEqual(programTagFor('tigers', '6').tags, ['PROGRAM - TIGERS']);
+  assert.deepEqual(programTagFor('beginners', '9').tags, ['PROGRAM - BEGINNERS']);
+  assert.deepEqual(programTagFor('teens', '14').tags, ['PROGRAM - BEGINNERS']);
+  assert.deepEqual(programTagFor('adults', '32').tags, ['PROGRAM - ADULT', 'VOICE - ADULT']);
+  assert.deepEqual(programTagFor('fitboxing', '29').tags, ['PROGRAM - FITBOXING']);
+});
+
+test('the switch starts off, so a Here mark does not start follow-ups or tags', async () => {
+  const { id, leadId } = await booked();
+  const desk = kit.login('front_desk');
+  assert.equal((await kit.api('POST', `/v1/first-classes/${id}/here`, {}, desk)).status, 200);
+  assert.equal(await kit.count(`first_class_followup_journeys`), 0);
+  assert.deepEqual(await tagsOf(leadId), []);
+  assert.equal((await kit.one(`select enabled from crm_feature_flags where key = 'first_class_followups'`)).enabled, false);
+  assert.equal((await kit.one(`select enabled from crm_feature_flags where key = 'waiver_easy_sign'`)).enabled, false);
+});
+
+test('booking applies the program tag and replaces another PROGRAM tag', async () => {
+  await on();
+  const { leadId } = await booked({ program: 'tigers' });
+  await applyProgramTagsForLead(kit.pool as never, leadId);
+  await kit.pool.query(
+    `insert into entity_tags (tag_id, lead_id, source)
+     select id, $1, 'staff' from tags where name = 'PROGRAM - BEGINNERS'`,
+    [leadId],
+  );
+  await kit.pool.query(
+    `insert into tags (name, group_name) select 'KEEP ME', 'OTHER' where not exists (select 1 from tags where name = 'KEEP ME')`,
+  );
+  await kit.pool.query(
+    `insert into entity_tags (tag_id, lead_id, source) select id, $1, 'staff' from tags where name = 'KEEP ME'`,
+    [leadId],
+  );
+  await afterFirstClassBooked(kit.pool as never, leadId);
+  const names = await tagsOf(leadId);
+  assert.equal(names.includes('PROGRAM - TIGERS'), true);
+  assert.equal(names.includes('PROGRAM - BEGINNERS'), false);
+  assert.equal(names.includes('KEEP ME'), true);
+});
+
+test('Here applies the tag, starts the attended journey, and does not send unapproved thank-you wording', async () => {
+  await on();
+  const { id, leadId } = await booked();
+  const desk = kit.login('front_desk');
+  assert.equal((await kit.api('POST', `/v1/first-classes/${id}/here`, {}, desk, { env: ENV })).status, 200);
+  assert.deepEqual(await tagsOf(leadId), ['PROGRAM - TIGERS']);
+  const journey = await kit.one(`select outcome, track, status from first_class_followup_journeys where booking_id = $1`, [id]);
+  assert.deepEqual(journey, { outcome: 'attended', track: 'kids', status: 'active' });
+  assert.equal(mail.length + texts.length, 0, 'thank-you wording is not owner-approved');
+  const skipped = await kit.one(`select status, skip_reason from first_class_followup_steps where step_key = 'thank_you'`);
+  assert.equal(skipped.skip_reason, 'unapproved');
+});
+
+test('approved thank-you wording sends once, and a second Here does not send again', async () => {
+  await on();
+  approveAll();
+  const { id } = await booked();
+  const at = await noon(0);
+  const staff = { role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['verona'], familyIds: [], memberId: null } as never;
+  await markFirstClass(kit.pool as never, staff, id, 'here', {}, at, ENV, 'staff', deps());
+  await runFirstClassFollowups(kit.pool as never, ENV, at, deps());
+  const first = mail.length + texts.length;
+  assert.ok(first >= 1);
+  await markFirstClass(kit.pool as never, staff, id, 'here', {}, at, ENV, 'staff', deps());
+  await runFirstClassFollowups(kit.pool as never, ENV, at, deps());
+  assert.equal(mail.length + texts.length, first);
+});
+
+test('Did not come starts rebook follow-up, and approved missed text can send', async () => {
+  await on();
+  const { id } = await booked();
+  const at = await noon(0);
+  const staff = { role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['verona'], familyIds: [], memberId: null } as never;
+  await markFirstClass(kit.pool as never, staff, id, 'absent', {}, at, ENV, 'staff', deps());
+  const journey = await kit.one(`select outcome, status from first_class_followup_journeys where booking_id = $1`, [id]);
+  assert.equal(journey.outcome, 'no_show');
+  await runFirstClassFollowups(kit.pool as never, ENV, at, deps());
+  assert.equal(texts.length, 1, 'missed_text:child is approved');
+  assert.match(String(texts[0].text || texts[0].body || ''), /missed/i);
+});
+
+test('a day later with no reply creates a staff task; a reply stops it', async () => {
+  await on();
+  const { id, leadId } = await booked();
+  await kit.api('POST', `/v1/first-classes/${id}/here`, {}, kit.login('front_desk'));
+  await runFirstClassFollowups(kit.pool as never, ENV, new Date(Date.now() + 86_400_000 + 1000), deps());
+  assert.equal(await kit.count(`first_class_followup_tasks where kind = 'attended_day1' and status = 'open'`), 1);
+
+  await kit.wipe();
+  await kit.pool.query(`truncate first_class_followup_tasks, first_class_followup_steps, first_class_followup_journeys, inbound_messages`);
+  const again = await booked();
+  await kit.api('POST', `/v1/first-classes/${again.id}/here`, {}, kit.login('front_desk'));
+  await kit.pool.query(
+    `insert into inbound_messages (channel, from_address, body, keyword) values ('email', 'dana@example.test', 'Thanks, she loved it.', 'none')`,
+  );
+  await stopFollowupsOnReply(kit.pool as never, 'dana@example.test', 'email');
+  await runFirstClassFollowups(kit.pool as never, ENV, new Date(Date.now() + 86_400_000 + 1000), deps());
+  assert.equal(await kit.count(`first_class_followup_tasks where status = 'open'`), 0);
+  assert.equal((await kit.one(`select stop_reason from first_class_followup_journeys where lead_id = $1`, [again.leadId])).stop_reason, 'replied');
+  void leadId;
+});
+
+test('no-show day 2 creates a staff task, day 5 skips missing soft wording, rebook stops the journey', async () => {
+  await on();
+  const { id, leadId } = await booked();
+  await kit.api('POST', `/v1/first-classes/${id}/absent`, {}, kit.login('front_desk'));
+  await runFirstClassFollowups(kit.pool as never, ENV, new Date(Date.now() + 2 * 86_400_000 + 1000), deps());
+  assert.equal(await kit.count(`first_class_followup_tasks where kind = 'noshow_day2'`), 1);
+  await runFirstClassFollowups(kit.pool as never, ENV, new Date(Date.now() + 5 * 86_400_000 + 1000), deps());
+  assert.equal((await kit.one(`select skip_reason from first_class_followup_steps where step_key = 'noshow_day5'`)).skip_reason, 'unapproved');
+
+  const next = await kit.klass({ at: await noon(2), capacity: 9 });
+  await kit.pool.query(
+    `insert into bookings (session_id, kind, lead_id, status, booked_at) values ($1, 'trial', $2, 'booked', now())`,
+    [next, leadId],
+  );
+  await afterFirstClassBooked(kit.pool as never, leadId);
+  assert.equal((await kit.one(`select status, stop_reason from first_class_followup_journeys where booking_id = $1`, [id])).stop_reason, 'rebooked');
+});
+
+test('enrolled applies the program tag and sends no thank-you or no-show follow-up', async () => {
+  await on();
+  approveAll();
+  const { id, leadId } = await booked();
+  await kit.api('POST', `/v1/first-classes/${id}/here`, {}, kit.login('front_desk'));
+  mail = []; texts = [];
+  await kit.pool.query(`update leads set pipeline_status = 'converted', status = 'enrolled' where id = $1`, [leadId]);
+  await afterLeadEnrolled(kit.pool as never, leadId);
+  await runFirstClassFollowups(kit.pool as never, ENV, new Date(Date.now() + 86_400_000), deps());
+  assert.equal(mail.length + texts.length, 0);
+  assert.equal((await tagsOf(leadId)).includes('PROGRAM - TIGERS'), true);
+  assert.equal(await kit.count(`first_class_followup_journeys where outcome = 'attended' and status = 'active'`), 0);
+});
+
+test('Mike family rule: one membership on the email stops follow-ups for every record on that email', async () => {
+  await on();
+  const first = await booked();
+  await kit.api('POST', `/v1/first-classes/${first.id}/here`, {}, kit.login('front_desk'));
+  const family = (await kit.pool.query(`insert into families (display_name) values ('Sample family') returning id`)).rows[0];
+  const guardian = (await kit.pool.query(
+    `insert into guardians (first_name, last_name, email) values ('Dana', 'Example', 'Dana@Example.TEST') returning id`,
+  )).rows[0];
+  await kit.pool.query(`insert into guardian_families (guardian_id, family_id, role) values ($1, $2, 'payer')`, [guardian.id, family.id]);
+  const member = (await kit.pool.query(
+    `insert into members (family_id, location_id, first_name, last_name, status) values ($1, 'verona', 'Sam', 'Example', 'active') returning id`,
+    [family.id],
+  )).rows[0];
+  const plan = (await kit.pool.query(
+    `insert into plans (location_id, name, program, amount_cents, interval) values ('verona', 'Sample plan', 'taekwondo', 0, 'monthly') returning id`,
+  )).rows[0];
+  await kit.pool.query(
+    `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on)
+     values ($1, 'verona', $2, 'active', 'lvlup', current_date, current_date)`,
+    [family.id, plan.id],
+  );
+  await kit.pool.query(`insert into membership_members (membership_id, member_id) select id, $1 from memberships where family_id = $2`, [member.id, family.id]);
+  assert.equal(await familyHasMembership(kit.pool as never, 'dana@example.test'), true);
+  await runFirstClassFollowups(kit.pool as never, ENV, new Date(Date.now() + 86_400_000), deps());
+  assert.equal((await kit.one(`select stop_reason from first_class_followup_journeys where booking_id = $1`, [first.id])).stop_reason, 'family_member');
+});
+
+test('undo cancels pending follow-ups, and a correction does not duplicate messages', async () => {
+  await on();
+  approveAll();
+  const { id } = await booked();
+  const at = await noon(0);
+  const staff = { role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['verona'], familyIds: [], memberId: null } as never;
+  await markFirstClass(kit.pool as never, staff, id, 'here', {}, at, ENV, 'staff', deps());
+  await runFirstClassFollowups(kit.pool as never, ENV, at, deps());
+  const sent = mail.filter(row => String(row.subject || '').includes('Ask') || String(row.text || row.body || '').includes('favorite')).length
+    + texts.filter(row => String(row.text || row.body || '').includes('Thanks for coming')).length;
+  assert.ok(sent >= 1);
+  await markFirstClass(kit.pool as never, staff, id, 'undo', {}, at, ENV, 'staff', deps());
+  assert.equal((await kit.one(`select status, stop_reason from first_class_followup_journeys where booking_id = $1 order by started_at desc limit 1`, [id])).stop_reason, 'undo');
+  await markFirstClass(kit.pool as never, staff, id, 'absent', {}, at, ENV, 'staff', deps());
+  await runFirstClassFollowups(kit.pool as never, ENV, at, deps());
+  await markFirstClass(kit.pool as never, staff, id, 'undo', {}, at, ENV, 'staff', deps());
+  await markFirstClass(kit.pool as never, staff, id, 'here', {}, at, ENV, 'staff', deps());
+  await runFirstClassFollowups(kit.pool as never, ENV, at, deps());
+  const again = mail.filter(row => String(row.subject || '').includes('Ask') || String(row.text || row.body || '').includes('favorite')).length
+    + texts.filter(row => String(row.text || row.body || '').includes('Thanks for coming')).length;
+  assert.equal(again, sent, 'the thank-you already went out for this class');
+});
+
+test('automatic attendance alone does not start follow-ups, and turning the switch on does not backfill', async () => {
+  const { id, leadId } = await booked();
+  await kit.pool.query(
+    `insert into attendance (session_id, lead_id, location_id, attended_on, status, source)
+     values ((select session_id from bookings where id = $1), $2, 'verona', current_date, 'present', 'staff')`,
+    [id, leadId],
+  );
+  await on();
+  await runFirstClassFollowups(kit.pool as never, ENV, new Date(), deps());
+  await reportFirstClassOutcome(kit.pool as never, ENV, id, 'here', new Date());
+  // report is only for a person mark. A scan of old attendance is not done.
+  await kit.pool.query(`delete from first_class_followup_journeys`);
+  await runFirstClassFollowups(kit.pool as never, ENV, new Date(), deps());
+  assert.equal(await kit.count(`first_class_followup_journeys`), 0);
+});
+
+test('when follow-ups are on, the old after-class scan does not send a second thank-you', async () => {
+  await on();
+  approveAll();
+  await kit.pool.query(`update first_class_settings set messages = '{"after_class":true}'::jsonb where location_id = 'verona'`);
+  await kit.pool.query(`update message_schedule_settings set scheduled_sending = true`);
+  const { id } = await booked();
+  await kit.api('POST', `/v1/first-classes/${id}/here`, {}, kit.login('front_desk'));
+  await kit.pool.query(`update class_sessions set starts_at = now() - interval '90 minutes', ends_at = now() - interval '40 minutes' where id = (select session_id from bookings where id = $1)`, [id]);
+  const before = mail.length + texts.length;
+  await runFirstClassMessages(kit.pool as never, ENV, new Date(), deps());
+  assert.equal(mail.length + texts.length, before);
+});
+
+test('opt-out and quiet hours still hold a follow-up text', async () => {
+  await on();
+  const { id } = await booked();
+  await kit.pool.query(`insert into message_suppressions (channel, address, reason) values ('sms', '+16085550100', 'sms_stop')`);
+  await kit.api('POST', `/v1/first-classes/${id}/absent`, {}, kit.login('front_desk'));
+  await runFirstClassFollowups(kit.pool as never, ENV, await noon(0), deps());
+  assert.equal(texts.length, 0);
+});
+
+test('a bot mark starts the same follow-up as a staff mark', async () => {
+  await on();
+  await kit.pool.query(`update crm_feature_flags set enabled = true where key = 'bot_access'`);
+  const owner = kit.login('owner');
+  const made = await kit.api('POST', '/v1/owner/bots', {
+    name: 'Desk helper', schools: ['verona'], scopes: ['first_class.attendance'],
+  }, owner);
+  assert.equal(made.status, 200, made.text);
+  const { id } = await booked();
+  const marked = await kit.api('POST', `/v1/bot/first-classes/${id}/here`, {}, made.json.token);
+  assert.equal(marked.status, 200, marked.text);
+  assert.equal((await kit.one(`select reported_by, outcome from first_class_followup_journeys where booking_id = $1`, [id])).reported_by, 'bot');
+});
