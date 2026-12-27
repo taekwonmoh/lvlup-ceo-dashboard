@@ -6,11 +6,12 @@
     tab: ['today', 'radar', 'schedule', 'people', 'events', 'private-lessons', 'inbox', 'pos', 'floor', 'money', 'waivers', 'memberships', 'afterschool', 'camps', 'nights'],
     people: ['members', 'leads', 'pipeline', 'audience', 'ads', 'map', 'funnel', 'belttest', 'settings'],
     floor: ['door', 'dunning', 'rescue'],
-    inbox: ['history', 'family', 'compose'],
-    money: ['billing', 'run', 'transactions', 'tax'],
+    inbox: ['history', 'family', 'compose', 'newsletters'],
+    money: ['billing', 'doing', 'run', 'transactions', 'tax'],
   };
   // Staff clock in on the dashboard kiosk. Payroll reads those hours.
   var CLOCK_URL = '/#clock';
+  // /#clock stays the public kiosk address. The front door opens /classic.html#clock.
 
   function live() { return root.CRM_LIVE_DESK === true; }
   function ready(kind, id) { return !live() || READY[kind].indexOf(id) >= 0; }

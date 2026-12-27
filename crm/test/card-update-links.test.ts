@@ -60,7 +60,7 @@ function pool() {
       }
       if (/from guardian_families/i.test(sql)) {
         if (params[0] !== FAMILY) return { rows: [], rowCount: 0 };
-        return { rows: [{ email: 'pat@example.test', phone: '6085550100' }], rowCount: 1 };
+        return { rows: [{ first_name: 'Pat', email: 'pat@example.test', phone: '6085550100' }], rowCount: 1 };
       }
       if (/select customer_profile_id from payment_profiles/i.test(sql)) {
         return { rows: [], rowCount: 0 };
@@ -168,6 +168,14 @@ test('a card number in the body is refused on issue', async () => {
   );
 });
 
+test('a student with no parent on file is greeted by their own name', async () => {
+  const p = pool() as any;
+  const issued = await handleCardUpdateLinks({ method: 'POST', parts: ['v1', 'card-update-links'], actor: actor('admin'), body: { memberId: OTHER }, pool: p, env: { CARD_UPDATE_LINKS_ENABLED: '1' } });
+  const token = (issued.body as { link: { token: string } }).link.token;
+  const page = await handlePublicCardUpdate({ method: 'GET', parts: ['v1', 'public', 'card-update', token], body: {}, pool: p, env: {} });
+  assert.equal((page.body as { firstName: string }).firstName, 'Devon');
+});
+
 test('public resolve reveals first name + school for a valid token; hides unknown ones', async () => {
   const p = pool() as any;
   const issued = await handleCardUpdateLinks({ method: 'POST', parts: ['v1', 'card-update-links'], actor: actor('admin'), body: { memberId: MEMBER }, pool: p, env: { CARD_UPDATE_LINKS_ENABLED: '1' } });
@@ -176,7 +184,7 @@ test('public resolve reveals first name + school for a valid token; hides unknow
   const ok = await handlePublicCardUpdate({ method: 'GET', parts: ['v1', 'public', 'card-update', token], body: {}, pool: p, env: {} });
   const okBody = ok.body as { valid: boolean; firstName: string; school: string; clientKey: string; apiLoginId: string };
   assert.equal(okBody.valid, true);
-  assert.equal(okBody.firstName, 'Riley');
+  assert.equal(okBody.firstName, 'Pat', 'the page says hi to the paying parent, not the student');
   assert.equal(okBody.school, 'waunakee');
   assert.equal(okBody.clientKey, 'public-client-key');
   assert.equal(okBody.apiLoginId, 'login-waunakee');
@@ -225,9 +233,9 @@ test('public complete refuses a card number in the body', async () => {
 
 test('send email/sms/both reuses a pending link and skips missing contact', async () => {
   const p = pool() as any;
-  const sends: Array<{ channel: string; to: string }> = [];
+  const sends: Array<{ channel: string; to: string; text?: string }> = [];
   const outbound = {
-    emailSender: async (msg: { to: string }) => { sends.push({ channel: 'email', to: msg.to }); return { providerMessageId: 'e1' }; },
+    emailSender: async (msg: { to: string; text?: string }) => { sends.push({ channel: 'email', to: msg.to, text: msg.text }); return { providerMessageId: 'e1' }; },
     smsSender: async (msg: { to: string }) => { sends.push({ channel: 'sms', to: msg.to }); return { providerMessageId: 's1' }; },
     log: {
       rows: [] as any[],
@@ -253,6 +261,7 @@ test('send email/sms/both reuses a pending link and skips missing contact', asyn
   assert.equal((both.body as any).text.status, 'sent');
   assert.equal(p._links.size, 1);
   assert.equal(sends.length, 2);
+  assert.match(String(sends.find(s => s.channel === 'email')?.text), /^Hi Pat,/, 'the email says hi to the paying parent, not the student');
   assert.equal(outbound.log.rows.length, 2);
 
   const again = await handleCardUpdateLinks({

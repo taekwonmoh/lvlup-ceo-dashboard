@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 /**
  * Per-person access switches. Presets prefill; each switch stays editable.
  * Enforcement runs only when the actor carries an access object (the lookup
@@ -14,12 +15,10 @@ import {
   assertRouteAccess,
   assertSwitch,
   capabilityForRoute,
-  classicDashboardOpen,
   claimsFromAccess,
   isOwnerActor,
   presetAccess,
   staffAccessLookupEnabled,
-  CLASSIC_DASHBOARD_UNTIL_MS,
 } from '../src/staff-access.ts';
 
 const exp = Math.floor(Date.now() / 1000) + 3600;
@@ -232,11 +231,14 @@ test('lookup flag is on only for the exact string 1', () => {
   assert.equal(staffAccessLookupEnabled({ STAFF_ACCESS_LOOKUP_ENABLED: '1' }), true);
 });
 
-test('classic dashboard stays through January 2027', () => {
-  assert.equal(classicDashboardOpen(Date.parse('2026-12-12T12:00:00Z')), true);
-  assert.equal(classicDashboardOpen(Date.parse('2027-01-31T23:00:00Z')), true);
-  assert.equal(classicDashboardOpen(CLASSIC_DASHBOARD_UNTIL_MS), false);
-  assert.equal(classicDashboardOpen(Date.parse('2027-02-01T12:00:00Z')), false);
+test('the Classic dashboard link has no end date', () => {
+  // Tasks, the staff schedule, time off and inventory still live in the classic dashboard.
+  const page = readFileSync(new URL('../ui/staff.js', import.meta.url), 'utf8');
+  const start = page.indexOf('function classicDashLink()');
+  assert.ok(start > 0, 'classicDashLink is in staff.js');
+  const body = page.slice(start, page.indexOf('\n  }', start));
+  assert.match(body, /href="\/classic\.html#home">Classic dashboard</);
+  assert.doesNotMatch(body, /Date\.|return ''/, 'no date turns the link off');
 });
 
 test('claimsFromAccess does not put a role the browser picked into the claim helper', () => {

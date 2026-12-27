@@ -1,6 +1,6 @@
 # CEO / HQ Dashboard
 
-Single-file static app: `index.html` (~1MB, inline JS/CSS, no build step). Deployed to **staff.lvlupma.com** via GitHub Pages. Backed by Firebase Realtime DB (root `ceo`) + Firebase Storage.
+The staff site at **staff.lvlupma.com** is GitHub Pages from this repo. `/` opens the live CRM at `/crm/`. The previous single-file dashboard is `classic.html` (~1MB, inline JS/CSS, no build step), also reached by `/?classic=1` and `/#clock`. It is backed by Firebase Realtime DB (root `ceo`) + Firebase Storage.
 
 - `state` object + `render()`; helpers `fbRef(path)` → `db.ref('ceo/'+path)`, `fbSet`, `fbDebounce`, `esc()`.
 - Manager pages require a verified Google account (`DASH_AUTH_REQUIRED`). Access is `staff/{email}` (dots in the email become commas): `role === 'admin'`, or any `role` with `access.dashboard === true`. The `#clock` kiosk is still PIN-only and unsigned-in — paths it reads or writes must stay open without auth.
@@ -77,9 +77,9 @@ Admins (`dashAuth.isAdmin`, which is `role === "admin"` or `dashRole === "admin"
 
 ## GymDesk finance (`finance/gymdesk`)
 
-Sensitive revenue. It lives in Realtime Database, never in this repo and never as a static file. Do not commit `gymdesk_data.json` / `gymdesk_data.csv`, and do not paste live numbers into `index.html`.
+Sensitive revenue. It lives in Realtime Database, never in this repo and never as a static file. Do not commit `gymdesk_data.json` / `gymdesk_data.csv`, and do not paste live numbers into `classic.html`.
 
-- **Page**: Growth → **GymDesk** (`state.activeSection === 'finance'`). `renderGymdeskFinancePage` and `initGymdeskFinanceCharts` in `index.html`. The tab is added only when `dashAuth.canFinance` is true.
+- **Page**: Growth → **GymDesk** (`state.activeSection === 'finance'`). `renderGymdeskFinancePage` and `initGymdeskFinanceCharts` in `classic.html`. The tab is added only when `dashAuth.canFinance` is true.
 - **Who can see it**: `staff.role === 'admin'`, or `staff.access.finance === true` (boolean, not the string `"true"`). Everyone else, including staff with dashboard access, does not get the tab and the read rule denies them. `staffCanFinance()` is the same check the rules should make.
 - **RTDB path**: root `finance/gymdesk` — not under `ceo/`. A `.read` on `ceo` would cascade to children and cannot be tightened, so this node has to be a sibling of `ceo`. The listener is attached only for finance users. Clients never write it (`.write` is false). The bot’s service account bypasses rules.
 - **Rules** are not in this repo. `database.rules.json` is generated in lvlupma.com by `build-db-rules.py`. Add this block as a sibling of `ceo`, and only if the root rules object does not already set `.read` / `.write` (a parent allow cannot be narrowed). Realtime Database `replace` swaps one match, so the email’s dots are replaced one at a time (the dashboard uses a global replace). Paste:
@@ -105,7 +105,7 @@ Sensitive revenue. It lives in Realtime Database, never in this repo and never a
 
 ## Staff checklists
 
-Daily, weekly, and cycle tasks live in `index.html` (`EMP_DAILY`, `FRONTDESK_DAILY`, `lvlupWeekly`, `MIRANDA_WEEKLY`, `FRONTDESK_WEEKLY`, `LVLUP_CYCLE_CHECKLIST`). The dashboard is the only log for those checklists, verification photos, scorecard numbers, and restock items. Do not add a required Slack/`#LVLUPHQ`/`#inventory` proof step for the same work. Slack stays for questions (including `@jam`), shift coverage, urgent issues, and optional wins.
+Daily, weekly, and cycle tasks live in `classic.html` (`EMP_DAILY`, `FRONTDESK_DAILY`, `lvlupWeekly`, `MIRANDA_WEEKLY`, `FRONTDESK_WEEKLY`, `LVLUP_CYCLE_CHECKLIST`). The dashboard is the only log for those checklists, verification photos, scorecard numbers, and restock items. Do not add a required Slack/`#LVLUPHQ`/`#inventory` proof step for the same work. Slack stays for questions (including `@jam`), shift coverage, urgent issues, and optional wins.
 
 - **Bathroom photo** (`ph_bathroom`, `photo: true`, `multi: true`): a daily task with `days`, not a weekly row. The weekly sheet stays on screen every day until the week is done, so a Monday-only photo does not belong there. `dailyTasksForDate` drops it on any other weekday, and that is what the task sheet, the home pulse, and Tasks → History count. Leads (`bryanG`, `ash`, `joeyZ`, `tarikM`, `mirandaS`) are Monday only (`days: [1]`). Tarik does not have a Friday photo. Front desk is every open day after Monday, from `frontDeskBathroomDays`: Tue–Thu all four seats, Friday Waunakee only (`sueK`), Saturday every seat except DeForest (`erikaD`). It is not on `FRONTDESK_WEEKLY`. Completion is `ceo/tasks/emp/{empId}/daily/{YYYY-MM-DD}/ph_bathroom` on a day it is due. Front desk still tidies bathrooms every shift inside `fd_lobby`. They upload the photo from Ops → Tasks. Ops → Photos stays hidden for `dashRole === 'frontdesk'`.
 - **Training floor** (`ph_floor`): stays daily for instructors. Ash, Joey, and Tarik still upload a photo (`TASK_PH_FLOOR`; Joey’s mop checks still read that photo). Bryan (`bryanG`) and Miranda (`mirandaS`) keep the same daily id as a one-click checkoff. It is not weekly.

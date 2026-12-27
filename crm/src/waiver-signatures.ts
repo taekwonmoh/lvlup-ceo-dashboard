@@ -25,7 +25,7 @@ const OTHER_KIND = /trial|guest|party|event|camp|tournament|photo|media/i;
 
 export async function loadMembershipSignatures(
   db: Sql,
-  versions: Array<{ templateCode: string; versionId: string; versionNumber: number }>,
+  versions: Array<{ templateCode: string; versionId: string; versionNumber: number; locationId?: string | null }>,
   memberId: string | null = null,
 ): Promise<StoredSignature[]> {
   const rows = (await db.query(
@@ -51,6 +51,7 @@ export async function loadMembershipSignatures(
   )).rows;
   const first = new Map<string, { versionId: string; versionNumber: number }>();
   for (const v of versions) {
+    if (v.locationId) continue;
     const have = first.get(v.templateCode);
     if (!have || v.versionNumber < have.versionNumber) first.set(v.templateCode, v);
   }

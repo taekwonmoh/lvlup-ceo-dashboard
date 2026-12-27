@@ -63,7 +63,7 @@
     return mine;
   }
   /** Everything but the switches, which a save answers with. */
-  function reload() { cells = { config: cells.config }; }
+  function reload() { cells = { config: cells.config }; if (root.CrmOwnerNumbers) root.CrmOwnerNumbers.reload(); }
 
   function waiting(ctx, cell, name) {
     if (cell.state === 'loading') return '<p class="quiet" role="status">Loading.</p>';
@@ -97,7 +97,7 @@
   /** A run that stopped before the end. The bills it did not get to are due like before, and not under Needs attention. Shown until another run at that school gets past it. */
   function stopsHtml(ctx) {
     var esc = ctx.esc;
-    var cell = load(ctx, 'stops', 'runs?limit=1');
+    var cell = load(ctx, 'stops', 'runs?limit=30');
     if (cell.state === 'loading') return '';
     if (cell.state === 'error') return '<p class="note" role="alert">It could not be checked whether the last run stopped early. <button type="button" class="textbtn" data-act="br-again" data-name="stops">Try again</button></p>';
     return (cell.body.stopped || []).map(function (stop) {
@@ -105,6 +105,14 @@
         (stop.notReached ? ' ' + count(stop.notReached, 'payment was', 'payments were') + ' not reached. ' + (stop.turnedOff ? (stop.notReached === 1 ? 'It is' : 'They are') + NOT_UNTIL_ON
           : (stop.notReached === 1 ? 'It waits' : 'They wait') + ' for the next run, under Who would be charged.') : '') + '</div>';
     }).join('');
+  }
+
+  /** The same card as on Today, from what this page has loaded. The next run is read once more only when another day is picked below. */
+  function morningHtml(ctx, config) {
+    if (!root.CrmOwnerNumbers) return '';
+    var on = config.body.nextRun.on;
+    var school = oneSchool(ctx);
+    return root.CrmOwnerNumbers.morningHtml(ctx, { config: config, runs: load(ctx, 'stops', 'runs?limit=30'), next: load(ctx, pickedDay && pickedDay !== on ? 'next' : 'preview', 'preview?on=' + on + (school ? '&location=' + school : '')) });
   }
 
   function families(lines) {
@@ -180,7 +188,7 @@
       (totals.creditCents ? '<p class="meta">Credits take ' + esc(ctx.money(totals.creditCents)) + ' off.' + (totals.coveredCount ? ' ' + count(totals.coveredCount, 'payment') + (totals.coveredCount === 1 ? ' is' : ' are') + ' covered whole, with no charge.' : '') + '</p>' : '') +
       (Object.keys(blocks).length ? '<div class="note" role="note"><strong>' + (totals.readyCount ? 'Some of these will not be charged.' : 'None of these will be charged as things are now.') + '</strong><ul class="br-why"><li>' + Object.keys(blocks).map(esc).join('</li><li>') + '</li></ul></div>' : '') +
       runButton(ctx, view, body, school) +
-      (charges.length ? chargesHtml(ctx, charges, 'all-charges') : '<p class="quiet">Nobody would be charged on this day.</p>') +
+      (charges.length ? fold(ctx, 'who', 'Show who (' + count(families(charges).length, 'family', 'families') + ')', function () { return chargesHtml(ctx, charges, 'all-charges'); }) : '<p class="quiet">Nobody would be charged on this day.</p>') +
       (totals.decisionCount ? '<h3>Needs a decision first</h3>' + byReason(ctx, 'decide', of(['decide', 'no_method'])) : '') +
       (totals.skippedCount ? '<h3>Not charged</h3>' + byReason(ctx, 'skip', of(['skip', 'settle'])) : '') +
       (through.length ? '<p class="meta">Newest GymDesk payment in the CRM: ' + esc(through.join(', ')) + '. The CRM does not know what GymDesk took after its last load.</p>' : '') +
@@ -221,9 +229,9 @@
   function canceledHtml(ctx, view, row) {
     var esc = ctx.esc;
     return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.amountCents)) + '</strong></div>' +
-      '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, row.canceledOn ? 'canceled here ' + day(row.canceledOn) : 'canceled here', row.nextBillOn ? 'next GymDesk bill ' + day(row.nextBillOn) : ''].filter(Boolean).join(' · ')) + '</div>' +
+      '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, row.canceledOn ? 'canceled here ' + day(row.canceledOn) : 'canceled here', row.nextBillOn && row.gymdeskCharges !== false ? 'next GymDesk bill ' + day(row.nextBillOn) : ''].filter(Boolean).join(' · ')) + '</div>' +
       '<p><strong>Did this student leave?</strong> The student is canceled here, but GymDesk still has this plan. Nobody is billed here.</p>' +
-      '<p class="meta">If the student left, stop the plan in GymDesk too, or the family is still charged there. If the student is back, open the profile and reactivate the student. The next GymDesk load brings this plan in.</p>' +
+      '<p class="meta">' + (row.gymdeskCharges === false ? '' : 'If the student left, stop the plan in GymDesk too, or the family is still charged there. ') + 'If the student is back, open the profile and reactivate the student. The next GymDesk load brings this plan in.</p>' +
       '<div class="profile-actions">' + (view.canAct ? btn('br-ask', 'Leave canceled', ' data-kind="leave_canceled" data-pick="1" data-id="' + esc(row.scheduleId) + '"') : '') +
       btn('open', 'Open profile', ' data-id="' + esc(row.memberId) + '"') + '</div></div>';
   }
@@ -231,7 +239,7 @@
   function findPlan(id) {
     var found = null;
     ((cells.attention && cells.attention.body && cells.attention.body.canceledButListed) || []).forEach(function (row) {
-      if (row.scheduleId === id) found = { id: id, tried: false, pick: { plans: [] }, row: { memberNames: row.memberNames, locationId: row.locationId, planName: row.planName, tuitionCents: row.amountCents, dueOn: row.nextBillOn, openPayments: [] } };
+      if (row.scheduleId === id) found = { id: id, tried: false, pick: { plans: [] }, row: { memberNames: row.memberNames, locationId: row.locationId, planName: row.planName, gymdeskCharges: row.gymdeskCharges, tuitionCents: row.amountCents, dueOn: row.nextBillOn, openPayments: [] } };
     });
     ((cells.attention && cells.attention.body && cells.attention.body.plansToPick) || []).forEach(function (pick) {
       pick.plans.forEach(function (plan) {
@@ -333,7 +341,7 @@
       .concat((cell.body.canceledButListed || []).map(function (row) { return canceledHtml(ctx, view, row); }), bills);
     return head + (view.canAct || !bills.length ? '' : '<p class="meta">Only an owner of every school can charge or close these.</p>') +
       (bills.length ? bills.join('') : twice.length ? '' : '<p class="quiet">Nothing is waiting for you.</p>') + twice.map(function (row) { return twiceHtml(ctx, row); }).join('') +
-      (atDesk.length ? fold(ctx, 'at-desk', 'Collect at the desk (' + atDesk.length + ')', function () {
+      (atDesk.length ? fold(ctx, 'at-desk', 'Pays by cash or check (' + atDesk.length + ')', function () {
         return atDesk.map(untried).join('');
       }) : '');
   }
@@ -537,7 +545,7 @@
     var cell = load(ctx, 'config', 'config');
     if (cell.state !== 'ready') return html + waiting(ctx, cell, 'config');
     var view = cell.body;
-    return html + '<div class="br-page">' + statusHtml(ctx, view) + stopsHtml(ctx) + WEBSITE_CANCELS + attentionHtml(ctx, view) + previewHtml(ctx, view) +
+    return html + '<div class="br-page">' + stopsHtml(ctx) + morningHtml(ctx, cell) + statusHtml(ctx, view) + WEBSITE_CANCELS + attentionHtml(ctx, view) + previewHtml(ctx, view) +
       fold(ctx, 'preflight', 'Records to fix', function () { return preflightHtml(ctx); }) +
       (view.canAct ? fold(ctx, 'cards', 'Check saved cards', function () { return '<div id="br-cards">' + cardsHtml(ctx) + '</div>'; }) : '') +
       fold(ctx, 'runs', 'Past runs', function () { return runsHtml(ctx); }) +
@@ -629,7 +637,7 @@
       body = '<p>From now on the student is billed ' + esc(ctx.money(row.tuitionCents)) + ' for ' + esc(row.planName) + '. The next bill is ' + esc(day(row.dueOn)) + '.</p><p>' + esc(others.join(' and ')) + ' is stopped here. Holds, payments, and a last day that were saved stay. Nothing is charged now.</p>' + noteField(ctx, 'Note (you can leave this empty)');
       go = 'Bill ' + esc(row.planName);
     } else if (ask.kind === 'leave_canceled') {
-      body = '<p>The student stays canceled and is not billed here. This is not asked again.</p><p>This does not stop GymDesk. Stop ' + esc(row.planName) + ' there too, or the family is still charged.</p>' + noteField(ctx, 'Note (you can leave this empty)');
+      body = '<p>The student stays canceled and is not billed here. This is not asked again.</p>' + (row.gymdeskCharges === false ? '' : '<p>This does not stop GymDesk. Stop ' + esc(row.planName) + ' there too, or the family is still charged.</p>') + noteField(ctx, 'Note (you can leave this empty)');
       go = 'Leave canceled';
     } else if (ask.kind === 'both_right') {
       body = '<p>' + esc([row.planName].concat(row.otherPlans.map(function (other) { return other.planName; })).join(' and ')) + '</p><p>The student is billed for both from now on, and this is not asked again. Nothing is charged now.</p>' + noteField(ctx, 'Note (you can leave this empty)');
@@ -693,7 +701,7 @@
   }
 
   /** The switches as the server just answered. A load still on its way back is older, so it is dropped. */
-  function setConfig(ctx, body) { cells.config = { key: signedIn(ctx) + '|config', state: 'ready', body: body, message: '' }; }
+  function setConfig(ctx, body) { if (root.CrmOwnerNumbers) root.CrmOwnerNumbers.reload(); cells.config = { key: signedIn(ctx) + '|config', state: 'ready', body: body, message: '' }; }
 
   function saved(ctx, res, text) {
     setConfig(ctx, res.body);
@@ -897,5 +905,7 @@
     return true;
   }
 
-  root.CrmBillingRun = { page: page, dialog: dialog, handle: handle, /** Ask for everything again, for somebody who comes back to the page. */ reload: function () { cells = {}; } };
+  function reloadAll() { cells = {}; if (root.CrmOwnerNumbers) root.CrmOwnerNumbers.reload(); }
+
+  root.CrmBillingRun = { page: page, dialog: dialog, handle: handle, /** Ask for everything again, for somebody who comes back to the page. */ reload: reloadAll };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

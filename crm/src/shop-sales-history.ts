@@ -23,11 +23,13 @@ import { receiptEmailsSending, type FollowUpDeps } from './payment-followup.ts';
 import { importedInLedgerSql, importedPriceSql } from './payments-ledger.ts';
 import { actorSchools } from './pos-fulfillment.ts';
 import type { Sql, SqlPool } from './query.ts';
+import { canTakeCash } from './owner-rules.ts';
 import { canRefund, cardRefundsOffText, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { receiptNumber, sendAskedReceipt } from './sale-receipt.ts';
 import {
   assertShopStaff, buyerName, exchangeItem, loadRegisterSale, loadSaleState, refundItems, refundedUnits, REGISTER_SALE, savedWithoutItems, settleReturns,
 } from './sale-returns.ts';
+import { walkInNameSql } from './walk-in.ts';
 
 const ACTIONS = ['receipt', 'refund', 'exchange'];
 const METHODS = ['cash', 'check', 'card', 'bank', 'free', 'gymdesk'];
@@ -41,7 +43,7 @@ export function isSalesPath(method: string, parts: string[]): boolean {
 // Older cash and check sales have no items on their rows, only a note, and their sales tax may be one of the rows.
 const ROWS = `
   select mp.payment_ref::text as id, 'crm' as source, mp.paid_on as sold_on, max(mp.recorded_at) as at, mp.location_id,
-         coalesce(max(s.buyer_name), nullif(btrim(concat_ws(' ', max(m.first_name), max(m.last_name))), ''), 'Guest') as buyer,
+         coalesce(max(s.buyer_name), nullif(btrim(concat_ws(' ', max(m.first_name), max(m.last_name))), ''), ${walkInNameSql('max(mp.note)')}, 'Guest') as buyer,
          coalesce(string_agg(nullif(mp.description, '') || case when mp.qty > 1 then ' × ' || mp.qty else '' end, ', ' order by mp.line_no), max(mp.note), '') as items,
          max(mp.ref_id) as sku, sum(mp.qty)::int as qty, sum(mp.amount_cents)::int as price_cents,
          case when bool_or(mp.needs_details) or count(mp.description) = 0 then null else sum(mp.tax_cents)::int end as tax_cents, sum(mp.total_cents)::int as total_cents,
@@ -226,6 +228,7 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
   const byHand = paid.method === 'cash' || paid.method === 'check';
   let refundNote = '';
   if (!canRefund(actor)) refundNote = 'Only an owner or a manager can refund.';
+  else if (byHand && !canTakeCash(actor) && state.leftCents > 0) refundNote = 'Only an owner can give back cash or a check.';
   else if (!itemsSaved) refundNote = 'This sale was saved without its items. Refund it by amount in Billing.';
   else if (!byHand && !(await cardRefundsOn(pool, env))) refundNote = await cardRefundsOffText(pool);
   else if (!byHand && !paid.transactionId) refundNote = 'This sale has no Authorize.net transaction ID, so refund it there.';

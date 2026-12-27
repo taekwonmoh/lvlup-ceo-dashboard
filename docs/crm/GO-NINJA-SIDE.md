@@ -14,6 +14,8 @@ A switch at the logo: LVLUP, Go Ninja, or Both. The Go Ninja side is red and bla
 
 **The name and the time of a date.** A manager or an owner opens the date and presses "Change the name or time". It counts for every day of that date.
 
+**Money on this side.** Check-in, pick-up, and the lists are for every staff login at the location. The weekly tuition, the next bill, and a declined card on After School, and "Paid?" on a camp or a night, show only to a login that has payments at that Go Ninja location (the staff access screen, payments per school). Without it the desk still adds a child: the sign-up starts as not paid yet, and there is no Paid box. Such a login cannot write how something was paid.
+
 **Who may not pick up.** That name is never shown as somebody who can, and nobody with that name gets past it.
 
 - **Somebody who is not on file.** While anybody may NOT pick up a child, everybody who is not a parent on file or on the pickup list needs a photo ID first. The page says: "Somebody may NOT pick up Avery. Look at this person's photo ID first." Staff type the name that is on the ID and tick "I looked at the photo ID." The parent's yes is still needed too. If the ID has the name that may not pick up, the pickup stops. The CRM keeps the name on the ID, who saved it, and when. A name on another entry that may be the same child counts too.
@@ -47,10 +49,9 @@ A switch at the logo: LVLUP, Go Ninja, or Both. The Go Ninja side is red and bla
 
 ## Merge first
 
-1. The parties release (`claude/crm-ninja-booking`, migrations 210 to 212). This branch already contains an older copy of it. Merge the newest one.
-2. The joined CRM branch on `origin/main`: better-base, better-find, better-numbers, better-register, better-family-pay, and free-class-live. Join this branch **after** them. Several of them change the same menu, Today, and Find code in `crm/ui/staff.js`.
-3. After the join, give every changed page file in `crm/index.html` one new version tag, and put the same tag in `test/live-desk.test.ts` and `test/live-roster-search.test.ts`. Then run the whole suite again.
-4. `claude/crm-owner-rules` and the walls between the brands (see "Never yet") before any login that is not an owner gets the side.
+1. The parties release (`claude/crm-ninja-booking`, pull request 415, migrations 198 and 210 to 212). It is in this branch. It must be live before this branch is merged or deployed.
+2. The branches that are not on `main` yet (better-base, better-find, better-numbers, better-register, better-family-pay, free-class-live) come after this one. Several of them change the same menu, Today, and Find code in `crm/ui/staff.js`. Give every changed page file a new version tag then, and put the same tag in `test/live-desk.test.ts` and `test/live-roster-search.test.ts`.
+3. `claude/crm-owner-rules` and the walls between the brands (see "Never yet") before any login that is not an owner gets the side.
 
 Not needed first: belt tests, cycles, and the GymDesk class bookings copy.
 
@@ -58,7 +59,7 @@ Not needed first: belt tests, cycles, and the GymDesk class bookings copy.
 
 Nobody sees a change after steps 1 to 3.
 
-1. **Database.** Back up. Run migrations 220, 221, 222, and 223. They only add tables and can run twice.
+1. **Database.** Back up. Run migrations 220, 221, 222, and 223. They only add tables and can run twice. File 232 adds the named-login list and can run twice. It names nobody.
 2. **Worker.** No new setting is needed.
 3. **Pages.**
 4. Sign in as an owner and as a front desk login. Both must look like today.
@@ -81,6 +82,43 @@ on conflict (only_row) do update
 
 Reload the CRM. A small arrow appears at the logo. Everybody else sees no change.
 
+**One login, while the switch stays with the owners.** After database file 232, an owner can name a login by its exact sign-in email. That login gets the sides of its own locations, never Both, and no new right. `open_to` stays `owners`. Do not set `staff`.
+
+Who has the switch now (read only):
+
+```sql
+select open_to, also_logins from crm_sides;
+```
+
+Add one login:
+
+```sql
+begin;
+set local role crm_owner;
+update crm_sides
+   set also_logins = (
+         select coalesce(array_agg(email order by email), '{}')
+           from (select distinct unnest(also_logins || array['someone@example.com']::text[]) as email) named
+       ),
+       updated_by = 'your name',
+       updated_at = now();
+commit;
+```
+
+Remove one login:
+
+```sql
+begin;
+set local role crm_owner;
+update crm_sides
+   set also_logins = array_remove(also_logins, 'someone@example.com'),
+       updated_by = 'your name',
+       updated_at = now();
+commit;
+```
+
+Name only somebody who may already see both brands' details of a family. A sibling at any of the login's schools is enough to open that family (`crm/src/family-scope.ts` lines 12–26). Contacts of the whole family then come back (`crm/src/profiles.ts` lines 232–246). Naming does not add a school, so it does not widen that. Before the walls between the brands are live, do not name a login that cannot already see both.
+
 **Camps and Parent Night Out, one location at a time.** There is no button for this. Run it once for `goninjaW` and once for `goninjaV`:
 
 ```sql
@@ -91,13 +129,15 @@ on conflict (location_id) do update
 
 An owner's sign-in can do the same with `PUT /v1/goninja/switches` and `{ "locationId": "goninjaW", "camps": true }`. That way it also goes in the history.
 
-Until then Camps and Parent Night Out are not in the menu.
+Until then Camps and Parent Night Out are not in the menu, and Today says: "Camps, no-school days and Parent Night Out are not in the CRM yet. Look in GymDesk."
+
+**Load and check the camp lists first.** The words on Today go away when camps are on, so an empty list would look like nobody signed up.
 
 ## Turn off
 
 - **Everything:** `update crm_sides set open_to = 'off', updated_by = 'your name', updated_at = now();` On the next page load everyone is on today's CRM. The lists stay in the database.
 - **Camps at one location:** the same command with `false` in place of `true`.
-- **Undo the tables:** only when nothing real was saved. Turn everything off, then run the files in `crm/migrations/undo/` in this order: 223, 222, 221, 220. Each one stops and changes nothing if there are dates, children, or pickups in it. If it stops, leave the tables. They do no harm while the side is off.
+- **Undo the tables:** only when nothing real was saved. Turn everything off, then run the files in `crm/migrations/undo/` in this order: 232, 223, 222, 221, 220. 232 stops while a login is still named. Each of the others stops and changes nothing if there are dates, children, or pickups in it. If it stops, leave the tables. They do no harm while the side is off.
 
 ## Never yet: `open_to = 'staff'`
 

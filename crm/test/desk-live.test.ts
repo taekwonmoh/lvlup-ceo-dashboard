@@ -41,13 +41,13 @@ test('today totals come from CRM tables and stay zero when history is empty', as
     if (sql.includes('from memberships') && sql.includes('headcount')) return [{ headcount: 12 }];
     if (sql.includes('from imported_payments') && !sql.includes('from imported_pro_shop_sales') && sql.includes('sum(')) {
       if (!sql.includes("= 'paid'")) throw new Error('revenue must count paid rows only');
-      return [{ cents: 4500 }];
+      return [{ month: '2026-12', cents: 4500, tax_cents: 0, total_cents: 4635, refunded_cents: 200 }];
     }
-    if (sql.includes('from imported_pro_shop_sales') && sql.includes('sum(amount_cents)')) {
+    if (sql.includes('from imported_pro_shop_sales') && sql.includes('sum(cents)')) {
       if (!sql.includes("= 'paid'")) throw new Error('pro shop revenue must count paid rows only');
-      return [{ cents: 0 }];
+      return [];
     }
-    if (sql.includes('from charges')) return [{ cents: 0 }];
+    if (sql.includes('from charges')) return [];
     if (sql.includes('from class_sessions')) return [{ n: 3 }];
     if (sql.includes('from imported_checkins') && sql.includes('count(distinct v.member_id)')) return [{ n: 2 }];
     if (sql.includes('from leads') && sql.includes("pipeline_status = 'new'")) return [{ n: 4 }];
@@ -58,13 +58,14 @@ test('today totals come from CRM tables and stay zero when history is empty', as
   });
   const res = await deskToday(db, admin, new URLSearchParams('asOf=2026-12-23'));
   const body = res.body as {
-    sample: boolean; source: string; headcount: number; revenueCents: number;
+    sample: boolean; source: string; headcount: number; revenueCents: number; collected: unknown;
     classesToday: number; attendanceToday: number; leads: number; months: Array<{ revenueCents: number }>;
   };
   assert.equal(body.sample, false);
   assert.equal(body.source, 'crm');
   assert.equal(body.headcount, 12);
   assert.equal(body.revenueCents, 4500);
+  assert.deepEqual(body.collected, { taxCents: 0, feeCents: 135, totalCents: 4635, refundedCents: 200 });
   assert.equal(body.classesToday, 3);
   assert.equal(body.attendanceToday, 2);
   assert.equal(body.leads, 5);
@@ -84,20 +85,17 @@ test('today revenue adds paid pro shop sales to what GymDesk payments really too
       if (!sql.includes("'retail'")) throw new Error('shop-kind payments must stay out of imported_payments');
       // GymDesk's amount is the list price, so what was paid comes from the total less the fee and tax.
       if (!/total_cents - coalesce\(\S+fee_cents, 0\) - coalesce\(\S+tax_cents, 0\)/.test(sql)) throw new Error('payments must be what was paid, before tax and fee');
-      if (sql.includes('group by')) return [{ month: '2026-12', cents: 4500 }];
-      return [{ cents: 4500 }];
+      return [{ month: '2026-12', cents: 4500, tax_cents: 0, total_cents: 4635, refunded_cents: 0 }];
     }
-    if (sql.includes('from imported_pro_shop_sales') && sql.includes('sum(amount_cents)')) {
+    if (sql.includes('from imported_pro_shop_sales') && sql.includes('sum(cents)')) {
       if (!sql.includes("= 'paid'")) throw new Error('pro shop must be paid');
       if (!sql.includes('sold_on')) throw new Error('pro shop uses sold_on');
-      if (!sql.includes('s.amount_cents, s.status from imported_pro_shop_sales s where s.replaced_by_order_id is null')) throw new Error('an older shop row uses amount_cents, and only until a full order replaces it');
+      if (!/from imported_pro_shop_sales s\s+where [^;]*s\.replaced_by_order_id is null/.test(sql)) throw new Error('an older shop row counts only until a full order replaces it');
       if (!sql.includes('from imported_shop_orders')) throw new Error('full shop orders must count');
-      if (sql.includes('group by')) return [{ month: '2026-12', cents: 1200 }];
-      return [{ cents: 1200 }];
+      return [{ month: '2026-12', cents: 1200, tax_cents: 66, total_cents: 1266, refunded_cents: 0 }];
     }
     if (sql.includes('from charges')) {
-      if (sql.includes('group by')) return [{ month: '2026-12', cents: 300 }];
-      return [{ cents: 300 }];
+      return [{ month: '2026-12', cents: 300 }];
     }
     if (sql.includes('from class_sessions')) return [{ n: 0 }];
     if (sql.includes('from imported_checkins') && sql.includes('count(*)')) return [{ n: 0 }];
@@ -108,8 +106,11 @@ test('today revenue adds paid pro shop sales to what GymDesk payments really too
     return [];
   });
   const res = await deskToday(db, admin, new URLSearchParams('asOf=2026-12-23'));
-  const body = res.body as { revenueCents: number; months: Array<{ key: string; revenueCents: number }> };
+  const body = res.body as { revenueCents: number; collected: unknown; months: Array<{ key: string; revenueCents: number }> };
   assert.equal(body.revenueCents, 6000);
+  // A CRM invoice charge has no tax or fee, so it is in both for the same amount.
+  assert.deepEqual(body.collected, { taxCents: 66, feeCents: 135, totalCents: 6201, refundedCents: 0 });
+  assert.equal(seen.filter(sql => sql.includes('sum(cents)') && sql.includes('from imported_payments ip')).length, 1, 'one pass over the payments');
   const december = body.months.find(row => row.key === '2026-12');
   assert.equal(december?.revenueCents, 6000);
   assert.equal(seen.some(sql => sql.includes('from imported_pro_shop_sales')), true);

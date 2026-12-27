@@ -1,0 +1,21 @@
+/* Easy waiver signing. White page, blue only on the action and the chosen method. */
+.easy-sign { max-width: 720px; margin: 0 auto; padding: 8px 0 32px; }
+.easy-kicker { margin: 0; color: #6b7280; font-size: 14px; }
+.easy-sign h1 { margin: 4px 0 8px; font-size: 28px; letter-spacing: -0.03em; }
+.easy-signer { margin: 0 0 12px; color: #111827; }
+.easy-words { background: #ffffff; }
+.easy-words h2 { font-size: 16px; margin: 16px 0 6px; }
+.easy-choice { display: flex; gap: 8px; margin: 16px 0 10px; }
+.easy-pad { width: 100%; height: 160px; touch-action: none; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 16px; }
+.easy-sign .big.primary { width: 100%; margin-top: 12px; }
+
+@media (min-width: 768px) and (max-width: 1180px) {
+  .easy-sign { max-width: 860px; padding: 12px 8px 40px; }
+  .easy-pad { height: 200px; }
+  .easy-sign h1 { font-size: 32px; }
+}
+
+@media (min-width: 1181px) {
+  .easy-sign { max-width: 760px; }
+  .easy-pad { height: 180px; }
+}

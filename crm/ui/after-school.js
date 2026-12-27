@@ -23,6 +23,11 @@
     return { all: now.length, today: now.filter(function (kid) { return kid.comesToday || kid.visit; }).length, here: now.filter(here).length, left: now.filter(left).length };
   }
 
+  /** Without the no-school days of this location every weekday looks like a school day, also in a school break. */
+  function breaksHtml(ctx) {
+    return ((ctx.side.sides() || {}).camps || []).indexOf(PLACE) >= 0 ? '' : '<p class="gn-quiet" role="note">The CRM does not know school breaks and no-school days yet. It counts every weekday as a school day.</p>';
+  }
+
   function tuitionHtml(ctx, kid) {
     var t = kid.tuition;
     if (!t) return '';
@@ -94,7 +99,7 @@
     var today = k.steady('today', stamp, list.filter(function (kid) { return isToday(kid) && rest.indexOf(kid) < 0; }), body.kids, idOf).filter(function (kid) { return rest.indexOf(kid) < 0; });
     var money = !!(body.may.money && body.kids.some(function (kid) { return kid.tuition; }));
     var camp = body.camp ? '<div class="gn-empty camp"><p><strong>No After School today.</strong> ' + ctx.esc(body.camp.name) + ' is today. Check those kids in on the camp list.</p>' + k.button(ctx, 'ak-camp', 'Open the camp list', { id: 'ak-camp', 'data-id': body.camp.id }, 'big primary') + (anyway || !body.canCheckIn ? '' : ' ' + k.button(ctx, 'ak-anyway', 'A child came to After School anyway', { id: 'ak-anyway' }, 'big')) + '</div>' : '';
-    return head + camp + '<div class="gn-tools">' +
+    return head + camp + (today.length ? breaksHtml(ctx) : '') + '<div class="gn-tools">' +
       (hasDays ? seg(ctx, 'Day', 'ak-day', day, [['', 'Everyone']].concat(k.DAYS.map(function (row) { return [row[0], row[1]]; }))) : '') +
       seg(ctx, 'Who to show', 'ak-show', show, [['', 'All'], ['todo', 'Not here yet'], ['here', 'Here'], ['left', 'Picked up']]) + '</div>' +
       (today.length ? '<section class="gn-card">' + tableHtml(ctx, body, today, money) + '</section>' : '') +
@@ -128,7 +133,7 @@
   }
 
   root.CrmAfterSchool = {
-    page: page, data: data, on: on, how: how, counts: counts, tuitionHtml: tuitionHtml, merge: merge, handle: handle, onInput: function () { return false; },
+    page: page, data: data, on: on, how: how, counts: counts, breaksHtml: breaksHtml, tuitionHtml: tuitionHtml, merge: merge, handle: handle, onInput: function () { return false; },
     reset: function () { day = ''; show = ''; more = {}; anyway = false; },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

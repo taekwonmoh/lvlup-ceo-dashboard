@@ -15,8 +15,10 @@ import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { isLocationId } from './automations.ts';
+import { fillClasses, lockForRoom } from './class-seats.ts';
 import { cancelLockedSession, restoreLockedSession, waitingFor } from './class-sessions.ts';
 import { chicagoToday } from './dates.ts';
+import { assertCanCancelClass, canCancelClass } from './owner-rules.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type ScheduleBuilderEnv = { SCHEDULE_BUILDER_ENABLED?: string };
@@ -183,7 +185,7 @@ export function occurrenceDates(
 
 const SELECT_TEMPLATE = `select id, location_id, program, title, weekdays, weekday,
   to_char(start_local, 'HH24:MI') as start_local, duration_min, capacity, waitlist_capacity,
-  instructors, room, rank_range, age_min, age_max, credit_weight, credit_program, fee_mode,
+  instructors, room, rank_range, age_min, age_max, trial_open, trial_program, credit_weight, credit_program, fee_mode,
   price_cents, drop_in_cents, book_open_hours, book_close_min, cancel_cutoff_min, session_kind,
   plan_codes, week_of_month, starts_on::text as starts_on, ends_on::text as ends_on, active, instructor,
   (select max(cs.occurrence_on)::text from class_sessions cs where cs.template_id = class_templates.id) as scheduled_through`;
@@ -241,7 +243,7 @@ async function insertTemplate(db: Sql, t: TemplateFields): Promise<string> {
 }
 
 /** The days a class runs in a window. A class that is switched off runs on none. */
-function templateDates(t: { weekdays: number[]; weekOfMonth?: number | null; startsOn?: string | null; endsOn?: string | null; active?: boolean }, from: string, through: string): string[] {
+export function templateDates(t: { weekdays: number[]; weekOfMonth?: number | null; startsOn?: string | null; endsOn?: string | null; active?: boolean }, from: string, through: string): string[] {
   return t.active === false ? [] : occurrenceDates(t, from, through);
 }
 
@@ -249,14 +251,14 @@ function templateDates(t: { weekdays: number[]; weekOfMonth?: number | null; sta
  * Adds the dated classes that are missing. A day the school is closed gets a canceled
  * class, so opening the day again brings it back.
  */
-async function addSessions(db: Sql, templateId: string, dates: string[]): Promise<number> {
+export async function addSessions(db: Sql, templateId: string, dates: string[]): Promise<number> {
   if (!dates.length) return 0;
   const res = await db.query(
     `insert into class_sessions
        (template_id, location_id, title, starts_at, ends_at, capacity, status, program,
         waitlist_capacity, age_min, age_max, occurrence_on, credit_weight, credit_program,
         fee_mode, price_cents, drop_in_cents, session_kind, book_open_hours, book_close_min, cancel_cutoff_min,
-        cancelled_at, cancel_reason, cancelled_closure_id, desk_edited_at)
+        cancelled_at, cancel_reason, cancelled_closure_id, desk_edited_at, trial_open, trial_program)
      select t.id, t.location_id, t.title,
             (day.on_day + t.start_local) at time zone 'America/Chicago',
             ((day.on_day + t.start_local) at time zone 'America/Chicago') + make_interval(mins => t.duration_min),
@@ -264,7 +266,7 @@ async function addSessions(db: Sql, templateId: string, dates: string[]): Promis
             t.credit_weight, t.credit_program, t.fee_mode, t.price_cents, t.drop_in_cents, t.session_kind,
             t.book_open_hours, t.book_close_min, t.cancel_cutoff_min,
             case when shut.id is null then null else now() end, shut.note, shut.id,
-            case when shut.id is null then null else now() end
+            case when shut.id is null then null else now() end, t.trial_open, t.trial_program
        from class_templates t
        cross join unnest($2::date[]) as day(on_day)
        left join lateral (
@@ -280,7 +282,45 @@ async function addSessions(db: Sql, templateId: string, dates: string[]): Promis
   return res.rowCount || 0;
 }
 
-const NOT_ON_SCHEDULE = 'No longer on the schedule';
+/** Why a class was canceled when its weekly class moved to other days. */
+export const NOT_ON_SCHEDULE = 'No longer on the schedule';
+
+const PUTS_BACK = 'This change puts back classes that were taken off the calendar. Only a manager or an owner can do that.';
+const TAKES_OFF = 'This change takes classes off the calendar. Only a manager or an owner can do that.';
+
+type SavedDays = { location_id: string; days: number[]; week_of_month: number | null; starts_on: string | null; ends_on: string | null; active: boolean };
+
+/** True when a day the saved class still has ahead of it is gone from the edited one. */
+function dropsDays(was: SavedDays, t: TemplateFields, today: string): boolean {
+  if (!was.active || (was.ends_on && was.ends_on < today)) return false;
+  const firstDay = was.starts_on && was.starts_on > today ? was.starts_on : today;
+  return !t.active || t.locationId !== was.location_id
+    || was.days.some(day => !t.weekdays.includes(day))
+    || (t.weekOfMonth != null && t.weekOfMonth !== was.week_of_month)
+    || (t.startsOn != null && t.startsOn > firstDay)
+    || (t.endsOn != null && (!was.ends_on || t.endsOn < was.ends_on));
+}
+
+/**
+ * Ending a weekly class cancels it as surely as canceling each day, and turning it back on
+ * undoes that. Checked on the class itself, whether or not the edit also changes the calendar.
+ */
+async function assertMayEndOrBringBack(db: Sql, actor: Actor, templateId: string, was: SavedDays, t: TemplateFields) {
+  if (canCancelClass(actor)) return;
+  const today = chicagoToday();
+  if (dropsDays(was, t, today)) assertCanCancelClass(actor, TAKES_OFF);
+  if (!was.active && t.active) assertCanCancelClass(actor, PUTS_BACK);
+  const gone = (await db.query(
+    `select occurrence_on::text as on_day from class_sessions
+      where template_id = $1 and status = 'cancelled' and cancel_reason = $2 and starts_at > now() order by 1`,
+    [templateId, NOT_ON_SCHEDULE],
+  )).rows.map(row => String(row.on_day));
+  if (!gone.length) return;
+  const last = gone[gone.length - 1];
+  const before = new Set(templateDates({ weekdays: was.days, weekOfMonth: was.week_of_month, startsOn: was.starts_on, endsOn: was.ends_on, active: was.active }, gone[0], last));
+  const after = new Set(templateDates(t, gone[0], last));
+  if (gone.some(day => after.has(day) && !before.has(day))) assertCanCancelClass(actor, PUTS_BACK);
+}
 
 /**
  * Brings the classes already on the calendar, from one day on, in line with the edited
@@ -288,6 +328,11 @@ const NOT_ON_SCHEDULE = 'No longer on the schedule';
  * longer runs is canceled and its bookings freed. Spots never drop below the people booked.
  */
 async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: TemplateFields, from: string) {
+  // Locked in id order, as a family booking two classes does. The list below is by day.
+  const waits = await lockForRoom(db, { sessionIds: (await db.query(
+    `select id from class_sessions where template_id = $1 and occurrence_on >= $2::date and starts_at > now()`, [templateId, from],
+  )).rows.map(row => String(row.id)) });
+  await db.query(`select id from class_sessions where template_id = $1 and occurrence_on >= $2::date and starts_at > now() order by id for update`, [templateId, from]);
   const rows = (await db.query(
     `select id, occurrence_on::text as on_day, status, detached, cancel_reason, location_id,
             starts_at <> (occurrence_on + $3::time) at time zone 'America/Chicago' as moves
@@ -308,11 +353,16 @@ async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: Templ
     const id = String(row.id);
     if (!runs.has(String(row.on_day))) {
       if (row.status !== 'scheduled') continue;
+      // Dropping a weekday or ending a class early cancels classes too.
+      assertCanCancelClass(actor, TAKES_OFF);
       people += await cancelLockedSession(db, actor, id, String(row.location_id), NOT_ON_SCHEDULE);
       canceled += 1;
       continue;
     }
-    if (row.status === 'cancelled' && row.cancel_reason === NOT_ON_SCHEDULE) await restoreLockedSession(db, actor, id, String(row.location_id));
+    if (row.status === 'cancelled' && row.cancel_reason === NOT_ON_SCHEDULE) {
+      assertCanCancelClass(actor, PUTS_BACK);
+      await restoreLockedSession(db, actor, id, String(row.location_id));
+    }
     if (row.detached) {
       if (row.status === 'scheduled') leftAlone.push(String(row.on_day));
       continue;
@@ -327,6 +377,7 @@ async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: Templ
             ends_at = ((cs.occurrence_on + t.start_local) at time zone 'America/Chicago') + make_interval(mins => t.duration_min),
             capacity = case when cs.own_capacity then cs.capacity
               else greatest(t.capacity, (select count(*)::int from bookings b where b.session_id = cs.id and b.status = 'booked')) end,
+            trial_open = case when cs.location_id like 'goninja%' then cs.trial_open else t.trial_open end, trial_program = t.trial_program,
             waitlist_capacity = t.waitlist_capacity, age_min = t.age_min, age_max = t.age_max,
             credit_weight = t.credit_weight, credit_program = t.credit_program, fee_mode = t.fee_mode,
             price_cents = t.price_cents, drop_in_cents = t.drop_in_cents, session_kind = t.session_kind,
@@ -338,6 +389,7 @@ async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: Templ
     [update],
   );
   const added = await addSessions(db, templateId, dates);
+  await fillClasses(db, waits);
   return {
     changed: changed.rowCount || 0, added, canceled, people,
     keptLarger: changed.rows.filter(row => row.kept_larger === true).length,
@@ -358,12 +410,16 @@ export async function updateTemplate(env: ScheduleBuilderEnv, pool: SqlPool, act
   const from = cleanDate(body.from) || chicagoToday();
   try {
     return await withTx(pool, async db => {
-      const owner = await db.query(`select location_id from class_templates where id = $1 for update`, [templateId]);
+      const owner = await db.query(
+        `select location_id, coalesce(nullif(weekdays, '{}'), array[weekday])::int[] as days, week_of_month,
+                starts_on::text as starts_on, ends_on::text as ends_on, active is not false as active
+           from class_templates where id = $1 for update`, [templateId]);
       if (!owner.rowCount) throw new CrmError(404, 'not_found', 'That class is not on file.');
       requireSchool(staff, String(owner.rows[0].location_id));
       if (future && String(owner.rows[0].location_id) !== t.locationId) {
         throw new CrmError(400, 'school_change', 'A class stays at its school. Copy it to the other school instead.');
       }
+      await assertMayEndOrBringBack(db, staff, templateId, owner.rows[0] as SavedDays, t);
       await db.query(
         `update class_templates set location_id=$2, program=$3, title=$4, weekdays=$5::int[], weekday=$6,
            start_local=$7::time, duration_min=$8, capacity=$9, waitlist_capacity=$10, instructors=$11::text[],
@@ -431,7 +487,7 @@ export async function copyTemplates(env: ScheduleBuilderEnv, pool: SqlPool, acto
   if (!scheduleBuilderEnabled(env)) return { status: 200, body: { enabled: false, persisted: false } };
   try {
     return await withTx(pool, async db => {
-      await db.query(`select id from locations where id = $1 for update`, [toSchool]);
+      await db.query(`select id from locations where id = $1 for no key update`, [toSchool]);
       const source = (await db.query(`${SELECT_TEMPLATE} from class_templates where location_id = $1 and active order by start_local, title`, [fromSchool])).rows;
       let copied = 0;
       let sessions = 0;
@@ -446,6 +502,7 @@ export async function copyTemplates(env: ScheduleBuilderEnv, pool: SqlPool, acto
         );
         if (there.rowCount) continue;
         const id = await insertTemplate(db, t);
+        await db.query(`update class_templates set trial_open = $2, trial_program = $3 where id = $1`, [id, row.trial_open === true, row.trial_program]);
         sessions += await addSessions(db, id, templateDates(t, from, through));
         copied += 1;
       }

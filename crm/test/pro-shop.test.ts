@@ -129,7 +129,7 @@ test('preview UI stays out of the live dashboard and keeps the safety copy', () 
   assert.match(files, /Sandbox Preview/);
   assert.match(files, /Mark Ready/);
   assert.match(files, /Handed to Family/);
-  const dashboard = readFileSync(join(repo, 'index.html'), 'utf8');
+  const dashboard = readFileSync(join(repo, 'classic.html'), 'utf8');
   assert.match(dashboard, /staff\.lvlupma\.com\/crm\/preview\/member\.html/);
   assert.equal(dashboard.includes('Joined on the numeric merchant customer id'), false);
   assert.equal(dashboard.includes('····'), false);
@@ -147,7 +147,9 @@ test('preview UI stays out of the live dashboard and keeps the safety copy', () 
 test('preview rules block a second party in the same slot', () => {
   const code = readFileSync(join(root, '../ui/rules.js'), 'utf8');
   const context: { CrmRules?: any } = {};
-  vm.runInNewContext(code, context);
+  vm.createContext(context);
+  vm.runInContext(readFileSync(join(root, '../ui/cycles.js'), 'utf8'), context);
+  vm.runInContext(code, context);
   const rules = context.CrmRules;
   assert.equal(rules.cycleTheme('2026-11-27'), 'Honesty');
   assert.match(rules.vimeoUrl, /texttrack=false/);

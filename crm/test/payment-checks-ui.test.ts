@@ -51,6 +51,13 @@ test('unclear charges are listed with their names escaped, and nothing shows whe
   assert.equal(await offline.show('chargesHtml'), '');
 });
 
+test('a walk-in is listed by the name and email they gave, and an older CRM still says when nobody is known', async () => {
+  const walkIn = await boot(() => ({ ok: true, body: { charges: [{ ...CHARGE, memberName: 'Lost <Larry', walkIn: { email: 'larry@example.test' } }] } })).show('chargesHtml');
+  assert.match(walkIn, /<strong>Lost &lt;Larry \(walk-in\)<\/strong>/);
+  assert.match(walkIn, /Hair Bow · larry@example\.test/);
+  assert.match(await boot(() => ({ ok: true, body: { charges: [{ ...CHARGE, memberName: '' }] } })).show('chargesHtml'), /Member not known/);
+});
+
 test('"It went through" needs a transaction ID, and says saved only after the server does', async () => {
   let save: any = { ok: false, status: 409, body: { error: { message: 'That transaction is already saved on another payment.' } } };
   const page = boot((_path, options) => (options?.method === 'POST' ? save : { ok: true, body: { charges: [CHARGE] } }));
@@ -179,4 +186,28 @@ test('a held refund shows its own number, asks for none, and is read again right
   assert.doesNotMatch(await page.show('chargesHtml'), /check-charge-id/);
   await page.press('check-charged', { 'data-key': held.key });
   assert.equal(page.calls.filter(call => call.method === 'POST').length, 1);
+});
+
+test('an online enrollment payment to check has its two answers, and neither one is sent as a charge', async () => {
+  const TASK = { id: 'task-1', locationId: 'waunakee', memberId: null, memberName: '', title: 'Online enrollment paid but not saved', body: 'Press "It was paid: finish enrollment" below.', kind: 'online-enroll-check', createdAt: '2026-12-01T18:00:00Z' };
+  const OTHER = { ...TASK, id: 'task-2', title: 'New online enrollment', kind: 'online-enroll-new' };
+  let listed = 0;
+  const page = boot((path, options) => {
+    if (path === '/v1/billing/payment-tasks') { listed += 1; return { ok: true, body: { tasks: listed === 1 ? [TASK, OTHER] : [OTHER] } }; }
+    return { ok: true, body: { done: true, enrolled: true, charged: false, message: 'Enrollment is saved with the payment that was already taken. Nothing was charged now.' } };
+  });
+  const html = await page.show('tasksHtml');
+  assert.equal(html.split('data-act="enroll-paid"').length - 1, 1, 'only the note about a payment to check has the buttons');
+  assert.match(html, /data-act="enroll-paid" data-key="task-1"[^>]*>It was paid: finish enrollment</);
+  assert.match(html, /data-act="enroll-not-paid" data-key="task-1"[^>]*>Not paid, or given back</);
+  assert.match(html, /Transaction ID in Authorize\.net, if the note has none<input id="enroll-pay-id-task-1"/);
+  page.field.value = ' 60000000123 ';
+  await page.press('enroll-paid', { 'data-key': 'task-1' });
+  const call = page.calls.at(-1)!;
+  assert.equal(JSON.stringify([call.path, call.method, call.body]), JSON.stringify(['/v1/billing/online-enrollments/task-1/finish', 'POST', { outcome: 'paid', transactionId: '60000000123' }]));
+  assert.match(page.toasts.at(-1)!, /Nothing was charged now/);
+  page.field.value = '';
+  await page.press('enroll-not-paid', { 'data-key': 'task-1' });
+  assert.equal(JSON.stringify(page.calls.at(-1)!.body), JSON.stringify({ outcome: 'not_paid' }));
+  assert.ok(page.calls.every(one => !/charge|pos|refund/.test(one.path)));
 });

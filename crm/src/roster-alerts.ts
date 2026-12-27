@@ -12,7 +12,7 @@
  */
 import { CrmError } from './errors.ts';
 import { rethrowDb, type Sql } from './query.ts';
-import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, statusShown, type Actor } from './auth.ts';
 
 export function isRosterAlertsPath(method: string, parts: string[]): boolean {
   return method === 'GET' && parts[0] === 'v1' && parts[1] === 'roster' && parts[2] === 'alerts' && parts.length === 3;
@@ -56,7 +56,7 @@ export async function handleRosterAlerts(input: {
 }): Promise<{ status: number; body: unknown }> {
   if (!input.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(input.actor);
-  const { pool } = input;
+  const { pool, actor } = input;
 
   const isAdmin = input.actor.role === 'admin';
   const scope = isAdmin ? null : input.actor.locationIds.slice();
@@ -95,7 +95,7 @@ export async function handleRosterAlerts(input: {
 
   const members = rows.map(r => {
     const alerts = rosterAlerts({
-      membershipStatus: r.membership_status == null ? null : String(r.membership_status),
+      membershipStatus: r.membership_status == null ? null : statusShown(actor, String(r.location_id), String(r.membership_status)),
       memberStatus: r.member_status == null ? null : String(r.member_status),
       birthDate: r.birth_date == null ? null : String(r.birth_date).slice(0, 10),
       endsOn: r.ends_on == null ? null : String(r.ends_on).slice(0, 10),

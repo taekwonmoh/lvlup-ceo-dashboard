@@ -8,7 +8,7 @@ import { projectRefFromDatabaseUrl } from '../../src/rank-refresh.ts';
 import { sanitizeJson, secretValues } from './redact.ts';
 import { dispatchCrm, unconfiguredPool, type CrmLoaders, type CrmRuntimeEnv, type FirebaseVerifier } from './routes.ts';
 import { lookupParentByEmail } from '../../src/parent-identity.ts';
-import { actorFromStaffRow, staffAccessLookupEnabled, type StoredAccessRow } from '../../src/staff-access.ts';
+import { actorFromStaffRow, MONEY_SCHOOLS_SQL, staffAccessLookupEnabled, type StoredAccessRow } from '../../src/staff-access.ts';
 import { createFirebaseVerifier, createGoogleCertProvider, type CertProvider } from './firebase-certs.ts';
 import { isParked, parkedActorAllowed, parkedAllowlist, parkedRequestOpen, parkedStaffAllowlist } from '../../src/parked-access.ts';
 import type { Actor } from '../../src/auth.ts';
@@ -59,11 +59,13 @@ function firebaseVerifier(env: CrmWorkerEnv, pool: pg.Pool, certs?: CertProvider
   });
 }
 
+// Read through to_jsonb, so signing in still works before migration 190 adds the column.
 const STAFF_ACCESS_SQL =
   `select s.email, s.firebase_role, s.dash_role, s.can_finance, s.active, s.access_preset,
           s.access_revenue, s.access_billing, s.access_payroll, s.access_reports,
           s.access_pos, s.access_events, s.access_messaging, s.access_settings,
-          coalesce(array_agg(g.location_id) filter (where g.location_id is not null), '{}') as schools
+          coalesce(array_agg(g.location_id) filter (where g.location_id is not null), '{}') as schools,
+          ${MONEY_SCHOOLS_SQL} as money_schools
      from staff_users s
      left join staff_location_grants g on g.staff_id = s.id
     where lower(s.email) = lower($1)
@@ -71,7 +73,7 @@ const STAFF_ACCESS_SQL =
 
 async function lookupStaffAccess(pool: pg.Pool, email: string): Promise<Actor | null> {
   const found = await pool.query(STAFF_ACCESS_SQL, [email]);
-  const row = found.rows[0] as (StoredAccessRow & { email: string; active?: boolean; schools?: string[] }) | undefined;
+  const row = found.rows[0] as (StoredAccessRow & { email: string; active?: boolean; schools?: string[]; money_schools?: string[] }) | undefined;
   if (!row) return null;
   return actorFromStaffRow(row, 0);
 }
@@ -266,7 +268,10 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       return withCors(json(200, healthBody(env, db), secrets), request);
     }
 
-    const photoUpload = request.method === 'PUT' && /^\/v1\/me\/photos\/uploads\/[0-9a-f-]{36}$/i.test(url.pathname);
+    const photoUpload = request.method === 'PUT' && (
+      /^\/v1\/me\/photos\/uploads\/[0-9a-f-]{36}$/i.test(url.pathname)
+      || url.pathname === '/v1/newsletters/images'
+    );
     let rawBytes: Uint8Array | null = null;
     let cached: string | null = null;
     const readRawBody = async () => {
@@ -321,6 +326,8 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       fbSignature: request.headers.get('x-hub-signature-256') || '',
       // Client IP (Cloudflare sets cf-connecting-ip) for rate-limiting the public endpoints.
       clientIp: request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for') || '',
+      visitor: request.headers.get('x-lvlup-visitor') || '',
+      userAgent: request.headers.get('user-agent') || '',
       rosterFeedToken: request.headers.get('x-roster-feed-token') || '',
       adsIntakeToken: request.headers.get('x-ads-intake-token') || '',
       viewAsFamily: request.headers.get('x-crm-view-as-family') || url.searchParams.get('viewAsFamily') || '',

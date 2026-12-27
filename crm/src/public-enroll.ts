@@ -17,8 +17,11 @@ import { findCardPayload } from './card-guard.ts';
 import { hasTwelveMonthTerm, listPlans, PREPAID_12MO_DISCOUNT_BPS, PUBLIC_PLAN } from './conversion-enroll.ts';
 import { nameParts, saveEnrollmentRequest } from './enroll-household.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
+import { introMaybe, introPlan, introSetting } from './intro-credit.ts';
+import { yearlyPublicPlans } from './public-enroll-checkout.ts';
+import type { Queryable } from './payment-link.ts';
 import { payWords } from './plan-offers.ts';
-import { assertRateLimit, assertCaptcha, assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
+import { assertRateLimit, assertCaptcha, assertPublicWriteLimits, WEBSITE_PROXY_IP, type PublicGuardEnv } from './public-guard.ts';
 
 export type PublicEnrollEnv = PublicGuardEnv & { PUBLIC_ENROLL_ENABLED?: string };
 
@@ -46,7 +49,10 @@ export async function handlePublicEnrollPlans(input: {
   // The signed-in catalog read, for this one school and only the plans an owner put on the website.
   const result = await listPlans(input.pool, { locationId: school, publicOnly: true });
   const body = (result.body && typeof result.body === 'object') ? result.body as Record<string, unknown> : {};
-  return { status: result.status, body: { ...body, school, charged: false as const } };
+  const intro = await introSetting(input.pool as unknown as Queryable, school);
+  const yearly = await yearlyPublicPlans(input.pool, school);
+  const plans = Array.isArray(body.plans) ? [...body.plans as unknown[], ...yearly] : yearly;
+  return { status: result.status, body: { ...body, plans, school, ...(intro.on ? { introCredit: { amountCents: intro.amountCents } } : {}), charged: false as const } };
 }
 
 function str(v: unknown, max: number): string {
@@ -104,7 +110,8 @@ export async function handlePublicEnroll(input: {
   if (findCardPayload(input.body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
   const db = input.pool as unknown as Sql;
   const ip = String(input.clientIp || '');
-  await assertRateLimit(db, input.env, { ip, endpoint: 'enroll' });
+  // The website sends every family's form from one address, so that one is counted by email and school further down.
+  if (ip !== WEBSITE_PROXY_IP) await assertRateLimit(db, input.env, { ip, endpoint: 'enroll' });
   await assertCaptcha(input.env, str(input.body.turnstileToken ?? input.body.captchaToken, 4000), ip);
   const school = str(input.body.school ?? input.body.locationId ?? input.body.location, 40);
   if (!isLocationId(school)) throw new CrmError(400, 'bad_location', 'Please choose a school.');
@@ -130,7 +137,12 @@ export async function handlePublicEnroll(input: {
     guardian: { ...guardian, email, phone: normalizeDeliveryAddress(input.body.phone) },
     child: { firstName: child.first, lastName: child.last || guardian.last, birthDate: birthDay(input.body.birthDate), age: str(input.body.childAge, 3) },
   });
-  return { status: 201, body: { enabled: true as const, persisted: true as const, pending: true as const, quote, charged: false as const } };
+  // The same sentence for everybody. Saying that a class is on file would tell anyone who trains here.
+  const intro = await introSetting(input.pool as unknown as Queryable, school);
+  return {
+    status: 201,
+    body: { enabled: true as const, persisted: true as const, pending: true as const, quote, ...(intro.on && introPlan(plan.name, quote.dueTodayCents, String(plan.program || '')) ? { introWords: introMaybe(intro.amountCents) } : {}), charged: false as const },
+  };
 }
 
 /** A birthday the family typed, or blank. Staff check it before anyone is enrolled. */

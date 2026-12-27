@@ -4,9 +4,7 @@
  */
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { handleBillingActions } from '../src/billing-actions.ts';
-import { nextRun, RUN_HOUR_UTC } from '../src/billing-next-run.ts';
 import { upcomingBill } from '../src/billing-price.ts';
 import { deskMemberProfile, deskToday } from '../src/desk-live.ts';
 import { handleCardRescue } from '../src/card-rescue.ts';
@@ -42,15 +40,6 @@ const refuses = (promise: Promise<unknown>, code: string) => assert.rejects(prom
 const CONFIG = '/v1/admin/billing/config';
 const names = (lines: any[]) => lines.map(line => line.memberNames).sort();
 const saved = async () => w.one(`select enabled, dry_run, retry_days from recurring_billing_config`);
-
-test('the next run is the time the morning job is set to', () => {
-  const cron = readFileSync(new URL('../worker/wrangler.jsonc', import.meta.url), 'utf8').match(/"crons": \["([^"]+)"/)![1];
-  assert.equal(cron, `0 ${RUN_HOUR_UTC} * * *`);
-  assert.deepEqual(nextRun(new Date('2027-01-04T11:59:00Z')), { on: '2027-01-04', at: '2027-01-04T12:00:00.000Z' });
-  assert.equal(nextRun(new Date('2027-01-04T12:00:00Z')).on, '2027-01-05');
-  // 9 PM in Wisconsin is already the next day in UTC.
-  assert.equal(nextRun(new Date('2027-01-05T03:00:00Z')).on, '2027-01-05');
-});
 
 test('a manager with revenue access can read their own school, and only an owner can act', async () => {
   await w.kid({ name: 'Mine' });
@@ -164,7 +153,7 @@ test('a past run says what happened in plain words', async () => {
   const [run] = (await call('GET', '/v1/admin/billing/runs')).runs;
   assert.match(run.errorText, /refused the login/);
   const { lines } = await call('GET', '/v1/admin/billing/runs/' + run.id);
-  assert.ok(lines.some((line: any) => line.reasonText === 'Pays by cash or check. Collect it at the desk.'));
+  assert.ok(lines.some((line: any) => line.reasonText === 'Pays by cash or check. An owner records it.'));
   assert.ok(lines.every((line: any) => !/^[a-z_]+$/.test(line.reasonText || '')));
 });
 
@@ -217,9 +206,14 @@ test('a failed payment from before the daily run can be closed, and is never sai
   const list = await call('GET', FAILED, {}, desk);
   assert.deepEqual(list.payments.map((row: any) => [row.id, row.kind, row.nextText, row.canRetry]), [[mine.id, 'old', 'Not tried again by itself', false]]);
   await refuses(call('POST', `${FAILED}/${mine.id}/retry`, {}, desk), 'not_found');
-  await refuses(call('POST', `${FAILED}/${theirs.id}/resolve`, {}, desk), 'not_found');
-  assert.equal((await call('POST', `${FAILED}/${mine.id}/resolve`, {}, desk)).resolved, true);
-  await refuses(call('POST', `${FAILED}/${mine.id}/resolve`, {}, desk), 'already_closed');
+  await refuses(call('POST', `${FAILED}/${theirs.id}/resolve`, {}, lead), 'not_found');
+  // Closing one is for a school lead or an owner. The front desk sees it, and adds a note.
+  assert.equal(list.mayClose, false);
+  await refuses(call('POST', `${FAILED}/${mine.id}/resolve`, {}, desk), 'forbidden');
+  assert.equal((await call('GET', FAILED, {}, lead)).mayClose, true);
+  assert.equal((await call('POST', `${FAILED}/${mine.id}/resolve`, {}, lead)).resolved, true);
+  assert.equal((await w.one(`select actor_email as who from audit_log where action = 'declined_payment_closed' and entity_id = $1`, [mine.id])).who, 'lead@example.test');
+  await refuses(call('POST', `${FAILED}/${mine.id}/resolve`, {}, lead), 'already_closed');
 });
 
 const rescue = async (method: string, tail: string, actor: any, body: Record<string, unknown> = {}) => (await handleCardRescue({
@@ -233,6 +227,8 @@ test('card rescue shows its own schools and says only what will happen', async (
   const list = await rescue('GET', '', lead);
   assert.deepEqual([list.cases.length, list.canSend, list.schools.map((row: any) => row.id)], [1, false, ['waunakee']]);
   assert.equal(list.cases[0].retryLabel, 'Next try Jan 4');
+  for (const paid of [true, false]) await refuses(rescue('POST', `${list.cases[0].id}/resolve`, desk, { paid }), 'forbidden');
+  assert.equal((await rescue('GET', '', lead)).cases.length, 1);
   assert.equal((await rescue('GET', '', person({ locationIds: [] }))).cases.length, 0, 'a login with no school sees nobody');
   assert.equal((await rescue('GET', '', owner)).cases.length, 2);
   await w.pool.query(`update merchant_accounts set tuition_billing_on = false`);

@@ -81,23 +81,45 @@
       button('waiver-live-settings', at.busy ? 'Saving…' : 'Save', '', 'big primary') + button('waiver-live-texts', 'Edit the waiver wording') + '</section>';
   }
 
+  var SCHOOLS = [
+    { id: 'waunakee', name: 'Waunakee' },
+    { id: 'eastmad', name: 'East Madison' },
+    { id: 'verona', name: 'Verona' },
+    { id: 'deforest', name: 'DeForest' },
+  ];
+  function schoolName(id) {
+    var row = SCHOOLS.filter(function (item) { return item.id === id; })[0];
+    return row ? row.name : id;
+  }
+  function schoolRow(template, locationId) {
+    return (template.schools || []).filter(function (row) { return row.locationId === locationId; })[0] || null;
+  }
+
   function textHtml(ctx) {
     var esc = ctx.esc;
     if (!at.texts) return '<h1>Waiver wording</h1><p class="quiet">Loading…</p>';
     var t = at.text;
     if (!t) {
-      return button('waiver-live-home', 'Back', '', 'textbtn') + '<h1>Waiver wording</h1><div class="stack">' + at.texts.map(function (row) {
-        return '<button type="button" class="rowbtn" data-act="waiver-live-text" data-code="' + esc(row.code) + '"><span><strong>' + esc(row.title) + '</strong><span class="meta">' + (row.sample ? 'Still the example wording. Replace it before families sign.' : 'Version ' + esc(row.versionNumber)) + '</span></span></button>';
+      return button('waiver-live-home', 'Back', '', 'textbtn') + '<h1>Waiver wording</h1><p class="lede">LVLUP trial and membership waivers can be different at each school. Go Ninja keeps its own waiver.</p><div class="stack waiver-wording">' + at.texts.map(function (row) {
+        var schools = row.perSchool && row.schools ? '<span class="waiver-schools">' + row.schools.map(function (school) {
+          return '<button type="button" class="chip' + (school.own ? ' on' : '') + '" data-act="waiver-live-text" data-code="' + esc(row.code) + '" data-school="' + esc(school.locationId) + '">' + esc(schoolName(school.locationId)) + '</button>';
+        }).join('') + '</span>' : '';
+        return '<div class="card waiver-pick"><button type="button" class="rowbtn" data-act="waiver-live-text" data-code="' + esc(row.code) + '"><span><strong>' + esc(row.title) + '</strong><span class="meta">' + (row.sample ? 'Still the example wording. Replace it before families sign.' : 'Version ' + esc(row.versionNumber)) + (row.perSchool ? ' · each LVLUP school can have its own wording' : '') + '</span></span></button>' + schools + '</div>';
       }).join('') + '</div>';
     }
-    return button('waiver-live-texts', 'Back', '', 'textbtn') + '<h1>' + esc(t.title) + '</h1>' +
-      '<p class="quiet">Write {participant_name}, {guardian_name}, {school} or {date} where those should appear. People who already signed keep the copy they signed.</p>' +
-      '<label>Waiver<textarea data-waiver-text="body" rows="14" maxlength="8000">' + esc(t.body) + '</textarea></label>' +
+    var where = t.locationId ? schoolName(t.locationId) : (t.perSchool ? 'Shared wording' : '');
+    return button('waiver-live-texts', 'Back', '', 'textbtn') + '<div class="waiver-editor"><h1>' + esc(t.title) + (where ? ' · ' + esc(where) : '') + '</h1>' +
+      (t.perSchool ? '<div class="chips waiver-schools">' + SCHOOLS.map(function (school) {
+        return '<button type="button" class="chip' + (t.locationId === school.id ? ' on' : '') + '" data-act="waiver-live-text" data-code="' + esc(t.code) + '" data-school="' + esc(school.id) + '">' + esc(school.name) + '</button>';
+      }).join('') + '<button type="button" class="chip' + (!t.locationId ? ' on' : '') + '" data-act="waiver-live-text" data-code="' + esc(t.code) + '">Shared</button></div>' : '') +
+      '<p class="quiet">Write {participant_name}, {guardian_name}, {school} or {date} where those should appear. People who already signed keep the copy they signed. Saving one school does not change another school.</p>' +
+      '<label>Waiver<textarea data-waiver-text="body" rows="16" maxlength="20000">' + esc(t.body) + '</textarea></label>' +
+      '<p class="meta waiver-count">' + String(t.body || '').length + ' of 20,000 characters</p>' +
       t.sections.map(function (row) {
-        return '<label>' + esc(row.title) + ' (' + (row.mark === 'initials' ? 'initials' : 'checkbox') + ')<textarea data-waiver-text="' + esc(row.id) + '" rows="3">' + esc(row.body) + '</textarea></label>';
+        return '<label>' + esc(row.title) + ' (' + (row.mark === 'initials' ? 'initials' : 'checkbox') + ')<textarea data-waiver-text="' + esc(row.id) + '" rows="3" maxlength="20000">' + esc(row.body) + '</textarea></label>';
       }).join('') +
-      '<label class="checkline"><input type="checkbox" data-waiver-text="resign"' + (t.requireResign ? ' checked' : '') + '>Everyone needs to sign this new version</label>' +
-      button('waiver-live-publish', at.busy ? 'Saving…' : 'Use this wording', '', 'big primary');
+      '<label class="checkline"><input type="checkbox" data-waiver-text="resign"' + (t.requireResign ? ' checked' : '') + '>Everyone at this school needs to sign this new version</label>' +
+      button('waiver-live-publish', at.busy ? 'Saving…' : 'Use this wording', '', 'big primary') + '</div>';
   }
 
   function profileCard(ctx, id) {
@@ -144,7 +166,10 @@
     if (ctx.ui.waiverScreen === 'record') {
       var c = at.copy;
       if (!c) return button('waiver-back', 'Back', '', 'textbtn') + '<p class="quiet">Loading the signed copy…</p>';
-      return button('waiver-back', 'Back', '', 'textbtn') + '<h1>Signed waiver</h1><p class="meta">' + esc(c.participant_name) + ' · signed by ' + esc(c.typed_name) + (c.relationship ? ' (' + esc(c.relationship) + ')' : '') + '</p>' +
+      var mark = c.signature_method === 'initials' || String(c.drawn_signature || '').indexOf('initials:') === 0
+        ? 'Initials ' + esc(c.signer_initials || String(c.drawn_signature || '').replace('initials:', ''))
+        : 'Drawn signature';
+      return button('waiver-back', 'Back', '', 'textbtn') + '<h1>Signed waiver</h1><p class="meta">' + esc(c.participant_name) + ' · signed by ' + esc(c.typed_name) + (c.relationship ? ' (' + esc(c.relationship) + ')' : '') + ' · ' + mark + '</p>' +
         '<div class="card waiver-copy">' + root.CrmWaivers.renderMarkup(c.signed_text, { participant_name: '', guardian_name: '', date: '', school: '', brand: '' }) + '</div>';
     }
     var id = ctx.ui.waiverPerson;
@@ -251,7 +276,7 @@
     t.sections = t.sections.map(function (row) { return Object.assign({}, row, { body: sections[row.id] }); });
     at.busy = true;
     ctx.render();
-    ctx.api('/v1/waivers/text/' + encodeURIComponent(t.code), { method: 'PUT', body: { versionId: t.versionId, body: t.body, sections: sections, requireResign: t.requireResign === true } }).then(function (res) {
+    ctx.api('/v1/waivers/text/' + encodeURIComponent(t.code), { method: 'PUT', body: { versionId: t.versionId, body: t.body, sections: sections, requireResign: t.requireResign === true, locationId: t.locationId || '' } }).then(function (res) {
       at.busy = false;
       if (!(res.ok && res.body && res.body.persisted)) { ctx.toast('bad', said(res, 'The wording was not saved. Try again.')); ctx.render(); return; }
       at.texts = at.texts.map(function (row) { return row.code === t.code ? res.body.template : row; });
@@ -289,7 +314,13 @@
     else if (act === 'waiver-live-more') { list.show += PAGE; ctx.render(); }
     else if (act === 'waiver-live-settings') saveSettings(ctx);
     else if (act === 'waiver-live-home') { at.view = ''; ctx.render(); }
-    else if (act === 'waiver-live-text') { at.text = Object.assign({ requireResign: true }, at.texts.filter(function (row) { return row.code === el.getAttribute('data-code'); })[0]); ctx.render(); }
+    else if (act === 'waiver-live-text') {
+      var picked = at.texts.filter(function (row) { return row.code === el.getAttribute('data-code'); })[0];
+      var school = el.getAttribute('data-school') || '';
+      var own = school && picked ? schoolRow(picked, school) : null;
+      at.text = Object.assign({ requireResign: false, locationId: school }, picked, own ? { versionId: own.versionId, versionNumber: own.versionNumber, body: own.body, sections: own.sections, sample: own.sample } : {});
+      ctx.render();
+    }
     else if (act === 'waiver-live-publish') publish(ctx);
     else if (act === 'waiver-live-texts') {
       close(ctx);

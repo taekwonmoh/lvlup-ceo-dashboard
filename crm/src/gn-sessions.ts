@@ -12,10 +12,10 @@
  * Fewer than are signed up removes nobody. It closes sign-up. The date is locked while the
  * number is saved, so two people never overwrite each other and a new child never slips past.
  */
-import { canSeeLocation, type Actor } from './auth.ts';
+import { canSeeLocation, moneyReaches, type Actor } from './auth.ts';
 import { readSide, sideSchools } from './brand-side.ts';
 import {
-  audit, GnRefusal, isDesk, isManager, myLocation, needCamps, needManager, needOwner, notFound, notOn, readKey, readText, refuse, refuseCards, staffNames, versionSql, type Answer, type Ctx, type Db,
+  audit, GnRefusal, isDesk, isManager, myLocation, needCamps, needManager, needOwner, notFound, notOn, readKey, readText, refuse, refuseCards, seesPaid, staffNames, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { atLocation, loadKids, lockLiveKid, type KidView } from './gn-kids.ts';
 import { findCredits, freeCredit } from './gn-credits.ts';
@@ -32,9 +32,9 @@ export type Session = { id: string; locationId: GnLocation; kind: Kind; name: st
   /** Children on the list, and places kept by a payment that is being checked. Everything that asks how full a date is reads this number. */
   taken: number; checking: number; bookOpen: boolean; ownPriceCents: number | null; ownAfterSchoolCents: number | null;
 };
-export type SessionView = Session & {
-  /** The full price, and what a family pays today. Null when nobody set a price. */
-  listCents: number | null; priceCents: number | null;
+export type SessionView = Omit<Session, 'ownPriceCents' | 'ownAfterSchoolCents'> & Partial<Pick<Session, 'ownPriceCents' | 'ownAfterSchoolCents'>> & {
+  /** The full price, and what a family pays today. Null when nobody set a price. Not there for a login without payments at the location. */
+  listCents?: number | null; priceCents?: number | null;
   left: number; signUp: string; words: string; missing: { allergies: number; pickup: number; waiver: number }; here: { in: number; pickedUp: number } | null;
   /** Came last evening and not picked up yet. The list of a night that is over stays open for them. */
   late: number;
@@ -106,6 +106,10 @@ export function assertLive(session: Session, today: string): void {
 
 export const missesAllergies = (kid: KidView) => !kid.allergies.length && !kid.noAllergiesOn;
 
+/** What a date costs. Where this login has no payments, there is no price at all, and the page shows none. */
+const pricesFor = (actor: Actor, session: Session, price: { listCents: number; cents: number } | null) => moneyReaches(actor, session.locationId)
+  ? { listCents: price?.listCents ?? null, priceCents: price?.cents ?? null } : { listCents: undefined, priceCents: undefined, ownPriceCents: undefined, ownAfterSchoolCents: undefined };
+
 /** What the page shows for each date: spots left, what is still missing, and who is here today. */
 export async function sessionViews(db: Db, actor: Actor, sessions: Session[], today: string, now = new Date()): Promise<SessionView[]> {
   const ids = sessions.map(session => session.id);
@@ -124,7 +128,7 @@ export async function sessionViews(db: Db, actor: Actor, sessions: Session[], to
     const day = session.status === 'on' && session.days.some(one => one.on === today);
     const visit = visits.find(row => row.session_id === session.id);
     return {
-      ...session, listCents: price?.listCents ?? null, priceCents: price?.cents ?? null, left: Math.max(0, session.spots - session.taken),
+      ...session, ...pricesFor(actor, session, price), left: Math.max(0, session.spots - session.taken),
       ...signUpWords(session.taken, session.spots, { canceled: session.status === 'canceled', over: session.to < today }),
       missing: { allergies: kids.filter(missesAllergies).length, pickup: kids.filter(kid => !kid.pickup.length).length, waiver: kids.filter(kid => !kid.waivers[session.locationId]?.on).length },
       here: day ? { in: visit?.in ?? 0, pickedUp: visit?.pickedUp ?? 0 } : null,
@@ -221,12 +225,13 @@ export async function rosterRows(db: Db, actor: Actor, { today, now }: Pick<Ctx,
        from gn_spots p where p.session_id = $1 and p.status = 'on' and ($2::uuid is null or p.id = $2)`, [sessionId, spotId])).rows;
   const { byKid } = await loadKids(db, actor, today, { kidIds: spots.map(spot => String(spot.kid_id)), twins: true });
   const visits = await loadVisits(db, { on, sessionId });
-  const payments = isDesk(actor) ? await spotPayments(db, spots.filter(spot => spot.paid_how === 'card').map(spot => spot.id), now) : new Map<string, Payment>();
-  const session = spots.length ? (await readSession(db, sessionId))! : null, refundDays = session && isDesk(actor) ? (await bookSettings(db, session.locationId)).refundDays : 0;
-  const rule = (spot: Record<string, any>) => { const paid = session && isDesk(actor) && paidFor(spot, payments.get(spot.id) ?? null), back = paid && owedBack(session, now, refundDays, paid); return back ? { cents: back.cents, credit: back.credit, words: back.words } : null; };
+  const session = spots.length ? (await readSession(db, sessionId))! : null, money = !!session && seesPaid(actor, session.locationId);
+  const payments = money ? await spotPayments(db, spots.filter(spot => spot.paid_how === 'card').map(spot => spot.id), now) : new Map<string, Payment>();
+  const refundDays = money ? (await bookSettings(db, session!.locationId)).refundDays : 0;
+  const rule = (spot: Record<string, any>) => { const paid = session && money && paidFor(spot, payments.get(spot.id) ?? null), back = paid && owedBack(session, now, refundDays, paid); return back ? { cents: back.cents, credit: back.credit, words: back.words } : null; };
   return spots.map(spot => ({
     spotId: spot.id, version: spot.version, arrives: spot.arrives ?? null, note: spot.note || '', source: spot.source,
-    paid: isDesk(actor) ? { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents), note: spot.paid_note || (spot.paid_how === 'card' ? 'Paid by card in the CRM' : spot.paid_how === 'credit' ? 'With a free credit. Nothing was charged' : '') } : null,
+    paid: money ? { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents), note: spot.paid_note || (spot.paid_how === 'card' ? 'Paid by card in the CRM' : spot.paid_how === 'credit' ? 'With a free credit. Nothing was charged' : '') } : null,
     payment: payments.get(spot.id) ?? null, rule: rule(spot),
     kid: { ...atLocation(byKid.get(spot.kid_id)!, session!.locationId), visit: visits.get(spot.kid_id) ?? null },
   })).sort((a, b) => a.kid.first.localeCompare(b.kid.first, 'en') || a.kid.last.localeCompare(b.kid.last, 'en') || a.spotId.localeCompare(b.spotId));
@@ -254,23 +259,25 @@ export async function roster(ctx: Ctx, id: string): Promise<Answer> {
             not exists (select 1 from gn_spots x where (x.order_item_id = p.order_item_id and x.status = 'on') or x.moved_from = p.id) as last, coalesce(m.first_name, k.first_name) as first_name, coalesce(m.last_name, k.last_name) as last_name
        from gn_spots p join gn_kids k on k.id = p.kid_id left join members m on m.id = k.member_id where p.session_id = $1 and p.status = 'off' order by p.off_at desc, p.id`, [id])).rows;
   const name = await staffNames(pool, off.map(row => row.off_by));
-  const back = isDesk(actor) ? await spotPayments(pool, off.filter(row => row.item_id).map(row => row.id), now) : new Map<string, Payment>();
+  // How anybody paid, what is owed back, the free credits, and every button that moves a payment.
+  const money = seesPaid(actor, session.locationId);
+  const back = money ? await spotPayments(pool, off.filter(row => row.item_id).map(row => row.id), now) : new Map<string, Payment>();
   const owed = (row: Record<string, any>) => { const paid = back.get(row.id); return paid && row.refund_due_cents != null ? { dueCents: Number(row.refund_due_cents), wentBackCents: paid.wentBackCents, paymentRef: paid.paymentRef } : null; };
-  const credits = new Map(isDesk(actor) && off.length ? (await findCredits(pool, 'c.from_spot_id = any($1::uuid[])', [off.map(row => row.id)])).map(credit => [credit.fromSpotId, credit]) : []);
+  const credits = new Map(money && off.length ? (await findCredits(pool, 'c.from_spot_id = any($1::uuid[])', [off.map(row => row.id)])).map(credit => [credit.fromSpotId, credit]) : []);
   // Taken off after the start, or before there was a rule: only an owner or a manager gives a credit then.
   // Taken off too late with a free credit: it was used up, and an owner or a manager gives that one back.
-  const mayCredit = (row: Record<string, any>) => isManager(actor) && (row.used_credit === true || hasCredits(session.kind) && row.off_reason !== ONE_CHILD_TWICE && !credits.has(row.id) && !Number(row.refund_due_cents) && row.last === true) && (row.used_credit === true || (row.item_id ? back.has(row.id) && !back.get(row.id)!.ended : row.paid_how === 'gymdesk' || row.paid_how === 'other'));
+  const mayCredit = (row: Record<string, any>) => money && isManager(actor) && (row.used_credit === true || hasCredits(session.kind) && row.off_reason !== ONE_CHILD_TWICE && !credits.has(row.id) && !Number(row.refund_due_cents) && row.last === true) && (row.used_credit === true || (row.item_id ? back.has(row.id) && !back.get(row.id)!.ended : row.paid_how === 'gymdesk' || row.paid_how === 'other'));
   const kids = await rosterRows(pool, actor, ctx, id, on), live = session.status === 'on';
   return {
     status: 200,
     body: {
       session: await sessionView(pool, actor, id, today), on, canCheckIn: live && on === today,
       canPickUp: live && canFinish(kids.map(row => row.kid.visit as Visit | null).filter(visit => visit !== null), on, { today, now }),
-      may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), pickupNames: isDesk(actor), cancelDate: isManager(actor), paidOther: isOwnerActor(actor), giveAllBack: isManager(actor), giveBackPart: await mayGivePart(pool, ctx.env, actor), website: isManager(actor) },
+      may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), pickupNames: isDesk(actor), cancelDate: isManager(actor), paid: money, paidOther: isOwnerActor(actor), giveAllBack: money && isManager(actor), giveBackPart: money && await mayGivePart(pool, ctx.env, actor), website: isManager(actor) },
       // After the last day only a manager still gives another date. A paid no-school day or night moves until 24 hours before; then there is a credit.
-      kids: kids.map(row => ({ ...row, canMove: isDesk(actor) && live && (session.to >= today || isManager(actor)) && !(row.rule && hasCredits(session.kind) && (row.paid?.how === 'credit' || !inTime(session, now, 0))) })),
+      kids: kids.map(row => ({ ...row, canMove: money && live && (session.to >= today || isManager(actor)) && !(row.rule && hasCredits(session.kind) && (row.paid?.how === 'credit' || !inTime(session, now, 0))) })),
       off: off.map(row => ({ spotId: row.id, name: `${row.first_name} ${row.last_name}`.trim(), by: name(row.off_by), at: row.off_at ? new Date(row.off_at).toISOString() : null, reason: row.off_reason || '', refund: owed(row),
-        version: row.version, itemId: row.item_id ?? null, sessionId: id, kind: session.kind, credit: credits.get(row.id) ?? null, canGiveCredit: mayCredit(row), usedCredit: row.used_credit === true, /** Taken off too late from a no-school day or a night: the payment stays with it. */ canMoveBack: !hasCredits(session.kind) || Number(row.refund_due_cents) > 0, canPutBack: isDesk(actor) && !!row.item_id && credits.get(row.id)?.state !== 'used' && row.last === true && back.has(row.id) && stillPays(back.get(row.id)!, Number(row.kept)) && (session.status !== 'on' || session.to >= today || isManager(actor)),
+        version: row.version, itemId: money ? row.item_id ?? null : null, sessionId: id, kind: session.kind, credit: credits.get(row.id) ?? null, canGiveCredit: mayCredit(row), usedCredit: money && row.used_credit === true, /** Taken off too late from a no-school day or a night: the payment stays with it. */ canMoveBack: money && (!hasCredits(session.kind) || Number(row.refund_due_cents) > 0), canPutBack: money && !!row.item_id && credits.get(row.id)?.state !== 'used' && row.last === true && back.has(row.id) && stillPays(back.get(row.id)!, Number(row.kept)) && (session.status !== 'on' || session.to >= today || isManager(actor)),
       })),
       changes: await spotChanges(pool, id, 20),
     },
@@ -385,8 +392,11 @@ export async function cancelSession(ctx: Ctx, id: string): Promise<Answer> {
     for (const row of spent) await freeCredit(client, { creditId: row.id, spotId: row.spot_id, session, by: actor.email });
     return spent.length;
   });
+  // Whose payment it was is under Needs a look, for the logins that have payments here.
+  const session = await sessionView(pool, actor, id, today);
+  if (!seesPaid(actor, session.locationId)) return { status: 200, body: { session, creditsBack: 0, toLookAt: 0 } };
   const toLookAt = Number((await pool.query(`select count(*)::int as n from gn_spots p join gn_sessions s on s.id = p.session_id where s.id = $1 and ${LEFT_WITH_NOTHING}`, [id])).rows[0].n);
-  return { status: 200, body: { session: await sessionView(pool, actor, id, today), creditsBack, toLookAt } };
+  return { status: 200, body: { session, creditsBack, toLookAt } };
 }
 
 // ---------------------------------------------------------------------------

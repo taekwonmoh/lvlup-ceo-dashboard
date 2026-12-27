@@ -10,6 +10,7 @@
  * existing outbound path and the existing delivery flags. Copy Message never
  * sends. Nothing here charges a card.
  */
+import { payingParents } from './failed-payments.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { readSide, sideSchools } from './brand-side.ts';
 import { isLocationId } from './automations.ts';
@@ -24,6 +25,7 @@ import {
   type OutboundEnv,
 } from './outbound.ts';
 import { isSuppressed } from './message-suppressions.ts';
+import { NOT_SEEN_DAYS } from './profile-alerts.ts';
 import { SCHOOL_SENDERS, schoolSender } from './school-senders.ts';
 import { resendSender } from './email-resend.ts';
 import { twilioSender } from './sms-twilio.ts';
@@ -315,6 +317,7 @@ async function loadThresholds(pool: Sql, locations: string[]): Promise<Map<strin
 
 type MemberScan = {
   id: string;
+  familyId: string;
   locationId: string;
   name: string;
   program: string;
@@ -335,7 +338,7 @@ async function scanMembers(pool: Sql, locations: string[], asOf: string): Promis
   if (!locations.length) return [];
   try {
     const rows = await pool.query(
-      `select m.id::text as id,
+      `select m.id::text as id, m.family_id::text as family_id,
               m.location_id,
               trim(both from concat_ws(' ', coalesce(nullif(m.preferred_name, ''), m.first_name), m.last_name)) as name,
               coalesce(m.program_label, '') as program_label,
@@ -399,6 +402,7 @@ async function scanMembers(pool: Sql, locations: string[], asOf: string): Promis
     );
     return rows.rows.map(row => ({
       id: String(row.id),
+      familyId: String(row.family_id || ''),
       locationId: String(row.location_id),
       name: String(row.name || '').trim() || 'Student',
       program: String(row.program_label || ''),
@@ -475,8 +479,12 @@ function presentRow(row: MemberScan, hit: RadarHit) {
   };
 }
 
-function summarize(rows: Array<ReturnType<typeof presentRow> & { snoozed: boolean }>, locations: string[]) {
-  const empty = () => ({ all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0 });
+/**
+ * `away` and `noClass` are what Today says, by the same rule as the Members list: seen before and not
+ * for 14 days, or never seen at all. Go Ninja goes by session, so a gap there says nothing, and Leads look after a trial.
+ */
+function summarize(rows: Array<ReturnType<typeof presentRow> & { snoozed: boolean }>, locations: string[], trials: Set<string>) {
+  const empty = () => ({ all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0, away: 0, noClass: 0 });
   const bySchool = locations.map(id => ({ locationId: id, label: schoolLabel(id), ...empty() }));
   const totals = empty();
   const schoolMap = new Map(bySchool.map(row => [row.locationId, row]));
@@ -492,6 +500,9 @@ function summarize(rows: Array<ReturnType<typeof presentRow> & { snoozed: boolea
       if (row.risk === 'warning') target.warning += 1;
       if (row.risk === 'new_member') target.newMember += 1;
       if (row.risk === 'hold_return') target.holdReturn += 1;
+      if (row.risk !== 'hold_return' && row.daysSince >= NOT_SEEN_DAYS && !row.locationId.startsWith('goninja') && !trials.has(row.memberId)) {
+        if (row.lastCheckinOn) target.away += 1; else target.noClass += 1;
+      }
     };
     bump(totals);
     if (school) bump(school);
@@ -529,8 +540,8 @@ async function listRadar(pool: Sql, actor: Actor, search: URLSearchParams, env: 
     const rank = (row: typeof a) => row.snoozed ? 5 : row.risk === 'new_member' ? 0 : row.risk === 'hold_return' ? 1 : row.risk === 'urgent' ? 2 : 3;
     return rank(a) - rank(b) || b.daysSince - a.daysSince || a.name.localeCompare(b.name);
   });
-  const summary = summarize(hits, locations);
-  const visible = hits.filter(row => {
+  const summary = summarize(hits, locations, new Set(scanned.filter(row => row.memberStatus === 'trial').map(row => row.id)));
+  const shown = hits.filter(row => {
     if (bucket === 'snoozed') return row.snoozed;
     if (row.snoozed) return false;
     if (bucket === 'all') return true;
@@ -539,6 +550,10 @@ async function listRadar(pool: Sql, actor: Actor, search: URLSearchParams, env: 
     if (bucket === 'new_member') return row.risk === 'new_member';
     return true;
   }).map(({ snoozed: _snoozed, ...row }) => row);
+  // Who to call. The same parent the check-in message goes to, and a login that opens this list can read it on the profile.
+  const families = new Map(scanned.map(row => [row.id, row.familyId]));
+  const parents = await payingParents(pool as unknown as SqlPool, [...new Set(shown.flatMap(row => families.get(row.memberId) || []))]);
+  const visible = shown.map(row => { const parent = parents.get(families.get(row.memberId) || ''); return { ...row, contact: parent?.phone ? { name: parent.name, phone: parent.phone, ...(parent.noTexts ? { noTexts: true } : {}) } : null }; });
   return {
     status: 200,
     body: {

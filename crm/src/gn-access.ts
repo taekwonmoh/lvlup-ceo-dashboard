@@ -6,7 +6,7 @@
  * Any staff login at the location sees the lists, checks children in and out, and changes how
  * many children fit. That last one is the owner's rule: it must be easy, for all of the staff.
  */
-import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, moneyReaches, moneyRefused, type Actor } from './auth.ts';
 import { sidesOf, type Sides } from './brand-side.ts';
 import { findCardPayload } from './card-guard.ts';
 import { CrmError } from './errors.ts';
@@ -44,6 +44,13 @@ export const isManager = (actor: Actor) => canDiscount(platformRoleOf(actor));
 export const needDesk = (actor: Actor, what: string) => { if (!isDesk(actor)) throw refuse(403, 'forbidden', `An instructor login cannot ${what}. Nothing was saved.`); };
 export const needManager = (actor: Actor, what: string) => { if (!isManager(actor)) throw refuse(403, 'forbidden', `Only an owner or a manager can ${what}. Nothing was saved.`); };
 export const needOwner = (actor: Actor, what: string) => { if (!isOwnerActor(actor)) throw refuse(403, 'forbidden', `Only an owner can ${what}. Nothing was saved.`); };
+
+/**
+ * How a camp or a night was paid is for the desk, and only at a location where the login has the money side.
+ * /v1/goninja is open to every login at the location (money-schools.ts), so the lists ask this themselves.
+ */
+export const seesPaid = (actor: Actor, locationId: string) => isDesk(actor) && moneyReaches(actor, locationId);
+export const needPaid = (actor: Actor, locationId: string) => { if (!moneyReaches(actor, locationId)) throw moneyRefused(locationId); };
 
 export async function door(pool: SqlPool, actor: Actor | null): Promise<{ actor: Actor; sides: Sides }> {
   if (!actor) throw refuse(401, 'unauthorized', 'Sign in required.');

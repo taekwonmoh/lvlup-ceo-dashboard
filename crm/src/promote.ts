@@ -3,6 +3,7 @@
  * Each award is one member_rank_events row, and the member's shown belt follows it. A source ref
  * (one per member and event) makes a second click or a retry change nothing.
  */
+import '../ui/cycles.js';
 import '../ui/rank-events.js';
 import { canSeeLocation, type Actor } from './auth.ts';
 import { syncBlackBeltClock } from './black-belt-progression.ts';

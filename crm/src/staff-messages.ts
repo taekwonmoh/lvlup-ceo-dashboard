@@ -15,6 +15,8 @@
  * send to the destinations staff ticked. An address that is not on file for one
  * of these members is ignored, so the browser cannot send anywhere new. A member
  * outside the actor's schools is 404.
+ * An id can also be a lead's: a child from a free class has a parent with a phone
+ * and no student record yet. Only a login that works with leads can write to one.
  * Each address gets one message per sendId, so a retry or a double click does
  * not send twice. Every send goes through deliverOutbound, which keeps the
  * delivery flags, the test-mode allowlist, opt-outs, and the outbound log.
@@ -24,7 +26,7 @@
  *
  * The destination is kept on the outbound log row, so History can show it.
  */
-import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, platformRoleOf, type Actor } from './auth.ts';
 import { toE164 } from './automation-run.ts';
 import { isValidEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
@@ -45,6 +47,7 @@ import {
 } from './outbound.ts';
 import { dbOutboundLog } from './outbound-log.ts';
 import { isUuid, type Sql } from './query.ts';
+import { canEnroll } from './scope.ts';
 
 /** Most students one preview accepts. */
 export const PREVIEW_MAX = 2000;
@@ -60,7 +63,8 @@ const PHONE_TEXT = /\b(?:tel|sms):|(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\
 export type Channel = 'email' | 'sms';
 /** One phone or email on file. `on` is whether staff messages use it by default. */
 export type Destination = { address: string; name: string; relation: string; on: boolean };
-type Target = { memberId: string; locationId: string; person: MergePerson; options: Destination[] };
+/** `lead` is a family from a free class: their id is a lead's, and the log cannot keep it as a student's. */
+type Target = { memberId: string; lead?: boolean; locationId: string; person: MergePerson; options: Destination[] };
 type HeldReason = 'no_contact' | 'opted_out' | 'missing_name' | 'same_contact';
 type Held = { memberId: string; name: string; reason: HeldReason };
 
@@ -105,7 +109,7 @@ export function readSendId(value: unknown): string {
   return id;
 }
 
-function readMemberIds(value: unknown, max: number): string[] {
+export function readMemberIds(value: unknown, max: number): string[] {
   const ids = [...new Set((Array.isArray(value) ? value : []).map(id => String(id ?? '').trim().toLowerCase()))];
   if (!ids.length) throw new CrmError(400, 'empty_audience', 'Add at least one recipient first.');
   if (ids.length > max) throw new CrmError(400, 'too_many_recipients', `Send to ${max} students or fewer at a time.`);
@@ -114,7 +118,7 @@ function readMemberIds(value: unknown, max: number): string[] {
 }
 
 /** Destinations staff ticked, or null to use each family's defaults. */
-function readTo(value: unknown): Set<string> | null {
+export function readTo(value: unknown): Set<string> | null {
   if (value == null) return null;
   if (!Array.isArray(value) || value.length > PREVIEW_MAX * 2) throw new CrmError(400, 'bad_to', 'Send the destinations as a list.');
   return new Set(value.map(address => String(address ?? '').trim().toLowerCase()));
@@ -170,6 +174,16 @@ const CONTACT_JOINS = `
      where c.family_id = m.family_id and (c.member_id is null or c.member_id = m.id)
   ) x on true`;
 
+/** A lead read like a student whose parent has one phone and one email. */
+const LEAD_CONTACTS = `
+  select l.id, l.location_id, null as preferred_name, null as family_display, null as member_email,
+         coalesce(nullif(btrim(l.first_name), ''), split_part(btrim(coalesce(l.child_name, '')), ' ', 1)) as first_name,
+         coalesce(nullif(btrim(l.last_name), ''), nullif(btrim(l.guardian_last_name), '')) as last_name,
+         coalesce(nullif(btrim(l.guardian_first_name), ''), l.guardian_name) as payer_first,
+         case when nullif(btrim(l.guardian_first_name), '') is not null then l.guardian_last_name end as payer_last,
+         'Parent' as payer_relationship, l.email as payer_email, l.secondary_email as payer_secondary, l.phone as payer_phone
+    from leads l where l.id = any($1::uuid[])`;
+
 function toTarget(row: Record<string, unknown>, channel: Channel): Target {
   const str = (value: unknown) => String(value ?? '').trim();
   const options: Destination[] = [];
@@ -214,13 +228,18 @@ function toTarget(row: Record<string, unknown>, channel: Channel): Target {
   };
 }
 
-async function loadTargets(pool: Sql, actor: Actor, ids: string[], channel: Channel): Promise<Target[]> {
+export async function loadTargets(pool: Sql, actor: Actor, ids: string[], channel: Channel): Promise<Target[]> {
   const rows = (await pool.query(
     `select ${CONTACT_COLUMNS} from members m ${CONTACT_JOINS} where m.id = any($1::uuid[])`,
     [ids],
   )).rows as Record<string, unknown>[];
   const byId = new Map(rows.map(row => [String(row.id), row]));
+  const others = ids.filter(id => !byId.has(id));
+  const leads = new Map(others.length && canEnroll(platformRoleOf(actor))
+    ? ((await pool.query(LEAD_CONTACTS, [others])).rows as Record<string, unknown>[]).map(row => [String(row.id), row]) : []);
   return ids.map(id => {
+    const lead = leads.get(id);
+    if (lead && canSeeLocation(actor, String(lead.location_id))) return { ...toTarget(lead, channel), lead: true };
     const row = byId.get(id);
     if (!row || !canSeeLocation(actor, String(row.location_id))) throw new CrmError(404, 'not_found', 'Not found.');
     return toTarget(row, channel);
@@ -239,10 +258,10 @@ async function suppressedSet(pool: Sql, channel: Channel, targets: Target[]): Pr
   return new Set(rows.map(row => String(row.address)));
 }
 
-type Sendable = { target: Target; addresses: string[]; subject: string; text: string };
+export type Sendable = { target: Target; addresses: string[]; subject: string; text: string; html?: string };
 
 /** Split recipients into who can receive this message and who is held, with the reason. */
-async function planRecipients(
+export async function planRecipients(
   pool: Sql,
   channel: Channel,
   subject: string,
@@ -274,7 +293,7 @@ async function planRecipients(
 }
 
 /** Deliver to every address for one recipient. Sent when at least one address accepted it. */
-async function deliverTo(
+export async function deliverTo(
   env: OutboundEnv,
   deps: OutboundDeps,
   channel: Channel,
@@ -293,9 +312,9 @@ async function deliverTo(
       locationId: item.target.locationId,
       to: address,
       idempotencyKey: outboundIdempotencyKey(STAFF_MESSAGE_KEY, recipientKey(address), sendId),
-      memberId: item.target.memberId,
+      memberId: item.target.lead ? null : item.target.memberId,
       fields: {},
-      renderedOverride: { subject: item.subject, text: item.text, textBody: item.text },
+      renderedOverride: { subject: item.subject, text: item.text, textBody: item.text, ...(item.html ? { html: item.html } : {}) },
       recordText: true,
       now,
     }, deps);

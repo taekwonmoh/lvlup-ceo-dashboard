@@ -102,7 +102,7 @@
   }
   function loadList(ctx) {
     var scope = ctx.schoolId();
-    ctx.api('/v1/family-holds' + (scope === 'all' ? '' : '?locationId=' + encodeURIComponent(scope))).then(function (res) { list = read(res); ctx.render(); });
+    ctx.api('/v1/family-holds' + (scope === 'all' ? '' : '?locationId=' + encodeURIComponent(scope))).then(function (res) { if (scope !== ctx.schoolId()) return; list = read(res); ctx.render(); });
   }
 
   function put(hold) {

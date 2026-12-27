@@ -68,20 +68,20 @@
   }
   body[data-app="staff"] .rail {
     display: flex;
+    /* Under the two rows at the top, as tall as what is left, with its own scroll. */
     position: sticky;
-    top: 0;
-    align-self: stretch;
+    top: calc(113px + env(safe-area-inset-top));
+    align-self: flex-start;
+    height: calc(100vh - 113px - env(safe-area-inset-top));
+    height: calc(100dvh - 113px - env(safe-area-inset-top));
+    max-height: none;
+    overscroll-behavior: contain;
     flex-direction: column;
     gap: 4px;
     overflow-x: hidden;
     overflow-y: auto;
-    border-right: 1px solid var(--line);
-    border-bottom: 0;
-    background: #ffffff;
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    padding: max(10px, env(safe-area-inset-top)) 8px calc(16px + env(safe-area-inset-bottom));
-    z-index: 24;
+    padding: 10px 8px calc(16px + env(safe-area-inset-bottom));
+    z-index: 18;
   }
   body[data-app="staff"] .rail-logo {
     justify-content: center;
@@ -102,11 +102,8 @@
     margin: 0 0 6px;
     padding: 8px;
     border: 0;
-    border-radius: 12px;
     background: transparent;
-    color: var(--muted);
     font: inherit;
-    font-weight: 600;
     cursor: pointer;
   }
   body[data-app="staff"] .rail-toggle .ico {
@@ -117,13 +114,6 @@
     width: 100%;
     min-height: 44px;
     min-width: 44px;
-    border-radius: 12px;
-    color: var(--muted);
-    font-weight: 600;
-  }
-  body[data-app="staff"] .railbtn.on {
-    background: var(--accent-soft);
-    color: var(--accent);
   }
   body[data-app="staff"] .railbtn .ico {
     width: 22px;
@@ -154,10 +144,10 @@
       flex-direction: column;
       justify-content: center;
       gap: 3px;
-      padding: 8px 4px;
+      padding: 8px 1px;
       text-align: center;
     }
-    body[data-app="staff"] .railbtn > span:not(.nav-ico),
+    body[data-app="staff"] .railbtn > span:not(.nav-ico):not(.nav-badge),
     body[data-app="staff"] .rail-toggle span {
       display: block;
       max-width: 100%;
@@ -202,7 +192,7 @@
       padding: 8px 10px;
       gap: 10px;
     }
-    body[data-app="staff"] .rail.is-expanded .railbtn > span:not(.nav-ico),
+    body[data-app="staff"] .rail.is-expanded .railbtn > span:not(.nav-ico):not(.nav-badge),
     body[data-app="staff"] .rail.is-expanded .rail-toggle span {
       font-size: 15px;
     }
@@ -264,10 +254,10 @@
       flex-direction: column;
       justify-content: center;
       gap: 3px;
-      padding: 8px 4px;
+      padding: 8px 1px;
       text-align: center;
     }
-    body[data-app="staff"] .rail.is-collapsed .railbtn > span:not(.nav-ico),
+    body[data-app="staff"] .rail.is-collapsed .railbtn > span:not(.nav-ico):not(.nav-badge),
     body[data-app="staff"] .rail.is-collapsed .rail-toggle span {
       display: block;
       font-size: 10px;
@@ -570,4 +560,9 @@
   body[data-app="staff"] .drawer .panel {
     animation: none;
   }
+}
+
+/* The "new version" note takes the first 56px on an iPad held upright. */
+@media (min-width: 768px) and (max-width: 900px) {
+  body[data-app="staff"].has-new-version .rail { top: calc(169px + env(safe-area-inset-top)); height: calc(100dvh - 169px - env(safe-area-inset-top)); }
 }

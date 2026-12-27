@@ -15,7 +15,7 @@ import { deletePaymentProfile, updateCardProfile, type BillTo } from './authoriz
 import type { SubmitChargeDeps } from './authorize.ts';
 import { savedMethodLabel } from './pos-method.ts';
 import { merchantAccountFor } from './billing.ts';
-import { nextRun, schoolsCharging } from './billing-next-run.ts';
+import { nextRun, schoolsCharging, schoolsTakenOver } from './billing-next-run.ts';
 import { planBillingRun } from './billing-plan.ts';
 import { chicagoToday } from './dates.ts';
 import { resendSender } from './email-resend.ts';
@@ -355,7 +355,7 @@ export async function removeMethod(pool: SqlPool, env: WalletEnv, who: WalletAct
       for (const other of others) if (other.warning) warnings.push(other.warning);
       if (autopay && !usable.length) warnings.push('It is the only payment method for this family’s tuition. Tuition cannot be charged until another one is added.');
       if (autopay && next && !next.isDefault) warnings.push(`Tuition will use ${next.label} instead.`);
-      if (!await crmDraftsTuition(tx, env, who.schoolId)) warnings.push('GymDesk still drafts tuition and may still charge it. Remove it in GymDesk too.');
+      if (!await crmDraftsTuition(tx, env, who.schoolId) && !(await schoolsTakenOver(tx))(who.schoolId)) warnings.push('GymDesk still drafts tuition and may still charge it. Remove it in GymDesk too.');
       return refuse(mustChoose ? 'choose_replacement' : 'confirm', `Remove ${method.label}?`, warnings);
     }
     if (mustChoose) return refuse('choose_replacement', 'Choose which payment method to use for tuition instead.');

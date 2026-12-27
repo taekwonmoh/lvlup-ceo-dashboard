@@ -147,7 +147,7 @@
     function line(title, facts, more) { return '<div class="pd-need"><strong>' + esc(title) + '</strong><div class="meta">' + esc(facts.filter(Boolean).join(' · ')) + '</div>' + (more || '') + '</div>'; }
     return '<section class="card pd-attn"><h2>Needs a look</h2>' +
       (a.paidWithoutTime || []).map(function (row) {
-        return line('Paid, but without a party time: ' + row.childName, [row.hostName, ctx.money(row.totalCents) + ' paid ' + dayText(row.paidOn, { month: 'short', day: 'numeric' }), row.wanted ? 'Wanted ' + dayText(row.wanted.date) + ', ' + clock(row.wanted.time) : '', 'Party number ' + row.invoiceNumber],
+        return line('Paid, but without a party time: ' + row.childName, [row.hostName, (row.totalCents == null ? 'Paid ' : ctx.money(row.totalCents) + ' paid ') + dayText(row.paidOn, { month: 'short', day: 'numeric' }), row.wanted ? 'Wanted ' + dayText(row.wanted.date) + ', ' + clock(row.wanted.time) : '', 'Party number ' + row.invoiceNumber],
           contacts(ctx, row) + (body.may.move ? button(ctx, 'pd-give', 'Give it a time', { 'data-id': row.orderId }) : '<p class="meta">Ask an owner or manager to give it a time.</p>'));
       }).join('') +
       (a.beingChecked || []).map(function (row) {
@@ -375,7 +375,7 @@
             : '<label for="pd-pan">Card number<input id="pd-pan" inputmode="numeric" autocomplete="off" maxlength="23"' + off + '>' + wrong(ctx, 'pd-pan') + '</label><div class="pd-three"><label for="pd-exp">Expires<input id="pd-exp" inputmode="numeric" autocomplete="off" placeholder="MM/YY" maxlength="7"' + off + '>' + wrong(ctx, 'pd-exp') + '</label>' +
               '<label for="pd-cvv">Security code<input id="pd-cvv" inputmode="numeric" autocomplete="off" maxlength="4"' + off + '>' + wrong(ctx, 'pd-cvv') + '</label><label for="pd-zip">Billing ZIP<input id="pd-zip" inputmode="numeric" autocomplete="off" maxlength="10"' + off + '>' + wrong(ctx, 'pd-zip') + '</label></div><p class="meta">The card goes straight to Authorize.net. The number is never saved here.</p>';
     var can = !b.busy && !b.pick && (b.how === 'outside' || (ready && b.quote));
-    return button(ctx, 'pd-leave', 'Back to the board', { disabled: b.busy }, 'textbtn pd-back') + '<h1>Book a party</h1><p class="pd-when">' + esc(when(b.slot)) + '</p><p class="meta">' + esc(name(ctx, b.loc)) + '</p>' +
+    return button(ctx, 'pd-leave', 'Back to the board', { disabled: b.busy }, 'textbtn pd-back') + '<h1>Book a party</h1><p class="pd-when">' + esc(when(b.slot)) + '</p><p class="meta">' + esc(name(ctx, b.loc)) + '</p>' + (S.top && S.top !== b.loc ? '<p class="note" role="status">This party is for ' + esc(name(ctx, b.loc)) + '. To book at ' + esc(name(ctx, S.top)) + ', go back to the board first.</p>' : '') +
       (b.pick ? '<section class="card pd-attn">' + alertHtml(ctx, b.error) + '<p class="meta">What you typed stays. Choose another time.</p>' + openTimes(ctx, 'pd-b-slot', '', b.slot.slotId) + '</section>' : '') +
       '<div class="pd-cols"><section class="card pd-form"><h2>Who is booking</h2>' + field('hostName', 'Name', 'autocomplete="off" maxlength="80"') + field('hostPhone', 'Phone', 'type="tel" inputmode="tel" autocomplete="off" maxlength="30"') + field('hostEmail', 'Email', 'type="email" autocomplete="off" maxlength="120"') +
       '<p class="meta">No email? Enter contact@letsgoninja.com.</p><h2>Birthday child</h2><div class="pd-three">' + field('childFirst', 'First name') + field('childLast', 'Last name') + field('childAge', 'Age they turn', 'inputmode="numeric" autocomplete="off" maxlength="2"') + '</div>' +
@@ -683,6 +683,21 @@
 
   /* ---- The page ---- */
 
+  /** On the Go Ninja side the location at the top decides, so times are never added at another one than it says.
+   *  Returns the locations to choose from here: both, or only that one. */
+  function follow(ctx, ids) {
+    var top = ids.indexOf(ctx.place) >= 0 ? ctx.place : '';
+    var pressed = S.top !== undefined && S.top !== top;
+    S.top = top;
+    if (!top) return ids;
+    // Another location was pressed while a party of the old one was open.
+    if (pressed && S.view === 'party' && (current() || {}).locationId !== top) { S.view = 'board'; S.id = ''; S.sheet = null; S.note = null; }
+    // A booking keeps its own location: what was typed, the price and the bank account belong to it.
+    if (S.view !== 'board') return ids;
+    if (S.loc !== top) { S.loc = top; S.waiver = null; if (S.sheet && !S.sheet.busy) S.sheet = null; if (pressed) S.note = null; }
+    return [top];
+  }
+
   function page(ctx) {
     if (!signedIn(ctx)) return '<h1>Parties</h1><div class="card"><p>Sign in to see the parties.</p></div>';
     var ids = mine(ctx);
@@ -693,6 +708,7 @@
       if (!resume(ctx)) S.month = monthOf(today());
     }
     if (ids.indexOf(S.loc) < 0) S.loc = ids.indexOf(ctx.schoolId()) >= 0 ? ctx.schoolId() : ids[0];
+    ids = follow(ctx, ids);
     return '<div class="pd">' + (S.view === 'book' && S.book ? bookHtml(ctx) : S.view === 'party' && S.id ? partyHtml(ctx) : boardHtml(ctx, ids)) + '</div>';
   }
 

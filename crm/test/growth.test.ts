@@ -403,7 +403,7 @@ test('the migration, preview bundle, and live dashboard stay apart', () => {
   assert.match(pulse, /data-metric="attrition"/);
   assert.match(pulse, /data-metric="cac"/);
   assert.match(pulse, /'metrics', 'Metrics'/);
-  const index = readFileSync(join(root, '../../index.html'), 'utf8');
+  const index = readFileSync(join(root, '../../classic.html'), 'utf8');
   assert.equal(index.includes('/v1/growth'), false);
   assert.equal(index.includes('crm_marketing_spend'), false);
   assert.equal(index.includes('growth-view.js'), false);

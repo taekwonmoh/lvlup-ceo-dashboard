@@ -343,8 +343,20 @@
     return templates(state).filter(function (row) { return row.code === code; })[0] || null;
   }
 
-  function currentVersion(template) {
+  function currentVersion(template, locationId) {
     var published = (template.versions || []).filter(function (row) { return row.published !== false; });
+    if (locationId) {
+      var own = published.filter(function (row) { return (row.locationId || '') === locationId; });
+      published = own.length ? own : published.filter(function (row) { return !row.locationId; });
+    } else {
+      var schools = {};
+      published.forEach(function (row) { if (row.locationId) schools[row.locationId] = true; });
+      var ids = Object.keys(schools);
+      if (ids.length !== 1 || published.some(function (row) { return !row.locationId; })) {
+        var shared = published.filter(function (row) { return !row.locationId; });
+        if (shared.length) published = shared;
+      }
+    }
     published.sort(function (a, b) { return a.number - b.number; });
     return published[published.length - 1] || null;
   }
@@ -529,7 +541,7 @@ function planTypesOf(person) {
     var resign = [];
     var satisfied = [];
     required.forEach(function (template) {
-      var currentRow = currentVersion(template);
+      var currentRow = currentVersion(template, context.locationId);
       var cover = signed.filter(function (sig) { return signatureCovers(sig, template, context); });
       var item = packItem(template, currentRow, cover[0] || null);
       if (!cover.length) {
@@ -544,7 +556,7 @@ function planTypesOf(person) {
       } else satisfied.push(item);
     });
     return Object.assign({
-      required: required.map(function (template) { return packItem(template, currentVersion(template), null); }),
+      required: required.map(function (template) { return packItem(template, currentVersion(template, context.locationId), null); }),
       missing: missing,
       resign: resign,
       satisfied: satisfied,
@@ -570,11 +582,16 @@ function planTypesOf(person) {
     if (!sig || sig.templateCode !== template.code) return false;
     if (sig.participantId && context.participant && context.participant.id && sig.participantId !== context.participant.id) return false;
     if (template.perSubject && context.subjectId && sig.subjectId !== context.subjectId) return false;
-    var currentRow = currentVersion(template);
+    var currentRow = currentVersion(template, context.locationId);
     if (!currentRow) return false;
-    if (sig.versionId === currentRow.id || Number(sig.versionNumber) >= currentRow.number) return true;
+    if (sig.versionId === currentRow.id) return true;
+    var sameScope = (sig.locationId || '') === (currentRow.locationId || '');
+    if (sameScope && Number(sig.versionNumber) >= currentRow.number) return true;
     var bumped = (template.versions || []).some(function (row) {
-      return row.number > Number(sig.versionNumber) && row.requireResign === true;
+      if (row.requireResign !== true) return false;
+      if ((row.locationId || '') && (row.locationId || '') !== (context.locationId || '')) return false;
+      if ((currentRow.locationId || '') && !(sig.locationId || '') && row.locationId) return true;
+      return !(row.locationId || '') && !(sig.locationId || '') && row.number > Number(sig.versionNumber);
     });
     return !bumped;
   }
@@ -729,7 +746,7 @@ function planTypesOf(person) {
       var code = child.templateCode;
       var template = templateByCode(code, state);
       if (!template) fail('unknown_template', 'That waiver is not in the library.');
-      var versionRow = currentVersion(template);
+      var versionRow = currentVersion(template, child.locationId || input.locationId || '');
       var initials = child.initials || {};
       var checks = child.checks || {};
       (versionRow.sections || []).forEach(function (item) {
@@ -888,7 +905,7 @@ function planTypesOf(person) {
     var template = templateByCode(code, next);
     if (!template) fail('unknown_template', 'That waiver is not in the library.');
     var body = String(input.body || '').trim();
-    if (body.length < 8 || body.length > 8000) fail('bad_template', 'Write the waiver text.');
+    if (body.length < 8 || body.length > 20000) fail('bad_template', 'Write the waiver text.');
     if (containsPhone(body) || /tel:|sms:/i.test(body)) fail('phone_not_accepted', 'A waiver cannot include a phone number.');
     MERGE_KEYS.forEach(function () {});
     var sections = (input.sections || []).map(function (item) {
@@ -1166,7 +1183,7 @@ function promptHtml(pack, extra) {
     var cards = children.map(function (child, index) {
       var include = child.include !== false;
       var blocks = (child.templates || []).map(function (template) {
-        var versionRow = currentVersion(template);
+        var versionRow = currentVersion(template, (child.context && child.context.locationId) || (child.person && child.person.school) || '');
         var fields = mergeFields(child.context);
         var sections = (versionRow.sections || []).map(function (item) {
           if (item.mark === 'initials') {
@@ -1527,6 +1544,7 @@ function profileCard(person, state, mode) {
 
   root.CrmWaivers = {
     CONSENT: CONSENT,
+    DESK_CONSENT: DESK_CONSENT,
     FLAGS: FLAGS,
     MERGE_KEYS: MERGE_KEYS,
     SCHOOLS: SCHOOLS,

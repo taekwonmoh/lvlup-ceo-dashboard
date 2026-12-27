@@ -6,6 +6,8 @@ Two flags default off. `WAIVER_BINDING_ENABLED` is the one that stores a real si
 
 `WAIVER_ENFORCEMENT_ENABLED` stays `0`. A stored signature does not block a booking. The preview still shows the prompt so staff can see who is missing a signature.
 
+Easy signing is a separate database switch, `crm_feature_flags.waiver_easy_sign`, and it starts off. While it is off, first-class booking and member booking stay as they are. While it is on, a family signs once per student: draw with a finger or mouse, or type initials. Initials alone are the signature. The signed copy keeps the exact text, the version, the student, the signer, the method, the drawing or the initials, and the time. The signing screen has no photo opt-out. Photo and video use is whatever the published waiver text says. A trial signature covers the trial waiver only. The membership waiver also has membership terms, so enrolling still asks for that waiver. See the release notes on the easy-sign pull request.
+
 This is not legal advice. The consent sentence is sample ESIGN/UETA-style wording for the preview. Counsel should review the real waiver text before anyone relies on it.
 
 ## What already existed
@@ -143,6 +145,7 @@ The booking and check-in check runs when `WAIVER_ENFORCEMENT_ENABLED=1` and `wai
 - `GET /v1/waivers/member/{id}` and `POST /v1/waivers/member/{id}/sign` are desk signing. The name, birthday, and school come from the member record. The response says `persisted: true` only after the row is written.
 - `GET /v1/waivers/settings`, and `PUT` for an admin: `{ paused, acceptOlder }`.
 - `GET /v1/waivers/text`, and `PUT /v1/waivers/text/{code}` for an admin, publishes a new version. Families sign the published wording. The seeded wording is an example and has to be replaced.
+- The trial class waiver and the LVLUP membership waiver can have their own wording at Waunakee, East Madison, Verona, and DeForest. `PUT` with `locationId` publishes that school only. A school with no wording of its own keeps the shared wording. Go Ninja stays on the Go Ninja waiver. The body may be up to 20,000 characters. Publishing does not ask anyone to sign again unless the owner checks that box, and it sends nothing.
 
 ## API
 

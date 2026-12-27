@@ -82,9 +82,10 @@
     var goninjaTitle = party.childFirst
       ? party.childFirst + "'s Birthday Party"
       : (party.childLast || 'Family') + ' Family Birthday Party';
+    var saved = String(party.title || '').trim();
     return {
-      title: party.brand === 'goninja' ? goninjaTitle : 'RSVP for ' + party.childFirst + ' ' + party.childLast + ' Birthday Party',
-      headline: "Celebrate " + party.childFirst + "'s Birthday at " + place + '!',
+      title: saved || (party.brand === 'goninja' ? goninjaTitle : 'RSVP for ' + party.childFirst + ' ' + party.childLast + ' Birthday Party'),
+      headline: saved || ("Celebrate " + party.childFirst + "'s Birthday at " + place + '!'),
       ask: party.brand === 'goninja'
         ? 'Please send an RSVP for each child taking part.'
         : 'Please send an RSVP for each attendee participating in the party.',
@@ -424,7 +425,7 @@
     }
     return '<section class="party-host" data-host-view="' + esc(view.slug) + '">' + mark +
       '<p class="kicker">Host list' + (view.readOnly ? ' · Read only' : '') + '</p>' +
-      '<h2>' + esc(view.childName) + '</h2>' +
+      '<h2>' + esc(view.title || view.childName) + '</h2>' +
       '<p class="when">' + esc(view.when) + '</p><p class="where">' + esc(view.schoolName) + '</p>' +
       (view.readOnly ? '<p class="note">The party has started. This list is read only.</p>' : '') +
       tipBlock +

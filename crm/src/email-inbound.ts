@@ -21,6 +21,17 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { recordInbound } from './inbound-match.ts';
 import { suppress, type Queryable } from './message-suppressions.ts';
 import { addPaymentTask } from './payment-tasks.ts';
+import { recordNewsletterProviderEvent } from './newsletter-studio.ts';
+import { newsletterStudioOn } from './newsletter-flag.ts';
+
+/** Keep bounce handling up if the Worker is deployed before migration 250. */
+async function noteNewsletterEvent(pool: Queryable, type: string, data: Record<string, unknown>): Promise<void> {
+  try {
+    await recordNewsletterProviderEvent(pool, type, data);
+  } catch {
+    // The studio tables are absent until migration 250. The bounce itself is already stored.
+  }
+}
 import { inboundEmailDomain, schoolForInboundEmail } from './school-senders.ts';
 
 export type EmailInboundEnv = { RESEND_WEBHOOK_SECRET?: string; RESEND_API_KEY?: string; INBOUND_EMAIL_DOMAIN?: string };
@@ -118,6 +129,18 @@ export async function handleEmailInbound(input: {
   const data = event?.data || {};
   if (event?.type === 'email.bounced') {
     await recordBounce(input.pool, data);
+    await noteNewsletterEvent(input.pool, 'email.bounced', data);
+    return { status: 200, body: { received: true } };
+  }
+  // Complaints, opens and clicks belong to the newsletter studio. While its switch is off they
+  // are handled as they were before the studio existed: not at all. A "spam" press must not
+  // start holding back a family's receipts because of a feature that is not on.
+  const studioEvent = event?.type === 'email.complained' || event?.type === 'email.opened' || event?.type === 'email.clicked';
+  if (studioEvent && await newsletterStudioOn(input.pool as Parameters<typeof newsletterStudioOn>[0])) {
+    if (event?.type === 'email.complained') {
+      for (const address of list(data.to)) await suppress(input.pool, 'email', bareAddress(address), 'email_unsubscribe');
+    }
+    await noteNewsletterEvent(input.pool, String(event?.type), data);
     return { status: 200, body: { received: true } };
   }
   if (!inboundEmailDomain(env)) return off;

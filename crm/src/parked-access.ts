@@ -29,6 +29,8 @@ export function isParked(env: ParkedEnv | null | undefined): boolean {
 
 /** Opt-in token inside CRM_PARKED_ALLOWLIST. Default off. Not a Worker binding. */
 export const PUBLIC_PARTY_PARKED_TOKEN = 'public-party';
+/** Same idea for the free first class pages on lvlupma.com. */
+export const PUBLIC_FIRST_CLASS_PARKED_TOKEN = 'public-first-class';
 
 /** Comma-separated emails and phone numbers. Blank pieces are dropped. */
 export function parkedAllowlist(raw: string | undefined): Set<string> {
@@ -44,6 +46,7 @@ export function parkedAllowlist(raw: string | undefined): Set<string> {
 export function parkedStaffAllowlist(raw: string | undefined): Set<string> {
   const out = parkedAllowlist(raw);
   out.delete(PUBLIC_PARTY_PARKED_TOKEN);
+  out.delete(PUBLIC_FIRST_CLASS_PARKED_TOKEN);
   for (const value of [...out]) {
     if (value.startsWith('/') || value.startsWith('path:')) out.delete(value);
   }
@@ -52,6 +55,11 @@ export function parkedStaffAllowlist(raw: string | undefined): Set<string> {
 
 export function publicPartyParkedOpen(env: ParkedEnv | null | undefined): boolean {
   return isParked(env) && parkedAllowlist(env?.CRM_PARKED_ALLOWLIST).has(PUBLIC_PARTY_PARKED_TOKEN);
+}
+
+export function publicFirstClassParkedOpen(env: ParkedEnv | null | undefined, pathname: string): boolean {
+  return (pathname === '/v1/public/first-classes' || pathname.startsWith('/v1/public/first-classes/'))
+    && isParked(env) && parkedAllowlist(env?.CRM_PARKED_ALLOWLIST).has(PUBLIC_FIRST_CLASS_PARKED_TOKEN);
 }
 
 /** Public party booking, RSVP, and host paths. Staff /v1/parties routes stay closed. */
@@ -70,7 +78,8 @@ export function publicPartyPath(pathname: string): boolean {
  * so Meta and Google can deliver leads; each one still checks its own secret
  * or flag and returns 404 or {disabled:true} when that gate is off.
  * Public party paths stay closed unless CRM_PARKED_ALLOWLIST contains the
- * public-party token. That token is opt-in and is not a new Worker binding.
+ * public-party token, and the free first class paths unless it contains the
+ * public-first-class token. Both are opt-in and neither is a new Worker binding.
  */
 export function parkedRequestOpen(method: string, pathname: string, env?: ParkedEnv | null): boolean {
   const verb = method.toUpperCase();
@@ -80,6 +89,7 @@ export function parkedRequestOpen(method: string, pathname: string, env?: Parked
   if (verb === 'POST' && pathname === '/v1/webhooks/google-ads') return true;
   if (verb === 'POST' && pathname === '/v1/integrations/ads/intake') return true;
   if ((verb === 'GET' || verb === 'POST') && publicPartyParkedOpen(env) && publicPartyPath(pathname)) return true;
+  if ((verb === 'GET' || verb === 'POST') && publicFirstClassParkedOpen(env, pathname)) return true;
   return false;
 }
 

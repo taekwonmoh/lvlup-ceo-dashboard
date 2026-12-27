@@ -12,7 +12,7 @@ const MILO = id(2001);
 
 async function boot(hash: string, more: any = {}, place = 'goninjaW', width = 1360) {
   const S = ninja(more);
-  const desk = bootDesk(hash, S.answer, width, saved(place));
+  const desk = bootDesk(hash, S.answer, width, '', saved(place));
   await desk.settle();
   // A person is never as fast as a test: each press comes a second after the one before. `tap` is the press itself.
   vm.runInContext('(() => { const real = Date.now; let later = 0; Date.now = () => real() + later; globalThis.wait = (ms) => { later += ms; }; })()', desk.context as any);
@@ -222,6 +222,29 @@ test('a login that may not enroll has no Enroll button', async () => {
   }
 });
 
+test('Today shows Go Ninja revenue by month, with 6 months and 12 months, above the other cards', async () => {
+  const page = await boot('#today', {}, 'all');
+  page.has('Total revenue');
+  page.has('Total collected');
+  page.has('Revenue this month');
+  page.has('After School kids');
+  page.has('Parties');
+  page.has('6 mo');
+  page.has('12 mo');
+  assert.match(page.html(), /data-range="6"/);
+  assert.equal(/Attrition rate|Trials who became members|Active students/.test(page.text()), false);
+  assert.ok(page.html().indexOf('gn-numbers') < page.html().indexOf('gn-stats'), 'numbers sit above the other cards');
+  await page.press('vital-range', { 'data-months': '12' });
+  assert.match(page.html(), /data-range="12"/);
+  const one = await boot('#today', {}, 'goninjaV');
+  one.has('Total revenue');
+  assert.equal(one.text().includes('After School kids'), false);
+  const hidden = await boot('#today', { may: { facts: true, takeOffMayNot: true, pickupNames: true, money: false, same: true } }, 'all');
+  assert.equal(/Total revenue|Total collected|Revenue this month/.test(hidden.text()), false);
+  hidden.has('After School kids');
+  hidden.has('5 After-school kids today');
+});
+
 test('Today shows who comes, the party, what needs a look and what is next, each with one button', async () => {
   const page = await boot('#today', {}, 'all');
   page.has('5 After-school kids today');
@@ -233,6 +256,27 @@ test('Today shows who comes, the party, what needs a look and what is next, each
   page.has('Nora turns 8');
   const one = await boot('#today', {}, 'goninjaV');
   assert.equal(one.text().includes('Nora turns 8'), false);
+});
+
+test('a desk login without payments at the location adds a child with no Paid box, and sends nothing about how it was paid', async () => {
+  const withMoney = await boot('#nights/' + NIGHT);
+  await withMoney.press('cd-add');
+  await withMoney.press('cd-new');
+  assert.match(withMoney.html(), /id="cd-f-paidHow"/);
+  const page = await boot('#nights/' + NIGHT, { who: { role: 'staff', platformRole: 'front_desk' }, may: { facts: true, takeOffMayNot: false, pickupNames: true, money: false, same: true }, paidOther: false });
+  assert.equal(/>Paid<|Waiver, paid/.test(page.html()), false);
+  await page.press('cd-add');
+  await page.press('cd-new');
+  assert.equal(/cd-f-paidHow|No card is charged here/.test(page.html()), false);
+  page.desk.typeInto('cd-f-first', 'Wren');
+  page.desk.typeInto('cd-f-last', 'Cole');
+  page.desk.typeInto('cd-f-parentName', 'Robin Cole');
+  page.desk.typeInto('cd-f-parentPhone', '(555) 010-0177');
+  page.desk.typeInto('cd-f-age', '6');
+  await page.press('cd-add-save');
+  const [sent] = page.sent().map((row: any) => row.body);
+  assert.deepEqual(Object.keys(sent).filter(key => key.startsWith('paid')), []);
+  page.has('Wren Cole, 6');
 });
 
 test('a child is added once: found by name, or new with a parent, and the same press never makes two', async () => {
@@ -313,7 +357,7 @@ test('names and notes are text, never code', async () => {
   Object.assign(S.sessions[0].kids[0], { note: bad, arrives: bad, kid: kid(10, bad, bad, evil) });
   S.sessions[0].base.name = bad;
   for (const hash of ['#today', '#afterschool', '#nights', '#nights/' + NIGHT]) {
-    const desk = bootDesk(hash, S.answer, 1360, saved('goninjaW'));
+    const desk = bootDesk(hash, S.answer, 1360, '', saved('goninjaW'));
     await desk.settle();
     assert.equal(desk.html().includes('<img src=x'), false, hash);
     assert.ok(desk.html().includes('&lt;img'), hash);
@@ -796,7 +840,8 @@ test('tonight is above the other dates on a phone, the days of a week all fit, a
   assert.match(css, /\.gn-seg\.days \{ flex-wrap: wrap;/);
   const today = await boot('#today', {}, 'goninjaW', 390);
   assert.equal(today.html().includes('compose-fab'), false);
-  assert.match((await boot('#members', {}, 'goninjaW', 390)).html(), /compose-fab/);
+  // The floating button is gone from every page of the live CRM since release 3, so it covers nothing anywhere.
+  assert.equal((await boot('#members', {}, 'goninjaW', 390)).html().includes('compose-fab'), false);
 });
 
 test('leaving the CRM asks first when something is typed and not saved', async () => {
@@ -823,13 +868,14 @@ function browser(page: Page) {
   const at = page.desk.context.location as any;
   const list = [{ hash: at.hash, state: null as any }];
   let i = 0;
-  const put = (state: any, hash: string) => { at.hash = hash; at.href = at.origin + '/crm/' + hash; return { hash, state }; };
+  // A step written with no address keeps the one it has, as in a browser.
+  const put = (state: any, to?: string) => { const hash = to == null || to === '' ? at.hash : to; at.hash = hash; at.href = at.origin + '/crm/' + hash; return { hash, state }; };
   let more = 0; // the page asked for one more step back
   page.desk.context.history = {
     back: () => { more += 1; },
     get state() { return list[i].state; },
-    replaceState: (state: any, _: string, hash: string) => { list[i] = put(state, hash); },
-    pushState: (state: any, _: string, hash: string) => { list.splice(i + 1, 99, put(state, hash)); i += 1; },
+    replaceState: (state: any, _: string, hash?: string) => { list[i] = put(state, hash); },
+    pushState: (state: any, _: string, hash?: string) => { list.splice(i + 1, 99, put(state, hash)); i += 1; },
   };
   const doc = page.desk.context.document as any;
   const buttons = (find: RegExp) => [...page.html().matchAll(find)].map(hit => ({ disabled: / disabled/.test(hit[0].split('>').at(-2) || hit[0]), click: () => page.desk.click(hit[1] || hit[2] || hit[3]) }));
@@ -1345,4 +1391,34 @@ test('a name that looks like "who it is" is asked about once, and Yes saves it',
   page.desk.typeInto('gk-f-mayNot-0-name', 'The Tran');
   await page.press('gk-save');
   assert.deepEqual(page.sent().at(-1).body.mayNot, [{ name: 'The Tran', note: '' }]);
+});
+
+test('while camps are off, Today never says that nothing is coming up: it says where the sign-ups are', async () => {
+  const sides = (camps: string[]) => ({ sides: { list: ['both', 'lvlup', 'goninja'], start: 'both', goninja: ['goninjaW', 'goninjaV'], lvlup: ['waunakee'], afterSchool: ['goninjaW'], camps }, noParties: true });
+  const next = (page: Page) => page.text(page.html().split('<h2>Coming up')[1]);
+  const off = await boot('#today', sides([]), 'all');
+  assert.match(next(off), /No party in the next 7 days\. +Camps, no-school days and Parent Night Out are not in the CRM yet\. Look in GymDesk\./);
+  assert.equal(/Nothing in the next days/.test(off.html()), false);
+  assert.equal(/>Camps<|Parent Night Out</.test(off.html()), false, 'and the menu has no page for them');
+  assert.equal(off.S.calls.some((row: any) => row.path.startsWith('/v1/goninja/sessions')), false);
+  // A saved link to one of those pages opens Today.
+  for (const hash of ['#camps', '#nights', '#camps/' + WEEK]) assert.match((await boot(hash, sides([]), 'all')).text(), /Coming up .*not in the CRM yet/);
+  (await boot('#events', sides([]), 'all')).has('Who signed up for a camp or a Parent Night Out is still in GymDesk.');
+  (await boot('#events', {}, 'all')).has('Camps, Parent Night Out and parties have their own pages.');
+  assert.match(next(await boot('#today', sides(['goninjaW']), 'all')), /Camps, no-school days and Parent Night Out in Verona are not in the CRM yet/);
+  assert.equal(/not in the CRM yet/.test((await boot('#today', sides(['goninjaW']), 'goninjaW')).html()), false);
+  assert.equal(/not in the CRM yet/.test((await boot('#today', {}, 'all')).html()), false);
+});
+
+test('while camps are off, Today and After School say that a school break still counts as a school day', async () => {
+  const sides = (camps: string[]) => ({ sides: { list: ['both', 'lvlup', 'goninja'], start: 'both', goninja: ['goninjaW', 'goninjaV'], lvlup: ['waunakee'], afterSchool: ['goninjaW'], camps } });
+  const WORDS = 'The CRM does not know school breaks and no-school days yet. It counts every weekday as a school day.';
+  for (const hash of ['#today', '#afterschool']) {
+    (await boot(hash, sides([]))).has(WORDS);
+    // With camps on, the no-school days are in the CRM and nobody comes on them.
+    assert.equal((await boot(hash, sides(['goninjaW']))).text().includes(WORDS), false, hash);
+  }
+  // A Saturday: nobody comes, so there is no number to doubt.
+  const saturday = ninja(sides([])).after.map((one: any) => ({ ...one, comesToday: false, visit: null }));
+  assert.equal((await boot('#today', { ...sides([]), after: saturday })).text().includes(WORDS), false);
 });

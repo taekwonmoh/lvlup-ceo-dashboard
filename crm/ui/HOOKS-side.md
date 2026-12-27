@@ -23,7 +23,7 @@ Everything here is off until `GET /v1/staff/me` answers with `sides`. Without th
 
 1. Add a row to `MENU` in `side.js`. `where` has a letter for each menu: `r` side menu, `b` phone bar, `m` More, `f` Find.
 2. If the page is for one side, add it to `ONLY`. If it needs one location, add it to `ONE_PLACE`.
-3. Colors go under `html[data-side="goninja"]`, so the LVLUP side keeps its look.
+3. Colors go under `html[data-side="goninja"]`, so the LVLUP side keeps its look. The side menu is one design at the end of `portal.css`. The Go Ninja side only changes its `--rail` colors.
 
 ## Rules for these pages
 
@@ -42,9 +42,12 @@ Everything here is off until `GET /v1/staff/me` answers with `sides`. Without th
 - "Keep typing" goes through `CrmGnKid.keepTyping(ctx)`. It puts the cursor back in the box it was in, so a box of a form has an id that starts with `gk-f-` or `cd-f-`.
 - A phone number is plain text on these pages, never a link.
 - `CrmGnKid.noteHtml(kid)` shows "Other note". Use it wherever the allergies of a child are shown.
-- **Back.** `side.js` adds one step to the browser for each Go Ninja page. Something open on top (a sheet, a child's page, Enroll, Find, one party, one conversation) gets one extra step with the same address, so Back closes that first, also on the first page after the CRM opens. A Go Ninja form asks by itself when something is typed. For the others `side.js` asks "Close without saving?". A new thing that fills the page needs its back button in `INSIDE` there. The pages of today's CRM keep their one address. When `staff.js` has its own `syncAddress`, `steps` is off and that file does it.
+- **Back.** `side.js` adds one step to the browser for each Go Ninja page. Something open on top (a sheet, a child's page, Enroll, Find, one party, one conversation) gets one extra step with the same address, so Back closes that first, also on the first page after the CRM opens. A Go Ninja form asks by itself when something is typed. For the others `side.js` asks "Close without saving?". A new thing that fills the page needs its back button in `INSIDE` there. Both and the LVLUP side have the Back of `staff.js` (`go`, `syncAddress`, and its `popstate`), which adds a step for a page, a student, a class and an event. On the Go Ninja side `sideSteps()` in `staff.js` turns all three off: `go(hash)` only writes the address, and `side.js` does the steps. An entry that the other sides wrote is never opened on the Go Ninja side, only its address is.
 - **A new day.** `newDay()` in `staff.js` runs with the 30-second refresh, only for a login with the two sides.
 - `CrmGnKid.dirty()` and `CrmCampsDesk.dirty()` say if something is typed and not saved.
+- **Parties.** `partyCtx()` hands the location at the top over as `place` (empty outside the Go Ninja side). With one location there, the board follows it and has no location buttons of its own. A booking that is open keeps its own location and says so.
+- **Settings.** `settingsCtx()` hands over `ninja`. A field with `lvlup: true` and the Memberships page are then left out. They are still in Both.
+- **While camps are off** the no-school days are not in the CRM. `CrmAfterSchool.breaksHtml(ctx)` says so wherever children of the day are counted.
 - A box with `data-fresh` takes its text from the page's own state and is not filled again after a draw. `data-select` selects its text when the cursor arrives.
 - **What a family gets back.** The page never works it out. A row has `rule` or `payment.refund` from the server, and `GET booking` has `refundRules`, one line for each program. An older Worker sends one `refundWords`, and then the page shows that.
 - **Refund windows.** `CrmTransactionsDesk` reads the payment again when a refund window opens and sends `wentBackCents`, what had gone back at that moment. A page that opens the window itself passes `about.wentBackCents` with what it showed.

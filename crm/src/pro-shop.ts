@@ -1560,7 +1560,7 @@ export async function handleProShop(input: {
   const { method, parts, search, actor, body, pool, env } = input;
   if (method === 'GET' && parts[2] === 'items') return listItems(pool);
   if (isDeskPath(method, parts)) return handleDesk({ method, parts, search, actor, body, pool });
-  if (isSaleStockPath(method, parts)) return handleSaleStock({ method, actor, body, pool });
+  if (isSaleStockPath(method, parts)) return handleSaleStock({ method, actor, body, pool, search });
   if (isSalesPath(method, parts)) return handleSales({ method, parts, search, actor, body, pool, env, followUp: input.followUp });
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   if (method === 'GET' && parts[2] === 'board' && parts.length === 3) return readBoard(pool, actor, search);

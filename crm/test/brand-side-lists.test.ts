@@ -16,6 +16,7 @@ import { handleDeskLive } from '../src/desk-live.ts';
 import { migrate } from '../src/migrate.ts';
 import type { Sql, SqlPool } from '../src/query.ts';
 import { handleTwilioInbound } from '../src/sms-inbound.ts';
+import { listContacts } from '../src/profiles.ts';
 import { staffMe } from '../src/staff-me.ts';
 import { bootstrapDatabase } from './bootstrap.ts';
 
@@ -145,6 +146,48 @@ test('Today counts one side only, or one location of it', async () => {
   assert.deepEqual(counts(one), [1, 1, 1, ['goninjaV']]);
   assert.deepEqual(counts(all).slice(0, 3), [6, 4, 4]);
   assert.equal((await call('desk/leads?side=goninja', owner)).total, 2);
+  // Extra Go Ninja series sit on that side only. LVLUP months stay as they were.
+  assert.equal(ninja.months.length, 12);
+  assert.equal(typeof ninja.months[0].afterSchoolKids, 'number');
+  assert.equal(typeof ninja.months[0].parties, 'number');
+  assert.equal('afterSchoolKids' in lvlup.months[0], false);
+  assert.equal('parties' in lvlup.months[0], false);
+  assert.equal('afterSchoolKids' in all.months[0], false);
+  assert.equal('afterSchoolKids' in one.months[0], false, 'Verona has no After School');
+  assert.equal(typeof one.months[0].parties, 'number');
+});
+
+test('Go Ninja Today sends money only where the login has payments, and an LVLUP login gets nothing of Go Ninja', async () => {
+  const paid: Actor = { ...staff('goninjaW', 'goninjaV'), email: 'paid@example.test', access: { revenue: true, billing: true, payroll: false, reports: false, pos: true, events: true, messaging: true, settings: false } };
+  const onePay: Actor = { ...paid, email: 'one@example.test', moneySchools: ['goninjaW'] };
+  const none: Actor = { ...paid, email: 'none@example.test', moneySchools: [] };
+  const both = await call('desk/today?side=goninja', paid);
+  assert.equal(typeof both.revenueCents, 'number');
+  assert.equal(typeof both.months[0].revenueCents, 'number');
+  const only = await call('desk/today?side=goninja', onePay);
+  assert.deepEqual(only.revenueSchools, ['goninjaW']);
+  const hidden = await call('desk/today?side=goninja', none);
+  assert.equal(hidden.revenueCents, null);
+  assert.equal(hidden.collected, null);
+  assert.equal('revenueCents' in hidden.months[0], false);
+  assert.equal('collected' in hidden.months[0], false);
+  assert.equal(JSON.stringify(hidden).includes('revenueCents":0'), false);
+  await assert.rejects(call('desk/today?side=goninja', staff('waunakee', 'verona')), refused(404, 'not_found'));
+  const lvlup = await call('desk/today?side=lvlup', owner);
+  const again = await call('desk/today?side=lvlup', owner);
+  assert.deepEqual(Object.keys(lvlup.months[0]).sort(), Object.keys(again.months[0]).sort());
+  assert.equal('afterSchoolKids' in lvlup.months[0], false);
+});
+
+test('a Go Ninja login that can open a family with an LVLUP child already sees that family\'s contacts; naming does not add a school', async () => {
+  const familyId = (await pool.query(`select id from families where display_name = 'Alder family'`)).rows[0].id;
+  const ninja = staff('goninjaW');
+  const before = await listContacts(pool as unknown as Sql, ninja, familyId);
+  assert.equal(before.status, 200);
+  await pool.query(`insert into crm_sides (open_to, also_logins) values ('owners', array['desk@example.test']) on conflict (only_row) do update set open_to = 'owners', also_logins = array['desk@example.test']`);
+  const after = await listContacts(pool as unknown as Sql, { ...ninja, emailVerified: true }, familyId);
+  assert.deepEqual(after.body, before.body);
+  await pool.query('delete from crm_sides');
 });
 
 test('an event for every school shows on the side of its brand', async () => {
@@ -265,7 +308,8 @@ test('who am I: the same answer as before until the sides are on for this login'
   const logins = [owner, everySchool, staff('goninjaW'), staff('waunakee')];
   const was = [];
   for (const actor of logins) was.push(JSON.stringify(await me(actor)));
-  assert.equal(was[0], '{"email":"owner@example.test","name":"","firstName":"Owner","role":"admin","locationIds":[],"homeLocationId":null,"allSchools":true,"canFinance":true,"canEnroll":true,"access":null}');
+  // Release 3's answer, letter for letter: nothing of the sides is in it.
+  assert.equal(was[0], '{"email":"owner@example.test","name":"","firstName":"Owner","role":"admin","locationIds":[],"homeLocationId":null,"allSchools":true,"canFinance":true,"canEnroll":true,"access":null,"canTakeCash":true,"canCancelClass":true,"freeClassSchools":[],"moneySchools":null}');
   const set = (value: string) => pool.query(`insert into crm_sides (open_to) values ($1) on conflict (only_row) do update set open_to = excluded.open_to`, [value]);
   await set('off');
   for (const [i, actor] of logins.entries()) assert.equal(JSON.stringify(await me(actor)), was[i]);

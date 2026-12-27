@@ -703,3 +703,28 @@ test('signing out, or another person signing in, clears the parties on the real 
   await desk.settle();
   assert.equal(read(), 2);
 });
+
+/* ---- The location at the top of the Go Ninja side ---- */
+
+test('an open party is left when another location is pressed at the top, and a booking keeps its own location', async () => {
+  const page = mount({}, { ctx: { place: 'goninjaW' } });
+  await page.show();
+  await page.press('pd-party', { 'data-id': 'p1' });
+  assert.match(page.html(), /Guests \(/);
+  page.ctx.place = 'goninjaV';
+  assert.match(await page.show(), /<h1>Parties<\/h1><p class="lede">Go Ninja Verona<\/p>/);
+  await page.press('pd-add');
+  assert.match(page.html(), /pd-sheet/);
+  page.ctx.place = 'goninjaW';
+  assert.doesNotMatch(await page.show(), /pd-sheet/, 'a sheet for the other location closes');
+
+  const book = await openForm({}, { ctx: { place: 'goninjaW' } });
+  assert.doesNotMatch(book.html(), /This party is for/);
+  book.ctx.place = 'goninjaV';
+  const html = await book.show();
+  assert.match(html, /This party is for Go Ninja Waunakee\. To book at Go Ninja Verona, go back to the board first\./);
+  assert.match(html, /value="Jordan Sample"/, 'what was typed stays');
+  assert.deepEqual([...new Set(book.sent('GET', '/v1/parties/pay-config').map(call => call.query.get('locationId')))], ['goninjaW']);
+  await book.press('pd-leave');
+  assert.match(book.html(), /<h1>Parties<\/h1><p class="lede">Go Ninja Verona<\/p>/);
+});

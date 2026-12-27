@@ -22,15 +22,27 @@ export type StaffAccessMap = {
 export type Actor = {
   role: Role;
   email: string;
+  /**
+   * True only when Google's signed token says `email_verified: true`. Set by the Firebase check
+   * (worker/src/firebase-certs.ts) and nowhere else. Missing is not verified.
+   */
+  emailVerified?: boolean;
   locationIds: string[];
   familyIds: string[];
   memberId: string | null;
   canFinance: boolean;
   platformRole?: PlatformRole;
+  /** True when nobody gave this staff login a role, so `platformRole` is only a guess. */
+  roleAssumed?: boolean;
   /** Set only after a staff-access lookup. Missing keeps the older gates. */
   access?: StaffAccessMap;
+  /**
+   * The schools where this login has the money side: payments, tuition, revenue, billing,
+   * and reports. Set only when that is fewer than its schools; missing means all of them.
+   */
+  moneySchools?: string[];
   /** A staff person looking at the members site as this parent. Read only. Set by view-as.ts alone. */
-  viewAs?: { name: string; canSignIn: boolean; partial: boolean; staffEmail: string; expiresAt: string; locationIds: string[] | null };
+  viewAs?: { name: string; canSignIn: boolean; partial: boolean; staffEmail: string; expiresAt: string; locationIds: string[] | null; hideMoney?: boolean };
   exp: number;
 };
 
@@ -82,8 +94,72 @@ export function assertAdmin(actor: Actor) {
   if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an admin can do that.');
 }
 
-/** The same right as assertFinance, as a question. */
-export function canSeeMoney(actor: Actor): boolean {
+/** Whether this login's money side reaches a school. It says nothing about which switches are on. */
+export function moneyReaches(actor: Actor, locationId: string | null | undefined): boolean {
+  return !actor.moneySchools || (locationId != null && actor.moneySchools.includes(String(locationId)));
+}
+
+const SCHOOL_NAMES: Record<string, string> = {
+  waunakee: 'Waunakee', eastmad: 'East Madison', verona: 'Verona', deforest: 'DeForest',
+  goninjaW: 'Go Ninja Waunakee', goninjaV: 'Go Ninja Verona',
+};
+
+export function moneyRefused(locationId?: string | null): CrmError {
+  const name = locationId ? SCHOOL_NAMES[locationId] : '';
+  return new CrmError(403, 'no_money_here', name
+    ? `Payments at ${name} are not on your login. Ask an owner if you need them.`
+    : 'Payments are not on your login. Ask an owner if you need them.');
+}
+
+/** The schools a family-wide money read may show. Null means it is not limited by school. */
+export function moneySchoolsOnly(actor: Actor): string[] | null {
+  return actor.moneySchools ? actor.moneySchools.slice() : null;
+}
+
+/**
+ * The schools whose payments this login may read about, for a family that can have a child at
+ * another one. Null is every school: an owner, and a parent looking at their own family.
+ * `moneySchools` alone is not enough, because it is only set when it is fewer than the login's schools.
+ */
+export function moneyReadSchools(actor: Actor): string[] | null {
+  if (actor.role !== 'staff' && !(actor.role === 'admin' && actor.access && actor.locationIds.length)) return null;
+  return actor.locationIds.filter(id => moneyReaches(actor, id));
+}
+
+/** Past due is about payments, so a login without the money side at that school reads it as active. */
+export function statusShown(actor: Actor, locationId: string, status: string): string {
+  return status === 'past_due' && (actor.viewAs?.hideMoney === true || !moneyReaches(actor, locationId)) ? 'active' : status;
+}
+
+/**
+ * Message text as this login may read it. At a school without the money side, dollar
+ * amounts are taken out, whoever wrote them.
+ */
+export function textShown<T>(actor: Actor, locationId: string | null | undefined, text: T): T | string {
+  if (typeof text !== 'string' || moneyReaches(actor, locationId)) return text;
+  return text.replace(/\$\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d{2})?\s?(?:dollars|USD)\b/gi, '[amount hidden]');
+}
+
+/**
+ * The same login, cut down to the schools where it has the money side. For a page that is
+ * open to everybody at a school and reads payments for part of it.
+ */
+export function forMoney(actor: Actor): Actor {
+  return actor.moneySchools ? { ...actor, locationIds: actor.moneySchools.slice() } : actor;
+}
+
+/** The part of a list of schools the money side reaches. Null stays null: every school. */
+export function moneyPart(actor: Actor, scope: string[] | null): string[] | null {
+  if (!actor.moneySchools) return scope;
+  return scope ? scope.filter(id => moneyReaches(actor, id)) : actor.moneySchools.slice();
+}
+
+/**
+ * The same right as assertFinance, as a question. Name the school whenever the answer
+ * is about one, because a login can have the money side at one school and not another.
+ */
+export function canSeeMoney(actor: Actor, locationId?: string | null): boolean {
+  if (locationId !== undefined && !moneyReaches(actor, locationId)) return false;
   return actor.access ? actor.access.revenue === true : actor.role === 'admin' || actor.canFinance;
 }
 

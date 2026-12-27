@@ -77,15 +77,18 @@ async function persistBinding(
   let written = 0;
   for (const item of sealed) {
     const r = item.record;
+    const method = r.drawnSignature.startsWith('initials:') ? 'initials' : 'drawn';
+    const initials = method === 'initials' ? r.drawnSignature.slice(9) : '';
     const res = await pool.query(
       `insert into waiver_signed_records (
          id, template_code, version_id, version_number, signed_text,
          participant_id, participant_name, minor, typed_name, drawn_signature,
          relationship, guardian_name, signed_at, ip_address, user_agent,
          document_hash, record_hash, consent_text, consent_accepted,
-         pdf_sha256, pdf_bytes, signer_group_id, subject_kind, subject_id, dry_run
+         pdf_sha256, pdf_bytes, signer_group_id, subject_kind, subject_id, dry_run,
+         signature_method, signer_initials
        ) values (
-         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,true,$19,$20,$21,$22,$23,false
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,true,$19,$20,$21,$22,$23,false,$24,$25
        )
        on conflict (id) do nothing
        returning id`,
@@ -95,6 +98,7 @@ async function persistBinding(
         r.relationship, r.guardianName, r.signedAt, r.ip, r.userAgent,
         r.documentHash, r.recordHash, r.consentText,
         r.pdfSha256, Buffer.from(item.pdfBytes), r.signerGroupId, r.subjectKind, r.subjectId,
+        method, initials,
       ],
     );
     written += res.rowCount || 0;
@@ -146,6 +150,64 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
  * A signature that names a real student counts as that student's waiver. Only that family's own
  * login, or staff at the student's school, may send one. Everyone else signs by name.
  */
+function namedSchools(body: Record<string, unknown>): string[] {
+  const rows = [body, ...(Array.isArray(body.children) ? body.children : [])];
+  return [...new Set(rows.flatMap(row => {
+    const child = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>;
+    return [child.locationId, child.location_id];
+  }).map(id => String(id ?? '').trim()).filter(Boolean))];
+}
+
+function signIds(body: Record<string, unknown>): string[] {
+  const rows = [body, ...(Array.isArray(body.children) ? body.children : [])];
+  return [...new Set(rows.flatMap(row => {
+    const child = (row && typeof row === 'object' ? row : {}) as Record<string, any>;
+    return [child.id, child.subjectId, child.memberId, child.leadId, child.bookingId, child.participantId, child.participant?.id, child.link];
+  }).map(id => String(id ?? '').trim().toLowerCase()).filter(id => UUID.test(id)))];
+}
+
+/** The school comes from the member, lead, booking, or signed link. A browser school is never the source. */
+async function schoolForSign(pool: SqlPool, body: Record<string, unknown>): Promise<string | null> {
+  const ids = signIds(body);
+  const schools = new Set<string>();
+  if (ids.length) {
+    const found = (await pool.query(
+      `select location_id from members where id = any($1::uuid[])
+       union
+       select location_id from leads where id = any($1::uuid[])
+       union
+       select s.location_id from bookings b join class_sessions s on s.id = b.session_id where b.id = any($1::uuid[])`,
+      [ids],
+    )).rows;
+    for (const row of found) if (row.location_id) schools.add(String(row.location_id));
+  }
+  if (schools.size > 1) throw new CrmError(400, 'bad_school', 'Sign one school at a time.');
+  const trusted = schools.size === 1 ? [...schools][0] : null;
+  const named = namedSchools(body);
+  if (named.length > 1 || (named.length === 1 && named[0] !== trusted)) {
+    throw new CrmError(409, 'school_mismatch', 'That waiver is for a different school. Open it again before signing.');
+  }
+  return trusted;
+}
+
+function assertCurrentVersions(body: Record<string, unknown>, templates: Array<{ code: string; versions: Array<{ id: string }> }>) {
+  const asked: Array<{ code: string; versionId: string }> = [];
+  if (body.versionId) asked.push({ code: String(body.templateCode || ''), versionId: String(body.versionId) });
+  if (body.versions && typeof body.versions === 'object') {
+    for (const [code, versionId] of Object.entries(body.versions as Record<string, unknown>)) asked.push({ code, versionId: String(versionId || '') });
+  }
+  for (const row of Array.isArray(body.children) ? body.children : []) {
+    const child = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>;
+    if (child.versionId || child.version) asked.push({ code: String(child.templateCode || ''), versionId: String(child.versionId || child.version || '') });
+  }
+  for (const row of asked) {
+    const current = templates.find(template => template.code === row.code)?.versions.at(-1)?.id;
+    if (!row.versionId || !current || row.versionId !== current) {
+      throw new CrmError(409, 'text_changed', 'The waiver wording changed. Open it again before signing.');
+    }
+  }
+}
+
 async function assertMaySignFor(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>): Promise<void> {
   const people = [body, ...(Array.isArray(body.children) ? body.children : [])].flatMap(row => {
     const child = (row && typeof row === 'object' ? row : {}) as Record<string, any>;
@@ -329,18 +391,25 @@ export async function handleWaivers(input: {
       const context = (input.body.context && typeof input.body.context === 'object')
         ? input.body.context as Record<string, unknown>
         : input.body;
+      if (bindingEnabled(input.env) && input.pool) {
+        const locationId = await schoolForSign(input.pool, { ...input.body, ...context, children: context.participant ? [{ participant: context.participant, locationId: context.locationId }] : input.body.children }).catch(err => { throw rethrowDb(err); });
+        const published = await loadWaiverText(input.pool, locationId).catch(err => { throw rethrowDb(err); });
+        if (published.length) state.templates = published;
+      }
       const pack = api.requiredWaivers(context, state);
       return { status: 200, body: offline(pack) };
     }
     if (input.method === 'POST' && head === 'sign') {
       // A family signs the wording the school published, not the built-in text.
       if (bindingEnabled(input.env) && input.pool) {
-        const published = await loadWaiverText(input.pool).catch(err => { throw rethrowDb(err); });
+        const locationId = await schoolForSign(input.pool, input.body).catch(err => { throw rethrowDb(err); });
+        const published = await loadWaiverText(input.pool, locationId).catch(err => { throw rethrowDb(err); });
         if (published.length) state.templates = published;
         const asked = (Array.isArray(input.body.children) ? input.body.children : []).map(row => String(row?.templateCode));
         if (published.some(row => asked.includes(row.code) && isExampleText(row))) {
           throw new CrmError(409, 'example_text', 'The school’s waiver is not ready yet. Call the school. Nothing was signed.');
         }
+        if (published.length) assertCurrentVersions(input.body, published);
       }
       const stores = !!input.pool && (bindingEnabled(input.env) || input.env?.WAIVER_SIGN_PERSIST_ENABLED === '1');
       if (stores) {
@@ -490,11 +559,14 @@ export async function handleWaivers(input: {
     if (input.method === 'GET' && head === 'signed') {
       const id = input.parts[input.parts.length - 1];
       const wantPdf = !!(input.search && input.search.get('format') === 'pdf');
-      if (!input.public && bindingEnabled(input.env) && input.pool) {
+      if (!input.public && input.pool) {
         try {
           const stored = await input.pool.query(
-            `select r.id, r.pdf_bytes, r.participant_name, r.version_id, r.record_hash, r.document_hash, r.minor, r.relationship, r.typed_name, r.signed_text, r.signed_at, m.location_id
-               from waiver_signed_records r left join members m on m.id::text = r.participant_id where r.id = $1`,
+            `select r.id, r.pdf_bytes, r.participant_name, r.version_id, r.record_hash, r.document_hash, r.minor, r.relationship, r.typed_name, r.signed_text, r.signed_at, r.signature_method, r.signer_initials, r.drawn_signature, r.photo_opt_out, coalesce(m.location_id, l.location_id) as location_id
+               from waiver_signed_records r
+               left join members m on m.id::text = r.participant_id
+               left join leads l on l.id::text = r.participant_id
+              where r.id = $1`,
             [id],
           );
           const row = stored.rows[0] as Record<string, unknown> | undefined;

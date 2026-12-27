@@ -5,8 +5,9 @@
   var MIN_MINUTES = 5;
   var MAX_MINUTES = 480;
   var QUICK_MINUTES = [10, 20, 30, 60, 90, 120, 180];
-  var CYCLE_ANCHOR = '2026-10-19';
-  var CYCLE_DAYS = 56;
+  /** Go Ninja does not follow the LVLUP cycles. Its cycle list keeps repeating every 8 weeks from this Monday. */
+  var NINJA_ANCHOR = '2026-10-19';
+  var NINJA_DAYS = 56;
   var DATA = root.LvlupTaskPoolData;
   if (!DATA || !DATA.tasks) throw new Error('Task pool data did not load.');
   var CATEGORY_WEIGHTS = DATA.categoryWeights;
@@ -87,11 +88,19 @@
     return Math.round((b - a) / 86400000);
   }
 
-  function cycleStart(iso) {
-    var elapsed = daysBetween(CYCLE_ANCHOR, iso);
-    if (elapsed >= 0) return addDays(CYCLE_ANCHOR, Math.floor(elapsed / CYCLE_DAYS) * CYCLE_DAYS);
-    var steps = Math.ceil(-elapsed / CYCLE_DAYS);
-    return addDays(CYCLE_ANCHOR, -steps * CYCLE_DAYS);
+  /** First day of the cycle task list. LVLUP dates come from ui/cycles.js. */
+  function cycleStart(iso, brand) {
+    if (brand !== 'goninja') return root.CrmCycles.at(iso).startOn;
+    var elapsed = daysBetween(NINJA_ANCHOR, iso);
+    return addDays(NINJA_ANCHOR, Math.floor(elapsed / NINJA_DAYS) * NINJA_DAYS);
+  }
+
+  /** Last day to finish week 1, 2, 3... of the list, or the whole list when week is 0. */
+  function cycleDue(iso, week, brand) {
+    var start = cycleStart(iso, brand);
+    if (week) return addDays(brand === 'goninja' ? start : root.CrmCycles.firstMonday(start), week * 7 - 1);
+    var next = brand === 'goninja' ? null : root.CrmCycles.at(iso).nextStartOn;
+    return next ? addDays(next, -1) : addDays(start, NINJA_DAYS - 1);
   }
 
   function monthEnd(iso) {
@@ -104,11 +113,9 @@
     return new Date(iso + 'T12:00:00Z').getUTCDay();
   }
 
-  function cycleWeekIndex(iso) {
-    var n = Math.floor(daysBetween(cycleStart(iso), iso) / 7) + 1;
-    if (n < 1) return 1;
-    if (n > 8) return 8;
-    return n;
+  function cycleWeekIndex(iso, brand) {
+    if (brand !== 'goninja') return root.CrmCycles.at(iso).week;
+    return Math.floor(daysBetween(cycleStart(iso, brand), iso) / 7) + 1;
   }
 
   function brandOf(school) {
@@ -123,10 +130,7 @@
       return addDays(mondayOf(onDate), 6);
     }
     if (task.cadence === 'monthly') return monthEnd(onDate);
-    var start = cycleStart(onDate);
-    var week = task.cycleWeek || 0;
-    if (!week) return addDays(start, CYCLE_DAYS - 1);
-    return addDays(start, week * 7 - 1);
+    return cycleDue(onDate, task.cycleWeek || 0, task.brand);
   }
 
   function periodKey(task, onDate) {
@@ -134,7 +138,7 @@
     if (task.cadence === 'daily') return onDate;
     if (task.cadence === 'weekly') return mondayOf(onDate);
     if (task.cadence === 'monthly') return String(onDate).slice(0, 7);
-    var start = cycleStart(onDate);
+    var start = cycleStart(onDate, task.brand);
     var week = task.cycleWeek || 0;
     return week ? start + ':w' + week : start;
   }
@@ -146,7 +150,7 @@
       var weeks = Math.floor(daysBetween(mondayOf(from), mondayOf(onDate)) / 7);
       if (weeks < 0 || weeks % task.everyWeeks !== 0) return false;
     }
-    if (task.cadence === 'cycle' && task.cycleWeek) return task.cycleWeek <= cycleWeekIndex(onDate);
+    if (task.cadence === 'cycle' && task.cycleWeek) return task.cycleWeek <= cycleWeekIndex(onDate, task.brand);
     return true;
   }
 

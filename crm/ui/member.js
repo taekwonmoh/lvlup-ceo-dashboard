@@ -87,8 +87,6 @@
   }
 
   var CATALOG = { taekwondo: taekwondoRanks(), tigers: tigerRanks(), mini_tigers: miniTigerRanks() };
-  var CYCLE = { taekwondo: 9, tigers: 8, mini_tigers: 6 };
-  var SPC = 4;
   var MAX_SELF_DELTA = 2;
 
   function ladder(system) { return CATALOG[system] ? CATALOG[system].map(function (r) { return assign({}, r); }) : []; }
@@ -100,19 +98,13 @@
   function rankIndexOf(system, key) { var r = rankByKey(system, key); return r ? r.index : -1; }
   function nextRank(system, idx) { var list = CATALOG[system] || []; return list[idx + 1] ? assign({}, list[idx + 1]) : null; }
 
-  function addDays(day, days) {
-    var p = String(day).split('-').map(Number);
-    var dt = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
-    dt.setUTCDate(dt.getUTCDate() + days);
-    return dt.toISOString().slice(0, 10);
-  }
-  // Mirror of projectedTestDate() in rank.ts: weeksOut = ceil(cycleWeeks*(SPC-earned)/SPC).
-  function projectedTest(system, currentIdx, stripesEarned, asOf) {
-    if (!nextRank(system, currentIdx)) return null;
-    var cycleWeeks = CYCLE[system] || 9;
-    var earned = Math.max(0, Math.min(SPC, Math.floor(stripesEarned) || 0));
-    var weeksOut = Math.ceil((cycleWeeks * (SPC - earned)) / SPC);
-    return { date: addDays(asOf, weeksOut * 7), weeksOut: weeksOut };
+  // Mirror of projectedTestDate() in rank.ts. The dates and the rule live in ui/cycles.js.
+  function projectedTest(system, currentIdx, promotedOn, asOf) {
+    if (system === 'mini_tigers' || !nextRank(system, currentIdx) || !root.CrmCycles) return null;
+    if (system === 'taekwondo' && currentIdx >= rankIndexOf('taekwondo', 'bb1')) return null;
+    var test = root.CrmCycles.testFor(asOf, promotedOn);
+    if (!test) return null;
+    return { date: test.testFrom, weeksOut: Math.max(0, Math.ceil(root.CrmCycles.daysBetween(asOf, test.testFrom) / 7)) };
   }
 
   function prettyDate(iso) {
@@ -249,7 +241,7 @@
       selfReported = opts.pending.toKey === '' ? syntheticWhite(system) : rankByKey(system, opts.pending.toKey);
       if (selfReported) projIdx = selfReported.index;
     }
-    var proj = projectedTest(system, projIdx, stripes, asOf);
+    var proj = projectedTest(system, projIdx, who && who.lastPromotionOn, asOf);
     return {
       system: system, hasLadder: true,
       verified: verified, selfReported: selfReported, nextRank: nextRank(system, projIdx),
@@ -651,7 +643,7 @@
       banners + nextHtml + (who.role !== 'parent' ? beltStrip(who) : '') + readyHtml + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
-      tile('practice', 'Practice Videos', rules.cycleTheme(store.today)) +
+      tile('practice', 'Practice Videos', who.program === 'Go Ninja' ? 'Coming soon' : rules.cycleTheme(store.today)) +
       tile('shop', 'Pro Shop', shopAtDesk() ? 'See gear and sizes' : 'Pickup or ship') +
       tile('events', 'Events', 'Tests and nights out') +
       '</div>';
@@ -693,6 +685,8 @@
 
   function fmtTestDate(iso) {
     if (!iso) return '';
+    var test = window.CrmCycles.nextTest(iso);
+    if (test && test.testFrom === iso) return window.CrmCycles.testLabel(test);
     try { return new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }); }
     catch (err) { return iso; }
   }
@@ -734,7 +728,7 @@
         '<span class="belt-arrow" aria-hidden="true">›</span>' +
         beltCell(state.nextRank, 'belt-next', 'Next belt') +
       '</div>' +
-      (state.projectedTestDate ? '<p class="belt-eta">🥋 Projected test · <strong>' + esc(fmtTestDate(state.projectedTestDate)) + '</strong></p>' : '') +
+      (state.projectedTestDate ? '<p class="belt-eta">🥋 Next belt test · <strong>' + esc(fmtTestDate(state.projectedTestDate)) + '</strong></p>' : '') +
       pendingNote(state, who) + '</section>';
   }
 
@@ -751,7 +745,7 @@
     }
     var nextLine = state.hasLadder && state.nextRank
       ? '<div class="belt-next-row">' + belts.beltIcon(state.nextRank) + '<div><strong>Next · ' + esc(state.nextRank.name) + '</strong>' +
-        (state.projectedTestDate ? '<div class="meta">Projected test ' + esc(fmtTestDate(state.projectedTestDate)) + '</div>' : '') + '</div></div>'
+        (state.projectedTestDate ? '<div class="meta">Next belt test ' + esc(fmtTestDate(state.projectedTestDate)) + '</div>' : '') + '</div></div>'
       : (state.hasLadder ? '<p class="meta">🎉 Top of the ladder — degree tests are set by your instructor.</p>'
         : '<p class="meta">Go Ninja progresses by skill level. Your coach sets the next level.</p>');
     var editBtn = state.hasLadder
@@ -1931,6 +1925,7 @@ function hostPanel() {
   }
 
   function documents(who) {
+    if (uiLib.dataMode() === 'live' && uiLib.token() && window.CrmWaiverEasy) return liveDocuments();
     var lib = window.CrmWaivers;
     if (!lib) return '<h1>Documents</h1><p class="quiet">Waiver library did not load.</p>';
     lib.use(lib.ensureState(store.waivers));
@@ -1940,6 +1935,45 @@ function hostPanel() {
     }
     if (ui.waiverScreen === 'sign') return lib.signingHtml(memberSignPlan());
     return lib.documentsHtml(who, data.family, lib._state);
+  }
+
+  function liveDocuments() {
+    var pack = ui.liveWaivers;
+    if (!pack) {
+      uiLib.api('/v1/family/waivers').then(function (res) {
+        ui.liveWaivers = res.ok ? res.body : { on: false, students: [], failed: true };
+        render();
+      });
+      return '<h1>Documents</h1><p class="quiet">Loading waivers…</p>';
+    }
+    if (ui.waiverScreen === 'sign' && ui.easyPlan) return window.CrmWaiverEasy.html(ui.easyPlan);
+    var needs = (pack.students || []).filter(function (row) { return row.needsSign; });
+    var signed = (pack.students || []).filter(function (row) { return row.signed; });
+    if (!pack.on) return '<h1>Documents</h1><p class="quiet">Waiver signing is not turned on yet.</p>';
+    return '<h1>Documents</h1><p class="lede">Sign once for each student. A later booking will not ask again.</p>' +
+      (needs.length ? needs.map(function (row) {
+        return '<article class="card"><h3>' + esc(row.firstName + ' ' + row.lastName) + '</h3><button type="button" class="big primary" data-act="easy-open" data-id="' + esc(row.memberId) + '">Sign</button></article>';
+      }).join('') : '<p class="quiet">Nothing waiting.</p>') +
+      (signed.length ? '<h2>Signed</h2>' + signed.map(function (row) { return '<p>' + esc(row.firstName + ' ' + row.lastName) + ' · signed</p>'; }).join('') : '');
+  }
+
+  function openEasySign(memberIds, after) {
+    var pack = ui.liveWaivers;
+    var students = ((pack && pack.students) || []).filter(function (row) { return memberIds.indexOf(row.memberId) >= 0 && row.needsSign; });
+    if (!students.length) { if (after) after(); return; }
+    ui.waiverScreen = 'sign';
+    ui.easyAfter = after || null;
+    ui.easyPlan = {
+      method: 'drawn',
+      signerName: students[0].signerName || '',
+      submitLabel: after ? 'Sign and continue' : 'Sign',
+      students: students,
+      waiver: students[0].waiver,
+      memberIds: students.map(function (row) { return row.memberId; }),
+    };
+    if (ui.tab !== 'documents' && !after) ui.tab = 'documents';
+    render();
+    window.CrmWaiverEasy.mount(document);
   }
 
   function memberSignPlan() {
@@ -2063,9 +2097,16 @@ function hostPanel() {
     }
     return '';
   }
+  function comingSoon(who, theme) {
+    return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(theme) + (/not set yet/.test(theme) ? '' : ' cycle') + '</p>' +
+      '<div class="card"><h3>Coming soon</h3><p>This cycle’s videos are not posted yet.</p></div>';
+  }
   function practice(who) {
     var theme = rules.cycleTheme(store.today);
     var library = rankLibrarySection(who);
+    if (who.program === 'Go Ninja') {
+      return '<h1>Practice at home</h1><div class="card"><h3>Coming soon</h3><p>Go Ninja practice videos are not posted yet.</p></div>' + library;
+    }
     if (uiLib.dataMode() === 'live') {
       if (!uiLib.token()) {
         return '<h1>Practice at home</h1><p class="lede">Sign in to load this cycle’s videos.</p>' + library;
@@ -2081,9 +2122,7 @@ function hostPanel() {
       if (pack.unavailable) {
         return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(cycleName) + ' cycle</p><div class="card"><h3>Coming soon</h3><p>Videos load for a signed-in member. Nothing was charged.</p></div>' + library;
       }
-      if (cycle.cycleNo === 1 || cycleName === 'Discipline') {
-        return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(cycleName) + ' cycle</p><div class="card"><h3>Coming soon</h3><p>This cycle’s videos are not posted yet.</p></div>' + library;
-      }
+      if (pack.comingSoon) return comingSoon(who, cycleName) + library;
       var lessons = pack.lessons || [];
       if (!lessons.length) return '<h1>Practice at home</h1><p class="lede">Tap a student. Videos follow their belt and this cycle.</p>' + library;
       return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(cycleName) + ' cycle</p>' +
@@ -2099,6 +2138,7 @@ function hostPanel() {
             '<button type="button" class="big' + (done ? ' ok' : '') + '" data-act="practiced" data-id="' + esc(id) + '">' + (done ? 'Practiced today' : 'Mark practiced today') + '</button></div>';
         }).join('') + library;
     }
+    if (!window.CrmCycles.at(store.today).videos) return comingSoon(who, theme) + library;
     var videos = rules.videosFor(who, theme);
     if (!videos.length) return '<h1>Practice at home</h1><p class="lede">Tap a student. Videos follow their belt and this cycle.</p>' + library;
     return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(theme) + ' cycle</p>' +
@@ -2145,6 +2185,33 @@ function hostPanel() {
     var act = el.getAttribute('data-act');
     var who = person();
     if (act === 'toast-off') { ui.toast = null; render(); return; }
+    if (act === 'easy-open') {
+      var openId = el.getAttribute('data-id');
+      var start = function () { openEasySign([openId]); };
+      if (ui.liveWaivers) start();
+      else uiLib.api('/v1/family/waivers').then(function (pack) { ui.liveWaivers = pack.ok ? pack.body : { students: [] }; start(); });
+      return;
+    }
+    if (act === 'easy-method' && ui.easyPlan) { ui.easyPlan.method = el.getAttribute('data-id') || 'drawn'; window.CrmWaiverEasy.clear(); render(); window.CrmWaiverEasy.mount(document); return; }
+    if (act === 'easy-clear') { window.CrmWaiverEasy.clear(); render(); window.CrmWaiverEasy.mount(document); return; }
+    if (act === 'easy-submit' && ui.easyPlan) {
+      var mark = window.CrmWaiverEasy.read(document);
+      ui.easyPlan.busy = true;
+      render();
+      uiLib.api('/v1/family/waivers/sign', { method: 'POST', body: { memberIds: ui.easyPlan.memberIds, method: mark.method, initials: mark.initials, points: mark.points, versionId: ui.easyPlan.waiver && ui.easyPlan.waiver.versionId } }).then(function (res) {
+        ui.easyPlan.busy = false;
+        if (!res.ok) { toast('bad', (res.body && res.body.error && res.body.error.message) || 'The waiver was not saved.'); render(); return; }
+        ui.liveWaivers = null;
+        ui.waiverScreen = '';
+        var next = ui.easyAfter;
+        ui.easyAfter = null;
+        ui.easyPlan = null;
+        toast('ok', 'Waiver signed.');
+        if (next) next();
+        else render();
+      });
+      return;
+    }
     if (window.CrmWaivers && window.CrmWaivers.handle(act, el, waiverCtx())) return;
     if (window.CrmPulse && window.CrmPulse.handle(act, el, memberPulseCtx(who))) return;
     if (window.CrmMyHold && window.CrmMyHold.handle(act, el, holdCtx(who))) return;
@@ -2359,6 +2426,19 @@ function hostPanel() {
         if (!livePickIds.length) { toast('bad', 'Pick at least one person.'); return; }
         uiLib.api('/v1/family/class-bookings', { method: 'POST', body: { sessionId: fbId, memberIds: livePickIds } }).then(function (res) {
           if (res.offline) { toast('bad', 'The live API is offline. Nothing was booked.'); return; }
+          if (!res.ok && res.body && res.body.error && res.body.error.code === 'waiver_required') {
+            uiLib.api('/v1/family/waivers').then(function (pack) {
+              ui.liveWaivers = pack.ok ? pack.body : ui.liveWaivers;
+              openEasySign(livePickIds, function () {
+                uiLib.api('/v1/family/class-bookings', { method: 'POST', body: { sessionId: fbId, memberIds: livePickIds } }).then(function (again) {
+                  if (!again.ok) { toast('bad', (again.body && again.body.error && again.body.error.message) || 'That booking could not be saved.'); return; }
+                  toast('ok', 'Booked.');
+                  loadLiveReservations();
+                });
+              });
+            });
+            return;
+          }
           if (!res.ok) {
             toast('bad', (res.body && res.body.error && res.body.error.message) || 'That booking could not be saved.');
             return;

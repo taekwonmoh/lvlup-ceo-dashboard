@@ -31,7 +31,7 @@ const pipeline = (status: string) => ({
 const FULL: Record<string, unknown> = {
   '/v1/health': { ok: true, charges: true, billingFlag: '1', posChargesFlag: '1', manualPaymentsFlag: '1', cardOnFileFlag: '1', cardUpdateLinksFlag: '1', staffMessages: '1', smsDelivery: '1', emailDelivery: '1', outboundMode: 'live' },
   '/v1/me': { role: 'staff', platformRole: 'school_lead', email: 'kim@example.test', name: 'Kim Ortega', firstName: 'Kim', locationIds: ['waunakee'] },
-  '/v1/staff/me': { email: 'kim@example.test', name: 'Kim Ortega', firstName: 'Kim', role: 'staff', locationIds: ['waunakee', 'verona'], allSchools: true, canFinance: false },
+  '/v1/staff/me': { email: 'kim@example.test', name: 'Kim Ortega', firstName: 'Kim', role: 'staff', locationIds: ['waunakee', 'verona'], allSchools: true, canFinance: false, canTakeCash: true, canCancelClass: true, moneySchools: null },
   '/v1/me/prefs': { home_school: '' },
   '/v1/members': { members: [
     { id: ANA, firstName: 'Ana', lastName: 'Alder', locationId: 'waunakee', status: 'active', planName: 'Standard', rankName: 'Orange Belt' },
@@ -59,6 +59,7 @@ const FULL: Record<string, unknown> = {
   '/v1/testing-events': { events: [{ id: EVENT, name: 'January Testing', testOn: '2027-01-16', locationId: 'waunakee', status: 'open' }] },
   '/v1/private-lessons/instructors': { instructors: [] },
   '/v1/private-lessons/slots': { slots: [] },
+  '/v1/crm-flags': { flags: { bot_access: false, html_newsletter: false, participant_email: false, session_copy: false, party_concierge: false, first_class_followups: false } },
   '/v1/messages/unread': { unread: 0 },
   '/v1/messages/conversations': { conversations: [] },
   '/v1/messages/history': { messages: [] },
@@ -91,6 +92,8 @@ const NOT_KIMS: Reply = { status: 403, body: { error: { code: 'forbidden', messa
 export function full(path: string): Reply {
   if (path.startsWith('/v1/admin/billing/')) return NOT_KIMS;
   if (path === '/v1/members/pipeline') return ok(pipeline(asked));
+  // A server from before the class list and the members table. The page then uses the lists it always had.
+  if (path.startsWith('/v1/desk/class-list/') || path === '/v1/desk/members-list') return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
   return ok(FULL[path] ?? {});
 }
 export function stage(name: string) { asked = name; }

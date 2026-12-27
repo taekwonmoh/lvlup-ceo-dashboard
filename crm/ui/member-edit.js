@@ -92,6 +92,12 @@
     return true;
   }
 
+  /** Is there something in the open form that the server does not have? */
+  function typed(ui, id) {
+    var st = ui.memberEdit;
+    return !!st && st.id === id && !st.busy && fieldsFor(st).some(function (row) { return String(st.now[row[0]] || '').trim() !== String(st.was[row[0]] || '').trim(); });
+  }
+
   function read(st) {
     fieldsFor(st).forEach(function (row) {
       var node = root.document.getElementById('me-' + row[0]);
@@ -137,6 +143,8 @@
     if (String(act || '').indexOf('me-') !== 0) return false;
     var ui = ctx.ui;
     var pack = ctx.pack(ui.drawer);
+    // One form at a time. The other one is not closed with something in it.
+    if ((act === 'me-member' || act === 'me-parent') && typed(ui, ui.drawer) && !root.confirm('Close without saving? What you typed will be gone.')) return true;
     if (act === 'me-member' && pack && pack.profile) open(ui, pack.memberId, 'member', '', memberValues(pack));
     else if (act === 'me-parent' && pack && pack.family) {
       var parent = (pack.family.guardians || []).filter(function (g) { return g.id === el.getAttribute('data-id'); })[0];
@@ -148,5 +156,5 @@
     return true;
   }
 
-  root.CrmMemberEdit = { memberHtml: memberHtml, parentFormHtml: parentFormHtml, onInput: onInput, handle: handle };
+  root.CrmMemberEdit = { memberHtml: memberHtml, parentFormHtml: parentFormHtml, onInput: onInput, handle: handle, typed: typed };
 })(typeof window !== 'undefined' ? window : globalThis);

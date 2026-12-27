@@ -457,11 +457,11 @@ test('an approved refund whose ledger row could not be saved still counts, and t
 
 test('one item refund for cash, sent twice with one request number, is saved once', async () => {
   const line = (description: string) => ({ kind: 'item', category: 'retail', description, amountCents: 2000, qty: 1, taxable: true });
-  assert.equal((await call(desk, 'POST', '/v1/pos/manual-payment', {
+  assert.equal((await call(owner, 'POST', '/v1/pos/manual-payment', {
     method: 'cash', memberId: MEMBER, locationId: 'waunakee', expectedTotalCents: 4220, register: true, saleKey: 'two-bows-in-cash-0001', lineItems: [line('Hair Bow'), line('Gloves')],
   })).status, 201);
   const ref = (await pool.query('select payment_ref from manual_payments limit 1')).rows[0].payment_ref;
-  const send = (opts = {}) => call(manager, 'POST', `/v1/pro-shop/sales/${ref}/refund`, {
+  const send = (opts = {}) => call(owner, 'POST', `/v1/pro-shop/sales/${ref}/refund`, {
     returnKey: 'one-bow-came-back-0001', lines: [{ from: '1', qty: 1 }], expectedCents: 2110, restock: false, reason: 'Wrong size', confirm: true,
   }, opts);
   // The repeat has looked for the request number and found nothing. The first is saved in that moment.
@@ -489,24 +489,24 @@ test('a refund saved by the older screen still counts against the payment', asyn
 // ---- Cash and checks -------------------------------------------------------
 
 test('a cash refund is recorded and nothing is sent, even with card refunds off', async () => {
-  const cash = await call(desk, 'POST', '/v1/pos/manual-payment', {
+  const cash = await call(owner, 'POST', '/v1/pos/manual-payment', {
     method: 'cash', memberId: MEMBER, locationId: 'waunakee', expectedTotalCents: 2110,
     lineItems: [{ kind: 'item', category: 'retail', description: 'Hair Bow', amountCents: 2000, qty: 1, taxable: true }],
   });
   assert.equal(cash.status, 201, JSON.stringify(cash.body));
   const ref = (await pool.query(`select payment_ref from manual_payments`)).rows[0].payment_ref;
   const key = newKey();
-  const back = await refund(manager, ref, 1000, { idempotencyKey: key });
+  const back = await refund(owner, ref, 1000, { idempotencyKey: key });
   assert.deepEqual([back.status, back.body.type, back.body.remainingCents], [201, 'recorded', 1110], JSON.stringify(back.body));
-  assert.equal((await refund(manager, ref, 1000, { idempotencyKey: key })).body.duplicate, true);
-  assert.equal((await refund(manager, ref, 1111)).status, 409);
+  assert.equal((await refund(owner, ref, 1000, { idempotencyKey: key })).body.duplicate, true);
+  assert.equal((await refund(owner, ref, 1111)).status, 409);
   const rows = await returned(ref);
   assert.deepEqual(rows.map(row => [row.entry_type, row.method, row.total_cents]), [['refund', 'cash', -1000]]);
   assert.equal(gateway.sent.length, 0);
 });
 
 test('the receipt for a cash refund has a readable number, and each refund gets its own', async () => {
-  const cash = await call(desk, 'POST', '/v1/pos/manual-payment', {
+  const cash = await call(owner, 'POST', '/v1/pos/manual-payment', {
     method: 'cash', memberId: MEMBER, locationId: 'waunakee', expectedTotalCents: 2110,
     lineItems: [{ kind: 'item', category: 'retail', description: 'Hair Bow', amountCents: 2000, qty: 1, taxable: true }],
   });

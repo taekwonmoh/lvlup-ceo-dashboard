@@ -568,7 +568,7 @@ async function postCharge(
     402,
     declined ? 'charge_declined' : 'charge_error',
     gatewayText,
-    { gatewayCode, gatewayText, responseCode: responseCode || null, resultCode: resultCode || null },
+    { gatewayCode, gatewayText, responseCode: responseCode || null, resultCode: resultCode || null, transactionId: txn?.transId != null ? String(txn.transId) : null },
   );
 }
 

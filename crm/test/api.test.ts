@@ -181,7 +181,7 @@ test('staff import, family scope, quotes, and schedule adapters', async () => {
   assert.ok(alias.rows[0].n > 100);
   const cycles = await pool.query(`select theme, test_on::text as test_on from curriculum_cycles where start_on = '2026-10-19'`);
   assert.equal(cycles.rows[0].theme, 'Honesty');
-  assert.equal(String(cycles.rows[0].test_on).slice(0, 10), '2026-12-12');
+  assert.equal(String(cycles.rows[0].test_on).slice(0, 10), '2026-12-19');
 
   const home = await api('GET', '/v1/home/summary?scope=all&asOf=2026-11-24', admin);
   assert.equal(home.status, 200);
@@ -216,10 +216,10 @@ test('staff import, family scope, quotes, and schedule adapters', async () => {
   assert.equal(books.status, 200);
   assert.equal(books.json.fixture, false);
   assert.equal(books.json.live, true);
-  assert.equal(books.json.source, 'imported_payments+manual_payments');
+  assert.equal(books.json.source, 'imported_payments+imported_shop_orders+manual_payments');
   assert.equal(books.json.charges, false);
   assert.equal(typeof books.json.tiles.collected.cents, 'number');
-  assert.match(books.json.note, /payments taken in the CRM, before sales tax and card fees/);
+  assert.match(books.json.note, /GymDesk.s and the CRM.s, before sales tax and card fees and after refunds/);
   const financeStaff = token('staff', { locationIds: ['waunakee'], canFinance: true });
   const ownSchool = await api('GET', '/v1/financials/summary?scope=waunakee', financeStaff);
   assert.equal(ownSchool.status, 200);

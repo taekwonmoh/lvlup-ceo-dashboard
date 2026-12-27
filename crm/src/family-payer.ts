@@ -2,6 +2,7 @@
 import { isMadeUpEmail } from './email-send.ts';
 import { PARTY_EMAIL } from './party-words.ts';
 import type { Queryable } from './payment-link.ts';
+import { walkInFromNote } from './walk-in.ts';
 
 /** An address somebody reads, or null. */
 const real = (email: unknown): string | null => (isMadeUpEmail(email) ? null : String(email ?? '').trim() || null);
@@ -29,8 +30,8 @@ export async function loadPayer(db: Queryable, familyId: string | null): Promise
 }
 
 /**
- * Where the receipt of one payment goes: whoever paid online, the family's paying parent, or an
- * adult who has no parent on file. Null for a guest, and when the paying parent has no email.
+ * Where the receipt of one payment goes: whoever paid online, the family's paying parent, an adult who
+ * has no parent on file, or the email a walk-in gave at the register. Null when there is none.
  */
 export async function buyerEmail(db: Queryable, paid: { paymentRef: string; familyId: string | null; memberId: string | null }): Promise<string | null> {
   const online = (await db.query(
@@ -40,6 +41,10 @@ export async function buyerEmail(db: Queryable, paid: { paymentRef: string; fami
   // The desk types our own address for a caller who has none. A receipt there reaches nobody of the family.
   if (online?.camp && String(online.buyer_email).trim().toLowerCase() === PARTY_EMAIL) return null;
   if (online?.buyer_email) return real(online.buyer_email);
+  if (!paid.familyId && !paid.memberId) {
+    const note = (await db.query(`select note from manual_payments where payment_ref = $1 and entry_type = 'payment' order by line_no limit 1`, [paid.paymentRef])).rows[0]?.note;
+    return real(walkInFromNote(note)?.email);
+  }
   const payer = (await loadPayer(db, paid.familyId)).email;
   if (payer || !paid.memberId) return payer;
   const adult = (await db.query(

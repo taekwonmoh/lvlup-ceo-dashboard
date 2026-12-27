@@ -40,7 +40,8 @@ export type OutboundLog = {
   due(nowIso: string): Promise<LogEntry[]>;
   markSent(id: string, providerMessageId: string): Promise<void>;
   markFailed(id: string, reason: string): Promise<void>;
-  markDropped(id: string): Promise<void>;
+  /** `reason` says why when it was not the test list. */
+  markDropped(id: string, reason?: string): Promise<void>;
   markSuppressed(id: string): Promise<void>;
   /** Take one waiting row before sending it, so two runs cannot both send it. */
   claim(id: string): Promise<boolean>;
@@ -89,11 +90,11 @@ export function memoryOutboundLog(): OutboundLog & { rows: LogEntry[] } {
       row.reason = reason;
       row.payload = null;
     },
-    async markDropped(id) {
+    async markDropped(id, reason = 'allowlist') {
       const row = rows.find(item => item.id === id);
       if (!row) return;
       row.status = 'dropped';
-      row.reason = 'allowlist';
+      row.reason = reason;
       row.payload = null;
     },
     async markSuppressed(id) {
@@ -201,12 +202,12 @@ export function dbOutboundLog(db: Queryable): OutboundLog {
         [id, reason],
       );
     },
-    async markDropped(id) {
+    async markDropped(id, reason = 'allowlist') {
       await db.query(
         `update outbound_message_log
-            set status = 'dropped', reason = 'allowlist', payload = null
+            set status = 'dropped', reason = $2, payload = null
           where id = $1 and status = 'deferred'`,
-        [id],
+        [id, reason],
       );
     },
     async markSuppressed(id) {

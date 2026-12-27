@@ -347,25 +347,31 @@ async function activeOrIssueLink(pool: Sql, memberId: string, createdBy: string 
   return row;
 }
 
-async function familyContact(pool: Sql, member: MemberRow): Promise<{ email: string | null; phone: string | null }> {
+/**
+ * The paying parent first, then any other parent. `greeting` is that person's first name. The
+ * student's own name is only used when no parent is on file: an adult who trains.
+ */
+async function familyContact(pool: Sql, member: MemberRow): Promise<{ email: string | null; phone: string | null; greeting: string }> {
   let email = member.email && isValidEmail(member.email) ? member.email.trim() : null;
   let phone: string | null = null;
+  let greeting = 'there';
   try {
     const g = (await pool.query(
-      `select g.email, g.phone
+      `select g.first_name, g.email, g.phone
          from guardian_families gf
          join guardians g on g.id = gf.guardian_id
         where gf.family_id = $1
-        order by case when gf.role = 'payer' then 0 else 1 end
+        order by case when gf.role = 'payer' then 0 else 1 end, g.id
         limit 1`,
       [member.family_id],
-    )).rows[0] as { email?: string | null; phone?: string | null } | undefined;
+    )).rows[0] as { first_name?: string | null; email?: string | null; phone?: string | null } | undefined;
+    greeting = String((g ? g.first_name : member.first_name) || '').trim() || 'there';
     if (!email && g?.email && isValidEmail(g.email)) email = String(g.email).trim();
     phone = toE164(g?.phone || '') || null;
   } catch {
     // Contact lookup is best-effort; missing email/phone is reported per channel.
   }
-  return { email, phone };
+  return { email, phone, greeting };
 }
 
 function outboundDeps(pool: Sql, env: CardUpdateLinksEnv, override?: OutboundDeps): OutboundDeps {
@@ -392,9 +398,9 @@ async function sendCardUpdateLink(
   const contact = await familyContact(pool, member);
   const url = memberCardUpdateUrl(env, link.token);
   const school = schoolName(member.location_id);
-  const first = String(member.first_name || 'there').trim() || 'there';
+  const student = String(member.first_name || 'there').trim() || 'there';
   const text = `${school}: update the payment method on file with this secure link: ${url}`;
-  const emailText = `Hi ${first},\n\nUse this secure link to update the payment method on file at ${school}:\n${url}\n\nThe card or bank details are entered with the payment processor. Nothing is charged from this link.`;
+  const emailText = `Hi ${contact.greeting},\n\nUse this secure link to update the payment method on file at ${school}:\n${url}\n\nThe card or bank details are entered with the payment processor. Nothing is charged from this link.`;
   const deps = outboundDeps(pool, env, override);
   const wantEmail = channel === 'email' || channel === 'both';
   const wantSms = channel === 'sms' || channel === 'both';
@@ -411,7 +417,7 @@ async function sendCardUpdateLink(
         to: contact.email,
         idempotencyKey: `card-update:${link.token}:email`,
         memberId: member.id,
-        fields: { schoolName: school, memberName: first },
+        fields: { schoolName: school, memberName: student },
         renderedOverride: { subject: `Update your payment method at ${school}`, text: emailText, textBody: text },
       }, deps);
       email = { status: sent.status, reason: sent.reason };
@@ -427,7 +433,7 @@ async function sendCardUpdateLink(
         to: contact.phone,
         idempotencyKey: `card-update:${link.token}:sms`,
         memberId: member.id,
-        fields: { schoolName: school, memberName: first },
+        fields: { schoolName: school, memberName: student },
         renderedOverride: { subject: `Update your payment method at ${school}`, text: emailText, textBody: text },
       }, deps);
       sms = { status: sent.status, reason: sent.reason };
@@ -493,11 +499,12 @@ export async function handlePublicCardUpdate(input: {
     const member = await loadMember(pool, link.member_id);
     if (!member) return { status: 200, body: { valid: false as const, enabled, charged: false as const } };
     const accept = await loadAcceptPublicConfig(pool, input.env, member.location_id);
+    const { greeting } = await familyContact(pool, member);
     return {
       status: 200,
       body: {
         valid: true as const,
-        firstName: member.first_name || '',
+        firstName: greeting, // the parent this page says hi to, not the student
         school: member.location_id,
         status: effectiveStatus(link),
         expiresAt: link.expires_at,

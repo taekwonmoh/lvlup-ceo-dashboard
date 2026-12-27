@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS } from '../src/collected-revenue.ts';
 import { attritionPct, reconstructActiveMonths } from '../src/desk-live.ts';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -24,12 +25,16 @@ test('active students reconstruct backwards from the current headcount', () => {
 
 test('desk today counts paid revenue and historical enrollments from started_on', () => {
   const src = read('../src/desk-live.ts');
-  assert.match(src, /lower\(coalesce\(status, ''\)\) = 'paid'/);
-  assert.match(src, /imported_pro_shop_sales/);
-  assert.match(src, /amount_cents/);
-  assert.equal(src.includes('from pro_shop_orders'), false);
+  // Today adds up the shared rows. A row that is not paid is worth nothing.
+  assert.match(src, /\[GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS\]\.map\(/);
+  assert.match(GYMDESK_PAYMENT_ROWS, /case when \(?lower\([^)]*ip\.status[^=]*= 'paid'/);
+  assert.match(GYMDESK_SHOP_ROWS, /case when lower\(s\.status\) = 'paid' then [\s\S]* else 0 end as cents[\s\S]*from imported_pro_shop_sales/);
+  assert.match(LEDGER_ROWS, /where lower\(mp\.status\) = 'paid'/);
+  for (const sql of [src, GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS]) assert.equal(sql.includes('from pro_shop_orders'), false);
   assert.match(src, /ms\.started_on/);
-  assert.match(src, /imported_former_members/);
+  // Who left is one rule, shared with How we are doing.
+  assert.match(src, /leftSql\('\$4::date'\)/);
+  assert.match(read('../src/students-now.ts'), /imported_former_members/);
   assert.match(src, /reconstructActiveMonths/);
   assert.equal(src.includes('index === months.length - 1 ? members : 0'), false);
   assert.match(src, /joined_on/);
@@ -87,8 +92,11 @@ test('billing summary reads imported payments and the payments ledger', () => {
   const live = read('../src/financials-live.ts');
   const routes = read('../worker/src/routes.ts');
   const staff = read('../ui/staff.js');
-  assert.match(live, /from imported_payments/);
-  assert.match(live, /from manual_payments/);
+  const rule = read('../src/collected-revenue.ts');
+  // One rule for every page: the summary reads collected-revenue.ts, which reads both.
+  assert.match(live, /from '\.\/collected-revenue\.ts'/);
+  assert.match(rule, /from imported_payments/);
+  assert.match(rule, /from manual_payments/);
   assert.match(routes, /liveFinancialsSummary/);
   assert.doesNotMatch(staff, /BILLING_CHARGES_ENABLED=/);
 });

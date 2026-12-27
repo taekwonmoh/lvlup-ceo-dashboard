@@ -67,7 +67,7 @@
       return '<li><div class="gn-row-words"><strong class="gn-name">' + ctx.esc(k.titled(kid)) + '</strong>' + k.pickupHtml(ctx, kid) + k.allergyHtml(ctx, kid) + k.noteHtml(ctx, kid) + '</div>' + k.visitHtml(ctx, kid, desk.how(ctx, answer.body, kid)) + '</li>';
     }).join('');
     return section('After School' + (ctx.locations.length > 1 ? ' in Waunakee' : ''), (html ? '<ul class="gn-rows">' + html + '</ul>' : '<p class="gn-quiet">' + (gone ? 'Everybody was picked up.' : answer.body.camp ? 'No After School today.' : 'Nobody comes today.') + '</p>') +
-      (today.length - gone > list.length ? k.button(ctx, 'gh-go', 'See all ' + today.length + ' kids', { 'data-hash': '#afterschool' }, 'big') : '') + (gone && html ? '<p class="gn-quiet">' + k.plural(gone, 'kid') + ' picked up already.</p>' : ''), all);
+      (today.length - gone > list.length ? k.button(ctx, 'gh-go', 'See all ' + today.length + ' kids', { 'data-hash': '#afterschool' }, 'big') : '') + (gone && html ? '<p class="gn-quiet">' + k.plural(gone, 'kid') + ' picked up already.</p>' : '') + (today.length ? desk.breaksHtml(ctx) : ''), all);
   }
 
   function partyHtml(ctx, list, parties) {
@@ -111,7 +111,14 @@
     return rows.length ? section('Needs a look', '<ul class="gn-rows">' + rows.join('') + '</ul>') : '';
   }
 
-  function nextHtml(ctx, parties, sessions) {
+  /** Where camps are off, nobody may think that there are none: the sign-ups are still only in GymDesk. */
+  function campsOffHtml(ctx) {
+    var ready = (ctx.side.sides() || {}).camps || [];
+    var off = ctx.locations.filter(function (id) { return ready.indexOf(id) < 0; });
+    return off.length ? '<p class="gn-quiet">Camps, no-school days and Parent Night Out' + (off.length < ctx.locations.length ? ' in ' + ctx.side.name(off[0]) : '') + ' are not in the CRM yet. Look in GymDesk.</p>' : '';
+  }
+
+  function nextHtml(ctx, list, parties, sessions) {
     var k = kit();
     var rows = [];
     var by = {};
@@ -126,7 +133,8 @@
     if (sessions && sessions.state === 'error') return section('Coming up', k.errorHtml(ctx, sessions.message, 'gh-retry'));
     if (sessions && !sessions.body) return section('Coming up', wait('Loading the dates.'));
     rows.sort(function (a, b) { return a[0].localeCompare(b[0]); });
-    return section('Coming up', rows.length ? '<ul class="gn-rows">' + rows.map(function (one) { return one[1]; }).join('') + '</ul>' : '<p class="gn-quiet">Nothing in the next days.</p>');
+    var none = list.some(function (one) { return !one.row.body && one.row.state !== 'error'; }) ? 'Loading.' : sessions ? 'Nothing in the next days.' : list.length ? 'No party in the next 7 days.' : '';
+    return section('Coming up', (rows.length ? '<ul class="gn-rows">' + rows.map(function (one) { return one[1]; }).join('') + '</ul>' : none ? wait(none) : '') + campsOffHtml(ctx));
   }
 
   function page(ctx) {
@@ -150,9 +158,11 @@
       nights.map(signedUp).join('') +
       stat(ctx, '#messages', ctx.unread, (ctx.unread === 1 ? 'Message to answer' : 'Messages to answer') + (ctx.unread && ctx.scope !== 'all' && ctx.side.schools([]).length > 1 ? ' at both locations' : ''));
     var running = runningHtml(ctx, sessions), tonight = runningHtml(ctx, sessions, true);
+    var numbers = root.CrmStudio && root.CrmStudio.ninjaTrendsHtml ? root.CrmStudio.ninjaTrendsHtml({ esc: ctx.esc, ui: ctx.ui, locations: ctx.locations }) : '';
     return '<div class="gn-head"><div><h1>' + k.dayText(ctx.today, { weekday: 'long', month: 'long', day: 'numeric' }) + '</h1><p class="lede">Go Ninja ' + ctx.locations.map(ctx.side.name).join(' and ') + '</p></div>' +
       (ctx.mayEnroll || mayBook(ctx) ? '<div class="gn-head-acts">' + (ctx.mayEnroll ? '<button type="button" class="big" data-act="open-enroll">Enroll a child</button>' : '') + (mayBook(ctx) ? k.button(ctx, 'gc-open', 'Book a camp for a caller', { id: 'gc-open' }, 'big primary') : '') + '</div>' : '') + '</div>' +
-      '<div class="gn-stats">' + stats + '</div><div class="gn-home' + (after ? '' : ' one') + '">' + (after ? '<div>' + running + kidsHtml(ctx, after) + tonight + '</div>' : '') + '<div>' + (after ? '' : running + tonight) + (list.length ? partyHtml(ctx, list, parties) : '') + lookHtml(ctx, after, list, parties, sessions) + nextHtml(ctx, parties, sessions) + '</div></div>' + (ctx.side.signOutHtml ? ctx.side.signOutHtml(ctx) : '');
+      numbers +
+      '<div class="gn-stats">' + stats + '</div><div class="gn-home' + (after ? '' : ' one') + '">' + (after ? '<div>' + running + kidsHtml(ctx, after) + tonight + '</div>' : '') + '<div>' + (after ? '' : running + tonight) + (list.length ? partyHtml(ctx, list, parties) : '') + lookHtml(ctx, after, list, parties, sessions) + nextHtml(ctx, list, parties, sessions) + '</div></div>' + (ctx.side.signOutHtml ? ctx.side.signOutHtml(ctx) : '');
   }
 
   function mayBook(ctx) { return !!(root.CrmGnBooking && root.CrmGnCaller && root.CrmGnBooking.mayBook(ctx)); }

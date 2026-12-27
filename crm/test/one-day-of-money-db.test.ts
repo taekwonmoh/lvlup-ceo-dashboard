@@ -43,9 +43,9 @@ async function sell(method: 'card' | 'cash', qty: number) {
   const saleKey = key('pos');
   const lineItems = [{ kind: 'item', category: 'retail', description: 'Day Tee', amountCents: 2000, qty, refId: tee }];
   const total = 2110 * qty;
-  await ok(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'start', saleKey, method, locationId: 'waunakee', buyerName: 'Riley Sample', lines: [{ itemId: tee, name: 'Day Tee', variant: '', qty }] });
+  await ok(method === 'cash' ? owner : desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'start', saleKey, method, locationId: 'waunakee', buyerName: 'Riley Sample', lines: [{ itemId: tee, name: 'Day Tee', variant: '', qty }] });
   if (method === 'card') assert.equal((await ok(desk, 'POST', '/v1/pos/charge', { memberId: MEMBER, locationId: 'waunakee', paymentMethodId: card, lineItems, idempotencyKey: saleKey, expectedTotalCents: total })).charged, true);
-  else assert.equal((await ok(desk, 'POST', '/v1/pos/manual-payment', { register: true, saleKey, memberId: MEMBER, locationId: 'waunakee', method, paidOn: TODAY, lineItems, expectedTotalCents: total })).persisted, true);
+  else assert.equal((await ok(owner, 'POST', '/v1/pos/manual-payment', { register: true, saleKey, memberId: MEMBER, locationId: 'waunakee', method, paidOn: TODAY, lineItems, expectedTotalCents: total })).persisted, true);
   await ok(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'finish', saleKey });
   return String((await pool.query(`select payment_ref from manual_payments where claim_key in ($1, 'cash:' || $1) limit 1`, [saleKey])).rows[0].payment_ref);
 }
@@ -66,6 +66,8 @@ before(async () => {
   await allowRefunds();
   await pool.query(`insert into families (id, display_name) values ($1, 'Sky Shy')`, [SHY_FAMILY]);
   await pool.query(`insert into members (id, family_id, location_id, first_name, last_name, status) values ($1, $2, 'waunakee', 'Sky', 'Shy', 'active')`, [SHY_MEMBER, SHY_FAMILY]);
+  await pool.query(`with g as (insert into guardians (email, first_name, last_name) values ('sky@example.test', 'Pat', 'Shy') returning id)
+    insert into guardian_families (family_id, guardian_id, role) select $1, id, 'payer' from g`, [SHY_FAMILY]);
   for (const [family, digits] of [[FAMILY, '0001'], [SHY_FAMILY, '0002']]) {
     await storeVaultedProfile(pool as any, {
       merchantLocationId: 'waunakee', familyId: family, customerProfileId: '9100000' + digits, paymentProfileId: '8100000' + digits,
@@ -143,9 +145,13 @@ test('every revenue number is the same, before tax and card fees', async () => {
   assert.deepEqual([collected.cents, collected.todayCents, salesTax.cents, cardFees.cents, billing.months.at(-1).collectedCents], [REVENUE, REVENUE, TAX, FEES, REVENUE]);
   const today = await read(`/v1/desk/today?asOf=${TODAY}`);
   assert.deepEqual([today.revenueCents, today.months.at(-1).revenueCents], [REVENUE, REVENUE]);
+  // The Total collected line is what Transactions says the families paid.
+  const book = (await read('/v1/billing/transactions?' + day)).totals;
+  assert.deepEqual(today.collected, { taxCents: TAX, feeCents: FEES, totalCents: book.netCents, refundedCents: book.returnedCents });
   assert.equal((await read('/v1/desk/vitals', { CRM_VITALS_ENABLED: '1' })).revenueCents, REVENUE);
-  const { totalCents, byCategory } = (await read(`/v1/hq/summary?asOf=${TODAY}`)).revenue.lvlup;
+  const { totalCents, byCategory, collected: hqCollected } = (await read(`/v1/hq/summary?asOf=${TODAY}`)).revenue.lvlup;
   assert.deepEqual([totalCents, byCategory.tuition, byCategory.merchandise, byCategory.private_lessons], [REVENUE, 10000, 4000, 5000]);
+  assert.deepEqual(hqCollected, today.collected);
   const tax = (await read('/v1/accounting/sales-tax-report?' + day)).totals;
   assert.deepEqual([tax.grossSalesCents, tax.taxableSalesCents, tax.taxCollectedCents, tax.paymentCount], [REVENUE, 4000, TAX, 4]);
 });
@@ -176,9 +182,10 @@ test('the declined tuition is one family, for one amount, on every page that cou
   assert.deepEqual((await read('/v1/billing/card-rescue')).cases.map((row: any) => [row.memberName, row.amountCents, row.status]), [['Sky Shy', 9261, 'open']]);
   assert.deepEqual((await read('/v1/admin/billing/attention')).items.map((row: any) => [row.memberNames, row.totalCents]), [['Sky Shy', 9261]]);
   assert.equal((await read('/v1/desk/today')).failedPayments, 1);
-  // GymDesk's own failed payment from yesterday is owed too.
+  // GymDesk's own failed payment from yesterday is shown beside it, not in it.
   const billing = await read('/v1/financials/summary?scope=waunakee&period=month');
-  assert.deepEqual([billing.tiles.pastDue.cents, billing.schools[0].pastDueCents], [4200 + 9261, 4200 + 9261]);
+  assert.deepEqual([billing.tiles.pastDue.cents, billing.schools[0].pastDueCents], [9261, 9261]);
+  assert.deepEqual(billing.tiles.pastDue.gymdesk, { cents: 4200, count: 1 });
   const family = 'Bearer ' + signToken({ role: 'guardian', email: 'sky@example.test', locationIds: [], familyIds: [SHY_FAMILY], memberId: null, platformRole: 'family' } as any, 'local-secret');
   const theirs = await read('/v1/me/billing', {}, family);
   assert.deepEqual([theirs.balance.pastDueCents, theirs.balance.pastDueCount, theirs.items.map((row: any) => row.status)], [9261, 1, ['failed']]);

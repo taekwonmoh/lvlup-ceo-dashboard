@@ -8,13 +8,11 @@ import assert from 'node:assert/strict';
 import { bootDesk, REFUSED, type Reply } from './live-desk-harness.ts';
 
 const MEMBERS = '/v1/members';
+const LIST = '/v1/desk/members-list';
+const TABLE: Reply = { status: 200, body: { today: '2026-12-26', canceled: 0, members: [{ id: 'live-1', school: 'waunakee', firstName: 'Jordan', lastName: 'Hale', status: 'active' }] } };
 const INVENTORY = '/v1/shop/inventory';
 const INSTRUCTORS = '/v1/private-lessons/instructors';
 const SLOTS = '/v1/private-lessons/slots';
-const ROSTER: Reply = {
-  status: 200,
-  body: { members: [{ id: 'live-1', firstName: 'Jordan', lastName: 'Hale', locationId: 'waunakee', status: 'active' }] },
-};
 
 function signIn(desk: ReturnType<typeof bootDesk>) {
   desk.context.CrmGoogleSignIn = Object.assign({}, desk.context.CrmGoogleSignIn, {
@@ -23,60 +21,58 @@ function signIn(desk: ReturnType<typeof bootDesk>) {
   desk.click('google-sign-in');
 }
 
-test('a refused roster makes one request, shows the error, and Retry makes one more', async () => {
+test('refused members make one request, show the error, and Try again makes one more', async () => {
   const desk = bootDesk('#members', () => REFUSED);
   await desk.settle();
-  assert.equal(desk.count(MEMBERS), 1);
-  assert.match(desk.html(), /Sign in was not accepted for the roster/);
-  assert.match(desk.html(), /data-act="retry-members">Retry</);
-  assert.equal(desk.html().includes('Loading live students'), false);
+  assert.equal(desk.count(LIST), 1);
+  assert.match(desk.html(), /Sign in was not accepted, so members did not load/);
+  assert.match(desk.html(), /data-act="ml-again">Try again</);
 
-  desk.click('retry-members');
-  assert.match(desk.html(), /Loading live students/);
+  desk.click('ml-again');
+  assert.match(desk.html(), /Loading members/);
   await desk.settle();
-  assert.equal(desk.count(MEMBERS), 2);
-  assert.match(desk.html(), /data-act="retry-members"/);
+  assert.equal(desk.count(LIST), 2);
 
   // Other renders on the same screen do not ask again.
-  desk.click('filter', { 'data-id': 'active' });
-  desk.click('filter', { 'data-id': 'all' });
+  desk.click('toast-off');
+  desk.click('toast-off');
   await desk.settle();
-  assert.equal(desk.count(MEMBERS), 2);
+  assert.equal(desk.count(LIST), 2);
 
-  desk.answerWith((path) => (path === MEMBERS ? ROSTER : REFUSED));
-  desk.click('retry-members');
+  desk.answerWith((path) => (path === LIST ? TABLE : REFUSED));
+  desk.click('ml-again');
   await desk.settle();
-  assert.equal(desk.count(MEMBERS), 3);
+  assert.equal(desk.count(LIST), 3);
   assert.match(desk.html(), /Jordan Hale/);
-  assert.equal(desk.html().includes('retry-members'), false);
+  assert.equal(desk.html().includes('ml-again'), false);
 });
 
-test('an API outage makes one roster request and says it is offline', async () => {
+test('an API outage makes one request for members and says it is offline', async () => {
   const desk = bootDesk('#members', () => { throw new Error('offline'); });
   await desk.settle();
-  assert.equal(desk.count(MEMBERS), 1);
-  assert.match(desk.html(), /The CRM did not answer\. The roster could not be loaded\./);
-  assert.match(desk.html(), /data-act="retry-members"/);
+  assert.equal(desk.count(LIST), 1);
+  assert.match(desk.html(), /The CRM did not answer\. Members did not load\./);
+  assert.match(desk.html(), /data-act="ml-again"/);
 });
 
-test('a new sign-in loads the roster again after an error', async () => {
+test('a new sign-in loads the members again after an error', async () => {
   const desk = bootDesk('#members', () => REFUSED);
   await desk.settle();
-  assert.equal(desk.count(MEMBERS), 1);
-  desk.answerWith((path) => (path === MEMBERS ? ROSTER : { status: 200, body: {} }));
+  assert.equal(desk.count(LIST), 1);
+  desk.answerWith((path) => (path === LIST ? TABLE : { status: 200, body: {} }));
   signIn(desk);
   await desk.settle();
-  assert.equal(desk.count(MEMBERS), 2);
+  assert.equal(desk.count(LIST), 2);
   assert.match(desk.html(), /Jordan Hale/);
 });
 
-test('a late refusal from the old sign-in does not replace the new roster', async () => {
+test('a late refusal from the old sign-in does not replace the new list', async () => {
   let refuseOld: (reply: Reply) => void = () => {};
   let asked = 0;
   const desk = bootDesk('#members', (path) => {
-    if (path !== MEMBERS) return { status: 200, body: {} };
+    if (path !== LIST) return { status: 200, body: {} };
     asked += 1;
-    return asked === 1 ? new Promise<Reply>((resolve) => { refuseOld = resolve; }) : ROSTER;
+    return asked === 1 ? new Promise<Reply>((resolve) => { refuseOld = resolve; }) : TABLE;
   });
   await desk.settle();
   signIn(desk);
@@ -85,8 +81,8 @@ test('a late refusal from the old sign-in does not replace the new roster', asyn
   refuseOld(REFUSED);
   await desk.settle();
   assert.match(desk.html(), /Jordan Hale/);
-  assert.equal(desk.html().includes('retry-members'), false);
-  assert.equal(desk.count(MEMBERS), 2);
+  assert.equal(desk.html().includes('ml-again'), false);
+  assert.equal(desk.count(LIST), 2);
 });
 
 test('Messages shares the roster guard and the Retry button', async () => {

@@ -25,7 +25,7 @@ import { receiptEmailsSending, type FollowUpDeps } from './payment-followup.ts';
 import { addPaymentTask, closePaymentTask } from './payment-tasks.ts';
 import { recordGatewayPayment, type GatewayPayment } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
-import { withTx, type Sql, type SqlPool } from './query.ts';
+import { FRESH, withTx, type Sql, type SqlPool } from './query.ts';
 import { emailSaleReceipt } from './sale-receipt.ts';
 import { giveBack, isFree, lockSlots, NOTHING, setSlot, takeTime, whenSql, type PartyEnv, type PartyPrice, type PartySettings, type Slot } from './party-times.ts';
 import {
@@ -105,7 +105,7 @@ export async function writeParty(client: Sql, party: NewParty): Promise<string> 
        (slot_id, package_id, location_id, brand, host_name, host_email, host_phone, child_name, child_first, child_last, child_age, second_child, guest_count, children_expected,
         guest_capacity, allergies, notes, status, flow_state, details_complete, payment_status, payment_source, order_id, outside_note, client_key, created_by,
         booking_key, access_key_hash, package_name, party_starts_at, party_ends_at, party_price_cents, fee_cents, tax_cents, subtotal_cents, total_cents)
-     select s.id, $2, s.location_id, 'goninja', $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, ${MAX_CHILDREN}, $13, $14, 'booked', 'paid', true, 'paid', $15, $16, $17, $18, $19,
+     select s.id, $2, s.location_id, case when s.location_id in ('goninjaW', 'goninjaV') then 'goninja' else 'lvlup' end, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, ${MAX_CHILDREN}, $13, $14, 'booked', 'paid', true, 'paid', $15, $16, $17, $18, $19,
             $20, $21, $22, s.starts_at, s.ends_at, $23, $24, 0, $25, $26
        from party_slots s where s.id = $1 returning id`,
     [
@@ -194,7 +194,7 @@ export const CLAIM_ANSWER = `case when c.status = 'approved' then true
 export async function readPartyOrder(pool: SqlPool, claimKey: string): Promise<PartyOrder | null> {
   const order = await loadPartyOrder(pool, claimKey);
   if (order?.status !== 'checking') return order;
-  const claim = (await pool.query(`select ${CLAIM_ANSWER} as charged, c.gateway_trans_id from billing_gateway_claims c where c.idempotency_key = $1`, [claimKey])).rows[0];
+  const claim = (await pool.query(`select ${CLAIM_ANSWER} as charged, c.gateway_trans_id from billing_gateway_claims c where c.idempotency_key = $1 ${FRESH}`, [claimKey])).rows[0];
   if (claim?.charged == null) return order;
   return withTx(pool, client => settlePartyOrder(client, claimKey, claim.charged ? { charged: true, transactionId: maybe(claim.gateway_trans_id) } : { charged: false }));
 }

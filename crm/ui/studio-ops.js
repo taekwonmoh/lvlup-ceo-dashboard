@@ -604,6 +604,24 @@
     };
   }
 
+  /** What families paid beside a revenue number. An API from before this was added sends nothing, and then only Revenue shows. */
+  function collectedOf(row) {
+    var parts = row && row.collected;
+    var whole = parts && ['taxCents', 'feeCents', 'totalCents', 'refundedCents'].every(function (key) { return typeof parts[key] === 'number' && isFinite(parts[key]); });
+    return whole ? parts : null;
+  }
+
+  function collectedPartsHtml(esc, row) {
+    var parts = collectedOf(row);
+    if (!parts) return '';
+    // Cents on every line, so they can be added up by eye.
+    function exact(cents) { return (cents < 0 ? '-$' : '$') + (Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    function line(label, cents, cls) { return '<div' + (cls ? ' class="' + cls + '"' : '') + '><dt>' + label + '</dt><dd>' + esc(exact(cents)) + '</dd></div>'; }
+    return '<dl class="vital-parts">' + line('Revenue', row.revenueCents) + line('Sales tax', parts.taxCents) + line('Card fees', parts.feeCents) +
+      line('Total collected', parts.totalCents, 'sum') + line('Refunds already taken off', parts.refundedCents, 'off') + '</dl>' +
+      '<p class="vital-parts-note">Revenue is what was sold, before sales tax and card fees. Total collected is what families paid. Compare that one with the Overview in GymDesk.</p>';
+  }
+
   function trendSvg(kind, rows, pick, tall) {
     var w = 300;
     var h = tall ? 148 : 58;
@@ -681,6 +699,12 @@
     return '<span class="vital-delta ' + tone + '" title="' + esc(spoken) + '">' + icon + '<span>' + esc(text) + '</span></span>';
   }
 
+  /** The schools this revenue covers, when payments are off at some of this login's schools. */
+  function revenueOnly(body) {
+    var here = (body && body.revenueSchools) || [];
+    return here.length ? ', ' + here.map(function (id) { return (SCHOOLS[id] && SCHOOLS[id].short) || id; }).join(' and ') + ' only' : '';
+  }
+
   function vitalTrendsHtml(ctx, schools) {
     var esc = ctx.esc;
     var ids = (schools || []).map(function (school) { return school.locationId; }).filter(Boolean);
@@ -708,12 +732,13 @@
           : 'November 2026 active students across all schools match the Nov 30, 2026 count snapshot.')
         : 'Active students use the sandbox roster.');
     var metrics = [
-      { id: 'revenue', title: 'Total revenue', sample: !liveToday, kind: 'bar', good: 'up', pick: function (row) { return row.revenueCents; }, text: function (row) { return moneyText(row.revenueCents); }, tip: function (row) { return moneyText(row.revenueCents); } },
+      { id: 'revenue', title: 'Total revenue' + revenueOnly(liveToday), sample: !liveToday, kind: 'bar', good: 'up', pick: function (row) { return row.revenueCents; }, text: function (row) { return moneyText(row.revenueCents); }, tip: function (row) { return moneyText(row.revenueCents); } },
       { id: 'students', title: 'Active students', kind: 'line', good: 'up', pick: function (row) { return row.activeStudents; }, text: function (row) { return String(row.activeStudents); }, tip: function (row) { return String(row.activeStudents) + ' students'; } },
       { id: 'attrition', title: 'Attrition rate', kind: 'line-ink', good: 'down', pick: function (row) { return row.attritionPct; }, text: function (row) { return trendRound1(row.attritionPct).toFixed(1) + '%'; }, tip: function (row) { return trendRound1(row.attritionPct).toFixed(1) + '% attrition'; } },
       { id: 'flow', title: 'New enrollments vs cancels', kind: 'paired', good: 'up', pick: function (row) { return row.newEnrollments; }, text: function (row) { return String(row.newEnrollments); }, tip: function (row) { return row.newEnrollments + ' new, ' + row.cancels + ' cancels'; } },
       { id: 'conversion', title: liveToday ? 'Trials who became members' : 'Trial-to-member conversion', kind: 'line', good: 'up', pick: function (row) { return row.conversionPct; }, text: function (row) { return trendRound1(row.conversionPct).toFixed(1) + '%'; }, tip: function (row) { return trendRound1(row.conversionPct).toFixed(1) + '% converted'; } },
     ].filter(function (metric) { return metric.id !== 'revenue' || !noMoney; });
+    function monthOf(row) { return row.yearLabel || trendMonthMeta(row.key).yearLabel; }
     var cards = metrics.map(function (metric) {
       var last = rows[rows.length - 1];
       var prior = rows.length > 1 ? rows[rows.length - 2] : null;
@@ -723,18 +748,20 @@
       var flowExtra = metric.id === 'flow' ? '<span class="vital-aside">' + last.cancels + ' cancels</span>' : '';
       var sampleMark = metric.sample ? '<em>Sample</em>' : '';
       var legend = metric.kind === 'paired' ? '<span class="vital-legend"><i class="new"></i>New <i class="cancel"></i>Cancels</span>' : '';
+      var took = metric.id === 'revenue' ? collectedOf(last) : null;
       var expand = '';
       if (open) {
+        var parts = metric.id === 'revenue' ? collectedPartsHtml(esc, chosen) : '';
         var hits = rows.map(function (row) {
           var on = row.key === chosen.key ? ' on' : '';
-          return '<button type="button" class="' + on.trim() + '" data-act="vital-point" data-id="' + metric.id + '" data-month="' + esc(row.key) + '" data-value="' + esc(metric.tip(row)) + '" aria-label="' + esc(row.yearLabel + ', ' + metric.tip(row)) + '" aria-pressed="' + (on ? 'true' : 'false') + '"></button>';
+          return '<button type="button" class="' + on.trim() + '" data-act="vital-point" data-id="' + metric.id + '" data-month="' + esc(row.key) + '" data-value="' + esc(metric.tip(row)) + '" aria-label="' + esc(monthOf(row) + ', ' + metric.tip(row)) + '" aria-pressed="' + (on ? 'true' : 'false') + '"></button>';
         }).join('');
         var axis = rows.map(function (row) { return '<span>' + esc(row.label) + '</span>'; }).join('');
         expand = '<div class="vital-expand"><div class="vital-plot">' + trendSvg(metric.kind, rows, metric.pick, true) +
           '<div class="vital-hits" style="--n:' + rows.length + '">' + hits + '</div></div>' +
           '<div class="vital-axis" style="--n:' + rows.length + '">' + axis + '</div>' +
           legend +
-          '<p class="vital-readout">' + esc(chosen.yearLabel) + ' · ' + esc(metric.tip(chosen)) + '</p></div>';
+          '<p class="vital-readout">' + esc(monthOf(chosen)) + (parts ? '' : ' · ' + esc(metric.tip(chosen))) + '</p>' + parts + '</div>';
       }
       // Hover (pointer devices): each bar / point carries its month and exact value
       // in a small tooltip right on the chart — no second chart. The hit columns are
@@ -749,6 +776,7 @@
         '<span class="vital-k">' + esc(metric.title) + sampleMark + '</span>' +
         '<span class="vital-top"><strong>' + esc(metric.text(last)) + '</strong>' + flowExtra +
         (prior ? trendDelta(esc, metric.pick(last), metric.pick(prior), metric.good) : '') + '</span>' +
+        (took ? '<span class="vital-also">Total collected <b>' + esc(moneyText(took.totalCents)) + '</b></span>' : '') +
         (open ? '' : spark + legend) +
         '<span class="vital-hint"><span class="vital-hint-tap">' + (open ? 'Tap to close' : 'Tap for months') + '</span><span class="vital-hint-hover">Hover a bar for its month</span></span></button>' +
         expand + '</article>';
@@ -759,6 +787,81 @@
       '<button type="button" class="' + (sixOn ? '' : 'on') + '" data-act="vital-range" data-months="12" aria-pressed="' + (sixOn ? 'false' : 'true') + '">12 mo</button></div>' +
       '<p class="vital-sample"><strong>' + esc(series.label) + '.</strong> ' + esc(activeLine) + (liveToday ? '' : ' Revenue, attrition, enrollments, cancels, trial conversion, and every month before November are sample and stay the same on every visit. Revenue history is sample. Belt testing is included with tuition.') + '</p></div>' +
       '<div class="vital-trends" data-range="' + range + '">' + cards + '</div>';
+  }
+
+  /** Go Ninja Today: revenue by month, and After School kids or parties when the answer has them. */
+  function ninjaTrendsHtml(ctx) {
+    var esc = ctx.esc;
+    var liveToday = ctx.ui && ctx.ui.crmToday ? ctx.ui.crmToday : null;
+    if (ctx.ui && ctx.ui.crmTodayError) return '<section class="pulse vital gn-numbers" aria-label="Go Ninja numbers"><p class="quiet">Trends did not load.</p></section>';
+    if (!liveToday) return '';
+    var months = Array.isArray(liveToday.months) ? liveToday.months : [];
+    if (!months.length) return '';
+    var noMoney = liveToday.revenueCents == null;
+    var range = ctx.ui && ctx.ui.vitalRange === 12 ? 12 : 6;
+    var rows = months.slice(-range);
+    var openId = ctx.ui && ctx.ui.vitalOpen || '';
+    var ids = ctx.locations || [];
+    var place = ids.length === 1 ? ((SCHOOLS[ids[0]] && SCHOOLS[ids[0]].short) || ids[0]) : 'Both locations';
+    function finite(value) { return typeof value === 'number' && isFinite(value); }
+    function monthOf(row) { return row.yearLabel || trendMonthMeta(row.key).yearLabel; }
+    function labelOf(row) { return row.label && row.label.length > 2 ? row.label : trendMonthMeta(row.key).label; }
+    var metrics = [];
+    if (!noMoney && rows.every(function (row) { return finite(row.revenueCents); })) {
+      metrics.push({ id: 'revenue', title: 'Total revenue' + revenueOnly(liveToday), kind: 'bar', good: 'up', pick: function (row) { return row.revenueCents; }, text: function (row) { return moneyText(row.revenueCents); }, tip: function (row) { return moneyText(row.revenueCents); } });
+    }
+    if (rows.every(function (row) { return finite(row.afterSchoolKids); })) {
+      metrics.push({ id: 'afterschool', title: 'After School kids', kind: 'line', good: 'up', pick: function (row) { return row.afterSchoolKids; }, text: function (row) { return String(row.afterSchoolKids); }, tip: function (row) { return String(row.afterSchoolKids) + ' kids'; } });
+    }
+    if (rows.every(function (row) { return finite(row.parties); })) {
+      metrics.push({ id: 'parties', title: 'Parties', kind: 'line-ink', good: 'up', pick: function (row) { return row.parties; }, text: function (row) { return String(row.parties); }, tip: function (row) { return String(row.parties) + (row.parties === 1 ? ' party' : ' parties'); } });
+    }
+    if (!metrics.length) return '';
+    var cards = metrics.map(function (metric) {
+      var last = rows[rows.length - 1];
+      var prior = rows.length > 1 ? rows[rows.length - 2] : null;
+      var open = openId === metric.id;
+      var chosenKey = ctx.ui && ctx.ui.vitalPoint;
+      var chosen = rows.filter(function (row) { return row.key === chosenKey; })[0] || last;
+      var took = metric.id === 'revenue' ? collectedOf(last) : null;
+      var expand = '';
+      if (open) {
+        var parts = metric.id === 'revenue' ? collectedPartsHtml(esc, chosen) : '';
+        var hits = rows.map(function (row) {
+          var on = row.key === chosen.key ? ' on' : '';
+          return '<button type="button" class="' + on.trim() + '" data-act="vital-point" data-id="' + metric.id + '" data-month="' + esc(row.key) + '" data-value="' + esc(metric.tip(row)) + '" aria-label="' + esc(monthOf(row) + ', ' + metric.tip(row)) + '" aria-pressed="' + (on ? 'true' : 'false') + '"></button>';
+        }).join('');
+        var axis = rows.map(function (row) { return '<span>' + esc(labelOf(row)) + '</span>'; }).join('');
+        expand = '<div class="vital-expand"><div class="vital-plot">' + trendSvg(metric.kind, rows, metric.pick, true) +
+          '<div class="vital-hits" style="--n:' + rows.length + '">' + hits + '</div></div>' +
+          '<div class="vital-axis" style="--n:' + rows.length + '">' + axis + '</div>' +
+          '<p class="vital-readout">' + esc(monthOf(chosen)) + (parts ? '' : ' · ' + esc(metric.tip(chosen))) + '</p>' + parts + '</div>';
+      }
+      var sparkHits = rows.map(function (row) {
+        return '<span class="vital-hit"><span class="vital-tip">' + esc(labelOf(row)) + ' · ' + esc(metric.tip(row)) + '</span></span>';
+      }).join('');
+      var spark = '<span class="vital-spark">' + trendSvg(metric.kind, rows, metric.pick, false) +
+        '<span class="spark-hits" style="--n:' + rows.length + '" aria-hidden="true">' + sparkHits + '</span></span>';
+      return '<article class="vital-card' + (open ? ' open' : '') + (metric.kind === 'line-ink' ? ' ink' : '') + '" data-metric="' + metric.id + '">' +
+        '<button type="button" class="vital-card-hit" data-act="vital-card" data-id="' + metric.id + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+        '<span class="vital-k">' + esc(metric.title) + '</span>' +
+        '<span class="vital-top"><strong>' + esc(metric.text(last)) + '</strong>' +
+        (prior ? trendDelta(esc, metric.pick(last), metric.pick(prior), metric.good) : '') + '</span>' +
+        (took ? '<span class="vital-also">Total collected <b>' + esc(moneyText(took.totalCents)) + '</b></span>' : '') +
+        (open ? '' : spark) +
+        '<span class="vital-hint"><span class="vital-hint-tap">' + (open ? 'Tap to close' : 'Tap for months') + '</span><span class="vital-hint-hover">Hover a bar for its month</span></span></button>' +
+        expand + '</article>';
+    }).join('');
+    var sixOn = range === 6;
+    var tookNow = !noMoney ? collectedOf(liveToday) : null;
+    var tile = noMoney || !finite(liveToday.revenueCents) ? '' : '<div class="kpis vital-kpis vital-today"><div class="kpi"><span>' + esc('Revenue this month' + revenueOnly(liveToday)) + '</span><strong>' + esc(moneyText(liveToday.revenueCents)) + '</strong>' +
+      (tookNow ? '<span class="kpi-also">Total collected ' + esc(moneyText(tookNow.totalCents)) + '</span>' : '') + '</div></div>';
+    return '<section class="pulse vital gn-numbers" aria-label="Go Ninja numbers"><div class="pulse-head"><h2>Numbers</h2><p class="meta">' + esc(place) + '. Revenue and the lists come from the live CRM.</p></div>' +
+      '<div class="vital-feature"><div class="vital-tools"><div class="segment vital-range" role="group" aria-label="Trend range">' +
+      '<button type="button" class="' + (sixOn ? 'on' : '') + '" data-act="vital-range" data-months="6" aria-pressed="' + (sixOn ? 'true' : 'false') + '">6 mo</button>' +
+      '<button type="button" class="' + (sixOn ? '' : 'on') + '" data-act="vital-range" data-months="12" aria-pressed="' + (sixOn ? 'false' : 'true') + '">12 mo</button></div>' +
+      '<p class="vital-sample"><strong>Live trend data.</strong> ' + esc((noMoney ? 'The lists' : 'Revenue and the lists') + ' at ' + place + ' come from the live CRM.') + '</p></div>' +
+      '<div class="vital-trends" data-range="' + range + '">' + cards + '</div>' + tile + '</div></section>';
   }
 
   function pulseHtml(ctx) {
@@ -800,8 +903,8 @@
     }
     var projected = picked.lib ? picked.lib.projectMonth(collected, remaining) : collected;
     var title = picked.scope === 'all' ? 'All Schools' : ((schools[0] && (schools[0].short || schools[0].name)) || 'School');
-    function tile(value, label) {
-      return '<div class="kpi"><span>' + esc(label) + '</span><strong>' + esc(value) + '</strong></div>';
+    function tile(value, label, also) {
+      return '<div class="kpi"><span>' + esc(label) + '</span><strong>' + esc(value) + '</strong>' + (also ? '<span class="kpi-also">' + esc(also) + '</span>' : '') + '</div>';
     }
     var metricTiles = '';
     if (gp && gp.rollup) {
@@ -819,13 +922,15 @@
     var liveToday = deskLive && ctx.ui && ctx.ui.crmToday ? ctx.ui.crmToday : null;
     var crm = liveToday || (ctx.ui && ctx.ui.crmVitals && ctx.ui.crmVitals.enabled ? ctx.ui.crmVitals : null);
     var missingLive = deskLive && !liveToday;
-    var revenueLabel = (crm || deskLive) ? 'Revenue this month' : 'Collected';
+    var revenueLabel = ((crm || deskLive) ? 'Revenue this month' : 'Collected') + revenueOnly(crm);
     var revenueValue = crm && crm.revenueCents != null ? crm.revenueCents : (deskLive ? null : collected);
     var memberValue = crm ? crm.headcount : (deskLive ? null : sum(membersOf));
     var trialsValue = liveToday ? liveToday.trialsThisWeek : (deskLive ? null : sum(function (school) { return school.trialsThisWeek; }));
     var attendanceValue = liveToday ? liveToday.attendanceToday : (deskLive ? null : sum(function (school) { return school.attendanceToday; }));
     var noMoney = !!liveToday && liveToday.revenueCents == null;
-    var tiles = (noMoney ? '' : tile(missingLive || (crm && crm.revenueCents == null) || revenueValue == null ? '—' : moneyText(revenueValue), revenueLabel)) +
+    // Without today's answer for this school the tile is a dash, so nothing goes under it.
+    var took = !missingLive && crm && crm.revenueCents != null ? collectedOf(crm) : null;
+    var tiles = (noMoney ? '' : tile(missingLive || (crm && crm.revenueCents == null) || revenueValue == null ? '—' : moneyText(revenueValue), revenueLabel, took ? 'Total collected ' + moneyText(took.totalCents) : '')) +
       tile(missingLive || memberValue == null ? '—' : String(memberValue), 'Active members') +
       tile(missingLive || trialsValue == null ? '—' : String(trialsValue), 'Trials this week') +
       tile(missingLive || attendanceValue == null ? '—' : String(attendanceValue), 'Attendance today') +
@@ -978,13 +1083,12 @@
     return '<h1>Miss you</h1><p class="lede">Active students who have not checked in for 7, 14, or 21 days. The check-in is a draft. Nothing is sent.</p>' + blocks;
   }
 
+  /* LVLUP schools only. Go Ninja does not follow the testing cycles. */
   var TEST_SCHOOLS = [
     { id: 'waunakee', name: 'LVLUP Waunakee', active: 140 },
     { id: 'verona', name: 'LVLUP Verona', active: 110 },
     { id: 'eastmad', name: 'LVLUP East Madison', active: 90 },
     { id: 'deforest', name: 'LVLUP DeForest', active: 70 },
-    { id: 'goninjaW', name: 'Go Ninja Waunakee', active: 48 },
-    { id: 'goninjaV', name: 'Go Ninja Verona', active: 36 },
   ];
   var SIGNUP_WEEKS = [
     { id: 'w4', title: '4 weeks out' },
@@ -998,13 +1102,11 @@
     verona: { w4: 18, w3: 30, w2: 48, w1: 66, test: 77 },
     eastmad: { w4: 12, w3: 22, w2: 36, w1: 49, test: 58 },
     deforest: { w4: 8, w3: 14, w2: 21, w1: 28, test: 35 },
-    goninjaW: { w4: 14, w3: 18, w2: 24, w1: 29, test: 34 },
-    goninjaV: { w4: 6, w3: 10, w2: 14, w1: 18, test: 22 },
   };
   var COMPLETED = [
-    { id: '2026-c5', name: 'Cycle 5', testOn: '2026-10-19', tested: { waunakee: 91, verona: 70, eastmad: 52, deforest: 31, goninjaW: 30, goninjaV: 19 } },
-    { id: '2026-c4', name: 'Cycle 4', testOn: '2026-08-17', tested: { waunakee: 84, verona: 64, eastmad: 48, deforest: 28, goninjaW: 26, goninjaV: 16 } },
-    { id: '2026-c3', name: 'Cycle 3', testOn: '2026-06-15', tested: { waunakee: 78, verona: 60, eastmad: 44, deforest: 25, goninjaW: 22, goninjaV: 14 } },
+    { id: '2026-c5', name: 'Cycle 5', tested: { waunakee: 91, verona: 70, eastmad: 52, deforest: 31 } },
+    { id: '2026-c4', name: 'Cycle 4', tested: { waunakee: 84, verona: 64, eastmad: 48, deforest: 28 } },
+    { id: '2026-c3', name: 'Cycle 3', tested: { waunakee: 78, verona: 60, eastmad: 44, deforest: 25 } },
   ];
 
   function pct(part, whole) {
@@ -1012,8 +1114,16 @@
     return Math.round((part / whole) * 100);
   }
 
+  /** The cycle whose belt test is today or next, or null when none is on the list. Dates live in ui/cycles.js. */
+  function upcomingTest(asOf) { return globalThis.CrmCycles.nextTest(asOf); }
+
+  function daysToTest(asOf) {
+    return Math.round((Date.parse(upcomingTest(asOf).testFrom + 'T00:00:00Z') - Date.parse(asOf + 'T00:00:00Z')) / 86400000);
+  }
+
   function checkpoint(asOf) {
-    var days = Math.round((Date.parse('2026-12-14T00:00:00Z') - Date.parse(asOf + 'T00:00:00Z')) / 86400000);
+    if (!upcomingTest(asOf)) return null;
+    var days = daysToTest(asOf);
     if (days <= 0) return 'test';
     if (days <= 7) return 'w1';
     if (days <= 14) return 'w2';
@@ -1024,7 +1134,7 @@
   function signupBoard(asOf, store) {
     var adds = store ? bag(store).signupAdds : {};
     var current = checkpoint(asOf);
-    var currentIndex = 0;
+    var currentIndex = -1;
     SIGNUP_WEEKS.forEach(function (week, index) { if (week.id === current) currentIndex = index; });
     var weeks = SIGNUP_WEEKS.map(function (week, index) {
       var open = index <= currentIndex;
@@ -1038,7 +1148,8 @@
       var count = schools.reduce(function (sum, row) { return sum + row.count; }, 0);
       return { id: week.id, title: week.title, open: open, current: week.id === current, active: active, count: count, percent: open ? pct(count, active) : 0, schools: schools };
     });
-    return { current: current, weeks: weeks, schools: weeks[currentIndex].schools, total: { active: weeks[currentIndex].active, count: weeks[currentIndex].count, percent: weeks[currentIndex].percent } };
+    var now = weeks[Math.max(0, currentIndex)];
+    return { current: current, weeks: weeks, schools: now.schools, total: { active: now.active, count: now.count, percent: now.percent } };
   }
 
   function signupPct(locationId, asOf, store) {
@@ -1053,6 +1164,8 @@
 
   function signupHtml(ctx) {
     var esc = ctx.esc;
+    var test = upcomingTest(ctx.asOf);
+    if (!test) return '<section class="signup"><h2>Sign-up countdown</h2><p class="lede">The next test days are not set yet.</p></section>';
     var board = signupBoard(ctx.asOf, ctx.store);
     var now = board.weeks.filter(function (week) { return week.current; })[0];
     var prior = null;
@@ -1065,10 +1178,12 @@
       var label = week.open ? week.count + ' / ' + week.active + ' = ' + week.percent + '%' : 'Not yet';
       return '<div class="signup-row' + (week.current ? ' on' : '') + '"><div class="split"><strong>' + esc(week.title) + (week.current ? ' · now' : '') + '</strong><span>' + esc(label) + '</span></div>' + (week.open ? meter(week.percent) : '') + '</div>';
     }).join('');
-    return '<section class="signup"><h2>Sign-up countdown · Cycle 6</h2><p class="lede">Test week of Dec 14. ' + esc(now.title) + '. Signed up / active students. Included with tuition.</p>' +
+    return '<section class="signup"><h2>Sign-up countdown · Cycle ' + test.cycleNo + ' · ' + esc(test.theme) + '</h2><p class="lede">Belt test ' + esc(globalThis.CrmCycles.testLabel(test)) + '. ' + (daysToTest(ctx.asOf) > 28 ? 'The countdown starts 4 weeks before the test' : esc(now.title)) + '. Signed up / active students. Included with tuition.</p>' +
       '<div class="card"><div class="split"><strong>All schools</strong><span class="tabular">' + board.total.count + ' / ' + board.total.active + ' = ' + board.total.percent + '%</span></div>' + meter(board.total.percent) + ramp + '</div>' +
       schools + '<h3>Ramp</h3>' + weeks + '</section>';
   }
+
+  function testDay(cycleId) { return globalThis.CrmCycles.byId(cycleId).testOn; }
 
   function cycleReport(cycleId) {
     var cycle = COMPLETED.filter(function (row) { return row.id === cycleId; })[0] || COMPLETED[0];
@@ -1078,7 +1193,7 @@
     });
     var active = schools.reduce(function (sum, row) { return sum + row.active; }, 0);
     var tested = schools.reduce(function (sum, row) { return sum + row.tested; }, 0);
-    return { id: cycle.id, name: cycle.name, testOn: cycle.testOn, schools: schools, total: { active: active, tested: tested, percent: pct(tested, active) } };
+    return { id: cycle.id, name: cycle.name, testOn: testDay(cycle.id), schools: schools, total: { active: active, tested: tested, percent: pct(tested, active) } };
   }
 
   function reportCsv(cycleId) {
@@ -1112,7 +1227,7 @@
     var compare = compareId && compareId !== cycleId ? cycleReport(compareId) : null;
     function options(selected) {
       return COMPLETED.map(function (cycle) {
-        return '<option value="' + esc(cycle.id) + '"' + (cycle.id === selected ? ' selected' : '') + '>' + esc(cycle.name + ' · ' + cycle.testOn) + '</option>';
+        return '<option value="' + esc(cycle.id) + '"' + (cycle.id === selected ? ' selected' : '') + '>' + esc(cycle.name + ' · ' + testDay(cycle.id)) + '</option>';
       }).join('');
     }
     function column(report) {
@@ -1513,6 +1628,7 @@
     scoreAttempt: scoreAttempt,
     testingReadiness: testingReadiness,
     pulseHtml: pulseHtml,
+    ninjaTrendsHtml: ninjaTrendsHtml,
     vitalSeries: vitalSeries,
     switcher: switcher,
     line: line,

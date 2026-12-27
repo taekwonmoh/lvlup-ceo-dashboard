@@ -11,9 +11,10 @@
  * schools. The tuition price never changes here, and nothing here charges a card.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
-import { isLocationId } from './automations.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays } from './billing.ts';
 import { planFamily } from './billing-family.ts';
+import { schoolsTakenOver } from './billing-next-run.ts';
 import { planBillingRun, type PlanLine } from './billing-plan.ts';
 import { findCardPayload } from './card-guard.ts';
 import { asDay, chicagoToday } from './dates.ts';
@@ -117,6 +118,80 @@ function upcoming(lines: PlanLine[], student: Student, actor: Actor): CreditPaym
     });
 }
 
+/** The first bill of these schedules from today on that is really going to be collected. */
+const nextOwed = (lines: PlanLine[], mine: Set<string>, today: string, actor: Actor, through = '9999-12-31') =>
+  lines.filter(row => row.kind === 'due' && row.billOn >= today && row.dueOn <= through && mine.has(row.scheduleId) && owed(row) && canSeeLocation(actor, row.locationId))
+    .sort((a, b) => a.billOn.localeCompare(b.billOn))[0];
+
+/**
+ * A student's next payment as the morning run will make it, with any credit, one-time price, and
+ * card fee, and what pays for it. Null when nothing is due in the next `days`.
+ */
+export async function nextPaymentOf(db: Queryable, actor: Actor, memberId: string, today: string, days = 100) {
+  const student = await loadStudent(db, actor, memberId);
+  const mine = new Set(student.schedules.filter(row => row.mine).map(row => row.id));
+  if (!mine.size) return null;
+  const due = student.schedules.filter(row => row.mine && row.dueOn).map(row => row.dueOn!).sort()[0] || today;
+  const plan = await planBillingRun(db, {
+    on: [addDays(today, days), due].sort()[1], since: today, locationIds: [...new Set(student.schedules.map(row => row.locationId))], scheduleIds: student.schedules.map(row => row.id),
+  });
+  const line = nextOwed(plan.lines, mine, today, actor);
+  if (!line) return null;
+  // The plan looks months ahead, and calls every cash bill before the last one unpaid.
+  const byHand = takenElsewhere(line) || line.reason === 'pays_in_person' || line.reason === 'unpaid_in_person';
+  return {
+    on: line.billOn, amountCents: line.totalCents,
+    /** In that amount: the card or bank fee, where the school passes it on. */
+    feeCents: line.feeCents,
+    bank: !byHand && line.method?.type === 'bank',
+    how: byHand ? 'desk' as const : line.method ? 'saved' as const : line.noMethod ? 'none' as const : 'unknown' as const,
+    methodLabel: byHand ? '' : line.method?.label || '',
+  };
+}
+
+/**
+ * The day of that same next payment for every student of these schools, for a list. Student id to day,
+ * and a student with nothing to collect is not in it. One plan for everybody. The few whose first bill
+ * is further away than that, like a family that paid the year ahead, get one more.
+ */
+export async function nextPaymentDays(db: Queryable, actor: Actor, locationIds: string[], today: string, days = 100): Promise<Map<string, string>> {
+  const rows = (await db.query(
+    `with who as (select id, family_id from members where location_id = any($1::text[]) and status::text not in ('cancelled', 'inactive')),
+          mine as (select mm.member_id, ms.id, ms.family_id from membership_members mm join memberships ms on ms.id = mm.membership_id where mm.member_id in (select id from who))
+     select s.id::text as id, ms.family_id::text as family_id, coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due_on,
+            (select array_agg(mine.member_id::text) from mine where mine.id = ms.id) as member_ids
+       from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
+      where s.schedule_status = 'active' and (ms.family_id in (select family_id from who) or ms.family_id in (select family_id from mine))`, [locationIds])).rows;
+  const theirs = new Map<string, { ids: Set<string>; first: string }>();
+  for (const row of rows) {
+    const due = asDay(row.due_on);
+    for (const id of (row.member_ids as string[] | null) || []) {
+      const one = theirs.get(id) || { ids: new Set<string>(), first: '' };
+      one.ids.add(String(row.id));
+      if (due && (!one.first || due < one.first)) one.first = due;
+      theirs.set(id, one);
+    }
+  }
+  const near = addDays(today, days);
+  const found = new Map<string, string>();
+  const look = async (students: Array<[string, { ids: Set<string>; first: string }]>, on: string, scheduleIds: string[]) => {
+    if (!students.length) return;
+    const { lines } = await planBillingRun(db, { on, since: today, locationIds: [...LOCATION_IDS], scheduleIds });
+    const byId = new Map<string, PlanLine[]>();
+    for (const line of lines) byId.set(line.scheduleId, [...(byId.get(line.scheduleId) || []), line]);
+    for (const [id, one] of students) {
+      const line = nextOwed([...one.ids].flatMap(schedule => byId.get(schedule) || []), one.ids, today, actor, [near, one.first].sort()[1]);
+      if (line) found.set(id, line.billOn);
+    }
+  };
+  const far = [...theirs].filter(([, one]) => one.first > near);
+  await look([...theirs].filter(([, one]) => one.first <= near), near, rows.map(row => String(row.id)));
+  const farIds = new Set(far.flatMap(([, one]) => [...one.ids]));
+  const families = new Set(rows.filter(row => farIds.has(String(row.id))).map(row => String(row.family_id)));
+  await look(far, far.map(([, one]) => one.first).sort().reverse()[0] || near, rows.filter(row => families.has(String(row.family_id))).map(row => String(row.id)));
+  return found;
+}
+
 export type CreditChoice = {
   appliesTo: 'payment' | 'student' | 'family';
   locationId: string;
@@ -187,12 +262,13 @@ async function loadCredits(db: Queryable, student: Student, actor: Actor, today:
 
 /**
  * Schools with payments the billing run does not collect yet, so a credit here does not change
- * those. GymDesk collects them, or the desk does when the membership was made here.
+ * those. GymDesk collects them until the CRM bills the school, or the desk does when the membership was made here.
  */
-function notHere(lines: PlanLine[], student: Student, actor: Actor) {
+async function notHere(db: Queryable, lines: PlanLine[], student: Student, actor: Actor, today: string) {
+  const takenOver = await schoolsTakenOver(db, today);
   const early = lines.filter(line => takenElsewhere(line) && canSeeLocation(actor, line.locationId));
   const schools = (madeHere: boolean) => [...new Set(early.filter(line => isMadeHere(student, line) === madeHere).map(line => line.locationId))];
-  return { gymdeskCollects: schools(false), deskCollects: schools(true) };
+  return { gymdeskCollects: schools(false).filter(id => !takenOver(id)), deskCollects: schools(true) };
 }
 
 const isMadeHere = (student: Student, line: PlanLine) => student.schedules.some(row => row.id === line.scheduleId && row.madeHere);
@@ -209,7 +285,7 @@ async function view(db: Queryable, actor: Actor, memberId: string, today: string
     choices: choicesFor(student, payments, actor),
     credits,
     leftCents: credits.filter(row => row.canCancel && row.status !== 'expired').reduce((sum, row) => sum + row.remainingCents, 0),
-    ...notHere(lines, student, actor),
+    ...await notHere(db, lines, student, actor, today),
   };
 }
 
@@ -264,6 +340,8 @@ async function creditEffect(db: Queryable, actor: Actor, student: Student, body:
     if (appliesTo === 'payment' && line && takenElsewhere(line)) {
       throw isMadeHere(student, line)
         ? new CrmError(409, 'desk_collects', 'The desk takes that payment by hand, so a credit cannot go on it. Choose the next payments, until it is used up. Nothing was changed.')
+        : (await schoolsTakenOver(db, today))(line.locationId)
+          ? new CrmError(409, 'before_start', 'That payment was due before billing started here, so a credit cannot go on it. Choose the next payments, until it is used up. Nothing was changed.')
         : new CrmError(409, 'gymdesk_collects', 'GymDesk still collects that payment. Lower it there, or choose the next payments, until it is used up. Nothing was changed.');
     }
     throw new CrmError(409, 'not_there', appliesTo === 'payment' ? 'That payment cannot take a credit any more. Load the profile again. Nothing was changed.' : 'Choose what the credit is for.');

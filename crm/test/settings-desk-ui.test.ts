@@ -289,6 +289,18 @@ test('holds families place: off, with its numbers hidden, until the switch is on
   assert.deepEqual(last.body.changes, { familyHolds: true, familyHoldNoticeDays: 10, familyEmail: 'school@example.test' });
 });
 
+test('the hold setting names GymDesk only at a school the CRM does not bill', async () => {
+  for (const [monthlyBilling, named] of [['on', false], ['paused', false], ['off', true]] as const) {
+    const mine = body();
+    mine.status = { ...mine.status, monthlyBilling };
+    const desk = boot('#settings', { load: () => ok(mine) });
+    await desk.settle();
+    await desk.go('memberships');
+    assert.match(desk.html(), /You see each one on the profile and in Pipeline, On Hold\./);
+    assert.equal(/GymDesk still collects tuition/.test(desk.html()), named, monthlyBilling);
+  }
+});
+
 test('payment settings say how receipts work, with no switch to set', async () => {
   const desk = boot('#settings');
   await desk.settle();
@@ -331,4 +343,45 @@ test('automatic check-in is a switch and a first day, and only an owner can touc
   assert.match(manager.html(), /Only an owner can change automatic check-in/);
   assert.match(manager.html(), /data-key="autoCheckin" disabled/);
   assert.match(manager.html(), /data-key="autoCheckinFrom" disabled/);
+});
+
+test('only an owner sees the new card switch as something to turn on, and it is off to start', async () => {
+  const load = (ownerOnly: string[]) => () => { const page = body(); Object.assign(page.sections.payments, { ownerOnly, values: { ...page.sections.payments.values, deskNewCard: false } }); return ok(page); };
+  const owner = boot('#settings', { load: load([]) });
+  await owner.settle();
+  await owner.go('payments');
+  assert.match(owner.html(), /Take a new card at the register/);
+  owner.set('payments', 'deskNewCard', true);
+  await owner.save('payments');
+  assert.deepEqual(owner.sent.at(-1)!.body.changes, { deskNewCard: true });
+  const old = boot('#settings');
+  await old.settle();
+  await old.go('payments');
+  assert.doesNotMatch(old.html(), /data-key="deskNewCard"[^>]*checked/, 'a CRM from before this shows it off');
+});
+
+test('a login at two schools gets a payments switch for each school, and the save says which', async () => {
+  const access = { ...none, pos: true, revenue: true };
+  const desk = boot('#settings', { write: () => ok({ staff: { name: 'Ty Elm', active: true } }), staff: staff({
+    staff: [{ staffId: 's3', email: 'two@example.test', name: 'Ty Elm', firebaseRole: 'staff', dashRoleLabel: 'Lead', active: true, schools: ['waunakee', 'verona'], moneySchools: ['waunakee', 'verona'], preset: 'manager', presetLabel: 'Manager', access, canEdit: true }],
+    schools: ['waunakee', 'verona'], canGrant: KEYS,
+  }) });
+  await desk.settle();
+  await desk.go('staff');
+  desk.click('set-login-edit', { 'data-id': 's3' });
+  const switches = desk.html().match(/id="set-login-money-[a-zA-Z]+"[^>]*/g) || [];
+  assert.equal(switches.length, 2, switches.join(' '));
+  assert.ok(switches.every(one => / checked/.test(one)), 'both start on, as they are today');
+  desk.type('set-login-money', { 'data-key': 'verona' }, false);
+  desk.click('set-login-save');
+  await desk.settle();
+  assert.deepEqual(desk.sent.at(-1)!.body.moneySchools, ['waunakee']);
+});
+
+test('a login at one school has no payments switch for each school', async () => {
+  const desk = boot('#settings');
+  await desk.settle();
+  await desk.go('staff');
+  desk.click('set-login-edit', { 'data-id': 's1' });
+  assert.doesNotMatch(desk.html(), /set-login-money-/);
 });

@@ -124,9 +124,10 @@ test('program and rank pick one curriculum level and the active cycle', () => {
   assert.equal(cycle.cycleNo, 6);
   assert.equal(cycle.theme, 'Honesty');
   assert.equal(cycle.week, 6);
-  assert.equal(cycle.testOn, '2026-12-12');
-  assert.equal(cycle.daysUntilTest, 18);
-  assert.equal(mini?.cycle.theme, 'Honesty');
+  assert.equal(cycle.testOn, '2026-12-19');
+  assert.equal(cycle.daysUntilTest, 24);
+  assert.equal(mini?.cycle?.theme, 'Honesty');
+  assert.equal(gn?.cycle, null, 'Go Ninja does not follow the LVLUP cycles');
   assert.equal(mini?.sections[0].sample, true);
   assert.equal(tiger?.sections[0].sample, false);
   assert.ok(lessonsFor('tigers', 4, 'Respect').some(lesson => lesson.category === 'form'));
@@ -173,8 +174,9 @@ test('program and rank pick one curriculum level and the active cycle', () => {
       const presented = presentLesson(lesson);
       if (presented.playerUrl) assert.match(presented.playerUrl, /texttrack=false/);
       for (const clip of presented.clips) {
-        assert.match(clip.playerUrl, /texttrack=false/);
-        if (clip.vimeoHash) assert.match(clip.playerUrl, new RegExp(`[?&]h=${clip.vimeoHash}`));
+        if (clip.youtubeId) { assert.equal(clip.playerUrl, 'https://www.youtube.com/embed/' + clip.youtubeId); continue; }
+        assert.match(clip.playerUrl!, /texttrack=false/);
+        if (clip.vimeoHash) assert.match(clip.playerUrl!, new RegExp(`[?&]h=${clip.vimeoHash}`));
       }
     }
   }
@@ -196,11 +198,13 @@ test('the members-site catalog is seeded as Vimeo links', async () => {
   assert.match(member, /\/v1\/members\/' \+ encodeURIComponent\(who\.id\) \+ '\/resources/);
   assert.match(member, /rules\.vimeoUrl/);
 
-  const cycleVideos = CURRICULUM_LESSONS.reduce((sum, row) => sum + row.clips.length, 0);
+  // The three YouTube videos are in the catalog the CRM reads, not in migration 132.
+  const vimeoClips = CURRICULUM_LESSONS.flatMap(row => row.clips.filter(clip => clip.vimeoId));
+  const cycleVideos = vimeoClips.length;
   const contentVideos = CONTENT_ITEMS.filter(item => item.vimeoId).length;
   const comingSoon = CONTENT_ITEMS.filter(item => !item.vimeoId).length;
   const ids = new Set<string>();
-  for (const row of CURRICULUM_LESSONS) for (const clip of row.clips) ids.add(clip.vimeoId);
+  for (const clip of vimeoClips) ids.add(clip.vimeoId!);
   for (const item of CONTENT_ITEMS) if (item.vimeoId) ids.add(item.vimeoId);
   const low = CURRICULUM_LESSONS.filter(row => row.titleConfidence === 'low').length;
   assert.equal(cycleVideos, 66);
@@ -223,17 +227,15 @@ test('the members-site catalog is seeded as Vimeo links', async () => {
     if (row.cycleNo === 2 && row.slot > 3) byCycle.bonus += row.clips.length;
     else byCycle[row.cycleNo as 2 | 3 | 4 | 5 | 6] += row.clips.length;
   }
-  assert.deepEqual(byCycle, { 2: 12, 3: 12, 4: 12, 5: 10, 6: 14, bonus: 6 });
+  assert.deepEqual(byCycle, { 2: 12, 3: 12, 4: 12, 5: 10, 6: 14, bonus: 9 });
   assert.equal(CONTENT_ITEMS.filter(item => item.page.startsWith('bb-weapons/')).every(item => item.minRankIndex === BLACK_BELT_RANK_INDEX), true);
   assert.equal(CONTENT_ITEMS.filter(item => item.sourceKey.includes('#bb-weapons:')).every(item => item.minRankIndex === BLACK_BELT_RANK_INDEX), true);
 
-  for (const row of CURRICULUM_LESSONS) {
-    for (const clip of row.clips) {
-      const player = vimeoPlayerUrl(clip.vimeoId, clip.vimeoHash);
-      assert.match(player, /texttrack=false/);
-      if (clip.vimeoHash) assert.match(player, new RegExp(`[?&]h=${clip.vimeoHash}`));
-      else assert.equal(player.includes('&h='), false);
-    }
+  for (const clip of vimeoClips) {
+    const player = vimeoPlayerUrl(clip.vimeoId!, clip.vimeoHash);
+    assert.match(player, /texttrack=false/);
+    if (clip.vimeoHash) assert.match(player, new RegExp(`[?&]h=${clip.vimeoHash}`));
+    else assert.equal(player.includes('&h='), false);
   }
   for (const item of CONTENT_ITEMS) {
     if (!item.vimeoId) continue;
@@ -259,7 +261,7 @@ test('home summary rolls up LVLUP, Go Ninja, and all schools', () => {
   assert.equal(wau.payments.armCents, 20000);
   assert.equal(wau.funnel.day1ClosePct, 50);
   assert.equal(wau.goninja, null);
-  assert.equal(wau.cycle.week, 6);
+  assert.equal(wau.cycle?.week, 6);
 
   const forest = homeSummary('deforest');
   assert.equal(forest.members.attritionOnTrack, false);
@@ -303,7 +305,7 @@ test('home summary rolls up LVLUP, Go Ninja, and all schools', () => {
 });
 
 test('the preview opens on Home and can jump from a rank to curriculum', async () => {
-  const html = await readFile(join(root, '..', 'index.html'), 'utf8');
+  const html = await readFile(join(root, '..', 'classic.html'), 'utf8');
   assert.match(html, /state\.crmTab = tabMatch \? tabMatch\[1\] : 'home'/);
   assert.match(html, /function crmOpenCurriculum/);
   assert.match(html, /Mini Tigers/);

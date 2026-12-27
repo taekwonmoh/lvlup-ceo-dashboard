@@ -23,7 +23,7 @@ async function open(who: string, hash: string, over: Over = () => undefined, pla
     if (REAL.test(path)) { const reply = await ask(who, method, path + (String(query) ? '?' + query : ''), body); const said = JSON.parse(JSON.stringify(reply.body)); older(said); return { status: reply.status, body: said }; }
     return full(path) as Reply;
   };
-  const desk = bootDesk(hash, answer, width, { lvlupStaffSide: JSON.stringify({ side: 'goninja', goninja: place }) });
+  const desk = bootDesk(hash, answer, width, '', { lvlupStaffSide: JSON.stringify({ side: 'goninja', goninja: place }) });
   desk.context.setTimeout = (fn: () => void, ms = 0) => { if (ms <= 3000) fn(); return 0; }; // not the 5 second look, and a toast stays
   const cards: any[] = [];
   desk.context.Accept = { dispatchData: (data: any, done: (out: unknown) => void) => { cards.push(data); done({ messages: { resultCode: 'Ok' }, opaqueData: token }); } };

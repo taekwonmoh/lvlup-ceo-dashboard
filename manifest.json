@@ -1,7 +1,7 @@
 {
-  "name": "LVLUP / Go Ninja HQ Dashboard",
+  "name": "LVLUP Staff CRM",
   "short_name": "LVLUP HQ",
-  "start_url": "./",
+  "start_url": "/crm/",
   "scope": "./",
   "display": "browser",
   "background_color": "#005EFF",

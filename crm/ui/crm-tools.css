@@ -1,0 +1,16 @@
+.bot-desk, .crm-tool { background: #fff; }
+.bot-form, .crm-tool label { display: grid; gap: 6px; margin: 10px 0; }
+.bot-form input, .crm-tool input, .crm-tool textarea { font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.bot-list, .bot-row { list-style: none; padding: 0; margin: 12px 0 0; }
+.bot-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.bot-token { padding: 12px; border-radius: 12px; background: var(--accent-soft); }
+.bot-token code { display: block; margin-top: 8px; word-break: break-all; }
+.crm-tool-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.nl-preview iframe { width: 100%; min-height: 220px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+@media (min-width: 768px) and (max-width: 1180px) {
+  .bot-row { align-items: flex-start; }
+  .crm-tool-actions .big { min-height: 44px; }
+}
+@media (max-width: 767px) {
+  .bot-row { flex-direction: column; align-items: stretch; }
+}

@@ -45,16 +45,16 @@ test('a waiver page for one student and the profile of another do not ask the se
 test('signing a waiver and taking a payment open in front of the profile, not behind it', async () => {
   const page = await desk('#members', waivers);
   await page.click('open', { 'data-id': ANA });
-  assert.match(page.html(), /class="who-head"/);
+  assert.match(page.html(), /class="member-top"/);
   await page.click('waiver-sign-open', { 'data-person': ANA });
-  assert.doesNotMatch(page.html(), /class="who-head"/);
+  assert.doesNotMatch(page.html(), /class="member-top"/);
   assert.match(page.text(), /I agree\./, 'the waiver itself is on screen');
   await page.click('waiver-back');
-  assert.match(page.html(), /class="who-head"/, 'Back returns to the profile');
+  assert.match(page.html(), /class="member-top"/, 'Back returns to the profile');
   await page.click('open', { 'data-id': ANA });
   await page.click('profile-charge', { 'data-id': ANA });
-  assert.doesNotMatch(page.html(), /class="who-head"/);
-  assert.match(page.text(), /Cart/);
+  assert.doesNotMatch(page.html(), /class="member-top"/);
+  assert.match(page.text(), /Other charge.*Paying: Ana Alder/s);
 });
 
 test('payroll with made-up hours is not on the live desk, however it is reached', async () => {
@@ -75,7 +75,7 @@ test('a login without the switches does not see the shop, billing, new events, o
     await page.click('cmd-open');
     page.typeInto('cmd-q', 'p');
     await page.settle();
-    assert.doesNotMatch(page.text(), /Pro Shop|Failed payments|Card rescue|Payments and balances/);
+    assert.doesNotMatch(page.text(), /Pro Shop|Failed payments|Card rescue|Payments to fix|Payments and balances/);
   }
   const events = await desk('#events', me({}, OFF, 'coach'));
   assert.match(events.text(), /Winter Camp/);
@@ -143,9 +143,11 @@ test('ending a membership later says they stay active until then', async () => {
   assert.match(page.text(), /Ends [^·]*Jan(uary)? 31/);
 });
 
-test('the phone Compose button stays off pages with their own buttons', async () => {
-  assert.match((await desk('#today', undefined, 375)).html(), /class="compose-fab"/);
-  for (const hash of ['#pos', '#settings', '#billing', '#events', '#waivers', '#door']) assert.doesNotMatch((await desk(hash, undefined, 375)).html(), /class="compose-fab"/, hash);
+test('no floating Compose button covers a phone page. A new message starts from the menu', async () => {
+  const page = await desk('#today', undefined, 375);
+  await page.click('more');
+  assert.match(page.html(), /class="sheet more-sheet"[\s\S]*data-act="compose-open">New message/);
+  for (const hash of ['#today', '#members', '#pos', '#settings', '#billing', '#events', '#waivers', '#door']) assert.doesNotMatch((await desk(hash, undefined, 375)).html(), /class="compose-fab"/, hash);
 });
 
 test('the waiver page names the school it counts', async () => {
@@ -252,4 +254,12 @@ test('an instructor login is not offered Add a lead or Enroll, which the server 
   assert.doesNotMatch((await desk('#leads', me({}, null, 'coach'))).html(), /data-act="add-lead"/);
   assert.match((await desk('#today', me({}, null, 'front_desk'))).html(), /data-act="open-enroll"/);
   assert.doesNotMatch((await desk('#today', me({}, null, 'coach'))).html(), /data-act="open-enroll"/);
+});
+
+test('a class put back names who stays off in the old words, and in new ones only where classes are limited', async () => {
+  for (const [limited, says] of [[undefined, 'No class credits left, so not booked: Ana Alder.'], [true, 'No class left on the membership, so not booked: Ana Alder.']] as const) {
+    const page = await desk('#schedule', call => call.path === `/v1/schedule/sessions/${CLASS}/restore` ? ok({ persisted: true, rebooked: 0, notRebooked: ['Ana Alder'], told: [], limited }) : undefined);
+    await page.click('sched-restore', { 'data-id': CLASS });
+    assert.ok(page.text().includes(says), says);
+  }
 });

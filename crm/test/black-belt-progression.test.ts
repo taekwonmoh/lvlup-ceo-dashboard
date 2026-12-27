@@ -22,6 +22,7 @@ import type { Actor } from '../src/auth.ts';
 import type { Sql } from '../src/query.ts';
 import { CrmError } from '../src/errors.ts';
 
+await import('../ui/cycles.js');
 await import('../ui/rank-events.js');
 
 type Gate = {

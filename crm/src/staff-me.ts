@@ -6,9 +6,11 @@
  * returns a sample name. `sides` is there only for a login that can switch
  * between LVLUP and Go Ninja. Read-only.
  */
-import { assertStaff, type Actor } from './auth.ts';
+import { assertStaff, moneySchoolsOnly, type Actor } from './auth.ts';
 import { sidesOf, type Sides } from './brand-side.ts';
 import { CrmError } from './errors.ts';
+import { schoolsOn } from './first-class.ts';
+import { canCancelClass, canTakeCash } from './owner-rules.ts';
 import type { SqlPool } from './query.ts';
 import { canEnroll, platformRoleOf } from './scope.ts';
 
@@ -23,6 +25,14 @@ export type StaffMe = {
   canFinance: boolean;
   canEnroll: boolean;
   access: Actor['access'] | null;
+  /** Only an owner records cash and paper checks. */
+  canTakeCash: boolean;
+  /** A manager or an owner cancels a class or closes a day. */
+  canCancelClass: boolean;
+  /** Schools whose free first classes families book on the website, so staff can send that page. */
+  freeClassSchools: string[];
+  /** The schools where this login has the money side. Null means all of its schools. */
+  moneySchools: string[] | null;
   sides?: Sides;
 };
 
@@ -65,7 +75,7 @@ export async function lookupStaffProfile(pool: SqlPool, email: string): Promise<
   }
 }
 
-export function staffMeFromActor(actor: Actor, profile: { name: string; homeLocationId: string | null }): StaffMe {
+export function staffMeFromActor(actor: Actor, profile: { name: string; homeLocationId: string | null }, freeClassSchools: string[] = []): StaffMe {
   const name = profile.name;
   const firstName = firstNameOf(name, actor.email);
   const allSchools = actor.role === 'admin' && actor.locationIds.length === 0;
@@ -80,14 +90,18 @@ export function staffMeFromActor(actor: Actor, profile: { name: string; homeLoca
     canFinance: actor.canFinance === true,
     canEnroll: canEnroll(platformRoleOf(actor)),
     access: actor.access ?? null,
+    canTakeCash: canTakeCash(actor),
+    canCancelClass: canCancelClass(actor),
+    freeClassSchools,
+    moneySchools: moneySchoolsOnly(actor),
   };
 }
 
 export async function staffMe(pool: SqlPool, actor: Actor | null): Promise<{ status: number; body: StaffMe }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
-  const [profile, sides] = await Promise.all([lookupStaffProfile(pool, actor.email), sidesOf(pool, actor)]);
-  const me = staffMeFromActor(actor, profile);
+  const [profile, sides, freeClass] = await Promise.all([lookupStaffProfile(pool, actor.email), sidesOf(pool, actor), schoolsOn(pool)]);
+  const me = staffMeFromActor(actor, profile, freeClass);
   return { status: 200, body: sides ? { ...me, sides } : me };
 }
 

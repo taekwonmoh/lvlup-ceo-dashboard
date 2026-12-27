@@ -46,3 +46,9 @@ test('staff me refuses a signed-out caller', async () => {
     return true;
   });
 });
+
+test('staff me names the schools with free class booking on, and none before the table is there', async () => {
+  const db = (rows: unknown) => ({ query: async (sql: string) => (/first_class_settings/.test(sql) ? (typeof rows === 'function' ? rows() : { rows }) : { rows: [], rowCount: 0 }) }) as unknown as SqlPool;
+  assert.deepEqual((await staffMe(db([{ location_id: 'verona' }, { location_id: 'goninjaW' }]), owner)).body.freeClassSchools, ['verona']);
+  assert.deepEqual((await staffMe(db(() => { throw Object.assign(new Error('no table'), { code: '42P01' }); }), owner)).body.freeClassSchools, []);
+});

@@ -10,6 +10,11 @@
 .sd-logo { display: block; width: auto; height: 30px; }
 .sd-logo.lv { height: 28px; }
 .sd-both { font-size: 16px; }
+.sd-pair { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.sd-pair .sd-logo { height: 24px; max-width: 64px; width: auto; object-fit: contain; flex: none; }
+.sd-pair .sd-logo.lv { height: 24px; }
+.rail .sd-pair .sd-logo.lv { height: 32px; max-width: 68px; margin: 0; }
+.rail .sd-pair .sd-logo.go { height: 22px; max-width: 68px; }
 .sd-rail { margin: 0 0 10px; }
 .sd-list { position: fixed; z-index: 60; width: 272px; margin-top: 6px; padding: 8px; border: 1px solid #e5e5e7; border-radius: 14px; background: #fff; color: #111; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.24); }
 .sd-choice { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 58px; padding: 8px; border: 0; border-radius: 10px; background: transparent; color: #111; font: inherit; text-align: left; cursor: pointer; }
@@ -23,9 +28,19 @@
 .sd-words { display: grid; gap: 1px; flex: 1; min-width: 0; font-size: 13px; line-height: 1.3; color: #57575c; }
 .sd-words strong { font-size: 15px; color: #111; }
 body[data-app="staff"] .sd-choice .nav-badge { position: static; margin: 0; min-width: 22px; height: 22px; font-size: 12px; }
+/* On the dark side menu the button and its list are dark too. The phone keeps the light ones. */
+.rail .sd-now { border-color: rgba(255, 255, 255, 0.24); background: rgba(255, 255, 255, 0.05); color: #fff; }
+.rail button.sd-now:hover { border-color: rgba(255, 255, 255, 0.5); }
+.rail .sd-now:focus-visible, .rail .sd-choice:focus-visible { outline: 3px solid #fff; outline-offset: -3px; }
+.rail .sd-logo.lv { height: 44px; max-width: 100%; margin: -4px 0; object-fit: contain; content: url(../../images/lvlup-logo-white.png); }
+.rail .sd-list { border-color: #3a3a3d; background: #161618; color: #fff; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5); }
+.rail .sd-choice { border-left: 3px solid transparent; color: #fff; }
+.rail .sd-choice:hover { background: rgba(255, 255, 255, 0.08); }
+.rail .sd-choice.on { border-left-color: var(--rail-line); background: var(--rail-box); }
+.rail .sd-choice .ico, .rail .sd-words strong { color: #fff; }
+.rail .sd-words { color: #c0c0c0; }
+.rail .sd-tile { border-color: #3a3a3d; background: #0a0a0a; }
 .sd-switch.sd-more { margin: 4px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
-/* The iPad rail blurs what is behind it, and that would cut the list off. */
-body[data-app="staff"] .rail:has(.sd-switch) { -webkit-backdrop-filter: none; backdrop-filter: none; }
 body[data-app="staff"] .rail:has(.sd-list) { z-index: 46; overflow: visible; }
 body[data-app="staff"] .school-bar:has(.sd-list) { z-index: 46; overflow: visible; }
 
@@ -34,17 +49,34 @@ body[data-app="staff"] .school-bar:has(.sd-list) { z-index: 46; overflow: visibl
   .sd-phone { display: block; flex: none; }
   .sd-phone .sd-now { min-height: 44px; padding: 6px 8px; gap: 4px; }
   .sd-phone .sd-logo { height: 22px; }
-  body[data-app="staff"] .school-bar:has(.sd-phone) label { flex: 1 1 0; width: auto; min-width: 0; }
   .sd-phone .sd-list { left: 10px; width: min(300px, calc(100vw - 20px)); }
+  /* Release 3 made the top of a phone one row: the school, Find, and the menu (portal.css, .desk-title + .school-bar).
+     With the switch in that row too, Find is as wide as its own word and the school gets the rest, so its name can be read.
+     Each line names the row with the switch and what comes after the switch. That outranks release 3's lines for the same
+     boxes, whatever the order of the two files is. A login without the switch has no .sd-phone and keeps release 3's row. */
+  body[data-app="staff"] .school-bar:has(.sd-phone) .sd-phone ~ label { flex: 1 1 0; width: auto; min-width: 0; }
+  body[data-app="staff"] .school-bar:has(.sd-phone) .sd-phone ~ .cmd-launch { flex: none; width: auto; min-width: 44px; margin-left: auto; padding: 0 12px; }
+}
+@media (max-width: 479px) {
+  /* On a narrow phone Find is its magnifier alone. The long words stay for a screen reader. */
+  body[data-app="staff"] .school-bar:has(.sd-phone) .sd-phone ~ .cmd-launch { width: 44px; padding: 0; }
+  body[data-app="staff"] .school-bar:has(.sd-phone) .sd-phone ~ .cmd-launch .find-short { display: none; }
+  body[data-app="staff"] .school-bar:has(.sd-phone) .sd-phone ~ .cmd-launch .find-long { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
 @media (min-width: 768px) and (max-width: 1023px) {
   .rail:not(.is-expanded) .sd-now { flex-direction: column; justify-content: center; gap: 2px; min-height: 52px; padding: 6px 2px; }
   .rail:not(.is-expanded) .sd-logo.go { height: 20px; }
   .rail:not(.is-expanded) .sd-both { font-size: 13px; }
+  .rail:not(.is-expanded) .sd-pair { flex-direction: column; gap: 2px; }
+  .rail:not(.is-expanded) .sd-pair .sd-logo,
+  .rail:not(.is-expanded) .sd-pair .sd-logo.lv { height: 16px; max-width: 100%; margin: 0; }
 }
 @media (min-width: 1024px) and (max-width: 1180px) {
   .rail.is-collapsed .sd-now { flex-direction: column; justify-content: center; gap: 2px; padding: 6px 2px; }
   .rail.is-collapsed .sd-logo.go { height: 20px; }
+  .rail.is-collapsed .sd-pair { flex-direction: column; gap: 2px; }
+  .rail.is-collapsed .sd-pair .sd-logo,
+  .rail.is-collapsed .sd-pair .sd-logo.lv { height: 16px; max-width: 100%; margin: 0; }
 }
 
 /* ---- the question which location ---- */
@@ -77,6 +109,9 @@ html[data-side="goninja"] body[data-app="staff"] .desk { background: transparent
 html[data-side="goninja"] body[data-app="staff"] .utility { display: none; }
 html[data-side="goninja"] body[data-app="staff"] .school-bar { top: 0; background: #fff; -webkit-backdrop-filter: none; backdrop-filter: none; border-bottom: 1px solid var(--line); }
 html[data-side="goninja"] .compose-header-btn { font-weight: 700; }
+/* These two borders are written in light blue in the pages of today. */
+html[data-side="goninja"] .pd-time.booked { border-color: #f0c4c4; border-left-color: var(--accent); }
+html[data-side="goninja"] .badge.portal { border-color: #f0c4c4; }
 /* The register offers every location of the login. On this side it offers this side's only. */
 html[data-side="goninja"] [data-act="pos-school"]:not([data-id^="goninja"]) { display: none; }
 
@@ -85,15 +120,11 @@ html[data-side="goninja"] [data-act="pos-school"]:not([data-id^="goninja"]) { di
 .sd-places button.on { background: #0a0a0a; color: #fff; }
 body[data-app="staff"] .school-bar .sd-one { padding: 0 6px; font-weight: 700; color: #111; }
 
-html[data-side="goninja"] body[data-app="staff"] .rail { background: #0a0a0a; border-right: 0; color: #c9c9cc; scrollbar-color: #3a3a3d transparent; }
-html[data-side="goninja"] body[data-app="staff"] .rail-label { color: #97979d; }
-html[data-side="goninja"] body[data-app="staff"] .rail .railbtn { color: #d6d6d9; border-radius: 11px; }
-html[data-side="goninja"] body[data-app="staff"] .rail .railbtn:hover { background: #1d1d1f; }
-html[data-side="goninja"] body[data-app="staff"] .rail .railbtn.on { background: #d80000; color: #fff; }
-html[data-side="goninja"] body[data-app="staff"] .rail .railbtn:focus-visible, html[data-side="goninja"] .rail .sd-now:focus-visible { outline: 3px solid #fff; outline-offset: -3px; }
-html[data-side="goninja"] body[data-app="staff"] .rail .nav-badge { background: #fff; color: #0a0a0a; box-shadow: none; }
-html[data-side="goninja"] body[data-app="staff"] .rail-toggle { color: #c9c9cc; }
-html[data-side="goninja"] .rail .sd-now, html[data-side="goninja"] .sd-phone .sd-now { border-color: #3a3a3d; background: #0a0a0a; color: #fff; }
+/* The side menu has the same look as LVLUP (portal.css), with the glow and the chosen page in red. */
+html[data-side="goninja"] body[data-app="staff"] .rail { --rail-glow: rgba(216, 0, 0, 0.45); --rail-line: #ef3b3b; --rail-box: rgba(216, 0, 0, 0.24); }
+/* Darker behind the logo, because half of it is red. */
+html[data-side="goninja"] .rail .sd-now { background: rgba(10, 10, 10, 0.72); }
+html[data-side="goninja"] .sd-phone .sd-now, html[data-side="goninja"] .sd-more .sd-now { border-color: #3a3a3d; background: #0a0a0a; color: #fff; }
 html[data-side="goninja"] body[data-app="staff"] .staff-tabs .nav-badge { background: #d80000; }
 html[data-side="goninja"] body[data-app="staff"] .more-sheet .rail-label { color: var(--muted); }
 
@@ -105,6 +136,9 @@ html[data-side="goninja"] body[data-app="staff"] .more-sheet .rail-label { color
   html[data-side="goninja"] body[data-app="staff"] .desk-main { padding: 20px 24px 40px; }
   html[data-side="goninja"] body[data-app="staff"] .cmd-launch { border-radius: 12px; min-width: 0; }
   html[data-side="goninja"] body[data-app="staff"] .cmd-launch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-weight: 500; }
+  /* Release 3's live desk starts the menu under its title row (portal.css, .desk-title ~ .desk .rail, from 1181px).
+     This side has no title row, so the menu fills the left edge from the top. This line outranks that one. */
+  html[data-side="goninja"] body[data-app="staff"] .desk-title ~ .desk .rail { top: 0; max-height: none; }
 }
 @media (min-width: 768px) and (max-width: 1023px) {
   html[data-side="goninja"] body[data-app="staff"] { --sd-rail: 88px; }
@@ -124,9 +158,13 @@ html[data-side="goninja"] body[data-app="staff"] .more-sheet .rail-label { color
   html[data-side="goninja"] body[data-app="staff"] .school-bar { flex-wrap: wrap; gap: 8px; padding: 0 12px 8px; }
   html[data-side="goninja"] .sd-phone { flex: 1 0 100%; margin: 0 -12px; padding: 6px 12px; background: #0a0a0a; }
   html[data-side="goninja"] .sd-phone .sd-now { width: auto; min-width: 116px; padding: 6px 10px; }
-  html[data-side="goninja"] .sd-places button { padding: 0 10px; }
-  html[data-side="goninja"] body[data-app="staff"] .school-bar .cmd-launch { flex: 1 1 60px; min-width: 0; }
-  html[data-side="goninja"] body[data-app="staff"] .school-bar .cmd-launch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  /* The locations, Find, and release 3's menu button stay on one row, down to the narrowest phone.
+     A row breaks before anything in it shrinks, so the locations start small and grow to their own width. */
+  html[data-side="goninja"] .sd-places { flex: 1 1 120px; min-width: 0; max-width: max-content; }
+  html[data-side="goninja"] .sd-places button { flex: 0 1 auto; min-width: 44px; padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   html[data-side="goninja"] body[data-app="staff"] .school-bar kbd, html[data-side="goninja"] body[data-app="staff"] .school-bar .classic-dash, html[data-side="goninja"] body[data-app="staff"] .school-bar .school-gear { display: none; }
 }
-html[data-side="goninja"] body[data-app="staff"] .sd-list .nav-badge, html[data-side="goninja"] body[data-app="staff"] .sd-more .nav-badge { background: #d80000; color: #fff; }
+@media (max-width: 359px) {
+  html[data-side="goninja"] .sd-places button { padding: 0 5px; font-size: 14px; }
+}
+html[data-side="goninja"] body[data-app="staff"] .sd-phone .nav-badge, html[data-side="goninja"] body[data-app="staff"] .sd-more .nav-badge { background: #d80000; color: #fff; }

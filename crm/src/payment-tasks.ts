@@ -98,6 +98,7 @@ export async function handlePaymentTasks(input: { method: string; parts: string[
   }
   const rows = (await db.query(
     `select t.id, t.location_id, t.member_id, t.payment_ref, t.invoice_number, t.title, t.body, t.created_at,
+            split_part(t.idempotency_key, ':', 1) as kind,
             coalesce(btrim(concat_ws(' ', m.first_name, m.last_name)), '') as member_name
        from billing_staff_tasks t left join members m on m.id = t.member_id
       where t.status = 'open' and t.location_id = any($1::text[])
@@ -116,6 +117,8 @@ export async function handlePaymentTasks(input: { method: string; parts: string[
         invoiceNumber: String(row.invoice_number || ''),
         title: String(row.title),
         body: String(row.body),
+        /** What the note is about, such as online-enroll-check. The page shows two more buttons for that one. */
+        kind: String(row.kind || ''),
         createdAt: new Date(row.created_at as string).toISOString(),
       })),
     },

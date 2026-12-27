@@ -4,15 +4,23 @@
  * Read-only. Nothing here charges, sends, or writes.
  */
 import { ATTENDANCE_VISITS, ORDINARY_CLASS } from './attendance-days.ts';
-import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, forMoney, moneyPart, moneyReaches, statusShown, type Actor } from './auth.ts';
 import { canMarkCame } from './auto-checkin.ts';
+import { isGoNinjaAfterschool } from './billing.ts';
 import { readSide, sideSchools } from './brand-side.ts';
+import { AFTER_SCHOOL_AT } from './gn-words.ts';
+import { addSums, collectedOf, GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS, MONEY_SUMS, NO_MONEY, readSums, type MoneySums } from './collected-revenue.ts';
+import { joinedSql } from './owner-numbers.ts';
+import { leftSql, trainsNowSql } from './students-now.ts';
 import { canSeeRevenue } from './desk-vitals.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { classAccessFor, classNote, usesUpClass, type ClassAccess } from './class-access.ts';
 import { chicagoToday } from './dates.ts';
 import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
 import { isMadeUpEmail } from './email-send.ts';
+import { noteForCoach, worksTheDesk } from './first-class-desk.ts';
+import { isFirstClassSchool } from './first-class-titles.ts';
 import { schoolsTakingPayment, type CheckoutEnv } from './event-checkout.ts';
 import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
@@ -20,9 +28,9 @@ import { wantingReceipts } from './tuition-receipts.ts';
 import { familyHoldsNowSql } from './family-hold-now.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
-import { orderRevenueSql, shopRowCountsSql } from './gymdesk-orders.ts';
-import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './payments-ledger.ts';
+import { profileTop } from './profile-alerts.ts';
 import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
+import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
 import { canEnroll, canSeeFamilyHolds, platformRoleOf } from './scope.ts';
@@ -30,26 +38,6 @@ import { BILLED_FIRST } from './store.ts';
 import { listTransactions } from './transactions.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const PAID_ONLY = `lower(coalesce(status, '')) = 'paid'`;
-// Vital Stats Revenue is what was really paid, before tax and the card fee. For
-// imported_payments that comes from total_cents, because amount_cents there is the
-// list price before discounts. The shop export's amount_cents is already the sale.
-// Paid imported_payments stay in: memberships, bookings/events, casual/misc.
-// Skipped invoices, referral rewards, unpaid, canceled, fully refunded, declined,
-// void, pending, scheduled, and overdue rows stay out (status is not paid, or
-// kind names a skip / referral). Shop-kind payment rows stay out here because
-// the same sale is counted from imported_pro_shop_sales, or from the full order that
-// replaced it.
-const PAYMENT_REVENUE = `${importedPaidSql('imported_payments')}
-        and lower(coalesce(kind, '')) not like '%referral%'
-        and lower(coalesce(kind, '')) not like '%skip%'
-        and lower(coalesce(kind, '')) not in ('retail', 'proshop', 'pro shop', 'pro_shop', 'shop')`;
-
-/** GymDesk shop sales, each one once, at what was paid before tax and the card fee. */
-const SHOP_SALES = `
-  select s.location_id, s.sold_on, s.amount_cents, s.status from imported_pro_shop_sales s where ${shopRowCountsSql('s')}
-  union all
-  select o.location_id, o.sold_on, ${importedCentsSql('o')}, 'paid' from imported_shop_orders o where ${importedPaidSql('o')} and ${orderRevenueSql('o')}`;
 
 export function isDeskLivePath(method: string, parts: string[]): boolean {
   if (method !== 'GET' || parts[0] !== 'v1') return false;
@@ -175,36 +163,30 @@ export function attritionPct(cancels: number, activeStudents: number): number {
   return base > 0 ? Math.round((cancels / base) * 1000) / 10 : 0;
 }
 
-async function revenueCents(pool: SqlPool, scope: string[] | null, start: string, end: string, asOf: string): Promise<number> {
-  const imported = await safeQuery(
+/**
+ * Revenue and what families paid, month by month, from the same rows as the HQ summary
+ * (src/collected-revenue.ts). `end` is not included and nothing after asOf counts.
+ */
+async function moneyByMonth(pool: SqlPool, scope: string[] | null, start: string, end: string, asOf: string): Promise<Map<string, MoneySums>> {
+  const params = [scope, start, end, asOf];
+  // One pass over each source. A source with no table yet counts as nothing.
+  const sources = [GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS].map(rows => safeQuery(
     pool,
-    `select coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
-       from imported_payments
+    `select to_char(on_day, 'YYYY-MM') as month, ${MONEY_SUMS}
+       from (${rows}) money
       where ($1::text[] is null or location_id = any ($1::text[]))
-        and paid_on >= $2::date and paid_on < $3::date
-        and paid_on <= $4::date
-        and ${PAYMENT_REVENUE}
-        and not ${importedInLedgerSql('imported_payments')}`,
-    [scope, start, end, asOf],
-  );
-  // GymDesk pro shop sales are a separate export from payment history. A full order
-  // stands for the older rows it replaced.
+        and on_day >= $2::date and on_day < $3::date
+        and on_day <= $4::date
+      group by 1`,
+    params,
+  ));
+  // Live CRM charges stay in. They are native collections, not a mirror of imported_payments,
+  // and shadow invoices are excluded. An invoice has no tax or card fee, so all of it is revenue.
   // Native pro_shop_orders stay out: they are preview rows with charged=false.
-  const shop = await safeQuery(
+  sources.push(safeQuery(
     pool,
-    `select coalesce(sum(amount_cents), 0)::bigint as cents
-       from (${SHOP_SALES}) shop_sales
-      where ($1::text[] is null or location_id = any ($1::text[]))
-        and sold_on >= $2::date and sold_on < $3::date
-        and sold_on <= $4::date
-        and ${PAID_ONLY}`,
-    [scope, start, end, asOf],
-  );
-  // Live CRM charges stay in. They are native collections, not a mirror of
-  // imported_payments, and shadow invoices are already excluded.
-  const live = await safeQuery(
-    pool,
-    `select coalesce(sum(c.amount_cents), 0)::bigint as cents
+    `select to_char((c.created_at at time zone 'America/Chicago'), 'YYYY-MM') as month,
+            coalesce(sum(c.amount_cents), 0)::bigint as cents
        from charges c
        join invoices i on i.id = c.invoice_id
       where c.status = 'approved'
@@ -212,33 +194,27 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
         and ($1::text[] is null or i.location_id = any ($1::text[]))
         and (c.created_at at time zone 'America/Chicago')::date >= $2::date
         and (c.created_at at time zone 'America/Chicago')::date < $3::date
-        and (c.created_at at time zone 'America/Chicago')::date <= $4::date`,
-    [scope, start, end, asOf],
-  );
-  // Payments the CRM took: cash, checks, and card charges. Refund rows are negative.
-  // Same base as above, before tax and fees.
-  const manual = await safeQuery(
-    pool,
-    `select coalesce(sum(amount_cents), 0)::bigint as cents
-       from manual_payments
-      where ($1::text[] is null or location_id = any ($1::text[]))
-        and paid_on >= $2::date and paid_on < $3::date
-        and paid_on <= $4::date
-        and ${PAID_ONLY}`,
-    [scope, start, end, asOf],
-  );
-  return num(imported[0]?.cents) + num(shop[0]?.cents) + num(live[0]?.cents) + num(manual[0]?.cents);
+        and (c.created_at at time zone 'America/Chicago')::date <= $4::date
+      group by 1`,
+    params,
+  ));
+  const months = new Map<string, MoneySums>();
+  for (const row of (await Promise.all(sources)).flat()) {
+    const month = String(row.month);
+    months.set(month, addSums(months.get(month) || NO_MONEY, readSums(row)));
+  }
+  return months;
 }
 
-async function headcount(pool: SqlPool, scope: string[] | null): Promise<number> {
+async function headcount(pool: SqlPool, scope: string[] | null, asOf: string): Promise<number> {
   const rows = await safeQuery(
     pool,
     `select count(distinct mm.member_id)::int as headcount
        from memberships m
        join membership_members mm on mm.membership_id = m.id
-      where m.status in ('active', 'past_due')
+      where ${trainsNowSql('m', 'mm.member_id', '$2::date')}
         and ($1::text[] is null or m.location_id = any ($1::text[]))`,
-    [scope],
+    [scope, asOf],
   );
   return num(rows[0]?.headcount);
 }
@@ -248,19 +224,92 @@ async function countWhere(pool: SqlPool, sql: string, params: unknown[]): Promis
   return num(rows[0]?.n);
 }
 
+/**
+ * After School kids at the end of each month, from memberships that covered that month.
+ * Only Waunakee has After School. A missing table leaves the series out.
+ */
+async function ninjaAfterSchoolByMonth(pool: SqlPool, scope: string[] | null, months: string[], asOf: string): Promise<Map<string, number> | null> {
+  if (scope && !scope.includes(AFTER_SCHOOL_AT)) return null;
+  try {
+    const rows = (await pool.query(
+      `select mm.member_id::text as member_id, ms.started_on::text as started_on, ms.ends_on::text as ends_on,
+              p.name as plan_name,
+              (select s.plan_name from imported_billing_schedules s
+                where s.membership_id = ms.id and s.location_id = ms.location_id
+                order by (s.gymdesk_missing_at is null) desc, s.imported_at desc, s.id limit 1) as line_plan
+         from memberships ms
+         join membership_members mm on mm.membership_id = ms.id
+         join members m on m.id = mm.member_id
+         left join plans p on p.id = ms.plan_id
+        where ms.location_id = $1
+          and m.status::text not in ('cancelled', 'inactive')`,
+      [AFTER_SCHOOL_AT],
+    )).rows;
+    const kids = rows.filter(row => isGoNinjaAfterschool(AFTER_SCHOOL_AT, String(row.line_plan || row.plan_name || '')));
+    const out = new Map<string, number>();
+    for (const key of months) {
+      const start = key + '-01';
+      const end = monthEnd(key) < asOf ? monthEnd(key) : asOf;
+      const seen = new Set<string>();
+      for (const kid of kids) {
+        const started = String(kid.started_on || '');
+        const ended = kid.ends_on ? String(kid.ends_on) : '';
+        if (started && started > end) continue;
+        if (ended && ended < start) continue;
+        seen.add(String(kid.member_id));
+      }
+      out.set(key, seen.size);
+    }
+    return out;
+  } catch (err) {
+    if (missingSchema(err)) return null;
+    throw err;
+  }
+}
+
+/** Booked parties in each month, by the Chicago day of the party. A missing table leaves the series out. */
+async function ninjaPartiesByMonth(pool: SqlPool, scope: string[] | null, start: string, end: string, asOf: string): Promise<Map<string, number> | null> {
+  try {
+    const rows = (await pool.query(
+      `select to_char((coalesce(b.party_starts_at, s.starts_at) at time zone 'America/Chicago'), 'YYYY-MM') as month,
+              count(*)::int as n
+         from party_bookings b
+         join party_slots s on s.id = b.slot_id
+        where b.status not in ('cancelled', 'canceled')
+          and ($1::text[] is null or s.location_id = any ($1::text[]))
+          and (coalesce(b.party_starts_at, s.starts_at) at time zone 'America/Chicago')::date >= $2::date
+          and (coalesce(b.party_starts_at, s.starts_at) at time zone 'America/Chicago')::date < $3::date
+          and (coalesce(b.party_starts_at, s.starts_at) at time zone 'America/Chicago')::date <= $4::date
+        group by 1`,
+      [scope, start, end, asOf],
+    )).rows;
+    const out = new Map<string, number>();
+    for (const row of rows) out.set(String(row.month), num(row.n));
+    return out;
+  } catch (err) {
+    if (missingSchema(err)) return null;
+    throw err;
+  }
+}
+
 export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLSearchParams): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const asOf = DATE_RE.test(search.get('asOf') || '') ? String(search.get('asOf')) : chicagoToday();
   const scope = schoolScope(actor, search);
   const window = monthWindow(asOf);
-  const showRevenue = canSeeRevenue(actor);
-  const showBilling = !actor.access || actor.access.billing === true;
+  // The money side can reach fewer of these schools than the classes and check-ins do.
+  const moneyScope = moneyPart(actor, scope);
+  const showRevenue = canSeeRevenue(actor) && moneyScope?.length !== 0;
+  const showBilling = (!actor.access || actor.access.billing === true) && moneyScope?.length !== 0;
   const weekStart = asOf;
+  const months = monthKeys(asOf, 12);
+  const trendStart = months[0] + '-01';
+  const trendEnd = window.nextStart;
 
   const [
     members,
-    revenue,
+    money,
     classesToday,
     attendanceToday,
     recentCheckins,
@@ -270,8 +319,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     importedTrialsThisWeek,
     failedPayments,
   ] = await Promise.all([
-    headcount(pool, scope),
-    showRevenue ? revenueCents(pool, scope, window.start, window.nextStart, asOf) : Promise.resolve(null),
+    headcount(pool, scope, asOf),
+    showRevenue ? moneyByMonth(pool, moneyScope, trendStart, window.nextStart, asOf) : Promise.resolve(null),
     countWhere(
       pool,
       `select count(*)::int as n from class_sessions
@@ -291,7 +340,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       pool,
       `select * from (
          select distinct on (v.member_id, v.on_day)
-                v.member_id, v.on_day as checkin_on, v.class_name, v.location_id, v.at, v.source, m.first_name, m.last_name
+                v.member_id, v.on_day as checkin_on, v.class_name, v.location_id, v.at, v.source, v.session_id, m.first_name, m.last_name
            from ${ATTENDANCE_VISITS} v
            join members m on m.id = v.member_id
           where v.on_day = $2::date
@@ -334,70 +383,10 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ),
     // How many families, never how much. Null, drawn as a dash, when this cannot be read. Left out for a login without billing.
     showBilling
-      ? listFailedPayments(pool, {}, scope || [...LOCATION_IDS], new Date()).then(list => ({ families: list.families, declined: list.declinedFamilies, expired: list.expiredFamilies }), () => null)
+      ? listFailedPayments(pool, {}, moneyScope || [...LOCATION_IDS], new Date()).then(list => ({ families: list.families, declined: list.declinedFamilies, expired: list.expiredFamilies }), () => null)
       : undefined,
   ]);
 
-  const months = monthKeys(asOf, 12);
-  const trendStart = months[0] + '-01';
-  const trendEnd = window.nextStart;
-  const revenueByMonth = showRevenue
-    ? await safeQuery(
-      pool,
-      `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
-         from imported_payments
-        where ($1::text[] is null or location_id = any ($1::text[]))
-          and paid_on >= $2::date and paid_on < $3::date
-          and paid_on <= $4::date
-          and ${PAYMENT_REVENUE}
-        and not ${importedInLedgerSql('imported_payments')}
-        group by 1`,
-      [scope, trendStart, trendEnd, asOf],
-    )
-    : [];
-  const shopByMonth = showRevenue
-    ? await safeQuery(
-      pool,
-      `select to_char(sold_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
-         from (${SHOP_SALES}) shop_sales
-        where ($1::text[] is null or location_id = any ($1::text[]))
-          and sold_on >= $2::date and sold_on < $3::date
-          and sold_on <= $4::date
-          and ${PAID_ONLY}
-        group by 1`,
-      [scope, trendStart, trendEnd, asOf],
-    )
-    : [];
-  const ledgerByMonth = showRevenue
-    ? await safeQuery(
-      pool,
-      `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
-         from manual_payments
-        where ($1::text[] is null or location_id = any ($1::text[]))
-          and paid_on >= $2::date and paid_on < $3::date
-          and paid_on <= $4::date
-          and ${PAID_ONLY}
-        group by 1`,
-      [scope, trendStart, trendEnd, asOf],
-    )
-    : [];
-  const liveByMonth = showRevenue
-    ? await safeQuery(
-      pool,
-      `select to_char((c.created_at at time zone 'America/Chicago'), 'YYYY-MM') as month,
-              coalesce(sum(c.amount_cents), 0)::bigint as cents
-         from charges c
-         join invoices i on i.id = c.invoice_id
-        where c.status = 'approved'
-          and i.shadow = false
-          and ($1::text[] is null or i.location_id = any ($1::text[]))
-          and (c.created_at at time zone 'America/Chicago')::date >= $2::date
-          and (c.created_at at time zone 'America/Chicago')::date < $3::date
-          and (c.created_at at time zone 'America/Chicago')::date <= $4::date
-        group by 1`,
-      [scope, trendStart, trendEnd, asOf],
-    )
-    : [];
   const enrolledByMonth = await safeQuery(
     pool,
     `select to_char(ms.started_on, 'YYYY-MM') as month, count(distinct mm.member_id)::int as n
@@ -406,37 +395,18 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       where ($1::text[] is null or ms.location_id = any ($1::text[]))
         and ms.started_on >= $2::date and ms.started_on < $3::date
         and ms.started_on <= $4::date
+        -- A trial or a new plan for a student who is already here is not a new member. How we are doing counts the same people.
+        and ${joinedSql('ms', 'mm')}
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
-  const canceledMembers = await safeQuery(
+  // The same people How we are doing lists under Left.
+  const canceled = await safeQuery(
     pool,
-    `select to_char(canceled_on, 'YYYY-MM') as month, count(*)::int as n
-       from members
-      where canceled_on is not null
-        and ($1::text[] is null or location_id = any ($1::text[]))
-        and canceled_on >= $2::date and canceled_on < $3::date
-        and canceled_on <= $4::date
-      group by 1`,
-    [scope, trendStart, trendEnd, asOf],
-  );
-  const canceledFormer = await safeQuery(
-    pool,
-    `select to_char(f.canceled_on, 'YYYY-MM') as month, count(*)::int as n
-       from imported_former_members f
-      where f.canceled_on is not null
-        and ($1::text[] is null or f.location_id = any ($1::text[]))
-        and f.canceled_on >= $2::date and f.canceled_on < $3::date
-        and f.canceled_on <= $4::date
-        and not exists (
-          select 1
-            from members m
-            join membership_members mm on mm.member_id = m.id
-            join memberships ms on ms.id = mm.membership_id
-           where ms.gymdesk_member_id = f.gymdesk_member_id
-             and m.location_id = f.location_id
-             and m.canceled_on is not null
-        )
+    `select to_char(on_day, 'YYYY-MM') as month, count(*)::int as n
+       from ${leftSql('$4::date')} gone
+      where ($1::text[] is null or location_id = any ($1::text[]))
+        and on_day >= $2::date and on_day < $3::date and on_day <= $4::date
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
@@ -489,16 +459,10 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     [scope, trendStart, trendEnd, asOf],
   );
 
-  const revenueMap = new Map<string, number>();
-  for (const row of revenueByMonth) revenueMap.set(String(row.month), num(row.cents));
-  for (const row of shopByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
-  for (const row of ledgerByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
-  for (const row of liveByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
   const enrolledMap = new Map<string, number>();
   addMaps(enrolledMap, enrolledByMonth);
   const canceledMap = new Map<string, number>();
-  addMaps(canceledMap, canceledMembers);
-  addMaps(canceledMap, canceledFormer);
+  addMaps(canceledMap, canceled);
   const trialsMap = new Map<string, number>();
   addMaps(trialsMap, trialsLive);
   addMaps(trialsMap, trialsImported);
@@ -509,18 +473,21 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   addMaps(leadsMap, leadsLiveByMonth);
   addMaps(leadsMap, leadsImportedByMonth);
 
+  const thisMonth = money?.get(months[months.length - 1]) || NO_MONEY;
   const activeSeries = reconstructActiveMonths(members, months, enrolledMap, canceledMap);
+  const ninja = readSide(search) === 'goninja';
+  const afterSchool = ninja ? await ninjaAfterSchoolByMonth(pool, scope, months, asOf) : null;
+  const parties = ninja ? await ninjaPartiesByMonth(pool, scope, trendStart, window.nextStart, asOf) : null;
   const series = months.map((key, index) => {
     const newEnrollments = enrolledMap.get(key) || 0;
     const cancels = canceledMap.get(key) || 0;
     const trials = trialsMap.get(key) || 0;
     const leads = leadsMap.get(key) || 0;
     const activeStudents = activeSeries[index] || 0;
-    return {
+    const row: Record<string, unknown> = {
       key,
       label: key.slice(5),
       activeStudents,
-      revenueCents: revenueMap.get(key) || 0,
       newEnrollments,
       cancels,
       trials,
@@ -528,6 +495,14 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       attritionPct: attritionPct(cancels, activeStudents),
       conversionPct: trials > 0 ? Math.round(((joinedMap.get(key) || 0) / trials) * 1000) / 10 : 0,
     };
+    // LVLUP keeps the answer it had: a month without Revenue still has 0. Go Ninja leaves money out.
+    if (!ninja || money) {
+      row.revenueCents = money?.get(key)?.cents || 0;
+      row.collected = money && collectedOf(money.get(key) || NO_MONEY);
+    }
+    if (afterSchool) row.afterSchoolKids = afterSchool.get(key) || 0;
+    if (parties) row.parties = parties.get(key) || 0;
+    return row;
   });
 
   const schools = await safeQuery(
@@ -535,11 +510,11 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     `select m.location_id, count(distinct mm.member_id)::int as members
        from memberships m
        join membership_members mm on mm.membership_id = m.id
-      where m.status in ('active', 'past_due')
+      where ${trainsNowSql('m', 'mm.member_id', '$2::date')}
         and ($1::text[] is null or m.location_id = any ($1::text[]))
       group by m.location_id
       order by m.location_id`,
-    [scope],
+    [scope, asOf],
   );
 
   return {
@@ -551,7 +526,10 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       live: true,
       asOf,
       month: window.start.slice(0, 7),
-      revenueCents: revenue,
+      revenueCents: money && thisMonth.cents,
+      /** What families paid, after refunds: revenue, sales tax, and card fees. Null for a login without Revenue. */
+      collected: money && collectedOf(thisMonth),
+      ...(actor.moneySchools ? { revenueSchools: moneyScope } : {}),
       headcount: members,
       classesToday,
       attendanceToday,
@@ -567,6 +545,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
         at: stamp(row.at),
         bySystem: row.source === 'system',
         className: row.class_name ? String(row.class_name) : '',
+        sessionId: row.session_id ? String(row.session_id) : '',
         locationId: String(row.location_id || ''),
         firstName: String(row.first_name || ''),
         lastName: String(row.last_name || ''),
@@ -597,19 +576,25 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
   const rows = await safeQuery(
     pool,
     `select cs.id, cs.location_id, cs.title, cs.starts_at, cs.ends_at, cs.capacity, cs.status,
-            cs.template_id, cs.cancel_reason, cs.substitute_instructor, cs.age_min, cs.age_max,
+            cs.template_id, cs.cancel_reason, cs.substitute_instructor, cs.age_min, cs.age_max, cs.trial_open,
             coalesce(cs.substitute_instructor, ct.instructor) as instructor,
             (select count(*)::int from bookings b
               where b.session_id = cs.id and coalesce(b.status, 'booked') = 'booked') as booked,
             (select count(*)::int from bookings b
-              where b.session_id = cs.id and b.status = 'waitlist') as waitlisted
+              where b.session_id = cs.id and b.status = 'waitlist') as waitlisted,
+            -- Who is in, for today only. The same rule as the class list: in this class, or in today with no class named.
+            case when (cs.starts_at at time zone 'America/Chicago')::date = $4::date then
+              (select count(*)::int from bookings b where b.session_id = cs.id and coalesce(b.status, 'booked') = 'booked' and (
+                exists (select 1 from checkins c where c.member_id = b.member_id and (c.class_session_id = cs.id
+                  or (c.class_session_id is null and c.checkin_on = (cs.starts_at at time zone 'America/Chicago')::date)))
+                or exists (select 1 from attendance a where a.member_id = b.member_id and a.session_id = cs.id and a.status in ('present', 'late')))) end as checked_in
        from class_sessions cs
        left join class_templates ct on ct.id = cs.template_id
       where ($1::text[] is null or cs.location_id = any ($1::text[]))
         and (cs.starts_at at time zone 'America/Chicago')::date >= $2::date
         and (cs.starts_at at time zone 'America/Chicago')::date <= $3::date
       order by cs.starts_at, cs.title`,
-    [scope, range.from, range.through],
+    [scope, range.from, range.through, chicagoToday()],
   );
   const sessions = rows.map(row => {
     const starts = row.starts_at instanceof Date ? row.starts_at : new Date(String(row.starts_at));
@@ -635,6 +620,7 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
       capacity: num(row.capacity),
       booked: num(row.booked),
       waitlisted: num(row.waitlisted),
+      ...(row.checked_in == null ? {} : { checkedIn: num(row.checked_in) }),
       status: String(row.status || 'scheduled'),
       instructor: row.instructor ? String(row.instructor) : '',
       substitute: row.substitute_instructor ? String(row.substitute_instructor) : '',
@@ -643,44 +629,80 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
       ageMin: row.age_min == null ? null : num(row.age_min),
       ageMax: row.age_max == null ? null : num(row.age_max),
       program: String(row.location_id).startsWith('goninja') ? 'Go Ninja' : 'Taekwondo',
+      firstClass: row.trial_open === true && isFirstClassSchool(row.location_id),
     };
   });
   return { status: 200, body: { sessions, from: range.from, through: range.through, charges: false, sample: false } };
 }
 
+/** SQL: one row for each seat of class $1. The class list (src/class-list.ts) reads the same rows, with more about each child. */
+export const ROSTER_COLUMNS = `b.id, b.status, b.kind, b.member_id,
+            coalesce(
+              (select max(c.checked_in_at) from checkins c where c.member_id = b.member_id and c.class_session_id = b.session_id),
+              (select max(c.checked_in_at) from checkins c where c.member_id = b.member_id and c.class_session_id is null
+                 and c.checkin_on = (cs.starts_at at time zone 'America/Chicago')::date)) as checked_in_at,
+            (select a.status from attendance a where (a.member_id = b.member_id or a.lead_id = b.lead_id) and a.session_id = b.session_id limit 1) as attendance,
+            (select c.source from checkins c where c.member_id = b.member_id and c.class_session_id = b.session_id limit 1) as class_checkin,
+            b.auto_checkin_note,
+            b.lead_id, l.child_age, l.converted_member_id, to_jsonb(l)->>'note' as note,
+            exists (select 1 from lead_waivers w where w.lead_id = l.id and coalesce(w.signature_data, '') <> '') as waiver,
+            (b.status in ('released', 'no_show') or (coalesce(b.status, 'booked') = 'booked' and cs.ends_at <= now())) as missed,
+            coalesce(m.first_name, l.first_name, l.child_name, '') as first_name,
+            coalesce(m.last_name, l.last_name, '') as last_name`;
+export const ROSTER_FROM = `from bookings b
+       join class_sessions cs on cs.id = b.session_id
+       left join members m on m.id = b.member_id
+       left join leads l on l.id = b.lead_id`;
+export const ROSTER_WHERE = `b.session_id = $1
+        and coalesce(b.status, 'booked') <> 'cancelled'
+        -- Marked "Did not come", then booked in again: only the newer reservation is shown.
+        and not (b.status = 'no_show' and exists (
+          select 1 from bookings o where o.session_id = b.session_id and o.member_id = b.member_id and o.id <> b.id and o.status in ('booked', 'waitlist')))`;
+
+export function rosterRow(row: Record<string, unknown>, access: ClassAccess | null) {
+  return {
+    id: String(row.id),
+    status: String(row.status || 'booked'),
+    kind: String(row.kind || 'member'),
+    memberId: row.member_id ? String(row.member_id) : '',
+    checkedInAt: stamp(row.checked_in_at),
+    attendance: row.attendance ? String(row.attendance) : '',
+    bySystem: row.class_checkin === 'system',
+    inThisClass: Boolean(row.class_checkin) || ['present', 'late'].includes(String(row.attendance)),
+    notInBecause: row.auto_checkin_note ? String(row.auto_checkin_note) : '',
+    firstName: String(row.first_name || ''),
+    lastName: String(row.last_name || ''),
+    ...(access && row.member_id ? {
+      accessNote: classNote(access, String(row.member_id), row.status === 'waitlist'),
+      // A missed class uses up a class of the week until staff cancel the booking.
+      missed: row.missed === true && !row.class_checkin && !['present', 'late'].includes(String(row.attendance || ''))
+        && (row.status !== 'booked' || !row.checked_in_at) && usesUpClass(access, String(row.member_id)),
+    } : {}),
+  };
+}
+
+/** What the class list says about a child in a free first class. A coach gets no phone or email, not even one typed in the note. */
+export function firstClassFacts(row: Record<string, unknown>, actor: Actor, session: { locationId: string; startsAt: unknown; status: unknown }) {
+  if (!row.lead_id || row.kind !== 'trial' || !isFirstClassSchool(session.locationId)) return {};
+  const note = String(row.note || '');
+  return {
+    leadId: String(row.lead_id), age: String(row.child_age || ''), note: worksTheDesk(actor) ? note : noteForCoach(note), waiver: row.waiver === true, enrolled: !!row.converted_member_id,
+    startsAt: stamp(session.startsAt), canceled: session.status !== 'scheduled',
+    mark: ['present', 'late'].includes(String(row.attendance)) ? 'here' : row.status === 'no_show' ? 'absent' : '',
+  };
+}
+
 export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sessionId: string): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
-  const session = await safeQuery(pool, `select s.id, s.location_id, s.title, (s.starts_at at time zone 'America/Chicago')::date::text as on_day,
+  const session = await safeQuery(pool, `select s.id, s.location_id, s.title, s.starts_at, s.status, (s.starts_at at time zone 'America/Chicago')::date::text as on_day,
             s.starts_at <= now() and s.status = 'scheduled' and ${ORDINARY_CLASS} as can_mark
        from class_sessions s where s.id = $1`, [sessionId]);
   if (!session[0]) throw new CrmError(404, 'not_found', 'Not found.');
   const locationId = String(session[0].location_id);
   if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
-  const rows = await safeQuery(
-    pool,
-    `select b.id, b.status, b.kind, b.member_id,
-            coalesce(
-              (select max(c.checked_in_at) from checkins c where c.member_id = b.member_id and c.class_session_id = b.session_id),
-              (select max(c.checked_in_at) from checkins c where c.member_id = b.member_id and c.class_session_id is null
-                 and c.checkin_on = (cs.starts_at at time zone 'America/Chicago')::date)) as checked_in_at,
-            (select a.status from attendance a where a.member_id = b.member_id and a.session_id = b.session_id limit 1) as attendance,
-            (select c.source from checkins c where c.member_id = b.member_id and c.class_session_id = b.session_id limit 1) as class_checkin,
-            b.auto_checkin_note,
-            coalesce(m.first_name, l.child_name, l.first_name, '') as first_name,
-            coalesce(m.last_name, l.last_name, '') as last_name
-       from bookings b
-       join class_sessions cs on cs.id = b.session_id
-       left join members m on m.id = b.member_id
-       left join leads l on l.id = b.lead_id
-      where b.session_id = $1
-        and coalesce(b.status, 'booked') <> 'cancelled'
-        -- Marked "Did not come", then booked in again: only the newer reservation is shown.
-        and not (b.status = 'no_show' and exists (
-          select 1 from bookings o where o.session_id = b.session_id and o.member_id = b.member_id and o.id <> b.id and o.status in ('booked', 'waitlist')))
-      order by first_name, last_name`,
-    [sessionId],
-  );
+  const rows = await safeQuery(pool, `select ${ROSTER_COLUMNS} ${ROSTER_FROM} where ${ROSTER_WHERE} order by first_name, last_name`, [sessionId]);
+  const access = await classAccessFor(pool, sessionId, rows.filter(row => row.member_id).map(row => String(row.member_id)));
   return {
     status: 200,
     body: {
@@ -689,19 +711,7 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
       title: String(session[0].title || ''),
       // Class has started and this person may still say who came.
       canMark: session[0].can_mark === true && canMarkCame(actor, String(session[0].on_day)),
-      roster: rows.map(row => ({
-        id: String(row.id),
-        status: String(row.status || 'booked'),
-        kind: String(row.kind || 'member'),
-        memberId: row.member_id ? String(row.member_id) : '',
-        checkedInAt: stamp(row.checked_in_at),
-        attendance: row.attendance ? String(row.attendance) : '',
-        bySystem: row.class_checkin === 'system',
-        inThisClass: Boolean(row.class_checkin) || ['present', 'late'].includes(String(row.attendance)),
-        notInBecause: row.auto_checkin_note ? String(row.auto_checkin_note) : '',
-        firstName: String(row.first_name || ''),
-        lastName: String(row.last_name || ''),
-      })),
+      roster: rows.map(row => ({ ...rosterRow(row, access), ...firstClassFacts(row, actor, { locationId, startsAt: session[0].starts_at, status: session[0].status }) })),
       charges: false,
     },
   };
@@ -893,7 +903,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
 
   const membership = await safeQuery(
     pool,
-    `select ms.id, ms.next_bill_on, ms.status, p.amount_cents, p.name as plan_name
+    `select ms.id, ms.location_id, ms.next_bill_on, ms.status, p.amount_cents, p.name as plan_name
        from membership_members mm
        join memberships ms on ms.id = mm.membership_id
        left join plans p on p.id = ms.plan_id
@@ -904,8 +914,10 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
     [memberId],
   );
   // An instructor login cannot open billing, so the profile leaves the money out.
-  const money = canSeeStatements(actor);
-  const bill = money && membership[0] ? await upcomingBill(pool, actor, String(membership[0].id)) : null;
+  const money = canSeeStatements(actor, locationId);
+  // A membership can be at another school than the student, with its own answer.
+  const price = money && !!membership[0] && canSeeLocation(forMoney(actor), String(membership[0].location_id));
+  const bill = price ? await upcomingBill(pool, actor, String(membership[0].id)) : null;
   // Each membership this student is on now, so staff can move one of them to another price.
   const current = await safeQuery(
     pool,
@@ -923,8 +935,8 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
     [memberId],
   );
   const mayMove = membershipLifecycleEnabled(env) && canEnroll(platformRoleOf(actor));
-  // The same rows as Billing, Transactions.
-  const { transactions: payments } = !money ? { transactions: [] } : await listTransactions(pool, actor, env, { locations: [...LOCATION_IDS], memberId, limit: 24 });
+  // The same rows as Billing, Transactions, at the schools where this login sees payments.
+  const { transactions: payments } = !money ? { transactions: [] } : await listTransactions(pool, actor, env, { locations: LOCATION_IDS.filter(id => canSeeLocation(forMoney(actor), id)), memberId, limit: 24 });
   const checkins = await safeQuery(
     pool,
     `select distinct on (v.on_day, v.session_id) v.on_day as checkin_on, v.class_name, v.location_id, v.session_id
@@ -1028,20 +1040,20 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       canSeeFamilyHolds: canSeeFamilyHolds(platformRoleOf(actor)),
       upcoming: membership[0]
         ? {
-          amountCents: money ? num(membership[0].amount_cents) : null,
-          nextBillOn: money && membership[0].next_bill_on ? dayOf(membership[0].next_bill_on) : null,
+          amountCents: price ? num(membership[0].amount_cents) : null,
+          nextBillOn: price && membership[0].next_bill_on ? dayOf(membership[0].next_bill_on) : null,
           planName: membership[0].plan_name ? String(membership[0].plan_name) : '',
-          membershipStatus: String(membership[0].status || ''),
+          membershipStatus: statusShown(actor, String(membership[0].location_id), String(membership[0].status || '')),
           ...bill,
         }
         : { amountCents: 0, nextBillOn: null, planName: '', membershipStatus: '' },
       memberships: current.map(row => ({
-        id: String(row.id), locationId: String(row.location_id), status: String(row.status), planId: String(row.plan_id || ''),
+        id: String(row.id), locationId: String(row.location_id), status: statusShown(actor, String(row.location_id), String(row.status)), planId: String(row.plan_id || ''),
         planName: String(row.plan_name || ''), withNames: String(row.with_names || ''),
         changeOn: row.change_on ? dayOf(row.change_on) : null, changeTo: String(row.change_to || ''),
-        canChange: mayMove && canSeeLocation(actor, String(row.location_id)),
+        canChange: mayMove && canSeeLocation(actor, String(row.location_id)) && moneyReaches(actor, String(row.location_id)),
       })),
-      canSetPrice: maySetPrice(actor),
+      canSetPrice: maySetPrice(actor, locationId),
       payments,
       attendance,
       family: {
@@ -1070,6 +1082,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
         })),
       },
       profile: profileView(person, facts, ranked),
+      top: await profileTop(pool, actor, env as RecurringBillingEnv, { person, lastClassOn: String(facts.last_class_on || ''), money }),
       contacts: contacts.map(contactView),
       charges: false,
       sample: false,

@@ -52,7 +52,13 @@ export type OutboundRequest = {
   hardSuppressed?: boolean;
   fields: TemplateFields;
   /** When set, this copy is sent instead of the built-in template. The guard still applies. */
-  renderedOverride?: { subject: string; text: string; textBody: string; html?: string };
+  renderedOverride?: {
+    subject: string;
+    text: string;
+    textBody: string;
+    html?: string;
+    attachments?: { cid: string; filename: string; contentType: string; contentBase64: string }[];
+  };
   /** Marketing mail also requires a live opt-in. Transactional does not. */
   marketing?: boolean;
   marketingOptIn?: boolean;
@@ -63,6 +69,8 @@ export type OutboundRequest = {
   recordText?: boolean;
   /** Hand the key to the mail service too, so asking it again within a day sends no second email. */
   sendOnce?: boolean;
+  /** Written on the log instead of the start of the message, when that would hold a private link. */
+  previewNote?: string;
   now?: Date;
 };
 
@@ -333,6 +341,7 @@ export async function deliverOutbound(
           text: String(req.renderedOverride.text || req.renderedOverride.textBody || ''),
           textBody: String(req.renderedOverride.textBody || req.renderedOverride.text || ''),
           html: req.renderedOverride.html,
+          attachments: req.renderedOverride.attachments,
         }
       : renderOutbound(req.kind, fields);
   } catch (err) {
@@ -340,7 +349,7 @@ export async function deliverOutbound(
     await writeLog(deps.log, baseEntry(req, 'failed', reason));
     return result(req, 'failed', reason);
   }
-  const preview = previewForLog(req.kind, rendered, req.channel);
+  const preview = req.previewNote || previewForLog(req.kind, rendered, req.channel);
   // Where it went, for the message center. Never for a sign-in code or a redirected test.
   const record = req.kind === 'staff_2fa' || plan.originalMasked ? null : {
     to,
@@ -399,7 +408,7 @@ async function putOnWire(
   env: OutboundEnv | undefined,
   req: OutboundRequest,
   to: string,
-  rendered: { subject: string; text: string; textBody: string; html?: string },
+  rendered: { subject: string; text: string; textBody: string; html?: string; attachments?: { cid: string; filename: string; contentType: string; contentBase64: string }[] },
   deps: OutboundDeps,
 ): Promise<string> {
   // The channel flag is the gate. The shared automation flag stays whatever the
@@ -422,6 +431,14 @@ async function putOnWire(
         subject: rendered.subject,
         text: rendered.text,
         ...(rendered.html ? { html: rendered.html } : {}),
+        ...(rendered.attachments && rendered.attachments.length ? {
+          attachments: rendered.attachments.map(file => ({
+            filename: file.filename,
+            content: file.contentBase64,
+            contentType: file.contentType,
+            contentId: file.cid,
+          })),
+        } : {}),
         ...(req.sendOnce ? { idempotencyKey: req.idempotencyKey } : {}),
         kind: req.marketing ? 'marketing' : 'transactional',
         marketingOptIn: req.marketingOptIn === true,

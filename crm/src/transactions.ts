@@ -2,7 +2,7 @@
  * The payment history: what the CRM took, what went back, and what GymDesk recorded before.
  *
  * GET /v1/billing/transactions
- *   ?from=&to=&locationId=&method=cash|check|card|bank&type=payment|returned&q=&limit=&offset=
+ *   ?from=&to=&locationId=&brand=lvlup|goninja&method=cash|check|card|bank&type=payment|returned&q=&limit=&offset=
  *   &format=csv
  * q finds a name, an item, an amount, an invoice number, or a transaction number.
  *
@@ -22,13 +22,15 @@ import { receiptEmailsSending, type FollowUpEnv } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { plain } from './payments-export.ts';
 import { orderItemsSql, orderListedSql } from './gymdesk-orders.ts';
-import { importedInLedgerSql, importedPriceSql, importedTotalSql, TUITION_KINDS } from './payments-ledger.ts';
+import { importedInLedgerSql, importedPriceSql, importedTotalSql, movedMoneySql, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
+import { canTakeCash } from './owner-rules.ts';
 import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
 import { locationLabel } from './tax.ts';
 import { CREDITS_USED } from './tuition-credits.ts';
+import { walkInNameSql } from './walk-in.ts';
 
 export function isTransactionsPath(method: string, parts: string[]): boolean {
   return method === 'GET' && parts[0] === 'v1' && parts[1] === 'billing' && parts[2] === 'transactions' && parts.length === 3;
@@ -97,7 +99,11 @@ const methodSql = (label: string) => `case when ${label} ~* 'cash' then 'cash' w
 
 const ROWS = `
   select mp.payment_ref, mp.entry_type as type, 'crm' as source, 'paid' as status, mp.paid_on, max(mp.recorded_at) as at, mp.location_id,
-         max(mp.member_id::text) as member_id, '' as billed_to, coalesce(string_agg(mp.description, ', ' order by mp.line_no), '') as description,
+         max(mp.member_id::text) as member_id,
+         -- Somebody who is not a student is named in the payment's note. Money that went back has it on the payment it belongs to.
+         case when max(mp.member_id::text) is null then coalesce(${walkInNameSql(`case when mp.entry_type = 'payment' then max(mp.note)
+              else (select max(o.note) from manual_payments o where o.payment_ref::text = max(mp.refund_of::text) and o.entry_type = 'payment') end`)} || ' (walk-in)', '') else '' end as billed_to,
+         coalesce(string_agg(mp.description, ', ' order by mp.line_no), '') as description,
          string_agg(distinct mp.kind, ', ') as kind, max(mp.method) as method, max(mp.method_label) as method_label,
          sum(mp.amount_cents)::int as price_cents, case when bool_or(mp.needs_details) then null else sum(mp.tax_cents)::int end as tax_cents,
          sum(mp.fee_cents)::int as fee_cents, sum(mp.total_cents)::int as total_cents,
@@ -156,24 +162,41 @@ const params = (filter: TransactionFilter) => [
   filter.q ? filter.q.replace(/[\\%_]/g, '\\$&') : null, amountAsked(filter.q),
 ];
 
+export type TransactionDay = { on: string; count: number; paidCents: number; returnedCents: number; netCents: number };
 export type TransactionPage = {
+  /** Every day the filters match, newest first, with everything that day and not only what is on this page. */
+  days: TransactionDay[];
   transactions: Transaction[];
   count: number;
-  /** Everything the filters match. GymDesk rows count only when they were paid. */
+  /** Everything the filters match. GymDesk rows count only when they were paid, and referral rewards never do. */
   totals: { paidCents: number; returnedCents: number; netCents: number };
 };
+
+/** SQL: what came in and what went back, over FOUND rows. */
+const MONEY_IN_AND_BACK = `coalesce(sum(total_cents) filter (where money and type = 'payment' and status in ('paid', 'approved', 'refunded')), 0)::bigint as paid,
+            coalesce(sum(case when not money then 0
+                              when type not in ('payment', 'credit') then -total_cents
+                              when status = 'refunded' then coalesce(nullif(imported_refund, 0), total_cents)
+                              when status in ('paid', 'approved') then imported_refund else 0 end), 0)::bigint as returned
+       from (select *, (source <> 'gymdesk' or ${movedMoneySql('kind')}) as money from (${FOUND}) f) f`;
+
+/** The total this list shows for each school on these days, for a page that opens it. */
+export async function listedBySchool(db: Queryable, locations: string[], from: string, to: string): Promise<Map<string, number>> {
+  return new Map((await db.query(`select location_id, ${MONEY_IN_AND_BACK} group by location_id`, params({ locations, from, to, limit: 0 }))).rows
+    .map(row => [String(row.location_id), (Number(row.paid) || 0) - (Number(row.returned) || 0)]));
+}
 
 export async function listTransactions(db: Queryable, actor: Actor, env: RefundEnv, filter: TransactionFilter): Promise<TransactionPage> {
   const values = params(filter);
   const rows = (await db.query(
     `select * from (${FOUND}) f order by paid_on desc, at desc, source, payment_ref, txn limit $9 offset $10`, [...values, filter.limit, filter.offset || 0])).rows;
-  const sums = (await db.query(
-    `select count(*)::int as n,
-            coalesce(sum(total_cents) filter (where type = 'payment' and status in ('paid', 'approved', 'refunded')), 0)::bigint as paid,
-            coalesce(sum(case when type not in ('payment', 'credit') then -total_cents
-                              when status = 'refunded' then coalesce(nullif(imported_refund, 0), total_cents)
-                              when status in ('paid', 'approved') then imported_refund else 0 end), 0)::bigint as returned
-       from (${FOUND}) f`, values)).rows[0];
+  const byDay = (await db.query(
+    `select paid_on, count(*)::int as n,
+            ${MONEY_IN_AND_BACK} group by paid_on order by paid_on desc`, values)).rows;
+  // The total is the days added up, so the two cannot differ.
+  const days = byDay.map((row): TransactionDay => ({
+    on: asDay(row.paid_on) || '', count: Number(row.n) || 0, paidCents: Number(row.paid) || 0, returnedCents: Number(row.returned) || 0, netCents: (Number(row.paid) || 0) - (Number(row.returned) || 0),
+  }));
   const taken = await loadMoneyTaken(db, rows.filter(row => row.payment_ref && row.type === 'payment').map(row => String(row.payment_ref)));
   const daily = new Set((await db.query(
     `select distinct payment_ref::text as ref from manual_payments where payment_ref = any($1::uuid[]) and entry_type = 'payment' and source = 'recurring'`,
@@ -221,14 +244,15 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
         : daily.has(paymentRef) ? 'If you give all of it back, this month stays closed and the CRM does not ask for it again.'
           : 'If you give all of it back, this month can show as owed again.',
       refundableCents,
-      canRefund: mayRefund && refundableCents > 0 && !waitingCents && canSeeLocation(actor, String(row.location_id)) && (byHand || (cards && !!row.txn)),
+      canRefund: mayRefund && refundableCents > 0 && !waitingCents && canSeeLocation(actor, String(row.location_id)) && (byHand ? canTakeCash(actor) : cards && !!row.txn),
       canEmail: emails && !!paymentRef && row.type === 'payment',
       ...(paymentRef && row.type === 'payment' && camps.has(paymentRef) ? { camp: camps.get(paymentRef) } : {}),
     };
   });
-  const paidCents = Number(sums.paid) || 0;
-  const returnedCents = Number(sums.returned) || 0;
-  return { transactions, count: Number(sums.n) || 0, totals: { paidCents, returnedCents, netCents: paidCents - returnedCents } };
+  const sum = (field: 'count' | 'paidCents' | 'returnedCents') => days.reduce((n, row) => n + row[field], 0);
+  const paidCents = sum('paidCents');
+  const returnedCents = sum('returnedCents');
+  return { transactions, count: sum('count'), days, totals: { paidCents, returnedCents, netCents: paidCents - returnedCents } };
 }
 
 /** The children and dates of the camp payments on this page. */
@@ -275,6 +299,8 @@ export async function handleTransactions(input: { actor: Actor | null; search: U
   const asked = search.get('locationId') || '';
   if (asked && !isLocationId(asked)) throw new CrmError(400, 'bad_location', 'Unknown school.');
   if (asked && !canSeeLocation(actor, asked)) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
+  const brand = search.get('brand') || '';
+  if (brand && brand !== 'lvlup' && brand !== 'goninja') throw new CrmError(400, 'bad_filter', 'Unknown brand.');
   const day = (name: string) => {
     const value = search.get(name) || '';
     if (value && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)))) throw new CrmError(400, 'bad_date', 'Choose a date.');
@@ -290,7 +316,7 @@ export async function handleTransactions(input: { actor: Actor | null; search: U
     return Number.isInteger(value) && value >= 0 ? Math.min(value, max) : fallback;
   };
   const filter: TransactionFilter = {
-    locations: asked ? [asked] : LOCATION_IDS.filter(id => canSeeLocation(actor, id)),
+    locations: asked ? [asked] : LOCATION_IDS.filter(id => canSeeLocation(actor, id) && (!brand || (brand === 'goninja') === id.startsWith('goninja'))),
     from: day('from'),
     to: day('to'),
     memberId: search.get('memberId') ? assertUuid(search.get('memberId')!) : null,
@@ -308,7 +334,7 @@ export async function handleTransactions(input: { actor: Actor | null; search: U
     if (page.count > CSV_ROWS) throw new CrmError(400, 'too_many', `That is more than ${CSV_ROWS.toLocaleString('en-US')} payments. Choose fewer days.`);
     return {
       status: 200,
-      body: { format: 'csv', filename: `transactions-${asked || 'all-schools'}-${filter.from || 'start'}-to-${filter.to || chicagoToday()}.csv` },
+      body: { format: 'csv', filename: `transactions-${asked || brand || 'all-schools'}-${filter.from || 'start'}-to-${filter.to || chicagoToday()}.csv` },
       text: csv(page.transactions),
       contentType: 'text/csv; charset=utf-8',
     };
@@ -320,6 +346,7 @@ export async function handleTransactions(input: { actor: Actor | null; search: U
       transactions: page.transactions, count: page.count, limit: filter.limit, offset: filter.offset,
       // How much a school took is for people who may see revenue.
       totals: finance ? page.totals : null,
+      days: finance ? page.days : null,
       canExport: finance,
     },
   };

@@ -31,25 +31,32 @@
  * always preview (events-public persists nothing). Neither path charges — every
  * result carries `charged: false`.
  */
-import type { Actor } from './auth.ts';
+import { canSeeLocation, type Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { deskEventPayments } from './desk-due.ts';
 import type { Queryable } from './payment-link.ts';
+import {
+  addDays, classAccessFor, decide, familyWords, isLvlupSchool, loadClasses, loadStudents, mondayOf, studentWeek, type StudentWeek,
+} from './class-access.ts';
 import { CrmError } from './errors.ts';
+import { membersNeedingEasyWaiver } from './waiver-easy.ts';
+import { FIRST_CLASS_SCHOOLS } from './first-class-titles.ts';
 import { holdBlocksVisit, membershipFrozenOn, refuseEventOnHold } from './hold-gate.ts';
 import { classBookingRules, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
 import { lockEventForSignup } from './event-seats.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess } from './schedule-booking.ts';
-import { MARKED_ABSENT } from './booking-again.ts';
+import { DID_NOT_COME, MARKED_ABSENT } from './booking-again.ts';
 import {
   assertFamilyHomeSchoolClass,
   assertMemberCanRegisterEvent,
+  assertNotFirstClass,
   eventIsAllSchools,
   memberAtHomeSchool,
   memberCanSeeEvent,
 } from './home-school.ts';
+import { usualClasses } from './usual-classes.ts';
 import {
   bookClassSeat,
   bookingEnabled,
@@ -228,6 +235,10 @@ export type ClassMemberOutcome = {
   bookingId: string | null;
   message: string;
   charged: false;
+  /** Why not, when the membership is the reason: see Rule in class-access.ts. */
+  reason?: string;
+  /** Classes in the week of this class after this answer. Only where classes are limited by membership. */
+  week?: StudentWeek;
 };
 
 export type FamilyClassResult = {
@@ -250,11 +261,12 @@ type SessionRow = {
   status: string;
   starts_at?: string;
   ends_at?: string;
+  trial_open?: boolean;
 };
 
 async function loadSession(db: Sql, sessionId: string): Promise<SessionRow> {
   const found = await db.query(
-    `select id, location_id, capacity, waitlist_capacity, status, starts_at, ends_at from class_sessions where id = $1`,
+    `select id, location_id, capacity, waitlist_capacity, status, starts_at, ends_at, trial_open from class_sessions where id = $1`,
     [sessionId],
   );
   if (!found.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
@@ -274,17 +286,18 @@ async function previewClassSeats(
   session: SessionRow,
   members: FamilyMember[],
   env?: FamilyBookingEnv | null,
+  you: string | null = null,
 ): Promise<ClassMemberOutcome[]> {
   const school = String(session.location_id);
   const ids = members.map(m => m.id);
   const held = await db.query(
     `select member_id, status from bookings
-     where session_id = $1 and member_id = any($2::uuid[]) and status in ('booked', 'waitlist', 'no_show')`,
+     where session_id = $1 and member_id = any($2::uuid[]) and (status in ('booked', 'waitlist') or ${DID_NOT_COME('bookings')})`,
     [session.id, ids],
   );
   const heldRows = held.rows as Array<{ member_id: string; status: string }>;
-  const alreadyIds = new Set(heldRows.filter(r => r.status !== 'no_show').map(r => String(r.member_id)));
-  const absentIds = new Set(heldRows.filter(r => r.status === 'no_show').map(r => String(r.member_id)));
+  const alreadyIds = new Set(heldRows.filter(r => r.status === 'booked' || r.status === 'waitlist').map(r => String(r.member_id)));
+  const absentIds = new Set(heldRows.filter(r => r.status !== 'booked' && r.status !== 'waitlist').map(r => String(r.member_id)));
 
   const bookedRow = await db.query(
     `select count(*)::int as n from bookings where session_id = $1 and status = 'booked'`,
@@ -299,6 +312,7 @@ async function previewClassSeats(
   const capacity = sessionSeatCapacity(Number(session.capacity));
   const waitlistCapacity = Number(session.waitlist_capacity);
   const rules = await classBookingRules(db, env, school);
+  const access = await classAccessFor(db, String(session.id), ids);
 
   const outcomes: ClassMemberOutcome[] = [];
   for (const member of members) {
@@ -337,6 +351,12 @@ async function previewClassSeats(
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: registrationBlockMessage(gate.reasons).message, charged: false });
       continue;
     }
+    const student = access?.students.get(member.id);
+    const verdict = access && student ? decide(student, access.cls) : null;
+    if (access && student && verdict?.rule) {
+      outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: familyWords(student, access.cls, verdict, you === member.id), charged: false });
+      continue;
+    }
     const decision = seatDecision({ bookedCount, capacity, waitlistCount, waitlistCapacity });
     if (decision === 'booked') {
       bookedCount += 1;
@@ -370,7 +390,7 @@ function classOutcomeFromError(member: FamilyMember, err: unknown): ClassMemberO
     if (err.code === 'wrong_school') throw err;
     if (err.code === 'membership_frozen') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name} is on hold and cannot book.`, charged: false };
     if (err.code === 'session_closed') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is not open for booking.', charged: false };
-    if (err.code === 'past_due' || err.code === 'no_payment_method' || err.code === 'override_reason_required') {
+    if (err.code === 'class_access' || err.code === 'past_due' || err.code === 'no_payment_method' || err.code === 'override_reason_required') {
       return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: err.message, charged: false };
     }
     if (err.code === 'booking_too_far' || err.code === 'booking_cutoff' || err.code === 'booking_closed' || err.code === 'class_over' || err.code === 'marked_absent') {
@@ -400,6 +420,7 @@ export async function bookFamilyForClass(
   for (const member of members) {
     assertFamilyHomeSchoolClass(actor, member.locationId, session.location_id);
   }
+  assertNotFirstClass(actor, session);
   const bookingSettings = await loadSchoolBookingSettings(pool, String(session.location_id));
   if (session.starts_at) {
     assertBookingWindow(bookingSettings, sessionWindowFromRow(session as unknown as Record<string, unknown>), new Date(), actor);
@@ -407,8 +428,14 @@ export async function bookFamilyForClass(
 
   // Gate OFF — a read-only preview, no writes, no charge.
   if (!bookingEnabled(env ?? undefined)) {
-    const results = await previewClassSeats(pool, session, members, env);
+    const results = await previewClassSeats(pool, session, members, env, selfOf(actor));
+    await addWeeks(pool, sessionId, results);
     return summariseClass(session, results, { enabled: false, mode: 'preview', persisted: false });
+  }
+
+  const unsigned = await membersNeedingEasyWaiver(pool, members.map(member => member.id));
+  if (unsigned.length) {
+    throw new CrmError(409, 'waiver_required', 'Sign the waiver, then this booking continues. Nothing you picked was lost.');
   }
 
   // Gate ON — book each member live through the existing per-member path, in order,
@@ -437,7 +464,24 @@ export async function bookFamilyForClass(
       results.push(classOutcomeFromError(member, err));
     }
   }
+  await addWeeks(pool, sessionId, results);
   return summariseClass(session, results, { enabled: true, mode: 'live', persisted: results.some(r => r.bookingId) });
+}
+
+/** The student who is signed in as themselves, or null for a parent. */
+const selfOf = (actor: Actor): string | null => actor.role === 'member' ? actor.memberId || null : null;
+
+/** How many classes each student has left in that week. Changes nothing where classes are not limited. */
+async function addWeeks(db: Sql, sessionId: string, results: ClassMemberOutcome[]): Promise<void> {
+  const access = await classAccessFor(db, sessionId, results.map(row => row.memberId));
+  if (!access) return;
+  for (const row of results) {
+    const student = access.students.get(row.memberId);
+    if (!student) continue;
+    row.week = studentWeek(student, mondayOf(access.cls.day), chicagoToday());
+    const rule = row.result === 'unavailable' ? decide(student, access.cls).rule : '';
+    if (rule) row.reason = rule;
+  }
 }
 
 function summariseClass(
@@ -876,6 +920,8 @@ export async function listFamilyReservations(
     [ids, today],
   );
 
+  // Staff looking at this family without payments at one of its schools see the sign-ups, not what was paid.
+  const hideMoney = family.viewAs?.hideMoney === true;
   const desk = await deskEventPayments(pool as unknown as Queryable, eventRows.rows.filter(row => row.order_id == null).map(row => String(row.id)));
   const deskPaid = (id: string) => {
     const pay = desk.get(id);
@@ -929,7 +975,7 @@ export async function listFamilyReservations(
       confirmed: status === 'registered',
       source: row.source == null ? null : String(row.source),
       // Only what was paid here. An amount copied from the old system is not shown to a family.
-      paid: row.order_id != null && row.payment_status === 'paid'
+      paid: hideMoney ? null : row.order_id != null && row.payment_status === 'paid'
         ? {
           amountCents: Number(row.amount_paid_cents) || 0, methodLabel: String(row.method_label || ''), invoiceNumber: String(row.invoice_number || ''),
           // The whole payment, which can cover more than one student. What went back comes off all of it.
@@ -962,6 +1008,35 @@ export async function listFamilyReservations(
   };
 }
 
+/** Whether one student can book one class. `left` is null when there is no limit on it. Classes with the same `pool` share one limit. */
+export type FamilyClassAccess = { memberId: string; allowed: boolean; reason: string; message: string; left: number | null; pool: string | null };
+
+/** For each class at a school that limits classes: which students can book it, and why not. */
+async function familyClassLimits(
+  db: Sql, sessions: { id: string; locationId: string }[], members: FamilyMember[], now: Date, you: string | null,
+): Promise<{ weeks: StudentWeek[]; access: Map<string, FamilyClassAccess[]> } | null> {
+  const classes = await loadClasses(db, sessions.filter(row => isLvlupSchool(row.locationId)).map(row => row.id));
+  if (!classes.size) return null;
+  const schools = new Set([...classes.values()].map(cls => cls.locationId));
+  const mine = members.filter(member => schools.has(String(member.locationId)));
+  const days = [...classes.values()].map(cls => cls.day).sort();
+  const [from, to] = [days[0], days[days.length - 1]];
+  const students = await loadStudents(db, mine.map(member => member.id), from, to);
+  const access = new Map([...classes.values()].map(cls => [cls.id, mine.filter(member => member.locationId === cls.locationId && students.has(member.id)).map(member => {
+    const student = students.get(member.id)!;
+    const verdict = decide(student, cls);
+    return {
+      memberId: member.id, allowed: !verdict.rule, reason: verdict.rule, message: familyWords(student, cls, verdict, you === member.id, now),
+      left: verdict.limit === null ? null : Math.max(0, verdict.limit - verdict.used), pool: verdict.pool,
+    };
+  })]));
+  const weeks: StudentWeek[] = [];
+  for (let monday = mondayOf(from); monday <= to; monday = addDays(monday, 7)) {
+    for (const student of students.values()) weeks.push(studentWeek(student, monday, chicagoToday(now)));
+  }
+  return { weeks, access };
+}
+
 export async function listFamilySchedule(
   pool: SqlPool,
   actor: Actor | null,
@@ -986,12 +1061,23 @@ export async function listFamilySchedule(
       where s.location_id = any($1::text[])
         and (s.status = 'scheduled' or (s.cancelled_at is not null and s.cancel_reason is distinct from 'No longer on the schedule'))
         and (s.starts_at at time zone 'America/Chicago')::date between $2::date and $3::date
+        -- A free first class is for a new student, so a member does not see one.
+        and not (s.trial_open and s.location_id = any($4::text[]))
       order by s.starts_at, s.title`,
-    [schools, from, to],
+    [schools, from, to, FIRST_CLASS_SCHOOLS],
   );
+  const limits = await familyClassLimits(pool, rows.rows.filter(row => row.status !== 'cancelled').map(row => ({ id: String(row.id), locationId: String(row.location_id) })), members, now, selfOf(family));
+  // Only a suggestion, so a problem with it never keeps the classes from loading.
+  const usual = await usualClasses(pool, family, members.filter(member => memberIsLinked(member.status)), rows.rows,
+    (memberId, sessionId) => limits?.access.get(sessionId)?.find(row => row.memberId === memberId)?.allowed !== false, now)
+    .catch(error => { console.error(JSON.stringify({ event: 'usual_classes_failed', message: String(error?.message || error).slice(0, 200) })); return null; });
   return {
     from,
     to,
+    // The classes each student usually comes to and has not booked yet. Nothing is booked until the family asks.
+    ...(usual ? { usual } : {}),
+    // How many classes each student has left, one row for each student and week. Only at schools that limit classes.
+    ...(limits ? { classWeeks: limits.weeks } : {}),
     // Classes the school canceled, apart from the ones a family can book.
     canceled: rows.rows.filter(row => row.status === 'cancelled').map(row => ({
       id: String(row.id), locationId: String(row.location_id), title: String(row.title || ''),
@@ -1013,6 +1099,7 @@ export async function listFamilySchedule(
         program: row.program == null ? null : String(row.program),
         instructor: row.instructor == null ? '' : String(row.instructor),
         eligibleMemberIds: members.filter(m => m.locationId === locationId).map(m => m.id),
+        ...(limits?.access.has(String(row.id)) ? { access: limits.access.get(String(row.id)) } : {}),
       };
     }),
     charges: false as const,
@@ -1071,7 +1158,7 @@ function publicRosterStatus(raw: unknown, checkedIn: boolean): FamilyRosterStatu
 
 /**
  * Privacy-safe class roster for a signed-in family at the session's home school.
- * Staff sessions may read any school and see full names. Other families get 403.
+ * Staff see full names at their own schools, and 404 at another. Other families get 403.
  */
 export async function getFamilySessionRoster(
   pool: SqlPool,
@@ -1089,6 +1176,7 @@ export async function getFamilySessionRoster(
   const row = session.rows[0];
   const locationId = String(row.location_id || '');
   const staff = isStaffRosterActor(caller);
+  if (staff && !canSeeLocation(caller, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
 
   let ownIds = new Set<string>();
   if (!staff) {
@@ -1216,7 +1304,8 @@ function familyEventVisibleToHousehold(
  * their household can already open on GET /v1/family/events, with First L. names
  * and no ids. A school that hides who booked hides its events' names and its own
  * students' names. An event with no school follows the viewing family's school.
- * Staff and admin may read any event and see full names.
+ * Staff see full names for an event at their own schools or one open to every school,
+ * and 404 for another school's event.
  */
 export async function getFamilyEventRoster(
   pool: SqlPool,
@@ -1237,6 +1326,9 @@ export async function getFamilyEventRoster(
   const row = found.rows[0] as Record<string, unknown>;
   const staff = isStaffRosterActor(caller);
   const today = chicagoToday(now);
+  if (staff && row.location_id && !eventIsAllSchools(row) && !canSeeLocation(caller, String(row.location_id))) {
+    throw new CrmError(404, 'not_found', 'Not found.');
+  }
 
   let household: FamilyMember[] = [];
   let ownIds = new Set<string>();

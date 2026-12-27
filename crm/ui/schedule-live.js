@@ -9,10 +9,11 @@
   var PROGRAMS = [['taekwondo', 'Taekwondo'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['leadership', 'Leadership'], ['goninja', 'Go Ninja']];
   var DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   var REASONS = ['Holiday break', 'Tournament weekend', 'Weather', 'Instructor unavailable', 'Facility closed', 'Special event'];
+  var FIRST_TYPES = [['', 'Pick one'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['beginners', 'Beginners'], ['teens', 'Teens and adults'], ['adults', 'Adults'], ['fitboxing', 'Fitboxing']];
   var WEEKS_AHEAD = 56;
 
   // templates and staff are null until the server answers.
-  var live = { templates: null, staff: null, closures: [], failed: false };
+  var live = { templates: null, staff: null, closures: [], extend: null, failed: false };
   // What is on screen: view is '', 'class', 'cancel', or 'copy'.
   var at = fresh();
   var host = null;
@@ -24,6 +25,7 @@
   }
   function people(n) { return n + (n === 1 ? ' student' : ' students'); }
   function classes(n) { return n + (n === 1 ? ' class' : ' classes'); }
+  function families(n) { return n + (n === 1 ? ' family is' : ' families are'); }
   function schoolName(id) { return (root.CrmUi && root.CrmUi.school(id) || {}).name || id; }
   function schools(ctx) { return ctx.schools.filter(function (id) { return !ctx.inView || ctx.inView(id); }); }
   function isNinja(id) { return String(id).indexOf('goninja') === 0; }
@@ -55,11 +57,13 @@
 
   function load(ctx) {
     host = ctx;
-    return Promise.all([ctx.api('/v1/schedule/templates'), ctx.api('/v1/schedule/staff'), ctx.api('/v1/schedule/closures')]).then(function (res) {
+    return Promise.all([ctx.api('/v1/schedule/templates'), ctx.api('/v1/schedule/staff'), ctx.api('/v1/schedule/closures'), ctx.api('/v1/schedule/extend')]).then(function (res) {
       live.failed = !(res[0].ok && res[0].body && res[0].body.templates);
       if (!live.failed) live.templates = res[0].body.templates;
       if (res[1].ok && res[1].body && res[1].body.staff) live.staff = res[1].body.staff;
       if (res[2].ok && res[2].body && res[2].body.closures) live.closures = res[2].body.closures;
+      // An older server has no such page. The switch is then not drawn.
+      live.extend = res[3].ok && res[3].body && res[3].body.schools ? res[3].body : null;
       ctx.render();
     });
   }
@@ -72,17 +76,43 @@
     host = ctx;
     var esc = ctx.esc;
     var tool = function (view, act, label) { return '<button type="button" class="chip' + (at.view === view ? ' on' : '') + '" data-act="' + act + '">' + label + '</button>'; };
-    var tools = '<div class="chips" aria-label="Class tools">' + tool('class', 'sched-new', 'Add a class') + tool('cancel', 'sched-exceptions', 'Cancel classes') + tool('copy', 'sched-copy', 'Copy from school') + '</div>' + backOnHtml(ctx);
+    var tools = '<div class="chips" aria-label="Class tools">' + tool(at.draft && (at.draft.templateId || at.draft.sessionId) ? 'edit' : 'class', 'sched-new', 'Add a class') + (ctx.mayCancel === false ? '' : tool('cancel', 'sched-exceptions', 'Cancel classes')) + tool('copy', 'sched-copy', 'Copy from school') + '</div>' + backOnHtml(ctx);
     if (at.view === 'class') return tools + formHtml(ctx);
     if (at.view === 'cancel') return tools + cancelHtml(ctx);
-    if (at.view === 'copy') return tools + copyHtml(ctx);
+    if (at.view === 'copy') return tools + copyHtml(ctx) + (root.CrmTools ? root.CrmTools.copyHtml() : '');
     if (live.templates == null) return tools + '<p class="quiet">' + (live.failed ? 'The class list could not be loaded. Refresh to try again.' : 'Loading classes…') + '</p>';
     var blocks = schools(ctx).map(function (id) {
       var rows = live.templates.filter(function (row) { return row.location_id === id && row.active !== false && (!row.ends_on || row.ends_on >= ctx.asOf); });
       if (!rows.length) return '';
-      return '<details' + (schools(ctx).length === 1 ? ' open' : '') + '><summary><strong>' + esc(schoolName(id)) + '</strong> <span class="meta">' + classes(rows.length) + '</span></summary><div class="cc-list">' + rows.map(function (row) { return templateRow(ctx, row); }).join('') + '</div></details>';
+      return '<details' + (schools(ctx).length === 1 ? ' open' : '') + '><summary><strong>' + esc(schoolName(id)) + '</strong> <span class="meta">' + classes(rows.length) + '</span></summary>' + extendHtml(ctx, id, rows) + '<div class="cc-list">' + rows.map(function (row) { return templateRow(ctx, row); }).join('') + '</div></details>';
     }).join('');
     return tools + '<section class="card sched-manager" id="sched-manager"><h2>Weekly classes</h2>' + (blocks || '<p class="quiet">No weekly classes at this school yet.</p>') + '</section>';
+  }
+
+  /** "Aug 31, 2027". A last day can be a year away, so the year is always said. */
+  function dayAndYear(ctx, iso) { return ctx.rules.prettyDate(iso).replace(/^\w+, /, '') + ', ' + iso.slice(0, 4); }
+
+  function extendOn(id) {
+    return !!live.extend && live.extend.available && live.extend.schools.some(function (row) { return row.locationId === id && row.on; });
+  }
+  /** The switch that keeps this school's weekly classes going, and what it does not cover. */
+  function extendHtml(ctx, id, rows) {
+    if (!live.extend || !live.extend.available) return '';
+    var esc = ctx.esc;
+    var on = extendOn(id);
+    var ends = rows.filter(function (row) { return row.ends_on; }).map(function (row) { return row.ends_on; }).sort();
+    return '<div class="sl-extend"><span><strong id="sl-extend-' + esc(id) + '">Keep classes on the calendar 8 weeks ahead</strong><span class="meta">' +
+      (on ? 'On. Every morning the next days are added, and days you canceled stay canceled.' : 'Off. Weekly classes stop when the last added week is over.') + '</span>' +
+      (ends.length ? '<span class="meta">' + (ends.length === rows.length ? 'Every class here has a last day' : classes(ends.length) + (ends.length === 1 ? ' has' : ' have') + ' a last day') +
+        (ends[0] === ends[ends.length - 1] ? ', ' + esc(dayAndYear(ctx, ends[0])) : ', the first on ' + esc(dayAndYear(ctx, ends[0]))) + '. ' + (ends.length === 1 ? 'It is' : 'They are') + ' never added past it.</span>' : '') + '</span>' +
+      (live.extend.mayChange ? '<button type="button" class="pill-toggle' + (on ? ' on' : '') + '" role="switch" aria-checked="' + on + '" aria-labelledby="sl-extend-' + esc(id) + '" data-act="sched-extend" data-school="' + esc(id) + '"' + (at.busy ? ' disabled' : '') + '><span class="pill-knob"></span></button>' : '<span class="meta">Only an owner turns this on or off.</span>') + '</div>';
+  }
+  /** Why a class is not kept going, while the switch is on. */
+  function leftAloneText(row, short) {
+    var one = !extendOn(row.location_id) || row.ends_on ? null : live.extend.leftAlone.filter(function (left) { return left.id === row.id; })[0];
+    if (!one) return '';
+    if (one.why === 'stopped') return 'Not added by itself: it has had no class for two weeks.';
+    return (one.days.length ? one.days.map(function (d) { return DAYS[d]; }).join(' and ') + ' not added by itself' : 'Not added by itself') + ': the last ones on the calendar were canceled. To keep it going, put one back' + (short ? ', or add 8 more weeks.' : '.');
   }
 
   function templateRow(ctx, row) {
@@ -90,10 +120,24 @@
     var through = row.scheduled_through || '';
     var teacher = teachers(row).join(', ') || 'No instructor';
     var short = !row.ends_on && (!through || through < addDays(ctx.asOf, 28));
-    return '<div class="cc-row cc-done"><span><strong>' + esc(row.title) + '</strong><span class="meta">' + esc(daysOf(row).map(function (d) { return DAYS[d]; }).join(' ') + ' · ' + ctx.rules.prettyTime(row.start_local) + ' · ' + teacher) + '</span>' +
-      '<span class="meta">' + (through ? 'On the calendar through ' + esc(ctx.rules.prettyDate(through)) : 'Not on the calendar yet') + '</span></span><span>' +
+    return '<div class="cc-row cc-done"><span><strong>' + esc(row.title) + '</strong>' + (isFirst(row) ? ' <span class="badge">First class</span>' : '') + '<span class="meta">' + esc(daysOf(row).map(function (d) { return DAYS[d]; }).join(' ') + ' · ' + ctx.rules.prettyTime(row.start_local) + ' · ' + teacher) + '</span>' +
+      '<span class="meta">' + (through ? 'On the calendar through ' + esc(dayAndYear(ctx, through)) : 'Not on the calendar yet') + (row.ends_on ? ' · Last day ' + esc(dayAndYear(ctx, row.ends_on)) : '') + '</span>' +
+      (leftAloneText(row, short) ? '<span class="meta sl-left">' + esc(leftAloneText(row, short)) + '</span>' : '') + '</span><span class="sl-acts">' +
       (short ? button('sched-more', 'Add 8 more weeks', ' data-id="' + esc(row.id) + '"', 'textbtn') : '') +
       button('sched-edit-series', 'Edit', ' data-id="' + esc(row.id) + '"', 'textbtn') + '</span></div>';
+  }
+
+  function isFirst(row) { return !!row && row.trial_open === true && !isNinja(row.location_id); }
+  /** The mark that puts a weekly class on the free class page. Its ages are the two boxes above it. */
+  function firstHtml(esc, d) {
+    if (d.scope === 'one' || isNinja(d.schools[0])) return '';
+    return '<div class="cc-first"><label class="checkline"><input type="checkbox" data-sl="firstOn"' + (d.firstOn ? ' checked' : '') + '>This is a free first class</label>' +
+      (d.firstOn ? '<div class="cc-reason">' + field('Class type', select(esc, 'firstProgram', FIRST_TYPES, d.firstProgram)) + '</div>' +
+        '<p class="meta">Families see this class online when free class booking is on for this school, with the spots and ages above. The youngest age is needed. A blank oldest age means no top age.</p>' +
+        '<p class="meta"><strong>Members will not see or book this class.</strong> Make a separate first class next to the regular one.</p>' : '') + '</div>';
+  }
+  function saveFirst(ctx, id, d) {
+    return post(ctx, '/v1/first-classes/series/' + encodeURIComponent(id), { on: d.firstOn, program: d.firstProgram, ageMin: d.ageMin, ageMax: d.ageMax, membersBooked: d.membersBooked === true }, 'PATCH');
   }
 
   function formHtml(ctx) {
@@ -127,8 +171,10 @@
         field('Youngest age', input(esc, 'ageMin', d.ageMin, 'inputmode="numeric"')) +
         field('Oldest age', input(esc, 'ageMax', d.ageMax, 'inputmode="numeric"')) +
         field('Families can cancel up to this many minutes before', input(esc, 'cancelCutoffMin', d.cancelCutoffMin, 'inputmode="numeric"'))) + '</div>' +
-      (!oneDay && d.others.length ? '<p class="meta">Also teaching: ' + esc(d.others.join(', ')) + '</p>' : '') +
-      button('sched-save', at.busy ? 'Saving…' : 'Save class', '', 'big primary') + button('sched-close', 'Close') + '</section>';
+      firstHtml(esc, d) + (!oneDay && d.others.length ? '<p class="meta">Also teaching: ' + esc(d.others.join(', ')) + '</p>' : '') +
+      (at.ask === 'first' ? '<div class="card" id="sched-ask" role="alert"><p>' + people(d.inIt) + (d.inIt === 1 ? ' is' : ' are') + ' booked in this class. They keep their spots, but members will not see or book it any more. Make it a free first class?</p>' +
+        button('sched-save', at.busy ? 'Saving…' : 'Yes, make it a first class', ' data-sure="1"', 'big primary') + button('sched-ask-no', 'No') + '</div>'
+        : button('sched-save', at.busy ? 'Saving…' : 'Save class', '', 'big primary') + button('sched-close', 'Close')) + '</section>';
   }
 
   /** `compose` is there only for a login that may send messages. */
@@ -201,13 +247,13 @@
     var id = ' data-id="' + esc(cls.id) + '"';
     if (cls.status === 'cancelled') {
       return '<div class="card sched-session"><p><strong>Canceled.</strong> ' + esc(cls.cancelReason || '') + '</p>' +
-        (cls.date >= ctx.asOf ? button('sched-restore', 'Put this class back', id) + (ctx.compose ? button('sched-tell', 'Tell the families who were booked', id) : '') : '') + '</div>';
+        (cls.date >= ctx.asOf ? (ctx.mayCancel === false ? '' : button('sched-restore', 'Put this class back', id)) + (ctx.compose ? button('sched-tell', 'Tell the families who were booked', id) : '') : '') + '</div>';
     }
     if (cls.date < ctx.asOf) return '<div class="card sched-session"><p class="meta">Instructor: ' + esc(cls.instructor || 'None') + '</p></div>';
     var ask = at.ask === 'cancel:' + cls.id
       ? '<div id="sched-ask"><p>Cancel this class? ' + people(Number(cls.booked) || 0) + ' will be taken off the list.</p>' + reasonHtml(esc) +
         button('sched-cancel-ask', at.busy ? 'Saving…' : 'Yes, cancel this class', id + ' data-sure="1"', 'big primary') + button('sched-ask-no', 'No') + '</div>'
-      : button('sched-cancel-ask', 'Cancel this class', id);
+      : ctx.mayCancel === false ? '' : button('sched-cancel-ask', 'Cancel this class', id);
     return '<div class="card sched-session"><p class="meta">Instructor: ' + esc(cls.instructor || 'None') + (cls.substitute ? ' (substitute)' : '') + '</p>' +
       field('Substitute', '<select id="sched-sub">' + teacherRows([cls.locationId], cls.substitute, 'No substitute').map(function (row) {
         return '<option value="' + esc(row[0]) + '"' + (row[0] === (cls.substitute || '') ? ' selected' : '') + '>' + esc(row[1]) + '</option>';
@@ -221,7 +267,7 @@
     var ninja = isNinja(ctx.schoolId);
     return {
       scope: 'future', schools: [ctx.schoolId], title: '', program: ninja ? 'goninja' : 'taekwondo', weekdays: [], startLocal: '16:00', durationMin: 45, instructor: '', others: [],
-      capacity: 20, waitlistCapacity: 5, from: ctx.asOf, endsOn: '', ageMin: '', ageMax: '', cancelCutoffMin: 120,
+      capacity: 20, waitlistCapacity: 5, from: ctx.asOf, endsOn: '', ageMin: '', ageMax: '', cancelCutoffMin: 120, firstOn: false, firstProgram: '',
     };
   }
 
@@ -234,6 +280,7 @@
       program: row ? row.program : '', weekdays: row ? daysOf(row) : [], instructor: row ? teachers(row)[0] || '' : '', others: row ? teachers(row).slice(1) : [],
       waitlistCapacity: row ? row.waitlist_capacity : 0, from: cls ? cls.date : ctx.asOf, endsOn: row ? row.ends_on || '' : '',
       ageMin: row ? row.age_min : '', ageMax: row ? row.age_max : '', cancelCutoffMin: row ? row.cancel_cutoff_min : 120,
+      firstOn: isFirst(row), firstProgram: (row && row.trial_program) || '',
     };
   }
 
@@ -291,7 +338,18 @@
     return ' ' + classes(days.length) + ' you changed on ' + (days.length === 1 ? 'its' : 'their') + ' own ' + (days.length === 1 ? 'was' : 'were') + ' left as ' + (days.length === 1 ? 'it was' : 'they were') + ' (' + shown + (days.length > 4 ? '; and ' + (days.length - 4) + ' more' : '') + ').';
   }
 
+  /** Asks once more, before anything is saved, when members are booked in a regular class that is about to get the mark. */
   function saveDraft(ctx) {
+    var d = at.draft;
+    if (d.scope === 'one' || !d.templateId || !d.firstOn || d.membersBooked || isFirst(template(d.templateId)) || isNinja(d.schools[0])) return saveNow(ctx);
+    return ctx.api('/v1/first-classes/series/' + encodeURIComponent(d.templateId)).then(function (res) {
+      d.inIt = (res.ok && res.body && Number(res.body.membersBooked)) || 0;
+      if (!d.inIt) return saveNow(ctx);
+      at.ask = 'first';
+    });
+  }
+
+  function saveNow(ctx) {
     var d = at.draft;
     if (d.scope === 'one') {
       return post(ctx, '/v1/schedule/sessions/' + encodeURIComponent(d.sessionId), {
@@ -306,23 +364,34 @@
       return post(ctx, '/v1/schedule/templates/' + encodeURIComponent(d.templateId), Object.assign(templateBody(d, d.schools[0]), { applyTo: 'future', from: d.from }), 'PATCH').then(function (res) {
         if (!(res.ok && res.body && res.body.persisted)) { ctx.toast('bad', said(res, 'The class was not saved.')); return; }
         var made = res.body.sessions || {};
-        at = fresh();
-        ctx.toast('ok', 'Saved. ' + classes((made.changed || 0) + (made.added || 0)) + ' on the calendar updated.' +
-          (made.canceled ? ' ' + classes(made.canceled) + ' taken off' + (made.people ? ', and ' + people(made.people) + ' with them.' + (made.oldTime ? '' : ' Let those families know.') : '.') : '') +
-          (made.keptLarger ? ' ' + classes(made.keptLarger) + ' kept more spots because students are already booked.' : '') +
-          leftText(ctx, made.leftAlone || []) + oldTimeText(made.oldTime));
+        var was = isFirst(template(d.templateId));
+        return (d.firstOn || was ? saveFirst(ctx, d.templateId, d) : Promise.resolve(null)).then(function (first) {
+          if (first && !(first.ok && first.body && first.body.ok)) { ctx.toast('bad', 'The class was saved, but not the free first class part. ' + said(first, 'Try again.')); return; }
+          at = fresh();
+          ctx.toast('ok', 'Saved. ' + (first && was && !d.firstOn && first.body.booked ? families(first.body.booked) + ' booked. They keep their spots. ' : '') + classes((made.changed || 0) + (made.added || 0)) + ' on the calendar updated.' +
+            (made.canceled ? ' ' + classes(made.canceled) + ' taken off' + (made.people ? ', and ' + people(made.people) + ' with them.' + (made.oldTime ? '' : ' Let those families know.') : '.') : '') +
+            (made.keptLarger ? ' ' + classes(made.keptLarger) + ' kept more spots because students are already booked.' : '') +
+            leftText(ctx, made.leftAlone || []) + oldTimeText(made.oldTime));
+        });
       });
     }
     var done = [];
     var failed = [];
+    var unmarked = [];
     return d.schools.reduce(function (before, schoolId) {
       return before.then(function () {
         return post(ctx, '/v1/schedule/templates', Object.assign(templateBody(d, schoolId), { startsOn: d.from, from: d.from, through: d.endsOn || addDays(d.from, WEEKS_AHEAD) }));
       }).then(function (res) {
-        if (res.ok && res.body && res.body.persisted) done.push(schoolId);
+        if (res.ok && res.body && res.body.persisted) {
+          done.push(schoolId);
+          return d.firstOn && !isNinja(schoolId) ? saveFirst(ctx, res.body.id, d).then(function (first) {
+            if (!(first.ok && first.body && first.body.ok)) unmarked.push(schoolName(schoolId));
+          }) : null;
+        }
         else failed.push(schoolName(schoolId) + ': ' + said(res, 'not saved.'));
       });
     }, Promise.resolve()).then(function () {
+      if (unmarked.length && !failed.length) { at = fresh(); ctx.toast('bad', 'Added at ' + done.map(schoolName).join(', ') + ', but not marked as a free first class at ' + unmarked.join(', ') + '. Edit the class and mark it again.'); return; }
       if (failed.length) {
         d.schools = d.schools.filter(function (id) { return done.indexOf(id) < 0; });
         ctx.toast('bad', (done.length ? 'Added at ' + done.map(schoolName).join(', ') + '. ' : '') + failed.join(' '));
@@ -364,7 +433,7 @@
   function restoredText(body) {
     if (body.told && body.told.length) backOn = body.told;
     return (body.told && body.told.length ? ' ' + STILL_OFF : '') + (body.rebooked ? ' ' + people(body.rebooked) + ' booked again.' : '') +
-      (body.notRebooked && body.notRebooked.length ? ' No class credits left, so not booked: ' + body.notRebooked.join(', ') + '.' : '');
+      (body.notRebooked && body.notRebooked.length ? (body.limited ? ' No class left on the membership, so not booked: ' : ' No class credits left, so not booked: ') + body.notRebooked.join(', ') + '.' : '');
   }
 
   function handle(act, el, ctx) {
@@ -375,6 +444,7 @@
     if (act === 'sched-back-done') { backOn = []; ctx.render(); return true; }
     if (act === 'sched-back-message') { ctx.compose({ channel: 'sms', replace: true, recipients: backOn }); return true; }
     if (act === 'sched-new') { at = fresh(); at.view = 'class'; at.draft = newDraft(ctx); ctx.render(); return true; }
+    if (act === 'sched-exceptions' && ctx.mayCancel === false) { ctx.toast('bad', 'Only a manager or an owner can cancel a class.'); return true; }
     if (act === 'sched-exceptions') { at = fresh(); at.view = 'cancel'; ctx.render(); return true; }
     if (act === 'sched-copy') { at = fresh(); at.view = 'copy'; ctx.render(); return true; }
     if (act === 'sched-close') { at = fresh(); ctx.render(); return true; }
@@ -394,12 +464,28 @@
       at.view = 'class';
       at.draft = draftFrom(template(cls ? cls.templateId : id), cls, ctx);
       ctx.ui.classOpen = '';
+      // The form is on the Schedule page. From Today, or anywhere else, that page has to open first.
+      if (ctx.openSchedule) ctx.openSchedule();
       ctx.render();
+      var draft = at.draft;
+      // Coming from Today, the weekly classes may not be here yet. Without them the form could only change this one day.
+      if (cls && cls.templateId && !draft.templateId) load(ctx).then(function () {
+        if (at.draft !== draft || !template(cls.templateId)) return;
+        var typed = { title: draft.title, startLocal: draft.startLocal, durationMin: draft.durationMin, capacity: draft.capacity, substitute: draft.substitute };
+        at.draft = Object.assign(draftFrom(template(cls.templateId), cls, ctx), typed);
+        ctx.render();
+      });
       return true;
     }
     if (act === 'sched-save') {
       if (at.draft.scope !== 'one' && !at.draft.weekdays.length) { ctx.toast('bad', 'Pick at least one day of the week.'); return true; }
+      if (at.draft.scope !== 'one' && at.draft.firstOn && !isNinja(at.draft.schools[0])) {
+        if (!at.draft.firstProgram) { ctx.toast('bad', 'Pick the class type for the free first class.'); return true; }
+        if (!String(at.draft.ageMin == null ? '' : at.draft.ageMin).trim()) { ctx.toast('bad', 'Enter the youngest age for the free first class.'); return true; }
+      }
       if (!at.draft.schools.length) { ctx.toast('bad', 'Pick a school.'); return true; }
+      at.draft.membersBooked = Boolean(el.getAttribute('data-sure'));
+      at.ask = '';
       return run(ctx, function () { return saveDraft(ctx); });
     }
     if (act === 'sched-sub') {
@@ -454,6 +540,16 @@
         });
       });
     }
+    if (act === 'sched-extend') {
+      var turnOn = !extendOn(schoolId);
+      return run(ctx, function () {
+        return post(ctx, '/v1/schedule/extend', { locationId: schoolId, on: turnOn }).then(function (res) {
+          if (!(res.ok && res.body && res.body.persisted)) { ctx.toast('bad', said(res, 'This was not changed.')); return; }
+          ctx.toast(res.body.failed ? 'bad' : 'ok', !turnOn ? 'Off. Classes already on the calendar stay there.'
+            : 'On. ' + (res.body.added ? classes(res.body.added) + ' added to the calendar.' : 'Nothing had to be added today.') + (res.body.failed ? ' ' + classes(res.body.failed) + ' could not be added. They are tried again tomorrow morning.' : ''));
+        });
+      });
+    }
     if (act === 'sched-more') {
       var row = template(id);
       var from = row.scheduled_through && row.scheduled_through >= ctx.asOf ? addDays(row.scheduled_through, 1) : ctx.asOf;
@@ -497,6 +593,7 @@
     else if (key === 'copyFrom') { at.copy = { from: el.value, to: '', through: at.copy.through }; }
     else if (key === 'copyTo') at.copy.to = el.value;
     else if (key === 'copyThrough') at.copy.through = el.value;
+    else if (key === 'firstOn') { at.draft.firstOn = el.checked; at.ask = ''; }
     else { at.draft[key] = el.value; redraw = false; }
     if (redraw) { host.ui.holdScroll = true; host.render(); }
   }

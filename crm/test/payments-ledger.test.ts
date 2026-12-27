@@ -409,7 +409,8 @@ test('a daily tuition charge with a dropped connection is listed for staff, and 
 
 const refused = (code: string) => (err: any) => err.code === code;
 const attempt = async (body: unknown, path = '/v1/pos/charge') => {
-  const res = await call(desk, 'POST', path, body);
+  // Cash and checks are for an owner. The desk charges cards.
+  const res = await call(path === '/v1/pos/manual-payment' ? owner : desk, 'POST', path, body);
   if (res.body?.error) throw Object.assign(new Error(res.body.error.message), res.body.error);
   return res;
 };
@@ -445,7 +446,8 @@ test('turning monthly tuition off leaves the register open, and only an owner cl
   try {
     const off = await school(owner, { on: false });
     assert.deepEqual([off.on, off.paused], [false, false]);
-    assert.equal((await attempt(sale())).body.charged, true, 'the register does not look at the tuition switch');
+    const first = await attempt(sale());
+    assert.equal(first.body.charged, true, 'the register does not look at the tuition switch');
     const paused = await school(owner, { paused: true });
     assert.deepEqual([paused.on, paused.paused], [false, true]);
     await assert.rejects(attempt(sale()), refused('school_paused'));
@@ -454,7 +456,7 @@ test('turning monthly tuition off leaves the register open, and only an owner cl
     await assert.rejects(attempt(sale()), refused('school_paused'));
     const again = await school(owner, { paused: false });
     assert.deepEqual([again.on, again.paused], [false, false], 'starting payments again does not turn tuition on');
-    assert.equal((await attempt(sale())).body.charged, true);
+    assert.equal((await attempt(sale({ checkedInvoice: first.body.invoiceNumber }))).body.charged, true);
     const audited = (await pool.query(`select detail->>'paused' as paused from audit_log where action = 'billing_school_changed' and detail ? 'paused' order by at`)).rows;
     assert.deepEqual(audited.map(row => row.paused), ['true', 'false']);
   } finally {
@@ -527,7 +529,7 @@ test('an out-of-date register page that sends sales tax as an item is refused', 
 
 test('recording cash warns about a card charge for the same amount the same day', async () => {
   await attempt(sale());
-  const res = await call(desk, 'POST', '/v1/pos/manual-payment', {
+  const res = await call(owner, 'POST', '/v1/pos/manual-payment', {
     method: 'cash', memberId: MEMBER, locationId: 'waunakee', lineItems: [{ category: 'retail', description: 'Bow', amountCents: 2110 }],
   });
   assert.deepEqual([res.status, res.body.error.code], [409, 'possible_duplicate']);
@@ -556,14 +558,14 @@ test('Billing, desk home, Vital Stats, and the HQ summary each show $20.00, once
   assert.equal(billing.body.months.at(-1).collectedCents, 2000);
 
   const home = await call(owner, 'GET', `/v1/desk/today?asOf=${TODAY}`);
-  const text = JSON.stringify(home.body);
-  assert.match(text, /"revenueCents":2000/);
-  assert.doesNotMatch(text, /2110|4110/);
+  const collected = { taxCents: 110, feeCents: 0, totalCents: 2110, refundedCents: 0 };
+  assert.deepEqual([home.body.revenueCents, home.body.collected], [2000, collected]);
+  assert.deepEqual([home.body.months.at(-1).revenueCents, home.body.months.at(-1).collected], [2000, collected]);
 
   const vitals = await call(owner, 'GET', '/v1/desk/vitals', undefined, { env: { CRM_VITALS_ENABLED: '1' } });
-  assert.equal(vitals.body.revenueCents, 2000);
+  assert.deepEqual([vitals.body.revenueCents, vitals.body.collected], [2000, collected]);
   const hq = await call(owner, 'GET', `/v1/hq/summary?asOf=${TODAY}`);
-  assert.deepEqual([hq.body.revenue.lvlup.totalCents, hq.body.revenue.lvlup.byCategory.merchandise], [2000, 2000]);
+  assert.deepEqual([hq.body.revenue.lvlup.totalCents, hq.body.revenue.lvlup.byCategory.merchandise, hq.body.revenue.lvlup.collected], [2000, 2000, collected]);
 });
 
 test('the sales tax report and the accountant file show the price and the tax apart', async () => {
