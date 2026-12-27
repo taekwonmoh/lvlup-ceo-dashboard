@@ -12,11 +12,13 @@
  * a payment in the CRM, and it cannot be changed by hand. What is owed back is written down, and
  * staff press the ordinary refund.
  * A no-school day or a night that is taken off in its last 24 hours gives a free credit (gn-credits.ts).
+ * Payments can be missing on a login at a location. It can still take a child off by the usual rule,
+ * and the answer says nothing about money. Moving a payment, and giving more than the rule, need them.
  * Locks are always in this order: the date, the child, the spot, the visit, the payment.
  */
 import { type Actor } from './auth.ts';
 import {
-  audit, GnRefusal, isManager, needCamps, needDesk, needManager, needOwner, needPaid, notFound, readKey, readText, refuse, refuseCards, versionSql, type Answer, type Ctx, type Db,
+  audit, GnRefusal, isManager, needCamps, needDesk, needManager, needOwner, needPaid, notFound, readKey, readText, refuse, refuseCards, seesPaid, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { decide, kidOfStudent, loadKids, lockLiveKid, mayUseKid, mayUseStudent, newKid, readFacts, sameChild, saveFacts, type Found, type KidRow, type OnList } from './gn-kids.ts';
 import { assertLive, findSessions, lockSession, lockSessions, mySession, rosterRows, sessionView, withSession, type RosterRow, type Session } from './gn-sessions.ts';
@@ -247,6 +249,8 @@ export async function removeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
   if (giveBack !== 'rule' && giveBack !== 'all' && giveBack !== 'credit') throw refuse(400, 'bad_refund', 'Choose what goes back. Nothing was saved.');
   if (giveBack === 'all') needManager(actor, 'give everything back');
   if (giveBack === 'credit') needManager(actor, 'give a free credit');
+  const at = (await mySession(ctx, sessionId)).locationId, money = seesPaid(actor, at);
+  if (giveBack !== 'rule') needPaid(actor, at);
   await withTx(pool, async client => {
     const { session, spot, kid, first } = await lockSpot(ctx, client, sessionId, spotId);
     await assertNotHere(client, spot, sessionId, today, now, first);
@@ -255,7 +259,8 @@ export async function removeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
     const paid = spot.order_item_id ? (await spotPayments(client, [spotId], now)).get(spotId)! : null;
     const { refundDays } = await bookSettings(client, session.locationId), terms = paidFor(spot, paid);
     const due = terms ? owedBack(session, now, refundDays, terms, giveBack) : null;
-    assertSaw(ctx, { sessionId, spotId }, due);
+    // Without payments the window said nothing about money, so there is nothing to compare, and nothing to tell.
+    if (money) assertSaw(ctx, { sessionId, spotId }, due);
     // Never a credit and money: no refund is on its way, and until this is saved none can start.
     if (due?.credit && paid) await assertNothingWaiting(client, paid.itemId);
     await client.query(
@@ -272,6 +277,7 @@ export async function removeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
       more: { sessionId, kidId: String(spot.kid_id), ...(due ? { daysAhead: due.daysAhead, refundDueCents: due.cents, credit: due.credit, byRule: giveBack === 'rule', itemId: paid?.itemId ?? null } : {}) },
     });
   });
+  if (!money) return { status: 200, body: { session: await sessionView(pool, actor, sessionId, today), refund: null, credit: null } };
   const credit = (await findCredits(pool, 'c.used_spot_id is null and (c.from_spot_id = $1 or c.id = (select p.credit_id from gn_spots p where p.id = $1))', [spotId]))[0] ?? null;
   return { status: 200, body: { session: await sessionView(pool, actor, sessionId, today), refund: await refundAnswer(pool, ctx.env, actor, spotId), credit } };
 }
@@ -302,6 +308,7 @@ export async function moveSpot(ctx: Ctx, spotId: string): Promise<Answer> {
   const { pool, actor, body, today } = ctx;
   const sessionId = await whereIsSpot(ctx, spotId);
   needDesk(actor, 'move a child');
+  needPaid(actor, (await mySession(ctx, sessionId)).locationId);
   refuseCards(body);
   const note = readText(body.note, 200, 'The note');
   const target = await mySession(ctx, String(body.sessionId ?? ''));
@@ -352,6 +359,7 @@ export async function putBack(ctx: Ctx, spotId: string): Promise<Answer> {
   const { pool, actor, body, today } = ctx;
   const sessionId = await whereIsSpot(ctx, spotId);
   needDesk(actor, 'put a child back');
+  needPaid(actor, (await mySession(ctx, sessionId)).locationId);
   refuseCards(body);
   const note = readText(body.note, 200, 'The note'), target = await mySession(ctx, String(body.sessionId ?? sessionId));
   const made = await withTx(pool, async client => {
@@ -406,17 +414,17 @@ export async function studentSpots(ctx: Ctx): Promise<Answer> {
     `select p.id::text as id, p.session_id::text as session_id, p.paid_how, p.paid_cents, p.credit_id, s.location_id from gn_spots p join gn_kids k on k.id = p.kid_id join gn_sessions s on s.id = p.session_id
       where k.member_id = $1 and p.status = 'on' and s.location_id = any($2::text[]) and exists (select 1 from gn_session_days d where d.session_id = s.id and d.on_day >= $3::date)`, [memberId, sides.camps, plusDays(today, -60)])).rows;
   const sessions = spots.length ? await findSessions(pool, 's.id = any($1::uuid[])', [spots.map(spot => spot.session_id)]) : [];
-  const payments = new Map((await Promise.all([...new Set(spots.map(spot => spot.location_id))].map(place => spotPayments(pool, spots.filter(spot => spot.location_id === place && spot.paid_how === 'card').map(spot => spot.id), now)))).flatMap(found => [...found]));
+  const payments = new Map((await Promise.all([...new Set(spots.map(spot => spot.location_id))].map(place => spotPayments(pool, spots.filter(spot => spot.location_id === place && spot.paid_how === 'card' && seesPaid(actor, place)).map(spot => spot.id), now)))).flatMap(found => [...found]));
   return {
     status: 200,
     body: {
       today,
-      credits: await findCredits(pool, 'c.used_spot_id is null and c.location_id = any($2::text[]) and c.kid_id = (select k.id from gn_kids k where k.member_id = $1)', [memberId, sides.camps]),
+      credits: await findCredits(pool, 'c.used_spot_id is null and c.location_id = any($2::text[]) and c.kid_id = (select k.id from gn_kids k where k.member_id = $1)', [memberId, sides.camps.filter(id => seesPaid(actor, id))]),
       spots: sessions.map(session => {
-        const spot = spots.find(one => one.session_id === session.id)!, payment = payments.get(spot.id) ?? null, words = payment?.refund.words ?? (spot.credit_id ? owedBack(session, now, 0, paidFor(spot, null)!).words : null);
+        const money = seesPaid(actor, session.locationId), spot = spots.find(one => one.session_id === session.id)!, payment = payments.get(spot.id) ?? null, words = payment?.refund.words ?? (spot.credit_id ? owedBack(session, now, 0, paidFor(spot, null)!).words : null);
         return {
           spotId: spot.id, sessionId: session.id, locationId: session.locationId, kind: session.kind, program: KIND_NAMES[session.kind], name: session.name, when: whenWords(session), from: session.from, to: session.to, over: session.to < today,
-          paid: { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents) }, refund: session.to >= today ? words : null, askedToMove: !!payment?.asked,
+          paid: money ? { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents) } : null, refund: money && session.to >= today ? words : null, askedToMove: !!payment?.asked,
         };
       }),
     },

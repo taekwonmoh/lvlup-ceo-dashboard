@@ -12,10 +12,12 @@
  * charged for that spot and there is no card fee. It is free again when the child is taken off in
  * time, or when we cancel. While a credit is there the card payment it came from is not refunded, and
  * after a refund there is no credit: both ask under the lock of the payment.
+ * A credit is money. It is there only for a login with payments at the location it came from, and
+ * is used only on a date where the login has them too.
  * Locks are always in this order: the date, the child, the credit, the spot, the payment.
  */
 import {
-  audit, GnRefusal, isManager, needDesk, needManager, notFound, readText, refuse, refuseCards, type Answer, type Ctx, type Db,
+  audit, GnRefusal, isManager, needDesk, needManager, needPaid, notFound, readText, refuse, refuseCards, seesPaid, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { lockLiveKid } from './gn-kids.ts';
 import { assertStillPaid, refundAnswer } from './gn-places.ts';
@@ -23,7 +25,7 @@ import { PAID_ITEM } from './gn-paid.ts';
 import { hasCredits } from './gn-prices.ts';
 import { assertLive, findSessions, lockSessions, mySession, sessionView, withSession, type Session } from './gn-sessions.ts';
 import { lockSpot, row, whereIsSpot } from './gn-spots.ts';
-import { KIND_NAMES, placeWords, signUpWords, whenWords, type GnLocation, type Kind } from './gn-words.ts';
+import { KIND_NAMES, ONE_CHILD_TWICE, placeWords, signUpWords, whenWords, type GnLocation, type Kind } from './gn-words.ts';
 import { dollars, partyPlace } from './party-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
@@ -123,9 +125,9 @@ export async function putOnWithCredit(client: Sql, use: { creditId: string; sess
 // ---------------------------------------------------------------------------
 
 async function creditList(ctx: Ctx): Promise<Record<string, unknown>> {
-  const { pool, actor, sides, today } = ctx;
-  const credits = await findCredits(pool, 'c.used_spot_id is null and c.location_id = any($1::text[])', [sides.camps]), kinds = [...new Set(credits.map(credit => credit.kind))];
-  const dates = kinds.length ? (await findSessions(pool, `s.location_id = any($1::text[]) and s.kind = any($2::text[]) and s.status = 'on' and d.last_day::date >= $3::date`, [sides.camps, kinds, today])).filter(session => session.taken < session.spots) : [];
+  const { pool, actor, sides, today } = ctx, places = sides.camps.filter(id => seesPaid(actor, id));
+  const credits = await findCredits(pool, 'c.used_spot_id is null and c.location_id = any($1::text[])', [places]), kinds = [...new Set(credits.map(credit => credit.kind))];
+  const dates = kinds.length ? (await findSessions(pool, `s.location_id = any($1::text[]) and s.kind = any($2::text[]) and s.status = 'on' and d.last_day::date >= $3::date`, [places, kinds, today])).filter(session => session.taken < session.spots) : [];
   return { today, credits, dates: dates.map(creditDate), may: { end: isManager(actor) } };
 }
 export async function credits(ctx: Ctx): Promise<Answer> {
@@ -141,10 +143,11 @@ async function myCredit(ctx: Ctx, id: string): Promise<{ locationId: string; fro
 }
 
 export async function useCredit(ctx: Ctx, id: string): Promise<Answer> {
-  const { pool, actor, body, today } = ctx;
-  await myCredit(ctx, id);
+  const { pool, actor, body, today } = ctx, mine = await myCredit(ctx, id);
   needDesk(actor, 'use a free credit');
+  needPaid(actor, mine.locationId);
   const target = await mySession(ctx, String(body.sessionId ?? ''));
+  needPaid(actor, target.locationId);
   try {
     const made = await withTx(pool, client => putOnWithCredit(client, { creditId: id, sessionId: target.id, by: actor.email, how: '', refuseDate: to => assertLive(to, today) }));
     return { status: made.isNew ? 201 : 200, body: { row: await row(pool, actor, ctx, target.id, made.spotId), session: await sessionView(pool, actor, target.id, today), ...await creditList(ctx) } };
@@ -159,12 +162,15 @@ export async function giveCredit(ctx: Ctx): Promise<Answer> {
   const { pool, actor, body } = ctx, spotId = String(body.spotId ?? '');
   const sessionId = await whereIsSpot(ctx, spotId);
   needManager(actor, 'give a free credit');
+  needPaid(actor, (await mySession(ctx, sessionId)).locationId);
   refuseCards(body);
   const reason = readText(body.reason, 200, 'The reason');
   if (!reason || reason.length < 3) throw refuse(400, 'reason_required', 'Write why. Nothing was saved.');
   await withTx(pool, async client => {
     const { session, spot, kid } = await lockSpot(ctx, client, sessionId, spotId, null, 'off');
     if (!hasCredits(session.kind)) throw refuse(409, 'other_program', 'Summer Camp has no credits. Move the child to another week. Nothing was changed.');
+    // One child stood on the list twice, and this line was closed. The child still has the spot, so nothing was lost.
+    if (spot.off_reason === ONE_CHILD_TWICE) throw refuse(409, 'same_child_twice', 'This line was closed because the child was on the list twice. The child still has the spot, so there is no credit. Nothing was changed.');
     if (spot.credit_id) {
       // Booked with a free credit and taken off too late: that credit was used up. The same one is open again, never a second one.
       const credit = (await client.query(`select id::text as id, used_spot_id::text as used_spot_id, ended_at from gn_credits where id = $1 for update`, [spot.credit_id])).rows[0];
@@ -187,6 +193,7 @@ export async function giveCredit(ctx: Ctx): Promise<Answer> {
 export async function endCredit(ctx: Ctx, id: string): Promise<Answer> {
   const { pool, actor, body, env } = ctx, mine = await myCredit(ctx, id);
   needManager(actor, 'end a free credit');
+  needPaid(actor, mine.locationId);
   refuseCards(body);
   const reason = readText(body.reason, 200, 'The reason'), money = body.money === true;
   if (!reason || reason.length < 3) throw refuse(400, 'reason_required', 'Write why. Nothing was saved.');

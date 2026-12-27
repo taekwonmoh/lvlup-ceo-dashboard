@@ -43,8 +43,8 @@ test('only an owner turns booking on, and only when a family could really book',
 test('who sees it: the desk of the location, and nobody else', async () => {
   const id = await addWeek();
   const seen = await booking(front);
-  assert.deepEqual([seen.status, seen.body.may], [200, { switches: false, prices: false, dates: false, book: true, special: false }]);
-  assert.deepEqual((await booking(owner)).body.may, { switches: true, prices: true, dates: true, book: true, special: true });
+  assert.deepEqual([seen.status, seen.body.may], [200, { paid: true, switches: false, prices: false, dates: false, book: true, special: false }]);
+  assert.deepEqual((await booking(owner)).body.may, { paid: true, switches: true, prices: true, dates: true, book: true, special: true });
   assert.deepEqual(code(await booking(instructor)), [403, 'forbidden']);
   for (const who of [otherLead, lvlupLead]) assert.equal((await booking(who)).status, 404);
   assert.equal((await ask('', 'GET', `${STAFF}/booking?locationId=goninjaW`)).status, 401);

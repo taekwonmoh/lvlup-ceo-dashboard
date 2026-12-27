@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { bootDesk, type Reply } from './live-desk-harness.ts';
 import { full } from './live-desk-fixtures.ts';
 import { addWeek, afterSchoolStudent, ask, attention, clearCamps, closeCamps, day, EARLY, family, familyCode, front, instructor, kid, later, lead, night, openCamps, owner, pay, roster, rowOf, STAFF, taken, takeOff, token } from './camps-desk.ts';
-import { allowRefunds, gateway, pool } from './money-desk.ts';
+import { allowRefunds, gateway, login, pool } from './money-desk.ts';
 
 const REAL = /^\/v1\/(goninja|staff\/me|billing|parties)/;
 type Over = (method: string, path: string, body: any) => Reply | undefined | Promise<Reply | undefined>;
@@ -1035,4 +1035,25 @@ test('Book for a caller: a note about somebody who may NOT pick up, without the 
   await page.press('gc-pay');
   page.has('Type the name of who can pick up, or clear the phone number.');
   assert.equal(page.sent('/v1/goninja/orders').length, 0);
+});
+
+test('a manager without payments at this location: no price, no amount, no card, and the list still works', async () => {
+  const limited = login({ email: 'wall-lead@example.test', platformRole: 'school_lead', canFinance: true, locationIds: ['goninjaW', 'goninjaV'], moneySchools: ['goninjaV'] });
+  const week = await addWeek({ name: 'Week 1' });
+  await pay({ children: [kid([week])] });
+  const page = await open(limited, '#camps');
+  await page.press('gb-fold');
+  page.has('Week 1');
+  page.hasNo(/\$\d|No price yet|Price for each child|Early price|Card fee|undefined|NaN/);
+  for (const act of ['gb-prices', 'gb-date', 'gb-switch', 'gb-caller', 'cd-caller']) assert.doesNotMatch(page.html(), new RegExp(`data-act="${act}"`), act);
+  await page.press('cd-list', { 'data-id': week });
+  page.has('Riley Sample');
+  page.hasNo(/\$\d|Paid|undefined|NaN/);
+  const row = (await roster(week, limited)).kids[0];
+  await page.press('cd-spot', { 'data-id': row.spotId });
+  page.has('Take off this list');
+  page.hasNo(/\$\d|Paid|Move to another date|undefined|NaN/);
+  await page.press('cd-off');
+  page.has('What was paid is not on your login. If money goes back, an owner sees it under Needs a look.');
+  page.hasNo(/\$\d|undefined|NaN/);
 });

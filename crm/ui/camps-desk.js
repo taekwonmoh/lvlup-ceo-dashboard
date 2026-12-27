@@ -442,7 +442,7 @@
   function spotBody(ctx) {
     var v = sheet.values;
     if (sheet.step === 'off') {
-      return wrongHtml(ctx, sheet.bad, sheet.now) + '<p>This takes the child off this list. It does not give money back and does not tell the family.</p>' + box(ctx, 'reason', 'Why?', v.reason || '', ' maxlength="200"') + foot(ctx, 'cd-off-save', 'Take off the list');
+      return wrongHtml(ctx, sheet.bad, sheet.now) + '<p>This takes the child off this list. It does not give money back and does not tell the family.' + (sheet.may.paid === false ? ' What was paid is not on your login. If money goes back, an owner sees it under Needs a look.' : '') + '</p>' + box(ctx, 'reason', 'Why?', v.reason || '', ' maxlength="200"') + foot(ctx, 'cd-off-save', 'Take off the list');
     }
     var card = byCard(sheet.row);
     var s = sessionOf(ctx, sheet.id);

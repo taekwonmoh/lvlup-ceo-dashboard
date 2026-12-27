@@ -14,13 +14,17 @@
  *   POST /v1/goninja/book-stops/:id         somebody tried to book a child online who is on the date already
  * Free credits are in gn-credits.ts.
  *
+ * Payments can be on a login at one location and not at another (money-schools.ts). Everything here
+ * that shows or moves money asks for them at the location it is about (needPaid). Without them GET
+ * booking answers the switches and what families typed about pickup, and nothing about money.
+ *
  * Only an owner turns booking on or saves a waiver. A manager sets prices and opens dates. Nothing
  * here gives money back: it says what is owed, and staff press the ordinary refund.
  */
 import { randomBytes } from 'node:crypto';
 import { canSeeLocation, type Actor } from './auth.ts';
 import {
-  audit, GnRefusal, isDesk, isManager, myLocation, needCamps, needDesk, needManager, needOwner, notFound, readText, refuse, refuseCards, versionSql, type Answer, type Ctx,
+  audit, GnRefusal, isDesk, isManager, myLocation, needCamps, needDesk, needManager, needOwner, needPaid, notFound, readText, refuse, refuseCards, seesPaid, versionSql, type Answer, type Ctx,
 } from './gn-access.ts';
 import { readCare } from './gn-answers.ts';
 import { campAnswers, readBuyer, readChildren } from './gn-book.ts';
@@ -68,7 +72,7 @@ export async function booking(ctx: Ctx): Promise<Answer> {
 }
 
 async function bookingAnswer(ctx: Ctx, locationId: GnLocation): Promise<Answer> {
-  const { pool, actor, env, today } = ctx;
+  const { pool, actor, env, today } = ctx, money = seesPaid(actor, locationId);
   const settings = await bookSettings(pool, locationId), book = await loadPrices(pool), closed = await whyClosed(pool, env, settings), dates = await openDates(pool, locationId, today);
   const fee = await loadMerchantFee(pool, merchantAccountFor(locationId).merchantLocationId);
   return {
@@ -79,12 +83,12 @@ async function bookingAnswer(ctx: Ctx, locationId: GnLocation): Promise<Answer> 
         const why = closed?.message ?? (dates[kind] ? null : NO_DATES);
         return {
           kind, name: KIND_NAMES[kind], on: settings.on[kind], live: settings.on[kind] && !why, canTurnOn: !why, whyNot: why, openDates: dates[kind],
-          version: priceVersion(book, locationId, kind), prices: book.usual(locationId, kind), early: book.steps(locationId, kind), minAge: MIN_AGE[kind], refundWords: refundWords(kind, settings.refundDays),
+          ...(money ? { version: priceVersion(book, locationId, kind), prices: book.usual(locationId, kind), early: book.steps(locationId, kind) } : { version: null, prices: [], early: [] }), minAge: MIN_AGE[kind], refundWords: refundWords(kind, settings.refundDays),
         };
       }),
       refundDays: settings.refundDays, refundWords: refundText([...KINDS], settings.refundDays), refundRules: refundRules([...KINDS], settings.refundDays), waiverVersion: settings.waiver?.version ?? null, waiverText: settings.waiver?.text ?? null,
-      cardFee: { percentBps: fee.cardFeeBps, fixedCents: fee.cardFeeFixedCents, passThrough: fee.passThrough },
-      may: { switches: isOwnerActor(actor), prices: isManager(actor), dates: isManager(actor), book: takesPayment(actor), special: isManager(actor) },
+      cardFee: money ? { percentBps: fee.cardFeeBps, fixedCents: fee.cardFeeFixedCents, passThrough: fee.passThrough } : null,
+      may: { paid: money, switches: money && isOwnerActor(actor), prices: money && isManager(actor), dates: isManager(actor), book: money && takesPayment(actor), special: money && isManager(actor) },
       attention: await attention(ctx, locationId),
     },
   };
@@ -93,6 +97,8 @@ const NO_DATES = 'No date is open for this program. Open one first.';
 
 async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<string, unknown>> {
   const { pool, actor, env, today } = ctx;
+  // Who may pick up a child is for the whole desk. Every other list is about a payment.
+  if (!seesPaid(actor, locationId)) return { beingChecked: [], withoutPlace: [], movesAsked: [], refundsOwed: [], moneyBack: [], canceled: [], told: await toldRows(ctx, locationId), bookStops: await bookStops(ctx, locationId) };
   await dropRefundedPlaces(pool, locationId);
   const checking = (await pool.query(
     `select o.id::text as id, o.buyer_name, o.buyer_phone, o.invoice_number, o.total_cents, o.created_at, o.quote from gn_orders o where o.location_id = $1 and o.status = 'checking' order by o.created_at limit 200`, [locationId])).rows;
@@ -208,6 +214,7 @@ const WENT_BACK: Record<string, string> = { refund: 'The money went back.', void
 export async function keepSpot(ctx: Ctx, spotId: string): Promise<Answer> {
   const { pool, actor, body, today, now } = ctx, sessionId = await whereIsSpot(ctx, spotId);
   needDesk(actor, 'answer this');
+  needPaid(actor, (await mySession(ctx, sessionId)).locationId);
   const place = await withTx(pool, async client => {
     const { session, spot } = await lockSpot(ctx, client, sessionId, spotId);
     const itemId = spot.order_item_id ?? (spot.credit_id ? (await client.query(`select order_item_id from gn_credits where id = $1`, [spot.credit_id])).rows[0]?.order_item_id : null);
@@ -233,6 +240,7 @@ export async function keepSpot(ctx: Ctx, spotId: string): Promise<Answer> {
 export async function answerCanceled(ctx: Ctx, spotId: string): Promise<Answer> {
   const { pool, actor, body, env, today } = ctx, sessionId = await whereIsSpot(ctx, spotId);
   needManager(actor, 'say what goes back');
+  needPaid(actor, (await mySession(ctx, sessionId)).locationId);
   refuseCards(body);
   const give = body.giveBack;
   if (typeof give !== 'boolean') throw refuse(400, 'bad_answer', 'Choose whether the money goes back. Nothing was saved.');
@@ -261,6 +269,7 @@ export async function saveBooking(ctx: Ctx): Promise<Answer> {
   const { pool, actor, body, env, today } = ctx;
   const locationId = place(ctx, body.locationId);
   needOwner(actor, 'turn booking on or off, or change the waiver');
+  needPaid(actor, locationId);
   refuseCards(body);
   const on = isObject(body.on) ? body.on : {};
   const kinds = Object.keys(on);
@@ -313,6 +322,7 @@ export async function savePrices(ctx: Ctx): Promise<Answer> {
   const { pool, actor, body } = ctx;
   const locationId = place(ctx, body.locationId);
   needManager(actor, 'change a price');
+  needPaid(actor, locationId);
   refuseCards(body);
   if (!isKind(body.kind)) throw refuse(400, 'bad_kind', 'Choose a program. Nothing was saved.');
   const kind = body.kind;
@@ -367,8 +377,9 @@ export async function openSession(ctx: Ctx, id: string): Promise<Answer> {
 
 export async function priceSession(ctx: Ctx, id: string): Promise<Answer> {
   const { pool, actor, body, today } = ctx;
-  await mySession(ctx, id);
+  const at = (await mySession(ctx, id)).locationId;
   needManager(actor, 'change a price');
+  needPaid(actor, at);
   refuseCards(body);
   const cents = maybeCents(body.cents, 'The price'), student = maybeCents(body.afterSchoolCents, 'The After School price');
   const was = isObject(body.was) ? body.was : {};
@@ -433,6 +444,7 @@ async function assertMaySpecial(ctx: Ctx, locationId: GnLocation, children: Orde
 
 async function readCart(ctx: Ctx, complete: boolean): Promise<{ locationId: GnLocation; children: OrderChild[] }> {
   const { body, today } = ctx, locationId = place(ctx, body.locationId);
+  needPaid(ctx.actor, locationId);
   refuseCards({ ...body, opaqueData: undefined });
   const typed = await onFile(ctx, body.children), children = readChildren(typed, today, { complete, desk: true });
   for (const [index, child] of children.entries()) {
@@ -485,6 +497,7 @@ export function deskBook(ctx: Ctx): Promise<Answer> {
 export async function deskCard(ctx: Ctx): Promise<Answer> {
   const locationId = place(ctx, ctx.search.get('locationId'));
   needDesk(ctx.actor, 'take a card');
+  needPaid(ctx.actor, locationId);
   assertSwitch(ctx.actor, 'pos');
   return { status: 200, body: { ...await partyCardForm(ctx.pool, ctx.env, locationId, ctx.deps.fetch) } };
 }
@@ -494,6 +507,7 @@ export function deskOrder(ctx: Ctx, key: string): Promise<Answer> {
   return campAnswers(async () => {
     const order = await readCampOrder(ctx.pool, campClaimKey(key));
     if (!order || !canSeeLocation(ctx.actor, order.locationId)) throw new CampRefusal(404, 'not_found', `There is no such payment. ${NOTHING}`);
+    needPaid(ctx.actor, order.locationId);
     return deskAnswer(ctx, order);
   });
 }
@@ -508,6 +522,7 @@ export async function giveDate(ctx: Ctx, orderId: string): Promise<Answer> {
   if (!order) throw notFound();
   needCamps(ctx, order.locationId);
   needDesk(actor, 'give a child a spot');
+  needPaid(actor, order.locationId);
   const target = await mySession(ctx, String(body.sessionId ?? '')), itemId = String(body.itemId ?? '');
   if (target.locationId !== order.locationId) throw refuse(409, 'other_location', 'Choose a date at the same location. Each location has its own bank account. Nothing was changed.');
   const made = await withTx(pool, async client => {
@@ -539,6 +554,7 @@ export async function moveAnswered(ctx: Ctx, itemId: string): Promise<Answer> {
   if (!item) throw notFound();
   needCamps(ctx, item.location_id);
   needDesk(actor, 'answer a family');
+  needPaid(actor, item.location_id);
   refuseCards(body);
   const note = readText(body.note, 200, 'The note');
   await withTx(pool, async (client: Sql) => {

@@ -44,6 +44,8 @@
   /* ---- words ---- */
   function tag(ctx, tone, icon, words) { return '<span class="gn-tag ' + tone + '">' + (icon ? ctx.icon(icon) : '') + ctx.esc(words) + '</span>'; }
   function priceHtml(ctx, s) {
+    // A login without payments at this location gets no price at all.
+    if (s.listCents === undefined) return '';
     if (s.listCents == null) return tag(ctx, 'warn', 'alert', 'No price yet');
     return '<span class="gn-price">' + ctx.money(s.priceCents) + (s.priceCents < s.listCents ? ' <s class="gn-quiet"><span class="gn-sr">instead of </span>' + ctx.money(s.listCents) + '</s>' : '') + '</span>';
   }
@@ -52,7 +54,8 @@
     if (s.bookOpen === undefined || !ready(ctx) || s.status !== 'on' || s.to < ctx.today) return '';
     var one = program(bodyOf(ctx, s.locationId), s.kind);
     var words = s.from <= ctx.today ? '' : !s.bookOpen ? tag(ctx, '', '', 'Not on the website') : one && one.live ? tag(ctx, 'ok', 'check', 'On the website') : tag(ctx, '', '', 'Ready. The website is off');
-    return '<p class="gn-site">' + words + priceHtml(ctx, s) + '</p>';
+    var price = priceHtml(ctx, s);
+    return words || price ? '<p class="gn-site">' + words + price + '</p>' : '';
   }
   function keptHtml(s) { return s.checking ? '<p class="gn-quiet">' + (s.checking === 1 ? '1 of these spots is' : s.checking + ' of these spots are') + ' kept for a payment that is being checked.</p>' : ''; }
   function priceWords(ctx, prices) {
@@ -101,7 +104,7 @@
     var fee = body.cardFee || {};
     return html + '<div class="gn-prog"><h3>The same for every date</h3>' + facts(ctx, [
       ['Money back', body.refundRules ? body.refundRules.map(function (rule) { return '<span class="gn-rule-of"><strong>' + ctx.esc(rule.name) + '</strong> ' + ctx.esc(rule.words) + '</span>'; }).join('') : ctx.esc(body.refundWords)],
-      ['Card fee', fee.passThrough ? (fee.percentBps / 100) + '%' + (fee.fixedCents ? ' and ' + ctx.money(fee.fixedCents) : '') + ', paid by the family' : 'Not added'],
+      body.may.paid === false ? null : ['Card fee', fee.passThrough ? (fee.percentBps / 100) + '%' + (fee.fixedCents ? ' and ' + ctx.money(fee.fixedCents) : '') + ', paid by the family' : 'Not added'],
       ['Waiver', body.waiverVersion ? 'Families sign it online. Saved ' + short(String(body.waiverVersion).slice(0, 10)) + '.' : 'Not saved yet. Families sign at the front desk.'],
     ]) + (body.may.switches ? k.button(ctx, 'gb-waiver', body.waiverText ? 'Read or change the waiver' : 'Add the waiver', { id: 'gb-waiver' }, 'big') : '') + '</div></section>';
   }
@@ -114,16 +117,16 @@
     var count = list.filter(function (s) { return s.bookOpen; }).length;
     return '<div class="gn-prog"><div class="gn-prog-head"><h3>' + ctx.esc(one.name) + '</h3>' + tag(ctx, one.live ? 'ok' : one.on ? 'warn' : '', one.live ? 'check' : one.on ? 'alert' : '', one.live ? 'On' : one.on ? 'On, but closed' : 'Off') + '</div>' +
       (one.whyNot && (one.on || body.may.switches) ? '<p class="gn-words' + (one.on ? ' shut' : '') + '"><span>' + ctx.esc(one.whyNot) + '</span></p>' : '') +
-      facts(ctx, [
+      (body.may.paid === false ? '' : facts(ctx, [
         ['Price for each child', ctx.esc(priceWords(ctx, one.prices))],
         student.length ? ['Child in After School', ctx.esc(student.map(function (row) { return ctx.money(row.afterSchoolCents) + (row.from ? ' from ' + short(row.from) : ''); }).join(', then '))] : null,
         ['Early price', ctx.esc(earlyWords(ctx, one.early))],
-      ]) +
+      ])) +
       '<div class="gn-row-acts">' + (body.may.switches ? k.button(ctx, 'gb-switch', one.on ? 'Turn off' : 'Turn on', { id: 'gb-switch-' + one.kind, 'data-kind': one.kind, disabled: !one.on && !one.canTurnOn }, one.on ? 'big' : 'big primary') : '') +
       (body.may.prices ? k.button(ctx, 'gb-prices', 'Change the prices', { id: 'gb-prices-' + one.kind, 'data-kind': one.kind }, 'big') : '') + '</div>' +
       (list.length ? '<p class="gn-quiet gn-count">' + count + ' of ' + list.length + (list.length === 1 ? ' date is' : ' dates are') + ' open for the website.' + (body.may.dates ? '' : ' An owner or a manager opens them.') + '</p>' : '<p class="gn-quiet">No dates yet.</p>') +
       (body.may.dates && list.length ? '<ul class="gn-lines">' + list.map(function (s) {
-        return '<li><span class="gn-row-words"><strong>' + ctx.esc(s.name) + '</strong><span class="gn-quiet">' + camps().dates(s) + ' · ' + (s.listCents == null ? 'No price yet' : ctx.money(s.listCents)) + '</span>' + (wrong[s.id] ? '<span class="gn-wrong" role="alert">' + ctx.icon('alert') + '<span>' + ctx.esc(wrong[s.id]) + '</span></span>' : '') + '</span>' + openButton(ctx, s, 'p') + '</li>';
+        return '<li><span class="gn-row-words"><strong>' + ctx.esc(s.name) + '</strong><span class="gn-quiet">' + camps().dates(s) + (s.listCents === undefined ? '' : ' · ' + (s.listCents == null ? 'No price yet' : ctx.money(s.listCents))) + '</span>' + (wrong[s.id] ? '<span class="gn-wrong" role="alert">' + ctx.icon('alert') + '<span>' + ctx.esc(wrong[s.id]) + '</span></span>' : '') + '</span>' + openButton(ctx, s, 'p') + '</li>';
       }).join('') + '</ul>' : '') + '</div>';
   }
   /** One press opens or closes one date. The tag beside it says what it is now. */
@@ -134,7 +137,7 @@
   /** On the roster, for a manager. */
   function dateActsHtml(ctx, s, may) {
     if (!may.website || s.bookOpen === undefined || s.status !== 'on' || s.to < ctx.today || !ready(ctx)) return '';
-    return '<div class="gn-dateacts">' + (s.from > ctx.today ? '<span class="gn-quiet">Website</span>' + openButton(ctx, s, 'r') : '') + kit().button(ctx, 'gb-date', 'Change the price', { id: 'gb-date', 'data-id': s.id }, 'textbtn') + '</div>' +
+    return '<div class="gn-dateacts">' + (s.from > ctx.today ? '<span class="gn-quiet">Website</span>' + openButton(ctx, s, 'r') : '') + (may.paid === false ? '' : kit().button(ctx, 'gb-date', 'Change the price', { id: 'gb-date', 'data-id': s.id }, 'textbtn')) + '</div>' +
       (wrong[s.id] ? '<p class="gn-wrong" role="alert">' + ctx.icon('alert') + '<span>' + ctx.esc(wrong[s.id]) + '</span></p>' : '');
   }
   function setOpen(ctx, id, at) {
@@ -740,7 +743,7 @@
     if (!row.body) return html + '<p class="quiet" role="status">Loading.</p></div>';
     var list = row.body.spots;
     return html + (list.length ? '<ul class="gn-rows">' + list.map(function (one) {
-      return '<li><div class="gn-row-words"><strong>' + ctx.esc(one.name) + '</strong><span class="gn-quiet">' + ctx.esc([one.when, ctx.side.name(one.locationId), one.over ? 'Over' : ''].filter(Boolean).join(' · ')) + '</span><span class="gn-quiet">' + ctx.esc({ card: 'Paid by card', gymdesk: 'Paid in GymDesk', other: 'Paid another way', credit: 'With a free credit' }[one.paid.how] || 'Not paid yet') + (one.paid.cents != null && one.paid.how !== 'not_paid' ? ', ' + ctx.money(one.paid.cents) : '') + '</span>' +
+      return '<li><div class="gn-row-words"><strong>' + ctx.esc(one.name) + '</strong><span class="gn-quiet">' + ctx.esc([one.when, ctx.side.name(one.locationId), one.over ? 'Over' : ''].filter(Boolean).join(' · ')) + '</span>' + (one.paid ? '<span class="gn-quiet">' + ctx.esc({ card: 'Paid by card', gymdesk: 'Paid in GymDesk', other: 'Paid another way', credit: 'With a free credit' }[one.paid.how] || 'Not paid yet') + (one.paid.cents != null && one.paid.how !== 'not_paid' ? ', ' + ctx.money(one.paid.cents) : '') + '</span>' : '') +
         (one.refund ? '<span class="gn-quiet">If taken off now: ' + ctx.esc(one.refund) + '</span>' : '') + (one.askedToMove ? tag(ctx, 'warn', 'alert', 'Asks to move') : '') + '</div>' + (one.over ? '' : k.button(ctx, 'gb-list', 'Open', { 'data-hash': hashOf(one), 'data-place': one.locationId, 'data-member': memberId }, 'gn-in')) + '</li>';
     }).join('') + '</ul>' : '<p class="quiet">Not signed up for a camp or a night.</p>') + ((row.body.credits || []).length ? '<ul class="gn-rows">' + row.body.credits.map(function (one) { return '<li><div class="gn-row-words"><strong>Free credit</strong><span class="gn-quiet">' + ctx.esc(one.words) + '</span></div>' + useButton(ctx, one, 's') + '</li>'; }).join('') + '</ul>' : '') + (root.CrmGnCaller && mayBook(ctx) ? k.button(ctx, 'gb-caller', 'Book a camp for this child', { 'data-member': memberId }, 'big') : '') + '</div>';
   }
