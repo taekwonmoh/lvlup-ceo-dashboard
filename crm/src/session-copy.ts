@@ -20,7 +20,26 @@ export function isSessionCopyPath(method: string, parts: string[]): boolean {
 }
 
 function brandOf(locationId: string): 'goninja' | 'lvlup' {
-  return locationId.startsWith('goninja') ? 'goninja' : 'lvlup';
+  return locationId === 'goninjaW' || locationId === 'goninjaV' ? 'goninja' : 'lvlup';
+}
+
+/** Chicago wall time on a calendar day, kept across a daylight-saving change. */
+export function chicagoLocal(day: string, hhmm: string): Date {
+  let utc = Date.parse(`${day}T${hhmm}:00Z`);
+  for (let i = 0; i < 4; i += 1) {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date(utc));
+    const get = (type: string) => parts.find(part => part.type === type)?.value || '';
+    const shownDay = `${get('year')}-${get('month')}-${get('day')}`;
+    const shownTime = `${get('hour')}:${get('minute')}`;
+    const wanted = Date.parse(`${day}T${hhmm}:00Z`);
+    const got = Date.parse(`${shownDay}T${shownTime}:00Z`);
+    if (wanted === got) break;
+    utc += wanted - got;
+  }
+  return new Date(utc);
 }
 
 function staff(actor: Actor | null): Actor {
@@ -74,14 +93,7 @@ async function plan(pool: SqlPool, actor: Actor, body: Record<string, unknown>):
         if (!DAY.test(on)) throw new CrmError(400, 'bad_date', 'Dates must be YYYY-MM-DD.');
         const time = starts.toLocaleTimeString('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hour12: false });
         const length = ends.getTime() - starts.getTime();
-        starts = new Date(`${on}T${time}:00`);
-        // Rebuild in Chicago by keeping the original clock time.
-        const chicago = new Date(new Date(session.starts_at).toLocaleString('en-US', { timeZone: 'America/Chicago' }));
-        const next = new Date(`${on}T00:00:00`);
-        next.setHours(chicago.getHours(), chicago.getMinutes(), 0, 0);
-        starts = new Date(new Date(session.starts_at).getTime());
-        const shiftDays = Math.round((Date.parse(on + 'T12:00:00Z') - Date.parse(String(session.starts_at).slice(0, 10) + 'T12:00:00Z')) / 86400000);
-        starts = new Date(new Date(session.starts_at).getTime() + shiftDays * 86400000);
+        starts = chicagoLocal(on, time);
         ends = new Date(starts.getTime() + length);
       }
       const exists = await pool.query(

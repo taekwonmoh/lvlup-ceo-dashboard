@@ -187,7 +187,7 @@ import { handleConversations, isConversationPath } from '../../src/conversations
 import { authenticateBot, looksLikeBotToken } from '../../src/bot-auth.ts';
 import { handleCrmFlags, handleOwnerBots, isCrmFlagsPath, isOwnerBotPath } from '../../src/bot-admin.ts';
 import { handleBotRoutes, isBotPath, refuseBotOnStaffRoute } from '../../src/bot-routes.ts';
-import { handlePartyConcierge, isPartyConciergePath } from '../../src/party-concierge.ts';
+import { handleOwnerPartyReview, handlePartyConcierge, isOwnerPartyReviewPath, isPartyConciergePath } from '../../src/party-concierge.ts';
 import { handleNewsletter, isNewsletterPath } from '../../src/html-newsletter.ts';
 import { handleParticipants, isParticipantPath } from '../../src/participant-mail.ts';
 import { handleSessionCopy, isSessionCopyPath } from '../../src/session-copy.ts';
@@ -1184,7 +1184,7 @@ export async function dispatchCrm(input: {
       const bot = await authenticateBot(pool as unknown as SqlPool, input.authorization);
       if (isPartyConciergePath(parts)) {
         return await handlePartyConcierge({
-          method, parts, bot, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool,
+          method, parts, bot, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, search: url.searchParams,
         });
       }
       return await handleBotRoutes({
@@ -1199,6 +1199,9 @@ export async function dispatchCrm(input: {
     if (isCrmFlagsPath(method, parts)) return await handleCrmFlags(pool as unknown as SqlPool, actor);
     if (isOwnerBotPath(method, parts)) {
       return await handleOwnerBots({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
+    if (isOwnerPartyReviewPath(method, parts)) {
+      return await handleOwnerPartyReview({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
     }
     if (isNewsletterPath(method, parts)) {
       return await handleNewsletter({ actor, body: await readJson(), env, pool: pool as unknown as SqlPool });

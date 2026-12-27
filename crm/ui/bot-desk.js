@@ -26,7 +26,7 @@
   ];
 
   function state(ui) {
-    if (!ui.botDesk) ui.botDesk = { bots: null, token: '', error: '', busy: false, flags: null };
+    if (!ui.botDesk) ui.botDesk = { bots: null, token: '', error: '', busy: false, flags: null, review: null };
     return ui.botDesk;
   }
 
@@ -38,10 +38,14 @@
       st.flags = res.ok && res.body ? res.body.flags : {};
       if (!st.flags.bot_access) { st.bots = []; st.busy = false; ctx.render(); return; }
       return ctx.api('/v1/owner/bots').then(function (list) {
-        st.busy = false;
         if (list.ok && list.body && list.body.bots) { st.bots = list.body.bots; st.error = ''; }
         else { st.bots = []; st.error = (list.body && list.body.error && list.body.error.message) || 'Bot credentials could not be loaded.'; }
-        ctx.render();
+        if (!st.flags.party_concierge) { st.review = []; st.busy = false; ctx.render(); return; }
+        return ctx.api('/v1/owner/party-concierge').then(function (review) {
+          st.busy = false;
+          st.review = review.ok && review.body && review.body.parties ? review.body.parties : [];
+          ctx.render();
+        });
       });
     });
   }
@@ -71,11 +75,34 @@
       }).join('') + '</fieldset>' +
       '<label>Expires (optional)<input id="bot-expires" type="datetime-local"></label>' +
       '</form>' +
-      '<ul class="bot-list">' + (rows || '<li class="quiet">No bot credentials yet.</li>') + '</ul></div>';
+      '<ul class="bot-list">' + (rows || '<li class="quiet">No bot credentials yet.</li>') + '</ul></div>' + reviewHtml(st);
+  }
+
+  function reviewHtml(st) {
+    if (!st.flags || !st.flags.party_concierge) return '';
+    var rows = (st.review || []).map(function (party) {
+      var actions = party.emailState === 'needs_review'
+        ? '<button type="button" class="big" data-act="party-mark-sent" data-id="' + esc(party.id) + '">Mark already sent</button>' +
+          '<button type="button" class="big" data-act="party-allow-retry" data-id="' + esc(party.id) + '">Allow a retry</button>'
+        : '<button type="button" class="big primary" data-act="party-approve" data-id="' + esc(party.id) + '">Approve this email</button>';
+      return '<li class="bot-row"><span><strong>' + esc(party.title) + '</strong><span class="meta">' + esc(party.to) + ' · ' + esc(party.shortLink || '') + '</span><pre>' + esc(party.content || '') + '</pre></span><span>' + actions + '</span></li>';
+    }).join('');
+    return '<div class="card set-card"><h2>Party email review</h2><p>An uncertain send stays here until you confirm it was sent or confirm it was not. An LVLUP email waits for your approval of this recipient, link, and content. Nothing is sent from this page.</p><ul class="bot-list">' + (rows || '<li class="quiet">No party emails need a decision.</li>') + '</ul></div>';
   }
 
   function handle(ctx, act, el) {
     var st = state(ctx.ui);
+    if (act === 'party-approve' || act === 'party-mark-sent' || act === 'party-allow-retry') {
+      var party = (st.review || []).filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
+      if (!party) return true;
+      var path = act === 'party-approve' ? '/approve' : act === 'party-mark-sent' ? '/mark-sent' : '/allow-retry';
+      var body = act === 'party-approve'
+        ? { to: party.to, shortLink: party.shortLink, content: party.content }
+        : act === 'party-mark-sent' ? { confirmSent: true } : { confirmNotSent: true };
+      return ctx.api('/v1/owner/party-concierge/' + encodeURIComponent(party.id) + path, { method: 'POST', body: body }).then(function () {
+        st.review = null; st.bots = null; ctx.render();
+      });
+    }
     if (act === 'bot-revoke') {
       return ctx.api('/v1/owner/bots/' + encodeURIComponent(el.getAttribute('data-id')) + '/revoke', { method: 'POST', body: {} }).then(function () {
         st.bots = null; ctx.render();

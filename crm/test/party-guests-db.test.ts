@@ -86,7 +86,7 @@ test('a party that moved shows its new time, one that is canceled says so, and o
   assert.deepEqual([(await see(one)).body.date, (await seeHost(one)).body.time, (await slotRow(one.slotId)).status], [await dayAhead(40), '10:00', 'open']);
   await ask(owner, 'POST', `/v1/parties/bookings/${one.id}/cancel`, { version: await version(), reason: 'Family is sick', oldTime: 'open', feeCents: null });
   const gone = (await see(one)).body;
-  assert.deepEqual([Object.keys(gone).sort(), gone.state, gone.childFirst], [['childFirst', 'email', 'phone', 'state', 'text'], 'canceled', 'Riley']);
+  assert.deepEqual([Object.keys(gone).sort(), gone.state, gone.childFirst], [['brand', 'childFirst', 'email', 'phone', 'state', 'text', 'title'], 'canceled', 'Riley']);
   assert.deepEqual([code(await rsvp(one)), (await seeHost(one)).body.state], [[409, 'party_canceled'], 'canceled']);
 
   const two = await party({ host: { name: 'Jordan Sample', email: 'two@example.test', phone: '608-555-0123' } }, 31);
@@ -472,4 +472,12 @@ test('a note next to a child with another name says whose note it is, until the 
   assert.deepEqual(await save({ deskNote: 'eggs' }), ['Max Sample', false]);
   // The two families' pages never hold any of it.
   assert.doesNotMatch(JSON.stringify([(await see(one)).body, (await seeHost(one)).body]), /EpiPen|eggs|Written for/);
+});
+
+test('a renamed party title shows on the guest page and the host page', async () => {
+  const one = await party();
+  await pool.query(`update party_bookings set party_title = $2 where id = $1`, [one.id, "Riley Sample's Birthday Party"]);
+  assert.equal((await see(one)).body.title, "Riley Sample's Birthday Party");
+  assert.equal((await seeHost(one)).body.title, "Riley Sample's Birthday Party");
+  assert.equal((await see(one)).body.brand, 'goninja');
 });

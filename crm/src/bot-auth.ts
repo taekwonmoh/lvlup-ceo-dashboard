@@ -71,8 +71,8 @@ export function readSchools(value: unknown): string[] {
 
 export function assertOwner(actor: Actor | null): Actor {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
-  if (platformRoleOf(actor) !== 'owner' && actor.role !== 'admin') {
-    throw new CrmError(403, 'forbidden', 'Only an owner can manage bot credentials.');
+  if (platformRoleOf(actor) !== 'owner') {
+    throw new CrmError(403, 'forbidden', 'Only the platform owner can manage bot credentials.');
   }
   return actor;
 }

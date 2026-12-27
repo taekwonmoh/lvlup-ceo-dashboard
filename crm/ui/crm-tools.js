@@ -1,12 +1,39 @@
-/* Newsletter, participant email, and selected-session copy. Preview before any write. */
+/* Newsletter, participant email, and selected-session copy. Hidden while the switch is off. */
 (function (root) {
+  var flags = null;
+  var loading = false;
+  var sendIds = {};
+
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
 
+  function flag(key) {
+    return !!(flags && flags[key]);
+  }
+
+  function ensure(ctx) {
+    if (flags || loading || !ctx || !ctx.api) return;
+    loading = true;
+    ctx.api('/v1/crm-flags').then(function (res) {
+      loading = false;
+      flags = res.ok && res.body && res.body.flags ? res.body.flags : {};
+      if (ctx.render) ctx.render();
+    }).catch(function () {
+      loading = false;
+      flags = {};
+    });
+  }
+
+  function sendId(key) {
+    if (!sendIds[key]) sendIds[key] = root.crypto && crypto.randomUUID ? crypto.randomUUID() : '00000000-0000-4000-8000-000000000001';
+    return sendIds[key];
+  }
+
   function newsletterHtml() {
+    if (!flag('html_newsletter')) return '';
     return '<section class="card crm-tool" id="newsletter-desk"><h2>HTML newsletter</h2>' +
       '<p class="meta">Preview first. Images must be https. A plain-text alternative is required. Sending stays with a signed-in person.</p>' +
       '<label>Subject<input id="nl-subject" maxlength="200"></label>' +
@@ -19,6 +46,7 @@
   }
 
   function copyHtml() {
+    if (!flag('session_copy')) return '';
     return '<section class="card crm-tool" id="session-copy"><h2>Copy selected sessions</h2>' +
       '<p class="meta">Copies one-off sessions such as belt tests. Nothing at the other school is deleted or overwritten. Bookings are not copied. Preview first.</p>' +
       '<label>Session ids<textarea id="sc-ids" rows="3" placeholder="One session id per line"></textarea></label>' +
@@ -31,9 +59,12 @@
   }
 
   function participantHtml(sessionId) {
+    if (!flag('participant_email')) return '';
     return '<section class="card crm-tool" id="participant-mail"><h2>Email participants</h2>' +
-      '<p class="meta">Members and visitor guests. Canceled bookings are left out. Choose booked or attended.</p>' +
-      '<div class="chips"><button type="button" class="chip on" data-act="pm-group" data-group="booked">Booked</button>' +
+      '<p class="meta">Members and visitor guests. Canceled bookings are left out. Confirmed participants are the default.</p>' +
+      '<div class="chips"><button type="button" class="chip on" data-act="pm-group" data-group="confirmed">Confirmed</button>' +
+      '<button type="button" class="chip" data-act="pm-group" data-group="waitlist">Waitlist</button>' +
+      '<button type="button" class="chip" data-act="pm-group" data-group="no_show">No-show</button>' +
       '<button type="button" class="chip" data-act="pm-group" data-group="attended">Attended</button></div>' +
       '<label>Subject<input id="pm-subject" maxlength="200"></label>' +
       '<label>Message<textarea id="pm-body" rows="4"></textarea></label>' +
@@ -48,13 +79,15 @@
 
   function handle(ctx, act, el) {
     if (act === 'nl-preview' || act === 'nl-send') {
-      var sendId = root.crypto && crypto.randomUUID ? crypto.randomUUID() : '00000000-0000-4000-8000-000000000001';
+      if (!flag('html_newsletter')) return true;
+      var newsKey = 'nl';
       return ctx.api('/v1/messages/newsletter', { method: 'POST', body: {
         subject: (root.document.getElementById('nl-subject') || {}).value,
         html: (root.document.getElementById('nl-html') || {}).value,
         text: (root.document.getElementById('nl-text') || {}).value,
-        memberIds: ids('nl-ids'), sendId: sendId, confirm: act === 'nl-send',
+        memberIds: ids('nl-ids'), sendId: sendId(newsKey), confirm: act === 'nl-send',
       } }).then(function (res) {
+        if (act === 'nl-send' && res.ok) delete sendIds[newsKey];
         var box = root.document.getElementById('nl-preview');
         if (!box) return;
         box.hidden = false;
@@ -63,6 +96,7 @@
       });
     }
     if (act === 'sc-preview' || act === 'sc-copy') {
+      if (!flag('session_copy')) return true;
       var dates = {};
       var on = (root.document.getElementById('sc-date') || {}).value;
       var sessionIds = ids('sc-ids');
@@ -80,14 +114,18 @@
       });
     }
     if (act === 'pm-preview' || act === 'pm-send') {
-      var group = (root.document.querySelector('#participant-mail .chip.on') || {}).getAttribute('data-group') || 'booked';
-      return ctx.api('/v1/schedule/sessions/' + encodeURIComponent(el.getAttribute('data-id')) + '/participants/email?group=' + group, { method: 'POST', body: {
+      if (!flag('participant_email')) return true;
+      var sessionId = el.getAttribute('data-id');
+      var group = (root.document.querySelector('#participant-mail .chip.on') || {}).getAttribute('data-group') || 'confirmed';
+      var key = 'pm:' + sessionId + ':' + group;
+      return ctx.api('/v1/schedule/sessions/' + encodeURIComponent(sessionId) + '/participants/email?group=' + group, { method: 'POST', body: {
         subject: (root.document.getElementById('pm-subject') || {}).value,
         body: (root.document.getElementById('pm-body') || {}).value,
         group: group,
-        sendId: root.crypto && crypto.randomUUID ? crypto.randomUUID() : '00000000-0000-4000-8000-000000000002',
+        sendId: sendId(key),
         confirm: act === 'pm-send',
       } }).then(function (res) {
+        if (act === 'pm-send' && res.ok) delete sendIds[key];
         var box = root.document.getElementById('pm-preview');
         if (box) box.innerHTML = '<pre>' + esc(JSON.stringify(res.body, null, 2)) + '</pre>';
       });
@@ -99,5 +137,5 @@
     return false;
   }
 
-  root.CrmTools = { newsletterHtml: newsletterHtml, copyHtml: copyHtml, participantHtml: participantHtml, handle: handle };
+  root.CrmTools = { newsletterHtml: newsletterHtml, copyHtml: copyHtml, participantHtml: participantHtml, handle: handle, ensure: ensure, flag: flag };
 })(typeof window !== 'undefined' ? window : globalThis);

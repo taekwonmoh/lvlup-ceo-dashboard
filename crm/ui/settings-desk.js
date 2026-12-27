@@ -485,6 +485,7 @@
     // it sells sessions. They are still in Both, for every location.
     var menu = MENU.filter(function (row) {
       if (ctx.ninja && row[0] === 'memberships') return false;
+      if (row[0] === 'bots' && !(root.CrmTools && root.CrmTools.flag('bot_access'))) return false;
       return row[0] === 'import' ? ctx.importHtml : row[0] !== 'free_classes' || root.CrmFirstClassSettings;
     });
     var here = menu.filter(function (row) { return row[0] === st.page; })[0] || menu[0];

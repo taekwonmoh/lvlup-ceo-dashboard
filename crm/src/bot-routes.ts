@@ -98,9 +98,11 @@ export async function handleBotRoutes(input: {
     }
     if (method === 'GET' && parts.length === 4) {
       botCan(bot, 'inbox.read');
-      return handleConversations({
+      const one = await handleConversations({
         method, parts: ['v1', 'messages', 'conversations', parts[3]], search: input.search, actor: staff, body: {}, env: input.env, pool,
       });
+      await auditBot(pool, bot, 'bot_inbox_read', null, 'inbox', parts[3]);
+      return one;
     }
     if (method === 'POST' && parts.length === 5 && parts[4] === 'draft') {
       const locationId = String(body.locationId || input.search.get('locationId') || '');
@@ -153,10 +155,12 @@ export async function handleBotRoutes(input: {
     const partsFor = kind === 'events'
       ? ['v1', 'events', String(body.eventId), 'participants', 'email']
       : ['v1', 'schedule', 'sessions', String(body.sessionId), 'participants', 'email'];
-    return handleParticipants({
+    const preview = await handleParticipants({
       method: 'POST', parts: partsFor, search: input.search, actor: staff,
       body: { ...body, confirm: false }, env: input.env, pool, now,
     });
+    await auditBot(pool, bot, 'bot_participant_preview', String(body.locationId || '') || null, 'participants', String(body.sessionId || body.eventId || '') || null);
+    return preview;
   }
 
   const denied: BotScope[] = [];

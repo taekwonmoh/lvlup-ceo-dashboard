@@ -21,6 +21,13 @@ create table if not exists crm_party_concierge (
   check (email_state in ('unsent', 'sending', 'sent', 'failed', 'needs_review'))
 );
 
+alter table crm_party_concierge add column if not exists claim_token text;
+alter table crm_party_concierge add column if not exists approved_by text;
+alter table crm_party_concierge add column if not exists approved_at timestamptz;
+alter table crm_party_concierge add column if not exists approved_to text;
+alter table crm_party_concierge add column if not exists approved_link text;
+alter table crm_party_concierge add column if not exists approved_content text;
+
 create index if not exists crm_party_concierge_status_idx
   on crm_party_concierge (status, email_state);
 
@@ -31,6 +38,22 @@ create table if not exists crm_party_concierge_settings (
 
 insert into crm_party_concierge_settings (id, since) values (true, null)
 on conflict (id) do nothing;
+
+-- Record the start time when the switch is turned on, not on the first bot request.
+create or replace function crm_party_concierge_mark_since() returns trigger
+language plpgsql
+as $$
+begin
+  if new.key = 'party_concierge' and new.enabled and (tg_op = 'INSERT' or old.enabled is distinct from true) then
+    update crm_party_concierge_settings set since = coalesce(since, now()) where id = true;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists crm_party_concierge_since on crm_feature_flags;
+create trigger crm_party_concierge_since
+  after insert or update of enabled on crm_feature_flags
+  for each row execute function crm_party_concierge_mark_since();
 
 alter table crm_party_concierge enable row level security;
 alter table crm_party_concierge_settings enable row level security;
