@@ -1,12 +1,39 @@
 -- Public membership checkout. One row per idempotency key so a double click or a
 -- retry cannot charge twice. No card number is stored.
--- Numbered 233. 224 through 231 are reserved by other work, and 232 is used by
--- another open pull request. Additive. Does not charge by itself.
+-- Numbered 233. 224 through 231 are reserved by other work. 232, 240, and 241 are
+-- already applied in production, so there this file runs after 241.
+-- Additive. Does not charge by itself. Safe to run again.
 -- The checkout switch lives in crm_feature_flags and stays off.
 
-alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check;
-alter table crm_feature_flags add constraint crm_feature_flags_key_check
-  check (key in ('profile_edit', 'member_self_edit', 'public_enroll_checkout'));
+-- The switch-name check is widened, never narrowed. It is rebuilt from the names it
+-- already allows, the names already stored, and public_enroll_checkout, so it keeps
+-- waiver_easy_sign and every later switch whether this file runs before or after them.
+do $$
+declare
+  def text := '';
+  keys text[] := array['profile_edit', 'member_self_edit', 'public_enroll_checkout'];
+  found text;
+begin
+  select pg_get_constraintdef(c.oid) into def
+    from pg_constraint c
+    join pg_class t on t.oid = c.conrelid
+   where t.relname = 'crm_feature_flags'
+     and t.relnamespace = 'public'::regnamespace
+     and c.conname = 'crm_feature_flags_key_check';
+  if def is not null then
+    for found in select (regexp_matches(def, '''([a-z0-9_]+)''', 'g'))[1]
+    loop
+      keys := array_append(keys, found);
+    end loop;
+  end if;
+  keys := keys || coalesce((select array_agg(key) from crm_feature_flags), '{}');
+  keys := array(select distinct unnest(keys) order by 1);
+  execute 'alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check';
+  execute format(
+    'alter table crm_feature_flags add ' || 'constraint crm_feature_flags_key_check check (key in (%s))',
+    (select string_agg(quote_literal(k), ', ' order by k) from unnest(keys) as k)
+  );
+end $$;
 
 insert into crm_feature_flags (key, enabled, note) values
   ('public_enroll_checkout', false, 'Public membership checkout stays off until the owner turns it on.')

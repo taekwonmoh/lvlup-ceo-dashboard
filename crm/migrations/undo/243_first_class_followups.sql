@@ -27,16 +27,31 @@ delete from tags
 
 delete from crm_feature_flags where key = 'first_class_followups';
 
+-- Without first_class_followups, and with every other name it allowed or that is stored.
 do $$
 declare
-  keys text[];
-  quoted text;
+  def text := '';
+  keys text[] := array['profile_edit', 'member_self_edit', 'public_enroll_checkout', 'waiver_easy_sign'];
+  mine text[] := array['first_class_followups'];
+  found text;
 begin
-  select coalesce(array_agg(distinct key order by key), array[
-    'profile_edit', 'member_self_edit', 'public_enroll_checkout', 'waiver_easy_sign',
-    'bot_access', 'html_newsletter', 'participant_email', 'session_copy', 'party_concierge'
-  ]) into keys from crm_feature_flags;
-  select string_agg(quote_literal(k), ', ' order by k) into quoted from unnest(keys) as k;
+  select pg_get_constraintdef(c.oid) into def
+    from pg_constraint c
+    join pg_class t on t.oid = c.conrelid
+   where t.relname = 'crm_feature_flags'
+     and t.relnamespace = 'public'::regnamespace
+     and c.conname = 'crm_feature_flags_key_check';
+  if def is not null then
+    for found in select (regexp_matches(def, '''([a-z0-9_]+)''', 'g'))[1]
+    loop
+      keys := array_append(keys, found);
+    end loop;
+  end if;
+  keys := keys || coalesce((select array_agg(key) from crm_feature_flags), '{}');
+  keys := array(select distinct k from unnest(keys) as k where k <> all (mine) order by 1);
   execute 'alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check';
-  execute 'alter table crm_feature_flags add constraint crm_feature_flags_key_check check (key in (' || quoted || '))';
+  execute format(
+    'alter table crm_feature_flags add constraint crm_feature_flags_key_check check (key in (%s))',
+    (select string_agg(quote_literal(k), ', ' order by k) from unnest(keys) as k)
+  );
 end $$;
