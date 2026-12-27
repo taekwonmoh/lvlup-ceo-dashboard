@@ -29,7 +29,8 @@ export const OPEN_HEADS = new Set([
   'automation-steps', 'automations', 'broadcasts', 'concierge', 'messages', 'outbound', 'templates',
   // The login itself, its settings, and setup jobs that keep their own checks.
   'admin', 'auth', 'bot', 'content', 'crm-flags', 'curriculum', 'cycles', 'devices', 'forms', 'import', 'imports', 'integrations', 'jobs', 'locations', 'me',
-  'owner', 'photos', 'public', 'settings', 'social', 'staff', 'staff-schedule', 'tasks', 'timeclock', 'unsubscribe', 'webhooks',
+  'owner',
+  'photos', 'public', 'settings', 'social', 'staff', 'staff-schedule', 'tasks', 'timeclock', 'unsubscribe', 'webhooks',
 ]);
 
 /** Named so a test can tell a route that was thought about from one nobody listed. */

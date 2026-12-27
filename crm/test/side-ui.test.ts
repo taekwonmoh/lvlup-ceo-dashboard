@@ -13,7 +13,7 @@ const NEW = /data-act="(?:sd|gk|ak|cd|gh)-|class="(?:sd|gn)-/;
 const AS_TODAY = ['/v1/members?scope=staff', '/v1/billing/controls?', '/v1/households/discount-rules?', '/v1/billing/charges-to-check?', '/v1/shop/inventory?', '/v1/shop/promos?'];
 const PLACES = ['goninjaW', 'goninjaV'];
 /** Not a list: who is signed in, what is switched on, and answers for one location that is named in the path. */
-const NOT_A_LIST = ['/v1/health', '/v1/me', '/v1/staff/me', '/v1/me/prefs'];
+const NOT_A_LIST = ['/v1/health', '/v1/me', '/v1/staff/me', '/v1/me/prefs', '/v1/crm-flags'];
 
 async function boot(hash: string, S = ninja(), saved: Record<string, string> = {}, width = 1360) {
   const desk = bootDesk(hash, S.answer, width, '', saved);

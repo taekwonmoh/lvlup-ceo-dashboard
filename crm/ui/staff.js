@@ -824,7 +824,7 @@
 
   function render() { if (window.CrmSteady) window.CrmSteady.around(renderNow); else renderNow(); }
   function renderNow() {
-    if (window.CrmTools) window.CrmTools.ensure({ api: uiLib.api, render: render });
+    if (window.CrmTools && liveSignedIn()) window.CrmTools.ensure({ api: uiLib.api, render: render });
     if (window.CrmLivePages) window.CrmLivePages.settle(ui);
     if (liveDesk() && window.CrmSide) window.CrmSide.settle(ui);
     ensureProductivity();
