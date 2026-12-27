@@ -310,7 +310,7 @@ test('book persists a guest registration only when EVENT_PUBLIC_BOOKING_ENABLED 
     actor: null, env: { EVENT_PUBLIC_BOOKING_ENABLED: '1' },
   };
   const paid = makeWritePool({ event: eventRow, tiers: tierRows });
-  await assert.rejects(handleEventsPublic({ ...request, pool: paid.pool }), (err: unknown) => err instanceof CrmError && err.code === 'call_school' && /Call the school/.test(err.message));
+  await assert.rejects(handleEventsPublic({ ...request, pool: paid.pool }), (err: unknown) => err instanceof CrmError && err.code === 'call_school' && /text \(608\) 200-5253 and say it is for Go Ninja Waunakee/.test(err.message) && !/call/i.test(err.message));
   assert.equal(paid.calls.some(s => s.startsWith('insert')), false, 'an unpaid fee saves nothing');
   const res = await handleEventsPublic({ ...request, pool });
   assert.equal(res!.status, 201);

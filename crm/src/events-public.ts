@@ -34,6 +34,8 @@ import { priceLabel, publicEventUrl, chicagoToday, eventBookingEnabled } from '.
 import { loadDiscounts, applyDiscounts, type Cart, type DiscountContext } from './discounts.ts';
 import { readCustomFields, type CustomField } from './event-custom-fields.ts';
 import { findCardPayload } from './card-guard.ts';
+import { membersOnlyRow } from './event-share.ts';
+import { textTheSchool } from './school-senders.ts';
 import { handlePublicCheckout, isPublicCheckoutPath, publicPaymentOn, type CheckoutDeps, type CheckoutEnv } from './event-checkout.ts';
 import { refuseEventOnHold } from './hold-gate.ts';
 import { isPrivateLessonRow } from './private-lessons.ts';
@@ -72,8 +74,9 @@ export type PublicEvent = {
   spotsDisplay: SpotsDisplay;
   /** SmartPages registration form field schema (display/validation only). */
   customFields: CustomField[];
-  /** Only families signed in to the member app may sign up. */
+  /** Only families signed in to the member app may sign up: marked members only, or a belt test. */
   membersOnly?: boolean;
+  canceled?: boolean;
 };
 
 export type Buyer = 'member' | 'guest';
@@ -127,7 +130,8 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
     spotsDisplay: (['precise', 'half', 'limited', 'none'].includes(String(row.spots_display))
       ? String(row.spots_display) : 'precise') as SpotsDisplay,
     customFields: readCustomFields(row.custom_fields),
-    membersOnly: row.audience === 'members',
+    membersOnly: membersOnlyRow(row),
+    canceled: row.cancelled_at != null,
   };
 }
 
@@ -135,7 +139,8 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
 const EVENT_SELECT =
   `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on,
           start_time, end_time, description, capacity, registered,
-          price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields, audience
+          price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields, audience,
+          rank_advancement, cancelled_at
    from events`;
 
 /** Shared loader: one event row by a unique column, plus its active price tiers. */
@@ -279,6 +284,8 @@ export function publicEventView(event: PublicEvent) {
     customFields: event.customFields,
     published: event.published,
     audience: event.membersOnly ? 'members' : 'public',
+    /** One sign-up can bring this many children. */
+    maxChildren: MAX_CHILDREN,
   };
 }
 
@@ -408,7 +415,10 @@ export type PublicRegistration = {
   charges: false;
   /** They were on the list already. Nothing was added. */
   already?: true;
+  /** Each child a guest named, with their own answer. */
+  children?: GuestSeat[];
 };
+type GuestSeat = { registrationId: string; name: string | null; status: 'registered' | 'waitlisted'; already: boolean };
 
 /** Optional single-word child name / age for a guest lead. Blank → null. */
 export function optionalChild(value: unknown): string | null {
@@ -424,41 +434,77 @@ export function optionalAge(value: unknown): string | null {
   return String(age);
 }
 
+export const MAX_CHILDREN = 6;
+export type GuestChild = { name: string | null; age: string | null };
+
+/** Who a guest is bringing. One person can leave the name and age out, as before. Several need both, and each is listed once. */
+export function guestChildren(body: Record<string, unknown>): GuestChild[] {
+  if (body.children == null) return [{ name: optionalChild(body.child ?? body.childName), age: optionalAge(body.age ?? body.childAge) }];
+  const list = body.children;
+  if (!Array.isArray(list) || !list.length) throw new CrmError(400, 'bad_children', 'Add a name and an age for each child.');
+  if (list.length > MAX_CHILDREN) throw new CrmError(400, 'too_many_children', `One sign-up can bring ${MAX_CHILDREN} children. Sign up the others after this one.`);
+  const children = list.map(row => {
+    const child = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>;
+    const name = optionalChild(child.name);
+    const age = optionalAge(child.age);
+    if (!name || name.length < 2 || !age) throw new CrmError(400, 'bad_children', 'Add a name and an age for each child.');
+    return { name, age };
+  });
+  const names = children.map(child => child.name.toLowerCase());
+  const twice = names.findIndex((name, index) => names.indexOf(name) !== index);
+  if (twice >= 0) throw new CrmError(400, 'same_child', `${children[twice].name} is listed twice. Add a last name if they are two children.`);
+  return children;
+}
+
+/** A booking link never answers for an event that was called off. */
+export function canceledEvent(): CrmError {
+  return new CrmError(409, 'cancelled', 'This event was canceled.');
+}
+
 export function membersOnlyEvent(): CrmError {
   return new CrmError(403, 'members_only', 'This event is for members. Sign in to the member app to sign up. Nothing was booked.');
 }
 
 /**
  * GATED persist of a public booking (EVENT_PUBLIC_BOOKING_ENABLED on). A guest becomes
- * a lightweight lead (source 'event_page') tied to an event_registrations row; a member
- * books under their own family_id. A seated spot bumps events.registered. Never charges.
+ * a lightweight lead (source 'event_page') tied to an event_registrations row, one for each
+ * child; a member books under their own family_id. A seated spot bumps events.registered.
+ * Several children all get a spot or none do. Never charges.
  */
 async function persistPublicBooking(
   pool: SqlPool,
   event: PublicEvent,
   preview: BookingPreview,
   body: Record<string, unknown>,
+  children: GuestChild[],
   /** Set when they asked for the waitlist: what to say if there is room after all. */
   waitlistOnly: string | null = null,
   by: { email: string; familyIds: string[]; followUp?: FollowUpDeps } = { email: '', familyIds: [] },
 ): Promise<{ registration: PublicRegistration; note: string | null; mine: boolean }> {
   return withTx(pool, async client => {
     let family: string | null = null;
-    const answer = async (registrationId: string, status: PublicRegistration['status'], already: boolean) => {
+    const answer = async (seats: GuestSeat[]) => {
+      const already = seats.every(seat => seat.already);
       // Somebody who is not signed in can name a student. The email then goes to the family, and the page does not say where.
       const mine = preview.buyer === 'guest' || (!!family && by.familyIds.includes(family));
       const registration: PublicRegistration = {
-        status, buyer: preview.buyer, memberId: preview.memberId, guestName: preview.guestName, guestEmail: preview.guestEmail, tierId: preview.tierId,
-        quote: preview.quote, registrationId, persisted: true, charges: false, ...(already ? { already } : {}),
+        status: seats.some(seat => seat.status === 'waitlisted') ? 'waitlisted' : 'registered', buyer: preview.buyer, memberId: preview.memberId, guestName: preview.guestName, guestEmail: preview.guestEmail, tierId: preview.tierId,
+        quote: preview.quote, registrationId: seats[0].registrationId, persisted: true, charges: false, ...(already ? { already } : {}),
+        ...(preview.buyer === 'guest' ? { children: seats } : {}),
       };
       return { registration, mine, note: already ? null : await noteSignup(client, by.followUp, {
-        eventId: event.id, saved: [{ id: registrationId, status }], email: preview.buyer === 'guest' ? preview.guestEmail : mine ? by.email : null,
+        eventId: event.id, saved: seats.filter(seat => !seat.already).map(seat => ({ id: seat.registrationId, status: seat.status })), email: preview.buyer === 'guest' ? preview.guestEmail : mine ? by.email : null,
       }) };
     };
     const left = await lockEventForSignup(client, event.id);
-    if (waitlistOnly && left > 0) throw new CrmError(409, 'spots_open', `There is room now. ${waitlistOnly} Nothing was booked.`);
-    const status = left > 0 ? 'registered' : 'waitlisted';
-    let registrationId: string;
+    const room = (needed: number): PublicRegistration['status'] => {
+      if (waitlistOnly && left >= Math.max(1, needed)) throw new CrmError(409, 'spots_open', `There is room now. ${waitlistOnly} Nothing was booked.`);
+      if (left > 0 && left < needed && !waitlistOnly) {
+        throw new CrmError(409, 'event_full', `Only ${left === 1 ? '1 spot is' : `${left} spots are`} left, and you picked ${needed} children. Nothing was booked.`);
+      }
+      return left > 0 && left >= needed ? 'registered' : 'waitlisted';
+    };
+    const seated = (count: number) => client.query('update events set registered = coalesce(registered, 0) + $2 where id = $1', [event.id, count]);
     if (preview.buyer === 'member' && preview.memberId) {
       const found = await client.query('select family_id from members where id = $1 limit 1', [preview.memberId]);
       const row = found.rows[0];
@@ -469,45 +515,63 @@ async function persistPublicBooking(
         [event.id, preview.memberId],
       );
       if (have.rowCount) throw new CrmError(409, 'already_registered', 'Already signed up for this event.');
+      const status = room(1);
       const inserted = await client.query(
         `insert into event_registrations (event_id, member_id, family_id, status)
          values ($1, $2, $3, $4) returning id`,
         [event.id, preview.memberId, String(row.family_id), status],
       );
-      registrationId = String(inserted.rows[0].id);
-    } else {
-      const locationId = event.locationId || String(body.locationId ?? '').trim();
-      if (!locationId) throw new CrmError(400, 'location_required', 'This event has no single location to register under.');
-      const child = optionalChild(body.child ?? body.childName);
-      // The same person pressed twice, or lost the answer and tried again: one spot, and one email.
-      const have = (await client.query(
+      if (status === 'registered') await seated(1);
+      return answer([{ registrationId: String(inserted.rows[0].id), name: null, status, already: false }]);
+    }
+    const locationId = event.locationId || String(body.locationId ?? '').trim();
+    if (!locationId) throw new CrmError(400, 'location_required', 'This event has no single location to register under.');
+    // The same person pressed twice, or lost the answer and tried again: one spot, and one email.
+    const have: Array<{ id: string; status: PublicRegistration['status'] } | undefined> = [];
+    for (const child of children) {
+      have.push((await client.query(
         `select r.id::text as id, r.status from event_registrations r join leads l on l.id = r.lead_id
           where r.event_id = $1 and r.status in ('registered', 'waitlisted') and lower(l.email) = lower($2) and lower(btrim(l.guardian_name)) = lower($3)
             and lower(btrim(coalesce(l.child_name, ''))) = lower(coalesce($4, '')) order by r.status limit 1`,
-        [event.id, preview.guestEmail, preview.guestName, child])).rows[0];
-      if (have && (have.status === 'registered' || status === 'waitlisted')) return answer(String(have.id), have.status as PublicRegistration['status'], true);
-      if (have) {
-        await client.query(`update event_registrations set status = 'registered' where id = $1`, [have.id]);
-        await client.query('update events set registered = coalesce(registered, 0) + 1 where id = $1', [event.id]);
-        return answer(String(have.id), 'registered', false);
+        [event.id, preview.guestEmail, preview.guestName, child.name])).rows[0] as { id: string; status: PublicRegistration['status'] } | undefined);
+    }
+    const status = room(have.filter(row => row?.status !== 'registered').length);
+    const seats: GuestSeat[] = [];
+    for (const [index, child] of children.entries()) {
+      const mine = have[index];
+      if (mine && (mine.status === 'registered' || status === 'waitlisted')) {
+        seats.push({ registrationId: String(mine.id), name: child.name, status: mine.status, already: true });
+        continue;
+      }
+      if (mine) {
+        await client.query(`update event_registrations set status = 'registered' where id = $1`, [mine.id]);
+        seats.push({ registrationId: String(mine.id), name: child.name, status, already: false });
+        continue;
       }
       const lead = await client.query(
         `insert into leads (location_id, guardian_name, email, child_name, child_age, source, status)
          values ($1, $2, $3, $4, $5, 'event_page', 'new') returning id`,
-        [locationId, preview.guestName, preview.guestEmail, child, optionalAge(body.age ?? body.childAge)],
+        [locationId, preview.guestName, preview.guestEmail, child.name, child.age],
       );
       const inserted = await client.query(
         `insert into event_registrations (event_id, lead_id, status)
          values ($1, $2, $3) returning id`,
         [event.id, String(lead.rows[0].id), status],
       );
-      registrationId = String(inserted.rows[0].id);
+      seats.push({ registrationId: String(inserted.rows[0].id), name: child.name, status, already: false });
     }
-    if (status === 'registered') {
-      await client.query('update events set registered = coalesce(registered, 0) + 1 where id = $1', [event.id]);
-    }
-    return answer(registrationId, status, false);
+    const taken = seats.filter(seat => !seat.already && seat.status === 'registered').length;
+    if (taken) await seated(taken);
+    return answer(seats);
   });
+}
+
+/** Anybody can type a student's id. For a members event it has to be their own login, or their child's. */
+async function signedInFor(db: Sql, actor: { memberId?: string | null; familyIds?: string[] } | null, memberId: string | null): Promise<boolean> {
+  if (!actor || !memberId) return false;
+  if (actor.memberId === memberId) return true;
+  const family = (await db.query('select family_id from members where id = $1 limit 1', [memberId])).rows[0]?.family_id;
+  return family != null && (actor.familyIds || []).includes(String(family));
 }
 
 /** GET /v1/public/events/:slug (+ /quote, /book) for PERSISTED events. */
@@ -526,7 +590,10 @@ export async function handleEventsPublic(input: {
   if (parts[0] !== 'v1' || parts[1] !== 'public' || parts[2] !== 'events' || parts.length < 4) return null;
   const event = await loadPublicEvent(pool, parts[3] || '');
   if (!event) return null; // Not a persisted event — the caller falls back to the sample path.
-  if (!event.published) throw new CrmError(404, 'not_found', 'Event not found.');
+  // Someone who paid before it was called off can still look up their payment.
+  const lookingBack = parts[4] === 'orders' || parts[4] === 'pay';
+  if (event.canceled && !lookingBack) throw canceledEvent();
+  if (!event.published && !(event.canceled && lookingBack)) throw new CrmError(404, 'not_found', 'Event not found.');
 
   const on = String(body.on || search.get('on') || '') || undefined;
   const memberId = actor && actor.role === 'member' ? (actor.memberId || null) : null;
@@ -554,7 +621,7 @@ export async function handleEventsPublic(input: {
       throw new CrmError(400, 'card_not_accepted', 'Card numbers are not accepted here. Payment is a preview and never charges.');
     }
     const preview = await previewPublicBooking(pool, event, body, { memberId, on });
-    if (event.membersOnly && preview.buyer === 'guest') throw membersOnlyEvent();
+    if (event.membersOnly && !await signedInFor(pool, actor, preview.memberId)) throw membersOnlyEvent();
     if (preview.buyer === 'member' && preview.memberId) {
       const home = await pool.query(`select location_id, btrim(concat_ws(' ', first_name, last_name)) as name from members where id = $1`, [preview.memberId]);
       const school = event.locationId || String(home.rows[0]?.location_id || '');
@@ -570,6 +637,7 @@ export async function handleEventsPublic(input: {
       const row = (await pool.query(`select name, instructor_id, starts_on::text as day from events where id = $1`, [event.id])).rows[0] || {};
       await refuseEventOnHold(pool, { id: preview.memberId, name: String(home.rows[0]?.name || 'This member') }, { type: event.eventType, firstDay: row.day, lesson: isPrivateLessonRow(row), locationId: event.locationId });
     }
+    const children = preview.buyer === 'guest' ? guestChildren(body) : [];
     if (!eventBookingEnabled(env)) {
       return { status: 200, body: { booking: preview, persisted: false, charges: false } };
     }
@@ -583,13 +651,13 @@ export async function handleEventsPublic(input: {
       throw new CrmError(409, 'pay_online', `${listCents > 0 ? `This event is ${priceLabel(listCents)}. Pay for it to sign up.` : 'Choose your price option on the sign-up page.'} Nothing was booked. Refresh the page if you do not see a way to pay.`);
     }
     if (listCents > 0 && !takesPayment) {
-      throw new CrmError(409, 'call_school', `This event is ${priceLabel(listCents)}. Call the school to sign up and pay. Nothing was booked.`);
+      throw new CrmError(409, 'call_school', `This event is ${priceLabel(listCents)}. To sign up and pay, ${textTheSchool(event.locationId)}. Nothing was booked.`);
     }
     await assertPublicWriteLimits(pool, (env || {}) as PublicGuardEnv, { endpoint: 'event', ip: input.clientIp, email: preview.guestEmail, target: event.id, perTarget: 60 });
     const followUp = input.deps?.followUp;
-    const { registration, note, mine } = await persistPublicBooking(pool, event, preview, body, waitlist ? (listCents > 0 ? 'Pay to sign up.' : 'You can sign up.') : null,
+    const { registration, note, mine } = await persistPublicBooking(pool, event, preview, body, children, waitlist ? (listCents > 0 ? 'Pay to sign up.' : 'You can sign up.') : null,
       { email: actor?.email || '', familyIds: actor?.familyIds || [], followUp });
-    const email = registration.already ? await earlierSignupEmail(pool, followUp, [registration.registrationId]).catch(() => ({ status: 'none' as const, to: [] })) : await emailSignup(pool, followUp, note);
+    const email = registration.already ? await earlierSignupEmail(pool, followUp, registration.children?.map(child => child.registrationId) || [registration.registrationId]).catch(() => ({ status: 'none' as const, to: [] })) : await emailSignup(pool, followUp, note);
     return { status: 201, body: { booking: registration, confirmation: mine && registration.buyer === 'member' ? email : onlyTyped(email, registration.guestEmail), persisted: true, charges: false } };
   }
   throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');

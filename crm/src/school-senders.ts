@@ -41,6 +41,14 @@ const SCHOOL_PHONES: Record<string, string> = {
 };
 export const schoolPhone = (locationId: string): string | null => SCHOOL_PHONES[locationId] || null;
 
+/** The public pages never say to call. The four LVLUP schools share one text number, so say which school. */
+export const LVLUP_TEXTS = '(608) 200-2480';
+export const GONINJA_TEXTS = '(608) 200-5253';
+export function textTheSchool(locationId: string | null): string {
+  const school = locationId ? schoolSender(locationId) : null;
+  return school ? `text ${school.brand === 'goninja' ? GONINJA_TEXTS : LVLUP_TEXTS} and say it is for ${school.name}` : 'ask your school';
+}
+
 function readEnv(env: object | undefined, key: string): string {
   if (!env) return '';
   const value = (env as Record<string, unknown>)[key];

@@ -34,6 +34,7 @@ import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
 import { canEnroll, canSeeFamilyHolds, platformRoleOf } from './scope.ts';
+import { staffLink } from './event-share.ts';
 import { BILLED_FIRST } from './store.ts';
 import { listTransactions } from './transactions.ts';
 
@@ -725,7 +726,7 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
   const eventSelect = `id, location_id, name, event_type, starts_on, ends_on, start_time, end_time,
             description, brand, capacity, price_cents, member_price_cents, non_member_price_cents,
             photo_url, featured, hidden_from_students, spots_display, rank_advancement, tournament,
-            slug, published, registered, all_schools, show_in_lvlup_member_portal,
+            slug, published, registered, all_schools, show_in_lvlup_member_portal, audience, cancelled_at,
             (select json_agg(json_build_object('id', t.id, 'name', t.name, 'amountCents', t.amount_cents, 'memberOnly', t.member_only, 'capacity', t.capacity) order by t.sort, t.name)
                from event_price_tiers t where t.event_id = events.id and t.active) as tiers`;
   const eventWhere = `from events
@@ -771,6 +772,8 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
       rankAdvancement: row.rank_advancement === true,
       tournament: row.tournament === true,
       slug: row.slug ? String(row.slug) : '',
+      ...staffLink(row),
+      audience: row.audience === 'members' ? 'members' : 'public',
       published: row.published === true,
       showInLvlupMemberPortal: row.show_in_lvlup_member_portal === true,
       tiers: Array.isArray(row.tiers) ? row.tiers : [],

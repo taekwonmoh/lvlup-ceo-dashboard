@@ -30,7 +30,8 @@ import {
   type PortalEventType,
 } from './cross-brand-events.ts';
 import { brandForLocation, type EventKind } from './events.ts';
-import { slugifyEvent, uniqueEventSlug, publicEventUrl } from './event-links.ts';
+import { assertEventSlug, slugifyEvent, uniqueEventSlug, publicEventUrl } from './event-links.ts';
+import { bookedOnGoNinja, isPrivateBooking, staffLink } from './event-share.ts';
 import { normalizeCustomFields, readCustomFields, type CustomField } from './event-custom-fields.ts';
 
 export type EventsAdminEnv = { EVENTS_WRITE_ENABLED?: string };
@@ -92,6 +93,7 @@ export type AdminEventInput = {
   allSchools?: unknown;
   all_schools?: unknown;
   showInLvlupMemberPortal?: unknown;
+  audience?: unknown;
   published?: unknown;
 };
 
@@ -148,6 +150,8 @@ export type AdminEvent = {
   allSchoolsSpecified: boolean;
   /** Null = the database picks the default for this school and type. */
   lvlupPortal: boolean | null;
+  /** Who may sign up on the public link. Null when the form did not say: a new event is open, an edit keeps what was saved. */
+  audience: 'public' | 'members' | null;
 };
 
 function str(value: unknown): string {
@@ -210,6 +214,12 @@ export function readAllSchoolsFlag(input: { allSchools?: unknown; all_schools?: 
   if (value == null || value === '') return false;
   if (typeof value === 'boolean') return value;
   throw new CrmError(400, 'bad_all_schools', 'Who can see and register must be this location only or all LVLUP schools.');
+}
+
+function readAudience(value: unknown): 'public' | 'members' | null {
+  if (value == null || value === '') return null;
+  if (value === 'public' || value === 'members') return value;
+  throw new CrmError(400, 'bad_audience', 'Members only must be on or off.');
 }
 
 function nonNegInt(value: unknown): number | null {
@@ -308,6 +318,7 @@ export function normalizeAdminEvent(input: AdminEventInput): AdminEvent {
     allSchools,
     allSchoolsSpecified: allSchoolsFlag !== undefined,
     lvlupPortal: input.showInLvlupMemberPortal == null ? null : boolFlag(input.showInLvlupMemberPortal, 'bad_portal', 'Show in the LVLUP member app'),
+    audience: readAudience(input.audience),
   };
 }
 
@@ -343,6 +354,7 @@ export function adminEventView(event: AdminEvent, id: string | null, persisted: 
     tiers: event.tiers,
     customFields: event.customFields,
     allSchools: event.allSchools || event.locationId == null,
+    audience: event.audience || 'public',
     // A new event is a draft. Only the publish action changes this.
     published,
     persisted,
@@ -355,7 +367,7 @@ const INSERT_COLUMNS = [
   'start_time', 'end_time', 'description', 'brand', 'capacity', 'price_cents',
   'member_price_cents', 'non_member_price_cents', 'photo_url',
   'featured', 'hidden_from_students', 'spots_display', 'rank_advancement', 'tournament',
-  'custom_fields', 'all_schools', 'show_in_lvlup_member_portal', 'slug',
+  'custom_fields', 'all_schools', 'show_in_lvlup_member_portal', 'audience', 'slug',
 ] as const;
 
 function writeParams(event: AdminEvent, slug: string): unknown[] {
@@ -364,18 +376,20 @@ function writeParams(event: AdminEvent, slug: string): unknown[] {
     event.startTime, event.endTime, event.description, event.brand, event.capacity, event.priceCents,
     event.memberPriceCents, event.nonMemberPriceCents, event.photoUrl,
     event.featured, event.hiddenFromStudents, event.spotsDisplay, event.rankAdvancement, event.tournament,
-    JSON.stringify(event.customFields), event.allSchools, event.lvlupPortal, slug,
+    JSON.stringify(event.customFields), event.allSchools, event.lvlupPortal, event.audience, slug,
   ];
 }
 
 type StoredEvent = {
   locationId: string | null; name: string; allSchools: boolean; purpose: string | null; customFields: CustomField[];
   lvlupPortal: boolean; published: boolean; slug: string | null; cancelled: boolean; instructorId: string | null;
+  audience: 'public' | 'members' | null; eventType: string; day: string;
 };
 
 async function storedEvent(db: Sql, id: string): Promise<StoredEvent> {
   const row = (await db.query(
-    `select all_schools, location_id, name, purpose, custom_fields, show_in_lvlup_member_portal, published, slug, cancelled_at, instructor_id
+    `select all_schools, location_id, name, purpose, custom_fields, show_in_lvlup_member_portal, published, slug, cancelled_at, instructor_id,
+            audience, event_type, starts_on::text as day
        from events where id = $1 for update`,
     [id],
   )).rows[0];
@@ -391,6 +405,8 @@ async function storedEvent(db: Sql, id: string): Promise<StoredEvent> {
     slug: row.slug == null ? null : String(row.slug),
     cancelled: row.cancelled_at != null,
     instructorId: row.instructor_id == null ? null : String(row.instructor_id),
+    audience: row.audience === 'members' || row.audience === 'public' ? row.audience : null,
+    eventType: str(row.event_type), day: str(row.day),
   };
 }
 
@@ -402,7 +418,14 @@ function assertEventSchool(actor: Actor, locationId: string | null): void {
 
 const PUBLISHERS = new Set(['owner', 'school_lead', 'ops']);
 
-/** The one way an event reaches families. Birthday and private bookings carry a family's name, so they never do. */
+/** A link for an event that has none. An odd name, like "Phone-free night", still gets one. */
+function linkFor(client: Sql, id: string, name: string, day: string): Promise<string> {
+  let base = slugifyEvent(name, day);
+  try { assertEventSlug(base); } catch { base = slugifyEvent('event', day); }
+  return resolveUniqueSlug(client, base, id);
+}
+
+/** The one way an event reaches families, and where it gets its link. Birthday and private bookings carry a family's name, so they never do. */
 async function setPublished(pool: SqlPool, actor: Actor, id: string, published: unknown) {
   if (typeof published !== 'boolean') throw new CrmError(400, 'bad_published', 'Pick draft or published.');
   if (!PUBLISHERS.has(platformRoleOf(actor))) {
@@ -412,18 +435,20 @@ async function setPublished(pool: SqlPool, actor: Actor, id: string, published: 
     const event = await storedEvent(client, id);
     assertEventSchool(actor, event.locationId);
     if (published && event.cancelled) throw new CrmError(409, 'cancelled', 'This event was canceled.');
-    if (published && (event.instructorId || /private\s*lesson|birthday/i.test(event.name))) {
+    if (published && isPrivateBooking({ instructor_id: event.instructorId, name: event.name })) {
       throw new CrmError(409, 'private_booking', 'This is a private booking, so it stays off the family list.');
     }
-    await client.query('update events set published = $2 where id = $1', [id, published]);
-    return { status: 200, body: { id, published, persisted: true, charges: false } };
+    const row = { location_id: event.locationId, event_type: event.eventType, name: event.name };
+    const slug = event.slug || (published && !bookedOnGoNinja(row) ? await linkFor(client, id, event.name, event.day) : null);
+    await client.query('update events set published = $2, slug = $3 where id = $1', [id, published, slug]);
+    return { status: 200, body: { id, published, slug, ...staffLink({ ...row, slug, published }), persisted: true, charges: false } };
   });
 }
 
 function adminEventListRow(row: Record<string, unknown>) {
   const allSchools = row.all_schools === true || row.location_id == null;
   // A date column arrives as a Date. The screens compare and print plain days.
-  return { ...row, starts_on: asDay(row.starts_on), ends_on: asDay(row.ends_on), all_schools: row.all_schools === true, allSchools };
+  return { ...row, ...staffLink(row), starts_on: asDay(row.starts_on), ends_on: asDay(row.ends_on), all_schools: row.all_schools === true, allSchools };
 }
 
 /**
@@ -521,7 +546,8 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
         `select id, location_id, name, event_type, purpose, starts_on, ends_on,
                 start_time, end_time, description, brand, capacity, price_cents,
                 member_price_cents, non_member_price_cents, photo_url,
-                featured, hidden_from_students, spots_display, rank_advancement, tournament, slug, published, registered, custom_fields, all_schools
+                featured, hidden_from_students, spots_display, rank_advancement, tournament, slug, published, registered, custom_fields, all_schools,
+                audience, cancelled_at, instructor_id
          from events order by starts_on nulls last, name`,
         [],
       );
@@ -584,8 +610,9 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
       if (form.purpose === undefined) event.purpose = stored.purpose;
       if (form.customFields === undefined) event.customFields = stored.customFields;
       if (event.lvlupPortal == null) event.lvlupPortal = stored.lvlupPortal;
-      // A link families already have must keep working.
-      const slug = stored.published && stored.slug ? stored.slug : await resolveUniqueSlug(client, event.slug, id);
+      event.audience ??= stored.audience;
+      // A link families may already have must keep working, also while the event is back to a draft.
+      const slug = stored.slug || await resolveUniqueSlug(client, event.slug, id);
       await updateEvent(client, id, event, slug);
       if (form.tiers !== undefined) await saveTiers(client, id, event.tiers);
       return { status: 200, body: { event: adminEventView(event, id, true, slug, stored.published), persisted: true, charges: false } };

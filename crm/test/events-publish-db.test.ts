@@ -115,7 +115,8 @@ test('an event or lesson with a fee is never saved without payment', async () =>
   }
   const guest = await api('POST', '/v1/public/events/' + camp.body.event.slug + '/book', { name: 'Pat Guest', child: 'Kim', age: 8, email: 'pat@example.test' }, null);
   assert.equal(guest.status, 409);
-  assert.match(guest.body.error.message, /Call the school/);
+  assert.match(guest.body.error.message, /text \(608\) 200-2480 and say it is for LVLUP Waunakee/);
+  assert.doesNotMatch(guest.body.error.message, /call/i, 'the public page never says to call');
   const counts = (await pool.query(`select (select count(*)::int from event_registrations where event_id = any($1)) as signups, (select count(*)::int from leads where lower(email) = 'pat@example.test') as leads`, [[camp.body.event.id, lesson]])).rows[0];
   assert.deepEqual(counts, { signups: 0, leads: 0 });
 });

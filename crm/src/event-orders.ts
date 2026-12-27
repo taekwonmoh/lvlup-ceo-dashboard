@@ -216,8 +216,10 @@ export async function holdEventSeats(client: Sql, draft: EventOrderDraft): Promi
                             where o.tier_id = t.id and r.status = 'registered')
                         + (select coalesce(sum(o.seats), 0)::int from event_orders o where o.tier_id = t.id and o.status = 'checking') as taken
          from event_price_tiers t where t.id = $1`, [draft.tierId])).rows[0];
-    if (tier?.capacity != null && Number(tier.capacity) - Number(tier.taken) < seats) {
-      throw refuse('tier_full', `That price option is sold out. ${NOTHING} Choose another one.`);
+    const open = tier?.capacity == null ? Infinity : Number(tier.capacity) - Number(tier.taken);
+    if (open < seats) {
+      throw refuse('tier_full', open < 1 ? `That price option is sold out. ${NOTHING} Choose another one.`
+        : `Only ${open === 1 ? '1 spot is' : `${open} spots are`} left at that price, and you picked ${seats} people. ${NOTHING}`);
     }
   }
   await assertPromoLeft(client, draft);
