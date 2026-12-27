@@ -379,9 +379,10 @@ test('opt-out and quiet hours still hold a follow-up text', async () => {
 test('an imported GymDesk booking records attendance and tags, and starts no follow-up', async () => {
   await on();
   approveAll();
-  const { id, leadId } = await booked();
+  const { id, leadId, classId } = await booked();
   await kit.pool.query(`update bookings set source = 'gymdesk_import', gymdesk_ref = $2 where id = $1`, [id, 'a'.repeat(64)]);
   const at = await noon(0);
+  await startedBefore(classId, at);
   const staff = { role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['verona'], familyIds: [], memberId: null } as never;
   await markFirstClass(kit.pool as never, staff, id, 'here', {}, at, ENV, 'staff', deps());
   assert.equal((await kit.one(
