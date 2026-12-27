@@ -1057,3 +1057,25 @@ test('a manager without payments at this location: no price, no amount, no card,
   page.has('What was paid is not on your login. If money goes back, an owner sees it under Needs a look.');
   page.hasNo(/\$\d|undefined|NaN/);
 });
+
+test('the booking email: the owner reads an example first, turns it on, and turns it off again', async () => {
+  await addWeek({ name: 'Week 1' });
+  const manager = await open(lead, '#camps');
+  await manager.press('gb-fold');
+  assert.doesNotMatch(manager.html(), /data-act="gb-mail"/);
+  const page = await open(owner, '#camps');
+  await page.press('gb-fold');
+  page.has('Off. Families get only the card receipt.');
+  await page.press('gb-mail');
+  page.has('It is off. When you turn it on, whoever pays for a camp or a night from then on gets this email once.');
+  page.has('Subject: Riley is signed up for Summer Camp Week 3');
+  page.has('To change something, reply to this email or text (608) 200-5253.');
+  await page.press('gb-mail-save');
+  assert.deepEqual(page.sent('/v1/goninja/booking').map(row => row.body), [{ locationId: 'goninjaW', emailOn: true }]);
+  page.has('The booking email is on.');
+  page.has('On. Whoever paid gets one email with the dates, the waiver step and the private page.');
+  await page.press('gb-mail');
+  await page.press('gb-mail-save');
+  page.has('Off. Families get only the card receipt.');
+  assert.equal((await pool.query(`select 1 from gn_settings where book_email_on`)).rowCount, 0);
+});

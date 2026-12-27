@@ -304,7 +304,7 @@ test('two notes about one name that do not fit in 200 letters: nothing is cut of
   const page = await childOnPage(link), both = (n: number) => saveAs(link, page, { mayNot: [{ name: 'Rob Hood', note: 'a'.repeat(110) }, { name: 'rob  hood', note: 'b'.repeat(n) }] });
   const no = await both(110);
   assert.deepEqual([no.status, no.body.error.code, no.body.ref, no.body.name], [400, 'note_too_long', page.id, 'rob hood']);
-  assert.match(no.body.error.message, /Both notes together can be up to 200 letters\. Make the new one shorter, or call us\./);
+  assert.match(no.body.error.message, /Both notes together can be up to 200 letters\. Make the new one shorter, or text us at \(608\) 200-5253\./);
   assert.equal((await both(88)).status, 200);
   assert.equal((await childOnPage(link)).answers.mayNot[0].note.length, 200);
 });
@@ -325,7 +325,7 @@ const withVee = async (over: Record<string, unknown> = {}) => {
   const week = await addWeek(), paid = await pay({ children: [kid([week], { care: { ...care, pickup: [...care.pickup, vee], ...over } })] });
   return { week, link: familyCode(paid) };
 };
-const TOOK_OFF = 'Our staff took Vee Colt off the list. Call us at (608) 602-4300 to change that.';
+const TOOK_OFF = 'Our staff took Vee Colt off the list. Text us at (608) 200-5253 to change that.';
 
 test('a pickup person staff took off stays off when the family saves something else, and the page says so', async () => {
   const { week, link } = await withVee(), old = await childOnPage(link);
@@ -362,7 +362,7 @@ test('another emergency contact that staff wrote down stays when the family save
   await staffSave(week, { emergencyName: 'Dana Desk', emergencyPhone: '608-555-0150' });
   const saved = await saveAs(link, old, { pickup: [...old.answers.pickup, { name: 'Rose Sample', phone: '', relation: 'Aunt' }] });
   assert.deepEqual([saved.status, (await rowOf(week)).kid.emergency.map((one: any) => [one.name, one.phone]), (await rowOf(week)).kid.note], [200, [['Dana Desk', '(608) 555-0150']], '']);
-  assert.deepEqual(saved.body.children[0].who.emergency, { counts: false, words: 'Our staff wrote down another emergency contact. Call us at (608) 602-4300 to change that.' });
+  assert.deepEqual(saved.body.children[0].who.emergency, { counts: false, words: 'Our staff wrote down another emergency contact. Text us at (608) 200-5253 to change that.' });
   // The family changes it itself: then the newest one is used, and the other one is not lost.
   assert.equal((await saveAs(link, await childOnPage(link), { emergencyPhone: '608-555-0151' })).status, 200);
   const { kid: listed } = await rowOf(week);
@@ -374,7 +374,7 @@ test('a name a manager took off “may NOT pick up” stays off, and words staff
   await staffSave(week, { mayNot: [], allergies: 'Peanuts (EpiPen in the red bag)' });
   const saved = await saveAs(link, old, { emergencyPhone: '608-555-0151' }), { kid: listed } = await rowOf(week);
   assert.deepEqual([listed.mayNot, listed.allergies.map((one: any) => one.text)], [[], ['Peanuts (EpiPen in the red bag)']]);
-  assert.equal(saved.body.children[0].who.mayNot[0].words, 'Our staff took Robin Test off this list. Call us at (608) 602-4300 to change that.');
+  assert.equal(saved.body.children[0].who.mayNot[0].words, 'Our staff took Robin Test off this list. Text us at (608) 200-5253 to change that.');
   // An allergy that is gone from the list, and still on the page of the family, comes back. That only makes somebody more careful.
   await staffSave(week, { noAllergies: true });
   assert.equal((await saveAs(link, await childOnPage(link), { emergencyPhone: '608-555-0152' })).status, 200);

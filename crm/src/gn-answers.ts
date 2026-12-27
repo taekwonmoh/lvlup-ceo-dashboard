@@ -15,6 +15,7 @@ import type { KidRow, MayNot, Person } from './gn-kids.ts';
 import { CampRefusal, type BookSettings } from './gn-prices.ts';
 import { isFullName, maybeOneName, nameWords, sameName, saysSomething, tidy } from './gn-words.ts';
 import { readWords } from './party-book.ts';
+import { PARTY_TEXT } from './party-words.ts';
 import type { Sql } from './query.ts';
 
 export type Care = { allergies: string | null; noAllergies: boolean; emergencyName: string | null; emergencyPhone: string | null; pickup: Person[]; mayNot: MayNot[] };
@@ -80,12 +81,12 @@ export function readCare(value: unknown, about: About, options: { before?: Care;
       const same = next.find(one => sameName(one.name, person.name));
       if (!same) { next.push(person); continue; }
       const both = bothWords(same.note, person.note);
-      if (both.length > 200) throw bad(about, 'note_too_long', `${person.name} is on this list already, with a note. Both notes together can be up to 200 letters. Make the new one shorter, or call us.`, { name: person.name });
+      if (both.length > 200) throw bad(about, 'note_too_long', `${person.name} is on this list already, with a note. Both notes together can be up to 200 letters. Make the new one shorter, or text us at ${PARTY_TEXT}.`, { name: person.name });
       same.note = both;
     }
     // A family adds a name here. Taking one off is for staff, who ask first.
     care.mayNot = [...next, ...(before?.mayNot ?? []).filter(old => !next.some(person => sameName(person.name, old.name)))];
-    if (care.mayNot.length > 10) throw bad(about, 'too_long', 'The “may NOT pick up” list can have up to 10 names. Call us to add more.');
+    if (care.mayNot.length > 10) throw bad(about, 'too_long', `The “may NOT pick up” list can have up to 10 names. Text us at ${PARTY_TEXT} to add more.`);
   }
   const both = care.pickup.find(person => care.mayNot.some(one => sameName(one.name, person.name)));
   if (both) throw bad(about, 'bad_people', `${both.name} is on both lists. Say whether this person can pick up ${about.first}.`);

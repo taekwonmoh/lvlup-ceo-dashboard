@@ -1,5 +1,5 @@
 -- Takes back 224_gn_booking.sql. Not run by migrate: this folder is only for undoing by hand.
--- Undo 224, then 223, then 222, then 221, then 220. It stops, and changes nothing, once anybody
+-- Undo 225 first. Then 224, then 223, then 222, then 221, then 220. It stops, and changes nothing, once anybody
 -- paid, while booking is on, or after a price or the waiver was changed. Put the older Worker back first.
 
 begin;

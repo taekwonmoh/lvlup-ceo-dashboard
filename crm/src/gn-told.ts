@@ -27,7 +27,7 @@ import { audit, needCamps, needDesk, notFound, readText, refuse, type Answer, ty
 import { careOf, keepAnswers, signaturesOf, studentAllergies, takenOffOf, waiversOf, wasTakenOff, type Care, type Signature } from './gn-answers.ts';
 import { loadKid, loadKids, lockLiveKid, type KidRow, type KidView, type MayNot, type Person } from './gn-kids.ts';
 import { sameName, tidy } from './gn-words.ts';
-import { PARTY_PHONE, partyPlace } from './party-words.ts';
+import { PARTY_TEXT, partyPlace } from './party-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
 export type Told = {
@@ -278,20 +278,20 @@ export async function whoCounts(db: Db, orderId: string): Promise<Map<string, Wh
       pickup: ((row.said_pickup ?? []) as Person[]).map(({ name }) => {
         const counts = knows(name) && can(name);
         return { name, counts, words: counts ? null
-          : payer && !named(waits.pickup, name) && wasTakenOff(off.pickup, name) ? `Our staff took ${name} off the list. Call us at ${PARTY_PHONE} to change that.`
+          : payer && !named(waits.pickup, name) && wasTakenOff(off.pickup, name) ? `Our staff took ${name} off the list. Text us at ${PARTY_TEXT} to change that.`
           : named(waits.pickup, name) || (!hears && open) ? (payer ? `We will call you before ${name} can pick up.` : `We will call the parent we have on file before ${name} can pick up.`)
-          : `${name} is not on the pickup list. Call us at ${PARTY_PHONE}.` };
+          : `${name} is not on the pickup list. Text us at ${PARTY_TEXT}.` };
       }),
       mayNot: ((row.said_may_not ?? []) as MayNot[]).map(({ name }) => {
         const counts = hears && has(barred, name);
         return { name, counts, words: counts ? null
-          : named(waits.mayNot, name) || (!hears && open) ? `We will call you before this counts. If it is urgent, call ${PARTY_PHONE} now.`
-          : payer && wasTakenOff(off.mayNot, name) ? `Our staff took ${name} off this list. Call us at ${PARTY_PHONE} to change that.`
-          : `This does not count. Call us at ${PARTY_PHONE}.` };
+          : named(waits.mayNot, name) || (!hears && open) ? `We will call you before this counts. If it is urgent, text ${PARTY_TEXT} now.`
+          : payer && wasTakenOff(off.mayNot, name) ? `Our staff took ${name} off this list. Text us at ${PARTY_TEXT} to change that.`
+          : `This does not count. Text us at ${PARTY_TEXT}.` };
       }),
       emergency: !row.said_phone ? null : { counts: known, words: known ? null
         : waits.emergency || (!hears && open) ? (payer ? 'We will call you before we use this contact.' : 'We will call the parent we have on file before we use this contact.')
-        : payer ? `Our staff wrote down another emergency contact. Call us at ${PARTY_PHONE} to change that.` : `This contact does not count. Call us at ${PARTY_PHONE}.` },
+        : payer ? `Our staff wrote down another emergency contact. Text us at ${PARTY_TEXT} to change that.` : `This contact does not count. Text us at ${PARTY_TEXT}.` },
     }];
   }));
 }

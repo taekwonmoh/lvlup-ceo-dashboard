@@ -26,6 +26,7 @@ import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { sqlClaimStore, type ClaimStore } from './gateway-claim.ts';
 import { audit, type Answer, type Db } from './gn-access.ts';
 import { careOf, signaturesOf, type Care, type Signed } from './gn-answers.ts';
+import { emailCampBooked } from './gn-book-email.ts';
 import { KID, kidOfStudent, lockLiveKid, type KidRow } from './gn-kids.ts';
 import { familyLink } from './gn-places.ts';
 import { CAMP_PAY, ITEM_WENT_BACK } from './gn-paid.ts';
@@ -36,12 +37,13 @@ import { placeWords, sameName, whenWords, type GnLocation, type Kind } from './g
 import { CLAIM_ANSWER, whyDeclined, type CardAnswer, type PartyDeps } from './party-orders.ts';
 import { NOTHING, type PartyEnv } from './party-times.ts';
 import { dollars, PARTY_EMAIL, PARTY_PHONE, PARTY_TEXT, partyPlace } from './party-words.ts';
-import { receiptEmailsSending } from './payment-followup.ts';
+import { receiptEmailsSending, type FollowUpDeps } from './payment-followup.ts';
 import { addPaymentTask, closePaymentTask } from './payment-tasks.ts';
 import { recordGatewayPayment, splitCents, type GatewayPayment } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { emailSaleReceipt } from './sale-receipt.ts';
+import { LATE_MS } from './tuition-notices.ts';
 
 export type Buyer = { name: string; email: string; phone: string };
 /** What somebody typed about one child, already checked. `kidId` and `memberId` are only from the desk. */
@@ -157,7 +159,7 @@ export async function planCamp(db: Db, ask: Ask): Promise<Plan> {
   const items = ask.children.flatMap(child => child.sessionIds.map(id => {
     const session = ask.sessions.get(id)!;
     const price = priceOf(book, session, ask.today, { inAfterSchool: afterSchool.has(child.ref), special: child.special });
-    if (!price) throw new CampRefusal(409, 'no_price', `${placeWords(session)} has no price yet. ${NOTHING} Call us at ${PARTY_PHONE}.`, { sessionIds: [id] });
+    if (!price) throw new CampRefusal(409, 'no_price', `${placeWords(session)} has no price yet. ${NOTHING} Text us at ${PARTY_TEXT}.`, { sessionIds: [id] });
     return { child, session, price };
   }));
   const subtotalCents = items.reduce((sum, item) => sum + item.price.cents, 0);
@@ -259,7 +261,7 @@ type Draft = ChargeCamp & { quote: CampQuote; itemIds: string[]; invoiceNumber: 
 // hours and staff see who typed it, so nobody can go on week by week.
 // ---------------------------------------------------------------------------
 
-const DECLINED_ONLINE = `We could not book this online. ${NOTHING} Check the card number, the date, the code, and the ZIP code, or use another card. If it does not work, call us at ${PARTY_PHONE}.`;
+const DECLINED_ONLINE = `We could not book this online. ${NOTHING} Check the card number, the date, the code, and the ZIP code, or use another card. If it does not work, text us at ${PARTY_TEXT}.`;
 /** A no on the website never comes faster than this after the order was saved, and never frees its spots earlier. Only tests change it. */
 export const declineFloor = { ms: 3000 };
 /** SQL: how long a try without a card keeps its spots. A slow bank is copied from one of its own last answers, never longer than 20 seconds. */
@@ -324,7 +326,7 @@ function placeClaimStore(pool: SqlPool, draft: Draft): ClaimStore {
         checkDates(sessions, ids, draft.locationId, draft.may);
         if (isPerson(draft.buyer.email) && (await client.query(
           `select 1 from gn_orders o where location_id = $1 and lower(buyer_email) = lower($2) and ${BEING_CHECKED} limit 1`, [draft.locationId, draft.buyer.email])).rowCount) {
-          throw new CampRefusal(409, 'payment_being_checked', 'An earlier payment of yours is still being checked. Do not pay again. Call us and we will tell you if it went through.');
+          throw new CampRefusal(409, 'payment_being_checked', `An earlier payment of yours is still being checked. Do not pay again. Text us at ${PARTY_TEXT} and we will tell you if it went through.`);
         }
         if (draft.channel === 'desk') await assertNotThere(client, sessions, draft.children, draft.buyer);
         assertPlaces(sessions, draft.children);
@@ -421,6 +423,7 @@ export async function chargeCamp(pool: SqlPool, env: PartyEnv, deps: PartyDeps, 
       const saved = await withTx(pool, client => settleCampOrder(client, claimKey, { charged: true, transactionId: result.transactionId, methodLabel, last4: result.last4 }));
       // A caller without an email: it is written down as that, so the morning job does not try again.
       await emailSaleReceipt(pool, deps.followUp, paymentRef, undefined, isPerson(buyer.email));
+      await emailCampBooked(pool, deps.followUp, saved!, await orderPlaces(pool, saved!.id));
       return await campAnswer(pool, saved!, deps);
     } catch (err) {
       // The claim is approved, so the next look at this order, or the daily jobs, finish it.
@@ -578,6 +581,24 @@ export async function finishCampOrders(pool: SqlPool): Promise<{ found: number; 
   return { found: rows.length, finished, refunded: await dropRefundedPlaces(pool) };
 }
 
+/**
+ * The morning job, after finishCampOrders. The booking email of a payment that nobody waited for, or that
+ * could not be sent at the time, once more for a week. The key keeps it one email.
+ */
+export async function sendLateCampEmails(pool: SqlPool, followUp: FollowUpDeps | undefined): Promise<{ emailsFound: number; emailsSent: number }> {
+  const rows = (await pool.query(
+    `select o.id::text as id from gn_orders o left join billing_gateway_claims c on c.idempotency_key = o.claim_key
+      where o.status = 'paid' and to_jsonb(o) ? 'book_email' and to_jsonb(o)->>'book_email' is null and o.created_at > now() - interval '7 days'
+        and coalesce(c.created_at, o.created_at) < now() - interval '10 minutes' order by o.created_at limit 200`)).rows;
+  const until = Date.now() + LATE_MS;
+  let emailsSent = 0;
+  for (const row of rows) {
+    if (Date.now() > until) break;
+    if (await emailCampBooked(pool, followUp, (await loadCampOrder(pool, 'id', row.id))!, await orderPlaces(pool, row.id), true) === 'sent') emailsSent += 1;
+  }
+  return { emailsFound: rows.length, emailsSent };
+}
+
 // ---------------------------------------------------------------------------
 // What the family sees.
 // ---------------------------------------------------------------------------
@@ -645,7 +666,7 @@ const CHECKING = 'Your payment is being checked. Do not pay again. Your spots ar
 export async function campAnswer(db: Db, order: CampOrder, deps: PartyDeps, declined?: string): Promise<Answer> {
   if (order.status === 'paid') return { status: 200, body: { status: 'paid', confirmation: await campConfirmation(db, order, await orderPlaces(db, order.id), deps) } };
   if (order.status === 'checking' || order.held) return { status: 202, body: { status: 'checking', message: CHECKING, invoiceNumber: order.invoiceNumber, school: partyPlace(order.locationId).school } };
-  return { status: 402, body: { status: 'declined', error: { code: 'charge_declined', message: order.channel === 'online' ? DECLINED_ONLINE : declined || `${order.methodLabel || 'Your card'} was not charged. Nothing was booked. Try another card, or call us at ${PARTY_PHONE}.` } } };
+  return { status: 402, body: { status: 'declined', error: { code: 'charge_declined', message: order.channel === 'online' ? DECLINED_ONLINE : declined || `${order.methodLabel || 'Your card'} was not charged. Nothing was booked. Try another card, or text us at ${PARTY_TEXT}.` } } };
 }
 
 /** Whether a key that is known already is this very press: the same family, children, and dates. */

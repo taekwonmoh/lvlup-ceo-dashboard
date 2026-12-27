@@ -146,7 +146,7 @@ test('the named person is on no list of people to call, and closing the question
 test('the confirmation and the private page say that the name does not count yet, and which number to call now', async () => {
   await afterSchoolStudent();
   const id = await addWeek(), paid = await pay({ children: [casey([id], { mayNot: court })], buyer: mother });
-  const words = 'We will call you before this counts. If it is urgent, call (608) 602-4300 now.';
+  const words = 'We will call you before this counts. If it is urgent, text (608) 200-5253 now.';
   assert.deepEqual(paid.body.confirmation.children[0].mayNot, [{ name: 'Morgan Student', counts: false, words }]);
   const page = async () => (await family(familyCode(paid))).body.children[0].who.mayNot;
   assert.deepEqual(await page(), [{ name: 'Morgan Student', counts: false, words }]);
@@ -175,7 +175,7 @@ test('week by week with a card that is refused: every answer is the same, for th
   for (const id of weeks) all.push(await seen(id));
   assert.equal(new Set(all).size, 1, all.join('\n'));
   const [status, body, again, saved] = JSON.parse(all[1]);
-  assert.deepEqual([status, again, body.error.code, body.error.message], [402, 402, 'charge_declined', 'We could not book this online. Nothing was charged. Check the card number, the date, the code, and the ZIP code, or use another card. If it does not work, call us at (608) 602-4300.']);
+  assert.deepEqual([status, again, body.error.code, body.error.message], [402, 402, 'charge_declined', 'We could not book this online. Nothing was charged. Check the card number, the date, the code, and the ZIP code, or use another card. If it does not work, text us at (608) 200-5253.']);
   assert.deepEqual(saved, body);
   // Nothing was asked of the card company once the child was found, and the desk has the row.
   assert.equal(gateway.moneySent().length, charged + 1);
@@ -282,7 +282,7 @@ test('a family that books again hears for each person whether the name counts', 
   // Not used: it does not count, and nobody is going to call.
   const [next] = (await attention()).told;
   await told(next, { use: [] });
-  assert.deepEqual((await family(familyCode(paid))).body.children[0].who.pickup[2], { name: 'Terry Test', counts: false, words: 'Terry Test is not on the pickup list. Call us at (608) 602-4300.' });
+  assert.deepEqual((await family(familyCode(paid))).body.children[0].who.pickup[2], { name: 'Terry Test', counts: false, words: 'Terry Test is not on the pickup list. Text us at (608) 200-5253.' });
 });
 
 test('somebody who is not a parent on file reads that we call the parent on file', async () => {

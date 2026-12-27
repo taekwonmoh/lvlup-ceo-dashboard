@@ -164,7 +164,7 @@ test('the family uses the credit on its private page, without a card, and reads 
   const { from, link } = await paidLate(20), verona = await night(400, { locationId: 'goninjaV', name: 'Verona night' }), closed = await night(420, { name: 'Closed', open: false }), full = await night(440, { name: 'Full', spots: 0 });
   const before = (await family(link)).body.children[0].places[0];
   assert.deepEqual([before.refund.all, before.refund.credit, before.canAskToMove], [false, true, false]);
-  assert.match(before.refund.family, /Call us before it starts and you get one free credit for another date\./);
+  assert.match(before.refund.family, /Text us before it starts and you get one free credit for another date\./);
   await takeOff(from);
   const page = (await family(link)).body, place = page.children[0].places[0];
   assert.deepEqual([place.status, place.credit.state, place.credit.words], ['off', 'open', 'Riley has one free Parent Night Out date. It has no end date.']);
@@ -189,7 +189,7 @@ test('the private page never says who is on a list, and one family cannot use th
   const id = (await family(link)).body.children[0].places[0].credit.id;
   const no = await family(link, `/credits/${id}`, { sessionId: next });
   assert.deepEqual(code(no), [409, 'credit_no']);
-  assert.match(no.body.error.message, /^We could not book this date online\. Your free credit is still there\. Call us at/);
+  assert.match(no.body.error.message, /^We could not book this date online\. Your free credit is still there\. Text us at/);
   assert.doesNotMatch(no.body.error.message, /already|on that date/);
   const other = await pay({ children: [kid([await night(500, { name: 'Other' })], { first: 'Sam' })], buyer: { name: 'Lee Sample', email: 'lee@example.test', phone: '608-555-0188' } });
   assert.equal((await family(familyCode(other), `/credits/${id}`, { sessionId: next })).status, 404);
@@ -230,7 +230,7 @@ test('ages: the website says 7 and up and to call, the desk adds a younger child
     const id = await addWeek({ kind, name: kind }), young = kid([id], { first: 'Uma', birthDate: `${Number(day(60).slice(0, 4)) - 6}-01-02` });
     const no = await pay({ children: [young], expectedTotalCents: 1 } as any);
     assert.deepEqual(code(no), [400, 'bad_age'], kind);
-    assert.match(no.body.error.message, /is for ages 7 and up\. Uma is 6 on .*\. Call us at \(608\) 602-4300 or text \(608\) 200-5253, and we will look at it with you\./);
+    assert.match(no.body.error.message, /is for ages 7 and up\. Uma is 6 on .*\. Text us at \(608\) 200-5253, and we will look at it with you\./);
   }
   const student = await afterSchoolStudent({ first: 'Casey' });
   await pool.query(`update members set birth_date = $2 where id = $1`, [student, `${Number(day(60).slice(0, 4)) - 6}-01-02`]);

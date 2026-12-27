@@ -14,7 +14,7 @@ import type { Session } from './gn-sessions.ts';
 import { KIND_NAMES, KINDS, placeWords, plusDays, shortDay, whenWords, type GnLocation, type Kind } from './gn-words.ts';
 import { merchantAccountFor } from './billing.ts';
 import { takesCards, type PartyEnv } from './party-times.ts';
-import { clock, dayWords, dollars, PARTY_PHONE, PARTY_TEXT } from './party-words.ts';
+import { clock, dayWords, dollars, PARTY_TEXT } from './party-words.ts';
 
 /** A refusal whose answer also says which dates, children, or total it is about. */
 export class CampRefusal extends CrmError {
@@ -173,7 +173,7 @@ export function owedBack(session: RuleDate, now: Date, refundDays: number, paid:
   const answer = (cents: number, credit: boolean, words: string, family: string): OwedBack => ({ daysAhead, cents, all: cents > 0, credit, words: `${start} ${words}`, family });
   const late = `That is less than ${CREDIT_HOURS} hours, so`;
   if (paid.how === 'credit') {
-    return give !== 'rule' || early ? answer(0, true, `The free credit comes back, for ${another}.`, `This spot was booked with a free credit. Call us ${CREDIT_HOURS} hours or more before it starts and you keep the credit.`)
+    return give !== 'rule' || early ? answer(0, true, `The free credit comes back, for ${another}.`, `This spot was booked with a free credit. Text us ${CREDIT_HOURS} hours or more before it starts and you keep the credit.`)
       : answer(0, false, begun ? 'The free credit is used.' : `${late} the free credit is used.`, '');
   }
   const elsewhere = paid.how === 'elsewhere';
@@ -184,7 +184,7 @@ export function owedBack(session: RuleDate, now: Date, refundDays: number, paid:
   if (hours) {
     const some = elsewhere || (left > 0 && !paid.ended);
     if (some && (give === 'credit' || !begun)) {
-      return answer(0, true, `${give === 'credit' ? 'No' : `${late} no`} money goes back. The family gets one free credit for ${another}.`, 'It is too late for money back. Call us before it starts and you get one free credit for another date.');
+      return answer(0, true, `${give === 'credit' ? 'No' : `${late} no`} money goes back. The family gets one free credit for ${another}.`, 'It is too late for money back. Text us before it starts and you get one free credit for another date.');
     }
     return answer(0, false, some ? 'No money goes back, and there is no credit.' : 'Nothing more goes back.', '');
   }
@@ -210,13 +210,15 @@ export const timeWords = (start: string | null, end: string | null): string | nu
 // Switches.
 // ---------------------------------------------------------------------------
 
-export type BookSettings = { locationId: GnLocation; campsOn: boolean; on: Record<Kind, boolean>; refundDays: number; waiver: { version: string; text: string } | null };
+export type BookSettings = { locationId: GnLocation; campsOn: boolean; on: Record<Kind, boolean>; refundDays: number; waiver: { version: string; text: string } | null;
+  /** The booking email (gn-book-email.ts). Null: migration 225 did not run here, so there is no switch yet. */ bookEmail: boolean | null };
 
 export async function bookSettings(db: Db, locationId: string): Promise<BookSettings> {
   const row = (await db.query(`select * from gn_settings where location_id = $1`, [locationId])).rows[0];
   return {
     locationId: locationId as GnLocation, campsOn: row?.camps_on === true, on: Object.fromEntries(KINDS.map(kind => [kind, row?.[SWITCH[kind]] === true])) as Record<Kind, boolean>,
     refundDays: row?.refund_days == null ? 14 : Number(row.refund_days), waiver: row?.waiver_text ? { version: String(row.waiver_version), text: String(row.waiver_text) } : null,
+    bookEmail: typeof row?.book_email_on === 'boolean' ? row.book_email_on : null,
   };
 }
 
@@ -245,6 +247,6 @@ export async function programsOn(db: Db, env: PartyEnv | undefined, settings: Bo
   return Object.fromEntries(KINDS.map(kind => [kind, settings.on[kind] && dates[kind] > 0])) as Record<Kind, boolean>;
 }
 
-export const bookingOff = () => new CampRefusal(409, 'booking_off', `Booking on the website is closed right now. Nothing was charged. Call ${PARTY_PHONE} or text ${PARTY_TEXT}.`);
+export const bookingOff = () => new CampRefusal(409, 'booking_off', `Booking on the website is closed right now. Nothing was charged. Text us at ${PARTY_TEXT}.`);
 /** A date families can still book on the website: it is open and starts tomorrow or later. */
 export const onWebsite = (session: Session, today: string) => session.status === 'on' && session.bookOpen && session.from >= plusDays(today, 1);

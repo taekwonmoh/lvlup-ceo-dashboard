@@ -101,7 +101,7 @@
         if (res && res.ok && res.body && res.body.totalCents != null) b.quote = res.body;
         else {
           b.quote = null;
-          b.noPrice = kit().silent(res) ? 'The price did not load. Check the internet.' : kit().said(res, 'The price did not load.').replace(/ ?Nothing was charged\.( Call us at [^.]*\.)?$/, '');
+          b.noPrice = kit().silent(res) ? 'The price did not load. Check the internet.' : kit().said(res, 'The price did not load.').replace(/ ?Nothing was charged\.( (?:Call|Text) us at [^.]*\.)?$/, '');
           if (kit().codeOf(res) === 'full' || kit().codeOf(res) === 'not_open') kit().stale('sessions|');
         }
         ctx.render();
@@ -349,7 +349,7 @@
       b.cards += 1;
       b.step = 'form';
       // The words are for the family on the website. Here somebody at our desk reads them.
-      var why = kit().said(res, 'The card was declined.').replace(/^Your card/, 'The card').replace(/,? or call us at \(\d{3}\) \d{3}-\d{4}/, '');
+      var why = kit().said(res, 'The card was declined.').replace(/^Your card/, 'The card').replace(/,? or (?:call|text) us at \(\d{3}\) \d{3}-\d{4}/, '');
       if (!/(nothing was|not) charged/i.test(why)) why += ' Nothing was charged.';
       if (b.back) { b.back = false; problem(ctx, why); return; }
       problem(ctx, why, 'gc-pan-' + b.cards);

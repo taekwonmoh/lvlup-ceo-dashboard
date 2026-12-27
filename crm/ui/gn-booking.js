@@ -106,7 +106,8 @@
       ['Money back', body.refundRules ? body.refundRules.map(function (rule) { return '<span class="gn-rule-of"><strong>' + ctx.esc(rule.name) + '</strong> ' + ctx.esc(rule.words) + '</span>'; }).join('') : ctx.esc(body.refundWords)],
       body.may.paid === false ? null : ['Card fee', fee.passThrough ? (fee.percentBps / 100) + '%' + (fee.fixedCents ? ' and ' + ctx.money(fee.fixedCents) : '') + ', paid by the family' : 'Not added'],
       ['Waiver', body.waiverVersion ? 'Families sign it online. Saved ' + short(String(body.waiverVersion).slice(0, 10)) + '.' : 'Not saved yet. Families sign at the front desk.'],
-    ]) + (body.may.switches ? k.button(ctx, 'gb-waiver', body.waiverText ? 'Read or change the waiver' : 'Add the waiver', { id: 'gb-waiver' }, 'big') : '') + '</div></section>';
+      body.bookEmail ? ['Booking email', body.bookEmail.on ? 'On. Whoever paid gets one email with the dates, the waiver step and the private page.' : 'Off. Families get only the card receipt.'] : null,
+    ]) + (body.may.switches ? k.button(ctx, 'gb-waiver', body.waiverText ? 'Read or change the waiver' : 'Add the waiver', { id: 'gb-waiver' }, 'big') : '') + (body.may.switches && body.bookEmail ? k.button(ctx, 'gb-mail', 'Booking email', { id: 'gb-mail' }, 'big') : '') + '</div></section>';
   }
 
   function programHtml(ctx, body, one) {
@@ -195,7 +196,7 @@
               : one.kind === 'canceled' && row.canGive ? k.button(ctx, 'gb-canceled', 'Answer', { id: 'gb-canceled-' + one.id, 'data-id': one.id }, 'gn-in')
               : one.kind === 'back' ? k.button(ctx, 'gb-keep', keeping === one.id ? 'Saving' : 'Keep', { id: 'gb-keep-' + one.id, 'data-id': one.id, disabled: !!keeping }, 'gn-in') + k.button(ctx, 'gb-off-back', 'Take off', { id: 'gb-off-back-' + one.id, 'data-id': one.id, disabled: !!keeping }, 'textbtn')
               : one.kind === 'check' && ctx.can && (ctx.can('billing') || ctx.can('revenue')) ? k.button(ctx, 'gb-checks', 'Open', { id: 'gb-checks-' + one.id }, 'gn-in') : '';
-        var extra = row.waitingNote ? row.waitingNote : one.kind === 'canceled' && !row.canGive ? 'Ask an owner or a manager what goes back.' : one.kind === 'stop' && row.closed === false ? row.words + ' Whoever typed this was told to call us if it does not work.' : one.kind === 'stop' ? row.words + ' Call the parent on file, not the number typed here. “It was the family” lets them book online again now.' : one.kind === 'check' ? 'Do not charge again. The spot is kept until there is an answer.' : one.kind === 'refund' && !row.canRefund ? row.refundNote || 'Ask an owner or a manager to refund it.' : one.kind === 'place' && !row.canRefund && row.refundNote ? row.refundNote : '';
+        var extra = row.waitingNote ? row.waitingNote : one.kind === 'canceled' && !row.canGive ? 'Ask an owner or a manager what goes back.' : one.kind === 'stop' && row.closed === false ? row.words + ' Whoever typed this was told to text us if it does not work.' : one.kind === 'stop' ? row.words + ' Call the parent on file, not the number typed here. “It was the family” lets them book online again now.' : one.kind === 'check' ? 'Do not charge again. The spot is kept until there is an answer.' : one.kind === 'refund' && !row.canRefund ? row.refundNote || 'Ask an owner or a manager to refund it.' : one.kind === 'place' && !row.canRefund && row.refundNote ? row.refundNote : '';
         return '<li><div class="gn-row-words"><strong>' + ctx.esc(one.title) + '</strong><span class="gn-quiet">' + ctx.esc(lineOf(one)) + '</span>' + (one.quote ? '<span class="gn-said">“' + ctx.esc(one.quote) + '”</span>' : '') +
           (row.buyerPhone && one.kind !== 'told' && one.kind !== 'stop' ? '<span class="gn-quiet">Call ' + ctx.esc(row.buyerName) + ': <strong class="gn-phone">' + ctx.esc(row.buyerPhone) + '</strong></span>' : '') + (extra ? '<span class="gn-quiet">' + ctx.esc(extra) + '</span>' : '') + '</div>' + (acts ? '<div class="gn-visit">' + acts + '</div>' : '') + '</li>';
       }).join('') + '</ul></section>';
@@ -336,6 +337,13 @@
         return '<li><span class="gn-row-words"><strong>' + ctx.esc(s.name) + '</strong><span class="gn-quiet">' + camps().dates(s) + ' · ' + (s.listCents == null ? 'No price yet' : ctx.money(s.priceCents)) + '</span></span><strong>' + s.taken + ' of ' + s.spots + ' kids</strong></li>';
       }).join('') + '</ul><label class="gn-tick"><input type="checkbox" id="gb-f-sure" data-fresh' + (sheet.sure ? ' checked' : '') + '> The sign-ups from GymDesk are on these lists already. The numbers are right.</label>' + wrongHtml(ctx) + foot(ctx, 'gb-switch-save', 'Turn on')];
     },
+    mail: function (ctx) {
+      var mail = (bodyOf(ctx, sheet.place) || {}).bookEmail || {};
+      sheet.off = !mail.on && !!mail.whyNot;
+      return ['Booking email, ' + ctx.side.name(sheet.place), '<p>' + (mail.on ? 'It is on. Whoever pays for a camp or a night gets this email once.' : 'It is off. When you turn it on, whoever pays for a camp or a night from then on gets this email once.') + ' The card receipt is another email.</p>' +
+        (mail.sample ? '<p class="gn-quiet">An example with made-up names. Subject: <strong>' + ctx.esc(mail.sample.subject) + '</strong></p><div class="gn-said" id="gb-mail-words" style="white-space:pre-wrap;font-style:normal">' + ctx.esc(mail.sample.text) + '</div>' : '') +
+        (sheet.off ? '<p class="gn-missing">' + ctx.esc(mail.whyNot) + '</p>' : '') + wrongHtml(ctx) + foot(ctx, 'gb-mail-save', mail.on ? 'Turn off' : 'Turn on')];
+    },
     prices: function (ctx) {
       var k = kit();
       var v = sheet.values;
@@ -465,7 +473,7 @@
   function dialog(ctx) {
     if (!sheet) return '';
     var said = BODY[sheet.what](ctx);
-    return kit().sheetHtml(ctx, said[0], said[1], 'gb-close', sheet.what === 'prices' || sheet.what === 'waiver');
+    return kit().sheetHtml(ctx, said[0], said[1], 'gb-close', sheet.what === 'prices' || sheet.what === 'waiver' || sheet.what === 'mail');
   }
 
   function openPrices(ctx, kind, from) {
@@ -795,6 +803,12 @@
     else if (act === 'gb-waiver') { openSheet(ctx, { what: 'waiver', place: placeAt, values: { waiver: bodyOf(ctx, placeAt).waiverText || '' } }, el.id); return true; }
     else if (act === 'gb-waiver-save') {
       save(ctx, '/v1/goninja/booking', { method: 'PUT', body: { locationId: sheet.place, waiverText: sheet.values.waiver.trim() } }, function (body, mine) { put(body); shut(ctx, mine, body.waiverVersion ? 'The waiver is saved. Families sign these words now.' : 'Saved. Families sign at the front desk.'); });
+      return true;
+    }
+    else if (act === 'gb-mail') { openSheet(ctx, { what: 'mail', place: placeAt, values: {} }, el.id); return true; }
+    else if (act === 'gb-mail-save') {
+      var mailOn = !((bodyOf(ctx, sheet.place) || {}).bookEmail || {}).on;
+      save(ctx, '/v1/goninja/booking', { method: 'PUT', body: { locationId: sheet.place, emailOn: mailOn } }, function (body, mine) { put(body); shut(ctx, mine, mailOn ? 'The booking email is on.' : 'The booking email is off.'); }, ' Press the button again.');
       return true;
     }
     else if (act === 'gb-to') { sheet.to = id; sheet.touched = true; sheet.bad = ''; ctx.side.focusOn('gb-to-' + id, true); }

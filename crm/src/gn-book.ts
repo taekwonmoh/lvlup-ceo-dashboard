@@ -122,7 +122,7 @@ export function checkAges(children: OrderChild[], sessions: Iterable<Session>): 
   for (const child of children.filter(one => one.birthDate)) {
     for (const session of all.filter(one => child.sessionIds.includes(one.id))) {
       const age = ageOn(child.birthDate, session.from)!, least = MIN_AGE[session.kind];
-      if (age < least) throw bad('bad_age', `${KIND_NAMES[session.kind]} is for ages ${least} and up. ${child.first} is ${age} on ${session.from === session.to ? 'that day' : 'the first day'}. Call us at ${PARTY_PHONE} or text ${PARTY_TEXT}, and we will look at it with you.`, child.ref);
+      if (age < least) throw bad('bad_age', `${KIND_NAMES[session.kind]} is for ages ${least} and up. ${child.first} is ${age} on ${session.from === session.to ? 'that day' : 'the first day'}. Text us at ${PARTY_TEXT}, and we will look at it with you.`, child.ref);
     }
   }
 }
@@ -220,7 +220,7 @@ async function assertMayPay({ pool, env, body, ip, deps }: Ctx, email: string, l
   for (const child of children) await assertRateLimit(pool, env, { ip: childKey(child), endpoint: 'camp-pay:child', limit: 6 });
   await assertRateLimit(pool, env, { ip: locationId, endpoint: 'camp-pay:location', limit: 60 });
   const declined = (await pool.query(`select count(*)::int as n from gn_orders where location_id = $1 and channel = 'online' and status = 'declined' and (held_until is null or held_until <= clock_timestamp()) and created_at > now() - interval '1 hour'`, [locationId])).rows[0];
-  if (Number(declined.n) >= DECLINES_PER_HOUR) throw new CampRefusal(429, 'rate_limited', `Paying online is paused for a little while. ${NOTHING} Call ${PARTY_PHONE}.`);
+  if (Number(declined.n) >= DECLINES_PER_HOUR) throw new CampRefusal(429, 'rate_limited', `Paying online is paused for a little while. ${NOTHING} Text us at ${PARTY_TEXT}.`);
 }
 
 async function pay(ctx: Ctx): Promise<Answer> {
@@ -251,7 +251,7 @@ async function pay(ctx: Ctx): Promise<Answer> {
 // The private page of one booking.
 // ---------------------------------------------------------------------------
 
-const gone = () => new CampRefusal(404, 'not_found', `This link does not work. Check that you have all of it, or call us at ${PARTY_PHONE}.`);
+const gone = () => new CampRefusal(404, 'not_found', `This link does not work. Check that you have all of it, or text us at ${PARTY_TEXT}.`);
 
 async function familyOrder(pool: SqlPool, code: string): Promise<CampOrder> {
   const order = /^[0-9a-f]{64}$/.test(code) ? await loadCampOrder(pool, 'family_code', code) : null;
@@ -348,7 +348,7 @@ async function creditDates(ctx: Ctx, credits: Credit[]): Promise<Session[]> {
   return (await findSessions(ctx.pool, `s.kind = any($1::text[]) and s.status = 'on' and d.first_day::date > $2::date`, [kinds, ctx.today])).filter(session => may(session) && session.taken < session.spots && !from.has(session.id));
 }
 
-const CREDIT_NO = `We could not book this date online. Your free credit is still there. Call us at ${PARTY_PHONE} or text ${PARTY_TEXT}.`;
+const CREDIT_NO = `We could not book this date online. Your free credit is still there. Text us at ${PARTY_TEXT}.`;
 /** One press books one date, and the same press again changes nothing. Why a date is refused is said only when it says nothing about who is on a list. */
 async function useCredit(ctx: Ctx, order: CampOrder, creditId: string): Promise<void> {
   const { pool, body } = ctx, sessionId = String(body.sessionId ?? '');
@@ -389,7 +389,7 @@ async function saveChild(ctx: Ctx, order: CampOrder, childId: string): Promise<v
     if ((before.allergies || before.noAllergies) && !care.allergies && !care.noAllergies) throw bad('allergies_needed', `Tell us about allergies for ${row.first_name}, or choose “No allergies”.`, childId);
     if (before.emergencyPhone && (!care.emergencyPhone || !care.emergencyName)) throw bad('emergency_needed', `Type the name and phone number of an emergency contact for ${row.first_name}.`, childId);
     if (before.allergies && !saysAll(care.allergies, before.allergies)) {
-      if (body.version === undefined) throw new CampRefusal(409, 'changed', `“${before.allergies}” is on file for ${row.first_name}. Reload this page and look again, then save. If it is not right any more, call us at ${PARTY_PHONE}.`);
+      if (body.version === undefined) throw new CampRefusal(409, 'changed', `“${before.allergies}” is on file for ${row.first_name}. Reload this page and look again, then save. If it is not right any more, text us at ${PARTY_TEXT}.`);
       if (body.allergyGone !== true) throw new CampRefusal(409, 'allergy_on_file', `“${before.allergies}” is on file. Is that not right any more?`, { ref: childId, allergies: before.allergies });
     }
     await client.query(
@@ -431,7 +431,7 @@ async function askToMove(ctx: Ctx, order: CampOrder): Promise<void> {
   const { pool, body, today } = ctx;
   const place = (await orderPlaces(pool, order.id)).find(one => one.itemId === body.itemId);
   if (!place) throw gone();
-  if (!canAsk(place, ctx)) throw new CampRefusal(409, 'not_open', `This date cannot be moved here any more. Call us at ${PARTY_PHONE}.`, { sessionIds: [place.session.id] });
+  if (!canAsk(place, ctx)) throw new CampRefusal(409, 'not_open', `This date cannot be moved here any more. Text us at ${PARTY_TEXT}.`, { sessionIds: [place.session.id] });
   const note = readWords(body.note, 500, 'The note') || null;
   const to = body.sessionId ? await readSession(pool, String(body.sessionId)) : null;
   if (body.sessionId && (!to || to.locationId !== order.locationId || to.kind !== place.session.kind || to.status !== 'on' || to.from <= today || to.id === place.session.id)) throw new CampRefusal(409, 'not_open', 'Choose another date of the same program.', { sessionIds: [String(body.sessionId)] });

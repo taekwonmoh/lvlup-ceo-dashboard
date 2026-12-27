@@ -324,7 +324,7 @@ test('the same child is not sold the same date twice, and online it looks like a
   assert.equal((await pay({ children: [kid([one])] })).status, 200);
   const twice = await pay({ children: [kid([one, two])], expectedTotalCents: 61534 });
   assert.deepEqual([...code(twice), Object.keys(twice.body)], [402, 'charge_declined', ['status', 'error']]);
-  assert.match(twice.body.error.message, /^We could not book this online\. Nothing was charged\. .*call us at \(608\) 602-4300\.$/);
+  assert.match(twice.body.error.message, /^We could not book this online\. Nothing was charged\. .*text us at \(608\) 200-5253\.$/);
   assert.equal(gateway.moneySent().length, 1);
   await pool.query('delete from gn_book_stops'); // staff opened it again
   assert.equal((await pay({ children: [kid([two])] })).status, 200);

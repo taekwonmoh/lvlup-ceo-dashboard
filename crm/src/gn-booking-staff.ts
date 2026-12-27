@@ -28,6 +28,7 @@ import {
 } from './gn-access.ts';
 import { readCare } from './gn-answers.ts';
 import { campAnswers, readBuyer, readChildren } from './gn-book.ts';
+import { sampleBooked } from './gn-book-email.ts';
 import { lockLiveKid, mayUseKid, mayUseStudent } from './gn-kids.ts';
 import {
   campAnswer, campClaimKey, chargeCamp, dropRefundedPlaces, findStops, giveSpot, isSamePress, loadCampOrder, quoteCamp, readCampOrder, samePress, stillThere, type CampOrder, type OrderChild,
@@ -35,7 +36,7 @@ import {
 import { assertNothingWaiting, assertStillPaid, mayRefund, moveDifference, refundAnswer, spotPayments, withGiveBack } from './gn-places.ts';
 import { PAID_ITEM } from './gn-paid.ts';
 import {
-  ANY_DAY, bookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, owedBack, MIN_AGE, priceVersion, refundRules, refundText, refundWords, switchColumn, whyClosed, type Special,
+  ANY_DAY, bookSettings, type BookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, owedBack, MIN_AGE, priceVersion, refundRules, refundText, refundWords, switchColumn, whyClosed, type Special,
 } from './gn-prices.ts';
 import { assertLive, findSessions, LEFT_WITH_NOTHING, lockSessions, mySession, sessionView, withSession, type Session } from './gn-sessions.ts';
 import { lockSpot, whereIsSpot } from './gn-spots.ts';
@@ -87,12 +88,15 @@ async function bookingAnswer(ctx: Ctx, locationId: GnLocation): Promise<Answer> 
         };
       }),
       refundDays: settings.refundDays, refundWords: refundText([...KINDS], settings.refundDays), refundRules: refundRules([...KINDS], settings.refundDays), waiverVersion: settings.waiver?.version ?? null, waiverText: settings.waiver?.text ?? null,
+      ...(money && isOwnerActor(actor) ? { bookEmail: { on: settings.bookEmail === true, whyNot: noBookEmail(ctx, settings), sample: sampleBooked(settings) } } : {}),
       cardFee: money ? { percentBps: fee.cardFeeBps, fixedCents: fee.cardFeeFixedCents, passThrough: fee.passThrough } : null,
       may: { paid: money, switches: money && isOwnerActor(actor), prices: money && isManager(actor), dates: isManager(actor), book: money && takesPayment(actor), special: money && isManager(actor) },
       attention: await attention(ctx, locationId),
     },
   };
 }
+/** Why the booking email cannot be turned on, or null. */
+const noBookEmail = (ctx: Ctx, settings: BookSettings): string | null => (settings.bookEmail === null ? 'The database is not ready for this email yet.' : (ctx.env as Record<string, unknown>).EMAIL_DELIVERY_ENABLED !== '1' ? 'The CRM does not send emails right now.' : null);
 const NO_DATES = 'No date is open for this program. Open one first.';
 
 async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<string, unknown>> {
@@ -276,7 +280,9 @@ export async function saveBooking(ctx: Ctx): Promise<Answer> {
   if (!kinds.every(isKind) || !kinds.every(kind => typeof on[kind] === 'boolean')) throw refuse(400, 'bad_switch', 'Choose on or off for a program. Nothing was saved.');
   const waiver = body.waiverText === undefined ? undefined : readText(body.waiverText, 40_000, 'The waiver');
   if (waiver && waiver.length < 200) throw refuse(400, 'bad_waiver', 'The waiver is too short. Paste all of it. Nothing was saved.');
-  if (!kinds.length && waiver === undefined) throw refuse(400, 'bad_switch', 'Choose what to change. Nothing was saved.');
+  const { emailOn } = body;
+  if (emailOn !== undefined && typeof emailOn !== 'boolean') throw refuse(400, 'bad_switch', 'Choose on or off for the booking email. Nothing was saved.');
+  if (!kinds.length && waiver === undefined && emailOn === undefined) throw refuse(400, 'bad_switch', 'Choose what to change. Nothing was saved.');
   await withTx(pool, async client => {
     await client.query(`insert into gn_settings (location_id) values ($1) on conflict (location_id) do nothing`, [locationId]);
     await client.query(`select 1 from gn_settings where location_id = $1 for update`, [locationId]);
@@ -292,6 +298,12 @@ export async function saveBooking(ctx: Ctx): Promise<Answer> {
       if (now.on[kind] === on[kind]) continue;
       await client.query(`update gn_settings set ${switchColumn(kind)} = $2, updated_by = $3, updated_at = clock_timestamp() where location_id = $1`, [locationId, on[kind], actor.email]);
       await audit(client, { by: actor.email, action: 'gn_booking_switch', entity: 'gn_settings', id: null, locationId, text: `Turned booking on goninja.net ${on[kind] ? 'on' : 'off'} for ${KIND_NAMES[kind]}.`, more: { kind, on: on[kind] } });
+    }
+    if (emailOn !== undefined && emailOn !== (now.bookEmail === true)) {
+      const why = emailOn ? noBookEmail(ctx, now) : null;
+      if (why) throw refuse(409, 'email_not_ready', `${why} Nothing was saved.`);
+      await client.query(`update gn_settings set book_email_on = $2, updated_by = $3, updated_at = clock_timestamp() where location_id = $1`, [locationId, emailOn, actor.email]);
+      await audit(client, { by: actor.email, action: 'gn_book_email_switch', entity: 'gn_settings', id: null, locationId, text: `Turned the camp booking email ${emailOn ? 'on' : 'off'}.`, more: { on: emailOn } });
     }
     if (waiver !== undefined && waiver !== (now.waiver?.text ?? null)) {
       // The letter keeps the day and the random part from ever reading as one long card number.
