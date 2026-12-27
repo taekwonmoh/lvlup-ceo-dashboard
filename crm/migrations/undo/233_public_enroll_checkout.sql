@@ -16,5 +16,6 @@ begin
 end $$;
 
 drop table if exists public_enroll_checkouts;
+drop table if exists public_enroll_card_forms;
 
 delete from crm_feature_flags where key = 'public_enroll_checkout';

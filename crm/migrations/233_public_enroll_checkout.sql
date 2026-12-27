@@ -53,6 +53,11 @@ create table if not exists public_enroll_checkouts (
   updated_at timestamptz not null default now()
 );
 
+-- What the family typed (never the card or its token), kept only while a payment has no clear
+-- answer or was taken but not saved, so staff can finish that enrollment without a second charge.
+-- Emptied as soon as the checkout is settled.
+alter table public_enroll_checkouts add column if not exists request jsonb;
+
 create index if not exists public_enroll_checkouts_student_idx
   on public_enroll_checkouts (location_id, lower(email), lower(child_name), status);
 
@@ -62,8 +67,22 @@ create unique index if not exists public_enroll_checkouts_open_student_idx
 
 alter table public_enroll_checkouts enable row level security;
 
+-- The card form's public login id and public client key, as Authorize.net last gave them, for a
+-- school that has no key saved in billing settings. Kept for an hour so a visitor loading the
+-- enrollment page does not make the Worker call Authorize.net each time. No secret is stored here.
+create table if not exists public_enroll_card_forms (
+  merchant_location_id text primary key,
+  api_login_id text not null,
+  client_key text not null,
+  environment text not null check (environment in ('sandbox', 'live')),
+  fetched_at timestamptz not null default now()
+);
+
+alter table public_enroll_card_forms enable row level security;
+
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
     execute 'revoke all on public_enroll_checkouts from anon, authenticated';
+    execute 'revoke all on public_enroll_card_forms from anon, authenticated';
   end if;
 end $$;

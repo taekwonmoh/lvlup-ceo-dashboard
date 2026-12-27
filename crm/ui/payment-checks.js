@@ -146,8 +146,38 @@
       return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc([row.memberName, schoolName(row.locationId), whenText(row.createdAt)].filter(Boolean).join(' · ')) + '</div>' +
         '<p>' + esc(row.body) + '</p><div class="profile-actions">' +
         (row.memberId ? '<button type="button" class="big" data-act="open" data-id="' + esc(row.memberId) + '">Open profile</button>' : '') +
+        (row.kind === 'online-enroll-check' ? enrollButtons(esc, row) : '') +
         '<button type="button" class="big" data-act="task-done" data-key="' + esc(row.id) + '"' + (busy ? ' disabled' : '') + '>Done</button></div></div>';
     }).join('') + '</section>';
+  }
+
+  /**
+   * An online enrollment whose card payment had no clear answer, or was taken but not saved. Staff say
+   * what Authorize.net shows. Neither button charges: "It was paid" saves the enrollment with the payment
+   * that was already taken, and the other one lets the family start again.
+   */
+  function enrollButtons(esc, row) {
+    var off = busy ? ' disabled' : '';
+    return '<label class="enroll-pay-id">Transaction ID in Authorize.net, if the note has none<input id="enroll-pay-id-' + esc(row.id) + '" inputmode="numeric" autocomplete="off"></label>' +
+      '<button type="button" class="big primary" data-act="enroll-paid" data-key="' + esc(row.id) + '"' + off + '>It was paid: finish enrollment</button>' +
+      '<button type="button" class="big" data-act="enroll-not-paid" data-key="' + esc(row.id) + '"' + off + '>Not paid, or given back</button>';
+  }
+
+  function finishEnroll(ctx, id, outcome) {
+    var field = document.getElementById('enroll-pay-id-' + id);
+    var transactionId = field ? field.value.trim() : '';
+    busy = true;
+    ctx.render();
+    ctx.api('/v1/billing/online-enrollments/' + encodeURIComponent(id) + '/finish', {
+      method: 'POST', body: transactionId ? { outcome: outcome, transactionId: transactionId } : { outcome: outcome },
+    }).then(function (res) {
+      busy = false;
+      if (res && res.ok && res.body && res.body.done) {
+        tasks = null;
+        ctx.toast('ok', res.body.message || 'Saved. Nothing was charged now.');
+      } else ctx.toast('bad', (res && res.body && res.body.error && res.body.error.message) || 'That was not saved, and nothing was charged. Try again.');
+      ctx.render();
+    });
   }
 
   function closeTask(ctx, id) {
@@ -173,6 +203,7 @@
     }
     if (act === 'task-reload') { tasks = null; ctx.render(); return true; }
     if (act === 'task-done') { if (!busy) closeTask(ctx, key); return true; }
+    if (act === 'enroll-paid' || act === 'enroll-not-paid') { if (!busy) finishEnroll(ctx, key, act === 'enroll-paid' ? 'paid' : 'not_paid'); return true; }
     return false;
   }
 

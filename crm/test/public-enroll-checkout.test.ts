@@ -10,6 +10,7 @@ import { CrmError } from '../src/errors.ts';
 import { chicagoToday } from '../src/dates.ts';
 import {
   firstPeriodDates,
+  handlePublicEnrollAccept,
   handlePublicEnrollCheckout,
   handlePublicEnrollQuote,
   handlePublicEnrollWaiver,
@@ -140,8 +141,12 @@ const checkoutBody = {
 };
 
 test('checkout stays off, refuses a card number, and never charges', async () => {
+  // Off: the price check gives the same plain answer as the checkout, and no price.
+  const dark = await handlePublicEnrollQuote({ pool: pool({ introOn: true }), env: {}, body: { school: 'waunakee', planId: PLAN.id } });
+  assert.equal((dark.body as { disabled: boolean }).disabled, true);
+  assert.equal((dark.body as { dueTodayCents?: number }).dueTodayCents, undefined);
   const quoted = await handlePublicEnrollQuote({
-    pool: pool({ introOn: true }),
+    pool: pool({ introOn: true, checkoutOn: true }),
     env: {},
     body: { school: 'waunakee', planId: PLAN.id },
   });
@@ -203,7 +208,7 @@ test('a held payment is unclear, keeps the transaction id, and blocks another ch
       env: { BILLING_CHARGES_ENABLED: '1' },
       body: { ...checkoutBody, idempotencyKey: 'checkout-second-tab' },
     }),
-    (err: unknown) => err instanceof CrmError && err.code === 'checkout_open',
+    (err: unknown) => err instanceof CrmError && err.code === 'enroll_not_online',
   );
 });
 
@@ -284,6 +289,7 @@ test('a charge that cannot be saved is kept for reconciliation', async () => {
 test('each school signs its own current membership waiver', async () => {
   const schoolPool = {
     query: async (sql: string) => {
+      if (/from crm_feature_flags/i.test(sql)) return { rows: [{ enabled: true }], rowCount: 1 };
       if (/from waiver_templates/i.test(sql)) {
         return {
           rows: [
@@ -321,7 +327,7 @@ test('an existing family email is refused and the sample waiver is refused', asy
       env: { BILLING_CHARGES_ENABLED: '1' },
       body: { ...checkoutBody, idempotencyKey: 'checkout-family' },
     }),
-    (err: unknown) => err instanceof CrmError && err.code === 'sign_in_required',
+    (err: unknown) => err instanceof CrmError && err.code === 'enroll_not_online',
   );
   await assert.rejects(
     () => handlePublicEnrollCheckout({
@@ -348,7 +354,7 @@ test('an unsigned form cannot reuse a family that has no membership yet', async 
       env: { BILLING_CHARGES_ENABLED: '1' },
       body: { ...checkoutBody, idempotencyKey: 'checkout-booking-family' },
     }),
-    (err: unknown) => err instanceof CrmError && err.code === 'sign_in_required',
+    (err: unknown) => err instanceof CrmError && err.code === 'enroll_not_online',
   );
 });
 
@@ -386,7 +392,7 @@ test('a completed enrollment is refused before another charge', async () => {
       charge: async () => { charged = true; throw new Error('should not charge'); },
       body: { ...checkoutBody, idempotencyKey: 'checkout-again' },
     }),
-    (err: unknown) => err instanceof CrmError && err.code === 'already_member',
+    (err: unknown) => err instanceof CrmError && err.code === 'enroll_not_online',
   );
   assert.equal(charged, false);
 });
@@ -468,7 +474,7 @@ test('an unsigned quote does not apply an intro credit from an email', async () 
 });
 
 function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; firstBill?: string; ledger?: boolean; signed?: boolean; followUp?: boolean; converted?: boolean }; failMembership?: boolean; saved?: { transactionId?: string; status?: string }; familyEmail?: boolean; zeroMembershipFamily?: boolean; trialFamily?: boolean; exampleWaiver?: boolean; waiverRows?: Array<Record<string, unknown>>; tuitionOff?: boolean; paused?: boolean; openCheckout?: boolean; completed?: boolean; couponLimit?: boolean } = {}) {
-  const rows = new Map<string, { status: string; response: unknown; transaction_id?: string | null }>();
+  const rows = new Map<string, { status: string; response: unknown; transaction_id?: string | null; email?: string; location_id?: string }>();
   const query = async (sql: string, params?: unknown[]) => {
     if (/from crm_feature_flags/i.test(sql)) return { rows: [{ enabled: true }], rowCount: 1 };
     if (/from waiver_templates/i.test(sql)) {
@@ -487,7 +493,7 @@ function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; 
     if (/insert into public_enroll_checkouts/i.test(sql)) {
       const key = String(params?.[0]);
       if (rows.has(key)) return { rows: [], rowCount: 0 };
-      rows.set(key, { status: 'pending', response: null });
+      rows.set(key, { status: 'pending', response: null, location_id: String(params?.[1]), email: String(params?.[2]) });
       return { rows: [{ idempotency_key: key }], rowCount: 1 };
     }
     if (/from public_enroll_checkouts/i.test(sql) && /status in/i.test(sql)) {
@@ -501,7 +507,7 @@ function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; 
       const key = String(params?.[0]);
       const row = rows.get(key);
       if (!row || row.status !== 'declined') return { rows: [], rowCount: 0 };
-      rows.set(key, { status: 'pending', response: null, transaction_id: null });
+      rows.set(key, { ...row, status: 'pending', response: null, transaction_id: null });
       return { rows: [{ idempotency_key: key }], rowCount: 1 };
     }
     if (/update public_enroll_checkouts/i.test(sql) && /transaction_id = \$2/i.test(sql)) {
@@ -570,3 +576,201 @@ function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; 
     connect: async () => ({ query, release() {} }),
   } as unknown as SqlPool;
 }
+
+// ---------------------------------------------------------------------------
+// The known problems of the first version, each with the test that failed before its fix.
+// ---------------------------------------------------------------------------
+
+const approved = async () => ({ submitted: true as const, approved: true as const, mode: 'sandbox' as const, transactionId: '60000000001', responseCode: '1', authCode: null, avsResultCode: null, messages: [], brand: 'Visa', last4: '1111', raw: {}, paymentProfileType: 'card' as const });
+const ON = { AUTHORIZENET_MODE: 'sandbox', BILLING_CHARGES_ENABLED: '1' };
+
+test('switch off: the card form settings, the quote, the waiver and the checkout give one plain answer and read only the switch', async () => {
+  const asked: string[] = [];
+  const dark = {
+    query: async (sql: string) => {
+      asked.push(sql);
+      if (/from crm_feature_flags/i.test(sql)) return { rows: [{ enabled: false }], rowCount: 1 };
+      throw new Error('nothing but the switch is read while it is off');
+    },
+  } as unknown as SqlPool;
+  let gateway = 0;
+  const loadCardForm = (async () => { gateway += 1; throw new Error('Authorize.net is not asked while the switch is off'); }) as never;
+  const answers = [
+    await handlePublicEnrollAccept({ search: new URLSearchParams('school=waunakee'), pool: dark, env: ON, clientIp: '203.0.113.9', loadCardForm }),
+    await handlePublicEnrollQuote({ body: { school: 'waunakee', planId: PLAN.id, coupon: 'SAVE10' }, pool: dark, env: ON, clientIp: '203.0.113.9' }),
+    await handlePublicEnrollWaiver({ search: new URLSearchParams('school=waunakee'), pool: dark, env: ON, clientIp: '203.0.113.9' }),
+    await handlePublicEnrollCheckout({ body: { ...checkoutBody, idempotencyKey: 'checkout-dark-1' }, pool: dark, env: ON, clientIp: '203.0.113.9' }),
+    // A school that does not exist, a Go Ninja school, and an empty form get the very same answer: nothing is looked at.
+    await handlePublicEnrollAccept({ search: new URLSearchParams('school=nowhere'), pool: dark, env: ON, loadCardForm }),
+    await handlePublicEnrollCheckout({ body: { school: 'goninjaW' }, pool: dark, env: ON }),
+  ];
+  for (const answer of answers) {
+    assert.equal(answer.status, 200);
+    assert.deepEqual(answer.body, { enabled: false, checkoutEnabled: false, disabled: true, persisted: false, charged: false, message: 'Online enrollment is not open yet. Nothing was charged.' });
+  }
+  assert.equal(gateway, 0);
+  assert.equal(asked.length, answers.length);
+  assert.ok(asked.every(sql => /from crm_feature_flags/i.test(sql)));
+});
+
+test('the checkout has to be told the price the page showed, and charges only that price', async () => {
+  let charges = 0;
+  const charge = (async () => { charges += 1; return approved(); }) as never;
+  const { displayedListCents: _shown, ...silent } = checkoutBody;
+  await assert.rejects(
+    () => handlePublicEnrollCheckout({ pool: checkoutPool(), env: ON, charge, body: { ...silent, idempotencyKey: 'checkout-no-price' } }),
+    (err: unknown) => err instanceof CrmError && err.code === 'price_changed' && err.status === 409,
+  );
+  await assert.rejects(
+    () => handlePublicEnrollCheckout({ pool: checkoutPool(), env: ON, charge, body: { ...checkoutBody, displayedListCents: 21900, idempotencyKey: 'checkout-old-price' } }),
+    (err: unknown) => err instanceof CrmError && err.code === 'price_changed',
+  );
+  assert.equal(charges, 0);
+});
+
+test('only the four LVLUP schools enroll online, and only a school with its card account', async () => {
+  for (const school of ['goninjaW', 'goninjaV', 'eastmadison', '']) {
+    await assert.rejects(
+      () => handlePublicEnrollCheckout({ pool: checkoutPool(), env: ON, body: { ...checkoutBody, school, idempotencyKey: 'checkout-school-x' } }),
+      (err: unknown) => err instanceof CrmError && err.code === 'bad_location',
+      school,
+    );
+    await assert.rejects(
+      () => handlePublicEnrollQuote({ pool: pool({ checkoutOn: true }), env: {}, body: { school, planId: PLAN.id } }),
+      (err: unknown) => err instanceof CrmError && err.code === 'bad_location',
+      school,
+    );
+  }
+  // No card account row for the school: the first version charged anyway.
+  const base = checkoutPool();
+  const noAccount = {
+    query: async (sql: string, params?: unknown[]) => (/from merchant_accounts/i.test(sql) ? { rows: [], rowCount: 0 } : base.query(sql, params)),
+    connect: async () => ({ query: noAccount.query, release() {} }),
+  } as unknown as SqlPool;
+  let charges = 0;
+  await assert.rejects(
+    () => handlePublicEnrollCheckout({ pool: noAccount, env: ON, charge: (async () => { charges += 1; return approved(); }) as never, body: { ...checkoutBody, idempotencyKey: 'checkout-no-account' } }),
+    (err: unknown) => err instanceof CrmError && err.code === 'school_not_ready',
+  );
+  assert.equal(charges, 0);
+});
+
+test('a known email, another family’s sign-in, a student who already trains here and a payment still open all get the same answer', async () => {
+  const answerOf = async (run: () => Promise<unknown>) => {
+    try { await run(); } catch (err) { return err instanceof CrmError ? { status: err.status, code: err.code, message: err.message } : { thrown: String(err) }; }
+    return { answered: true };
+  };
+  const otherFamily = async () => ({ role: 'guardian' as const, email: 'someone@example.test', locationIds: [], familyIds: ['another-family'], memberId: null, canFinance: false, exp: 9e9 });
+  let charges = 0;
+  const charge = (async () => { charges += 1; return approved(); }) as never;
+  const cases = [
+    await answerOf(() => handlePublicEnrollCheckout({ pool: checkoutPool({ familyEmail: true }), env: ON, charge, body: { ...checkoutBody, idempotencyKey: 'checkout-same-1' } })),
+    await answerOf(() => handlePublicEnrollCheckout({ pool: checkoutPool({ familyEmail: true }), env: ON, charge, verifySession: otherFamily, body: { ...checkoutBody, idempotencyKey: 'checkout-same-2' } })),
+    await answerOf(() => handlePublicEnrollCheckout({ pool: checkoutPool({ completed: true }), env: ON, charge, body: { ...checkoutBody, idempotencyKey: 'checkout-same-3' } })),
+    await answerOf(() => handlePublicEnrollCheckout({ pool: checkoutPool({ openCheckout: true }), env: ON, charge, body: { ...checkoutBody, idempotencyKey: 'checkout-same-4' } })),
+  ];
+  assert.equal(cases[0].code, 'enroll_not_online');
+  assert.equal(cases[0].status, 409);
+  for (const one of cases) assert.deepEqual(one, cases[0]);
+  assert.doesNotMatch(String(cases[0].message), /already has a record|already has a membership|already being confirmed/);
+  assert.equal(charges, 0);
+  // The price check does not answer the question either: another family's sign-in gets the public price, not an error.
+  const quote = await handlePublicEnrollQuote({
+    pool: checkoutPool({ familyEmail: true }), env: {}, verifySession: otherFamily,
+    body: { school: 'waunakee', planId: PLAN.id, email: 'pat@example.test', childName: 'Ivy Vale' },
+  });
+  assert.equal(quote.status, 200);
+  assert.equal((quote.body as { signedIn: boolean }).signedIn, false);
+  assert.equal((quote.body as { dueTodayCents: number }).dueTodayCents, 22400);
+});
+
+test('the one-time token is charged first, and the card is kept only after the payment was approved', async () => {
+  const steps: string[] = [];
+  const vault = (async () => { steps.push('vault'); return { created: true, mode: 'sandbox', customerProfileId: '111', customerPaymentProfileId: '222', duplicate: false, messages: [], raw: {} }; }) as never;
+  const cardFromPayment = (async (_env: unknown, input: { transactionId: string }) => { steps.push('card from ' + input.transactionId); return { customerProfileId: '111', paymentProfileId: '222', mode: 'sandbox' as const }; }) as never;
+  const stored: string[] = [];
+  const base = checkoutPool();
+  const watching = {
+    query: async (sql: string, params?: unknown[]) => {
+      if (/insert into payment_profiles/i.test(sql)) stored.push(String(params?.[3]));
+      return base.query(sql, params);
+    },
+    connect: async () => ({ query: watching.query, release() {} }),
+  } as unknown as SqlPool;
+  const declined = await handlePublicEnrollCheckout({
+    pool: watching, env: ON, vault, cardFromPayment,
+    charge: (async (_env: unknown, body: Record<string, unknown>) => {
+      steps.push(body.opaqueData && !body.customerProfileId && !body.paymentProfileId ? 'charge token' : 'charge profile');
+      throw new CrmError(402, 'charge_declined', 'This transaction has been declined.', { responseCode: '2' });
+    }) as never,
+    body: { ...checkoutBody, idempotencyKey: 'checkout-token-first' },
+  });
+  assert.equal(declined.status, 402);
+  assert.deepEqual(steps, ['charge token'], 'a declined card is never stored');
+  assert.deepEqual(stored, []);
+  steps.length = 0;
+  const paid = await handlePublicEnrollCheckout({
+    pool: watching, env: ON, vault, cardFromPayment,
+    charge: (async (_env: unknown, body: Record<string, unknown>) => {
+      steps.push(body.opaqueData && !body.customerProfileId && !body.paymentProfileId ? 'charge token' : 'charge profile');
+      return approved();
+    }) as never,
+    body: { ...checkoutBody, idempotencyKey: 'checkout-token-first' },
+  });
+  assert.equal(paid.status, 201);
+  assert.deepEqual(steps, ['charge token', 'card from 60000000001']);
+  assert.deepEqual(stored, ['222']);
+});
+
+test('a card that could not be kept after an approved payment does not undo the enrollment', async () => {
+  const done = await handlePublicEnrollCheckout({
+    pool: checkoutPool(), env: ON, charge: approved as never,
+    cardFromPayment: (async () => { throw new CrmError(502, 'card_not_stored', 'The card was not stored.'); }) as never,
+    body: { ...checkoutBody, idempotencyKey: 'checkout-no-card-kept' },
+  });
+  assert.equal(done.status, 201);
+  assert.equal((done.body as { charged: boolean; persisted: boolean }).charged, true);
+  assert.equal((done.body as { persisted: boolean }).persisted, true);
+});
+
+test('a card Authorize.net clearly refused is a decline, not a payment to look up', async () => {
+  const saved: { transactionId?: string; status?: string } = {};
+  const refused = await handlePublicEnrollCheckout({
+    pool: checkoutPool({ saved }), env: ON,
+    charge: (async () => { throw new CrmError(402, 'charge_error', 'Invalid OTS Token.', { responseCode: '3', gatewayCode: 'E00114', resultCode: 'Error' }); }) as never,
+    body: { ...checkoutBody, idempotencyKey: 'checkout-bad-token' },
+  });
+  assert.equal(refused.status, 402);
+  assert.equal((refused.body as { declined: boolean }).declined, true);
+  assert.equal(saved.status, 'declined');
+});
+
+test('keeping the card asks Authorize.net with the approved transaction only, and never while charging is off', async () => {
+  const { buildProfileFromTransactionRequest, profileFromTransaction } = await import('../src/enroll-card.ts');
+  const preview = buildProfileFromTransactionRequest({ apiLoginId: 'login', transactionId: '60000000001', merchantLocationId: 'waunakee', merchantCustomerId: 'enabc', description: 'enroll abc', email: 'pat@example.test' });
+  assert.deepEqual(preview, {
+    createCustomerProfileFromTransactionRequest: {
+      merchantAuthentication: { name: 'login', transactionKey: '[secret]' },
+      transId: '60000000001',
+      customer: { merchantCustomerId: 'enabc', description: 'enroll abc', email: 'pat@example.test' },
+    },
+  });
+  const sentTo: Array<{ url: string; body: any }> = [];
+  const answers: unknown[] = [];
+  const fetch = (async (url: string, init: { body: string }) => {
+    sentTo.push({ url, body: JSON.parse(init.body) });
+    return new Response('\uFEFF' + JSON.stringify(answers.shift()), { status: 200 });
+  }) as never;
+  const env = { BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'sandbox', AUTHORIZENET_API_LOGIN_ID: 'login', AUTHORIZENET_TRANSACTION_KEY: 'test-transaction-key-123' };
+  const ask = { transactionId: '60000000001', merchantLocationId: 'waunakee', email: 'pat@example.test' };
+  await assert.rejects(async () => profileFromTransaction({ ...env, BILLING_CHARGES_ENABLED: '0' }, ask, { fetch }), (err: unknown) => err instanceof CrmError && err.code === 'charges_disabled');
+  await assert.rejects(async () => profileFromTransaction(env, { ...ask, transactionId: '' }, { fetch }), (err: unknown) => err instanceof CrmError && err.code === 'bad_transaction');
+  assert.equal(sentTo.length, 0);
+  answers.push({ customerProfileId: '1234', customerPaymentProfileIdList: ['5678'], messages: { resultCode: 'Ok', message: [{ code: 'I00001', text: 'Successful.' }] } });
+  assert.deepEqual(await profileFromTransaction(env, ask, { fetch }), { customerProfileId: '1234', paymentProfileId: '5678', mode: 'sandbox' });
+  assert.match(sentTo[0].url, /apitest\.authorize\.net/);
+  assert.equal(sentTo[0].body.createCustomerProfileFromTransactionRequest.transId, '60000000001');
+  assert.equal(JSON.stringify(sentTo[0].body).includes('opaque'), false);
+  answers.push({ messages: { resultCode: 'Error', message: [{ code: 'E00039', text: 'A duplicate record already exists.' }] } });
+  await assert.rejects(async () => profileFromTransaction(env, ask, { fetch }), (err: unknown) => err instanceof CrmError && err.code === 'card_not_stored');
+});

@@ -23,6 +23,7 @@ export const WRITES: WriteRoute[] = [
   ['owner', 'POST', '/v1/billing/school-gates', { ...school, paused: false }],
   ['manager', 'POST', '/v1/billing/school-gates', { ...school, paused: true }],
   ['desk', 'POST', `/v1/billing/payment-tasks/${ID}/done`, {}],
+  ['desk', 'POST', `/v1/billing/online-enrollments/${ID}/finish`, { outcome: 'not_paid' }],
   ['manager', 'POST', '/v1/billing/jan1-amounts', { rows: [] }],
   ['desk with switches', 'POST', `/v1/billing/failed-payments/${ID}/retry`, {}],
   ['manager', 'POST', `/v1/billing/failed-payments/${ID}/resolve`, {}],

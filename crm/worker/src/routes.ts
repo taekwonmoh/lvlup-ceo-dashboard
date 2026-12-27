@@ -181,6 +181,8 @@ import {
   isPublicEnrollQuotePath,
   handlePublicEnrollWaiver,
   isPublicEnrollWaiverPath,
+  handleOnlineEnrollFinish,
+  isOnlineEnrollFinishPath,
 } from '../../src/public-enroll-checkout.ts';
 import { handleFinanceSnapshot, handleWebsiteHandoff, isFinanceSnapshotPath, isWebsiteHandoffPath } from '../../src/website-handoff.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
@@ -1150,16 +1152,20 @@ export async function dispatchCrm(input: {
       return await handlePublicEnroll({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
     }
     if (isPublicEnrollAcceptPath(method, parts)) {
-      return await handlePublicEnrollAccept({ search: url.searchParams, pool: pool as unknown as SqlPool, env });
+      return await handlePublicEnrollAccept({ search: url.searchParams, pool: pool as unknown as SqlPool, env, clientIp: input.clientIp, visitor: input.visitor });
     }
     if (isPublicEnrollQuotePath(method, parts)) {
-      return await handlePublicEnrollQuote({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp, authorization: input.authorization, verifySession: input.authorization ? signIn : undefined });
+      return await handlePublicEnrollQuote({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp, visitor: input.visitor, authorization: input.authorization, verifySession: input.authorization ? signIn : undefined });
     }
     if (isPublicEnrollCheckoutPath(method, parts)) {
-      return await handlePublicEnrollCheckout({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp, userAgent: input.userAgent, authorization: input.authorization, verifySession: input.authorization ? signIn : undefined });
+      return await handlePublicEnrollCheckout({
+        body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp, visitor: input.visitor, userAgent: input.userAgent,
+        authorization: input.authorization, verifySession: input.authorization ? signIn : undefined,
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
+      });
     }
     if (isPublicEnrollWaiverPath(method, parts)) {
-      return await handlePublicEnrollWaiver({ search: url.searchParams, pool: pool as unknown as SqlPool });
+      return await handlePublicEnrollWaiver({ search: url.searchParams, pool: pool as unknown as SqlPool, env, clientIp: input.clientIp, visitor: input.visitor });
     }
     // Family handoff page. The token is signed at the desk and carries no phone
     // or email. The page asks for those fields here, then complete reuses the
@@ -1696,6 +1702,10 @@ export async function dispatchCrm(input: {
     }
     if (isPaymentTasksPath(method, parts)) {
       return await handlePaymentTasks({ method, parts, actor, db: pool as unknown as Queryable });
+    }
+    // A note on that list about an online enrollment payment: finish it with the payment already taken, or clear it. Never charges.
+    if (isOnlineEnrollFinishPath(method, parts)) {
+      return await handleOnlineEnrollFinish({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool, followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) });
     }
     if (isPaymentControlsPath(method, parts)) {
       return await handlePaymentControls({ method, actor, body: method === 'GET' ? {} : await readJson(), db: pool as unknown as Queryable, env });
