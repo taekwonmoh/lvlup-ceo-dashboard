@@ -7,8 +7,6 @@
 .easy-words h2 { font-size: 16px; margin: 16px 0 6px; }
 .easy-choice { display: flex; gap: 8px; margin: 16px 0 10px; }
 .easy-pad { width: 100%; height: 160px; touch-action: none; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 16px; }
-.easy-photo { border: 0; margin: 16px 0; padding: 0; }
-.easy-photo legend { font-weight: 600; margin-bottom: 6px; }
 .easy-sign .big.primary { width: 100%; margin-top: 12px; }
 
 @media (min-width: 768px) and (max-width: 1180px) {

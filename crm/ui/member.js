@@ -2198,7 +2198,7 @@ function hostPanel() {
       var mark = window.CrmWaiverEasy.read(document);
       ui.easyPlan.busy = true;
       render();
-      uiLib.api('/v1/family/waivers/sign', { method: 'POST', body: { memberIds: ui.easyPlan.memberIds, method: mark.method, initials: mark.initials, points: mark.points, photoOptOut: mark.photoOptOut, versionId: ui.easyPlan.waiver && ui.easyPlan.waiver.versionId } }).then(function (res) {
+      uiLib.api('/v1/family/waivers/sign', { method: 'POST', body: { memberIds: ui.easyPlan.memberIds, method: mark.method, initials: mark.initials, points: mark.points, versionId: ui.easyPlan.waiver && ui.easyPlan.waiver.versionId } }).then(function (res) {
         ui.easyPlan.busy = false;
         if (!res.ok) { toast('bad', (res.body && res.body.error && res.body.error.message) || 'The waiver was not saved.'); render(); return; }
         ui.liveWaivers = null;

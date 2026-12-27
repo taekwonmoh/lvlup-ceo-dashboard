@@ -56,4 +56,4 @@ comment on column waiver_signed_records.signature_method is
 comment on column waiver_signed_records.signer_initials is
   'The initials typed as the signature. Empty when the signature was drawn.';
 comment on column waiver_signed_records.photo_opt_out is
-  'True when the family asked the school not to use photos or video. Null when that choice was not on this waiver.';
+  'Left empty on new signatures. Photos and videos are covered by the waiver text itself. An older row keeps whatever was stored.';

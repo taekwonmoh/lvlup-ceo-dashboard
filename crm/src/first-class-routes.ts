@@ -105,7 +105,7 @@ async function saveTrialSignatures(pool: SqlPool, form: { locationId: string; pa
     locationId: form.locationId,
     leads,
     guardianName: `${form.parent.first} ${form.parent.last}`,
-    signature: { method: signed.method === 'initials' ? 'initials' : 'drawn', points: signed.points, initials: signed.initials, photoOptOut: signed.photoOptOut, versionId: signed.versionId || signed.version },
+    signature: { method: signed.method === 'initials' ? 'initials' : 'drawn', points: signed.points, initials: signed.initials, versionId: signed.versionId || signed.version },
     ip: ctx.visitor || ctx.clientIp,
     userAgent: ctx.userAgent,
   });

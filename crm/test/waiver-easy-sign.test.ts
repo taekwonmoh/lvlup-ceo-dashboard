@@ -71,8 +71,8 @@ before(async () => {
      values ($1, 'verona', 'Kids', now() + interval '2 days', now() + interval '2 days 45 minutes', 20, 5, 'scheduled', 'taekwondo')`,
     [SESSION],
   );
-  await publish('lvlup_membership', 'Membership terms and liability for {participant_name} at {school}. Photos and video may be used unless the family opts out.');
-  await publish('trial_class', 'Trial liability for {participant_name} at {school}. Photos and video may be used unless the family opts out.');
+  await publish('lvlup_membership', 'Membership terms and liability for {participant_name} at {school}. Photos and videos of participants may be taken and used by LVLUP Martial Arts on its social media, website, and promotional materials.');
+  await publish('trial_class', 'Trial liability for {participant_name} at {school}. Photos and videos of participants may be taken and used by LVLUP Martial Arts on its social media, website, and promotional materials.');
 });
 
 after(async () => {
@@ -104,6 +104,8 @@ test('with the switch on, a member signs with initials and the next booking skip
   assert.equal(view.json.students.filter((row: { needsSign: boolean }) => row.needsSign).length, 2);
   assert.equal(view.json.students[0].signerName, 'Pat Parent');
   assert.match(view.json.students[0].waiver.bodyHtml, /Ava Example|Sam Example/);
+  assert.equal(view.json.students[0].waiver.photoChoice, undefined);
+  assert.doesNotMatch(JSON.stringify(view.json), /Please do not use photos/);
 
   const signed = await api('POST', '/v1/family/waivers/sign', {
     memberIds: [KID, SIB], method: 'initials', initials: 'PP', versionId: view.json.students[0].waiver.versionId, photoOptOut: true,
@@ -114,8 +116,9 @@ test('with the switch on, a member signs with initials and the next booking skip
   assert.equal(rows[0].signature_method, 'initials');
   assert.equal(rows[0].signer_initials, 'PP');
   assert.equal(rows[0].typed_name, 'Pat Parent');
-  assert.equal(rows[0].photo_opt_out, true);
-  assert.match(rows[0].signed_text, /please do not use photos or video/);
+  assert.equal(rows[0].photo_opt_out, null);
+  assert.match(rows[0].signed_text, /Photos and videos of participants may be taken and used/);
+  assert.doesNotMatch(rows[0].signed_text, /Photo and video choice/);
 
   const again = await api('POST', '/v1/family/class-bookings', { sessionId: SESSION, memberIds: [KID, SIB] }, parent());
   assert.equal(again.status, 200, again.text);

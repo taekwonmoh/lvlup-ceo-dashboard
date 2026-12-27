@@ -17,11 +17,6 @@
     var waiver = plan.waiver || {};
     var students = plan.students || [];
     var names = students.map(function (row) { return row.firstName || row.name; }).filter(Boolean).join(', ');
-    var photo = waiver.photoChoice
-      ? '<fieldset class="easy-photo"><legend>Photos and video</legend>' +
-        '<label class="checkline"><input type="radio" name="easy-photo" value="ok"' + (plan.photoOptOut ? '' : ' checked') + '> Photos and video are OK</label>' +
-        '<label class="checkline"><input type="radio" name="easy-photo" value="out"' + (plan.photoOptOut ? ' checked' : '') + '> Please do not use photos or video</label></fieldset>'
-      : '';
     return '<section class="easy-sign" data-easy-sign="true">' +
       '<p class="easy-kicker">' + esc(waiver.school || '') + '</p>' +
       '<h1>Sign the waiver</h1>' +
@@ -30,7 +25,6 @@
       '<article class="card easy-words">' + (waiver.bodyHtml || '') +
         (waiver.sections || []).map(function (row) { return '<h2>' + esc(row.title) + '</h2>' + (row.bodyHtml || ''); }).join('') +
       '</article>' +
-      photo +
       '<div class="easy-choice">' +
         '<button type="button" class="chip' + (plan.method === 'initials' ? '' : ' on') + '" data-act="easy-method" data-id="drawn">Draw</button>' +
         '<button type="button" class="chip' + (plan.method === 'initials' ? ' on' : '') + '" data-act="easy-method" data-id="initials">Type initials</button>' +
@@ -83,12 +77,10 @@
   function read(scope) {
     var rootEl = scope || document;
     var initials = rootEl.querySelector('#easy-initials');
-    var photo = rootEl.querySelector('input[name="easy-photo"]:checked');
     return {
       method: initials ? 'initials' : 'drawn',
       initials: initials ? initials.value : '',
       points: points.slice(),
-      photoOptOut: photo ? photo.value === 'out' : false,
     };
   }
 

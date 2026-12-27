@@ -19,7 +19,6 @@ import { storeSignedRecords } from './waiver-routes.ts';
 import { isExampleText, loadWaiverText, type WaiverTemplate } from './waiver-text.ts';
 
 const CONSENT = 'I agree that this electronic signature is the same as a handwritten signature under the federal ESIGN Act and the Uniform Electronic Transactions Act (UETA). I can ask the school for a paper copy.';
-const PHOTO = /photo|video|media release/i;
 const INITIALS = /^[A-Za-z]{2,4}$/;
 const POINTS_MIN = 8;
 
@@ -34,7 +33,6 @@ export type EasySignature = {
   method: 'drawn' | 'initials';
   points?: unknown;
   initials?: unknown;
-  photoOptOut?: unknown;
   versionId?: unknown;
 };
 
@@ -51,10 +49,6 @@ export async function easySignEnabled(db: Sql): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export function waiverMentionsPhotos(text: string): boolean {
-  return PHOTO.test(text);
 }
 
 function schoolName(locationId: string): string {
@@ -101,19 +95,8 @@ function readMark(input: EasySignature): { method: 'drawn' | 'initials'; drawnSi
   return { method: 'drawn', drawnSignature: 'drawn:' + clean.map(point => point[0] + ',' + point[1]).join(' '), initials: '' };
 }
 
-function photoChoice(template: WaiverTemplate, raw: unknown): boolean | null {
-  const text = template.versions.at(-1)!.body + '\n' + template.versions.at(-1)!.sections.map(row => row.body).join('\n');
-  if (!waiverMentionsPhotos(text)) return null;
-  if (raw === true || raw === 'true' || raw === 'opt_out') return true;
-  return false;
-}
-
-function fillWaiver(template: WaiverTemplate, fields: Record<string, string>, photoOptOut: boolean | null): string {
-  const version = template.versions.at(-1)!;
-  let text = engine().plainWaiver(version, fields);
-  if (photoOptOut === true) text += '\nPhoto and video choice: please do not use photos or video.';
-  if (photoOptOut === false) text += '\nPhoto and video choice: photos and video are OK.';
-  return text;
+function fillWaiver(template: WaiverTemplate, fields: Record<string, string>): string {
+  return engine().plainWaiver(template.versions.at(-1)!, fields);
 }
 
 export function easyWaiverView(template: WaiverTemplate, opts: {
@@ -128,7 +111,6 @@ export function easyWaiverView(template: WaiverTemplate, opts: {
     brand: brandForLocation(opts.locationId),
     date: chicagoToday(),
   });
-  const text = template.versions.at(-1)!.body + '\n' + version.sections.map(row => row.body).join('\n');
   return {
     code: template.code,
     title: template.title,
@@ -136,7 +118,6 @@ export function easyWaiverView(template: WaiverTemplate, opts: {
     versionNumber: version.number,
     bodyHtml: lib.renderMarkup(version.body, fields),
     sections: version.sections.map(row => ({ title: row.title, bodyHtml: lib.renderMarkup(row.body, fields) })),
-    photoChoice: waiverMentionsPhotos(text),
     consent: CONSENT,
     signerName: opts.hideNames ? '' : opts.guardianName,
     school: schoolName(opts.locationId),
@@ -155,7 +136,7 @@ type PersonSign = {
   subjectId: string;
 };
 
-async function storeEasy(db: Sql, people: PersonSign[], mark: ReturnType<typeof readMark>, photoOptOut: boolean | null, meta: { ip?: string; userAgent?: string }) {
+async function storeEasy(db: Sql, people: PersonSign[], mark: ReturnType<typeof readMark>, meta: { ip?: string; userAgent?: string }) {
   const lib = engine();
   const signedAt = new Date().toISOString();
   const group = 'easy-' + signedAt.slice(0, 19).replace(/[-:T]/g, '');
@@ -168,7 +149,7 @@ async function storeEasy(db: Sql, people: PersonSign[], mark: ReturnType<typeof 
       brand: brandForLocation(person.locationId),
       date: chicagoToday(),
     });
-    const signedText = fillWaiver(person.template, fields, photoOptOut);
+    const signedText = fillWaiver(person.template, fields);
     return {
       id: 'easy-' + person.participantId.replace(/-/g, '') + '-' + version.id.replace(/[^a-z0-9]/gi, '').slice(-12),
       templateCode: person.template.code,
@@ -190,7 +171,6 @@ async function storeEasy(db: Sql, people: PersonSign[], mark: ReturnType<typeof 
       subjectId: person.subjectId,
       signatureMethod: mark.method,
       signerInitials: mark.initials,
-      photoOptOut,
     };
   });
   // hashDocument hashes plainWaiver(version). Rebuild the hash from the exact stored text.
@@ -201,9 +181,9 @@ async function storeEasy(db: Sql, people: PersonSign[], mark: ReturnType<typeof 
   for (const record of records) {
     await db.query(
       `update waiver_signed_records
-          set signature_method = $2, signer_initials = $3, photo_opt_out = $4
+          set signature_method = $2, signer_initials = $3
         where id = $1`,
-      [record.id, record.signatureMethod, record.signerInitials, record.photoOptOut],
+      [record.id, record.signatureMethod, record.signerInitials],
     );
   }
   return sealed;
@@ -298,8 +278,7 @@ export async function signFamilyWaivers(pool: SqlPool, actor: Actor, body: Recor
       });
     }
     if (!people.length) return;
-    const photo = photoChoice(people[0].template, body.photoOptOut);
-    await storeEasy(db, people, mark, photo, meta);
+    await storeEasy(db, people, mark, meta);
   });
   return { persisted: true, sends: false };
 }
@@ -369,7 +348,7 @@ export async function signTrialLeads(db: Sql, input: {
     });
   }
   if (!people.length) return;
-  await storeEasy(db, people, mark, photoChoice(template, input.signature.photoOptOut), { ip: input.ip, userAgent: input.userAgent });
+  await storeEasy(db, people, mark, { ip: input.ip, userAgent: input.userAgent });
   for (const person of people) {
     const [first, ...rest] = person.guardianName.split(' ');
     await db.query(
