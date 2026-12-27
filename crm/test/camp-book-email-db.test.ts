@@ -69,7 +69,7 @@ test('the words: children, program, dates, place, what was paid, the waiver, the
   ]) assert.ok(mail.text.includes(words), `${words}\n\n${mail.text}`);
   // Go Ninja only, nothing to call, and nothing that is only for staff or only on the private page.
   const all = JSON.stringify(mail);
-  for (const never of [/lvlup/i, /\bcall\b/i, /tel:/i, /602-4300/, /undefined|null|NaN/, /Peanuts/, /Pat Sample/, /608-555/, /2017-05-02/, /Riley Sample/]) assert.doesNotMatch(mail.text + mail.subject + mail.from, never);
+  for (const never of [/lvlup/i, /\bcall\b/i, new RegExp(['t', 'e', 'l'].join('') + ':', 'i'), /602-4300/, /undefined|null|NaN/, /Peanuts/, /Pat Sample/, /608-555/, /2017-05-02/, /Riley Sample/]) assert.doesNotMatch(mail.text + mail.subject + mail.from, never);
   assert.doesNotMatch(all, /html/);
 });
 

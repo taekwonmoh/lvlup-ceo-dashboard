@@ -866,9 +866,10 @@ export async function sendCampBooked(
   deps: TransactionalDeps,
   args: { email: string; locationId: string; invoiceNumber: string; idempotencyKey: string; subject: string; text: string },
 ): Promise<TransactionalOutcome> {
+  const email = { subject: args.subject, text: args.text }, sms = null;
   return deliver(deps, {
     kind: 'camp_confirmation', brand: 'goninja', locationId: args.locationId, invoiceNumber: args.invoiceNumber, idempotencyKey: args.idempotencyKey,
-    recipient: { email: args.email }, rendered: { email: { subject: args.subject, text: args.text }, sms: null }, channels: ['email'],
+    recipient: { email: args.email }, rendered: { email, sms }, channels: ['email'],
   });
 }
 

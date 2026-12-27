@@ -675,4 +675,3 @@ export async function isSamePress(db: Db, order: CampOrder, input: { channel: 'o
   const saved = order.quote.lines.map(line => `${line.child}|${line.sessionId}`).sort().join();
   return saved === input.children.flatMap(child => child.sessionIds.map(id => `${child.first}|${id}`)).sort().join();
 }
-
