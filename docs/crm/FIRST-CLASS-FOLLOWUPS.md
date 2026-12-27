@@ -35,7 +35,7 @@ Other `PROGRAM - *` tags on that profile are replaced. Unrelated tags stay.
 
 ## Family rule
 
-All lead and member records that share an email are one family. The email is trimmed and compared without regard to case. Shared addresses include `leads.email`, `leads.secondary_email`, `guardians.email`, `guardians.secondary_email`, and `guardians.email_2`. Once anyone on that email has a live membership, sales and trial follow-ups stop for every record on that email. The same check runs again before every scheduled message. The existing after-class and missed scan also skips a family that already has a membership.
+All lead and member records that share an email are one family. The email is trimmed and compared without regard to case. Shared addresses include `leads.email`, `leads.secondary_email`, `guardians.email`, `guardians.secondary_email`, and `guardians.email_2`. Once anyone on that email has a live membership, sales and trial follow-ups stop for every record on that email. The same check runs again before every scheduled message. While the switch is on, the existing after-class and missed scan sends nothing, so that family is not messaged by it either. While the switch is off, that scan sends to the same families as before this feature: it reads only the switch, not the membership or the GymDesk hold.
 
 Follow-ups also stop when the family replies, rebooks, or enrolls. Opt-outs and quiet hours still apply. A repeated mark does not send the same message twice. Turning the switch on does not backfill classes that were already marked.
 
@@ -45,7 +45,7 @@ GymDesk still runs its own automations for families already in progress. The CRM
 
 An imported first class still records attendance and still gets the program tag. It does not start a CRM thank-you, trial track, rebook message, day-5 text, or staff follow-up task. The same hold applies when that lead, or another lead on the same family email, has an imported booking, a `gymdesk_lead` source, or a GymDesk `external_ids` row. Rebooking a missed GymDesk class in the CRM does not start CRM follow-ups. If the hold lookup fails, nothing is sent.
 
-The existing after-class and missed scan also skips that family, so they are not messaged twice.
+While the switch is on, the existing after-class and missed scan sends nothing, so they are not messaged twice. While the switch is off, the hold changes nothing: the existing scan sends as it did before.
 
 Staff of that school can place or release a hold from Today, under GymDesk follow-up hold, while `first_class_followups` is on. The email is stored trimmed and lowercase. A hold at one school still stops CRM follow-ups for that family at the other schools. School staff see and release only their own school's holds. The owner can see every school. A coach cannot place a hold. The owner can release automatic GymDesk suppression for one family. That does not restart old messages.
 

@@ -296,6 +296,61 @@ test('when follow-ups are on, the old after-class scan does not send a second th
   assert.equal(mail.length + texts.length, before);
 });
 
+test('while follow-ups are off, the old missed text still reaches a GymDesk lead and a family with a member', async () => {
+  // The four Dec 25 messages are live. A switch that is off must not take one away from anybody.
+  await kit.pool.query(`update first_class_settings set messages = '{"missed":true}'::jsonb where location_id = 'verona'`);
+  await kit.pool.query(`update message_schedule_settings set scheduled_sending = true`);
+  const make = async (n: number) => {
+    const classId = await kit.klass({ at: await noon(3 + n), capacity: 9 });
+    const got = await kit.book([{ classId, last: 'Example' }], { texts: true, parent: { email: `f${n}@example.test`, phone: `60855501${10 + n}` } });
+    assert.equal(got.status, 200, got.text);
+    const row = await kit.one(`select b.id, b.lead_id from bookings b where b.session_id = $1`, [classId]);
+    await kit.pool.query(`update class_sessions set starts_at = $2, ends_at = $2::timestamptz + interval '45 minutes' where id = $1`, [classId, await noon(-1)]);
+    await kit.pool.query(`update bookings set status = 'no_show' where id = $1`, [row.id]);
+    return { id: String(row.id), leadId: String(row.lead_id) };
+  };
+  await make(0);
+  const gymdesk = await make(1);
+  await kit.pool.query(`update leads set source = 'gymdesk_lead' where id = $1`, [gymdesk.leadId]);
+  await make(2);
+  const family = (await kit.pool.query(`insert into families (display_name) values ('Sample family') returning id`)).rows[0];
+  const guardian = (await kit.pool.query(`insert into guardians (first_name, last_name, email) values ('Dana', 'Example', 'f2@example.test') returning id`)).rows[0];
+  await kit.pool.query(`insert into guardian_families (guardian_id, family_id, role) values ($1, $2, 'payer')`, [guardian.id, family.id]);
+  const member = (await kit.pool.query(`insert into members (family_id, location_id, first_name, last_name, status) values ($1, 'verona', 'Sam', 'Example', 'active') returning id`, [family.id])).rows[0];
+  const plan = (await kit.pool.query(`insert into plans (location_id, name, program, amount_cents, interval) values ('verona', 'Sample plan', 'taekwondo', 0, 'monthly') returning id`)).rows[0];
+  await kit.pool.query(`insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on) values ($1, 'verona', $2, 'active', 'lvlup', current_date, current_date)`, [family.id, plan.id]);
+  await kit.pool.query(`insert into membership_members (membership_id, member_id) select id, $1 from memberships where family_id = $2`, [member.id, family.id]);
+  assert.equal(await familyHasMembership(kit.pool as never, 'f2@example.test'), true);
+
+  await runFirstClassMessages(kit.pool as never, ENV, await noon(0, '10:15'), deps());
+  assert.equal(texts.length, 3, 'the plain family, the GymDesk lead and the family with a member each get the missed text, as before this release');
+  for (const row of texts) assert.match(JSON.stringify(row), /We missed Ava at LVLUP Verona/);
+
+  // Switch on: the new follow-ups own these messages, so the old scan sends none of them again.
+  texts = [];
+  await kit.pool.query(`truncate outbound_message_log`);
+  await on();
+  await runFirstClassMessages(kit.pool as never, ENV, await noon(0, '10:15'), deps());
+  assert.equal(texts.length, 0);
+});
+
+test('the old scan asks only for the switch, so it sends before migration 243 is in', async () => {
+  const { skipLegacyFirstClassFollowup } = await import('../src/first-class-followups.ts');
+  const asked: string[] = [];
+  const answer = (enabled: boolean | null) => ({
+    query: async (sql: string) => {
+      asked.push(sql);
+      if (!/crm_feature_flags/.test(sql)) throw new Error('relation "first_class_followup_holds" does not exist');
+      return { rows: enabled == null ? [] : [{ enabled }], rowCount: enabled == null ? 0 : 1 };
+    },
+  }) as never;
+  assert.equal(await skipLegacyFirstClassFollowup(answer(null)), false, 'no switch row yet: send as before');
+  assert.equal(await skipLegacyFirstClassFollowup(answer(false)), false);
+  assert.equal(await skipLegacyFirstClassFollowup(answer(true)), true);
+  assert.equal(asked.length, 3, 'one read each, of the switch and nothing else');
+  assert.equal(asked.every(sql => /crm_feature_flags/.test(sql)), true);
+});
+
 test('opt-out and quiet hours still hold a follow-up text', async () => {
   await on();
   const { id } = await booked();

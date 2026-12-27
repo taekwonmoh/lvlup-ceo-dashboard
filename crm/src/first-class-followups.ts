@@ -568,18 +568,18 @@ export async function runFirstClassFollowups(
   return { ran: true, steps };
 }
 
-/** Used by the existing after-class and missed scan when the follow-up switch is on. */
-export async function skipLegacyFirstClassFollowup(db: Sql, leadEmail: unknown, bookingId: string): Promise<boolean> {
-  try {
-    if (await familyHasMembershipOnAny(db, leadEmail)) return true;
-    if (await heldForGymdesk(db, bookingId, leadEmail)) return true;
-    if (!await switchedOn(db)) return false;
-    // The new follow-ups own thank-you and rebook. The old scan must not send them again,
-    // and it must not backfill a class that was marked before the switch went on.
-    return true;
-  } catch {
-    return true;
-  }
+/**
+ * Asked by the existing after-class and missed scan before it sends.
+ *
+ * While the follow-up switch is off the answer is always no: the old scan sends to exactly the
+ * families it sent to before this file existed, whatever their lead source or membership, and it
+ * reads none of the follow-up tables (they may not be in the database yet).
+ * While the switch is on the answer is always yes: the new follow-ups own thank-you and rebook
+ * for everybody, hold GymDesk families and members themselves, and the old scan must not send a
+ * second message or backfill a class that was marked before the switch went on.
+ */
+export async function skipLegacyFirstClassFollowup(db: Sql): Promise<boolean> {
+  return switchedOn(db);
 }
 
 /** A text held overnight is sent only if the journey that queued it is still true in the morning. */

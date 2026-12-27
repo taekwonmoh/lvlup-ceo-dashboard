@@ -583,7 +583,7 @@ export async function runFirstClassMessages(db: Sql, env: FirstClassMessageEnv, 
     // "Thanks for coming in today" is wrong tomorrow.
     if (chicagoToday(new Date(row.startsAt)) !== today) continue;
     const { skipLegacyFirstClassFollowup } = await import('./first-class-followups.ts');
-    if (await skipLegacyFirstClassFollowup(db, row.email, row.id)) continue;
+    if (await skipLegacyFirstClassFollowup(db)) continue;
     count(await send(db, env, deps, {
       school: row.school, wording: 'after_class', people: [row.person], entity: row.id, occurrence: `after ${row.startsAt.slice(0, 16)}`, kind: 'automation', note: NOTES.after, followUp: true,
       email: { to: row.email, words: afterClassEmail(row.person, await introCreditCents(db, row.school)) }, text: { to: row.phone, words: afterClassText(row.person) },
@@ -593,7 +593,7 @@ export async function runFirstClassMessages(db: Sql, env: FirstClassMessageEnv, 
     for (const row of await find(on('missed'), `b.status = 'no_show' and l.converted_member_id is null and b.call_done_at is null and ${NEWER}
         and (s.starts_at at time zone 'America/Chicago')::date = $2::date - 1`, [today])) {
       const { skipLegacyFirstClassFollowup } = await import('./first-class-followups.ts');
-      if (await skipLegacyFirstClassFollowup(db, row.email, row.id)) continue;
+      if (await skipLegacyFirstClassFollowup(db)) continue;
       count(await send(db, env, deps, {
         school: row.school, wording: 'missed', people: [row.person], entity: row.id, occurrence: `missed ${row.startsAt.slice(0, 16)}`, kind: 'automation', note: NOTES.missed, followUp: true,
         email: { to: row.email, words: missedEmail(row.person) }, text: { to: row.phone, words: missedText(row.person) },
