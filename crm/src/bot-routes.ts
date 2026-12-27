@@ -21,6 +21,7 @@ import { listHoldCancelQueue, submitHoldCancelRequest, type HoldCancelEnv } from
 import { handleStaffMessages } from './staff-messages.ts';
 import { handleParticipants } from './participant-mail.ts';
 import type { OutboundEnv } from './outbound.ts';
+import { noticeDepsFor } from './member-notices.ts';
 import { chicagoToday } from './dates.ts';
 import type { SqlPool } from './query.ts';
 import { auditBot, botAsStaff, botCan, type BotActor, type BotScope } from './bot-auth.ts';
@@ -80,7 +81,7 @@ export async function handleBotRoutes(input: {
     botCan(bot, 'first_class.attendance');
     const mark = parts[4];
     if (mark !== 'here' && mark !== 'absent' && mark !== 'undo') throw new CrmError(404, 'not_found', 'Not found.');
-    const result = await markFirstClass(pool, staff, parts[3], mark as Mark, body, now);
+    const result = await markFirstClass(pool, staff, parts[3], mark as Mark, body, now, input.env, 'bot', noticeDepsFor(pool, input.env));
     await auditBot(pool, bot, 'bot_first_class_' + mark, null, 'booking', parts[3]);
     return { status: 200, body: result };
   }

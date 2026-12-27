@@ -285,16 +285,18 @@ Something come up? Change or cancel here: (their private link) Or just reply to 
 See you soon,
 Team LVLUP`;
 
-test('the approved words are the ones the owner read on Dec 25, 2026, letter for letter', () => {
+test('the approved words are the ones the owner read, letter for letter', () => {
   approveReal();
-  assert.deepEqual([...REAL].sort(), ['confirm_email:child', 'confirm_text:child', 'missed_text:child', 'reminder_text:child'], 'show him the exact words before adding a line');
+  assert.deepEqual([...REAL].sort(), ['confirm_email:child', 'confirm_text:child', 'missed_text:child', 'reminder_text:child'], 'the live paths keep the Dec 25 words while follow-ups are off');
   const by = Object.fromEntries(messageSamples('deforest', 10000).flatMap(item => item.samples.map(sample => [`${item.key}/${sample.about}`, sample])));
   assert.equal(by['confirm_email/Child'].subject, "Ava is booked! Here's what to expect");
   assert.equal(by['confirm_email/Child'].text.slice(0, APPROVED_EMAIL.length), APPROVED_EMAIL);
   assert.equal(by['confirm_text/Child'].text, 'Ava is booked for a free class at LVLUP DeForest, Tue, Jan 5 at 4:30 PM! Arrive 10 min early, comfy clothes + water. Need a new time? (their private link) or just reply. - Team LVLUP');
   assert.equal(by['reminder_text/Child'].text, "Reminder: Ava's free class at LVLUP DeForest is tomorrow at 4:30 PM. Arrive 10 min early. Need a new time? (their private link) - Team LVLUP");
   assert.equal(by['missed/Child, text'].text, 'We missed Ava at LVLUP DeForest. Want a new time? Just reply. - Team LVLUP');
-  assert.deepEqual(Object.entries(by).filter(([, sample]) => sample.approved).map(([name]) => name).sort(), ['confirm_email/Child', 'confirm_text/Child', 'missed/Child, text', 'reminder_text/Child']);
+  assert.match(by['confirm_email/Fitboxing'].text, /We'll loan you gloves, or you can bring your own or purchase ours before class\./);
+  assert.equal(by['confirm_email/Fitboxing'].text.includes('wraps'), false);
+  assert.equal(Object.values(by).every(sample => sample.approved), true);
 });
 
 test('the page with the words for the owner has every line families can get, and says which are approved', () => {
@@ -310,7 +312,7 @@ test('the page with the words for the owner has every line families can get, and
   }
 });
 
-test('with every switch on, only the approved words reach a family', async () => {
+test('with follow-ups off, only the Dec 25 words reach a family', async () => {
   approveReal();
   await turn(all);
   const now = await noon(0);

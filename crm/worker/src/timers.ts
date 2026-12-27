@@ -1,6 +1,7 @@
 /** What each of the Worker's timers does. The times are in wrangler.jsonc. */
 import { runAutoCheckins } from '../../src/auto-checkin.ts';
 import { runDailyTimer, type TimerEvent } from '../../src/daily-timer.ts';
+import { runFirstClassFollowups } from '../../src/first-class-followups.ts';
 import { runFirstClassMessages } from '../../src/first-class-messages.ts';
 import type { SqlPool } from '../../src/query.ts';
 import type { CrmWorkerEnv } from './app.ts';
@@ -31,6 +32,10 @@ export async function runTimer(event: TimerEvent, pool: SqlPool, env: CrmWorkerE
     await alone('first_class_messages', async () => {
       const run = await runFirstClassMessages(pool, env);
       if (run.sent) console.log(JSON.stringify({ event: 'first_class_messages', sent: run.sent }));
+    });
+    await alone('first_class_followups', async () => {
+      const run = await runFirstClassFollowups(pool, env);
+      if (run.steps) console.log(JSON.stringify({ event: 'first_class_followups', steps: run.steps }));
     });
     return;
   }
