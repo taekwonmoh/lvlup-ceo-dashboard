@@ -8,12 +8,15 @@
 -- The switch starts off. Nothing here sends a message, writes Firebase, or
 -- writes Storage. Safe to run again.
 --
--- If 242 is applied after this file, re-apply 250 so newsletter_studio stays
--- on the key check. Prefer applying 425 first, then this file.
+-- The key check is rebuilt from the keys already allowed, the keys already
+-- stored, and newsletter_studio. A later migration that rewrites the check
+-- must be followed by re-applying this file. See docs/crm/NEWSLETTER-STUDIO.md.
 
-alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check;
-alter table crm_feature_flags add constraint crm_feature_flags_key_check
-  check (key in (
+do $$
+declare
+  def text := '';
+  keys text[] := array[
+    'newsletter_studio',
     'profile_edit',
     'member_self_edit',
     'public_enroll_checkout',
@@ -23,8 +26,29 @@ alter table crm_feature_flags add constraint crm_feature_flags_key_check
     'participant_email',
     'session_copy',
     'party_concierge',
-    'newsletter_studio'
-  ));
+    'first_class_followups'
+  ];
+  found text;
+begin
+  select pg_get_constraintdef(c.oid) into def
+    from pg_constraint c
+    join pg_class t on t.oid = c.conrelid
+   where t.relname = 'crm_feature_flags'
+     and c.conname = 'crm_feature_flags_key_check';
+  if def is not null then
+    for found in select (regexp_matches(def, '''([a-z0-9_]+)''', 'g'))[1]
+    loop
+      keys := array_append(keys, found);
+    end loop;
+  end if;
+  keys := keys || coalesce((select array_agg(key) from crm_feature_flags), '{}');
+  keys := array(select distinct unnest(keys) order by 1);
+  execute 'alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check';
+  execute format(
+    'alter table crm_feature_flags add constraint crm_feature_flags_key_check check (key in (%s))',
+    (select string_agg(quote_literal(k), ', ') from unnest(keys) as k)
+  );
+end $$;
 
 insert into crm_feature_flags (key, enabled, note) values
   ('newsletter_studio', false, 'The newsletter studio stays off until the owner turns it on.')
@@ -137,9 +161,11 @@ create table if not exists newsletter_studio_recipients (
   clicked_at timestamptz,
   created_at timestamptz not null default now(),
   sent_at timestamptz,
-  check (status in ('pending', 'sending', 'sent', 'held', 'failed', 'duplicate')),
+  check (status in ('pending', 'sending', 'sent', 'held', 'failed', 'duplicate', 'uncertain')),
   unique (send_row_id, email)
 );
+
+alter table newsletter_studio_recipients add column if not exists claimed_at timestamptz;
 
 create index if not exists newsletter_studio_recipients_send_idx
   on newsletter_studio_recipients (send_row_id, status);

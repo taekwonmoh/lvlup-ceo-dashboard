@@ -9,21 +9,24 @@ This change does not send a real email, does not apply the migration to a live d
 - Write with headings, bold, italic, lists, links, buttons, and `{first}` / `{last}` / `{family_last}`.
 - Upload a JPEG, PNG, or WebP from a computer or phone, or drop or paste an image into the body. Resize, align, set alt text, and make the image a link.
 - Start from the LVLUP or Go Ninja starter, save a template, or duplicate a past draft.
-- Choose one or more schools, members, leads, a saved group, and program or rank when that data is on file.
-- See the recipient count. Families that share an email get one copy. A school lead only sees their schools.
+- Choose one or more schools by name, a built-in audience, members, leads, a saved group, and program or rank when that data is on file.
+- A saved group or a built-in audience is the list. All active members are added only when staff also check that box.
+- Built-in audiences, with no saved group required: Active Taekwondo students (`plans.program = taekwondo`), Athlete Development (`plans.tier = adp`, program `leadership`, or plan access `athlete_development`), Competition Team (plan access `competition_team`), and black belts (current rank is a degree black belt). Competition Team is uncertain when a school stored the team only as an add-on name and never wrote plan access. Red/Black is not counted as a black belt. Mini Tigers and Tigers are not Active Taekwondo students.
+- Lead statuses default to new, booked, showed, and no show. Enrolled and cold stay out unless staff check them.
+- See the recipient summary before sending or scheduling. Families that share an email get one copy. A school lead only sees their schools.
 - Preview desktop and phone, send a test to the signed-in staff email, and confirm before a real send.
-- Send now or schedule in America/Chicago. A scheduled newsletter can be edited or canceled.
+- Send now or schedule in America/Chicago. A scheduled newsletter is locked. Staff can change the time, or cancel the schedule and then edit.
 - Read sent history, including failures. Opens and clicks show when Resend reports `email.opened` or `email.clicked`.
 
-Delivered mail embeds images as `cid:` attachments so Gmail and Apple Mail can show them without opening a staff URL. Logos are the existing transparent PNG files.
+Delivered mail embeds images as `cid:` attachments so Gmail and Apple Mail can show them without opening a staff URL. The browser preview uses the same pictures as data URLs, because a mail client address cannot load in the page. The LVLUP header is the official Martial Arts wordmark from the website, kept transparent and colored so it reads on white. PNG and WebP uploads keep transparency.
 
-Unsubscribe uses the existing `/v1/unsubscribe` link and `List-Unsubscribe` headers. A bounce or complaint is stored on the suppression list. The same `sendId` and address is not sent twice.
+Unsubscribe uses the existing `/v1/unsubscribe` link and `List-Unsubscribe` headers. A send or test is refused when that link cannot be built. A bounce or complaint is stored on the suppression list. The same `sendId` and address is not sent twice. Delivery sends up to 40 addresses at a time and keeps going for a short time budget, on an immediate send and on the 5-minute timer. A send interrupted mid-batch is retried with the same idempotency key. An unclear provider result is stored as `uncertain` and shown in sent history.
 
 ## Overlap with pull request 425
 
 Pull request 425 adds a smaller HTML newsletter at `POST /v1/messages/newsletter`, behind `html_newsletter`. That path still asks staff to paste HTML and member ids. This studio is a separate switch, separate tables, and `/v1/newsletters`. The plain-text `POST /v1/messages/send` path is unchanged.
 
-Best merge order: merge 425 first, then this pull request, then re-apply migration 250 if 242 ran after 250. Migration 250 keeps `waiver_easy_sign` and the 425 flag keys. If this pull request merges first, update 425's migration 242 so it keeps `newsletter_studio` on the key check.
+Safe release order: apply pull request 425 migrations, then pull request 426 migration 243, then this migration 250, then deploy the Worker. Migration 250 rebuilds the feature-flag check from every key already allowed or stored, plus `newsletter_studio`, so it does not drop `first_class_followups` or the 425 keys. If 242 or 243 is applied after 250, re-apply 250. The Worker can deploy before 250: a bounce webhook still records the bounce if the studio tables are not there yet.
 
 A bot from 425 with `messages.draft` can create a draft here. It cannot send or schedule.
 

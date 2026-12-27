@@ -35,7 +35,9 @@ import { processImage, normalizeMime } from './photo-bytes.ts';
 import { isUuid, type Sql, type SqlPool } from './query.ts';
 import { unsubscribeSecret, unsubscribeToken } from './unsubscribe.ts';
 
-export const NEWSLETTER_BATCH = 20;
+export const NEWSLETTER_BATCH = 40;
+const NEWSLETTER_TICK_MS = 20_000;
+const NEWSLETTER_SEND_MS = 12_000;
 export const NEWSLETTER_IMAGE_MAX = 2 * 1024 * 1024;
 
 type Input = {
@@ -209,8 +211,27 @@ async function loadImages(pool: Sql, ids: string[]): Promise<InlineImage[]> {
 function unsubUrl(env: Input['env'], email: string): string | undefined {
   const base = String(env.CRM_PUBLIC_BASE_URL || '').replace(/\/$/, '');
   const token = unsubscribeToken(unsubscribeSecret(env), email, 'all');
-  if (!base || !token) return undefined;
+  if (!/^https:\/\//.test(base) || !token) return undefined;
   return `${base}/v1/unsubscribe?t=${encodeURIComponent(token)}`;
+}
+
+function requireUnsubscribe(env: Input['env'], email: string): string {
+  const url = unsubUrl(env, email);
+  if (!url) throw new CrmError(409, 'unsubscribe_required', 'A newsletter cannot be sent without a working unsubscribe link.');
+  return url;
+}
+
+async function previewImageMap(pool: Sql, ids: string[]): Promise<Record<string, string>> {
+  if (!ids.length) return {};
+  const rows = (await pool.query(
+    `select id, content_type, bytes from newsletter_studio_images where id = any($1::uuid[])`,
+    [ids],
+  )).rows;
+  const map: Record<string, string> = {};
+  for (const row of rows) {
+    map[String(row.id)] = `data:${String(row.content_type)};base64,${Buffer.from(row.bytes).toString('base64')}`;
+  }
+  return map;
 }
 
 async function deliverRecipient(
@@ -226,17 +247,18 @@ async function deliverRecipient(
     familyLast: String(recipient.family_last || ''),
     name: [recipient.first_name, recipient.last_name].filter(Boolean).join(' ') || 'Student',
   };
-  const parts = deliveredParts({
+  const unsubscribeUrl = unsubUrl(input.env, email);
+  const parts = unsubscribeUrl ? deliveredParts({
     brand: brandOf(draft.brand),
     html: String(draft.html || sendRow.html || ''),
     person,
     locationId: String(recipient.location_id),
-    unsubscribeUrl: unsubUrl(input.env, email),
-  });
-  if (!parts) {
+    unsubscribeUrl,
+  }) : null;
+  if (!unsubscribeUrl || !parts || !parts.html.includes(unsubscribeUrl)) {
     await input.pool.query(
-      `update newsletter_studio_recipients set status = 'held', reason = 'missing_name' where id = $1 and status in ('pending', 'sending')`,
-      [recipient.id],
+      `update newsletter_studio_recipients set status = 'failed', reason = $2 where id = $1 and status in ('pending', 'sending')`,
+      [recipient.id, unsubscribeUrl ? 'missing_name' : 'unsubscribe_required'],
     );
     return;
   }
@@ -282,9 +304,10 @@ async function deliverRecipient(
     return;
   }
   const held = result.status === 'suppressed' || result.status === 'dropped';
+  const unclear = !held && (result.reason === 'send_error' || result.reason === 'log_unavailable' || result.problem === 'unclear');
   await input.pool.query(
     `update newsletter_studio_recipients set status = $2, reason = $3 where id = $1`,
-    [recipient.id, held ? 'held' : 'failed', result.reason || result.status],
+    [recipient.id, held ? 'held' : unclear ? 'uncertain' : 'failed', result.reason || result.status],
   );
 }
 
@@ -293,7 +316,7 @@ async function refreshCounts(pool: Sql, sendRowId: string): Promise<void> {
     `update newsletter_studio_sends s set
         sent_count = (select count(*) from newsletter_studio_recipients r where r.send_row_id = s.id and r.status in ('sent', 'duplicate')),
         held_count = (select count(*) from newsletter_studio_recipients r where r.send_row_id = s.id and r.status = 'held'),
-        failed_count = (select count(*) from newsletter_studio_recipients r where r.send_row_id = s.id and r.status = 'failed'),
+        failed_count = (select count(*) from newsletter_studio_recipients r where r.send_row_id = s.id and r.status in ('failed', 'uncertain')),
         status = case
           when exists (select 1 from newsletter_studio_recipients r where r.send_row_id = s.id and r.status in ('pending', 'sending')) then 'sending'
           when exists (select 1 from newsletter_studio_recipients r where r.send_row_id = s.id and r.status = 'failed') then 'failed'
@@ -316,6 +339,16 @@ export async function deliverNewsletterBatch(input: {
 }): Promise<{ sent: number }> {
   if (!(await newsletterStudioOn(input.pool))) return { sent: 0 };
   const now = input.now || new Date();
+  const started = Date.now();
+  const budget = input.sendRowId ? NEWSLETTER_SEND_MS : NEWSLETTER_TICK_MS;
+  await input.pool.query(
+    `update newsletter_studio_recipients
+        set status = 'pending', claimed_at = null
+      where status = 'sending'
+        and claimed_at is not null
+        and claimed_at < $1::timestamptz - interval '2 minutes'`,
+    [now.toISOString()],
+  );
   const due = (await input.pool.query(
     `select * from newsletter_studio_sends
       where status in ('queued', 'scheduled', 'sending')
@@ -331,25 +364,28 @@ export async function deliverNewsletterBatch(input: {
       `update newsletter_studio_sends set status = 'sending', started_at = coalesce(started_at, now()) where id = $1 and status in ('queued', 'scheduled', 'sending')`,
       [sendRow.id],
     );
-    const claimed = (await input.pool.query(
-      `update newsletter_studio_recipients
-          set status = 'sending'
-        where id in (
-          select id from newsletter_studio_recipients
-           where send_row_id = $1 and status = 'pending'
-           order by created_at
-           limit $2
-           for update skip locked
-        )
-        returning *`,
-      [sendRow.id, input.limit || NEWSLETTER_BATCH],
-    )).rows;
     const draft = (await input.pool.query(`select * from newsletter_studio_drafts where id = $1`, [sendRow.draft_id])).rows[0] || sendRow;
-    for (const recipient of claimed) {
-      await deliverRecipient({
-        method: 'POST', parts: [], actor: null, body: {}, env: input.env, pool: input.pool, deps: input.deps, now,
-      }, sendRow, recipient, draft);
-      sent += 1;
+    while (Date.now() - started <= budget) {
+      const claimed = (await input.pool.query(
+        `update newsletter_studio_recipients
+            set status = 'sending', claimed_at = now()
+          where id in (
+            select id from newsletter_studio_recipients
+             where send_row_id = $1 and status = 'pending'
+             order by created_at
+             limit $2
+             for update skip locked
+          )
+          returning *`,
+        [sendRow.id, input.limit || NEWSLETTER_BATCH],
+      )).rows;
+      if (!claimed.length) break;
+      for (const recipient of claimed) {
+        await deliverRecipient({
+          method: 'POST', parts: [], actor: null, body: {}, env: input.env, pool: input.pool, deps: input.deps, now,
+        }, sendRow, recipient, draft);
+        sent += 1;
+      }
     }
     await refreshCounts(input.pool, String(sendRow.id));
     const left = (await input.pool.query(
@@ -382,6 +418,7 @@ async function queueSend(
   }
   const plan = await planAudience(input.pool, actor, audience);
   if (!plan.ready.length) throw new CrmError(400, 'empty_audience', 'No one in this audience can receive the newsletter.');
+  requireUnsubscribe(input.env, plan.ready[0].email);
   const sendId = String(draft.send_id || crypto.randomUUID());
   const status = when && when.getTime() > (input.now || new Date()).getTime() ? 'scheduled' : 'queued';
   const send = (await input.pool.query(
@@ -418,7 +455,7 @@ async function queueSend(
     [draft.id, status === 'scheduled' ? 'scheduled' : 'sending', sendId, when, local, html, subject, JSON.stringify(audience)],
   );
   if (status !== 'scheduled') {
-    await deliverNewsletterBatch({ pool: input.pool, env: input.env, deps: input.deps, now: input.now, sendRowId: String(send.id), limit: 2000 });
+    await deliverNewsletterBatch({ pool: input.pool, env: input.env, deps: input.deps, now: input.now, sendRowId: String(send.id) });
   }
   const fresh = (await input.pool.query(`select * from newsletter_studio_sends where id = $1`, [send.id])).rows[0];
   return { send: fresh, plan };
@@ -434,7 +471,7 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
   const actor = asActor(input.actor, bot);
   const writing = input.method !== 'GET' && input.method !== 'HEAD';
   if (bot && writing) {
-    const sendish = ['send', 'schedule', 'test', 'cancel'].includes(input.parts[3] || '') || input.parts[2] === 'images';
+    const sendish = ['send', 'schedule', 'reschedule', 'continue', 'test', 'cancel'].includes(input.parts[3] || '') || input.parts[2] === 'images';
     if (sendish) throw new CrmError(403, 'bot_cannot_send', 'A bot can prepare a draft. A person sends it.');
   }
 
@@ -454,7 +491,7 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
     const row = (await input.pool.query(
       `insert into newsletter_studio_drafts (created_by, brand, subject, html, audience, bot_prepared)
        values ($1, $2, $3, $4, $5::jsonb, $6) returning *`,
-      [actor.email, brand, readSubject(input.body.subject) || starter.subject, input.body.html ? readHtml(input.body.html) : starter.html, JSON.stringify(input.body.audience || {}), !!bot],
+      [actor.email, brand, readSubject(input.body.subject) || starter.subject, input.body.html ? readHtml(input.body.html) : starter.html, JSON.stringify(input.body.audience || { presets: ['active_taekwondo'], includeMembers: false, includeLeads: false }), !!bot],
     )).rows[0];
     return { status: 200, body: { draft: draftOut(row) } };
   }
@@ -552,8 +589,8 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
   }
 
   if (input.method === 'PATCH' && input.parts.length === 3) {
-    if (!['draft', 'scheduled'].includes(String(draft.status))) {
-      throw new CrmError(409, 'not_editable', 'This newsletter can no longer be edited.');
+    if (String(draft.status) !== 'draft') {
+      throw new CrmError(409, String(draft.status) === 'scheduled' ? 'scheduled_locked' : 'not_editable', String(draft.status) === 'scheduled' ? 'Cancel the schedule before editing this newsletter.' : 'This newsletter can no longer be edited.');
     }
     const html = input.body.html != null ? readHtml(input.body.html) : String(draft.html);
     const subject = input.body.subject != null ? readSubject(input.body.subject) : String(draft.subject);
@@ -565,13 +602,6 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
         where id = $1 returning *`,
       [draft.id, html, subject, JSON.stringify(audience), brand],
     )).rows[0];
-    if (String(draft.status) === 'scheduled' && draft.send_id) {
-      await input.pool.query(
-        `update newsletter_studio_sends set subject = $2, html = $3, text_body = $4, audience = $5::jsonb
-          where send_id = $1 and status = 'scheduled'`,
-        [draft.send_id, subject, html, newsletterPlainText(html) || 'School newsletter', JSON.stringify(audience)],
-      );
-    }
     return { status: 200, body: { draft: draftOut(row), saved: true } };
   }
 
@@ -589,16 +619,31 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
     const plan = await planAudience(input.pool, actor, audience);
     const sample = plan.ready[0];
     const html = readHtml(input.body.html || draft.html);
+    const previewImages = await previewImageMap(input.pool, imageIdsInHtml(html));
+    const previewUnsub = unsubUrl(input.env, sample?.email || actor.email) || '';
     const previewBody = sample
-      ? (deliveredParts({ brand: brandOf(draft.brand), html, person: sample, locationId: sample.locationId })?.html
-        || wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true }))
-      : wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true });
+      ? (deliveredParts({
+        brand: brandOf(draft.brand), html, person: sample, locationId: sample.locationId,
+        unsubscribeUrl: previewUnsub, preview: true, previewImages,
+      })?.html || wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub }))
+      : wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub });
+    const schools = audience.locationIds.map(id => id);
     return {
       status: 200,
       body: {
         recipientCount: plan.recipientCount,
         familyCount: plan.familyCount,
         held: plan.held,
+        summary: {
+          schools,
+          presets: audience.presets,
+          groups: audience.groupIds.length,
+          members: audience.includeMembers,
+          leads: audience.includeLeads,
+          leadStatuses: audience.leadStatuses,
+          ready: plan.recipientCount,
+          held: plan.held.length,
+        },
         sample: sample ? { name: sample.name, email: sample.email } : null,
         html: previewBody,
         deliveryOn: emailChannelEnabled(input.env),
@@ -613,14 +658,15 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
     }
     if (!emailChannelEnabled(input.env)) throw new CrmError(409, 'delivery_off', 'Email delivery is off. Nothing was sent.');
     const html = readHtml(draft.html);
+    const unsubscribeUrl = requireUnsubscribe(input.env, actor.email);
     const parts = deliveredParts({
       brand: brandOf(draft.brand),
       html,
       person: { first: 'Alex', last: 'Example', familyLast: 'Example', name: 'Alex Example' },
       locationId: actor.locationIds[0] || 'waunakee',
-      unsubscribeUrl: unsubUrl(input.env, actor.email),
+      unsubscribeUrl,
     });
-    if (!parts) throw new CrmError(400, 'bad_message', 'Write the newsletter first.');
+    if (!parts || !parts.html.includes(unsubscribeUrl)) throw new CrmError(400, 'bad_message', 'Write the newsletter first.');
     const images = [...await loadImages(input.pool, parts.imageIds), brandLogoAttachment(brandOf(draft.brand))];
     const result = await deliverOutbound(input.env, {
       kind: 'broadcast',
@@ -641,8 +687,8 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
   if (input.method === 'POST' && (input.parts[3] === 'send' || input.parts[3] === 'schedule')) {
     if (input.body.confirm !== true) throw new CrmError(400, 'confirm_required', 'Confirm the send first.');
     if (bot) throw new CrmError(403, 'bot_cannot_send', 'A bot can prepare a draft. A person sends it.');
-    if (!['draft', 'scheduled'].includes(String(draft.status))) {
-      throw new CrmError(409, 'already_sent', 'This newsletter is already queued or sent.');
+    if (String(draft.status) !== 'draft') {
+      throw new CrmError(409, 'already_sent', 'This newsletter is already scheduled, queued, or sent. Cancel the schedule to change it.');
     }
     const audience = readAudience(input.body.audience || draft.audience, actor);
     let when: Date | null = null;
@@ -655,12 +701,44 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
       }
     }
     const queued = await queueSend(input, actor, { ...draft, html: input.body.html || draft.html, subject: input.body.subject || draft.subject }, audience, when, local);
-    return { status: 200, body: { queued: true, scheduled: !!when, send: queued.send, recipientCount: queued.plan.recipientCount } };
+    const remaining = (await input.pool.query(
+      `select count(*)::int as n from newsletter_studio_recipients where send_row_id = $1 and status in ('pending', 'sending')`,
+      [queued.send.id],
+    )).rows[0];
+    return { status: 200, body: { queued: true, scheduled: !!when, send: queued.send, recipientCount: queued.plan.recipientCount, remaining: Number(remaining?.n || 0) } };
+  }
+
+  if (input.method === 'POST' && input.parts[3] === 'reschedule') {
+    if (String(draft.status) !== 'scheduled' || !draft.send_id) throw new CrmError(409, 'not_scheduled', 'Only a scheduled newsletter can be moved.');
+    const local = String(input.body.scheduledLocal || '');
+    const when = chicagoLocalToDate(local);
+    if (when.getTime() <= (input.now || new Date()).getTime()) throw new CrmError(400, 'bad_schedule', 'Pick a future time in America/Chicago.');
+    await input.pool.query(
+      `update newsletter_studio_sends set scheduled_at = $2 where send_id = $1 and status = 'scheduled'`,
+      [draft.send_id, when.toISOString()],
+    );
+    await input.pool.query(
+      `update newsletter_studio_drafts set scheduled_at = $2, scheduled_local = $3, updated_at = now() where id = $1`,
+      [draft.id, when.toISOString(), local],
+    );
+    return { status: 200, body: { rescheduled: true, scheduledLocal: local } };
+  }
+
+  if (input.method === 'POST' && input.parts[3] === 'continue') {
+    if (!draft.send_id) throw new CrmError(409, 'not_sending', 'Nothing is waiting to send.');
+    const send = (await input.pool.query(`select id from newsletter_studio_sends where send_id = $1`, [draft.send_id])).rows[0];
+    if (!send) throw new CrmError(404, 'not_found', 'Not found.');
+    await deliverNewsletterBatch({ pool: input.pool, env: input.env, deps: input.deps, now: input.now, sendRowId: String(send.id) });
+    const remaining = (await input.pool.query(
+      `select count(*)::int as n from newsletter_studio_recipients where send_row_id = $1 and status in ('pending', 'sending')`,
+      [send.id],
+    )).rows[0];
+    return { status: 200, body: { remaining: Number(remaining?.n || 0) } };
   }
 
   if (input.method === 'POST' && input.parts[3] === 'cancel') {
     if (String(draft.status) !== 'scheduled') throw new CrmError(409, 'not_scheduled', 'Only a scheduled newsletter can be canceled.');
-    await input.pool.query(`update newsletter_studio_drafts set status = 'canceled', updated_at = now() where id = $1`, [draft.id]);
+    await input.pool.query(`update newsletter_studio_drafts set status = 'draft', send_id = null, scheduled_at = null, scheduled_local = null, updated_at = now() where id = $1`, [draft.id]);
     if (draft.send_id) {
       await input.pool.query(`update newsletter_studio_sends set status = 'canceled', finished_at = now() where send_id = $1 and status = 'scheduled'`, [draft.send_id]);
     }

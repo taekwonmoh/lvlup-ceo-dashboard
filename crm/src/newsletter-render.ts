@@ -73,7 +73,7 @@ export function wrapNewsletter(input: {
   const brandName = input.brand === 'goninja' ? 'Go Ninja' : 'LVLUP Martial Arts';
   const logoCid = input.brand === 'goninja' ? 'brand-goninja' : 'brand-lvlup';
   const logoSrc = input.preview
-    ? (input.brand === 'goninja' ? '/images/goninja-logo.png' : '/images/lvlup-logo.png')
+    ? brandLogoDataUrl(input.brand)
     : `cid:${logoCid}`;
   const address = schoolAddress(input.locationId || (input.brand === 'goninja' ? 'goninjaW' : 'waunakee'));
   const unsub = input.unsubscribeUrl
@@ -84,7 +84,7 @@ export function wrapNewsletter(input: {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff">
 <tr><td align="center" style="padding:24px 16px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff">
-<tr><td style="padding:0 0 20px"><img src="${logoSrc}" alt="${brandName}" width="120" style="display:block;width:120px;height:auto;border:0"></td></tr>
+<tr><td style="padding:0 0 20px"><img src="${logoSrc}" alt="${brandName}" width="${input.brand === 'goninja' ? '120' : '180'}" style="display:block;width:${input.brand === 'goninja' ? '120' : '180'}px;height:auto;border:0"></td></tr>
 <tr><td style="font-size:16px;line-height:1.5">${buttonize(input.bodyHtml, input.brand)}</td></tr>
 <tr><td style="padding-top:28px;border-top:1px solid #e5e7eb;font-size:13px;color:#6b7280">
 <p style="margin:0">${brandName}<br>${address}</p>
@@ -94,6 +94,11 @@ ${unsub}
 </td></tr>
 </table>
 </body></html>`;
+}
+
+export function brandLogoDataUrl(brand: NewsletterBrand): string {
+  const logo = brandLogoAttachment(brand);
+  return `data:${logo.contentType};base64,${logo.contentBase64}`;
 }
 
 export function brandLogoAttachment(brand: NewsletterBrand): InlineImage {
@@ -126,15 +131,20 @@ export function deliveredParts(input: {
   person: MergePerson;
   locationId: string;
   unsubscribeUrl?: string;
+  preview?: boolean;
+  previewImages?: Record<string, string>;
 }): { html: string; text: string; imageIds: string[] } | null {
   const clean = prepareBody(input.html);
   const merged = mergeNewsletterHtml(clean, input.person);
   if (!merged.ok) return null;
   const imageIds = imageIdsInHtml(merged.html);
-  const withCid = rewriteImagesToCid(merged.html);
+  const body = input.preview
+    ? merged.html.replace(/\/v1\/newsletters\/images\/([0-9a-f-]{36})/gi, (all, id: string) => input.previewImages?.[id.toLowerCase()] || all)
+    : rewriteImagesToCid(merged.html);
   const html = wrapNewsletter({
     brand: input.brand,
-    bodyHtml: withCid,
+    bodyHtml: body,
+    preview: !!input.preview,
     locationId: input.locationId,
     unsubscribeUrl: input.unsubscribeUrl,
   });

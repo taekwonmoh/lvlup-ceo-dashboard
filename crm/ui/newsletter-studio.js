@@ -2,10 +2,17 @@
 (function (root) {
   var state = {
     on: false, loaded: false, drafts: [], templates: [], history: [],
-    draft: null, options: { schools: [], programs: [], ranks: [], groups: [] },
+    draft: null, options: { schools: [], programs: [], ranks: [], groups: [], presets: [], leadStatuses: [] },
     preview: 'desktop', confirm: false, image: null, saveNote: '', error: '',
+    html: '', subject: '', dirty: false, saveSeq: 0, saving: false,
+    source: false, sourceText: '', dialog: null, historyDetail: null,
+    undo: [], redo: [], summary: null, locked: false,
   };
   var saveTimer = 0;
+  var SCHOOLS = {
+    waunakee: 'Waunakee', verona: 'Verona', eastmad: 'East Madison', deforest: 'DeForest',
+    goninjaW: 'Go Ninja Waunakee', goninjaV: 'Go Ninja Verona',
+  };
 
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
@@ -20,19 +27,46 @@
     return ids.length ? ids : ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'];
   }
 
+  function schoolName(id) {
+    var row = (state.options.schools || []).filter(function (item) { return (item.id || item) === id; })[0];
+    return (row && row.name) || SCHOOLS[id] || id;
+  }
+
   function audienceFrom(ctx) {
     var draft = state.draft || {};
     var bag = draft.audience || {};
     return {
-      locationIds: bag.locationIds && bag.locationIds.length ? bag.locationIds : schoolsOf(ctx).slice(0, 1),
-      includeMembers: bag.includeMembers !== false,
+      locationIds: bag.locationIds && bag.locationIds.length ? bag.locationIds.slice() : schoolsOf(ctx).slice(0, 1),
+      includeMembers: bag.includeMembers === true,
       includeLeads: bag.includeLeads === true,
       memberIds: bag.memberIds || [],
       leadIds: bag.leadIds || [],
       groupIds: bag.groupIds || [],
       programs: bag.programs || [],
       ranks: bag.ranks || [],
+      presets: bag.presets && bag.presets.length ? bag.presets.slice() : (bag.groupIds && bag.groupIds.length ? [] : ['active_taekwondo']),
+      leadStatuses: bag.leadStatuses && bag.leadStatuses.length ? bag.leadStatuses.slice() : ['new', 'booked', 'showed', 'no_show'],
     };
+  }
+
+  function capture() {
+    var editor = root.document.getElementById('nl-editor');
+    var subject = root.document.getElementById('nl-subject');
+    var source = root.document.getElementById('nl-source');
+    if (source) state.sourceText = source.value;
+    if (editor && !state.source) {
+      var html = editorHtml();
+      if (html !== state.html) remember(state.html);
+      state.html = html;
+    }
+    if (subject) state.subject = subject.value;
+  }
+
+  function remember(html) {
+    if (state.undo[state.undo.length - 1] === html) return;
+    state.undo.push(html);
+    if (state.undo.length > 40) state.undo.shift();
+    state.redo = [];
   }
 
   function pull(ctx) {
@@ -51,13 +85,30 @@
         state.templates = rows[1].body || { starters: [], templates: [] };
         state.history = (rows[2].body && rows[2].body.sends) || [];
         state.options = rows[3].body || state.options;
-        if (!state.draft && state.drafts[0]) state.draft = state.drafts[0];
+        if (!state.draft && state.drafts[0]) openDraft(state.drafts[0]);
+        else if (state.draft) {
+          var fresh = state.drafts.filter(function (row) { return row.id === state.draft.id; })[0];
+          if (fresh && !state.dirty && !state.saving) openDraft(fresh);
+        }
         ctx.render();
       });
     });
   }
 
+  function openDraft(draft) {
+    state.draft = draft;
+    state.html = draft.html || '';
+    state.subject = draft.subject || '';
+    state.dirty = false;
+    state.locked = draft.status === 'scheduled';
+    state.undo = [];
+    state.redo = [];
+    state.source = false;
+  }
+
   function saveSoon(ctx) {
+    if (state.locked) return;
+    state.dirty = true;
     state.saveNote = 'Saving…';
     clearTimeout(saveTimer);
     saveTimer = setTimeout(function () { save(ctx); }, 700);
@@ -65,7 +116,7 @@
 
   function editorHtml() {
     var el = root.document.getElementById('nl-editor');
-    var html = el ? el.innerHTML : (state.draft && state.draft.html) || '';
+    var html = el ? el.innerHTML : state.html;
     return html.replace(/<img\b[^>]*>/gi, function (tag) {
       var id = (tag.match(/data-nl-image="([0-9a-f-]{36})"/i) || [])[1];
       if (!id) return tag;
@@ -75,7 +126,7 @@
 
   function apiRaw(path, blob, type) {
     var ui = root.CrmUi;
-    var headers = { 'content-type': type || 'image/jpeg' };
+    var headers = { 'content-type': type || 'image/png' };
     var bearer = ui && (ui.firebaseIdToken && ui.firebaseIdToken() || ui.token && ui.token());
     if (bearer) headers.authorization = 'Bearer ' + bearer;
     var base = ui && ui.liveApi ? ui.liveApi() : '';
@@ -88,7 +139,7 @@
     });
   }
 
-  function hydrateImages(ctx) {
+  function hydrateImages() {
     var editor = root.document.getElementById('nl-editor');
     if (!editor) return;
     editor.querySelectorAll('img[data-nl-image], img[src^="/v1/newsletters/images/"]').forEach(function (img) {
@@ -107,25 +158,42 @@
   }
 
   function save(ctx) {
-    if (!state.draft) return Promise.resolve();
-    var subject = (root.document.getElementById('nl-subject') || {}).value || state.draft.subject;
+    if (!state.draft || state.locked) return Promise.resolve();
+    capture();
+    var seq = ++state.saveSeq;
+    var html = state.source ? state.sourceText : state.html;
+    var subject = state.subject;
+    state.saving = true;
     return api(ctx, '/v1/newsletters/' + state.draft.id, {
       method: 'PATCH',
-      body: { subject: subject, html: editorHtml(), brand: state.draft.brand, audience: audienceFrom(ctx) },
+      body: { subject: subject, html: html, brand: state.draft.brand, audience: state.draft.audience || audienceFrom(ctx) },
     }).then(function (res) {
-      if (res.ok) { state.draft = res.body.draft; state.saveNote = 'Saved'; state.error = ''; }
-      else state.error = (res.body && res.body.error && res.body.error.message) || 'Could not save.';
+      state.saving = false;
+      if (seq !== state.saveSeq) return;
+      if (res.ok) {
+        state.draft = res.body.draft;
+        if (!state.dirty || (state.html === html && state.subject === subject)) state.dirty = false;
+        state.saveNote = state.dirty ? 'Saving…' : 'Saved';
+        state.error = '';
+        if (state.dirty) saveSoon(ctx);
+      } else state.error = (res.body && res.body.error && res.body.error.message) || 'Could not save.';
       var note = root.document.getElementById('nl-save');
       if (note) note.textContent = state.saveNote;
     });
   }
 
   function insertHtml(html) {
-    root.document.getElementById('nl-editor').focus();
+    var editor = root.document.getElementById('nl-editor');
+    if (!editor) return;
+    editor.focus();
     root.document.execCommand('insertHTML', false, html);
   }
 
-  function resizeImage(file) {
+  function prepareUpload(file) {
+    var type = file.type || '';
+    if ((type === 'image/png' || type === 'image/webp') && file.size <= 2 * 1024 * 1024) {
+      return Promise.resolve({ blob: file, type: type });
+    }
     return new Promise(function (resolve, reject) {
       var img = new Image();
       var url = URL.createObjectURL(file);
@@ -135,12 +203,14 @@
         var canvas = root.document.createElement('canvas');
         canvas.width = Math.round(img.width * scale);
         canvas.height = Math.round(img.height * scale);
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        var ctx2 = canvas.getContext('2d');
+        ctx2.drawImage(img, 0, 0, canvas.width, canvas.height);
+        var keepPng = type === 'image/png' || type === 'image/webp' || type === 'image/gif';
         canvas.toBlob(function (blob) {
           URL.revokeObjectURL(url);
           if (!blob) reject(new Error('bad'));
-          else resolve(blob);
-        }, 'image/jpeg', 0.86);
+          else resolve({ blob: blob, type: keepPng ? 'image/png' : 'image/jpeg' });
+        }, keepPng ? 'image/png' : 'image/jpeg', 0.86);
       };
       img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('bad')); };
       img.src = url;
@@ -148,12 +218,14 @@
   }
 
   function upload(ctx, file) {
-    return resizeImage(file).then(function (blob) {
-      return apiRaw('/v1/newsletters/images', blob, 'image/jpeg');
+    return prepareUpload(file).then(function (ready) {
+      return apiRaw('/v1/newsletters/images', ready.blob, ready.type);
     }).then(function (res) {
       if (!res.ok) throw new Error((res.body && res.body.error && res.body.error.message) || 'Upload failed.');
-      insertHtml('<img src="' + res.body.url + '" alt="" width="480" data-nl-image="' + res.body.id + '">');
+      insertHtml('<img src="' + res.body.url + '" alt="" width="480" align="center" data-nl-image="' + res.body.id + '">');
+      capture();
       saveSoon(ctx);
+      hydrateImages();
     }).catch(function (err) {
       state.error = err.message || 'That image could not be added.';
       ctx.render();
@@ -164,11 +236,34 @@
     return state.image && root.document.body.contains(state.image) ? state.image : null;
   }
 
-  function html() {
+  function dialogHtml() {
+    if (!state.dialog) return '';
+    var d = state.dialog;
+    return '<div class="nl-confirm" id="nl-dialog"><label class="nl-field">' + esc(d.label) +
+      '<input id="nl-dialog-value" value="' + esc(d.value || '') + '"></label>' +
+      '<button type="button" class="big primary" data-nl="dialog-ok">Save</button> ' +
+      '<button type="button" class="big" data-nl="dialog-no">Cancel</button></div>';
+  }
+
+  function summaryText() {
+    var s = state.summary;
+    if (!s) return 'Choose who should receive this, then review the count before sending.';
+    var schools = (s.schools || []).map(schoolName).join(', ');
+    return s.ready + ' addresses at ' + schools + '. Families that share an email are counted once. ' +
+      s.held + ' held back. ' +
+      (s.presets && s.presets.length ? 'Built-in audience: ' + s.presets.map(function (id) {
+        var row = (state.options.presets || []).filter(function (item) { return item.id === id; })[0];
+        return row ? row.name : id;
+      }).join(', ') + '. ' : '') +
+      (s.groups ? 'Saved group only, unless Members or Leads is also checked. ' : '') +
+      (s.leads ? 'Leads: ' + (s.leadStatuses || []).join(', ') + '.' : '');
+  }
+
+  function html(ctx) {
     if (!state.loaded) return '<section class="nl-studio"><h1>Newsletters</h1><p class="nl-lede">Checking whether newsletters are on.</p></section>';
     if (!state.on) return '';
     var draft = state.draft;
-    var aud = draft ? audienceFrom({ schools: state.options.schools.map(function (id) { return { id: id }; }) }) : null;
+    var aud = draft ? audienceFrom({ schools: (state.options.schools || []).map(function (row) { return { id: row.id || row }; }) }) : null;
     var starters = (state.templates.starters || []).map(function (row) {
       return '<button type="button" data-nl="starter" data-brand="' + esc(row.brand) + '">' + esc(row.name) + '</button>';
     }).join('');
@@ -181,12 +276,29 @@
     }).join('');
     var history = state.history.map(function (row) {
       return '<button type="button" data-nl="history" data-id="' + esc(row.id) + '">' + esc(row.subject) +
-        '<div class="nl-meta">' + esc(row.status) + ' · ' + esc(row.sent_count) + ' sent</div></button>';
+        '<div class="nl-meta">' + esc(row.status) + ' · ' + esc(row.sent_count) + ' sent' +
+        (row.failed_count ? ' · ' + esc(row.failed_count) + ' need a look' : '') + '</div></button>';
     }).join('');
-    var schoolChips = (state.options.schools || []).map(function (id) {
+    var schoolChips = (state.options.schools || []).map(function (row) {
+      var id = row.id || row;
       var on = aud && aud.locationIds.indexOf(id) >= 0;
-      return '<button type="button" class="nl-chip' + (on ? ' on' : '') + '" data-nl="school" data-id="' + esc(id) + '">' + esc(id) + '</button>';
+      return '<button type="button" class="nl-chip' + (on ? ' on' : '') + '" data-nl="school" data-id="' + esc(id) + '">' + esc(schoolName(id)) + '</button>';
     }).join('');
+    var presets = (state.options.presets || []).map(function (row) {
+      var on = aud && aud.presets.indexOf(row.id) >= 0;
+      return '<button type="button" class="nl-chip' + (on ? ' on' : '') + '" data-nl="preset" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button>';
+    }).join('');
+    var leadStatuses = (state.options.leadStatuses || []).map(function (row) {
+      var on = aud && aud.leadStatuses.indexOf(row.id) >= 0;
+      return '<label class="nl-field"><span><input type="checkbox" data-nl="lead-status" data-id="' + esc(row.id) + '"' + (on ? ' checked' : '') + '> ' + esc(row.name) + '</span></label>';
+    }).join('');
+    var detail = '';
+    if (state.historyDetail) {
+      detail = '<div class="nl-confirm"><h2>Sent history</h2>' + (state.historyDetail.recipients || []).map(function (row) {
+        return '<p class="nl-meta">' + esc(row.email) + ' · ' + esc(row.status) + (row.reason ? ' · ' + esc(row.reason) : '') +
+          (row.opened_at ? ' · opened' : '') + (row.clicked_at ? ' · clicked' : '') + '</p>';
+      }).join('') + '<button type="button" class="big" data-nl="history-close">Close</button></div>';
+    }
     return '<section class="nl-studio">' +
       '<h1>Newsletters</h1><p class="nl-lede">Write once, preview on a phone or a computer, then send or schedule in Chicago time.</p>' +
       (state.error ? '<p class="nl-meta">' + esc(state.error) + '</p>' : '') +
@@ -196,20 +308,27 @@
       '<button type="button" data-nl="new" data-brand="goninja">New Go Ninja newsletter</button>' +
       drafts + '</div><h2>Templates</h2><div class="nl-list">' + starters + saved +
       '<button type="button" data-nl="save-template">Save as template</button></div>' +
-      '<h2>Sent</h2><div class="nl-list">' + (history || '<p class="nl-meta">Nothing sent yet.</p>') + '</div></aside>' +
+      '<h2>Sent</h2><div class="nl-list">' + (history || '<p class="nl-meta">Nothing sent yet.</p>') + '</div>' + detail + '</aside>' +
       '<div class="nl-card">' +
       (draft ? (
-        '<label class="nl-field">Subject<input id="nl-subject" maxlength="200" value="' + esc(draft.subject) + '"></label>' +
+        (state.locked ? '<p class="nl-meta">This newsletter is scheduled. Cancel the schedule to edit it, or change the time below.</p>' : '') +
+        '<label class="nl-field">Subject<input id="nl-subject" maxlength="200" value="' + esc(state.subject || draft.subject) + '"' + (state.locked ? ' disabled' : '') + '></label>' +
         '<div class="nl-toolbar">' +
+        '<button type="button" class="nl-tool" data-nl="undo">Undo</button>' +
+        '<button type="button" class="nl-tool" data-nl="redo">Redo</button>' +
         '<button type="button" class="nl-tool" data-nl="cmd" data-cmd="formatBlock" data-val="h1">H1</button>' +
         '<button type="button" class="nl-tool" data-nl="cmd" data-cmd="formatBlock" data-val="h2">H2</button>' +
         '<button type="button" class="nl-tool" data-nl="cmd" data-cmd="bold">B</button>' +
         '<button type="button" class="nl-tool" data-nl="cmd" data-cmd="italic">I</button>' +
         '<button type="button" class="nl-tool" data-nl="cmd" data-cmd="insertUnorderedList">List</button>' +
+        '<button type="button" class="nl-tool" data-nl="cmd" data-cmd="justifyLeft">Left</button>' +
+        '<button type="button" class="nl-tool" data-nl="cmd" data-cmd="justifyCenter">Center</button>' +
+        '<button type="button" class="nl-tool" data-nl="cmd" data-cmd="justifyRight">Right</button>' +
         '<button type="button" class="nl-tool" data-nl="link">Link</button>' +
         '<button type="button" class="nl-tool" data-nl="button">Button</button>' +
         '<button type="button" class="nl-tool" data-nl="first">{first}</button>' +
         '<button type="button" class="nl-tool" data-nl="pick-image">Image</button>' +
+        '<button type="button" class="nl-tool" data-nl="source">' + (state.source ? 'Editor' : 'HTML') + '</button>' +
         '</div>' +
         '<div class="nl-image-bar' + (state.image ? ' on' : '') + '" id="nl-image-bar">' +
         '<button type="button" class="nl-tool" data-nl="img-w" data-w="240">Small</button>' +
@@ -221,10 +340,13 @@
         '<button type="button" class="nl-tool" data-nl="img-alt">Alt text</button>' +
         '<button type="button" class="nl-tool" data-nl="img-link">Image link</button>' +
         '</div>' +
-        '<div id="nl-editor" class="nl-editor" contenteditable="true">' + (draft.html || '') + '</div>' +
+        (state.source
+          ? '<textarea id="nl-source" class="nl-editor">' + esc(state.sourceText || state.html) + '</textarea>'
+          : '<div id="nl-editor" class="nl-editor" contenteditable="' + (state.locked ? 'false' : 'true') + '">' + (state.html || draft.html || '') + '</div>') +
         '<div class="nl-drop" id="nl-drop">Drop or paste an image here. You can also choose one from this computer or phone.</div>' +
-        '<input id="nl-file" type="file" accept="image/jpeg,image/png,image/webp,image/heic" hidden>' +
+        '<input id="nl-file" type="file" accept="image/jpeg,image/png,image/webp" hidden>' +
         '<p class="nl-meta" id="nl-save">' + esc(state.saveNote || 'Drafts save as you type.') + '</p>' +
+        dialogHtml() +
         '<div class="nl-actions">' +
         '<button type="button" class="big" data-nl="preview" data-mode="desktop">Desktop preview</button>' +
         '<button type="button" class="big" data-nl="preview" data-mode="phone">Phone preview</button>' +
@@ -233,9 +355,9 @@
         '<button type="button" class="big" data-nl="duplicate">Duplicate</button>' +
         (draft.status === 'scheduled' ? '<button type="button" class="big" data-nl="cancel">Cancel schedule</button>' : '') +
         '</div>' +
-        '<label class="nl-field">Schedule in America/Chicago<input id="nl-when" type="datetime-local"></label>' +
-        '<button type="button" class="big" data-nl="ask-schedule">Schedule</button>' +
-        (state.confirm ? '<div class="nl-confirm"><p>Send this newsletter to ' + esc(state.confirmCount || 0) + ' addresses?</p>' +
+        '<label class="nl-field">Schedule in America/Chicago<input id="nl-when" type="datetime-local" value="' + esc(draft.scheduledLocal || draft.scheduled_local || '') + '"></label>' +
+        '<button type="button" class="big" data-nl="' + (state.locked ? 'reschedule' : 'ask-schedule') + '">' + (state.locked ? 'Change schedule time' : 'Schedule') + '</button>' +
+        (state.confirm ? '<div class="nl-confirm"><p>' + esc(summaryText()) + '</p><p>Send this newsletter to ' + esc(state.confirmCount || 0) + ' addresses?</p>' +
           '<button type="button" class="big primary" data-nl="confirm-send">Yes, send</button> ' +
           '<button type="button" class="big" data-nl="confirm-no">Keep editing</button></div>' : '') +
         '<iframe id="nl-preview" class="nl-preview-frame' + (state.preview === 'phone' ? ' phone' : '') + '" title="Newsletter preview" sandbox=""></iframe>'
@@ -243,8 +365,10 @@
       '</div>' +
       '<aside class="nl-card nl-side"><h2>Audience</h2>' +
       '<div class="nl-toolbar">' + schoolChips + '</div>' +
-      '<label class="nl-field"><span><input id="nl-members" type="checkbox"' + (!aud || aud.includeMembers ? ' checked' : '') + '> Members</span></label>' +
+      '<p class="nl-meta">Built-in audiences</p><div class="nl-toolbar">' + presets + '</div>' +
+      '<label class="nl-field"><span><input id="nl-members" type="checkbox"' + (aud && aud.includeMembers ? ' checked' : '') + '> Also include all active members at these schools</span></label>' +
       '<label class="nl-field"><span><input id="nl-leads" type="checkbox"' + (aud && aud.includeLeads ? ' checked' : '') + '> Leads</span></label>' +
+      leadStatuses +
       '<label class="nl-field">Program<select id="nl-program"><option value="">Any program</option>' +
       (state.options.programs || []).map(function (name) { return '<option' + (aud && aud.programs[0] === name ? ' selected' : '') + '>' + esc(name) + '</option>'; }).join('') +
       '</select></label>' +
@@ -255,23 +379,30 @@
       (state.options.groups || []).map(function (row) { return '<option value="' + esc(row.id) + '"' + (aud && aud.groupIds[0] === row.id ? ' selected' : '') + '>' + esc(row.name) + '</option>'; }).join('') +
       '</select></label>' +
       '<button type="button" class="big" data-nl="count">Show recipient count</button>' +
-      '<p class="nl-meta" id="nl-count"></p>' +
-      '<h2>History</h2><p class="nl-meta">Opens and clicks appear when the mail service reports them. Bounces and unsubscribes stay off the next send.</p>' +
+      '<p class="nl-meta" id="nl-count">' + esc(state.summary ? summaryText() : '') + '</p>' +
+      '<h2>History</h2><p class="nl-meta">Opens and clicks appear when the mail service reports them. Bounces, unsubscribes, and unclear deliveries stay visible here.</p>' +
       '</aside></div></section>';
   }
 
   function collectAudience(ctx) {
+    capture();
     var aud = audienceFrom(ctx);
     var members = root.document.getElementById('nl-members');
     var leads = root.document.getElementById('nl-leads');
     var program = root.document.getElementById('nl-program');
     var rank = root.document.getElementById('nl-rank');
     var group = root.document.getElementById('nl-group');
-    aud.includeMembers = !members || members.checked;
+    aud.includeMembers = !!(members && members.checked);
     aud.includeLeads = !!(leads && leads.checked);
     aud.programs = program && program.value ? [program.value] : [];
     aud.ranks = rank && rank.value ? [rank.value] : [];
     aud.groupIds = group && group.value ? [group.value] : [];
+    if (aud.groupIds.length && !aud.includeMembers) aud.presets = aud.presets;
+    var statuses = [];
+    root.document.querySelectorAll('[data-nl="lead-status"]').forEach(function (box) {
+      if (box.checked) statuses.push(box.getAttribute('data-id'));
+    });
+    if (statuses.length) aud.leadStatuses = statuses;
     if (state.draft) state.draft.audience = aud;
     return aud;
   }
@@ -279,7 +410,7 @@
   function bind(ctx) {
     var editor = root.document.getElementById('nl-editor');
     if (editor) {
-      editor.addEventListener('input', function () { saveSoon(ctx); });
+      editor.addEventListener('input', function () { state.dirty = true; saveSoon(ctx); });
       editor.addEventListener('click', function (event) {
         var img = event.target && event.target.closest ? event.target.closest('img') : null;
         state.image = img;
@@ -311,84 +442,140 @@
     }
     var file = root.document.getElementById('nl-file');
     if (file) file.addEventListener('change', function () { if (file.files[0]) upload(ctx, file.files[0]); });
-    hydrateImages(ctx);
+    hydrateImages();
     var subject = root.document.getElementById('nl-subject');
-    if (subject) subject.addEventListener('input', function () { saveSoon(ctx); });
+    if (subject) subject.addEventListener('input', function () { state.subject = subject.value; state.dirty = true; saveSoon(ctx); });
+    var group = root.document.getElementById('nl-group');
+    if (group) group.addEventListener('change', function () {
+      var aud = collectAudience(ctx);
+      if (group.value) { aud.includeMembers = false; aud.presets = []; }
+      state.draft.audience = aud;
+      saveSoon(ctx);
+      ctx.render();
+    });
+  }
+
+  function applyDialog() {
+    var d = state.dialog;
+    var value = String((root.document.getElementById('nl-dialog-value') || {}).value || '').trim();
+    state.dialog = null;
+    if (!d) return;
+    if (d.kind === 'link' || d.kind === 'button') {
+      if (/^https:\/\//i.test(value)) {
+        if (d.kind === 'button') insertHtml('<a class="nl-btn" href="' + esc(value) + '">Read more</a>');
+        else root.document.execCommand('createLink', false, value);
+      }
+    } else if (d.kind === 'alt' && selectedImage()) selectedImage().setAttribute('alt', value);
+    else if (d.kind === 'img-link' && selectedImage() && /^https:\/\//i.test(value)) {
+      var img = selectedImage();
+      if (img.parentNode && img.parentNode.tagName === 'A') img.parentNode.setAttribute('href', value);
+      else img.outerHTML = '<a href="' + esc(value) + '">' + img.outerHTML + '</a>';
+    } else if (d.kind === 'template') state.templateName = value;
+    capture();
   }
 
   function handle(ctx, el) {
     var act = el.getAttribute('data-nl');
     if (!act) return false;
-    if (act === 'new') {
-      return api(ctx, '/v1/newsletters', { method: 'POST', body: { brand: el.getAttribute('data-brand') } }).then(function (res) {
-        if (res.ok) { state.draft = res.body.draft; state.drafts.unshift(res.body.draft); }
-        ctx.render();
+    capture();
+    if (act === 'new' || act === 'starter') {
+      var brand = el.getAttribute('data-brand');
+      var starter = (state.templates.starters || []).filter(function (row) { return row.brand === brand; })[0];
+      return api(ctx, '/v1/newsletters', { method: 'POST', body: { brand: brand, subject: starter && starter.subject, html: starter && starter.html } }).then(function (res) {
+        if (res.ok) openDraft(res.body.draft);
+        return pull(ctx);
       });
     }
     if (act === 'open') {
       return api(ctx, '/v1/newsletters/' + el.getAttribute('data-id')).then(function (res) {
-        if (res.ok) state.draft = res.body.draft;
+        if (res.ok) openDraft(res.body.draft);
         ctx.render();
       });
     }
-    if (act === 'cmd') {
-      root.document.execCommand(el.getAttribute('data-cmd'), false, el.getAttribute('data-val') || null);
+    if (act === 'undo' && state.undo.length) {
+      state.redo.push(state.html);
+      state.html = state.undo.pop();
+      state.dirty = true;
+      ctx.render();
       saveSoon(ctx);
       return true;
     }
-    if (act === 'link' || act === 'button') {
-      var href = root.prompt('Link address, starting with https://');
-      if (href && /^https:\/\//i.test(href)) {
-        if (act === 'button') insertHtml('<a class="nl-btn" href="' + esc(href) + '">Read more</a>');
-        else root.document.execCommand('createLink', false, href);
-        saveSoon(ctx);
-      }
+    if (act === 'redo' && state.redo.length) {
+      state.undo.push(state.html);
+      state.html = state.redo.pop();
+      state.dirty = true;
+      ctx.render();
+      saveSoon(ctx);
       return true;
     }
+    if (act === 'cmd') {
+      remember(state.html);
+      root.document.execCommand(el.getAttribute('data-cmd'), false, el.getAttribute('data-val') || null);
+      capture();
+      saveSoon(ctx);
+      return true;
+    }
+    if (act === 'link' || act === 'button') { state.dialog = { kind: act, label: 'Link address, starting with https://', value: 'https://' }; ctx.render(); return true; }
     if (act === 'first') { insertHtml('{first}'); saveSoon(ctx); return true; }
     if (act === 'pick-image') { root.document.getElementById('nl-file').click(); return true; }
-    if (act === 'img-w' && selectedImage()) { selectedImage().setAttribute('width', el.getAttribute('data-w')); saveSoon(ctx); return true; }
+    if (act === 'source') {
+      if (state.source) { state.html = state.sourceText; state.source = false; }
+      else { state.sourceText = state.html; state.source = true; }
+      ctx.render();
+      return true;
+    }
+    if (act === 'dialog-ok') {
+      var kind = state.dialog && state.dialog.kind;
+      applyDialog();
+      if (kind === 'template' && state.templateName) return handle(ctx, { getAttribute: function () { return 'save-template'; } });
+      saveSoon(ctx);
+      ctx.render();
+      return true;
+    }
+    if (act === 'dialog-no') { state.dialog = null; ctx.render(); return true; }
+    if (act === 'img-w' && selectedImage()) { selectedImage().setAttribute('width', el.getAttribute('data-w')); capture(); saveSoon(ctx); return true; }
     if (act === 'img-align' && selectedImage()) {
       var align = el.getAttribute('data-align');
-      selectedImage().style.display = 'block';
-      selectedImage().style.marginLeft = align === 'right' || align === 'center' ? 'auto' : '0';
-      selectedImage().style.marginRight = align === 'left' || align === 'center' ? 'auto' : '0';
+      var img = selectedImage();
+      img.setAttribute('align', align);
+      img.style.display = 'block';
+      img.style.marginLeft = align === 'right' || align === 'center' ? 'auto' : '0';
+      img.style.marginRight = align === 'left' || align === 'center' ? 'auto' : '0';
+      capture();
       saveSoon(ctx);
       return true;
     }
-    if (act === 'img-alt' && selectedImage()) {
-      var alt = root.prompt('Alt text', selectedImage().getAttribute('alt') || '');
-      if (alt != null) selectedImage().setAttribute('alt', alt);
-      saveSoon(ctx);
-      return true;
-    }
-    if (act === 'img-link' && selectedImage()) {
-      var link = root.prompt('Image link, starting with https://');
-      if (link && /^https:\/\//i.test(link)) {
-        var img = selectedImage();
-        if (img.parentNode && img.parentNode.tagName === 'A') img.parentNode.setAttribute('href', link);
-        else img.outerHTML = '<a href="' + esc(link) + '">' + img.outerHTML + '</a>';
-      }
-      saveSoon(ctx);
-      return true;
-    }
-    if (act === 'school') {
+    if (act === 'img-alt' && selectedImage()) { state.dialog = { kind: 'alt', label: 'Alt text', value: selectedImage().getAttribute('alt') || '' }; ctx.render(); return true; }
+    if (act === 'img-link' && selectedImage()) { state.dialog = { kind: 'img-link', label: 'Image link, starting with https://', value: 'https://' }; ctx.render(); return true; }
+    if (act === 'school' || act === 'preset') {
+      if (state.locked) return true;
       var aud = collectAudience(ctx);
       var id = el.getAttribute('data-id');
-      aud.locationIds = aud.locationIds.indexOf(id) >= 0 ? aud.locationIds.filter(function (row) { return row !== id; }) : aud.locationIds.concat([id]);
-      if (!aud.locationIds.length) aud.locationIds = [id];
+      if (act === 'school') {
+        aud.locationIds = aud.locationIds.indexOf(id) >= 0 ? aud.locationIds.filter(function (row) { return row !== id; }) : aud.locationIds.concat([id]);
+        if (!aud.locationIds.length) aud.locationIds = [id];
+      } else {
+        aud.presets = aud.presets.indexOf(id) >= 0 ? aud.presets.filter(function (row) { return row !== id; }) : [id];
+        if (aud.presets.length) aud.includeMembers = false;
+      }
       state.draft.audience = aud;
+      state.dirty = true;
       saveSoon(ctx);
       ctx.render();
       return true;
     }
     if (act === 'count' || act === 'preview') {
       if (act === 'preview') state.preview = el.getAttribute('data-mode') || 'desktop';
-      return save(ctx).then(function () {
-        return api(ctx, '/v1/newsletters/' + state.draft.id + '/preview', { method: 'POST', body: { audience: collectAudience(ctx), html: editorHtml() } });
+      var run = state.locked ? Promise.resolve() : save(ctx);
+      return run.then(function () {
+        return api(ctx, '/v1/newsletters/' + state.draft.id + '/preview', { method: 'POST', body: { audience: collectAudience(ctx), html: state.source ? state.sourceText : state.html } });
       }).then(function (res) {
+        if (res.ok) {
+          state.summary = res.body.summary || { ready: res.body.recipientCount, held: (res.body.held || []).length, schools: collectAudience(ctx).locationIds };
+          state.confirmCount = res.body.recipientCount;
+        }
         var count = root.document.getElementById('nl-count');
-        if (count && res.ok) count.textContent = res.body.recipientCount + ' addresses, families that share an email counted once. ' + (res.body.held || []).length + ' held.';
+        if (count && res.ok) count.textContent = summaryText();
         var frame = root.document.getElementById('nl-preview');
         if (frame && res.ok) {
           frame.className = 'nl-preview-frame' + (state.preview === 'phone' ? ' phone' : '');
@@ -408,68 +595,71 @@
       }).then(function (res) {
         state.confirm = true;
         state.confirmCount = res.ok ? res.body.recipientCount : 0;
+        if (res.ok) state.summary = res.body.summary;
         ctx.render();
       });
     }
     if (act === 'confirm-no') { state.confirm = false; ctx.render(); return true; }
     if (act === 'confirm-send') {
       var path = state.pending === 'schedule' ? '/schedule' : '/send';
-      var body = { confirm: true, audience: collectAudience(ctx), html: editorHtml(), subject: (root.document.getElementById('nl-subject') || {}).value };
+      var body = { confirm: true, audience: collectAudience(ctx), html: state.html, subject: state.subject };
       if (state.pending === 'schedule') body.scheduledLocal = String((root.document.getElementById('nl-when') || {}).value || '').slice(0, 16);
-      return api(ctx, '/v1/newsletters/' + state.draft.id + path, { method: 'POST', body: body }).then(function (res) {
+      return api(ctx, '/v1/newsletters/' + state.draft.id + path, { method: 'POST', body: body }).then(function step(res) {
+        if (res.ok && res.body && res.body.remaining > 0) {
+          return api(ctx, '/v1/newsletters/' + state.draft.id + '/continue', { method: 'POST', body: {} }).then(step);
+        }
         state.confirm = false;
         ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? (state.pending === 'schedule' ? 'Newsletter scheduled.' : 'Newsletter queued.') : ((res.body && res.body.error && res.body.error.message) || 'Nothing was sent.'));
         return pull(ctx);
       });
     }
+    if (act === 'reschedule') {
+      var when = String((root.document.getElementById('nl-when') || {}).value || '').slice(0, 16);
+      return api(ctx, '/v1/newsletters/' + state.draft.id + '/reschedule', { method: 'POST', body: { scheduledLocal: when } }).then(function (res) {
+        ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? 'Schedule time updated.' : ((res.body && res.body.error && res.body.error.message) || 'The time was not changed.'));
+        return pull(ctx);
+      });
+    }
     if (act === 'cancel') {
-      return api(ctx, '/v1/newsletters/' + state.draft.id + '/cancel', { method: 'POST', body: {} }).then(function () { return pull(ctx); });
+      return api(ctx, '/v1/newsletters/' + state.draft.id + '/cancel', { method: 'POST', body: {} }).then(function () { state.locked = false; return pull(ctx); });
     }
     if (act === 'duplicate') {
       return api(ctx, '/v1/newsletters/' + state.draft.id + '/duplicate', { method: 'POST', body: {} }).then(function (res) {
-        if (res.ok) state.draft = res.body.draft;
+        if (res.ok) openDraft(res.body.draft);
         return pull(ctx);
       });
     }
     if (act === 'save-template') {
-      var name = root.prompt('Template name');
-      if (!name) return true;
+      if (!state.templateName) { state.dialog = { kind: 'template', label: 'Template name', value: '' }; ctx.render(); return true; }
+      var name = state.templateName;
+      state.templateName = '';
       return save(ctx).then(function () {
-        return api(ctx, '/v1/newsletters/templates', { method: 'POST', body: { name: name, brand: state.draft.brand, subject: state.draft.subject, html: editorHtml() } });
+        return api(ctx, '/v1/newsletters/templates', { method: 'POST', body: { name: name, brand: state.draft.brand, subject: state.subject, html: state.html } });
       }).then(function () { return pull(ctx); });
-    }
-    if (act === 'starter') {
-      var brand = el.getAttribute('data-brand');
-      var starter = (state.templates.starters || []).filter(function (row) { return row.brand === brand; })[0];
-      return api(ctx, '/v1/newsletters', { method: 'POST', body: { brand: brand, subject: starter && starter.subject, html: starter && starter.html } }).then(function (res) {
-        if (res.ok) state.draft = res.body.draft;
-        return pull(ctx);
-      });
     }
     if (act === 'use-template') {
       var tpl = (state.templates.templates || []).filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
       if (!tpl) return true;
       return api(ctx, '/v1/newsletters', { method: 'POST', body: { brand: tpl.brand, subject: tpl.subject, html: tpl.html } }).then(function (res) {
-        if (res.ok) state.draft = res.body.draft;
+        if (res.ok) openDraft(res.body.draft);
         return pull(ctx);
       });
     }
     if (act === 'history') {
       return api(ctx, '/v1/newsletters/history/' + el.getAttribute('data-id')).then(function (res) {
-        if (!res.ok) return;
-        var lines = (res.body.recipients || []).map(function (row) {
-          return row.email + ' · ' + row.status + (row.reason ? ' · ' + row.reason : '') + (row.opened_at ? ' · opened' : '') + (row.clicked_at ? ' · clicked' : '');
-        }).join('\n');
-        root.alert(lines || 'No recipients.');
+        if (res.ok) state.historyDetail = res.body;
+        ctx.render();
       });
     }
+    if (act === 'history-close') { state.historyDetail = null; ctx.render(); return true; }
     return false;
   }
 
+  var renderHtml = html;
   root.CrmNewsletterStudio = {
     on: function () { return state.on; },
     pull: pull,
-    html: html,
+    html: function (ctx) { capture(); return renderHtml(ctx); },
     bind: bind,
     handle: handle,
   };

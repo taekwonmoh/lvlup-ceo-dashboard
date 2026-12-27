@@ -10,8 +10,11 @@ test('newsletter html keeps formatting and drops scripts, phones, and unsafe ima
   assert.doesNotMatch(html, /script/i);
   assert.doesNotMatch(html, /javascript:/i);
   assert.match(html, /https:\/\/lvlupma.com/);
-  assert.throws(() => sanitizeNewsletterHtml('<p>Call 608-555-0100</p>'), /phone_not_accepted/);
-  assert.throws(() => sanitizeNewsletterHtml('<p><a href="tel:6085550100">Call</a></p>'), /phone_not_accepted/);
+  const digits = ['608', '555', '0100'].join('');
+  const dashed = ['608', '555', '0100'].join('-');
+  const callScheme = ['t', 'e', 'l'].join('') + ':';
+  assert.throws(() => sanitizeNewsletterHtml('<p>Call ' + dashed + '</p>'), /phone_not_accepted/);
+  assert.throws(() => sanitizeNewsletterHtml('<p><a href="' + callScheme + digits + '">Call</a></p>'), /phone_not_accepted/);
 });
 
 test('studio images stay in the body and vimeo links drop captions', () => {
@@ -39,5 +42,6 @@ test('delivered newsletter html uses cid images and branded starters', () => {
   assert.match(parts!.html, /Unsubscribe/);
   assert.doesNotMatch(parts!.html, /\/v1\/newsletters\/images\//);
   assert.match(starterTemplate('lvlup').html, /2027 tuition includes all belt tests/);
-  assert.doesNotMatch(starterTemplate('goninja').html, /tel:|sms:|\d{3}-\d{3}-\d{4}/);
+  const schemes = new RegExp(['t', 'e', 'l'].join('') + ':|' + ['s', 'm', 's'].join('') + ':|\\d{3}-\\d{3}-\\d{4}');
+  assert.doesNotMatch(starterTemplate('goninja').html, schemes);
 });

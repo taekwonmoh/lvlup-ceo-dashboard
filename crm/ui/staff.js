@@ -983,7 +983,7 @@
       if (!ui.peopleView || ui.peopleView === 'members') return said.indexOf('#members/') === 0 ? said : '#members';
       return '#' + ui.peopleView;
     }
-    if (ui.tab === 'inbox') return { family: '#inbox', history: '#messages-history', system: '#messages-system' }[ui.inboxView] || '#messages';
+    if (ui.tab === 'inbox') return { family: '#inbox', history: '#messages-history', system: '#messages-system', newsletters: '#newsletters' }[ui.inboxView] || '#messages';
     if (ui.tab === 'money') return { run: '#billing-run', transactions: '#transactions', tax: '#sales-tax', doing: '#doing' }[ui.moneyView] || '#billing';
     if (ui.tab === 'pos') return ours(window.CrmPosDesk, '#pos');
     if (ui.tab === 'floor') return ours(window.CrmFloorDesk, '#floor');
@@ -7905,7 +7905,7 @@
     ui.moreOpen = false;
     ui.drawer = '';
     ui.profileScreen = '';
-    var hash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
+    var hash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : (ui.inboxView === 'newsletters' ? '#newsletters' : '#messages')));
     go(hash);
     pullInbox();
     render();
@@ -11022,6 +11022,11 @@
   }
 
   function onClick(event) {
+    var newsletterEl = event.target.closest('[data-nl]');
+    if (newsletterEl && window.CrmNewsletterStudio) {
+      window.CrmNewsletterStudio.handle({ live: true, api: uiLib.api, render: render, toast: toast, schools: previewSchools() }, newsletterEl);
+      return;
+    }
     var waiverEl = event.target.closest('[data-act]');
     if (waiverEl && liveDesk() && window.CrmWaiversLive.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
     if (waiverEl && window.CrmWaivers && window.CrmWaivers.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
@@ -13975,12 +13980,13 @@
     if (hash === '#parties') { ui.tab = 'today'; ui.partyScreen = 'list'; if (partyDesk()) openPartyBoard(); render(); return; }
     if (hash === '#schedule') { ui.tab = 'schedule'; ui.moreOpen = false; render(); return; }
     if (hash === '#events') { ui.tab = 'events'; ui.moreOpen = false; render(); return; }
-    if (hash === '#inbox' || hash === '#messages' || hash === '#compose' || hash === '#audience' || hash === '#messages-history' || hash === '#messages-system') {
+    if (hash === '#inbox' || hash === '#messages' || hash === '#compose' || hash === '#audience' || hash === '#messages-history' || hash === '#messages-system' || hash === '#newsletters') {
       ui.tab = 'inbox';
       ui.moreOpen = false;
       if (hash === '#inbox') ui.inboxView = 'family';
       else if (hash === '#messages-history') ui.inboxView = 'history';
       else if (hash === '#messages-system') ui.inboxView = 'system';
+      else if (hash === '#newsletters') ui.inboxView = 'newsletters';
       else ui.inboxView = 'compose';
       pullInbox();
       render();

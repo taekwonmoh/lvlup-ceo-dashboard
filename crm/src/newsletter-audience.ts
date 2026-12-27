@@ -11,6 +11,27 @@ import { isSuppressed, normalizeSuppressionAddress } from './message-suppression
 import { isUuid, type Sql } from './query.ts';
 import { canEnroll } from './scope.ts';
 
+export const SCHOOL_NAMES: Record<string, string> = {
+  waunakee: 'Waunakee',
+  verona: 'Verona',
+  eastmad: 'East Madison',
+  deforest: 'DeForest',
+  goninjaW: 'Go Ninja Waunakee',
+  goninjaV: 'Go Ninja Verona',
+};
+
+export const BUILTIN_AUDIENCES = [
+  { id: 'active_taekwondo', name: 'Active Taekwondo students' },
+  { id: 'athlete_development', name: 'Athlete Development' },
+  { id: 'competition_team', name: 'Competition Team' },
+  { id: 'black_belts', name: 'Black belts' },
+] as const;
+
+export type BuiltinAudience = typeof BUILTIN_AUDIENCES[number]['id'];
+
+const LEAD_OPEN = ['new', 'booked', 'showed', 'no_show'];
+const LEAD_ALL = [...LEAD_OPEN, 'enrolled', 'cold'];
+
 export type NewsletterAudience = {
   locationIds: string[];
   includeMembers: boolean;
@@ -20,6 +41,8 @@ export type NewsletterAudience = {
   groupIds: string[];
   programs: string[];
   ranks: string[];
+  presets: BuiltinAudience[];
+  leadStatuses: string[];
 };
 
 export type AudiencePerson = {
@@ -61,16 +84,68 @@ export function readAudience(value: unknown, actor: Actor): NewsletterAudience {
   if ([...memberIds, ...leadIds, ...groupIds].some(id => !isUuid(id))) {
     throw new CrmError(400, 'bad_id', 'Every person and group must be an id.');
   }
+  const presets = cleanWords(bag.presets).filter((id): id is BuiltinAudience => BUILTIN_AUDIENCES.some(row => row.id === id));
+  const narrowed = groupIds.length > 0 || presets.length > 0 || memberIds.length > 0;
+  const leadStatuses = cleanWords(bag.leadStatuses).filter(status => LEAD_ALL.includes(status));
   return {
     locationIds: allowed,
-    includeMembers: bag.includeMembers !== false,
+    // A saved group or a built-in audience is the list, unless staff also check Members.
+    includeMembers: narrowed ? bag.includeMembers === true : bag.includeMembers !== false,
     includeLeads: bag.includeLeads === true,
     memberIds,
     leadIds,
     groupIds,
     programs: cleanWords(bag.programs),
     ranks: cleanWords(bag.ranks),
+    presets,
+    leadStatuses: leadStatuses.length ? leadStatuses : LEAD_OPEN,
   };
+}
+
+async function presetMemberIds(db: Sql, locationIds: string[], presets: BuiltinAudience[]): Promise<string[]> {
+  if (!presets.length) return [];
+  const ids = new Set<string>();
+  for (const preset of presets) {
+    let sql = '';
+    if (preset === 'active_taekwondo') {
+      sql = `select distinct mm.member_id as id
+               from memberships ms
+               join membership_members mm on mm.membership_id = ms.id
+               join plans p on p.id = ms.plan_id
+              where ms.location_id = any($1::text[]) and ms.status = 'active' and p.program = 'taekwondo'`;
+    } else if (preset === 'athlete_development') {
+      sql = `select distinct mm.member_id as id
+               from memberships ms
+               join membership_members mm on mm.membership_id = ms.id
+               join plans p on p.id = ms.plan_id
+              where ms.location_id = any($1::text[]) and ms.status = 'active'
+                and (p.tier = 'adp' or p.program = 'leadership'
+                  or exists (select 1 from plan_program_access a where a.plan_id = p.id and a.program = 'athlete_development'))`;
+    } else if (preset === 'competition_team') {
+      sql = `select distinct mm.member_id as id
+               from memberships ms
+               join membership_members mm on mm.membership_id = ms.id
+               join plans p on p.id = ms.plan_id
+              where ms.location_id = any($1::text[]) and ms.status = 'active'
+                and exists (select 1 from plan_program_access a where a.plan_id = p.id and a.program = 'competition_team')`;
+    } else {
+      sql = `select distinct m.id
+               from members m
+               join lateral (
+                 select r.canonical_id, r.name
+                   from member_rank_events e
+                   join ranks r on r.id = e.rank_id
+                  where e.member_id = m.id
+                  order by e.created_at desc
+                  limit 1
+               ) r on true
+              where m.location_id = any($1::text[]) and m.status = 'active'
+                and (r.canonical_id ~ '^songahm\\.bb[1-9]$' or r.name ~* 'degree black')`;
+    }
+    const rows = (await db.query(sql, [locationIds])).rows;
+    for (const row of rows) ids.add(String(row.id));
+  }
+  return [...ids];
 }
 
 async function marketingBlocked(db: Sql, email: string): Promise<boolean> {
@@ -126,6 +201,7 @@ export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAu
 
   const memberIds = new Set(audience.memberIds);
   for (const id of await groupMemberIds(db, actor, audience.groupIds)) memberIds.add(id);
+  for (const id of await presetMemberIds(db, audience.locationIds, audience.presets || [])) memberIds.add(id);
 
   if (audience.includeMembers) {
     for (const locationId of audience.locationIds) {
@@ -220,11 +296,12 @@ export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAu
   if (audience.includeLeads || audience.leadIds.length) {
     if (!canEnroll(platformRoleOf(actor))) throw new CrmError(403, 'forbidden', 'This login cannot email leads.');
     const leads = (await db.query(
-      `select id, location_id, email, secondary_email, first_name, last_name, child_name, guardian_first_name, guardian_last_name, guardian_name
+      `select id, location_id, email, secondary_email, first_name, last_name, child_name, guardian_first_name, guardian_last_name, guardian_name, status
          from leads
         where location_id = any($1::text[])
-          and ($2::uuid[] is null or id = any($2::uuid[]) or $3::boolean)`,
-      [audience.locationIds, audience.leadIds.length ? audience.leadIds : null, audience.includeLeads],
+          and ($2::uuid[] is null or id = any($2::uuid[]) or $3::boolean)
+          and (id = any($2::uuid[]) or status::text = any($4::text[]))`,
+      [audience.locationIds, audience.leadIds.length ? audience.leadIds : null, audience.includeLeads, audience.leadStatuses],
     )).rows;
     for (const lead of leads) {
       if (!canSeeLocation(actor, String(lead.location_id))) continue;
@@ -287,5 +364,19 @@ export async function audienceOptions(db: Sql, actor: Actor, locationIds: string
       limit 50`,
     [actor.email, actor.role === 'admin'],
   )).rows.map(row => ({ id: String(row.id), name: String(row.name), locationId: row.location_id, kind: String(row.kind) }));
-  return { schools, programs, ranks, groups };
+  return {
+    schools: schools.map(id => ({ id, name: SCHOOL_NAMES[id] || id })),
+    programs,
+    ranks,
+    groups,
+    presets: BUILTIN_AUDIENCES,
+    leadStatuses: [
+      { id: 'new', name: 'New' },
+      { id: 'booked', name: 'Booked' },
+      { id: 'showed', name: 'Showed' },
+      { id: 'no_show', name: 'No show' },
+      { id: 'enrolled', name: 'Enrolled' },
+      { id: 'cold', name: 'Cold' },
+    ],
+  };
 }

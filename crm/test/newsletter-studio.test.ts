@@ -126,6 +126,8 @@ test('image upload, delivered cid content, audience dedupe, send, and duplicate 
     audience: { locationIds: ['verona'], includeMembers: true, includeLeads: true },
   });
   assert.equal((preview.body as { recipientCount: number }).recipientCount, 2);
+  assert.match(String((preview.body as { html: string }).html), /data:image\/png;base64,/);
+  assert.doesNotMatch(String((preview.body as { html: string }).html), /cid:/);
   sent.length = 0;
   const queued = await call('POST', ['v1', 'newsletters', draft.id, 'send'], {
     confirm: true,
@@ -173,7 +175,7 @@ test('a school lead cannot email another school, and unsubscribed addresses stay
   assert.ok(((preview.body as { held: { reason: string }[] }).held || []).some(row => row.reason === 'opted_out'));
 });
 
-test('a scheduled newsletter can be edited or canceled, and a due one sends once', async () => {
+test('a scheduled newsletter stays locked until the schedule is canceled, and a due one sends once', async () => {
   await pool.query(`delete from message_suppressions where address = 'pat@example.test'`);
   const created = await call('POST', ['v1', 'newsletters'], {
     brand: 'goninja', subject: 'Later', html: '<p>Hi {first}</p>',
@@ -186,12 +188,19 @@ test('a scheduled newsletter can be edited or canceled, and a due one sends once
     audience: { locationIds: ['verona'], includeMembers: true },
   }, { now: new Date('2026-12-27T12:00:00Z') });
   assert.equal((future.body as { scheduled: boolean }).scheduled, true);
-  await call('PATCH', ['v1', 'newsletters', id], { subject: 'Later still' });
-  const edited = (await pool.query(`select subject from newsletter_studio_sends where draft_id = $1`, [id])).rows[0];
-  assert.equal(edited.subject, 'Later still');
+  await assert.rejects(
+    () => call('PATCH', ['v1', 'newsletters', id], { subject: 'Later still' }),
+    (err: { code?: string }) => err.code === 'scheduled_locked',
+  );
+  const moved = await call('POST', ['v1', 'newsletters', id, 'reschedule'], { scheduledLocal: '2027-01-16T10:30' }, { now: new Date('2026-12-27T12:00:00Z') });
+  assert.equal(moved.status, 200);
+  const when = (await pool.query(`select scheduled_local from newsletter_studio_drafts where id = $1`, [id])).rows[0];
+  assert.equal(when.scheduled_local, '2027-01-16T10:30');
   await call('POST', ['v1', 'newsletters', id, 'cancel']);
   const canceled = (await pool.query(`select status from newsletter_studio_sends where draft_id = $1`, [id])).rows[0];
   assert.equal(canceled.status, 'canceled');
+  const unlocked = (await pool.query(`select status from newsletter_studio_drafts where id = $1`, [id])).rows[0];
+  assert.equal(unlocked.status, 'draft');
 
   const second = await call('POST', ['v1', 'newsletters'], {
     brand: 'lvlup', subject: 'Due', html: '<p>Hi {first}</p>',
@@ -272,4 +281,57 @@ test('a bot can prepare a draft and cannot send it', async () => {
     }),
     (err: { code?: string }) => err.code === 'bot_cannot_send',
   );
+});
+
+test('a saved group is not added to every member, and enrolled leads stay out by default', async () => {
+  const group = (await pool.query(
+    `insert into member_groups (name, location_id, kind, created_by) values ('Tuesday', 'verona', 'static', 'staff@example.test') returning id`,
+  )).rows[0].id;
+  await pool.query(`insert into member_group_members (group_id, member_id) values ($1, $2)`, [group, KID_A]);
+  const created = await call('POST', ['v1', 'newsletters'], {
+    brand: 'lvlup', subject: 'Group', html: '<p>Hi {first}</p>',
+    audience: { locationIds: ['verona', 'waunakee'], groupIds: [group], includeMembers: false, includeLeads: false },
+  });
+  const id = (created.body as { draft: { id: string } }).draft.id;
+  const preview = await call('POST', ['v1', 'newsletters', id, 'preview'], {
+    audience: { locationIds: ['verona', 'waunakee'], groupIds: [group], includeMembers: false, includeLeads: false },
+  });
+  const count = (preview.body as { recipientCount: number }).recipientCount;
+  assert.equal(count, 1);
+  await pool.query(`update leads set status = 'enrolled' where id = $1`, [LEAD]);
+  const leads = await call('POST', ['v1', 'newsletters', id, 'preview'], {
+    audience: { locationIds: ['verona'], includeMembers: false, includeLeads: true, presets: [] },
+  });
+  assert.equal((leads.body as { recipientCount: number }).recipientCount, 0);
+});
+
+test('a send without an unsubscribe address is refused, and a missing studio table does not break a bounce', async () => {
+  const created = await call('POST', ['v1', 'newsletters'], {
+    brand: 'lvlup', subject: 'Hello', html: '<p>Hi {first}</p>',
+    audience: { locationIds: ['verona'], includeMembers: true },
+  });
+  const id = (created.body as { draft: { id: string } }).draft.id;
+  const bare = { ...env, CRM_PUBLIC_BASE_URL: '' };
+  await assert.rejects(
+    () => handleNewsletters({
+      method: 'POST', parts: ['v1', 'newsletters', id, 'send'], actor: {
+        role: 'admin', email: 'staff@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: false, platformRole: 'owner',
+      } as never, body: { confirm: true, audience: { locationIds: ['verona'], includeMembers: true } }, env: bare, pool, deps: deps(),
+    }),
+    (err: { code?: string }) => err.code === 'unsubscribe_required',
+  );
+  const { recordNewsletterProviderEvent } = await import('../src/newsletter-studio.ts');
+  await pool.query(`alter table newsletter_studio_recipients rename to newsletter_studio_recipients_hold`);
+  await assert.rejects(() => recordNewsletterProviderEvent(pool, 'email.bounced', { email_id: 'missing' }));
+  await pool.query(`alter table newsletter_studio_recipients_hold rename to newsletter_studio_recipients`);
+});
+
+test('migration 250 keeps a feature flag that another migration already added', async () => {
+  await pool.query(`insert into crm_feature_flags (key, enabled, note) values ('first_class_followups', false, 'off') on conflict (key) do nothing`);
+  const sql = await (await import('node:fs/promises')).readFile(new URL('../migrations/250_newsletter_studio.sql', import.meta.url), 'utf8');
+  await pool.query(sql);
+  const kept = (await pool.query(`select enabled from crm_feature_flags where key = 'first_class_followups'`)).rows[0];
+  assert.equal(kept.enabled, false);
+  const studio = (await pool.query(`select enabled from crm_feature_flags where key = 'newsletter_studio'`)).rows[0];
+  assert.equal(studio.enabled, true);
 });

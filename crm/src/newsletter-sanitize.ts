@@ -91,6 +91,10 @@ function cleanAttrs(tag: string, raw: string): string {
       attrs.push(`${name}="${escapeAttr(value.replace(/[<>"]/g, ''))}"`);
       continue;
     }
+    if (tag === 'img' && name === 'align' && /^(left|center|right)$/i.test(value)) {
+      attrs.push(`align="${value.toLowerCase()}"`);
+      continue;
+    }
     if ((tag === 'td' || tag === 'th' || tag === 'table' || tag === 'div' || tag === 'p') && name === 'align') {
       if (/^(left|center|right)$/i.test(value)) attrs.push(`align="${value.toLowerCase()}"`);
     }

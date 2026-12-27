@@ -22,6 +22,15 @@ import { recordInbound } from './inbound-match.ts';
 import { suppress, type Queryable } from './message-suppressions.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { recordNewsletterProviderEvent } from './newsletter-studio.ts';
+
+/** Keep bounce handling up if the Worker is deployed before migration 250. */
+async function noteNewsletterEvent(pool: Queryable, type: string, data: Record<string, unknown>): Promise<void> {
+  try {
+    await recordNewsletterProviderEvent(pool, type, data);
+  } catch {
+    // The studio tables are absent until migration 250. The bounce itself is already stored.
+  }
+}
 import { inboundEmailDomain, schoolForInboundEmail } from './school-senders.ts';
 
 export type EmailInboundEnv = { RESEND_WEBHOOK_SECRET?: string; RESEND_API_KEY?: string; INBOUND_EMAIL_DOMAIN?: string };
@@ -119,16 +128,16 @@ export async function handleEmailInbound(input: {
   const data = event?.data || {};
   if (event?.type === 'email.bounced') {
     await recordBounce(input.pool, data);
-    await recordNewsletterProviderEvent(input.pool, 'email.bounced', data);
+    await noteNewsletterEvent(input.pool, 'email.bounced', data);
     return { status: 200, body: { received: true } };
   }
   if (event?.type === 'email.complained') {
     for (const address of list(data.to)) await suppress(input.pool, 'email', bareAddress(address), 'email_unsubscribe');
-    await recordNewsletterProviderEvent(input.pool, 'email.complained', data);
+    await noteNewsletterEvent(input.pool, 'email.complained', data);
     return { status: 200, body: { received: true } };
   }
   if (event?.type === 'email.opened' || event?.type === 'email.clicked') {
-    await recordNewsletterProviderEvent(input.pool, event.type, data);
+    await noteNewsletterEvent(input.pool, event.type, data);
     return { status: 200, body: { received: true } };
   }
   if (!inboundEmailDomain(env)) return off;
