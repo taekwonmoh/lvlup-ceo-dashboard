@@ -129,7 +129,7 @@ test('preview UI stays out of the live dashboard and keeps the safety copy', () 
   assert.match(files, /Sandbox Preview/);
   assert.match(files, /Mark Ready/);
   assert.match(files, /Handed to Family/);
-  const dashboard = readFileSync(join(repo, 'index.html'), 'utf8');
+  const dashboard = readFileSync(join(repo, 'classic.html'), 'utf8');
   assert.match(dashboard, /staff\.lvlupma\.com\/crm\/preview\/member\.html/);
   assert.equal(dashboard.includes('Joined on the numeric merchant customer id'), false);
   assert.equal(dashboard.includes('····'), false);

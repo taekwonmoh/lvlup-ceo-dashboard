@@ -379,7 +379,7 @@ test('the migration seeds the same 12 accounts and the preview bundle matches', 
   assert.match(staff, /Download QBO Journal Entry CSV/);
   assert.match(staff, /Edit QuickBooks Account Names/);
   assert.match(html, /qbo-export\.js/);
-  const index = readFileSync(join(root, '../../index.html'), 'utf8');
+  const index = readFileSync(join(root, '../../classic.html'), 'utf8');
   assert.equal(index.includes('quickbooks-export'), false);
   assert.equal(index.includes('qbo-export'), false);
 });

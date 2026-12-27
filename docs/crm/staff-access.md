@@ -47,4 +47,4 @@ An optional blocking function can mirror a coarse `crm` claim from the same swit
 - Deploy the Worker. This change does not deploy it.
 - Google’s own 2-step, if required, is a Workspace setting. No app code sends a login code.
 
-The Classic dashboard link on the school bar stays through January 2027 and opens `/?classic=1#home`.
+The Classic dashboard link on the school bar stays through January 2027 and opens `/classic.html#home`. `/?classic=1#home` still reaches that page.
