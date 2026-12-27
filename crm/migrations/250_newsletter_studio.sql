@@ -87,7 +87,7 @@ create table if not exists newsletter_studio_drafts (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   check (brand in ('lvlup', 'goninja')),
-  check (status in ('draft', 'scheduled', 'sending', 'sent', 'canceled')),
+  check (status in ('draft', 'scheduled', 'sending', 'sent', 'attention', 'canceled')),
   check (char_length(subject) <= 200),
   check (char_length(html) <= 120000)
 );
@@ -135,14 +135,14 @@ create table if not exists newsletter_studio_sends (
   held_count integer not null default 0,
   failed_count integer not null default 0,
   created_at timestamptz not null default now(),
-  check (status in ('queued', 'scheduled', 'sending', 'sent', 'canceled', 'failed'))
+  check (status in ('queued', 'scheduled', 'sending', 'sent', 'attention', 'canceled', 'failed'))
 );
 
 create index if not exists newsletter_studio_sends_draft_idx
   on newsletter_studio_sends (draft_id, created_at desc);
 create index if not exists newsletter_studio_sends_due_idx
   on newsletter_studio_sends (scheduled_at)
-  where status in ('queued', 'scheduled', 'sending');
+  where status in ('queued', 'scheduled', 'sending', 'attention');
 
 create table if not exists newsletter_studio_recipients (
   id uuid primary key default gen_random_uuid(),

@@ -4,9 +4,32 @@
 -- Additive. Existing signatures stay. Waiver checks stay paused.
 -- Nothing here sends a message or writes Firebase, Storage, or GymDesk.
 
-alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check;
-alter table crm_feature_flags add constraint crm_feature_flags_key_check
-  check (key in ('profile_edit', 'member_self_edit', 'public_enroll_checkout', 'waiver_easy_sign'));
+-- A second run must keep every flag a later migration already allowed or stored.
+do $$
+declare
+  def text := '';
+  keys text[] := array['profile_edit', 'member_self_edit', 'public_enroll_checkout', 'waiver_easy_sign'];
+  found text;
+begin
+  select pg_get_constraintdef(c.oid) into def
+    from pg_constraint c
+    join pg_class t on t.oid = c.conrelid
+   where t.relname = 'crm_feature_flags'
+     and c.conname = 'crm_feature_flags_key_check';
+  if def is not null then
+    for found in select (regexp_matches(def, '''([a-z0-9_]+)''', 'g'))[1]
+    loop
+      keys := array_append(keys, found);
+    end loop;
+  end if;
+  keys := keys || coalesce((select array_agg(key) from crm_feature_flags), '{}');
+  keys := array(select distinct unnest(keys) order by 1);
+  execute 'alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check';
+  execute format(
+    'alter table crm_feature_flags add constraint crm_feature_flags_key_check check (key in (%s))',
+    (select string_agg(quote_literal(k), ', ') from unnest(keys) as k)
+  );
+end $$;
 
 insert into crm_feature_flags (key, enabled, note) values
   ('waiver_easy_sign', false, 'Easy waiver signing stays off until the owner turns it on.')

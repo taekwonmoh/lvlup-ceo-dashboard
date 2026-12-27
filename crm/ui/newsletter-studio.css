@@ -1,12 +1,12 @@
-/* Newsletter studio. White page, blue only on actions and the selected control. */
+/* Newsletter studio. White page, blue only on the primary action. */
 .nl-studio { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif; color: #111827; background: #ffffff; }
-.nl-studio h1 { margin: 0 0 4px; font-size: 28px; letter-spacing: -0.03em; }
+.nl-studio h1 { margin: 0 0 4px; font-size: 28px; letter-spacing: -0.03em; font-weight: 650; }
 .nl-studio .nl-lede { margin: 0 0 16px; color: #6b7280; }
 .nl-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr) 280px; gap: 16px; align-items: start; }
 .nl-card { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 16px; padding: 14px; }
 .nl-card h2 { margin: 0 0 10px; font-size: 15px; }
 .nl-list { display: flex; flex-direction: column; gap: 6px; }
-.nl-list button, .nl-tool, .nl-chip { min-height: 40px; border: 1px solid #e5e7eb; background: #ffffff; border-radius: 12px; padding: 8px 10px; text-align: left; color: #111827; }
+.nl-list button, .nl-tool, .nl-chip, .nl-quiet, .nl-primary { min-height: 40px; border: 1px solid #e5e7eb; background: #ffffff; border-radius: 12px; padding: 8px 12px; text-align: left; color: #111827; }
 .nl-list button.on, .nl-chip.on { border-color: #0058f8; color: #0058f8; }
 .nl-toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .nl-tool { min-width: 40px; text-align: center; }
@@ -18,23 +18,39 @@
 .nl-drop.on { border-color: #0058f8; }
 .nl-preview-frame { width: 100%; min-height: 420px; border: 1px solid #e5e7eb; border-radius: 16px; background: #ffffff; }
 .nl-preview-frame.phone { max-width: 390px; margin: 0 auto; display: block; }
-.nl-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.nl-actions .big { width: auto; }
+.nl-send { margin-top: 14px; padding-top: 12px; border-top: 1px solid #e5e7eb; }
+.nl-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; }
+.nl-quiet { text-align: center; }
+.nl-primary { background: #0058f8; color: #ffffff; border-color: #0058f8; font-weight: 650; text-align: center; min-width: 96px; }
 .nl-meta { color: #6b7280; font-size: 13px; }
 .nl-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
-.nl-field input, .nl-field select, .nl-field textarea { min-height: 40px; border: 1px solid #e5e7eb; border-radius: 12px; padding: 8px 10px; background: #ffffff; }
+.nl-field input, .nl-field select, .nl-field textarea, .nl-studio textarea.nl-editor { min-height: 40px; border: 1px solid #e5e7eb; border-radius: 12px; padding: 8px 10px; background: #ffffff; }
+.nl-studio .nl-check { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 0 0 8px; font-weight: 500; }
+.nl-studio .nl-check input[type="checkbox"] { width: 16px; height: 16px; min-height: 16px; margin: 0; padding: 0; flex: none; accent-color: #0058f8; }
 .nl-image-bar { display: none; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
 .nl-image-bar.on { display: flex; }
 .nl-confirm { margin-top: 12px; padding: 12px; border: 1px solid #e5e7eb; border-radius: 12px; }
+.nl-drafts-box summary { display: none; }
+.nl-drafts-box h2:first-of-type { margin-top: 0; }
+@media (min-width: 1181px) {
+  .nl-drafts-box > summary { display: none; }
+  .nl-drafts-box:not([open]) > :not(summary) { display: revert; }
+}
 
 @media (min-width: 768px) and (max-width: 1180px) {
-  .nl-layout { grid-template-columns: 200px minmax(0, 1fr); }
-  .nl-side { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .nl-layout { grid-template-columns: minmax(0, 1.4fr) minmax(240px, 0.8fr); }
+  .nl-drafts { grid-column: 1 / -1; }
+  .nl-drafts-box summary { display: block; cursor: pointer; font-weight: 650; margin-bottom: 8px; }
   .nl-editor { min-height: 280px; }
 }
 
 @media (max-width: 767px) {
-  .nl-layout { grid-template-columns: 1fr; }
+  .nl-layout { display: flex; flex-direction: column; }
+  .nl-layout > .nl-card:not(.nl-drafts):not(.nl-side) { order: 1; }
+  .nl-side { order: 2; }
+  .nl-drafts { order: 3; }
+  .nl-drafts-box summary { display: block; cursor: pointer; font-weight: 650; }
   .nl-studio h1 { font-size: 24px; }
   .nl-editor { min-height: 240px; }
+  .nl-preview-frame { min-height: 280px; }
 }

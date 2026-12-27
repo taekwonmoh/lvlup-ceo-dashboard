@@ -326,6 +326,39 @@ test('a send without an unsubscribe address is refused, and a missing studio tab
   await pool.query(`alter table newsletter_studio_recipients_hold rename to newsletter_studio_recipients`);
 });
 
+test('audience filters, readable names, and inactive members', async () => {
+  await pool.query(`update members set status = 'inactive' where id = any($1::uuid[])`, [[KID_A, KID_B]]);
+  const created = await call('POST', ['v1', 'newsletters'], {
+    brand: 'lvlup', subject: 'Filters', html: '<p>Hi {first}</p>',
+    audience: { locationIds: ['verona'], presets: ['active_taekwondo'], includeMembers: false, includeLeads: false, programs: ['taekwondo'] },
+  });
+  const id = (created.body as { draft: { id: string } }).draft.id;
+  const filtered = await call('POST', ['v1', 'newsletters', id, 'preview'], {
+    audience: { locationIds: ['verona'], presets: ['active_taekwondo'], includeMembers: false, includeLeads: false, programs: ['taekwondo'] },
+  });
+  const summary = (filtered.body as { summary: { presets: string[]; schools: string[] }; recipientCount: number });
+  assert.deepEqual(summary.summary.presets, ['Active Taekwondo students']);
+  assert.deepEqual(summary.summary.schools, ['Verona']);
+  assert.equal(summary.recipientCount, 0);
+  await pool.query(`update members set status = 'active' where id = any($1::uuid[])`, [[KID_A, KID_B]]);
+  const membersOnly = await call('POST', ['v1', 'newsletters', id, 'preview'], {
+    audience: { locationIds: ['verona'], presets: [], includeMembers: true, includeLeads: false },
+  });
+  assert.ok((membersOnly.body as { recipientCount: number }).recipientCount >= 1);
+  const leadsOnly = await call('POST', ['v1', 'newsletters', id, 'preview'], {
+    audience: { locationIds: ['verona'], presets: [], includeMembers: false, includeLeads: true, leadStatuses: ['new'] },
+  });
+  const leadSummary = (leadsOnly.body as { summary: { leadStatuses: string[] } }).summary;
+  assert.deepEqual(leadSummary.leadStatuses, ['New']);
+});
+
+test('rerunning the waiver migration keeps newsletter_studio', async () => {
+  const sql = await (await import('node:fs/promises')).readFile(new URL('../migrations/241_waiver_easy_sign.sql', import.meta.url), 'utf8');
+  await pool.query(sql);
+  const row = (await pool.query(`select key from crm_feature_flags where key = 'newsletter_studio'`)).rows[0];
+  assert.equal(row.key, 'newsletter_studio');
+});
+
 test('migration 250 keeps a feature flag that another migration already added', async () => {
   await pool.query(`insert into crm_feature_flags (key, enabled, note) values ('first_class_followups', false, 'off') on conflict (key) do nothing`);
   const sql = await (await import('node:fs/promises')).readFile(new URL('../migrations/250_newsletter_studio.sql', import.meta.url), 'utf8');

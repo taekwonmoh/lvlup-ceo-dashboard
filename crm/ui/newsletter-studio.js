@@ -44,7 +44,7 @@
       groupIds: bag.groupIds || [],
       programs: bag.programs || [],
       ranks: bag.ranks || [],
-      presets: bag.presets && bag.presets.length ? bag.presets.slice() : (bag.groupIds && bag.groupIds.length ? [] : ['active_taekwondo']),
+      presets: Array.isArray(bag.presets) ? bag.presets.slice() : [],
       leadStatuses: bag.leadStatuses && bag.leadStatuses.length ? bag.leadStatuses.slice() : ['new', 'booked', 'showed', 'no_show'],
     };
   }
@@ -248,15 +248,16 @@
   function summaryText() {
     var s = state.summary;
     if (!s) return 'Choose who should receive this, then review the count before sending.';
-    var schools = (s.schools || []).map(schoolName).join(', ');
+    var schools = (s.schools || []).map(function (id) { return schoolName(id); }).join(', ');
+    var bits = [];
+    if (s.presets && s.presets.length) bits.push(s.presets.join(', '));
+    if (s.members) bits.push('all active members');
+    if (s.groups) bits.push('saved group');
+    if (s.programs && s.programs.length) bits.push('program ' + s.programs.join(', '));
+    if (s.ranks && s.ranks.length) bits.push('rank ' + s.ranks.join(', '));
+    if (s.leads) bits.push('leads (' + (s.leadStatuses || []).join(', ') + ')');
     return s.ready + ' addresses at ' + schools + '. Families that share an email are counted once. ' +
-      s.held + ' held back. ' +
-      (s.presets && s.presets.length ? 'Built-in audience: ' + s.presets.map(function (id) {
-        var row = (state.options.presets || []).filter(function (item) { return item.id === id; })[0];
-        return row ? row.name : id;
-      }).join(', ') + '. ' : '') +
-      (s.groups ? 'Saved group only, unless Members or Leads is also checked. ' : '') +
-      (s.leads ? 'Leads: ' + (s.leadStatuses || []).join(', ') + '.' : '');
+      s.held + ' held back.' + (bits.length ? ' Audience: ' + bits.join('; ') + '.' : '');
   }
 
   function html(ctx) {
@@ -290,8 +291,9 @@
     }).join('');
     var leadStatuses = (state.options.leadStatuses || []).map(function (row) {
       var on = aud && aud.leadStatuses.indexOf(row.id) >= 0;
-      return '<label class="nl-field"><span><input type="checkbox" data-nl="lead-status" data-id="' + esc(row.id) + '"' + (on ? ' checked' : '') + '> ' + esc(row.name) + '</span></label>';
+      return '<label class="nl-check"><input type="checkbox" data-nl="lead-status" data-id="' + esc(row.id) + '"' + (on ? ' checked' : '') + '> <span>' + esc(row.name) + '</span></label>';
     }).join('');
+    if (!(aud && aud.includeLeads)) leadStatuses = '';
     var detail = '';
     if (state.historyDetail) {
       detail = '<div class="nl-confirm"><h2>Sent history</h2>' + (state.historyDetail.recipients || []).map(function (row) {
@@ -303,12 +305,12 @@
       '<h1>Newsletters</h1><p class="nl-lede">Write once, preview on a phone or a computer, then send or schedule in Chicago time.</p>' +
       (state.error ? '<p class="nl-meta">' + esc(state.error) + '</p>' : '') +
       '<div class="nl-layout">' +
-      '<aside class="nl-card"><h2>Drafts</h2><div class="nl-list">' +
+      '<aside class="nl-card nl-drafts"><details class="nl-drafts-box"' + ((state.draftsOpen || (root.innerWidth || 0) >= 1181) ? ' open' : '') + '><summary>Drafts and templates</summary><h2>Drafts</h2><div class="nl-list">' +
       '<button type="button" data-nl="new" data-brand="lvlup">New LVLUP newsletter</button>' +
       '<button type="button" data-nl="new" data-brand="goninja">New Go Ninja newsletter</button>' +
       drafts + '</div><h2>Templates</h2><div class="nl-list">' + starters + saved +
       '<button type="button" data-nl="save-template">Save as template</button></div>' +
-      '<h2>Sent</h2><div class="nl-list">' + (history || '<p class="nl-meta">Nothing sent yet.</p>') + '</div>' + detail + '</aside>' +
+      '<h2>Sent</h2><div class="nl-list">' + (history || '<p class="nl-meta">Nothing sent yet.</p>') + '</div>' + detail + '</details></aside>' +
       '<div class="nl-card">' +
       (draft ? (
         (state.locked ? '<p class="nl-meta">This newsletter is scheduled. Cancel the schedule to edit it, or change the time below.</p>' : '') +
@@ -347,16 +349,20 @@
         '<input id="nl-file" type="file" accept="image/jpeg,image/png,image/webp" hidden>' +
         '<p class="nl-meta" id="nl-save">' + esc(state.saveNote || 'Drafts save as you type.') + '</p>' +
         dialogHtml() +
+        '<div class="nl-send">' +
         '<div class="nl-actions">' +
-        '<button type="button" class="big" data-nl="preview" data-mode="desktop">Desktop preview</button>' +
-        '<button type="button" class="big" data-nl="preview" data-mode="phone">Phone preview</button>' +
-        '<button type="button" class="big" data-nl="test">Send a test to me</button>' +
-        '<button type="button" class="big" data-nl="ask-send">Send now</button>' +
-        '<button type="button" class="big" data-nl="duplicate">Duplicate</button>' +
-        (draft.status === 'scheduled' ? '<button type="button" class="big" data-nl="cancel">Cancel schedule</button>' : '') +
+        '<button type="button" class="nl-quiet" data-nl="preview" data-mode="desktop">Desktop preview</button>' +
+        '<button type="button" class="nl-quiet" data-nl="preview" data-mode="phone">Phone preview</button>' +
+        '<button type="button" class="nl-quiet" data-nl="test">Send a test to me</button>' +
+        '<button type="button" class="nl-quiet" data-nl="duplicate">Duplicate</button>' +
+        (draft.status === 'scheduled' ? '<button type="button" class="nl-quiet" data-nl="cancel">Cancel schedule</button>' : '') +
+        (draft.status === 'attention' ? '<button type="button" class="nl-quiet" data-nl="retry-uncertain">Review uncertain deliveries</button>' : '') +
         '</div>' +
         '<label class="nl-field">Schedule in America/Chicago<input id="nl-when" type="datetime-local" value="' + esc(draft.scheduledLocal || draft.scheduled_local || '') + '"></label>' +
-        '<button type="button" class="big" data-nl="' + (state.locked ? 'reschedule' : 'ask-schedule') + '">' + (state.locked ? 'Change schedule time' : 'Schedule') + '</button>' +
+        '<div class="nl-actions">' +
+        '<button type="button" class="nl-quiet" data-nl="' + (state.locked ? 'reschedule' : 'ask-schedule') + '">' + (state.locked ? 'Change schedule time' : 'Schedule') + '</button>' +
+        '<button type="button" class="nl-primary" data-nl="ask-send">Send</button>' +
+        '</div></div>' +
         (state.confirm ? '<div class="nl-confirm"><p>' + esc(summaryText()) + '</p><p>Send this newsletter to ' + esc(state.confirmCount || 0) + ' addresses?</p>' +
           '<button type="button" class="big primary" data-nl="confirm-send">Yes, send</button> ' +
           '<button type="button" class="big" data-nl="confirm-no">Keep editing</button></div>' : '') +
@@ -366,8 +372,8 @@
       '<aside class="nl-card nl-side"><h2>Audience</h2>' +
       '<div class="nl-toolbar">' + schoolChips + '</div>' +
       '<p class="nl-meta">Built-in audiences</p><div class="nl-toolbar">' + presets + '</div>' +
-      '<label class="nl-field"><span><input id="nl-members" type="checkbox"' + (aud && aud.includeMembers ? ' checked' : '') + '> Also include all active members at these schools</span></label>' +
-      '<label class="nl-field"><span><input id="nl-leads" type="checkbox"' + (aud && aud.includeLeads ? ' checked' : '') + '> Leads</span></label>' +
+      '<label class="nl-check"><input id="nl-members" type="checkbox"' + (aud && aud.includeMembers ? ' checked' : '') + '> <span>All active members</span></label>' +
+      '<label class="nl-check"><input id="nl-leads" type="checkbox"' + (aud && aud.includeLeads ? ' checked' : '') + '> <span>Leads</span></label>' +
       leadStatuses +
       '<label class="nl-field">Program<select id="nl-program"><option value="">Any program</option>' +
       (state.options.programs || []).map(function (name) { return '<option' + (aud && aud.programs[0] === name ? ' selected' : '') + '>' + esc(name) + '</option>'; }).join('') +
@@ -445,6 +451,29 @@
     hydrateImages();
     var subject = root.document.getElementById('nl-subject');
     if (subject) subject.addEventListener('input', function () { state.subject = subject.value; state.dirty = true; saveSoon(ctx); });
+    var leadsBox = root.document.getElementById('nl-leads');
+    if (leadsBox) leadsBox.addEventListener('change', function () {
+      collectAudience(ctx);
+      state.dirty = true;
+      saveSoon(ctx);
+      ctx.render();
+    });
+    var membersBox = root.document.getElementById('nl-members');
+    if (membersBox) membersBox.addEventListener('change', function () {
+      collectAudience(ctx);
+      state.dirty = true;
+      saveSoon(ctx);
+    });
+    ['nl-program', 'nl-rank'].forEach(function (id) {
+      var field = root.document.getElementById(id);
+      if (field) field.addEventListener('change', function () {
+        collectAudience(ctx);
+        state.dirty = true;
+        saveSoon(ctx);
+      });
+    });
+    var draftsBox = root.document.querySelector('.nl-drafts-box');
+    if (draftsBox) draftsBox.addEventListener('toggle', function () { state.draftsOpen = draftsBox.open; });
     var group = root.document.getElementById('nl-group');
     if (group) group.addEventListener('change', function () {
       var aud = collectAudience(ctx);
@@ -606,7 +635,17 @@
       if (state.pending === 'schedule') body.scheduledLocal = String((root.document.getElementById('nl-when') || {}).value || '').slice(0, 16);
       return api(ctx, '/v1/newsletters/' + state.draft.id + path, { method: 'POST', body: body }).then(function step(res) {
         if (res.ok && res.body && res.body.remaining > 0) {
-          return api(ctx, '/v1/newsletters/' + state.draft.id + '/continue', { method: 'POST', body: {} }).then(step);
+          if (state.lastRemaining === res.body.remaining) state.stalls = (state.stalls || 0) + 1;
+          else state.stalls = 0;
+          state.lastRemaining = res.body.remaining;
+          if (state.stalls >= 2) {
+            ctx.toast('bad', 'Sending paused because no further addresses went out. The timer will keep trying.');
+            return pull(ctx);
+          }
+          var wait = state.stalls ? 1500 : 0;
+          return new Promise(function (resolve) { setTimeout(resolve, wait); }).then(function () {
+            return api(ctx, '/v1/newsletters/' + state.draft.id + '/continue', { method: 'POST', body: {} });
+          }).then(step);
         }
         state.confirm = false;
         ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? (state.pending === 'schedule' ? 'Newsletter scheduled.' : 'Newsletter queued.') : ((res.body && res.body.error && res.body.error.message) || 'Nothing was sent.'));
@@ -652,6 +691,12 @@
       });
     }
     if (act === 'history-close') { state.historyDetail = null; ctx.render(); return true; }
+    if (act === 'retry-uncertain') {
+      return api(ctx, '/v1/newsletters/' + state.draft.id + '/retry-uncertain', { method: 'POST', body: {} }).then(function (res) {
+        ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? ('Retried ' + (res.body.retried || 0) + '. Already sent ' + (res.body.reconciled || 0) + '.') : 'Uncertain deliveries were left as they are.');
+        return pull(ctx);
+      });
+    }
     return false;
   }
 

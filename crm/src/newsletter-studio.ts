@@ -9,7 +9,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { isValidEmail } from './email-send.ts';
 import { newsletterStudioOn } from './newsletter-flag.ts';
-import { audienceOptions, planAudience, readAudience, type NewsletterAudience } from './newsletter-audience.ts';
+import { audienceOptions, BUILTIN_AUDIENCES, planAudience, readAudience, SCHOOL_NAMES, type NewsletterAudience } from './newsletter-audience.ts';
 import {
   brandLogoAttachment,
   cidForImage,
@@ -36,7 +36,7 @@ import { isUuid, type Sql, type SqlPool } from './query.ts';
 import { unsubscribeSecret, unsubscribeToken } from './unsubscribe.ts';
 
 export const NEWSLETTER_BATCH = 40;
-const NEWSLETTER_TICK_MS = 20_000;
+const NEWSLETTER_TICK_MS = 25_000;
 const NEWSLETTER_SEND_MS = 12_000;
 export const NEWSLETTER_IMAGE_MAX = 2 * 1024 * 1024;
 
@@ -319,6 +319,7 @@ async function refreshCounts(pool: Sql, sendRowId: string): Promise<void> {
         failed_count = (select count(*) from newsletter_studio_recipients r where r.send_row_id = s.id and r.status in ('failed', 'uncertain')),
         status = case
           when exists (select 1 from newsletter_studio_recipients r where r.send_row_id = s.id and r.status in ('pending', 'sending')) then 'sending'
+          when exists (select 1 from newsletter_studio_recipients r where r.send_row_id = s.id and r.status = 'uncertain') then 'attention'
           when exists (select 1 from newsletter_studio_recipients r where r.send_row_id = s.id and r.status = 'failed') then 'failed'
           else 'sent' end,
         finished_at = case
@@ -393,7 +394,11 @@ export async function deliverNewsletterBatch(input: {
       [sendRow.id],
     )).rows[0];
     if (!left) {
-      await input.pool.query(`update newsletter_studio_drafts set status = 'sent', updated_at = now() where id = $1`, [sendRow.draft_id]);
+      const attention = (await input.pool.query(
+        `select 1 from newsletter_studio_recipients where send_row_id = $1 and status = 'uncertain' limit 1`,
+        [sendRow.id],
+      )).rows[0];
+      await input.pool.query(`update newsletter_studio_drafts set status = $2, updated_at = now() where id = $1`, [sendRow.draft_id, attention ? 'attention' : 'sent']);
     }
   }
   return { sent };
@@ -471,7 +476,7 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
   const actor = asActor(input.actor, bot);
   const writing = input.method !== 'GET' && input.method !== 'HEAD';
   if (bot && writing) {
-    const sendish = ['send', 'schedule', 'reschedule', 'continue', 'test', 'cancel'].includes(input.parts[3] || '') || input.parts[2] === 'images';
+    const sendish = ['send', 'schedule', 'reschedule', 'continue', 'retry-uncertain', 'test', 'cancel'].includes(input.parts[3] || '') || input.parts[2] === 'images';
     if (sendish) throw new CrmError(403, 'bot_cannot_send', 'A bot can prepare a draft. A person sends it.');
   }
 
@@ -635,12 +640,16 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
         familyCount: plan.familyCount,
         held: plan.held,
         summary: {
-          schools,
-          presets: audience.presets,
+          schools: audience.locationIds.map(id => SCHOOL_NAMES[id] || id),
+          presets: audience.presets.map(id => BUILTIN_AUDIENCES.find(row => row.id === id)?.name || id),
           groups: audience.groupIds.length,
           members: audience.includeMembers,
           leads: audience.includeLeads,
-          leadStatuses: audience.leadStatuses,
+          programs: audience.programs,
+          ranks: audience.ranks,
+          leadStatuses: audience.includeLeads ? audience.leadStatuses.map(status => ({
+            new: 'New', booked: 'Booked', showed: 'Showed', no_show: 'No show', enrolled: 'Enrolled', cold: 'Cold',
+          }[status] || status)) : [],
           ready: plan.recipientCount,
           held: plan.held.length,
         },
@@ -722,6 +731,40 @@ export async function handleNewsletters(input: Input): Promise<{ status: number;
       [draft.id, when.toISOString(), local],
     );
     return { status: 200, body: { rescheduled: true, scheduledLocal: local } };
+  }
+
+  if (input.method === 'POST' && input.parts[3] === 'retry-uncertain') {
+    if (!draft.send_id) throw new CrmError(409, 'not_sending', 'Nothing is waiting.');
+    const send = (await input.pool.query(`select id, send_id from newsletter_studio_sends where send_id = $1`, [draft.send_id])).rows[0];
+    if (!send) throw new CrmError(404, 'not_found', 'Not found.');
+    const uncertain = (await input.pool.query(
+      `select id, email from newsletter_studio_recipients where send_row_id = $1 and status = 'uncertain'`,
+      [send.id],
+    )).rows;
+    let retried = 0;
+    let reconciled = 0;
+    for (const row of uncertain) {
+      const key = outboundIdempotencyKey('newsletter', recipientKey(String(row.email)), String(send.send_id));
+      const log = (await input.pool.query(
+        `select status, provider_message_id from outbound_message_log where idempotency_key = $1 order by created_at desc limit 1`,
+        [key],
+      )).rows[0];
+      if (log && String(log.status) === 'sent') {
+        await input.pool.query(
+          `update newsletter_studio_recipients set status = 'duplicate', reason = 'already_sent', provider_message_id = $2 where id = $1`,
+          [row.id, log.provider_message_id],
+        );
+        reconciled += 1;
+        continue;
+      }
+      // Retry only when the log shows the provider never accepted the message.
+      if (log && ['failed', 'disabled', 'dropped'].includes(String(log.status)) && !log.provider_message_id) {
+        await input.pool.query(`update newsletter_studio_recipients set status = 'pending', reason = null where id = $1`, [row.id]);
+        retried += 1;
+      }
+    }
+    if (retried) await deliverNewsletterBatch({ pool: input.pool, env: input.env, deps: input.deps, now: input.now, sendRowId: String(send.id) });
+    return { status: 200, body: { retried, reconciled } };
   }
 
   if (input.method === 'POST' && input.parts[3] === 'continue') {

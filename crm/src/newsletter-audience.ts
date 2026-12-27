@@ -85,12 +85,10 @@ export function readAudience(value: unknown, actor: Actor): NewsletterAudience {
     throw new CrmError(400, 'bad_id', 'Every person and group must be an id.');
   }
   const presets = cleanWords(bag.presets).filter((id): id is BuiltinAudience => BUILTIN_AUDIENCES.some(row => row.id === id));
-  const narrowed = groupIds.length > 0 || presets.length > 0 || memberIds.length > 0;
   const leadStatuses = cleanWords(bag.leadStatuses).filter(status => LEAD_ALL.includes(status));
   return {
     locationIds: allowed,
-    // A saved group or a built-in audience is the list, unless staff also check Members.
-    includeMembers: narrowed ? bag.includeMembers === true : bag.includeMembers !== false,
+    includeMembers: bag.includeMembers === true,
     includeLeads: bag.includeLeads === true,
     memberIds,
     leadIds,
@@ -112,13 +110,15 @@ async function presetMemberIds(db: Sql, locationIds: string[], presets: BuiltinA
                from memberships ms
                join membership_members mm on mm.membership_id = ms.id
                join plans p on p.id = ms.plan_id
-              where ms.location_id = any($1::text[]) and ms.status = 'active' and p.program = 'taekwondo'`;
+               join members m on m.id = mm.member_id
+              where ms.location_id = any($1::text[]) and ms.status = 'active' and m.status = 'active' and p.program = 'taekwondo'`;
     } else if (preset === 'athlete_development') {
       sql = `select distinct mm.member_id as id
                from memberships ms
                join membership_members mm on mm.membership_id = ms.id
                join plans p on p.id = ms.plan_id
-              where ms.location_id = any($1::text[]) and ms.status = 'active'
+               join members m on m.id = mm.member_id
+              where ms.location_id = any($1::text[]) and ms.status = 'active' and m.status = 'active'
                 and (p.tier = 'adp' or p.program = 'leadership'
                   or exists (select 1 from plan_program_access a where a.plan_id = p.id and a.program = 'athlete_development'))`;
     } else if (preset === 'competition_team') {
@@ -126,7 +126,8 @@ async function presetMemberIds(db: Sql, locationIds: string[], presets: BuiltinA
                from memberships ms
                join membership_members mm on mm.membership_id = ms.id
                join plans p on p.id = ms.plan_id
-              where ms.location_id = any($1::text[]) and ms.status = 'active'
+               join members m on m.id = mm.member_id
+              where ms.location_id = any($1::text[]) and ms.status = 'active' and m.status = 'active'
                 and exists (select 1 from plan_program_access a where a.plan_id = p.id and a.program = 'competition_team')`;
     } else {
       sql = `select distinct m.id
@@ -180,7 +181,7 @@ async function groupMemberIds(db: Sql, actor: Actor, groupIds: string[]): Promis
       ids.push(...resolved.memberIds);
     } else {
       const rows = (await db.query(
-        `select m.id, m.location_id from member_group_members gm join members m on m.id = gm.member_id where gm.group_id = $1`,
+        `select m.id, m.location_id from member_group_members gm join members m on m.id = gm.member_id where gm.group_id = $1 and m.status = 'active'`,
         [group.id],
       )).rows;
       for (const row of rows) {
@@ -203,18 +204,45 @@ export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAu
   for (const id of await groupMemberIds(db, actor, audience.groupIds)) memberIds.add(id);
   for (const id of await presetMemberIds(db, audience.locationIds, audience.presets || [])) memberIds.add(id);
 
-  if (audience.includeMembers) {
+  const filterOnly = !audience.includeMembers && !memberIds.size && (audience.programs.length > 0 || audience.ranks.length > 0);
+  if (audience.includeMembers || memberIds.size || filterOnly) {
     for (const locationId of audience.locationIds) {
-      const filter: AudienceFilter = {
-        location: locationId,
-        programs: audience.programs.length ? audience.programs : undefined,
-        ranks: audience.ranks.length ? audience.ranks : undefined,
-        status: 'active',
-      };
-      const resolved = await resolveRecipients(db, actor, {
-        filter,
-        includeIds: [...memberIds],
-      });
+      const filter: AudienceFilter = { location: locationId, status: 'active' };
+      const matched = await resolveRecipients(db, actor, { filter });
+      let allowedIds = matched.memberIds;
+      if (audience.programs.length || audience.ranks.length) {
+        const narrowed = (await db.query(
+          `select m.id
+             from members m
+             left join lateral (
+               select p.program::text as program
+                 from membership_members mm
+                 join memberships ms on ms.id = mm.membership_id
+                 join plans p on p.id = ms.plan_id
+                where mm.member_id = m.id and ms.status = 'active'
+                order by ms.started_on desc
+                limit 1
+             ) prog on true
+             left join lateral (
+               select r.name, r.canonical_id, r.id::text as rank_id
+                 from member_rank_events e
+                 join ranks r on r.id = e.rank_id
+                where e.member_id = m.id
+                order by e.created_at desc
+                limit 1
+             ) rk on true
+            where m.id = any($1::uuid[])
+              and ($2::text[] is null or prog.program = any($2::text[]))
+              and ($3::text[] is null or rk.name = any($3::text[]) or rk.canonical_id = any($3::text[]) or rk.rank_id = any($3::text[]))`,
+          [allowedIds, audience.programs.length ? audience.programs : null, audience.ranks.length ? audience.ranks : null],
+        )).rows;
+        allowedIds = narrowed.map(row => String(row.id));
+      }
+      const allowed = new Set(allowedIds);
+      const chosen = [...allowed].filter(id => audience.includeMembers || filterOnly || memberIds.has(id));
+      const resolved = chosen.length
+        ? await resolveRecipients(db, actor, { includeIds: chosen })
+        : { memberIds: [] as string[], willSend: [] as { memberId: string | null; email: string }[], suppressed: [] as { email: string; memberId: string | null }[] };
       const people = (await db.query(
         `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.preferred_name,
                 g.email, g.secondary_email, g.last_name as family_last, f.display_name
@@ -228,7 +256,7 @@ export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAu
               order by case gf.role when 'payer' then 0 else 1 end, gu.created_at
               limit 1
            ) g on true
-          where m.id = any($1::uuid[])`,
+          where m.id = any($1::uuid[]) and m.status = 'active'`,
         [resolved.memberIds],
       )).rows;
       const byId = new Map(people.map(row => [String(row.id), row]));
@@ -265,31 +293,6 @@ export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAu
           name,
         });
       }
-    }
-  } else if (memberIds.size) {
-    const resolved = await resolveRecipients(db, actor, { includeIds: [...memberIds] });
-    for (const line of resolved.willSend) {
-      const email = line.email.trim().toLowerCase();
-      if (seen.has(email) || await marketingBlocked(db, email)) continue;
-      const row = (await db.query(
-        `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.preferred_name
-           from members m where m.id = $1`,
-        [line.memberId],
-      )).rows[0];
-      if (!row || !audience.locationIds.includes(String(row.location_id))) continue;
-      seen.add(email);
-      if (row.family_id) families.add(String(row.family_id));
-      const first = String(row.preferred_name || row.first_name || '').trim();
-      ready.push({
-        email,
-        memberId: String(row.id),
-        leadId: null,
-        locationId: String(row.location_id),
-        first,
-        last: String(row.last_name || ''),
-        familyLast: String(row.last_name || ''),
-        name: [first, row.last_name].filter(Boolean).join(' ') || 'Student',
-      });
     }
   }
 
