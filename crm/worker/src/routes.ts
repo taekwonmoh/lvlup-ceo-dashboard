@@ -57,6 +57,7 @@ import { handleClassSchedule, isClassSchedulePath } from '../../src/class-schedu
 import { handleClassSession, isClassSessionPath } from '../../src/class-sessions.ts';
 import { handleWaivers, isPublicWaiverPath, isWaiverPath } from '../../src/waiver-routes.ts';
 import { handleMemberWaivers, isMemberWaiverPath } from '../../src/member-waivers.ts';
+import { handleFamilyWaivers, isFamilyWaiverPath } from '../../src/waiver-easy.ts';
 import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublicShopPath, isShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
@@ -1532,6 +1533,13 @@ export async function dispatchCrm(input: {
     // pricing per child, capacity → waitlist per member. The class path honors the
     // same BOOKING_ENABLED gate (off ⇒ preview); the event path is preview only, as
     // events-public persists nothing. Neither ever charges.
+    if (isFamilyWaiverPath(method, parts)) {
+      if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+      return await handleFamilyWaivers({
+        method, parts, actor, body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool, clientIp: input.clientIp, userAgent: input.userAgent,
+      });
+    }
     if (isFamilyBookingPath(method, parts)) {
       return await handleFamilyBooking({
         method,

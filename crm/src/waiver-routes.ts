@@ -77,15 +77,18 @@ async function persistBinding(
   let written = 0;
   for (const item of sealed) {
     const r = item.record;
+    const method = r.drawnSignature.startsWith('initials:') ? 'initials' : 'drawn';
+    const initials = method === 'initials' ? r.drawnSignature.slice(9) : '';
     const res = await pool.query(
       `insert into waiver_signed_records (
          id, template_code, version_id, version_number, signed_text,
          participant_id, participant_name, minor, typed_name, drawn_signature,
          relationship, guardian_name, signed_at, ip_address, user_agent,
          document_hash, record_hash, consent_text, consent_accepted,
-         pdf_sha256, pdf_bytes, signer_group_id, subject_kind, subject_id, dry_run
+         pdf_sha256, pdf_bytes, signer_group_id, subject_kind, subject_id, dry_run,
+         signature_method, signer_initials
        ) values (
-         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,true,$19,$20,$21,$22,$23,false
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,true,$19,$20,$21,$22,$23,false,$24,$25
        )
        on conflict (id) do nothing
        returning id`,
@@ -95,6 +98,7 @@ async function persistBinding(
         r.relationship, r.guardianName, r.signedAt, r.ip, r.userAgent,
         r.documentHash, r.recordHash, r.consentText,
         r.pdfSha256, Buffer.from(item.pdfBytes), r.signerGroupId, r.subjectKind, r.subjectId,
+        method, initials,
       ],
     );
     written += res.rowCount || 0;
@@ -555,11 +559,14 @@ export async function handleWaivers(input: {
     if (input.method === 'GET' && head === 'signed') {
       const id = input.parts[input.parts.length - 1];
       const wantPdf = !!(input.search && input.search.get('format') === 'pdf');
-      if (!input.public && bindingEnabled(input.env) && input.pool) {
+      if (!input.public && input.pool) {
         try {
           const stored = await input.pool.query(
-            `select r.id, r.pdf_bytes, r.participant_name, r.version_id, r.record_hash, r.document_hash, r.minor, r.relationship, r.typed_name, r.signed_text, r.signed_at, m.location_id
-               from waiver_signed_records r left join members m on m.id::text = r.participant_id where r.id = $1`,
+            `select r.id, r.pdf_bytes, r.participant_name, r.version_id, r.record_hash, r.document_hash, r.minor, r.relationship, r.typed_name, r.signed_text, r.signed_at, r.signature_method, r.signer_initials, r.drawn_signature, r.photo_opt_out, coalesce(m.location_id, l.location_id) as location_id
+               from waiver_signed_records r
+               left join members m on m.id::text = r.participant_id
+               left join leads l on l.id::text = r.participant_id
+              where r.id = $1`,
             [id],
           );
           const row = stored.rows[0] as Record<string, unknown> | undefined;
