@@ -22,6 +22,11 @@ create table if not exists crm_party_concierge (
 );
 
 alter table crm_party_concierge add column if not exists claim_token text;
+alter table crm_party_concierge add column if not exists approved_by text;
+alter table crm_party_concierge add column if not exists approved_at timestamptz;
+alter table crm_party_concierge add column if not exists approved_to text;
+alter table crm_party_concierge add column if not exists approved_link text;
+alter table crm_party_concierge add column if not exists approved_content text;
 
 create index if not exists crm_party_concierge_status_idx
   on crm_party_concierge (status, email_state);

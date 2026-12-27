@@ -34,16 +34,16 @@ Unpaid, imported, canceled, and older parties return not found. Brand comes from
    - Verona: `Verona GoNinja Party Confirmation`
    - Put the short link in the email as plain text on its own line.
 8. Before sending, `POST /v1/bot/parties/<id>/sending` with the claim token. That reserves the email. Then send from the Go Ninja Gmail account, then `POST /v1/bot/parties/<id>/emailed` with the same token.
-9. LVLUP: do not send. The party waits for Mike's review. A send reservation requires `reviewedByMike: true` after that review.
+9. LVLUP: do not send until the signed-in platform owner approves that email in the CRM. A bot cannot approve it. Approval is tied to the recipient, the short link, and the content. A rename or any of those changes clears the approval. Until then the party stays waiting and is not locked in review.
 10. If a step fails before the send reservation, `POST /v1/bot/parties/<id>/fail` with the claim token. That party can be claimed again.
-11. If the lease ends, or `/fail` is called, after the send reservation, the party is held for review. Do not send again until a person checks whether the host already received the email.
+11. If the lease ends, or `/fail` is called, after the send reservation, the party is held for review. Do not send again until the owner checks whether the host already received the email.
 
 ## Operator review
 
-A party in `needs_review` stays off the ready list. Check the Go Ninja sent mail.
+The platform owner opens Settings → Bot access. Party emails that need a decision are listed there. A bot cannot open that list.
 
-- If the host already has the email, record it only after confirming the send. Do not send a second copy.
-- If the host was not emailed, a person can clear the hold and let Kiki claim the party again.
+- `needs_review`: check the sent mail. **Mark already sent** records the send and does not send again. **Allow a retry** is only after confirming the host was not emailed. The CRM never resends an uncertain email on its own.
+- LVLUP waiting for approval: the owner approves the current recipient, short link, and content. After that, Kiki may reserve and send.
 
 ## Title and links
 

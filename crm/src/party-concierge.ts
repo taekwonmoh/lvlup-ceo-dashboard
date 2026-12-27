@@ -19,7 +19,8 @@ import { featureOn } from './feature-flags.ts';
 import { guestLink, MAX_CHILDREN } from './party-words.ts';
 import { partyAliasBase } from './tinyurl.ts';
 import { assertUuid, type Sql } from './query.ts';
-import { auditBot, botCan, type BotActor } from './bot-auth.ts';
+import { assertOwner, auditBot, botCan, type BotActor } from './bot-auth.ts';
+import type { Actor } from './auth.ts';
 
 const CLAIM_MS = 15 * 60 * 1000;
 
@@ -48,6 +49,32 @@ function hostLastOf(row: Record<string, unknown>): string {
   if (stored) return stored;
   const parts = String(row.host_name || '').trim().split(/\s+/);
   return parts.length ? parts[parts.length - 1] : '';
+}
+
+export function isOwnerPartyReviewPath(method: string, parts: string[]): boolean {
+  if (parts[0] !== 'v1' || parts[1] !== 'owner' || parts[2] !== 'party-concierge') return false;
+  if (parts.length === 3) return method === 'GET';
+  return method === 'POST' && parts.length === 5 && ['approve', 'mark-sent', 'allow-retry'].includes(parts[4]);
+}
+
+function confirmationContent(party: Record<string, unknown>, short: string): string {
+  return `${partyTitle(party)}\n${short}`;
+}
+
+function approvalMatches(job: Record<string, unknown> | null, party: Record<string, unknown>): boolean {
+  if (!job?.approved_at || !job.short_url) return false;
+  return String(job.approved_to || '') === String(party.host_email || '')
+    && String(job.approved_link || '') === String(job.short_url || '')
+    && String(job.approved_content || '') === confirmationContent(party, String(job.short_url));
+}
+
+async function clearApproval(db: Sql, id: string) {
+  await db.query(
+    `update crm_party_concierge
+        set approved_by = null, approved_at = null, approved_to = null, approved_link = null, approved_content = null, updated_at = now()
+      where booking_id = $1`,
+    [id],
+  );
 }
 
 function templateName(locationId: string): string | null {
@@ -283,6 +310,7 @@ export async function handlePartyConcierge(input: {
     const title = String(body.title || '').trim();
     if (!title || title.length > 80) throw new CrmError(400, 'bad_name', 'Write a party title under 80 characters.');
     await pool.query(`update party_bookings set party_title = $2, updated_at = now() where id = $1`, [id, title]);
+    await clearApproval(pool, id);
     await auditBot(pool, bot, 'bot_party_rename', String(party.location_id), 'party', id, { title });
     const fresh = await loadPaid(pool, id, bot);
     return { status: 200, body: { party: view(fresh, await jobOf(pool, id)) } };
@@ -306,15 +334,16 @@ export async function handlePartyConcierge(input: {
         fromAccount: brand === 'goninja' ? 'goninja' : 'lvlup',
         sent: current?.email_state === 'sent',
         emailState: current?.email_state || 'unsent',
+        approved: brand === 'goninja' || approvalMatches(current, party),
+        content: confirmationContent(party, short),
       },
     };
   }
 
   if (method === 'POST' && parts[4] === 'sending') {
     assertClaim(job, token);
-    if (partyBrand(String(party.location_id)) !== 'goninja' && body.reviewedByMike !== true) {
-      await pool.query(`update crm_party_concierge set email_state = 'needs_review', updated_at = now() where booking_id = $1`, [id]);
-      throw new CrmError(409, 'needs_review', 'LVLUP party emails wait for Mike to review them.');
+    if (partyBrand(String(party.location_id)) !== 'goninja' && !approvalMatches(job, party)) {
+      throw new CrmError(409, 'awaiting_approval', 'This LVLUP party email is waiting for the owner to approve it.');
     }
     if (!job.short_url) throw new CrmError(409, 'need_link', 'Save the short link before sending.');
     if (job.email_state === 'sent') return { status: 200, body: { reserved: false, sent: true } };
@@ -377,5 +406,120 @@ export async function handlePartyConcierge(input: {
     return { status: 200, body: { recorded: true, retry: true } };
   }
 
+  throw new CrmError(404, 'not_found', 'Not found.');
+}
+
+async function reviewRow(db: Sql, id: string) {
+  return (await db.query(
+    `select b.id, b.location_id, b.host_email, b.party_title, b.child_first, b.child_last, b.child_name, b.host_name,
+            j.email_state, j.email_error, j.short_url, j.approved_by, j.approved_at, j.approved_to, j.approved_link, j.approved_content
+       from party_bookings b
+       join crm_party_concierge j on j.booking_id = b.id
+      where b.id = $1`,
+    [id],
+  )).rows[0] || null;
+}
+
+export async function handleOwnerPartyReview(input: {
+  method: string;
+  parts: string[];
+  actor: Actor | null;
+  body: Record<string, unknown>;
+  pool: Sql;
+}): Promise<{ status: number; body: unknown }> {
+  const owner = assertOwner(input.actor);
+  await requireSwitch(input.pool);
+  if (input.method === 'GET') {
+    const rows = (await input.pool.query(
+      `select b.id, b.location_id, b.host_email, b.party_title, b.child_first, b.child_last, b.child_name, b.host_name,
+              j.email_state, j.email_error, j.short_url, j.approved_at, j.approved_to, j.approved_link, j.approved_content
+         from crm_party_concierge j
+         join party_bookings b on b.id = j.booking_id
+        where j.email_state = 'needs_review'
+           or (b.location_id not in ('goninjaW', 'goninjaV') and j.short_url is not null and j.email_state not in ('sent', 'sending'))
+        order by j.updated_at, b.id
+        limit 50`,
+    )).rows;
+    return {
+      status: 200,
+      body: {
+        parties: rows.map(row => ({
+          id: String(row.id),
+          locationId: String(row.location_id),
+          title: partyTitle(row),
+          to: String(row.host_email || ''),
+          shortLink: row.short_url ? String(row.short_url) : null,
+          content: row.short_url ? confirmationContent(row, String(row.short_url)) : null,
+          emailState: String(row.email_state),
+          emailError: row.email_error ? String(row.email_error) : null,
+          approved: approvalMatches(row, row),
+          waitingForApproval: partyBrand(String(row.location_id)) !== 'goninja' && String(row.email_state) !== 'needs_review',
+        })),
+      },
+    };
+  }
+
+  const id = assertUuid(input.parts[3] || '');
+  const row = await reviewRow(input.pool, id);
+  if (!row) throw new CrmError(404, 'not_found', 'Not found.');
+  const action = input.parts[4];
+
+  if (action === 'approve') {
+    if (partyBrand(String(row.location_id)) === 'goninja') {
+      throw new CrmError(409, 'not_lvlup', 'Go Ninja party emails do not use this approval.');
+    }
+    if (!row.short_url) throw new CrmError(409, 'need_link', 'Save the short link before approval.');
+    const to = String(input.body.to || '').trim();
+    const shortLink = String(input.body.shortLink || '').trim();
+    const content = String(input.body.content || '');
+    const expected = confirmationContent(row, String(row.short_url));
+    if (to !== String(row.host_email || '') || shortLink !== String(row.short_url) || content !== expected) {
+      throw new CrmError(409, 'approval_stale', 'Approve the current recipient, link, and content.');
+    }
+    await input.pool.query(
+      `update crm_party_concierge
+          set approved_by = $2, approved_at = now(), approved_to = $3, approved_link = $4, approved_content = $5, updated_at = now()
+        where booking_id = $1`,
+      [id, owner.email, to, shortLink, content],
+    );
+    await input.pool.query(
+      `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+       values ($1, 'party_email_approve', 'party', $2, $3, $4::jsonb)`,
+      [owner.email, id, row.location_id, JSON.stringify({ to, shortLink })],
+    );
+    return { status: 200, body: { approved: true } };
+  }
+
+  if (String(row.email_state) !== 'needs_review') {
+    throw new CrmError(409, 'not_in_review', 'Only a party waiting for review can be resolved this way.');
+  }
+  if (action === 'mark-sent') {
+    if (input.body.confirmSent !== true) throw new CrmError(400, 'confirm_required', 'Confirm that the host already received the email.');
+    await input.pool.query(
+      `update crm_party_concierge
+          set email_state = 'sent', status = 'done', emailed_at = coalesce(emailed_at, now()), email_error = null, updated_at = now()
+        where booking_id = $1 and email_state = 'needs_review'`,
+      [id],
+    );
+    await input.pool.query(
+      `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) values ($1, 'party_email_mark_sent', 'party', $2, $3)`,
+      [owner.email, id, row.location_id],
+    );
+    return { status: 200, body: { sent: true, retry: false } };
+  }
+  if (action === 'allow-retry') {
+    if (input.body.confirmNotSent !== true) throw new CrmError(400, 'confirm_required', 'Confirm that the host was not emailed.');
+    await input.pool.query(
+      `update crm_party_concierge
+          set email_state = 'failed', status = 'failed', claimed_until = now(), claim_token = null, updated_at = now()
+        where booking_id = $1 and email_state = 'needs_review'`,
+      [id],
+    );
+    await input.pool.query(
+      `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) values ($1, 'party_email_allow_retry', 'party', $2, $3)`,
+      [owner.email, id, row.location_id],
+    );
+    return { status: 200, body: { sent: false, retry: true } };
+  }
   throw new CrmError(404, 'not_found', 'Not found.');
 }

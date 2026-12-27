@@ -41,14 +41,15 @@ async function addParty(id: string, over: Record<string, unknown> = {}) {
   const start = `2027-03-${String(10 + n).padStart(2, '0')}T16:00:00Z`;
   const end = `2027-03-${String(10 + n).padStart(2, '0')}T17:45:00Z`;
   await pool.query(
-    `insert into party_slots (id, location_id, starts_at, ends_at, status) values ($1, 'goninjaW', $2, $3, 'closed')`,
-    [slot, start, end],
+    `insert into party_slots (id, location_id, starts_at, ends_at, status) values ($1, $4, $2, $3, 'closed')`,
+    [slot, start, end, over.location || 'goninjaW'],
   );
   await pool.query(
     `insert into party_bookings (id, slot_id, location_id, host_name, host_email, child_name, child_first, child_last, child_age, guest_count, status, payment_status, charged, access_key_hash, brand, guest_code, host_code, source, created_at)
-     values ($1, $2, 'goninjaW', $3, $4, $5, $6, $7, '8', 12, $8, $9, false, 'hash', 'goninja', $10, $11, $12, $13)`,
+     values ($1, $2, $14, $3, $4, $5, $6, $7, '8', 12, $8, $9, false, 'hash', $15, $10, $11, $12, $13)`,
     [id, slot, over.host || 'Alex Sample', over.email || 'alex.sample@example.test', over.child || 'Riley Sample', over.first || 'Riley', over.last || 'Sample',
-      over.status || 'booked', over.paid || 'paid', over.guest || ('guest' + id.slice(-4)), over.hostCode || ('host' + id.slice(-4)), over.source || null, over.created || new Date().toISOString()],
+      over.status || 'booked', over.paid || 'paid', over.guest || ('guest' + id.slice(-4)), over.hostCode || ('host' + id.slice(-4)), over.source || null, over.created || new Date().toISOString(),
+      over.location || 'goninjaW', over.brand || (over.location === 'waunakee' ? 'lvlup' : 'goninja')],
   );
 }
 
@@ -149,6 +150,46 @@ test('a send that started is held for review instead of being offered again', as
 test('turning the switch on records the start time before Kiki calls', async () => {
   const since = (await pool.query(`select since from crm_party_concierge_settings where id = true`)).rows[0].since;
   assert.ok(since);
+});
+
+test('the owner can resolve an uncertain send, and a bot cannot approve an LVLUP email', async () => {
+  await pool.query(`update crm_feature_flags set enabled = true where key = 'party_concierge'`);
+  const listed = await api('GET', '/v1/owner/party-concierge', undefined, owner());
+  assert.equal(listed.status, 200, JSON.stringify(listed.json));
+  assert.equal(listed.json.parties.some((row: { id: string }) => row.id === uuid(5)), true);
+  const botDenied = await api('POST', '/v1/owner/party-concierge/' + uuid(5) + '/allow-retry', { confirmNotSent: true }, botToken);
+  assert.equal(botDenied.status, 403);
+  const retry = await api('POST', '/v1/owner/party-concierge/' + uuid(5) + '/allow-retry', { confirmNotSent: true }, owner());
+  assert.equal(retry.status, 200, JSON.stringify(retry.json));
+  const claimed = await api('POST', '/v1/bot/parties/' + uuid(5) + '/claim', {}, botToken);
+  assert.equal(claimed.status, 200, JSON.stringify(claimed.json));
+  const audit = (await pool.query(`select action from audit_log where entity_id = $1 and action = 'party_email_allow_retry'`, [uuid(5)])).rows;
+  assert.equal(audit.length, 1);
+
+  await addParty(uuid(6), { location: 'waunakee', guest: 'guest0006', hostCode: 'host0006', email: 'lvlup.host@example.test' });
+  const lvlup = await api('POST', '/v1/bot/parties/' + uuid(6) + '/claim', {}, botToken);
+  assert.equal(lvlup.status, 200, JSON.stringify(lvlup.json));
+  const token = lvlup.json.claimToken;
+  const guest = lvlup.json.party.guestLink;
+  await api('POST', '/v1/bot/parties/' + uuid(6) + '/short-link', {
+    claimToken: token, shortUrl: 'https://tinyurl.com/sample-party', destination: guest,
+  }, botToken);
+  const waiting = await api('POST', '/v1/bot/parties/' + uuid(6) + '/sending', { claimToken: token, reviewedByMike: true }, botToken);
+  assert.equal(waiting.status, 409);
+  assert.equal(waiting.json.error.code, 'awaiting_approval');
+  const state = (await pool.query(`select email_state from crm_party_concierge where booking_id = $1`, [uuid(6)])).rows[0];
+  assert.equal(state.email_state, 'unsent');
+  const review = await api('GET', '/v1/owner/party-concierge', undefined, owner());
+  const row = review.json.parties.find((item: { id: string }) => item.id === uuid(6));
+  assert.equal(row.waitingForApproval, true);
+  const approved = await api('POST', '/v1/owner/party-concierge/' + uuid(6) + '/approve', {
+    to: row.to, shortLink: row.shortLink, content: row.content,
+  }, owner());
+  assert.equal(approved.status, 200, JSON.stringify(approved.json));
+  await api('POST', '/v1/bot/parties/' + uuid(6) + '/rename', { claimToken: token, title: 'Renamed Sample Party' }, botToken);
+  const stale = await api('POST', '/v1/bot/parties/' + uuid(6) + '/sending', { claimToken: token }, botToken);
+  assert.equal(stale.status, 409);
+  assert.equal(stale.json.error.code, 'awaiting_approval');
 });
 
 test('party concierge stays off until its switch is on', async () => {
