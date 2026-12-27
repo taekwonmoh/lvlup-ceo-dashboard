@@ -140,13 +140,3 @@ test('225: off at both locations, what was paid before is never written to, and 
   for (const kind of ['receipt', 'payment_failed', 'waiver_request', 'camp_confirmation']) await pool.query(`insert into transactional_messages (kind, channel, idempotency_key, status) values ($1, 'email', 'one', 'sent')`, [kind]);
   await fails(`insert into transactional_messages (kind, channel, idempotency_key, status) values ('other', 'email', 'one', 'sent')`, 'transactional_messages_kind_check');
 });
-
-test('224 adds the columns the first 212 did not have, and the undo of 224 leaves them', async () => {
-  const columns = async () => (await pool.query(`select column_name from information_schema.columns where table_name = 'party_rsvps' and column_name in ('desk_note', 'desk_note_for', 'listed_as') order by 1`)).rows.map(row => row.column_name);
-  const all = await columns();
-  assert.equal(all.length, 3);
-  await pool.query(`alter table party_rsvps drop column desk_note, drop column desk_note_for, drop column listed_as`);
-  for (const _ of [1, 2]) await pool.query(sql(FILES[3]));
-  assert.deepEqual(await columns(), all);
-  assert.doesNotMatch(sql('undo/' + FILES[3]), /party_rsvps/);
-});

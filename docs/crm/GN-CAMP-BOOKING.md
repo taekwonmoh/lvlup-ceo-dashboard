@@ -355,7 +355,8 @@ Nothing changes for a family in part 1. Do the parts in this order.
    ```
 
    Then the same with `225_gn_book_email.sql`. Look: `select name from schema_migrations where name ~ '^22[0-5]_' order by 1;` shows 220 to 225.
-   224 also adds three columns of `party_rsvps` that 212 got a few hours after it was first written. Where 212 was complete, that part does nothing.
+   This branch once had changes in 212. They are in `main`'s 212 now, and production got that finished file. To be sure, this answers 3:
+   `select count(*) from information_schema.columns where table_name = 'party_rsvps' and column_name in ('desk_note', 'desk_note_for', 'listed_as');` If it does not, run `212_party_bookings.sql` again. It can run twice.
    Both files were tried on Dec 27 on an empty database with the migrations of `main` (208 files): each one twice, 224 again after 225, both undo files, and both files again. Every time the tables were the same as before.
 3. **Worker.** The staff pages of today work with it. No new variable, secret, or timer. Do not put it live between 4:30 and 7:30 in the morning, when the daily jobs run.
 4. **Staff pages.** With the Worker from before they show no new button.

@@ -461,13 +461,6 @@ alter table gn_order_items enable row level security;
 alter table gn_book_stops enable row level security;
 alter table gn_credits enable row level security;
 
--- 212_party_bookings.sql got these three columns a few hours after it was first written. They are
--- there already where the finished file ran, and then nothing happens here. A database that ran the
--- first one is not asked again for 212, so it gets them now. The undo of 212 takes them away, not ours.
-alter table party_rsvps add column if not exists desk_note text not null default '';
-alter table party_rsvps add column if not exists desk_note_for text not null default '';
-alter table party_rsvps add column if not exists listed_as jsonb;
-
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
     execute 'revoke all on gn_prices, gn_price_steps, gn_orders, gn_order_kids, gn_order_items, gn_book_stops, gn_credits from anon, authenticated';
