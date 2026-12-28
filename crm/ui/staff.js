@@ -6300,7 +6300,7 @@
       '<label class="pl-check"><input id="pl-by-text" type="checkbox" data-act="pl-way"' + (form.byText ? ' checked' : '') + '> Text</label></div>' +
       (form.byEmail || form.byText ? '' : '<p class="pl-warn">Not set. Nobody will be told.</p>') +
       '<label>Staff login, for the email<select id="pl-login"><option value="">Choose a login</option>' + options + '</select></label>' +
-      '<label>Mobile number, for the text<input id="pl-mobile" type="tel" inputmode="tel" maxlength="24" autocomplete="off" placeholder="(608) 555-0100" value="' + esc(form.mobile) + '"></label>' +
+      '<label>Mobile number, for the text<input id="pl-mobile" type="tel" inputmode="tel" maxlength="24" autocomplete="off" placeholder="10 digits, with the area code" value="' + esc(form.mobile) + '"></label>' +
       (row.problems || []).map(function (text) { return '<p class="pl-warn">' + esc(text) + '</p>'; }).join('') +
       '<p class="meta">They hear about new, moved, and canceled lessons, and get a reminder the evening before. No texts from 9 PM to 8 AM. Families never see this number or email.' +
       (ui.lessonAlerts.on ? '' : ' These messages are off now.') + (row.last ? '<br>Last message: ' + esc(row.last) + '.' : '') + '</p></fieldset>';
