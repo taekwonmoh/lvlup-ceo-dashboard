@@ -195,7 +195,8 @@ test('no-show day 2 creates a staff task, day 5 sends the approved text, rebook 
   await kit.api('POST', `/v1/first-classes/${id}/absent`, {}, kit.login('front_desk'));
   await runFirstClassFollowups(kit.pool as never, ENV, new Date(Date.now() + 2 * 86_400_000 + 1000), deps());
   assert.equal(await kit.count(`first_class_followup_tasks where kind = 'noshow_day2'`), 1);
-  await runFirstClassFollowups(kit.pool as never, ENV, new Date(Date.now() + 5 * 86_400_000 + 1000), deps());
+  // Noon after day 5 is due: a text is held from 9 PM to 8 AM, whatever time the tests run.
+  await runFirstClassFollowups(kit.pool as never, ENV, await noon(6), deps());
   assert.equal((await kit.one(`select status from first_class_followup_steps where step_key = 'noshow_day5'`)).status, 'done');
   assert.equal(texts.some(row => String(row.text || row.body || '').includes('just checking in')), true);
   assert.equal((await kit.one(`select status from first_class_followup_journeys where booking_id = $1`, [id])).status, 'done');
@@ -552,9 +553,10 @@ test('an owner can release automatic GymDesk suppression without restarting old 
 
 test('a follow-up text held overnight is dropped if the family enrolled', async () => {
   await on();
-  const { id, leadId } = await booked();
+  const { id, leadId, classId } = await booked();
   await kit.pool.query(`update leads set text_consent_at = now() where id = $1`, [leadId]);
   const night = await noon(0, '22:00');
+  await startedBefore(classId, night);
   const staff = { role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['verona'], familyIds: [], memberId: null } as never;
   await markFirstClass(kit.pool as never, staff, id, 'absent', {}, night, ENV, 'staff', deps());
   assert.equal(texts.length, 0);
