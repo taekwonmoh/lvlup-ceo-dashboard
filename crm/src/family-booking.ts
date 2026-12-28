@@ -983,11 +983,14 @@ export async function listFamilyReservations(
   };
   const entries = await familyEntries(pool, eventRows.rows.map(row => String(row.id)), hideMoney);
   const tournamentOf = (row: Record<string, unknown>) => {
-    const entry = entries.get(String(row.id));
-    if (!entry) return {};
-    const pay = desk.get(String(row.id));
-    const other = (row.order_id != null || pay) && !theirs(row, pay ? pay.payerGuardianId : row.payer_id == null ? null : String(row.payer_id));
-    return { tournament: other ? { ...entry, totalCents: null, keepCents: 0 } : entry };
+    const found = entries.get(String(row.id));
+    if (!found) return {};
+    const { paidOn, ...entry } = found;
+    // The second date of a package has no payment of its own. Whose it is stands on the first one.
+    const paid = (paidOn && eventRows.rows.find(one => String(one.id) === paidOn)) || row;
+    const pay = desk.get(String(paid.id));
+    const other = (paid.order_id != null || pay) && !theirs(paid, pay ? pay.payerGuardianId : paid.payer_id == null ? null : String(paid.payer_id));
+    return { tournament: other ? { ...entry, totalCents: null, keepCents: 0, paidWithPackage: false } : entry };
   };
   const bookings = bookingRows.rows.map(row => {
     const startsAt = iso(row.starts_at);

@@ -72,6 +72,7 @@ test('one of two parents who pay separately pays for a package: once, with their
   const [own, other] = [await mine(lee), await mine(parent)];
   assert.deepEqual(own.map((row: any) => [row.paid?.amountCents ?? null, row.tournament.totalCents]), [[12360, 12000], [null, null]]);
   assert.deepEqual(other.map((row: any) => [row.title, row.paid, row.tournament.totalCents, row.tournament.eventNames.length]), [['Fall Invitational', null, null, 1], ['Spring Invitational', null, null, 1]]);
+  assert.deepEqual([own.map((row: any) => row.tournament.paidWithPackage), other.map((row: any) => row.tournament.paidWithPackage)], [[false, true], [false, false]]);
   assert.doesNotMatch(JSON.stringify(other), /12360|12000|4422|lee@/);
 
   const off = await ask(parent, 'POST', `/v1/family/event-registrations/${other[0].id}/cancel`);

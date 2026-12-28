@@ -148,6 +148,8 @@ export type FamilyEntry = {
   totalCents: number | null; keepCents: number;
   /** Paid with a package before the CRM. */
   alreadyPaid?: true;
+  /** The sign-up of the date this one was paid with. */
+  paidOn: string | null;
 };
 
 /** For a family's own list: which events each sign-up is for, and the other date of a package. */
@@ -165,6 +167,7 @@ export async function familyEntries(db: Sql, registrationIds: string[], hideMone
       groupName: entry.groupName, eventNames: entry.eventNames, jerseySize: entry.jerseySize, payHost: entry.paidTo === 'host', package: entry.package,
       paidWithPackage: row.pays !== true && (firsts.get(String(row.other_date))?.leftCents ?? 0) > 0,
       otherDate: row.other_name == null ? null : { name: String(row.other_name), startsOn: row.other_on ?? null, canceled: row.other_status === 'cancelled' },
+      paidOn: row.pays === true || !row.other_date ? null : String(row.other_date),
       totalCents: hideMoney || row.pays !== true ? null : entry.totalCents, keepCents: hideMoney ? 0 : Number(row.first_keep ?? entry.keepCents), ...(row.prepaid ? { alreadyPaid: true as const } : {}),
     }];
   }));
