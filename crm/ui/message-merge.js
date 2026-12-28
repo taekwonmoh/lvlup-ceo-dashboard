@@ -5,6 +5,7 @@
     { token: '{last}', key: 'last', label: 'Member last name' },
     { token: '{family_last}', key: 'familyLast', label: 'Family last name' },
   ];
+  var PICTURE_RE = /(\[picture:[0-9a-f-]{36}:\d{2,3}:)([^[\]\n]{0,120})\]/gi;
   var TAG_RE = /\{\{?\s*(first_name|family_last_name|family_last|member_last|last_name|first|last)\s*\}?\}/gi;
   var ALIAS = {
     first: 'first', first_name: 'first',
@@ -49,11 +50,16 @@
   function renderStaffMessage(template, person) {
     var values = mergeValues(person);
     var missing = missingMergeFields(template, person);
-    var text = String(template || '').replace(TAG_RE, function (_all, raw) {
-      var key = ALIAS[String(raw || '').toLowerCase()];
-      if (!key) return '';
-      return values[key] || '';
-    });
+    function fill(words) {
+      return words.replace(TAG_RE, function (_all, raw) {
+        var key = ALIAS[String(raw || '').toLowerCase()];
+        if (!key) return '';
+        return values[key] || '';
+      });
+    }
+    var text = fill(String(template || '').replace(PICTURE_RE, function (_all, start, about) {
+      return start + fill(about).replace(/\[/g, '(').replace(/\]/g, ')').replace(/\s+/g, ' ').slice(0, 120).replace(/[\uD800-\uDBFF]$/, '') + ']';
+    }));
     return { ok: missing.length === 0, text: text, missing: missing };
   }
   function insertAtCursor(value, start, end, token) {

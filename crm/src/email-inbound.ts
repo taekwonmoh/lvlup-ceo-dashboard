@@ -16,10 +16,19 @@
  * The same address also hears from Resend when an email we sent came back because the mailbox
  * does not exist (event `email.bounced`). Nothing is sent to that address again, and if it was
  * a declined payment notice or a receipt the desk is told. This part needs only the secret.
+ *
+ * "Spam" pressed on one of our emails (`email.complained`) stops newsletters to that address and
+ * nothing else on our side. Resend itself then holds back everything to it, tuition notices too,
+ * until the address is taken off its list. The CRM does not do that by itself. So the desk gets a task that says so, and another
+ * when a payment notice or a receipt was held that way (`email.suppressed`).
+ *
+ * An emailed "stop" or "unsubscribe" stops newsletters too. Staff still see the message.
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { recordInbound } from './inbound-match.ts';
 import { suppress, type Queryable } from './message-suppressions.ts';
+import { asksToStop, stopNewsletters } from './newsletter-optouts.ts';
+import { HELD_BY_MAIL_SERVICE } from './outbound-log.ts';
 import { signupInWords } from './event-signup-email.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { recordNewsletterProviderEvent } from './newsletter-studio.ts';
@@ -82,13 +91,53 @@ const bareAddress = (value: unknown) => {
 };
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 
-/** Only a permanent bounce. A full mailbox or a slow server can work again tomorrow. */
+// Resend also has a way to do this from here (DELETE https://api.resend.com/suppressions/{email}). It is not used:
+// taking off an address after a "spam" press is the owner's choice. See docs/crm/NEWSLETTER-STUDIO.md.
+const TAKE_OFF = 'To turn it back on, an owner signs in to Resend, opens Suppressions, finds the address, and removes it.';
+
+/** Resend held the email itself, because the address is on its own list. */
+const ON_THEIR_LIST = new Set(['suppressed', 'onaccountsuppressionlist']);
+
+/**
+ * Only a permanent bounce. A full mailbox or a slow server can work again tomorrow.
+ *
+ * An address on Resend's own list is never marked dead here. A "spam" press puts a working address there too, and the
+ * CRM cannot tell which it was. The desk is told. When the mailbox really is gone, the first email after somebody takes
+ * the address off that list comes back as a real bounce, and then it is marked.
+ */
 async function recordBounce(db: Queryable, data: Record<string, unknown>): Promise<void> {
   const bounce = (data.bounce || {}) as Record<string, unknown>;
   if (String(bounce.type || '').toLowerCase() !== 'permanent') return;
-  for (const address of list(data.to)) await suppress(db, 'email', bareAddress(address), 'bounced');
+  const held = ON_THEIR_LIST.has(String(bounce.subType || '').toLowerCase());
+  if (!held) for (const address of list(data.to)) await suppress(db, 'email', bareAddress(address), 'bounced');
+  await tellDesk(db, data, held);
+}
+
+/** "Spam" pressed. Newsletters stop. The rest is Resend's own list, which the CRM leaves alone. */
+async function recordComplaint(db: Queryable, data: Record<string, unknown>): Promise<void> {
+  const id = String(data.email_id || '');
+  for (const address of list(data.to)) await stopNewsletters(db, bareAddress(address), 'spam');
+  const sent = id ? (await db.query(
+    `select location_id, member_id::text as member_id from outbound_message_log where provider_message_id = $1 and location_id is not null
+     union all select location_id, null from transactional_messages where provider_message_id = $1 and location_id is not null limit 1`,
+    [id],
+  )).rows[0] : null;
+  if (!sent) return;
+  await addPaymentTask(db, {
+    key: `mail-blocked:${id}`,
+    locationId: String(sent.location_id),
+    memberId: sent.member_id == null ? null : String(sent.member_id),
+    title: 'A family pressed Spam on one of our emails',
+    body: `${list(data.to).map(bareAddress).join(', ')} gets no more newsletters. Our mail service, Resend, now holds back every email to this address, also tuition notices. ${TAKE_OFF}`,
+  });
+}
+
+/** An email did not arrive. The desk hears of a payment notice or a receipt. `held` means Resend kept it, and the address itself is fine. */
+async function tellDesk(db: Queryable, data: Record<string, unknown>, held: boolean): Promise<void> {
   const id = String(data.email_id || '');
   if (!id) return;
+  // The conversation and the history then say "Not delivered" in place of "Sent".
+  if (held) await db.query(`update outbound_message_log set reason = $2 where provider_message_id = $1 and channel = 'email' and status = 'sent' and reason is null`, [id, HELD_BY_MAIL_SERVICE]);
   const notice = (await db.query(
     `select t.kind, t.invoice_number, t.location_id, t.idempotency_key, a.member_id::text as member_id
        from transactional_messages t left join member_activity a on a.idempotency_key = t.idempotency_key
@@ -100,7 +149,7 @@ async function recordBounce(db: Queryable, data: Record<string, unknown>): Promi
   if (String(notice.idempotency_key).startsWith('event-signup:')) {
     await addPaymentTask(db, {
       key: `signup-email:${String(notice.idempotency_key).split(':')[1]}`, locationId: String(notice.location_id), memberId, title: 'A sign-up email came back',
-      body: `${await signupInWords(db, String(notice.idempotency_key))}The address it went to does not work. Please tell the family the day, the time, and the place, and save an email that works.`,
+      body: `${await signupInWords(db, String(notice.idempotency_key))}${held ? `Our mail service held it back. Please tell the family the day, the time, and the place. ${TAKE_OFF}` : 'The address it went to does not work. Please tell the family the day, the time, and the place, and save an email that works.'}`,
     });
     return;
   }
@@ -111,10 +160,12 @@ async function recordBounce(db: Queryable, data: Record<string, unknown>): Promi
     invoiceNumber: String(notice.invoice_number || ''),
     ...(notice.kind === 'receipt' ? {
       title: 'A receipt came back',
-      body: 'The address it went to does not work. Save an email that works, then find the payment in Billing, Transactions and press Email receipt.',
+      body: held ? `Our mail service held it back. ${TAKE_OFF} Then find the payment in Billing, Transactions and press Email receipt.`
+        : 'The address it went to does not work. Save an email that works, then find the payment in Billing, Transactions and press Email receipt.',
     } : {
       title: 'A family was not told their tuition payment failed',
-      body: 'The email about it came back, because the address does not work. Please call them, and save an email that works.',
+      body: held ? `Our mail service held back the email about it. Please call them. ${TAKE_OFF}`
+        : 'The email about it came back, because the address does not work. Please call them, and save an email that works.',
     }),
   });
 }
@@ -141,14 +192,16 @@ export async function handleEmailInbound(input: {
     await noteNewsletterEvent(input.pool, 'email.bounced', data);
     return { status: 200, body: { received: true } };
   }
-  // Complaints, opens and clicks belong to the newsletter studio. While its switch is off they
-  // are handled as they were before the studio existed: not at all. A "spam" press must not
-  // start holding back a family's receipts because of a feature that is not on.
-  const studioEvent = event?.type === 'email.complained' || event?.type === 'email.opened' || event?.type === 'email.clicked';
+  // These two count whatever the newsletter switch says: the "no" has to be known on the day it goes on.
+  if (event?.type === 'email.complained' || event?.type === 'email.suppressed') {
+    if (event.type === 'email.complained') await recordComplaint(input.pool, data);
+    else await tellDesk(input.pool, data, true);
+    await noteNewsletterEvent(input.pool, event.type, data);
+    return { status: 200, body: { received: true } };
+  }
+  // Opens and clicks belong to the newsletter studio. While its switch is off they do nothing.
+  const studioEvent = event?.type === 'email.opened' || event?.type === 'email.clicked';
   if (studioEvent && await newsletterStudioOn(input.pool as Parameters<typeof newsletterStudioOn>[0])) {
-    if (event?.type === 'email.complained') {
-      for (const address of list(data.to)) await suppress(input.pool, 'email', bareAddress(address), 'email_unsubscribe');
-    }
     await noteNewsletterEvent(input.pool, String(event?.type), data);
     return { status: 200, body: { received: true } };
   }
@@ -175,15 +228,18 @@ export async function handleEmailInbound(input: {
   const text = newText(String(email.text || '').trim() || htmlToText(String(email.html || '')));
   const files = list(email.attachments).length;
   const note = files ? `[${files} attachment${files === 1 ? '' : 's'}. Open the email in the school inbox to see ${files === 1 ? 'it' : 'them'}.]` : '';
+  const subject = String(email.subject || data.subject || '').trim();
   await recordInbound(input.pool, {
     channel: 'email',
     from,
-    subject: String(email.subject || data.subject || '').trim() || null,
+    subject: subject || null,
     // Room for the note, so a long email does not push it out.
     body: [text.slice(0, 3900), note].filter(Boolean).join('\n\n'),
     // The Message-ID stays the same when one email arrives twice, by reply and by forward.
     providerMessageId: String(email.message_id || data.message_id || id).slice(0, 400),
     schools: [school],
   });
+  // Filed first, so a problem here loses nothing: Resend asks again, and the message is not stored twice.
+  if (asksToStop(subject, text)) await stopNewsletters(input.pool, from, 'reply');
   return { status: 200, body: { received: true } };
 }

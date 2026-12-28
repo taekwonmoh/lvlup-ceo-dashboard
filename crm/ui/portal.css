@@ -4553,6 +4553,10 @@ button.mc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .mc-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 4px 0 12px; }
 .mc-head h2, .mc-head p { margin: 0; overflow-wrap: anywhere; }
 .mc-head .big { width: auto; }
+.mc-news { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 16px; margin: 0 0 12px; padding: 4px 0 4px 16px; border: 1px solid var(--line); border-radius: 12px; min-height: 44px; }
+.mc-news p { margin: 8px 0; flex: 1 1 200px; }
+.mc-news .textbtn { min-height: 44px; padding: 0 16px; color: var(--accent); font-weight: 600; }
+.mc-news-acts { display: flex; margin-left: -16px; }
 /* column-reverse opens the thread at the newest message */
 .mc-thread { display: flex; flex-direction: column-reverse; max-height: 52vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 0 0 16px; }
 .mc-thread > div { display: flex; flex-direction: column; gap: 12px; }
@@ -4597,6 +4601,71 @@ button.mc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .fam-hold-email { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .fam-hold-address { user-select: all; -webkit-user-select: all; overflow-wrap: anywhere; }
 .fam-hold-email .textbtn { min-height: 44px; }
+
+/* Email and Text on an event's roster (event-messages.js). Who on the left, the words on the right. */
+.em-bar { margin: 10px 0 14px; }
+.em-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+body[data-app="staff"] .em-btns .big { margin: 0; color: var(--accent); }
+.em-sent { margin-top: 8px; }
+.em-sent > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--accent); font-weight: 600; list-style: none; }
+.em-sent > summary::-webkit-details-marker { display: none; }
+.em-one { padding: 10px 0 12px; border-top: 1px solid var(--line); }
+.em-one p { margin: 0 0 6px; }
+.em-one-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+.em-one-subject { font-weight: 600; }
+.em-words { white-space: pre-wrap; overflow-wrap: anywhere; }
+.em-who { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0 24px; }
+.em-who li { min-height: 52px; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); }
+.em-who .meta { display: block; }
+.em-who .textbtn { min-width: 44px; min-height: 44px; color: var(--accent); }
+.em-flag { color: #b42318; font-weight: 600; }
+.em-sheet { z-index: 42; }
+.em-sheet .sheet-back { position: absolute; inset: 0; border: 0; background: transparent; min-height: 0; }
+.em-sheet .panel { position: relative; z-index: 1; background: #fff; }
+body[data-app="staff"] .split.em-head { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+body[data-app="staff"] .em-head .sheet-close { width: auto; min-width: 72px; min-height: 44px; flex: none; margin: 0; padding: 0 14px; background: #fff; color: var(--accent); border: 1px solid var(--line); border-radius: 12px; font-weight: 600; }
+.em-head h2, .em-head .meta { margin: 0; }
+body[data-app="staff"] .em-head h2 { margin: 0; font-size: 20px; line-height: 1.2; }
+.em-channel { margin: 12px 0 4px; }
+.em-sheet .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.em-groups { flex-wrap: wrap; overflow: visible; }
+.em-n { opacity: .72; font-variant-numeric: tabular-nums; }
+body[data-app="staff"] .em-fold { min-height: 44px; color: var(--accent); }
+.em-picked { margin: 8px 0 0; align-items: center; min-height: 44px; }
+.em-list { border-top: 1px solid var(--line); }
+.em-list .msg-to { border-bottom: 1px solid var(--line); padding: 8px 0; }
+.em-list .msg-to .meta, .em-going .msg-to .meta { display: block; }
+.em-name { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.em-sheet h3 { margin: 16px 0 8px; font-size: 16px; }
+.em-write textarea { width: 100%; box-sizing: border-box; }
+.em-write .msg-field { display: block; margin-bottom: 8px; }
+.em-write .msg-field input { width: 100%; box-sizing: border-box; margin-top: 4px; }
+.em-tools .compose-tags { flex-wrap: wrap; overflow: visible; }
+.em-check .compose-preview { margin: 0 0 10px; }
+.em-check .compose-preview p { margin: 4px 0 0; }
+.em-held { list-style: none; margin: 0; padding: 0; }
+.em-held li { padding: 8px 0; border-top: 1px solid var(--line); }
+.em-held .meta { display: block; }
+.em-inline { display: inline; margin-left: 6px; }
+.em-going .msg-recipients { margin: 0; }
+.em-going .msg-recipients ul { max-height: none; }
+.em-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; position: sticky; bottom: 0; background: #fff; padding: 12px 0; }
+body[data-app="staff"] .em-acts .big { margin: 0; }
+.em-acts .big:only-child { grid-column: 1 / -1; }
+@media (max-width: 767px) {
+  body[data-app="staff"] .sheet.em-sheet .panel { height: calc(100% - 24px - env(safe-area-inset-top)); max-height: none; padding-bottom: 0; }
+  .em-cols { padding-bottom: 20px; }
+  .em-acts { margin-bottom: -20px; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+  .em-list { display: none; }
+  .em-list.open { display: block; }
+}
+@media (min-width: 768px) {
+  .em-fold { display: none; }
+  body[data-app="staff"] .sheet.em-sheet { align-items: center; justify-content: center; padding: 24px; }
+  body[data-app="staff"] .sheet.em-sheet .panel { width: min(960px, 100%); max-width: none; height: auto; max-height: 100%; margin: 0; padding: 22px 24px 24px; border-radius: 20px; }
+  .em-cols { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 0 28px; align-items: start; }
+  .em-list { max-height: min(52vh, 560px); overflow: auto; }
+}
 
 /* The live desk's top. The school row sticks right under the title, with no gap. A phone has no title row. The bottom bar covers less without a floating button, so the page ends sooner. */
 .find-ico, .find-short, .bar-menu { display: none; }

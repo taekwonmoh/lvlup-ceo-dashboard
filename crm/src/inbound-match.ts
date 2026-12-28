@@ -13,8 +13,10 @@
  *
  * All schools of a brand share one text number. A text goes to a school of the brand
  * it was sent to, the first of these that fits: the family's school, the school the
- * website's own sentence asks about, the school that already has the conversation, the
- * newest lead with that phone, or the one school the text names. If none fits it has no
+ * website's own sentence asks about, the school that already has the conversation or that
+ * texted this phone last, the newest lead with that phone, or the one school the text
+ * names. A LVLUP family on a Go Ninja event is texted from the Go Ninja number, so their
+ * answer goes to the school of that event, and the other way around. If none fits it has no
  * school yet. It says which number it was sent to and waits for a person to pick one, or
  * for the sender's next text to tell us.
  */
@@ -32,6 +34,8 @@ export type InboundMessage = {
   /** Schools this could be for: one school, or every school of a brand. Empty means unknown. */
   schools?: string[];
 };
+/** How long two texts belong to the same talk: a question with no school waits this long for the next one to name it. */
+const SAME_TALK = '2 days';
 type Match = { memberId: string | null; name: string | null; relation: string | null; locationId: string | null };
 
 export function schoolsOfBrand(brand: 'lvlup' | 'goninja'): string[] {
@@ -88,6 +92,19 @@ async function leadFor(pool: Queryable, key: string, schools: string[]): Promise
   return row ? { name: String(row.name || '') || null, relation: row.joined ? null : 'Lead', locationId: String(row.location_id) } : null;
 }
 
+/** The newest text we sent this phone from the number it wrote to. `crossed` when it was about a student of the other brand, not long ago. */
+async function lastTextTo(pool: Queryable, from: string, schools: string[]): Promise<{ locationId: string; at: Date; memberId: string | null; crossed: boolean } | null> {
+  const row = (await pool.query(
+    `select o.location_id, o.created_at as at, o.member_id,
+            coalesce(m.location_id <> all($2::text[]), false) and o.created_at > now() - interval '${SAME_TALK}' as crossed
+       from outbound_message_log o left join members m on m.id = o.member_id
+      where o.channel = 'sms' and o.payload ? 'to' and lower(o.payload->>'to') = $1 and o.status = 'sent' and o.location_id = any($2::text[])
+      order by o.created_at desc limit 1`,
+    [from.trim().toLowerCase(), schools],
+  )).rows[0];
+  return row ? { locationId: String(row.location_id), at: new Date(row.at as string), memberId: row.member_id == null ? null : String(row.member_id), crossed: row.crossed === true } : null;
+}
+
 export async function matchSender(pool: Queryable, channel: InboundChannel, from: string, schools: string[] = [], body = ''): Promise<Match> {
   const sms = channel === 'sms';
   const key = sms ? from.replace(/\D/g, '').slice(-10) : from.trim().toLowerCase();
@@ -96,6 +113,7 @@ export async function matchSender(pool: Queryable, channel: InboundChannel, from
   // Without a brand, a town's name could mean either one.
   const brandText = sms && schools.length > 0;
   const named = brandText ? schoolInText(body, schools) : null;
+  const last = brandText && usable ? await lastTextTo(pool, from, schools) : null;
   let who: Omit<Match, 'locationId'> = { memberId: null, name: null, relation: null };
   if (usable) {
     const row = (await pool.query(
@@ -136,21 +154,25 @@ export async function matchSender(pool: Queryable, channel: InboundChannel, from
       const only = schools.length === 1 ? schools[0] : String(row.location_id);
       who = { memberId: String(row.id), name: String(row.name || '') || null, relation: String(row.relation) };
       // A family of one brand can text the other brand's number. Say who it is, but find the school below.
-      if (!schools.length || schools.includes(only)) return { ...who, locationId: only };
+      if (!schools.length || schools.includes(only)) {
+        // They have a child here too, but what we just wrote was about the one at the other brand.
+        return last?.crossed && !named?.sure ? { ...who, memberId: last.memberId, locationId: last.locationId } : { ...who, locationId: only };
+      }
     }
   }
   if (schools.length === 1) return { ...who, locationId: schools[0] };
   const lead = brandText && usable ? await leadFor(pool, key, schools) : null;
   if (lead && !who.memberId) who = { memberId: null, name: lead.name, relation: lead.relation };
   if (named?.sure) return { ...who, locationId: named.locationId };
-  // Keep a stranger with the school that already has the conversation.
+  // Keep a stranger with the school that already has the conversation: the one that heard from them or wrote to them last.
   const before = (await pool.query(
-    `select location_id from inbound_messages
+    `select location_id, received_at as at from inbound_messages
       where channel = $1 and lower(from_address) = $2 and location_id is not null
         and (cardinality($3::text[]) = 0 or location_id = any($3::text[]))
       order by received_at desc limit 1`,
     [channel, from.trim().toLowerCase(), schools],
   )).rows[0];
+  if (last && !(before && new Date(before.at as string) > last.at)) return { ...who, locationId: last.locationId };
   return { ...who, locationId: before ? String(before.location_id) : lead?.locationId ?? named?.locationId ?? null };
 }
 
@@ -169,9 +191,6 @@ async function instructorFor(pool: Queryable, channel: InboundChannel, from: str
       order by i.active desc, i.sort_order limit 1`, [channel, from, schools])).rows[0];
   return row ? { memberId: null, name: String(row.display_name), relation: 'Instructor', locationId: row.about ? String(row.about) : row.covers ? String(row.covers) : null } : null;
 }
-
-/** How long a question with no school waits for the sender's next text to say which one. */
-const SAME_TALK = '2 days';
 
 /** Store one incoming message. A repeat of the same provider id is ignored. */
 export async function recordInbound(pool: Queryable, message: InboundMessage): Promise<void> {

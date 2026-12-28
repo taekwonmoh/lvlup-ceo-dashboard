@@ -28,6 +28,7 @@
 import { SCHOOL_LIST } from './school-scope.ts';
 import { resendSender } from './email-resend.ts';
 import { twilioSender } from './sms-twilio.ts';
+import { stopsOwnMessage } from './message-suppressions.ts';
 import type { Queryable } from './payment-link.ts';
 import {
   dbTransactionalStore,
@@ -201,11 +202,7 @@ export function accountEmailDeps(deps: FollowUpDeps, db: Queryable): FollowUpDep
   return {
     ...deps,
     store: deps.store || dbTransactionalStore(db),
-    checkSuppressed: async (channel, address) => {
-      const row = (await db.query(`select reason from message_suppressions where channel = $1 and address = $2`,
-        [channel, channel === 'email' ? address.trim().toLowerCase() : address])).rows[0];
-      return !!row && (channel === 'sms' || row.reason === 'bounced');
-    },
+    checkSuppressed: (channel, address) => stopsOwnMessage(db, channel, address),
   };
 }
 

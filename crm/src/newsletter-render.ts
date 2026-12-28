@@ -16,7 +16,8 @@ export type InlineImage = {
   contentBase64: string;
 };
 
-const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif';
+/** Single quotes inside: it goes into a style="" attribute, and a double quote would end that early. */
+export const FONT = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', system-ui, sans-serif";
 
 export function starterTemplate(brand: NewsletterBrand): { name: string; subject: string; html: string } {
   if (brand === 'goninja') {
@@ -77,7 +78,7 @@ export function wrapNewsletter(input: {
     : `cid:${logoCid}`;
   const address = schoolAddress(input.locationId || (input.brand === 'goninja' ? 'goninjaW' : 'waunakee'));
   const unsub = input.unsubscribeUrl
-    ? `<p style="margin:16px 0 0;font-size:13px;color:#6b7280"><a href="${input.unsubscribeUrl}" style="color:#6b7280">Unsubscribe</a></p>`
+    ? `<p style="margin:16px 0 0;font-size:13px;color:#6b7280"><a href="${input.unsubscribeUrl}" style="color:#6b7280">Unsubscribe from newsletters</a></p>`
     : `<p style="margin:16px 0 0;font-size:13px;color:#6b7280">You can unsubscribe from school newsletters at any time.</p>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${brandName}</title></head>
 <body style="margin:0;background:#ffffff;color:#111827;font-family:${FONT}">
@@ -148,6 +149,6 @@ export function deliveredParts(input: {
     locationId: input.locationId,
     unsubscribeUrl: input.unsubscribeUrl,
   });
-  const text = newsletterPlainText(merged.html);
-  return { html, text: text || 'School newsletter', imageIds };
+  const text = newsletterPlainText(merged.html) || 'School newsletter';
+  return { html, text: input.unsubscribeUrl ? `${text}\n\nUnsubscribe from newsletters: ${input.unsubscribeUrl}` : text, imageIds };
 }

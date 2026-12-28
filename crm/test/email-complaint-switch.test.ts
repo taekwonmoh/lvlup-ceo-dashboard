@@ -1,6 +1,6 @@
 /**
- * The mail service's "spam", "opened" and "clicked" events belong to the newsletter studio.
- * While the studio switch is off they change nothing, as before the studio existed.
+ * The mail service's "opened" and "clicked" events belong to the newsletter studio. While its switch
+ * is off they change nothing. "Spam" stops newsletters whatever the switch says, and never anything else.
  * No database and no network: the queries are recorded by a stand-in.
  */
 import { test } from 'node:test';
@@ -38,8 +38,8 @@ async function event(type: string, studioOn: boolean, env: Record<string, string
 
 const writes = (asked: string[]) => asked.filter(sql => /^(insert|update|delete)/i.test(sql));
 
-test('with the newsletter studio off, a spam press, an open and a click change nothing, as before', async () => {
-  for (const type of ['email.complained', 'email.opened', 'email.clicked']) {
+test('with the newsletter studio off, an open and a click change nothing, as before', async () => {
+  for (const type of ['email.opened', 'email.clicked']) {
     const { res, asked } = await event(type, false);
     assert.deepEqual([res.status, res.body], [200, { received: false }], type + ' is an ignored event, as on the Worker before this release');
     assert.deepEqual(writes(asked), [], type + ' writes nothing: no address is held back');
@@ -49,13 +49,13 @@ test('with the newsletter studio off, a spam press, an open and a click change n
   }
 });
 
-test('with the newsletter studio on, a spam press holds the address back and the studio notes it', async () => {
-  const { res, asked } = await event('email.complained', true);
-  assert.deepEqual([res.status, res.body], [200, { received: true }]);
-  assert.equal(writes(asked).some(sql => /message_suppressions/.test(sql)), true);
-  assert.equal(writes(asked).some(sql => /newsletter_studio_recipients/.test(sql)), true);
-  const opened = await event('email.opened', true);
-  assert.deepEqual([opened.res.status, writes(opened.asked).some(sql => /message_suppressions/.test(sql))], [200, false]);
+test('a spam press stops newsletters, and never the emails about a family\'s own account', async () => {
+  for (const on of [false, true]) {
+    const { res, asked } = await event('email.complained', on, { INBOUND_EMAIL_DOMAIN: '' });
+    assert.deepEqual([res.status, res.body], [200, { received: true }]);
+    assert.equal(writes(asked).some(sql => /newsletter_optouts/.test(sql)), true);
+    assert.equal(writes(asked).some(sql => /message_suppressions/.test(sql)), false);
+  }
 });
 
 test('a bounce is recorded whatever the studio switch says', async () => {

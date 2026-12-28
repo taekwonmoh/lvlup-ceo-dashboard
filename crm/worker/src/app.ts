@@ -271,6 +271,7 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
     const photoUpload = request.method === 'PUT' && (
       /^\/v1\/me\/photos\/uploads\/[0-9a-f-]{36}$/i.test(url.pathname)
       || url.pathname === '/v1/newsletters/images'
+      || url.pathname === '/v1/messages/pictures'
     );
     let rawBytes: Uint8Array | null = null;
     let cached: string | null = null;

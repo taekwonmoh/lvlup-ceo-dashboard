@@ -8,6 +8,12 @@ import type { OutboundKind } from './outbound-templates.ts';
 export const LOG_STATUSES = ['sent', 'dropped', 'deferred', 'suppressed', 'disabled', 'failed'] as const;
 export type LogStatus = (typeof LOG_STATUSES)[number];
 
+/**
+ * `reason` on a row that is `sent`: we handed it over, and the mail service then kept it. The row stays
+ * `sent`, so the same message is not sent twice. Staff see "Not delivered".
+ */
+export const HELD_BY_MAIL_SERVICE = 'held_by_mail_service';
+
 export type LogEntry = {
   id?: string;
   kind: OutboundKind;

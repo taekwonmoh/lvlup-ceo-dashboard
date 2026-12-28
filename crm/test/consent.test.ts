@@ -54,6 +54,7 @@ import { CrmError } from '../src/errors.ts';
 /** A tiny query mock backing message_suppressions + notification_preferences. */
 class MockDb implements Queryable {
   suppressions = new Map<string, { reason: string }>(); // key: channel\0address
+  newsletters = new Set<string>(); // who said no to newsletters
   marketing = new Map<string, boolean>(); // key: lower(email) -> marketing flag
   guardians = new Map<string, string>(); // lower(email) -> guardian_id
   constructor(guardianEmails: string[] = []) {
@@ -75,6 +76,10 @@ class MockDb implements Queryable {
       const [channel, address] = params as [string, string];
       const existed = this.suppressions.delete(channel + '\0' + address);
       return { rows: [], rowCount: existed ? 1 : 0 };
+    }
+    if (/^insert into newsletter_optouts/i.test(s)) {
+      this.newsletters.add(String(params[0]));
+      return { rows: [], rowCount: 1 };
     }
     if (/insert into notification_preferences/i.test(s)) {
       const [email] = params as [string];
@@ -280,6 +285,9 @@ test('unsubscribeHeaders emits List-Unsubscribe + One-Click when configured', ()
   assert.match(headers['List-Unsubscribe'], /<mailto:unsub@example\.com\?subject=unsubscribe>/);
   assert.match(headers['List-Unsubscribe'], /<https:\/\/api\.example\.com\/v1\/unsubscribe\?t=/);
   assert.equal(headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
+  // It stops marketing. A class, an event, or a payment of their own is still told.
+  const token = new URL(/<(https:[^>]+)>/.exec(headers['List-Unsubscribe'])![1]).searchParams.get('t');
+  assert.equal(verifyUnsubscribeToken(SECRET, token)?.scope, 'marketing');
 });
 
 test('unsubscribeHeaders returns nothing without a configured base/mailto', () => {
@@ -287,12 +295,16 @@ test('unsubscribeHeaders returns nothing without a configured base/mailto', () =
   assert.deepEqual(unsubscribeHeaders(undefined, 'parent@example.com'), {});
 });
 
-test('handleUnsubscribe suppresses the email on a valid token, 400 on a bad one', async () => {
+test('opening the link changes nothing; its button suppresses the email; a bad token is 400', async () => {
   const db = new MockDb();
   const token = unsubscribeToken(SECRET, 'parent@example.com', 'all')!;
-  // GET renders an HTML confirmation and suppresses.
-  const ok = await handleUnsubscribe({
+  const page = await handleUnsubscribe({
     method: 'GET', parts: ['v1', 'unsubscribe'], token, env: { CRM_TOKEN_SECRET: SECRET }, pool: db,
+  });
+  assert.match(String(page?.text), /<form method="post"/);
+  assert.equal(await isSuppressed(db, 'email', 'parent@example.com'), false);
+  const ok = await handleUnsubscribe({
+    method: 'POST', parts: ['v1', 'unsubscribe'], token, page: true, env: { CRM_TOKEN_SECRET: SECRET }, pool: db,
   });
   assert.equal(ok?.status, 200);
   assert.match(String(ok?.text), /unsubscribed/i);
@@ -304,15 +316,16 @@ test('handleUnsubscribe suppresses the email on a valid token, 400 on a bad one'
   assert.equal(bad?.status, 400);
 });
 
-test('unsubscribe scope `marketing` revokes marketing only, not a hard suppression', async () => {
+test('unsubscribe scope `marketing` stops newsletters to that address only, not a hard suppression', async () => {
   const db = new MockDb(['parent@example.com']);
   const token = unsubscribeToken(SECRET, 'parent@example.com', 'marketing')!;
   const res = await handleUnsubscribe({
     method: 'POST', parts: ['v1', 'unsubscribe'], token, env: { CRM_TOKEN_SECRET: SECRET }, pool: db,
   });
   assert.equal(res?.status, 200);
-  // Marketing revoked, but NOT hard-suppressed (receipts still flow).
-  assert.equal(db.marketing.get('parent@example.com'), false);
+  // Not a "no" for the whole record: the other parent on it keeps theirs. Receipts still flow.
+  assert.equal(db.marketing.has('parent@example.com'), false);
+  assert.equal(db.newsletters.has('parent@example.com'), true);
   assert.equal(await isSuppressed(db, 'email', 'parent@example.com'), false);
 });
 

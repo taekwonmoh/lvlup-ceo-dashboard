@@ -12,7 +12,8 @@ import { emailChannelEnabled, outboundIdempotencyKey, smsChannelEnabled, deliver
 import type { OutboundKind, TemplateFields } from './outbound-templates.ts';
 import { deliveryDepsFromEnv } from './automation-delivery.ts';
 import { dbOutboundLog } from './outbound-log.ts';
-import { isSuppressed } from './message-suppressions.ts';
+import { isSuppressed, stopsOwnMessage } from './message-suppressions.ts';
+import { newslettersStopped } from './newsletter-optouts.ts';
 import type { Sql } from './query.ts';
 
 export type NoticeEnv = OutboundEnv;
@@ -61,12 +62,18 @@ export function noticeDeps(env: NoticeEnv | undefined): OutboundDeps {
   };
 }
 
-/** Provider adapters plus the send log (no duplicates) and the opt-out list. */
+/**
+ * Provider adapters plus the send log (no duplicates) and who said no. A follow-up or a newsletter goes to nobody who
+ * said no in any way. A confirmation, a reminder, or a class change is the family's own, so only a mailbox that
+ * bounced or a texted STOP holds it back.
+ */
 export function noticeDepsFor(pool: Sql, env: NoticeEnv | undefined): OutboundDeps {
   return {
     ...noticeDeps(env),
     log: dbOutboundLog(pool),
-    checkSuppressed: (channel, address) => isSuppressed(pool, channel, address),
+    checkSuppressed: async (channel, address, marketing) => marketing
+      ? await isSuppressed(pool, channel, address) || (channel === 'email' && await newslettersStopped(pool, address) !== null)
+      : stopsOwnMessage(pool, channel, address),
   };
 }
 

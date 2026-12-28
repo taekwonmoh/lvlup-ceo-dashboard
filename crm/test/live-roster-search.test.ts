@@ -43,7 +43,7 @@ test('live desk index cache-busts every script and stylesheet', () => {
   // The files of the two sides are in the same list, with the same tag.
   for (const file of ['side.js', 'side.css', 'goninja-pages.css', 'gn-kid.js', 'goninja-home.js', 'after-school.js', 'camps-desk.js', 'gn-booking.js', 'gn-caller.js', 'growth-desk.js', 'retention-radar.js', 'live-pages.js', 'portal.js', 'message-center.js', 'party-desk.css', 'transactions-desk.js', 'settings-desk.js', 'pos-desk.js', 'upcoming-payment.js', 'live-desk-data.js', 'studio-ops.js']) assert.ok(assets.includes(`./ui/${file}?v=20270118-release6`), file);
   // So are the files that release 4 joined: the bot tools, the newsletter studio, and easy waiver signing. And the QR codes for party guests.
-  for (const file of ['bot-desk.js', 'crm-tools.js', 'crm-tools.css', 'newsletter-studio.js', 'newsletter-studio.css', 'waiver-easy.js', 'waiver-easy.css', 'qr-code.js']) assert.ok(assets.includes(`./ui/${file}?v=20270118-release6`), file);
+  for (const file of ['bot-desk.js', 'crm-tools.js', 'crm-tools.css', 'newsletter-studio.js', 'newsletter-studio.css', 'email-pictures.js', 'email-pictures.css', 'waiver-easy.js', 'waiver-easy.css', 'qr-code.js']) assert.ok(assets.includes(`./ui/${file}?v=20270118-release6`), file);
   // Each file is there once.
   assert.equal(new Set(assets).size, assets.length);
 });

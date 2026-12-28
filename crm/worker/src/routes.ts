@@ -61,7 +61,9 @@ import { handleFamilyWaivers, isFamilyWaiverPath } from '../../src/waiver-easy.t
 import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublicShopPath, isShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
+import { handleEmailPictures, isEmailPicturePath, isPictureUpload } from '../../src/email-picture-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
+import { handleEventMessages, isEventMessagesPath } from '../../src/event-messages.ts';
 import { handleNewsletters, isNewsletterImageUpload, isNewsletterPath as isNewsletterStudioPath } from '../../src/newsletter-studio.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
 import { handleGuardianEdit, isGuardianEditPath } from '../../src/guardian-edit.ts';
@@ -931,13 +933,14 @@ export async function dispatchCrm(input: {
       if (cb) return cb;
     }
     // Email one-click unsubscribe: public, token-verified (no auth, no open action
-    // on an unsigned request). The token rides in the `t` query param on both the
-    // human GET and the RFC-8058 one-click POST.
+    // on an unsigned request). The token rides in the `t` query param on the
+    // page a person opens (GET, which changes nothing), its button, and the RFC-8058 one-click POST.
     if (isUnsubscribePath(method, parts)) {
       const unsub = await handleUnsubscribe({
         method,
         parts,
         token: url.searchParams.get('t'),
+        page: url.searchParams.get('page') === '1',
         env,
         pool: pool as unknown as SqlPool,
       });
@@ -1337,6 +1340,18 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
       });
     }
+    // Pictures inside the emails staff write.
+    if (isEmailPicturePath(method, parts)) {
+      return await handleEmailPictures({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        rawBody: isPictureUpload(method, parts) ? await input.readRawBody?.() : undefined,
+        contentType: input.contentType,
+        pool: pool as unknown as SqlPool,
+      });
+    }
     // Staff-written email and SMS. Checked before the platform messages routes.
     if (isStaffMessagePath(method, parts)) {
       return await handleStaffMessages({
@@ -1346,6 +1361,12 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         pool: pool as unknown as SqlPool,
+      });
+    }
+    // Email or text the people on an event's roster. Off until event_roster_messages is on.
+    if (isEventMessagesPath(method, parts)) {
+      return await handleEventMessages({
+        method, parts, actor, body: method === 'GET' ? {} : await readJson(), env, pool: pool as unknown as SqlPool,
       });
     }
     // Two-way texts and emails, one conversation per phone or email.
