@@ -460,6 +460,51 @@
     }
     return null;
   }
+  /** From when to when a punch goes. One without an end goes to midnight, and no longer than 16 hours. */
+  function reach(day, row, end) { return [row.inAt, end || row.outAt || Math.min(row.inAt + MISSED_HOURS * 3600000, msAt(addDays(day, 1), '00:00'))]; }
+  function meets(a, b) { return a[0] < b[1] && b[0] < a[1]; }
+  /** The punches of a day that are at the same time as another one of this person: their ids. Those hours count twice. */
+  function twice(d, id, day) {
+    var near = [addDays(day, -1), day, addDays(day, 1)].reduce(function (all, on) { return all.concat(punches(d, id, on).map(function (row) { return { day: on, eid: row.eid, at: reach(on, row) }; })); }, []);
+    return near.filter(function (one) { return one.day === day && near.some(function (other) { return (other.eid !== one.eid || other.day !== day) && meets(one.at, other.at); }); }).map(function (one) { return one.eid; });
+  }
+  /** A kept punch meets what the database has. `all` is every punch of the person there, by day. `row` is a punch as
+   *  clock-store.js keeps it; for a clock in, `row.end` is the time of its clock out when that waits too.
+   *  { all: what it has to be now }, and maybe `moved`: the punch it became part of, or `stop`: why it is not used. */
+  function settle(all, row) {
+    all = all || {};
+    var base = 'entries/' + row.id + '/' + row.day + '/' + row.eid;
+    var there = (all[row.day] || {})[row.eid];
+    function put(day, eid, change) {
+      var out = Object.assign({}, all);
+      out[day] = Object.assign({}, out[day]);
+      out[day][eid] = Object.assign({}, out[day][eid], change);
+      return out;
+    }
+    if (row.way === 'out') {
+      var end = row.save[base + '/outAt'];
+      // Clocked out on another device, or a manager typed the end or took the punch away. The clock says so.
+      if (!there) return { all: all, stop: 'none' };
+      if (there.outAt) return there.outAt === end ? { all: all } : { all: all, stop: 'other', other: there.outAt };
+      if (end <= there.inAt) return { all: all, stop: 'time' };
+      var change = {};
+      Object.keys(row.save).forEach(function (key) { change[key.slice(base.length + 1)] = row.save[key]; });
+      return { all: put(row.day, row.eid, change) };
+    }
+    // It may be there already: the answer was lost, or somebody typed the time meanwhile. Then it is not written again.
+    if (there && there.inAt) return { all: all };
+    var start = row.save[base];
+    var mine = reach(row.day, start, row.end);
+    var d = { entries: {} };
+    d.entries[row.id] = all;
+    var hits = [];
+    Object.keys(all).forEach(function (day) { punches(d, row.id, day).forEach(function (one) { if (meets(mine, reach(day, one))) hits.push({ day: day, eid: one.eid, row: one }); }); });
+    if (!hits.length) return { all: put(row.day, row.eid, start) };
+    var hit = hits[0];
+    // They pressed on two devices. It stays one punch, with the earlier start.
+    if (hits.length === 1 && !hit.row.outAt && hit.day === row.day) return { all: start.inAt < hit.row.inAt ? put(hit.day, hit.eid, start) : all, moved: { day: hit.day, eid: hit.eid } };
+    return { all: all, stop: 'twice', from: hit.row.inAt, to: hit.row.outAt || null };
+  }
   function forgotten(open, now) { return !!open && (open.day !== dateKey(now) || now - open.row.inAt > MISSED_HOURS * 3600000); }
   function missed(d, now) {
     var out = [];
@@ -526,7 +571,7 @@
     Object.keys(row).forEach(function (key) { out['entries/' + id + '/' + day + '/' + eid + '/' + key] = row[key]; });
     return out;
   }
-  function card(d, id, day) { return punches(d, id, day).map(function (row) { return { eid: row.eid, in: hm(row.inAt), out: hm(row.outAt), away: row.inOk === false || row.outOk === false, manual: !!row.manualOut, edited: !!row.edited }; }); }
+  function card(d, id, day) { var both = twice(d, id, day); return punches(d, id, day).map(function (row) { return { eid: row.eid, in: hm(row.inAt), out: hm(row.outAt), away: row.inOk === false || row.outOk === false, manual: !!row.manualOut, edited: !!row.edited, wrongClock: !!(row.inClock || row.outClock), twice: both.indexOf(row.eid) >= 0 }; }); }
   /** What somebody changed on a day's card: rows as card() gave them, with `gone` for one taken away and no `eid` for a new one.
    *  A row that says the same as before is left alone. (Classic saves every row again and marks it as typed.)
    *  { save } or { wrong: words }. */
@@ -566,7 +611,7 @@
   /* ---- Hours ---- */
 
   function dayHours(d, id, day) {
-    var out = { mins: 0, open: false, away: false, manual: false };
+    var out = { mins: 0, open: false, away: false, manual: false, twice: twice(d, id, day).length > 0 };
     punches(d, id, day).forEach(function (row) {
       if (row.outAt) out.mins += (row.outAt - row.inAt) / 60000; else out.open = true;
       if (row.inOk === false || row.outOk === false) out.away = true;
@@ -575,7 +620,7 @@
     return out;
   }
   /** Everybody with a punch in these days: { id, name, loc, days: [{ day, mins, punches }], mins }. Somebody who was
-   *  taken off the clock keeps their hours, with `gone`. */
+   *  taken off the clock keeps their hours, with `gone`. `twice` counts the punches at the same time as another one. */
   function pay(d, from, to) {
     var days = range(from, to);
     var on = clockStaff(d);
@@ -586,7 +631,7 @@
         var rows = punches(d, one.id, day).map(function (row) { return { in: row.inAt, out: row.outAt, mins: row.outAt ? (row.outAt - row.inAt) / 60000 : 0, open: !row.outAt, away: row.inOk === false || row.outOk === false, manual: row.manualOut === true }; });
         return { day: day, punches: rows, mins: rows.reduce(function (sum, row) { return sum + row.mins; }, 0) };
       }).filter(function (row) { return row.punches.length; });
-      return { id: one.id, name: one.name || 'Not on the clock any more (' + one.id + ')', loc: one.loc, gone: !!one.gone, days: list, mins: list.reduce(function (sum, row) { return sum + row.mins; }, 0) };
+      return { id: one.id, name: one.name || 'Not on the clock any more (' + one.id + ')', loc: one.loc, gone: !!one.gone, days: list, mins: list.reduce(function (sum, row) { return sum + row.mins; }, 0), twice: list.reduce(function (sum, row) { return sum + twice(d, one.id, row.day).length; }, 0) };
     }).filter(function (row) { return row.days.length; });
   }
   /** The same file as the classic page makes, for the bookkeeper. `between` is a tab when it is copied for a sheet. */
@@ -621,7 +666,7 @@
     trades: trades, offerable: offerable, offer: offer, cover: cover, tradeShift: tradeShift, decideTrade: decideTrade, dropTrade: dropTrade,
     timeOff: timeOff, offOn: offOn, isOff: isOff, offWords: offWords, kindFor: kindFor, askWrong: askWrong, askOff: askOff, giveOff: giveOff, decideOff: decideOff, dropOff: dropOff,
     pto: pto, ptoRows: ptoRows, addPto: addPto, ptoDays: ptoDays, holidays: holidays, holiday: holiday, nextHolidays: nextHolidays, holidayList: holidayList,
-    punches: punches, openPunch: openPunch, forgotten: forgotten, missed: missed, meters: meters, far: far, fence: fence, clockIn: clockIn, clockOut: clockOut, endAt: endAt, fillOut: fillOut, card: card, saveCard: saveCard,
+    punches: punches, openPunch: openPunch, twice: twice, settle: settle, forgotten: forgotten, missed: missed, meters: meters, far: far, fence: fence, clockIn: clockIn, clockOut: clockOut, endAt: endAt, fillOut: fillOut, card: card, saveCard: saveCard,
     dayHours: dayHours, pay: pay, csv: csv, pinHash: pinHash,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

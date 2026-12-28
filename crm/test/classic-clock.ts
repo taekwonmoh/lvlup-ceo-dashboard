@@ -55,7 +55,7 @@ export function same(before: Tree, tree: Tree) {
 }
 
 export type Classic = ReturnType<typeof classic>;
-export function classic(tree: Tree, now: number, login: Tree = { isAdmin: true, dashRole: 'admin' }) {
+export function classic(tree: Tree, now: number, login: Tree = { isAdmin: true, dashRole: 'admin' }, list = true) {
   const box = { tree: { timeclock: clone(tree) } as Tree, now, answers: [] as any[], yes: true, pin: '', pos: null as any, alerts: [] as string[], asked: [] as any[] };
   const Real = Date;
   class Then extends Real { constructor(...at: any[]) { if (at.length) super(...(at as [any])); else super(box.now); } static now() { return box.now; } }
@@ -75,7 +75,7 @@ export function classic(tree: Tree, now: number, login: Tree = { isAdmin: true, 
   };
   world.window = world.self = world.globalThis = world;
   vm.createContext(world);
-  vm.runInContext(people, world);
+  if (list) vm.runInContext(people, world); // else as if the file of the special cases did not load
   vm.runInContext(source, world, { filename: 'classic.html' });
   world.__box = box;
   world.__login = { ready: true, allowed: true, user: { email: 'kim@example.test' }, name: '', access: {}, schools: [], canFinance: false, isAdmin: false, ...login };

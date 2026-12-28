@@ -9,14 +9,17 @@ type Tree = Record<string, any>;
 const NOW = Date.parse('2027-01-13T22:00:00Z');
 
 /** One page. `disk` is the storage of the device, which stays over a reload; `tree` is the database. */
-function page(tree: Tree, disk: Map<string, string>, more: { online?: boolean; user?: Tree | null; full?: boolean; scripts?: boolean } = {}) {
+function page(tree: Tree, disk: Map<string, string>, more: { online?: boolean; user?: Tree | null; full?: boolean; scripts?: boolean; offset?: number; clock?: number } = {}) {
   const sent: any[] = [];
+  const Real = Date; // `clock`: what the device says
+  class Then extends Real { constructor(...a: any[]) { if (a.length) super(...(a as [any])); else super(Then.now()); } static now() { return more.clock ?? Real.now(); } }
   const world: Tree = {
+    Date: Then,
     console, Promise, Intl, TextEncoder, crypto: globalThis.crypto, setTimeout: (fn: () => void, ms: number) => (ms ? 0 : setTimeout(fn, 0)), clearTimeout() {},
     localStorage: { getItem: (key: string) => disk.get(key) ?? null, setItem: (key: string, value: string) => { if (more.full) throw new Error('full'); disk.set(key, value); } },
     navigator: { onLine: more.online !== false },
     fetch: (url: string, init: Tree) => { sent.push([url, JSON.parse(init.body)]); return Promise.resolve(new Response('{"ok":true,"dmSent":1,"notDmd":["Kim"]}')); },
-    __clock: { tree, online: more.online !== false, user: more.user ?? null },
+    __clock: { tree, online: more.online !== false, user: more.user ?? null, offset: more.offset || 0 },
   };
   world.window = world.globalThis = world;
   vm.createContext(world);
@@ -99,6 +102,109 @@ test('the answer was lost: a punch that is there already is not written over', a
   two.S.punch({ ...again, at: NOW + 7 });
   await settle();
   assert.deepEqual([two.S.waiting().length, two.S.presses().map((press: Tree) => press.stop).join()], [0, 'none']);
+});
+
+/** Two devices of one person, on the same database. The phone has no internet at first. */
+async function twoDevices(there: (R: any) => Tree | null) {
+  const disk = new Map<string, string>();
+  const tree = start();
+  const phone = page(tree, disk, { online: false });
+  phone.S.open(true);
+  await settle();
+  const press = (at: number) => phone.S.punch(punchIn(phone.R, { ...phone.S.data(), entries: {} }, at));
+  const online = async () => { const made = there(phone.R); if (made) tree.ceo.timeclock.entries = { tc_a: { '2027-01-13': made } }; phone.down(false); await settle(); await settle(); };
+  return { phone, tree, press, online, stops: () => plain(phone.S.presses()) };
+}
+const MIN = 60000;
+
+test('in on a phone without internet, and in on the iPad: one punch, with the earlier start, and one end', async () => {
+  const one = await twoDevices(() => ({ e_ipad: { inAt: NOW + 5 * MIN, inOk: true, inLoc: 'verona' } }));
+  one.press(NOW);
+  assert.equal(one.phone.box.writes.length, 0, 'nothing is given to Firebase while nobody can see what is there');
+  await one.online();
+  assert.deepEqual(rows(one.tree).map(row => [row.inAt, row.outAt ?? null]), [[NOW, null]]);
+  assert.deepEqual([one.phone.S.waiting().length, one.stops()], [0, []]);
+  // Out on the phone waits too: it ends the same punch.
+  const two = await twoDevices(() => ({ e_ipad: { inAt: NOW + 5 * MIN, inOk: true } }));
+  two.press(NOW);
+  two.phone.S.punch(punchOut(two.phone.R, two.phone.S.data(), NOW + 180 * MIN));
+  await two.online();
+  assert.deepEqual(rows(two.tree).map(row => [row.inAt, row.outAt]), [[NOW, NOW + 180 * MIN]]);
+  assert.deepEqual([two.phone.S.waiting().length, two.stops()], [0, []]);
+  // In on the iPad first: that start stays.
+  const three = await twoDevices(() => ({ e_ipad: { inAt: NOW - 5 * MIN, inOk: true } }));
+  three.press(NOW);
+  // Clock out is pressed on the phone, and still looks for the place.
+  const looking = { id: 'tc_a', way: 'out', at: NOW + MIN, eid: three.phone.R.openPunch(three.phone.S.data(), 'tc_a').eid };
+  three.phone.S.press(looking);
+  await three.online();
+  assert.deepEqual(rows(three.tree).map(row => row.inAt), [NOW - 5 * MIN]);
+  assert.deepEqual(three.stops(), [{ ...looking, eid: 'e_ipad' }], 'the press goes to the punch that is there');
+});
+
+test('in on a phone without internet, and in and out on the iPad: nothing is added, and it is said', async () => {
+  const one = await twoDevices(() => ({ e_ipad: { inAt: NOW + 5 * MIN, outAt: NOW + 181 * MIN } }));
+  one.press(NOW);
+  one.phone.S.punch(punchOut(one.phone.R, one.phone.S.data(), NOW + 180 * MIN));
+  await one.online();
+  assert.equal(rows(one.tree).length, 1);
+  assert.equal(one.phone.S.waiting().length, 0);
+  assert.deepEqual(one.stops(), [{ id: 'tc_a', way: 'in', at: NOW, stop: 'twice', from: NOW + 5 * MIN, to: NOW + 181 * MIN, out: NOW + 180 * MIN }]);
+});
+
+test('punches at other times, and one forgotten the day before, are no reason to refuse one', async () => {
+  const one = await twoDevices(() => ({ e_ipad: { inAt: NOW - 300 * MIN, outAt: NOW - 200 * MIN }, e_later: { inAt: NOW + 90 * MIN } }));
+  one.press(NOW);
+  one.phone.S.punch(punchOut(one.phone.R, one.phone.S.data(), NOW + 60 * MIN));
+  await one.online();
+  assert.equal(rows(one.tree).length, 3);
+  const two = await twoDevices(() => null);
+  two.tree.ceo.timeclock.entries = { tc_a: { '2027-01-12': { e_old: { inAt: NOW - 1440 * MIN } } } };
+  two.phone.S.punch(punchIn(two.phone.R, {}, NOW));
+  await two.online();
+  assert.deepEqual(rows(two.tree).map(row => row.inAt), [NOW - 1440 * MIN, NOW]);
+  assert.deepEqual(two.stops(), []);
+});
+
+test('a device with the wrong time: it knows how far it is off, also at a start without internet', async () => {
+  const disk = new Map<string, string>();
+  const OFF = 40 * MIN;
+  const one = page(start(), disk, { offset: OFF, clock: NOW - OFF });
+  one.S.open(true);
+  await settle();
+  assert.equal(one.S.now(), NOW);
+  const two = page(start(), disk, { online: false, scripts: false, clock: NOW - OFF + 5 * MIN });
+  two.S.open(true);
+  await settle();
+  assert.equal(two.S.now(), NOW + 5 * MIN);
+});
+
+test('a press before the connection, on a device with the wrong time: the right time, and the mark for a manager', async () => {
+  const OFF = 40 * MIN;
+  const pressed = async (offset: number, at = NOW) => {
+    const tree = start();
+    const one = page(tree, new Map(), { online: false, offset, clock: at });
+    one.S.open(true);
+    await settle();
+    const row = { ...punchIn(one.R, one.S.data(), at), raw: at };
+    one.S.punch(row);
+    one.S.punch({ ...punchOut(one.R, one.S.data(), at + 60 * MIN), raw: at + 60 * MIN });
+    one.down(false);
+    await settle();
+    await settle();
+    assert.equal(one.S.waiting().length, 0);
+    const days = tree.ceo.timeclock.entries.tc_a;
+    return { row: rows(tree)[0], many: rows(tree).length, day: Object.keys(days).join() };
+  };
+  const slow = await pressed(OFF);
+  assert.deepEqual([slow.many, slow.row.inAt, slow.row.outAt, slow.row.inOk, slow.row.outOk, slow.row.inClock, slow.row.outClock], [1, NOW + OFF, NOW + OFF + 60 * MIN, false, false, true, true]);
+  const fast = await pressed(-OFF);
+  assert.deepEqual([fast.row.inAt, fast.row.outAt], [NOW - OFF, NOW - OFF + 60 * MIN]);
+  const fine = await pressed(4000);
+  assert.deepEqual([fine.row.inAt, fine.row.inClock], [NOW, undefined], 'a few seconds are nothing');
+  // 11:40 PM on the device is 12:20 AM: another day.
+  const night = await pressed(OFF, Date.parse('2027-01-14T05:40:00Z'));
+  assert.deepEqual([night.many, night.day], [1, '2027-01-14']);
 });
 
 test('a press is on the device from the first moment, also over a reload, and on a device that keeps nothing it is on the page', async () => {
@@ -205,7 +311,7 @@ test('the old clock and the links to it are still there', () => {
   assert.match(door, /name === 'clock' \|\| hash\.indexOf\('#clock'\) === 0\) \{\s+return CLASSIC/);
   assert.match(read('../ui/live-pages.js'), /CLOCK_URL = '\/#clock'/);
   assert.match(read('../ui/clock-kiosk.js'), /classic\.html#clock/);
-  const files = ['clock-rules', 'clock-store', 'shift-desk', 'staff-schedule', 'time-off', 'hours', 'clock-setup', 'clock-kiosk'].map(name => read(`../ui/${name}.js`)).join('\n');
+  const files = ['../clock-sw', 'clock-rules', 'clock-store', 'shift-desk', 'staff-schedule', 'time-off', 'hours', 'clock-setup', 'clock-kiosk'].map(name => read(`../ui/${name}.js`)).join('\n');
   assert.doesNotMatch(files, /[\w.]+@[\w.]+\.(com|net|org)/, 'no email of anybody');
   assert.doesNotMatch(files, /secret:\s*['"]/, 'no key');
   assert.doesNotMatch(files + read('../clock.html'), /(?:tel|sms):\d/);

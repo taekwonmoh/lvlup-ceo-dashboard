@@ -34,10 +34,11 @@
       var cells = days.map(function (on) {
         var at = R.dayHours(k.d(), one.id, on);
         sum += at.mins;
-        var mark = (at.open ? ' open' : '') + (at.away || at.manual ? ' mark' : '');
+        var star = at.away || at.manual || at.twice;
+        var mark = (at.open ? ' open' : '') + (star ? ' mark' : '');
         var lost = at.open && R.missed(k.d(), k.S.now()).some(function (row) { return row.id === one.id && row.day === on; });
         var words = at.open ? (at.mins ? R.hours(at.mins) + ', ' : '') + (lost ? 'no end' : at.mins ? 'in now' : 'In now') : at.mins ? R.hours(at.mins) : '-';
-        return '<td><button type="button" class="' + mark + (words === '-' ? ' none' : '') + '" id="sft-h-' + k.esc(one.id) + '-' + on + '" data-act="sft-card" data-who="' + k.esc(one.id) + '" data-day="' + on + '" aria-label="' + k.esc(R.label(one) + ', ' + R.dayWords(on) + ', ' + (words === '-' ? 'no hours' : words) + (at.away ? ', away from school' : '') + (at.manual ? ', time typed by hand' : '')) + '">' + words + (at.away || at.manual ? '*' : '') + '</button></td>';
+        return '<td><button type="button" class="' + mark + (words === '-' ? ' none' : '') + '" id="sft-h-' + k.esc(one.id) + '-' + on + '" data-act="sft-card" data-who="' + k.esc(one.id) + '" data-day="' + on + '" aria-label="' + k.esc(R.label(one) + ', ' + R.dayWords(on) + ', ' + (words === '-' ? 'no hours' : words) + (at.away ? ', away from school' : '') + (at.manual ? ', time typed by hand' : '') + (at.twice ? ', two punches at the same time' : '')) + '">' + words + (star ? '*' : '') + '</button></td>';
       }).join('');
       all += sum;
       var off = R.ptoDays(k.d(), one.id, days[0], days[6]);
@@ -45,7 +46,7 @@
     }).join('');
     return '<div class="sft-bar">' + k.weekBar('hoursWeek', week(k)) + '</div><div class="sft-scroll" data-scroll="hours"><table class="sft-hours"><thead><tr><th scope="col">Name</th>' + days.map(function (on) { return '<th scope="col">' + R.DOW[R.dow(on)] + ' ' + R.monthDay(on) + '</th>'; }).join('') + '<th scope="col">Hours</th><th scope="col">Paid days off</th></tr></thead><tbody>' + body +
       '<tr class="sum"><th scope="row">Everybody</th>' + days.map(function (on) { return '<td>' + (R.hours(people.reduce(function (n, one) { return n + R.dayHours(k.d(), one.id, on).mins; }, 0))) + '</td>'; }).join('') + '<td>' + clean(all) + '</td><td></td></tr></tbody></table></div>' +
-      '<p class="sft-key">Press a day to see or correct it. A star means: clocked away from school, or a time typed by hand.</p>';
+      '<p class="sft-key">Press a day to see or correct it. A star means: clocked away from school, a time typed by hand, or two punches at the same time, which count twice until one is taken away.</p>';
   }
 
   function presets(k) {
@@ -72,7 +73,7 @@
         var off = R.ptoDays(k.d(), row.id, at[0], at[1]);
         var open = 0; var marks = 0;
         row.days.forEach(function (day) { day.punches.forEach(function (one) { if (one.open) open += 1; if (one.away || one.manual) marks += 1; }); });
-        return '<tr><th scope="row">' + k.esc(row.gone ? row.name : R.label(R.person(k.d(), row.id))) + '</th><td><b>' + clean(row.mins) + '</b></td><td>' + row.days.length + '</td><td>' + (off ? R.dayCount(off) : '') + '</td><td>' + [open ? '<span class="open">' + open + ' without an end</span>' : '', marks ? '<span class="mark">' + marks + ' to look at</span>' : ''].filter(Boolean).join(', ') + '</td></tr>';
+        return '<tr><th scope="row">' + k.esc(row.gone ? row.name : R.label(R.person(k.d(), row.id))) + '</th><td><b>' + clean(row.mins) + '</b></td><td>' + row.days.length + '</td><td>' + (off ? R.dayCount(off) : '') + '</td><td>' + [open ? '<span class="open">' + open + ' without an end</span>' : '', marks ? '<span class="mark">' + marks + ' to look at</span>' : '', row.twice ? '<span class="mark">' + row.twice + ' at the same time, counted twice</span>' : ''].filter(Boolean).join(', ') + '</td></tr>';
       }).join('') + '<tr class="sum"><th scope="row">' + k.esc(loc ? R.place(loc).name : 'No school') + ' together</th><td>' + clean(sum) + '</td><td></td><td></td><td></td></tr>';
     }).join('');
     return head + '<div class="sft-scroll" data-scroll="pay"><table class="sft-hours pay"><thead><tr><th scope="col">Name</th><th scope="col">Hours</th><th scope="col">Days worked</th><th scope="col">Paid days off</th><th scope="col">Look at</th></tr></thead><tbody>' + body + '<tr class="sum"><th scope="row">Everybody</th><td>' + clean(total) + '</td><td></td><td></td><td></td></tr></tbody></table></div>' +
@@ -93,7 +94,7 @@
     open = { id: id, day: on, rows: rows, was: keepIt ? open.was : now(k, id, on) };
     k.ask({ title: R.label(one) + ', ' + R.dayWords(on, k.today()), html: (rows.length ? '' : '<p class="quiet">No hours on this day.</p>') + rows.map(function (row, i) {
       return '<div class="sft-card-row' + (row.gone ? ' gone' : '') + '">' + k.field('In', k.input('in' + i, 'time', row.in, row.gone ? ' disabled' : '')) + k.field('Out', k.input('out' + i, 'time', row.out, row.gone ? ' disabled' : '')) + k.button('card-gone', row.gone ? 'Keep' : 'Delete', { at: i }) +
-        '<small>' + [row.eid ? '' : 'New', row.eid && !row.out ? 'No end yet' : '', row.away ? 'Away from school' : '', row.manual ? 'Typed by hand' : ''].filter(Boolean).join('. ') + '</small></div>';
+        '<small>' + [row.eid ? '' : 'New', row.eid && !row.out ? 'No end yet' : '', row.wrongClock ? 'The device had the wrong time' : row.away ? 'Away from school' : '', row.twice ? 'At the same time as another one, so it counts twice' : '', row.manual ? 'Typed by hand' : ''].filter(Boolean).join('. ') + '</small></div>';
     }).join('') + '<p class="sft-hint">An end before the start is after midnight. A changed end gets a star.</p><p class="sft-wrong" role="alert" hidden></p>' + k.acts([k.button('card-add', 'Add a line'), k.button('close', 'Cancel'), k.button('card-save', 'Save', {}, 'primary')]) }, keepIt);
   }
   function typed(k) {

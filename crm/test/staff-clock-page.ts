@@ -40,7 +40,8 @@ export async function browser() {
     res.writeHead(200, { 'content-type': type });
     res.end(readFileSync(file));
   });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const listen = (port: number) => new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
+  await listen(0);
   const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   const dir = mkdtempSync(join(tmpdir(), 'crm-clock-'));
   const chrome = spawn(CHROME, ['--headless=new', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage', '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1', '--remote-debugging-port=0', '--user-data-dir=' + dir, 'about:blank'], { stdio: 'ignore' });
@@ -76,8 +77,11 @@ export async function browser() {
   }
   const api = {
     origin, errors, outside, run, until, send, pause,
+    /** The web server itself goes away, as it does for a device without internet, and comes back. */
+    async stop() { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); },
+    start: () => listen(Number(new URL(origin).port)),
     /** `who` is { role, platformRole, email, rec, staffMe }. rec is the login's own record in Firebase, staffMe is added to /v1/staff/me. */
-    async open(what: { path?: string; hash?: string; tree: Tree; who?: Tree; width: number; height?: number; touch?: boolean; at?: number; on?: boolean; side?: Tree; keep?: boolean; down?: boolean; noScripts?: boolean }) {
+    async open(what: { path?: string; hash?: string; tree: Tree; who?: Tree; width: number; height?: number; touch?: boolean; at?: number; on?: boolean; side?: Tree; keep?: boolean; down?: boolean; noScripts?: boolean; offset?: number }) {
       const { platformRole = 'owner', role = platformRole === 'owner' ? 'admin' : 'staff', email = 'kim@example.test', rec = null, more = {}, staffMe = {} } = what.who || {};
       me = { role, platformRole, email, name: 'Kim Sample', firstName: 'Kim', locationIds: platformRole === 'owner' ? [] : ['waunakee'], ...more };
       sides = what.side;
@@ -99,7 +103,7 @@ export async function browser() {
         const real = window.fetch.bind(window); window.sent = [];
         window.fetch = (url, init) => { const at = new URL(url, location.href); if (at.pathname.startsWith('/v1/')) return real(location.origin + at.pathname + at.search, init); if (at.origin === location.origin) return real(url, init); window.sent.push([at.href, init && init.body]); return Promise.resolve(new Response('{"ok":true,"dmSent":2}')); };
         const saved = ${what.keep ? `JSON.parse(localStorage.getItem('pretend-tree') || 'null')` : 'null'};
-        window.__clock = { online: ${what.down !== true}, user: ${clock ? 'null' : `{ email: ${JSON.stringify(email)}, getIdToken: () => Promise.resolve('aaa.bbb.ccc') }`}, tree: saved || ${JSON.stringify({ ceo: { timeclock: what.tree }, staff: rec ? { [email.replace(/\./g, ',')]: rec } : {}, config: { reportProxyUrl: 'https://slack.example.test', webhookSecret: 'made-up' } })} };
+        window.__clock = { online: ${what.down !== true}, offset: ${what.offset || 0}, user: ${clock ? 'null' : `{ email: ${JSON.stringify(email)}, getIdToken: () => Promise.resolve('aaa.bbb.ccc') }`}, tree: saved || ${JSON.stringify({ ceo: { timeclock: what.tree }, staff: rec ? { [email.replace(/\./g, ',')]: rec } : {}, config: { reportProxyUrl: 'https://slack.example.test', webhookSecret: 'made-up' } })} };
       })(); ${what.noScripts ? '' : readFileSync(new URL('./staff-clock-firebase.js', import.meta.url), 'utf8')} }` }));
       await send('Page.navigate', { url: origin + path(what) + (what.hash || '') });
       await until(`document.readyState === 'complete' && !!document.getElementById('app').textContent`);

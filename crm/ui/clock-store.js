@@ -10,14 +10,15 @@
 (function (root) {
   var R = root.CrmClockRules;
   var LINE = 'lvlupClockWaiting';  // punches that are not in the database yet
-  var PRESSED = 'lvlupClockPressed'; // presses that are not a punch yet, or did not become one: { id, way, at, eid, stop }
+  var PRESSED = 'lvlupClockPressed'; // presses that are not a punch yet, or did not become one: { id, way, at, raw, eid, stop }
   var COPY = 'lvlupClockCopy';     // who is on the clock, for a clock that starts without internet
   var ROOT = 'ceo/timeclock';
+  var MINUTE = 60000;
 
   var box = fresh();
   var listeners = [];
   function fresh() {
-    return { db: null, data: null, copied: false, problem: '', online: null, since: Date.now(), offset: 0, saving: 0, stops: [], sent: {}, rec: null, recKnown: false, seen: null, started: false, kiosk: false, notice: null };
+    return { db: null, data: null, copied: false, problem: '', online: null, since: Date.now(), offset: 0, heard: null, sure: false, saving: 0, stops: [], sending: 0, rec: null, recKnown: false, seen: null, started: false, kiosk: false, notice: null };
   }
   function tell() { listeners.forEach(function (fn) { fn(); }); }
   function read(key) { try { return JSON.parse(root.localStorage.getItem(key) || 'null'); } catch (err) { return null; } }
@@ -36,12 +37,12 @@
     box.started = true;
     box.kiosk = !!kiosk;
     box.problem = '';
-    if (kiosk && !box.data) { var copy = read(COPY); if (copy && copy.staff) { box.data = copy; box.copied = true; } }
+    if (kiosk && !box.data) { var copy = read(COPY); if (copy && copy.staff) { box.data = copy; box.copied = true; box.offset = Number(copy.offset) || 0; } }
     connect(kiosk).then(function (db) {
       if (mine !== box) return;
       box.db = db;
-      listen('.info/connected', function (snap) { if (box.online !== (snap.val() === true)) { box.online = snap.val() === true; box.since = Date.now(); if (box.online) flush(); tell(); } });
-      listen('.info/serverTimeOffset', function (snap) { box.offset = Number(snap.val()) || 0; });
+      listen('.info/connected', function (snap) { if (box.online !== (snap.val() === true)) { box.online = snap.val() === true; box.since = Date.now(); if (box.online) { setTime(); flush(); } tell(); } });
+      listen('.info/serverTimeOffset', function (snap) { if (typeof snap.val() !== 'number') return; box.heard = snap.val(); if (box.online) { setTime(); flush(); tell(); } });
       listen(ROOT, function (snap) {
         box.data = snap.val() || {};
         box.copied = false;
@@ -59,6 +60,13 @@
       // A script that did not load is asked for again by itself.
       if (box.problem === 'load') root.setTimeout(function () { if (mine === box) open(kiosk); }, 15000);
     });
+  }
+  /** How far the clock of this device is off. It counts once there is a connection, and is kept for a start without one. */
+  function setTime() {
+    if (box.heard === null) return;
+    box.offset = box.heard;
+    box.sure = true;
+    if (box.kiosk && box.data && !box.copied) saveCopy();
   }
   function listen(path, on, bad) {
     var ref = box.db.ref(path);
@@ -78,7 +86,7 @@
     });
   }
   /** Only what a clock needs to start without internet: names, home schools, the places, and the start of punches that are
-   *  still open. This page opens on personal phones too. So the PINs in it are only of people who typed theirs on this device,
+   *  still open, and how far the time of the device is off. This page opens on personal phones too. So the PINs in it are only of people who typed theirs on this device,
    *  and emails, paid days and Slack ids are not in it. */
   function saveCopy() {
     var staff = {};
@@ -94,7 +102,7 @@
       var open = R.openPunch(box.data, id);
       if (open && staff[id]) { entries[id] = {}; entries[id][open.day] = {}; entries[id][open.day][open.eid] = { inAt: open.row.inAt }; }
     });
-    write(COPY, { staff: staff, pins: pins, seen: seen().filter(function (id) { return staff[id]; }), config: box.data.config || {}, entries: entries });
+    write(COPY, { staff: staff, pins: pins, seen: seen().filter(function (id) { return staff[id]; }), config: box.data.config || {}, entries: entries, offset: box.offset });
   }
   /** Who typed the right PIN on this device. */
   function seen() { if (!box.seen) { var copy = read(COPY); box.seen = copy && Array.isArray(copy.seen) ? copy.seen : []; } return box.seen; }
@@ -119,39 +127,89 @@
   function press(row) { keepPresses(presses().filter(function (one) { return !samePress(one, row); }).concat([row])); }
   function pressDone(row) { keepPresses(presses().filter(function (one) { return !samePress(one, row); })); }
 
-  function waiting() { var list = read(LINE); return Array.isArray(list) ? list : []; }
-  /** Keep a punch, then send it. `row` is { id, day, eid, way: 'in' or 'out', save }. False: this device cannot keep it. */
+  function waiting() { var list = read(LINE); return Array.isArray(list) ? list.filter(function (row) { return row && row.id && row.save; }) : []; }
+  /** Keep a punch, then send it. `row` is { id, day, eid, way: 'in' or 'out', at, raw, save }. `raw` is what the device itself
+   *  said at the press; a typed time has none. False: this device cannot keep it. */
   function punch(row) {
-    if (!write(LINE, waiting().concat([row]))) return box.online && box.db ? (save(row.save).catch(function () {}), true) : false;
+    if (!write(LINE, waiting().concat([row]))) return box.online && box.db ? (send(correct(row)).catch(function () {}), true) : false;
     flush();
     tell();
     return true;
   }
   function name(row) { return [row.id, row.day, row.eid, row.way, row.at].join('/'); }
+  function swap(row, next) { write(LINE, waiting().map(function (one) { return name(one) === name(row) ? next : one; })); }
   function forget(row) { write(LINE, waiting().filter(function (one) { return name(one) !== name(row); })); tell(); }
+  function base(row) { return 'entries/' + row.id + '/' + row.day + '/' + row.eid; }
+  /** The clock out that waits behind a clock in. */
+  function outOf(row) { return waiting().filter(function (one) { return one.way === 'out' && one.id === row.id && one.day === row.day && one.eid === row.eid; })[0]; }
+  /** What waits for one punch goes to another one: the clock out, and a press on Clock out that still looks for the place. */
+  function move(row, to) {
+    var out = outOf(row);
+    if (out) swap(out, at(out, to.day, to.eid));
+    keepPresses(presses().map(function (one) { return one.id === row.id && one.eid === row.eid && row.eid ? Object.assign({}, one, { eid: to.eid }) : one; }));
+  }
+  /** The same row for another day or another punch. */
+  function at(row, day, eid) {
+    var next = Object.assign({}, row, { day: day, eid: eid, save: {} });
+    Object.keys(row.save).forEach(function (key) { next.save[base(next) + key.slice(base(row).length)] = row.save[key]; });
+    return next;
+  }
+  /** The time of a press. The device can have the wrong time, and Firebase says by how much, but only with internet. So a
+   *  press from before that is put right as soon as it is known. */
+  function right(row) { return row.raw && box.sure && Math.abs(row.raw + box.offset - row.at) > MINUTE ? row.raw + box.offset : row.at; }
+  /** A punch before it is sent, with the right time. A time that had to be changed, or that nobody could check, gets the mark
+   *  for a manager: the time of the device may also have been changed after the press. */
+  function correct(row) {
+    if (!row.raw || row.checked) return row;
+    var time = right(row);
+    var next = Object.assign({}, row, { checked: box.sure, save: Object.assign({}, row.save) });
+    if (box.sure && time === row.at) return next;
+    if (row.way === 'out') {
+      next.save[base(row) + '/outAt'] = time;
+      next.save[base(row) + '/outOk'] = false;
+      next.save[base(row) + '/outClock'] = true;
+    } else {
+      next.save[base(row)] = Object.assign({}, row.save[base(row)], { inAt: time, inOk: false, inClock: true });
+      var day = R.dateKey(time);
+      if (day !== row.day) { move(row, { day: day, eid: row.eid }); next = at(next, day, row.eid); }
+    }
+    swap(row, next);
+    return next;
+  }
+  /** One punch into the database. All punches of the person are read there in the same step, so two devices cannot both
+   *  write one: Firebase asks again when they changed meanwhile, also when this page has an old answer. */
+  function send(row) {
+    var out = row.way === 'in' ? outOf(row) : null;
+    var got = null;
+    var ask = out ? Object.assign({}, row, { end: out.save[base(out) + '/outAt'] }) : row;
+    return box.db.ref(ROOT + '/entries/' + row.id).transaction(function (all) { got = R.settle(all, ask); return got.all; }).then(function (done) {
+      if (!done.committed) throw new Error('not written');
+      if (got.moved) move(row, got.moved);
+      if (got.stop === 'twice') {
+        if (out) forget(out);
+        press({ id: row.id, way: 'in', at: row.save[base(row)].inAt, stop: 'twice', from: got.from, to: got.to, out: ask.end || null });
+      } else if (got.stop) press({ id: row.id, way: 'out', at: row.save[base(row) + '/outAt'], stop: got.stop, other: got.other || null });
+      forget(row);
+    });
+  }
+  /** Sends what waits, one after the other. Only with a connection: without one nobody can see what another device wrote. */
   function flush() {
-    if (!box.db) return;
+    if (!box.db || !box.online || (box.sending && Date.now() - box.sending < MINUTE)) return;
+    // Firebase says the right time together with the connection. If it does not, the punch goes with a mark.
+    if (!box.sure && Date.now() - box.since < 10000) return;
     var mine = box;
-    waiting().reduce(function (before, row) {
-      return before.then(function () {
-        if (mine !== box || mine.sent[name(row)]) return null;
-        mine.sent[name(row)] = true;
-        // It may be there already: the answer was lost, or somebody typed the time meanwhile. Then it is not written again.
-        return mine.db.ref(ROOT + '/entries/' + row.id + '/' + row.day + '/' + row.eid).once('value').then(function (snap) {
-          var there = snap.val();
-          if (row.way === 'in' && there && there.inAt) return null;
-          if (row.way === 'out') {
-            var end = row.save['entries/' + row.id + '/' + row.day + '/' + row.eid + '/outAt'];
-            // Its start is on its way still.
-            if (!there && waiting().some(function (one) { return one.way === 'in' && one.eid === row.eid && one.id === row.id; })) throw new Error('later');
-            // Clocked out on another device, or a manager typed the end or took the punch away. The clock says so.
-            if (!there || (there.outAt && there.outAt !== end)) { press({ id: row.id, way: 'out', at: end, stop: there ? 'other' : 'none', other: there ? there.outAt : null }); return null; }
-            if (there.outAt) return null;
-          }
-          return mine.db.ref(ROOT).update(row.save);
-        }).then(function () { forget(row); }, function () { delete mine.sent[name(row)]; });
-      });
-    }, Promise.resolve());
+    var tried = [];
+    mine.sending = Date.now();
+    next();
+    function next() {
+      var row = mine === box && box.online ? waiting().filter(function (one) { return tried.indexOf(name(one)) < 0; })[0] : null;
+      if (!row) { mine.sending = 0; return; }
+      row = correct(row);
+      tried.push(name(row));
+      // Its start is on its way still.
+      if (row.way === 'out' && waiting().some(function (one) { return one.way === 'in' && one.eid === row.eid && one.id === row.id; })) { next(); return; }
+      send(row).catch(function () { /* it stays on the device, and is tried again */ }).then(next);
+    }
   }
   /** The records with the punches on top that are still on this device. */
   function data() {
@@ -189,7 +247,7 @@
   }
 
   root.CrmClockStore = {
-    open: open, reset: reset, retry: flush, data: data, save: save, punch: punch, waiting: waiting, press: press, presses: presses, pressDone: pressDone, knows: knows, slack: slack,
+    open: open, reset: reset, retry: flush, data: data, save: save, punch: punch, waiting: waiting, press: press, presses: presses, pressDone: pressDone, right: right, knows: knows, slack: slack,
     now: function () { return Date.now() + box.offset; },
     problem: function () { return box.problem; },
     /** The people shown are from the last time there was internet. */

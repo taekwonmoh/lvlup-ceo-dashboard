@@ -50,13 +50,37 @@ have an id of their own. `ptoLogged` on the request still names the row.
   `tcNoticeSeen_{ts}`, as in classic.
 - With no internet a punch is kept on the device and sent later. If the place is not known it is marked for a manager.
   Classic refuses it. A device that has location turned off is still refused.
-- For a start without internet the device keeps names, home schools, the places and open punches (`lvlupClockCopy`). It keeps a
-  PIN only of people who typed theirs on that device. Anybody else is told to write their time on paper until the internet is
+- One person in on two devices is one punch. A kept punch is sent only with a connection, and all punches of the person are
+  read in the same step (a Firebase transaction on `entries/{id}`). If they are in already, the earlier start stays and the
+  clock out goes to that punch. If they were in and out in those hours already, nothing is added, and a red box says so until
+  somebody presses it.
+- Two punches of one person at the same time, which the old clock can still make, have the star on Time sheets and are named
+  in "Look at" on Payroll. They count twice, as in classic, until a manager takes one away. The file for the bookkeeper is the
+  same as from classic and has no mark for it, so look at the page before saving the file.
+- The device keeps how far its clock is off. A press from before the connection is put right when it is sent. If the time
+  moved by more than a minute, or nobody could check it, the punch gets the star, and `inClock` or `outClock: true` so the
+  time card says "The device had the wrong time". Classic does not read these two fields.
+- Copy last week looks again when the button is pressed. If somebody changed one of the two weeks, the box is drawn again
+  with the new numbers and nothing is saved.
+- `crm/clock-sw.js` keeps the clock page and its files on the device, so it opens after a restart without internet. It is for
+  `/crm/clock.html` only. With internet the newest page always comes first.
+- For a start without internet the device keeps names, home schools, the places, open punches and how far its clock is off
+  (`lvlupClockCopy`). It keeps a PIN only of people who typed theirs on that device. Anybody else is told to write their time on paper until the internet is
   back. So on a new iPad, everybody signs in once while there is internet.
 - A lead without any school on their login changes only their own shifts, as in classic. An empty list of schools from the CRM
   server means none, never all.
 - Somebody taken off the clock stays in payroll for the days they worked.
 - Saving a time card without a change changes nothing.
+
+## Setting up an iPad for the clock
+
+1. With internet, open `/crm/clock.html` in Safari and add it to the Home Screen. Open it from there from now on. Safari can
+   throw away what a page keeps when the page was not opened for about a week; a page on the Home Screen is kept.
+2. Leave it open for a minute. Then everybody presses their name and types their PIN once.
+3. Test it: turn on airplane mode, close the clock, open it again. The names must be there. Turn airplane mode off.
+4. Put a line on paper next to it: "If this page does not open, write your name and your time here, and tell a manager."
+
+A device that never opened the clock cannot start it without internet. The paper is for that, and for a broken iPad.
 
 ## `crm/src/timeclock.ts`
 

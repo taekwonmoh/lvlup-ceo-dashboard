@@ -434,6 +434,31 @@ test('somebody taken off the clock still has their hours in the file', () => {
   assert.match(R.csv(d, '2026-12-28', '2027-01-03'), /Not on the clock any more \(tc_gone\)/);
 });
 
+test('classic without the list of people: the schedule and what is posted are the same', () => {
+  const now = at('2027-01-13', '12:00');
+  const day = '2027-01-12';
+  const shift = { s_1: { start: '16:00', end: '19:00', loc: 'eastmad' } };
+  const tree: Tree = { staff: { tc_tarik: { name: 'Sam Reed', loc: 'waunakee' }, tc_mvvjbiq88fhd: { name: 'Lee' }, tc_z: { name: 'Zoe Oak', loc: 'eastmad' } }, schedule: { tc_mvvjbiq88fhd: { [day]: shift }, tc_z: { [day]: shift } } };
+  const [with_, without] = [true, false].map(list => plain(classic(tree, now, undefined, list).run(`[tcWeekSnapshot(), tcSchedStaff().map(s => s.id), tcSchedStaff().filter(s => tcSchedulableAt(s, 'eastmad')).map(s => s.id)]`)));
+  assert.deepEqual(without, with_);
+  assert.deepEqual(Object.keys(without[0]), ['tc_z']);
+});
+
+test('two punches at the same time are marked, in the week, in payroll and on the card', () => {
+  const day = '2027-01-13';
+  const punch = (from: string, to: string | null, on = day): Tree => ({ inAt: at(on, from), ...(to ? { outAt: at(on, to) } : {}), inOk: true });
+  const d = (rows: Tree, before: Tree = {}): Tree => ({ staff: { tc_0: { name: 'Avery Oak', loc: 'waunakee' } }, entries: { tc_0: { '2027-01-12': before, [day]: rows } } });
+  const both = d({ e_1: punch('17:20', '20:20'), e_2: punch('17:25', '20:21') });
+  assert.deepEqual(R.twice(both, 'tc_0', day), ['e_1', 'e_2']);
+  assert.equal(R.dayHours(both, 'tc_0', day).twice, true);
+  assert.equal(R.pay(both, day, day)[0].twice, 2);
+  assert.deepEqual(R.card(both, 'tc_0', day).map((row: Tree) => row.twice), [true, true]);
+  assert.equal(R.twice(d({ e_1: punch('17:20', null), e_2: punch('17:25', '20:21') }), 'tc_0', day).length, 2, 'one has no end yet');
+  assert.equal(R.twice(d({ e_1: punch('09:00', '12:00'), e_2: punch('12:00', '15:00'), e_3: punch('16:00', null) }), 'tc_0', day).length, 0, 'one after the other');
+  assert.equal(R.twice(d({ e_1: punch('09:00', null) }, { e_0: punch('16:00', null, '2027-01-12') }), 'tc_0', day).length, 0, 'forgotten the day before');
+  assert.equal(R.twice(d({ e_1: punch('00:30', '02:00') }, { e_0: { inAt: at('2027-01-12', '22:00'), outAt: at(day, '01:00') } }), 'tc_0', day).length, 1, 'over midnight');
+});
+
 test('whose clock record a login has', () => {
   const d = { staff: { a: { name: 'Avery Oak', email: 'avery@example.test' }, b: { name: 'Blake Pine' }, c: { name: 'Casey' }, d: { name: 'Drew Elm' }, e: { name: 'Drew Elm' } } };
   assert.equal(R.mine(d, 'Avery@Example.test', ''), 'a');
@@ -446,5 +471,8 @@ test('whose clock record a login has', () => {
 test('copies and saves never hold a value Firebase refuses, and special cases come from the one list', () => {
   const page = classic({ staff: {} }, Date.now());
   assert.deepEqual(plain(page.run('TC_PEOPLE')), plain(P));
+  // If the file does not load, classic hides and lists the same people. Only the last names are missing.
+  const without = classic({ staff: {} }, Date.now(), undefined, false);
+  assert.deepEqual(plain(without.run('TC_PEOPLE')), { ...plain(P), full: {}, last: {} });
   assert.ok(!/@/.test(String(Object.values(R).map(String))), 'no email in the rules');
 });

@@ -7302,8 +7302,12 @@ function tcData(){ return state.timeclock || {}; }
 function tcStaffList(){ const s = tcData().staff || {}; return Object.entries(s).map(([id, v]) => ({ id, ...(v || {}) })).sort((a, b) => (a.name || '').localeCompare(b.name || '')); }
 // One list for this page and for the schedule in the CRM: crm/ui/clock-people.js. It has the
 // whole-name labels, the surnames, who is not on the schedule, and who may also work at a second
-// school. If that file does not load, the stored clock names and home schools are used.
-const TC_PEOPLE = window.LvlupClockPeople || { off: ['tc_jam', 'tc_grokbot'], full: {}, last: {}, hidden: { ids: [], bare: [] }, also: [] };
+// school. If that file does not load, names are as they are stored, and the rest below is the same as in the
+// file, so the schedule and what is posted do not change. A test compares the two.
+const TC_PEOPLE = window.LvlupClockPeople || { off: ['tc_jam', 'tc_grokbot'], full: {}, last: {}, hidden: { ids: ['tc_mvvjbiq88fhd'], bare: ['meredith'] }, also: [
+  { loc: 'eastmad', ids: ['tc_tarik'], emails: ['tmurrell.lvlupma@gmail.com'], nameHas: 'murrell' },
+  { loc: 'goninjaW', ids: ['tc_muq58dnhkazw'], emails: ['ahoefling7@gmail.com'], posted: true },
+] };
 // Admins / bots that shouldn't appear on the schedule grids
 const TC_NO_SCHEDULE = new Set(TC_PEOPLE.off);
 const TC_DISPLAY_FULL = TC_PEOPLE.full;

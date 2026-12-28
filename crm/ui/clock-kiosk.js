@@ -33,26 +33,34 @@
   function lines() {
     var many = S.waiting().length;
     var kept = many ? (many === 1 ? '1 punch is' : many + ' punches are') + ' kept on this device and will be sent by themselves.' : '';
+    if (!S.data()) return many ? '<div class="ck-line off" role="status">' + kept + ' Do not clear this browser.</div>' : ''; // the page itself says what to do
+    if (state.me && !state.open && unknown()) return S.offline() ? '<div class="ck-line off" role="alert"><b>No internet.</b> ' + kept + '</div>' : '';
     if (S.offline() || S.problem() === 'load') return '<div class="ck-line off" role="alert"><b>No internet.</b> You can clock in and out. ' + (kept || 'Your punch is kept on this device and sent when the internet is back.') + ' Do not clear this browser.</div>';
     return many && S.problem() !== 'load' ? '<div class="ck-line" role="status">Sending. ' + kept + '</div>' : '';
   }
   function when(ms) { return R.timeOf(ms) + (R.dateKey(ms) === R.dateKey(S.now()) ? '' : ' on ' + R.dayWords(R.dateKey(ms))); }
+  /** The time of a press that did not become a punch, as it is best known. */
+  function pressed(row) { return when(row.time || S.right(row)); }
   /** Why a press did not become a punch. */
   function why(row) {
     return row.stop === 'no-place' ? 'The clock does not know where this device is. Turn on location for this page in the settings of the device, then press again.'
       : row.stop === 'away' ? 'You are ' + R.far(row.dist) + ' from ' + R.place(row.loc).name + '. You can clock in only at a school.'
       : row.stop === 'already' ? 'You are clocked in already.'
       : row.stop === 'gone' ? 'You were clocked out already.'
-      : row.stop === 'unsaved' ? 'That was not saved. Write down the time, ' + R.timeOf(row.at) + ', and tell a manager.'
-      : row.stop === 'cut' ? 'The clock stopped before it was finished. Press your name and clock in again, and tell a manager you were here at ' + when(row.at) + '.'
+      : row.stop === 'unsaved' ? 'That was not saved. Write down the time, ' + pressed(row) + ', and tell a manager.'
+      : row.stop === 'cut' ? 'The clock stopped before it was finished. Press your name and clock in again, and tell a manager you were here at ' + pressed(row) + '.'
+      : row.stop === 'twice' ? 'You are on the clock ' + (row.to ? 'from ' + when(row.from) + ' to ' + when(row.to) : 'since ' + when(row.from)) + ' already, from another device. ' + (row.out ? 'Your clock out at ' + when(row.out) + ' was not added either. ' : '') + 'If that is not right, tell a manager.'
+      : row.stop === 'time' ? 'That time is before your clock in, so a clock was wrong. Tell a manager when you left.'
       : row.stop === 'other' ? 'You were clocked out at ' + when(row.other) + ' already, on another device or by a manager. If that is not right, tell a manager.'
-      : 'That punch is not on the clock any more. Tell a manager you left at ' + when(row.at) + '.';
+      : 'That punch is not on the clock any more. Tell a manager you left at ' + pressed(row) + '.';
   }
+  /** A punch that was sent and not used. It is said until somebody has read it, whatever they press later. */
+  function lasting(row) { return ['other', 'none', 'twice', 'time'].indexOf(row.stop) >= 0; }
   /** Red boxes: one for each press that did not become a punch. On the page of a person only their own. */
   function refused(me) {
     return S.presses().filter(function (row) { return row.stop && (!me || row.id === me); }).map(function (row) {
-      var late = row.stop === 'other' || row.stop === 'none';
-      return '<button type="button" class="ck-done no" data-act="sft-ck-read" data-press="' + esc([row.id, row.way, row.at].join('|')) + '"><strong>' + esc(firstName(row.id)) + (late ? ', your clock out at ' + esc(when(row.at)) + ' was not used.' : ', you are NOT clocked ' + row.way + '.') + '</strong><span>' + (late ? '' : 'You pressed at ' + esc(when(row.at)) + '. ') + esc(why(row)) + '</span><small>Press here when you have read this.</small></button>';
+      var late = lasting(row);
+      return '<button type="button" class="ck-done no" data-act="sft-ck-read" data-press="' + esc([row.id, row.way, row.at].join('|')) + '"><strong>' + esc(firstName(row.id)) + (late ? ', your clock ' + row.way + ' at ' + esc(pressed(row)) + ' was not used.' : ', you are NOT clocked ' + row.way + '.') + '</strong><span>' + (late ? '' : 'You pressed at ' + esc(pressed(row)) + '. ') + esc(why(row)) + '</span><small>Press here when you have read this.</small></button>';
     }).join('');
   }
   function names(k) {
@@ -159,7 +167,7 @@
     if (looking[who]) return;
     var open = R.openPunch(S.data(), who);
     // The time of the press, not of the answer about the place. It is on the device from here on.
-    var press = { id: who, way: open ? 'out' : 'in', at: S.now(), eid: open ? open.eid : null };
+    var press = { id: who, way: open ? 'out' : 'in', at: S.now(), raw: Date.now(), eid: open ? open.eid : null };
     S.press(press);
     state.bad = '';
     look(press);
@@ -171,15 +179,17 @@
   }
   /** The place is known, or it cannot be known: the press becomes a punch, or it is refused. */
   function finish(press, pos) {
+    // The clock out can belong to another punch by now: they were in on two devices, and it became one.
+    press = S.presses().filter(function (row) { return row.id === press.id && row.way === press.way && row.at === press.at; })[0] || press;
     var who = press.id;
     var here = state.me === who && state.open; // else they pressed Done, and somebody else may be at the clock
     if (here) touched = Date.now();
     var d = S.data();
     var open = R.openPunch(d, who);
     var got = press.way === 'in' ? R.clockIn(d, who, pos, press.at, S.offline()) : open && open.eid === press.eid ? R.clockOut(d, who, open, pos, press.at) : { stop: 'gone' };
-    var kept = !got.stop && S.punch({ id: who, day: press.way === 'in' ? got.day : open.day, eid: press.way === 'in' ? got.eid : open.eid, way: press.way, at: press.at, save: got.save });
+    var kept = !got.stop && S.punch({ id: who, day: press.way === 'in' ? got.day : open.day, eid: press.way === 'in' ? got.eid : open.eid, way: press.way, at: press.at, raw: press.raw, save: got.save });
     if (!kept) {
-      var no = Object.assign({}, press, { stop: got.stop || 'unsaved', dist: got.fence ? got.fence.dist : null, loc: got.fence ? got.fence.loc : null });
+      var no = Object.assign({}, press, { stop: got.stop || 'unsaved', time: S.right(press), dist: got.fence ? got.fence.dist : null, loc: got.fence ? got.fence.loc : null });
       // Somebody who is still there reads it now. Being clocked in or out already is nothing to worry about later.
       if (here || got.stop === 'already' || got.stop === 'gone') S.pressDone(press); else S.press(no);
       if (here) state.bad = why(no);
@@ -188,9 +198,10 @@
     }
     S.pressDone(press);
     // They are in now, so an older "you are NOT clocked in" is over.
-    S.presses().forEach(function (row) { if (row.id === who && row.way === press.way && row.stop && row.stop !== 'other' && row.stop !== 'none') S.pressDone(row); });
-    var worked = press.way === 'out' ? ' You worked ' + R.hours(Math.round((press.at - open.row.inAt) / 60000)) + '.' : '';
-    var said = { tone: press.way, title: firstName(who) + ', you are clocked ' + press.way + '.', words: R.timeOf(press.at) + '.' + worked + (S.offline() ? ' No internet: it is kept on this device and sent later.' : '') + (pos.error && got.fence.set ? ' The place is not known, so a manager will look at it.' : press.way === 'out' && got.fence.set && !got.fence.ok ? ' You are not at a school, so a manager will look at it.' : '') };
+    S.presses().forEach(function (row) { if (row.id === who && row.way === press.way && row.stop && !lasting(row)) S.pressDone(row); });
+    var time = S.right(press);
+    var worked = press.way === 'out' ? ' You worked ' + R.hours(Math.round((time - open.row.inAt) / 60000)) + '.' : '';
+    var said = { tone: press.way, title: firstName(who) + ', you are clocked ' + press.way + '.', words: R.timeOf(time) + '.' + worked + (time !== press.at ? ' The time on this device was wrong, so a manager will look at it.' : '') + (S.offline() ? ' No internet: it is kept on this device and sent later.' : '') + (pos.error && got.fence.set ? ' The place is not known, so a manager will look at it.' : press.way === 'out' && got.fence.set && !got.fence.ok ? ' You are not at a school, so a manager will look at it.' : '') };
     if (here) home(said); else { if (!state.me) state.done = said; draw(); }
     root.setTimeout(function () { if (state.done === said && Date.now() - touched > 7000) { state.done = null; draw(); } }, 8000);
   }
@@ -203,10 +214,10 @@
     resumed = true;
     S.presses().forEach(function (press) {
       if (press.stop || looking[press.id]) return;
-      if (S.now() - press.at < FRESH) look(press);
+      if (S.now() - S.right(press) < FRESH) look(press);
       else if (press.way === 'out') finish(press, { error: 'unavailable' });
-      else if (R.punches(S.data(), press.id, R.dateKey(press.at)).some(function (row) { return row.inAt >= press.at; })) S.pressDone(press);
-      else S.press(Object.assign({}, press, { stop: 'cut' }));
+      else if (R.punches(S.data(), press.id, R.dateKey(S.right(press))).some(function (row) { return row.inAt >= S.right(press); })) S.pressDone(press);
+      else S.press(Object.assign({}, press, { stop: 'cut', time: S.right(press) }));
     });
     draw();
   }
@@ -273,4 +284,6 @@
   var opened = Date.now();
   start();
   S.listen(resume);
+  // Keeps this page and its files on the device, for a start without internet. Only this page, not the CRM.
+  if (root.navigator.serviceWorker) root.navigator.serviceWorker.register('./clock-sw.js', { scope: './clock.html' }).catch(function () { /* a browser that does not allow it: the clock works with internet */ });
 })(typeof window !== 'undefined' ? window : globalThis);

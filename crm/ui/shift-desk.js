@@ -88,6 +88,8 @@
   }
   function body() {
     if (ctx.kiosk) return pages[tab].html(kit);
+    // Without the list, a second record of somebody would be on the schedule, and be posted.
+    if (!root.LvlupClockPeople) return '<h1>' + TITLES[tab] + '</h1><div class="note" role="alert">A part of this page did not load. Reload the page.</div>';
     if (S.problem() === 'signed out') return '<h1>' + TITLES[tab] + '</h1><div class="note" role="alert">Your Google sign-in ended. Sign out and sign in again, then open this page.</div>';
     if (S.problem() === 'closed') return '<h1>' + TITLES[tab] + '</h1><div class="note" role="alert">The staff records did not open. Reload the page to try again.</div>';
     if (!S.data() || !S.own()) return '<h1>' + TITLES[tab] + '</h1><p class="quiet" role="status">' + (S.problem() === 'load' || S.offline() ? 'No connection to the staff records. This page tries again by itself.' : 'Loading.') + '</p>';

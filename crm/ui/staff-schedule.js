@@ -250,22 +250,13 @@
       k.save(R.dropShift(open.was), 'Deleted: ' + R.nameOf(k.d(), row.id) + ', ' + R.dayWords(row.day) + ', ' + times(row) + '.');
     },
     'shift-copy': function (el, k) { var row = readShift(k); row.also = []; shiftDialog(k, null, row); },
-    copy: function (el, k) {
-      var locs = pick(k) === 'all' ? k.locs('all') : [pick(k)];
-      var got = R.copyWeek(k.d(), k.who(), week(k), locs, k.S.now());
-      var where = pick(k) === 'all' ? '' : ' at ' + R.place(pick(k)).name;
-      if (!got.many) { k.toast('bad', 'There are no shifts' + where + ' in the week before.'); return; }
-      copied = locs;
-      var rest = got.many - got.off.length;
-      var who = got.off.map(function (row) { return R.nameOf(k.d(), row.id) + ', ' + R.dayWords(row.day); }).filter(function (one, i, all) { return all.indexOf(one) === i; });
-      k.ask({ title: 'Copy last week', html: '<p>' + (got.many === 1 ? '1 shift' : got.many + ' shifts') + k.esc(where) + ' from ' + k.esc(k.span(R.addDays(week(k), -7), R.addDays(week(k), -1))) + ' will be added to ' + k.esc(k.span(week(k), R.addDays(week(k), 6))) + '.</p>' +
-        (got.there ? '<p class="sft-warn">This week already has ' + (got.there === 1 ? '1 shift' : got.there + ' shifts') + k.esc(where) + '. They stay, so some may be there twice.</p>' : '') +
-        (who.length ? '<p class="sft-warn">' + (got.off.length === 1 ? '1 of these shifts is' : got.off.length + ' of these shifts are') + ' on approved time off: ' + k.esc(who.slice(0, 8).join('. ')) + (who.length > 8 ? '. And ' + (who.length - 8) + ' more' : '') + '.</p>' : '') +
-        k.acts([k.button('close', 'Cancel')].concat(who.length ? [k.button('copy-yes', 'Copy all ' + got.many, { all: 1 }), rest ? k.button('copy-yes', 'Copy the other ' + rest, {}, 'primary') : ''] : [k.button('copy-yes', 'Copy ' + (got.many === 1 ? '1 shift' : got.many + ' shifts'), {}, 'primary')])) });
-    },
+    copy: function (el, k) { copyDialog(k, pick(k)); },
     'copy-yes': function (el, k) {
-      var got = R.copyWeek(k.d(), k.who(), week(k), copied, k.S.now(), !el.getAttribute('data-all'));
-      if (!el.getAttribute('data-all')) got.many -= got.off.length;
+      var all = !!el.getAttribute('data-all');
+      var got = R.copyWeek(k.d(), k.who(), week(k), copied.locs, k.S.now(), !all);
+      // Somebody else copied, added or changed shifts, or approved time off, while this box was open.
+      if (seenIn(got) !== copied.was) { copyDialog(k, copied.at, true); return; }
+      if (!all) got.many -= got.off.length;
       k.save(got.save, (got.many === 1 ? '1 shift' : got.many + ' shifts') + ' copied. Staff see them when the week is posted.');
     },
     post: function (el, k) {
@@ -302,7 +293,24 @@
       k.save(changes, way === 'approved' ? R.nameOf(k.d(), row.coverBy) + ' now works ' + R.dayWords(row.dateKey) + ', ' + times(shift) + '. Post the week so everybody sees it.' : 'The shift is open again for somebody else.');
     },
   };
-  var copied = null;
+  /* ---- Copy last week ---- */
+
+  var copied = null; // the open box: the school, and what it said about both weeks
+  function seenIn(got) { return JSON.stringify([got.many, got.there, got.off]); }
+  function copyDialog(k, at, again) {
+    var locs = at === 'all' ? k.locs('all') : [at];
+    var got = R.copyWeek(k.d(), k.who(), week(k), locs, k.S.now());
+    var where = at === 'all' ? '' : ' at ' + R.place(at).name;
+    if (!got.many) { if (again) k.close(); k.toast('bad', 'There are no shifts' + where + ' in the week before.'); return; }
+    copied = { at: at, locs: locs, was: seenIn(got) };
+    var rest = got.many - got.off.length;
+    var who = got.off.map(function (row) { return R.nameOf(k.d(), row.id) + ', ' + R.dayWords(row.day); }).filter(function (one, i, all) { return all.indexOf(one) === i; });
+    k.ask({ title: 'Copy last week', html: '<p>' + (got.many === 1 ? '1 shift' : got.many + ' shifts') + k.esc(where) + ' from ' + k.esc(k.span(R.addDays(week(k), -7), R.addDays(week(k), -1))) + ' will be added to ' + k.esc(k.span(week(k), R.addDays(week(k), 6))) + '.</p>' +
+      (got.there ? '<p class="sft-warn">This week already has ' + (got.there === 1 ? '1 shift' : got.there + ' shifts') + k.esc(where) + '. They stay, so some may be there twice.</p>' : '') +
+      (who.length ? '<p class="sft-warn">' + (got.off.length === 1 ? '1 of these shifts is' : got.off.length + ' of these shifts are') + ' on approved time off: ' + k.esc(who.slice(0, 8).join('. ')) + (who.length > 8 ? '. And ' + (who.length - 8) + ' more' : '') + '.</p>' : '') +
+      '<p class="sft-wrong" role="alert"' + (again ? '' : ' hidden') + '>' + (again ? 'Somebody else changed the schedule while this was open. Nothing is copied yet. Look at the numbers again.' : '') + '</p>' +
+      k.acts([k.button('close', 'Cancel')].concat(who.length ? [k.button('copy-yes', 'Copy all ' + got.many, { all: 1 }), rest ? k.button('copy-yes', 'Copy the other ' + rest, {}, 'primary') : ''] : [k.button('copy-yes', 'Copy ' + (got.many === 1 ? '1 shift' : got.many + ' shifts'), {}, 'primary')])) }, again);
+  }
 
   var sets = {
     mode: function (value, k) { var row = readShift(k); row.mode = value; shiftDialog(k, null, row, true); },

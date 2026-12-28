@@ -16,7 +16,7 @@
   }
   function read(path) {
     if (path === '.info/connected') return box.online;
-    if (path === '.info/serverTimeOffset') return 0;
+    if (path === '.info/serverTimeOffset') return box.online ? box.offset || 0 : null; // it comes with the connection
     return path.split('/').filter(Boolean).reduce(function (at, key) { return at && at[key] !== undefined ? at[key] : null; }, box.tree);
   }
   function write(path, value) {
@@ -47,6 +47,21 @@
       off: function (kind, fn) { ears = ears.filter(function (one) { return !(one.path === path && (!fn || one.fn === fn)); }); },
       once: function () { return Promise.resolve(snap(path)); },
       set: function (value) { return save([[path, value]]); },
+      /** As the real one: first with what this page knew, which can be old, then with what is there. The last answer counts. */
+      transaction: function (fn) {
+        return new Promise(function (resolve, reject) {
+          function go() {
+            if (box.refuse) { reject(new Error('PERMISSION_DENIED')); return; }
+            var next = fn(null);
+            next = fn(copy(read(path)));
+            if (next === undefined) { resolve({ committed: false, snapshot: snap(path) }); return; }
+            check(next, path);
+            if (JSON.stringify(kept(next)) !== JSON.stringify(kept(read(path)))) { box.writes.push([[path, next]]); write(path, next); tell(); }
+            resolve({ committed: true, snapshot: snap(path) });
+          }
+          if (box.online) Promise.resolve().then(go); else line.push(go);
+        });
+      },
       update: function (value) { return save(Object.keys(value).map(function (key) { if (value[key] === undefined) throw new Error('undefined at ' + key); return [path + '/' + key, value[key]]; })); },
     };
   }

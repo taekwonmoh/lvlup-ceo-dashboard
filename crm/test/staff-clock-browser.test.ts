@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { join } from 'node:path';
 import { browser, CHROME } from './staff-clock-page.ts';
+import { classic } from './classic-clock.ts';
 import { sampleClock } from './staff-clock-sample.ts';
 
 const R = (globalThis as any).CrmClockRules;
@@ -109,6 +110,36 @@ test('a finger holds a shift and moves it on an iPad, and a quick swipe only scr
   await b.pause(200);
   assert.equal((await shifts('tc_blake', MON)).length, 0);
   assert.equal((await shifts('tc_blake', '2027-01-16')).length, 1);
+});
+
+test('copy last week: somebody else copied while the box was open', { skip }, async () => {
+  await open('#staff-schedule');
+  await b.tap('[data-set="week"][data-value="2027-01-18"]');
+  await b.press('Copy last week');
+  assert.doesNotMatch(await b.text('.sft-panel'), /already has/);
+  const page = classic(await b.tree(), NOW);
+  page.run('state.tcWeekOffset = 1; tcCopyLastWeek()');
+  await b.run(`window.__clock.tree.ceo.timeclock = ${JSON.stringify(page.tree)}; window.__tell()`);
+  const monday = async () => (await shifts('tc_kim', '2027-01-18')).length;
+  assert.equal(await monday(), 1);
+  await b.press('Copy 30 shifts', '.sft-panel');
+  assert.match(await b.text('.sft-panel'), /This week already has 30 shifts\. They stay, so some may be there twice.*Somebody else changed the schedule while this was open\. Nothing is copied yet/s);
+  assert.equal(await monday(), 1, 'nothing is saved');
+  await shot('dialog-desktop-copy-changed');
+  await b.press('Cancel', '.sft-panel');
+  assert.equal(await monday(), 1);
+  // Somebody who wants it all the same presses once more.
+  await b.press('Copy last week');
+  await b.press('Copy 30 shifts', '.sft-panel');
+  await b.pause(100);
+  assert.equal(await monday(), 2);
+});
+
+test('without the list of special cases a CRM page shows no schedule to post', { skip }, async () => {
+  await open('#staff-schedule');
+  await b.run('delete window.LvlupClockPeople; CrmShiftDesk.draw()');
+  assert.match(await b.text('.sft'), /A part of this page did not load\. Reload the page/);
+  assert.equal(await b.run(`document.querySelectorAll('.sft button').length`), 0);
 });
 
 test('copy last week, then post: staff see it, and Slack gets the same words as from classic', { skip }, async () => {
@@ -580,6 +611,142 @@ test('the clock without internet: it says so, keeps the punches over a reload, a
   assert.ok(rows[0].outAt - rows[0].inAt > 7000000);
   assert.equal(await b.run(`window.__clock.writes.length`), 2);
   assert.doesNotMatch(await b.text(), /No internet|kept on this device/);
+});
+
+const keepTree = () => b.run(`localStorage.setItem('pretend-tree', JSON.stringify(window.__clock.tree))`);
+const sentAll = `localStorage.getItem('lvlupClockWaiting') === '[]'`;
+
+test('one person on a phone without internet and then on the iPad: one punch, and paid once', { skip }, async () => {
+  await b.send('Emulation.setGeolocationOverride', HERE);
+  const PHONE = { width: 390, height: 844 };
+  await clock(PHONE);
+  await keepTree();
+  const server = await b.run(`localStorage.getItem('pretend-tree')`);
+  await b.run('window.__down(true)');
+  await b.pause(5500);
+  await who('tc_blake');
+  await b.tap('.ck-big');
+  await b.until(`/Blake, you are clocked in/.test(document.body.innerText)`);
+  assert.equal(await b.run('window.__clock.writes.length'), 0, 'it is on the device only');
+  const kept = await b.run(`localStorage.getItem('lvlupClockWaiting')`);
+  // Five minutes later at the iPad, which has not heard of it.
+  await b.run(`localStorage.setItem('pretend-tree', ${JSON.stringify(server)}); localStorage.setItem('lvlupClockWaiting', '[]')`);
+  await clock({ keep: true, at: NOW + 300000 });
+  await who('tc_blake');
+  await b.tap('.ck-big');
+  await b.until(`/you are clocked in/.test(document.body.innerText) && ${sentAll}`);
+  await keepTree();
+  // The phone has internet again.
+  await b.run(`localStorage.setItem('lvlupClockWaiting', ${JSON.stringify(kept)})`);
+  await clock({ ...PHONE, keep: true, at: NOW + 600000 });
+  await b.until(sentAll);
+  assert.deepEqual((await today('tc_blake')).map(row => [R.timeOf(row.inAt), row.outAt]), [['5:20 PM', undefined]]);
+  await b.until(`/In since 5:20 PM/.test(document.querySelector('.ck-name[data-id="tc_blake"]').innerText)`);
+  assert.doesNotMatch(await b.text(), /NOT clocked|was not used/);
+  await keepTree();
+  // One press on Clock out at the iPad is enough.
+  await clock({ keep: true, at: NOW + 3 * 3600000 });
+  await who('tc_blake');
+  await b.tap('.ck-big');
+  await b.until(`/you are clocked out/.test(document.body.innerText) && ${sentAll}`);
+  assert.match(await b.text('.ck-name[data-id="tc_blake"]'), /Not in/);
+  const hours = R.pay(await b.tree(), '2027-01-13', '2027-01-13').find((row: any) => row.id === 'tc_blake');
+  assert.ok(Math.abs(hours.mins - 180) < 2, String(hours.mins));
+  await keepTree();
+  // The phone was in and out without internet in the same hours. Nothing is added, and the red box says it.
+  const day = '2027-01-13';
+  const late = ['in', 'out'].map((way, i) => { const at = NOW + 1200000 + i * 6600000; const place = `entries/tc_blake/${day}/e_phone`; return { id: 'tc_blake', day, eid: 'e_phone', way, at, raw: at, save: way === 'in' ? { [place]: { inAt: at, inOk: true } } : { [place + '/outAt']: at } }; });
+  await b.run(`localStorage.setItem('lvlupClockWaiting', ${JSON.stringify(JSON.stringify(late))})`);
+  await clock({ ...PHONE, keep: true, at: NOW + 3 * 3600000 + 600000 });
+  await b.until(`/your clock in at 5:40 PM was not used/.test(document.body.innerText)`);
+  assert.match(await b.text('.ck-done.no'), /on the clock from 5:20 PM to 8:20 PM already, from another device\. Your clock out at 7:30 PM was not added either/);
+  assert.equal((await today('tc_blake')).length, 1);
+  assert.ok(await wide());
+  await shot('clock-phone-twice');
+});
+
+test('hours: two punches at the same time are marked, also when the old clock made them', { skip }, async () => {
+  const two = JSON.parse(JSON.stringify(tree));
+  two.entries.tc_blake['2027-01-13'] = { e_1: { inAt: NOW - 7200000, outAt: NOW - 60000, inOk: true, outOk: true }, e_2: { inAt: NOW - 7000000, outAt: NOW - 30000, inOk: true, outOk: true } };
+  await open('#hours', { tree: two });
+  assert.match(await b.text('#sft-h-tc_blake-2027-01-13'), /\*$/);
+  assert.match(await b.run(`document.querySelector('#sft-h-tc_blake-2027-01-13').getAttribute('aria-label')`), /two punches at the same time/);
+  await b.tap('#sft-h-tc_blake-2027-01-13');
+  assert.match(await b.text('.sft-panel'), /At the same time as another one, so it counts twice/);
+  await shot('dialog-desktop-time-card-twice');
+  await b.tap('.sft-x');
+  await b.press('Payroll');
+  assert.deepEqual(await b.run(`[...document.querySelectorAll('.sft-hours.pay tr')].filter(row => /at the same time/.test(row.innerText)).map(row => [row.querySelector('th').innerText, row.lastElementChild.innerText])`), [['Blake Pine', '2 at the same time, counted twice']]);
+  await shot('desktop-payroll-twice');
+});
+
+test('a device with the wrong time, pressed before the connection is there', { skip }, async () => {
+  await b.send('Emulation.setGeolocationOverride', HERE);
+  const OFF = 40 * 60000;
+  // It was online before, so it knows how far it is off.
+  await clock({ at: NOW - OFF, offset: OFF });
+  await who('tc_blake');
+  await b.press('Done');
+  await keepTree();
+  await clock({ keep: true, at: NOW - OFF, offset: OFF, down: true });
+  assert.match(await b.text('#ck-time'), /5:2\d PM/);
+  await who('tc_blake');
+  await b.tap('.ck-big');
+  await b.run('window.__down(false)');
+  await b.until(`/you are clocked in/.test(document.body.innerText) && ${sentAll}`);
+  const [row] = await today('tc_blake');
+  assert.ok(Math.abs(row.inAt - NOW) < 20000, R.timeOf(row.inAt));
+  assert.equal(row.inOk, true);
+  // The time of the device was changed since then: the press is put right, and marked.
+  await clock({ at: NOW });
+  await who('tc_blake');
+  await b.press('Done');
+  await keepTree();
+  await clock({ keep: true, at: NOW - OFF, offset: OFF, down: true });
+  await who('tc_blake');
+  await slow(400, HERE);
+  await b.tap('.ck-big');
+  await b.run('window.__down(false)');
+  await b.until(`/you are clocked in/.test(document.body.innerText) && ${sentAll}`);
+  assert.match(await b.text('.ck-done'), /5:2\d PM\. The time on this device was wrong, so a manager will look at it/);
+  const [fixed] = await today('tc_blake');
+  assert.ok(Math.abs(fixed.inAt - NOW) < 20000, R.timeOf(fixed.inAt));
+  assert.deepEqual([fixed.inOk, fixed.inClock], [false, true]);
+});
+
+test('the clock starts with the web server gone, from the copy on the device', { skip }, async () => {
+  await b.send('Emulation.setGeolocationOverride', HERE);
+  await clock();
+  await who('tc_gray');
+  await b.press('Done');
+  await keepTree();
+  // The page, its styles and its scripts are all kept, and only this page has a helper.
+  await b.until(`caches.open('lvlup-staff-clock').then(box => box.keys()).then(keys => keys.length >= 12 && !!navigator.serviceWorker.controller)`);
+  assert.deepEqual(await b.run(`navigator.serviceWorker.getRegistrations().then(all => all.map(one => new URL(one.scope).pathname))`), ['/crm/clock.html']);
+  await b.stop();
+  try {
+    await clock({ keep: true, down: true, noScripts: true, at: NOW + 1800000 });
+    assert.equal(await b.run(`getComputedStyle(document.querySelector('.ck-names')).display`), 'grid', 'with its styles');
+    await b.pause(5500);
+    await who('tc_gray');
+    await shot('clock-ipad-start-offline');
+    await b.tap('.ck-big');
+    await b.until(`/Gray, you are clocked out/.test(document.body.innerText) && /1 punch is kept/.test(document.body.innerText)`);
+  } finally { await b.start(); }
+  await clock({ keep: true, at: NOW + 1860000 });
+  await b.until(sentAll);
+  assert.ok((await today('tc_gray'))[0].outAt);
+  // The CRM is not behind the helper.
+  await open('#my-schedule');
+  assert.equal(await b.run('!!navigator.serviceWorker.controller'), false);
+});
+
+test('a new device without internet says one thing: write it on paper', { skip }, async () => {
+  await clock({ width: 390, height: 844, down: true, noScripts: true, ready: `/this device has not opened the clock before/.test(document.body.innerText)` });
+  const text = await b.text();
+  assert.match(text, /write your time on paper and tell a manager/);
+  assert.doesNotMatch(text, /You can clock in and out|is kept on this device/);
+  await shot('clock-phone-new-offline');
 });
 
 test('the clock: a forgotten clock-out, a first PIN, and back to the names by itself', { skip }, async () => {
