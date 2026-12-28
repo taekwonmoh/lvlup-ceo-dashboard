@@ -672,7 +672,7 @@ test('a send that goes on in steps keeps to its own newsletter after another one
   assert.equal(page.openRow(), OTHER);
 });
 
-test('a send that stops moving says so once, and counts its own steps', async () => {
+test('a send that stops moving says so once, after two steps that did not move', async () => {
   const page = await desk({ hold: (_method, path) => /\/(send|continue)$/.test(path) });
   await page.press('ask-send');
   await page.press('confirm-send');
@@ -852,4 +852,211 @@ test('a list of drafts that was asked for before a save does not undo what was s
   page.saved(DRAFT).status = 'scheduled';
   await page.studio.pull(page.ctx);
   assert.match(page.screen(), /This newsletter is scheduled\./);
+});
+
+const PAUSED = 'Sending paused because no further addresses went out. The timer will keep trying.';
+const steps = (_method: string, path: string) => /\/(send|schedule|continue)$/.test(path);
+
+test('a second send counts its own steps, not those of the send before it', async () => {
+  const page = await desk({ hold: steps });
+  const send = async () => {
+    await page.press('ask-send');
+    await page.press('confirm-send');
+    page.held('POST', '/send').answer(ok({ queued: true, remaining: 5 }));
+    await page.settle();
+    await page.later();
+  };
+  // The first send: five left, then none.
+  await send();
+  page.held('POST', '/continue').answer(ok({ remaining: 0 }));
+  await page.settle();
+  assert.deepEqual(page.toasts, ['Newsletter queued.']);
+
+  // The next send also starts with five left. That is its first answer, not a step that did not move.
+  await send();
+  page.held('POST', '/continue').answer(ok({ remaining: 5 }));
+  await page.settle();
+  assert.deepEqual(page.toasts, ['Newsletter queued.'], 'one step that did not move is not a pause yet');
+  await page.later();
+  page.held('POST', '/continue').answer(ok({ remaining: 5 }));
+  await page.settle();
+  assert.deepEqual(page.toasts, ['Newsletter queued.', PAUSED]);
+  assert.equal(page.sent('POST', '/continue').length, 3, 'one step for the first send, two for the second');
+});
+
+test('two newsletters sent at the same time each count their own steps', async () => {
+  const page = await desk({ hold: steps });
+  await page.press('ask-send');
+  await page.press('confirm-send');
+  await page.press('open', { 'data-id': OTHER });
+  await page.press('ask-send');
+  await page.press('confirm-send');
+  // Both have five left. The same number in two sends is not one send standing still.
+  page.held('POST', DRAFT + '/send').answer(ok({ queued: true, remaining: 5 }));
+  page.held('POST', OTHER + '/send').answer(ok({ queued: true, remaining: 5 }));
+  await page.settle();
+  await page.later();
+  page.held('POST', DRAFT + '/continue').answer(ok({ remaining: 5 }));
+  await page.settle();
+  await page.later();
+  page.held('POST', OTHER + '/continue').answer(ok({ remaining: 5 }));
+  await page.settle();
+  await page.later();
+  assert.deepEqual(page.toasts, [], 'each has had one step that did not move: neither is paused');
+
+  // The first one goes on to the end. The other one does not move again, and only that one pauses.
+  page.held('POST', DRAFT + '/continue').answer(ok({ remaining: 0 }));
+  await page.settle();
+  page.held('POST', OTHER + '/continue').answer(ok({ remaining: 5 }));
+  await page.settle();
+  assert.deepEqual(page.toasts, ['“Spring news”: Newsletter queued.', PAUSED]);
+  await page.later();
+  assert.deepEqual(page.waiting.filter(row => row.path.endsWith('/continue')), [], 'no further step is asked for');
+});
+
+test('a send that stops moving after another newsletter is opened says which one stopped', async () => {
+  const page = await desk({ hold: steps });
+  await page.press('ask-send');
+  await page.press('confirm-send');
+  page.held('POST', '/send').answer(ok({ queued: true, remaining: 5 }));
+  await page.settle();
+  await page.press('open', { 'data-id': OTHER });
+  for (let i = 0; i < 2; i += 1) {
+    await page.later();
+    const next = page.held('POST', '/continue');
+    assert.equal(next.path, at(DRAFT) + '/continue');
+    next.answer(ok({ remaining: 5 }));
+    await page.settle();
+  }
+  assert.deepEqual(page.toasts, ['“Spring news”: ' + PAUSED]);
+  assert.equal(page.openRow(), OTHER);
+});
+
+test('the last note says scheduled or queued for the newsletter it is about, not for the button pressed since', async () => {
+  // Scheduled, and then Send is pressed on another newsletter before the answer comes.
+  const page = await desk({ hold: steps });
+  await page.press('ask-schedule');
+  page.box('nl-when').value = '2027-03-01T09:00';
+  await page.press('confirm-send');
+  const scheduling = page.held('POST', '/schedule');
+  assert.equal(scheduling.path, at(DRAFT) + '/schedule');
+  assert.equal(scheduling.body.scheduledLocal, '2027-03-01T09:00');
+  await page.press('open', { 'data-id': OTHER });
+  await page.press('ask-send');
+  scheduling.answer(ok({ queued: true, scheduled: true, remaining: 0 }));
+  await page.settle();
+  assert.deepEqual(page.toasts, ['“Spring news”: Newsletter scheduled.']);
+
+  // The other way round.
+  const back = await desk({ hold: steps });
+  await back.press('ask-send');
+  await back.press('confirm-send');
+  const sending = back.held('POST', '/send');
+  await back.press('open', { 'data-id': OTHER });
+  await back.press('ask-schedule');
+  sending.answer(ok({ queued: true, remaining: 0 }));
+  await back.settle();
+  assert.deepEqual(back.toasts, ['“Spring news”: Newsletter queued.']);
+});
+
+test('a send question asked before a newsletter was left does not come up when it is opened again', async () => {
+  const page = await desk({ hold: (_method, path) => path.endsWith('/preview') });
+  await page.press('ask-send');
+  const counting = page.held('POST', '/preview');
+  assert.ok(counting.path.startsWith(at(DRAFT)));
+  await page.press('open', { 'data-id': OTHER });
+  await page.press('open', { 'data-id': DRAFT });
+  assert.equal(page.openRow(), DRAFT);
+  counting.go();
+  await page.settle();
+  assert.doesNotMatch(page.html(), /Send this newsletter to|Yes, send/, 'the staff member left and came back: the old question is not asked');
+
+  // Pressed again now, it is asked.
+  page.hold = () => false;
+  await page.press('ask-send');
+  assert.match(page.html(), /Send this newsletter to 42 addresses\?/);
+});
+
+test('a list of drafts does not take the place of what is on screen while a save is still on its way', async () => {
+  const page = await desk({ hold: method => method === 'PATCH' });
+  await page.type('<p>Spring words, and more</p>');
+  await page.later();
+  const first = page.held('PATCH');
+  assert.equal(first.path, at(DRAFT));
+  await page.press('open', { 'data-id': OTHER });
+  // HTML view of the second newsletter, edited there, then a count: its save is on its way too.
+  await page.press('source');
+  page.box('nl-source').value = '<p>Summer words, edited in HTML view</p>';
+  await page.press('count');
+  const second = page.held('PATCH', OTHER);
+  assert.equal(second.body.html, '<p>Summer words, edited in HTML view</p>');
+  // The save of the first newsletter is answered. The save of the second one is still on its way.
+  first.go();
+  await page.settle();
+  // The list still has the second newsletter as it was before its save.
+  await page.studio.pull(page.ctx);
+  await page.settle();
+  assert.equal(page.openRow(), OTHER);
+  assert.equal(page.box('nl-source')?.value, '<p>Summer words, edited in HTML view</p>', 'the HTML view and what was typed in it are still there');
+  second.go();
+  await page.settle();
+  assert.equal(page.saved(OTHER).html, '<p>Summer words, edited in HTML view</p>');
+  assert.equal(page.saved(DRAFT).html, '<p>Spring words, and more</p>');
+});
+
+test('words edited in HTML view are the words that are sent, scheduled, and made into a template', async () => {
+  const edited = '<p>Edited in HTML view</p>';
+  for (const [ask, end] of [['ask-send', '/send'], ['ask-schedule', '/schedule']]) {
+    const page = await desk({ hold: steps });
+    await page.press('source');
+    page.box('nl-source').value = edited;
+    await page.press(ask);
+    assert.equal(page.saved(DRAFT).html, edited, 'the draft is saved with the edited words');
+    await page.press('confirm-send');
+    const sending = page.held('POST', end);
+    assert.equal(sending.path, at(DRAFT) + end);
+    assert.equal(sending.body.html, edited, ask + ': what goes out is what the draft holds');
+    assert.equal(sending.body.subject, 'Spring news');
+  }
+
+  // Edited once more after the question came up: "Yes, send" sends what is in the box now.
+  const again = await desk({ hold: steps });
+  await again.press('source');
+  again.box('nl-source').value = edited;
+  await again.press('ask-send');
+  again.box('nl-source').value = '<p>Edited twice in HTML view</p>';
+  await again.press('confirm-send');
+  assert.equal(again.held('POST', '/send').body.html, '<p>Edited twice in HTML view</p>');
+
+  // Back in the editor, the words of the editor are sent, as before.
+  const editor = await desk({ hold: steps });
+  await editor.press('source');
+  editor.box('nl-source').value = edited;
+  await editor.press('source');
+  assert.equal(editor.words(), edited);
+  await editor.type('<p>Edited in HTML view, then in the editor</p>');
+  await editor.press('ask-send');
+  await editor.press('confirm-send');
+  assert.equal(editor.held('POST', '/send').body.html, '<p>Edited in HTML view, then in the editor</p>');
+
+  const page = await desk();
+  await page.press('source');
+  page.box('nl-source').value = edited;
+  await page.press('save-template');
+  page.box('nl-dialog-value').value = 'HTML view template';
+  await page.press('dialog-ok');
+  assert.deepEqual(page.made, [{ name: 'HTML view template', brand: 'lvlup', subject: 'Spring news', html: edited }]);
+  assert.equal(page.saved(DRAFT).html, edited);
+});
+
+test('a change made while HTML view is open is saved once, and the page then says it is saved', async () => {
+  const page = await desk();
+  await page.press('source');
+  page.box('nl-source').value = '<p>Edited in HTML view</p>';
+  await page.press('school', { 'data-id': 'waunakee' });
+  for (let i = 0; i < 4; i += 1) await page.later();
+  assert.equal(page.sent('PATCH').length, 1, 'it does not go on saving the same words');
+  assert.equal(page.saved(DRAFT).html, '<p>Edited in HTML view</p>');
+  assert.deepEqual(page.saved(DRAFT).audience.locationIds, ['verona', 'waunakee']);
+  assert.match(page.html(), /id="nl-save">Saved<\/p>/);
 });

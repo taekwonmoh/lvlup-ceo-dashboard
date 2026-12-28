@@ -167,6 +167,11 @@
     ctx.render();
   }
 
+  /** The words of the open newsletter as they stand now: the HTML view's text while that view is open, else the editor's. */
+  function words() {
+    return state.source ? state.sourceText : state.html;
+  }
+
   function saveSoon(ctx) {
     if (state.locked) return;
     state.dirty = true;
@@ -205,7 +210,7 @@
     capture();
     var seq = ++state.saveSeq;
     var saved = mark();
-    var html = state.source ? state.sourceText : state.html;
+    var html = words();
     var subject = state.subject;
     var audience = state.draft.audience;
     state.saving += 1;
@@ -230,7 +235,7 @@
         var same = chosen === audience;
         state.draft = res.body.draft;
         if (!same) state.draft.audience = chosen;
-        if (!state.dirty || (state.html === html && state.subject === subject && same)) state.dirty = false;
+        if (!state.dirty || (words() === html && state.subject === subject && same)) state.dirty = false;
         state.saveNote = state.dirty ? 'Saving…' : 'Saved';
         state.error = '';
         if (state.dirty) saveSoon(ctx);
@@ -706,7 +711,7 @@
         // The save came back after another newsletter was opened: that one was not asked about.
         if (!current()) return;
         var path = '/v1/newsletters/' + state.draft.id + '/preview';
-        var body = { audience: collectAudience(ctx), html: state.source ? state.sourceText : state.html };
+        var body = { audience: collectAudience(ctx), html: words() };
         var noPicture = false;
         var counted = null;
         // The picture does not wait for the count. Each is drawn when its own answer comes.
@@ -798,7 +803,8 @@
       var sending = mark();
       var how = state.pending;
       var path = how === 'schedule' ? '/schedule' : '/send';
-      var body = { confirm: true, audience: collectAudience(ctx), html: state.html, subject: state.subject };
+      // With HTML view open, the words are the ones in that view: the same words the draft was saved with.
+      var body = { confirm: true, audience: collectAudience(ctx), html: words(), subject: state.subject };
       if (how === 'schedule') body.scheduledLocal = String((root.document.getElementById('nl-when') || {}).value || '').slice(0, 16);
       var lastRemaining = null;
       var stalls = 0;
@@ -850,7 +856,7 @@
       state.templateName = '';
       // The template is made from the newsletter that is open now, not from the one open when its save comes back.
       var saving = save(ctx);
-      var template = { name: name, brand: state.draft.brand, subject: state.subject, html: state.html };
+      var template = { name: name, brand: state.draft.brand, subject: state.subject, html: words() };
       return saving.then(function () {
         return api(ctx, '/v1/newsletters/templates', { method: 'POST', body: template });
       }).then(function () { return pull(ctx); });
