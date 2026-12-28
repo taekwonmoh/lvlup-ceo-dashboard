@@ -29,7 +29,7 @@ import { fullSchoolName } from './payment-followup.ts';
 import { cardIsExpired, type Queryable } from './payment-link.ts';
 import { dropUnusedMethod, nextForPayer, PAID_ALREADY, recordAdded } from './payment-method-service.ts';
 import {
-  AGREE_DAYS, agreementFor, auditSplit, everyWords, feesFor, kidInScope, listed, loadTuition, longDay, money, payerBills, payerMethodAt, payerState, saveAgreement, sha256,
+  AGREE_DAYS, agreementFor, auditSplit, chargeDay, everyWords, feesFor, kidInScope, listed, loadTuition, longDay, money, payerBills, payerMethodAt, payerState, saveAgreement, sha256,
   splitInScope, type Agreement, type PayerBill, type PayerState,
 } from './payment-splits.ts';
 import { savedMethodLabel } from './pos-method.ts';
@@ -120,7 +120,7 @@ export async function payerPlan(db: Queryable, env: SplitEnv, terms: SplitTerms,
   const payer = terms.payers.find(row => row.slot === slot)!;
   const family = (await loadSplits(db, [terms.familyId])).get(terms.familyId)!;
   const bills = payerBills(terms, slot, await loadTuition(db, terms.familyId, today), family);
-  const charging = await schoolsCharging(db, env, now);
+  const charging = await schoolsCharging(db, env, now, chargeDay(bills));
   const fees = await feesFor(db, bills);
   return {
     terms, payer, bills, charging, state: payerState(payer, bills, today, fees), agreement: await agreementFor({ terms, slot, bills, fees, charging, short }),

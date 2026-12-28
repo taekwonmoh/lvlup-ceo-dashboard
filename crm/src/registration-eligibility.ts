@@ -206,7 +206,7 @@ select
         'paid', false,
         'payerId', x.guardian_id,
         'agreeBy', case when x.status = 'due' and x.attempt_count = 0 and (x.reason is null or x.reason in ('share_no_method', 'share_not_agreed'))
-          then (select to_char(ps.charge_by, 'YYYY-MM-DD') from payment_splits ps where ps.id = x.split_id and it.bill_date <= ps.charge_by) end
+          then (select to_char(ps.charge_by, 'YYYY-MM-DD') from payment_splits ps where ps.id = x.split_id and ps.ends_on is null and it.bill_date <= ps.charge_by) end
       )
       from recurring_billing_shares x
       join recurring_billing_items it on it.id = x.item_id
@@ -596,7 +596,7 @@ export async function getRegistrationEligibility(
   if (scope?.separate) {
     if (!staff) obligations = obligations.filter(ob => !!ob.payerId && ob.payerId === scope.guardianId);
     // A share that is paid by hand needs no card, and neither does one whose payer still has time to add it.
-    if (scope.split!.terms.some(terms => (!terms.endsOn || !terms.afterEnd) && (terms.payers.some(payer => payer.byHand) || (!!terms.chargeBy && asOf <= terms.chargeBy)))) requirePaymentMethod = false;
+    if (scope.split!.terms.some(terms => (!terms.endsOn || !terms.afterEnd) && (terms.payers.some(payer => payer.byHand) || (!!terms.chargeBy && !terms.endsOn && asOf <= terms.chargeBy)))) requirePaymentMethod = false;
   }
   const answer: RegistrationEligibility = { ...evaluateRegistrationEligibility({
     memberStatus: String(row.member_status || ''),

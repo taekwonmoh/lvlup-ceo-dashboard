@@ -575,15 +575,19 @@ const seenKey = (draft: SplitDraft, saved: Saved, ahead: Ahead) => sha256(JSON.s
   otherKey(ahead),
 ]));
 
+/** Time to agree to a bill comes with its day, so a school that starts by then charges it. Without that time: undefined, the next run. */
+export const chargeDay = (bills: PayerBill[]): string | undefined => bills.flatMap(bill => (bill.agreeBy ? [bill.on] : [])).sort()[0];
+const chargingFor = (tx: Sql, env: ChargeEnv, now: Date, saved: Saved) => schoolsCharging(tx as unknown as Queryable, env, now, chargeDay(payerBills(saved.family.terms.find(row => row.id === saved.splitId)!, 1, saved.tuition, saved.family)));
+
 /** Everything saving these terms would do, with nothing saved. */
 export async function previewSplit(pool: SqlPool, env: ChargeEnv, actor: Actor, draft: SplitDraft, now: Date) {
   const today = chicagoToday(now);
-  const charging = await schoolsCharging(pool, env, now);
   let out: Record<string, unknown> | undefined;
   try {
     await withTx(pool, async tx => {
       const saved = await saveIn(tx, actor, draft, today);
       const terms = saved.family.terms.find(row => row.id === saved.splitId)!;
+      const charging = await chargingFor(tx, env, now, saved);
       const ahead = await lookAhead(tx, { terms, family: saved.family, tuition: saved.tuition, charging, today });
       const gymdesk = [...new Set(ahead.bills.filter(bill => bill.collector === 'gymdesk').map(bill => bill.schoolId))];
       out = {
@@ -604,9 +608,9 @@ export async function previewSplit(pool: SqlPool, env: ChargeEnv, actor: Actor, 
 /** Save the terms staff looked at. Different from what they saw, and nothing is saved. */
 export async function saveSplit(pool: SqlPool, env: ChargeEnv, actor: Actor, draft: SplitDraft, previewKey: string, now: Date): Promise<{ splitId: string; familyId: string }> {
   const today = chicagoToday(now);
-  const charging = await schoolsCharging(pool, env, now);
   return withTx(pool, async tx => {
     const saved = await saveIn(tx, actor, draft, today);
+    const charging = await chargingFor(tx, env, now, saved);
     const ahead = await lookAhead(tx, { terms: saved.family.terms.find(row => row.id === saved.splitId)!, family: saved.family, tuition: saved.tuition, charging, today });
     if (await seenKey(draft, saved, ahead) !== previewKey) throw new CrmError(409, 'preview_changed', 'Something changed since you looked. Look at it again. Nothing was saved.');
     await audit(tx, actor.email, draft.replacesId ? 'split_changed' : 'split_created', saved.splitId, saved.locationId, {

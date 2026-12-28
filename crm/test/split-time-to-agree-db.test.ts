@@ -4,7 +4,7 @@
  * a second email on Pat's record when staff begin. A real local database, no network.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import test, { after, before, beforeEach, mock } from 'node:test';
 import { billsWaiting } from '../src/billing-waiting.ts';
 import { listFailedPayments } from '../src/failed-payments.ts';
@@ -81,11 +81,6 @@ test('the two emails say by when, what the first payment is for, and name nobody
     assert.doesNotMatch(mail.text, /first charge is on|front desk|not paid/);
   }
   assert.ok(!pat.text.includes(lee.to) && !lee.text.includes(pat.to));
-  // The same words for the approval file, when somebody asks for them.
-  if (process.env.SPLIT_EMAIL_FILE) {
-    mkdirSync(process.env.SPLIT_EMAIL_FILE.replace(/\/[^/]*$/, ''), { recursive: true });
-    writeFileSync(process.env.SPLIT_EMAIL_FILE, [pat, lee].map(mail => `TO: ${mail.to.replace(/^.*@/, `${mail.name.split(' ')[0].toLowerCase()}@`)}\nSUBJECT: ${mail.subject}\n\n${mail.text}\n`).join('\n========================================\n\n'));
-  }
   const [token] = await emailBoth(split);
   const seen = await c.link('open', token);
   assert.equal(seen.firstWords, 'Please do this by January 8. Your first payment of $104.50 is for January and is taken the morning after you add it, but not before January 1. After that it is taken on the 1st of each month.');
@@ -149,7 +144,7 @@ for (const [agreedOn, chargedOn] of [['2026-12-30', '2027-01-01'], ['2027-01-01'
 }
 
 test('while nobody has agreed, nothing is charged, nobody is blocked or emailed, and staff see the day', async () => {
-  const { kid, split, pat, lee } = await save();
+  const { kid, split, lee } = await save();
   await emailBoth(split);
   c.sent.length = 0;
   told.length = 0;
@@ -183,7 +178,8 @@ test('while nobody has agreed, nothing is charged, nobody is blocked or emailed,
   await payerCard(w, kid.family, lee);
   await run('2027-01-10');
   assert.deepEqual(w.charges, [], 'one who agrees after that day is not charged for January by itself');
-  assert.equal(pat.id === lee.id, false);
+  await run('2027-02-01');
+  assert.deepEqual(c.charged(), [[lee.profile, 10450]], 'February is their own half');
 });
 
 test('the first parent can agree to the card on file, in the portal or in person, and it pays only their half', async () => {
@@ -217,6 +213,37 @@ test('a page that stays open over the bill date still saves, and one that stays 
   day('2027-01-09');
   await assert.rejects(complete(leeLink, two), { code: 'terms_changed' });
   assert.deepEqual(await shares(kid), [['paid', 10450, false], ['due', 0, true]]);
+});
+
+test('a split that is changed in that week has no more time: staff see what is left of January at once', async () => {
+  const { kid, split, pat, lee } = await save();
+  await emailBoth(split);
+  await run('2027-01-01');
+  day('2027-01-03');
+  const { split: next } = await c.save({ memberId: kid.member, payers: [{ guardianId: pat.id }, { guardianId: lee.id }], share: { kind: 'percent', firstPercent: 60 }, replacesId: split });
+  assert.equal((await fixes()).length, 2);
+  const [, mail] = await c.emails(next.id);
+  assert.match(mail.text, /Your first charge is on February 1, 2027\..*\n\nYour January 1, 2027 share of \$104\.50 for Ana is not paid yet\./);
+  await run('2027-01-04');
+  assert.deepEqual(await shares(kid), [['due', 0, true], ['due', 0, true]]);
+  assert.deepEqual(w.charges, []);
+});
+
+test('a school whose first billing day is January 1 can agree before it, and is charged that morning', async () => {
+  await w.startOn('waunakee', '2027-01-01');
+  const { kid, split, preview } = await save();
+  assert.match(preview.bills[0].shares[0].text, /has until January 8, 2027/);
+  assert.deepEqual(preview.notes, []);
+  const [mail] = await c.emails(split);
+  assert.match(mail.text, /by January 8\. Your first payment of \$104\.50 is for January/);
+  const [patLink, leeLink] = await emailBoth(split);
+  assert.match((await add(patLink)).done.firstWords, /is taken on January 1\./);
+  await mornings(1, 2);
+  day('2027-01-02');
+  await add(leeLink);
+  await mornings(3, 4);
+  assert.deepEqual(w.charges.map(charge => [charge.cents, charge.at]), [[10450, '2027-01-01'], [10450, '2027-01-03']]);
+  assert.deepEqual(await shares(kid), [['paid', 10450, false], ['paid', 10450, false]]);
 });
 
 test('a missed morning run does not lose the share of a parent who agreed in time', async () => {

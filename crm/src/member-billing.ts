@@ -14,6 +14,7 @@
  * staff use the finance billing views, not this self-service surface.
  */
 import type { Actor } from './auth.ts';
+import { stillInTimeSql } from './split-time.ts';
 import { CrmError } from './errors.ts';
 import {
   prepareCharge,
@@ -21,7 +22,6 @@ import {
   type ChargeEnv,
 } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
-import { stillInTimeSql } from './split-time.ts';
 import { householdIds, oldPayments } from './family-payment-history.ts';
 import { guardianFamilies } from './member-payment-methods.ts';
 import { mayShowSql, purseOf, type Purse } from './payer-scope.ts';
