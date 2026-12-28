@@ -453,6 +453,8 @@
   root.CrmShopCustom = {
     open: open, prices: prices, mount: mount, shopCard: shopCard, linesHtml: linesHtml, tally: tally,
     isOpen: function (name) { return !!forms[name]; }, drop: function (name) { delete forms[name]; },
+    /** Another file's node that also has to outlive a redraw. */
+    keep: function (name, node) { forms[name] = { node: node }; },
     /** A payment from this tab whose answer never came. */
     pending: function () { try { return !!sessionStorage.getItem('shopCustomPay'); } catch (err) { return false; } },
   };

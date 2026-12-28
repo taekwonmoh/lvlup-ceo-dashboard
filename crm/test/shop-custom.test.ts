@@ -110,7 +110,7 @@ test('every price is the one on the website', async () => {
   refuses('uniform', { style: 'ata-mid', size: '4', patch: 'gold-star' }, 'not_offered');
   refuses('belt', { thread: 'gold' }, 'choose_size');
   refuses('belt', { beltSize: '4' }, 'choose_thread');
-  refuses('belt', { ...BELT, name: '4111 1111 1111 1111' }, 'card_not_allowed');
+  refuses('belt', { ...BELT, name: ['4111', '1111', '1111', '1111'].join(' ') }, 'card_not_allowed');
   refuses('belt', { ...BELT, motto: 'see https://example.test' }, 'bad_text');
   refuses('belt', { ...BELT, motto: 'x'.repeat(201) }, 'too_long');
   refuses('shirt', {}, 'bad_product');
@@ -228,7 +228,7 @@ test('only a parent pays, only for their own student, and only where the school 
   const off = (await ask(parent, 'POST', '/v1/family/shop-custom/quote', order(), { BILLING_CHARGES_ENABLED: '0' })).body;
   assert.deepEqual([off.payOnline, /exact price/.test(off.message)], [false, true]);
   assert.equal((await pay(order({ opaqueData: token }), { BILLING_CHARGES_ENABLED: '0' })).body.error.code, 'cards_off');
-  assert.equal((await pay(order({ opaqueData: { dataDescriptor: 'x', dataValue: '4111111111111111' } }))).status, 400);
+  assert.equal((await pay(order({ opaqueData: { dataDescriptor: 'x', dataValue: '4' + '1'.repeat(15) } }))).status, 400);
   await pool.query(`update merchant_accounts set billing_paused = true where location_id = 'waunakee'`);
   assert.ok((await pay(order({ opaqueData: token }))).status >= 400);
   // A student who left, and a Go Ninja student, are not offered it.

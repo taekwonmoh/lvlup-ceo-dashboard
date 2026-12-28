@@ -92,7 +92,9 @@ async function readPage(pool: SqlPool, actor: Actor): Promise<Answer> {
       on: true, ...(await customOptions(pool)),
       children: kids.map(kid => ({ id: kid.id, firstName: kid.firstName, schoolId: kid.locationId, schoolName: schoolName(kid.locationId), freeUniform: free.has(kid.id) })),
       orders: orders.map(row => ({
-        id: String(row.id), memberId: String(row.member_id), name: String(row.item_name), variant: String(row.variant), details: row.details as Detail[],
+        id: String(row.id), memberId: String(row.member_id), name: String(row.item_name), variant: String(row.variant),
+        // Staff looking at this page as the family may not be allowed to see what they paid.
+        details: (row.details as Detail[]).map(line => (actor.viewAs?.hideMoney ? { label: line.label, value: line.value } : line)),
         orderedOn: String(row.sold_on), status: String(row.status), statusText: ORDER_WORDS[String(row.status)] || '',
       })),
     },

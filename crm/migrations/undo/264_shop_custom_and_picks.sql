@@ -1,5 +1,5 @@
--- Undo 264. Turn both switches off first. It stops when a custom item was sold or an owner changed a
--- price, because the choices of a sold uniform are written down nowhere else.
+-- Undo 264. Turn both switches off first. It stops when a custom item was sold, or a price or the
+-- suggestion list was changed, because the choices of a sold uniform are written down nowhere else.
 
 do $$
 begin
@@ -12,10 +12,12 @@ begin
   if exists (select 1 from shop_custom_prices where updated_by is not null) then
     raise exception 'Keep 264. An owner changed the price list.';
   end if;
---PICKS-CHECK
+  if exists (select 1 from shop_rank_picks where updated_by is not null) then
+    raise exception 'Keep 264. Staff changed the suggestion list.';
+  end if;
 end $$;
 
---PICKS-DROP
+drop table if exists shop_rank_picks;
 drop table if exists shop_custom_orders;
 drop table if exists shop_custom_prices;
 

@@ -161,3 +161,65 @@ do $$ begin
     execute 'revoke all on shop_custom_orders from anon, authenticated';
   end if;
 end $$;
+
+-- ---------------------------------------------------------------------------
+-- What the Pro Shop suggests by belt. Staff change this list. A row is turned off, never deleted.
+-- ---------------------------------------------------------------------------
+create table if not exists shop_rank_picks (
+  id uuid primary key default gen_random_uuid(),
+  -- Set on the rows below, so running this file again does not add them twice.
+  seed_key text unique,
+  program text not null check (program in ('songahm', 'tiger', 'mini_tiger')),
+  -- Ids from ranks.canonical_id, first belt and last belt.
+  rank_from text not null,
+  rank_to text not null,
+  -- Words that are all in the name of the shop item, or custom:uniform or custom:belt.
+  item text not null check (char_length(item) between 2 and 60),
+  -- The testing cycles it is for. Empty is all year.
+  cycles integer[] not null default '{}' check (cycles <@ array[1, 2, 3, 4, 5, 6]),
+  -- Only for students on this team.
+  team text check (team in ('adp', 'legacy', 'competition', 'tigers')),
+  min_age integer check (min_age between 2 and 99),
+  max_age integer check (max_age between 2 and 99),
+  why text not null check (char_length(why) between 1 and 120),
+  sort_order integer not null default 0,
+  active boolean not null default true,
+  updated_by text,
+  updated_at timestamptz not null default now(),
+  check (min_age is null or max_age is null or min_age <= max_age)
+);
+
+alter table shop_rank_picks enable row level security;
+
+drop policy if exists shop_rank_picks_staff on shop_rank_picks;
+create policy shop_rank_picks_staff on shop_rank_picks
+  for all to crm_app
+  using ((select crm_private.actor_role()) in ('owner', 'school_lead', 'front_desk', 'ops'))
+  with check ((select crm_private.actor_role()) in ('owner', 'school_lead', 'front_desk', 'ops'));
+
+do $$ begin
+  execute 'grant select, insert, update on shop_rank_picks to crm_app';
+exception when undefined_object then null;
+end $$;
+
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    execute 'revoke all on shop_rank_picks from anon, authenticated';
+  end if;
+end $$;
+
+-- Only what the curriculum and the website already say:
+--   the weapon of each cycle (curriculum-catalog.ts), sparring gear from camo belt and for Tiger
+--   Leaders (website), the Middleweight uniform for intermediate and advanced students (order form),
+--   and the 1st to 5th Degree patches on a custom belt (order form).
+insert into shop_rank_picks (seed_key, program, rank_from, rank_to, item, cycles, team, why, sort_order) values
+  ('bo-songahm', 'songahm', 'songahm.white', 'songahm.red_decided', 'Bo Staff', '{2,3,4}', null, 'The bo staff is the weapon in class this cycle.', 10),
+  ('bo-tiger', 'tiger', 'tiger.white', 'tiger.baron', 'Bo Staff', '{2,3,4}', null, 'The bo staff is the weapon in class this cycle.', 10),
+  ('nunchucks-songahm', 'songahm', 'songahm.white', 'songahm.red_decided', 'Nunchucks', '{5,6}', null, 'Nunchucks are the weapon in class this cycle.', 10),
+  ('nunchucks-tiger', 'tiger', 'tiger.white', 'tiger.baron', 'Nunchucks', '{5,6}', null, 'Nunchucks are the weapon in class this cycle.', 10),
+  ('sword-songahm', 'songahm', 'songahm.green_recommended', 'songahm.red_decided', 'Sword', '{2}', null, 'The sword is the bonus weapon this cycle.', 20),
+  ('sparring-songahm', 'songahm', 'songahm.camo_recommended', 'songahm.bb9', 'Sparring Gear', '{}', null, 'From camo belt on, students spar in their own gear.', 30),
+  ('sparring-tiger-leaders', 'tiger', 'tiger.white', 'tiger.baron', 'Sparring Gear', '{}', 'tigers', 'Tiger Leaders need their own full set.', 30),
+  ('uniform-songahm', 'songahm', 'songahm.green_recommended', 'songahm.red_decided', 'custom:uniform', '{}', null, 'A heavier uniform with more snap, with their name on it.', 40),
+  ('belt-songahm', 'songahm', 'songahm.bb1', 'songahm.bb5', 'custom:belt', '{}', null, 'A black belt with their name on it.', 50)
+on conflict (seed_key) do nothing;

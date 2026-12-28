@@ -110,6 +110,9 @@
   var custom = null; // The custom price list, when that switch is on.
   var customKey = null;
   var pricesOpen = false;
+  var picksKey = null;
+  var picksOn = false;
+  var picksOpen = false;
   /** 'none' until somebody says who is paying, 'guest' for a walk-in, or 'member'. `row` is the member's name and school, kept for a student the loaded list does not have. */
   var buyer = nobody();
   var promoCode = '';
@@ -1394,6 +1397,23 @@
     return '<details class="card sc-owner"' + (pricesOpen ? ' open' : '') + '><summary data-act="pos-custom-prices">Custom uniform and belt prices</summary><div data-shop-custom="prices"></div></details>';
   }
 
+  /** What the family page suggests by belt. Staff keep the list. */
+  function picksHtml(ctx) {
+    if (!ctx.live || !ctx.api || !root.CrmShopPicks || !root.CrmShopCustom) return '';
+    var key = typeof ctx.token === 'function' ? String(ctx.token() || '') : '';
+    if (picksKey !== key) {
+      picksKey = key;
+      picksOn = false;
+      ctx.api('/v1/pro-shop/picks').then(function (res) {
+        picksOn = !!(res && res.ok && res.body && res.body.on);
+        if (!picksOn) return;
+        root.CrmShopCustom.keep('picks', root.CrmShopPicks.desk({ data: res.body, send: ctx.api, toast: function (kind, text) { toast(ctx, kind, text); } }));
+        if (ctx.render) ctx.render();
+      });
+    }
+    return picksOn ? '<details class="card sc-owner"' + (picksOpen ? ' open' : '') + '><summary data-act="pos-picks">Suggestions by belt</summary><div data-shop-custom="picks"></div></details>' : '';
+  }
+
   function registerPage(ctx) {
     var esc = ctx.esc;
     var schoolId = sellingSchool(ctx);
@@ -1505,7 +1525,7 @@
       '<button type="button" class="big primary" data-act="pos-new">Add product</button></div>' +
       '<div class="chips">' + filters + '</div>' +
       '<p class="meta">Every size has its own count at each school. Hidden items are not on the register.</p>' +
-      itemFormHtml(ctx) + adjustFormHtml(ctx) + customPricesHtml(ctx) +
+      itemFormHtml(ctx) + adjustFormHtml(ctx) + customPricesHtml(ctx) + picksHtml(ctx) +
       '<div class="pos-inv">' + body + '</div>' + moreButton(found.length) + '</section>';
   }
 
@@ -3020,6 +3040,7 @@
       return true;
     }
     if (act === 'pos-custom') { openCustom(ctx); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-picks') { picksOpen = !picksOpen; return true; }
     if (act === 'pos-custom-prices') { pricesOpen = !pricesOpen; return true; }
     if (act === 'pos-remove') {
       cart.splice(Number(el.getAttribute('data-index')), 1);

@@ -641,7 +641,7 @@
     var attnBlock = attention ? '<h2 class="attn-head">Needs your attention</h2>' + attention : '';
     var pulseHome = (window.CrmPulse && who.role !== 'parent') ? window.CrmPulse.homeCard(memberPulseCtx(who)) : '';
     return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' + holdCard + attnBlock + pulseHome +
-      banners + nextHtml + (who.role !== 'parent' ? beltStrip(who) : '') + readyHtml + refer +
+      banners + nextHtml + (who.role !== 'parent' ? beltStrip(who) : '') + readyHtml + picksHtml('home') + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
       tile('practice', 'Practice Videos', who.program === 'Go Ninja' ? 'Coming soon' : rules.cycleTheme(store.today)) +
@@ -1097,12 +1097,21 @@
     });
   }
 
-  function openCustom(product, childId, style) {
+  /** Suggestions by belt, once that switch is on. */
+  function loadPicks() {
+    uiLib.api('/v1/family/shop-picks').then(function (res) {
+      ui.picks = res.ok && res.body && res.body.on ? res.body.children : null;
+      if (ui.picks && ui.picks.length) render();
+    });
+  }
+  function picksHtml(where) { return ui.picks && window.CrmShopPicks ? window.CrmShopPicks.family(ui.picks, where) : ''; }
+
+  function openCustom(product, childId, style, size) {
     var on = customOn();
     if (!on) return;
     ui.product = '';
     window.CrmShopCustom.open('family', {
-      parts: on.parts, wait: on.wait, noReturns: on.noReturns, children: on.children, product: product, childId: childId, style: style,
+      parts: on.parts, wait: on.wait, noReturns: on.noReturns, children: on.children, product: product, childId: childId, style: style, size: size,
       send: function (path, options) { return uiLib.api(path, options).then(function (res) { return res && !res.offline && res.status ? { status: res.status, body: res.body || {} } : null; }); },
       close: function (changed) { if (changed) loadCustom(); render(); },
     });
@@ -1127,7 +1136,7 @@
       }).join('') + '</div>'
       : '<p class="quiet">' + (shopAtDesk() && !ui.catalog ? 'The shop list is not loaded. The front desk can show you what is in stock.' : 'Nothing in this category yet.') + '</p>';
     return '<h1>Pro Shop</h1>' + shopLiveHead() +
-      '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. ' + (shopAtDesk() ? 'Tap an item to see its sizes. ' + (customOn() ? 'Items on the shelf are sold at the front desk.' : 'To buy something, ask at the front desk.') : 'Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.') + '</p>' + (customOn() ? window.CrmShopCustom.shopCard(ui.custom) : '') +
+      '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. ' + (shopAtDesk() ? 'Tap an item to see its sizes. ' + (customOn() ? 'Items on the shelf are sold at the front desk.' : 'To buy something, ask at the front desk.') : 'Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.') + '</p>' + picksHtml('shop') + (customOn() ? window.CrmShopCustom.shopCard(ui.custom) : '') +
       '<div class="chips shop-cats">' + cats.map(function (cat) {
         return '<button type="button" class="chip' + (ui.category === cat ? ' on' : '') + '" data-act="shop-cat" data-cat="' + esc(cat) + '">' + esc(cat) + '</button>';
       }).join('') + '</div>' +
@@ -2301,8 +2310,14 @@ function hostPanel() {
       return;
     }
     if (act === 'shop-cat') { ui.category = el.getAttribute('data-cat'); render(); return; }
-    if (act === 'product-open') { ui.product = el.getAttribute('data-sku'); render(); return; }
-    if (act === 'custom-open') { openCustom(el.getAttribute('data-id'), el.getAttribute('data-child') || '', el.getAttribute('data-style') || ''); ui.tab = 'shop'; render(); window.scrollTo(0, 0); return; }
+    if (act === 'product-open') {
+      ui.product = el.getAttribute('data-sku');
+      // A suggestion also knows the size they had last time.
+      if (el.getAttribute('data-size')) ui.sizes[ui.product] = el.getAttribute('data-size');
+      if (ui.tab !== 'shop') goTab('shop'); else render();
+      return;
+    }
+    if (act === 'custom-open') { openCustom(el.getAttribute('data-id'), el.getAttribute('data-child') || '', el.getAttribute('data-style') || '', el.getAttribute('data-size') || ''); ui.tab = 'shop'; render(); window.scrollTo(0, 0); return; }
     if (act === 'product-back') { ui.product = ''; render(); return; }
     if (act === 'size') { ui.sizes[el.getAttribute('data-sku')] = el.getAttribute('data-size'); render(); return; }
     if (act === 'add-item') {
@@ -2923,6 +2938,7 @@ function hostPanel() {
       ui.liveNote = '';
       ui.catalog = null;
       ui.custom = null;
+      ui.picks = null;
       ui.billingLive = null;
       ui.practice = null;
       ui.practiceFor = '';
@@ -2985,6 +3001,7 @@ function hostPanel() {
     });
     if (!uiLib.token()) return;
     if (window.CrmShopCustom) loadCustom();
+    if (window.CrmShopPicks) loadPicks();
     loadLiveScheduleAndEvents();
     // Real referral invites for this family (masked contacts + reward state).
     uiLib.api('/v1/referrals/invites').then(function (res) {
