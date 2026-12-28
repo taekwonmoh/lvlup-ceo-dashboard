@@ -29,29 +29,35 @@ An Invitational is for every LVLUP school. Set **Visibility** to **All LVLUP sch
 | **Invitational**: Tigers & Beginners | $40 | $80 and a jersey | Forms, Weapons | none |
 | Tiger Leaders | $40 | $80 and a jersey | Forms, Weapons, Sparring | $10 for one or all of Creative and Xtreme ($20 for both dates) |
 | Traditional | $60. Athlete Development with one event: $40 | $120 and a jersey. Athlete Development with one event: $80 | Forms, Weapons, Sparring | Athlete Development $15 each ($30 for both dates). Everybody else $20 each ($40 for both dates) |
-| **ATA Regional**: Tigers | $55 | none | Forms | $20 each |
-| Tiger Leaders | $55 | none | Forms, Sparring | $20 each, and $10 for one or all of Creative and Xtreme |
-| Base entry | $55 | none | Forms, Sparring | $20 each |
+| **ATA Regional**: Tigers | $55, and the $5 fee | none | Forms | $20 each |
+| Tiger Leaders | $55, and the $5 fee | none | Forms, Sparring | $20 each, and $10 for one or all of Creative and Xtreme |
+| Base entry | $55, and the $5 fee | none | Forms, Sparring | $20 each |
 
 Creative and Xtreme each count as two events, Forms and Weapons. Six extra events at $20 and the $55 entry make the $175 on the fee sheet.
 
-At the Invitational there is also one $5 processing fee for each person. Athlete Development students do not pay it. So a Traditional sign-up is $65 for a student who is not on Athlete Development, and for a visitor.
+**The $5 processing fee** (owner, December 28, 2026). The ATA sign-up site charges the school $5 for each person. The school passes that on. So only an ATA tournament that LVLUP does not run has the fee: the ATA Regional set. The Invitational and the Intra-School are LVLUP tournaments and have no fee, for students, for Athlete Development, and for visiting schools.
+
+At an ATA Regional the fee is one for each person, and every student who signs up pays it, Athlete Development too. A sign-up with one event is $60. With all six extra events it is $180.
 
 The owner's answers of December 26, 2026 are in these sets. Each one is a setting on the page:
 
 - An Athlete Development student who does one event pays what Tigers and Beginners pay.
-- The $5 processing fee is one for each person in a tournament (owner, December 28, 2026). It is added with the first event they sign up for, whatever that event is. Adding or changing events later never adds it again. A package for two tournaments has one fee. It goes back with a refund. Staff can make it stay.
-- A tournament can still be set to the older rule: the fee only with extra events. Under Fee, pick **Only with extra events**.
-- Somebody who signed up under the older rule and paid no fee is not asked for one later, once the tournament uses the new rule. A fee they already paid stays as they agreed to it.
-- A student on the already paid list (package paid before the CRM) who adds an extra event pays the fee with it only in a tournament on the older rule.
+- The $5 fee of an ATA Regional is one for each person in a tournament. It is added with the first event they sign up for, whatever that event is. Adding or changing events later never adds it again, in the same payment or a later one. Two children of one family pay one fee each. It goes back with a refund. Staff can make it stay.
+- Staff can still give any tournament a fee under Fee, or take it out. **Only with extra events** is the older kind of fee, which the Invitational had until December 28, 2026.
+- Somebody who signed up before a tournament had the fee is not asked for one later. That is true for a change of events, and for a sign-up that was paid in the old system before its events were picked. A sign-up that is not paid yet and has no events gets the price of today, with the fee.
+- Somebody who signed up at an Invitational while it had the fee next to extra events keeps what they agreed to. If they paid the $5, it stays on their sign-up and nothing goes back by itself. If they paid none, a later extra event adds none.
+- A student on the already paid list (package paid before the CRM) who adds an extra event pays a fee with it only in a tournament that staff gave a fee next to extra events.
 - Among Tigers, only Tiger Leaders spar. Tiger Leaders is the plan of the student in the CRM, not a belt.
 - A package for two tournaments cannot be refunded after the first one was held. Billing refuses it.
 - A Regional is paid to LVLUP. One that is not paid to us is **out of our region**: pick that under Money and visitors. Families are told to register on the ATA site, and nobody can sign up or pay here.
 
 Still open, because nobody said it yet:
 
-- Athlete Development students pay no processing fee, as on the fee sheet. Who pays it is a setting under Fee.
-- Intra-School and ATA Regional tournaments have no processing fee. One can be added under Fee.
+- Athlete Development students pay the $5 at an ATA Regional, like everybody else. On the older fee sheet they paid no fee. Who pays it is a setting under Fee.
+- The fee goes back with a refund. The school may already have paid the ATA sign-up site for that person, and the CRM cannot know that. **Keep the fee when there is a refund** is a setting under Fee.
+- The fee line is called Processing fee. The name is a setting under Fee.
+- A Regional that is paid to the host school shows the $5 in the price too. Take the fee out under Fee if the host does not charge it.
+- Families who already paid $5 at an Invitational under the older fee are not given it back by the CRM.
 - Red / Black and black belts count as Advanced.
 - Combat Weapons is not open to Tiger Leaders at the Invitational.
 
@@ -151,7 +157,7 @@ Send no `entries` the first time. The answer has the form for each student:
     "groups": [ { "key": "traditional", "name": "Traditional", "levels": ["intermediate", "advanced"], "included": ["forms", "weapons", "sparring"], "extras": ["combat", "creative_forms"], "oneCents": 6000, "packageCents": 12000 } ],
     "events": [ { "key": "forms", "name": "Traditional Forms" } ],
     "extraCents": 2000, "extraPackageCents": 4000,
-    "fee": { "name": "Processing fee", "cents": 500, "when": "always", "per": "sign_up", "keep": false },
+    "fee": null,
     "package": { "name": "2-Invitational Package", "jersey": true, "sizes": ["Youth S"], "otherDate": { "name": "Spring Invitational", "startsOn": "2027-04-10" } },
     "payHost": false } ] } }
 ```
@@ -160,6 +166,7 @@ Send no `entries` the first time. The answer has the form for each student:
 - A group can have `addOn` (`{ events, oneCents, packageCents }`: one price for one or all of those extra events) and `oneEvent` (`{ oneCents, packageCents }`: the price when only one event is checked).
 - Show a checkbox for each key in `included` (in the price) and `extras` (plus `extraCents`, or `extraPackageCents` with the package).
 - `package` is `null` when there is none to sell.
+- `fee` is `null` when the tournament has none, as at an Invitational. At an ATA Regional it is `{ "name": "Processing fee", "cents": 500, "when": "always", "per": "sign_up", "keep": false }`: one for each person, with the first event. Say it before the total.
 - `quote` stays `null` until every student has at least one event.
 
 Ask for the quote again after each change. Then `quote` is there, as for any event, with two additions:
