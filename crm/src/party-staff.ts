@@ -229,7 +229,7 @@ async function partyView(db: Db, actor: Actor, id: string): Promise<Record<strin
     ...base, hostEmail: party.host_email, hostPhone: party.host_phone || '', notes: party.notes || '', extraDueAtPartyCents: extraChildren(counted) * EXTRA_CHILD_CENTS,
     paid: money ? party.payment_source ?? null : null, outsideNote: money ? party.outside_note ?? null : null, needsCheckReason: party.needs_check_reason ?? null,
     payment: card && money ? { invoiceNumber: party.invoice_number, totalCents: Number(party.order_cents), methodLabel: party.card_label || 'Card', paidOn: party.paid_on, paymentRef: await paymentOf(db, party), refundedCents: wentBack } : null,
-    guestLink: guestLink(party.guest_code), hostLink: hostLink(party.host_code), cancelPreview: money ? cancelMath(party, settings, null, wentBack) : null,
+    guestLink: guestLink(party), hostLink: hostLink(party), cancelPreview: money ? cancelMath(party, settings, null, wentBack) : null,
     ...(isCanceled(party) ? { canceledAt: party.canceled_at, cancelReason: party.cancel_reason, ...(money ? { cancelFeeCents: party.cancel_fee_cents, refundDueCents: party.refund_due_cents } : {}) } : {}),
     history: history.map(row => ({ at: new Date(row.at).toISOString(), by: row.actor_email, text: textShown(actor, party.location_id, row.text) })),
   };

@@ -52,6 +52,20 @@ export async function assertRateLimit(pool: Sql, env: PublicGuardEnv, input: { i
 }
 
 /**
+ * Refuses, and records nothing, once this bucket is full. assertRateLimit counts only wrong names or
+ * codes on some paths, and then somebody who guesses would still learn which guess was right.
+ */
+export async function assertNotLimited(pool: Sql, env: PublicGuardEnv, input: { ip: string; endpoint: string; limit: number }): Promise<void> {
+  const ip = String(input.ip || '').trim();
+  if (!ip) return;
+  const row = (await pool.query(
+    `select count(*)::int as n from public_rate_events where bucket_key = $1 and created_at > now() - ($2 || ' seconds')::interval`,
+    [input.endpoint + '|' + ip.slice(0, 120), String(intEnv(env.PUBLIC_RATE_WINDOW_SEC, 600, 10, 86400))],
+  )).rows[0];
+  if (Number(row?.n) >= input.limit) throw new CrmError(429, 'rate_limited', 'Too many requests. Please wait a moment and try again.');
+}
+
+/**
  * The one address Cloudflare reports for every call another Worker makes, so for every visitor who
  * comes through the website's own proxy. A limit on it would lock out the whole website.
  */

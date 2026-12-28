@@ -1,7 +1,8 @@
 /**
  * Kiki's party concierge API. The CRM does not create TinyURL links and does
- * not send the host email. Kiki claims a newly paid party, saves a verified
- * short link to the guest RSVP page, then records that the host was emailed.
+ * not send the host email. Kiki claims a newly paid party, uses its own short
+ * guest link (goninja.net/p/smith0205) or saves a verified one, then records
+ * that the host was emailed.
  *
  * GET  /v1/bot/parties/ready
  * POST /v1/bot/parties/:id/claim
@@ -16,7 +17,7 @@
 import { randomBytes } from 'node:crypto';
 import { CrmError } from './errors.ts';
 import { featureOn } from './feature-flags.ts';
-import { guestLink, MAX_CHILDREN } from './party-words.ts';
+import { guestLink, longGuestLink, MAX_CHILDREN } from './party-words.ts';
 import { partyAliasBase } from './tinyurl.ts';
 import { assertUuid, type Sql } from './query.ts';
 import { assertOwner, auditBot, botCan, type BotActor } from './bot-auth.ts';
@@ -127,7 +128,6 @@ function qualify(row: Record<string, unknown>, since: string): boolean {
 
 function view(row: Record<string, unknown>, job: Record<string, unknown> | null) {
   const brand = partyBrand(String(row.location_id));
-  const guest = guestLink(String(row.guest_code));
   return {
     id: String(row.id),
     brand,
@@ -141,11 +141,11 @@ function view(row: Record<string, unknown>, job: Record<string, unknown> | null)
     date: String(row.party_date || ''),
     time: String(row.party_time || ''),
     guestCapacity: Number(row.guest_capacity || row.package_capacity || MAX_CHILDREN),
-    guestLink: guest,
-    shortUrl: job?.short_url ? String(job.short_url) : (row.short_url ? String(row.short_url) : null),
-    shortAlias: job?.short_alias ? String(job.short_alias) : (row.short_alias ? String(row.short_alias) : null),
+    guestLink: guestLink(row),
+    shortUrl: shortUrlOf(row, job),
+    shortAlias: String(job?.short_alias || row.short_alias || row.guest_short || '') || null,
     suggestedAlias: brand === 'goninja' ? safeAlias(row) : null,
-    linkStyle: brand === 'goninja' ? 'goninja.live' : 'tinyurl.com',
+    linkStyle: brand !== 'goninja' ? 'tinyurl.com' : row.guest_short ? 'goninja.net' : 'goninja.live',
     autoEmail: brand === 'goninja',
     needsReview: brand !== 'goninja',
     fromAccount: brand === 'goninja' ? 'goninja' : 'lvlup',
@@ -156,7 +156,15 @@ function view(row: Record<string, unknown>, job: Record<string, unknown> | null)
   };
 }
 
+/** The link Kiki saved, or the short guest link the party got when it was booked. */
+function shortUrlOf(party: Record<string, unknown>, job: Record<string, unknown> | null): string | null {
+  const saved = job?.short_url || party.short_url;
+  if (saved) return String(saved);
+  return party.guest_short ? guestLink(party) : null;
+}
+
 function safeAlias(row: Record<string, unknown>): string | null {
+  if (row.guest_short) return String(row.guest_short);
   try { return partyAliasBase(hostLastOf(row), String(row.party_date || '')); }
   catch { return null; }
 }
@@ -198,15 +206,15 @@ function assertClaim(job: Record<string, unknown> | null, token: string) {
   }
 }
 
-function assertGuestDestination(url: string, guestCode: string, hostCode: string) {
+function assertGuestDestination(url: string, party: Record<string, unknown>) {
   if (!url.startsWith('https://')) throw new CrmError(400, 'bad_link', 'Save an https short link.');
-  if (url.includes(hostCode) || /party-host/i.test(url)) {
+  if ([party.host_code, party.host_short].some(code => code && url.includes(String(code))) || /party-host|goninja\.net\/h(\/|$)/i.test(url)) {
     throw new CrmError(400, 'host_link', 'The short link cannot use the private host page.');
   }
+  if (party.guest_short && url === guestLink(party)) return;
   if (!url.includes('tinyurl.com') && !url.includes('goninja.live')) {
     throw new CrmError(400, 'bad_link', 'Save the TinyURL link Kiki created.');
   }
-  void guestCode;
 }
 
 export async function handlePartyConcierge(input: {
@@ -283,11 +291,11 @@ export async function handlePartyConcierge(input: {
   if (method === 'POST' && parts[4] === 'short-link') {
     assertClaim(job, token);
     const shortUrl = String(body.shortUrl || '').trim();
-    const destination = String(body.destination || guestLink(String(party.guest_code))).trim();
-    if (destination !== guestLink(String(party.guest_code))) {
+    const destination = String(body.destination || guestLink(party)).trim();
+    if (destination !== guestLink(party) && destination !== longGuestLink(party)) {
       throw new CrmError(400, 'bad_link', 'The short link must open the guest RSVP page.');
     }
-    assertGuestDestination(shortUrl, String(party.guest_code), String(party.host_code));
+    assertGuestDestination(shortUrl, party);
     if (job.short_url && job.short_url !== shortUrl) {
       throw new CrmError(409, 'link_kept', 'This party already has a short link.');
     }
@@ -319,7 +327,7 @@ export async function handlePartyConcierge(input: {
   if (method === 'GET' && parts[4] === 'confirmation') {
     assertClaim(job, token);
     const current = await jobOf(pool, id);
-    const short = String(current?.short_url || '');
+    const short = shortUrlOf(party, current);
     if (!short) throw new CrmError(409, 'need_link', 'Save the short link before the confirmation.');
     const brand = partyBrand(String(party.location_id));
     return {
@@ -345,17 +353,18 @@ export async function handlePartyConcierge(input: {
     if (partyBrand(String(party.location_id)) !== 'goninja' && !approvalMatches(job, party)) {
       throw new CrmError(409, 'awaiting_approval', 'This LVLUP party email is waiting for the owner to approve it.');
     }
-    if (!job.short_url) throw new CrmError(409, 'need_link', 'Save the short link before sending.');
+    const short = shortUrlOf(party, job);
+    if (!short) throw new CrmError(409, 'need_link', 'Save the short link before sending.');
     if (job.email_state === 'sent') return { status: 200, body: { reserved: false, sent: true } };
     if (job.email_state === 'sending' && String(job.claim_token) === token) {
       return { status: 200, body: { reserved: true, duplicate: true } };
     }
     const reserved = await pool.query(
       `update crm_party_concierge
-          set email_state = 'sending', updated_at = now()
+          set email_state = 'sending', short_url = coalesce(short_url, $3), updated_at = now()
         where booking_id = $1 and claim_token = $2 and email_state in ('unsent', 'failed')
         returning *`,
-      [id, token],
+      [id, token, short],
     );
     if (!reserved.rowCount) throw new CrmError(409, 'needs_review', 'This host email is already in progress or needs review.');
     await auditBot(pool, bot, 'bot_party_sending', String(party.location_id), 'party', id);

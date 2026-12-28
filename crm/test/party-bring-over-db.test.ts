@@ -132,6 +132,7 @@ test('the parties, the hold, and the times are written, paid in GymDesk, and no 
     ['booked', 'paid', 'gymdesk', 'gymdesk_import', false, 0, null, 'closed', 'gymdesk', 'Mia', '', false]);
   assert.equal(mia.gymdesk_ref, partySlotRef('goninjaW', '2027-01-09', '10:45'));
   assert.match(mia.guest_code + mia.host_code, /^[0-9a-f]{64}$/);
+  assert.deepEqual([mia.guest_short, /^[a-hjkmnp-z2-9]{12}$/.test(mia.host_short)], ['testfield0109', true]);
   const guests = await guestsOf(mia.id);
   assert.deepEqual(guests.map(guest => [guest.child_first, guest.status, guest.waiver_accepted, guest.child_age, guest.is_birthday_child, guest.waiver_document_code]),
     [['Ivy', 'rsvp', false, '', false, 'birthday_waiver_guest'], ['Leo', 'rsvp', false, '', false, 'birthday_waiver_guest'], ['Mia', 'rsvp', false, '', true, 'birthday_waiver_host']]);
@@ -365,6 +366,7 @@ test('another family at the same time in a newer file gets its own links, and no
   assert.deepEqual([now.id, now.child_name, now.host_name, now.needs_check, now.allergies, now.second_child, now.child_age], [first.id, 'Leo', 'Leo Second', true, '', null, '']);
   assert.match(now.needs_check_reason, /^Another family has this time in GymDesk now\./);
   assert.ok(now.guest_code !== first.guest_code && now.host_code !== first.host_code);
+  assert.deepEqual([first.guest_short, now.guest_short, now.host_short !== first.host_short], ['first0116', 'second0116', true], 'the first family cannot open the page of the second');
   assert.deepEqual((await guestsOf(now.id)).filter(guest => guest.status === 'rsvp').map(guest => guest.child_first), ['Bo', 'Leo']);
   assert.match((await one(`select detail->>'text' as text from audit_log where action = 'party_other_family' and entity_id = $1`, [first.id])).text, /Before: Mia, Mia First, first@example\.test/);
   const before = await everything();
@@ -374,7 +376,7 @@ test('another family at the same time in a newer file gets its own links, and no
 
 test('the same family with a new title, a new guest list, or one friend left keeps its links', async () => {
   await apply(MIA);
-  const links = async () => { const party = await partyAt('2027-01-16 13:00'); return party.guest_code + party.host_code; };
+  const links = async () => { const party = await partyAt('2027-01-16 13:00'); return [party.guest_code, party.host_code, party.guest_short, party.host_short].join(); };
   const before = await links();
   await apply(MIA.replace(/Mia's/g, "Mia Rose's").replace('"M2"', '"M9"').replace('Ana Friend', 'New Friend').replace('ana@', 'new@'));
   assert.equal(await links(), before);

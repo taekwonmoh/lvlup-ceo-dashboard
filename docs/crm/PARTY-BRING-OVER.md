@@ -2,7 +2,7 @@
 
 `crm/scripts/party-bring-over.ts` reads a GymDesk registrations file for one Go Ninja location and writes SQL that puts its birthday parties, holds, and party times in the CRM. It works offline. It never connects to a database, sends a message, or charges anything. A party it brings over is marked "Paid in GymDesk" and is not CRM income.
 
-It needs migrations 210 to 212. Do not run it before the new Worker is live: the older one would offer the open times without payment.
+It needs migrations 210 to 212, and 252 for the short links. Do not run it before the new Worker is live: the older one would offer the open times without payment.
 
 ## Steps, for one location at a time
 
@@ -41,7 +41,7 @@ It needs migrations 210 to 212. Do not run it before the new Worker is live: the
 - A new party or guest is added. A guest who is gone from the file is taken off, unless staff changed that guest.
 - A new host or title is saved, unless staff changed the party. Then it is marked to be looked at.
 - A party that staff moved or canceled is never moved back or booked again.
-- When another family has a party's time in the newer file, it is another party. It gets new guest and host links, the guests of the first family come off, and it is marked "Another family has this time in GymDesk now." Send the new links. What the first party was is in `audit_log`.
+- When another family has a party's time in the newer file, it is another party. It gets new guest and host links, short and long, the guests of the first family come off, and it is marked "Another family has this time in GymDesk now." Send the new links. What the first party was is in `audit_log`.
 - A guest who answered on the new link is not added a second time.
 - A party that is missing from the newer file is not canceled and its time is not opened. It is marked "Not in the newest GymDesk list."
 - A time staff opened, closed, or removed stays that way.

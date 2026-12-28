@@ -13,7 +13,7 @@ async function party(over: Record<string, unknown> = {}, days = 30): Promise<Par
   const slotId = await addSlot(days);
   const key = newKey();
   const { confirmation } = (await pay(slotId, { key, ...over })).body;
-  const codeOf = (link: string) => link.match(/[0-9a-f]{32}/)![0];
+  const codeOf = (link: string) => link.match(/\/[ph]\/([a-z0-9]+)$/)![1];
   return { id: (await orderRow(key)).booking_id, slotId, guest: codeOf(confirmation.guestLink), host: codeOf(confirmation.hostLink) };
 }
 const kid = (first: string, age = 7) => ({ first, last: 'Guest', age });
@@ -474,10 +474,10 @@ test('a note next to a child with another name says whose note it is, until the 
   assert.doesNotMatch(JSON.stringify([(await see(one)).body, (await seeHost(one)).body]), /EpiPen|eggs|Written for/);
 });
 
-test('a renamed party title shows on the guest page and the host page', async () => {
+test('a renamed party title shows on the host page, and the guest page keeps to first names', async () => {
   const one = await party();
-  await pool.query(`update party_bookings set party_title = $2 where id = $1`, [one.id, "Riley Sample's Birthday Party"]);
-  assert.equal((await see(one)).body.title, "Riley Sample's Birthday Party");
-  assert.equal((await seeHost(one)).body.title, "Riley Sample's Birthday Party");
+  await pool.query(`update party_bookings set party_title = $2 where id = $1`, [one.id, "Riley Sample's Big Birthday Party"]);
+  assert.equal((await see(one)).body.title, "Riley's Birthday Party");
+  assert.equal((await seeHost(one)).body.title, "Riley Sample's Big Birthday Party");
   assert.equal((await see(one)).body.brand, 'goninja');
 });

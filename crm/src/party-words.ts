@@ -35,8 +35,12 @@ export function partyPlace(locationId: string): Place & { mapUrl: string } {
   return { ...place, mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${place.placeName}, ${place.address}`)}` };
 }
 
-export const guestLink = (code: string) => `${SITE}/party-rsvp#${code}`;
-export const hostLink = (code: string) => `${SITE}/party-host#${code}`;
+type LinkCodes = Record<string, any>;
+/** The links from before the short ones. They work forever. */
+export const longGuestLink = (party: LinkCodes) => `${SITE}/party-rsvp#${party.guest_code}`;
+/** The short link of the row of a party, or its long one when it has no short one. */
+export const guestLink = (party: LinkCodes) => (party.guest_short ? `${SITE}/p/${party.guest_short}` : longGuestLink(party));
+export const hostLink = (party: LinkCodes) => (party.host_short ? `${SITE}/h/${party.host_short}` : `${SITE}/party-host#${party.host_code}`);
 
 export const dollars = (cents: number) => '$' + (cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100));
 

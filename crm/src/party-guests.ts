@@ -1,6 +1,10 @@
 /**
- * The guest page and the host page of a birthday party. No login: each has a link with a code
- * nobody can guess. They keep working when booking on the website is off.
+ * The guest page and the host page of a birthday party. No login: each has its own link. They keep
+ * working when booking on the website is off.
+ *
+ * :guestCode is the long code, or the short name in goninja.net/p/smith0205. Anybody can guess that
+ * name, so the guest page never has a last name, a parent, an email, a phone, another guest, or
+ * anything about the host link. :hostCode is the long code or the short one. Nobody can guess either.
  *
  *   GET  /v1/public/party-booking/party/:guestCode
  *   POST /v1/public/party-booking/party/:guestCode/rsvp                a family says who is coming
@@ -26,7 +30,8 @@ import {
   cancelRuleWords, COUNTS_FROM_AGE, EXTRA_CHILD_CENTS, guestGoodToKnow, guestLink, hostGoodToKnow, INCLUDED_CHILDREN, MAX_CHILDREN, PARTY_EMAIL, PARTY_PHONE, PARTY_TEXT,
   partyPlace, SET_UP_MINUTES,
 } from './party-words.ts';
-import { assertRateLimit } from './public-guard.ts';
+import { GUEST_SHORT, HOST_SHORT } from './party-short.ts';
+import { assertNotLimited, assertRateLimit } from './public-guard.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 
 type Db = Pick<Sql, 'query'>;
@@ -47,13 +52,14 @@ const PARTY = `select b.*, ${whenSql('s')}, s.starts_at <= now() as started, o.i
     to_char(b.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as version
   from party_bookings b join party_slots s on s.id = b.slot_id left join party_orders o on o.id = b.order_id`;
 
-/** `by` is a column this file names, never something typed. */
-export async function loadParty(db: Db, by: 'id' | 'guest_code' | 'host_code', value: string): Promise<PartyRow | null> {
+/** A column this file names, never something typed. */
+type By = 'id' | 'guest_code' | 'host_code' | 'guest_short' | 'host_short';
+export async function loadParty(db: Db, by: By, value: string): Promise<PartyRow | null> {
   return (await db.query(`${PARTY} where b.${by} = $1`, [value])).rows[0] as PartyRow ?? null;
 }
 
 /** Locks the party first, so two families taking the last spot are counted one after the other. */
-export async function lockParty(client: Sql, by: 'id' | 'guest_code' | 'host_code', value: string): Promise<PartyRow | null> {
+export async function lockParty(client: Sql, by: By, value: string): Promise<PartyRow | null> {
   if (!(await client.query(`select id from party_bookings where ${by} = $1 for update`, [value])).rowCount) return null;
   return loadParty(client, by, value);
 }
@@ -106,15 +112,23 @@ const schoolBrand = (locationId: string): 'goninja' | 'lvlup' => (locationId ===
 // The guest page.
 // ---------------------------------------------------------------------------
 
+/** First names only. The title staff or Kiki gave the party often has the last name of the child, so it stays on the host page. */
+function guestNames(party: PartyRow): { childFirst: string; title: string; secondChildFirst: string | null } {
+  const first = String(party.child_first || '').trim() || childFirst(party).split(/\s+/)[0];
+  return { childFirst: first, title: first ? `${first}'s Birthday Party` : 'Birthday Party', secondChildFirst: secondFirst(party) };
+}
+
+/** Everything a stranger could read who guesses the short name. Think of that before adding to it. */
 async function guestView(db: Db, party: PartyRow): Promise<Record<string, unknown>> {
   const guests = await partyGuests(db, party.id);
   const counted = countChildren(party, guests);
   const state = stateOf(party, counted);
-  if (state === 'canceled') return { state, childFirst: childFirst(party), title: displayTitle(party), brand: schoolBrand(party.location_id), ...contacts };
+  const { secondChildFirst, ...names } = guestNames(party);
+  if (state === 'canceled') return { state, ...names, brand: schoolBrand(party.location_id), ...contacts };
   const { waiver } = await partySettings(db, party.location_id);
   const place = partyPlace(party.location_id);
   return {
-    state, childFirst: childFirst(party), title: displayTitle(party), brand: schoolBrand(party.location_id), secondChildFirst: secondFirst(party), school: place.school, date: party.date, time: party.time, end: party.end,
+    state, ...names, brand: schoolBrand(party.location_id), secondChildFirst, school: place.school, date: party.date, time: party.time, end: party.end,
     address: place.address, mapUrl: place.mapUrl, goodToKnow: guestGoodToKnow(party.location_id, !!waiver), spotsLeft: spotsLeft(counted),
     // A family that said yes in GymDesk takes no new spot, so it can still answer here.
     listedCanAnswer: coming(guests).some(unclaimed), waiver, ...contacts,
@@ -246,11 +260,11 @@ function alreadyListed(kids: Kid[]): CrmError {
   return new CrmError(409, 'already_listed', `${who} already on the list. Nothing was saved. To add another child, send only that child. To change an earlier answer, use the phone or computer you answered on, or call us at ${PARTY_PHONE}.`);
 }
 
-async function saveRsvp(pool: SqlPool, code: string, submitKey: unknown, body: Record<string, unknown>, change: boolean): Promise<Answer> {
+async function saveRsvp(pool: SqlPool, by: By, code: string, submitKey: unknown, body: Record<string, unknown>, change: boolean): Promise<Answer> {
   const key = String(submitKey ?? '');
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(key)) throw new CrmError(400, 'bad_key', 'Refresh the page and try again. Nothing was saved.');
   return withTx(pool, async client => {
-    const party = await lockParty(client, 'guest_code', code);
+    const party = await lockParty(client, by, code);
     if (!party) throw gone();
     const guests = await partyGuests(client, party.id);
     const keyHash = sha256(`${party.id}:${key}`);
@@ -372,7 +386,7 @@ async function hostView(db: Db, party: PartyRow): Promise<Answer> {
       state: stateOf(party, counted), childFirst: childFirst(party), title: displayTitle(party), brand: schoolBrand(party.location_id), secondChildFirst: secondFirst(party), hostName: party.host_name, school: place.school,
       date: party.date, time: party.time, end: party.end, setUpFrom: minutesBefore(party.time, SET_UP_MINUTES), address: place.address, mapUrl: place.mapUrl,
       paid: party.payment_source ?? null, invoiceNumber: card ? party.invoice_number : null, totalCents: card ? Number(party.order_cents) : null,
-      guestLink: guestLink(party.guest_code), counted, spotsLeft: spotsLeft(counted), includedChildren: INCLUDED_CHILDREN, extraChildren: extra, extraDueAtPartyCents: extra * EXTRA_CHILD_CENTS,
+      guestLink: guestLink(party), counted, spotsLeft: spotsLeft(counted), includedChildren: INCLUDED_CHILDREN, extraChildren: extra, extraDueAtPartyCents: extra * EXTRA_CHILD_CENTS,
       guests: coming(guests).filter(guest => !guest.is_birthday_child).map(guest => ({
         first: guest.child_first, lastInitial: String(guest.child_last || '').trim().slice(0, 1).toUpperCase(), age: ageOf(guest.child_age), toddler: guest.participant_role === 'toddler',
         waiver: signed(guest) ? 'signed' : 'at_desk', hasAllergyNote: !!`${guest.allergy_note || ''}${guest.desk_note || ''}`.trim(),
@@ -382,9 +396,9 @@ async function hostView(db: Db, party: PartyRow): Promise<Answer> {
   };
 }
 
-async function signForBirthdayChild(pool: SqlPool, code: string, body: Record<string, unknown>): Promise<Answer> {
+async function signForBirthdayChild(pool: SqlPool, by: By, code: string, body: Record<string, unknown>): Promise<Answer> {
   return withTx(pool, async client => {
-    const party = await lockParty(client, 'host_code', code);
+    const party = await lockParty(client, by, code);
     if (!party) throw gone();
     if (isCanceled(party)) throw new CrmError(409, 'party_canceled', 'This party was canceled. Nothing was saved.');
     const settings = await partySettings(client, party.location_id);
@@ -421,16 +435,22 @@ async function signForBirthdayChild(pool: SqlPool, code: string, body: Record<st
 
 const CODE = /^[0-9a-f]{32}$/;
 
+const WRONG = { endpoint: 'party-code:ip', limit: 30 };
+
 /** Null when the path is not one of these. A wrong code never says whether the party exists. */
 export async function handleGuestPath(input: { method: string; parts: string[]; body: Record<string, unknown>; pool: SqlPool; env: PartyEnv; ip: string }): Promise<Answer | null> {
   const { method, parts, body, pool, env, ip } = input;
-  const [what, code = '', sub, key] = parts.slice(3);
+  const [what, typed = '', sub, key] = parts.slice(3);
   if (parts.length < 5 || (what !== 'party' && what !== 'host')) return null;
-  const column = what === 'party' ? 'guest_code' : 'host_code';
+  const code = typed.toLowerCase();
+  const long = CODE.test(code);
+  const by: By = what === 'party' ? (long ? 'guest_code' : 'guest_short') : long ? 'host_code' : 'host_short';
   const known = async (): Promise<PartyRow> => {
-    const party = CODE.test(code) ? await loadParty(pool, column, code) : null;
+    // A name can be guessed, so after too many wrong ones the right one gets no answer either.
+    if (by === 'guest_short') await assertNotLimited(pool, env, { ip, ...WRONG });
+    const party = long || (what === 'party' ? GUEST_SHORT : HOST_SHORT).test(code) ? await loadParty(pool, by, code) : null;
     if (party && party.location_id.startsWith('goninja')) return party;
-    await assertRateLimit(pool, env, { ip, endpoint: 'party-code:ip', limit: 30 });
+    await assertRateLimit(pool, env, { ip, ...WRONG });
     throw gone();
   };
   const mayWrite = async (party: PartyRow) => {
@@ -444,13 +464,13 @@ export async function handleGuestPath(input: { method: string; parts: string[]; 
   if (what === 'host') {
     if (method !== 'POST' || sub !== 'waiver' || parts.length !== 6) return null;
     await mayWrite(await known());
-    return signForBirthdayChild(pool, code, body);
+    return signForBirthdayChild(pool, by, code, body);
   }
   if (sub !== 'rsvp' || parts.length > 7) return null;
   const party = await known();
   if (method === 'POST') {
     await mayWrite(party);
-    return saveRsvp(pool, code, key ?? body.submitKey, body, key !== undefined);
+    return saveRsvp(pool, by, code, key ?? body.submitKey, body, key !== undefined);
   }
   if (method !== 'GET' || key === undefined) return null;
   const mine = (await partyGuests(pool, party.id)).filter(guest => guest.submit_key_hash === sha256(`${party.id}:${key}`));

@@ -96,6 +96,19 @@ A party that was paid in GymDesk or another way has no refund here. Give the mon
 
 The family that booked gets two links. One is for their guests. The other is their own page with the guest list.
 
+| Link | Address | Who knows it |
+|---|---|---|
+| Guests | `goninja.net/p/smith0205`: the last name of the family that booked, and the month and day | Everybody they send it to. Anybody can guess it. |
+| Host | `goninja.net/h/` and 12 random letters and numbers | Only the family that booked, and staff |
+
+- Both are made once, when the party is booked or brought over. They stay the same when the party moves, is canceled, or gets another host name. So a party that moved keeps the first date in its guest link.
+- When a name and date are taken, the letter of the school is added, then a number: `smith0205w`, `smith0205w2`, or `smith0205v` in Verona. This counts parties at both schools.
+- Accents, hyphens, "Jr", and "III" are left out of the name. When no last name is left, a short word such as `rocket0205` is used.
+- The long links from before, `goninja.net/party-rsvp#...` and `goninja.net/party-host#...`, keep working. A party without short links still shows them.
+- The guest page shows the first names of the birthday children, the date, the time, the place, and how much room is left. It never shows a last name, a parent, an email, a phone, another guest, or the host link. Think of that before you add anything to it: a stranger can guess the address.
+- After 30 wrong links in ten minutes from one place, the guest links do not answer there for a few minutes, not even the right one.
+
+
 - A guest family adds each child and can change the list until the party starts.
 - A guest family never sees other guests. The host sees first names, a last initial, ages, who signed, and that there is an allergy note. The host never sees another family's email, phone, or allergy words.
 - A family that said yes in GymDesk answers once more on the new link. Each child takes over its own line on the list, by name. In the family's first answer, two more lines are taken: one with the same email, the same first name, and less of the last name, such as "Leo S", and one in the parent's own name when it is the only line with that email. The staff page then says what the line was called before.
@@ -135,9 +148,10 @@ Everyone sees only the locations on their login. Booking by card also needs the 
 | `src/party-orders.ts` | Charging, and what each answer does |
 | `src/party-times.ts` | Settings, prices, and times |
 | `src/party-words.ts` | Addresses, contacts, rules in words |
+| `src/party-short.ts` | The two short links |
 
 Public paths start with `/v1/public/party-booking/`. goninja.net calls them straight from the browser, so the Worker allows that website for those paths and no others. Staff paths start with `/v1/parties/`.
 
 Paths from before this answer 410 and do nothing: everything else under `/v1/public/party-booking`, `/v1/public/goninja/slots` and `/bookings`, and the old staff paths. `party-flow.ts`, `party-flow-http.ts`, and the booking half of `parties.ts` are not reachable any more and can be deleted in a later release. `/v1/public/parties/<slug>` still answers with made-up sample parties and saves nothing.
 
-Migrations: 210 (times and settings), 211 (payments), 212 (party details). Each can run twice. The undo files are in `migrations/undo/`.
+Migrations: 210 (times and settings), 211 (payments), 212 (party details), 252 (short links). Each can run twice. Run 252 before the new Worker, and once more after it: that gives links to parties the older Worker booked in between. The undo files are in `migrations/undo/`.
