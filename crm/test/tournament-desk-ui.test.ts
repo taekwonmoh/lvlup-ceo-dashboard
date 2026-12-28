@@ -86,25 +86,46 @@ test('staff change a price, an event, who it is for, the fee, and the package, a
   assert.equal(page.leaving(), true);
 });
 
-test('the fee: one for each person with the first event, staff can still pick only with extra events, and a new fee starts as one for each person', async () => {
+test('the fee: none at the Invitational, one for each person at an ATA Regional, staff can still pick only with extra events, and a new fee starts as one for each person', async () => {
   const page = await desk({ say: sent => (sent.method === 'PUT' ? ok(setup({ saved: { active: true, version: 4, rules: sent.body.rules, partnerEventId: null } })) : undefined) });
+  const HINT = /The Invitational and the Intra-School are LVLUP tournaments and have no fee\. A Standard ATA Regional has one fee for each person, because the ATA sign-up site charges the school for each person\./;
   await page.click('tn-rules');
+  assert.match(page.text(), /Fee No fee/, 'the Invitational is an LVLUP tournament');
+  await page.click('tn-fold', { 'data-key': 'fee' });
+  assert.match(page.text(), HINT);
+  assert.doesNotMatch(page.text(), /Once for each person means/);
+  // The ready-made Regional set has the fee, for everybody who can sign up there.
+  await page.tap('tn-preset', 'Standard ATA Regional');
   assert.match(page.text(), /Processing fee, \$5, once for each person/, 'closed, the part says the rule');
   await page.click('tn-fold', { 'data-key': 'fee' });
+  assert.match(page.text(), HINT);
   assert.match(page.text(), /Once for each person means one fee in this tournament\. Adding or changing events later never adds it again\./);
   assert.match(page.html(), /<option value="always" selected>With the first event, whatever it is<\/option><option value="extras">Only with extra events<\/option>/);
   assert.match(page.html(), /<option value="sign_up" selected>Once for each person<\/option><option value="event">For each event<\/option>/);
-  // The older rule is still one of the two choices, and it is sent as it was.
+  await page.click('tn-save');
+  assert.deepEqual(page.sent[0].body.rules.fee, { name: 'Processing fee', cents: 500, who: ['adp', 'member'], when: 'always', per: 'sign_up', keep: false });
+  // The older kind of fee is still one of the two choices, and it is sent as staff set it.
+  await page.click('tn-rules');
+  await page.click('tn-fold', { 'data-key': 'fee' });
   await page.set({ 'data-tn': 'fee.when' }, 'extras');
   await page.click('tn-save');
-  assert.deepEqual(page.sent[0].body.rules.fee, { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'extras', per: 'sign_up', keep: false });
-  // Taken out and added again, a fee starts as the owner's rule.
+  assert.deepEqual(page.sent.at(-1)!.body.rules.fee, { name: 'Processing fee', cents: 500, who: ['adp', 'member'], when: 'extras', per: 'sign_up', keep: false });
+  // Taken out and added again, a fee starts as one for each person, for everybody who can sign up in this tournament.
   await page.click('tn-rules');
   await page.click('tn-fold', { 'data-key': 'fee' });
   await page.set({ 'data-tn': 'fee' }, false);
   await page.set({ 'data-tn': 'fee' }, true);
   await page.click('tn-save');
-  assert.deepEqual(page.sent.at(-1)!.body.rules.fee, { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'always', per: 'sign_up', keep: false });
+  assert.deepEqual(page.sent.at(-1)!.body.rules.fee, { name: 'Processing fee', cents: 500, who: ['adp', 'member'], when: 'always', per: 'sign_up', keep: false });
+});
+
+test('a fee that staff add to an Invitational by hand starts for everybody who can sign up there, visiting schools too', async () => {
+  const page = await desk({ say: sent => (sent.method === 'PUT' ? ok(setup({ saved: { active: true, version: 4, rules: sent.body.rules, partnerEventId: null } })) : undefined) });
+  await page.click('tn-rules');
+  await page.click('tn-fold', { 'data-key': 'fee' });
+  await page.set({ 'data-tn': 'fee' }, true);
+  await page.click('tn-save');
+  assert.deepEqual(page.sent[0].body.rules.fee, { name: 'Processing fee', cents: 500, who: ['adp', 'member', 'visiting'], when: 'always', per: 'sign_up', keep: false });
 });
 
 test('the money and the copy of last time: a price that is not a price is sent as wrong, never as zero', async () => {
