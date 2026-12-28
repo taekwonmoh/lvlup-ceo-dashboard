@@ -18,6 +18,9 @@ export const PARTY_PACKAGE = 'Ninja Party';
 /** A child younger than this is on the list and does not take a spot. */
 export const COUNTS_FROM_AGE = 4;
 
+/** SQL: a booking that was not canceled. It is here so the payment code can read it without a page of the parties. */
+export const LIVE = `status not in ('cancelled', 'canceled')`;
+
 export const PARTY_PHONE = '(608) 602-4300';
 export const PARTY_TEXT = '(608) 200-5253';
 export const PARTY_EMAIL = 'contact@letsgoninja.com';

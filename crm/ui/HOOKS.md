@@ -56,6 +56,10 @@ The list comes from `/v1/desk/class-list/:id`. A server from before it answers 4
 
 Called by `pos-desk.js`, never by `staff.js`. Card numbers stay in this file: they go to Authorize.net only.
 
+## window.CrmEventCancel (event-cancel.js), acts `ec-`
+
+Taking somebody off an event roster. `open(ctx, { eventId, rid, name })` asks the CRM about the money, takes them off at once when there is none, and otherwise opens the window. `dialog(ctx)` is drawn over the event, `asking()` is the sign-up whose answer is on the way, and every Cancel button is off until it is there, and `reset()` forgets everything when another person signs in. `ctx` is `eventCancelCtx()` in `staff.js`. The refund itself is `CrmTransactions.sendRefund`, so there is one place that sends a refund and reads its answer.
+
 ## window.CrmPartyDesk (party-desk.js), acts `pd-` and `party-`
 
 The Go Ninja party board, at `#parties`. `mine(ctx)` says which Go Ninja locations a login has, and only then do the menus and Find show it. `open()` goes to the board, `card(ctx)` is on Today, `page(ctx)` is the board, `dialog(ctx)` is drawn over every page, and `keep()` and `restore()` hold what is typed while the page is drawn again. `reset()` forgets everything when another person signs in.

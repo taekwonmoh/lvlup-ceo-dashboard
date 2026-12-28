@@ -14,6 +14,8 @@ Staff and parents switch children from `GET /v1/families/{id}/switcher` without 
 
 Offers are the bookable dates under an event (MyStudio’s dates/options: [Events](https://help.mystudio.io/events)). Capacity is on the session or the offer. A full session waitlists. Cancelling a booked seat promotes the oldest waitlisted booking ([class waitlist](https://help.mystudio.io/v2-classes-capacity-waitlists-reminders)).
 
+When staff press Cancel on the roster of an event, and that person paid, the CRM asks whether to refund them. The money goes back first, then they come off. The order and every failure are in [BILLING.md](BILLING.md), under Taking somebody off an event who paid. Nothing changes for a family that gives up a spot in its own app.
+
 Guest party booking is a separate contract in [WEBSITE-EMBEDS.md](WEBSITE-EMBEDS.md) because the host usually has no account. The guest RSVP page, the private host list, and the staff party list are in [PARTIES.md](PARTIES.md). `PARTY_RSVP_ENABLED` stays off.
 
 ## Public event links

@@ -19,14 +19,14 @@ import { CrmError } from './errors.ts';
 import type { PublicGuardEnv } from './public-guard.ts';
 import { isUuid, type Sql } from './query.ts';
 import { acceptEnvironment, loadAcceptPublicConfig, type VaultEnv } from './staff-payment-vault.ts';
-import { clock, isPartyLocation, PARTY_EMAIL, PARTY_MINUTES, PARTY_PACKAGE } from './party-words.ts';
+import { clock, isPartyLocation, LIVE, PARTY_EMAIL, PARTY_MINUTES, PARTY_PACKAGE } from './party-words.ts';
 
 export type PartyEnv = CollectEnv & VaultEnv & PublicGuardEnv & { PARTY_BOOKING_ENABLED?: string; STAFF_REFUNDS_ENABLED?: string };
 type Db = Pick<Sql, 'query'>;
 const refuse = (code: string, message: string) => new CrmError(409, code, message);
 export const NOTHING = 'Nothing was charged.';
 
-export const LIVE = `status not in ('cancelled', 'canceled')`;
+export { LIVE };
 const day = (at: string) => `to_char(${at} at time zone 'America/Chicago', 'YYYY-MM-DD')`;
 const hour = (at: string) => `to_char(${at} at time zone 'America/Chicago', 'HH24:MI')`;
 /** SQL columns for the day, start, and end of a row that has starts_at and ends_at. */

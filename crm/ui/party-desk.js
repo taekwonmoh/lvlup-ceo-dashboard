@@ -1027,6 +1027,8 @@
   root.CrmPartyDesk = {
     page: page, card: card, dialog: dialog, handle: handle, onInput: onInput, keep: keep, restore: restore, open: open, reset: reset,
     pending: function () { return !!pending(); },
+    /** The refund window canceled a party, so what this page has is read again. */
+    changed: stale,
     /** Does this login have a Go Ninja location? The menu asks before it shows Parties. */
     mine: function (ctx) { return (mine(ctx) || []).length > 0; },
   };

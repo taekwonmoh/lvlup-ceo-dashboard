@@ -11,6 +11,10 @@ import { reopenRefundedBills, reopenReturnedBill, reopenSettledBills } from './b
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { campRefundLines, noteKeptSpot, OUTSIDE } from './gn-owed.ts';
+import { mayBeEvent, noteMoneyBack, refundIsBack } from './event-money-notes.ts';
+import { notePartyRefunded } from './refund-party-note.ts';
+import { ANSWER_TIME } from './event-spot-charge.ts';
+import { canceledLines } from './event-spot-lines.ts';
 import type { Queryable } from './payment-link.ts';
 import { splitCents, TUITION_KINDS } from './payments-ledger.ts';
 import { addPaymentTask } from './payment-tasks.ts';
@@ -101,6 +105,14 @@ export async function loadPaidPayment(db: Queryable, where: { paymentRef: string
   };
 }
 
+/** What the refund window said happens to the booking once the money is back. The page does it, and a task says so until it is done. */
+export type AfterRefund = {
+  /** Event sign-ups that come off. */
+  takesOff?: string[];
+  /** The party that is canceled. */
+  cancelsParty?: string;
+};
+
 /** What a refund claim remembers, so it can be saved later if the Worker stops after approval. */
 export type RefundDetail = {
   refundOf: string;
@@ -113,22 +125,26 @@ export type RefundDetail = {
   keepsSpot?: true;
   /** Which part that is. A lower price goes along when the child moves, and a price difference does not. */
   keptFor?: 'difference' | 'price';
-};
+  /** The event sign-up it is for, when it was asked for from the event's roster. */
+  registrationId?: string;
+} & AfterRefund;
 
 /**
  * Why a refund that was sent is not in the ledger. held: Authorize.net has it and a person there
  * has to approve it. unclear: nobody knows. saving: it went through, and the daily job saves it.
+ * sending: it was sent moments ago, and its answer is on the way.
  */
-export type Waiting = 'held' | 'unclear' | 'saving';
+export type Waiting = 'held' | 'unclear' | 'saving' | 'sending';
 
 /** Money already returned, or that may already be on its way back. */
-export type MoneyTaken = { cents: number; waitingCents: number; waiting?: Waiting; lines: MoneyLine[] };
+export type MoneyTaken = { cents: number; waitingCents: number; waiting?: Waiting; lines: MoneyLine[]; /** The lines of the refunds that are not finished. They are in `lines` too. */ waitingLines?: MoneyLine[] };
 
 /** What staff read about a refund that is not finished. Nothing else on that payment can go back until it is. */
 export function waitingText(taken: Pick<MoneyTaken, 'waitingCents' | 'waiting'> | undefined): string {
   if (!taken?.waitingCents) return '';
   const amount = `$${(taken.waitingCents / 100).toFixed(2)}`;
   if (taken.waiting === 'saving') return `A refund of ${amount} went through and is still being saved. Do not refund it again.`;
+  if (taken.waiting === 'sending') return `A refund of ${amount} is being sent right now. Wait a minute, then look again.`;
   return taken.waiting === 'held'
     ? `Authorize.net is holding a refund of ${amount} for review. After it is approved or declined there, answer it under Billing, Charges to check.`
     : `A refund of ${amount} has no clear answer yet. Look it up in Authorize.net, then answer it under Billing, Charges to check.`;
@@ -149,7 +165,7 @@ export async function loadMoneyTaken(db: Queryable, paymentRefs: string[]): Prom
   // Held first, then the ledger. A refund saved between the two reads is then seen twice, and counted once
   // by its request number. The other way round it could be missed.
   const held = await db.query(
-    `select c.idempotency_key, c.amount_cents, c.detail, c.status, c.gateway_trans_id from billing_gateway_claims c where c.detail->>'refundOf' = any($1::text[]) and ${HELD_CLAIM}`,
+    `select c.idempotency_key, c.amount_cents, c.detail, c.status, c.gateway_trans_id, c.updated_at > now() - ${ANSWER_TIME} as fresh from billing_gateway_claims c where c.detail->>'refundOf' = any($1::text[]) and ${HELD_CLAIM}`,
     [paymentRefs],
   );
   const returned = await db.query(
@@ -175,8 +191,9 @@ export async function loadMoneyTaken(db: Queryable, paymentRefs: string[]): Prom
     at.lines.push(...detail.lines);
     at.cents += Number(row.amount_cents);
     at.waitingCents += Number(row.amount_cents);
+    (at.waitingLines ??= []).push(...detail.lines);
     if (row.status === 'approved' || row.status === 'voided') at.waiting ??= 'saving';
-    else at.waiting = row.gateway_trans_id == null ? 'unclear' : 'held';
+    else at.waiting = row.gateway_trans_id != null ? 'held' : row.status === 'pending' && row.fresh ? 'sending' : 'unclear';
   }
   // Refunds from the older screen. Whether those reached the card was never certain, so they all count.
   const older = await db.query(
@@ -192,6 +209,10 @@ export async function loadMoneyTaken(db: Queryable, paymentRefs: string[]): Prom
   for (const row of older.rows) entry(String(row.payment_ref)).cents += Number(row.cents);
   return taken;
 }
+
+/** What the school still has of one line. */
+export const leftOnLine = (lines: MoneyLine[], taken: MoneyLine[], lineNo: number) =>
+  linesTotal(lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.filter(line => line.lineNo === lineNo));
 
 /** Spread one refund over what is left of each line. The last refund takes what remains. */
 export function splitRefund(lines: MoneyLine[], taken: MoneyLine[], refundCents: number): MoneyLine[] {
@@ -214,6 +235,24 @@ export function splitItemRefund(lines: MoneyLine[], taken: MoneyLine[], refundCe
   return splitRefund(left >= refundCents ? own : lines, taken, refundCents);
 }
 
+/**
+ * A refund on a payment for several people: the lines of the first group go back until nothing is left of
+ * them, then the next group. Only what is over after that comes off all the others.
+ */
+export function splitRefundInTurn(lines: MoneyLine[], taken: MoneyLine[], refundCents: number, groups: number[][]): MoneyLine[] {
+  const named = new Set(groups.flat());
+  const back: MoneyLine[] = [];
+  let over = refundCents;
+  for (const group of [...groups, lines.map(line => line.lineNo).filter(lineNo => !named.has(lineNo))]) {
+    const own = lines.filter(line => group.includes(line.lineNo));
+    const cents = Math.min(over, own.reduce((sum, line) => sum + Math.max(0, leftOnLine(lines, taken, line.lineNo)), 0));
+    if (cents > 0) back.push(...splitRefund(own, taken, cents));
+    over -= cents;
+  }
+  // What went back is always saved in full.
+  return over ? splitRefund(lines, taken, refundCents) : back.sort((a, b) => a.lineNo - b.lineNo);
+}
+
 export type MoneyBack = {
   /** One refund, void, or return. The same key is never saved twice. */
   claimKey: string;
@@ -226,7 +265,9 @@ export type MoneyBack = {
   invoiceNumber: string | null;
   reason: string;
   actorEmail: string;
-};
+  /** The event sign-up it is for, when it was asked for from the event's roster. */
+  registrationId?: string;
+} & AfterRefund;
 
 /** Save it inside the caller's transaction. False means it was already saved. */
 export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boolean> {
@@ -271,6 +312,20 @@ export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boole
       JSON.stringify({ amountCents: cents, reason: back.reason, claimKey: back.claimKey, transactionId: back.transactionId, method: paid.method }),
     ],
   );
+  // The money has moved. A note about a booking must never stop it from being saved.
+  const noting = async (what: string, note: () => Promise<void>) => {
+    await client.query('savepoint booking_notes');
+    try {
+      await note();
+      await client.query('release savepoint booking_notes');
+    } catch (err) {
+      await client.query('rollback to savepoint booking_notes');
+      console.error(JSON.stringify({ event: what, claimKey: back.claimKey, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+    }
+  };
+  if (mayBeEvent(paid)) await noting('event_refund_note_failed', () => noteMoneyBack(client as unknown as Queryable, paid, back.lines, back.registrationId, back.takesOff));
+  const party = back.cancelsParty;
+  if (party) await noting('party_refund_note_failed', () => notePartyRefunded(client as unknown as Queryable, paid, party));
   return true;
 }
 
@@ -326,7 +381,7 @@ export async function finishRefund(client: Sql, claim: RefundClaim, answer: { tr
   const saved = await saveMoneyBack(client, {
     claimKey: claim.idempotency_key, type: claim.kind, paid, lines: claim.detail.lines, on: answer.on,
     transactionId: answer.transactionId, invoiceNumber: claim.invoice_number,
-    reason: claim.detail.reason, actorEmail: claim.detail.actorEmail,
+    reason: claim.detail.reason, actorEmail: claim.detail.actorEmail, registrationId: claim.detail.registrationId, takesOff: claim.detail.takesOff, cancelsParty: claim.detail.cancelsParty,
   });
   const itemId = claim.detail.keepsSpot && claim.detail.lines[0]?.refId;
   if (saved && itemId) await noteKeptSpot(client, { itemId, cents: linesTotal(claim.detail.lines), reason: claim.detail.reason, by: claim.detail.actorEmail });
@@ -359,6 +414,8 @@ export async function takeFoundRefund(client: Sql, claim: RefundClaim, answer: {
     saved = await finishRefund(client, claim, answer);
   }
   if (now?.denied === true) {
+    // Whoever is off the event has a task that says to refund them again. That would be a second time.
+    if (answer.held && !already) await refundIsBack(client as unknown as Queryable, claim);
     const paid = await loadPaidPayment(client, { paymentRef: refundOf });
     const refund = `The $${(Number(now.amount_cents) / 100).toFixed(2)} refund (transaction ${transactionId}) was marked here as not sent, but Authorize.net has it.`;
     await addPaymentTask(client as unknown as Queryable, {
@@ -397,7 +454,10 @@ export async function saveOutsideMoneyBack(client: Sql, paid: PaidPayment, back:
   const taken = (await loadMoneyTaken(client, [paid.paymentRef])).get(paid.paymentRef) || { cents: 0, lines: [] };
   const cents = Math.min(back.amountCents ?? paid.totalCents, paid.totalCents - taken.cents);
   if (cents <= 0) return 0;
-  const lines = splitItemRefund(paid.lines, taken.lines, cents, await campLinesOf(client, paid, taken.lines, cents));
+  // A refund made in Authorize.net for somebody who is off the event is theirs first, as it is when it is made here.
+  const lines = back.type === 'refund' && paid.source === 'event' && paid.lines.length > 1
+    ? splitRefundInTurn(paid.lines, taken.lines, cents, [await canceledLines(client as unknown as Queryable, paid, lineNo => leftOnLine(paid.lines, taken.lines, lineNo), cents)])
+    : splitItemRefund(paid.lines, taken.lines, cents, await campLinesOf(client, paid, taken.lines, cents));
   const saved = await saveMoneyBack(client, {
     claimKey: back.claimKey, type: back.type, paid, lines, on: back.on,
     transactionId: back.transactionId, invoiceNumber: null, reason: back.reason, actorEmail: 'authorize.net',
