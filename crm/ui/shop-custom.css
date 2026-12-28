@@ -1,0 +1,109 @@
+/* Custom uniforms and belts. White, with the accent only on what is chosen and on the button. */
+.sc-form { container-type: inline-size; padding-bottom: 24px; scroll-margin-top: 12px; }
+.sc-form h1 { margin: 2px 0 6px; }
+.sc-form h2 { font-size: 18px; margin: 0 0 10px; }
+.sc-back { padding: 0; color: var(--accent); }
+.sc-cols { display: grid; gap: 20px; }
+.sc-fields { display: grid; gap: 22px; align-content: start; min-width: 0; }
+.sc-fields > .meta, .sc-fields > .note { margin: 0; }
+.sc-set { border: 0; margin: 0; padding: 0; min-width: 0; }
+.sc-set legend { padding: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
+.sc-set > .meta { margin: 2px 0 0; font-size: 14px; font-weight: 500; }
+.sc-opts { display: grid; gap: 8px; margin-top: 10px; }
+body .sc-form .sc-opt { display: flex; align-items: center; gap: 12px; min-height: 52px; margin: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff; cursor: pointer; font-weight: 500; }
+.sc-opt input { flex: none; width: 20px; height: 20px; min-height: 0; margin: 0; accent-color: var(--accent); }
+.sc-opt > span { flex: 1 1 auto; min-width: 0; }
+.sc-opt strong { display: block; font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
+.sc-opt small { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; line-height: 1.35; font-weight: 500; }
+.sc-opt b { flex: none; font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
+body .sc-form .sc-opt:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.sc-opt:has(input:focus-visible) { outline: 3px solid color-mix(in srgb, var(--accent) 35%, transparent); outline-offset: 1px; }
+.sc-opt:has(input:disabled) { opacity: 0.55; cursor: not-allowed; }
+body .sc-form .sc-text { display: block; margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; color: var(--fg); }
+.sc-text .meta { display: inline; font-size: 14px; font-weight: 500; }
+.sc-text small { display: block; margin-top: 2px; color: var(--muted); font-size: 14px; font-weight: 500; letter-spacing: 0; line-height: 1.4; }
+.sc-form .sc-text :is(input, select, textarea), .sc-card input { display: block; width: 100%; box-sizing: border-box; min-height: 48px; margin-top: 8px; font-size: 16px; font-weight: 500; }
+.sc-side { min-width: 0; }
+.sc-side > .meta { font-size: 14px; font-weight: 500; line-height: 1.45; margin: 10px 0; }
+.sc-lines { margin: 0; padding: 4px 16px; border: 1px solid var(--line); border-radius: 16px; background: #fff; }
+.sc-lines > div { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.sc-lines > div:last-child { border-bottom: 0; }
+.sc-lines dt { min-width: 0; color: var(--muted); font-size: 13px; font-weight: 600; }
+.sc-lines dt span { display: block; color: var(--fg); font-size: 15px; font-weight: 500; overflow-wrap: anywhere; white-space: pre-line; }
+.sc-lines dd { flex: none; margin: 0; font-size: 15px; font-variant-numeric: tabular-nums; }
+.sc-lines .sc-sub { border-top: 1px solid var(--line); margin-top: -1px; }
+.sc-lines .sc-total :is(dt, dd) { color: var(--fg); font-size: 18px; font-weight: 750; }
+.sc-error:empty { display: none; }
+.sc-error .note { margin: 10px 0; }
+.sc-bar { display: grid; gap: 8px; }
+.sc-bar .sc-error { grid-column: 1 / -1; }
+.sc-bar strong { display: none; }
+.sc-form .big { width: 100%; text-align: center; margin: 8px 0 0; }
+.sc-card { display: grid; gap: 12px; margin-top: 12px; }
+.sc-card label { display: block; margin: 0; font-size: 14px; font-weight: 600; }
+.sc-card-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: end; }
+.sc-card .meta { margin: 0; font-weight: 500; font-size: 13px; }
+body .sc-form .sc-agree { display: flex; align-items: flex-start; gap: 12px; margin: 16px 0 4px; font-size: 15px; font-weight: 500; line-height: 1.4; }
+.sc-agree input { flex: none; width: 22px; height: 22px; min-height: 0; margin: 0; accent-color: var(--accent); }
+
+@media (max-width: 767px) { .sc-form { --sc-bottom: 92px; } }
+@container (max-width: 639px) {
+  /* The price and the button stay in view over the whole form, above the page's own bottom menu. */
+  .sc-cols { display: block; }
+  .sc-side { display: contents; }
+  .sc-side > :not(.sc-bar) { margin-top: 20px; }
+  .sc-side > .meta { margin-top: 10px; }
+  .sc-form .sc-bar { position: sticky; z-index: 2; bottom: var(--sc-bottom, 0px); grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 14px; padding: 10px 0; background: #fff; }
+  .sc-bar strong { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .sc-bar strong:empty { display: none; }
+  .sc-bar strong:empty + .big { grid-column: 1 / -1; }
+  .sc-bar small { display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
+  .sc-bar .big { margin: 0; }
+}
+@container (min-width: 640px) {
+  .sc-cols { grid-template-columns: minmax(0, 1fr) minmax(270px, 330px); gap: 28px; align-items: start; }
+  .sc-side { position: sticky; top: 16px; }
+}
+@container (min-width: 900px) {
+  .sc-cols { grid-template-columns: minmax(0, 1fr) 360px; gap: 40px; }
+  .sc-fields .sc-opts { grid-template-columns: 1fr 1fr; }
+}
+
+/* The family's shop page */
+.sc-shop { display: grid; gap: 14px; margin: 0 0 18px; padding: 18px; border: 1px solid var(--line); border-radius: 16px; background: #fff; }
+.sc-shop h2, .sc-mine h2 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
+.sc-shop p { margin: 4px 0 0; color: var(--muted); }
+.sc-doors { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.sc-door { min-height: 64px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 12px; background: #fff; color: var(--accent); font: inherit; text-align: left; cursor: pointer; }
+.sc-door strong { display: block; font-size: 16px; }
+.sc-door span { font-size: 14px; color: var(--fg); font-variant-numeric: tabular-nums; }
+.sc-door:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+.sc-mine { display: grid; gap: 8px; margin: 0 0 20px; }
+.sc-mine details { border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.sc-mine summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 10px 14px; cursor: pointer; }
+.sc-mine summary small { display: block; color: var(--muted); font-size: 13px; }
+.sc-mine summary b { flex: none; font-size: 14px; }
+.sc-mine .sc-lines { margin: 0 14px 14px; }
+@media (min-width: 700px) { .sc-shop { grid-template-columns: minmax(0, 1fr) minmax(320px, 1fr); align-items: center; } }
+
+/* The register, Orders, and the owner's price list */
+.pos-tools[hidden] { display: none; }
+body[data-app="staff"] .sc-desk-door { width: 100%; margin: 0 0 12px; text-align: center; }
+.sc-form.sc-at-desk h1 { font-size: 24px; }
+.sc-kinds { margin: 8px 0; }
+.pos-line:has(.sc-made) { align-items: start; }
+.sc-made { margin: 6px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.sc-made b { color: var(--fg); font-weight: 600; overflow-wrap: anywhere; white-space: pre-line; }
+.pos-desk-row > .sc-choices { grid-column: 2 / -1; }
+.sc-owner > summary { min-height: 44px; display: flex; align-items: center; font-weight: 700; cursor: pointer; }
+.sc-prices h4 { margin: 18px 0 4px; font-size: 15px; }
+.sc-price { display: grid; grid-template-columns: minmax(0, 1fr) 110px 110px 90px; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.sc-price small { display: block; color: var(--muted); font-size: 13px; }
+.sc-price label { margin: 0; font-size: 13px; }
+.sc-price .sc-on { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.sc-price .sc-on input { width: 20px; height: 20px; min-height: 0; margin: 0; accent-color: var(--accent); }
+body[data-app="staff"] .sc-price .big { width: 100%; min-height: 44px; margin: 0; padding: 6px 12px; text-align: center; }
+@media (max-width: 767px) {
+  .sc-price { grid-template-columns: 1fr 1fr 80px; }
+  .sc-price > span:first-child { grid-column: 1 / -1; }
+}

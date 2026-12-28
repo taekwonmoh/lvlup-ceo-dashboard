@@ -166,6 +166,7 @@ import { isStaffMePath, staffMe } from '../../src/staff-me.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
+import { handleFamilyCustom, isFamilyCustomPath } from '../../src/shop-custom-pay.ts';
 import { handlePartyRsvp, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handlePartyBook } from '../../src/party-book.ts';
 import { handlePartyStaff } from '../../src/party-staff.ts';
@@ -1658,6 +1659,12 @@ export async function dispatchCrm(input: {
       return await handleFamilyWaivers({
         method, parts, actor, body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool, clientIp: input.clientIp, userAgent: input.userAgent,
+      });
+    }
+    if (isFamilyCustomPath(method, parts)) {
+      return await handleFamilyCustom({
+        method, parts, search: url.searchParams, body: method === 'GET' ? {} : await readJson(), actor,
+        pool: pool as unknown as SqlPool, env, deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
       });
     }
     if (isFamilyBookingPath(method, parts)) {

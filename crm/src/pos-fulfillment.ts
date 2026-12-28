@@ -10,6 +10,7 @@ import { canSeeLocation, type Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { applyStockMove, sellableQty } from './pos-stock.ts';
+import { loadCustoms, type Detail } from './shop-custom.ts';
 import { lockStock, missingSchema, saveStock } from './shop-stock.ts';
 
 export const DESK_STATUSES = [
@@ -68,6 +69,8 @@ export type DeskLine = {
   fromSale: boolean;
   stockAddedQty: number;
   stockRemovedQty: number;
+  /** Every choice of a custom uniform or belt, in words. */
+  details?: Detail[];
 };
 
 export type StockStep = {
@@ -224,7 +227,9 @@ async function readLines(pool: Sql, schools: string[]): Promise<{ lines: DeskLin
       limit ${LIST_LIMIT + 1}`,
     [schools],
   )).rows as DbLine[];
-  return { lines: rows.slice(0, LIST_LIMIT).map(present), more: rows.length > LIST_LIMIT };
+  const lines = rows.slice(0, LIST_LIMIT).map(present);
+  const customs = await loadCustoms(pool, lines.filter(line => line.kind === 'uniform' && !line.itemId).map(line => line.id), 'desk_line_id');
+  return { lines: lines.map(line => (customs.has(line.id) ? { ...line, details: customs.get(line.id)!.details } : line)), more: rows.length > LIST_LIMIT };
 }
 
 /** The schools this staff member works with. */

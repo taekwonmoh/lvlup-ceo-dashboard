@@ -1,0 +1,74 @@
+/** Custom uniforms and belts on the register, and the pages with the switch off. Invented people. Nothing is charged. */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { SAM, register } from './pos-register-harness.ts';
+
+const MADE = {
+  id: '00000000-0000-4000-8000-000000000777', name: 'Custom belt', variant: 'Size 4, gold thread', priceCents: 5000,
+  details: [{ label: 'Belt', value: 'Custom belt', cents: 5000 }, { label: 'Motto', value: 'Never <b>give up' }],
+};
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
+
+/** The form itself draws on a real page. Here it only remembers what the register gave it. */
+async function start(list: unknown, school?: () => string) {
+  const desk = register({ school, answer: call => (call.path === '/v1/pro-shop/custom' ? { ok: true, status: 200, body: list } : null) });
+  const forms: Record<string, any> = {};
+  desk.context.CrmShopCustom = {
+    isOpen: (name: string) => !!forms[name], drop: (name: string) => { delete forms[name]; }, open: (name: string, ctx: any) => { forms[name] = ctx; }, prices: (name: string, ctx: any) => { forms[name] = ctx; },
+  };
+  desk.desk.openTab('register');
+  await desk.draw();
+  return { ...desk, forms };
+}
+const ON = { on: true, mayPrice: false, parts: [], wait: {}, noReturns: '' };
+
+test('while the switch is off the register is drawn exactly as it was', async () => {
+  const plain = register();
+  plain.desk.openTab('register');
+  await plain.draw();
+  const off = await start({ on: false });
+  assert.equal(await off.draw(), await plain.draw());
+  assert.doesNotMatch(await off.draw(), /custom/i);
+});
+
+test('a custom belt goes in the cart with its choices, is charged by its own number, and needs no stock', async () => {
+  const desk = await start(ON);
+  desk.tap('pos-custom');
+  assert.match(await desk.draw(), /data-shop-custom="desk"/);
+  assert.equal(desk.forms.desk.locationId, 'waunakee');
+  desk.forms.desk.add(MADE);
+  const html = await desk.draw();
+  assert.match(html, /Custom belt<\/strong>/);
+  assert.match(html, /cannot be returned/);
+  assert.match(html, /Motto: <b>Never &lt;b>give up/);
+  assert.match(html, /\$52\.75/);
+  assert.doesNotMatch(html, /data-shop-custom="desk"/);
+  desk.tap('pos-member', { 'data-id': SAM });
+  await desk.draw();
+  desk.tap('pos-checkout');
+  await desk.draw();
+  const charge = desk.calls.find(call => call.path === '/v1/pos/charge')!;
+  assert.deepEqual([charge.body.expectedTotalCents, charge.body.lineItems[0].refId, charge.body.lineItems[0].qty], [5275, MADE.id, 1]);
+  const sale = desk.calls.find(call => call.path === '/v1/pro-shop/sales/stock')!;
+  assert.deepEqual(JSON.parse(JSON.stringify(sale.body.lines)), [{ itemId: MADE.id, name: 'Custom belt', variant: 'Size 4, gold thread', qty: 1 }]);
+});
+
+test('a form left open for a sale that ended adds nothing to the next one, and Go Ninja has no form', async () => {
+  const desk = await start(ON);
+  desk.tap('pos-custom');
+  const form = desk.forms.desk;
+  desk.tap('pos-new-sale');
+  form.add(MADE);
+  assert.doesNotMatch(await desk.draw(), /Custom belt/);
+  assert.match(desk.toasts.join(' '), /was not added/);
+  const ninja = await start(ON, () => 'goninjaW');
+  assert.doesNotMatch(await ninja.draw(), /pos-custom/);
+});
+
+test('the pages load the form before what opens it', () => {
+  assert.match(read('../index.html'), /shop-custom\.js[\s\S]*pos-desk\.js/);
+  assert.match(read('../preview/staff.html'), /shop-custom\.js[\s\S]*pos-desk\.js/);
+  assert.match(read('../preview/member.html'), /event-pay\.js[\s\S]*shop-custom\.js[\s\S]*ui\/member\.js/);
+  assert.doesNotMatch(read('../ui/shop-custom.js'), /(tel|sms):|\(608\)/);
+});

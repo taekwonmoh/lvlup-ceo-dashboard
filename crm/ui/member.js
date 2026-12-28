@@ -458,6 +458,7 @@
       '</main></div>' + bottom() + sheet() + rankSheet() +
       '</div></div>';
     if (window.CrmWaivers) window.CrmWaivers.mount(document);
+    if (window.CrmShopCustom) window.CrmShopCustom.mount(document);
     revealFocus();
   }
 
@@ -1084,7 +1085,31 @@
     return ui.signOpen ? uiLib.signCard('member') : '<button type="button" class="big" data-act="sign-open">Sign in</button>';
   }
 
+  /** Custom uniforms and belts, once the switch is on. Null keeps the shop as it was. */
+  function customOn() { return ui.custom && ui.custom.on && window.CrmShopCustom && window.CrmEventPay ? ui.custom : null; }
+
+  function loadCustom() {
+    uiLib.api('/v1/family/shop-custom').then(function (res) {
+      ui.custom = res.ok && res.body && res.body.on ? res.body : null;
+      if (!ui.custom) return;
+      if (window.CrmShopCustom.pending()) openCustom('uniform');
+      render();
+    });
+  }
+
+  function openCustom(product, childId, style) {
+    var on = customOn();
+    if (!on) return;
+    ui.product = '';
+    window.CrmShopCustom.open('family', {
+      parts: on.parts, wait: on.wait, noReturns: on.noReturns, children: on.children, product: product, childId: childId, style: style,
+      send: function (path, options) { return uiLib.api(path, options).then(function (res) { return res && !res.offline && res.status ? { status: res.status, body: res.body || {} } : null; }); },
+      close: function (changed) { if (changed) loadCustom(); render(); },
+    });
+  }
+
   function shop(who) {
+    if (customOn() && window.CrmShopCustom.isOpen('family')) return '<div data-shop-custom="family"></div>';
     if (ui.product) {
       var detail = findItem(ui.product);
       if (detail) return productDetail(who, detail);
@@ -1102,7 +1127,7 @@
       }).join('') + '</div>'
       : '<p class="quiet">' + (shopAtDesk() && !ui.catalog ? 'The shop list is not loaded. The front desk can show you what is in stock.' : 'Nothing in this category yet.') + '</p>';
     return '<h1>Pro Shop</h1>' + shopLiveHead() +
-      '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. ' + (shopAtDesk() ? 'Tap an item to see its sizes. To buy something, ask at the front desk.' : 'Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.') + '</p>' +
+      '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. ' + (shopAtDesk() ? 'Tap an item to see its sizes. ' + (customOn() ? 'Items on the shelf are sold at the front desk.' : 'To buy something, ask at the front desk.') : 'Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.') + '</p>' + (customOn() ? window.CrmShopCustom.shopCard(ui.custom) : '') +
       '<div class="chips shop-cats">' + cats.map(function (cat) {
         return '<button type="button" class="chip' + (ui.category === cat ? ' on' : '') + '" data-act="shop-cat" data-cat="' + esc(cat) + '">' + esc(cat) + '</button>';
       }).join('') + '</div>' +
@@ -1139,7 +1164,15 @@
       '<p>' + esc(item.description) + '</p>' +
       sizeChips +
       (shopAtDesk() ? '' : '<div class="mode-tags">' + modeLine + '</div>') +
-      btn + '</div></article>' + cartBlock(who) + orderList(who);
+      btn + customLink(item) + '</div></article>' + cartBlock(who) + orderList(who);
+  }
+
+  /** On a uniform or a belt: the same thing made for the student. */
+  function customLink(item) {
+    if (!customOn()) return '';
+    var words = item.category + ' ' + item.name;
+    var kind = /belt/i.test(words) ? 'belt' : /uniform|dobok/i.test(words) ? 'uniform' : '';
+    return kind ? '<button type="button" class="big" data-act="custom-open" data-id="' + kind + '">Order a custom ' + kind + ' and see the price</button>' : '';
   }
 
   function cartLineCents(line) {
@@ -2269,6 +2302,7 @@ function hostPanel() {
     }
     if (act === 'shop-cat') { ui.category = el.getAttribute('data-cat'); render(); return; }
     if (act === 'product-open') { ui.product = el.getAttribute('data-sku'); render(); return; }
+    if (act === 'custom-open') { openCustom(el.getAttribute('data-id'), el.getAttribute('data-child') || '', el.getAttribute('data-style') || ''); ui.tab = 'shop'; render(); window.scrollTo(0, 0); return; }
     if (act === 'product-back') { ui.product = ''; render(); return; }
     if (act === 'size') { ui.sizes[el.getAttribute('data-sku')] = el.getAttribute('data-size'); render(); return; }
     if (act === 'add-item') {
@@ -2888,6 +2922,7 @@ function hostPanel() {
     if (uiLib.dataMode() !== 'live') {
       ui.liveNote = '';
       ui.catalog = null;
+      ui.custom = null;
       ui.billingLive = null;
       ui.practice = null;
       ui.practiceFor = '';
@@ -2949,6 +2984,7 @@ function hostPanel() {
       });
     });
     if (!uiLib.token()) return;
+    if (window.CrmShopCustom) loadCustom();
     loadLiveScheduleAndEvents();
     // Real referral invites for this family (masked contacts + reward state).
     uiLib.api('/v1/referrals/invites').then(function (res) {

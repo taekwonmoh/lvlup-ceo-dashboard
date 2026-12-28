@@ -248,7 +248,7 @@ function seatClaimStore(pool: SqlPool, draft: EventOrderDraft): ClaimStore {
 }
 
 /** Authorize.net's reason in plain words. Its own text is for merchants. */
-function whyDeclined(result: Pick<CollectResult, 'failureCode'>, label: string, askSchool: string): string {
+export function declineReason(result: Pick<CollectResult, 'failureCode'>): string {
   const reason: Record<string, string> = {
     2: 'The bank said no to this payment.', 3: 'The bank said no to this payment.', 4: 'The bank said no to this payment.',
     6: 'The card number is not right.', 7: 'The expiration date is not right.', 8: 'The card has expired.',
@@ -256,7 +256,11 @@ function whyDeclined(result: Pick<CollectResult, 'failureCode'>, label: string, 
     65: 'The security code is not right.', 78: 'The security code is not right.',
     E00114: 'The card form timed out. Enter the card again.', E00040: 'That saved card is no longer available. Use another one.',
   };
-  return `${label} was not charged. ${reason[String(result.failureCode || '')] || 'The payment did not go through.'} Nothing was booked. Try another card, or ${askSchool}.`;
+  return reason[String(result.failureCode || '')] || 'The payment did not go through.';
+}
+
+function whyDeclined(result: Pick<CollectResult, 'failureCode'>, label: string, askSchool: string): string {
+  return `${label} was not charged. ${declineReason(result)} Nothing was booked. Try another card, or ${askSchool}.`;
 }
 
 /** A signed-in family is told to call. The public page has no numbers to call, so a guest is told to text. */

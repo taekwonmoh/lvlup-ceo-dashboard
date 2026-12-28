@@ -91,17 +91,32 @@
     });
   }
 
-  /** The card as Accept.js wants it, or what is wrong with it. */
-  function readCard() {
-    var number = typed('ep-pan').replace(/[ -]/g, '');
-    var date = typed('ep-exp').match(/^(\d{1,2})\s*\/?\s*(\d{2}|\d{4})$/);
+  /** The card as Accept.js wants it, or what is wrong with it. `pre` is what the ids of the boxes start with. */
+  function readCard(pre) {
+    pre = pre || 'ep-';
+    var number = typed(pre + 'pan').replace(/[ -]/g, '');
+    var date = typed(pre + 'exp').match(/^(\d{1,2})\s*\/?\s*(\d{2}|\d{4})$/);
     var month = date ? ('0' + date[1]).slice(-2) : '';
     var year = date ? (date[2].length === 2 ? '20' + date[2] : date[2]) : '';
-    if (!/^\d{12,19}$/.test(number)) return { problem: 'Enter the card number.', at: 'ep-pan' };
-    if (!date || Number(month) < 1 || Number(month) > 12) return { problem: 'Enter the expiration date as MM/YY.', at: 'ep-exp' };
-    if (!/^\d{3,4}$/.test(typed('ep-cvv'))) return { problem: 'Enter the security code.', at: 'ep-cvv' };
-    if (!/^\d{5}(-\d{4})?$/.test(typed('ep-zip'))) return { problem: 'Enter the billing ZIP code.', at: 'ep-zip' };
-    return { card: { cardNumber: number, month: month, year: year, cardCode: typed('ep-cvv'), zip: typed('ep-zip') } };
+    if (!/^\d{12,19}$/.test(number)) return { problem: 'Enter the card number.', at: pre + 'pan' };
+    if (!date || Number(month) < 1 || Number(month) > 12) return { problem: 'Enter the expiration date as MM/YY.', at: pre + 'exp' };
+    if (!/^\d{3,4}$/.test(typed(pre + 'cvv'))) return { problem: 'Enter the security code.', at: pre + 'cvv' };
+    if (!/^\d{5}(-\d{4})?$/.test(typed(pre + 'zip'))) return { problem: 'Enter the billing ZIP code.', at: pre + 'zip' };
+    return { card: { cardNumber: number, month: month, year: year, cardCode: typed(pre + 'cvv'), zip: typed(pre + 'zip') } };
+  }
+
+  /** The card, straight to Authorize.net. What comes back works once. */
+  function cardToken(card, config) {
+    return loadAccept(config.environment).then(function (Accept) {
+      return new Promise(function (resolve, reject) {
+        Accept.dispatchData({ authData: { clientKey: config.clientKey, apiLoginID: config.apiLoginId }, cardData: card }, function (out) {
+          if (out && out.messages && out.messages.resultCode === 'Ok' && out.opaqueData) { resolve(out.opaqueData); return; }
+          var first = out && out.messages && out.messages.message && out.messages.message[0];
+          var code = first ? first.code : '';
+          reject(new Error({ E_WC_05: 'That card number is not right.', E_WC_06: 'The expiration date is not right.', E_WC_07: 'The expiration date is not right.', E_WC_08: 'The card has expired.', E_WC_15: 'The security code is not right.' }[code] || 'The card could not be read. Check it and try again.'));
+        });
+      });
+    });
   }
 
   /**
@@ -283,18 +298,7 @@
       }, function (err) { problem(esc(err.message) + ' Nothing was charged.'); });
     }
 
-    function token(card) {
-      return loadAccept(st.config.environment).then(function (Accept) {
-        return new Promise(function (resolve, reject) {
-          Accept.dispatchData({ authData: { clientKey: st.config.clientKey, apiLoginID: st.config.apiLoginId }, cardData: card }, function (out) {
-            if (out && out.messages && out.messages.resultCode === 'Ok' && out.opaqueData) { resolve(out.opaqueData); return; }
-            var first = out && out.messages && out.messages.message && out.messages.message[0];
-            var code = first ? first.code : '';
-            reject(new Error({ E_WC_05: 'That card number is not right.', E_WC_06: 'The expiration date is not right.', E_WC_07: 'The expiration date is not right.', E_WC_08: 'The card has expired.', E_WC_15: 'The security code is not right.' }[code] || 'The card could not be read. Check it and try again.'));
-          });
-        });
-      });
-    }
+    function token(card) { return cardToken(card, st.config); }
 
     function answered(res) {
       var body = res.body;
@@ -444,5 +448,5 @@
     }
   }
 
-  root.CrmEventPay = { open: open, trusted: trusted, textSchool: textSchool, kidRows: kidRows, readKids: readKids, kidProblem: kidProblem, pending: function (slug) { try { return !!sessionStorage.getItem('eventPay:' + slug); } catch (err) { return false; } } };
+  root.CrmEventPay = { open: open, newKey: newKey, readCard: readCard, cardToken: cardToken, trusted: trusted, textSchool: textSchool, kidRows: kidRows, readKids: readKids, kidProblem: kidProblem, pending: function (slug) { try { return !!sessionStorage.getItem('eventPay:' + slug); } catch (err) { return false; } } };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
