@@ -70,9 +70,9 @@ type Person = {
   /** The guest's own name. The roster may show the parent's. */
   guest?: string;
 };
-type HeldReason = 'no_contact' | 'no_consent' | 'opted_out' | 'missing_name' | 'other_school' | 'already_got' | 'unclear';
+type HeldReason = 'no_contact' | 'no_consent' | 'opted_out' | 'bounced' | 'missing_name' | 'other_school' | 'already_got' | 'unclear';
 /** `people` are the children this address hears about now. `before` are the ones it was already told about. */
-type Line = Option & { key: string; people: Reach[]; before: Reach[]; optedOut: boolean; got: 'sent' | 'unclear' | null };
+type Line = Option & { key: string; people: Reach[]; before: Reach[]; optedOut: boolean; /** Held back because the address does not work. Nobody asked for that. */ bounced?: boolean; got: 'sent' | 'unclear' | null };
 /** `noConsent`: the phone of a guest who never agreed to texts. It is off, and a tick does not turn it on. */
 type Option = Destination & { noConsent?: boolean };
 /**
@@ -314,7 +314,7 @@ function planFamilies(env: object, actor: Actor, event: Event, words: Words, fam
     const refused = family.lines.find(line => line.noConsent);
     if (!allowed.length && refused) hold(family, refused.optedOut ? 'opted_out' : 'no_consent');
     else if (!chosen.length) hold(family, 'no_contact');
-    else if (!allowed.length) hold(family, 'opted_out');
+    else if (!allowed.length) hold(family, chosen.every(line => line.bounced) ? 'bounced' : 'opted_out');
     else if (!fresh.length) hold(family, allowed.some(line => line.got === 'sent') ? 'already_got' : 'unclear');
     else open.push({ family, fresh });
   }
@@ -554,9 +554,13 @@ export async function handleEventMessages(input: {
   const families = familiesOf(await reachOf(pool, picked, channel));
   const lines = families.flatMap(family => family.lines);
   const blocked = await suppressedSet(pool, channel, [{ options: lines }]);
+  const dead = blocked.size && channel === 'email' ? new Set((await pool.query(
+    `select address from message_suppressions where channel = 'email' and reason = 'bounced' and address = any($1::text[])`, [[...blocked]])).rows.map(row => String(row.address))) : new Set<string>();
   const heard = await whoGotIt(pool, await findMessage(pool, event, words, sendId));
   for (const line of lines) {
-    line.optedOut = blocked.has(normalizeSuppressionAddress(channel, line.address) || '');
+    const address = normalizeSuppressionAddress(channel, line.address) || '';
+    line.optedOut = blocked.has(address);
+    line.bounced = dead.has(address);
     const { left, before, got } = stillToTell(heard.get(line.key), line.people);
     line.got = got;
     // A child who signed up since: only that one is new to this address.
@@ -580,7 +584,7 @@ export async function handleEventMessages(input: {
           waiting: family.reach.every(row => row.person.status === 'waitlisted'),
           to: family.lines.map(line => ({
             key: line.key, address: line.people.some(mayRead) ? line.address : hidden(line.address), name: line.name, relation: line.relation,
-            on: send.some(item => item.key === line.key), optedOut: line.optedOut, got: line.got,
+            on: send.some(item => item.key === line.key), optedOut: line.optedOut, ...(line.bounced ? { bounced: true } : {}), got: line.got,
             people: line.people.length < family.reach.length ? namesOf(line.people) : null, before: line.before.length ? namesOf(line.before) : null,
           })),
         })),

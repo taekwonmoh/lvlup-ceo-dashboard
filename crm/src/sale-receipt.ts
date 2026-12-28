@@ -76,11 +76,14 @@ async function saleFacts(db: Queryable, paid: PaidPayment) {
   };
 }
 
+/** "Ninja Night, Kim Sample", or "Payment" when nothing says what it was. */
+const purposeOf = (lines: Array<{ description: string | null }>) => lines.map(line => line.description).filter(Boolean).join(', ').slice(0, 120) || 'Payment';
+
 async function send(db: Queryable, followUp: FollowUpDeps, event: Partial<PaymentEvent> & Pick<PaymentEvent, 'outcome' | 'source' | 'amountCents' | 'on' | 'invoiceNumber' | 'receiptKey' | 'email'>, paid: PaidPayment): Promise<ReceiptStatus> {
   if (!event.email) return 'no_email';
   const { receipt } = await applyPaymentFollowUp(accountEmailDeps(followUp, db), {
     locationId: paid.locationId, memberId: paid.memberId, familyId: paid.familyId, transactionId: null, paidBy: paidWith(paid), statementName: borrowedFrom(paid.locationId, paid.merchantLocationId),
-    purpose: paid.lines.map(line => line.description).filter(Boolean).join(', ').slice(0, 120) || 'Payment', ...event,
+    purpose: purposeOf(paid.lines), ...event,
   });
   return emailAnswer(receipt);
 }
@@ -232,6 +235,17 @@ export async function savedRefundReceipt(db: Pick<Queryable, 'query'>, claimKey:
   return status === 'before' ? 'off' : status as ReceiptStatus ?? 'sending';
 }
 
+/** What a refund was for: only the parts that went back, so nobody reads the name of a child whose money stayed. */
+async function wentBack(db: Queryable, paid: PaidPayment, back: MoneyBack): Promise<string> {
+  if (back.amountCents >= paid.totalCents) return purposeOf(paid.lines);
+  const rows = (await db.query(
+    `select description from manual_payments where claim_key = $1 and refund_of = $2::uuid and entry_type in ('refund', 'void') order by line_no`, [back.claimKey, paid.paymentRef])).rows;
+  // Not saved in the history yet: the morning job does that. The request that sent the money knows the parts too.
+  const parts = rows.length ? rows : (await db.query(
+    `select part->>'description' as description from billing_gateway_claims c, jsonb_array_elements(c.detail->'lines') part where c.idempotency_key = $1`, [back.claimKey])).rows;
+  return purposeOf(parts.length ? parts as Array<{ description: string | null }> : paid.lines);
+}
+
 type MoneyBack = { kind: 'refund' | 'void'; amountCents: number; on: string; invoiceNumber: string | null; claimKey: string };
 
 /** Email that money went back. Always, for tuition too. */
@@ -245,9 +259,10 @@ async function sendRefundOf(db: Queryable, followUp: FollowUpDeps | undefined, p
   try {
     if (receiptEmailsSending(followUp)) {
       const { tuition } = await saleFacts(db, paid);
+      const purpose = await wentBack(db, paid, back);
       ({ status, missed } = await toEach(db, paid, tuition, true, (email, who) => send(db, followUp!, {
         outcome: back.kind === 'void' ? 'voided' : 'refunded', source: back.kind, amountCents: back.amountCents, on: back.on,
-        invoiceNumber: back.invoiceNumber || receiptNumber(paid), email, receiptKey: `${back.claimKey}${who}`,
+        invoiceNumber: back.invoiceNumber || receiptNumber(paid), email, receiptKey: `${back.claimKey}${who}`, purpose,
       }, paid)));
     }
     // Left empty when a parent missed it, so the morning job tries once more.

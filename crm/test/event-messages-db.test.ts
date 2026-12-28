@@ -197,6 +197,19 @@ test('a stopped number is never texted', async () => {
   assert.deepEqual(s.texts.map(row => row.to), [BIRCH]);
 });
 
+test('an address that bounced is held and said as that, and somebody who asked for no email at all is said as that', async () => {
+  const draft = { channel: 'email', subject: 'Camp', body: 'Doors open at 8.', registrationIds: [reg.Eli, reg.Ava], sendId: randomUUID() };
+  await suppress(pool as unknown as Sql, 'email', 'elm@example.test', 'bounced');
+  await suppress(pool as unknown as Sql, 'email', 'work@example.test', 'bounced');
+  const plan = await call(draft);
+  assert.deepEqual(plan.held, [{ id: reg.Eli, name: 'Eli Elm', reason: 'bounced' }]);
+  assert.deepEqual(plan.recipients[0].to.filter((row: any) => row.optedOut).map((row: any) => [row.address, row.bounced, row.on]), [['work@example.test', true, false]]);
+  await pool.query(`delete from message_suppressions where channel = 'email'`);
+  await suppress(pool as unknown as Sql, 'email', 'elm@example.test', 'email_unsubscribe');
+  assert.deepEqual((await call(draft)).held, [{ id: reg.Eli, name: 'Eli Elm', reason: 'opted_out' }]);
+  await pool.query(`delete from message_suppressions where channel = 'email'`);
+});
+
 test('two presses at once, a retry, and the same words from another device send once', async () => {
   const s = senders();
   const draft = { channel: 'sms', body: 'Doors open at 8.', registrationIds: [reg.Ava, reg.Ben, reg.Eli], confirm: true };
@@ -561,6 +574,7 @@ test('migration 259 runs twice, comes off, and goes on again', async () => {
   await assert.rejects(pool.query(down), /Turn it off first/);
   await pool.query(`update crm_feature_flags set enabled = false where key = 'event_roster_messages'`);
   await pool.query(down);
+  await pool.query(down); // again, with nothing left to take
   assert.doesNotMatch(await keys(), /event_roster_messages/);
   assert.match(await keys(), /first_class_followups/);
   assert.equal((await pool.query(`select to_regclass('event_messages') as t`)).rows[0].t, null);

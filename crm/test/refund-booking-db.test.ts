@@ -144,6 +144,10 @@ test('two children: one comes off and one stays, and a part comes off the one wh
   assert.deepEqual([(await spot(event, MEMBER)).status, (await spot(event, SIBLING)).status, await seats(event)], ['registered', 'cancelled', 1]);
   const back = (await pool.query(`select description, total_cents from manual_payments where entry_type = 'refund'`)).rows;
   assert.deepEqual(back, [{ description: 'Winter Camp, Morgan Sample', total_cents: -5150 }], 'not off the money of Riley, who still comes');
+  const told = gateway.emails.at(-1)!;
+  assert.match(told.text, /Refund: \$51\.50/);
+  assert.match(told.text, /For: Winter Camp, Morgan Sample/);
+  assert.doesNotMatch(told.text + told.html, /Riley/, 'the refund email names nobody whose money stayed');
   assert.deepEqual(await tasks(), []);
   // The rest, for Riley, is a new question.
   const rest = open(owner);
@@ -166,6 +170,7 @@ test('more than the part of the child who is taken off: their part goes back fir
   assert.deepEqual([(await spot(event, MEMBER)).status, (await spot(event, SIBLING)).status, sentBack().length], ['cancelled', 'registered', 1]);
   const back = (await pool.query(`select description, total_cents from manual_payments where entry_type = 'refund' order by line_no`)).rows;
   assert.deepEqual(back, [{ description: 'Winter Camp, Riley Sample', total_cents: -5150 }, { description: 'Winter Camp, Morgan Sample', total_cents: -850 }]);
+  assert.match(gateway.emails.at(-1)!.text, /For: Winter Camp, Riley Sample, Winter Camp, Morgan Sample/, 'a part of both went back');
   assert.deepEqual((await ask(owner, 'GET', `/v1/events/${event.id}/registrations/${morgan.id}/cancel`)).body.refund, { amountCents: 4300 }, 'the roster offers the rest of the part of Morgan');
   assert.deepEqual(await tasks(), [], 'nothing of the part of Riley is still at the school');
 });

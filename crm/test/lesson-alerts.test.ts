@@ -1,10 +1,12 @@
 /** Messages to private lesson instructors. The real booking routes, a real database, invented people, no network. */
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { signToken } from '../src/auth.ts';
 import { chicagoInstant, chicagoToday, dayLabel } from '../src/dates.ts';
+import { handleEmailInbound } from '../src/email-inbound.ts';
 import { recordInbound } from '../src/inbound-match.ts';
 import { instructorOf, runLessonAlerts } from '../src/lesson-alerts.ts';
 import { noticeDepsFor } from '../src/member-notices.ts';
@@ -144,6 +146,26 @@ test('turning it on tells nobody about what is already booked, and only an owner
   await run(at('10:25'));
   ok(await api('PUT', '/v1/private-lessons/alerts', { on: true }));
   assert.deepEqual(await settle(at('10:30')), [], 'what happened while it was off stays quiet');
+});
+
+test('an instructor presses Spam on a lesson message: the task names the instructor, not a family or tuition', async () => {
+  const event = await slot();
+  await turnOn();
+  await add(event);
+  await settle(at('10:05'));
+  const mail = (await pool.query(`select id from outbound_message_log where channel = 'email' and idempotency_key like 'lesson:%'`)).rows[0];
+  await pool.query(`update outbound_message_log set provider_message_id = 're_lesson' where id = $1`, [mail.id]);
+  const spam = async () => {
+    const rawBody = JSON.stringify({ type: 'email.complained', data: { email_id: 're_lesson', to: ['sam@staff.example.test'] } });
+    const timestamp = String(Math.floor(Date.now() / 1000)), key = Buffer.from('test-secret');
+    const signature = 'v1,' + createHmac('sha256', key).update(`msg_1.${timestamp}.${rawBody}`).digest('base64');
+    return handleEmailInbound({ rawBody, headers: { id: 'msg_1', timestamp, signature }, env: { RESEND_WEBHOOK_SECRET: 'whsec_' + key.toString('base64') }, pool });
+  };
+  for (let twice = 0; twice < 2; twice += 1) assert.equal((await spam()).status, 200);
+  const tasks = (await pool.query(`select title, body, member_id, location_id from billing_staff_tasks where idempotency_key = 'mail-blocked:re_lesson'`)).rows;
+  assert.deepEqual(tasks.map((task: any) => [task.title, task.member_id, task.location_id]), [['An instructor pressed Spam on a lesson message', null, 'waunakee']]);
+  assert.match(tasks[0].body, /^Sam Coachman \(sam@staff\.example\.test\) pressed Spam\. .*messages about private lessons no longer reach them by email\..*Suppressions/);
+  assert.doesNotMatch(tasks[0].body, /family|tuition/i);
 });
 
 test('a family books on the website, and the instructor gets one email and one text', async () => {

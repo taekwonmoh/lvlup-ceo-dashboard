@@ -118,11 +118,21 @@ async function recordComplaint(db: Queryable, data: Record<string, unknown>): Pr
   const id = String(data.email_id || '');
   for (const address of list(data.to)) await stopNewsletters(db, bareAddress(address), 'spam');
   const sent = id ? (await db.query(
-    `select location_id, member_id::text as member_id from outbound_message_log where provider_message_id = $1 and location_id is not null
-     union all select location_id, null from transactional_messages where provider_message_id = $1 and location_id is not null limit 1`,
+    `select location_id, member_id::text as member_id, idempotency_key from outbound_message_log where provider_message_id = $1 and location_id is not null
+     union all select location_id, null, null from transactional_messages where provider_message_id = $1 and location_id is not null limit 1`,
     [id],
   )).rows[0] : null;
   if (!sent) return;
+  if (String(sent.idempotency_key).startsWith('lesson:')) {
+    await addPaymentTask(db, {
+      key: `mail-blocked:${id}`,
+      locationId: String(sent.location_id),
+      memberId: null,
+      title: 'An instructor pressed Spam on a lesson message',
+      body: `${await lessonInstructorName(db, String(sent.idempotency_key))} (${list(data.to).map(bareAddress).join(', ')}) pressed Spam. Our mail service, Resend, now holds back every email to this address, so messages about private lessons no longer reach them by email. Tell them about their lessons another way, or tick Text for them on the page Private lessons. ${TAKE_OFF}`,
+    });
+    return;
+  }
   await addPaymentTask(db, {
     key: `mail-blocked:${id}`,
     locationId: String(sent.location_id),
@@ -130,6 +140,17 @@ async function recordComplaint(db: Queryable, data: Record<string, unknown>): Pr
     title: 'A family pressed Spam on one of our emails',
     body: `${list(data.to).map(bareAddress).join(', ')} gets no more newsletters. Our mail service, Resend, now holds back every email to this address, also tuition notices. ${TAKE_OFF}`,
   });
+}
+
+/** Who a lesson message was for. Its key in the log is "lesson:" and its own number. */
+async function lessonInstructorName(db: Queryable, key: string): Promise<string> {
+  try {
+    const row = (await db.query(
+      `select i.display_name as name from lesson_alert_outbox o join private_lesson_instructors i on i.id = o.instructor_id where o.id::text = $1`, [key.split(':')[1]])).rows[0];
+    return String(row?.name || 'An instructor');
+  } catch {
+    return 'An instructor'; // The lesson tables were taken off again.
+  }
 }
 
 /** An email did not arrive. The desk hears of a payment notice or a receipt. `held` means Resend kept it, and the address itself is fine. */

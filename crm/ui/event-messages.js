@@ -8,6 +8,7 @@
     no_contact: ['No phone that gets texts', 'No email on file'],
     no_consent: 'Did not agree to texts',
     opted_out: ['Asked us to stop texting', 'Asked us to stop emailing'],
+    bounced: 'This email address does not work. Ask the family for a new one',
     missing_name: 'A name in this message is not on file',
     other_school: 'Goes to a school your login does not open',
     already_got: 'Already got this message',
@@ -161,7 +162,7 @@
   function toHtml(ctx, st, row) {
     var esc = ctx.esc;
     return '<li><strong>' + esc(row.name) + '</strong>' + (row.waiting ? ' <span class="meta em-inline">Waitlist</span>' : '') + row.to.map(function (d) {
-      var note = [d.name, d.relation, d.people ? 'only for ' + d.people : '', d.optedOut ? 'asked us to stop' : '', d.got ? (d.got === 'sent' ? 'already got it' : 'may already have it') : '',
+      var note = [d.name, d.relation, d.people ? 'only for ' + d.people : '', d.bounced ? 'does not work' : d.optedOut ? 'asked us to stop' : '', d.got ? (d.got === 'sent' ? 'already got it' : 'may already have it') : '',
         d.before ? 'already got it for ' + d.before : '', d.on ? alsoFor(st, row, d) : ''].filter(Boolean).join(' · ');
       return '<button type="button" class="msg-to" role="checkbox" aria-checked="' + !!d.on + '" data-act="em-to" data-id="' + esc(row.id) + '" data-to="' + esc(d.key) + '"' + (st.busy || d.optedOut || d.got ? ' disabled' : '') + '>' +
         '<span class="box" aria-hidden="true"></span><span><span class="msg-to-address">' + esc(SEND().show(d.address)) + '</span><span class="meta">' + esc(note) + '</span></span></button>';

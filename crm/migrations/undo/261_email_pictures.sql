@@ -7,8 +7,10 @@ begin;
 set local lock_timeout = '5s';
 
 do $$ begin
-  if to_regclass('newsletter_optouts') is not null and exists (select 1 from newsletter_optouts) then
-    raise exception 'Keep 261. Somebody said no to newsletters, and that must not be forgotten.';
+  if to_regclass('newsletter_optouts') is not null then
+    if exists (select 1 from newsletter_optouts) then
+      raise exception 'Keep 261. Somebody said no to newsletters, and that must not be forgotten.';
+    end if;
   end if;
   if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'newsletter_studio_images' and column_name = 'in_message') then
     if exists (select 1 from newsletter_studio_images where in_message) then

@@ -394,6 +394,7 @@ test('the undo keeps a "no", then takes everything back, and the migration can r
   await pool.query('rollback');
   await pool.query(`delete from newsletter_studio_images`);
   await pool.query(read('undo/261_email_pictures.sql'));
+  await pool.query(read('undo/261_email_pictures.sql')); // again, with nothing left to take
   assert.equal((await pool.query(`select 1 from crm_feature_flags where key = 'email_pictures'`)).rowCount, 0);
   assert.equal((await comms('threads/' + thread, MATE)).messages.length, 1, 'the new Worker reads threads without the new column');
   await pool.query(read('261_email_pictures.sql'));

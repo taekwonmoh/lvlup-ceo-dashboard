@@ -7,8 +7,10 @@ begin
   if exists (select 1 from crm_feature_flags where key = 'event_roster_messages' and enabled) then
     raise exception 'Keep 259. event_roster_messages is on. Turn it off first.';
   end if;
-  if to_regclass('public.event_messages') is not null and exists (select 1 from event_messages) then
-    raise exception 'Keep 259. A message is already stored. Turning the switch off is enough.';
+  if to_regclass('public.event_messages') is not null then
+    if exists (select 1 from event_messages) then
+      raise exception 'Keep 259. A message is already stored. Turning the switch off is enough.';
+    end if;
   end if;
 end $$;
 

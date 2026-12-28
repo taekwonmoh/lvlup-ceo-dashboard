@@ -73,6 +73,19 @@ test('the review says who gets it, who does not and why, the words, and the leng
   assert.equal(at.sent.some(row => row.body.confirm), false);
 });
 
+test('an email address that bounced is said as that, and not as somebody who asked us to stop', async () => {
+  const bounced = { key: 'k9', address: 'old@example.test', name: 'Sam Alder', relation: 'Dad', on: false, optedOut: true, bounced: true };
+  const at = await desk(sent => sent.path !== PATH || sent.method === 'GET' ? undefined
+    : plan({ channel: 'email', held: [{ id: id(3), name: 'Eli Elm', reason: 'bounced' }], recipients: [{ id: id(1), ids: [id(1)], name: 'Ava Alder', to: [{ key: 'k1', address: 'pat@example.test', name: 'Pat Alder', relation: 'Mom', on: true }, bounced] }] }));
+  await at.click('em-open', { 'data-kind': 'events', 'data-id': EVENT, 'data-channel': 'email' });
+  at.typeInto('em-subject', 'Snack');
+  at.typeInto('em-body', 'Hi!');
+  await at.click('em-review');
+  assert.match(at.text(), /This email address does not work\. Ask the family for a new one \(1\)/);
+  assert.match(at.text(), /Sam Alder · Dad · does not work/);
+  assert.doesNotMatch(at.text(), /asked us to stop/i);
+});
+
 test('a guest who did not agree to texts, and a student who did not come, are said as such', async () => {
   const at = await desk(sent => sent.path !== PATH ? undefined
     : sent.method === 'GET' ? ok({ event: { id: EVENT, name: 'Winter Camp', when: '', locationId: 'waunakee' }, people: [...PEOPLE, { id: id(5), name: 'Cam Cedar', status: 'no_show', unpaid: false, noWaiver: false, guest: false }], messages: [] })
