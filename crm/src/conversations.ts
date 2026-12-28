@@ -15,6 +15,8 @@
  * Staff see their own schools. A message with no school yet is for an owner, or for
  * staff whose own schools are every school. To anyone else it does not exist.
  *
+ * The phone or email of a private lesson instructor is private, so most logins see only whose it is.
+ *
  * The three reads and `read` can also name a side, LVLUP or Go Ninja. Then only that brand's
  * schools are there, and the texts with no school that were sent to that brand's number. An
  * email with no school does not say which brand it was for, so no side has it.
@@ -24,6 +26,7 @@ import { platformRoleOf, textShown, type Actor } from './auth.ts';
 import { readSide, SIDE_LOCATIONS, sideOf, sideSchools, type Side } from './brand-side.ts';
 import { CrmError } from './errors.ts';
 import { sentTo } from './inbound-match.ts';
+import { shownAddresses } from './lesson-alert-admin.ts';
 import { renderStaffMessage } from './message-merge.ts';
 import { deliverOutbound, outboundIdempotencyKey, recipientKey, type OutboundDeps, type OutboundEnv } from './outbound.ts';
 import { isUuid, type Sql } from './query.ts';
@@ -142,13 +145,14 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
       limit ${LIST_MAX}`,
     [allowed, locationId, channel, on ? on.mark : ''],
   )).rows as Record<string, unknown>[];
+  const shown = await shownAddresses(pool, actor, rows.map(row => ({ channel: String(row.channel), address: String(row.address) })));
   return {
     status: 200,
     body: {
       conversations: rows.map(row => {
         const answered = row.out_at != null && new Date(row.out_at as string) > new Date(row.received_at as string);
         return {
-          ...view(row, allowed),
+          ...view(row, allowed), address: shown(row.channel, String(row.address)),
           id: `in_${row.id}`,
           subject: row.subject == null ? null : textShown(actor, String(row.location_id), String(row.subject)),
           preview: textShown(actor, row.location_id == null ? null : String(row.location_id), String((answered ? row.out_body : row.body) || '')).replace(/\s+/g, ' ').trim().slice(0, 140),
@@ -204,10 +208,11 @@ async function readConversation(pool: Sql, actor: Actor, id: string, env: Outbou
      ) t order by at desc, id limit ${LIST_MAX}`,
     [anchor.channel, anchor.address, anchor.locationId, anchor.mark],
   )).rows as Record<string, unknown>[];
+  const shown = await shownAddresses(pool, actor, [anchor]);
   return {
     status: 200,
     body: {
-      conversation: { id, ...await describe(pool, anchor), deliveryOn: channelLive(env, anchor.channel) },
+      conversation: { id, ...await describe(pool, anchor), address: shown(anchor.channel, anchor.address), deliveryOn: channelLive(env, anchor.channel) },
       messages: rows.reverse().map(row => ({
         ...row, subject: textShown(actor, anchor.locationId, row.subject), body: textShown(actor, anchor.locationId, row.body),
       })),
@@ -280,7 +285,8 @@ async function reply(input: Input, actor: Actor, id: string) {
   const already = result.status === 'duplicate' && result.reason === 'sent';
   if (!result.sent && !already) throw new CrmError(502, 'send_failed', 'The reply did not send.');
   await markRead(pool, anchor);
-  return { status: 200, body: { status: already ? 'already_sent' : 'sent', to: [anchor.address], sent: result.sent } };
+  const shown = await shownAddresses(pool, actor, [anchor]);
+  return { status: 200, body: { status: already ? 'already_sent' : 'sent', to: [shown(anchor.channel, anchor.address)], sent: result.sent } };
 }
 
 /**

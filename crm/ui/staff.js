@@ -112,6 +112,8 @@
     privateLessonDuration: '30',
     privateLessonSort: '100',
     privateLessonActive: true,
+    lessonAlerts: null,
+    lessonAlertForm: null,
     partyScreen: '',
     partyLeads: '',
     portalTouched: false,
@@ -6239,6 +6241,110 @@
         render();
       } else failed(res);
     });
+    // Mobile numbers are in here. A login that may not see them gets a no, and the page shows nothing about it.
+    uiLib.api('/v1/private-lessons/alerts').then(function (res) {
+      ui.lessonAlerts = res.ok && res.body && res.body.instructors ? res.body : null;
+      if (!ui.lessonAlerts) return;
+      if (ui.privateLessonEditor && document.getElementById('pl-name')) readPrivateLessonForm();
+      if (ui.privateLessonEditor && !ui.lessonAlertForm) openLessonAlertForm();
+      render();
+    });
+  }
+
+  function lessonAlertFor(id) {
+    return ((ui.lessonAlerts && ui.lessonAlerts.instructors) || []).filter(function (row) { return row.id === id; })[0] || null;
+  }
+
+  /** Null hides it: an instructor at a school that is not on this login. */
+  function openLessonAlertForm() {
+    var row = ui.privateLessonEditor === 'new' ? {} : lessonAlertFor(ui.privateLessonEditor);
+    ui.lessonAlertForm = ui.lessonAlerts && row ? { byEmail: row.byEmail === true, byText: row.byText === true, staffUserId: row.staffUserId || '', mobile: phoneShown(row.mobile) } : null;
+    ui.lessonAlertWas = JSON.stringify(ui.lessonAlertForm);
+  }
+
+  function phoneShown(value) {
+    var digits = String(value || '').replace(/\D/g, '').slice(-10);
+    return digits.length === 10 ? '(' + digits.slice(0, 3) + ') ' + digits.slice(3, 6) + '-' + digits.slice(6) : '';
+  }
+
+  function lessonAlertFields() {
+    var form = ui.lessonAlertForm;
+    if (!form) return '';
+    var row = lessonAlertFor(ui.privateLessonEditor) || {};
+    var known = false;
+    var options = ui.lessonAlerts.logins.map(function (one) {
+      if (one.id === form.staffUserId) known = true;
+      return '<option value="' + esc(one.id) + '"' + (one.id === form.staffUserId ? ' selected' : '') + '>' + esc(one.name === one.email ? one.email : one.name + ', ' + one.email) + '</option>';
+    }).join('');
+    if (form.staffUserId && !known) options += '<option value="' + esc(form.staffUserId) + '" selected>' + esc(row.loginEmail || 'Another login') + '</option>';
+    return '<fieldset class="pl-alerts"><legend>Tell this instructor by</legend>' +
+      '<div class="pl-ways"><label class="pl-check"><input id="pl-by-email" type="checkbox" data-act="pl-way"' + (form.byEmail ? ' checked' : '') + '> Email</label>' +
+      '<label class="pl-check"><input id="pl-by-text" type="checkbox" data-act="pl-way"' + (form.byText ? ' checked' : '') + '> Text</label></div>' +
+      (form.byEmail || form.byText ? '' : '<p class="pl-warn">Not set. Nobody will be told.</p>') +
+      '<label>Staff login, for the email<select id="pl-login"><option value="">Choose a login</option>' + options + '</select></label>' +
+      '<label>Mobile number, for the text<input id="pl-mobile" type="tel" inputmode="tel" maxlength="24" autocomplete="off" placeholder="(608) 555-0100" value="' + esc(form.mobile) + '"></label>' +
+      (row.problems || []).map(function (text) { return '<p class="pl-warn">' + esc(text) + '</p>'; }).join('') +
+      '<p class="meta">They hear about new, moved, and canceled lessons, and get a reminder the evening before. No texts from 9 PM to 8 AM. Families never see this number or email.' +
+      (ui.lessonAlerts.on ? '' : ' These messages are off now.') + (row.last ? '<br>Last message: ' + esc(row.last) + '.' : '') + '</p></fieldset>';
+  }
+
+  function readLessonAlertForm() {
+    if (!ui.lessonAlertForm || !document.getElementById('pl-by-email')) return;
+    ui.lessonAlertForm = {
+      byEmail: !!document.getElementById('pl-by-email').checked, byText: !!document.getElementById('pl-by-text').checked,
+      staffUserId: document.getElementById('pl-login').value || '', mobile: String(document.getElementById('pl-mobile').value || '').trim()
+    };
+  }
+
+  /** Said before anything is saved, so half of the window is never saved. */
+  function lessonAlertProblem() {
+    var form = ui.lessonAlertForm;
+    if (!form) return '';
+    var digits = form.mobile.replace(/\D/g, '');
+    if (form.mobile && !/^1?[2-9]\d{9}$/.test(digits)) return 'Enter a US mobile number with 10 digits.';
+    if (form.byText && !form.mobile) return 'Add a mobile number to send texts.';
+    return form.byEmail && !form.staffUserId ? 'Choose the staff login to send emails.' : '';
+  }
+
+  /** What an instructor card says about it. */
+  function lessonAlertLine(row) {
+    var mine = lessonAlertFor(row.id);
+    if (!mine) return '';
+    var by = mine.reachedBy || [];
+    if (by.length && !mine.problems.length) return '<div class="meta">Told by ' + esc(by.join(' and ')) + '</div>';
+    return '<div class="pl-warn">' + esc(by.length ? 'Told by ' + by.join(' and ') + ' only. ' + mine.problems[0] : mine.problems[0] || 'Not set. Nobody will be told.') + '</div>';
+  }
+
+  function lessonAlertBar() {
+    var all = ui.lessonAlerts;
+    if (!all) return '';
+    var missing = all.instructors.filter(function (row) { return row.bookedLessons && !(row.reachedBy || []).length; }).map(function (row) {
+      return (privateLessonInstructors().filter(function (one) { return one.id === row.id; })[0] || {}).displayName;
+    }).filter(Boolean);
+    var notes = [
+      missing.length ? missing.join(', ') + (missing.length === 1 ? ' has booked lessons but is not set. Nobody will be told.' : ' have booked lessons but are not set. Nobody will be told.') : '',
+      all.noInstructor ? (all.noInstructor === 1 ? 'One booked lesson has' : all.noInstructor + ' booked lessons have') + ' no instructor the CRM knows, so nobody is told about ' + (all.noInstructor === 1 ? 'it.' : 'them.') : '',
+      all.on && !all.emailOn ? 'Email is off in the CRM, so no email goes out.' : '',
+      all.on && !all.textOn ? 'Texting is off in the CRM, so no text goes out.' : ''
+    ].filter(Boolean);
+    return '<section class="pl-bar"><div><strong>Messages to instructors: ' + (all.on ? 'on' : 'off') + '</strong>' +
+      '<p class="meta">' + (all.on ? 'Each instructor is told about new, moved, and canceled lessons, and gets a reminder the evening before.' : 'Nobody is told about new, moved, or canceled lessons.' + (all.canSwitch ? '' : ' An owner can turn this on.')) + '</p>' +
+      notes.map(function (text) { return '<p class="pl-warn">' + esc(text) + '</p>'; }).join('') + '</div>' +
+      (all.canSwitch ? '<button type="button" class="big" data-act="pl-alerts-switch"' + (ui.lessonAlertBusy ? ' disabled' : '') + '>' + (all.on ? 'Turn off' : 'Turn on') + '</button>' : '') + '</section>';
+  }
+
+  function switchLessonAlerts() {
+    var on = !(ui.lessonAlerts && ui.lessonAlerts.on);
+    if (ui.lessonAlertBusy || !window.confirm(on
+      ? 'Turn on messages to instructors? They hear about every change from now on. Nothing is sent about lessons that are already booked, except the reminder the evening before.'
+      : 'Turn off messages to instructors? Messages that are waiting will not go out.')) return;
+    ui.lessonAlertBusy = true;
+    render();
+    uiLib.api('/v1/private-lessons/alerts', { method: 'PUT', body: { on: on } }).then(function (res) {
+      ui.lessonAlertBusy = false;
+      if (res.ok && res.body) { ui.lessonAlerts = res.body; toast('ok', on ? 'Messages to instructors are on.' : 'Messages to instructors are off.'); }
+      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'That did not save. Try again.');
+    });
   }
 
   function openPrivateLessonEditor(id) {
@@ -6253,6 +6359,7 @@
     ui.privateLessonDuration = row && row.defaultDurationMin ? String(row.defaultDurationMin) : '30';
     ui.privateLessonSort = row && row.sortOrder != null ? String(row.sortOrder) : '100';
     ui.privateLessonActive = !row || row.active !== false;
+    openLessonAlertForm();
   }
 
   function privateLessonEditor() {
@@ -6273,7 +6380,7 @@
       '<label>Rate ($)<input id="pl-price" inputmode="decimal" value="' + esc(ui.privateLessonPrice) + '"></label>' +
       '<label>Duration (minutes)<input id="pl-duration" inputmode="numeric" value="' + esc(ui.privateLessonDuration) + '"></label>' +
       '<label>Sort order<input id="pl-sort" inputmode="numeric" value="' + esc(ui.privateLessonSort) + '"></label>' +
-      '<label class="pl-check"><input id="pl-active" type="checkbox"' + (ui.privateLessonActive ? ' checked' : '') + '> Active</label>' +
+      '<label class="pl-check"><input id="pl-active" type="checkbox"' + (ui.privateLessonActive ? ' checked' : '') + '> Active</label>' + lessonAlertFields() +
       '<div class="event-actions"><button type="button" class="big primary" data-act="pl-save">Save instructor</button>' +
       '<button type="button" class="big" data-act="pl-cancel">Cancel</button></div></div></div>';
   }
@@ -6293,11 +6400,13 @@
       if (boxes[i].checked) locs.push(boxes[i].getAttribute('data-pl-loc'));
     }
     ui.privateLessonLocations = locs;
+    readLessonAlertForm();
   }
 
   function savePrivateLessonInstructor() {
     readPrivateLessonForm();
     if (!ui.privateLessonName) { toast('bad', 'Add an instructor name.'); return; }
+    if (lessonAlertProblem()) { toast('bad', lessonAlertProblem()); return; }
     var price = ui.privateLessonPrice === '' ? null : Math.round(Number(ui.privateLessonPrice) * 100);
     var body = {
       displayName: ui.privateLessonName,
@@ -6320,9 +6429,18 @@
     var path = creating ? '/v1/private-lessons/instructors' : ('/v1/private-lessons/instructors/' + encodeURIComponent(ui.privateLessonEditor));
     uiLib.api(path, { method: creating ? 'POST' : 'PATCH', body: body }).then(function (res) {
       if (res.ok) {
-        ui.privateLessonEditor = '';
-        toast('ok', creating ? 'Instructor added.' : 'Instructor saved.');
-        pullPrivateLessons();
+        var done = function () {
+          ui.privateLessonEditor = '';
+          toast('ok', creating ? 'Instructor added.' : 'Instructor saved.');
+          pullPrivateLessons();
+        };
+        if (!ui.lessonAlertForm || JSON.stringify(ui.lessonAlertForm) === ui.lessonAlertWas) { done(); return; }
+        // Saved now, so another try changes this one and does not add a second.
+        ui.privateLessonEditor = res.body.instructor.id;
+        uiLib.api('/v1/private-lessons/instructors/' + encodeURIComponent(res.body.instructor.id) + '/alerts', { method: 'PUT', body: ui.lessonAlertForm }).then(function (saved) {
+          if (saved.ok) { done(); return; }
+          toast('bad', 'The instructor was saved, but not how to tell them. ' + ((saved.body && saved.body.error && saved.body.error.message) || 'Try again.'));
+        });
       } else {
         toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not save that instructor.');
       }
@@ -6341,7 +6459,7 @@
       (row.title ? '<div class="meta">' + esc(row.title) + '</div>' : '') +
       '<div class="meta">' + esc(studioNames(row.locationIds)) + '</div>' +
       '<div class="meta">' + esc(moneyLabel(row.defaultPriceCents)) + ' · ' + esc(String(row.defaultDurationMin || 30)) + ' min</div>' +
-      '<div class="meta">' + esc(String(row.upcomingSlotCount || 0)) + ' upcoming slot' + ((row.upcomingSlotCount || 0) === 1 ? '' : 's') + '</div>' +
+      '<div class="meta">' + esc(String(row.upcomingSlotCount || 0)) + ' upcoming slot' + ((row.upcomingSlotCount || 0) === 1 ? '' : 's') + '</div>' + lessonAlertLine(row) +
       '<button type="button" class="big" data-act="pl-edit" data-id="' + esc(row.id) + '">Edit</button></div></article>';
   }
 
@@ -6381,7 +6499,7 @@
       '<p class="lede">' + esc(where) + '. Instructors and upcoming lesson slots. These stay off the Events list.</p></div>' +
       '<button type="button" class="big primary sched-add" data-act="pl-new">+ Add instructor</button></div>' +
       (liveDesk() ? '' : uiLib.liveNote(ui.liveNote)) +
-      (loadError ? deskLoadErrorHtml(loadError, 'retry-private-lessons') : '') +
+      (loadError ? deskLoadErrorHtml(loadError, 'retry-private-lessons') : '') + lessonAlertBar() +
       '<div class="pl-grid">' + (instructors.length ? instructors.map(privateLessonCard).join('') : loadError ? '' : '<p class="quiet">No instructors yet. Add the first private-lesson instructor.</p>') + '</div>' +
       '<h2 class="ev-sec">Upcoming slots <span class="ev-sec-n">' + slots.length + '</span></h2>' +
       '<div class="chips" aria-label="Instructor filter">' + chips + '</div>' +
@@ -12164,6 +12282,8 @@
     if (act === 'pl-cancel') { ui.privateLessonEditor = ''; render(); return; }
     if (act === 'pl-filter') { ui.privateLessonFilter = el.getAttribute('data-filter') || 'all'; render(); return; }
     if (act === 'pl-save') { savePrivateLessonInstructor(); return; }
+    if (act === 'pl-way') { readPrivateLessonForm(); render(); return; }
+    if (act === 'pl-alerts-switch') { switchLessonAlerts(); return; }
     if (act === 'event-new') { ui.tab = 'events'; ui.eventFocus = ''; openEventEditor('new'); return; }
     if (act === 'event-edit') { ui.tab = 'events'; openEventEditor(el.getAttribute('data-id')); return; }
     if (act === 'event-cancel') { ui.eventEditor = ''; ui.eventFocus = ''; render(); return; }

@@ -25,6 +25,7 @@ export const OUTBOUND_KINDS = [
   'registration_moved',
   'retention_checkin',
   'class_change',
+  'lesson_alert',
 ] as const;
 
 export type OutboundKind = (typeof OUTBOUND_KINDS)[number];
@@ -323,6 +324,9 @@ export function renderOutbound(kind: OutboundKind, fields: TemplateFields): Rend
       text: withPeople(fields, lines).join('\n'),
       textBody: detail || `${who}: we missed ${member} and wanted to check in.`,
     };
+  } else if (kind === 'lesson_alert') {
+    // Its words come from lesson-alert-words.ts. There is no built-in copy to fall back on.
+    throw new CrmError(500, 'bad_template', 'This message has no text.');
   } else {
     const code = String(fields.code || '').trim();
     const lines = [

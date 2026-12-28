@@ -3,14 +3,16 @@ import { runAutoCheckins } from '../../src/auto-checkin.ts';
 import { runDailyTimer, type TimerEvent } from '../../src/daily-timer.ts';
 import { runFirstClassFollowups } from '../../src/first-class-followups.ts';
 import { runFirstClassMessages } from '../../src/first-class-messages.ts';
+import { runLessonAlerts } from '../../src/lesson-alerts.ts';
 import { deliverNewsletterBatch } from '../../src/newsletter-studio.ts';
 import type { SqlPool } from '../../src/query.ts';
 import type { CrmWorkerEnv } from './app.ts';
 
 /**
  * Every 5 minutes: students with a reservation are checked in once class starts, and then the free
- * class messages whose time has come go out. Then two jobs that each read one switch first and do
- * nothing while it is off: first-class follow-ups, and newsletters whose time has come.
+ * class messages whose time has come go out. Then three jobs that each read one switch first and do
+ * nothing while it is off: first-class follow-ups, newsletters whose time has come, and messages to
+ * private lesson instructors.
  * Nothing else runs then, and never billing.
  */
 export const AUTO_CHECKIN_CRON = '*/5 * * * *';
@@ -43,6 +45,10 @@ export async function runTimer(event: TimerEvent, pool: SqlPool, env: CrmWorkerE
     await alone('newsletter_studio', async () => {
       const run = await deliverNewsletterBatch({ pool, env });
       if (run.sent) console.log(JSON.stringify({ event: 'newsletter_studio', sent: run.sent }));
+    });
+    await alone('lesson_alerts', async () => {
+      const run = await runLessonAlerts(pool, env);
+      if (run.sent || run.failed) console[run.failed ? 'error' : 'log'](JSON.stringify({ event: 'lesson_alerts', ...run }));
     });
     return;
   }
