@@ -34,6 +34,7 @@ Mike Moh wants to replace GymDesk with a CRM and member platform that the staff 
 | [PROFILES.md](PROFILES.md) | Staff and parent profile edits, households, and the dry-run audit. Flags stay off. |
 | [EVENT-LINKS.md](EVENT-LINKS.md) | Shareable event URLs, the public booking page, and the January 1 booking cutover. |
 | [PARTIES.md](PARTIES.md) | Birthday party guest RSVPs, the private host list, and the GymDesk handoff. Dry-run only. |
+| [TOURNAMENTS.md](TOURNAMENTS.md) | Tournament events, prices, the two-date package, the roster, and the API the website uses. Off until an owner turns it on. |
 | [AUTOMATIONS-AND-MESSAGING.md](AUTOMATIONS-AND-MESSAGING.md) | Canonical journey automations and two-way family messaging. Dry-run only. |
 | [OUTBOUND.md](OUTBOUND.md) | Resend and Twilio for receipts, the one 3-day retry notice, class and trial confirmations, and staff codes. Flags stay off until 31 Dec 2026. |
 | [ROLLOVER-CREDITS-REFERRALS.md](ROLLOVER-CREDITS-REFERRALS.md) | Prepaid rollover, tuition credits, and the referral reward. Drafts only. |

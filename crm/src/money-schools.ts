@@ -18,10 +18,10 @@ export const OPEN_HEADS = new Set([
   // People, classes, belts, and the desk. The desk, member, family, HQ, and event pages check each school themselves.
   'attendance', 'audience', 'black-belts', 'bookings', 'check-ins', 'checkins', 'class-bookings', 'class-scheduler',
   'classes', 'custom-statuses', 'desk', 'documents', 'events', 'families', 'family', 'family-holds', 'family-referrals', 'first-classes', 'geo', 'grok-ata',
-  'hold-cancel-requests', 'holds', 'hq', 'incidents', 'kiosk-sessions', 'leads', 'legacy', 'legacy-refresh', 'member-groups', 'members',
+  'hold-cancel-requests', 'holds', 'hq', 'incidents', 'kiosk-sessions', 'leads', 'legacy', 'legacy-refresh', 'member-answers', 'member-automations', 'member-groups', 'members',
   'members.csv', 'midterm-refresh', 'notes', 'parties', 'pathways', 'private-lessons', 'profile', 'promotions', 'rank-events',
   'rank-refresh', 'rank-requests', 'rank-progress', 'ranks', 'retention-radar', 'reviews', 'roster', 'schedule', 'scheduled-cancellations',
-  'sessions', 'statuses', 'studio', 'tags', 'testing-events', 'waivers',
+  'sessions', 'statuses', 'studio', 'tags', 'testing-events', 'tournaments', 'waivers',
   // The Go Ninja side: check-in, pick-up, and the lists are for every login at the location. The weekly tuition, the next
   // bill, a declined card (after-school.ts), and how a camp or a night was paid (seesPaid in gn-access.ts) check the location.
   'goninja',

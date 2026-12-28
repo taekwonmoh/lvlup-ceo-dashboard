@@ -254,6 +254,8 @@ export type SignupWords = {
   when: string | null;
   /** "LVLUP Waunakee, 1 Sample Street" */
   where: string | null;
+  /** In a tournament: "Events: Traditional Forms, Combat Weapons.", or one line for each person. */
+  events?: string[];
   /** The event they waited for, when staff gave them a spot in this one. */
   waitedFor?: string | null;
   /** Everybody the payment was for, when somebody on it is not signed up now. */
@@ -364,6 +366,7 @@ function signupEmail(info: ReceiptInfo, signup: SignupWords): RenderedMessage {
   lines.push('');
   if (signup.when) lines.push(`When: ${signup.when}`);
   if (signup.where) lines.push(`Where: ${signup.where}`);
+  lines.push(...(signup.events || []).map(line => oneLine(line, 500)));
   if (info.amountCents > 0) {
     const paidWith = oneLine(info.paidBy, 80);
     const extra = [

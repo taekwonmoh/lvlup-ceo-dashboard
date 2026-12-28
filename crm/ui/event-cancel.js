@@ -29,8 +29,18 @@
 
   var TO_REFUND = ' To give money back, open Transactions and refund the payment.';
 
+  /** They were on one date of a tournament package, or paid a fee that stays. */
+  function tournamentText(body) {
+    return !body || !body.tournament ? '' : ' ' + body.tournament.text + (body.tournament.told && !body.told ? ' Someone who handles billing has a task about it.' : '');
+  }
+
   /** What happened to the money when somebody came off, from the CRM's own numbers. */
   function moneyText(ctx, body) {
+    // By the rule of the package nothing goes back, so nobody is sent to Transactions.
+    if (body.tournament && body.tournament.held) return tournamentText(body);
+    return paidText(ctx, body) + tournamentText(body);
+  }
+  function paidText(ctx, body) {
     if (body.told) {
       return (body.wentBack ? ' Their payment had already gone back.' : body.waiting && !body.keptCents ? ' Their refund is not finished yet.'
         : body.keptCents ? ' ' + ctx.money(body.keptCents) + ' was not refunded.' : ' Their payment was not refunded.') + ' Someone who handles billing has a task about it.' + (body.chargeNote ? ' ' + body.chargeNote : '');
@@ -230,7 +240,7 @@
       mine.busy = '';
       mine.message = '';
       if (root.CrmPaymentChecks) root.CrmPaymentChecks.readAgain();
-      if (mine.money) mine.step = 'done';
+      if (mine.money) { mine.step = 'done'; mine.money += tournamentText(body); }
       else if (S === mine) { S = null; ctx.toast('ok', said || 'Removed from the roster.' + moneyText(ctx, body)); }
       ctx.rosterChanged(mine.eventId);
       ctx.render();

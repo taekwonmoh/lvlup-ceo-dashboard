@@ -24,7 +24,8 @@ export async function lockEventForSignup(client: Sql, eventId: string, draftOk =
 export async function seatsTaken(client: Sql, eventId: string, stored: unknown): Promise<number> {
   const here = (await client.query(
     `select (select count(*) from event_registrations where event_id = $1 and status = 'registered')
-          + (select coalesce(sum(seats), 0) from event_orders where event_id = $1 and status = 'checking') as taken`,
+          + (select coalesce(sum(seats), 0) from event_orders where event_id = $1 and status = 'checking')
+          + (select coalesce(sum(second_seats), 0) from event_orders where second_event_id = $1 and status = 'checking') as taken`,
     [eventId],
   )).rows[0];
   return Math.max(Number(stored) || 0, Number(here?.taken) || 0);

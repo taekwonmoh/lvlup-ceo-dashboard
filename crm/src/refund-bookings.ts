@@ -17,7 +17,7 @@ import { canSeeLocation, type Actor } from './auth.ts';
 import { sidesOf } from './brand-side.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { paidSpots } from './event-money-notes.ts';
+import { otherDates, paidSpots } from './event-money-notes.ts';
 import { eventRegistrationEnabled } from './event-registration-staff.ts';
 import { isDesk } from './gn-access.ts';
 import { campLines } from './gn-owed.ts';
@@ -47,7 +47,7 @@ type Booking = {
   why: string;
 };
 export type RefundBooking =
-  | Booking & { kind: 'event'; eventId: string; waitlisted: boolean; /** What was paid for them. Null when the payment does not say which part is theirs. */ partCents: number | null }
+  | Booking & { kind: 'event'; eventId: string; waitlisted: boolean; /** The line of the payment, when it says which one is theirs. */ lineNo?: number; /** What was paid for them. Null when the payment does not say which part is theirs. */ partCents: number | null }
   | Booking & { kind: 'party'; version: string; paidCents: number; wentBackCents: number; /** What the rule keeps when it is canceled today. */ ruleFeeCents: number }
   | Booking & { kind: 'camp'; /** The line of the payment. It stays the same when the child moves, and `id` does not. */ itemId: string; version: string; partCents: number; /** What went back for this child, for the answer that the child still comes. */ wentBackCents: number };
 
@@ -70,12 +70,13 @@ export async function handleRefundBookings(input: { paymentRef: string; actor: A
 
 async function eventsOn(db: Queryable, actor: Actor, paid: PaidPayment, env: { EVENT_REGISTRATION_ENABLED?: string } | undefined): Promise<RefundBooking[]> {
   const today = chicagoToday(), on = eventRegistrationEnabled(env);
-  const ahead = (await paidSpots(db, paid)).filter(spot => !spot.off && (!spot.from || (spot.to || spot.from) >= today));
+  const paidFor = await paidSpots(db, paid);
+  const ahead = [...paidFor, ...await otherDates(db, paidFor)].filter(spot => !spot.off && (!spot.from || (spot.to || spot.from) >= today));
   // In the order of the payment, as the window lists it at the top.
   return ahead.sort((a, b) => Math.min(...a.lineNos) - Math.min(...b.lineNos)).map(spot => {
     const here = !spot.locationId || canSeeLocation(actor, spot.locationId);
     return {
-      kind: 'event' as const, id: spot.registrationId, eventId: spot.eventId, name: spot.name, what: spot.eventName, when: spot.from ? whenWords({ from: spot.from, to: spot.to || spot.from }) : '',
+      kind: 'event' as const, ...(spot.known && spot.lineNos.length === 1 ? { lineNo: spot.lineNos[0] } : {}), id: spot.registrationId, eventId: spot.eventId, name: spot.name, what: spot.eventName, when: spot.from ? whenWords({ from: spot.from, to: spot.to || spot.from }) : '',
       locationId: spot.locationId, waitlisted: spot.waitlisted, partCents: spot.known ? linesTotal(paid.lines.filter(line => spot.lineNos.includes(line.lineNo))) : null,
       mayCancel: here && on, why: !here ? 'This event is at a school that is not on your login. Ask that school to cancel the booking.' : on ? '' : 'Event sign-ups are turned off in the CRM right now, so this cannot be canceled here.',
     };

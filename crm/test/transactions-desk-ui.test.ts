@@ -775,3 +775,33 @@ test('a payment for several people says whose money went back already, and one t
   await page.show('page');
   assert.equal(lists(page).length, before + 1, 'the list is read again, so the next window is right');
 });
+
+test('a tournament payment for two people: staff say who the money is for, and a package after its first date is not offered', async () => {
+  const people = [{ lineNo: 1, name: 'Riley <i>Sample', paidCents: 12000, wentBackCents: 0, leftCents: 12000, held: true }, { lineNo: 2, name: 'Morgan Sample', paidCents: 6000, wentBackCents: 0, leftCents: 6000, held: false }];
+  const row = { ...ROW, kind: 'event', amountCents: 18000, refundableCents: 18000, people };
+  const open = async (more: object) => {
+    const page = desk(() => ({ ok: true, status: 201, body: { ok: true, status: 'refunded' } }), { ...row, ...more });
+    await page.show('page');
+    await page.press('tx-refund', { 'data-where': 'list', 'data-index': '0', 'data-ref': ROW.paymentRef });
+    return page;
+  };
+  const both = await open({ people: people.map(one => ({ ...one, held: false })) });
+  let html = await both.show('page') + await both.show('dialog');
+  assert.match(html, /Who is this for\?.*Riley &lt;i>Sample.*\$120\.00 is for this person.*Morgan Sample.*The whole payment/s);
+  assert.doesNotMatch(html, /tx-refund-amount|<i>Sample/, 'the amount comes after the person');
+  await both.press('tx-refund-part', { 'data-id': '2' });
+  html = await both.show('dialog');
+  assert.match(html, /id="tx-refund-amount"[^>]*value="60\.00".*Up to \$60\.00/s);
+  both.fields['tx-refund-amount'] = { value: '25' };
+  both.fields['tx-refund-reason'] = { value: 'Cannot come' };
+  await both.press('tx-refund-review');
+  assert.match(await both.show('dialog'), /For Morgan Sample\./);
+  await both.press('tx-refund-send');
+  assert.deepEqual([posts(both)[0].body.lineNo, posts(both)[0].body.amountCents], [2, 2500]);
+
+  html = await (await open({})).show('dialog');
+  assert.match(html, /A 2-tournament package cannot be refunded after the first tournament\./);
+  assert.match(html, /value="60\.00"/, 'the only person left is picked');
+  assert.doesNotMatch(html, /data-id="1"|The whole payment|\$120\.00 is for this person/);
+  assert.doesNotMatch(await (await open({ people: undefined })).show('dialog'), /Who is this for/, 'an older API');
+});

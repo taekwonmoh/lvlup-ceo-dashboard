@@ -47,6 +47,19 @@ type PaidSpot = {
 /** Everybody whose spot this payment paid for. */
 export const paidSpots = async (db: Queryable, paid: PaidPayment): Promise<PaidSpot[]> => (mayBeEvent(paid) ? spotsOn(db, paid, paid.lines) : []);
 
+/** The other date of a tournament package has no money of its own: this payment paid for it too. */
+export async function otherDates(db: Queryable, spots: PaidSpot[]): Promise<PaidSpot[]> {
+  if (!spots.length) return [];
+  const rows = (await db.query(
+    `select t.registration_id::text as first, r.id::text as id, r.status, e.id::text as event_id, e.name as event_name, e.location_id, to_char(e.starts_on, 'YYYY-MM-DD') as starts, to_char(e.ends_on, 'YYYY-MM-DD') as ends
+       from tournament_entries t join event_registrations r on r.id = t.package_registration_id join events e on e.id = r.event_id
+      where t.registration_id = any($1::uuid[]) and t.package and t.pays`, [spots.map(spot => spot.registrationId)])).rows;
+  return rows.map(row => ({
+    ...spots.find(spot => spot.registrationId === row.first)!, registrationId: String(row.id), off: row.status === 'cancelled', waitlisted: row.status === 'waitlisted', eventId: String(row.event_id), eventName: String(row.event_name),
+    locationId: row.location_id == null ? null : String(row.location_id), from: row.starts == null ? null : String(row.starts), to: row.ends == null ? null : String(row.ends),
+  }));
+}
+
 /** Everybody whose spot this payment paid for and who has something on these lines. Someone whose part is not known counts for every line. */
 async function spotsOn(db: Queryable, paid: PaidPayment, lines: MoneyLine[]): Promise<PaidSpot[]> {
   const rows = (await db.query(
@@ -91,6 +104,7 @@ export const mayBeEvent = (paid: PaidPayment) => paid.source === 'event' || paid
  */
 export async function noteMoneyBack(db: Queryable, paid: PaidPayment, lines: MoneyLine[], asked?: string, takesOff: string[] = []): Promise<void> {
   const all = await spotsOn(db, paid, paid.lines);
+  if (takesOff.length) all.push(...(await otherDates(db, all)).filter(spot => takesOff.includes(spot.registrationId)));
   const spots = all.filter(spot => takesOff.includes(spot.registrationId) || spot.lineNos.some(lineNo => lines.some(line => line.lineNo === lineNo)));
   if (!spots.length) return;
   const taken = (await loadMoneyTaken(db, [paid.paymentRef])).get(paid.paymentRef);

@@ -393,3 +393,35 @@ test('a camp child on another week now: the same payment line finds the child, a
   assert.match(moved.text(), /Riley is off the list of Week 2\./);
   assert.match((await run([{ ...now, itemId: 'i-2' }])).text(), /Riley was off the list of Week 1 already\./);
 });
+
+test('a tournament payment for two people: only the one it is for is asked about, on both dates of the package', async () => {
+  const people = [{ lineNo: 1, name: 'Riley Sample', paidCents: 12000, wentBackCents: 0, leftCents: 12000, held: false }, { lineNo: 2, name: 'Morgan Sample', paidCents: 6000, wentBackCents: 0, leftCents: 6000, held: false }];
+  const row = { ...ROW, amountCents: 18000, refundableCents: 18000, people };
+  const bookings = [{ ...RILEY, lineNo: 1, what: 'Fall Invitational' }, { ...RILEY, id: 'r-3', eventId: 'e-2', lineNo: 1, what: 'Spring Invitational' }, { ...MORGAN, lineNo: 2, what: 'Fall Invitational' }];
+  const page = desk({ row, bookings: [bookings], refund: [no(409, 'package_held', 'A 2-tournament package cannot be refunded after the first tournament. Nothing was sent.'), back(12000, 6000)], cancel: [OFF] });
+  const start = async (id: string) => {
+    await page.press('tx-refund-part', { 'data-id': id });
+    page.fields['tx-refund-reason'] = { value: 'Sick' };
+    page.fields['tx-refund-amount'] = { value: id === 'all' ? '180' : '120' };
+    return page.press('tx-refund-review');
+  };
+  page.tx.page(page.ctx); await page.settle(); page.tx.page(page.ctx);
+  await page.press('tx-refund', { 'data-where': 'list', 'data-index': '0', 'data-ref': REF });
+  await start('all');
+  assert.match(page.text(), /Morgan Sample Fall Invitational/);
+  await page.press('tx-refund-back');
+  await start('1');
+  assert.match(page.text(), /For Riley Sample\./);
+  assert.match(page.text(), /Fall Invitational.*Spring Invitational/);
+  assert.doesNotMatch(page.text(), /Morgan|Only a part of the money goes back/);
+  assert.deepEqual(picked(page.html()), [], 'all of the money of this person: nobody picked for them');
+  await page.choose('r-1', 'cancel');
+  await page.choose('r-3', 'cancel');
+  await page.press('tx-refund-send');
+  assert.match(page.text(), /cannot be refunded after the first tournament.*Who is this for|Who is this for.*cannot be refunded after the first tournament/, 'back where another person can be picked');
+  readIt();
+  await start('1');
+  await page.press('tx-refund-send');
+  assert.deepEqual([page.sent('/refund')[1].body.lineNo, page.sent('/refund')[1].body.takesOff], [1, ['r-1', 'r-3']]);
+  assert.deepEqual(page.sent('/cancel').map(call => call.path), ['/v1/events/e-1/registrations/r-1/cancel', '/v1/events/e-2/registrations/r-3/cancel']);
+});

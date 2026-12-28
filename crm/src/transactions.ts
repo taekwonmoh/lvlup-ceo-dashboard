@@ -17,14 +17,15 @@ import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { toCsv } from './financials.ts';
 import { campParts, type CampPart } from './gn-owed.ts';
-import { linesTotal, loadMoneyTaken, waitingText, type MoneyTaken } from './money-back.ts';
+import { linesTotal, loadMoneyTaken, waitingText, type MoneyLine, type MoneyTaken } from './money-back.ts';
+import { refundPeople, type RefundPerson } from './tournament-money.ts';
 import { receiptEmailsSending, type FollowUpEnv } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { plain } from './payments-export.ts';
 import { orderItemsSql, orderListedSql } from './gymdesk-orders.ts';
 import { LIVE } from './party-words.ts';
 import { importedInLedgerSql, importedPriceSql, importedTotalSql, movedMoneySql, TUITION_KINDS } from './payments-ledger.ts';
-import { assertUuid } from './query.ts';
+import { assertUuid, type Sql } from './query.ts';
 import { canTakeCash } from './owner-rules.ts';
 import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
@@ -83,6 +84,8 @@ export type Transaction = {
   canEmail: boolean;
   /** A payment for camp dates: every child on every date, what went back for it, and what is owed. Only for a login that can refund. */
   camp?: CampPart[];
+  /** A payment for a tournament for two or more people: who, what went back for each, and what is left. Only for a login that can refund. */
+  people?: RefundPerson[];
 };
 
 export type TransactionFilter = {
@@ -235,6 +238,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
   const emails = receiptEmailsSending({ env: env as FollowUpEnv });
   const cards = mayRefund && await cardRefundsOn(db, env);
   const camps = mayRefund ? await campsOf(db, rows, taken, actor) : new Map<string, CampPart[]>();
+  const people = mayRefund ? await peopleOf(db, rows, taken) : new Map<string, RefundPerson[]>();
   const transactions = rows.map((row): Transaction => {
     const paymentRef = row.payment_ref == null ? null : String(row.payment_ref);
     const amountCents = Number(row.total_cents) || 0;
@@ -280,6 +284,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
       canRefund: mayRefund && refundableCents > 0 && !waitingCents && canSeeLocation(actor, String(row.location_id)) && (byHand ? canTakeCash(actor) : cards && !!row.txn),
       canEmail: emails && !!paymentRef && row.type === 'payment',
       ...(paymentRef && row.type === 'payment' && camps.has(paymentRef) ? { camp: camps.get(paymentRef) } : {}),
+      ...(paymentRef && row.type === 'payment' && people.has(paymentRef) ? { people: people.get(paymentRef) } : {}),
     };
   });
   const sum = (field: 'count' | 'paidCents' | 'returnedCents') => days.reduce((n, row) => n + row[field], 0);
@@ -303,6 +308,18 @@ async function campsOf(db: Queryable, rows: Record<string, unknown>[], taken: Ma
     }), actor));
   }
   return out;
+}
+
+/** Who the tournament payments for two or more people on this page were for. */
+async function peopleOf(db: Queryable, rows: Record<string, unknown>[], taken: Map<string, MoneyTaken>): Promise<Map<string, RefundPerson[]>> {
+  const lines = (await db.query(
+    `select payment_ref::text as ref, line_no, ref_id, (amount_cents + tax_cents + fee_cents)::int as cents from manual_payments
+      where payment_ref = any($1::uuid[]) and entry_type = 'payment' and source = 'event' order by line_no`,
+    [rows.flatMap(row => (row.payment_ref && row.type === 'payment' ? [String(row.payment_ref)] : []))])).rows;
+  const refs = [...new Set(lines.map(line => String(line.ref)))].map(paymentRef => ({
+    paymentRef, lines: lines.filter(line => line.ref === paymentRef).map((line): MoneyLine => ({ lineNo: Number(line.line_no), kind: 'event', description: null, refId: line.ref_id == null ? null : String(line.ref_id), qty: 1, amountCents: Number(line.cents), taxCents: 0, feeCents: 0 })),
+  }));
+  return refundPeople(db as unknown as Sql, refs.filter(one => one.lines.length > 1), taken);
 }
 
 const TYPE_LABEL: Record<Transaction['type'], string> = {

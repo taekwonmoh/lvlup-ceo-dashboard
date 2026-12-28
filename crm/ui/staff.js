@@ -1175,8 +1175,9 @@
   });
 
   /** Changes to an event that are not saved yet. */
-  function eventTyped() { return !!ui.eventEditor && ui.eventTyped === true; }
+  function eventTyped() { return (!!ui.eventEditor && ui.eventTyped === true) || !!(window.CrmTournamentDesk && window.CrmTournamentDesk.typed()); }
   function mayLeaveEvent() {
+    if (window.CrmTournamentDesk && !window.CrmTournamentDesk.mayLeave()) return false;
     if (!eventTyped()) return true;
     if (!window.confirm('Close without saving? What you typed will be gone.')) return false;
     ui.eventTyped = false;
@@ -1468,7 +1469,7 @@
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, children, contacts, or forms of the one before. */
-  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchoolSpots', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks', 'CrmReferrals'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
+  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchoolSpots', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks', 'CrmReferrals', 'CrmTournamentDesk'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) clearParties();
@@ -5039,7 +5040,7 @@
   // from the stored raw onto the decorated row so edit/card/calendar keep them.
   function withEventExtras(decorated, raw) {
     if (!raw) return decorated;
-    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview', 'allSchools'].forEach(function (key) {
+    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview', 'allSchools', 'tournamentOn', 'tournamentOpen', 'tournamentVisitors', 'tournamentAta'].forEach(function (key) {
       if (raw[key] != null) decorated[key] = raw[key];
     });
     // The practice defaults (16 spots, free belt tests, always published) must not stand in for the saved event.
@@ -5055,6 +5056,24 @@
       event: function (id) { return catalogEvents().filter(function (item) { return item.id === id; })[0]; },
       closeEditor: function () { ui.eventTyped = false; ui.eventEditor = ''; ui.eventFocus = ''; ui.eventName = ''; ui.portalTouched = false; render(); },
     };
+  }
+
+  /** Tournaments (tournament-desk.js), on the live desk only. */
+  function tournamentDesk() { return liveEventsOn() ? window.CrmTournamentDesk || null : null; }
+  function tournamentCtx(row) {
+    var ctx = eventLiveCtx();
+    ctx.school = uiLib.school;
+    ctx.schools = previewSchools().filter(function (one) { return String(one.id).indexOf('goninja') !== 0; });
+    ctx.reloadRoster = function (id) { loadLiveEventRoster(id); };
+    ctx.unpick = function () { ui.rosterFind = null; };
+    if (!row) return ctx;
+    ctx.mayEdit = canPublish();
+    ctx.payOnline = row.locationId && !row.allSchools ? (ui.payOnlineSchools || []).indexOf(row.locationId) >= 0 : (ui.payOnlineSchools || []).length > 0;
+    var list = rosterAttendeesFor(row);
+    ctx.mark = rosterLoadState(row.id).status === 'ready' ? list.map(function (one) { return one.rid + one.status + (one.unpaid ? 'u' : '') + (one.payment ? one.payment.refundedCents : ''); }).join() + '.' : null;
+    ctx.findHtml = function () { return rosterFindHtml(row, list); };
+    ctx.picked = function () { return rosterFind(row.id).pick; };
+    return ctx;
   }
 
   function catalogEvents() {
@@ -5276,7 +5295,8 @@
       }).join('') + '</select></label>' +
       '<label>Location<select id="event-location">' + (sideNow() === 'both' ? eventOption('all', 'All schools', ui.eventLocation) : '') + previewSchools().filter(function (row) { return inSide(row.id, ui.eventLocation); }).map(function (row) {
         return eventOption(row.id, row.name, ui.eventLocation);
-      }).join('') + '</select></label></div>';
+      }).join('') + '</select></label></div>' +
+      (tournamentDesk() ? tournamentDesk().editorNote(ui.eventType, editing ? ui.eventEditor : '', editing ? catalogEvents().filter(function (row) { return row.id === ui.eventEditor; })[0] : { locationId: ui.eventLocation }, canPublish()) : '');
     var when = '<div class="event-grid"><label>Start date<input id="event-date" type="date" value="' + esc(ui.eventDate) + '"></label>' +
       '<label>Start time<input id="event-time" type="time" value="' + esc(ui.eventTime) + '"></label></div>' +
       '<div class="event-grid"><label>End date<input id="event-end-date" type="date" value="' + esc(ui.eventEndDate) + '"></label>' +
@@ -5324,7 +5344,7 @@
 
   /** "No price set", with a way to say it is free, on an event that is not over. */
   function priceNoteFor(row) {
-    return liveEventsOn() && (row.endDate || row.date) >= store.today ? window.CrmEventsLive.priceNote(row, esc, can('events')) : '';
+    return liveEventsOn() && !row.tournamentOn && (row.endDate || row.date) >= store.today ? window.CrmEventsLive.priceNote(row, esc, can('events')) : '';
   }
 
   function eventCard(row) {
@@ -5445,6 +5465,8 @@
 
   /** What the two price boxes mean as they are typed. A price option counts as a price. */
   function editorPriceNote() {
+    // A tournament with prices of its own does not use the two boxes.
+    if (catalogEvents().some(function (row) { return row.id === ui.eventEditor && row.tournamentOn; })) return '';
     return window.CrmEventsLive.typedPriceNote({
       memberPriceCents: priceOrBlank(ui.eventMemberPrice), nonMemberPriceCents: priceOrBlank(ui.eventGuestPrice), membersOnly: ui.eventAudience === 'members',
       tiers: tiersForSave().filter(function (tier) { return tier.amountCents != null; }),
@@ -5626,6 +5648,9 @@
 
   /** An event with price options costs what they cost, whatever its own price says. */
   function rosterPrice(row) {
+    // A tournament without its prices yet is not free.
+    if (row.tournamentOn) return 'Tournament prices';
+    if (tournamentDesk() && tournamentDesk().mine(row) && !row.nonMemberPriceCents && !row.memberPriceCents) return 'No prices yet';
     var prices = (row.tiers || []).map(function (tier) { return Number(tier.amountCents) || 0; }).sort(function (a, b) { return a - b; });
     if (!prices.length) return window.CrmEventsLive.rosterPrice(row) || rules.priceLabel(row.nonMemberPriceCents);
     var low = prices[0], high = prices[prices.length - 1];
@@ -5853,7 +5878,7 @@
       var when = signed ? '<span class="meta roster-when">Signed up ' + esc(signed) + '</span>' : '';
       var flag = a.priceNote ? '<span class="meta roster-flag">' + esc(a.priceNote) + '</span>' : '';
       var meta = [rank, school, when, a.payment ? rosterPaid(a.payment) : ''].filter(Boolean).join('');
-      var move = a.status !== 'cancelled'
+      var move = a.status !== 'cancelled' && !(live && row.tournamentOn)
         ? '<button type="button" class="textbtn roster-move-btn" data-act="roster-move" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Move</button>'
         : '';
       var remove = a.status !== 'cancelled'
@@ -5901,6 +5926,9 @@
         '<button type="button" class="big" data-act="roster-mode" data-mode="member">+ Add member</button>' +
         '<button type="button" class="big" data-act="roster-mode" data-mode="guest">+ Add walk-in guest</button></div>';
     }
+
+    // A tournament needs the events of each person, so they are added above, in tournament-desk.js.
+    if (live && row.tournamentOn && tournamentDesk() && tournamentDesk().mine(row)) form = '';
 
     return summary +
       (live && window.CrmEventMessages ? window.CrmEventMessages.barHtml(eventMessagesCtx(), liveDesk() && !!(ui.eventRosterLive && ui.eventRosterLive[row.id] || {}).canMessage, 'events', row.id, active.length + waits.length) : '') +
@@ -6196,7 +6224,8 @@
       (liveEventsOn() && !row.published && !canPublish() ? '<p class="quiet">This is a draft. A school lead or an admin publishes it.</p>' : '') +
       priceNoteFor(row) + (url ? '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' : '') + window.CrmEventsLive.linkNote(row, esc) + window.CrmEventsLive.copyButton(row, esc, true) +
       (qr ? '<div class="event-qr">' + qr + '</div>' : '') +
-      '<h3>Registrations</h3>' + eventRoster(row) +
+      (tournamentDesk() ? tournamentDesk().html(row, tournamentCtx(row)) : '') +
+      '<h3>' + (row.tournamentOn && tournamentDesk() && tournamentDesk().mine(row) ? 'Payments and cancellations' : 'Registrations') + '</h3>' + eventRoster(row) +
       (liveEventsOn() && rosterLoadState(row.id).status === 'ready' ? window.CrmEventsLive.resultsHtml(row, rosterAttendeesFor(row), eventLiveCtx()) : '') +
       eventEditor() +
       '</div></div>';
@@ -6290,8 +6319,9 @@
     var memberCents = listPriceFor(row, 'member') || 0;
     var guestCents = listPriceFor(row, 'guest') || 0;
     var priceBits = [];
-    if (memberCents) priceBits.push('Members ' + uiLib.money(memberCents));
-    if (guestCents) priceBits.push('Guests ' + uiLib.money(guestCents));
+    if (row.tournamentOn) priceBits.push('Tournament prices');
+    else if (memberCents) priceBits.push('Members ' + uiLib.money(memberCents));
+    if (guestCents && !row.tournamentOn) priceBits.push('Guests ' + uiLib.money(guestCents));
     var priceLine = priceBits.length ? '<div class="meta ev-manage-price">' + esc(priceBits.join(' · ')) + '</div>' : '';
     var pill = rules.isCrossBrandLvlupOffer(row) ? '<span class="badge portal">' + (sideNow() === 'goninja' ? 'LVLUP families see it too' : 'LVLUP portal') + '</span>' : '';
     var featured = row.featured ? '<span class="badge portal">Featured</span>' : '';
@@ -12109,8 +12139,10 @@
     if (chargeFor) window.CrmPosDesk.startCharge(chargeFor.id, chargeFor.school);
     // One payment that is owed: the next tuition bill on a profile, or a spot on an event's roster.
     var take = act === 'take-bill' ? billToTake(el.getAttribute('data-id')) : act === 'roster-pay' ? spotToTake(el) : null;
+    if (act === 'roster-pay' && take && !mayLeaveEvent()) return;
     if (take) sideFor(take.locationId);
     if (take) window.CrmPosDesk.startDue(take);
+    if (act === 'roster-pay' && take) closeEvent(); // The register is drawn behind an open event too.
     if (act === 'open-pos' || chargeFor || take) {
       ui.tab = 'pos';
       ui.drawer = ''; // The register is drawn behind an open profile.
@@ -12503,6 +12535,7 @@
     if (act === 'bb-tour-add') { addBlackBeltTournament(el.getAttribute('data-id')); return; }
     if (act === 'bb-tour-remove') { removeBlackBeltTournament(el.getAttribute('data-id'), el.getAttribute('data-tour')); return; }
     if (act === 'bb-checklist-save') { saveBlackBeltChecklist(el.getAttribute('data-id')); return; }
+    if (tournamentDesk() && tournamentDesk().handle(act, el, eventLiveCtx())) return;
     if (liveEventsOn() && window.CrmEventsLive.handle(act, el, eventLiveCtx())) return;
     if (act === 'event-delete') { deleteEvent(el.getAttribute('data-id')); return; }
     if (act === 'event-price-free') { fillFreePrices(); return; }
@@ -13835,6 +13868,7 @@
     if (window.CrmMemberInfo && window.CrmMemberInfo.onInput(event.target, ui)) return;
     if (partyDesk() && partyDesk().onInput(event.target, partyCtx())) return;
     if (/^(gh|ak|cd|gk|gb|gc)-/.test(event.target.id || '') && gnFiles().some(function (file) { return file.onInput && file.onInput(event.target, gnCtx()); })) return;
+    if (tournamentDesk() && tournamentDesk().onInput(event.target, eventLiveCtx())) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.onInput(event.target, ui)) return;
     if (window.CrmClassBook && window.CrmClassBook.onInput(event.target, ui)) return;
     if (window.CrmPipeStep && window.CrmPipeStep.onInput(event.target, ui)) return;
