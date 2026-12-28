@@ -7,6 +7,7 @@ import { assertStaff, canSeeLocation } from './auth.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { normalizePromoCode, promoDiscountCents, requirePromo } from './shop-promos.ts';
 import { CrmError } from './errors.ts';
+import { orNullAfter, readCycleWeapon } from './cycle-weapon.ts';
 import { mayShowBought, payerOf, payersOf } from './payer-scope.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { applyStockCount, applyStockMove } from './pos-stock.ts';
@@ -1011,11 +1012,17 @@ function cleanCategory(raw: unknown): string {
   return category;
 }
 
+/** How long the catalog waits for the weapon of the cycle after its items are read. */
+const CYCLE_WEAPON_WAIT_MS = 400;
+
 /** Public member storefront: active items grouped by the stored category, GymDesk names kept. */
 async function readCatalog(pool: SqlPool) {
-  const rows = await pool.query(
+  const asked = pool.query(
     `select ${CATALOG_COLS} from pro_shop_items where active = true order by sort_order, name`,
   );
+  // Asked at the same moment as the items, so the catalog does not wait for it. It never throws.
+  const weapon = readCycleWeapon(pool);
+  const rows = await asked;
   const byCat = new Map<string, ReturnType<typeof presentCatalogItem>[]>();
   for (const row of rows.rows) {
     if (isStaffOnlyCatalogItem(row.name, row.category)) continue;
@@ -1040,6 +1047,9 @@ async function readCatalog(pool: SqlPool) {
       shippingCents: PRO_SHOP_SHIPPING_CENTS,
       charges: false,
       preview: true,
+      // The weapon of the cycle, { category, startsOn }, or null. The items are ready by now, so a
+      // read that is stuck costs the catalog this long at most and then answers null.
+      cycleWeapon: await orNullAfter(weapon, CYCLE_WEAPON_WAIT_MS),
     },
   };
 }
