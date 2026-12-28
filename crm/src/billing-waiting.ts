@@ -7,7 +7,7 @@
  */
 import { addDays } from './billing.ts';
 import { planFamily } from './billing-family.ts';
-import { paidTwice } from './billing-gymdesk-check.ts';
+import { paidTwice, saidNotTuition } from './billing-gymdesk-check.ts';
 import { queueRetry } from './billing-items.ts';
 import { liveGatesOpen, nextRun, prettyDay, schoolsCharging } from './billing-next-run.ts';
 import {
@@ -166,6 +166,8 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
     canceledButListed: (await canceledButListed(pool, locationIds, today)).filter(row => !familyId || row.familyId === familyId),
     /** Months both GymDesk and the CRM collected, and payments GymDesk took during a hold. The student's next bill waits for a person. */
     paidTwice: familyId ? [] : await paidTwice(pool, { locationIds, on: today }),
+    /** GymDesk payments somebody said were for something else than tuition, and who. The answer can be taken back. */
+    notTuition: familyId ? [] : await saidNotTuition(pool, { locationIds, on: today }),
   };
 }
 

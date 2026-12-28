@@ -88,7 +88,7 @@ const STILL_COMING = new Set(['pending', 'processing', 'held', 'on hold']);
 /** What GymDesk did take that may be for this bill, each with its amount and day. */
 function paidText(line: PlanLine): string {
   const told = (rows: GymdeskPaid[], why: string) => (!rows.length ? ''
-    : `GymDesk took ${rows.map(({ cents, on }) => `${dollars(cents)} for ${prettyDay(on)}`).join(' and ')}${why}. Check whether ${rows.length > 1 ? 'they were' : 'it was'} for this bill.`);
+    : `GymDesk took ${rows.map(({ cents, on, words }) => `${dollars(cents)} for ${prettyDay(on)}${words ? ` (${words})` : ''}`).join(' and ')}${why}. Check whether ${rows.length > 1 ? 'they were' : 'it was'} for this bill.`);
   const rows = line.gymdeskPaid;
   const here = rows.filter(row => !row.otherSchool && !row.oldDay);
   // With or without the credit, and with what the desk has of it already.
@@ -161,13 +161,13 @@ export type ChargeOffer = { totalCents: number; tuitionCents: number; creditCent
 
 /** What a person would charge by saying yes to this bill now. Null when it cannot be charged. */
 export function chargeOffer(line: PlanLine | undefined): ChargeOffer | null {
-  if (!line || line.blockedBy || !line.method || partPaidSince(line) || (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || ''))) return null;
+  if (!line || line.blockedBy || line.beforeStart || !line.method || partPaidSince(line) || (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || ''))) return null;
   return { totalCents: line.totalCents, tuitionCents: line.tuitionCents, creditCents: line.creditCents, feeCents: line.feeCents, methodLabel: line.method.label };
 }
 
 /** A bill as the screen gets it. No card network ids, and not which credits pay it. */
 export function lineView(line: PlanLine) {
-  const { method, besides: _besides, movedFrom: _days, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, countedSales: _counted, deskSeenCents: _kept, costsAgain: _again, deskPaidCents, ...rest } = line;
+  const { method, besides: _besides, movedFrom: _days, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, countedSales: _counted, deskSeenCents: _kept, costsAgain: _again, beforeStart: _before, deskPaidCents, ...rest } = line;
   return {
     ...rest,
     paidCents: line.kind === 'due' ? deskPaidCents : 0,
