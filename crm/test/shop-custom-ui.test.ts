@@ -54,6 +54,21 @@ test('a custom belt goes in the cart with its choices, is charged by its own num
   assert.deepEqual(JSON.parse(JSON.stringify(sale.body.lines)), [{ itemId: MADE.id, name: 'Custom belt', variant: 'Size 4, gold thread', qty: 1 }]);
 });
 
+test('Orders says what was given back, keeps the choices after a new status, and does not ask to refund twice', async () => {
+  const line = (id: string, over: object) => ({ id, locationId: 'waunakee', itemId: null, buyerName: 'Riley Sample', itemName: 'Custom belt', variant: 'Size 4', kind: 'uniform', status: 'needs_ordering', note: 'Made to order', soldOn: '2026-12-01', qty: 1, actor: '', statusAt: '2026-12-01T15:00:00Z', fromSale: true, ...over });
+  const rows = [line('one', { details: MADE.details, moneyBack: { cents: 2000, all: false } }), line('two', { details: MADE.details, moneyBack: { cents: 5275, all: true } })];
+  const desk = register({ answer: call => (call.path === '/v1/pro-shop/desk' ? { ok: true, status: 200, body: { lines: rows } }
+    : call.path === '/v1/pro-shop/desk/status' ? { ok: true, status: 200, body: { moved: 1, short: [], lines: call.body.ids.map((id: string) => line(id, { status: call.body.status })) } } : null) });
+  desk.desk.openTab('fulfillment');
+  await desk.draw();
+  const html = await desk.draw();
+  assert.match(html, /\$20\.00 was given back\. The rest is paid\./);
+  assert.match(html, /All the money went back \(\$52\.75\)\. Do not order it\./);
+  for (const [id, status] of [['two', 'canceled'], ['one', 'ordered']]) { desk.desk.onInput({ target: { value: status, getAttribute: (name: string) => (name === 'data-act' ? 'pos-desk-one' : name === 'data-id' ? id : null) } }, desk.ctx); await desk.draw(); }
+  assert.doesNotMatch(desk.toasts.join(' '), /Refund the family/);
+  assert.match(await desk.draw(), /was given back[\s\S]*Motto/);
+});
+
 test('a form left open for a sale that ended adds nothing to the next one, and Go Ninja has no form', async () => {
   const desk = await start(ON);
   desk.tap('pos-custom');

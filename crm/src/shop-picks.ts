@@ -7,8 +7,8 @@
  *
  * The list (shop_rank_picks) says which item, for which belts, cycles, team, and ages, and why.
  * An item is shown only while it is in the shop and can be had, and never one the student already
- * has. A student on hold, a student who left, and a student nothing fits get nothing.
- * Go Ninja has no list, so nothing is suggested there.
+ * has. A student on hold, a student who left, a student who only does Fitboxing, and a student
+ * nothing fits get nothing. Go Ninja has no list, so nothing is suggested there.
  *
  * Off until crm_feature_flags.shop_rank_picks is on.
  */
@@ -20,9 +20,10 @@ import { CrmError } from './errors.ts';
 import { loadHouseholdMembers } from './family-booking.ts';
 import { featureOn } from './feature-flags.ts';
 import { membershipFrozenOn } from './hold-gate.ts';
-import { loadPortalRanks, portalBeltKey } from './member-portal-rank.ts';
+import { loadPortalRanks, rankOf } from './member-portal-rank.ts';
 import { isSampleItem, isStaffOnlyCatalogItem, stockStatus } from './pro-shop.ts';
 import type { Sql, SqlPool } from './query.ts';
+import { ranksFor } from './rank.ts';
 import { rankById, RANKS, type RankDef } from './ranks.ts';
 import { customOn, readPrices, type PriceRow, type Product } from './shop-custom.ts';
 
@@ -50,6 +51,13 @@ export const named = (name: string, asked: string) => {
   return wordsOf(asked).every(word => have.some(one => same(one, word)));
 };
 
+/** A bag or a rack for the thing is not the thing. "Sparring Gear Set with Bag" still is. */
+const EXTRA = /\b(bag|case|holder|rack|cover|stand|display|sleeve)s?\b/i;
+const besides = (name: string) => name.replace(/\b(with|w\/|includes|including)(\s|$).*$/i, '').replace(/\b\w+\s+included\b/gi, '');
+/** This item is what the words ask for, not a bag for it, unless the words say bag. */
+const isOne = (name: string, asked: string) => named(name, asked) && (EXTRA.test(asked) || !EXTRA.test(besides(name)));
+const plain = (text: string) => wordsOf(text).join(' ');
+
 /** What an item's own name says about who it is for. */
 const TEAM_WORDS: Array<[Team, RegExp]> = [['tigers', /tiger leader/i], ['legacy', /\blegacy\b/i], ['adp', /\badp\b|\bleadership\b|athlete development/i], ['competition', /\bcompetition\b|\bcomp team\b/i]];
 const teamAllows = (name: string, teams: Set<PlanGroup>) => TEAM_WORDS.every(([team, words]) => !words.test(name) || teams.has(team));
@@ -67,19 +75,30 @@ export function picksFor(list: Pick[], fit: Fit): Pick[] {
   }).sort((a, b) => a.sort - b.sort || a.id.localeCompare(b.id));
 }
 
-/** The shop items a row means, one product's sizes together, the ones here first. */
-export function itemsFor(pick: string, items: ShopItem[]): ShopItem[] {
-  const hits = items.filter(item => !item.out && named(item.name, pick));
-  const first = hits.sort((a, b) => a.name.length - b.name.length || a.priceCents - b.priceCents || a.name.localeCompare(b.name))[0];
+/**
+ * The one product a row means, with all its sizes, also the ones with none left. A row with the
+ * whole name of an item or its card in the shop means that one and no other. Any other words mean
+ * the shortest name in stock that has them all.
+ */
+function productOf(pick: string, items: ShopItem[]): ShopItem[] {
+  const asked = plain(pick);
+  const exact = items.find(item => plain(item.name) === asked) || items.find(item => plain(item.group) === asked);
+  if (exact) return [exact, ...items.filter(item => item !== exact && item.group === exact.group)];
+  const hits = items.filter(item => isOne(item.name, pick))
+    .sort((a, b) => a.name.length - b.name.length || a.priceCents - b.priceCents || a.name.localeCompare(b.name));
+  const first = hits.find(item => !item.out);
   return first ? hits.filter(item => item.group === first.group) : [];
 }
+
+/** The ones of that product a family can have now. */
+export const itemsFor = (pick: string, items: ShopItem[]): ShopItem[] => productOf(pick, items).filter(item => !item.out);
 
 const customOf = (item: string): Product | null => (item === 'custom:uniform' ? 'uniform' : item === 'custom:belt' ? 'belt' : null);
 
 export function suggest(input: { list: Pick[]; fit: Fit; items: ShopItem[]; bought: Bought[]; /** The custom price list, or null while custom orders are off. */ custom: PriceRow[] | null }): Suggestion[] {
   const { fit, items, bought, custom } = input;
   const out: Suggestion[] = [];
-  const has = (words: string) => bought.some(row => named(row.name, words));
+  const has = (words: string) => bought.some(row => isOne(row.name, words));
   /** The size they bought last in something of the same kind. */
   const lastSize = (category: string, offered: string[]) => {
     for (const row of bought) {
@@ -99,8 +118,9 @@ export function suggest(input: { list: Pick[]; fit: Fit; items: ShopItem[]; boug
       if (!row) continue;
       out.push({ kind: 'custom', itemId: null, sku: null, product, style: product === 'uniform' ? row.code : null, name: product === 'uniform' ? 'Custom uniform' : 'Custom belt', priceCents: row.priceCents, photoUrl: null, why: pick.why, size: product === 'uniform' ? lastSize('Uniforms', row.sizes || []) : null });
     } else {
-      const rows = itemsFor(pick.item, items.filter(item => teamAllows(item.name, fit.teams)));
-      if (!rows.length || has(pick.item) || rows.some(row => bought.some(had => had.sku && (had.sku === row.sku || had.sku === row.id)))) continue;
+      const all = productOf(pick.item, items.filter(item => teamAllows(item.name, fit.teams)));
+      const rows = all.filter(item => !item.out);
+      if (!rows.length || has(pick.item) || all.some(row => bought.some(had => (had.sku && (had.sku === row.sku || had.sku === row.id)) || plain(had.name.split(' · ')[0]) === plain(row.name)))) continue;
       const size = lastSize(rows[0].category, rows.flatMap(row => row.sizes));
       const item = (size && rows.find(row => row.sizes.includes(size))) || rows[0];
       if (out.some(row => row.itemId === item.id)) continue;
@@ -151,13 +171,17 @@ async function boughtBy(db: Sql, ids: string[]): Promise<Map<string, Bought[]>> 
   return out;
 }
 
-/** The places on the ladder of each belt the member page names. One belt can be two steps, such as Recommended and Decided. */
+/** The place on the ladder of each belt, by the name loadPortalRanks() gives it. */
 const STEPS = new Map<string, number[]>();
 for (const rank of RANKS as RankDef[]) {
-  const at = portalBeltKey(rank.canonicalId);
-  if (!at || !(rank.program in PROGRAMS)) continue;
-  const key = `${at.system}:${at.key}`;
-  STEPS.set(key, [...(STEPS.get(key) || []), rank.sortOrder]);
+  if (!(rank.program in PROGRAMS)) continue;
+  const at = rankOf({ events: [{ program_code: rank.program, name: rank.name, canonical_id: rank.canonicalId }] });
+  STEPS.set(`${at.system}:${at.rankKey}`, [rank.sortOrder]);
+}
+// A belt saved on the member's own card has other names there: Turtle for Ara, and Orange Star for orange.
+for (const system of ['tigers', 'mini_tigers'] as const) for (const belt of ranksFor(system)) {
+  const step = rankById(`${PROGRAM_OF[system]}.${belt.pattern ? belt.pattern.toLowerCase() : belt.key.replace(/^star_/, '')}`);
+  if (step) STEPS.set(`${system}:${belt.key}`, [step.sortOrder]);
 }
 
 /** "Green - Decided" is a green belt to a family. A Tigers animal keeps its name. */
@@ -182,11 +206,14 @@ export async function familyPicks(pool: SqlPool, actor: Actor, today = chicagoTo
     const steps = rank?.system && rank.rankKey ? STEPS.get(`${rank.system}:${rank.rankKey}`) : undefined;
     const memberships = students.get(kid.id)?.memberships || [];
     const now = memberships.filter(row => !row.ended && (!row.endsOn || row.endsOn >= today));
-    if (!steps || (memberships.length && !now.length)) return null;
+    const groups = now.flatMap(row => row.plans.map(plan => plan.group).filter((group): group is PlanGroup => !!group));
+    // An old belt does not mean the student is in a class that uses these.
+    const main = groups.filter(group => group !== 'fee');
+    if (!steps || (memberships.length && !now.length) || (main.length && main.every(group => group === 'fitboxing'))) return null;
     const age = ages.rows.find(row => row.id === kid.id)?.age;
     const found = suggest({
       list, items, bought: bought.get(kid.id) || [], custom: prices,
-      fit: { program: PROGRAM_OF[rank!.system!], ranks: steps, cycle, teams: new Set(now.flatMap(row => row.plans.map(plan => plan.group).filter((group): group is PlanGroup => !!group))), age: age == null ? null : Number(age) },
+      fit: { program: PROGRAM_OF[rank!.system!], ranks: steps, cycle, teams: new Set(groups), age: age == null ? null : Number(age) },
     });
     return found.length ? { id: kid.id, firstName: kid.firstName, belt: beltName(rank!.beltRank || ''), items: found } : null;
   });
@@ -217,7 +244,7 @@ async function deskList(pool: SqlPool) {
     }),
     programs: Object.entries(PROGRAMS).map(([code, name]) => ({ code, name, ranks: (RANKS as RankDef[]).filter(rank => rank.program === code).sort((a, b) => a.sortOrder - b.sortOrder).map(rank => ({ id: rank.canonicalId, name: rank.name })) })),
     teams: Object.entries(TEAMS).map(([code, name]) => ({ code, name })),
-    items: [...new Set(items.map(item => item.name))].sort(),
+    items: [...new Set(items.flatMap(item => [item.name, item.group]))].sort(),
     cycle: activeCycle(chicagoToday()).cycleNo,
   };
 }

@@ -138,6 +138,15 @@ export function priceCustom(list: PriceRow[], product: unknown, raw: unknown): P
 /** "Collar: Legacy Team (Red)", for a receipt or an email. */
 export const detailText = (row: Detail) => `${row.label}: ${row.value.replace(/\s+/g, ' ')}`;
 
+/** The money for each of these custom orders: what was paid, and what went back by a refund, a void, the bank, or a dispute. One with no payment is not here. */
+export async function customMoney(db: Pick<Sql, 'query'>, ids: string[]): Promise<Map<string, { backCents: number; all: boolean }>> {
+  if (!ids.length) return new Map();
+  const rows = (await db.query(
+    `select ref_id, sum(total_cents) filter (where entry_type = 'payment')::int as paid, coalesce(-sum(total_cents) filter (where entry_type <> 'payment'), 0)::int as back
+       from manual_payments where ref_id = any($1::text[]) and status = 'paid' group by ref_id`, [ids])).rows;
+  return new Map(rows.filter(row => Number(row.paid) > 0).map(row => [String(row.ref_id), { backCents: Number(row.back), all: Number(row.back) >= Number(row.paid) }]));
+}
+
 export type NewCustom = { id?: string; priced: Priced; locationId: string; memberId?: string | null; familyId?: string | null; saleKey?: string | null; createdBy: string | null };
 
 export async function saveCustom(db: Sql, input: NewCustom): Promise<string> {

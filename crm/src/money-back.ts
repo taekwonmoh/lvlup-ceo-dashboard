@@ -14,6 +14,7 @@ import { campRefundLines, noteKeptSpot, OUTSIDE } from './gn-owed.ts';
 import type { Queryable } from './payment-link.ts';
 import { splitCents, TUITION_KINDS } from './payments-ledger.ts';
 import { addPaymentTask } from './payment-tasks.ts';
+import { cancelRefundedCustoms } from './pos-fulfillment.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { returnCredits } from './tuition-credits.ts';
 
@@ -262,6 +263,10 @@ export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boole
   await returnBillCredits(client, back);
   if ((back.type === 'refund' || back.type === 'void') && paid.source !== 'recurring') {
     await reopenRefundedBills(client, { paymentRef: paid.paymentRef, kinds: TUITION_KINDS });
+  }
+  // A returned draft or a dispute may still be paid another way, so Orders only says it there.
+  if ((back.type === 'refund' || back.type === 'void') && paid.source === 'pos') {
+    await cancelRefundedCustoms(client, { paymentRef: paid.paymentRef, claimKey: back.claimKey, actorEmail: back.actorEmail });
   }
   await client.query(
     `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)

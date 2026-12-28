@@ -55,7 +55,7 @@
         '<label>First belt<select data-f="rankFrom">' + options(ranks, form.rankFrom) + '</select></label>' +
         '<label>Last belt<select data-f="rankTo">' + options(ranks, form.rankTo) + '</select></label>' +
         '<label>What<select data-f="what">' + options([['shop', 'A shop item'], ['custom:uniform', 'Custom uniform'], ['custom:belt', 'Custom belt']], custom ? form.item : 'shop') + '</select></label>' +
-        (custom ? '' : '<label>Item name<input data-f="item" list="sp-items" maxlength="60" autocomplete="off" value="' + esc(form.item) + '"></label><datalist id="sp-items">' + data.items.map(function (name) { return '<option value="' + esc(name) + '"></option>'; }).join('') + '</datalist>') +
+        (custom ? '' : '<label class="sp-name">Item name<input data-f="item" list="sp-items" maxlength="60" autocomplete="off" value="' + esc(form.item) + '"><small>Pick a name from the list to suggest that exact item.</small></label><datalist id="sp-items">' + data.items.map(function (name) { return '<option value="' + esc(name) + '"></option>'; }).join('') + '</datalist>') +
         '<label>Team<select data-f="team">' + options([['', 'Everyone']].concat(data.teams.map(function (row) { return [row.code, row.name + ' only']; })), form.team) + '</select></label>' +
         '<label>Youngest age<input data-f="minAge" inputmode="numeric" maxlength="2" placeholder="Any" value="' + esc(form.minAge) + '"></label>' +
         '<label>Oldest age<input data-f="maxAge" inputmode="numeric" maxlength="2" placeholder="Any" value="' + esc(form.maxAge) + '"></label></div>' +

@@ -1677,16 +1677,28 @@
       body.lines.forEach(putDeskLine);
       if (body.moved) liveKey = '';
       var notes = [status === 'undo' ? 'Undone.' : 'Saved.'];
-      if (status === 'canceled' && body.lines.some(function (line) { return line.fromSale; })) notes.push('This was sold at the register. Refund the family separately if they paid.');
+      if (status === 'canceled' && body.lines.some(function (line) { return line.fromSale && !(known(line.id).moneyBack || {}).all; })) notes.push('This was sold at the register. Refund the family separately if they paid.');
       (body.short || []).forEach(function (row) { notes.push('The count for ' + row.itemName + ' was ' + row.qty + ' short. Count the shelf.'); });
       toast(ctx, notes.length > 1 ? 'bad' : 'ok', notes.join(' '));
     });
   }
 
+  function known(id) { return deskLines.filter(function (row) { return row.id === id; })[0] || {}; }
+
+  /** Money that went back for a custom uniform or belt, so nobody buys one that is not paid for. */
+  function moneyBackHtml(line, esc) {
+    var back = line.moneyBack;
+    if (!back) return '';
+    var amount = '$' + (back.cents / 100).toFixed(2);
+    return '<p class="sc-back">' + esc(!back.all ? amount + ' was given back. The rest is paid.'
+      : 'All the money went back (' + amount + ').' + (line.status === 'needs_ordering' ? ' Do not order it.' : '')) + '</p>';
+  }
+
   function putDeskLine(line) {
     var at = deskLines.map(function (row) { return row.id; }).indexOf(line.id);
     if (at < 0) deskLines.unshift(line);
-    else deskLines[at] = line;
+    // The answer to a new status has no choices and no money on it. Those stay as they were read.
+    else deskLines[at] = Object.assign({}, deskLines[at], line);
   }
 
   /** Orders and unfinished sales, read when the tab opens and after something changes them. */
@@ -1990,7 +2002,7 @@
         '<div class="meta">' + esc([line.actor || 'Front desk', showWhen(line.statusAt)].join(' · ')) + '</div>' +
         (ctx.live && line.status !== 'needs_ordering' ? '<button type="button" class="textbtn" data-act="pos-desk-undo" data-id="' + esc(line.id) + '"' + (deskBusy ? ' disabled' : '') + '>Undo last step</button>' : '') + '</span>' +
         '<span class="meta">' + esc(line.note || '') + '</span>' +
-        (line.details ? '<div class="sc-choices">' + madeHtml(line.details, esc) + '</div>' : '') + '</div>';
+        (line.details ? '<div class="sc-choices">' + moneyBackHtml(line, esc) + madeHtml(line.details, esc) + '</div>' : '') + '</div>';
     }).join('') : '<p class="empty-state"><strong>Nothing to order or hand over.</strong> Try another school or status.</p>';
     return '<section class="pos-fulfillment" aria-label="Orders">' +
       '<p class="lede">Items still to order, receive, or hand to a family.</p>' + allOpenHtml(ctx) + orderFormHtml(ctx) +

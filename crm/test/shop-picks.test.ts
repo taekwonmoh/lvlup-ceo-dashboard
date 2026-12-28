@@ -3,6 +3,8 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { activeCycle } from '../src/cycles.ts';
+import { ranksFor } from '../src/rank.ts';
+import { RANKS } from '../src/ranks.ts';
 import { named, suggest, type Fit, type Pick, type ShopItem } from '../src/shop-picks.ts';
 import { clearMoney, closeDesk, coach, call, desk, FAMILY, login, MEMBER, openDesk, parent, pool, TODAY, VERONA_MEMBER } from './money-desk.ts';
 
@@ -42,6 +44,22 @@ test('only an item in the shop, in stock, not for another team, and not one they
   const sized = [item('Sparring Gear S', { group: 'g', sizes: ['S'] }), item('Sparring Gear M', { group: 'g', sizes: ['M'] }), item('Hand Pads', { sizes: ['S', 'M'] })];
   const [gear] = suggest({ list: [pick({ item: 'Sparring Gear' })], fit: fit(), items: sized, bought: [{ name: 'Hand Pads · M', sku: 'sku-Hand Pads' }], custom: null });
   assert.deepEqual([gear.name, gear.size], ['Sparring Gear M', 'M']);
+});
+
+test('a bag for the thing is not the thing, and a line can name one exact item or card', () => {
+  const shop = [item('Bo Staff Bag'), item('Bo Staff Oak Tapered 5 ft'), item('Sparring Gear Bag'), item('Sparring Gear Set - Kids Full Package'), item('Sword Wall Rack')];
+  const shows = (asked: string, items = shop, bought: { name: string; sku: string }[] = []) => names([pick({ item: asked })], fit(), items, bought);
+  assert.deepEqual([shows('Bo Staff'), shows('Sparring Gear'), shows('Sword')], [['Bo Staff Oak Tapered 5 ft'], ['Sparring Gear Set - Kids Full Package'], []]);
+  // A line for the bag gets the bag, and a set that comes with a bag is still the set.
+  assert.deepEqual([shows('Bo Staff Bag'), shows('Staff bag')], [['Bo Staff Bag'], ['Bo Staff Bag']]);
+  assert.deepEqual([shows('Sparring Gear', [item('Sparring Gear Set with Bag')]), shows('Sparring Gear', [item('Sparring Gear Set (bag included)')])], [['Sparring Gear Set with Bag'], ['Sparring Gear Set (bag included)']]);
+  // A family with only the bag still needs the staff.
+  assert.deepEqual(shows('Bo Staff', shop, [{ name: 'Bo Staff Bag', sku: '' }]), ['Bo Staff Oak Tapered 5 ft']);
+  // The whole name of an item, or of its card, means that one: not a shorter name, and nothing else when it is gone.
+  const two = [item('Bo Staff'), item('Bo Staff - Oak, 5 ft', { group: 'Oak Staffs' }), item('Bo Staff - Oak, 6 ft', { group: 'Oak Staffs', out: true })];
+  assert.deepEqual([shows('Bo Staff - Oak, 5 ft', two), shows('oak staffs', two), shows('Bo Staff', two)], [['Bo Staff - Oak, 5 ft'], ['Bo Staff - Oak, 5 ft'], ['Bo Staff']]);
+  assert.deepEqual(shows('Bo Staff', [item('Bo Staff', { out: true }), item('Bo Staff Oak')]), []);
+  assert.deepEqual(shows('oak staffs', two, [{ name: 'Bo Staff - Oak, 6 ft', sku: '' }]), [], 'they have the other size');
 });
 
 const flag = (key: string, on: boolean) => pool.query(`update crm_feature_flags set enabled = $2 where key = $1`, [key, on]);
@@ -102,6 +120,73 @@ test('two students get a row each, by their own belt, and a student with no belt
   // With custom orders off, nothing custom is suggested.
   await flag('shop_custom_orders', false);
   assert.deepEqual((await picks()).children[0].items.map((row: any) => row.name), ['Sparring Gear Set']);
+});
+
+const cardBelt = async (system: string, key: string) => {
+  await pool.query('delete from member_rank_events'); await pool.query('delete from member_belt_status');
+  await pool.query(`insert into member_belt_status (member_id, belt_system, verified_rank_key, verified_source) values ($1, $2, $3, 'staff')`, [MEMBER, system, key]);
+};
+const LADDERS = { songahm: 'taekwondo', tiger: 'tigers', mini_tiger: 'mini_tigers' } as const;
+
+test('every belt of all three programs gets the lines for it, by the promotion or by the belt card', async () => {
+  await pool.query('delete from shop_rank_picks');
+  for (const program of Object.keys(LADDERS) as Array<keyof typeof LADDERS>) {
+    const ladder = RANKS.filter(rank => rank.program === program).sort((a, b) => a.sortOrder - b.sortOrder);
+    await pool.query(`insert into shop_rank_picks (program, rank_from, rank_to, item, why) values ($1, $2, $3, 'Bo Staff', $1)`, [program, ladder[0].canonicalId, ladder.at(-1)!.canonicalId]);
+    await pool.query(`insert into shop_rank_picks (program, rank_from, rank_to, item, why, sort_order) values ($1, $2, $2, 'Sparring Gear', 'top', 9)`, [program, ladder.at(-1)!.canonicalId]);
+    const lines = async (where: string) => {
+      const [kid] = (await picks()).children;
+      assert.equal(kid?.items[0]?.why, program, where);
+      return kid.items.length;
+    };
+    for (const rank of ladder) {
+      await pool.query('delete from member_belt_status');
+      await belt(MEMBER, rank.canonicalId);
+      assert.equal(await lines(rank.canonicalId), rank === ladder.at(-1) ? 2 : 1, rank.canonicalId);
+    }
+    for (const card of ranksFor(LADDERS[program])) { await cardBelt(LADDERS[program], card.key); await lines(`${program} card ${card.key}`); }
+  }
+  // Turtle is Ara and not Baeoh. Orange Star is orange.
+  const only = async (program: string, at: string) => { await pool.query('delete from shop_rank_picks'); await pool.query(`insert into shop_rank_picks (program, rank_from, rank_to, item, why) values ($1, $2, $2, 'Bo Staff', 'x')`, [program, at]); return (await picks()).children.length; };
+  await cardBelt('tigers', 'turtle');
+  assert.deepEqual([await only('tiger', 'tiger.ara'), await only('tiger', 'tiger.baeoh')], [1, 0]);
+  await cardBelt('mini_tigers', 'star_orange');
+  assert.deepEqual([await only('mini_tiger', 'mini_tiger.orange'), await only('mini_tiger', 'mini_tiger.yellow')], [1, 0]);
+});
+
+const joins = async (...plans: string[]) => {
+  await pool.query('delete from membership_members'); await pool.query('delete from memberships');
+  for (const name of plans) {
+    const plan = (await pool.query(`insert into plans (location_id, name, program, amount_cents, interval) values ('waunakee', $1, 'taekwondo', 15900, 'monthly') returning id`, [name])).rows[0].id;
+    const ms = (await pool.query(`insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on) values ($1, 'waunakee', $2, 'active', 'lvlup', '2026-01-15', '2026-01-15') returning id`, [FAMILY, plan])).rows[0].id;
+    await pool.query('insert into membership_members (membership_id, member_id) values ($1, $2)', [ms, MEMBER]);
+  }
+};
+
+test('each of the nine starting lines shows for a student it is for', async () => {
+  await pool.query(`insert into pro_shop_items (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, sort_order, stock_qty) values
+    ('sp-nun', 'Nunchucks Foam', 'lvlup', 'Weapons', 'x', 1500, array['studio_pickup'], '[]'::jsonb, 1, 3), ('sp-sword', 'Combat Sword', 'lvlup', 'Weapons', 'x', 4500, array['studio_pickup'], '[]'::jsonb, 1, 3)`);
+  const rows = (await pool.query('select seed_key, rank_from, rank_to, team, why from shop_rank_picks order by seed_key')).rows;
+  assert.equal(rows.length, 9);
+  await pool.query(`update shop_rank_picks set cycles = '{}'`);
+  for (const row of rows) {
+    await pool.query('update shop_rank_picks set active = (seed_key = $1)', [row.seed_key]);
+    await joins(...(row.team === 'tigers' ? ['Tiger Leaders'] : ['1x Basic']));
+    for (const at of [row.rank_from, row.rank_to]) {
+      await belt(MEMBER, at);
+      const [kid] = (await picks()).children;
+      assert.deepEqual(kid?.items.map((one: any) => one.why), [row.why], `${row.seed_key} at ${at}`);
+    }
+  }
+  await pool.query(`delete from pro_shop_items where sku in ('sp-nun', 'sp-sword')`);
+});
+
+test('a student who only does Fitboxing is not told about a Taekwondo weapon', async () => {
+  await belt(MEMBER, 'songahm.yellow');
+  const count = async (...plans: string[]) => { await joins(...plans); return (await picks()).children.length; };
+  assert.deepEqual([await count('LVLUP Fitboxing : Unlimited'), await count('Fitboxing 1X / Week'), await count('Fitboxing 1X / Week', 'LVLUP Fitboxing : Unlimited')], [0, 0, 0]);
+  // Taekwondo and Fitboxing, Taekwondo alone, and a plan nobody has sorted yet.
+  assert.deepEqual([await count('Fitboxing 1X / Week', '1x Basic'), await count('1x Basic'), await count('A New Plan')], [1, 1, 1]);
 });
 
 test('nothing for a student on hold, one who left, one whose membership ended, or Go Ninja', async () => {

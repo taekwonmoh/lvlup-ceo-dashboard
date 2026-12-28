@@ -33,7 +33,7 @@ import { recordGatewayPayment, type GatewayPayment } from './payments-ledger.ts'
 import { savedMethodLabel } from './pos-method.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { emailSaleReceipt, savedReceipt, type ReceiptStatus } from './sale-receipt.ts';
-import { customOff, customOn, customOptions, NO_RETURNS, priceCustom, readPrices, saveCustom, WAIT, type Detail, type Priced, type Product } from './shop-custom.ts';
+import { customMoney, customOff, customOn, customOptions, NO_RETURNS, priceCustom, readPrices, saveCustom, WAIT, type Detail, type Priced, type Product } from './shop-custom.ts';
 import { finishPaidSale } from './shop-sales.ts';
 import { loadAcceptPublicConfig, readOpaqueData, type VaultEnv } from './staff-payment-vault.ts';
 import { shopTaxCents, shopTaxMilli } from './tax.ts';
@@ -86,6 +86,7 @@ async function readPage(pool: SqlPool, actor: Actor): Promise<Answer> {
     `select c.id::text as id, c.member_id::text as member_id, c.item_name, c.variant, c.details, l.status, to_char(l.sold_on, 'YYYY-MM-DD') as sold_on
        from shop_custom_orders c join pro_shop_desk_lines l on l.id = c.desk_line_id
       where c.member_id = any($1::uuid[]) order by c.created_at desc limit 10`, [kids.map(kid => kid.id)])).rows;
+  const money = await customMoney(pool, orders.map(row => String(row.id)));
   return {
     status: 200,
     body: {
@@ -95,7 +96,7 @@ async function readPage(pool: SqlPool, actor: Actor): Promise<Answer> {
         id: String(row.id), memberId: String(row.member_id), name: String(row.item_name), variant: String(row.variant),
         // Staff looking at this page as the family may not be allowed to see what they paid.
         details: (row.details as Detail[]).map(line => (actor.viewAs?.hideMoney ? { label: line.label, value: line.value } : line)),
-        orderedOn: String(row.sold_on), status: String(row.status), statusText: ORDER_WORDS[String(row.status)] || '',
+        orderedOn: String(row.sold_on), status: String(row.status), statusText: money.get(String(row.id))?.all ? 'Refunded' : ORDER_WORDS[String(row.status)] || '',
       })),
     },
   };

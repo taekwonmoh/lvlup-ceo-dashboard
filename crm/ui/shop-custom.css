@@ -95,6 +95,7 @@ body[data-app="staff"] .sc-desk-door { width: 100%; margin: 0 0 12px; text-align
 .sc-made { margin: 6px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .sc-made b { color: var(--fg); font-weight: 600; overflow-wrap: anywhere; white-space: pre-line; }
 .pos-desk-row > .sc-choices { grid-column: 2 / -1; }
+.sc-back { margin: 0 0 6px; font-weight: 600; color: var(--warn-ink); }
 .sc-owner > summary { min-height: 44px; display: flex; align-items: center; font-weight: 700; cursor: pointer; }
 .sc-prices h4 { margin: 18px 0 4px; font-size: 15px; }
 .sc-price { display: grid; grid-template-columns: minmax(0, 1fr) 110px 110px 90px; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
@@ -134,9 +135,10 @@ body[data-app="staff"] .sp-desk .big { margin: 0; text-align: center; }
 .sp-form { display: grid; gap: 14px; margin: 8px 0 16px; padding: 16px; border: 1px solid var(--accent); border-radius: 12px; }
 .sp-form h4 { margin: 0; }
 .sp-form label { margin: 0; }
+.sp-name small { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; font-weight: 400; }
 .sp-form fieldset { margin: 0; padding: 0; border: 0; }
 .sp-form legend { padding: 0; font-weight: 600; }
-.sp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.sp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; align-items: start; }
 .sp-cycles { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .sp-cycles label, .sp-form .sp-check { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
 .sp-cycles input, .sp-form .sp-check input { width: 20px; height: 20px; min-height: 0; margin: 0; accent-color: var(--accent); }

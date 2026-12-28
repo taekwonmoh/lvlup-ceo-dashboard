@@ -187,6 +187,71 @@ test('a family sees every line, pays the exact total once, and it is on Orders a
   assert.equal((await ask(manager, 'GET', `/v1/pro-shop/sales/${row.payment_ref}`)).status, 200);
 });
 
+const back = (who: string, ref: string, amountCents: number, seenBackCents: number) => ask(who, 'POST', `/v1/billing/payments/${ref}/refund`, {
+  amountCents, seenBackCents, reason: 'Ordered by mistake', idempotencyKey: newKey(), confirm: true });
+const onOrders = async () => (await ask(desk, 'GET', '/v1/pro-shop/desk')).body;
+const familySees = async () => (await ask(parent, 'GET', '/v1/family/shop-custom')).body.orders.map((row: any) => row.statusText);
+const paidUniform = async () => {
+  assert.equal((await pay(order({ opaqueData: token }))).body.status, 'paid');
+  await pool.query(`update payment_controls set allow_card_refunds = true`);
+  for (const txn of gateway.transactions.values()) txn.status = 'settledSuccessfully';
+  return (await ledger())[0];
+};
+
+test('money given back by amount shows on Orders, and with nothing left the order is canceled', async () => {
+  const row = await paidUniform();
+  assert.equal((await back(owner, row.payment_ref, 2000, 0)).status, 201);
+  let { lines: [line], counts } = await onOrders();
+  assert.deepEqual([line.status, line.moneyBack, counts.needs_ordering, await familySees()], ['needs_ordering', { cents: 2000, all: false }, 1, ['We have your order']]);
+  assert.equal((await back(owner, row.payment_ref, TOTAL - 2000, 2000)).status, 201);
+  ({ lines: [line], counts } = await onOrders());
+  assert.deepEqual([line.status, line.moneyBack, counts.needs_ordering, counts.open, await familySees()], ['canceled', { cents: TOTAL, all: true }, 0, 0, ['Refunded']]);
+  // It was refunded, so nobody can put it back on the list to order.
+  assert.equal((await ask(desk, 'POST', '/v1/pro-shop/desk/status', { ids: [line.id], undo: true })).body.error.code, 'already_returned');
+  assert.equal((await pool.query(`select count(*)::int as n from pro_shop_desk_events where line_id = $1`, [line.id])).rows[0].n, 1);
+});
+
+test('a whole payment voided before it settled takes the order off too, and a refund by item is as it was', async () => {
+  assert.equal((await pay(order({ opaqueData: token }))).body.status, 'paid');
+  await pool.query(`update payment_controls set allow_card_refunds = true`);
+  assert.equal((await back(owner, (await ledger())[0].payment_ref, TOTAL, 0)).body.type, 'void');
+  assert.deepEqual([(await onOrders()).lines[0].status, await familySees()], ['canceled', ['Refunded']]);
+  await pool.query('delete from shop_custom_orders'); await pool.query('delete from pro_shop_desk_lines'); await pool.query('delete from manual_payments');
+  const row = await paidUniform();
+  const sale = (await ask(owner, 'GET', `/v1/pro-shop/sales/${row.payment_ref}`)).body.sale;
+  const res = await ask(owner, 'POST', `/v1/pro-shop/sales/${row.payment_ref}/refund`, { returnKey: newKey(), lines: [{ from: sale.held[0].id, qty: 1 }], restock: false, reason: 'Wrong size', expectedCents: TOTAL, confirm: true });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.deepEqual([(await onOrders()).lines[0].status, await familySees()], ['canceled', ['Refunded']]);
+  const told = (await ask(owner, 'GET', `/v1/pro-shop/sales/${row.payment_ref}`)).body.sale.returns;
+  assert.deepEqual(told.map((one: any) => [one.status, one.offOrders]), [['done', true]]);
+});
+
+test('an order that is not on the list yet, a dispute, and one the family has', async () => {
+  // Refunded before it reached Orders: it says not to order it.
+  const row = await paidUniform();
+  await pool.query('update shop_custom_orders set desk_line_id = null'); await pool.query('delete from pro_shop_desk_lines');
+  await pool.query(`update pro_shop_sale_stock set status = 'open', closed_at = null`);
+  assert.equal((await back(owner, row.payment_ref, TOTAL, 0)).status, 201);
+  await ask(owner, 'GET', `/v1/pro-shop/sales/unfinished`);
+  await ask(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'finish', saleKey: row.claim_key });
+  assert.deepEqual((await onOrders()).lines.map((line: any) => [line.status, line.moneyBack.all]), [['needs_ordering', true]]);
+  assert.deepEqual(await familySees(), ['Refunded']);
+  // The bank took it back: it may be paid another way, so the order stays and says so.
+  await pool.query(`update manual_payments set entry_type = 'chargeback' where entry_type <> 'payment'`);
+  assert.equal((await onOrders()).lines[0].moneyBack.all, true);
+  // Picked up already: a refund by amount leaves it picked up.
+  await pool.query(`delete from manual_payments where entry_type <> 'payment'`); await pool.query('delete from billing_gateway_claims');
+  await pool.query(`update pro_shop_desk_lines set status = 'picked_up'`);
+  assert.equal((await back(owner, row.payment_ref, TOTAL, 0)).status, 201);
+  assert.equal((await lines())[0].status, 'picked_up');
+});
+
+test('sales tax is rounded the usual way, half a cent up', async () => {
+  // 5.5% of $293.00 is $16.115. The website form drops that half cent and says $309.11.
+  const choices = { style: 'ata-mid', size: '4', lettering: 'champ2', champion: '2026', patch: 'judge1' };
+  assert.deepEqual((({ subtotalCents, taxCents, totalCents }) => [subtotalCents, taxCents, totalCents])((await quote(parent, order({ choices }))).body.quote), [29300, 1612, 30912]);
+});
+
 test('a new card works, a declined one orders nothing, and the next try is a new payment', async () => {
   gateway.answer = 'decline';
   const no = await pay(order({ opaqueData: token }));
