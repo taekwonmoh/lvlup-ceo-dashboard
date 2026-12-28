@@ -268,6 +268,8 @@
     if (S.message) html += '<p class="note" role="alert">' + esc(S.message) + '</p>';
     if (give) {
       html += '<label>Reason for the refund<input id="ec-reason" maxlength="200" autocomplete="off" value="' + esc(typedReason()) + '"' + off + '></label>' +
+        // A tournament fee that stays. The amount on the button is already without it.
+        (S.look.feeStays ? '<p class="meta">' + esc(S.look.feeStays + ' It stays at the school and is not in this refund.') + '</p>' : '') +
         '<p class="meta">' + (paid.byHand ? 'Hand over the money yourself. The refund only writes it down.'
           : esc('The refund goes back' + how(paid.methodLabel).replace(/^ (with|from) /, ' to ') + ' and can take a few days.')) + '</p>';
     } else if (!S.message && (S.look.why || !S.look.ask)) html += '<p>' + esc(S.look.why || 'Nothing was paid for this spot.') + '</p>';

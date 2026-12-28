@@ -16,7 +16,7 @@ import { loadMoneyTaken, loadPaidPayment, waitingText } from './money-back.ts';
 import { canTakeCash, isCashMethod } from './owner-rules.ts';
 import type { Queryable } from './payment-link.ts';
 import type { Sql } from './query.ts';
-import { NO_REFUND, packageHeld } from './tournament-money.ts';
+import { keptFee, NO_REFUND, packageHeld } from './tournament-money.ts';
 import { canRefund, cardRefundsOffText, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 
 export type SpotLook = {
@@ -44,8 +44,10 @@ export type SpotLook = {
     paymentCents: number;
     people: number;
   };
-  /** Set when this login can give the money back here, now. */
+  /** Set when this login can give the money back here, now. A tournament fee that is not refundable is not in it. */
   refund: { amountCents: number } | null;
+  /** Only when a fee stays: the sentence that says so, in the words of the tournament. */
+  feeStays?: string;
   /** Why there is no refund to choose. */
   why: string;
   /** Money is on its way right now, so a look in a moment says more. */
@@ -70,6 +72,9 @@ export type SpotFacts = {
   partLeftCents: number;
   /** Something of their own part went back already. */
   partBack: boolean;
+  /** The part of what is left that is a tournament fee and is not refundable, and the sentence about it. */
+  feeStaysCents: number;
+  feeStays: string;
 };
 
 const TOLD = 'The people who can refund get a note about it.';
@@ -121,7 +126,7 @@ export async function lookAtSpot(db: Queryable, actor: Actor, env: RefundEnv, ev
       look.tells = !!school && row.payment_status !== 'unknown' && !(sees && canRefund(actor));
       if (look.tells) look.why += ` ${TOLD}`;
     } else if (charge) Object.assign(look, { ask: true, why: chargeNote, sending: charge.state === 'sending' });
-    return { look, shown: sees, school, waitingNote: '', blockedNote: '', chargeNote, paid: null, partLeftCents: 0, partBack: false };
+    return { look, shown: sees, school, waitingNote: '', blockedNote: '', chargeNote, paid: null, partLeftCents: 0, partBack: false, feeStaysCents: 0, feeStays: '' };
   }
   const shown = canSeeStatements(actor, found.locationId) && canSeeLocation(actor, found.locationId);
   const part = found.paymentRef ? await ownPart(db, found.paymentRef, registrationId) : null;
@@ -132,7 +137,10 @@ export async function lookAtSpot(db: Queryable, actor: Actor, env: RefundEnv, ev
   const blockedNote = leftCents ? waiting : '';
   const partBack = known ? part!.refundedCents + part!.returnedCents + part!.disputedCents > 0 : found.refundedCents + found.returnedCents + found.disputedCents > 0;
   look.sending = part?.taken?.waiting === 'sending' && (!!waitingNote || !!blockedNote);
-  const facts = { look, shown, school: found.locationId, waitingNote, blockedNote, chargeNote, paid: found, partLeftCents: leftCents, partBack };
+  // A tournament fee that is not refundable stays at the school. Only the rest can go back from here.
+  const kept = leftCents ? await keptFee(db as unknown as Sql, registrationId) : null;
+  const feeStaysCents = kept ? Math.min(kept.cents, leftCents) : 0;
+  const facts = { look, shown, school: found.locationId, waitingNote, blockedNote, chargeNote, paid: found, partLeftCents: leftCents, partBack, feeStaysCents, feeStays: kept?.words ?? '' };
   const byHand = !!part && isCashMethod(part.paid.method);
   look.ask = true;
   if (!shown) {
@@ -160,13 +168,17 @@ export async function lookAtSpot(db: Queryable, actor: Actor, env: RefundEnv, ev
       : returnedCents ? 'The bank took this payment back, so there is nothing to refund.' : 'There is nothing left to give back.');
     if (charge) Object.assign(look, { why: `${look.why} ${chargeNote}`, sending: charge.state === 'sending' });
   } else if (await packageHeld(db as unknown as Sql, registrationId)) no(NO_REFUND);
+  else if (kept && feeStaysCents >= leftCents) no(`${kept.words} Nothing else is left to give back.`);
   else if (!mayRefund) no(`Only an owner or a manager can refund. ${TOLD}`, true);
   else if (byHand && !canTakeCash(actor)) no(`Only an owner can give back cash or a check. ${TOLD}`, true);
   else if (!byHand && !(await cardRefundsOn(db, env))) no(`${await cardRefundsOffText(db)} A note about the money goes to Payments to fix.`, true);
   else if (!part) no('This payment is not in the payment history yet. Look for it in Billing, under Transactions.', true);
   else if (!known) no('The CRM cannot tell which part of this payment is theirs. Refund it in Billing, under Transactions.', true);
   else if (!byHand && !part.paid.transactionId) no('This payment has no Authorize.net number, so it has to be refunded there.', true);
-  else look.refund = { amountCents: leftCents };
+  else {
+    look.refund = { amountCents: leftCents - feeStaysCents };
+    if (kept) look.feeStays = kept.words;
+  }
   return facts;
 }
 

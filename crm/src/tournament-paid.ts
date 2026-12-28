@@ -52,7 +52,7 @@ export type Prepaid = {
   picked: AgreedEntry | null;
 };
 
-type ExtraOrder = { attendees: Array<{ memberId: string | null; totalCents: number; feeCents: number; entry?: { lines?: Array<{ cents: number }> } }>; total_cents: unknown; member_id: string; extras: unknown; fee: unknown };
+type ExtraOrder = { attendees: Array<{ memberId: string | null; totalCents: number; feeCents: number; fixedCents?: number; entry?: { lines?: Array<{ cents: number }> } }>; total_cents: unknown; member_id: string; extras: unknown; fee: unknown };
 
 /**
  * What one payment for extra events still pays for. A refund comes off the line of one person, so a sibling
@@ -68,12 +68,14 @@ function stillPaid(order: ExtraOrder, back: MoneyTaken | undefined): { extras: n
   const leftCents = Math.max(0, Math.min(paid - own, Number(order.total_cents) - (back?.cents ?? 0)));
   if (leftCents >= paid) return { extras: Number(order.extras), fee: order.fee === true, leftCents: paid, backCents: 0 };
   const priced = (mine.entry?.lines ?? []).filter(line => line.cents > 0);
-  // A promo code made every line smaller by the same part. The fee is the last line.
-  const share = paid / Math.max(1, priced.reduce((sum, line) => sum + line.cents, 0));
+  // The fee is the last line. A promo code made every other line smaller by the same part, and left the fee
+  // alone. An order from before that rule has no fixedCents: there the fee got smaller with the rest.
   const fee = order.fee === true ? priced.pop() : undefined;
+  const fixed = fee ? Math.min(Number(mine.fixedCents) || 0, fee.cents, paid) : 0;
+  const share = (paid - fixed) / Math.max(1, priced.reduce((sum, line) => sum + line.cents, 0) + (fee && !fixed ? fee.cents : 0));
   let rest = leftCents;
-  const fits = (cents: number) => { const cost = Math.round(cents * share); if (!cost || rest < cost) return false; rest -= cost; return true; };
-  return { extras: priced.filter(line => fits(line.cents)).length, fee: !!fee && fits(fee.cents), leftCents, backCents: paid - leftCents };
+  const fits = (cents: number, part = share) => { const cost = Math.round(cents * part); if (!cost || rest < cost) return false; rest -= cost; return true; };
+  return { extras: priced.filter(line => fits(line.cents)).length, fee: !!fee && fits(fee.cents, fixed ? 1 : share), leftCents, backCents: paid - leftCents };
 }
 
 /** The students on the list of an event who still have their spot, or all of them with `gone`. */

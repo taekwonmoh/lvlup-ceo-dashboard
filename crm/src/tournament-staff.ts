@@ -40,7 +40,7 @@ import {
   agree, beltLabel, beltOf, BELT_CHOICES, ROSTER_BELTS, choiceOf, dueHere, ENTRY_COLUMNS, entryFrom, entryView, lockEntries, personView, saveEntry, seatSecondDate, slimEntry, studentFacts, visitorFacts,
   type AgreedEntry, type Facts, type Partner,
 } from './tournament-entries.ts';
-import { differenceAfter, keepPaidFee, loadDifferences, noFeeAfterPaid, noLateFee, NO_REFUND, openNow, packageHeld, rulesForChange, tournamentMoney, type TournamentMoney } from './tournament-money.ts';
+import { costOf, differenceAfter, keepPaidFee, loadDifferences, noFeeAfterPaid, noLateFee, NO_REFUND, openNow, packageHeld, rulesForChange, tournamentMoney, type TournamentMoney } from './tournament-money.ts';
 import { noticeOn, previewNotice, sendNotice } from './tournament-notice.ts';
 import { agreePaid, checkList, guestNames, isActive, LIST_COLUMNS, lastDay, loadPrepaid, oneName, paidAsChoices, paidForOne, paidListOn, paidView, readList, sameName, saveList, saveOne, savePicks, takeOff, type Prepaid } from './tournament-paid.ts';
 import type { OutboundDeps, OutboundEnv } from './outbound.ts';
@@ -323,10 +323,10 @@ async function change(input: Input, actor: Actor, event: EventRow): Promise<Answ
     const first = paid || spot.source != null ? noFeeAfterPaid(today.rules) : today.rules;
     let after = agree(before ? noLateFee(rulesForChange(before.rules, today.rules, choice), today.rules, before) : first, who, choice, more);
     const earlier = (await loadDifferences(client, [paying]))(paying);
-    const open = openNow(earlier, money, before && dueHere(before));
+    const open = openNow(earlier, money, before && costOf(before));
     // The fee they paid. One that came with a change nobody took the money for yet is not in it.
     if (before && paid?.paidCents) after = keepPaidFee(after, earlier.paidFee ?? before.keepCents);
-    const difference = paid ? differenceAfter(paid, before && dueHere(before), dueHere(after), { open, collected: earlier.collected }) : 0;
+    const difference = paid ? differenceAfter(paid, before && costOf(before), costOf(after), { open, collected: earlier.collected }) : 0;
     // After the first date of a package nothing goes back. A difference nobody collected yet can still get smaller.
     const held = difference < 0 && before?.package === true && await packageHeld(client, paying);
     // What stayed here for that reason pays for a later change that costs more.
@@ -439,7 +439,7 @@ async function handled(pool: SqlPool, actor: Actor, event: EventRow, id: string,
     const open = spot ? (await client.query(
       `select id::text as id from tournament_entry_changes where registration_id = $1 and handled_at is null and owed_cents <> 0 order by changed_at desc for update`, [spot.id])).rows : [];
     const price = spot && (await client.query(`select ${ENTRY_COLUMNS} from tournament_entries t where t.registration_id = $1`, [spot.id])).rows[0];
-    const owedCents = open.length ? openNow((await loadDifferences(client, [spot.id]))(spot.id), (await tournamentMoney(client, [spot.id])).get(spot.id), price ? dueHere(entryFrom(price)) : null) : 0;
+    const owedCents = open.length ? openNow((await loadDifferences(client, [spot.id]))(spot.id), (await tournamentMoney(client, [spot.id])).get(spot.id), price ? costOf(entryFrom(price)) : null) : 0;
     if (!owedCents) throw refuse(409, 'nothing_open', 'There is no difference open for this person.');
     // Somebody else may have changed the sign-up since this page was opened.
     if (body.owedCents !== owedCents) throw refuse(409, 'stale', 'This difference changed while you had it open. Nothing was marked. Close the person, open them again, and look at the new amount.');
@@ -556,7 +556,7 @@ async function roster(pool: SqlPool, actor: Actor, event: EventRow): Promise<Ans
       school: entry?.visitingSchool || (row.home ? String(row.home) : null), visiting: entry ? entry.who === 'visiting' : !row.member_id,
       age: born ? ageOn(String(born), day) : row.child_age ? Number(row.child_age) : null, belt, beltName: beltLabel(belt),
       entry: entry && { ...entryView(entry), otherDate: row.other_name ?? null, otherDateOff: row.other_status === 'cancelled', pays: row.pays === true },
-      state, prepaid: already, owedCents: money ? openNow(differences(String(row.money_row)), paid.get(String(row.money_row)), priced && dueHere(priced)) : null,
+      state, prepaid: already, owedCents: money ? openNow(differences(String(row.money_row)), paid.get(String(row.money_row)), priced && costOf(priced)) : null,
       ...(row.member_id && !isActive(row.member_status) ? { notActive: true } : {}), ...((already ? namesOf(row).some(name => guests.has(name)) : !row.member_id && namesOf(row).some(name => listed.has(name))) ? { maybeTwice: true } : {}),
       // What was paid can be another number than the price: a promo code, or a change since.
       paidCents: money && !first && cash?.leftCents ? cash.leftCents : null,
