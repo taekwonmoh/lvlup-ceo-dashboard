@@ -705,6 +705,7 @@
           else if (!opened && window.CrmEventPay && window.CrmEventPay.trusted(apiBase) && window.CrmEventPay.pending(model.slug)) openPay(model);
           opened = true;
         } else if (j && j.error && j.error.code === 'cancelled') closed('This event was canceled', 'Sign-ups are closed. Ask your school if you have a question.');
+        else if (j && j.error && j.error.code === 'book_on_goninja') closed('Book this one on goninja.net', 'It cannot be booked on this page.');
         else closed('This event is not open', 'Check the link, or ask your school for a new one.');
       })
       .catch(function () { closed('This event could not be loaded', 'Check your connection and try again.'); });

@@ -11,7 +11,7 @@ import { bootstrapDatabase } from './bootstrap.ts';
 
 const DB = 'crm_event_links_db';
 const SECRET = 'event-links-secret';
-const env = { CRM_TOKEN_SECRET: SECRET, CRM_ALLOW_LOCAL_TOKENS: '1', EVENTS_WRITE_ENABLED: '1', EVENT_REGISTRATION_ENABLED: '1', EVENT_PUBLIC_BOOKING_ENABLED: '1' };
+const env = { CRM_TOKEN_SECRET: SECRET, CRM_ALLOW_LOCAL_TOKENS: '1', EVENTS_WRITE_ENABLED: '1', EVENT_REGISTRATION_ENABLED: '1', EVENT_PUBLIC_BOOKING_ENABLED: '1', EVENTS_PUBLIC_LIST_ENABLED: '1' };
 const sql = (name: string) => readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8');
 const inDays = (days: number) => new Date(Date.parse(chicagoToday() + 'T12:00:00Z') + days * 86400000).toISOString().slice(0, 10);
 const SOON = inDays(30);
@@ -90,6 +90,78 @@ test('Go Ninja camps, no-school days, and Parent Night Out get no link here, and
   assert.equal((await publish((await addEvent({ name: 'Camp at LVLUP', event_type: 'camp', published: false })).id)).body.slug, `camp-at-lvlup-${SOON}`);
 });
 
+const goForm = { locationId: 'goninjaW', startsOn: SOON, startTime: '09:00' };
+const publicRow = async (id: string) => (await api('GET', '/v1/public/events')).body.events.find((row: any) => row.id === id);
+
+test('a Go Ninja camp has no link and cannot be booked here, also the way staff really make one', async () => {
+  for (const [name, eventType] of [['Winter Break Camp', 'Summer Camp'], ['PNO December', 'Other'], ['Kids Night Out', "Parents' Night Out"]]) {
+    const made = (await api('POST', '/v1/events/admin', { ...goForm, name, eventType }, admin())).body.event;
+    assert.deepEqual([made.slug, made.publicUrl], [null, ''], name);
+    assert.equal((await publish(made.id)).status, 200);
+    const saved = (await api('PATCH', `/v1/events/admin/${made.id}`, { ...goForm, name, eventType, capacity: 9 }, admin())).body.event;
+    assert.deepEqual([saved.published, saved.slug, saved.publicUrl, await slugOf(made.id)], [true, null, '', null], name);
+    // It has a link from before, and people may have it.
+    const slug = `old-link-${made.id.slice(0, 8)}`;
+    await pool.query('update events set slug = $2 where id = $1', [made.id, slug]);
+    const again = (await api('PATCH', `/v1/events/admin/${made.id}`, { ...goForm, name, eventType, capacity: 8 }, admin())).body.event;
+    assert.equal(again.publicUrl, '');
+    assert.equal((await listed(made.id)).publicUrl, '');
+    const row = await publicRow(made.id);
+    assert.deepEqual([row.name, row.slug, row.publicUrl], [name, null, null], 'on the calendar, with no link');
+    for (const res of [await api('GET', `/v1/public/events/${slug}`), await book(slug, { ...people, child: 'Casey', age: 9 }), await book(slug, { memberId: member }, token('guardian', { familyIds: [family] }))]) {
+      assert.deepEqual([res.status, res.body.error.code], [409, 'book_on_goninja'], name);
+      assert.match(res.body.error.message, /booked on goninja\.net/);
+    }
+    assert.deepEqual(await counts(made.id), { registered: 0, going: 0, waiting: 0 });
+    await publish(made.id, false);
+    assert.equal((await api('GET', `/v1/public/events/${slug}`)).status, 404, 'a draft says nothing about itself');
+  }
+});
+
+test('a private lesson or a birthday party never opens here, and a published event cannot be turned into one', async () => {
+  const form = { name: 'Open Gym', eventType: 'Party', locationId: 'waunakee', startsOn: SOON };
+  const made = (await api('POST', '/v1/events/admin', form, admin())).body.event;
+  await publish(made.id);
+  for (const name of ['Casey Birthday Party', 'Private Lesson with Pat']) {
+    const res = await api('PATCH', `/v1/events/admin/${made.id}`, { ...form, name }, admin());
+    assert.deepEqual([res.status, res.body.error.code], [409, 'private_booking']);
+    assert.match(res.body.error.message, /Change this event to a draft first\. Nothing was saved/);
+  }
+  assert.equal((await api('GET', `/v1/public/events/${made.slug}`)).body.event.name, 'Open Gym');
+  // As a draft it can be, and then it cannot be published.
+  await publish(made.id, false);
+  assert.equal((await api('PATCH', `/v1/events/admin/${made.id}`, { ...form, name: 'Casey Birthday Party' }, admin())).status, 200);
+  assert.equal((await publish(made.id)).body.error.code, 'private_booking');
+
+  const teacher = (await pool.query(`insert into private_lesson_instructors (slug, display_name) values ('lee-sample', 'Lee Sample') returning id`)).rows[0].id;
+  for (const [slug, over] of Object.entries({ 'old-birthday': { name: 'Casey Birthday Party', event_type: 'party' }, 'old-lesson': { name: 'Private Lesson with Pat' }, 'old-slot': { name: 'Lee at 4', instructor_id: teacher } })) {
+    const event = await addEvent({ slug, ...over });
+    for (const res of [await api('GET', `/v1/public/events/${slug}`), await book(slug, { ...people, child: 'Casey', age: 9 })]) {
+      assert.deepEqual([res.status, res.body.error.code], [404, 'not_found'], slug);
+      assert.doesNotMatch(JSON.stringify(res.body), /Casey|Pat|Lee/);
+    }
+    assert.equal(await publicRow(event.id), undefined, 'and it is not in the public list');
+    assert.deepEqual(await counts(event.id), { registered: 0, going: 0, waiting: 0 });
+  }
+});
+
+test('until an event is published its link follows the name and the day', async () => {
+  const form = { name: 'Casey Sample Clinic', eventType: 'Clinic', locationId: 'waunakee', startsOn: SOON };
+  const made = (await api('POST', '/v1/events/admin', form, admin())).body.event;
+  const moved = { ...form, name: 'Spring Clinic', startsOn: inDays(37) };
+  await api('PATCH', `/v1/events/admin/${made.id}`, moved, admin());
+  const done = await publish(made.id);
+  assert.equal(done.body.slug, `spring-clinic-${inDays(37)}`);
+  await api('PATCH', `/v1/events/admin/${made.id}`, { ...moved, name: 'Fall Clinic' }, admin());
+  assert.equal(await slugOf(made.id), done.body.slug, 'and from then on it stays');
+
+  // Published before the Worker wrote that down: taking it back to a draft does.
+  const older = await addEvent({ slug: 'shared-long-ago' });
+  await publish(older.id, false);
+  await api('PATCH', `/v1/events/admin/${older.id}`, moved, admin());
+  assert.equal(await slugOf(older.id), 'shared-long-ago');
+});
+
 test('staff mark an event members only, and an edit that does not say keeps it', async () => {
   const form = { name: 'Team Practice', eventType: 'Other', locationId: 'waunakee', startsOn: SOON };
   const made = (await api('POST', '/v1/events/admin', { ...form, audience: 'members' }, admin())).body.event;
@@ -106,6 +178,7 @@ test('staff mark an event members only, and an edit that does not say keeps it',
 test('a members event or a belt test turns every guest away, also one who types a student id', async () => {
   for (const [slug, over] of Object.entries({
     'gate-members': { audience: 'members' }, 'gate-type': { event_type: 'belt_test' }, 'gate-rank': { rank_advancement: true }, 'gate-name': { name: 'Spring Belt Test' },
+    'gate-testing': { name: 'Testing Cycle 1' }, 'gate-midterm': { name: 'Black Belt Midterm' }, 'gate-rank-test': { name: 'Rank Test' }, 'gate-number': { name: 'Test 4' },
   })) {
     const event = await addEvent({ slug, ...over });
     for (const body of [{ ...people, child: 'Casey', age: 9 }, { ...people, children: KIDS }, { memberId: member }]) {
@@ -118,6 +191,13 @@ test('a members event or a belt test turns every guest away, also one who types 
     assert.deepEqual(await counts(event.id), { registered: 0, going: 0, waiting: 0 });
   }
   assert.equal((await book('gate-members', { memberId: member }, token('guardian', { familyIds: [family] }))).status, 201, 'the student’s own parent, signed in');
+});
+
+test('a name that only sounds like a test is still open to guests', async () => {
+  for (const [slug, name] of [['open-contest', 'Contest 5'], ['open-latest', 'The Latest 3 Moves'], ['open-terms', 'Midwinter Party']]) {
+    await addEvent({ slug, name });
+    assert.equal((await book(slug, { ...people, child: 'Casey', age: 9 })).status, 201, name);
+  }
 });
 
 test('a canceled event says so, and an unknown link is never a made-up event', async () => {
@@ -164,6 +244,24 @@ test('several children on a free event: a spot each, all of them or none, and pr
   assert.deepEqual(await counts(event.id), { registered: 5, going: 5, waiting: 0 });
 });
 
+test('one child, one spot: a parent’s name typed another way, and a guest staff added first', async () => {
+  const event = await addEvent({ slug: 'one-spot', capacity: 5 });
+  const casey = { child: 'Casey Sample', age: 9, email: 'kim@example.test' };
+  assert.equal((await book('one-spot', { ...casey, name: 'Kim Sample' })).status, 201);
+  const again = await book('one-spot', { ...casey, name: 'Kimberly Sample' });
+  assert.deepEqual([again.status, again.body.booking.already], [201, true]);
+  assert.deepEqual(await counts(event.id), { registered: 1, going: 1, waiting: 0 });
+
+  const added = await api('POST', `/v1/events/${event.id}/register`, { guest: { name: 'Drew Sample', email: 'kim@example.test' } }, admin());
+  assert.equal(added.status, 201, JSON.stringify(added.body));
+  const both = await book('one-spot', { ...people, children: KIDS });
+  assert.deepEqual(both.body.booking.children.map((child: any) => child.already), [true, true, false]);
+  assert.deepEqual(await counts(event.id), { registered: 3, going: 3, waiting: 0 });
+  // Another family's child with the same name is another child.
+  assert.equal((await book('one-spot', { ...casey, name: 'Lee Sample', email: 'lee@example.test' })).body.booking.already, undefined);
+  assert.deepEqual(await counts(event.id), { registered: 4, going: 4, waiting: 0 });
+});
+
 test('two families at once never go past the last spots', async () => {
   const event = await addEvent({ slug: 'race-night', capacity: 3 });
   const both = await Promise.all(['one', 'two'].map(who => book('race-night', { name: 'Pat Sample', email: `${who}@example.test`, children: KIDS.slice(0, 2) })));
@@ -204,6 +302,8 @@ test('251 gives every coming event its own link once, leaves out the ones with t
     { name: 'Casey turns 9 Birthday' }, { name: 'Team Only', audience: 'members' }, { name: 'Spring Test', event_type: 'belt_test' }, { name: 'Moving Up', rank_advancement: true },
     { name: 'Belt Testing' }, { name: 'Summer Week 1', event_type: 'camp', location_id: 'goninjaW' }, { name: 'PNO', event_type: 'pno', location_id: 'goninjaV' },
     { name: 'No-School Day', location_id: 'goninjaW', brand: 'lvlup' }, { name: 'Parents’ Night Out', location_id: 'goninjaV', brand: 'lvlup' }, { name: 'Winter Camp', location_id: 'goninjaW' },
+    { name: 'Friday Fun', event_type: 'parents_night_out', location_id: 'goninjaW' }, { name: 'PNO December', location_id: 'goninjaW' }, { name: 'Kids Night Out', location_id: 'goninjaV' },
+    { name: 'Testing Cycle 1' }, { name: 'Black Belt Midterm' }, { name: 'Rank Test' }, { name: 'Test 4' },
   ].map(add));
   const twins = [await add({ name: 'Open Mat' }), await add({ name: 'Open Mat' }), await add({ name: 'open mat!' })];
 

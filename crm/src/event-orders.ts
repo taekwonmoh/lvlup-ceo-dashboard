@@ -128,16 +128,18 @@ export async function loadEventOrder(db: Queryable, claimKey: string): Promise<E
 const refuse = (code: string, message: string) => new CrmError(409, code, message);
 const NOTHING = 'Nothing was charged.';
 
-/**
- * The rows a guest already has at this event, by email and name: they wait for a spot, or staff added
- * them. `paid`: nothing is left to pay for that row, online or at the desk.
- */
-async function guestRows(client: Sql, eventId: string, email: string, name: string): Promise<Array<{ id: string; status: string; paid: boolean }>> {
-  const rows = (await client.query(
+/** The rows a guest already has at this event, by email and the name of who is coming: signed up here, waiting for a spot, or added by staff. */
+export async function guestSignups(client: Sql, eventId: string, email: string, name: string): Promise<Array<Record<string, unknown>>> {
+  return (await client.query(
     `select r.id::text as id, r.status, (r.order_id is not null or coalesce(r.amount_paid_cents, 0) > 0 or coalesce(r.payment_status, '') in ('paid', 'free')) as paid
        from event_registrations r join leads l on l.id = r.lead_id
       where r.event_id = $1 and r.status in ('registered', 'waitlisted') and lower(btrim(l.email)) = lower(btrim($2))
         and lower(btrim(coalesce(nullif(btrim(l.child_name), ''), l.guardian_name))) = lower(btrim($3)) order by r.status, r.id`, [eventId, email, name])).rows;
+}
+
+/** The same rows. `paid`: nothing is left to pay for that row, online or at the desk. */
+async function guestRows(client: Sql, eventId: string, email: string, name: string): Promise<Array<{ id: string; status: string; paid: boolean }>> {
+  const rows = await guestSignups(client, eventId, email, name);
   const desk = await deskEventPayments(client as unknown as Queryable, rows.map(row => String(row.id)));
   return rows.map(row => ({ id: String(row.id), status: String(row.status), paid: row.paid === true || (desk.get(String(row.id))?.keptCents ?? 0) > 0 }));
 }

@@ -42,7 +42,7 @@ import {
 } from './event-orders.ts';
 import { lockEventForSignup } from './event-seats.ts';
 import { hasOwnMerchantLogin, merchantCredentials } from './authorize.ts';
-import { MAX_CHILDREN, basePriceCents, canceledEvent, cleanEmail, cleanName, guestChildren, membersOnlyEvent, priceOptions, tiersForBuyer, type Buyer, type PublicEvent } from './events-public.ts';
+import { MAX_CHILDREN, basePriceCents, cleanEmail, cleanName, closedOnThisPage, guestChildren, membersOnlyEvent, priceOptions, tiersForBuyer, type Buyer, type PublicEvent } from './events-public.ts';
 import { sqlClaimStore, type ClaimStore } from './gateway-claim.ts';
 import { refuseEventOnHold } from './hold-gate.ts';
 import { assertMemberCanRegisterEvent } from './home-school.ts';
@@ -109,9 +109,8 @@ export async function schoolsTakingPayment(db: Sql, env: CheckoutEnv | undefined
 export async function publicPaymentOn(db: Sql, env: CheckoutEnv | undefined, event: PublicEvent): Promise<boolean> {
   const options = tiersForBuyer(event, 'guest');
   const prices = options.length ? options.map(tier => tier.amountCents) : [event.nonMemberPriceCents];
-  if (event.membersOnly || !prices.some(price => price > 0) || !eventBookingEnabled(env)) return false;
-  if (!(await takesPayment(db, env, event.locationId))) return false;
-  return !isPrivateLessonRow(await eventRules(db, event.id) as { instructor_id: unknown; name: unknown });
+  if (event.membersOnly || closedOnThisPage(event) || !prices.some(price => price > 0) || !eventBookingEnabled(env)) return false;
+  return takesPayment(db, env, event.locationId);
 }
 
 async function payConfig(pool: SqlPool, env: CheckoutEnv, school: string | null, deps: CheckoutDeps, instead = 'Please call the school.'): Promise<Answer> {
@@ -659,7 +658,8 @@ async function publicCheckout(input: PublicCheckout): Promise<Answer> {
       return orderAnswered(pool, deps, earlier);
     }
   }
-  if (event.canceled) throw canceledEvent();
+  const closed = closedOnThisPage(event);
+  if (closed) throw closed;
   if (event.membersOnly) throw membersOnlyEvent();
   if (!(await publicPaymentOn(pool, env, event))) throw callSchool(`To sign up and pay for this event, ${textTheSchool(event.locationId)}.`);
   const school = event.locationId!;

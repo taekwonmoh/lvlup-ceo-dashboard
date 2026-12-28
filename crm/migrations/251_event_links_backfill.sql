@@ -34,10 +34,10 @@ begin
        and coalesce(audience, 'public') <> 'members'
        and coalesce(event_type, '') <> 'belt_test'
        and rank_advancement is not true
-       and coalesce(name, '') !~* '\mbelt[\s-]*test'
+       and coalesce(name, '') !~* '\m(belts?|ranks?)[\s-]*test|\mtesting\M|\mmid[\s-]*terms?\M|\mtest\s*#?\d'
        and not (coalesce(location_id, '') like 'goninja%'
-                and (coalesce(event_type, '') in ('camp', 'summer_camp', 'pno')
-                     or coalesce(name, '') ~* '\mcamps?\M|no[\s-]*school|parents?[''’]?s?[''’]?\s*night'))
+                and (coalesce(event_type, '') in ('camp', 'summer_camp', 'pno', 'parents_night_out')
+                     or coalesce(name, '') ~* '\mcamps?\M|no[\s-]*school|parents?[''’]?s?[''’]?\s*night|night\s*out|\mpno\M'))
      order by starts_on, id
        for update
   loop

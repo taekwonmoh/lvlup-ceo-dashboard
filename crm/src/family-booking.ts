@@ -80,6 +80,7 @@ import {
   type PublicTier,
 } from './events-public.ts';
 import { priceLabel, publicEventUrl } from './event-links.ts';
+import { bookedOnGoNinja } from './event-share.ts';
 import { validateEventFormData, readCustomFields } from './event-custom-fields.ts';
 import {
   cancelFamilyRegistration, familyPayConfig, handleFamilyCheckout, joinEventWaitlist, readFamilyOrder, schoolsTakingPayment, takesPayment,
@@ -1485,7 +1486,7 @@ export async function listFamilyEvents(
         blurb: description,
         description,
         photoUrl: row.photo_url == null || String(row.photo_url) === '' ? null : String(row.photo_url),
-        publicUrl: slug ? publicEventUrl(brand, slug) : null,
+        publicUrl: slug && !bookedOnGoNinja(row) ? publicEventUrl(brand, slug) : null,
         capacity: row.capacity == null ? null : Number(row.capacity),
         registered: Number(row.registered || 0),
         memberPriceCents: Number(row.member_price_cents ?? row.price_cents ?? 0),

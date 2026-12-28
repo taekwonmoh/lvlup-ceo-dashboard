@@ -432,7 +432,7 @@ test('a card saved at another school, another family’s card, and another famil
 
 test('each school’s event is charged at that school’s own account', async () => {
   await turnOn('goninjaW', 'waunakee');
-  const event = await addEvent({ brand: 'goninja', location_id: 'goninjaW' });
+  const event = await addEvent({ brand: 'goninja', location_id: 'goninjaW', name: 'Obstacle Race', event_type: 'other' });
   const res = await guestPay(event, { expectedTotalCents: 6695 });
   assert.equal(res.status, 200);
   assert.equal(gateway.sent.at(-1)!.login, 'login-goninja-waunakee');
@@ -441,6 +441,30 @@ test('each school’s event is charged at that school’s own account', async ()
   const everywhere = await addEvent({ location_id: null, all_schools: true });
   assert.equal((await quote(parent, everywhere)).body.schoolId, 'waunakee');
   assert.equal((await ask('', 'GET', `/v1/public/events/${everywhere.slug}`)).body.event.payment.online, false, 'a guest has no home school, so they call');
+});
+
+test('a Go Ninja camp and a private booking are never paid for on the event link, and an earlier payment can still be looked up', async () => {
+  await turnOn('goninjaW', 'waunakee');
+  const cases: Array<[Record<string, unknown>, Record<string, unknown>, number, string]> = [
+    [{ brand: 'goninja', location_id: 'goninjaW', name: 'Obstacle Race', event_type: 'other' }, { event_type: 'camp' }, 409, 'book_on_goninja'],
+    [{ name: 'Open Gym', event_type: 'party' }, { name: 'Casey Birthday Party' }, 404, 'not_found'],
+  ];
+  for (const [open, change, status, code] of cases) {
+    const event = await addEvent(open);
+    const key = newKey();
+    assert.equal((await guestPay(event, { key, expectedTotalCents: 6695 })).status, 200);
+    await pool.query(`update events set ${Object.keys(change)[0]} = $2 where id = $1`, [event.id, Object.values(change)[0]]);
+    const sent = gateway.sent.length;
+    const base = `/v1/public/events/${event.slug}`;
+    for (const res of [await ask('', 'GET', base), await ask('', 'GET', `${base}/pay-config`), await ask('', 'POST', `${base}/pay-quote`, {}), await ask('', 'POST', `${base}/quote`, {}),
+      await guestPay(event, { expectedTotalCents: 6695, child: 'Drew Sample' }), await ask('', 'POST', `${base}/book`, { ...guest, opaqueData: undefined, waitlist: true })]) {
+      assert.deepEqual([res.status, res.body.error?.code], [status, code]);
+    }
+    assert.deepEqual([gateway.sent.length, await registered(event.id)], [sent, 1], 'nothing new was charged or booked');
+    assert.equal((await ask('', 'GET', `${base}/orders/${key}`)).body.status, 'paid');
+    assert.equal((await guestPay(event, { key, expectedTotalCents: 6695 })).body.status, 'paid', 'the same press of Pay, sent again');
+    assert.equal(gateway.sent.length, sent);
+  }
 });
 
 test('a guest pays on the event link: name, contact, and a card token; the school sees who paid', async () => {

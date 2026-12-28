@@ -284,7 +284,7 @@ test('POST with the flag OFF previews (persisted:false) and inserts nothing', as
 
 test('POST with the flag ON inserts into events and returns the id', async () => {
   const { pool, state } = makePool();
-  const res = await handleEventsAdmin({ method: 'POST', parts: ['v1', 'events', 'admin'], actor: admin, body: baseForm(), pool, env: ON });
+  const res = await handleEventsAdmin({ method: 'POST', parts: ['v1', 'events', 'admin'], actor: admin, body: baseForm({ locationId: 'waunakee' }), pool, env: ON });
   assert.equal(res.status, 201);
   const body = res.body as any;
   assert.equal(body.persisted, true);
@@ -300,10 +300,19 @@ test('POST with the flag ON inserts into events and returns the id', async () =>
 
 test('a second event with the same name+date gets a unique slug (-2)', async () => {
   const { pool } = makePool();
-  const first = await handleEventsAdmin({ method: 'POST', parts: ['v1', 'events', 'admin'], actor: admin, body: baseForm({ name: 'Open Mat', startsOn: '2027-02-01', endsOn: '2027-02-01' }), pool, env: ON });
-  const second = await handleEventsAdmin({ method: 'POST', parts: ['v1', 'events', 'admin'], actor: admin, body: baseForm({ name: 'Open Mat', startsOn: '2027-02-01', endsOn: '2027-02-01' }), pool, env: ON });
+  const first = await handleEventsAdmin({ method: 'POST', parts: ['v1', 'events', 'admin'], actor: admin, body: baseForm({ name: 'Open Mat', locationId: 'waunakee', startsOn: '2027-02-01', endsOn: '2027-02-01' }), pool, env: ON });
+  const second = await handleEventsAdmin({ method: 'POST', parts: ['v1', 'events', 'admin'], actor: admin, body: baseForm({ name: 'Open Mat', locationId: 'waunakee', startsOn: '2027-02-01', endsOn: '2027-02-01' }), pool, env: ON });
   assert.equal((first.body as any).event.slug, 'open-mat-2027-02-01');
   assert.equal((second.body as any).event.slug, 'open-mat-2027-02-01-2');
+});
+
+test('a Go Ninja camp gets no slug and no link, saved or not', async () => {
+  for (const env of [ON, OFF]) {
+    const { pool, state } = makePool();
+    const { event } = (await handleEventsAdmin({ method: 'POST', parts: ['v1', 'events', 'admin'], actor: admin, body: baseForm(), pool, env })).body as any;
+    assert.deepEqual([event.slug, event.publicUrl], [null, '']);
+    for (const row of state.events.values()) assert.equal(row.slug, null);
+  }
 });
 
 test('price tiers: validate, map, and persist', async () => {

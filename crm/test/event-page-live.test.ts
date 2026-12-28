@@ -135,6 +135,8 @@ test('a Go Ninja event is Go Ninja by its school: its colors and its logo, and L
 test('a canceled event says canceled, and an unknown link never shows a made-up event', async () => {
   const off = await page({}, undefined, {}, { status: 409, body: { error: { code: 'cancelled', message: 'This event was canceled.' } } });
   assert.match(off.text(), /This event was canceled/);
+  const camp = await page({}, undefined, {}, { status: 409, body: { error: { code: 'book_on_goninja', message: 'This one is booked on goninja.net.' } } });
+  assert.match(camp.text(), /Book this one on goninja\.net It cannot be booked on this page/);
   // The slug of a practice event, on the page schools share.
   const gone = await page({}, undefined, {}, { status: 404, body: { error: { code: 'not_found' } } }, 'parents-night-out-2026-12-04');
   assert.match(gone.text(), /This event is not open Check the link, or ask your school for a new one/);

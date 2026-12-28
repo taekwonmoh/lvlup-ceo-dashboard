@@ -28,13 +28,14 @@ import { CrmError } from './errors.ts';
 import { withTx, type SqlPool, type Sql } from './query.ts';
 import { lockEventForSignup } from './event-seats.ts';
 import { earlierSignupEmail, emailSignup, noteSignup, onlyTyped } from './event-signup-email.ts';
+import { guestSignups } from './event-orders.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import { priceLabel, publicEventUrl, chicagoToday, eventBookingEnabled } from './event-links.ts';
 import { loadDiscounts, applyDiscounts, type Cart, type DiscountContext } from './discounts.ts';
 import { readCustomFields, type CustomField } from './event-custom-fields.ts';
 import { findCardPayload } from './card-guard.ts';
-import { membersOnlyRow } from './event-share.ts';
+import { bookedOnGoNinja, isPrivateBooking, membersOnlyRow } from './event-share.ts';
 import { textTheSchool } from './school-senders.ts';
 import { handlePublicCheckout, isPublicCheckoutPath, publicPaymentOn, type CheckoutDeps, type CheckoutEnv } from './event-checkout.ts';
 import { refuseEventOnHold } from './hold-gate.ts';
@@ -77,6 +78,10 @@ export type PublicEvent = {
   /** Only families signed in to the member app may sign up: marked members only, or a belt test. */
   membersOnly?: boolean;
   canceled?: boolean;
+  /** Booked on goninja.net, which counts the seats. Never here. */
+  onGoNinja?: boolean;
+  /** A private lesson or a birthday party. Its name is a family's, so this page never shows it. */
+  privateBooking?: boolean;
 };
 
 export type Buyer = 'member' | 'guest';
@@ -132,6 +137,8 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
     customFields: readCustomFields(row.custom_fields),
     membersOnly: membersOnlyRow(row),
     canceled: row.cancelled_at != null,
+    onGoNinja: bookedOnGoNinja(row),
+    privateBooking: isPrivateBooking(row),
   };
 }
 
@@ -140,7 +147,7 @@ const EVENT_SELECT =
   `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on,
           start_time, end_time, description, capacity, registered,
           price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields, audience,
-          rank_advancement, cancelled_at
+          rank_advancement, cancelled_at, instructor_id
    from events`;
 
 /** Shared loader: one event row by a unique column, plus its active price tiers. */
@@ -461,6 +468,13 @@ export function canceledEvent(): CrmError {
   return new CrmError(409, 'cancelled', 'This event was canceled.');
 }
 
+/** An event this page never opens or books, however it got its link. Null when it can. */
+export function closedOnThisPage(event: PublicEvent): CrmError | null {
+  if (event.privateBooking) return new CrmError(404, 'not_found', 'Event not found.');
+  if (event.canceled) return canceledEvent();
+  return event.onGoNinja ? new CrmError(409, 'book_on_goninja', 'This one is booked on goninja.net. Nothing was booked here.') : null;
+}
+
 export function membersOnlyEvent(): CrmError {
   return new CrmError(403, 'members_only', 'This event is for members. Sign in to the member app to sign up. Nothing was booked.');
 }
@@ -526,14 +540,10 @@ async function persistPublicBooking(
     }
     const locationId = event.locationId || String(body.locationId ?? '').trim();
     if (!locationId) throw new CrmError(400, 'location_required', 'This event has no single location to register under.');
-    // The same person pressed twice, or lost the answer and tried again: one spot, and one email.
+    // Pressed twice, tried again, typed their own name another way, or staff added the child first: one spot, and one email.
     const have: Array<{ id: string; status: PublicRegistration['status'] } | undefined> = [];
     for (const child of children) {
-      have.push((await client.query(
-        `select r.id::text as id, r.status from event_registrations r join leads l on l.id = r.lead_id
-          where r.event_id = $1 and r.status in ('registered', 'waitlisted') and lower(l.email) = lower($2) and lower(btrim(l.guardian_name)) = lower($3)
-            and lower(btrim(coalesce(l.child_name, ''))) = lower(coalesce($4, '')) order by r.status limit 1`,
-        [event.id, preview.guestEmail, preview.guestName, child.name])).rows[0] as { id: string; status: PublicRegistration['status'] } | undefined);
+      have.push((await guestSignups(client, event.id, preview.guestEmail || '', child.name || preview.guestName || ''))[0] as { id: string; status: PublicRegistration['status'] } | undefined);
     }
     const status = room(have.filter(row => row?.status !== 'registered').length);
     const seats: GuestSeat[] = [];
@@ -590,10 +600,11 @@ export async function handleEventsPublic(input: {
   if (parts[0] !== 'v1' || parts[1] !== 'public' || parts[2] !== 'events' || parts.length < 4) return null;
   const event = await loadPublicEvent(pool, parts[3] || '');
   if (!event) return null; // Not a persisted event — the caller falls back to the sample path.
-  // Someone who paid before it was called off can still look up their payment.
+  // Someone who paid before it was closed here can still look up their payment. A new payment is refused in the checkout.
   const lookingBack = parts[4] === 'orders' || parts[4] === 'pay';
-  if (event.canceled && !lookingBack) throw canceledEvent();
-  if (!event.published && !(event.canceled && lookingBack)) throw new CrmError(404, 'not_found', 'Event not found.');
+  if (!event.published && !event.canceled) throw new CrmError(404, 'not_found', 'Event not found.');
+  const closed = closedOnThisPage(event);
+  if (closed && !lookingBack) throw closed;
 
   const on = String(body.on || search.get('on') || '') || undefined;
   const memberId = actor && actor.role === 'member' ? (actor.memberId || null) : null;
@@ -669,6 +680,11 @@ export function publicEventListEnabled(env: PublicListEnv | undefined): boolean 
   return env?.EVENTS_PUBLIC_LIST_ENABLED === '1';
 }
 
+function listedLink(row: Record<string, unknown>): { slug: string | null; publicUrl: string | null } {
+  const slug = row.slug && !bookedOnGoNinja(row) ? String(row.slug) : null;
+  return { slug, publicUrl: slug && publicEventUrl(rowBrand(row.brand), slug) };
+}
+
 /**
  * GET /v1/public/events — the list the members site should read.
  * While the flag is off this returns no rows, so the old Firebase calendar
@@ -680,21 +696,21 @@ export async function listMemberSiteEvents(pool: SqlPool, env: PublicListEnv | u
     return { status: 200, body: { enabled: false, source: 'crm', events: [], charges: false } };
   }
   const r = await pool.query(
-    `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on, published
+    `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on, published, instructor_id
        from events
       where published = true and cancelled_at is null and hidden_from_students is not true
       order by starts_on nulls last, name`,
   );
-  const events = r.rows.map(row => ({
+  // Go Ninja camps stay on the calendar without a link. A family's private booking is not on it at all.
+  const events = r.rows.filter(row => !isPrivateBooking(row)).map(row => ({
     id: String(row.id),
-    slug: row.slug ? String(row.slug) : null,
+    ...listedLink(row),
     name: String(row.name ?? ''),
     brand: rowBrand(row.brand),
     locationId: row.location_id ? String(row.location_id) : null,
     eventType: String(row.event_type ?? ''),
     startsOn: row.starts_on ? String(row.starts_on).slice(0, 10) : null,
     endsOn: row.ends_on ? String(row.ends_on).slice(0, 10) : null,
-    publicUrl: row.slug ? publicEventUrl(rowBrand(row.brand), String(row.slug)) : null,
   }));
   return { status: 200, body: { enabled: true, source: 'crm', events, charges: false } };
 }
