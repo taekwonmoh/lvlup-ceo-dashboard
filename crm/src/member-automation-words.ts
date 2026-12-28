@@ -40,6 +40,8 @@ export type Reader = {
   prices?: Prices;
   /** The sparring gear item in the Pro Shop, when one is for sale. */
   gear?: string;
+  /** On the Tiger Leaders team. Tigers do not spar. Tiger Leaders do, so only they read about sparring gear. */
+  leaders?: boolean;
   answer?: (value: Answer) => string;
 };
 export const ANSWERS = ['great', 'okay', 'not_great'] as const;
@@ -192,7 +194,8 @@ function month1(p: Reader): Mail {
     p.classes < goodStart(p.week, 4) ? `One month of LVLUP! Life gets busy. ${pace} ${who} right on track.`
       : p.many ? `One month of LVLUP, and ${who} keep coming to class. That's real work.` : `One month of LVLUP, and ${p.classes} classes for ${who}. That's real work.`,
     { button: ['See classes and progress', MEMBER_PAGE] },
-    ...(taekwondo(p) ? [`Coming up, so nothing surprises you: each cycle has weapons work, and the weapons come from our Pro Shop. ${mainLadder(p) ? `Sparring starts at Camo Belt, and ${p.adult ? 'you need' : 'students need'} ATA-approved safety gear for it. Yellow Belt is the time to get sized and order.` : 'When sparring starts, students need ATA-approved safety gear.'} The front desk helps with sizes.`] : []),
+    // Tigers do not spar, so nothing about sparring gear is said to them. Tiger Leaders do, and keep their sentence.
+    ...(taekwondo(p) ? [`Coming up, so nothing surprises you: each cycle has weapons work, and the weapons come from our Pro Shop.${mainLadder(p) ? ` Sparring starts at Camo Belt, and ${p.adult ? 'you need' : 'students need'} ATA-approved safety gear for it. Yellow Belt is the time to get sized and order. The front desk helps with sizes.` : p.leaders ? ' When sparring starts, students need ATA-approved safety gear. The front desk helps with sizes.' : ''}`] : []),
     p.adult ? 'How do you feel compared with day one? Reply and tell us.' : `How ${verb(p, 'is', 'are')} ${p.name} doing? What do they talk about after class? Reply and tell us.`] };
 }
 
@@ -392,6 +395,7 @@ export function samplesOf(def: MessageDef, school: FirstClassSchool, facts: { pr
     if (def.key === 'month1' && (track === 'tigers' || track === 'adult')) add(`${TRACK_NAMES[track]}, came less than planned`, { ...reader, classes: 1 });
     if ((def.key === 'month2' || def.key === 'month3') && (track === 'tigers' || track === 'adult')) add(`${TRACK_NAMES[track]}, came only a few times lately`, { ...reader, classes: 1 });
     if (def.key === 'month1' && track === 'tigers') add('Tigers, came less than planned, classes a week not known', { ...reader, classes: 1, week: undefined });
+    if (def.key === 'month1' && track === 'tigers') add('Tiger Leaders', { ...reader, leaders: true });
     if (track === 'fitboxing') add('Fitboxing, when a parent or a partner pays', { ...reader, parent: 'Dana', name: 'Kim', adult: false });
     if (def.key === 'book' && (track === 'tigers' || track === 'adult')) out.push({ about: `${TRACK_NAMES[track]}, by text`, channel: 'sms', text: def.text!(reader) });
     if (track === (def.tracks?.[0] || 'tigers') && canShare(def)) {

@@ -846,11 +846,16 @@ test('sparring starts at Camo Belt in every wording, and Yellow Belt is the time
   // The one-month message tells Beginners and Adult families early. They are on the ladder where Camo Belt comes after Yellow Belt.
   const month = of('month1');
   const about = (start: RegExp) => month.filter(row => start.test(row.about));
-  assert.ok(about(/^Beginners/).length >= 1 && about(/^Adult/).length >= 2 && about(/^Tigers/).length >= 3, 'every version is read');
+  assert.ok(about(/^Beginners/).length >= 1 && about(/^Adult/).length >= 2 && about(/^Tigers/).length >= 3 && about(/^Tiger Leaders/).length === 1, 'every version is read');
   for (const one of about(/^Beginners/)) assert.match(one.words, /Sparring starts at Camo Belt, and students need ATA-approved safety gear for it\. Yellow Belt is the time to get sized and order\. The front desk helps with sizes\./, one.about);
   for (const one of about(/^Adult/)) assert.match(one.words, /Sparring starts at Camo Belt, and you need ATA-approved safety gear for it\. Yellow Belt is the time to get sized and order\. The front desk helps with sizes\./, one.about);
-  // Tigers have their own belts, and nothing reminds them about gear at Yellow Belt. They are told gear is needed, and no belt.
+  // Tigers do not spar. Their one-month message says nothing about sparring or its gear, and still tells them about weapons.
   for (const one of about(/^Tigers/)) {
+    assert.match(one.words, /Coming up, so nothing surprises you: each cycle has weapons work, and the weapons come from our Pro Shop\.\n/, one.about);
+    assert.doesNotMatch(one.words, /sparring|safety gear|sizes|Camo Belt|Yellow Belt/i, one.about);
+  }
+  // Tiger Leaders do spar. They read what they read before: gear is needed, and no belt is named.
+  for (const one of about(/^Tiger Leaders/)) {
     assert.match(one.words, /weapons come from our Pro Shop\. When sparring starts, students need ATA-approved safety gear\. The front desk helps with sizes\./, one.about);
     assert.doesNotMatch(one.words, /Camo Belt|Yellow Belt/, one.about);
   }
@@ -919,6 +924,25 @@ test('months 2 and 3 thank nobody for coming who did not come lately', async () 
   await run();
   assert.deepEqual(subjects().sort(), ['Two months of Mia!', "We'd love to see Kai in class", "We'd love to see Nico in class", "We'd love to see you in class"]);
   for (const one of mail.filter(row => /love to see/.test(row.subject))) assert.doesNotMatch(one.text, /Thank you|habit|counts|confidence|how far/);
+});
+
+test('one month in: a Tiger reads nothing about sparring gear, a Tiger Leader still does, and the two do not share the message', async () => {
+  await on(200, ['checkins']);
+  // One family: a Tiger, and a sibling on the Tiger Leaders team. One family more with only a Tiger.
+  const home = await family();
+  const mia = await student({ first: 'Mia', ago: 30, family: home });
+  const leo = await student({ first: 'Leo', ago: 30, family: home, plan: 'Tiger Leaders' });
+  const fay = await student({ first: 'Fay', ago: 30 });
+  for (const one of [mia, leo, fay]) await came(one.id, [28, 24, 21, 17, 14, 10, 7, 3]);
+  await runs(0, 3);
+  const month = mail.filter(row => /^One month in!/.test(row.subject));
+  assert.deepEqual(month.map(row => row.subject).sort(), ["One month in! Here's where Fay is", "One month in! Here's where Leo is", "One month in! Here's where Mia is"], JSON.stringify(subjects()));
+  const words = (name: string) => month.find(row => row.subject.endsWith(`${name} is`)).text as string;
+  for (const name of ['Mia', 'Fay']) {
+    assert.match(words(name), /each cycle has weapons work, and the weapons come from our Pro Shop\.\n/, name);
+    assert.doesNotMatch(words(name), /sparring|safety gear|sizes/i, name);
+  }
+  assert.match(words('Leo'), /weapons come from our Pro Shop\. When sparring starts, students need ATA-approved safety gear\. The front desk helps with sizes\./);
 });
 
 test('Tiger Leaders waits for four classes, and staff always have days to say “Not yet”', async () => {
