@@ -50,6 +50,9 @@ export type PaidPayment = {
   last4: string | null;
   source: string;
   totalCents: number;
+  /** The parent who paid, and their share of a split bill. Only for a family with two payers. */
+  payerGuardianId: string | null;
+  billingShareId: string | null;
   lines: MoneyLine[];
 };
 
@@ -101,6 +104,8 @@ export async function loadPaidPayment(db: Queryable, where: { paymentRef: string
     last4: maybe(head.last4),
     source: String(head.source || 'pos'),
     totalCents: linesTotal(lines),
+    payerGuardianId: maybe(head.payer_guardian_id),
+    billingShareId: maybe(head.billing_share_id),
     lines,
   };
 }
@@ -278,10 +283,10 @@ export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boole
     `insert into manual_payments
        (payment_ref, refund_of, entry_type, location_id, member_id, family_id, membership_id, paid_on, period_on,
         amount_cents, tax_cents, fee_cents, status, kind, description, ref_id, qty, line_no, method, method_label, note,
-        source, recorded_by, claim_key, gateway_trans_id, invoice_number, merchant_location_id, brand, last4)
+        source, recorded_by, claim_key, gateway_trans_id, invoice_number, merchant_location_id, brand, last4, payer_guardian_id, billing_share_id)
      select $1::uuid, $2::uuid, $3, $4, $5::uuid, $6::uuid, $7::uuid, $8::date, $9::date,
             -l."amountCents", -l."taxCents", -l."feeCents", 'paid', l.kind, l.description, l."refId", l.qty, l."lineNo",
-            $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
+            $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $22::uuid, $23::uuid
        from jsonb_to_recordset($21::jsonb) as l("lineNo" int, kind text, description text, "refId" text, qty int,
             "amountCents" int, "taxCents" int, "feeCents" int)
      on conflict do nothing
@@ -290,7 +295,7 @@ export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boole
       crypto.randomUUID(), paid.paymentRef, back.type, paid.locationId, paid.memberId, paid.familyId, paid.membershipId,
       back.on, paid.periodOn, paid.method, paid.methodLabel, back.reason.slice(0, 300), paid.source,
       back.actorEmail.slice(0, 120), back.claimKey, back.transactionId, back.invoiceNumber, paid.merchantLocationId,
-      paid.brand, paid.last4, JSON.stringify(back.lines),
+      paid.brand, paid.last4, JSON.stringify(back.lines), paid.payerGuardianId, paid.billingShareId,
     ],
   );
   if (!saved.rowCount) return false;
@@ -344,17 +349,38 @@ async function returnBillCredits(client: Sql, back: MoneyBack): Promise<void> {
   const bills = (await client.query(
     `select i.schedule_id::text as schedule_id, i.bill_date::text as bill_date, i.location_id
        from recurring_billing_items i
-      where i.credit_cents > 0
+      where i.credit_cents > 0 and not exists (select 1 from recurring_billing_shares x where x.item_id = i.id)
         and ((i.status = 'charged' and $1::text is not null and i.gateway_transaction_id = $1)
              -- Cash, a check, or a card at the register that paid this bill by itself.
              or (i.status = 'settled' and jsonb_array_length(i.settled_with) = 1 and i.settled_with->0->>'source' = 'ledger' and i.settled_with->0->>'ref' = $2))`,
     [paid.transactionId, paid.paymentRef],
   )).rows;
+  bills.push(...await splitBillsGivenBack(client, paid.paymentRef));
   for (const row of bills) {
     await returnCredits(client, { scheduleId: String(row.schedule_id), dueOn: String(row.bill_date), locationId: String(row.location_id) }, {
       by: back.actorEmail.slice(0, 120), note: back.type === 'void' ? 'The payment was voided.' : 'The payment was refunded.', fixBill: false,
     });
   }
+}
+
+/** A split bill this payment was on, when every payment on it has been given back whole. One payer's refund alone leaves the credit used. */
+async function splitBillsGivenBack(client: Sql, paymentRef: string): Promise<Array<Record<string, any>>> {
+  const bills = (await client.query(
+    `select i.schedule_id::text as schedule_id, i.bill_date::text as bill_date, i.location_id, i.settled_with from recurring_billing_items i
+      where i.credit_cents > 0 and i.status = 'settled' and i.settled_with @> $1::jsonb and exists (select 1 from recurring_billing_shares x where x.item_id = i.id)`,
+    [JSON.stringify([{ source: 'ledger', ref: paymentRef }])],
+  )).rows;
+  const out = [];
+  for (const bill of bills) {
+    const parts = bill.settled_with as Array<{ source: string; ref: string }>;
+    const refs = [...new Set(parts.map(part => part.ref))];
+    if (parts.some(part => part.source !== 'ledger')) continue;
+    const taken = await loadMoneyTaken(client as unknown as Queryable, refs);
+    const totals = (await client.query(
+      `select payment_ref::text as ref, sum(amount_cents + tax_cents + fee_cents)::int as cents from manual_payments where payment_ref = any($1::uuid[]) and entry_type = 'payment' group by 1`, [refs])).rows;
+    if (totals.every(row => (taken.get(String(row.ref))?.cents ?? 0) - (taken.get(String(row.ref))?.waitingCents ?? 0) >= Number(row.cents))) out.push(bill);
+  }
+  return out;
 }
 
 /** SQL: a refund or void that was sent and has no clear answer. A refund held for review has its transaction id already. */

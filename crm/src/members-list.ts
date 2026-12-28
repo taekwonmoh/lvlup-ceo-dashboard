@@ -52,7 +52,10 @@ const HERE = ['active', 'trial', 'hold'];
 /** What one bill costs on the day it is next due. */
 type Bill = { cents: number; bps: number; r27: number | null; from: string | null; crm: string | null; gymdesk: string | null; cadence: string; school: string };
 
-/** $4 is every school of this login, also when it asks for one of them. */
+/**
+ * $4 is every school of this login, also when it asks for one of them. Where two parents pay, each
+ * card is one parent's own. The one that expires first is shown.
+ */
 const MONEY_COLUMNS = `,
          (select json_agg(json_build_object('cents', s.amount_cents, 'bps', coalesce(s.discount_bps, 0), 'r27', s.rate_2027_cents, 'from', s.rate_effective_on::text,
                                             'crm', s.crm_next_bill_on::text, 'gymdesk', s.gymdesk_next_bill_on::text, 'cadence', s.billing_cadence, 'school', s.location_id) order by coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on), s.id)
@@ -60,10 +63,11 @@ const MONEY_COLUMNS = `,
            where s.schedule_status = 'active' and s.location_id = any($4::text[]) and s.membership_id in (
                  select ms.id from membership_members mm join memberships ms on ms.id = mm.membership_id where mm.member_id = w.id and ms.status::text not in ('cancelled', 'superseded'))) as bills,
          (select json_build_object('type', pp.method_type, 'month', pp.exp_month, 'year', pp.exp_year)
-            from (select id as profile_id, is_default from payment_profiles where family_id = w.family_id
-                  union all select profile_id, is_default from payment_profile_links where family_id = w.family_id) f
+            from (select id as profile_id, is_default, false as own from payment_profiles where family_id = w.family_id
+                  union all select profile_id, is_default, false from payment_profile_links where family_id = w.family_id
+                  union all select payment_profile_id, is_default, true from payer_payment_methods where family_id = w.family_id) f
             join payment_profiles pp on pp.id = f.profile_id and pp.link_status = 'confirmed'
-           order by f.is_default desc, pp.created_at desc limit 1) as card`;
+           order by f.own desc, f.is_default desc, case when f.own then coalesce(pp.exp_year, 9999) * 100 + coalesce(pp.exp_month, 0) end, pp.created_at desc limit 1) as card`;
 
 const listSql = (money: boolean) => `
   with who as materialized (

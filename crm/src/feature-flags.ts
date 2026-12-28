@@ -18,6 +18,7 @@ export const FEATURE_KEYS = [
   'lesson_alerts',
   'email_pictures',
   'event_roster_messages',
+  'split_payments',
 ] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];

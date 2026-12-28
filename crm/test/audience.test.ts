@@ -329,6 +329,7 @@ function makeMock(data: MockData = {}) {
       return { rows, rowCount: rows.length };
     }
 
+    if (/payment_splits|payer_payment_methods/.test(sql)) return { rows: [], rowCount: 0 }; // no split payments here
     throw new Error('unexpected sql: ' + sql);
   };
 

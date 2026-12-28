@@ -37,6 +37,7 @@ import type { RefundEnv } from './refund-access.ts';
 import { canEnroll, canSeeFamilyHolds, platformRoleOf } from './scope.ts';
 import { goNinjaSelling, staffLink } from './event-share.ts';
 import { BILLED_FIRST } from './store.ts';
+import { splitTasks } from './split-routes.ts';
 import { listTransactions } from './transactions.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -319,7 +320,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     importedLeadCount,
     trialsThisWeek,
     importedTrialsThisWeek,
-    failedPayments,
+    failed,
+    splitChoices,
   ] = await Promise.all([
     headcount(pool, scope, asOf),
     showRevenue ? moneyByMonth(pool, moneyScope, trendStart, window.nextStart, asOf) : Promise.resolve(null),
@@ -385,8 +387,10 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ),
     // How many families, never how much. Null, drawn as a dash, when this cannot be read. Left out for a login without billing.
     showBilling
-      ? listFailedPayments(pool, {}, moneyScope || [...LOCATION_IDS], new Date()).then(list => ({ families: list.families, declined: list.declinedFamilies, expired: list.expiredFamilies }), () => null)
+      ? listFailedPayments(pool, {}, moneyScope || [...LOCATION_IDS], new Date()).then(list => ({ families: list.families, declined: list.declinedFamilies, expired: list.expiredFamilies, splitShares: list.splitShares }), () => null)
       : undefined,
+    // Split payments that ended, or lost a payer, and wait for somebody to choose who pays.
+    showBilling ? splitTasks(pool, scope || [...LOCATION_IDS], chicagoToday()).then(tasks => tasks.length, () => 0) : 0,
   ]);
 
   const enrolledByMonth = await safeQuery(
@@ -537,10 +541,12 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       attendanceToday,
       trialsThisWeek: trialsThisWeek + importedTrialsThisWeek,
       leads: leadCount + importedLeadCount,
-      failedPayments: failedPayments && failedPayments.families,
+      failedPayments: failed && failed.families,
       /** Of those, whose card or bank account was tried and said no, and who has only expired cards. */
-      failedDeclined: failedPayments?.declined,
-      failedExpired: failedPayments?.expired,
+      failedDeclined: failed?.declined,
+      failedExpired: failed?.expired,
+      ...(failed?.splitShares ? { splitShares: failed.splitShares } : {}),
+      ...(splitChoices ? { splitChoices } : {}),
       recentCheckins: recentCheckins.map(row => ({
         memberId: String(row.member_id || ''),
         date: dayOf(row.checkin_on),
@@ -1090,6 +1096,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
           phone2: String(row.phone_2 || ''),
           email: String(row.email || ''),
           secondaryEmail: String(row.secondary_email || ''),
+          email2: String(row.email_2 || ''),
           firstName: String(row.first_name || ''),
           lastName: String(row.last_name || ''),
           role: String(row.role || ''),

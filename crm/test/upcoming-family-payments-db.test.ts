@@ -207,9 +207,8 @@ test('a family that pays at the school, one with no card, and one that has to ch
 
 test('each parent of a split family is told to ask, because this page cannot say whose part it is', async () => {
   const kid = await w.kid({ dueOn: '2027-01-05' });
-  await w.pool.query('create table if not exists payment_splits (family_id uuid)');
-  await w.pool.query('insert into payment_splits (family_id) values ($1)', [kid.family]);
-  try { assert.deepEqual(short((await page(kid)).lines), [['unknown', null, '', 0]]); } finally { await w.pool.query('drop table payment_splits'); }
+  await w.pool.query(`insert into payment_splits (family_id, location_id, share_kind, first_percent, start_on, created_by) values ($1, 'waunakee', 'percent', 50, '2027-01-01', 'test')`, [kid.family]);
+  try { assert.deepEqual(short((await page(kid)).lines), [['unknown', null, '', 0]]); } finally { await w.pool.query('delete from payment_splits'); }
 });
 
 const expires = (kid: Kid, month: number, year: number) => w.pool.query('update payment_profiles set exp_month = $2, exp_year = $3 where family_id = $1', [kid.family, month, year]);

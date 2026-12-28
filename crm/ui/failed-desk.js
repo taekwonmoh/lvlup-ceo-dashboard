@@ -100,7 +100,7 @@
   function actsHtml(ctx, bill, links, extra) {
     var id = ctx.esc(bill.rescueId || bill.id);
     var open = more[bill.id] === true;
-    var acts = (bill.canRetry ? btn('fp-retry', 'Try again with the next run', ctx.esc(bill.id), ' primary') : bill.rescue && bill.rescue.canRetry ? btn('fp-rescue-retry', 'Try again with the next run', id, ' primary') : '') +
+    var acts = (bill.canRetry ? btn(bill.kind === 'share' ? 'fp-share-retry' : 'fp-retry', 'Try again with the next run', ctx.esc(bill.id), ' primary') : bill.rescue && bill.rescue.canRetry ? btn('fp-rescue-retry', 'Try again with the next run', id, ' primary') : '') +
       (bill.rescueId && links.save && links.send ? btn('fp-send', 'Send card link', id) : '') + (bill.rescueId && links.save ? btn('fp-link', 'Copy card link', id) : '') +
       (bill.rescueId ? btn('fp-note', 'Add a note', id) : '');
     var done = !links.close ? '' : bill.rescueId ? btn('fp-paid', 'Mark paid', id) + btn('fp-resolve', 'Stop following up', id) : '';
@@ -112,7 +112,7 @@
 
   function billHtml(ctx, bill, links, one, open) {
     var esc = ctx.esc;
-    var facts = [one ? '' : bill.memberName, bill.planName, bill.dueOn ? (bill.kind === 'old' || bill.kind === 'case' ? 'declined ' : 'due ') + day(bill.dueOn) : '', bill.attempt ? 'tried ' + (bill.attempt === 1 ? 'once' : Number(bill.attempt) + ' times') : ''].filter(Boolean).join(' · ');
+    var facts = [one ? '' : bill.memberName, bill.payerName ? bill.payerName + '’s share' : '', bill.planName, bill.dueOn ? (bill.kind === 'old' || bill.kind === 'case' ? 'declined ' : 'due ') + day(bill.dueOn) : '', bill.attempt ? 'tried ' + (bill.attempt === 1 ? 'once' : Number(bill.attempt) + ' times') : ''].filter(Boolean).join(' · ');
     var link = bill.rescue && (bill.rescue.cardUpdatedAt ? 'New card saved' : bill.rescue.linkOpened ? 'They opened the card link' : bill.rescue.linkSent ? 'Card link sent' : '');
     facts = facts.charAt(0).toUpperCase() + facts.slice(1);
     var next = [bill.nextText, link].filter(Boolean).join(' · ');
@@ -176,8 +176,14 @@
     body.payments.forEach(function (row) { byId[row.id] = row; });
     var rescues = {};
     cases.forEach(function (row) { rescues[row.id] = row; });
-    var cards = cardsOf(body, cases).filter(function (card) { return scope === 'all' || card.locationIds.indexOf(scope) >= 0; }).map(function (card) {
-      var bills = card.paymentIds.map(function (id) { return byId[id]; }).filter(Boolean).concat((card.cases || []).map(function (open) {
+    // Shares of a split bill are in their own list above this one, when that list loaded.
+    var apart = !!root.CrmSplitUnpaid && root.CrmSplitUnpaid.lists();
+    var elsewhere = function (row) { return apart && !!row && row.kind === 'share'; };
+    var cards = cardsOf(body, cases).filter(function (card) {
+      if (elsewhere(byId[card.paymentIds[0]]) && !card.unclearCount && !(card.cases || []).length && card.group !== 'expired' && card.paymentIds.every(function (id) { return elsewhere(byId[id]); })) return false;
+      return scope === 'all' || card.locationIds.indexOf(scope) >= 0;
+    }).map(function (card) {
+      var bills = card.paymentIds.map(function (id) { return byId[id]; }).filter(function (row) { return row && !elsewhere(row); }).concat((card.cases || []).map(function (open) {
         return { id: open.id, kind: 'case', memberId: open.memberId, memberName: open.memberName, locationId: open.locationId, planName: '', dueOn: open.declinedOn, amountCents: open.amountCents, reason: open.reason, attempt: 0, nextText: (rescues[open.id] || {}).retryLabel || '', note: null, canRetry: false, owedCents: 0, rescueId: open.id, followupNote: open.followupNote };
       })).filter(here).map(function (bill) { return Object.assign({}, bill, { rescue: rescues[bill.rescueId] }); });
       return Object.assign({}, card, { bills: bills, expired: card.group === 'expired' || (!bills.length && !card.unclearCount), group: !bills.length && !card.unclearCount ? 'expired' : card.group });
@@ -187,7 +193,7 @@
     var disputed = body.payments.filter(function (row) { return row.disputed && here(row); });
     var gymdesk = (body.gymdesk || []).filter(here);
     var html = '<div class="br-page fp-page">' + (body.chargingOn ? '' : '<div class="note" role="note">Automatic billing is off, so nothing is tried again by itself.</div>') +
-      (cards.length ? '<p class="fp-sum"><strong>' + count(cards.length, 'family', 'families') + '</strong>' + (owed ? ' · <strong class="tabular">' + esc(ctx.money(owed)) + '</strong> past due' : '') + '</p>' : '<p class="quiet">Nobody has a payment to fix.</p>') +
+      (cards.length ? '<p class="fp-sum"><strong>' + count(cards.length, 'family', 'families') + '</strong>' + (owed ? ' · <strong class="tabular">' + esc(ctx.money(owed)) + '</strong> past due' : '') + '</p>' : '<p class="quiet">' + (body.payments.some(function (row) { return elsewhere(row) && here(row); }) ? 'No other failed payments.' : 'Nobody has a payment to fix.') + '</p>') +
       (extra.state === 'error' && body.payments.some(function (row) { return row.rescueId; }) ? '<p class="note" role="alert">Card links did not load. <button type="button" class="textbtn" data-act="fp-reload">Try again</button></p>' : '') +
       (extra.state === 'ready' && cards.some(function (card) { return card.bills.some(function (bill) { return bill.rescueId; }); })
         ? (!links.save ? '<p class="meta">To save a new card, open the family\'s profile and add it there. Then try the payment again from here.</p>' : links.send ? '' : '<div class="note" role="note">The CRM cannot text or email these links right now. Copy the link and send it yourself.</div>') : '');
@@ -238,6 +244,16 @@
     else if (act === 'fp-fold') { folds[id] = !folds[id]; ctx.render(); }
     else if (act === 'fp-retry') post(ctx, 'failed-payments/' + encodeURIComponent(id) + '/retry', {}, queued);
     else if (act === 'fp-close-yes') post(ctx, 'failed-payments/' + encodeURIComponent(id) + '/resolve', {}, close('Marked resolved.'));
+    else if (act === 'fp-share-retry') {
+      busy = true;
+      ctx.render();
+      ctx.api('/v1/billing/shares/' + encodeURIComponent(id) + '/retry', { method: 'POST', body: {} }).then(function (res) {
+        busy = false;
+        if (res && res.ok && res.body) queued(res.body);
+        else ctx.toast('bad', messageOf(res, 'No answer came back. Load the page again to see what was saved.'));
+        ctx.render();
+      });
+    }
     else if (act === 'fp-rescue-retry') post(ctx, one + '/retry', {}, queued);
     else if (act === 'fp-link') {
       post(ctx, one + '/link', {}, function (body) { form = { id: id, kind: 'link', link: (body.link && (body.link.url || body.link.path)) || '' }; });

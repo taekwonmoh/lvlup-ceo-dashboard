@@ -114,7 +114,7 @@ export async function newCardMethod(db: Queryable, env: CollectEnv, actor: Actor
   }
   return {
     id: '', customerProfileId: '', paymentProfileId: '', method: 'card', brand: card.brand, last4: card.last4,
-    label: savedMethodLabel(card.brand, card.last4, 'card'), merchantLocationId, schoolAccount: merchantLocationId, familyId,
+    label: savedMethodLabel(card.brand, card.last4, 'card'), merchantLocationId, schoolAccount: merchantLocationId, familyId, payerId: null, payerName: null,
   };
 }
 

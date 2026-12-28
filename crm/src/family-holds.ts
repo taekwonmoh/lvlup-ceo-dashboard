@@ -31,6 +31,7 @@ import { addDays, addMonths, inclusiveDays } from './hold-proration.ts';
 import { assertFamilyRate } from './member-payment-methods.ts';
 import { removeWindowBookings } from './membership-lifecycle.ts';
 import { schoolName } from './payment-followup.ts';
+import { payerOf, payersOf, type PayerScope } from './payer-scope.ts';
 import type { Queryable } from './payment-link.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { noticePolicyFromEnv, type HoldCancelEnv } from './scheduled-cancel.ts';
@@ -334,14 +335,15 @@ function readDates(body: Record<string, unknown>, rules: HoldRules): { startOn: 
 // Placing it.
 // ---------------------------------------------------------------------------
 
-type Payment = { on: string; amountCents: number };
+/** An amount is null where two payers share the family and it is not this parent's to see. */
+type Payment = { on: string; amountCents: number | null };
 export type PlanEffect = {
   membershipId: string; plan: string;
   /** Bills due before the hold begins. They are charged as usual. */
   stillCharged: Payment[];
   /** The dates on which nothing is charged now. */
   notCharged: string[];
-  next: (Payment & { priceCents: number; creditCents: number; payInPerson: boolean }) | null;
+  next: (Payment & { priceCents: number | null; creditCents: number; payInPerson: boolean }) | null;
   /** A price change that was planned before the hold and falls between today and the next payment. */
   priceChange: { toCents: number; on: string } | null;
 };
@@ -364,6 +366,8 @@ class Refused extends CrmError {
 type PlaceInput = {
   memberId: string; reach: Reach; rules: HoldRules; dates: { startOn: string; endOn: string }; today: string;
   by: { email: string; name: string | null }; charging: (locationId: string) => boolean;
+  /** Who is asking, where two payers share the family: only their own amounts are said. */
+  scope: PayerScope;
 };
 
 /** Runs inside the caller's transaction. The preview runs all of it and takes it back. */
@@ -471,7 +475,7 @@ async function place(tx: Sql, input: PlaceInput): Promise<Placed | { existing: s
   }
   await audit(tx, by.email, 'family_hold_placed', id, student.locationId, { memberIds: group.students.map(row => row.id), startOn, endOn, gymdeskTask });
 
-  const effect = await effectOf(tx, { group, startOn, days, today, billedHere, classes });
+  const effect = await effectOf(tx, { group, startOn, days, today, billedHere, classes, scope: input.scope });
   return { rules, id, group, days, effect, gymdeskTask };
 }
 
@@ -503,7 +507,8 @@ async function audit(tx: Sql, email: string, action: string, id: string, locatio
 }
 
 /** What the hold does to the payments, read from the same plan the morning run follows. */
-async function effectOf(tx: Sql, input: { group: Group; startOn: string; days: number; today: string; billedHere: boolean; classes: HoldEffect['classes']['list'] }): Promise<HoldEffect> {
+async function effectOf(tx: Sql, input: { group: Group; startOn: string; days: number; today: string; billedHere: boolean; classes: HoldEffect['classes']['list']; scope: PayerScope }): Promise<HoldEffect> {
+  const { scope } = input;
   const { group, startOn, days, today, billedHere } = input;
   const db = tx as unknown as Queryable;
   const plans: PlanEffect[] = [];
@@ -535,8 +540,14 @@ async function effectOf(tx: Sql, input: { group: Group; startOn: string; days: n
           mine = lines.filter(row => row.scheduleId === schedule.id && row.kind === 'due' && row.billOn >= today && !NOT_OWED.has(row.reason || ''));
           line = mine.find(row => row.dueOn >= nextOn);
         }
-        plan.stillCharged = mine.filter(row => row.dueOn < startOn).map(row => ({ on: row.billOn, amountCents: row.totalCents }));
-        if (line) {
+        plan.stillCharged = mine.filter(row => row.dueOn < startOn).flatMap(row => {
+          const own = ownOf(row, scope);
+          return own && own.amountCents === 0 ? [] : [{ on: row.billOn, amountCents: own ? own.amountCents : row.totalCents }];
+        });
+        const own = line && ownOf(line, scope);
+        if (line && own) {
+          plan.next = { on: line.billOn, amountCents: own.amountCents, priceCents: own.amountCents, creditCents: 0, payInPerson: own.byHand };
+        } else if (line) {
           plan.next = {
             on: line.billOn, amountCents: line.totalCents, priceCents: line.tuitionCents + line.creditCents, creditCents: line.creditCents, payInPerson: membership.manual,
           };
@@ -554,11 +565,11 @@ async function effectOf(tx: Sql, input: { group: Group; startOn: string; days: n
       if (!membership.schedules.length) plans.push({ membershipId: membership.id, plan: membership.plan, stillCharged: [], notCharged: [], next: null, priceChange: null });
     }
   }
-  const owed = Number((await tx.query(
+  const owed = (Number((await tx.query(
     `select (select coalesce(sum(l.amount_cents), 0) from billing_charge_ledger l join memberships m on m.id = l.membership_id where m.family_id = any($1::uuid[]) and m.location_id not in ${GO_NINJA_SQL} and l.status = 'failed')
           + (select coalesce(sum(owed_cents), 0) from imported_account_balances where family_id = any($1::uuid[]) and location_id not in ${GO_NINJA_SQL}) as cents`,
-    [[...new Set(group.students.map(row => row.familyId))]],
-  )).rows[0]?.cents) || 0;
+    [[...new Set(group.students.map(row => row.familyId))].filter(id => !scope.separate || id !== scope.familyId)],
+  )).rows[0]?.cents) || 0) + (scope.separate && scope.guardianId ? await ownDebt(tx, scope.familyId, scope.guardianId) : 0);
   const events = (await tx.query(
     `select e.starts_on::text as day, e.name, e.event_type::text as event_type, e.instructor_id::text as instructor_id, m.first_name
        from event_registrations r join events e on e.id = r.event_id join members m on m.id = r.member_id
@@ -570,6 +581,19 @@ async function effectOf(tx: Sql, input: { group: Group; startOn: string; days: n
   )).rows.map(row => ({ on: String(row.day), title: String(row.name), firstName: String(row.first_name), testing: row.event_type === 'belt_test', lesson: isPrivateLessonRow(row) }));
   return { billedHere, plans, endingCredits: [...ending.values()].sort((a, b) => a.expiresOn.localeCompare(b.expiresOn)), owedCents: owed, classes: { count: input.classes.length, list: input.classes.slice(0, 20) }, events };
 }
+
+/** What one of two payers pays of a bill, or null when the family has one purse. An amount of null: it is not theirs to see. */
+function ownOf(line: PlanLine, scope: PayerScope): { amountCents: number | null; byHand: boolean } | null {
+  if (!scope.separate) return null;
+  if (line.share) return { amountCents: line.share.guardianId === scope.guardianId ? line.totalCents : 0, byHand: !line.method };
+  const mine = line.split?.shares.find(share => share.guardianId === scope.guardianId);
+  if (line.split && scope.guardianId) return { amountCents: !mine ? 0 : mine.method ? mine.totalCents : mine.amountCents - mine.parts.reduce((sum, part) => sum + part.cents, 0), byHand: !!mine && !mine.method };
+  return { amountCents: !line.split && scope.guardianId && scope.split!.otherBillsGuardianId === scope.guardianId ? line.totalCents : null, byHand: false };
+}
+
+const ownDebt = async (tx: Sql, familyId: string, guardianId: string): Promise<number> => Number((await tx.query(
+  `select coalesce(sum(x.amount_cents - x.paid_cents), 0)::int as cents from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id join memberships ms on ms.id = i.membership_id
+    where ms.family_id = $1 and x.guardian_id = $2 and i.status = 'split' and x.status not in ('paid', 'waived')`, [familyId, guardianId])).rows[0]?.cents) || 0;
 
 const TAKE_BACK = Symbol('take back');
 
@@ -685,7 +709,7 @@ function takeBackWords(hold: SavedHold): string {
   return `If the school has already paused your payments, it has to start them again and will confirm the dates with you. ${NOT_BOOKED_AGAIN}`;
 }
 
-function familyView(hold: SavedHold, email: string, visible: Set<string>, mayPlace: boolean) {
+function familyView(hold: SavedHold, email: string, visible: Set<string>, mayPlace: boolean, twoPayers = false) {
   return {
     id: hold.id as string | null,
     students: hold.students.filter(row => visible.has(row.memberId)).map(row => ({ memberId: row.memberId, firstName: row.firstName })),
@@ -694,7 +718,8 @@ function familyView(hold: SavedHold, email: string, visible: Set<string>, mayPla
     returnOn: hold.endOn && addDays(hold.endOn, 1),
     state: hold.state,
     placedBy: hold.placedByEmail.toLowerCase() === email.toLowerCase() ? 'you' as const : 'family' as const,
-    placedByName: hold.placedByName,
+    // Two payers, now or before: the other parent sees that there is a hold, not who placed it.
+    placedByName: twoPayers && hold.placedByEmail.toLowerCase() !== email.toLowerCase() ? null : hold.placedByName,
     canWithdraw: mayPlace && hold.state === 'upcoming',
     /** What to say before the family takes it back. */
     takeBack: mayPlace && hold.state === 'upcoming' ? takeBackWords(hold) : null,
@@ -710,6 +735,7 @@ async function familyPage(pool: SqlPool, env: Env, actor: Actor, reach: Reach, t
   const { students } = reach;
   // A staff view may leave out a child at another school. Their name is left out here too.
   const visible = new Set(students.map(row => row.id));
+  const scopes = await payersOf(pool, actor, [...new Set(students.map(row => row.familyId))]);
   const schools = new Map<string, HoldRules>();
   for (const row of students) if (!schools.has(row.locationId)) schools.set(row.locationId, await rulesFor(db, env, row.locationId));
   const own = await savedHolds(db, today, `exists (select 1 from family_hold_students s where s.family_hold_id = fh.id and s.member_id = any($1::uuid[])) and fh.withdrawn_at is null`, [students.map(row => row.id)]);
@@ -720,7 +746,7 @@ async function familyPage(pool: SqlPool, env: Env, actor: Actor, reach: Reach, t
     const hidden = !!actor.viewAs && group.students.some(row => !visible.has(row.id));
     const why = hidden ? { code: 'view_partial', message: 'This membership is shared with a student who is not shown here.' } : whyNot(student, group, rules, reach);
     const earliest = why ? null : earliestStart(group, rules, today);
-    const holds = own.filter(hold => hold.state !== 'withdrawn' && hold.students.some(row => row.memberId === student.id)).map(hold => familyView(hold, actor.email, visible, !reach.noBirthDate));
+    const holds = own.filter(hold => hold.state !== 'withdrawn' && hold.students.some(row => row.memberId === student.id)).map(hold => familyView(hold, actor.email, visible, !reach.noBirthDate, !!scopes.get(hold.familyId)?.split));
     // A hold the school set up is shown too, without a way to change it.
     const bySchool = (group.spans.get(student.id) || []).filter(span => !span.hold).map(span => ({
       id: null, students: [{ memberId: student.id, firstName: student.firstName }], startOn: span.startOn, lastDay: span.endOn, returnOn: span.endOn && addDays(span.endOn, 1),
@@ -771,10 +797,10 @@ function wording(placed: Placed, dates: { startOn: string; endOn: string }) {
   else {
     for (const plan of effect.plans) {
       const label = effect.plans.length > 1 ? `${plan.plan}: ` : '';
-      if (plan.stillCharged.length) payments.push(`${label}Before the hold you still pay ${listed(plan.stillCharged.map(row => `${money(row.amountCents)} on ${longDay(row.on)}`))}.`);
+      if (plan.stillCharged.length) payments.push(`${label}Before the hold you still pay ${listed(plan.stillCharged.map(row => (row.amountCents == null ? `the payment on ${longDay(row.on)}` : `${money(row.amountCents)} on ${longDay(row.on)}`)))}.`);
       if (plan.notCharged.length) payments.push(`${label}Nothing is charged on ${listed(plan.notCharged.map(longDay))}.`);
       if (plan.next) {
-        payments.push(`${label}The next payment${plan.stillCharged.length ? ' after that' : ''} is ${money(plan.next.amountCents)} on ${longDay(plan.next.on)}` +
+        payments.push(`${label}The next payment${plan.stillCharged.length ? ' after that' : ''} is ${plan.next.amountCents == null ? '' : `${money(plan.next.amountCents)} `}on ${longDay(plan.next.on)}` +
           `${plan.next.creditCents ? `, after a ${money(plan.next.creditCents)} credit` : ''}${plan.next.payInPerson ? ', paid at the front desk' : ''}. Later payments follow from that date.`);
       } else if (!plan.notCharged.length) payments.push(`${label}No payment is due. The end of the membership moves by ${placed.days} days.`);
       else payments.push(`${label}The school will confirm the next payment.`);
@@ -854,6 +880,7 @@ export async function handleFamilyHolds(input: {
   const request: PlaceInput = {
     memberId, reach, rules, dates, today,
     by: { email: actor.email, name: await placerName(db, actor) }, charging: await schoolsCharging(db, env, now),
+    scope: await payerOf(db, actor, student.familyId),
   };
   if (trying) {
     const seen = await preview(pool, request);

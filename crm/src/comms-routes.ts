@@ -11,6 +11,7 @@ import { shownAddresses } from './lesson-alert-admin.ts';
 import { familyMarketingOptIn } from './automation-run.ts';
 import { REVIEW_URL, saveReviewLink } from './review-link.ts';
 import { HELD_BY_MAIL_SERVICE } from './outbound-log.ts';
+import { isSeparate, mayShowBought, payerOf, payersOf } from './payer-scope.ts';
 import { threadDestinations } from './staff-messages.ts';
 import { recordAutomationTag } from './tag-effects.ts';
 import {
@@ -389,13 +390,25 @@ function assertMessageBody(body: string) {
   return text;
 }
 
+/** Where two payers share a family, a thread belongs to one parent. One from before the split is shown to neither. */
+async function ownThreads(pool: Db, actor: Actor): Promise<(thread: Record<string, any>) => boolean> {
+  const scopes = await payersOf(pool, actor, actor.familyIds);
+  return thread => {
+    const scope = scopes.get(String(thread.family_id));
+    return !scope || mayShowBought(scope, thread.guardian_id);
+  };
+}
+
+/** What a family is sent of a thread. */
+const threadForFamily = ({ guardian_id: _whose, ...thread }: Record<string, any>) => thread;
+
 async function visibleThread(pool: Db, actor: Actor, threadId: string) {
   const row = await pool.query(`select * from message_threads where id = $1`, [threadId]);
   if (!row.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
   const thread = row.rows[0];
   const role = platformRoleOf(actor);
   if (role === 'family') {
-    if (!actor.familyIds.includes(thread.family_id)) throw new CrmError(404, 'not_found', 'Not found.');
+    if (!actor.familyIds.includes(thread.family_id) || !(await ownThreads(pool, actor))(thread)) throw new CrmError(404, 'not_found', 'Not found.');
     return thread;
   }
   canSchool(actor, thread.location_id);
@@ -404,7 +417,9 @@ async function visibleThread(pool: Db, actor: Actor, threadId: string) {
 
 async function queuePush(client: Db, thread: any, message: { id: string; body: string }, audience: 'family' | 'staff') {
   const tokens = audience === 'family'
-    ? await client.query(
+    ? thread.guardian_id || await isSeparate(client, thread.family_id)
+      ? await client.query(`select dt.id from device_tokens dt where dt.guardian_id = $1::uuid`, [thread.guardian_id ?? null])
+      : await client.query(
       `select dt.id from device_tokens dt
        left join guardian_families gf on gf.guardian_id = dt.guardian_id
        left join members m on m.id = dt.member_id
@@ -753,11 +768,12 @@ export async function handleComms(input: {
     const role = platformRoleOf(actor);
     if (role === 'family') {
       const rows = await pool.query(
-        `select coalesce(sum(family_unread_count), 0)::int as count
-         from message_threads where family_id::text = any($1::text[]) and status = 'open'`,
+        `select family_id::text as family_id, guardian_id::text as guardian_id, coalesce(sum(family_unread_count), 0)::int as count
+         from message_threads where family_id::text = any($1::text[]) and status = 'open' group by 1, 2`,
         [actor.familyIds],
       );
-      return { status: 200, body: { count: rows.rows[0].count, side: 'family' } };
+      const count = rows.rows.filter(await ownThreads(pool, actor)).reduce((sum, row) => sum + Number(row.count), 0);
+      return { status: 200, body: { count, side: 'family' } };
     }
     const scope = messageScope(actor);
     if (readSide(search)) return unreadBySide(pool, actor, search);
@@ -798,7 +814,7 @@ export async function handleComms(input: {
          order by coalesce(last_message_at, created_at) desc`,
         [actor.familyIds, status],
       );
-      return { status: 200, body: { threads: rows.rows } };
+      return { status: 200, body: { threads: rows.rows.filter(await ownThreads(pool, actor)).map(threadForFamily) } };
     }
     const side = readSide(search);
     const on = side ? sideView(actor, side, search.get('locationId')) : null;
@@ -806,7 +822,7 @@ export async function handleComms(input: {
     const locationId = on ? on.one : search.get('locationId') || '';
     if (locationId) canSchool(actor, locationId);
     const rows = await pool.query(
-      `select t.*, f.display_name as family_name
+      `select t.*, f.display_name as family_name, (select btrim(concat_ws(' ', g.first_name, g.last_name)) from guardians g where g.id = t.guardian_id) as guardian_name
          from message_threads t
          left join families f on f.id = t.family_id
        where ($1 = 'owner' or t.location_id = any($2::text[]))
@@ -836,21 +852,22 @@ export async function handleComms(input: {
       [familyId, body.memberId || null, locationId],
     );
     if (!memberOk.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+    const guardianId = await threadOwner(pool, actor, familyId, role === 'family', body.guardianId);
     const sender = await senderFor(pool, actor, role === 'family' ? 'family' : 'staff');
     const created = await withTx(pool, async client => {
       const thread = await client.query(
         `insert into message_threads
-           (family_id, member_id, location_id, subject, category, status, last_message_at, staff_unread_count, family_unread_count)
-         values ($1, $2, $3, $4, $5, 'open', now(), $6, $7)
+           (family_id, member_id, location_id, subject, category, status, last_message_at, staff_unread_count, family_unread_count, guardian_id)
+         values ($1, $2, $3, $4, $5, 'open', now(), $6, $7, $8)
          returning *`,
-        [familyId, body.memberId || null, locationId, subject, category, role === 'family' ? 1 : 0, role === 'family' ? 0 : 1],
+        [familyId, body.memberId || null, locationId, subject, category, role === 'family' ? 1 : 0, role === 'family' ? 0 : 1, guardianId],
       );
       const message = await client.query(
         `insert into messages (thread_id, sender_type, sender_id, body) values ($1, $2, $3, $4) returning id, body`,
         [thread.rows[0].id, sender.type, sender.id, text],
       );
       const push = await queuePush(client, thread.rows[0], message.rows[0], role === 'family' ? 'staff' : 'family');
-      return { thread: thread.rows[0], messageId: message.rows[0].id, push };
+      return { thread: role === 'family' ? threadForFamily(thread.rows[0]) : thread.rows[0], messageId: message.rows[0].id, push };
     });
     return { status: 201, body: { ...created, sent: false, delivered: false, dryRun: true } };
   }
@@ -865,7 +882,7 @@ export async function handleComms(input: {
     return {
       status: 200,
       body: {
-        thread: { ...thread, subject: textShown(actor, thread.location_id, thread.subject) },
+        thread: { ...(family ? threadForFamily(thread) : thread), subject: textShown(actor, thread.location_id, thread.subject) },
         // A family has the picture in their email. Only staff can open it here.
         messages: messages.rows.map(({ pictured, ...row }) => ({
           ...row, body: textShown(actor, thread.location_id, row.body), ...(pictured && !family ? { pictured: textShown(actor, thread.location_id, pictured) } : {}),
@@ -932,6 +949,21 @@ export async function handleComms(input: {
 
 function isUuid(value: string) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+/** Whose thread a new one is. Null in a family with one purse. */
+async function threadOwner(pool: Db, actor: Actor, familyId: string, byFamily: boolean, asked: unknown): Promise<string | null> {
+  if (byFamily) {
+    const scope = await payerOf(pool, actor, familyId);
+    if (scope.separate && !scope.selfId) throw new CrmError(409, 'ask_front_desk', 'Please call the front desk, or ask a parent to write from their own account.');
+    return scope.separate ? scope.selfId : null;
+  }
+  if (!await isSeparate(pool, familyId)) return null;
+  const id = String(asked || '');
+  if (!isUuid(id) || !(await pool.query(`select 1 from guardian_families where family_id = $1 and guardian_id = $2`, [familyId, id])).rowCount) {
+    throw new CrmError(409, 'choose_payer', 'This family has two payers. Choose which parent this message is for.');
+  }
+  return id;
 }
 
 async function senderFor(pool: Db, actor: Actor, type: 'family' | 'staff') {

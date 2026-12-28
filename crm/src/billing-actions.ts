@@ -25,7 +25,7 @@ import { markPaidTwiceSeen, NOT_TUITION, paidTwice, saidNotTuitionSql, TUITION_A
 import { answerBill, closeBill, reopenGivenUp } from './billing-items.ts';
 import { liveGatesOpen, nextRun } from './billing-next-run.ts';
 import {
-  BILL_MOVED, CHARGED_BY_STAFF, daysMovedFrom, dueDateOf, gymdeskNear, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, OTHER_PLANS_SQL, planBillingRun, recurringInvoiceNumber, replacesSql,
+  BILL_MOVED, CHARGED_BY_STAFF, daysMovedFrom, dueDateOf, gymdeskNear, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, OTHER_PLANS_SQL, planBillingRun, recurringInvoiceNumber, replacesSql, TAKES_MONEY,
   type OtherPlan, type PlanLine,
 } from './billing-plan.ts';
 import { billingPreflight } from './billing-preflight.ts';
@@ -33,7 +33,7 @@ import { changePrice } from './billing-price.ts';
 import { lockHolds, moveBillingDay, setBillDate } from './billing-schedule.ts';
 import { billingConfigView, firstRunPreview, patchBillingConfig, schoolStatus } from './billing-settings.ts';
 import { billsWaiting, ITEM_SQL, itemView } from './billing-waiting.ts';
-import { CAN_APPROVE, lineReason, lineView, partPaidSince, REASON_TEXT, reasonText } from './billing-words.ts';
+import { CAN_APPROVE, chargeOffer, lineReason, lineView, partPaidSince, REASON_TEXT, reasonText, runText } from './billing-words.ts';
 import { closeRescueForBill } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
 import {
@@ -52,6 +52,7 @@ import { closeBillTasks } from './payment-tasks.ts';
 import { pickPlan, refuseLostChanges } from './plan-pick.ts';
 import { checkSavedMethods } from './saved-method-check.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { openAndCharge } from './split-shares.ts';
 import { returnCredits } from './tuition-credits.ts';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -75,9 +76,9 @@ async function preview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, se
   // A school's first run takes everything still open. After that, the runs before a day deal with what is due before it.
   const isFirst = (line: PlanLine) => on <= next.on || starts.get(line.merchantLocationId)?.startOn === on;
   const { lines } = await planBillingRun(pool, {
-    on, locationIds, config, env, only: line => isFirst(line) || (line.kind === 'retry' ? line.retryOn === on : line.billOn === on),
+    on, locationIds, config, env, only: line => isFirst(line) || (line.kind === 'retry' || line.kind === 'share' ? (line.retryOn ?? next.on) === on : line.billOn === on),
   });
-  const charges = lines.filter(line => line.action === 'charge');
+  const charges = lines.filter(line => TAKES_MONEY.has(line.action) && line.totalCents > 0);
   const sum = (pick: (line: PlanLine) => number) => charges.reduce((total, line) => total + pick(line), 0);
   const newest = (await pool.query(
     `select l.id as location_id, ${newestTriedSql('l.id', '$2::date')}::text as paid_on from unnest($1::text[]) l(id)`, [locationIds, today],
@@ -93,9 +94,9 @@ async function preview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, se
     live: { enabled: config.enabled, dryRun: config.dryRun, chargingOn: liveGatesOpen(env, config), schools: await schoolStatus(pool, today, locationIds) },
     totals: {
       chargeCount: charges.length,
-      tuitionCents: sum(line => line.tuitionCents),
+      tuitionCents: sum(line => line.totalCents - line.feeCents),
       /** Taken off by credits, on these charges and on bills a credit covers whole. */
-      creditCents: sum(line => line.creditCents) + lines.filter(line => line.reason === 'account_credit').reduce((total, line) => total + line.creditCents, 0),
+      creditCents: sum(line => (line.kind === 'share' ? 0 : line.creditCents)) + lines.filter(line => line.reason === 'account_credit').reduce((total, line) => total + line.creditCents, 0),
       coveredCount: lines.filter(line => line.reason === 'account_credit').length,
       feeCents: sum(line => line.feeCents),
       totalCents: sum(line => line.totalCents),
@@ -154,6 +155,7 @@ function sawGymdesk(line: PlanLine, seen: unknown): boolean {
   const shown = Array.isArray(seen) ? seen as Array<{ ref?: unknown; status?: unknown } | null> : [];
   return [...(line.gymdeskShows?.rows || []), ...line.gymdeskPaid.map(({ ref }) => ({ ref, status: 'paid' }))].every(row => shown.some(one => one?.ref === row.ref && one.status === row.status));
 }
+const chooseShare = () => new CrmError(409, 'bill_is_split', 'Two payers share this bill. Choose one payer\'s share.');
 
 /** Charge one bill a person approved. The whole family is planned again first, so its rules still hold. */
 async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRunDeps, actor: Actor, input: {
@@ -165,37 +167,50 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   const now = deps.now || new Date();
   const on = chicagoToday(now);
   const plan = await planFamily(pool, { scheduleId: input.scheduleId, on, config, env });
-  const line = plan.lines.find(row => (input.itemId ? row.itemId === input.itemId : row.kind === 'due' && row.scheduleId === input.scheduleId && row.dueOn === input.dueOn && (row.action === 'charge' || row.action === 'no_method' || CAN_APPROVE.has(row.reason || ''))));
+  const line = plan.lines.find(row => (input.itemId ? row.kind !== 'share' && row.itemId === input.itemId : row.kind === 'due' && row.scheduleId === input.scheduleId && row.dueOn === input.dueOn && (row.action === 'charge' || row.action === 'split' || row.action === 'no_method' || CAN_APPROVE.has(row.reason || ''))));
   if (!line) throw new CrmError(409, 'not_chargeable', 'This bill cannot be charged now. Nothing was charged.');
   if (line.blockedBy) throw new CrmError(409, line.blockedBy, `${REASON_TEXT[line.blockedBy]} Nothing was charged.`);
   if ((line.noMethod === 'no_default_method' || line.noMethod === 'choose_lvlup_card') && line.reason !== 'account_credit' && line.action !== 'settle') throw new CrmError(409, line.noMethod, `${REASON_TEXT[line.noMethod]} Nothing was charged.`);
+  if (line.noMethod === 'split_off' && line.reason !== 'account_credit' && line.action !== 'settle') throw new CrmError(409, 'split_off', `${REASON_TEXT.split_off} Nothing was charged.`);
   if (line.reason === 'account_credit') throw new CrmError(409, 'covered_by_credit', 'A credit covers this whole bill, so there is nothing to charge. The next morning run closes it.');
   if (line.action === 'settle') throw new CrmError(409, 'already_paid', 'A payment for this bill was already found. Nothing was charged.');
   if (line.beforeStart) throw new CrmError(409, 'not_chargeable', `${REASON_TEXT.before_start} Nothing was charged.`);
-  if (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || '')) throw new CrmError(409, 'not_chargeable', `${lineReason(line)} Nothing was charged.`);
+  if (line.action !== 'charge' && line.action !== 'split' && !CAN_APPROVE.has(line.reason || '')) throw new CrmError(409, 'not_chargeable', `${lineReason(line)} Nothing was charged.`);
   // The page may have been loaded before GymDesk's payment was. Whatever else the bill waits for, nobody charges past a payment they were not shown.
   if (!sawGymdesk(line, input.body.gymdeskSeen)) throw new CrmError(409, 'gymdesk_pending', `${lineReason(line)} Nothing was charged.`);
   if (partPaidSince(line)) {
     throw new CrmError(409, 'part_paid', 'The family paid part of this already. Take the rest at the register as tuition. The next morning run then closes this bill. Nothing was charged.');
   }
-  if (!line.method) throw new CrmError(409, 'no_saved_method', 'This family has no saved payment method that works here. Nothing was charged.');
-  if (Number(input.body.expectedCents) !== line.totalCents) {
-    throw new CrmError(409, 'preview_changed', 'The amount changed since you looked. Nothing was charged.', { totalCents: line.totalCents });
+  if (!line.method && !line.split) throw new CrmError(409, 'no_saved_method', 'This family has no saved payment method that works here. Nothing was charged.');
+  const totalCents = line.split ? chargeOffer(line)!.totalCents : line.totalCents;
+  if (Number(input.body.expectedCents) !== totalCents) {
+    throw new CrmError(409, 'preview_changed', 'The amount changed since you looked. Nothing was charged.', { totalCents });
   }
   // The person said yes to one card. A page from before this does not send it, which is fine for the school's own.
   const seen = input.body.expectedMethod;
-  if (seen == null ? line.method.merchantLocationId !== line.merchantLocationId : seen !== line.method.label) {
-    throw new CrmError(409, 'method_changed', `This would now be charged to ${line.method.label}. Load the page again and check it. Nothing was charged.`);
+  const label = line.split ? chargeOffer(line)!.methodLabel : line.method!.label;
+  if (seen == null ? !line.split && line.method!.merchantLocationId !== line.merchantLocationId : seen !== label) {
+    throw new CrmError(409, 'method_changed', `This would now be charged to ${label || 'nobody'}. Load the page again and check it. Nothing was charged.`);
   }
   const runId = await startRun(pool, { on, mode: 'live', triggeredBy: 'manual', actorEmail: actor.email, locationIds: [input.locationId] });
-  const result = await chargeLine({ pool, env, deps, runId, on, now, config }, { ...line, action: 'charge', reason: null }, { pastLimit: true });
+  const ctx = { pool, env, deps, runId, on, now, config };
+  const result = line.split ? await openAndCharge(ctx, { ...line, action: 'split', reason: null, totalCents }, undefined, String(actor.email || ''), { pastLimit: true })
+    : await chargeLine(ctx, { ...line, action: 'charge', reason: null }, { pastLimit: true });
   await finishRun(pool, runId, [result], []);
   if (result.status === 'charged' || result.status === 'unconfirmed') await sawPaidTwice(pool, line, on);
   await audit(pool, actor, CHARGED_BY_STAFF, { type: 'billing_schedule', id: line.scheduleId, locationId: line.locationId }, {
     // What GymDesk showed when the person said to charge it here, so another try of a declined card does not ask again.
     gymdesk: line.gymdeskShows?.rows.map(({ ref, status }) => ({ ref, status, cents: line.tuitionCents + line.creditCents })),
-    dueOn: line.dueOn, totalCents: line.totalCents, creditCents: line.creditCents || undefined, why: line.reason, status: result.status,
+    dueOn: line.dueOn, totalCents, creditCents: line.creditCents || undefined, why: line.reason, status: result.status,
+    shares: result.shares?.map(share => ({ slot: share.slot, totalCents: share.totalCents, status: share.status })),
   });
+  if (result.shares) {
+    return {
+      status: result.status, transactionId: null, retryOn: null, totalCents: result.shares.filter(share => share.status === 'charged').reduce((sum, share) => sum + share.totalCents, 0),
+      shares: result.shares.map(share => ({ name: share.payerName, status: share.status, totalCents: share.totalCents, reasonText: runText(share.reason) })),
+      message: 'The bill is now two shares. Look at each payer to see what was charged.',
+    };
+  }
   return {
     status: result.status, transactionId: result.transactionId, retryOn: result.retryOn, totalCents: result.totalCents,
     message: result.reason === 'method_changed' ? 'The family changed their payment method since you looked. Nothing was charged.' : chargeMessage[result.status] || 'Nothing was charged.',
@@ -206,6 +221,7 @@ async function resolveItem(pool: SqlPool, env: RecurringBillingEnv, deps: DailyR
   const now = deps.now || new Date();
   await closeStaleClaims(pool, now);
   const { row, item } = await loadItem(pool, actor, id);
+  if (item.status === 'split') throw chooseShare();
   const action = String(body.action || '');
   const note = cleanNote(body.note);
   const entity = { type: 'billing_item', id: item.id, locationId: item.locationId };
@@ -218,7 +234,8 @@ async function resolveItem(pool: SqlPool, env: RecurringBillingEnv, deps: DailyR
     const used = await pool.query(
       `select 1 from manual_payments where gateway_trans_id = $1
         union all select 1 from billing_gateway_claims where gateway_trans_id = $1
-        union all select 1 from recurring_billing_items where gateway_transaction_id = $1 and id <> $2 limit 1`,
+        union all select 1 from recurring_billing_items where gateway_transaction_id = $1 and id <> $2
+        union all select 1 from recurring_billing_shares where gateway_transaction_id = $1 limit 1`,
       [transactionId, item.id],
     );
     if (used.rowCount) throw new CrmError(409, 'transaction_used', 'That transaction ID already belongs to another payment.');
@@ -526,6 +543,7 @@ export async function handleBillingActions(ctx: {
     if (parts[3] === 'schedules') return { status: 200, body: await decideSchedule(pool, env, deps, actor, parts[4], body) };
     if (parts[5] === 'resolve') return { status: 200, body: await resolveItem(pool, env, deps, actor, parts[4], body) };
     const { item } = await loadItem(pool, actor, parts[4]);
+    if (item.status === 'split') throw chooseShare();
     return { status: 200, body: await chargeNow(pool, env, deps, actor, { scheduleId: item.scheduleId, locationId: item.locationId, itemId: item.id, dueOn: null, body }) };
   } catch (err) {
     if (err instanceof Changed) throw new CrmError(409, 'changed', 'This bill changed while you were looking at it. Load it again.');

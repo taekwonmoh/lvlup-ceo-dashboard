@@ -16,6 +16,7 @@ import { assertCanCarry, borrowedMethod, savedAtLabel } from './goninja-card.ts'
 import { cardIsExpired, chosenDefault, linkDefaultSql, type Queryable } from './payment-link.ts';
 import { assertSchoolNotPaused } from './charge-ledger.ts';
 import type { SubmitChargeEnv } from './authorize.ts';
+import { isSeparate } from './payer-scope.ts';
 import { isUuid } from './query.ts';
 
 export type SavedMethod = {
@@ -32,6 +33,9 @@ export type SavedMethod = {
   /** The account of the school making the sale. It decides the card fee and whether payments are paused. */
   schoolAccount: string;
   familyId: string | null;
+  /** One of two payers, when the method is their own. */
+  payerId: string | null;
+  payerName: string | null;
 };
 
 /** The school's processing fee. A school with no row uses the standard schedule. */
@@ -81,12 +85,15 @@ export async function resolveSavedMethod(db: Queryable, actor: Actor, input: {
   const rows = (await db.query(
     `select pp.id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type, pp.brand, pp.last4,
             pp.exp_month, pp.exp_year, pp.is_default, pp.family_id is distinct from $1::uuid as shared,
+            o.guardian_id as payer_id, btrim(concat_ws(' ', g.first_name, g.last_name)) as payer_name,
             ${linkDefaultSql('$1::uuid')} as link_default
        from payment_profiles pp
+       left join payer_payment_methods o on o.payment_profile_id = pp.id and o.family_id = $1::uuid
+       left join guardians g on g.id = o.guardian_id
       where pp.location_id = $2
         and pp.link_status = 'confirmed'
         and pp.payment_profile_id is not null
-        and (pp.family_id = $1::uuid
+        and (pp.family_id = $1::uuid or o.guardian_id is not null
           or exists (select 1 from payment_profile_links ppl
                       where ppl.profile_id = pp.id and ppl.family_id = $1::uuid
                         and ppl.merchant_location_id = pp.location_id))
@@ -106,6 +113,8 @@ export async function resolveSavedMethod(db: Queryable, actor: Actor, input: {
         return {
           id: profile.id, customerProfileId: profile.customerProfileId, paymentProfileId: profile.paymentProfileId, method: other.type,
           brand: profile.brand, last4: profile.last4, label, merchantLocationId: other.account, schoolAccount: merchantLocationId, familyId,
+          // Never in a family with two payers: see loadCardRule.
+          payerId: null, payerName: null,
         };
       }
     }
@@ -118,6 +127,10 @@ export async function resolveSavedMethod(db: Queryable, actor: Actor, input: {
     row = rows.find(candidate => String(candidate.id) === input.paymentMethodId);
     if (!row) throw new CrmError(404, 'method_not_found', 'That payment method is not saved for this member at the school making the sale. Nothing was charged.');
   } else {
+    // Where two payers share the family, staff always say whose card it is.
+    if (rows.some(candidate => candidate.payer_id) || (member.family_id && await isSeparate(db, String(member.family_id)))) {
+      throw new CrmError(409, 'choose_method', 'Two people pay for this family. Choose whose payment method to charge. Nothing was charged.');
+    }
     const candidates = rows.map(candidate => ({ row: candidate, isDefault: candidate.is_default === true, shared: candidate.shared === true, linkDefault: candidate.link_default === true }));
     row = rows.length === 1 ? rows[0] : chosenDefault(candidates)?.row;
     if (!row) throw new CrmError(409, 'choose_method', 'This family has more than one payment method. Choose which one to charge. Nothing was charged.');
@@ -126,6 +139,7 @@ export async function resolveSavedMethod(db: Queryable, actor: Actor, input: {
   const brand = row.brand ? String(row.brand) : null;
   const last4 = /^\d{4}$/.test(String(row.last4 ?? '')) ? String(row.last4) : null;
   const label = savedMethodLabel(brand, last4, method);
+  const payerId = row.payer_id ? String(row.payer_id) : null;
   const month = row.exp_month == null ? null : Number(row.exp_month);
   const year = row.exp_year == null ? null : Number(row.exp_year);
   if (method === 'card' && cardIsExpired(month, year, input.on)) {
@@ -137,6 +151,7 @@ export async function resolveSavedMethod(db: Queryable, actor: Actor, input: {
     paymentProfileId: String(row.payment_profile_id),
     method, brand, last4, label, merchantLocationId, schoolAccount: merchantLocationId,
     familyId: member.family_id == null ? null : String(member.family_id),
+    payerId, payerName: payerId ? String(row.payer_name || '') : null,
   };
 }
 

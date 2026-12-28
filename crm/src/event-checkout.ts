@@ -50,7 +50,8 @@ import { refuseEventOnHold } from './hold-gate.ts';
 import { assertMemberCanRegisterEvent } from './home-school.ts';
 import { assertFamilyRate, guardianFamilies } from './member-payment-methods.ts';
 import { schoolName, type FollowUpDeps } from './payment-followup.ts';
-import { familyMethods } from './payment-method-service.ts';
+import { boughtBy, mayShowBought, payerOf, walletOf } from './payer-scope.ts';
+import { methodsFor } from './payment-method-service.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { recordGatewayPayment, splitCents, type GatewayPayment } from './payments-ledger.ts';
 import { lockPayment } from './money-back.ts';
@@ -301,14 +302,22 @@ function claimKeyFor(value: unknown): string {
   return `event:${key}`;
 }
 
+/** A family's payment, for one of its logins. With two payers it is only for the parent who paid. */
+async function isTheirs(db: Queryable, actor: Actor, order: EventOrder): Promise<boolean> {
+  if (!order.familyId || !actor.familyIds.includes(order.familyId)) return false;
+  if (mayShowBought(await payerOf(db, actor, order.familyId), order.payerGuardianId)) return true;
+  // Paid by a login the CRM could not match to one parent.
+  return !order.payerGuardianId && !!actor.email && order.buyerEmail.toLowerCase() === actor.email.toLowerCase();
+}
+
 /** Someone else's payment under this key is never shown. */
-function assertSameOrder(order: EventOrder, eventId: string, mine: (order: EventOrder) => boolean): void {
-  if (order.eventId !== eventId || !mine(order)) throw refuse(409, 'key_in_use', `Refresh the page and start again. ${NOTHING}`);
+function assertSameOrder(order: EventOrder, eventId: string, mine: boolean): void {
+  if (order.eventId !== eventId || !mine) throw refuse(409, 'key_in_use', `Refresh the page and start again. ${NOTHING}`);
 }
 
 async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, order: Order, pay: PayWith | null, input: {
   claimKey: string; expectedTotalCents: unknown; formData: Record<string, string>;
-  buyerName: string | null; buyerPhone: string | null; recordedBy: string;
+  buyerName: string | null; buyerPhone: string | null; recordedBy: string; payerGuardianId: string | null;
 }): Promise<Answer> {
   const { event, school } = order;
   const merchant = pay?.account || order.merchant;
@@ -321,7 +330,7 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
   const invoiceNumber = `evt${input.claimKey.slice(6).replace(/[^A-Za-z0-9]/g, '').slice(-17)}`;
   const { people, discountId, promoError: _, ...agreed } = quote;
   const draft: EventOrderDraft = {
-    claimKey: input.claimKey, eventId: event.id, locationId: school, merchantLocationId: merchant, familyId: order.familyId,
+    claimKey: input.claimKey, eventId: event.id, locationId: school, merchantLocationId: merchant, familyId: order.familyId, payerGuardianId: input.payerGuardianId,
     buyerName: input.buyerName, buyerEmail: order.email || '', buyerPhone: input.buyerPhone, attendees: people, tierId: order.tierId, discountId,
     formData: input.formData, quote: agreed, invoiceNumber, methodLabel: pay?.label ?? null, last4: pay?.last4 ?? null,
   };
@@ -339,7 +348,7 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
   const on = chicagoToday();
   const label = pay.label || 'Your card';
   const payment: GatewayPayment = {
-    claimKey: draft.claimKey, locationId: school, merchantLocationId: merchant, memberId: people[0].memberId, familyId: order.familyId, paidOn: on,
+    claimKey: draft.claimKey, locationId: school, merchantLocationId: merchant, memberId: people[0].memberId, familyId: order.familyId, payerGuardianId: input.payerGuardianId, paidOn: on,
     method, methodLabel: pay.label, invoiceNumber, customerProfileId: pay.customerProfileId, paymentProfileId: pay.paymentProfileId,
     brand: pay.brand, last4: pay.last4, source: 'event', recordedBy: input.recordedBy,
     note: order.familyId ? null : `Paid online by ${input.buyerName} (${order.email})`,
@@ -433,14 +442,18 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
     // Asked before anything else: the event may have filled up or changed since the first press.
     const earlier = await readEventOrder(pool, claimKey);
     if (earlier) {
-      assertSameOrder(earlier, event.id, order => !!order.familyId && actor.familyIds.includes(order.familyId));
+      assertSameOrder(earlier, event.id, await isTheirs(pool, actor, earlier));
       return orderAnswered(pool, deps, earlier);
     }
   }
   const order = await familyOrder(pool, env, actor, event, input.members, body);
   const left = await withTx(pool, client => lockEventForSignup(client, event.id));
-  const methods = (await familyMethods(pool, order.familyId!, order.school)).filter(method => /^\d+$/.test(method.paymentProfileId));
-  const other = await borrowedMethod(pool, order.familyId, order.merchant, chicagoToday());
+  // With two payers, one parent's card is never offered to the other. A card nobody was named for is offered to neither.
+  const scope = await payerOf(pool, actor, order.familyId!);
+  const { payerId, closed } = walletOf(scope);
+  const methods = (closed ? [] : await methodsFor(pool, { familyId: order.familyId!, schoolId: order.school, payerId })).filter(method => /^\d+$/.test(method.paymentProfileId));
+  // Null where each parent has their own cards: another school's card is one of them too.
+  const other = closed ? null : await borrowedMethod(pool, order.familyId, order.merchant, chicagoToday());
   const lvlup = other && other !== 'choose' && other.profile ? { ...other, profile: other.profile, label: savedAtLabel(savedMethodLabel(other.profile.brand, other.profile.last4, other.type), other.account) } : null;
 
   if (input.action === 'quote') {
@@ -457,7 +470,7 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
         quote: quoteView(card), bankQuote: quoteView(bank),
         schoolId: order.school, schoolName: schoolName(order.school), familyId: order.familyId,
         // A card can be saved for later only at a school the family goes to.
-        canSaveCard: input.members.some(member => member.locationId === order.school),
+        canSaveCard: !closed && input.members.some(member => member.locationId === order.school),
         methods: [
           ...methods.map(({ id, label, methodType, isDefault, expired }) => ({ id, label, methodType, isDefault, expired })),
           ...(lvlup ? [{ id: lvlup.profile.id, label: lvlup.label, methodType: lvlup.type, isDefault: !methods.some(method => method.isDefault), expired: false }] : []),
@@ -493,13 +506,13 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
   const named = (await pool.query(
     `select btrim(concat_ws(' ', first_name, last_name)) as name from guardians where lower(email) = lower($1) limit 1`, [actor.email])).rows[0];
   return chargeOrder(pool, env, deps, order, pay, {
-    claimKey, expectedTotalCents: body.expectedTotalCents, formData, buyerName: String(named?.name || '') || null, buyerPhone: null, recordedBy: actor.email,
+    claimKey, expectedTotalCents: body.expectedTotalCents, formData, buyerName: String(named?.name || '') || null, buyerPhone: null, recordedBy: actor.email, payerGuardianId: boughtBy(scope),
   });
 }
 
 export async function readFamilyOrder(pool: SqlPool, actor: Actor, key: string, deps: CheckoutDeps): Promise<Answer> {
   const order = await readEventOrder(pool, claimKeyFor(key));
-  if (!order || !order.familyId || !actor.familyIds.includes(order.familyId)) throw refuse(404, 'not_found', 'No such payment.');
+  if (!order || !(await isTheirs(pool, actor, order))) throw refuse(404, 'not_found', 'No such payment.');
   return orderAnswered(pool, deps, order);
 }
 
@@ -558,7 +571,7 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
         where p.entry_type = 'payment' and (p.ref_id = $1::text or p.claim_key = (select o.claim_key from event_orders o join event_registrations r on r.order_id = o.id where r.id = $1::uuid))
         order by 1`, [id])).rows) await lockPayment(client, String(paid.payment_ref));
     const row = (await client.query(
-      `select r.status, r.source, r.member_id, r.order_id, r.payment_status, r.amount_paid_cents, m.location_id as home, btrim(concat_ws(' ', m.first_name, m.last_name)) as name,
+      `select r.status, r.source, r.member_id, m.family_id::text as family_id, r.order_id, o.payer_guardian_id::text as payer_id, r.payment_status, r.amount_paid_cents, m.location_id as home, btrim(concat_ws(' ', m.first_name, m.last_name)) as name,
               o.method_label, o.invoice_number, o.total_cents, o.seats, ${ORDER_MONEY_BACK}, (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1) as payment_ref
          from event_registrations r join members m on m.id = r.member_id left join event_orders o on o.id = r.order_id
         where r.id = $1 for update of r`, [id])).rows[0];
@@ -577,7 +590,10 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
     const how = String(desk?.methodLabel || row.method_label || '');
     const paymentRef = desk?.paymentRef || row.payment_ref;
     const { paidCents } = spot;
-    const note = givenUpNote(spot, `${money(paidCents)} was paid${how ? ` with ${how}` : ''}. Nothing was refunded.`);
+    const scope = row.family_id ? await payerOf(client as unknown as Queryable, actor, String(row.family_id)) : null;
+    const shown = !scope || mayShowBought(scope, desk ? desk.payerGuardianId : row.payer_id == null ? null : String(row.payer_id));
+    const story = givenUpNote(spot, `${money(paidCents)} was paid${how ? ` with ${how}` : ''}. Nothing was refunded.`);
+    const note = story && !shown ? `${story} Two people pay for this family, and the parent who canceled may not be the one who paid. Talk about the money only with the one who paid.` : story;
     if (note) {
       await addPaymentTask(client, {
         key: `event-cancel:${id}`, locationId: String(event.location_id || row.home), memberId: String(row.member_id),
@@ -592,8 +608,8 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
     return {
       status: 200,
       body: {
-        cancelled: true, already: false, ...spot,
-        message: ['Canceled.', moneyStory(spot), spot.leftCents ? 'The school will be in touch about the money.' : ''].filter(Boolean).join(' '),
+        cancelled: true, already: false, ...(shown ? spot : spotMoney(0, { total: 0, refunded: 0, returned: 0, disputed: 0, seats: spot.people })),
+        message: ['Canceled.', ...(shown ? [moneyStory(spot), spot.leftCents ? 'The school will be in touch about the money.' : ''] : [])].filter(Boolean).join(' '),
       },
     };
   });
@@ -682,7 +698,7 @@ async function publicCheckout(input: PublicCheckout): Promise<Answer> {
   if (claimKey) {
     const earlier = await readEventOrder(pool, claimKey);
     if (earlier) {
-      assertSameOrder(earlier, event.id, order => !order.familyId && order.buyerEmail === guest!.email);
+      assertSameOrder(earlier, event.id, !earlier.familyId && earlier.buyerEmail === guest!.email);
       return orderAnswered(pool, deps, earlier);
     }
   }
@@ -706,6 +722,6 @@ async function publicCheckout(input: PublicCheckout): Promise<Answer> {
     email: guest.email, ip: String(input.clientIp || ''), eventId: event.id, school, captcha: String(body.captchaToken || ''), fetch: deps.fetch,
   });
   return chargeOrder(pool, env, deps, order, pay, {
-    claimKey, expectedTotalCents: body.expectedTotalCents, formData, buyerName: guest.name, buyerPhone: guest.phone, recordedBy: 'Online',
+    claimKey, expectedTotalCents: body.expectedTotalCents, formData, buyerName: guest.name, buyerPhone: guest.phone, recordedBy: 'Online', payerGuardianId: null,
   });
 }

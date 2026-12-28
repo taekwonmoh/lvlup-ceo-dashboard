@@ -13,6 +13,7 @@
  *   default that works there, and another method that does: the very one a person chose, or staff choose.
  * - A bill that was tried stays on the account it was tried on. A decline never moves it to another one.
  *   Only a card the family saves at Go Ninja, or a choice a person makes after the try, does that.
+ * - A family with two payers is left out: each of its cards is one parent's own (loadCardRule).
  * - One switch, recurring_billing_config.goninja_uses_lvlup_card. Off: every school uses its own account only.
  *
  * Whether the bill is charged at all stays with the Go Ninja school: its switch, first day, pause, and
@@ -25,6 +26,7 @@ import { resolveReadGateway, type SubmitChargeEnv } from './authorize.ts';
 import { MERCHANT_ROUTES } from './billing.ts';
 import { CrmError } from './errors.ts';
 import { chargesOnOwnLogin } from './own-login.ts';
+import { ownCardsSql } from './payer-scope.ts';
 import { schoolSender } from './school-senders.ts';
 import { cardIsExpired, chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable } from './payment-link.ts';
 
@@ -119,14 +121,21 @@ export type CardRule = {
   choices: Map<string, { profileId: string; account: string; at: string }>;
   /** LVLUP accounts where the family has an active student. */
   active: Map<string, Set<string>>;
+  /** Families where each saved method belongs to one parent. The rule is never used for them: see loadCardRule. */
+  own: Set<string>;
 };
 
-export const RULE_OFF: CardRule = { on: false, choices: new Map(), active: new Map() };
+export const RULE_OFF: CardRule = { on: false, choices: new Map(), active: new Map(), own: new Set() };
 
 export async function ruleIsOn(db: Queryable): Promise<boolean> {
   return (await db.query(`select goninja_uses_lvlup_card as on from recurring_billing_config where id = 1`)).rows[0]?.on === true;
 }
 
+/**
+ * Where two parents pay, or paid, separately, each saved method belongs to one of them. A card at LVLUP is
+ * then one parent's own, so Go Ninja never takes it by this rule, and no list names it to the other parent.
+ * What each of them pays, and with which method, is said by split-terms.ts.
+ */
 export async function loadCardRule(db: Queryable, families: string[], on: boolean): Promise<CardRule> {
   if (!on || !families.length) return RULE_OFF;
   const choices = (await db.query(
@@ -143,6 +152,7 @@ export async function loadCardRule(db: Queryable, families: string[], on: boolea
     on,
     choices: new Map(choices.map(row => [`${row.family_id}:${MERCHANT_ROUTES[String(row.location_id)]}`, { profileId: String(row.profile_id), account: String(row.account), at: new Date(row.chosen_at as string).toISOString() }])),
     active,
+    own: new Set((await db.query(`select f.id::text as id from unnest($1::uuid[]) as f(id) where ${ownCardsSql('f.id')}`, [families])).rows.map(row => String(row.id))),
   };
 }
 
@@ -198,7 +208,7 @@ export function pickFamilyMethod(profiles: SavedProfile[], ask: {
 }): PickedMethod {
   const { account, autopay, on, rule, tried } = ask;
   const own = pickAt(profiles, account, autopay, on);
-  if (own.profile || !rule.on || !ask.familyId || !isGoNinjaAccount(account)) return own;
+  if (own.profile || !rule.on || !ask.familyId || rule.own.has(ask.familyId) || !isGoNinjaAccount(account)) return own;
   // One of their own could be charged, once somebody says which or makes it the default.
   if (profiles.some(profile => profile.locationId === account && canCharge(profile, on))) return own;
   const usable = usableAtLvlup(profiles, on);

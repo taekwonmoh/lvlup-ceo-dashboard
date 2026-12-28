@@ -164,6 +164,8 @@ export async function vaultMemberPaymentMethod(input: {
   vault?: typeof attemptCreateProfile;
   fetchProfile?: typeof fetchCustomerProfile;
   gatewayDeps?: SubmitChargeDeps;
+  /** One of two payers. They get their own customer at Authorize.net, so neither one's record holds the other's card. */
+  owner?: { guardianId: string; email: string | null; assignedBy: string };
 }): Promise<SavedMethod> {
   const opaque = readOpaqueData(input.body);
   // Before the token is used, so a date that cannot be right costs nothing.
@@ -182,12 +184,16 @@ export async function vaultMemberPaymentMethod(input: {
 
   let existingCustomer = '';
   try {
-    const existing = (await input.pool.query(
+    const existing = (await (input.owner ? input.pool.query(
+      `select pp.customer_profile_id from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id
+        where o.family_id = $1 and pp.location_id = $2 and o.guardian_id = $3 and pp.family_id is null order by o.is_default desc, pp.created_at desc limit 1`,
+      [familyId, merchantLocationId, input.owner.guardianId],
+    ) : input.pool.query(
       `select customer_profile_id from payment_profiles
         where family_id = $1 and location_id = $2
         order by is_default desc nulls last limit 1`,
       [familyId, merchantLocationId],
-    )).rows[0] as { customer_profile_id?: string } | undefined;
+    ))).rows[0] as { customer_profile_id?: string } | undefined;
     existingCustomer = existing?.customer_profile_id ? String(existing.customer_profile_id) : '';
   } catch (err) {
     rethrowDb(err);
@@ -201,8 +207,8 @@ export async function vaultMemberPaymentMethod(input: {
     merchantLocationId,
     // Authorize.net calls two customers with the same description and email duplicates,
     // so the family id keeps one family from colliding with another.
-    description: `${input.description} ${familyId}`,
-    email: input.member.email || undefined,
+    description: `${input.description} ${input.owner?.guardianId || familyId}`,
+    email: (input.owner ? input.owner.email : input.member.email) || undefined,
   }, input.gatewayDeps));
   let result = await save(existingCustomer || undefined);
   // This family is still on file there, for example after a card was removed here.
@@ -295,6 +301,7 @@ export async function vaultMemberPaymentMethod(input: {
     brand,
     last4,
     environment: result.mode,
+    ...(input.owner ? { owner: input.owner } : {}),
   }));
 
   return {

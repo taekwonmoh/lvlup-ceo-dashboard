@@ -28,6 +28,7 @@ export function moneyRule(method: string, parts: string[]): MoneyRule | null {
   // Anyone signed in can price a cart. That writes nothing.
   if (head === 'discounts') return read || id === 'apply-preview' ? null : MANAGER;
   if (head === 'tuition-credits') return BILLING;
+  if (head === 'billing' && (id === 'splits' || id === 'shares')) return BILLING;
   if (head === 'families' && action === 'credits') return read ? null : BILLING;
   if (head === 'memberships' && action === 'upcoming' && last === 'override') return read ? null : BILLING;
   if (head === 'memberships' && method === 'PATCH' && parts.length === 3) return BILLING;

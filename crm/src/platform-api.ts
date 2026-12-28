@@ -53,6 +53,7 @@ import { assertHoldLimits } from './school-settings-read.ts';
 import { sendConfirmation } from './first-class-messages.ts';
 import { isFirstClassSchool } from './first-class-titles.ts';
 import { partyMoved } from './party-book.ts';
+import { mayShowBought, payerOf } from './payer-scope.ts';
 import { assertUuid, type Sql, type SqlPool } from './query.ts';
 
 export type Db = {
@@ -248,6 +249,7 @@ export async function handlePlatform(input: {
     const school = search.get('locationId') || home;
     if (role !== 'owner' && !actor.locationIds.includes(school)) throw new CrmError(404, 'not_found', 'Not found.');
     const eligibility = await getRegistrationEligibility(pool, memberId, {
+      actor,
       locationId: school,
       asOf: chicagoToday(now),
       ...await classBookingRules(pool, env, school),
@@ -786,6 +788,19 @@ export async function handlePlatform(input: {
     assertStatementAccess(actor);
     await assertStaffFamilyScope(pool, actor, parts[2]);
     const year = search.get('year') || '2026';
+    const scope = role === 'family' ? await payerOf(pool, actor, parts[2]) : null;
+    if (scope?.separate) {
+      // One of two payers: what they paid, less what went back to them. The rest is the school's to answer.
+      const own = scope.guardianId ? (await pool.query(
+        `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(case when entry_type = 'payment' then total_cents else -abs(total_cents) end), 0)::int as cents
+           from manual_payments where family_id = $1 and payer_guardian_id = $4 and status = 'paid' and paid_on >= $2 and paid_on < $3 group by 1 order by 1`,
+        [parts[2], `${year}-01-01`, `${Number(year) + 1}-01-01`, scope.guardianId],
+      )).rows : [];
+      return {
+        status: 200,
+        body: { year: Number(year), months: own, totalCents: own.reduce((sum, row) => sum + Number(row.cents), 0), creditBalanceCents: null, askSchoolAboutEarlier: true, delivery: 'not_sent' },
+      };
+    }
     const rows = await pool.query(
       `select to_char(occurred_on, 'YYYY-MM') as month,
               coalesce(sum(case
@@ -805,7 +820,7 @@ export async function handlePlatform(input: {
   if (method === 'GET' && parts[1] === 'families' && parts[3] === 'timeline') {
     await assertStaffFamilyScope(pool, actor, parts[2]);
     const events = await loadFamilyTimeline(pool, parts[2], canSeeStatements(actor) ? moneyReadSchools(actor) : []);
-    return { status: 200, body: { events: events.rows.map(shown) } };
+    return { status: 200, body: { events: (await timelineFor(pool, actor, role, parts[2], events.rows)).map(shown) } };
   }
 
   if (method === 'GET' && parts[1] === 'members' && parts[3] === 'timeline') {
@@ -816,7 +831,7 @@ export async function handlePlatform(input: {
       throw new CrmError(404, 'not_found', 'Not found.');
     }
     const events = await loadFamilyTimeline(pool, member.rows[0].family_id, canSeeStatements(actor) ? moneyReadSchools(actor) : []);
-    const rows = events.rows.filter(row => !row.member_id || row.member_id === member.rows[0].id);
+    const rows = (await timelineFor(pool, actor, role, String(member.rows[0].family_id), events.rows)).filter(row => !row.member_id || row.member_id === member.rows[0].id);
     return { status: 200, body: { events: rows.map(shown) } };
   }
 
@@ -964,12 +979,27 @@ export async function handlePlatform(input: {
   return null;
 }
 
+/**
+ * What a family login may read of its timeline. Where two payers share the family, or did, it is
+ * only what the student did, and this parent's own messages: no money, no automatic messages, and
+ * no reason for a hold.
+ */
+async function timelineFor(pool: PoolLike, actor: Actor, role: string, familyId: string, rows: Array<Record<string, any>>): Promise<Array<Record<string, any>>> {
+  const shown = rows.map(({ guardian_id: _whose, ...row }) => row);
+  if (role !== 'family') return shown;
+  const scope = await payerOf(pool, actor, familyId);
+  if (!scope.split) return shown;
+  return shown.map((row, i) => ({ row, whose: rows[i].guardian_id }))
+    .filter(({ row, whose }) => ['attendance', 'rank', 'hold'].includes(row.kind) || (row.kind === 'message' && mayShowBought(scope, whose)))
+    .map(({ row }) => (row.kind === 'hold' ? { ...row, label: 'Hold' } : row));
+}
+
 async function loadFamilyTimeline(pool: PoolLike, familyId: string, moneySchools: string[] | null) {
   return pool.query(
-    `select 'attendance' as kind, a.attended_on as on, a.source as label, a.member_id::text as member_id
+    `select 'attendance' as kind, a.attended_on as on, a.source as label, a.member_id::text as member_id, null::text as guardian_id
      from attendance a join members m on m.id = a.member_id where m.family_id = $1
      union all
-     select 'attendance', (s.starts_at at time zone 'America/Chicago')::date, 'booked', b.member_id::text
+     select 'attendance', (s.starts_at at time zone 'America/Chicago')::date, 'booked', b.member_id::text, null
      from bookings b
      join class_sessions s on s.id = b.session_id
      join members m on m.id = b.member_id
@@ -986,30 +1016,30 @@ async function loadFamilyTimeline(pool: PoolLike, familyId: string, moneySchools
             and (a.session_id = b.session_id or (a.session_id is null and a.attended_on = (s.starts_at at time zone 'America/Chicago')::date))
        )
      union all
-     select 'rank', e.awarded_on, rk.name, e.member_id::text
+     select 'rank', e.awarded_on, rk.name, e.member_id::text, null
      from member_rank_events e
      join members m on m.id = e.member_id join ranks rk on rk.id = e.rank_id where m.family_id = $1
      union all
-     select 'ledger', l.occurred_on, l.source_type, l.member_id::text
+     select 'ledger', l.occurred_on, l.source_type, l.member_id::text, null
      from ledger_entries l
      where l.family_id = $1 and l.shadow = false and ($2::text[] is null or l.location_id = any($2::text[]))
      union all
-     select 'lead', (ld.created_at at time zone 'America/Chicago')::date, ld.pipeline_status, null
+     select 'lead', (ld.created_at at time zone 'America/Chicago')::date, ld.pipeline_status, null, null
      from leads ld
      join attributions at on at.lead_id = ld.id where at.family_id = $1
      union all
-     select 'message', (msg.created_at at time zone 'America/Chicago')::date, left(msg.body, 140), t.member_id::text
+     select 'message', (msg.created_at at time zone 'America/Chicago')::date, left(msg.body, 140), t.member_id::text, t.guardian_id::text
      from messages msg
      join message_threads t on t.id = msg.thread_id
      where t.family_id = $1
      union all
-     select 'automation', (r.created_at at time zone 'America/Chicago')::date, w.code, e.member_id::text
+     select 'automation', (r.created_at at time zone 'America/Chicago')::date, w.code, e.member_id::text, null
      from automation_step_runs r
      join automation_enrollments e on e.id = r.enrollment_id
      join automation_workflows w on w.id = e.workflow_id
      where e.family_id = $1
      union all
-     select 'hold', f.start_on, left(coalesce(f.reason, 'Hold'), 140), mm.member_id::text
+     select 'hold', f.start_on, left(coalesce(f.reason, 'Hold'), 140), mm.member_id::text, null
      from membership_freezes f
      join membership_members mm on mm.membership_id = f.membership_id
      join members m on m.id = mm.member_id

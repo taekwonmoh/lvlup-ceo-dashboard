@@ -1,7 +1,7 @@
 /** Plain words for what daily billing did with a bill, and which bills a person can approve. */
 import { prettyDay } from './billing-next-run.ts';
 import { accountName } from './goninja-card.ts';
-import { gymdeskNear, type GymdeskPaid, type PlanLine, type PlanReason, type SchoolBlock } from './billing-plan.ts';
+import { gymdeskNear, type GymdeskPaid, type PlanLine, type PlanMethod, type PlanReason, type SchoolBlock } from './billing-plan.ts';
 
 /** Why a bill is where it is, for the front desk. */
 export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
@@ -35,6 +35,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   partial_payment: 'The family paid part of what is due.',
   payment_month_unclear: 'The family made a payment that could be for this month or the one before.',
   paid_ahead: 'The family may have paid ahead.',
+  other_payer_paid_whole: 'The other parent paid about the whole bill. Say whether that was for the whole month. This parent is not charged until then.',
   gymdesk_unclear: 'GymDesk took a payment around this date. Check whether it was for this bill.',
   gymdesk_pending: 'GymDesk may still collect this, or already has. Look it up in GymDesk before you charge it here.',
   gymdesk_let_go: 'What GymDesk shows for this bill changed, and it does not hold the bill any more. Look in GymDesk for a new try before you charge it here.',
@@ -53,6 +54,20 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   card_expired: 'The saved card has expired.',
   no_default_method: 'This family has more than one saved payment method and no single default. Open the profile and choose the one to charge. Nothing is charged until then.',
   choose_lvlup_card: 'This Go Ninja family has saved payment methods at LVLUP, and the CRM cannot tell which one to use. Staff must choose. Nothing is charged until then.',
+  split_ended: 'The split payment ended. Choose who pays.',
+  split_payer_left: 'One of the two payers is not in this family any more. Choose who pays.',
+  split_off: 'Split payments are turned off, so nothing here is charged by itself. Record the payment by hand, or ask an owner to turn them on.',
+  split_unclear: 'This bill does not match the split payment. Look at who pays for each student.',
+  pays_by_hand: 'Pays by hand. Record the payment when it comes in.',
+  share_no_method: 'This payer has no saved payment method that works here.',
+  share_not_agreed: 'This payer has not agreed to be charged for this bill.',
+  share_date_not_told: 'This payer has not been told the first charge date yet.',
+  share_over_agreed: 'This share, with the card fee, is more than the payer agreed to. Tell them the new amount first.',
+  share_not_due_yet: 'Not due yet.',
+  other_bills_payer: 'Two people pay for this family, and nobody has said who pays this bill. Choose under Split payments.',
+  other_bills_not_agreed: 'The payer has not agreed to pay all of this bill yet. Email them, or record that they agreed, under Split payments.',
+  card_owner_unknown: 'Nobody has said whose saved card this is, so it is not used. Say whose card this is under Split payments.',
+  other_parent_card: 'This bill was first tried on another parent\'s card, so it was not moved to this one. Ask who pays it.',
   gymdesk_payment: 'GymDesk already collected this.',
   crm_payment: 'Already paid here.',
   account_credit: 'Covered by a credit. Nothing is charged.',
@@ -159,6 +174,7 @@ const RUN_TEXT: Record<string, string> = {
   credit_changed: 'A credit was added, used, or canceled while the run was working on this bill. The next run looks at it again.',
   price_changed: 'The price changed while the run was working on this bill. The next run looks at it again.',
   method_changed: 'The family changed their payment method while the run was working. The next run uses the new one.',
+  split_changed: 'The split payment changed while the run was working on this bill. The next run looks at it again.',
   plan_failed: 'One family could not be read, so its bills wait for the next run.',
   not_finished: 'It ended before it was done, and nothing says why. Look at Past runs, and look here for charges with no clear answer.',
 };
@@ -171,8 +187,8 @@ export const STOPS_A_RUN = new Set(['school_login_failed', 'too_many_declines', 
 
 /** A person can approve these. Everything else has to be fixed first. */
 export const CAN_APPROVE = new Set<string>([
-  'late', 'older_period', 'second_plan', 'unpaid_in_person', 'pays_in_person', 'partial_payment', 'payment_month_unclear', 'paid_ahead',
-  'gymdesk_unclear', 'gymdesk_pending', 'gymdesk_let_go', 'gymdesk_gave_up', 'gymdesk_hold', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'other_school_payment', 'declined', 'charge_error', 'record_not_found', 'answered_not_charged', 'payment_refunded', 'retry_later', 'over_day_cap',
+  'late', 'older_period', 'second_plan', 'unpaid_in_person', 'pays_in_person', 'partial_payment', 'payment_month_unclear', 'paid_ahead', 'other_payer_paid_whole',
+  'gymdesk_unclear', 'gymdesk_pending', 'gymdesk_let_go', 'gymdesk_gave_up', 'gymdesk_hold', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'other_school_payment', 'declined', 'charge_error', 'record_not_found', 'answered_not_charged', 'payment_refunded', 'retry_later', 'over_day_cap', 'split_unclear',
 ]);
 
 /** The family paid part of an older bill since. Charging the whole bill would take that part twice, so the rest is taken at the register. */
@@ -182,17 +198,29 @@ export type ChargeOffer = { totalCents: number; tuitionCents: number; creditCent
 
 /** What a person would charge by saying yes to this bill now. Null when it cannot be charged. */
 export function chargeOffer(line: PlanLine | undefined): ChargeOffer | null {
-  if (!line || line.blockedBy || line.beforeStart || !line.method || partPaidSince(line) || (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || ''))) return null;
+  if (!line || line.blockedBy || line.beforeStart || partPaidSince(line) || (line.action !== 'charge' && line.action !== 'split' && !CAN_APPROVE.has(line.reason || ''))) return null;
+  if (line.split) {
+    const taken = line.split.shares.filter(share => share.method);
+    const sum = (pick: 'totalCents' | 'feeCents') => taken.reduce((total, share) => total + share[pick], 0);
+    return {
+      totalCents: sum('totalCents'), tuitionCents: sum('totalCents') - sum('feeCents'), creditCents: line.creditCents, feeCents: sum('feeCents'),
+      methodLabel: taken.map(share => `${share.name}: ${share.method!.label}`).join(', '),
+    };
+  }
+  if (!line.method) return null;
   return { totalCents: line.totalCents, tuitionCents: line.tuitionCents, creditCents: line.creditCents, feeCents: line.feeCents, methodLabel: line.method.label };
 }
 
+const methodView = (method: PlanMethod | null) => (method ? { label: method.label, type: method.type, expires: method.expires, isDefault: method.isDefault } : null);
+
 /** A bill as the screen gets it. No card network ids, and not which credits pay it. */
 export function lineView(line: PlanLine) {
-  const { method, besides: _besides, movedFrom: _days, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, countedSales: _counted, deskSeenCents: _kept, costsAgain: _again, beforeStart: _before, deskPaidCents, ...rest } = line;
+  const { method, besides: _besides, movedFrom: _days, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, countedSales: _counted, deskSeenCents: _kept, costsAgain: _again, beforeStart: _before, deskPaidCents, split, ...rest } = line;
   return {
     ...rest,
     paidCents: line.kind === 'due' ? deskPaidCents : 0,
-    method: method ? { label: method.label, type: method.type, expires: method.expires, isDefault: method.isDefault } : null,
+    method: methodView(method),
+    ...(split ? { split: { ...split, shares: split.shares.map(share => ({ ...share, method: methodView(share.method), reasonText: reasonText(share.reason) || null })) } } : {}),
     reasonText: lineReason(line) || null,
     blockedText: reasonText(line.blockedBy) || null,
     /** A bill GymDesk has a payment for is answered first. Moved away from that payment, it could be charged as if there was none. */

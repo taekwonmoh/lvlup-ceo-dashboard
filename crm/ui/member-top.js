@@ -34,7 +34,7 @@
   function nextHtml(ctx, pack) {
     if (!pack || pack.canSeeMoney !== true || !pack.top || !pack.top.nextPayment) return '';
     var next = pack.top.nextPayment;
-    var how = next.how === 'desk' ? 'paid at the school' : next.how === 'saved' ? next.methodLabel : next.how === 'none' ? 'no card that works' : '';
+    var how = next.how === 'desk' ? 'paid at the school' : next.how === 'saved' ? next.methodLabel : next.how === 'none' ? 'no card that works' : next.how === 'split' ? 'split between two parents' : '';
     return '<p class="mt-next">Next payment <strong>' + ctx.esc(shortDay(next.on) + ', ' + ctx.money(next.amountCents)) + '</strong>' + (next.feeCents ? ' with the ' + (next.bank ? 'bank' : 'card') + ' fee' : '') + (how ? ', <span' + (next.how === 'none' ? ' class="mt-bad"' : '') + '>' + ctx.esc(how) + '</span>' : '') + '</p>';
   }
 

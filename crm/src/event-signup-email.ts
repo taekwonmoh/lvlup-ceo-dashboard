@@ -32,6 +32,7 @@ import { isFirstClassSchool } from './first-class-titles.ts';
 import { loadPaidPayment, saleReceiptKey, type PaidPayment } from './money-back.ts';
 import { recipientKey } from './outbound.ts';
 import { isPartyLocation, partyPlace } from './party-words.ts';
+import { isSeparate } from './payer-scope.ts';
 import { accountEmailDeps, applyPaymentFollowUp, receiptEmailsSending, type FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
@@ -165,12 +166,24 @@ function namesOf(people: Person[]): (which: Person[]) => string[] {
 const real = (emails: unknown[]): string[] => [...new Map(emails.filter(email => email && !isMadeUpEmail(email))
   .map(email => [String(email).trim().toLowerCase(), String(email).trim()])).values()];
 
-/** Whoever signed up, and the second email they have on file. */
+/** Whoever signed up, and the second email they have on file. Not when that is really the other payer's own address. */
 async function withSecond(db: Queryable, email: string | null): Promise<{ emails: string[]; name: string }> {
   if (!email) return { emails: [], name: '' };
   const parent = (await db.query(
-    `select first_name, secondary_email from guardians where lower(btrim(email)) = lower(btrim($1)) order by created_at limit 1`, [email])).rows[0];
+    `select g.first_name, case when not exists (
+              select 1 from payment_split_payers me join payment_split_payers p on p.split_id = me.split_id and p.guardian_id <> me.guardian_id join guardians other on other.id = p.guardian_id
+               where me.guardian_id = g.id and lower(btrim(other.email)) = lower(btrim(g.secondary_email))) then g.secondary_email end as secondary_email
+       from guardians g where lower(btrim(g.email)) = lower(btrim($1)) order by g.created_at limit 1`, [email])).rows[0];
   return { emails: real([email, parent?.secondary_email]), name: firstWord(parent?.first_name) };
+}
+
+/** Who is greeted at each address. An address that is another parent's own is greeted by their name, never by the first reader's. */
+async function greeting(db: Queryable, emails: string[], first: string): Promise<(email: string) => string> {
+  const rest = emails.slice(1).map(email => email.toLowerCase());
+  const others = new Map(rest.length ? (await db.query(
+    `select distinct on (lower(btrim(email))) lower(btrim(email)) as email, first_name from guardians where lower(btrim(email)) = any($1::text[]) order by lower(btrim(email)), created_at`, [rest]))
+    .rows.map(row => [String(row.email), firstWord(row.first_name)] as const) : []);
+  return email => others.get(email.trim().toLowerCase()) ?? first;
 }
 
 /** Staff did it: the family's payer, with the second email. Then any parent or adult student whose address is real. */
@@ -212,10 +225,10 @@ async function whoHasIt(db: Queryable, emails: string[], keyOf: (email: string) 
 export const onlyTyped = (email: SignupEmail, typed: string | null): SignupEmail =>
   ({ status: email.status, to: email.to.filter(one => one.toLowerCase() === String(typed || '').trim().toLowerCase()) });
 
-function wordsFor(event: EventRow, people: Person[], parentName: string, waitedFor: string | null = null): SignupWords {
+function wordsFor(event: EventRow, people: Person[], waitedFor: string | null = null): Omit<SignupWords, 'parentName'> {
   const names = namesOf(people);
   return {
-    parentName, going: names(people.filter(person => person.status === 'registered')), waiting: names(people.filter(person => person.status === 'waitlisted')),
+    going: names(people.filter(person => person.status === 'registered')), waiting: names(people.filter(person => person.status === 'waitlisted')),
     eventName: event.name, when: eventWhen(event), where: eventWhere(event), waitedFor,
   };
 }
@@ -287,7 +300,8 @@ async function loadNote(db: Queryable, id: string): Promise<Waiting | null> {
   return { people: people.filter(person => person.event_id === event.id), event, school: String(note.location_id), email: note.actor_email as string | null, waitedFor: detail.waitedFor };
 }
 
-async function readersOf(db: Queryable, note: Waiting): Promise<{ emails: string[]; name: string }> {
+type Readers = { emails: string[]; name: string };
+async function readersOf(db: Queryable, note: Waiting): Promise<Readers> {
   const [first] = note.people;
   if (note.email) {
     const found = await withSecond(db, note.email);
@@ -325,11 +339,12 @@ async function sendNote(db: Queryable, followUp: FollowUpDeps, id: string): Prom
   const mine = await db.query(
     `update transactional_messages set reason = null where kind = 'receipt' and idempotency_key = $1 and status = 'sending' and reason is distinct from $2`, [KEY + id, WITH_RECEIPT]);
   if (!mine.rowCount) return null;
-  const signup = wordsFor(note.event, note.people, name, note.waitedFor);
+  const words = wordsFor(note.event, note.people, note.waitedFor);
+  const hello = await greeting(db, emails, name);
   const { status, to, missed, bounced } = await tellEach(emails, async email => {
     const { receipt } = await applyPaymentFollowUp(accountEmailDeps(followUp, db), {
       outcome: 'charged', source: 'event', locationId: note.school, amountCents: 0, on: chicagoToday(), invoiceNumber: '', receiptKey: `${KEY}${id}:${recipientKey(email)}`, transactionId: null,
-      purpose: note.event.name, memberId: note.people[0].member_id, familyId: note.people[0].family_id, email, signup,
+      purpose: note.event.name, memberId: note.people[0].member_id, familyId: note.people[0].family_id, email, signup: { ...words, parentName: hello(email) },
     });
     return emailAnswer(receipt);
   });
@@ -394,7 +409,10 @@ export async function earlierSignupEmail(db: Queryable, followUp: FollowUpDeps |
 // ---------------------------------------------------------------------------
 
 export type PaidSignup = {
-  words: SignupWords; emails: string[];
+  /** The words for one address. Each reader is greeted by their own name. */
+  words: (email: string | null) => SignupWords; emails: string[];
+  /** Two people pay for this family. What one of them paid is never in an email to the other one, or to anybody when nobody knows who paid. */
+  noMoney: (email: string) => boolean;
   /** Whoever paid. Their email has the key of the plain receipt, so they never get both. */
   buyer: string | null;
   /** The emails that waited for this payment. This one tells it all. */
@@ -450,10 +468,11 @@ export async function signupOfPayment(db: Queryable, paid: PaidPayment): Promise
     const { emails, name } = await withSecond(db, buyer);
     // Staff added them while the payment was being checked, and that email still waits.
     const noteIds = await takeNotes(db, people.map(person => person.id));
-    const words = wordsFor(event, people, name || firstWord(order.buyer_name));
+    const words = wordsFor(event, people);
+    const hello = await greeting(db, emails, name || firstWord(order.buyer_name));
     // Somebody was taken off since. The payment is still the whole one, so it says who it was for.
     if (all.length > people.length) words.paidFor = namesOf(all)(all);
-    return { words, emails, buyer, noteIds, missedTask: missedTask({ people, event }) };
+    return { words: email => ({ ...words, parentName: hello(email || '') }), emails, noMoney: () => false, buyer, noteIds, missedTask: missedTask({ people, event }) };
   }
   // The desk took it for one spot. The first payment for that spot carries the email that waited for it.
   const spot = paid.lines.length === 1 ? paid.lines[0].refId : null;
@@ -464,8 +483,18 @@ export async function signupOfPayment(db: Queryable, paid: PaidPayment): Promise
   if (!note) { await dropNote(db, noteId); return null; }
   const family = await readersOf(db, note);
   const buyer = await buyerEmail(db, paid);
-  const payer = buyer && !family.emails.some(email => email.toLowerCase() === buyer.toLowerCase()) ? await withSecond(db, buyer) : family;
-  return { words: wordsFor(note.event, note.people, payer.name, note.waitedFor), emails: payer.emails, buyer, noteIds: [noteId], missedTask: missedTask(note) };
+  // Two payers, now or before: what one of them paid is only for that one, and their own second email. The other one reads about the sign-up only.
+  const two = !!paid.payerGuardianId || await isSeparate(db, paid.familyId || note.people[0].family_id);
+  const payer = buyer && (two || !family.emails.some(email => email.toLowerCase() === buyer.toLowerCase())) ? await withSecond(db, buyer) : family;
+  const words = wordsFor(note.event, note.people, note.waitedFor);
+  const emails = two ? real([...payer.emails, ...family.emails]) : payer.emails;
+  const hello = await greeting(db, emails, payer.name);
+  const theirs = (email: string) => payer.emails.some(own => own.toLowerCase() === email.trim().toLowerCase());
+  return {
+    // An address staff typed in is nobody we know, so with two payers it is greeted by no name.
+    words: email => ({ ...words, parentName: two && email && !emails.some(one => one.toLowerCase() === email.trim().toLowerCase()) ? '' : hello(email || '') }),
+    emails, noMoney: email => two && (!buyer || !theirs(email)), buyer, noteIds: [noteId], missedTask: missedTask(note),
+  };
 }
 
 /** The receipt went out with the sign-up in it. */

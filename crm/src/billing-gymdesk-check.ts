@@ -51,7 +51,7 @@ const NEAR = `case s.billing_cadence when 'weekly' then ${matchDays('weekly')} w
  */
 export const PAID_TWICE_SQL = `
   select i.bill_date as seen_on, i.bill_date as last_on, null::text as hold_start, null::text as hold_end, i.id::text as item_id, i.schedule_id::text as schedule_id, i.membership_id::text as membership_id, ms.family_id::text as family_id,
-         i.location_id, s.gymdesk_member_id, i.bill_date::text as due_on, i.total_cents, i.credit_cents, i.status = 'settled' and i.total_cents > 0 as at_desk, p.gymdesk_ref, p.cents, p.on_day::text as on_day,
+         i.location_id, s.gymdesk_member_id, i.bill_date::text as due_on, coalesce(shared.cents, i.total_cents) as total_cents, i.credit_cents, i.status = 'settled' and i.total_cents > 0 and shared.cents is null as at_desk, p.gymdesk_ref, p.cents, p.on_day::text as on_day,
          (select min(mm.member_id::text) from membership_members mm where mm.membership_id = ms.id) as member_id,
          (select string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id)
             from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = ms.id) as names
@@ -92,9 +92,16 @@ export const PAID_TWICE_SQL = `
                           where o.location_id = ip.location_id and o.gymdesk_member_id = ip.gymdesk_member_id and o.id <> s.id and o.schedule_status = 'active'
                             and abs(${importedPriceSql('ip')} - o.amount_cents) * 10 <= o.amount_cents and abs(${importedPriceSql('ip')} - i.amount_cents - i.credit_cents) * 10 > i.amount_cents + i.credit_cents)
     ) p on true
+    -- A split bill counts once a card was charged for a share, until that money is given back.
+    left join lateral (
+      select sum(x.total_cents) filter (where x.gateway_transaction_id is not null)::int as cents, count(*) > 0 as any from recurring_billing_shares x
+       where x.item_id = i.id and x.status = 'paid'
+         and coalesce((select -sum(r.amount_cents) from manual_payments r where r.billing_share_id = x.id and r.entry_type <> 'payment'), 0) * 10 < x.amount_cents * 9) shared on true
    where i.location_id = any($1::text[]) and i.amount_cents + i.credit_cents > 0
      -- A desk payment that is given back opens its bill again, so a settled one is still paid.
-     and (i.status = 'charged' or (i.status = 'settled' and (i.reason = 'account_credit' or i.settled_with @> '[{"source": "ledger"}]')))
+     and (i.status = 'charged' or (i.status in ('split', 'settled') and shared.cents > 0)
+          or (i.status = 'settled' and (i.reason = 'account_credit' or i.settled_with @> '[{"source": "ledger"}]')
+              and (shared.any or not exists (select 1 from recurring_billing_shares x where x.item_id = i.id))))
      and not exists (select 1 from billing_charge_ledger l where l.membership_id = i.membership_id and l.period_on = i.bill_date
                       and l.refunded_cents * 10 >= l.amount_cents * 9)
   union all

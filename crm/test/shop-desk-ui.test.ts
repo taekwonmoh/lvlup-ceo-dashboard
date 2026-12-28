@@ -526,3 +526,31 @@ test('the old Floor Desk shop editor is gone, so it cannot blank sizes or counts
     assert.ok(html.indexOf('ui/shop-groups.js') > 0 && html.indexOf('ui/shop-groups.js') < html.indexOf('ui/pos-desk.js'), page);
   }
 });
+
+test('cash from a family with two payers asks who paid, once per sale', async () => {
+  const choices = [{ guardianId: 'g-pat', name: 'Pat <b>Sample' }, { guardianId: 'g-lee', name: 'Lee Sample' }];
+  const desk = boot([row(1, 'Bow', '')], {
+    answer: (path, body) => {
+      if (path === '/v1/pro-shop/sales/stock' && body?.action === 'start') return { ok: true, status: 200, body: { saved: true } };
+      if (path !== '/v1/pos/manual-payment' || body.payerGuardianId) return null;
+      return { ok: false, status: 409, body: { error: { code: 'choose_payer', message: 'Two people pay for this family.', details: { choices } } } };
+    },
+  });
+  await desk.settle();
+  const ring = async () => { desk.tap('pos-add', { 'data-id': uid(1) }); desk.tap('pos-member', { 'data-id': MEMBER }); desk.tap('pos-pay', { 'data-id': 'cash' }); return desk.settle(); };
+  assert.doesNotMatch(await ring(), /Who paid\?/, 'not asked until the server says there are two');
+  desk.tap('pos-checkout');
+  const html = await desk.settle();
+  assert.match(html, /Two people pay for this family\. Choose who paid, then finish the sale\. Nothing was recorded\./);
+  assert.match(html, /Who paid\?[\s\S]*Pat &lt;b>Sample[\s\S]*Lee Sample[\s\S]*I do not know/);
+  desk.tap('pos-misc');
+  assert.equal(count(await desk.settle(), /Who paid\?<\/p>/g), 1, 'asked next to the other charge form too');
+  desk.tap('pos-misc');
+  desk.tap('pos-payer', { 'data-id': 'g-lee' });
+  desk.tap('pos-checkout');
+  await desk.settle();
+  const paid = desk.calls.filter(call => call.path === '/v1/pos/manual-payment');
+  assert.deepEqual(paid.map(call => call.body.payerGuardianId), [undefined, 'g-lee']);
+  desk.tap('pos-new-sale');
+  assert.doesNotMatch(await ring(), /Who paid\?/, 'the last answer is not carried into the next sale');
+});

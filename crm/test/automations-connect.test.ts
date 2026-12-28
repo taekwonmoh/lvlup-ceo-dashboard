@@ -134,6 +134,7 @@ function mockDb(opts: MockOpts & { waitDays?: number } = {}) {
     if (t.startsWith('update automation_enrollments set context')) {
       return { rows: [], rowCount: 0 };
     }
+    if (/payment_splits|payer_payment_methods/.test(t)) return { rows: [], rowCount: 0 }; // no split payments here
     throw new Error('unexpected query: ' + t.slice(0, 80));
   };
   return { db: { query }, inserts };

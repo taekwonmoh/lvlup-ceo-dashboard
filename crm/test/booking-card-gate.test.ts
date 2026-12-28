@@ -106,6 +106,7 @@ function makeMock(billing = false) {
       return { rows: [{ location_id: 'waunakee', environment: 'live', tuition_billing_on: true, billing_paused: false, start_on: '2026-01-01' }], rowCount: 1 };
     }
     if (q.includes('from gymdesk_settings')) return empty;
+    if (/payment_splits|payer_payment_methods/.test(sql)) return { rows: [], rowCount: 0 }; // no split payments here
     throw new Error('unexpected SQL: ' + sql);
   };
 
