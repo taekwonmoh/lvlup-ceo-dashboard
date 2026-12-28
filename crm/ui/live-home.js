@@ -38,7 +38,7 @@
     if (away && away.away) rows.push(item(esc, people(away.away, 'student has', 'students have') + ' been away 14 days or more', 'Open Retention Radar', radar));
     if (away && away.noClass) rows.push(item(esc, people(away.noClass, 'student has', 'students have') + ' no class on record', 'Open Retention Radar', radar));
     if (ctx.ahead) rows.push(ctx.ahead);
-    var calls = ctx.firstTasks || '';
+    var calls = (ctx.autoTasks || '') + (ctx.firstTasks || '');
     var known = today && (away != null || ctx.radarError);
     return '<section class="needs-you" aria-label="What needs you"><h2>What needs you</h2>' +
       (rows.join('') + calls || (known ? (ctx.radarError || failed === null ? '' : '<p class="quiet">Nothing is waiting.</p>') : ctx.todayError ? '<p class="quiet">This did not load.</p>' : '<p class="quiet">Loading…</p>')) +

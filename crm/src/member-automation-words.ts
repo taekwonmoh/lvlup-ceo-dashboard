@@ -57,7 +57,7 @@ const hey = (p: Reader) => `Hey ${p.adult ? p.name : p.parent},`;
 const verb = (p: Reader, one: string, more: string) => (p.many ? more : one);
 /** "$1,310.40", and "$224" when there are no cents. */
 export const dollars = (cents: number) => `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
-const book = (p: Reader) => p.week === 1 ? 'one class' : p.week === 2 ? 'two classes, any two you choose' : 'your classes';
+const book = (p: Reader) => p.week === 1 ? 'one class for this week' : p.week === 2 ? 'two classes for this week, any two you choose' : 'your classes for this week';
 const taekwondo = (p: Reader) => p.track !== 'fitboxing' && p.track !== 'mini_tigers';
 
 // --- the new member path ------------------------------------------------------------------
@@ -84,7 +84,7 @@ function welcome(p: Reader): Mail {
       'Three things to do this week:',
       { list: [
         `Open your member page on your phone: ${MEMBER_PAGE}. Sign in with the email this message came to, and add the page to your home screen.`,
-        `Book ${book(p)} for this week. You can change days any time.`,
+        `Book ${book(p)}. You can change days any time.`,
         p.track === 'fitboxing' ? 'Gloves and wraps: ask a coach at your next class.' : p.adult ? "Uniform: we'll check your size at your next class and tell you when it is ready." : `Uniform: we'll check ${p.name}'s size at the next class and tell you when it is ready.`,
       ] },
       notice[p.track],
@@ -210,7 +210,7 @@ function month3(p: Reader): Mail {
 
 function ask(p: Reader): Mail {
   const link = p.answer || (() => '(their private link)');
-  return { subject: p.adult ? 'How is LVLUP going for you?' : `How is LVLUP going for ${p.name}?`, blocks: [hey(p), 'One tap. It takes 5 seconds.', ...ANSWERS.map(value => ({ button: [ANSWER_NAMES[value], link(value)] as [string, string] })), `A person at ${place(p)} reads every answer. If something isn't right, tell us and we'll fix it. You can also just reply.`] };
+  return { subject: p.adult ? 'How is LVLUP going for you?' : `How is LVLUP going for ${p.name}?`, blocks: [hey(p), 'Pick one. It takes 10 seconds.', ...ANSWERS.map(value => ({ button: [ANSWER_NAMES[value], link(value)] as [string, string] })), `A person at ${place(p)} reads every answer. If something isn't right, tell us and we'll fix it. You can also just reply.`] };
 }
 
 // --- class milestones ---------------------------------------------------------------------
@@ -315,6 +315,12 @@ const esc = (value: string) => value.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<
 /** Escaped, and every web address can be tapped. */
 const line = (value: string) => esc(value).replace(/https:\/\/[^\s<]+[^\s<.,]/g, url => `<a href="${url}" style="color:#1d4ed8">${url.replace('https://', '')}</a>`);
 
+/** "Stop these emails: <address>" becomes a link with those words. */
+function foot(footer: string): string {
+  const [, words, url] = /^(.+?): (https:\/\/\S+)$/.exec(footer) || [];
+  return !footer ? '' : `<br>${url ? `<a href="${esc(url)}" style="color:#6b7280">${esc(words)}</a>` : esc(footer)}`;
+}
+
 /** `footer` is the unsubscribe line every one of these emails ends with. */
 export function htmlPage(mail: Mail, school: FirstClassSchool, footer: string): string {
   const text = 'margin:0 0 16px;font-size:16px;line-height:1.5;color:#111827';
@@ -330,7 +336,7 @@ export function htmlPage(mail: Mail, school: FirstClassSchool, footer: string): 
 <p style="margin:0 0 24px;font-size:15px;font-weight:700;color:#1d4ed8">LVLUP ${esc(FIRST_CLASS_PLACES[school].name)}</p>
 ${body}
 <p style="${text};font-weight:600">${team}</p>
-<p style="margin:24px 0 0;padding:16px 0 0;border-top:1px solid #e5e7eb;font-size:13px;line-height:1.5;color:#6b7280">${where.map(esc).join('<br>')}${footer.trim() ? `<br>${line(footer.trim())}` : ''}</p>
+<p style="margin:24px 0 0;padding:16px 0 0;border-top:1px solid #e5e7eb;font-size:13px;line-height:1.5;color:#6b7280">${where.map(esc).join('<br>')}${foot(footer.trim())}</p>
 </div></body></html>`;
 }
 
