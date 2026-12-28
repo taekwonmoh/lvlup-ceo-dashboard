@@ -15,8 +15,10 @@
  *   POST /v1/events/:id/tournament/paid/save             { list, adding }  owners only
  *   POST /v1/events/:id/tournament/paid/student          { memberId, amount, paidAs, extras, note }  owners only: add one, or change one
  *   POST /v1/events/:id/tournament/paid/:memberId/off    owners only: off the list, the spot stays
+ *   POST /v1/events/:id/tournament/notice/check          "Choose your events": the words, the families, the count. Writes nothing
+ *   POST /v1/events/:id/tournament/notice/send           { sendId, token, confirm }
  *
- * Nothing here charges, refunds, or sends anything. The price of a change is shown as a difference, and
+ * Nothing here charges or refunds. Only notice/send sends something, and only behind its switch. The price of a change is shown as a difference, and
  * a person takes it at the register or refunds it in Billing.
  *
  * Changing the rules never changes what somebody already agreed to. A change to one sign-up is priced
@@ -38,14 +40,16 @@ import {
   type AgreedEntry, type Facts, type Partner,
 } from './tournament-entries.ts';
 import { differenceAfter, keepPaidFee, rulesForChange, tournamentMoney, type TournamentMoney } from './tournament-money.ts';
+import { noticeOn, previewNotice, sendNotice } from './tournament-notice.ts';
 import { agreePaid, checkList, LIST_COLUMNS, lastDay, loadPrepaid, paidListOn, paidView, readList, saveList, saveOne, savePicks, takeOff, type Prepaid } from './tournament-paid.ts';
+import type { OutboundDeps, OutboundEnv } from './outbound.ts';
 import { loadPortalRanks } from './member-portal-rank.ts';
 import {
   BELT_NAMES, cleanRules, JERSEY_SIZES, LEVEL_NAMES, PRESET_NAMES, PRESETS, presetRules, WHO_NAMES, type TournamentRules, type Who,
 } from './tournament-rules.ts';
 
 type Answer = { status: number; body: Record<string, unknown> };
-type Input = { method: string; parts: string[]; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool; env: EventRegistrationEnv | undefined };
+type Input = { method: string; parts: string[]; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool; env: EventRegistrationEnv | undefined; deps?: OutboundDeps; now?: Date };
 const refuse = (status: number, code: string, message: string) => new CrmError(status, code, message);
 
 export function isTournamentPath(parts: string[]): boolean {
@@ -448,16 +452,18 @@ function moneyState(entry: AgreedEntry | null, money: TournamentMoney | undefine
   return fromGymdesk ? 'gymdesk' : entry && dueHere(entry) === 0 ? 'free' : 'unpaid';
 }
 
-/** What the roster page needs for the already paid list. Null while the switch is off. */
+/** What the roster page needs for the already paid list and the message. Null while both switches are off. */
 async function paidListWords(pool: SqlPool, actor: Actor, event: EventRow, saved: Saved) {
-  const on = await paidListOn(pool);
-  if (!on) return null;
+  const [on, notice] = [await paidListOn(pool), await noticeOn(pool)];
+  if (!on && !notice) return null;
   const chooseBy = (await pool.query(`select choose_by::text as day from tournament_rules where event_id = $1`, [event.id])).rows[0]?.day ?? null;
   return {
-    on, can: { add: on && isOwnerActor(actor), day: canEdit(actor) }, chooseBy, lastDay: lastDay(chooseBy, event.startsOn), columns: LIST_COLUMNS,
+    on, notice, can: { add: on && isOwnerActor(actor), day: canEdit(actor), notice: notice && canTell(actor) }, chooseBy, lastDay: lastDay(chooseBy, event.startsOn), columns: LIST_COLUMNS,
     groups: saved.rules.groups.map(group => ({ key: group.key, name: group.name, extras: group.extras.length })),
   };
 }
+/** A message to families of every school is for an owner or operations. */
+const canTell = (actor: Actor) => ['owner', 'ops'].includes(platformRoleOf(actor));
 
 async function roster(pool: SqlPool, actor: Actor, event: EventRow): Promise<Answer> {
   const saved = await loadSaved(pool, event.id);
@@ -580,6 +586,12 @@ export async function handleTournament(input: Input): Promise<Answer> {
   }
   if (parts.length === 5 && method === 'GET' && parts[4] === 'roster') return roster(pool, actor, event);
   if (method === 'POST' && ((parts.length === 5 && parts[4] === 'choose-by') || (parts.length >= 6 && parts[4] === 'paid'))) return paidList(input, actor, event);
+  if (parts.length === 6 && method === 'POST' && parts[4] === 'notice') {
+    if (!canTell(actor)) throw refuse(403, 'forbidden', 'An owner or operations sends this message.');
+    const env = (input.env ?? {}) as OutboundEnv;
+    if (parts[5] === 'check') return previewNotice(pool, actor, event.id, env);
+    if (parts[5] === 'send') return sendNotice({ pool, actor, eventId: event.id, body, env, deps: input.deps, now: input.now });
+  }
   if (parts.length === 5 && method === 'POST' && parts[4] === 'quote') return quote(pool, actor, event, body);
   if (parts.length === 5 && method === 'POST' && parts[4] === 'sign-up') return signUp(input, actor, event);
   if (parts.length === 6 && method === 'POST' && parts[4] === 'entries') return change(input, actor, event);

@@ -5,8 +5,10 @@
  */
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { presetRules, type TournamentRules } from '../src/tournament-rules.ts';
+import { eventDates, noticeWords } from '../src/tournament-notice.ts';
 import { readList } from '../src/tournament-paid.ts';
 import { allowRefunds, call, clearMoney, closeDesk, coach, desk, FAMILY, gateway, manager, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY, VERONA_FAMILY, VERONA_MEMBER } from './money-desk.ts';
 
@@ -101,6 +103,8 @@ test('off: nobody is put on a list, families see nothing, and the roster page ha
   const row = (await ask(parent, 'GET', '/v1/family/events')).body.events[0];
   assert.equal(row.tournament.prepaid, undefined);
   assert.ok((await quote({ [MEMBER]: { events: ['forms'] } })).body.error, 'sign-up is not open, and they are like everybody else');
+  const send = await post('notice/send', { sendId: randomUUID(), token: 'x', confirm: true });
+  assert.match(send.body.error.message, /switched off.*Nothing was sent/);
   assert.equal(gateway.emails.length, 0);
 });
 
@@ -276,3 +280,73 @@ test('a new belt, a canceled spot, and off the list', async () => {
   assert.equal((await post(`paid/${SIBLING}/off`)).body.error.code, 'not_on_list');
 });
 
+test('the words of the message', () => {
+  assert.equal(eventDates('2027-04-23', '2027-04-24'), 'April 23 and 24, 2027');
+  assert.equal(eventDates('2027-04-30', '2027-05-01'), 'April 30 and May 1, 2027');
+  assert.equal(eventDates('2027-04-23', null), 'April 23, 2027');
+  const facts = { name: 'LVLUP Invitational', startsOn: '2027-04-23', endsOn: '2027-04-24', chooseBy: '2027-04-09' };
+  const two = noticeWords(facts, { parent: 'Pat', students: ['Riley', 'Morgan'], own: false, reminder: false });
+  assert.equal(two.subject, 'Choose your events for the LVLUP Invitational');
+  assert.match(two.body, /^Hi Pat,\n\nRiley and Morgan are already paid for the LVLUP Invitational on April 23 and 24, 2027\./);
+  assert.match(two.body, /Please choose the events each student will compete in by Friday, April 9:\nhttps:\/\/lvlupma\.com\/members/);
+  assert.doesNotMatch(two.body, /tel:|sms:|\d{3}-\d{4}/);
+  assert.match(noticeWords(facts, { parent: 'Lee', students: ['Lee'], own: true, reminder: true }).body, /^Hi Lee,\n\nYou are already paid/);
+});
+
+test('the message: exactly those who have not chosen, one for each family, in the app and by email, and never twice', async () => {
+  await addRiley();
+  await post('paid/student', { memberId: SIBLING, amount: '80', paidAs: 'tigers_beginners', extras: 0 });
+  await post('paid/student', { memberId: VERONA_MEMBER, amount: '120', paidAs: 'traditional', extras: 0 });
+  assert.match((await post('notice/check')).body.blockers.join(' '), /Set the last day to choose first/);
+  await post('choose-by', { day: inDays(20) });
+  for (const who of [desk, coach]) assert.equal((await post('notice/check', {}, who)).body.error.code, 'forbidden');
+
+  const seen = (await post('notice/check')).body;
+  assert.deepEqual([seen.blockers, seen.counts, seen.families.length], [[], { families: 2, students: 3, emails: 2, reminders: 0 }, 2]);
+  const mine = seen.families.find((one: any) => one.students.length === 2);
+  assert.match(mine.body, /Morgan and Riley are already paid/);
+  assert.deepEqual([gateway.emails.length, await count('messages')], [0, 0], 'looking sends nothing');
+
+  const sendId = randomUUID();
+  assert.equal((await post('notice/send', { sendId, token: seen.token })).body.error.code, 'confirm');
+  assert.equal((await post('notice/send', { sendId, token: 'old', confirm: true })).body.error.code, 'list_changed');
+  assert.equal(gateway.emails.length, 0);
+  const presses = await Promise.all([post('notice/send', { sendId, token: seen.token, confirm: true }), post('notice/send', { sendId, token: seen.token, confirm: true })]);
+  assert.ok(presses.every(one => one.status === 200), JSON.stringify(presses));
+  const done = (await post('notice/send', { sendId, token: seen.token, confirm: true })).body;
+  assert.deepEqual([done.families, done.emailed, done.left, gateway.emails.length], [2, 2, 0, 2]);
+  assert.deepEqual([await count('message_threads'), await count('messages'), await count('tournament_notices')], [2, 2, 2]);
+  assert.deepEqual(gateway.emails.map(one => one.text).sort(), seen.families.map((one: any) => one.body).sort(), 'word for word what was shown');
+  const inbox = (await ask(parent, 'GET', '/v1/messages/threads')).body.threads;
+  assert.deepEqual([inbox.length, inbox[0].subject, inbox[0].family_unread_count], [1, 'Choose your events for the LVLUP Invitational', 1]);
+  assert.equal((await person('Riley Sample')).prepaid.told, TODAY);
+
+  const again = (await post('notice/check')).body;
+  assert.deepEqual([again.counts.families, again.toldToday.length], [0, 2]);
+  assert.equal((await post('notice/send', { sendId: randomUUID(), token: again.token, confirm: true })).body.error.code, 'nobody', 'another press on the same day');
+
+  // Two days later Riley has chosen, so the reminder names Morgan only, in the same conversation.
+  await pay({ [MEMBER]: { events: ['forms'] } }, { expectedTotalCents: 0 });
+  await pool.query(`update tournament_notices set created_at = created_at - interval '2 days'`);
+  const later = (await post('notice/check')).body;
+  assert.deepEqual([later.counts.families, later.counts.students, later.counts.reminders], [2, 2, 2]);
+  const own = later.families.find((one: any) => one.students[0] === 'Morgan Sample');
+  assert.deepEqual([own.students, own.subject], [['Morgan Sample'], 'Reminder: choose your events for the LVLUP Invitational']);
+  await post('notice/send', { sendId: randomUUID(), token: later.token, confirm: true });
+  assert.deepEqual([await count('message_threads'), await count('messages'), gateway.emails.length], [2, 4, 4]);
+});
+
+test('an event families cannot see, email that is off, and an address that is blocked', async () => {
+  await addRiley();
+  await post('choose-by', { day: inDays(20) });
+  await pool.query('update events set hidden_from_students = true where id = $1', [event]);
+  assert.match((await post('notice/check')).body.blockers[0], /Hide from students/);
+  await pool.query('update events set hidden_from_students = false where id = $1', [event]);
+  assert.match((await post('notice/check', {}, owner, { EMAIL_DELIVERY_ENABLED: '0' })).body.blockers[0], /Email delivery is off/);
+  const seen = (await post('notice/check')).body;
+  await pool.query(`insert into message_suppressions (channel, address, reason) values ('email', $1, 'manual')`, [seen.families[0].emails[0].toLowerCase()]);
+  const blocked = (await post('notice/check')).body;
+  assert.deepEqual([blocked.counts.families, blocked.counts.emails, blocked.families[0].noEmail], [1, 0, 'This email is blocked']);
+  const done = (await post('notice/send', { sendId: randomUUID(), token: blocked.token, confirm: true })).body;
+  assert.deepEqual([done.families, done.emailed, done.noEmail, done.left, gateway.emails.length, await count('messages')], [1, 0, 1, 0, 0, 1], 'still in the app');
+});
