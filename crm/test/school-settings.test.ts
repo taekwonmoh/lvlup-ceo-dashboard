@@ -5,6 +5,7 @@
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import pg from 'pg';
 import { signToken, type Actor } from '../src/auth.ts';
@@ -624,4 +625,23 @@ test('Go Ninja: families placing holds stays off whatever is saved, and turning 
     assert.deepEqual([row.holdMaxDays, row.familyHolds], [60, false]);
   }
   assert.equal((await read('waunakee')).sections.memberships.goNinja, undefined);
+});
+
+test('a version code that is all digits by chance is no card number, and a card number is still refused', async () => {
+  const section = await saved('verona', 'booking', { daysInAdvance: 30, limitFutureBooking: true, allowBookAfterStart: false });
+  const codeOf = (values: object) => createHash('sha256').update(JSON.stringify({ values, saved: true })).digest('hex').slice(0, 16);
+  assert.equal(codeOf(section.values), section.version);
+  // One in about 1,800 codes is all digits. Find values that have one, and save them.
+  const tries = Array.from({ length: 10_081 * 5 }, (_, at) => ({ daysInAdvance: 30 + Math.floor(at / 10_081), bookingCutoffMinutes: at % 10_081 }));
+  const chance = tries.find(row => /^\d{16}$/.test(codeOf({ ...section.values, ...row })));
+  const now = await saved('verona', 'booking', chance!);
+  assert.match(now.version, /^\d{16}$/);
+  const next = await call(OWNER, 'PATCH', 'verona/booking', { version: now.version, changes: { allowMemberCancel: false } });
+  assert.equal(next.status, 200, JSON.stringify(next.body));
+  const card = '4111' + '1111'.repeat(3);
+  for (const body of [{ version: next.body.section.version, changes: { cancelNoticeMinutes: card } }, { version: 'x', note: card }, { changes: { version: card } }]) {
+    assert.deepEqual([(await call(OWNER, 'PATCH', 'verona/booking', body)).body.code], ['card_not_allowed']);
+  }
+  // A membership is saved with the same kind of code.
+  assert.equal((await call(OWNER, 'PATCH', 'verona/plans/00000000-0000-4000-8000-000000000000', { version: '1'.repeat(16), changes: { priceCents: 100 } })).status, 404);
 });

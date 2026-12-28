@@ -17,6 +17,7 @@ import {
   fetchMetaLead,
   flushAdConversions,
   handleAdsIntake,
+  handleAdsStaff,
   handleGoogleAdsWebhook,
   hashEmail,
   hashPhone,
@@ -376,6 +377,32 @@ test('generic intake requires a token and writes nothing while the flag is off',
   assert.equal((on!.body as { persisted: boolean }).persisted, true);
   assert.equal(JSON.stringify(on!.body).includes('@'), false);
   assert.equal(db.leads.length, 1);
+});
+
+test('the long ids of Meta and Google are no card numbers, and a card number in a form is still refused', async () => {
+  const id = '1202' + '1111'.repeat(3);
+  const env = { GOOGLE_ADS_WEBHOOK_KEY: 'hook-key', ADS_INTAKE_TOKEN: 'intake-token', ADS_INTAKE_ENABLED: '1', ADS_SETTINGS_WRITE_ENABLED: '1' };
+  const db = memory();
+  const intake = (over: Record<string, unknown>) => handleAdsIntake({
+    method: 'POST', parts: ['v1', 'integrations', 'ads', 'intake'], body: { school: 'verona', name: 'Pat Parent', email: 'pat.parent@example.test', ...over }, pool: db.pool, env, actor: null, token: 'intake-token',
+  });
+  assert.equal((await intake({ externalId: id, campaignId: id, adset_id: id }))!.status, 201);
+  const google = (over: Record<string, unknown>) => handleGoogleAdsWebhook({
+    method: 'POST', parts: ['v1', 'webhooks', 'google-ads'], pool: db.pool, env,
+    body: { lead_id: 'g-2', google_key: 'hook-key', adgroup_id: 1202111111111, creative_id: id, user_column_data: [{ column_id: 'FULL_NAME', string_value: 'Sam Cho' }, { column_id: 'EMAIL', string_value: 'sam.cho@example.test' }, { column_name: 'School', string_value: 'Verona' }], ...over },
+  });
+  assert.equal((await google({}))!.status, 200);
+  const kept: unknown[][] = [];
+  const settings = (over: Record<string, unknown>) => handleAdsStaff({
+    method: 'PUT', parts: ['v1', 'ads', 'settings'], body: { locationId: 'verona', metaPixelId: id, metaPageId: id, ...over },
+    pool: { query: async (_sql: string, params: unknown[] = []) => { kept.push(params); return { rows: [], rowCount: 1 }; } } as unknown as Sql, env, actor: { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null } as never,
+  });
+  assert.equal((await settings({}))!.status, 200);
+  assert.deepEqual(kept[0].slice(0, 3), ['verona', id, id]);
+  const card = '4111' + '1111'.repeat(3);
+  await assert.rejects(() => intake({ childName: card }), /Card numbers/);
+  await assert.rejects(() => google({ user_column_data: [{ column_id: 'FULL_NAME', string_value: card }] }), /Card numbers/);
+  await assert.rejects(() => settings({ enrollValueCents: card }), /Card numbers/);
 });
 
 test('slack and conversion flush make no network call while their flags are 0', async () => {

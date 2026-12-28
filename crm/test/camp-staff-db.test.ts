@@ -64,6 +64,10 @@ test('a manager changes the usual price, the early steps, and one date, and neve
   assert.deepEqual(saved.body.programs[0].prices.map((row: any) => [row.from, row.cents]), [[null, 29900], ['2027-08-01', 31900]]);
   assert.equal((await quote({ children: [kid([id])] })).body.lines[0].cents, 31900);
   assert.deepEqual(code(await ask(owner, 'PUT', `${STAFF}/prices`, body)), [409, 'changed']);
+  // The code of the prices can be all digits by chance. That is no card number.
+  const digits = '4111' + '1111'.repeat(3);
+  assert.deepEqual(code(await ask(owner, 'PUT', `${STAFF}/prices`, { ...body, was: digits })), [409, 'changed']);
+  assert.deepEqual(code(await ask(owner, 'PUT', `${STAFF}/prices`, { ...body, note: digits })), [400, 'no_card_numbers']);
   const was = (await program()).version;
   for (const [want, over] of [['bad_price', { prices: [] }], ['bad_price', { prices: [{ from: '2027-08-01', cents: 100 }] }], ['bad_price', { prices: [{ from: null, cents: 50 }] }], ['bad_percent', { early: [{ until: day(5), percentOff: 0 }] }], ['same_twice', { early: [{ until: day(5), percentOff: 5 }, { until: day(5), percentOff: 6 }] }]] as const) {
     assert.deepEqual(code(await ask(lead, 'PUT', `${STAFF}/prices`, { ...body, was, ...over })), [400, want]);

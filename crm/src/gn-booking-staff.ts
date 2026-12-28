@@ -335,7 +335,8 @@ export async function savePrices(ctx: Ctx): Promise<Answer> {
   const locationId = place(ctx, body.locationId);
   needManager(actor, 'change a price');
   needPaid(actor, locationId);
-  refuseCards(body);
+  // `was` is the code of the prices the page showed. By chance it can hold a long run of digits.
+  refuseCards({ ...body, was: null });
   if (!isKind(body.kind)) throw refuse(400, 'bad_kind', 'Choose a program. Nothing was saved.');
   const kind = body.kind;
   const prices = rows(body.prices, 12).map(row => {

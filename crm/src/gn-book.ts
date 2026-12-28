@@ -66,8 +66,9 @@ export const readBuyer = (value: unknown): Buyer => {
 };
 /** A card number in any box is refused before anything is saved, also in the middle of a note. */
 function noCards(body: Record<string, unknown>): void {
-  refuseCardNumbers(body);
-  const { key, opaqueData, captchaToken, ...typed } = body;
+  // `version` is a code this page was given. By chance it can be all digits. It is only compared, never saved.
+  const { key, version, opaqueData, captchaToken, ...typed } = body;
+  refuseCardNumbers({ ...body, version: null });
   try { refuseCards(typed); } catch { throw bad('card_not_allowed', 'Card numbers are not accepted here. Take the card number out of the text.'); }
 }
 
