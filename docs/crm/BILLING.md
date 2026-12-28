@@ -227,7 +227,7 @@ The other way round could lose somebody their spot while the school still has th
 
 `GET /v1/events/:id/registrations/:regId/cancel` only reads. It says what was paid, what is left of their part, and whether this login can refund it here. When it cannot, it says why: refunds are not on the login, cash or a check that only an owner gives back, GymDesk took the payment, or the money already went back. When there is still money and the person cannot refund it, taking them off puts one task on Payments to fix for the people who can.
 
-For a different amount, keep the payment and then refund it in Transactions. On a payment for several people, a refund that fits in what is left for the ones who came off is taken off their part, and never off somebody who is still going. More than that is spread over the whole payment.
+For a different amount, keep the payment and then refund it in Transactions. On a payment for several people, a refund comes off the part of the ones who came off first, until nothing is left of it. Only what is over comes off the ones who are still going. With $51.50 paid for each of two children, one off and one still going, a $60.00 refund is $51.50 for the one who is off and $8.50 for the other. A refund made in Authorize.net is split the same way.
 
 The tasks look after themselves. There is one open task for each person who is off, and it closes when all of their part went back, from the roster, from Transactions, or in Authorize.net. When only a part went back, it says how much is left. The note that somebody was refunded and is still on the roster closes when they come off, also when the family gives up the spot itself.
 
@@ -245,7 +245,7 @@ The refund window asks "After the refund" when the payment is for an event sign-
 The money goes first, then the booking:
 
 1. `GET /v1/billing/payments/:ref/bookings` says what the payment is booked for. It only reads, for logins that can refund.
-2. `POST /v1/billing/payments/:ref/refund` gets the choice along: `takesOff` with event sign-ups, `cancelsParty` with a party. It cancels nothing. It keeps the choice with the refund and leaves a task on Payments to fix in the same transaction that saves the money: "Refunded, and still on an event roster", or "Refunded, and the party is still on the calendar". A part for several people comes off whoever is taken off, when it fits there.
+2. `POST /v1/billing/payments/:ref/refund` gets the choice along: `takesOff` with event sign-ups, `cancelsParty` with a party. It cancels nothing. It keeps the choice with the refund and leaves a task on Payments to fix in the same transaction that saves the money: "Refunded, and still on an event roster", or "Refunded, and the party is still on the calendar". A part for several people comes off whoever is taken off now, then off whoever came off before, and only what is over off the ones who stay.
 3. Only after a clear yes the page calls the ordinary cancel of each booking, which keeps its history, version, spots, and rule. That closes the task.
 
 | What happened | The money | The booking | What staff can do |

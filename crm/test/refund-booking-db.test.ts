@@ -15,6 +15,7 @@ import { addSlot, ask as askParty, clearParties, closeParties, front, lead, open
 const FLAGS = { EVENT_REGISTRATION_ENABLED: '1', EVENT_PUBLIC_BOOKING_ENABLED: '1', CARD_ON_FILE_ENABLED: '1' };
 const ask = (who: string, method: string, path: string, body?: unknown) => askParty(who, method, path, body, FLAGS);
 const SIBLING = '00000000-0000-4000-8000-0000000000c3';
+const THIRD = '00000000-0000-4000-8000-0000000000c4';
 const token = { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'eyJ0b2tlbiI6Im9uY2UifQ==' };
 const inDays = (days: number) => new Date(Date.parse(TODAY + 'T12:00:00Z') + days * 86400000).toISOString().slice(0, 10);
 const files = ['refund-booking.js', 'transactions-desk.js'].map(name => readFileSync(fileURLToPath(new URL('../ui/' + name, import.meta.url)), 'utf8'));
@@ -89,7 +90,7 @@ function open(who: string, over: (method: string, path: string) => any = () => u
 
 before(async () => {
   await openParties('crm_refund_booking');
-  await pool.query(`insert into members (id, family_id, location_id, first_name, last_name, status) values ($1, $2, 'waunakee', 'Morgan', 'Sample', 'active')`, [SIBLING, FAMILY]);
+  await pool.query(`insert into members (id, family_id, location_id, first_name, last_name, status) values ($1, $2, 'waunakee', 'Morgan', 'Sample', 'active'), ($3, $2, 'waunakee', 'Jamie', 'Sample', 'active')`, [SIBLING, FAMILY, THIRD]);
 });
 after(closeParties);
 beforeEach(async () => {
@@ -151,6 +152,37 @@ test('two children: one comes off and one stays, and a part comes off the one wh
   await rest.choose(riley.id, 'cancel');
   await rest.press('tx-refund-send');
   assert.deepEqual([await seats(event), sentBack().length, await tasks()], [0, 2, []]);
+});
+
+test('more than the part of the child who is taken off: their part goes back first, and only the rest comes off the one who stays', async () => {
+  const event = await addEvent();
+  await payEvent(event, [MEMBER, SIBLING], 10300);
+  const [riley, morgan] = [await spot(event, MEMBER), await spot(event, SIBLING)];
+  const page = open(owner);
+  await page.start(await paidRow(), '60.00');
+  await page.choose(riley.id, 'cancel');
+  await page.choose(morgan.id, 'keep');
+  await page.press('tx-refund-send');
+  assert.deepEqual([(await spot(event, MEMBER)).status, (await spot(event, SIBLING)).status, sentBack().length], ['cancelled', 'registered', 1]);
+  const back = (await pool.query(`select description, total_cents from manual_payments where entry_type = 'refund' order by line_no`)).rows;
+  assert.deepEqual(back, [{ description: 'Winter Camp, Riley Sample', total_cents: -5150 }, { description: 'Winter Camp, Morgan Sample', total_cents: -850 }]);
+  assert.deepEqual((await ask(owner, 'GET', `/v1/events/${event.id}/registrations/${morgan.id}/cancel`)).body.refund, { amountCents: 4300 }, 'the roster offers the rest of the part of Morgan');
+  assert.deepEqual(await tasks(), [], 'nothing of the part of Riley is still at the school');
+});
+
+test('one came off before, one comes off now, one stays: the one who stays is the last to be touched', async () => {
+  const event = await addEvent();
+  await payEvent(event, [MEMBER, SIBLING, THIRD], 15450);
+  const [riley, morgan] = [await spot(event, MEMBER), await spot(event, SIBLING)];
+  assert.equal((await ask(owner, 'POST', `/v1/events/${event.id}/registrations/${riley.id}/cancel`, { refundOwed: true })).status, 200);
+  const send = async (amountCents: number, wentBackCents: number, takesOff: string[]) => {
+    const row = await paidRow();
+    const res = await ask(owner, 'POST', `/v1/billing/payments/${row.paymentRef}/refund`, { amountCents, wentBackCents, takesOff, reason: 'Sick', idempotencyKey: newKey(), confirm: true });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return (await pool.query(`select description, sum(total_cents)::int as cents from manual_payments where entry_type = 'refund' group by description, line_no order by line_no`)).rows.map(line => [line.description.split(', ')[1], line.cents]);
+  };
+  assert.deepEqual(await send(6000, 0, [morgan.id]), [['Riley Sample', -850], ['Morgan Sample', -5150]]);
+  assert.deepEqual(await send(5000, 6000, [morgan.id]), [['Riley Sample', -5150], ['Morgan Sample', -5150], ['Jamie Sample', -700]]);
 });
 
 test('refused by the server: the booking is as it was', async () => {

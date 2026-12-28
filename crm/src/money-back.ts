@@ -235,6 +235,24 @@ export function splitItemRefund(lines: MoneyLine[], taken: MoneyLine[], refundCe
   return splitRefund(left >= refundCents ? own : lines, taken, refundCents);
 }
 
+/**
+ * A refund on a payment for several people: the lines of the first group go back until nothing is left of
+ * them, then the next group. Only what is over after that comes off all the others.
+ */
+export function splitRefundInTurn(lines: MoneyLine[], taken: MoneyLine[], refundCents: number, groups: number[][]): MoneyLine[] {
+  const named = new Set(groups.flat());
+  const back: MoneyLine[] = [];
+  let over = refundCents;
+  for (const group of [...groups, lines.map(line => line.lineNo).filter(lineNo => !named.has(lineNo))]) {
+    const own = lines.filter(line => group.includes(line.lineNo));
+    const cents = Math.min(over, own.reduce((sum, line) => sum + Math.max(0, leftOnLine(lines, taken, line.lineNo)), 0));
+    if (cents > 0) back.push(...splitRefund(own, taken, cents));
+    over -= cents;
+  }
+  // What went back is always saved in full.
+  return over ? splitRefund(lines, taken, refundCents) : back.sort((a, b) => a.lineNo - b.lineNo);
+}
+
 export type MoneyBack = {
   /** One refund, void, or return. The same key is never saved twice. */
   claimKey: string;
@@ -436,10 +454,10 @@ export async function saveOutsideMoneyBack(client: Sql, paid: PaidPayment, back:
   const taken = (await loadMoneyTaken(client, [paid.paymentRef])).get(paid.paymentRef) || { cents: 0, lines: [] };
   const cents = Math.min(back.amountCents ?? paid.totalCents, paid.totalCents - taken.cents);
   if (cents <= 0) return 0;
-  // A refund made in Authorize.net for somebody who is off the event is theirs, as it is when it is made here.
-  const theirs = back.type === 'refund' && paid.source === 'event' && paid.lines.length > 1
-    ? await canceledLines(client as unknown as Queryable, paid, lineNo => leftOnLine(paid.lines, taken.lines, lineNo), cents) : null;
-  const lines = splitItemRefund(paid.lines, taken.lines, cents, theirs ?? await campLinesOf(client, paid, taken.lines, cents));
+  // A refund made in Authorize.net for somebody who is off the event is theirs first, as it is when it is made here.
+  const lines = back.type === 'refund' && paid.source === 'event' && paid.lines.length > 1
+    ? splitRefundInTurn(paid.lines, taken.lines, cents, [await canceledLines(client as unknown as Queryable, paid, lineNo => leftOnLine(paid.lines, taken.lines, lineNo), cents)])
+    : splitItemRefund(paid.lines, taken.lines, cents, await campLinesOf(client, paid, taken.lines, cents));
   const saved = await saveMoneyBack(client, {
     claimKey: back.claimKey, type: back.type, paid, lines, on: back.on,
     transactionId: back.transactionId, invoiceNumber: null, reason: back.reason, actorEmail: 'authorize.net',

@@ -39,7 +39,7 @@ import { movedAway } from './event-cancel.ts';
 import { tellRefundFailed } from './event-money-notes.ts';
 import { canceledLines, spotLines } from './event-spot-lines.ts';
 import {
-  finishRefund, leftOnLine, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
+  finishRefund, leftOnLine, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefundInTurn,
   sweepUnrecordedRefunds, waitingText,
   type AfterRefund, type PaidPayment, type RefundDetail,
 } from './money-back.ts';
@@ -212,12 +212,14 @@ export async function handlePaymentRefund(input: RefundRequest): Promise<{ statu
   }
 }
 
-/** A part of a payment for several people comes off whoever is taken off, when it fits there, and not off who still comes. */
-async function linesTakenOff(client: Sql, paid: PaidPayment, leftOn: (lineNo: number) => number, amountCents: number, after: AfterRefund): Promise<number[] | null> {
-  if (paid.lines.length < 2) return null;
-  const lineNos: number[] = [];
-  for (const id of after.takesOff ?? []) lineNos.push(...await spotLines(client, paid, id));
-  return lineNos.length && lineNos.reduce((sum, lineNo) => sum + Math.max(0, leftOn(lineNo)), 0) >= amountCents ? [...new Set(lineNos)] : null;
+/** Whose part of a payment for several people goes back first: whoever is taken off now, then whoever is off already. Who still comes is last. */
+async function linesTakenOff(client: Sql, paid: PaidPayment, leftOn: (lineNo: number) => number, amountCents: number, after: AfterRefund): Promise<number[][]> {
+  if (paid.lines.length < 2) return [];
+  const now: number[] = [];
+  for (const id of after.takesOff ?? []) now.push(...await spotLines(client, paid, id));
+  const over = amountCents - [...new Set(now)].reduce((sum, lineNo) => sum + Math.max(0, leftOn(lineNo)), 0);
+  if (over <= 0 || paid.source !== 'event') return [now];
+  return [now, await canceledLines(client, paid, lineNo => (now.includes(lineNo) ? 0 : leftOn(lineNo)), over)];
 }
 
 async function giveBack(input: RefundRequest, seen: { school: string | null }): Promise<{ status: number; body: RefundAnswer }> {
@@ -264,9 +266,9 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
           ? `Only ${dollars(theirs)} of their part is left to give back. Nothing was sent.` : 'Their part of this payment was already given back. Nothing was sent.');
       }
     }
-    const lineNos = own || input.lineNos || (paid.source === 'camp' ? await campRefundLines(client, paid, leftOn, amountCents, camp, actor)
-      : await linesTakenOff(client, paid, leftOn, amountCents, after) || (paid.source === 'event' && paid.lines.length > 1 ? await canceledLines(client, paid, leftOn, amountCents) : null));
-    const lines = lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, lineNos) : splitRefund(paid.lines, taken.lines, amountCents);
+    const lineNos = own || input.lineNos || (paid.source === 'camp' ? await campRefundLines(client, paid, leftOn, amountCents, camp, actor) : null);
+    const lines = lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, lineNos)
+      : splitRefundInTurn(paid.lines, taken.lines, amountCents, paid.source === 'camp' ? [] : await linesTakenOff(client, paid, leftOn, amountCents, after));
     return { left, lines };
   };
 

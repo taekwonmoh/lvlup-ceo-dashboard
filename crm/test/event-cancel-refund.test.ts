@@ -6,7 +6,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { reconcileWebhookEvent } from '../src/authnet-webhook.ts';
-import { lockPayment, takeFoundRefund } from '../src/money-back.ts';
+import { loadPaidPayment, lockPayment, saveOutsideMoneyBack, takeFoundRefund } from '../src/money-back.ts';
 import { withTx } from '../src/query.ts';
 import {
   allowRefunds, call, clearMoney, closeDesk, coach, desk, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY,
@@ -454,9 +454,25 @@ test('a smaller refund in Transactions, after somebody came off and their paymen
   await takeOff(owner, event, morgan);
   assert.equal((await refund(owner, seen, { amountCents: 4000, registrationId: undefined })).status, 201);
   assert.deepEqual(await hers(jamie), [0, { amountCents: 5150 }]);
-  // More than theirs is a refund on the whole payment, as before.
+  // More than theirs: what is left of theirs goes back first, and only the rest comes off the one who is still going.
   assert.equal((await refund(owner, seen, { amountCents: 7000, registrationId: undefined })).status, 201);
+  assert.deepEqual(await hers(jamie), [3200, { amountCents: 1950 }]);
   assert.equal((await back()).reduce((sum, row) => sum - Number(row.total_cents), 0), 13500);
+});
+
+test('a refund made in Authorize.net for more than the part of the one who is off: only the rest comes off who is still going', async () => {
+  await allowRefunds();
+  const event = await addEvent();
+  await payOnline(event, [MEMBER, SIBLING], 10300);
+  const [riley, morgan] = [await spotOf(event, MEMBER), await spotOf(event, SIBLING)];
+  const { paymentRef } = (await look(owner, event, riley)).body.payment;
+  await takeOff(owner, event, riley, { refundOwed: true });
+  assert.equal((await tasks()).length, 1);
+  const paid = (await loadPaidPayment(pool, { paymentRef }))!;
+  const refunded = { type: 'refund' as const, on: TODAY, reason: 'Refunded in Authorize.net' };
+  assert.equal(await withTx(pool, client => saveOutsideMoneyBack(client, paid, { ...refunded, claimKey: 'outside-refund:1', transactionId: '60000000991', amountCents: 6000 })), 6000);
+  assert.deepEqual((await back()).map(row => [row.description, row.total_cents]).sort(), [['Winter Camp, Morgan Sample', -850], ['Winter Camp, Riley Sample', -5150]]);
+  assert.deepEqual([(await look(owner, event, morgan)).body.refund, await tasks()], [{ amountCents: 4300 }, []]);
 });
 
 test('somebody moved to another event while the window was open: nothing is refunded, and the window is told where they are', async () => {

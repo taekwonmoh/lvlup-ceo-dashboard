@@ -3,7 +3,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { finishRefund, loadMoneyTaken, splitRefund, sweepUnrecordedRefunds } from '../src/money-back.ts';
+import { finishRefund, loadMoneyTaken, splitRefund, splitRefundInTurn, sweepUnrecordedRefunds } from '../src/money-back.ts';
 import { LOCATION_IDS } from '../src/automations.ts';
 import { handlePaymentControls } from '../src/payment-controls.ts';
 import { withTx } from '../src/query.ts';
@@ -118,6 +118,23 @@ test('no split ever gives back more of a line than was paid', () => {
   for (const paid of lines) {
     for (const field of ['amountCents', 'taxCents', 'feeCents'] as const) {
       assert.equal(back.filter(row => row.lineNo === paid.lineNo).reduce((sum, row) => sum + row[field], 0), paid[field]);
+    }
+  }
+});
+
+test('a refund split in turn is always the whole amount, never more of a line than was paid, and in the order asked for', () => {
+  const line = (lineNo: number, amountCents: number, taxCents: number, feeCents: number) =>
+    ({ lineNo, kind: 'events', description: null, refId: null, qty: 1, amountCents, taxCents, feeCents });
+  const lines = [line(1, 999, 55, 0), line(2, 5000, 0, 150), line(3, 0, 0, 0), line(4, 2345, 129, 74)];
+  const part = (rows: ReturnType<typeof splitRefund>, lineNo?: number) => rows.filter(row => !lineNo || row.lineNo === lineNo).reduce((sum, row) => sum + row.amountCents + row.taxCents + row.feeCents, 0);
+  const total = part(lines);
+  for (let first = 0; first < total; first += 401) {
+    const taken = splitRefund(lines, [], first);
+    for (const cents of [1, 777, total].map(want => Math.min(want, total - first))) {
+      const back = splitRefundInTurn(lines, taken, cents, [[4], [2, 3]]);
+      const left = (lineNo: number) => part(lines, lineNo) - part(taken, lineNo);
+      const four = Math.min(cents, left(4)), two = Math.min(cents - four, left(2));
+      assert.deepEqual([part(back), part(back, 4), part(back, 2), part(back, 1)], [cents, four, two, cents - four - two]);
     }
   }
 });

@@ -12,11 +12,11 @@ export const SPOT_NAME = `coalesce(nullif(btrim(concat_ws(' ', m.first_name, m.l
 const GUEST = `coalesce(nullif(btrim(l.child_name), ''), nullif(btrim(l.guardian_name), ''))`;
 
 /**
- * The payment lines of the students who canceled, when a refund fits in what is left of them:
- * the one it is exactly right for, or all of them. The money then comes off their part and not
- * the brother's or sister's who is still going. Null when it is more than that.
+ * The payment lines of the students who canceled and still have money at the school: the one a
+ * refund is exactly right for, or all of them. The money comes off their part first, and off a
+ * brother's or sister's who is still going only when it is more than that. Empty when there are none.
  */
-export async function canceledLines(db: Queryable, paid: { paymentRef: string; lines: Array<{ lineNo: number; description: string | null }> }, left: (lineNo: number) => number, refundCents: number): Promise<number[] | null> {
+export async function canceledLines(db: Queryable, paid: { paymentRef: string; lines: Array<{ lineNo: number; description: string | null }> }, left: (lineNo: number) => number, refundCents: number): Promise<number[]> {
   const gone = (await db.query(
     `select coalesce(a.person->>'name', ${GUEST}) as name
        from event_orders o join manual_payments p on p.claim_key = o.claim_key and p.entry_type = 'payment' and p.line_no = 1
@@ -25,10 +25,8 @@ export async function canceledLines(db: Queryable, paid: { paymentRef: string; l
        left join lateral (select person from jsonb_array_elements(o.attendees) person where person->>'memberId' = r.member_id::text limit 1) a on true
       where p.payment_ref = $1`, [paid.paymentRef])).rows.map(row => String(row.name || ''));
   const lines = paid.lines.filter(line => left(line.lineNo) > 0 && gone.some(name => name && String(line.description || '').endsWith(`, ${name}`))).map(line => line.lineNo);
-  if (!lines.length) return null;
   const one = lines.find(lineNo => left(lineNo) === refundCents);
-  if (one) return [one];
-  return lines.reduce((sum, lineNo) => sum + left(lineNo), 0) >= refundCents ? lines : null;
+  return one ? [one] : lines;
 }
 
 /**
