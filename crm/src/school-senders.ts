@@ -41,6 +41,14 @@ const SCHOOL_PHONES: Record<string, string> = {
 };
 export const schoolPhone = (locationId: string): string | null => SCHOOL_PHONES[locationId] || null;
 
+/** The public pages never say to call. The four LVLUP schools share one text number, so say which school. */
+export const LVLUP_TEXTS = '(608) 200-2480';
+export const GONINJA_TEXTS = '(608) 200-5253';
+export function textTheSchool(locationId: string | null): string {
+  const school = locationId ? schoolSender(locationId) : null;
+  return school ? `text ${school.brand === 'goninja' ? GONINJA_TEXTS : LVLUP_TEXTS} and say it is for ${school.name}` : 'ask your school';
+}
+
 function readEnv(env: object | undefined, key: string): string {
   if (!env) return '';
   const value = (env as Record<string, unknown>)[key];
@@ -76,6 +84,18 @@ export function emailReplyToForSchool(env: object | undefined, locationId: strin
   const override = readEnv(env, `RESEND_REPLY_TO_${school.envKey}`);
   if (override) return override;
   return emailFromForSchool(env, locationId);
+}
+
+/**
+ * A reply to this school's email lands where somebody reads it. False for the placeholder addresses
+ * above, which receive no mail, and for a no-reply. Then the email gives the phone number instead.
+ */
+export function replyReachesSchool(env: object | undefined, locationId: string): boolean {
+  // The CRM gets a copy of every reply, once incoming email is set up.
+  if (inboundEmailDomain(env)) return true;
+  const address = emailReplyToForSchool(env, locationId).replace(/^.*<([^<>]+)>\s*$/, '$1').trim().toLowerCase();
+  const domain = address.split('@')[1] || '';
+  return !!domain && !/^(no|do-?not)-?reply@/.test(address) && !SCHOOL_SENDERS.some(school => school.fromEmail.endsWith(`@${domain}`));
 }
 
 /**

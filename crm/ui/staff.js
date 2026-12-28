@@ -4847,7 +4847,8 @@
       if (raw[key] != null) decorated[key] = raw[key];
     });
     // The practice defaults (16 spots, free belt tests, always published) must not stand in for the saved event.
-    if (liveEventsOn()) ['published', 'capacity', 'memberPriceCents', 'nonMemberPriceCents'].forEach(function (key) { decorated[key] = raw[key]; });
+    // Its link is the server's too. A link made up here would not open.
+    if (liveEventsOn()) ['published', 'capacity', 'memberPriceCents', 'nonMemberPriceCents', 'slug', 'publicUrl', 'bookOnGoNinja', 'membersOnly'].forEach(function (key) { decorated[key] = raw[key]; });
     return decorated;
   }
 
@@ -4870,7 +4871,7 @@
       var raw = edit ? Object.assign({}, row, edit) : row;
       return withEventExtras(rules.decorateEvent(raw), raw);
     });
-    if (liveEventsOn()) return rules.sortStaffEvents(rules.assignPublicLinks(rows));
+    if (liveEventsOn()) return rules.sortStaffEvents(rows);
     var ids = {};
     rows.forEach(function (row) { ids[row.id] = true; });
     (store.extraEvents || []).forEach(function (row) {
@@ -5030,6 +5031,8 @@
     ui.eventSlug = (document.getElementById('event-slug') || {}).value || '';
     ui.eventCapacity = (document.getElementById('event-capacity') || { value: ui.eventCapacity }).value;
     ui.eventAudience = (document.getElementById('event-audience') || {}).value || ui.eventAudience;
+    var membersEl = document.getElementById('event-members');
+    if (membersEl) ui.eventAudience = membersEl.checked ? 'members' : 'public';
     ui.eventMemberPrice = (document.getElementById('event-member-price') || {}).value || ui.eventMemberPrice;
     ui.eventGuestPrice = (document.getElementById('event-guest-price') || {}).value || ui.eventGuestPrice;
     ui.eventOpens = (document.getElementById('event-opens') || {}).value || ui.eventOpens;
@@ -5154,10 +5157,10 @@
       '<div>' + esc(when) + '</div>' +
       '<div class="meta">' + esc(placeName) + (place.city ? ' · ' + place.city : '') + '</div>' +
       '<p>' + esc(row.blurb || '') + '</p>' +
-      '<p class="meta share-link">' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '</p>' +
+      (window.CrmEventsLive.link(row).url ? '<p class="meta share-link">' + esc(row.publicUrl) + '</p>' : '') + window.CrmEventsLive.linkNote(row, esc) +
       (rankLines ? '<div class="stack">' + rankLines + '</div>' : '') +
       '<div class="event-actions"><button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' +
-      '<button type="button" class="big" data-act="copy-event-link" data-url="' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '">Copy link</button>' +
+      window.CrmEventsLive.copyButton(row, esc) +
       '<button type="button" class="big" data-act="event-jump" data-id="' + esc(row.id) + '">Event details</button></div></article>';
   }
 
@@ -5238,7 +5241,7 @@
       return '<label>Number of spots<input id="event-capacity" inputmode="numeric" value="' + esc(ui.eventCapacity) + '" placeholder="No limit"></label>' +
         '<div class="event-grid"><label>Member price<input id="event-member-price" inputmode="decimal" value="' + esc(ui.eventMemberPrice) + '"></label>' +
         '<label>Guest price<input id="event-guest-price" inputmode="decimal" value="' + esc(ui.eventGuestPrice) + '"></label></div>' +
-        '<p class="meta" id="event-fee-note">0 is free. ' + esc(eventFeeNote()) + '</p>' +
+        '<p class="meta" id="event-fee-note">0 is free. ' + esc(eventFeeNote()) + '</p>' + window.CrmEventsLive.membersBox(ui.eventAudience === 'members') +
         '<label>Description<textarea id="event-blurb">' + esc(ui.eventBlurb) + '</textarea></label>';
     }
     var programs = rules.eventPrograms.map(function (id) {
@@ -5648,7 +5651,7 @@
         '<button type="button" class="big" data-act="roster-mode" data-mode="">Cancel</button></div></div>';
     } else if (mode === 'guest') {
       form = '<div class="roster-add"><label>Guest name<input id="roster-guest-name" type="text" placeholder="Walk-in name" maxlength="60"></label>' +
-        '<div class="roster-add-grid"><label>Email <span class="meta">(optional)</span><input id="roster-guest-email" type="email" placeholder="for a receipt"></label>' +
+        '<div class="roster-add-grid"><label>Email <span class="meta">(optional)</span><input id="roster-guest-email" type="email" placeholder="for the sign-up email"></label>' +
         '<label>Age <span class="meta">(optional)</span><input id="roster-guest-age" type="number" min="2" max="99" inputmode="numeric"></label></div>' + priceNote +
         '<div class="roster-add-actions"><button type="button" class="big primary" data-act="roster-register" data-event="' + esc(row.id) + '" data-kind="guest">Add guest</button>' +
         '<button type="button" class="big" data-act="roster-mode" data-mode="">Cancel</button></div></div>';
@@ -5726,6 +5729,20 @@
     if (caret >= 0) try { again.setSelectionRange(caret, caret); } catch (err) { /* inputs without selection */ }
   }
 
+  // What happened to the email about a sign-up, in the CRM's own answer.
+  function signupEmailWords(mail) {
+    if (!mail) return '';
+    if (mail.status === 'sent') return (mail.to && mail.to.length ? ' An email went to ' + mail.to.join(' and ') + '.' : ' An email was sent.') +
+      (mail.bounced ? ' ' + mail.bounced.join(' and ') + ' does not work. Ask the family for a new one.' : '');
+    return {
+      later: ' The email did not go out yet. The CRM tries again tomorrow morning.',
+      no_email: ' There is no email on file, so no email was sent.',
+      bounced: ' The email on file does not work, so no email was sent.',
+      with_payment: ' The email goes out when you take the payment, or tomorrow morning.',
+      only_with_payment: ' The email goes out when you take the payment.'
+    }[mail.status] || '';
+  }
+
   // Add a member or a walk-in guest to an event roster. Optimistic / demo-first; when
   // the event is persisted (live + uuid) it also POSTs the gated register endpoint.
   function registerAttendee(eventId, kind) {
@@ -5777,7 +5794,7 @@
         else {
           ui.rosterAdd = '';
           ui.rosterFind = null;
-          toast('ok', noteFor(answer.draft && answer.draft.status));
+          toast('ok', noteFor(answer.draft && answer.draft.status) + signupEmailWords(answer.confirmation));
         }
         loadLiveEventRoster(eventId);
       });
@@ -5861,10 +5878,10 @@
     if (target.full) note = (note ? note + ' ' : '') + 'Staff confirmed this move onto a full event.';
     var nextStatus = attendee.status === 'waitlisted' && !target.full ? 'registered' : attendee.status;
     var movedNote = 'Moved to ' + target.title + '. ' + priceDeltaText(delta);
-    function finish(saved) {
+    function finish(saved, mail) {
       applyLocalMove(eventId, rid, target, note, nextStatus);
       closeMove();
-      toast('ok', saved ? 'Moved in the CRM. Nothing was charged or refunded.' : movedNote);
+      toast('ok', saved ? 'Moved in the CRM. Nothing was charged or refunded.' + signupEmailWords(mail) : movedNote);
       render();
     }
     if (isLiveUuid(eventId) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(rid))) {
@@ -5880,7 +5897,7 @@
         }
         if (res.body && res.body.priceNote) note = res.body.priceNote;
         if (res.body && res.body.status) nextStatus = res.body.status;
-        finish(!!(res.body && res.body.persisted));
+        finish(!!(res.body && res.body.persisted), res.body && res.body.confirmation);
         loadLiveEventRoster(eventId);
         if (target && target.id) loadLiveEventRoster(target.id);
       });
@@ -5933,10 +5950,10 @@
     if (!ui.eventFocus) return '';
     var row = catalogEvents().filter(function (item) { return item.id === ui.eventFocus; })[0];
     if (!row) return '';
-    var url = row.publicUrl || rules.publicEventUrl(row.brand, row.slug);
+    var url = window.CrmEventsLive.link(row).url;
     var qr = '';
     try {
-      qr = window.CrmQr && window.CrmQr.svgUrl ? window.CrmQr.svgUrl(url, row.title) : '';
+      qr = url && window.CrmQr && window.CrmQr.svgUrl ? window.CrmQr.svgUrl(url, row.title) : '';
     } catch (err) { qr = ''; }
     var place = uiLib.school(row.locationId);
     return '<div class="sheet event-sheet"><button type="button" class="sheet-back" data-act="event-close" aria-label="Close"></button>' +
@@ -5945,10 +5962,9 @@
       '<h2>' + esc(row.title) + '</h2>' +
       '<p>' + esc(rules.prettyDate(row.date) + (row.endDate && row.endDate !== row.date ? ' – ' + rules.prettyDate(row.endDate) : '') + ' · ' + rules.prettyTime(row.time)) + '</p>' +
       '<p class="meta">' + esc(place.name) + ' · ' + esc(rosterPrice(row)) + '</p>' +
-      (liveEventsOn() && !row.published ? '<p class="quiet">' + (canPublish() ? 'This is a draft. Publish it to get a link to share.' : 'This is a draft. A school lead or an admin publishes it.') + '</p>'
-        : '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' +
-      '<button type="button" class="big primary" data-act="copy-event-link" data-url="' + esc(url) + '">Copy link</button>') +
-      (qr && !(liveEventsOn() && !row.published) ? '<div class="event-qr">' + qr + '</div>' : '') +
+      (liveEventsOn() && !row.published && !canPublish() ? '<p class="quiet">This is a draft. A school lead or an admin publishes it.</p>' : '') +
+      (url ? '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' : '') + window.CrmEventsLive.linkNote(row, esc) + window.CrmEventsLive.copyButton(row, esc, true) +
+      (qr ? '<div class="event-qr">' + qr + '</div>' : '') +
       '<h3>Registrations</h3>' + eventRoster(row) +
       (liveEventsOn() && rosterLoadState(row.id).status === 'ready' ? window.CrmEventsLive.resultsHtml(row, rosterAttendeesFor(row), eventLiveCtx()) : '') +
       eventEditor() +
@@ -6068,7 +6084,7 @@
       '<div class="event-actions"><button type="button" class="big primary" data-act="event-jump" data-id="' + esc(row.id) + '">Manage &amp; roster</button>' +
       (liveEventsOn() && canPublish() ? window.CrmEventsLive.publishButton(row, store.today, esc) : '') +
       (can('events') ? '<button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' : '') +
-      (liveEventsOn() && !row.published ? '' : '<button type="button" class="big" data-act="copy-event-link" data-url="' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '">Copy link</button>') + '</div></article>';
+      window.CrmEventsLive.copyButton(row, esc) + '</div>' + window.CrmEventsLive.linkNote(row, esc) + '</article>';
   }
 
   function samplePrivateLessonInstructors() {
@@ -11172,9 +11188,11 @@
     if (act === 'roster-reload') { ui.holdScroll = true; loadLiveEventRoster(el.getAttribute('data-event')); return; }
     if (act === 'copy-event-link') {
       var link = el.getAttribute('data-url') || '';
-      var copied = function () { toast('ok', 'Link copied.'); };
-      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(copied, copied);
-      else copied();
+      var note = el.getAttribute('data-note');
+      var copied = function () { toast('ok', 'Link copied.' + (note ? ' ' + note : '')); };
+      var notCopied = function () { toast('bad', 'This browser did not copy it. The link is ' + link); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(copied, notCopied);
+      else notCopied();
       return;
     }
     if (act === 'today-view') {
@@ -12541,7 +12559,7 @@
         name: name, eventType: row.eventType, locationId: eventAdminLoc(row), startsOn: date, endsOn: endDate,
         startTime: (timeEl && timeEl.value) || null, endTime: endTime || null, description: blurbEl ? blurbEl.value.trim() : '',
         featured: featured, hiddenFromStudents: hidden, allSchools: row.allSchools === true, showInLvlupMemberPortal: row.showInLvlupMemberPortal,
-        rankAdvancement: rankAdvancement, tournament: tournament, spotsDisplay: spots, photoUrl: photoUrl || null,
+        rankAdvancement: rankAdvancement, tournament: tournament, spotsDisplay: spots, photoUrl: photoUrl || null, audience: ui.eventAudience,
         capacity: Math.round(Number((document.getElementById('event-capacity') || {}).value)) || null,
         memberPriceCents: dollarsToCents((document.getElementById('event-member-price') || {}).value),
         nonMemberPriceCents: dollarsToCents((document.getElementById('event-guest-price') || {}).value),

@@ -1,71 +1,58 @@
 # Event links
 
-Each event has one public link. Staff can edit the slug. A new event starts from the title and the date, for example `parents-night-out-2026-12-04`. The slug is lowercase letters, numbers, and hyphens. If that link is already used, the next one ends in `-2`, then `-3`.
+Each event has one public link, `https://lvlupma.com/events/<slug>`. A family opens it in any browser, signs up, and pays there when the school takes payment online.
 
-Both brands use `https://lvlupma.com/events/<slug>`. goninja.net has no event pages.
+## Where the link comes from
 
-The brand follows the host school. `goninjaW` and `goninjaV` are Go Ninja. The other four schools are LVLUP.
+- Publishing an event saves its link. A new draft made by staff has one from the start, and it follows the name and the date until the event is published. The link is the name and the date, like `parents-night-out-2026-12-04`. If that is taken, the next one ends in `-2`, then `-3`.
+- Once the event is published the link never changes: not when the name or the date is edited, and not when the event goes back to a draft. Publishing writes `event_published` to `audit_log`, which is how an edit knows. A draft's link does not open.
+- `migrations/251_event_links_backfill.sql` gives a link to coming events that were loaded or published before this. Run it once, by hand, after the new Worker is live. It is safe to run again, and `migrations/undo/251_event_links_backfill.sql` takes back only what it added.
+- Staff screens show the link the server sends. They never make one up. With none, they say "No link yet. Publish this event to get one."
 
-## January 1, 2027
+| Event | Link |
+|---|---|
+| Go Ninja camps, no-school days, Parent Night Out | None here. Families book on goninja.net. One with a link from before answers `409 book_on_goninja`, and the public list gives no link for it |
+| Private lessons and birthday parties | None here. One with a link from before answers `404`, and it is not in the public list. A published event cannot be renamed into one |
+| Members-only events and belt tests | Migration 251 leaves them out. If one has a link, a guest is told to sign in to the member app |
+| Everything else | Yes, both brands |
 
-Class booking and event booking move to this CRM on **January 1, 2027**. That includes the public event page. February 2, 2027 is only a fallback morning for tuition drafts if a billing shadow interval is not clean. It is not the day booking moves.
+The rules are in `src/event-share.ts`. Migration 251 repeats them in SQL.
 
-`EVENT_PUBLIC_BOOKING_ENABLED` stays `0` in `crm/worker/wrangler.jsonc`. This build does not write a registration and does not charge a card. A book response always has `charged: false`, `submitted: false`, and `persisted: false`. `enabled` is false while the flag is off.
+## Who can sign up
 
-## What the page shows
+- **Members only** is a box in the staff event editor. It saves `events.audience`. An event that is a belt test (by type, by `rank_advancement`, or by a name like "Belt Test", "Rank Test", "Testing Cycle 1", "Midterm", or "Test 4") is members only however the box is set.
+- For those events the server refuses a guest, and refuses a typed student id. Only the student's own login works.
+- An event with a price of 0 is free online for anyone with the link. The staff screen says so.
+- A canceled event answers `409 cancelled`, "This event was canceled." Someone who paid before it was canceled can still look up their order.
+- One child takes one spot. A free sign-up looks for the same email and the same child, the way a paid one does, so a parent who types their own name another way, or a guest staff added first, is not counted twice.
+- An unknown link is `404`. The made-up practice events are only used by a page with no database.
 
-Banner with the transparent-background logo, title, date and time, school, price or **Included**, spots left, description, and Book.
+## Several children
 
-- A guest enters a parent name, a child name, the child’s age, and an email. A phone number is rejected. If the event requires a waiver, the checkbox has to be checked.
-- A signed-in member is prefilled. Book, then Confirm. That is two taps. A paid event’s second tap is the sandbox confirmation. No card number is collected.
-- A paid event sends an Accept.js-style `opaqueData` token on the sandbox path. The response does not charge.
-- A full event offers the waitlist instead of a seat.
-- The confirmation screen can download an `.ics` file for America/Chicago.
+One sign-up can bring up to 6 children, each with a name and an age. Each child takes a spot and pays the event price. It is all or none: with fewer spots than children, nothing is booked and nothing is charged. A paid sign-up is one charge and one email. A promo code counts as one use.
 
-Booking options on the event are capacity, member price and guest price (0 is Included), public or members-only, eligible programs, registration open and close dates, a waiver flag, and an optional promo code. `CAMP10` is the sample code: 10% off a summer camp. It uses the same quote rules as `quoteBooking` in `crm/src/pricing.ts`.
+The page shows "Add another child" only when the server sends `maxChildren`, so the page and the Worker can be released in either order.
+
+## The page
+
+`preview/event.html`, `ui/event-page.js`, `ui/event-page.css`, and `ui/event-pay.js` for paying. The look follows the location, not the brand column: `goninjaW` and `goninjaV` are red, black, and white with only the Go Ninja logo. People are told to text the school, never to call. The numbers are in `src/school-senders.ts` and `ui/event-pay.js`.
 
 ## API
 
-Local base URL is `http://127.0.0.1:8787`. These routes do not require a token. They read the sample catalog. They do not write Postgres.
+No token is needed. A family's own login is used when it is sent.
 
-| Method | Path |
-|---|---|
-| GET | `/v1/public/events/{slug}` |
-| POST | `/v1/public/events/{slug}/quote` |
-| POST | `/v1/public/events/{slug}/book` |
+| Method | Path | |
+|---|---|---|
+| GET | `/v1/public/events/{slug}` | The event |
+| POST | `/v1/public/events/{slug}/quote` | Price check |
+| POST | `/v1/public/events/{slug}/book` | Free sign-up, or the waitlist |
+| GET | `/v1/public/events/{slug}/pay-config` | What the card form needs |
+| POST | `/v1/public/events/{slug}/pay-quote` | Total with the card fee. `people` is 1 to 6. `short` is the number of spots when there are fewer than that |
+| POST | `/v1/public/events/{slug}/pay` | Sign up and pay |
+| GET | `/v1/public/events/{slug}/orders/{key}` | How a payment ended |
 
-Quote body: `{ "promoCode": "CAMP10", "buyer": "member" }`. Book body for a guest:
+One child is `child` and `age`. Several are `children: [{ "name": "Casey Sample", "age": 9 }, ...]`. Refusals: `bad_children`, `too_many_children`, `same_child`, `event_full`, `tier_full`, `members_only`, `book_on_goninja`, `cancelled`.
 
-```json
-{
-  "guardianName": "Jordan Sample",
-  "childName": "Parker Sample",
-  "childAge": "8",
-  "email": "jordan.sample@example.test",
-  "waiverAccepted": true,
-  "promoCode": "",
-  "opaqueData": { "dataDescriptor": "COMMON.ACCEPT.INAPP.PAYMENT", "dataValue": "sandbox-preview-token" }
-}
-```
+Writing is behind `EVENT_PUBLIC_BOOKING_ENABLED` and `EVENT_REGISTRATION_ENABLED`. Paying also needs the school's row in `event_payment_settings`.
 
-A member sends `memberId` instead of the guest fields. The sample ids are `riley` and `avery`. A paid book without a sandbox token is `400 payment_required`. A card number is `400 card_not_accepted`. A phone field is `400 phone_not_accepted`.
-
-Staff still use `GET /v1/events` and `GET /v1/events/{id}/registrations`. The registration names in this build are generated samples, marked `sample: true`.
-
-## How the websites serve `/events/<slug>`
-
-Do not edit `lvlupma-website` or `goninja-website` for this change. When those sites pick up the page:
-
-1. Add a route for `/events/:slug`.
-2. Serve the page in `crm/preview/event.html` (styles in `crm/ui/event-page.css`, behavior in `crm/ui/event-page.js`). The working preview is `crm/preview/event.html?slug=parents-night-out-2026-12-04`.
-3. Read the slug from the path and call `GET /v1/public/events/{slug}`.
-4. `lvlupma.com` answers for both brands. An event that is in the CRM is sent to the CRM page, with the rest of the link kept.
-5. Leave the book button on the dry-run response until January 1, 2027, and until `EVENT_PUBLIC_BOOKING_ENABLED` is set to `1`. Even then, this build still returns `charged: false` and `persisted: false`.
-
-The staff preview opens the same link from Today and from Schedule → Event details, with Copy link and a QR code drawn in the browser. The member event detail has Share with that same link.
-
-Birthday party guest RSVPs use this same `/events/<slug>` path. The slug is the child's first and last name run together (`averysample`). The host's private list is a different token URL. See [PARTIES.md](PARTIES.md).
-
-## Schema
-
-`crm/migrations/025_event_public_links.sql` adds `slug`, `audience`, `eligible_programs`, `waiver_required`, `description`, `start_time`, and `waitlist_count` on `events`. The ordered copy is `crm/supabase/migrations/20261201000025_event_public_links.sql`. Do not apply either file to a live database. RLS is unchanged. There is no anon policy.
+Birthday party guest RSVPs use this same `/events/<slug>` path. The host's private list is a different token URL. See [PARTIES.md](PARTIES.md).

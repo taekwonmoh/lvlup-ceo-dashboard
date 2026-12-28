@@ -42,10 +42,12 @@ import {
   type Buyer,
 } from './events-public.ts';
 import { chicagoToday, schoolLabel } from './event-links.ts';
+import { emailSignup, noteSignup, type SignupEmail } from './event-signup-email.ts';
 import { finishOrdersFor, rosterPayments, type PaymentBeingChecked, type SignupPayment } from './event-orders.ts';
 import { givenUpNote, spotMoney } from './event-checkout.ts';
 import { lockEventForStaff, seatsTaken } from './event-seats.ts';
 import { canSeeStatements } from './family-scope.ts';
+import type { FollowUpDeps } from './payment-followup.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { dayLabel } from './dates.ts';
 import { deliverOutbound, outboundIdempotencyKey, type OutboundEnv } from './outbound.ts';
@@ -415,6 +417,10 @@ function spotPrice(event: PublicEvent, buyer: Buyer): { amountCents: number | nu
   return { amountCents: prices.length === 1 ? prices[0] : null };
 }
 
+/** The desk still has to take money for this spot, so the email about it waits for the receipt. The price they picked, or what the roster asks for. */
+const costsMoney = (event: PublicEvent, buyer: Buyer, tierId: string | null = null): boolean =>
+  basePriceCents(event, buyer, tierId) > 0 || (!tierId && spotPrice(event, buyer) !== null);
+
 async function loadRoster(pool: SqlPool, actor: Actor, found: PublicEvent, enabled: boolean): Promise<RosterView> {
   await finishOrdersFor(pool, found.id);
   const event = await loadEventById(pool, found.id) ?? found;
@@ -473,6 +479,17 @@ async function assertNotAlreadyRegistered(pool: Sql, eventId: string, memberId: 
   if (found.rows.length) throw new CrmError(409, 'already_registered', 'That member is already on this roster.');
 }
 
+/** The same guest again, after a lost answer or from a second device. With no email nobody can tell, so that one is added. */
+async function assertGuestNotAdded(client: Sql, eventId: string, guest: CleanGuest): Promise<void> {
+  if (!guest.email) return;
+  const found = await client.query(
+    `select 1 from event_registrations r join leads l on l.id = r.lead_id
+      where r.event_id = $1 and r.status <> 'cancelled' and lower(btrim(l.email)) = $2
+        and lower(btrim(coalesce(nullif(btrim(l.child_name), ''), l.guardian_name))) = lower($3) limit 1`,
+    [eventId, guest.email, guest.name]);
+  if (found.rows.length) throw new CrmError(409, 'already_registered', 'That guest is already on this roster.');
+}
+
 /** Record a walk-in guest as a lightweight lead; returns its id. */
 async function createGuestLead(pool: Sql, guest: CleanGuest, locationId: string): Promise<string> {
   const inserted = await pool.query(
@@ -497,7 +514,8 @@ async function persistRegistration(
   actor: Actor,
   overrideReason: unknown,
   forceWaitlist: boolean,
-): Promise<{ id: string; status: RegistrationDraft['status'] }> {
+  followUp: FollowUpDeps | undefined,
+): Promise<{ id: string; status: RegistrationDraft['status']; note: string | null }> {
   let familyId: string | null = null;
   if (draft.attendee.kind === 'member') {
     const home = await memberFamilyId(pool, draft.attendee.memberId);
@@ -527,6 +545,7 @@ async function persistRegistration(
       );
       registrationId = String(inserted.rows[0].id);
     } else {
+      await assertGuestNotAdded(client, event.id, draft.attendee.guest);
       const leadId = await createGuestLead(client, draft.attendee.guest, resolvedLocationId);
       const inserted = await client.query(
         `insert into event_registrations (event_id, lead_id, status)
@@ -538,7 +557,10 @@ async function persistRegistration(
     if (status === 'registered') {
       await client.query('update events set registered = coalesce(registered, 0) + 1 where id = $1', [event.id]);
     }
-    return { id: registrationId, status };
+    const note = await noteSignup(client, followUp, {
+      eventId: event.id, saved: [{ id: registrationId, status }], email: null, unpaid: status === 'registered' && costsMoney(event, draft.buyer, draft.tierId),
+    });
+    return { id: registrationId, status, note };
   });
 }
 
@@ -895,8 +917,10 @@ async function queueMoveNotice(pool: SqlPool, env: EventRegistrationEnv | undefi
   }
 }
 
-function moveBody(plan: MovePlan, persisted: boolean, notice: MoveNotice) {
+function moveBody(plan: MovePlan, persisted: boolean, notice: MoveNotice, confirmation: SignupEmail | null = null) {
   return {
+    // Only when they got a spot from the waitlist.
+    ...(confirmation ? { confirmation } : {}),
     enabled: persisted,
     disabled: !persisted,
     persisted,
@@ -923,6 +947,7 @@ async function transferRegistration(
   regId: string,
   targetEventId: string,
   override: boolean,
+  followUp: FollowUpDeps | undefined,
 ): Promise<{ status: number; body: unknown }> {
   const today = chicagoToday();
   const enabled = eventRegistrationEnabled(env);
@@ -932,15 +957,21 @@ async function transferRegistration(
     const plan = decideMove(loaded, override);
     return { status: 200, body: moveBody(plan, false, NOTICE_OFF) };
   }
-  const plan = await withTx(pool, async client => {
+  const { plan, note } = await withTx(pool, async client => {
     const loaded = await loadMovePair(client, regId, targetEventId, true, today);
     for (const row of [loaded.source, loaded.target]) assertEventSchool(actor, row.location_id);
     const decided = decideMove(loaded, override);
     await writeMove(client, loaded, decided, actor);
-    return decided;
+    const spot = loaded.reg.status === 'waitlisted' && decided.status === 'registered' ? await loadEventById(client, decided.toEventId) : null;
+    return { plan: decided, note: spot ? await noteSignup(client, followUp, {
+      eventId: decided.toEventId, saved: [{ id: decided.registrationId, status: 'registered' }], email: null, waitedFor: decided.fromEventName,
+      unpaid: costsMoney(spot, loaded.reg.member_id ? 'member' : 'guest'),
+    }) : null };
   });
-  const notice = await queueMoveNotice(pool, env, plan);
-  return { status: 200, body: moveBody(plan, true, notice) };
+  // Off the waitlist: that email says it all, so the notice about a move is not sent as well.
+  const confirmation = note ? await emailSignup(pool, followUp, note, true) : null;
+  const notice = note ? NOTICE_OFF : await queueMoveNotice(pool, env, plan);
+  return { status: 200, body: moveBody(plan, true, notice, confirmation) };
 }
 
 /** An event every school shares has no school of its own. Any other belongs to the schools on the login. */
@@ -1026,6 +1057,7 @@ export type RegistrationHandlerInput = {
   body: Record<string, unknown>;
   pool: SqlPool;
   env: EventRegistrationEnv | undefined;
+  followUp?: FollowUpDeps;
 };
 
 export async function handleEventRegistration(input: RegistrationHandlerInput): Promise<{ status: number; body: unknown }> {
@@ -1043,7 +1075,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
         throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
       }
       const targetEventId = assertUuid(String(input.body.targetEventId || ''));
-      return await transferRegistration(pool, env, actor, regId, targetEventId, flagOn(input.body.override));
+      return await transferRegistration(pool, env, actor, regId, targetEventId, flagOn(input.body.override), input.followUp);
     }
     throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');
   }
@@ -1077,7 +1109,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     if (draft.attendee.kind === 'member' && !resolvedLocationId) {
       resolvedLocationId = (await memberFamilyId(pool, draft.attendee.memberId)).locationId;
     }
-    const { id, status } = await persistRegistration(
+    const { id, status, note } = await persistRegistration(
       pool,
       env,
       event,
@@ -1086,7 +1118,9 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
       actor,
       (input.body as RegisterInput).overrideReason,
       wantsWaitlist(input.body as RegisterInput),
+      input.followUp,
     );
+    const confirmation = await emailSignup(pool, input.followUp, note, true);
     return {
       status: 201,
       body: {
@@ -1094,6 +1128,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
         persisted: true,
         charged: false,
         registrationId: id,
+        confirmation,
         draft: { ...draft, status },
         // The POS line a paid spot can be charged with, through the gated POS flow.
         posLine: draft.posLine,

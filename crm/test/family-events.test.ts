@@ -166,6 +166,14 @@ test('family events pass photoUrl, description, and endsOn through for the banne
   assert.equal(row!.publicUrl, 'https://lvlupma.com/events/belt-clinic');
 });
 
+test('a Go Ninja camp a family sees has no event page to share', async () => {
+  const mock = makeMock();
+  mock.addMember({ id: WAUNAKEE_KID, family_id: FAM, first_name: 'Riley', last_name: 'Sample', location_id: 'goninjaW' });
+  mock.addEvent(baseEvent(BANNER_EVENT, { slug: 'winter-camp', name: 'Winter Camp', event_type: 'camp', brand: 'goninja', location_id: 'goninjaW' }));
+  const listed = await listFamilyEvents(mock.pool, guardian(), new URLSearchParams('memberId=' + WAUNAKEE_KID), new Date('2026-12-23T18:00:00Z')) as { events: Array<{ name: string; publicUrl: string | null }> };
+  assert.deepEqual(listed.events.map(row => [row.name, row.publicUrl]), [['Winter Camp', null]]);
+});
+
 test('all_schools events are visible at every LVLUP home school', async () => {
   const mock = makeMock();
   seed(mock);

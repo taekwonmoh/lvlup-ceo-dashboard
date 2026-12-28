@@ -142,7 +142,7 @@ test('a later cancel date bills until then, and the morning job ends it', async 
   assert.equal(w.charges.length, 1);
   w.at(plus(40));
   const jobs = await runDailyJobs(w.pool as any, ENV as any, w.deps());
-  assert.deepEqual(jobs.map(job => [job.job, job.status]), [['transfers', 'done'], ['cancellations', 'done'], ['holds', 'done'], ['desk_bills', 'done'], ['billing', 'done'], ['payment_sweep', 'done'], ['event_orders', 'done'], ['party_orders', 'done'], ['camp_orders', 'done'], ['refund_sweep', 'done'], ['sale_receipts', 'done'], ['returns_check', 'done'], ['removed_cards', 'done'], ['weekly_classes', 'done'], ['shop_stock', 'done']]);
+  assert.deepEqual(jobs.map(job => [job.job, job.status]), [['transfers', 'done'], ['cancellations', 'done'], ['holds', 'done'], ['desk_bills', 'done'], ['billing', 'done'], ['payment_sweep', 'done'], ['event_orders', 'done'], ['party_orders', 'done'], ['camp_orders', 'done'], ['refund_sweep', 'done'], ['sale_receipts', 'done'], ['signup_emails', 'done'], ['returns_check', 'done'], ['removed_cards', 'done'], ['weekly_classes', 'done'], ['shop_stock', 'done']]);
   assert.deepEqual([await student(kid), (await membership(kid)).status, (await schedule(kid)).status, w.charges.length], ['cancelled', 'cancelled', 'cancelled', 1]);
   assert.equal((await w.one(`select actor_email from audit_log where action = 'cancel_executed'`)).actor_email, 'system:daily-jobs');
 });

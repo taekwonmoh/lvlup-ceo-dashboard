@@ -1045,26 +1045,26 @@ export async function dispatchCrm(input: {
       }
       // Persisted CRM events (events-admin) resolve by slug here — the staff
       // "Copy link" URL. Member-or-guest, capacity, price tiers, and promo codes
-      // (via the unified discount engine). Preview / no-charge. When the slug is
-      // not a persisted event, or this host has no database, fall through to the
-      // sample preview path. A real database error still fails the request.
-      let persisted: { status: number; body: unknown } | null = null;
+      // (via the unified discount engine). Preview / no-charge. Only a host with no
+      // database shows the made-up sample events. With one, a link that is not in it
+      // is not an event. A real database error still fails the request.
       try {
-        persisted = await handleEventsPublic({
+        const persisted = await handleEventsPublic({
           method,
           parts,
           search: url.searchParams,
           body: publicBody,
-          actor: viewer ? { role: viewer.role, memberId: viewer.memberId } : null,
+          actor: viewer ? { role: viewer.role, memberId: viewer.memberId, email: viewer.email, familyIds: viewer.familyIds } : null,
           pool: pool as unknown as SqlPool,
           env,
           clientIp: input.clientIp,
           deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
         });
+        if (!persisted) throw new CrmError(404, 'not_found', 'Event not found.');
+        return persisted;
       } catch (err) {
         if (!isCode(err, DATABASE_UNCONFIGURED)) throw err;
       }
-      if (persisted) return persisted;
       return handlePublicEvents({
         method,
         parts,
@@ -1561,6 +1561,7 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
     if (parts[0] === 'v1' && parts[1] === 'events') {

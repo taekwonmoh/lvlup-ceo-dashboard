@@ -52,6 +52,9 @@ export type PaidPayment = {
 const lineTotal = (line: { amountCents: number; taxCents: number; feeCents: number }) => line.amountCents + line.taxCents + line.feeCents;
 export const linesTotal = (lines: MoneyLine[]) => lines.reduce((sum, line) => sum + lineTotal(line), 0);
 
+/** What makes the receipt of one payment different from every other email. A card payment keeps it if the ledger saves it again under another id. */
+export const saleReceiptKey = (paid: Pick<PaidPayment, 'transactionId' | 'paymentRef'>) => `sale:${paid.transactionId || paid.paymentRef}`;
+
 export async function loadPaidPayment(db: Queryable, where: { paymentRef: string } | { transactionId: string }): Promise<PaidPayment | null> {
   const byRef = 'paymentRef' in where;
   const rows = (await db.query(

@@ -2436,6 +2436,7 @@
     if (status === 'no_email') return ' There is no email on file, so no receipt was sent.';
     if (status === 'bounced') return ' The email on file does not work, so no receipt was sent.';
     if (status === 'part_sent') return ' One parent did not get the receipt email. The CRM tries again tomorrow morning.';
+    if (status === 'sending') return ' The receipt email is still going out.';
     return status === 'not_sent' ? ' The receipt email did not go out.' : '';
   }
 
