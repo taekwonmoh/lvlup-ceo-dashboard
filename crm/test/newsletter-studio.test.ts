@@ -128,6 +128,9 @@ test('image upload, delivered cid content, audience dedupe, send, and duplicate 
   assert.equal((preview.body as { recipientCount: number }).recipientCount, 2);
   assert.match(String((preview.body as { html: string }).html), /data:image\/png;base64,/);
   assert.doesNotMatch(String((preview.body as { html: string }).html), /cid:/);
+  // The preview is a real family's email, so its stop link must not work for whoever is looking.
+  assert.doesNotMatch(String((preview.body as { html: string }).html), /unsubscribe\?t=/);
+  assert.match(String((preview.body as { html: string }).html), /<a href="#"[^>]*>Unsubscribe from newsletters<\/a>/);
   sent.length = 0;
   const queued = await call('POST', ['v1', 'newsletters', draft.id, 'send'], {
     confirm: true,

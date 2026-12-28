@@ -12,6 +12,7 @@ import { handleComms } from '../src/comms-routes.ts';
 import { handleConversations } from '../src/conversations.ts';
 import { handleEmailInbound } from '../src/email-inbound.ts';
 import { handleEmailPictures } from '../src/email-picture-routes.ts';
+import { handleNewsletter as handleHtmlNewsletter } from '../src/html-newsletter.ts';
 import { emailWithPictures, picturesFor, withoutMarks } from '../src/email-pictures.ts';
 import type { EmailMessage } from '../src/email-send.ts';
 
@@ -226,14 +227,99 @@ test('the link in a newsletter works, stops newsletters only, and is refused whe
   const url = new URL(newsletterUnsubscribeUrl(ENV, 'Pat@example.test')!);
   assert.equal(url.origin, 'https://lvlup-crm-api-prod.mike-moh.workers.dev');
   assert.equal(newsletterUnsubscribeUrl({}, 'pat@example.test'), null);
-  for (const method of ['POST', 'GET']) {
-    await pool.query(`delete from newsletter_optouts`);
-    const res = await handleUnsubscribe({ method, parts: ['v1', 'unsubscribe'], token: url.searchParams.get('t'), env: ENV, pool: pool as unknown as Sql });
-    assert.equal(res?.status, 200);
-    if (method === 'GET') assert.match(String(res?.text), /will not get newsletters/);
-    assert.equal(await newslettersStopped(pool as unknown as Sql, 'pat@example.test'), 'link');
-    assert.equal(await isSuppressed(pool as unknown as Sql, 'email', 'pat@example.test'), false);
-  }
+  const press = async (method: string, page = false) => (await handleUnsubscribe({ method, parts: ['v1', 'unsubscribe'], token: url.searchParams.get('t'), page, env: ENV, pool: pool as unknown as Sql }))!;
+  // Opening it changes nothing: a virus scanner opens links too. The page has one button.
+  const asked = await press('GET');
+  assert.deepEqual([asked.status, asked.contentType], [200, 'text/html; charset=utf-8']);
+  assert.match(String(asked.text), /<form method="post" action="\?t=[^"]+&amp;page=1"><button type="submit"[^>]*>Unsubscribe<\/button><\/form>/);
+  assert.equal(await newslettersStopped(pool as unknown as Sql, 'pat@example.test'), null);
+  assert.match(String((await press('POST', true)).text), /will not get newsletters/);
+  assert.equal(await newslettersStopped(pool as unknown as Sql, 'pat@example.test'), 'link');
+  await pool.query(`delete from newsletter_optouts`);
+  assert.deepEqual((await press('POST')).body, { ok: true, unsubscribed: true, scope: 'marketing' }, 'the button of the mail app');
+  assert.equal(await newslettersStopped(pool as unknown as Sql, 'pat@example.test'), 'link');
+  assert.equal(await isSuppressed(pool as unknown as Sql, 'email', 'pat@example.test'), false);
+  await pool.query(`delete from newsletter_optouts`);
+});
+
+const html = (body: Record<string, unknown>, m = mail()) => handleHtmlNewsletter({ method: 'POST', parts: ['v1', 'messages', 'newsletter'], actor: DESK, body: { subject: 'Week', html: '<p>Hi</p>', text: 'Hi', memberIds: [ana, bo], sendId: randomUUID(), ...body }, env: ENV, pool: pool as unknown as Sql, deps: m.deps, now: DAY } as never) as Promise<Got>;
+
+test('one parent uses the link: the other parent still gets newsletters, and the review counts the same people as the send', async () => {
+  await turn(true, 'html_newsletter');
+  await pool.query(`update guardians set secondary_email = 'Sam@Example.test' where email = 'pat@example.test'`);
+  const token = new URL(newsletterUnsubscribeUrl(ENV, 'pat@example.test')!).searchParams.get('t');
+  await handleUnsubscribe({ method: 'POST', parts: ['v1', 'unsubscribe'], token, env: ENV, pool: pool as unknown as Sql });
+  assert.equal((await pool.query(`select 1 from notification_preferences where marketing_revoked_at is not null`)).rowCount, 0);
+  assert.deepEqual([await marketingBlocked(pool as unknown as Sql, 'pat@example.test'), await marketingBlocked(pool as unknown as Sql, 'Sam@Example.test')], [true, false]);
+  let plan = (await html({})).body, m = mail();
+  assert.deepEqual(plan.recipients.find((row: any) => row.memberId === ana).to.map((to: any) => [to.address, to.on, to.optedOut]), [['pat@example.test', false, true], ['Sam@Example.test', true, false]]);
+  await html({ confirm: true, memberIds: [ana] }, m);
+  assert.deepEqual(m.out.map(one => one.to), ['sam@example.test']);
+
+  // A "no" on a form is this parent's own, for every address they have, however it was typed.
+  await pool.query(`update guardians set email = ' Mixed@Example.test' where email = 'bo@example.test'`);
+  await pool.query(`insert into notification_preferences (guardian_id, marketing, marketing_revoked_at) select id, false, now() from guardians where email = ' Mixed@Example.test'`);
+  assert.equal(await marketingBlocked(pool as unknown as Sql, 'Mixed@Example.test'), true);
+  plan = (await html({})).body;
+  assert.deepEqual([plan.readyIds, plan.held.map((row: any) => [row.memberId, row.reason])], [[ana], [[bo, 'opted_out']]]);
+  m = mail();
+  const done = (await html({ confirm: true, memberIds: [bo] }, m)).body;
+  assert.deepEqual([m.out.length, done.sentCount, done.heldCount], [0, 0, 1]);
+  // An ordinary email is not a newsletter.
+  assert.equal((await send({ body: 'Class moved', memberIds: [bo] })).readyIds.length, 1);
+  await pool.query(`delete from notification_preferences`); await pool.query(`delete from newsletter_optouts`);
+  await pool.query(`update guardians set email = 'bo@example.test' where email = ' Mixed@Example.test'`);
+  await pool.query(`update guardians set secondary_email = null`);
+});
+
+test('the words staff read later do not hold the family’s own unsubscribe link', async () => {
+  const m = mail();
+  await html({ confirm: true, memberIds: [ana] }, m);
+  assert.match(m.out[0].text!, /https:\/\/\S+\/v1\/unsubscribe\?t=/);
+  const row = (await pool.query(`select payload::text || coalesce(preview, '') as kept from outbound_message_log order by created_at desc limit 1`)).rows[0];
+  assert.doesNotMatch(row.kept, /unsubscribe\?t=/);
+  assert.match(row.kept, /Unsubscribe from newsletters: \[their own link\]/);
+  await turn(false, 'html_newsletter');
+});
+
+test('staff turn newsletters off and on from the conversation, and only there where they may', async () => {
+  await send({ body: 'Hello', confirm: true });
+  const id = await lastLog();
+  const set = async (on: unknown, actor = DESK, talkId = id) => (await handleConversations({ method: 'POST', parts: ['v1', 'messages', 'conversations', talkId, 'newsletters'], search: new URLSearchParams(), actor, body: { on }, env: ENV, pool: pool as unknown as Sql })).body as any;
+  assert.deepEqual((await talk(id, DESK)).conversation.newsletters, { stopped: false, by: null });
+  assert.deepEqual(await set(false), { newsletters: { stopped: true, by: 'staff' } });
+  assert.equal(await marketingBlocked(pool as unknown as Sql, 'PAT@example.test '), true);
+  assert.deepEqual((await talk(id, MATE)).conversation.newsletters, { stopped: true, by: 'staff' });
+  await assert.rejects(set(true, VERONA), code('not_found'));
+  await assert.rejects(set('yes'), code('bad_choice'));
+  assert.deepEqual(await set(true), { newsletters: { stopped: false, by: null } });
+  assert.deepEqual((await pool.query(`select action from audit_log where action like 'newsletters_%' order by at`)).rows.map(row => row.action), ['newsletters_off', 'newsletters_on']);
+  // A "no" on a form is taken back from the parent's main email, and not from their second one.
+  await pool.query(`insert into notification_preferences (guardian_id, marketing, marketing_revoked_at) select id, false, now() from guardians where email = 'pat@example.test'`);
+  assert.deepEqual((await talk(id, DESK)).conversation.newsletters, { stopped: true, by: 'form' });
+  await pool.query(`update guardians set email = 'main@example.test', secondary_email = 'pat@example.test' where email = 'pat@example.test'`);
+  await assert.rejects(set(true), code('said_no_on_form'));
+  await pool.query(`update guardians set email = 'pat@example.test', secondary_email = null where email = 'main@example.test'`);
+  assert.deepEqual(await set(true), { newsletters: { stopped: false, by: null } });
+  await pool.query(`delete from notification_preferences`);
+  // A text has none, and an older database does not break the page.
+  await pool.query(`alter table newsletter_optouts rename to newsletter_optouts_away`);
+  assert.equal((await talk(id, DESK)).conversation.newsletters, null);
+  await pool.query(`alter table newsletter_optouts_away rename to newsletter_optouts`);
+});
+
+test('an email our mail service held back does not say Sent, and is not sent again', async () => {
+  const m = mail(), sendId = randomUUID();
+  await send({ body: 'See you Saturday', confirm: true, sendId }, m);
+  const id = await lastLog();
+  const provider = (await pool.query(`select provider_message_id as id from outbound_message_log where 'out_' || id = $1`, [id])).rows[0].id;
+  assert.equal((await talk(id, DESK)).messages.at(-1).status, 'sent');
+  await hook('email.suppressed', { email_id: provider, to: ['pat@example.test'] });
+  assert.equal((await talk(id, DESK)).messages.at(-1).status, 'held');
+  assert.equal((await comms('history?direction=sent', DESK)).items.find((row: any) => row.conversationId === id).status, 'held');
+  await send({ body: 'See you Saturday', confirm: true, sendId }, m);
+  assert.equal(m.out.length, 1);
+  assert.match(readFileSync(new URL('../ui/message-center.js', import.meta.url), 'utf8'), /held: 'Not delivered\. Held by our mail service\.'/);
 });
 
 test('an emailed STOP takes the person off newsletters, and staff still see it', async () => {

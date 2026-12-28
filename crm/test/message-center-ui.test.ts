@@ -160,3 +160,32 @@ test('picking a school says when texts to the other number still need one, and a
     assert.ok(!/<option value="waunakee" selected>[^<]*<\/option>(?=[^]*Save school)/.test(desk.html().split('id="mc-assign"')[1]));
   }
 });
+
+test('an email conversation says when newsletters stopped, and staff can undo it', async () => {
+  const who = { channel: 'email', address: 'pat@example.test', name: 'Pat Alder', newsletters: { stopped: true, by: 'reply' } };
+  const net = api({ who });
+  const desk = bootDesk('#inbox', (path: string, body?: any) => path.endsWith('/newsletters') ? (net.answer(path, body), ok({ newsletters: { stopped: !body.on, by: body.on ? null : 'staff' } })) : net.answer(path, body));
+  await desk.settle();
+  desk.click('mc-open', { 'data-id': IN });
+  await desk.settle();
+  assert.match(desk.html(), /<strong>Newsletters stopped\.<\/strong> They wrote to us to stop\. Other emails still go out\./);
+  assert.match(desk.html(), /data-act="mc-send"/, 'an email to them still goes out');
+  desk.click('mc-news-ask');
+  assert.match(desk.html(), /Did the family ask for newsletters again\?/);
+  desk.click('mc-news-on');
+  await desk.settle();
+  assert.match(desk.html(), /Newsletters are on<\/p>/);
+  desk.click('mc-news-off');
+  await desk.settle();
+  assert.match(desk.html(), /Newsletters stopped\.<\/strong> Staff turned them off\./);
+  assert.deepEqual(net.posts.filter(row => row.path.endsWith('/newsletters')).map(row => row.body), [{ on: true }, { on: false }]);
+});
+
+test('an email our mail service held says so in the conversation and in the history', async () => {
+  const history = ok({ items: [{ ...ROWS[1], status: 'held' }], nextBefore: null });
+  const desk = bootDesk('#messages-history', api({ history }).answer);
+  await desk.settle();
+  desk.click('mc-dir', { 'data-val': 'sent' });
+  await desk.settle();
+  assert.match(desk.html(), /Not delivered\. Held by our mail service\./);
+});

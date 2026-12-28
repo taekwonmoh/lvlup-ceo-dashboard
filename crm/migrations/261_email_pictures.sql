@@ -43,10 +43,10 @@ alter table newsletter_studio_images add column if not exists in_message boolean
 -- A reply in a family thread, with its picture marks. `body` stays the plain words.
 alter table messages add column if not exists pictured text;
 
--- Newsletters only. Receipts, tuition notices, and class changes do not look here.
+-- Newsletters and other marketing only, one address at a time. Receipts, tuition notices, and class changes do not look here.
 create table if not exists newsletter_optouts (
   email text primary key check (email = lower(btrim(email))),
-  reason text not null check (reason in ('link', 'spam', 'reply')),
+  reason text not null check (reason in ('link', 'spam', 'reply', 'staff')),
   created_at timestamptz not null default now()
 );
 alter table newsletter_optouts enable row level security;

@@ -8,7 +8,7 @@ import { LOCATION_IDS, isLocationId } from './automations.ts';
 import { isValidEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
 import { isSuppressed, normalizeSuppressionAddress } from './message-suppressions.ts';
-import { newslettersStopped } from './newsletter-optouts.ts';
+import { newslettersBlocked } from './newsletter-optouts.ts';
 import { isUuid, type Sql } from './query.ts';
 import { canEnroll } from './scope.ts';
 
@@ -151,18 +151,7 @@ async function presetMemberIds(db: Sql, locationIds: string[], presets: BuiltinA
 }
 
 /** Nobody on this list gets a newsletter. Asked for the list, and again right before each one goes out. */
-export async function marketingBlocked(db: Sql, email: string): Promise<boolean> {
-  if (await isSuppressed(db, 'email', email) || await newslettersStopped(db, email)) return true;
-  const row = (await db.query(
-    `select p.marketing, p.marketing_revoked_at
-       from guardians g
-       left join notification_preferences p on p.guardian_id = g.id
-      where lower(g.email) = $1 or lower(coalesce(g.secondary_email, '')) = $1
-      limit 1`,
-    [email],
-  )).rows[0];
-  return !!(row && row.marketing_revoked_at);
-}
+export const marketingBlocked = async (db: Sql, email: string): Promise<boolean> => (await newslettersBlocked(db, [email])).size > 0;
 
 async function groupMemberIds(db: Sql, actor: Actor, groupIds: string[]): Promise<string[]> {
   if (!groupIds.length) return [];

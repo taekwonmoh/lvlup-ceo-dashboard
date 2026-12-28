@@ -353,11 +353,13 @@ export async function deliverOutbound(
     await writeLog(deps.log, baseEntry(req, 'failed', reason));
     return result(req, 'failed', reason);
   }
-  const preview = req.previewNote || previewForLog(req.kind, rendered, req.channel);
+  // The stop link of a newsletter works for whoever presses it, so it is not kept where staff read what was sent.
+  const kept = (text: string) => req.unsubscribeUrl ? text.split(req.unsubscribeUrl).join('[their own link]') : text;
+  const preview = kept(req.previewNote || previewForLog(req.kind, { ...rendered, text: kept(rendered.text) }, req.channel));
   // Where it went, for the message center. Never for a sign-in code or a redirected test.
   const record = req.kind === 'staff_2fa' || plan.originalMasked ? null : {
     to,
-    ...(req.recordText ? { text: req.channel === 'sms' ? rendered.textBody : rendered.text, ...(rendered.subject && req.channel === 'email' ? { subject: rendered.subject } : {}), ...(req.renderedOverride?.pictured ? { pictured: req.renderedOverride.pictured } : {}) } : {}),
+    ...(req.recordText ? { text: req.channel === 'sms' ? rendered.textBody : kept(rendered.text), ...(rendered.subject && req.channel === 'email' ? { subject: rendered.subject } : {}), ...(req.renderedOverride?.pictured ? { pictured: req.renderedOverride.pictured } : {}) } : {}),
   };
   const now = req.now || new Date();
   const smsSid = req.channel === 'sms' ? smsIdentityForSchool(env, req.locationId).messagingServiceSid : '';

@@ -32,6 +32,7 @@
 import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
 import { suppressionCheckFor } from './message-suppressions.ts';
+import { newslettersStopped } from './newsletter-optouts.ts';
 import { REVIEW_URL } from './review-link.ts';
 import { recordAutomationTag } from './tag-effects.ts';
 import { reportAutomationSendFailure, type AlertLog } from './monitoring.ts';
@@ -503,7 +504,8 @@ async function deliverEmailStep(
       renderedOverride: { subject, text: body, textBody: body },
     }, {
       emailSender: ctx.deps.emailSender,
-      checkSuppressed: (ch, address) => suppressionCheckFor(db, ch)(address),
+      // "No newsletters" is about one address. Marketing here does not go to it either.
+      checkSuppressed: async (ch, address) => await suppressionCheckFor(db, ch)(address) || (kind === 'marketing' && await newslettersStopped(db, address) !== null),
     });
     if (notice.sent && notice.providerMessageId) {
       providerMessageIds.push(notice.providerMessageId);

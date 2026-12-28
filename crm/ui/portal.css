@@ -4531,6 +4531,10 @@ button.mc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .mc-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 4px 0 12px; }
 .mc-head h2, .mc-head p { margin: 0; overflow-wrap: anywhere; }
 .mc-head .big { width: auto; }
+.mc-news { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 16px; margin: 0 0 12px; padding: 4px 0 4px 16px; border: 1px solid var(--line); border-radius: 12px; min-height: 44px; }
+.mc-news p { margin: 8px 0; flex: 1 1 200px; }
+.mc-news .textbtn { min-height: 44px; padding: 0 16px; color: var(--accent); font-weight: 600; }
+.mc-news-acts { display: flex; }
 /* column-reverse opens the thread at the newest message */
 .mc-thread { display: flex; flex-direction: column-reverse; max-height: 52vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 0 0 16px; }
 .mc-thread > div { display: flex; flex-direction: column; gap: 12px; }

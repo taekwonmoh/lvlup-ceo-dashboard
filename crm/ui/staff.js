@@ -1475,7 +1475,7 @@
   function sideMoved(quiet) {
     if (sideNow() !== sideWas) {
       // Written to families of the other side: the text and the people are gone, so it is never sent from here.
-      ui.basket = []; ui.msgBody = ''; ui.msgSubject = ''; ui.msgOnly = null; ui.msgReview = null; ui.msgSendKey = ''; ui.composeOpen = false; ui.composeLinkOpen = false; ui.audPreview = null; ui.reviewPreview = null;
+      ui.basket = []; newMessage(); ui.msgOnly = null; ui.msgReview = null; ui.msgSendKey = ''; ui.composeOpen = false; ui.composeLinkOpen = false; ui.audPreview = null; ui.reviewPreview = null;
       if (ui.filter === 'hold') ui.filter = 'all';
       ui.pipelineEventId = ''; // an event of the other side would hide everybody, and its box is not on this side
       ui.audRank = 'all'; ui.audProgram = 'all';
@@ -8139,7 +8139,9 @@
 
   function openThread(id) {
     ui.draft = '';
-    ui.thread = { id: id, messages: null, error: '' };
+    if (ui.epHeld) delete ui.epHeld.draft;
+    ui.msgDraft = (ui.msgDraft || 0) + 1;
+    ui.thread = { id: id, messages: null, error: '', draft: 'thread-' + ui.msgDraft };
     render();
     uiLib.api('/v1/messages/threads/' + encodeURIComponent(id)).then(function (res) {
       if (!ui.thread || ui.thread.id !== id) return;
@@ -8181,6 +8183,12 @@
   /** The words for the chosen channel. A text has no pictures, so they wait until Email is chosen again. */
   function wordsFor(key, isText) { return window.CrmEmailPictures ? window.CrmEmailPictures.forChannel(ui, key, isText) : ui[key] || ''; }
   function leftOutHtml(key) { return window.CrmEmailPictures ? window.CrmEmailPictures.leftOut(ui, key) : ''; }
+  /** The message being written is gone. A picture of it that is still on its way, or that waits for Email, does not come into the next one. */
+  function newMessage() {
+    ui.msgBody = ''; ui.msgSubject = '';
+    ui.msgDraft = (ui.msgDraft || 0) + 1;
+    if (ui.epHeld) delete ui.epHeld.msgBody;
+  }
   function pictureWait() {
     var wait = !!window.CrmEmailPictures && window.CrmEmailPictures.busy();
     if (wait) toast('bad', window.CrmEmailPictures.WAIT);
@@ -8203,7 +8211,7 @@
     }
     return head + list +
       '<div class="family-compose"><div class="chips" role="group" aria-label="Send the reply by">' + chip('sms', 'Text (SMS)') + chip('email', 'Email') + '</div>' +
-      '<label>Reply<textarea id="staff-draft"' + (channel === 'sms' ? '' : ' data-pictures') + ' maxlength="' + (channel === 'sms' ? 480 : 4000) + '">' + esc(wordsFor('draft', channel === 'sms')) + '</textarea></label>' + leftOutHtml('draft') +
+      '<label>Reply<textarea id="staff-draft"' + (channel === 'sms' ? '' : ' data-pictures="' + esc(ui.thread.draft) + '"') + ' maxlength="' + (channel === 'sms' ? 480 : 4000) + '">' + esc(wordsFor('draft', channel === 'sms')) + '</textarea></label>' + leftOutHtml('draft') +
       composeToolsHtml('staff-draft', true) +
       '<button type="button" class="big primary" data-act="reply"' + (!on || ui.replyBusy ? ' disabled' : '') + '>' +
       (ui.replyBusy ? 'Sending…' : (channel === 'sms' ? 'Text this reply' : 'Email this reply')) + '</button>' +
@@ -9743,7 +9751,7 @@
       ? '<label class="msg-field">Message<textarea id="msg-body" rows="4" maxlength="480" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' + leftOutHtml('msgBody') +
         '<p class="meta" id="msg-count">' + esc(countLine) + '</p>'
       : '<label class="msg-field">Subject<input id="msg-subject" value="' + esc(ui.msgSubject || '') + '" placeholder="Subject line"></label>' +
-        '<label class="msg-field">Message<textarea id="msg-body" data-pictures rows="6" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' +
+        '<label class="msg-field">Message<textarea id="msg-body" data-pictures="new-' + (ui.msgDraft || 0) + '" rows="6" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' +
         '<p class="meta">Tap a name tag to drop it in. Each recipient gets their own names.</p>';
     var sendBtn = '<button type="button" class="big primary" data-act="msg-send">Preview ' + (isText ? 'text' : 'email') + ' to ' + n + ' recipient' + (n === 1 ? '' : 's') + '</button>';
 
@@ -11074,7 +11082,7 @@
       var keep = {};
       out.failedIds.concat(out.leftIds).forEach(function (id) { keep[id] = true; });
       ui.basket = ui.basket.filter(function (b) { return keep[b.memberId]; });
-      if (!ui.basket.length) { ui.msgBody = ''; ui.msgSubject = ''; ui.msgSendKey = ''; }
+      if (!ui.basket.length) { newMessage(); ui.msgSendKey = ''; }
       ui.holdScroll = true;
       toast(ui.basket.length ? 'bad' : 'ok', window.CrmMessageSend.resultText(out, review.draft.channel));
     });
@@ -11628,7 +11636,7 @@
     }
     if (act === 'roster-bulk') { rosterBulk(el.getAttribute('data-action')); return; }
     if (act === 'aud-basket') { audBasketToggle(el.getAttribute('data-id'), el.getAttribute('data-name')); return; }
-    if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; ui.reviewPreview = null; ui.msgBody = ''; ui.msgSubject = ''; render(); return; }
+    if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; ui.reviewPreview = null; newMessage(); render(); return; }
     if (act === 'msg-send') { messageSend(); return; }
     if (act === 'msg-send-confirm') { confirmLiveMessage(); return; }
     if (act === 'msg-to' || act === 'msg-to-list') {

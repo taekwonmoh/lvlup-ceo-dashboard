@@ -78,9 +78,29 @@ export async function picturesFor(pool: Sql, writer: string, channel: 'email' | 
 }
 
 const esc = (text: string) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const words = (text: string) => esc(text)
-  .replace(/https:\/\/[^\s<]+[^\s<.,;:!?)]/g, url => `<a href="${url}" style="color:#0058f8">${url}</a>`)
-  .replace(/\r?\n/g, '<br>');
+/** A link ends at a space, at < or >, and at a quotation mark. What only ends the sentence is not part of it. */
+function linkOf(found: string): string {
+  let url = found;
+  for (;;) {
+    const last = url.at(-1)!;
+    if (/[.,;:!?'’]/.test(last)
+      || (last === ')' && url.split(')').length > url.split('(').length)
+      || (last === ']' && url.split(']').length > url.split('[').length)
+      || last === '}') url = url.slice(0, -1);
+    else return url;
+  }
+}
+/** Links are found in the words as written, before anything is escaped, so "&quot;" can never end up inside one. */
+function words(text: string): string {
+  let html = '', at = 0;
+  for (const found of text.matchAll(/https:\/\/[^\s<>"“”«»`]+/g)) {
+    const url = linkOf(found[0]);
+    if (url.length <= 'https://'.length) continue;
+    html += esc(text.slice(at, found.index)) + `<a href="${esc(url)}" style="color:#0058f8">${esc(url)}</a>`;
+    at = found.index + url.length;
+  }
+  return (html + esc(text.slice(at))).replace(/\r?\n/g, '<br>');
+}
 
 /** One finished email. `text` has the name tags filled in and still has the picture marks. */
 export function emailWithPictures(text: string, pictures: EmailPictures): { text: string; html: string; attachments: InlineImage[]; pictured: string } {

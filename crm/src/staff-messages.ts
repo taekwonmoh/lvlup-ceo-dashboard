@@ -48,6 +48,7 @@ import {
   type OutboundRequest,
 } from './outbound.ts';
 import { dbOutboundLog } from './outbound-log.ts';
+import { newslettersBlocked } from './newsletter-optouts.ts';
 import { isUuid, type Sql } from './query.ts';
 import { canEnroll } from './scope.ts';
 
@@ -276,8 +277,10 @@ export async function planRecipients(
   body: string,
   targets: Target[],
   to: Set<string> | null = null,
+  newsletter = false,
 ): Promise<{ ready: Sendable[]; held: Held[]; blocked: Set<string> }> {
-  const blocked = await suppressedSet(pool, channel, targets);
+  // A newsletter also leaves out who said no to newsletters. The review counts the same people as the send.
+  const blocked = newsletter ? await newslettersBlocked(pool, targets.flatMap(target => target.options.map(option => option.address))) : await suppressedSet(pool, channel, targets);
   const seen = new Set<string>();
   const ready: Sendable[] = [];
   const held: Held[] = [];
@@ -367,6 +370,8 @@ type Input = {
   /** Tests pass fake senders. Production builds them from the Worker secrets. */
   deps?: OutboundDeps;
   now?: Date;
+  /** The review of an HTML newsletter. It is sent by newsletter-send.ts. */
+  newsletter?: boolean;
 };
 
 export async function handleStaffMessages(input: Input): Promise<{ status: number; body: unknown }> {
@@ -385,7 +390,7 @@ export async function handleStaffMessages(input: Input): Promise<{ status: numbe
   const ids = readMemberIds(input.body.memberIds, confirmed ? SEND_BATCH : PREVIEW_MAX);
   if (confirmed) assertCanDeliver(env, channel, now);
   const targets = await loadTargets(input.pool, input.actor, ids, channel);
-  const { ready, held, blocked } = await planRecipients(input.pool, channel, subject, body, targets, readTo(input.body.to));
+  const { ready, held, blocked } = await planRecipients(input.pool, channel, subject, body, targets, readTo(input.body.to), input.newsletter);
 
   if (!confirmed) {
     const first = ready[0];

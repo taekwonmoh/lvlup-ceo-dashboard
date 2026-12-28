@@ -641,10 +641,11 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
     const sample = plan.ready[0];
     const html = readHtml(input.body.html || draft.html);
     const previewImages = await previewImageMap(input.pool, imageIdsInHtml(html));
-    // A bot gets counts and its own words back. No family's name, email, record id, or
-    // unsubscribe link: the preview is filled with a made-up person.
+    // A bot gets counts and its own words back. No family's name, email, or record id: the
+    // preview is filled with a made-up person.
     const shown = bot ? (sample ? { ...BOT_PREVIEW_PERSON, locationId: sample.locationId } : null) : sample;
-    const previewUnsub = newsletterUnsubscribeUrl(input.env, bot ? actor.email : sample?.email || actor.email) || '';
+    // Not the family's real link: that one works, and somebody looking at the preview could press it.
+    const previewUnsub = '#';
     const previewBody = shown
       ? (deliveredParts({
         brand: brandOf(draft.brand), html, person: shown, locationId: shown.locationId,

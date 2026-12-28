@@ -927,13 +927,14 @@ export async function dispatchCrm(input: {
       if (cb) return cb;
     }
     // Email one-click unsubscribe: public, token-verified (no auth, no open action
-    // on an unsigned request). The token rides in the `t` query param on both the
-    // human GET and the RFC-8058 one-click POST.
+    // on an unsigned request). The token rides in the `t` query param on the
+    // page a person opens (GET, which changes nothing), its button, and the RFC-8058 one-click POST.
     if (isUnsubscribePath(method, parts)) {
       const unsub = await handleUnsubscribe({
         method,
         parts,
         token: url.searchParams.get('t'),
+        page: url.searchParams.get('page') === '1',
         env,
         pool: pool as unknown as SqlPool,
       });

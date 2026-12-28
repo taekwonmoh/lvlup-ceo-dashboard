@@ -27,6 +27,8 @@ import { CrmError } from './errors.ts';
 import { sentTo } from './inbound-match.ts';
 import { renderStaffMessage } from './message-merge.ts';
 import { deliverOutbound, outboundIdempotencyKey, recipientKey, type OutboundDeps, type OutboundEnv } from './outbound.ts';
+import { newsletterState, resumeNewsletters, stopNewsletters } from './newsletter-optouts.ts';
+import { HELD_BY_MAIL_SERVICE } from './outbound-log.ts';
 import { isUuid, type Sql } from './query.ts';
 import { SCHOOL_SENDERS } from './school-senders.ts';
 import { assertCanDeliver, audit, channelLive, depsFor, HELD_MESSAGE, readBody, readSendId, STAFF_MESSAGE_KEY, type Channel } from './staff-messages.ts';
@@ -41,7 +43,7 @@ type Anchor = { channel: Channel; address: string; locationId: string | null; al
 export function isConversationPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'messages' || parts[2] !== 'conversations') return false;
   if (parts.length <= 4) return method === 'GET';
-  return parts.length === 5 && method === 'POST' && ['read', 'reply', 'school'].includes(parts[4]);
+  return parts.length === 5 && method === 'POST' && ['read', 'reply', 'school', 'newsletters'].includes(parts[4]);
 }
 
 /** Null means every school, and messages that have none yet. */
@@ -200,7 +202,7 @@ async function readConversation(pool: Sql, actor: Actor, id: string, env: Outbou
               o.payload->>'subject',
               case when o.idempotency_key like '${STAFF_MESSAGE_KEY}:%' then coalesce(o.payload->>'text', o.preview) end,
               case when o.idempotency_key like '${STAFF_MESSAGE_KEY}:%' then o.payload->>'pictured' end,
-              o.status, o.created_at
+              case when o.status = 'sent' and o.reason = '${HELD_BY_MAIL_SERVICE}' then 'held' else o.status end, o.created_at
          from outbound_message_log o
         where o.channel = $1 and lower(o.payload->>'to') = $2 and o.location_id is not distinct from $3 and $4::text = ''
      ) t order by at desc, id limit ${LIST_MAX}`,
@@ -209,7 +211,10 @@ async function readConversation(pool: Sql, actor: Actor, id: string, env: Outbou
   return {
     status: 200,
     body: {
-      conversation: { id, ...await describe(pool, anchor), deliveryOn: channelLive(env, anchor.channel) },
+      conversation: {
+        id, ...await describe(pool, anchor), deliveryOn: channelLive(env, anchor.channel),
+        ...(anchor.channel === 'email' ? { newsletters: await newsletterState(pool, anchor.address) } : {}),
+      },
       messages: rows.reverse().map(({ pictured, ...row }) => ({
         ...row, ...(pictured ? { pictured: textShown(actor, anchor.locationId, String(pictured)) } : {}), subject: textShown(actor, anchor.locationId, row.subject), body: textShown(actor, anchor.locationId, row.body),
       })),
@@ -316,6 +321,18 @@ async function chooseSchool(input: Input, actor: Actor, id: string) {
   return { status: 200, body: { locationId, waiting } };
 }
 
+/** Staff turn newsletters off or on for the email of this conversation, when the family asks. Nothing else changes. */
+async function setNewsletters(input: Input, actor: Actor, id: string) {
+  const { pool } = input;
+  const anchor = await loadAnchor(pool, actor, id);
+  if (anchor.channel !== 'email') throw new CrmError(400, 'bad_channel', 'Newsletters go out by email only.');
+  if (typeof input.body.on !== 'boolean') throw new CrmError(400, 'bad_choice', 'Say if newsletters are on or off.');
+  if (!input.body.on) await stopNewsletters(pool, anchor.address, 'staff');
+  else if (!await resumeNewsletters(pool, anchor.address)) throw new CrmError(409, 'said_no_on_form', 'This parent said no on a form, for all their emails. Turn newsletters on from the conversation with their main email.');
+  await audit(pool, actor, input.body.on ? 'newsletters_on' : 'newsletters_off', 'conversation', id.replace(/^\w+_/, ''));
+  return { status: 200, body: { newsletters: await newsletterState(pool, anchor.address) } };
+}
+
 type Input = {
   method: string;
   parts: string[];
@@ -338,6 +355,7 @@ export async function handleConversations(input: Input): Promise<{ status: numbe
   if (input.method === 'GET') return readConversation(pool, actor, id, input.env, input.search);
   if (parts[4] === 'reply') return reply(input, actor, id);
   if (parts[4] === 'school') return chooseSchool(input, actor, id);
+  if (parts[4] === 'newsletters') return setNewsletters(input, actor, id);
   // Only what this side showed becomes read. The other brand's texts stay unread.
   const side = sideOf(input.body.side);
   await markRead(pool, await loadAnchor(pool, actor, id, side && sideView(actor, side)));

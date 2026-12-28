@@ -292,12 +292,16 @@ test('unsubscribeHeaders returns nothing without a configured base/mailto', () =
   assert.deepEqual(unsubscribeHeaders(undefined, 'parent@example.com'), {});
 });
 
-test('handleUnsubscribe suppresses the email on a valid token, 400 on a bad one', async () => {
+test('opening the link changes nothing; its button suppresses the email; a bad token is 400', async () => {
   const db = new MockDb();
   const token = unsubscribeToken(SECRET, 'parent@example.com', 'all')!;
-  // GET renders an HTML confirmation and suppresses.
-  const ok = await handleUnsubscribe({
+  const page = await handleUnsubscribe({
     method: 'GET', parts: ['v1', 'unsubscribe'], token, env: { CRM_TOKEN_SECRET: SECRET }, pool: db,
+  });
+  assert.match(String(page?.text), /<form method="post"/);
+  assert.equal(await isSuppressed(db, 'email', 'parent@example.com'), false);
+  const ok = await handleUnsubscribe({
+    method: 'POST', parts: ['v1', 'unsubscribe'], token, page: true, env: { CRM_TOKEN_SECRET: SECRET }, pool: db,
   });
   assert.equal(ok?.status, 200);
   assert.match(String(ok?.text), /unsubscribed/i);
@@ -309,15 +313,15 @@ test('handleUnsubscribe suppresses the email on a valid token, 400 on a bad one'
   assert.equal(bad?.status, 400);
 });
 
-test('unsubscribe scope `marketing` revokes marketing only, not a hard suppression', async () => {
+test('unsubscribe scope `marketing` stops newsletters to that address only, not a hard suppression', async () => {
   const db = new MockDb(['parent@example.com']);
   const token = unsubscribeToken(SECRET, 'parent@example.com', 'marketing')!;
   const res = await handleUnsubscribe({
     method: 'POST', parts: ['v1', 'unsubscribe'], token, env: { CRM_TOKEN_SECRET: SECRET }, pool: db,
   });
   assert.equal(res?.status, 200);
-  // Marketing revoked, but NOT hard-suppressed (receipts still flow).
-  assert.equal(db.marketing.get('parent@example.com'), false);
+  // Not a "no" for the whole record: the other parent on it keeps theirs. Receipts still flow.
+  assert.equal(db.marketing.has('parent@example.com'), false);
   assert.equal(db.newsletters.has('parent@example.com'), true);
   assert.equal(await isSuppressed(db, 'email', 'parent@example.com'), false);
 });

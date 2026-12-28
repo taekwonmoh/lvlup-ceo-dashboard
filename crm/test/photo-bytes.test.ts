@@ -61,3 +61,24 @@ test('a production database url is refused before any photo is stored', async ()
     (err: unknown) => err instanceof CrmError && err.code === 'storage_blocked',
   );
 });
+
+test('a jpeg keeps one picture and its colours: no second picture, no caption, no camera notes', () => {
+  const part = (marker: number, body: string) => { const bytes = Buffer.from(body, 'latin1'), head = Buffer.alloc(4); head[0] = 0xff; head[1] = marker; head.writeUInt16BE(bytes.length + 2, 2); return Buffer.concat([head, bytes]); };
+  const one = sampleJpeg({ width: 32, height: 24 });
+  const scan = one.length - 5; // where the picture data starts, before its end mark
+  const data = Buffer.from([0x11, 0xff, 0x00, 0x22, 0xff, 0xd0, 0x33]);
+  const again = Buffer.concat([part(0xc4, 'TABLE'), Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]), Buffer.from([0x44])]);
+  const second = Buffer.concat([one.subarray(0, 2), part(0xe1, 'Exif\0\0 taken at N 43 11 W 89 27'), one.subarray(2)]);
+  const file = Buffer.concat([
+    one.subarray(0, 2), part(0xe0, 'JFIF\0shape'), part(0xe2, 'ICC_PROFILE\0colours'), part(0xe2, 'MPF\0second'), part(0xed, 'Photoshop 3.0\0 1 Sample St, Waunakee'),
+    part(0xe5, 'camera serial'), part(0xee, 'Adobe\0how'), part(0xfe, 'comment'), one.subarray(2, scan), data, again, one.subarray(one.length - 2), second,
+  ]);
+  const out = processImage(file, 'image/jpeg');
+  assert.ok(out.ok);
+  const text = out.bytes.toString('latin1');
+  for (const gone of ['taken at', 'Sample St', 'camera serial', 'comment', 'MPF']) assert.equal(text.includes(gone), false, gone);
+  for (const kept of ['JFIF\0shape', 'ICC_PROFILE\0colours', 'Adobe\0how', 'TABLE']) assert.equal(text.includes(kept), true, kept);
+  assert.equal(out.bytes.includes(Buffer.concat([data, again, Buffer.from([0xff, 0xd9])])), true, 'the picture itself is untouched');
+  assert.deepEqual([...out.bytes.subarray(-2)], [0xff, 0xd9]);
+  assert.deepEqual([out.width, out.height], [32, 24]);
+});

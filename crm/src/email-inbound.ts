@@ -19,7 +19,7 @@
  *
  * "Spam" pressed on one of our emails (`email.complained`) stops newsletters to that address and
  * nothing else on our side. Resend itself then holds back everything to it, tuition notices too,
- * until an owner takes the address off its list. So the desk gets a task that says so, and another
+ * until the address is taken off its list. The CRM does not do that by itself. So the desk gets a task that says so, and another
  * when a payment notice or a receipt was held that way (`email.suppressed`).
  *
  * An emailed "stop" or "unsubscribe" stops newsletters too. Staff still see the message.
@@ -28,6 +28,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { recordInbound } from './inbound-match.ts';
 import { suppress, type Queryable } from './message-suppressions.ts';
 import { asksToStop, newslettersStopped, stopNewsletters } from './newsletter-optouts.ts';
+import { HELD_BY_MAIL_SERVICE } from './outbound-log.ts';
 import { signupInWords } from './event-signup-email.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { recordNewsletterProviderEvent } from './newsletter-studio.ts';
@@ -90,6 +91,8 @@ const bareAddress = (value: unknown) => {
 };
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 
+// Resend also has a way to do this from here (DELETE https://api.resend.com/suppressions/{email}). It is not used:
+// taking off an address after a "spam" press is the owner's choice. See docs/crm/NEWSLETTER-STUDIO.md.
 const TAKE_OFF = 'To turn it back on, an owner signs in to Resend, opens Suppressions, finds the address, and removes it.';
 
 /** Only a permanent bounce. A full mailbox or a slow server can work again tomorrow. */
@@ -105,7 +108,7 @@ async function recordBounce(db: Queryable, data: Record<string, unknown>): Promi
   await tellDesk(db, data, held);
 }
 
-/** "Spam" pressed. Newsletters stop. The rest is Resend's own list, which only an owner can change. */
+/** "Spam" pressed. Newsletters stop. The rest is Resend's own list, which the CRM leaves alone. */
 async function recordComplaint(db: Queryable, data: Record<string, unknown>): Promise<void> {
   const id = String(data.email_id || '');
   for (const address of list(data.to)) await stopNewsletters(db, bareAddress(address), 'spam');
@@ -124,10 +127,12 @@ async function recordComplaint(db: Queryable, data: Record<string, unknown>): Pr
   });
 }
 
-/** A payment notice or a receipt did not arrive. `held` means Resend kept it, and the address itself is fine. */
+/** An email did not arrive. The desk hears of a payment notice or a receipt. `held` means Resend kept it, and the address itself is fine. */
 async function tellDesk(db: Queryable, data: Record<string, unknown>, held: boolean): Promise<void> {
   const id = String(data.email_id || '');
   if (!id) return;
+  // The conversation and the history then say "Not delivered" in place of "Sent".
+  if (held) await db.query(`update outbound_message_log set reason = $2 where provider_message_id = $1 and channel = 'email' and status = 'sent' and reason is null`, [id, HELD_BY_MAIL_SERVICE]);
   const notice = (await db.query(
     `select t.kind, t.invoice_number, t.location_id, t.idempotency_key, a.member_id::text as member_id
        from transactional_messages t left join member_activity a on a.idempotency_key = t.idempotency_key

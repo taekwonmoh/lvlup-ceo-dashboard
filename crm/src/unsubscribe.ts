@@ -7,9 +7,10 @@
  *      native one-click unsubscribe. Each recipient gets a token signed to THEM,
  *      so the link only ever suppresses the address it was minted for.
  *   2. INBOUND: `GET|POST /v1/unsubscribe?t=<token>` (`handleUnsubscribe`) verifies
- *      the HMAC token and, only on a valid signature, suppresses that email in the
- *      unified store (`message-suppressions.ts`) — or revokes marketing only, when
- *      the token's scope says so. An unsigned / forged / altered token does
+ *      the HMAC token. The GET is a page with one button. The POST, only on a valid
+ *      signature, suppresses that email in the unified store
+ *      (`message-suppressions.ts`) — or stops newsletters only, when the token's scope
+ *      says so. An unsigned / forged / altered token does
  *      nothing (400); there is no open action and no PII is trusted from the query.
  *
  * Token design (mirrors the HMAC pattern in `photo-sign.ts`, but NON-expiring):
@@ -23,8 +24,8 @@
  * Scope:
  *   - `all`       → a HARD suppression of that email (blocks transactional too).
  *                   This is what a marketing one-click unsubscribe does.
- *   - `marketing` → newsletters and other marketing only; receipts still flow. This is the
- *                   link in every newsletter.
+ *   - `marketing` → newsletters and other marketing to this one address; receipts still
+ *                   flow. This is the link in every newsletter.
  */
 import { photoSecret, signParts, safeEqual } from './photo-sign.ts';
 import { stopNewsletters } from './newsletter-optouts.ts';
@@ -161,30 +162,26 @@ export function newsletterUnsubscribeUrl(env: { CRM_TOKEN_SECRET?: string; AUTHO
 /** The Unsubscribe button Gmail and Apple Mail show at the top. One press, no page. */
 export const oneClickHeaders = (url: string): Record<string, string> => ({ 'List-Unsubscribe': `<${url}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' });
 
-/** Revoke the soft marketing opt-out for an email's guardian (scope `marketing`). */
-async function revokeMarketing(db: Queryable, address: string): Promise<void> {
-  // Set marketing=false on the guardian that owns this email. If no preferences
-  // row exists yet, insert one. Matched case-insensitively on the stored email.
-  await db.query(
-    `insert into notification_preferences (guardian_id, marketing, marketing_revoked_at)
-     select g.id, false, now() from guardians g where lower(g.email) = $1
-     on conflict (guardian_id) do update
-       set marketing = false, marketing_revoked_at = now()`,
-    [address],
-  );
-}
-
 export type UnsubscribeResult = { status: number; body: unknown; text?: string; contentType?: string };
 
-const CONFIRM_HTML = (scope: UnsubscribeScope) => `<!doctype html>
+const page = (title: string, inside: string) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Unsubscribed</title></head>
-<body style="font-family:system-ui,-apple-system,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;color:#1a1a1a">
-<h1 style="font-size:1.25rem">You're unsubscribed</h1>
-<p>${scope === 'all'
-    ? 'You will no longer receive messages at this address, except about your own payments, such as a receipt or a payment that was declined.'
-    : 'You will not get newsletters at this address anymore. We will still email you about your own classes, events, and payments.'}</p>
+<meta name="robots" content="noindex"><title>${title}</title></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1.25rem;color:#111827;background:#ffffff;line-height:1.5">
+<h1 style="font-size:1.375rem;line-height:1.25">${title}</h1>
+${inside}
 </body></html>`;
+
+/** What the link opens. Nothing has happened yet: mail apps and virus scanners open links by themselves. */
+const askPage = (scope: UnsubscribeScope, address: string, token: string) => page(scope === 'all' ? 'Stop our messages?' : 'Stop our newsletters?',
+  `<p>${scope === 'all' ? 'We will stop writing to' : 'We will stop sending newsletters to'} <strong style="overflow-wrap:anywhere">${address.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')}</strong>. ${scope === 'all'
+    ? 'You will still hear about your own payments.' : 'We will still email you about your own classes, events, and payments.'}</p>
+<form method="post" action="?t=${encodeURIComponent(token)}&amp;page=1"><button type="submit" style="font:inherit;font-weight:600;color:#ffffff;background:#0058f8;border:0;border-radius:12px;min-height:48px;padding:0 28px;cursor:pointer">Unsubscribe</button></form>`);
+
+const donePage = (scope: UnsubscribeScope) => page('You’re unsubscribed',
+  `<p>${scope === 'all'
+    ? 'You will no longer receive messages at this address, except about your own payments, such as a receipt or a payment that was declined.'
+    : 'You will not get newsletters at this address anymore. We will still email you about your own classes, events, and payments.'}</p>`);
 
 /** True when the request targets the public unsubscribe route. */
 export function isUnsubscribePath(method: string, parts: string[]): boolean {
@@ -194,17 +191,19 @@ export function isUnsubscribePath(method: string, parts: string[]): boolean {
 /**
  * Handle `GET|POST /v1/unsubscribe?t=<token>`.
  *
- * Verify-before-act: an absent/forged/altered token does nothing (400). On a
- * valid token, suppress the email (`scope=all`) or revoke marketing only
- * (`scope=marketing`) — idempotently — and return a plain confirmation (an HTML
- * page for a human GET, JSON for a one-click POST). Public: no auth, never acts on
- * an unsigned request, and the handler is the only writer of the suppression it
- * creates.
+ * Verify-before-act: an absent/forged/altered token does nothing (400). A GET only
+ * shows a page with one Unsubscribe button, because a mail app or a virus scanner can
+ * open a link by itself. A POST acts, idempotently: it suppresses the email
+ * (`scope=all`), or stops newsletters to this one address (`scope=marketing`). The
+ * button on the page gets a page back (`page=1`), a one-click POST from a mail app
+ * gets JSON. Public: no auth, never acts on an unsigned request.
  */
 export async function handleUnsubscribe(input: {
   method: string;
   parts: string[];
   token: string | null;
+  /** The button on our own page was pressed, so answer with a page. */
+  page?: boolean;
   env: { CRM_TOKEN_SECRET?: string };
   pool: Queryable;
 }): Promise<UnsubscribeResult | null> {
@@ -216,17 +215,15 @@ export async function handleUnsubscribe(input: {
     return { status: 400, body: { error: { code: 'bad_token', message: 'Invalid or missing unsubscribe token.' } } };
   }
 
-  if (parsed.scope === 'marketing') {
-    await stopNewsletters(input.pool, parsed.address, 'link');
-    await revokeMarketing(input.pool, parsed.address);
-  } else {
-    await suppress(input.pool, 'email', parsed.address, 'email_unsubscribe');
-  }
+  const html = (text: string) => ({ status: 200, body: undefined, text, contentType: 'text/html; charset=utf-8' });
+  if (input.method === 'GET') return html(askPage(parsed.scope, parsed.address, String(input.token)));
 
-  if (input.method === 'POST') {
-    // RFC 8058 one-click: the provider POSTs `List-Unsubscribe=One-Click`; a short
-    // JSON ack is enough and expected.
-    return { status: 200, body: { ok: true, unsubscribed: true, scope: parsed.scope } };
-  }
-  return { status: 200, body: undefined, text: CONFIRM_HTML(parsed.scope), contentType: 'text/html; charset=utf-8' };
+  // This address only. The other parent on the same record keeps their newsletters.
+  if (parsed.scope === 'marketing') await stopNewsletters(input.pool, parsed.address, 'link');
+  else await suppress(input.pool, 'email', parsed.address, 'email_unsubscribe');
+
+  if (input.page) return html(donePage(parsed.scope));
+  // RFC 8058 one-click: the provider POSTs `List-Unsubscribe=One-Click`; a short
+  // JSON ack is enough and expected.
+  return { status: 200, body: { ok: true, unsubscribed: true, scope: parsed.scope } };
 }

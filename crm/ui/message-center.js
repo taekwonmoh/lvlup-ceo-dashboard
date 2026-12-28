@@ -4,7 +4,7 @@
 (function (root) {
   function sendMax(channel) { return channel === 'email' ? 4000 : 480; }
   /** Any other status means it did not go out. */
-  var STATUS = { failed: 'Failed', deferred: 'Waiting until morning', suppressed: 'Not sent, opted out' };
+  var STATUS = { failed: 'Failed', deferred: 'Waiting until morning', suppressed: 'Not sent, opted out', held: 'Not delivered. Held by our mail service.' };
 
   function state(ui) {
     if (!ui.center) {
@@ -139,7 +139,8 @@
     var st = state(ctx.ui);
     ctx.ui.draft = '';
     ctx.ui.inboxView = 'family';
-    st.open = { id: id, who: null, messages: null, error: '', sendKey: '', sendId: '' };
+    st.drafts = (st.drafts || 0) + 1;
+    st.open = { id: id, who: null, messages: null, error: '', sendKey: '', sendId: '', draft: st.drafts };
     st.school = '';
     ctx.render();
     loadOpen(ctx, id);
@@ -243,6 +244,34 @@
       '<p>' + shown(esc, msg.pictured || text, msg.id) + '</p><span class="meta">' + (ours ? 'Sent ' : 'Received ') + esc(ctx.when(msg.at)) + (note ? ' · <span class="mc-bad">' + esc(note) + '</span>' : '') + '</span></div>';
   }
 
+  var STOPPED = { link: 'They used the link in a newsletter.', spam: 'They marked one of our emails as spam.', reply: 'They wrote to us to stop.', staff: 'Staff turned them off.', form: 'They said no on a form.' };
+  /** Whether newsletters go to this email, with the button that changes it. */
+  function newsHtml(ctx, who) {
+    var news = who.newsletters, st = state(ctx.ui);
+    if (!news || who.optedOut || !who.locationId) return '';
+    var off = st.newsBusy ? ' disabled' : '';
+    if (st.open.newsAsk) {
+      return '<div class="mc-news stopped" role="group" aria-label="Newsletters"><p><strong>Did the family ask for newsletters again?</strong></p><span class="mc-news-acts"><button type="button" class="textbtn" data-act="mc-news-on"' + off + '>Yes, turn on</button><button type="button" class="textbtn" data-act="mc-news-no">No</button></span></div>';
+    }
+    if (!news.stopped) return '<div class="mc-news"><p>Newsletters are on</p><button type="button" class="textbtn" data-act="mc-news-off"' + off + '>Turn off</button></div>';
+    return '<div class="mc-news stopped" role="status"><p><strong>Newsletters stopped.</strong> ' + ctx.esc(STOPPED[news.by] || '') + ' Other emails still go out.</p><button type="button" class="textbtn" data-act="mc-news-ask"' + off + '>Turn back on</button></div>';
+  }
+  function setNews(ctx, on) {
+    var st = state(ctx.ui), current = st.open, box = root.document.getElementById('staff-draft');
+    if (!current || !current.who || st.newsBusy) return;
+    if (box) ctx.ui.draft = box.value;
+    st.newsBusy = true;
+    ctx.ui.holdScroll = true;
+    ctx.render();
+    ctx.api('/v1/messages/conversations/' + encodeURIComponent(current.id) + '/newsletters', { method: 'POST', body: { on: on } }).then(function (res) {
+      st.newsBusy = false;
+      ctx.ui.holdScroll = true;
+      current.newsAsk = false;
+      if (res.ok && res.body && res.body.newsletters) { current.who.newsletters = res.body.newsletters; ctx.toast('ok', on ? 'Newsletters are on.' : 'Newsletters stopped. Other emails still go out.'); }
+      else ctx.toast('bad', root.CrmMessageSend.errorText(res));
+    });
+  }
+
   function openHtml(ctx) {
     var st = state(ctx.ui);
     var esc = ctx.esc;
@@ -261,11 +290,12 @@
       }).join('') + '</select></label><button type="button" class="big primary" data-act="mc-assign-save"' + (st.busy ? ' disabled' : '') + '>Save school</button>' +
         '<p class="meta">We could not tell which school this is for. Only owners, and staff who have every school, can see it. After you choose, that school’s staff can read and reply.' + (st.open.messages.some(function (msg) { return /\[Sent to the .+ number\.\]$/.test(msg.body || ''); }) ? ' The end of the text says which number it was sent to. If it says Go Ninja, pick a Go Ninja school. If it says LVLUP, pick one of the others. Then our reply comes from the same number. If both are here, start with either one. The rest waits until you pick a school for it.' : '') + '</p></div>';
     }
+    head += newsHtml(ctx, who);
     if (who.optedOut) {
       return back + head + log + '<p class="compose-warn">' + (sms ? 'This phone opted out of texts by replying STOP. We can text again after they reply START.' : 'This email unsubscribed, so we cannot email it.') + '</p>';
     }
     var on = who.deliveryOn && ctx.canSend(who.channel);
-    return back + head + log + '<div class="family-compose"><label>Reply by ' + (sms ? 'text' : 'email') + '<textarea id="staff-draft"' + (sms ? '' : ' data-pictures') + ' maxlength="' + sendMax(who.channel) + '">' + esc(ctx.ui.draft || '') + '</textarea></label>' +
+    return back + head + log + '<div class="family-compose"><label>Reply by ' + (sms ? 'text' : 'email') + '<textarea id="staff-draft"' + (sms ? '' : ' data-pictures="open-' + st.open.draft + '"') + ' maxlength="' + sendMax(who.channel) + '">' + esc(ctx.ui.draft || '') + '</textarea></label>' +
       ctx.tools('staff-draft') +
       '<button type="button" class="big primary" data-act="mc-send"' + (!on || st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Sending…' : (sms ? 'Send text' : 'Send email')) + '</button>' +
       '<p class="meta">' + (on ? 'Goes right away to ' + esc(show(who.address)) + ' only.' : (sms ? 'Texting' : 'Email') + ' is turned off on the live CRM. Nothing can be sent.') + '</p></div>';
@@ -328,6 +358,9 @@
       if (st.open && ctx.ui.inboxView === 'family') { st.open.error = ''; loadOpen(ctx, st.open.id); draw(ctx); }
       else { reload(ctx); draw(ctx); }
     }
+    else if (act === 'mc-news-off') setNews(ctx, false);
+    else if (act === 'mc-news-on') setNews(ctx, true);
+    else if (act === 'mc-news-ask' || act === 'mc-news-no') { if (st.open) st.open.newsAsk = act === 'mc-news-ask'; draw(ctx); }
     else if (act === 'mc-send') send(ctx);
     else if (act === 'mc-assign-save') assign(ctx);
     return true;

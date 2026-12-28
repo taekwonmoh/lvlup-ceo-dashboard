@@ -9,6 +9,7 @@ import { readSide, SIDE_LOCATIONS, type Side } from './brand-side.ts';
 import { sideView, unfiledOnSide } from './conversations.ts';
 import { familyMarketingOptIn } from './automation-run.ts';
 import { REVIEW_URL, saveReviewLink } from './review-link.ts';
+import { HELD_BY_MAIL_SERVICE } from './outbound-log.ts';
 import { threadDestinations } from './staff-messages.ts';
 import { recordAutomationTag } from './tag-effects.ts';
 import {
@@ -562,7 +563,7 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          case when o.idempotency_key like 'staff-message:%' then null else o.kind end,
          o.payload->>'subject',
          case when o.idempotency_key like 'staff-message:%' then coalesce(o.payload->>'text', o.preview) end,
-         o.status,
+         case when o.status = 'sent' and o.reason = '${HELD_BY_MAIL_SERVICE}' then 'held' else o.status end,
          o.created_at,
          o.payload->>'to',
          o.location_id,
