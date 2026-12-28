@@ -306,7 +306,7 @@ test('sparring gear: after Yellow Belt, only for a belt after the switch, and it
   await belt(leo.id, 'songahm.yellow', 1, 'gymdesk_refresh');
   await kit.pool.query(`insert into pro_shop_items (name, active) values ('LVLUP Sparring Gear Package', true)`).catch(() => undefined);
   await run();
-  assert.deepEqual(subjects(), ['Yellow Belt! Next up: sparring']);
+  assert.deepEqual(subjects(), ['Yellow Belt! Time to order sparring gear']);
   assert.deepEqual(await tasks(leo.id), ['gear']);
   await run(addDays(TODAY, 10));
   assert.equal(mail.at(-1).subject, 'Has Leo been sized for sparring gear?');
@@ -477,7 +477,7 @@ test('one Yellow Belt written down twice sends the gear and ADP messages once', 
   await runs(-3, -3);
   await belt(leo.id, 'songahm.yellow', 2, 'gymdesk_refresh');
   await runs(-2, 3);
-  assert.deepEqual(subjects(), ['Yellow Belt! Next up: sparring', 'An invitation for Leo: Athlete Development Program']);
+  assert.deepEqual(subjects(), ['Yellow Belt! Time to order sparring gear', 'An invitation for Leo: Athlete Development Program']);
   // Taken back and given again on another day.
   mail = [];
   const owner = { role: 'admin', platformRole: 'owner', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null } as never;
@@ -500,7 +500,7 @@ test('a belt GymDesk writes with an earlier day does not hide the one the school
   await belt(leo.id, 'songahm.yellow', 1, 'testing');
   await belt(leo.id, 'songahm.yellow', 3, 'gymdesk_refresh');
   await run();
-  assert.deepEqual(subjects(), ['Yellow Belt! Next up: sparring']);
+  assert.deepEqual(subjects(), ['Yellow Belt! Time to order sparring gear']);
 });
 
 test('a belt moved down, or typed for an old member, is no promotion', async () => {
@@ -520,7 +520,7 @@ test('a belt moved down, or typed for an old member, is no promotion', async () 
   await belt(ava.id, 'songahm.orange', 60);
   await type(ava.id, 'Yellow');
   await run(addDays(TODAY, 1));
-  assert.deepEqual(subjects(), ['Yellow Belt! Next up: sparring']);
+  assert.deepEqual(subjects(), ['Yellow Belt! Time to order sparring gear']);
 });
 
 test('Legacy goes once, and a yes is only for the belt it was given for', async () => {
@@ -822,6 +822,35 @@ test('no hole, no price, no old link, and no name in any words', () => {
   }
 });
 
+test('sparring starts at Camo Belt in every wording, and Yellow Belt is the time to get sized and order', () => {
+  const facts = { prices: { four: 20_000, six: 117_000, year: 221_000 }, gear: 'Sparring Gear Set' };
+  const all = MESSAGES.flatMap(def => samplesOf(def, 'waunakee', facts).map(sample => ({ key: def.key, about: sample.about, words: `${sample.subject || ''}\n${sample.text}` })));
+  for (const one of all) {
+    // No sentence puts the start of sparring at Yellow Belt, or says it is here now.
+    for (const sentence of one.words.split(/(?<=[.!?])\s+|\n+/)) {
+      if (/sparring (starts|begins) (at|with|on|when)\b/i.test(sentence)) assert.match(sentence, /Camo Belt/, `${one.key} ${one.about}: ${sentence}`);
+      assert.doesNotMatch(sentence, /sparring (starts|begins)[^.]*yellow|yellow[^.]*sparring (starts|begins)|where sparring begins|next up: sparring/i, `${one.key} ${one.about}`);
+    }
+  }
+  const of = (key: string) => all.filter(one => one.key === key);
+  assert.equal(of('gear1').length, 3, 'a child, an adult, and two children');
+  for (const one of of('gear1')) {
+    assert.match(one.words, /^Yellow Belt! Time to order sparring gear\n/);
+    assert.match(one.words, /Sparring starts at the next belt, Camo Belt\. Now is the time to get the gear, so it is ready\./);
+    assert.match(one.words, /From Camo Belt on, it comes to every class/);
+    assert.match(one.words, /Next step: get sized\./);
+  }
+  for (const one of of('gear2')) assert.match(one.words, /If sparring starts before the gear is here, that's fine\./);
+  for (const one of of('gear3')) assert.match(one.words, /Sparring starts at Camo Belt\. With the gear ready, (you|Leo|Leo and Noah) can join every drill\./);
+  // The one-month message tells Taekwondo families early, and says nothing of it to Mini Tigers or Fitboxing.
+  const month = of('month1');
+  assert.ok(month.some(one => /Sparring starts at Camo Belt, and students need ATA-approved safety gear for it\. Yellow Belt is the time to get sized and order\./.test(one.words)));
+  assert.ok(month.some(one => /Sparring starts at Camo Belt, and you need ATA-approved safety gear for it\. Yellow Belt is the time to get sized and order\./.test(one.words)));
+  for (const one of month.filter(row => /Mini Tigers|Fitboxing/.test(row.about))) assert.doesNotMatch(one.words, /sparring/i, one.about);
+  // The messages still count from Yellow Belt. Only the words changed.
+  assert.deepEqual(MESSAGES.filter(def => def.group === 'gear').map(def => [def.key, def.name, def.counts, def.day]), [['gear1', 'Order sparring gear', 'yellow', 1], ['gear2', 'Get sized', 'yellow', 11], ['gear3', 'Last gear reminder', 'yellow', 21]]);
+});
+
 // --- found in the second check of Dec 28 ------------------------------------------------------
 
 const wrote = (body = 'What time is the test on Saturday?') => recordInbound(kit.pool as never, { channel: 'email', from: 'dana@example.test', body, providerMessageId: `p${seq += 1}`, keyword: null });
@@ -836,7 +865,7 @@ test('what a family writes 125 days after the last message is no answer to it, a
   await belt(leo.id, 'songahm.yellow', 0);
   assert.deepEqual((await list()).stopped, []);
   await runs(1, 4);
-  assert.deepEqual(subjects(), ['Yellow Belt! Next up: sparring', 'An invitation for Leo: Athlete Development Program']);
+  assert.deepEqual(subjects(), ['Yellow Belt! Time to order sparring gear', 'An invitation for Leo: Athlete Development Program']);
   assert.equal(await kit.count('member_automation_marks'), 0);
   assert.deepEqual(await tasks(leo.id), ['adp', 'gear']);
 });
@@ -864,7 +893,7 @@ test('a family that wrote while the main switch was off is paused, the lead gets
   assert.equal(await kit.count(`member_automation_tasks where kind = 'replied'`), 1);
   assert.equal((await kit.api('POST', `/v1/member-automations/tasks/${task.id}`, { action: 'keep_going' }, lead)).status, 200);
   await runs(2, 2);
-  assert.deepEqual(subjects(), ['Yellow Belt! Next up: sparring']);
+  assert.deepEqual(subjects(), ['Yellow Belt! Time to order sparring gear']);
 });
 
 test('months 2 and 3 thank nobody for coming who did not come lately', async () => {
@@ -907,7 +936,7 @@ test('a Yellow Belt given by mistake sends nothing after it is put right, and th
   assert.deepEqual([subjects(), await tasks(dov.id)], [[], []]);
   await belt(dov.id, 'songahm.yellow', -30);
   await runs(30, 31);
-  assert.deepEqual([subjects(), await tasks(dov.id)], [['Yellow Belt! Next up: sparring'], ['adp', 'gear']]);
+  assert.deepEqual([subjects(), await tasks(dov.id)], [['Yellow Belt! Time to order sparring gear'], ['adp', 'gear']]);
 });
 
 test('a belt for Legacy given by mistake makes no message and no task', async () => {
