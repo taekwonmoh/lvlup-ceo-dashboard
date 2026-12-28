@@ -52,17 +52,49 @@ export async function assertRateLimit(pool: Sql, env: PublicGuardEnv, input: { i
 }
 
 /**
- * Refuses, and records nothing, once this bucket is full. assertRateLimit counts only wrong names or
- * codes on some paths, and then somebody who guesses would still learn which guess was right.
+ * What one home or phone line has. Every IPv6 line gets a whole /64, and can use another address of
+ * it for each request, so a limit on the full address stops nobody there.
  */
-export async function assertNotLimited(pool: Sql, env: PublicGuardEnv, input: { ip: string; endpoint: string; limit: number }): Promise<void> {
-  const ip = String(input.ip || '').trim();
-  if (!ip) return;
-  const row = (await pool.query(
-    `select count(*)::int as n from public_rate_events where bucket_key = $1 and created_at > now() - ($2 || ' seconds')::interval`,
-    [input.endpoint + '|' + ip.slice(0, 120), String(intEnv(env.PUBLIC_RATE_WINDOW_SEC, 600, 10, 86400))],
-  )).rows[0];
-  if (Number(row?.n) >= input.limit) throw new CrmError(429, 'rate_limited', 'Too many requests. Please wait a moment and try again.');
+export function networkOf(address: string): string {
+  const ip = String(address || '').trim().toLowerCase().split('%')[0];
+  if (!ip.includes(':')) return ip;
+  const inside = ip.match(/^(?:0*:)*:?ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (inside) return inside[1];
+  const [head, tail] = ip.split('::').map(part => part.split(':').filter(Boolean));
+  const groups = tail ? [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail] : head;
+  return groups.slice(0, 4).map(group => group.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+
+/**
+ * For something a stranger could guess. Takes a place in each bucket before anybody looks at the
+ * guess, and only then counts, so guesses that are sent all at once cannot pass the count together.
+ * A full bucket refuses and keeps no place, so the right answer is refused too and tells nothing.
+ * Call what comes back when the guess was right: it gives the places back. A bucket without a name is skipped.
+ */
+export async function takeGuess(pool: Sql, env: PublicGuardEnv, buckets: Array<{ ip: string; endpoint: string; limit: number }>): Promise<() => Promise<void>> {
+  const window = String(intEnv(env.PUBLIC_RATE_WINDOW_SEC, 600, 10, 86400));
+  const places: unknown[] = [];
+  const giveBack = async () => { if (places.length) await pool.query(`delete from public_rate_events where id = any($1::bigint[])`, [places]); };
+  try {
+    // One after the other: who is stopped by the first one never fills the next, which others share.
+    for (const { ip, endpoint, limit } of buckets) {
+      if (!ip) continue;
+      const bucket = endpoint + '|' + ip.slice(0, 120);
+      places.push((await pool.query(
+        `with old as (delete from public_rate_events where id in (
+           select id from public_rate_events where bucket_key = $1 and created_at < now() - ($2 || ' seconds')::interval limit 500 for update skip locked))
+         insert into public_rate_events (bucket_key) values ($1) returning id`, [bucket, window])).rows[0].id);
+      const row = (await pool.query(`select count(*)::int as n from public_rate_events where bucket_key = $1 and created_at > now() - ($2 || ' seconds')::interval`, [bucket, window])).rows[0];
+      if (Number(row?.n) > limit) {
+        await giveBack();
+        throw new CrmError(429, 'rate_limited', 'Too many requests. Please wait a moment and try again.');
+      }
+    }
+  } catch (err) {
+    if (err instanceof CrmError) throw err;
+    throw new CrmError(503, 'rate_check_failed', 'Please try again in a moment.');
+  }
+  return giveBack;
 }
 
 /**

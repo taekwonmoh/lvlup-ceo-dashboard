@@ -22,7 +22,9 @@ It needs migrations 210 to 212, and 252 for the short links. Do not run it befor
 
    **Is anything left out?** Every `unknown_title` and `other_session` line is a time the tool closed because it could not tell what is there. Look each one up in GymDesk. If "Left out, other" is above 0, each of those has a line with its date and time. Do not go on before every one is explained. A party with a title like that has to be added on the party board by hand, or renamed in GymDesk to "Name's Birthday Party" before you export again. If nothing is there after all, a manager presses "Nothing is there" on that time on the board. Then the times next to it can be opened.
 4. Run it again with `--parties <the number you counted in GymDesk> --out <private>/waunakee` instead of `--check-only`. If the file has another number of parties, it stops and writes nothing. It writes `apply.sql` and `problems.txt`. `apply.sql` holds names.
-5. Run `apply.sql` with `psql -v ON_ERROR_STOP=1 -f apply.sql`. It is one transaction: all of it happens, or none. It prints what it did.
+5. **`apply.sql` MUST be made by the same version of the CRM that is live.** Throw away one that was made before the short links, and do step 4 again. The old SQL knows nothing of them. If GymDesk sold a time again, the first family would keep a private host link that opens the party of the second family. Migration 252 now ends the old links in the database as well, but parties that old SQL adds have no short links until 252 runs again.
+
+   Run `apply.sql` with `psql -v ON_ERROR_STOP=1 -f apply.sql`. It is one transaction: all of it happens, or none. It prints what it did.
 6. Compare the party board with the GymDesk calendar, day by day until the last party. Go through "Needs a look" with the desk.
 7. Delete `apply.sql` and the export when you are done.
 

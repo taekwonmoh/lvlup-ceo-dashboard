@@ -259,6 +259,7 @@
     return '<li><div><strong>' + esc([g.first, g.last].filter(Boolean).join(' ')) + (g.age !== '' && g.age != null ? ', ' + esc(g.age) : '') + '</strong>' + (g.isBirthdayChild ? ' <span class="badge">Birthday child</span>' : '') + (g.toddler ? ' <span class="badge">Under 4, not counted</span>' : '') +
       '<div class="meta">' + esc([g.parentName, g.parentPhone, g.parentEmail].filter(Boolean).join(' · ')) + '</div>' + (g.allergyNote ? '<div class="pd-allergy">Allergies: ' + esc(g.allergyNote) + '</div>' : '') + (g.deskNote ? '<div class="pd-allergy">' + (g.deskNoteForAnother ? 'This note was written for ' + esc(g.deskNoteFor) + ', not for ' + esc([g.first, g.last].filter(Boolean).join(' ')) + ': ' : 'Note from the desk' + (g.deskNoteFor ? ' for ' + esc(g.deskNoteFor) : '') + ': ') + esc(g.deskNote) + '</div>' : '') +
       (g.gymdeskName ? '<div class="meta">Was on the list as ' + esc(g.gymdeskName) + '.</div>' : '') + (g.askAbout ? '<div class="meta">Nobody answered for this child on the new link yet. The same email answered for ' + esc(g.askAbout) + '. Ask the family if this is the same child or one more.</div>' : '') +
+      (g.sameNameAnswered ? '<div class="meta">Nobody answered for this child with the email GymDesk has. Somebody answered for a child of this name with another email. Ask the family. If it is the same child, take one line off.</div>' : '') +
       '<div class="meta">' + (g.waiver === 'signed' ? 'Waiver signed' + (g.waiverSigner ? ' by ' + esc(g.waiverSigner) : '') : 'Waiver: sign at the desk') + '</div></div>' + (may ? button(ctx, 'pd-guest', 'Change', { 'data-id': g.id, 'aria-label': 'Change ' + g.first }, 'textbtn') : '') + '</li>';
   }
 
@@ -646,7 +647,8 @@
         acts(button(ctx, 'pd-edit-save', s.busy ? 'Saving' : 'Save', { disabled: s.busy }, 'big primary'))];
     }
     if (s.kind === 'guest') {
-      if (s.remove) return ['Take off the list', '<p>Take ' + esc(f.first) + ' off the guest list?</p>' + acts(button(ctx, 'pd-guest-gone', s.busy ? 'Saving' : 'Take off the list', { disabled: s.busy }, 'big danger'))];
+      if (s.remove) return ['Take off the list', '<p>Take ' + esc(f.first) + ' off the guest list?</p>' + (s.answeredWith.length ? '<p>The same answer on the guest page also has ' + esc(s.answeredWith.join(', ')) + '. If the family that booked does not know them, take off the whole answer.' + (s.gymdesk ? ' A child who was on the list from GymDesk stays on it, the way GymDesk had it.' : '') + '</p>' : '') +
+        acts(button(ctx, 'pd-guest-gone', s.busy ? 'Saving' : 'Take off ' + (s.answeredWith.length ? 'only ' + f.first : 'the list'), { disabled: s.busy }, 'big danger') + (s.answeredWith.length ? button(ctx, 'pd-guest-all', 'Take off the whole answer, ' + plural(s.answeredWith.length + 1, 'child', 'children'), { disabled: s.busy }, 'big danger') : ''))];
       return [s.id ? 'Change this guest' : 'Add a guest', '<div class="pd-three">' + field('first', 'First name') + field('last', 'Last name') + field('age', 'Age', 'inputmode="numeric" autocomplete="off" maxlength="2"') + '</div><p class="meta">A child under 4 does not count toward the 25.</p>' +
         field('parentName', 'Parent', 'autocomplete="off" maxlength="80"') + field('parentPhone', 'Phone (optional)', 'type="tel" autocomplete="off" maxlength="30"') + field('parentEmail', 'Email (optional)', 'type="email" autocomplete="off" maxlength="120"') + (s.wrote ? '<p class="meta">The family wrote: ' + esc(s.wrote) + '</p>' : '') +
         field('deskNote', 'Allergies or a note from the desk', 'autocomplete="off" maxlength="1200"') +
@@ -776,12 +778,12 @@
     return { childFirst: one.first || '', childLast: one.last || '', childAge: one.age == null ? '' : String(one.age), child2First: two.first || '', child2Last: two.last || '', child2Age: two.age == null ? '' : String(two.age) };
   }
 
-  function saveGuest(ctx, remove) {
+  function saveGuest(ctx, remove, whole) {
     var s = S.sheet;
     var p = current();
     if (!p || s.busy) return;
     var f = s.f;
-    var body = { remove: true };
+    var body = whole ? { remove: true, wholeAnswer: true } : { remove: true };
     if (!remove) {
       if (!String(f.first || '').trim() || !String(f.last || '').trim()) { s.error = 'Enter the first and last name.'; ctx.render(); return; }
       // A guest from GymDesk may have no age.
@@ -897,12 +899,13 @@
     if (act === 'pd-edit-save' && s) { saveEdit(ctx); return true; }
     if (act === 'pd-guest') {
       var guest = (p.guests || []).filter(function (row) { return row.id === at('data-id'); })[0];
-      openSheet(ctx, 'guest', { id: guest ? guest.id : '', noAge: !!guest && !String(guest.age == null ? '' : guest.age), wrote: guest ? guest.allergyNote || '' : '', noteFor: guest && guest.deskNoteForAnother ? guest.deskNoteFor : '', f: guest ? { first: guest.first || '', last: guest.last || '', age: guest.age == null ? '' : String(guest.age), parentName: guest.parentName || '', parentPhone: guest.parentPhone || '', parentEmail: guest.parentEmail || '', deskNote: guest.deskNote || '', about: 'before' } : {} });
+      openSheet(ctx, 'guest', { id: guest ? guest.id : '', noAge: !!guest && !String(guest.age == null ? '' : guest.age), wrote: guest ? guest.allergyNote || '' : '', answeredWith: (guest && guest.answeredWith) || [], gymdesk: p.paid === 'gymdesk', noteFor: guest && guest.deskNoteForAnother ? guest.deskNoteFor : '', f: guest ? { first: guest.first || '', last: guest.last || '', age: guest.age == null ? '' : String(guest.age), parentName: guest.parentName || '', parentPhone: guest.parentPhone || '', parentEmail: guest.parentEmail || '', deskNote: guest.deskNote || '', about: 'before' } : {} });
       return true;
     }
     if (act === 'pd-guest-save' && s) { saveGuest(ctx, false); return true; }
     if (act === 'pd-guest-off' && s) { s.remove = true; ctx.render(); return true; }
     if (act === 'pd-guest-gone' && s) { saveGuest(ctx, true); return true; }
+    if (act === 'pd-guest-all' && s) { saveGuest(ctx, true, true); return true; }
     if (act === 'pd-move') { forget('open|' + S.loc); S.loc = p.locationId; openSheet(ctx, 'move', { about: p.child.first + ', now ' + when(p), was: p }); return true; }
     if (act === 'pd-move-save' && s) {
       if (!s.f.slot || !s.f.old) { s.error = !s.f.slot ? 'Choose the new time.' : 'Choose what happens to the old time.'; ctx.render(); return true; }

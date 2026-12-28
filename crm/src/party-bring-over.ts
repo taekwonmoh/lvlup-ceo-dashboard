@@ -437,8 +437,8 @@ begin
     end if;
 
     if kind = 'staff' and b.status in ('cancelled', 'canceled') then continue; end if;
-    -- The two short links. A party that has them keeps them, unless another family has it now.
-    if to_regprocedure('public.party_short_codes(uuid, boolean)') is not null then perform party_short_codes(bid, other and kind <> 'new'); end if;
+    -- The two short links. A party that has them keeps them. When another family has it now, migration 252 made new ones above.
+    if to_regprocedure('public.party_short_codes(uuid)') is not null then perform party_short_codes(bid); end if;
     refs := '{}';
     for g in select value from jsonb_array_elements(p->'guests') loop
       refs := refs || (g->>'ref');

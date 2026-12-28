@@ -374,6 +374,23 @@ test('another family at the same time in a newer file gets its own links, and no
   assert.equal(await everything(), before, 'the links stay on the next run');
 });
 
+test('SQL made before there were short links does not leave the first family a link that opens the party of the second', async () => {
+  await apply(MIA);
+  const first = await partyAt('2027-01-16 13:00');
+  const old = bringOverSql(plan(LEO)).split('\n').filter(line => !/party_short_codes|party-short-links/.test(line)).join('\n');
+  assert.equal(bringOverSql(plan(LEO)).split('\n').length - old.split('\n').length, 2);
+  await pool.query(old);
+  const now = await partyAt('2027-01-16 13:00');
+  assert.deepEqual([now.id, now.host_name, first.guest_short, now.guest_short], [first.id, 'Leo Second', 'first0116', 'second0116']);
+  assert.ok(/^[a-hjkmnp-z2-9]{12}$/.test(now.host_short) && now.host_short !== first.host_short);
+  // A party that only the old SQL added has no short links until 252 runs again.
+  await pool.query('delete from party_rsvps'); await pool.query('delete from party_bookings'); await pool.query('delete from party_slots');
+  await pool.query(old);
+  assert.equal((await partyAt('2027-01-16 13:00')).guest_short, null);
+  await pool.query(readFileSync(here('../migrations/252_party_short_links.sql'), 'utf8'));
+  assert.equal((await partyAt('2027-01-16 13:00')).guest_short, 'second0116');
+});
+
 test('the same family with a new title, a new guest list, or one friend left keeps its links', async () => {
   await apply(MIA);
   const links = async () => { const party = await partyAt('2027-01-16 13:00'); return [party.guest_code, party.host_code, party.guest_short, party.host_short].join(); };

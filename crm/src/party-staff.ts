@@ -20,7 +20,7 @@ import { CrmError } from './errors.ts';
 import { cleanEmail, cleanName } from './events-public.ts';
 import { readChild, readChildName, readDetails, readExpected, readHost, readLocation, readPhone, readWords, refuseCardNumbers, sayNothingCharged } from './party-book.ts';
 import {
-  birthdayChildren, birthdayWaiver, countChildren, extraChildren, gymdeskName, isCanceled, isToddler, loadParty, lockParty, noteIsForAnother, partyGuests, sha256, signed, spotsLeft, type GuestRow, type PartyRow,
+  birthdayChildren, birthdayWaiver, countChildren, extraChildren, GIVE_BACK, gymdeskName, isCanceled, isToddler, loadParty, lockParty, noteIsForAnother, partyGuests, sha256, signed, spotsLeft, type GuestRow, type PartyRow,
 } from './party-guests.ts';
 import {
   auditParty, chargeParty, dropRefundedOrders, hostOf, LEDGER, orderOf, orderWentBack, partyAnswer, partyClaimKey, quoteParty, readPartyOrder, samePress, WENT_BACK, writeParty, type Answer, type PartyDeps, type PartyOrder,
@@ -245,13 +245,22 @@ function askAbout(guest: GuestRow, guests: GuestRow[]): string | null {
   return same.map(other => `${other.child_first} ${other.child_last}`.trim()).join(', ') || null;
 }
 
+const fullName = (guest: GuestRow) => `${guest.child_first} ${guest.child_last}`.trim();
+/** The children one family, or one stranger, sent together. */
+const sameAnswer = (guest: GuestRow, guests: GuestRow[]) => (guest.submit_key_hash ? guests.filter(other => other.status === 'rsvp' && other.submit_key_hash === guest.submit_key_hash) : []);
+function sameNameAnswered(guest: GuestRow, guests: GuestRow[]): boolean {
+  if (guest.status !== 'rsvp' || guest.source !== 'gymdesk_import' || guest.submit_key_hash) return false;
+  return guests.some(other => other.status === 'rsvp' && other.submit_key_hash && fullName(other).toLowerCase() === fullName(guest).toLowerCase());
+}
+
 function guestView(guest: GuestRow, desk: boolean, guests: GuestRow[]): PartyGuest {
   const inGymdesk = gymdeskName(guest);
   return {
     id: guest.id, first: guest.child_first, last: guest.child_last, age: String(guest.child_age ?? ''), toddler: guest.participant_role === 'toddler', isBirthdayChild: guest.is_birthday_child === true,
     parentName: guest.parent_name, ...(desk ? { parentEmail: guest.parent_email, parentPhone: guest.parent_phone ?? null } : {}), allergyNote: guest.allergy_note || '', deskNote: guest.desk_note || '',
     deskNoteFor: guest.desk_note ? guest.desk_note_for || null : null, deskNoteForAnother: noteIsForAnother(guest),
-    gymdeskName: inGymdesk && inGymdesk.toLowerCase() !== `${guest.child_first} ${guest.child_last}`.trim().toLowerCase() ? inGymdesk : null, askAbout: desk ? askAbout(guest, guests) : null,
+    gymdeskName: inGymdesk && inGymdesk.toLowerCase() !== `${guest.child_first} ${guest.child_last}`.trim().toLowerCase() ? inGymdesk : null, askAbout: desk ? askAbout(guest, guests) : null, sameNameAnswered: desk && sameNameAnswered(guest, guests),
+    answeredWith: desk ? sameAnswer(guest, guests).filter(other => other !== guest).map(fullName) : [],
     waiver: signed(guest) ? 'signed' : 'at_desk', waiverSigner: signed(guest) ? guest.waiver_signer_name : null,
     waiverSignedAt: guest.waiver_signed_at ? new Date(guest.waiver_signed_at).toISOString() : null, status: guest.status === 'rsvp' ? 'rsvp' : 'cancelled',
   };
@@ -475,6 +484,18 @@ async function saveGuest(input: Input, id: string, guestId: string | null): Prom
     const guests = await partyGuests(client, id);
     const old = guestId ? guests.find(guest => guest.id === guestId) : null;
     if (guestId && !old) throw refuse(404, 'not_found', 'That guest was not found.');
+    if (old && body.remove === true && body.wholeAnswer === true && old.submit_key_hash) {
+      // Everybody somebody sent together, and the key they could change it with. What GymDesk listed is as it was.
+      const all = sameAnswer(old, guests);
+      await client.query(`update party_rsvps set submit_key_hash = null, guest_token_hash = encode(sha256(convert_to(id::text || ':taken off', 'UTF8')), 'hex') where booking_id = $1 and submit_key_hash = $2`, [id, old.submit_key_hash]);
+      for (const guest of all) {
+        if (guest.listed_as) await client.query(GIVE_BACK, [guest.id]);
+        else await client.query(`update party_rsvps set status = 'cancelled', staff_changed_at = now() where id = $1`, [guest.id]);
+      }
+      const back = all.filter(guest => guest.listed_as).length;
+      await auditParty(client, id, party.location_id, actor.email, 'party_guest_removed', `Took the whole answer off the guest list: ${all.map(fullName).join(', ')}.${back ? ` ${back} that GymDesk listed ${back === 1 ? 'is' : 'are'} as GymDesk had ${back === 1 ? 'it' : 'them'}.` : ''}`, { guestIds: all.map(guest => guest.id) });
+      return;
+    }
     if (old && body.remove === true) {
       await client.query(`update party_rsvps set status = 'cancelled', staff_changed_at = now() where id = $1`, [old.id]);
       await auditParty(client, id, party.location_id, actor.email, 'party_guest_removed', `Took ${old.child_first} off the guest list.`, { guestId: old.id });

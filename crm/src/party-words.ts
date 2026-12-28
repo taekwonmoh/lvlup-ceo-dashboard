@@ -132,5 +132,9 @@ export type PartyGuest = {
   gymdeskName: string | null;
   /** Nobody answered for this line yet, and these children were answered for with the same email. */
   askAbout: string | null;
+  /** Nobody answered for this line yet, and somebody with another email answered for a child of this name. */
+  sameNameAnswered: boolean;
+  /** The other children of the same answer on the guest page. */
+  answeredWith: string[];
   waiver: 'signed' | 'at_desk'; waiverSigner: string | null; waiverSignedAt: string | null; status: 'rsvp' | 'cancelled';
 };

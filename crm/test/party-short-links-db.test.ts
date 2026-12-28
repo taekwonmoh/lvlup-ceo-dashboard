@@ -5,8 +5,9 @@ import { readFileSync } from 'node:fs';
 import { handleGuestPath } from '../src/party-guests.ts';
 import { GUEST_SHORT, HOST_LETTERS, HOST_SHORT, hostLastName, newHostShort, SHORT_WORDS } from '../src/party-short.ts';
 import { partyAliasBase } from '../src/tinyurl.ts';
+import { networkOf } from '../src/public-guard.ts';
 import { gateway, pool } from './money-desk.ts';
-import { addSlot, ask, BASE, clearParties, closeParties, code, dayAhead, form, host, newKey, openParties, orderRow, owner, parties, pay, TOTAL } from './party-desk.ts';
+import { addSlot, ask, BASE, clearParties, closeParties, code, dayAhead, form, front, host, newKey, openParties, orderRow, owner, parties, pay, TOTAL } from './party-desk.ts';
 
 before(() => openParties('crm_party_short_links'));
 after(closeParties);
@@ -155,18 +156,188 @@ test('one link never opens the other page, and a wrong name gets the answer of a
   await assert.rejects(pool.query(`update party_bookings set guest_short = 'Not Good' where id = $1`, [one.id]), (err: any) => err.constraint === 'party_bookings_guest_short_chk');
 });
 
+/** One request from an address, like the Worker gets it. */
+const send = async (ip: string, method: string, path: string[], body: Record<string, unknown> = {}) => {
+  try { return (await handleGuestPath({ method, parts: ['v1', 'public', 'party-booking', ...path], body, pool: pool as any, env: {}, ip }))!; }
+  catch (err: any) { if (!err?.status) throw err; return { status: err.status, body: { error: { code: err.code, message: err.message } } } as any; }
+};
+const from = async (ip: string, what: string, name: string): Promise<number> => (await send(ip, 'GET', [what, name])).status;
+const times = (all: number[]) => all.reduce<Record<number, number>>((sum, one) => ({ ...sum, [one]: (sum[one] || 0) + 1 }), {});
+
 test('after 30 wrong names a guesser gets no more answers, right or wrong, and a long link still opens', async () => {
   const one = await booked();
   const all = await row(one.id);
-  const from = async (ip: string, what: string, name: string) => {
-    try { return (await handleGuestPath({ method: 'GET', parts: ['v1', 'public', 'party-booking', what, name], body: {}, pool: pool as any, env: {}, ip }))!.status; } catch (err: any) { return err.status; }
-  };
   for (let n = 0; n < 40; n += 1) assert.equal(await from('203.0.113.5', 'party', one.guest), 200, 'the right one is never counted');
   // Names and codes, on both pages, are one count.
   for (let n = 0; n < 30; n += 1) assert.equal(await from('203.0.113.5', n % 2 ? 'party' : 'host', n % 3 ? `guess${1000 + n}` : 'f'.repeat(32)), 404);
   assert.deepEqual([await from('203.0.113.5', 'party', 'guess9999'), await from('203.0.113.5', 'party', one.guest), await from('203.0.113.5', 'host', 'f'.repeat(32))], [429, 429, 429]);
   assert.deepEqual([await from('203.0.113.5', 'party', all.guest_code), await from('203.0.113.5', 'host', one.hosts)], [200, 200]);
   assert.equal(await from('203.0.113.6', 'party', one.guest), 200, 'somebody else is not stopped');
+});
+
+test('every address of one home or phone line is one guesser', async () => {
+  for (const [ip, want] of [
+    ['203.0.113.5', '203.0.113.5'], ['', ''], [' 2001:DB8:1:2:3:4:5:6 ', '2001:db8:1:2::/64'], ['2001:db8:1:2::9', '2001:db8:1:2::/64'], ['2001:0db8:0001:0002::1', '2001:db8:1:2::/64'],
+    ['2001:db8::1', '2001:db8:0:0::/64'], ['2001:db8:0:0:aaaa::', '2001:db8:0:0::/64'], ['::1', '0:0:0:0::/64'], ['::ffff:203.0.113.5', '203.0.113.5'], ['fe80::1%en0', 'fe80:0:0:0::/64'],
+  ]) assert.equal(networkOf(ip), want, ip);
+  const one = await booked();
+  const answers: number[] = [];
+  for (let n = 0; n < 60; n += 1) answers.push(await from(`2001:db8:1:2:${n.toString(16)}::${n + 1}`, 'party', `guess${1000 + n}`));
+  assert.deepEqual(times(answers), { 404: 30, 429: 30 });
+  assert.equal(await from('2001:db8:1:2:ffff::1', 'party', one.guest), 429, 'the right one tells nothing any more');
+  assert.equal(await from('2001:db8:1:3::1', 'party', one.guest), 200, 'the line next to it is another one');
+});
+
+test('guesses that are all sent at once cannot pass the count together', async () => {
+  const one = await booked();
+  const guesses = [...Array.from({ length: 400 }, (_, n) => `guess${1000 + n}`), one.guest];
+  const answers = await Promise.all(guesses.map(name => from('203.0.113.9', 'party', name)));
+  assert.ok((times(answers)[404] || 0) <= 30, JSON.stringify(times(answers)));
+  assert.equal(answers.at(-1), 429, 'the last one was right, and it says nothing');
+  // One that is refused keeps no place, so nobody is shut out for longer by it.
+  const rows = (await pool.query(`select bucket_key, count(*)::int as n from public_rate_events group by 1`)).rows;
+  assert.ok(rows.every(line => line.n <= 30), JSON.stringify(rows));
+  // Many guests who open the right link at the same moment are all let in, and nothing is kept.
+  await pool.query('delete from public_rate_events');
+  assert.deepEqual(times(await Promise.all(Array.from({ length: 25 }, () => from('203.0.113.10', 'party', one.guest)))), { 200: 25 });
+  assert.equal((await pool.query('select 1 from public_rate_events')).rowCount, 0);
+});
+
+test('a guesser with many lines is stopped too, and long links and host links go on', async () => {
+  const one = await booked();
+  const all = await row(one.id);
+  const answers: number[] = [];
+  for (let n = 0; n < 320; n += 1) answers.push(await from(`198.51.${n >> 8}.${n & 255}`, 'party', `guess${1000 + n}`));
+  assert.deepEqual(times(answers), { 404: 300, 429: 20 });
+  assert.equal(await from('192.0.2.77', 'party', one.guest), 429);
+  assert.deepEqual([await from('192.0.2.77', 'party', all.guest_code), await from('192.0.2.77', 'host', one.hosts), await from('192.0.2.77', 'host', all.host_code)], [200, 200, 200]);
+  // Ten minutes later it is open again, and the old rows go.
+  await pool.query(`update public_rate_events set created_at = now() - interval '11 minutes'`);
+  assert.equal(await from('192.0.2.77', 'party', one.guest), 200);
+  assert.equal((await pool.query(`select 1 from public_rate_events where bucket_key like 'party-name|%'`)).rowCount, 0);
+});
+
+// ---- Answers from somebody who guessed the name ----
+
+const answer = (over: Record<string, unknown> = {}) => ({ submitKey: newKey(), parentName: 'Some Stranger', email: 'x2@stranger.test', phone: null, allergyNote: '', waiver: null, children: [{ first: 'Casey', last: 'Guest', age: 7 }], ...over });
+/** A party with a child who said yes in GymDesk. */
+async function listed(days = 30): Promise<Booked & { casey: string }> {
+  const one = await booked({}, days);
+  const casey = (await pool.query(
+    `insert into party_rsvps (booking_id, child_first, child_last, child_age, parent_name, parent_email, status, waiver_document_code, guest_token_hash, source, gymdesk_ref, import_batch)
+     values ($1, 'Casey', 'Guest', '', '', 'pat@example.test', 'rsvp', 'birthday_waiver_guest', $2, 'gymdesk_import', $2, 'test') returning id`, [one.id, one.id.replace(/-/g, '').repeat(2)])).rows[0].id;
+  return { ...one, casey };
+}
+const guestRow = async (id: string) => (await pool.query(`select child_first, status, parent_name, parent_email, submit_key_hash, source from party_rsvps where id = $1`, [id])).rows[0];
+
+test('a stranger with the guessed link cannot find out who is coming, or take a child off the list', async () => {
+  const one = await listed();
+  const was = await guestRow(one.casey);
+  // Somebody who is listed and somebody who is not get the same answer.
+  const said = [];
+  for (const first of ['Casey', 'Nobody']) {
+    const body = answer({ email: `${first}@stranger.test`, children: [{ first, last: 'Guest', age: 7 }] });
+    const before = (await guest(one.guest)).body.spotsLeft;
+    const sent = await send('203.0.113.20', 'POST', ['party', one.guest, 'rsvp'], body);
+    said.push({ status: sent.status, took: before - (sent.body as any).party.spotsLeft, keys: Object.keys(sent.body).sort(), child: Object.keys((sent.body as any).children[0]).sort() });
+    if (first !== 'Casey') continue;
+    assert.deepEqual(await guestRow(one.casey), was);
+    // Nobody of theirs comes. The child from GymDesk still does.
+    assert.equal((await send('203.0.113.20', 'POST', ['party', one.guest, 'rsvp', body.submitKey], { ...body, children: [] })).status, 200);
+    assert.deepEqual(await guestRow(one.casey), was);
+  }
+  assert.deepEqual(said[0], said[1]);
+  assert.equal(said[0].took, 1);
+  // Our own address is on the page. GymDesk has it for families without one.
+  await pool.query(`update party_rsvps set parent_email = 'contact@letsgoninja.com' where id = $1`, [one.casey]);
+  const ours = answer({ email: 'Contact@letsgoninja.com' });
+  assert.equal((await send('203.0.113.21', 'POST', ['party', one.guest, 'rsvp'], ours)).status, 200);
+  await send('203.0.113.21', 'POST', ['party', one.guest, 'rsvp', ours.submitKey], { ...ours, children: [] });
+  assert.deepEqual([(await guestRow(one.casey)).status, (await guestRow(one.casey)).submit_key_hash], ['rsvp', null]);
+});
+
+test('the same child with another email is on the list twice, staff see why, and the right email or the long link takes the line', async () => {
+  const one = await listed();
+  const staff = async () => (await ask(front, 'GET', `/v1/parties/bookings/${one.id}`)).body;
+  assert.deepEqual([(await staff()).needsCheck, (await staff()).guests[0].sameNameAnswered], [false, false]);
+  const { version } = await staff();
+  await send('203.0.113.22', 'POST', ['party', one.guest, 'rsvp'], answer());
+  const now = await staff();
+  assert.deepEqual([now.needsCheck, now.counted, now.guests.map((line: any) => line.sameNameAnswered).sort()], [true, 3, [false, true]]);
+  assert.match(now.needsCheckReason, /^Somebody answered on the guest link for a child who is on the list from GymDesk, with another email\./);
+  assert.deepEqual(code(await ask(front, 'PATCH', `/v1/parties/bookings/${one.id}`, { version, clearNeedsCheck: true })), [409, 'changed'], 'staff who did not see it cannot say that it is right');
+
+  const two = await listed(31);
+  assert.equal((await send('203.0.113.22', 'POST', ['party', two.guest, 'rsvp'], answer({ email: 'PAT@example.test' }))).status, 200);
+  assert.deepEqual([(await guestRow(two.casey)).parent_name, (await row(two.id)).needs_check], ['Some Stranger', false]);
+  const three = await listed(32);
+  assert.equal((await send('203.0.113.22', 'POST', ['party', (await row(three.id)).guest_code, 'rsvp'], answer())).status, 200);
+  assert.deepEqual([(await guestRow(three.casey)).parent_name, (await row(three.id)).needs_check], ['Some Stranger', false], 'the long link is as before');
+});
+
+test('one line cannot fill the list, also when all is sent at once, and staff take a whole answer off with one press', async () => {
+  const one = await listed();
+  const six = (who: string) => Array.from({ length: 6 }, (_, n) => ({ first: `${who} ${'abcdef'[n]}`, last: 'Invented', age: 7 }));
+  const sent = await Promise.all(Array.from({ length: 5 }, (_, n) => send(`2001:db8:5:5::${n + 1}`, 'POST', ['party', one.guest, 'rsvp'], answer({ email: `s${n}@stranger.test`, children: six('Kid' + 'vwxyz'[n]) }))));
+  assert.deepEqual(times(sent.map(one => one.status)), { 200: 2, 429: 3 });
+  const no = sent.find(one => one.status === 429)!.body as any;
+  assert.deepEqual([no.error.code, /Nothing was saved\. Call us/.test(no.error.message)], ['too_many_children', true]);
+  assert.equal((await guest(one.guest)).body.spotsLeft, 11);
+  // Another family, another line.
+  const pair = answer({ email: 'PAT@example.test', children: [{ first: 'Casey', last: 'Guest', age: 7 }, { first: 'Bo', last: 'Guest', age: 6 }] });
+  assert.equal((await send('203.0.113.30', 'POST', ['party', one.guest, 'rsvp'], pair)).status, 200);
+
+  const page = async () => (await ask(front, 'GET', `/v1/parties/bookings/${one.id}`)).body;
+  const fake = (await page()).guests.find((line: any) => line.last === 'Invented');
+  assert.equal(fake.answeredWith.length, 5);
+  const off = await ask(front, 'PATCH', `/v1/parties/bookings/${one.id}/guests/${fake.id}`, { remove: true, wholeAnswer: true });
+  assert.deepEqual([off.status, off.body.counted], [200, 1 + 1 + 1 + 6]);
+  assert.match(off.body.history[0].text, /^Took the whole answer off the guest list: Kid/);
+  // Whoever sent it cannot put it back with the same key.
+  const keys = sent.filter(one => one.status === 200).length;
+  assert.equal(keys, 2);
+  assert.equal((await pool.query(`select 1 from party_rsvps where child_last = 'Invented' and status = 'cancelled' and submit_key_hash is not null`)).rowCount, 0);
+  // A child GymDesk listed goes back to how GymDesk had it, and the brother comes off.
+  const bo = (await page()).guests.find((line: any) => line.first === 'Bo');
+  assert.deepEqual(bo.answeredWith, ['Casey Guest']);
+  await ask(front, 'PATCH', `/v1/parties/bookings/${one.id}/guests/${bo.id}`, { remove: true, wholeAnswer: true });
+  assert.deepEqual(await guestRow(one.casey), { child_first: 'Casey', status: 'rsvp', parent_name: '', parent_email: 'pat@example.test', submit_key_hash: null, source: 'gymdesk_import' });
+  assert.equal((await page()).counted, 1 + 1 + 6);
+  assert.deepEqual(code(await send('203.0.113.30', 'POST', ['party', one.guest, 'rsvp', pair.submitKey], pair) as any), [404, 'not_found']);
+});
+
+test('a full list says the same to a stranger, whoever is on it', async () => {
+  const one = await listed();
+  await pool.query(`insert into party_rsvps (booking_id, child_first, child_last, child_age, parent_name, parent_email, status, waiver_document_code, guest_token_hash)
+    select $1, 'Kid', 'Friend' || n, '7', 'Pat', 'f@example.test', 'rsvp', 'birthday_waiver_guest', $1::uuid || '-' || n from generate_series(1, 23) n`, [one.id]);
+  const tried = await Promise.all(['Casey', 'Nobody'].map(first => send('203.0.113.40', 'POST', ['party', one.guest, 'rsvp'], answer({ children: [{ first, last: 'Guest', age: 7 }] }))));
+  assert.deepEqual(tried[0], tried[1]);
+  assert.deepEqual(code(tried[0] as any), [409, 'party_full']);
+  assert.match((tried[0].body as any).error.message, /use the email you gave when you said yes, or call us at/);
+  assert.equal((await send('203.0.113.40', 'POST', ['party', one.guest, 'rsvp'], answer({ email: 'pat@example.test' }))).status, 200);
+});
+
+test('new long codes always end the short links of the party, also from SQL that never heard of them', async () => {
+  const one = await booked(as('Mia First'), 40);
+  const old = await row(one.id);
+  // What the older bring-over does when another family has the time. This one has the same last name.
+  await pool.query(`update party_bookings set host_name = 'Leo First', guest_code = replace(gen_random_uuid()::text, '-', ''), host_code = replace(gen_random_uuid()::text, '-', '') where id = $1`, [one.id]);
+  const now = await row(one.id);
+  assert.deepEqual([old.guest_short, now.guest_short], ['first' + await mmdd(40), 'first' + await mmdd(40) + 'w']);
+  assert.ok(HOST_SHORT.test(now.host_short) && now.host_short !== old.host_short);
+  assert.deepEqual([(await guest(old.guest_short)).status, (await hostPage(old.host_short)).status, (await hostPage(now.host_short)).body.hostName], [404, 404, 'Leo First']);
+  // Any other change keeps them, and so does writing the same codes again.
+  await pool.query(`update party_bookings set host_name = 'Leo Other', guest_code = guest_code, host_code = host_code where id = $1`, [one.id]);
+  assert.deepEqual([(await row(one.id)).guest_short, (await row(one.id)).host_short], [now.guest_short, now.host_short]);
+  // While a family is booking, it does not wait: no short links, and running 252 again gives new ones.
+  const client = await pool.connect();
+  try {
+    await client.query(`begin; select pg_advisory_xact_lock(hashtext('party-short-links'))`);
+    await pool.query(`update party_bookings set guest_code = replace(gen_random_uuid()::text, '-', '') where id = $1`, [one.id]);
+  } finally { await client.query('rollback'); client.release(); }
+  assert.deepEqual([(await row(one.id)).guest_short, (await row(one.id)).host_short], [null, null]);
+  await pool.query(sql(FILE));
+  assert.deepEqual([(await row(one.id)).guest_short, HOST_SHORT.test((await row(one.id)).host_short)], ['other' + await mmdd(40), true]);
 });
 
 test('a paid party is booked with its long links when the short ones cannot be made, also before 252 has run', async () => {
@@ -180,6 +351,8 @@ test('a paid party is booked with its long links when the short ones cannot be m
     assert.deepEqual([one.links.guestLink, HOST_SHORT.test(all.host_short ?? '')], [`https://goninja.net/party-rsvp#${all.guest_code}`, false]);
     assert.deepEqual([one.links.hostLink, (await parties()).length, gateway.moneySent().length], [`https://goninja.net/party-host#${all.host_code}`, 1, 1]);
     assert.equal((await guest(all.guest_code)).status, 200);
+    // The new Worker goes live before 252 runs, so a short name is a wrong link then, not an error.
+    assert.deepEqual(code(await guest('unlucky0205')), [404, 'not_found']);
     assert.deepEqual([said.length, /unlucky/i.test(said.join())], [1, false], 'the log has no name');
   } finally {
     console.error = quiet;
@@ -218,7 +391,7 @@ test('252: gives upcoming parties their links, in the order they were booked, pr
   assert.equal((await names()).length, 10, 'nothing was changed');
   await pool.query(`set party.drop_short_links = 'yes'; ${sql('undo/' + FILE)}; reset party.drop_short_links`);
   assert.equal((await pool.query(`select 1 from information_schema.columns where table_name = 'party_bookings' and column_name in ('guest_short', 'host_short')`)).rowCount, 0);
-  assert.equal((await pool.query(`select 1 from pg_proc where proname in ('party_short_codes', 'party_host_last', 'party_new_host_short')`)).rowCount, 0);
+  assert.equal((await pool.query(`select 1 from pg_proc where proname like 'party_short%' or proname in ('party_host_last', 'party_new_host_short', 'party_new_guest_short')`)).rowCount, 0);
   assert.equal((await guest((await row(first)).guest_code)).status, 200);
   await pool.query(sql('undo/' + FILE));
   assert.equal((await run())[0].upcoming_without, '0');

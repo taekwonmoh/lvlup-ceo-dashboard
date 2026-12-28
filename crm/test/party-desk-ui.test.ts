@@ -487,6 +487,17 @@ test('a guest is added, changed, and taken off, and a full list shows the words 
   assert.deepEqual({ ...page.sent('PATCH', '/v1/parties/bookings/p1/guests/g1')[0].body }, { remove: true });
 });
 
+test('a whole answer comes off the list with one press, and a name GymDesk has too is pointed out', async () => {
+  const guest = { ...PARTY.guests[0], answeredWith: ['Blake Sample', 'Kit <b>Sample</b>'] };
+  const page = await openParty({ paid: 'gymdesk', guests: [guest, { ...PARTY.guests[0], id: 'g2', first: 'Leo', sameNameAnswered: true }] }, { 'PATCH /v1/parties/bookings/p1/guests/g1': ok(PARTY) });
+  assert.match(page.html(), /answered for a child of this name with another email\. Ask the family\./);
+  await page.press('pd-guest', { 'data-id': 'g1' });
+  const sheet = await page.press('pd-guest-off');
+  assert.match(sheet, /also has Blake Sample, Kit &lt;b>Sample&lt;\/b>\.[\s\S]*the way GymDesk had it[\s\S]*Take off only Avery[\s\S]*Take off the whole answer, 3 children/);
+  assert.match(await page.press('pd-guest-all'), /Taken off the list/);
+  assert.deepEqual({ ...page.sent('PATCH', '/v1/parties/bookings/p1/guests/g1')[0].body }, { remove: true, wholeAnswer: true });
+});
+
 test('a note that was written for another child says so on the list and in the box, and the desk decides', async () => {
   const guest = { ...PARTY.guests[0], deskNoteFor: 'Ivy Sample', deskNoteForAnother: true, gymdeskName: 'Avery S', askAbout: null };
   const other = { ...guest, id: 'g2', first: 'Leo', deskNote: '', deskNoteFor: null, deskNoteForAnother: false, gymdeskName: null, askAbout: 'Leon Sample' };

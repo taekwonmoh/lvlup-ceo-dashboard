@@ -1,8 +1,15 @@
 -- Takes back 252_party_short_links.sql. Not run by migrate: this folder is only for undoing by hand.
--- Put the Worker from before 252 back first. Most of the time that is enough: these columns bother nobody.
 --
--- After this, every short link that was sent out is dead, and running 252 again makes new host links.
--- The long links keep working. So it stops, and changes nothing, unless you say that it is fine:
+-- STOP AND READ. Families who booked after 252 hold only short links, goninja.net/p/... and /h/...
+--   1. Putting a Worker from before the short links back kills all of them, without this file: every one
+--      answers "This link does not work" until a Worker that knows them is back. No link is lost.
+--      So go back only to a Worker that knows them. The one that was live before 252 ran is the first.
+--   2. This file kills them for good. Running 252 again makes other host links.
+-- The long links keep working in both cases. To see who has to get a long link, before you do either:
+--   select b.id, b.location_id from party_bookings b join party_slots s on s.id = b.slot_id
+--    where b.guest_short is not null and b.status = 'booked' and s.starts_at > now();
+-- This file is almost never needed: the columns bother no Worker, old or new. It stops, and changes
+-- nothing, unless you say that it is fine:
 --   set party.drop_short_links = 'yes';
 
 begin;
@@ -17,7 +24,10 @@ begin
   end if;
 end $guard$;
 
-drop function if exists party_short_codes(uuid, boolean);
+drop trigger if exists party_bookings_short_links on party_bookings;
+drop function if exists party_short_links_follow();
+drop function if exists party_short_codes(uuid);
+drop function if exists party_new_guest_short(text, text, uuid);
 drop function if exists party_new_host_short();
 drop function if exists party_host_last(text);
 drop index if exists party_bookings_guest_short_uidx;
