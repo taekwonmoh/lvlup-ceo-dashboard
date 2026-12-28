@@ -258,7 +258,7 @@ type OpenReferral = { id: string; familyId: string; sentOn: string };
 /** The links this family came through since the switch was turned on. */
 export async function openReferrals(client: Pick<Sql, 'query'>, ask: Pick<LinkAsk, 'leadIds' | 'memberId'>, contacts: Contacts, startsAt: string): Promise<OpenReferral[]> {
   return (await client.query(
-    `select r.id::text as id, r.referrer_family_id::text as family_id, (r.created_at at time zone 'America/Chicago')::date::text as sent_on
+    `select r.id::text as id, ${AFTER_MERGE('r.referrer_family_id')}::text as family_id, (r.created_at at time zone 'America/Chicago')::date::text as sent_on
        from referrals r left join leads l on l.id = r.referred_lead_id
       where r.created_at >= $5::timestamptz and r.status not in ('rejected', 'expired', 'voided') and r.location_id = any($6::text[])
         and not exists (select 1 from family_referral_awards a where a.referral_id = r.id)
@@ -269,10 +269,14 @@ export async function openReferrals(client: Pick<Sql, 'query'>, ask: Pick<LinkAs
   )).rows.map(row => ({ id: String(row.id), familyId: String(row.family_id), sentOn: String(row.sent_on) }));
 }
 
-/** The family behind a code, when it has LVLUP lessons. */
+/** SQL: the household a family record was merged into, or itself. */
+const AFTER_MERGE = (id: string) => `(with recursive went as (select f.id, f.merged_into, 1 as n from families f where f.id = ${id}
+  union all select f.id, f.merged_into, w.n + 1 from went w join families f on f.id = w.merged_into where w.n < 10) select id from went order by n desc limit 1)`;
+
+/** The family behind a code. */
 async function familyOfCode(client: Sql, code: unknown): Promise<string | null> {
   const clean = cleanCode(code);
-  const row = clean ? (await client.query(`select family_id::text as id from referral_codes where code = $1 and active`, [clean])).rows[0] : null;
+  const row = clean ? (await client.query(`select ${AFTER_MERGE('family_id')}::text as id from referral_codes where code = $1 and active`, [clean])).rows[0] : null;
   return row ? String(row.id) : null;
 }
 
@@ -823,6 +827,7 @@ export async function runFamilyReferrals(pool: SqlPool, input: { now?: Date; fam
   await cancelReturned(pool, setting.on);
   if (!setting.on) return { off: true, failed: [] };
   const out: ReferralRun = { linked: input.familyId ? 0 : await sweepNewFamilies(pool, setting), looked: 0, families: 0, failed: [] };
+  if (!input.familyId) await followMerges(pool, out);
   const awards = (await pool.query(
     `select id::text as id from family_referral_awards
       where (status in ('waiting', 'earned', 'placed') or (status = 'check' and reason = 'untied') or (status = 'taken_back' and reason = 'money_back') or (status = 'used' and updated_at > now() - interval '400 days'))
@@ -865,6 +870,29 @@ async function cancelReturned(pool: SqlPool, on: boolean): Promise<void> {
       await client.query(`update family_referral_payments set state = 'canceled', why = 'The payment was refunded.', updated_at = now() where id = $1`, [row.payment_id]);
     }
   });
+}
+
+/** Two records of one household were put together, so a reward follows the family. The two families of a reward can turn out to be one. */
+async function followMerges(pool: SqlPool, out: ReferralRun): Promise<void> {
+  const rows = (await pool.query(
+    `select a.id::text as id, ${AFTER_MERGE('a.referrer_family_id')}::text as referrer, ${AFTER_MERGE('a.new_family_id')}::text as new_family
+       from family_referral_awards a join families f on f.id in (a.referrer_family_id, a.new_family_id) and f.merged_into is not null
+      where a.status <> 'declined' group by a.id order by a.created_at, a.id`,
+  )).rows;
+  for (const row of rows) {
+    try {
+      await withTx(pool, async client => {
+        const held = await lockAward(client, String(row.id));
+        if (!held || held.award.status === 'declined') return;
+        const { award } = held;
+        const to = { referrer: text(row.referrer), newFamily: String(row.new_family) };
+        const twice = await client.query(`select 1 from family_referral_awards where new_family_id = $1 and id <> $2 and status <> 'declined'`, [to.newFamily, award.id]);
+        if (to.referrer === to.newFamily || twice.rowCount) return await takeBack(client, award, twice.rowCount ? 'already_rewarded' : 'self_referral', 'The two records are one family now.', SYSTEM, 'declined');
+        await client.query(`update family_referral_awards set referrer_family_id = $2, new_family_id = $3, updated_at = now() where id = $1`, [award.id, to.referrer, to.newFamily]);
+        await note(client, { awardId: award.id, familyId: to.newFamily, action: 'merged', before: { referrerFamilyId: award.referrerFamilyId, newFamilyId: award.newFamilyId }, after: { referrerFamilyId: to.referrer, newFamilyId: to.newFamily }, by: SYSTEM, locationId: award.locationId });
+      });
+    } catch (err) { out.failed.push(failed(err, { awardId: String(row.id) })); }
+  }
 }
 
 function failed(err: unknown, who: Record<string, string>): string {

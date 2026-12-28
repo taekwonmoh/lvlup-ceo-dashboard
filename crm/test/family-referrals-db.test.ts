@@ -457,6 +457,53 @@ test('staff cancel the credit on the profile: it does not come back by itself', 
   assert.deepEqual([await status(to), await live()], [['check', 'credit_canceled'], 0]);
 });
 
+test('a hold moves the bill, and the free payment goes with it', async () => {
+  const { from } = await pair();
+  await mornings('2027-02-01', '2027-02-02');
+  const held = await ask(owner(), 'POST', `/v1/memberships/${from.membership}/freeze`, { startOn: '2027-02-10', endOn: '2027-02-28', reason: 'travel', billingMode: 'push' });
+  assert.ok(held.status < 300, JSON.stringify(held.body));
+  await mornings('2027-02-03', '2027-04-20');
+  const bills = await w.rows(`select bill_date::text as on, status, total_cents, credit_cents from recurring_billing_items where schedule_id = $1 order by bill_date`, [from.schedule]);
+  assert.equal(bills[0].total_cents, 0, JSON.stringify(bills));
+  assert.ok(bills.slice(1).every(row => row.total_cents === 20000 && row.credit_cents === 0) && bills.length >= 2, JSON.stringify(bills));
+  assert.deepEqual([(await free()).map(row => row[2]), await live()], [['used'], 0]);
+  await balanced();
+});
+
+test('two records of one household put together: the reward follows, and one family is never both sides', async () => {
+  const { from, to } = await pair();
+  const target = await w.kid({ schedule: false });
+  await mornings('2027-02-01', '2027-02-02');
+  await w.pool.query(`update memberships set family_id = $2 where family_id = $1`, [from.family, target.family]);
+  await w.pool.query(`update members set family_id = $2 where family_id = $1`, [from.family, target.family]);
+  await w.pool.query(`update families set merged_into = $2 where id = $1`, [from.family, target.family]);
+  await mornings('2027-02-03', '2027-02-04');
+  assert.deepEqual([await status(to), await free(), await live()], [['placed', null], [['2027-02-15', 20000, 'placed']], 20000]);
+  await w.pool.query(`update memberships set family_id = $2 where family_id = $1`, [to.family, target.family]);
+  await w.pool.query(`update families set merged_into = $2 where id = $1`, [to.family, target.family]);
+  await mornings('2027-02-05', '2027-02-16');
+  assert.deepEqual([await live(), await free(), await paidBy(from)], [0, [], [['2027-02-15', 20000]]]);
+});
+
+test('a scheduled cancellation: a payment before the last day is still free', async () => {
+  const { from, to } = await pair();
+  await mornings('2027-02-01', '2027-02-02');
+  await w.pool.query(`update memberships set status = 'pending_cancel', ends_on = '2027-02-27' where id = $1`, [from.membership]);
+  await mornings('2027-02-03', '2027-02-16');
+  assert.deepEqual([await status(to), await paidBy(from)], [['used', null], []]);
+});
+
+for (const [method, last, day] of [['cash', '2027-02-01', '2027-02-02'], ['check', '2027-02-10', '2027-02-11']] as const) {
+  test(`paid with ${method === 'cash' ? 'cash: it counts the next morning' : 'a paper check: it counts after 10 days'}`, async () => {
+    const { to } = await pair({ dueOn: '2027-02-25' }, { cash: true });
+    await w.deskPaid(to.family, '2027-02-01', 18000, { memberId: to.member, membershipId: to.membership, periodOn: '2027-02-01', method });
+    await mornings('2027-02-01', last);
+    assert.deepEqual(await status(to), ['waiting', null]);
+    await morning(day);
+    assert.equal((await status(to))[0], 'placed');
+  });
+}
+
 test('off: nothing is made, no bill changes, and every address acts as if it is not there', async () => {
   await turnReferrals(w.pool as any, ownerActor, false);
   const from = await w.kid({ dueOn: '2027-02-15', cents: 20000 });

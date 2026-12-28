@@ -159,6 +159,8 @@ function makeMock(seed: { leads?: Row[]; plans?: Row[]; enrollments?: Row[] } = 
 
     // The billing schedule is checked on a real database in billing-schedule-db.test.ts.
     if (q.startsWith('select ms.location_id, p.name as plan_name')) return { rows: [], rowCount: 0 };
+    // Family referral links are off here. They have their own files, family-referrals-db.test.ts and family-referrals-enroll-db.test.ts.
+    if (/^(savepoint|release savepoint|select pg_advisory_xact_lock_shared|select to_regclass)/.test(q)) return { rows: [], rowCount: 0 };
     // The same-day intro credit is off here. It has its own file, intro-credit-db.test.ts.
     if (q.startsWith('select is_on, amount_cents from intro_credit_settings')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected sql: ' + sql);
@@ -664,6 +666,8 @@ test('plain convertTrial still creates a member with NO billing and charged:fals
       leads[0].converted_member_id = params[1];
       return { rows: [], rowCount: 1 };
     }
+    // Family referral links are off here. They have their own files, family-referrals-db.test.ts and family-referrals-enroll-db.test.ts.
+    if (/^(savepoint|release savepoint|select pg_advisory_xact_lock_shared|select to_regclass)/.test(q)) return { rows: [], rowCount: 0 };
     // The same-day intro credit is off here. It has its own file, intro-credit-db.test.ts.
     if (q.startsWith('select is_on, amount_cents from intro_credit_settings')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected sql: ' + sql);

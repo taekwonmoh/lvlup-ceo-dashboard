@@ -8,10 +8,12 @@ import assert from 'node:assert/strict';
 import type { Actor } from '../src/auth.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { CrmError } from '../src/errors.ts';
+import { turnReferrals } from '../src/family-referrals.ts';
 import { WEBSITE_PROXY_IP } from '../src/public-guard.ts';
 import {
   ENROLL_LIMITS, firstPeriodDates, handleOnlineEnrollFinish, handlePublicEnrollAccept, handlePublicEnrollCheckout, handlePublicEnrollQuote,
 } from '../src/public-enroll-checkout.ts';
+import { mintReferralCode } from '../src/referral-bonus.ts';
 import { handlePaymentTasks } from '../src/payment-tasks.ts';
 import { ENV, makeWorld, type World } from './billing-world.ts';
 
@@ -395,4 +397,18 @@ test('through the Worker’s own routes: dark while the switch is off, and the s
   const id = '00000000-0000-4000-8000-000000000001';
   assert.equal((await world.call('', 'POST', `/v1/billing/online-enrollments/${id}/finish`, { outcome: 'paid' })).status, 401);
   assert.equal((await world.call(world.login(), 'POST', `/v1/billing/online-enrollments/${id}/finish`, { outcome: 'paid' })).status, 404);
+});
+
+test('a referral code on the online checkout says who sent them, and a wrong one stops nothing', async () => {
+  const from = await world.kid({ schedule: false });
+  await turnReferrals(world.pool as any, owner, true, new Date(Date.now() - 86400000));
+  try {
+    const { code } = (await mintReferralCode(world.pool as any, { familyId: from.family, memberId: null, locationId: 'waunakee' })).code;
+    const done = await checkout(form({ referralCode: String(code).toLowerCase() }));
+    assert.equal(done.status, 201, JSON.stringify(done.body));
+    assert.doesNotMatch(JSON.stringify(done.body), /referral/i);
+    assert.deepEqual(await world.rows(`select referrer_family_id::text as id, status from family_referral_awards`), [{ id: from.family, status: 'waiting' }]);
+    assert.equal((await checkout(form({ referralCode: 'WRONG123' }))).status, 201);
+    assert.equal((await world.rows(`select 1 from family_referral_awards`)).length, 1);
+  } finally { await turnReferrals(world.pool as any, owner, false); }
 });
