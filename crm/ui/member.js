@@ -458,6 +458,7 @@
       '</main></div>' + bottom() + sheet() + rankSheet() +
       '</div></div>';
     if (window.CrmWaivers) window.CrmWaivers.mount(document);
+    if (window.CrmShopCustom) window.CrmShopCustom.mount(document);
     revealFocus();
   }
 
@@ -620,9 +621,8 @@
         '<button type="button" class="big primary" data-act="refer-invite"' + (ui.referBusy ? ' disabled' : '') + '>' + (ui.referBusy ? 'Sending…' : 'Send invite') + '</button>' +
         '<p class="meta">' + (ui.referLive && ui.referLive.referralEnabled ? 'Invites are sent by email.' : 'Preview only — the invite is recorded but nothing is sent while referrals are gated off.') + '</p>'
       : '';
-    var refer = '<article class="card" data-refer-card="true"><h3>Refer a Friend</h3><p>Share your link. When your friend becomes a paying member and the first tuition draft succeeds, you earn a bonus month.</p>' +
+    var refer = '<article class="card" data-refer-card="true"><h3>Refer a Friend</h3><p>When a new student joins LVLUP with your link and their first tuition payment goes through, your next tuition payment is free.</p>' +
       '<p><strong>' + esc(card.code) + '</strong></p><p class="meta">' + esc(card.shareUrl) + '</p>' + share +
-      '<p>Bonus months earned: <strong>' + esc(card.earned) + '</strong> · Pending ' + esc(card.pending) + ' · Applied ' + esc(card.applied) + '</p>' +
       friendRows + inviteForm + '</article>';
     var banners = rules.memberEventBannersHtml(portalEvents(who), store.today, esc, placeLabel);
     // "Needs your attention" — the things a family must do themselves so no front
@@ -640,7 +640,7 @@
     var attnBlock = attention ? '<h2 class="attn-head">Needs your attention</h2>' + attention : '';
     var pulseHome = (window.CrmPulse && who.role !== 'parent') ? window.CrmPulse.homeCard(memberPulseCtx(who)) : '';
     return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' + holdCard + attnBlock + pulseHome +
-      banners + nextHtml + (who.role !== 'parent' ? beltStrip(who) : '') + readyHtml + refer +
+      banners + nextHtml + (who.role !== 'parent' ? beltStrip(who) : '') + readyHtml + picksHtml('home') + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
       tile('practice', 'Practice Videos', who.program === 'Go Ninja' ? 'Coming soon' : rules.cycleTheme(store.today)) +
@@ -988,7 +988,7 @@
     var separate = !!split && window.CrmMySplit.separate();
     return '<h1>Payments</h1>' + uiLib.liveNote(ui.liveNote) + liveBill + '<p class="lede">Preview only. Nothing is charged from this screen.</p>' +
       balanceCard() + split +
-      (separate ? '' : '<div class="card" data-bonus-month="true"><div class="meta">Next draft</div><div class="price">' + esc(uiLib.money(0)) + '</div><div>' + esc(rules.prettyDate(data.nextDraftOn)) + ' · Referral bonus month</div>' +
+      (separate ? '' : '<div class="card" data-bonus-month="true"><div class="meta">Next draft</div><div class="price">' + esc(uiLib.money(0)) + '</div><div>' + esc(rules.prettyDate(data.nextDraftOn)) + ' · Referral: free payment</div>' +
       '<p class="meta">Sample tuition is waived for this draft. Pro Shop stays full price. Nothing was charged.</p></div>' +
       '<div class="card"><div class="meta">Following draft</div><div class="price">' + esc(uiLib.money(amount)) + '</div><div>' + esc(who.plan) + '</div>' +
       '<p>Tuition credit ready: <strong>' + esc(uiLib.money(data.creditCents)) + '</strong></p></div>') +
@@ -1087,7 +1087,44 @@
     return ui.signOpen ? uiLib.signCard('member') : '<button type="button" class="big" data-act="sign-open">Sign in</button>';
   }
 
+  /** Custom uniforms and belts, once the switch is on and there is a student to order for. Null keeps the shop as it was. */
+  function customOn() { return ui.custom && ui.custom.children.length && window.CrmShopCustom && window.CrmEventPay ? ui.custom : null; }
+
+  function loadCustom() {
+    uiLib.api('/v1/family/shop-custom').then(function (res) {
+      var first = !ui.custom;
+      ui.custom = res.ok && res.body && res.body.on ? res.body : null;
+      if (!ui.custom) return;
+      // Once, when the page opens. After that the family went back to the shop from it.
+      if (first && window.CrmShopCustom.pending() && !window.CrmShopCustom.isOpen('family')) openCustom('uniform');
+      render();
+    });
+  }
+
+  /** Suggestions by belt, once that switch is on. */
+  function loadPicks() {
+    uiLib.api('/v1/family/shop-picks').then(function (res) {
+      ui.picks = res.ok && res.body && res.body.on ? res.body.children : null;
+      if (ui.picks && ui.picks.length) render();
+    });
+  }
+  function picksHtml(where) { return ui.picks && window.CrmShopPicks ? window.CrmShopPicks.family(ui.picks, where) : ''; }
+
+  function openCustom(product, childId, style, size) {
+    var on = customOn();
+    if (!on) return;
+    ui.product = '';
+    // A form that is paying stays, so the family sees what happened to that payment.
+    if (window.CrmShopCustom.paying('family')) return;
+    window.CrmShopCustom.open('family', {
+      parts: on.parts, wait: on.wait, noReturns: on.noReturns, children: on.children, product: product, childId: childId, style: style, size: size,
+      send: function (path, options) { return uiLib.api(path, options).then(function (res) { return res && !res.offline && res.status ? { status: res.status, body: res.body || {} } : null; }); },
+      close: function (changed) { if (changed) loadCustom(); render(); },
+    });
+  }
+
   function shop(who) {
+    if (customOn() && window.CrmShopCustom.isOpen('family')) return '<div data-shop-custom="family"></div>';
     if (ui.product) {
       var detail = findItem(ui.product);
       if (detail) return productDetail(who, detail);
@@ -1104,8 +1141,8 @@
           '<span class="product-add">' + uiLib.icon('bag') + 'View</span></span></button>';
       }).join('') + '</div>'
       : '<p class="quiet">' + (shopAtDesk() && !ui.catalog ? 'The shop list is not loaded. The front desk can show you what is in stock.' : 'Nothing in this category yet.') + '</p>';
-    return '<h1>Pro Shop</h1>' + shopLiveHead() +
-      '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. ' + (shopAtDesk() ? 'Tap an item to see its sizes. To buy something, ask at the front desk.' : 'Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.') + '</p>' +
+    return '<h1>Pro Shop</h1>' + shopLiveHead() + (ui.custom ? window.CrmShopCustom.checkingCard(ui.custom) : '') +
+      '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. ' + (shopAtDesk() ? 'Tap an item to see its sizes. ' + (customOn() ? 'Items on the shelf are sold at the front desk.' : 'To buy something, ask at the front desk.') : 'Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.') + '</p>' + picksHtml('shop') + (ui.custom ? window.CrmShopCustom.shopCard(ui.custom) : '') +
       '<div class="chips shop-cats">' + cats.map(function (cat) {
         return '<button type="button" class="chip' + (ui.category === cat ? ' on' : '') + '" data-act="shop-cat" data-cat="' + esc(cat) + '">' + esc(cat) + '</button>';
       }).join('') + '</div>' +
@@ -1142,7 +1179,15 @@
       '<p>' + esc(item.description) + '</p>' +
       sizeChips +
       (shopAtDesk() ? '' : '<div class="mode-tags">' + modeLine + '</div>') +
-      btn + '</div></article>' + cartBlock(who) + orderList(who);
+      btn + customLink(item) + '</div></article>' + cartBlock(who) + orderList(who);
+  }
+
+  /** On a uniform or a belt: the same thing made for the student. */
+  function customLink(item) {
+    if (!customOn()) return '';
+    var words = item.category + ' ' + item.name;
+    var kind = /belt/i.test(words) ? 'belt' : /uniform|dobok/i.test(words) ? 'uniform' : '';
+    return kind ? '<button type="button" class="big" data-act="custom-open" data-id="' + kind + '">Order a custom ' + kind + ' and see the price</button>' : '';
   }
 
   function cartLineCents(line) {
@@ -2272,7 +2317,14 @@ function hostPanel() {
       return;
     }
     if (act === 'shop-cat') { ui.category = el.getAttribute('data-cat'); render(); return; }
-    if (act === 'product-open') { ui.product = el.getAttribute('data-sku'); render(); return; }
+    if (act === 'product-open') {
+      ui.product = el.getAttribute('data-sku');
+      // A suggestion also knows the size they had last time.
+      if (el.getAttribute('data-size')) ui.sizes[ui.product] = el.getAttribute('data-size');
+      if (ui.tab !== 'shop') goTab('shop'); else render();
+      return;
+    }
+    if (act === 'custom-open') { openCustom(el.getAttribute('data-id'), el.getAttribute('data-child') || '', el.getAttribute('data-style') || '', el.getAttribute('data-size') || ''); ui.tab = 'shop'; render(); window.scrollTo(0, 0); return; }
     if (act === 'product-back') { ui.product = ''; render(); return; }
     if (act === 'size') { ui.sizes[el.getAttribute('data-sku')] = el.getAttribute('data-size'); render(); return; }
     if (act === 'add-item') {
@@ -2893,6 +2945,8 @@ function hostPanel() {
     if (uiLib.dataMode() !== 'live') {
       ui.liveNote = '';
       ui.catalog = null;
+      ui.custom = null;
+      ui.picks = null;
       ui.billingLive = null;
       ui.practice = null;
       ui.practiceFor = '';
@@ -2954,6 +3008,8 @@ function hostPanel() {
       });
     });
     if (!uiLib.token()) return;
+    if (window.CrmShopCustom) loadCustom();
+    if (window.CrmShopPicks) loadPicks();
     loadLiveScheduleAndEvents();
     // Real referral invites for this family (masked contacts + reward state).
     uiLib.api('/v1/referrals/invites').then(function (res) {

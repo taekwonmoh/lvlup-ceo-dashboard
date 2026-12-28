@@ -116,6 +116,14 @@
    * note is what to say with it, or instead of it. Practice rows have their own sample link.
    */
   function link(row) {
+    // Its prices are its own, so the price boxes of the event say nothing about who can sign up.
+    if (row.tournamentOn && row.publicUrl && !(row.membersOnly || row.audience === 'members')) {
+      return {
+        url: row.publicUrl,
+        note: row.tournamentAta ? 'Out of our region. Families register on the ATA site.' : row.tournamentOpen === false ? 'Tournament sign-up is off. Families are told to call the school.'
+          : row.tournamentVisitors === false ? 'LVLUP students only. They sign in to the member app.' : '',
+      };
+    }
     if (row.bookOnGoNinja) return { url: '', note: 'Families book this one on goninja.net.' };
     if (!row.publicUrl) return { url: '', note: row.published ? 'No link yet. Open this event and save it to get one.' : 'No link yet. Publish this event to get one.' };
     var guests = (row.tiers || []).filter(function (tier) { return !tier.memberOnly; }).map(function (tier) { return Number(tier.amountCents) || 0; });

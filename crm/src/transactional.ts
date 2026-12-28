@@ -90,7 +90,7 @@ export type Recipient = {
 };
 
 /** Which message this is. `transactional_messages` has the same list. */
-export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation';
+export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation' | 'referral_reward' | 'after_school';
 
 /**
  * The outcome of one transactional send attempt. Always returned, never thrown.
@@ -197,7 +197,7 @@ function safeLast4(last4: unknown): string | null {
 }
 
 /** One line on an itemized receipt. The amount is for the whole line, before tax and fee. */
-export type ReceiptItem = { description: string; qty: number; amountCents: number };
+export type ReceiptItem = { description: string; qty: number; amountCents: number; /** What was chosen on a custom item, one line each. */ details?: string[] };
 
 /** Automatic tuition: whose it is, who reads the email, and how it was paid ("the Visa ending in 4242"). */
 export type TuitionWords = { students: string; parentName: string; paidWith: string };
@@ -254,6 +254,8 @@ export type SignupWords = {
   when: string | null;
   /** "LVLUP Waunakee, 1 Sample Street" */
   where: string | null;
+  /** In a tournament: "Events: Traditional Forms, Combat Weapons.", or one line for each person. */
+  events?: string[];
   /** The event they waited for, when staff gave them a spot in this one. */
   waitedFor?: string | null;
   /** Everybody the payment was for, when somebody on it is not signed up now. */
@@ -364,6 +366,7 @@ function signupEmail(info: ReceiptInfo, signup: SignupWords): RenderedMessage {
   lines.push('');
   if (signup.when) lines.push(`When: ${signup.when}`);
   if (signup.where) lines.push(`Where: ${signup.where}`);
+  lines.push(...(signup.events || []).map(line => oneLine(line, 500)));
   if (info.amountCents > 0) {
     const paidWith = oneLine(info.paidBy, 80);
     const extra = [
@@ -405,6 +408,7 @@ function renderReceipt(info: ReceiptInfo): RenderedMessage {
   if (info.items?.length) {
     for (const item of info.items) {
       lines.push(`${oneLine(item.description, 200) || 'Item'}${item.qty > 1 ? ` x ${item.qty}` : ''}: ${formatMoney(item.amountCents)}`);
+      for (const detail of item.details || []) lines.push(`- ${oneLine(detail, 640)}`);
     }
     lines.push('');
     if (info.taxCents || info.feeCents) lines.push(`Subtotal: ${formatMoney(info.items.reduce((sum, item) => sum + item.amountCents, 0))}`);
@@ -717,8 +721,9 @@ export function transactionalChannelOn(env: TransactionalEnv | undefined, channe
   return emailDeliveryEnabled(env);
 }
 
+/** The queue's own list is checked by the database, and it has no name for the referral email. */
 function outboundKindFor(kind: TransactionalKind): OutboundKind {
-  return kind;
+  return kind === 'referral_reward' ? 'automation' : kind;
 }
 
 /** Put one message on the wire through the outbound queue, catch any throw. */
@@ -942,6 +947,29 @@ export async function sendCampBooked(
   return deliver(deps, {
     kind: 'camp_confirmation', brand: 'goninja', locationId: args.locationId, invoiceNumber: args.invoiceNumber, idempotencyKey: args.idempotencyKey,
     recipient: { email: args.email }, rendered: { email, sms }, channels: ['email'],
+  });
+}
+
+/** "You earned a free tuition payment". The words come from family-referral-email.ts. Only by email. */
+export async function sendReferralReward(
+  deps: TransactionalDeps,
+  args: { email: string; locationId: string; idempotencyKey: string; subject: string; text: string },
+): Promise<TransactionalOutcome> {
+  return deliver(deps, {
+    kind: 'referral_reward', brand: 'lvlup', locationId: args.locationId, invoiceNumber: null, idempotencyKey: args.idempotencyKey,
+    recipient: { email: args.email }, rendered: { email: { subject: args.subject, text: args.text }, 'sms': null }, channels: ['email'],
+  });
+}
+
+/** The three emails of Go Ninja After School. The words come from after-school-email.ts. Only by email. */
+export async function sendAfterSchool(
+  deps: TransactionalDeps,
+  args: { email: string; locationId: string; idempotencyKey: string; subject: string; text: string },
+): Promise<TransactionalOutcome> {
+  const sms = null;
+  return deliver(deps, {
+    kind: 'after_school', brand: 'goninja', locationId: args.locationId, invoiceNumber: null, idempotencyKey: args.idempotencyKey,
+    recipient: { email: args.email }, rendered: { email: { subject: args.subject, text: args.text }, sms }, channels: ['email'],
   });
 }
 

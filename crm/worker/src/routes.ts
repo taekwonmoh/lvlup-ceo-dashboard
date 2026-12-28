@@ -8,7 +8,8 @@ import { actorForRoute } from '../../src/money-schools.ts';
 import { assertRouteAccess } from '../../src/staff-access.ts';
 import { dispatchViewAs, startViewAs, viewAsToken } from '../../src/view-as.ts';
 import { handleFamilyHolds, handleStaffFamilyHolds, isFamilyHoldPath, isStaffFamilyHoldPath } from '../../src/family-holds.ts';
-import { handleMemberPaymentMethods, isMemberPaymentMethodsPath } from '../../src/member-payment-methods.ts';
+import { featureOn } from '../../src/feature-flags.ts';
+import { guardianFamilies, handleMemberPaymentMethods, isMemberPaymentMethodsPath } from '../../src/member-payment-methods.ts';
 import { actorViewingAsFamily, viewAsFamilyDecision } from '../../src/parked-access.ts';
 import { familyHouseholdActor } from '../../src/parent-identity.ts';
 import { actorForFamilySelfService, familyScopedMemberList } from '../../src/portal-scope.ts';
@@ -113,11 +114,14 @@ import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
 import { handlePayroll, isPayrollPath } from '../../src/payroll.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
+import { handleFamilyReferrals, isFamilyReferralPath, isPublicReferralLinkPath, publicReferralLink } from '../../src/family-referral-routes.ts';
 import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-household.ts';
 import { handleFirstClassPublic, handleFirstClassStaff, isFirstClassStaffPath, isPublicFirstClassPath } from '../../src/first-class-routes.ts';
 import { handleGnAsk, isGnAskPath } from '../../src/gn-ask.ts';
 import { handleWebName, isWebNamePath } from '../../src/web-names.ts';
 import { handleWebRequests, isWebRequestPath } from '../../src/web-requests.ts';
+import { handleMemberAnswer, isMemberAnswerPath } from '../../src/member-answers.ts';
+import { handleMemberAutomations, isMemberAutomationPath } from '../../src/member-automations-desk.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handleHoldCancelStaff, handlePublicHoldCancel, isHoldCancelStaffPath, isPublicHoldCancelPath } from '../../src/scheduled-cancel.ts';
 import { asDay, chicagoToday } from '../../src/dates.ts';
@@ -165,6 +169,7 @@ import { handleEventsAdmin, isEventsAdminPath } from '../../src/events-admin.ts'
 import { handleLessonAlerts, isLessonAlertPath } from '../../src/lesson-alert-admin.ts';
 import { handlePrivateLessonsAdmin, isPrivateLessonsAdminPath } from '../../src/private-lessons-admin.ts';
 import { handleEventRegistration, isEventRegistrationPath } from '../../src/event-registration-staff.ts';
+import { handleTournament, isTournamentPath } from '../../src/tournament-staff.ts';
 import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
 import { handleEventsPublic, listMemberSiteEvents } from '../../src/events-public.ts';
 import { deskVitals, isDeskVitalsPath } from '../../src/desk-vitals.ts';
@@ -174,12 +179,16 @@ import { isMembersListPath, membersList } from '../../src/members-list.ts';
 import { handleDeskLive, isDeskLivePath } from '../../src/desk-live.ts';
 import { isStaffMePath, staffMe } from '../../src/staff-me.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
+import { handleFamilyGroups, isFamilyGroupsPath } from '../../src/family-group-join.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
+import { handleFamilyCustom, isFamilyCustomPath } from '../../src/shop-custom-pay.ts';
+import { handleFamilyPicks, isFamilyPicksPath } from '../../src/shop-picks.ts';
 import { handlePartyRsvp, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handlePartyBook } from '../../src/party-book.ts';
 import { handlePartyStaff } from '../../src/party-staff.ts';
 import { CAMP_BASE, handleCampBook } from '../../src/gn-book.ts';
+import { AFTER_SCHOOL_BASE, handleAfterSchoolPublic } from '../../src/after-school-public.ts';
 import { handleGoNinja } from '../../src/gn-routes.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
 import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath } from '../../src/public-enroll.ts';
@@ -218,10 +227,14 @@ import { handleSessionCopy, isSessionCopyPath } from '../../src/session-copy.ts'
 import { handleEmailInbound, isEmailInboundPath, type SvixHeaders } from '../../src/email-inbound.ts';
 import { handleTwilioInbound, isTwilioInboundPath } from '../../src/sms-inbound.ts';
 import { handleUnsubscribe, isUnsubscribePath } from '../../src/unsubscribe.ts';
+import { handleFamilyCalendar, isFamilyCalendarPath } from '../../src/family-calendar.ts';
+import { handleFamilyLinks, handleStaffFamilyRequests, isFamilyLinksPath, isStaffFamilyRequestsPath } from '../../src/family-links.ts';
+import { handleFamilyEmail, isFamilyEmailPath, noteFirstSignIn } from '../../src/family-logins.ts';
+import { handleMyMessages, isMyMessagesPath } from '../../src/message-choices.ts';
 import type { SqlPool } from '../../src/query.ts';
 import { clientMessage, redactText } from './redact.ts';
 
-export type DispatchResult = { status: number; body: unknown; text?: string; contentType?: string; bytes?: Uint8Array };
+export type DispatchResult = { status: number; body: unknown; text?: string; contentType?: string; bytes?: Uint8Array; headers?: Record<string, string> };
 
 export type CrmRuntimeEnv = {
   AUTHORIZENET_MODE?: string;
@@ -626,7 +639,20 @@ function isCode(err: unknown, code: string) {
   return !!err && typeof err === 'object' && (err as { code?: string }).code === code;
 }
 
-function memberView(row: Record<string, unknown>, actor: Actor, scope?: PayerScope) {
+/**
+ * The families whose bill this family login may read. Null means no limit, as it was before anybody
+ * could be given a sign-in. Where two parents each pay a part, neither may show the other's money to a
+ * person who was added (guardianFamilies).
+ */
+async function billFamilies(pool: pg.Pool, actor: Actor): Promise<string[] | null> {
+  if (actor.role !== 'guardian' || !await featureOn(pool as never, 'family_logins')) return null;
+  return guardianFamilies(pool as never, actor).catch((err: unknown) => {
+    if (err instanceof CrmError && err.code === 'guardian_only') return [];
+    throw err;
+  });
+}
+
+function memberView(row: Record<string, unknown>, actor: Actor, scope?: PayerScope, bills: string[] | null = null) {
   const base = {
     id: row.id,
     familyId: row.family_id,
@@ -643,7 +669,7 @@ function memberView(row: Record<string, unknown>, actor: Actor, scope?: PayerSco
   };
   if (actor.role === 'member') return base;
   const school = String(row.location_id || '');
-  const money = actor.role === 'guardian' ? !actor.viewAs?.hideMoney : moneyReaches(actor, school);
+  const money = actor.role === 'guardian' ? !actor.viewAs?.hideMoney && (!bills || bills.includes(String(row.family_id))) : moneyReaches(actor, school);
   const billing = {
     biller: row.biller || null,
     membershipStatus: row.membership_status ? statusShown(actor, school, String(row.membership_status)) : null,
@@ -944,6 +970,9 @@ export async function dispatchCrm(input: {
       });
       if (cb) return cb;
     }
+    if (isMemberAnswerPath(method, parts)) {
+      return await handleMemberAnswer({ method, search: url.searchParams, rawBody: async () => String(await readBody()), clientIp: String(input.clientIp || ''), pool, env });
+    }
     // Email one-click unsubscribe: public, token-verified (no auth, no open action
     // on an unsigned request). The token rides in the `t` query param on the
     // page a person opens (GET, which changes nothing), its button, and the RFC-8058 one-click POST.
@@ -957,6 +986,14 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
       });
       if (unsub) return unsub;
+    }
+    // The newsletter question in an invite, and a family's private calendar link. No sign-in: both links
+    // are secret. Off with their switches in crm_feature_flags.
+    if (isFamilyEmailPath(method, parts)) {
+      return await handleFamilyEmail({ method, token: url.searchParams.get('t'), choice: url.searchParams.get('choice'), pool: pool as unknown as SqlPool, env });
+    }
+    if (isFamilyCalendarPath(method, parts)) {
+      return await handleFamilyCalendar({ parts, ip: input.clientIp, pool: pool as unknown as SqlPool });
     }
     if (isPublicProShopPath(method, parts)) {
       return await handleProShop({
@@ -1120,6 +1157,20 @@ export async function dispatchCrm(input: {
         actor: null,
       });
     }
+    // Go Ninja After School: signing up, the waitlist, and a spot held for one family. No auth, and it
+    // never charges. Off until an owner turns it on.
+    if (parts[0] === 'v1' && parts[1] === 'public' && parts[2] === AFTER_SCHOOL_BASE) {
+      return await handleAfterSchoolPublic({
+        method,
+        parts,
+        search: url.searchParams,
+        body: method === 'GET' ? {} : await readJson(),
+        env,
+        pool: pool as unknown as SqlPool,
+        clientIp: input.clientIp,
+        deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
+      });
+    }
     // Booking Go Ninja camp weeks, no-school days, and nights: dates, paying, and a family's private
     // page. No auth. Off for each program and location until an owner turns it on.
     if (parts[0] === 'v1' && parts[1] === 'public' && parts[2] === CAMP_BASE) {
@@ -1166,6 +1217,8 @@ export async function dispatchCrm(input: {
         rosterToken: input.rosterFeedToken,
       });
     }
+    // Are family referral links on? No auth, and it never takes a code. 404 while they are off.
+    if (isPublicReferralLinkPath(parts)) return await publicReferralLink(pool as unknown as SqlPool, method);
     // Public per-school "join" landing pages: a cold website prospect submits interest and
     // it becomes a CRM lead (source 'join_page'). No auth. Gated OFF by JOIN_PAGES_ENABLED
     // (default '0') — while off it validates + echoes and writes no lead. Never charges.
@@ -1404,17 +1457,28 @@ export async function dispatchCrm(input: {
     if (isStaffReceiptsPath(method, parts)) {
       return await handleStaffReceipts({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool });
     }
+    // People who look like one family on separate accounts. Staff look and decide. Off with family_groups.
+    if (isFamilyGroupsPath(method, parts)) {
+      return await handleFamilyGroups({ method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env: env as never });
+    }
     // Extra phones and emails for a family, such as a parent in another home. Saves
-    // contact details only. It sends nothing and grants no sign-in.
+    // contact details only, and grants no sign-in by itself. With family_logins on, `access` does.
     if (isStaffContactPath(method, parts) || isFamilyContactPath(method, parts)) {
       const handle = parts[1] === 'desk' ? handleStaffContacts : handleFamilyContacts;
       return await handle({
         method,
         parts,
         actor,
-        body: method === 'POST' || method === 'PATCH' ? await readJson() : {},
+        body: method === 'POST' || method === 'PATCH' || method === 'PUT' ? await readJson() : {},
         pool: pool as unknown as SqlPool,
       });
+    }
+    // A family asks for a relative who already trains here, and staff finish what touches money.
+    if (isFamilyLinksPath(method, parts)) {
+      return await handleFamilyLinks({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
+    if (isStaffFamilyRequestsPath(method, parts)) {
+      return await handleStaffFamilyRequests({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
     }
     // Waiver coverage / compliance report (leg-waiver). The go-live proof layer over
     // the existing waiver library: a finance-scoped staff route that classifies every
@@ -1602,6 +1666,11 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
       });
     }
+    // Tournaments: the rules of one event, signing people up for its events, changes, and the roster.
+    // Before the event roster, which shares the /v1/events/:id paths. Charges nothing.
+    if (isTournamentPath(parts)) {
+      return await handleTournament({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
+    }
     // Staff event roster: add members / quick-add walk-in guests, cancel a spot,
     // move a registration to another event, and read the roster. Wired BEFORE the
     // general /v1/events handler so these paths are not swallowed. Writes are gated
@@ -1713,6 +1782,13 @@ export async function dispatchCrm(input: {
       return await handleFamilyWaivers({
         method, parts, actor, body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool, clientIp: input.clientIp, userAgent: input.userAgent,
+      });
+    }
+    if (isFamilyPicksPath(method, parts)) return await handleFamilyPicks(pool as unknown as SqlPool, actor);
+    if (isFamilyCustomPath(method, parts)) {
+      return await handleFamilyCustom({
+        method, parts, search: url.searchParams, body: method === 'GET' ? {} : await readJson(), actor,
+        pool: pool as unknown as SqlPool, env, deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
       });
     }
     if (isFamilyBookingPath(method, parts)) {
@@ -2363,10 +2439,19 @@ export async function dispatchCrm(input: {
     // shared charge gate stays the only money path and is closed by default. Checked
     // before the generic /v1/members routes and alongside the pipeline routes
     // (convert-with-plan is not a pipeline action, so the two never collide).
+    // Family referral links: the family's own card, and the staff page. Off until an owner turns them on.
+    if (isFamilyReferralPath(parts)) {
+      return await handleFamilyReferrals({ method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
     // The desk's enrollment form, and website signups waiting for staff.
     if (isWebRequestPath(parts)) return await handleWebRequests({ method, parts, search: url.searchParams, actor, pool: pool as unknown as SqlPool });
     if (isFirstClassStaffPath(parts)) {
       return await handleFirstClassStaff({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
+      });
+    }
+    if (isMemberAutomationPath(parts)) {
+      return await handleMemberAutomations({
         method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
       });
     }
@@ -2784,6 +2869,8 @@ export async function dispatchCrm(input: {
     if (method === 'GET' && url.pathname === '/v1/me') {
       // The answer of before, key for key. `emailVerified` is only for the Worker's own checks.
       const { emailVerified: _own, ...me } = actor;
+      // The first page a new sign-in opens. Nothing to write while family_logins is off.
+      await noteFirstSignIn(pool as unknown as SqlPool, actor);
       return { status: 200, body: me };
     }
     // Member-facing billing self-service (member-billing). Member/guardian scoped:
@@ -2802,6 +2889,9 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
         env,
       });
+    }
+    if (isMyMessagesPath(method, parts)) {
+      return await handleMyMessages({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
     }
     if (isMyReceiptsPath(method, parts)) {
       return await handleMyReceipts({ method, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
@@ -2937,7 +3027,8 @@ export async function dispatchCrm(input: {
         }
         const ranked = await attachPortalRanks(pool, rows);
         const scopes = await payersOf(pool as unknown as Queryable, familyActor, familyActor.familyIds);
-        return { status: 200, body: { members: ranked.map(r => memberView(r, familyActor, scopes.get(String(r.family_id)))) } };
+        const bills = await billFamilies(pool, familyActor);
+        return { status: 200, body: { members: ranked.map(r => memberView(r, familyActor, scopes.get(String(r.family_id)), bills)) } };
       }
       assertStaff(actor);
       const scopedLocation = locationId && locationId !== 'all' ? locationId : '';
@@ -2959,7 +3050,7 @@ export async function dispatchCrm(input: {
         return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
       }
       const [ranked] = await attachPortalRanks(pool, [row]);
-      return { status: 200, body: memberView(ranked, actor, actor.role === 'guardian' ? await payerOf(pool as unknown as Queryable, actor, String(row.family_id)) : undefined) };
+      return { status: 200, body: memberView(ranked, actor, actor.role === 'guardian' ? await payerOf(pool as unknown as Queryable, actor, String(row.family_id)) : undefined, await billFamilies(pool, actor)) };
     }
 
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'families' && parts[2]) {

@@ -62,6 +62,8 @@ import { featureOn } from './feature-flags.ts';
 import { stopsOwnMessage } from './message-suppressions.ts';
 import { resendSender } from './email-resend.ts';
 import { schoolSender } from './school-senders.ts';
+import { entriesDue, pickEventsFirst } from './tournament-entries.ts';
+import { tellPackageHalf, tournamentSpotGone, type SpotGone } from './tournament-money.ts';
 
 export type EventRegistrationEnv = OutboundEnv & RegistrationBillingEnv & RefundEnv & {
   /** Gates the register / cancel / move WRITES. Default off. While off the writes draft only. */
@@ -354,7 +356,8 @@ export async function loadEventRosterRecords(pool: SqlPool, eventId: string): Pr
     `select er.id, er.status, er.member_id, er.lead_id, er.family_id, er.registered_at,
             m.first_name as m_first, m.last_name as m_last,
             m.rank_label as m_rank, m.location_id as m_location,
-            l.guardian_name as l_name
+            -- In a tournament the person who competes is on the list, not the parent who signed them up.
+            coalesce((select nullif(btrim(l.child_name), '') from tournament_entries t where t.registration_id = er.id), l.guardian_name) as l_name
      from event_registrations er
      left join members m on m.id = er.member_id
      left join leads l on l.id = er.lead_id
@@ -443,11 +446,15 @@ export async function loadRoster(pool: SqlPool, actor: Actor, found: PublicEvent
     `select id::text as id from event_registrations where event_id = $1 and order_id is null and source is null
         and coalesce(amount_paid_cents, 0) = 0 and coalesce(payment_status, '') not in ('paid', 'free')`, [event.id],
   )).rows.map(row => String(row.id)));
+  // Somebody who signed up for a tournament owes the price they agreed to, also after it was turned back into an ordinary event.
+  const due = await entriesDue(pool, event.id);
+  // Null cents: this tournament has a price for each person, and they have not picked events yet.
+  const spotDue = (row: { id: string; kind: string }) => (due.has(row.id) ? due.get(row.id)! : event.tournament ? { amountCents: null } : spotPrice(event, row.kind === 'member' ? 'member' : 'guest'));
   const attendees = records.map(row => {
     const payment = paid.get(row.id) ?? null;
     return {
       ...toRosterAttendee(row), name: payment?.guestName || row.name, payment: payment && seesPayment(actor, payment) ? payment : null,
-      unpaid: row.status === 'registered' && noPayment.has(row.id) && !(payment && keptOf(payment) > 0) && (!event.locationId || moneyReaches(actor, event.locationId)) ? spotPrice(event, row.kind === 'member' ? 'member' : 'guest') : null,
+      unpaid: row.status === 'registered' && noPayment.has(row.id) && !(payment && keptOf(payment) > 0) && (!event.locationId || moneyReaches(actor, event.locationId)) ? spotDue(row) : null,
     };
   });
   return {
@@ -513,6 +520,13 @@ async function createGuestLead(pool: Sql, guest: CleanGuest, locationId: string)
   return String(inserted.rows[0].id);
 }
 
+/** What a tournament sign-up adds: its price, and more to lock and to save in the same transaction. All or nothing. */
+export type AlsoSave = {
+  priceCents: number;
+  lock: (client: Sql) => Promise<void>;
+  save: (client: Sql, registrationId: string, status: RegistrationDraft['status']) => Promise<void>;
+};
+
 /**
  * Persist a registration. The event is locked and counted first, so a spot held for a family
  * who is paying right now is not given away. Answers the status it was really saved with.
@@ -527,6 +541,7 @@ async function persistRegistration(
   overrideReason: unknown,
   forceWaitlist: boolean,
   followUp: FollowUpDeps | undefined,
+  also?: AlsoSave,
 ): Promise<{ id: string; status: RegistrationDraft['status']; note: string | null }> {
   let familyId: string | null = null;
   if (draft.attendee.kind === 'member') {
@@ -545,6 +560,7 @@ async function persistRegistration(
     });
   }
   return withTx(pool, async client => {
+    await also?.lock(client);
     const left = await lockEventForStaff(client, event.id);
     const status = forceWaitlist || left < 1 ? 'waitlisted' : 'registered';
     let registrationId: string;
@@ -569,8 +585,10 @@ async function persistRegistration(
     if (status === 'registered') {
       await client.query('update events set registered = coalesce(registered, 0) + 1 where id = $1', [event.id]);
     }
+    await also?.save(client, registrationId, status);
     const note = await noteSignup(client, followUp, {
-      eventId: event.id, saved: [{ id: registrationId, status }], email: null, unpaid: status === 'registered' && costsMoney(event, draft.buyer, draft.tierId),
+      eventId: event.id, saved: [{ id: registrationId, status }], email: null,
+      unpaid: status === 'registered' && (also ? also.priceCents > 0 : costsMoney(event, draft.buyer, draft.tierId)),
     });
     return { id: registrationId, status, note };
   });
@@ -964,6 +982,14 @@ function moveBody(plan: MovePlan, persisted: boolean, notice: MoveNotice, confir
   };
 }
 
+/** Events, the price, and the other date of a package belong to one tournament, so a move would lose them. */
+async function refuseTournamentMove(db: Sql, regId: string, targetEventId: string): Promise<void> {
+  const found = await db.query(
+    `select 1 from tournament_entries where registration_id = $1
+     union all select 1 from tournament_rules where active and (event_id = $2 or event_id = (select event_id from event_registrations where id = $1)) limit 1`, [regId, targetEventId]);
+  if (found.rowCount) throw new CrmError(409, 'tournament_move', 'A tournament sign-up cannot be moved, because the events and the price are different. Cancel this one and sign them up for the other date.');
+}
+
 async function transferRegistration(
   pool: SqlPool,
   env: EventRegistrationEnv | undefined,
@@ -978,12 +1004,14 @@ async function transferRegistration(
   if (!enabled) {
     const loaded = await loadMovePair(pool, regId, targetEventId, false, today);
     for (const row of [loaded.source, loaded.target]) assertEventSchool(actor, row.location_id);
+    await refuseTournamentMove(pool, regId, targetEventId);
     const plan = decideMove(loaded, override);
     return { status: 200, body: moveBody(plan, false, NOTICE_OFF) };
   }
   const { plan, note } = await withTx(pool, async client => {
     const loaded = await loadMovePair(client, regId, targetEventId, true, today);
     for (const row of [loaded.source, loaded.target]) assertEventSchool(actor, row.location_id);
+    await refuseTournamentMove(client, regId, targetEventId);
     const decided = decideMove(loaded, override);
     await writeMove(client, loaded, decided, actor);
     const spot = loaded.reg.status === 'waitlisted' && decided.status === 'registered' ? await loadEventById(client, decided.toEventId) : null;
@@ -1024,8 +1052,10 @@ async function listTransferTargets(pool: SqlPool, actor: Actor, regId: string): 
       where id <> $1
         and cancelled_at is null
         and coalesce(ends_on, starts_on) >= $2::date
+        and not exists (select 1 from tournament_rules t where t.active and t.event_id in (events.id, $1))
+        and not exists (select 1 from tournament_entries t where t.registration_id = $4)
       order by (location_id is not distinct from $3) desc, starts_on nulls last, name`,
-    [String(current.event_id), today, school],
+    [String(current.event_id), today, school, regId],
   );
   const targets = (listed.rows as Record<string, unknown>[]).filter(row => row.location_id == null || canSeeLocation(actor, String(row.location_id))).map(row => {
     const capacity = wholeOrNull(row.capacity);
@@ -1084,6 +1114,8 @@ export type RegistrationHandlerInput = {
   pool: SqlPool;
   env: EventRegistrationEnv | undefined;
   followUp?: FollowUpDeps;
+  /** Set by tournament-staff.ts. */
+  also?: AlsoSave;
 };
 
 export async function handleEventRegistration(input: RegistrationHandlerInput): Promise<{ status: number; body: unknown }> {
@@ -1120,7 +1152,12 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
 
   // POST /v1/events/:id/register — validate + price; persist only when enabled.
   if (method === 'POST' && parts[3] === 'register') {
+    if (event.tournament && !input.also && !wantsWaitlist(input.body as RegisterInput)) throw pickEventsFirst({ ...event.tournament, open: true });
     const draft = buildRegistrationDraft(event, input.body as RegisterInput);
+    if (input.also) {
+      draft.priceCents = input.also.priceCents;
+      draft.posLine = null;
+    }
     if (!enabled) {
       return {
         status: 200,
@@ -1146,6 +1183,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
       (input.body as RegisterInput).overrideReason,
       wantsWaitlist(input.body as RegisterInput),
       input.followUp,
+      input.also,
     );
     const confirmation = await emailSignup(pool, input.followUp, note, true);
     return {
@@ -1225,10 +1263,14 @@ async function cancelEventSpot(pool: SqlPool, env: RefundEnv, event: PublicEvent
         [actor.email || null, regId, event.locationId || null, JSON.stringify({ eventId: event.id, was: row.status })],
       );
     }
-    const money = await moneyLeft(client, env, actor, event, regId, refundOwed);
+    // One date of a tournament package: the other one, the money, and who has to know.
+    const gone = already ? null : await tournamentSpotGone(client, regId, actor.email || null);
+    const money = await moneyLeft(client, env, actor, event, regId, refundOwed, gone);
+    // One note about one person: the note about the money says it all when there is one.
+    if (!money.told) await tellPackageHalf(client, regId, event, gone);
     // After the payment's lock, which moneyLeft waits for: a refund being saved until then may have left this note.
     await closeStillOnRoster(client as unknown as Queryable, regId);
-    return { already, ...money };
+    return { already, ...money, ...(gone ? { tournament: { text: gone.text, told: gone.alone, ...(gone.held ? { held: true } : {}) } } : {}) };
   });
 }
 
@@ -1236,7 +1278,7 @@ async function cancelEventSpot(pool: SqlPool, env: RefundEnv, event: PublicEvent
  * The money of somebody who was just taken off. Whoever took them off sees it, and when they
  * cannot refund it, or a refund they asked for could not be made, a task tells the people who can.
  */
-async function moneyLeft(client: Sql, env: RefundEnv, actor: Actor, event: PublicEvent, regId: string, refundOwed: boolean) {
+async function moneyLeft(client: Sql, env: RefundEnv, actor: Actor, event: PublicEvent, regId: string, refundOwed: boolean, tournament: SpotGone | null = null) {
   const db = client as unknown as Queryable;
   // A refund that is being sent is answered before or after this, never in between, so one of the two leaves the note.
   const paymentRef = (await rosterPayments(db, event.id)).paid.get(regId)?.paymentRef;
@@ -1266,12 +1308,12 @@ async function moneyLeft(client: Sql, env: RefundEnv, actor: Actor, event: Publi
     : partLeftCents && !partBack && spot.leftCents < spot.paymentCents ? `${kept} Decide about the money and tell the family.`
     : givenUpNote(spot, 'The payment was not refunded.');
   const owed = refundOwed && !waitingNote && !blockedNote && look.payment?.leftCents ? refundOwedText(look.payment.leftCents, look.payment.methodLabel) : '';
-  const told = !!owed || (!!note && (!shown || look.tells));
+  const told = !!owed || (!!note && !tournament?.held && (!shown || look.tells));
   if (told && !(await spotNoteOpen(db, regId))) {
     await addPaymentTask(db, {
       key: `event-cancel:${regId}`, locationId: payment.locationId, memberId: null, paymentRef: payment.paymentRef, invoiceNumber: payment.invoiceNumber,
       title: owed ? REFUND_OWED_TITLE : 'Staff removed someone who paid for an event',
-      body: `${payment.name} was taken off ${event.name}. ${owed || note}`,
+      body: `${payment.name} was taken off ${event.name}. ${[owed || note, tournament?.text].filter(Boolean).join(' ')}`,
     });
   }
   // Nothing left to refund is not the same as refunded: the bank or the cardholder may have taken it back.

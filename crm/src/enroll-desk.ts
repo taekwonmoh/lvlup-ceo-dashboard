@@ -10,6 +10,7 @@
  * so SMS_DELIVERY_ENABLED and OUTBOUND_MODE (including redirect) apply unchanged.
  * Nothing here charges a card.
  */
+import { codeToKeep } from './family-referrals.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
@@ -285,7 +286,7 @@ export async function publicEnrollComplete(
   await saveEnrollmentRequest(pool as unknown as Sql, {
     locationId: claims.school, planId: isUuid(claims.plan) ? claims.plan : null, term: 'monthly', leadId: claims.leadId,
     guardian: { ...guardian, email, phone: normalizeDeliveryAddress(body.phone) },
-    child: { firstName: child.first, lastName: child.last || guardian.last, birthDate: birthDay(body.birthDate), age: '' },
+    child: { firstName: child.first, lastName: child.last || guardian.last, birthDate: birthDay(body.birthDate), age: '', ...await codeToKeep(pool as unknown as Sql, body.referralCode) },
   });
   const introWords = await introForLink(pool, { school: claims.school, plan: String(claims.plan || '') });
   return { status: 201, body: { persisted: true, pending: true, ...(introWords ? { introWords } : {}), charged: false } };

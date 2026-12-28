@@ -10,6 +10,7 @@ import { canSeeLocation, type Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { applyStockMove, sellableQty } from './pos-stock.ts';
+import { customMoney, loadCustoms, type Detail } from './shop-custom.ts';
 import { lockStock, missingSchema, saveStock } from './shop-stock.ts';
 
 export const DESK_STATUSES = [
@@ -68,6 +69,10 @@ export type DeskLine = {
   fromSale: boolean;
   stockAddedQty: number;
   stockRemovedQty: number;
+  /** Every choice of a custom uniform or belt, in words. */
+  details?: Detail[];
+  /** Money that went back for it. `all`: nothing is left, so it must not be ordered. */
+  moneyBack?: { cents: number; all: boolean };
 };
 
 export type StockStep = {
@@ -224,7 +229,18 @@ async function readLines(pool: Sql, schools: string[]): Promise<{ lines: DeskLin
       limit ${LIST_LIMIT + 1}`,
     [schools],
   )).rows as DbLine[];
-  return { lines: rows.slice(0, LIST_LIMIT).map(present), more: rows.length > LIST_LIMIT };
+  const lines = rows.slice(0, LIST_LIMIT).map(present);
+  const customs = await loadCustoms(pool, lines.filter(line => line.kind === 'uniform' && !line.itemId).map(line => line.id), 'desk_line_id');
+  const money = await customMoney(pool, [...customs.values()].map(order => order.id));
+  return {
+    lines: lines.map(line => {
+      const order = customs.get(line.id);
+      if (!order) return line;
+      const back = money.get(order.id);
+      return { ...line, details: order.details, ...(back?.backCents ? { moneyBack: { cents: back.backCents, all: back.all } } : {}) };
+    }),
+    more: rows.length > LIST_LIMIT,
+  };
 }
 
 /** The schools this staff member works with. */
@@ -265,6 +281,42 @@ export async function insertDeskLine(db: Sql, line: NewDeskLine, actorEmail: str
 
 /** The history note on an order whose sale was refunded or swapped. That step cannot be undone. */
 export const RETURN_NOTES = { refund: 'Refunded on a sale', exchange: 'Exchanged on a sale' };
+
+/**
+ * A refund by amount that left nothing on a custom uniform or belt takes it off Orders, as a refund
+ * by item does. It is made for one person, so nobody may buy it after that. An order staff canceled
+ * or handed over first gets the note alone, so it cannot be put back either. Runs with the refund
+ * being saved, and never stops it: Orders also reads the money and says so.
+ */
+export async function cancelRefundedCustoms(client: Sql, back: { paymentRef: string; claimKey: string; actorEmail: string }): Promise<void> {
+  await client.query('savepoint refunded_customs');
+  try {
+    // A refund by item takes off its own pieces right after this.
+    const byItem = (await client.query(`select 1 from pro_shop_returns where 'refund:' || return_key = $1 and status = 'open'`, [back.claimKey])).rowCount;
+    const refs = byItem ? [] : (await client.query(
+      `select distinct ref_id from manual_payments where payment_ref = $1 and entry_type = 'payment' and kind = 'retail' and ref_id is not null`, [back.paymentRef])).rows.map(row => String(row.ref_id));
+    const customs = [...(await loadCustoms(client, refs)).keys()];
+    const money = await customMoney(client, customs);
+    const done = customs.filter(id => money.get(id)?.all);
+    if (done.length) {
+      await client.query(
+        `with mine as (
+           select l.id, l.status from pro_shop_desk_lines l join shop_custom_orders c on c.desk_line_id = l.id
+            where c.id = any($1::uuid[]) for update of l
+         ), moved as (
+           update pro_shop_desk_lines l set status = 'canceled', actor_email = $2, status_at = now() from mine where l.id = mine.id and mine.status not in ('picked_up', 'canceled')
+         )
+         insert into pro_shop_desk_events (line_id, from_status, to_status, note, actor_email)
+         select id, status, case when status = 'picked_up' then 'picked_up' else 'canceled' end, $3, $2 from mine
+          where not exists (select 1 from pro_shop_desk_events e where e.line_id = mine.id and e.to_status = mine.status and e.note = $3)`,
+        [done, back.actorEmail || null, RETURN_NOTES.refund]);
+    }
+    await client.query('release savepoint refunded_customs');
+  } catch (err) {
+    await client.query('rollback to savepoint refunded_customs');
+    console.error(JSON.stringify({ event: 'refunded_custom_not_canceled', paymentRef: back.paymentRef, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+  }
+}
 
 type ShortCount = { itemName: string; qty: number };
 

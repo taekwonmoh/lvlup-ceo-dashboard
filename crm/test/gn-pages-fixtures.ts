@@ -51,6 +51,56 @@ function ninjaToday(S: Row, query: URLSearchParams) {
   };
 }
 
+/** After School with spots on, 29 children here, one who starts later, and a line. It answers in the shapes of src/after-school-spots.ts. */
+export function spotsOn(more: Row = {}): Row {
+  const A: Row = { limit: 30, students: 29, startLater: 1, held: 0, on: { staff: true, wait: true, join: true, email: false }, joinNeeds: [], leaving: [], may: { add: true, price: true, settings: true, switches: true }, version: 1, calls: [], ...more };
+  const link = 'https://goninja.net/after-school-join#' + 'a1b2'.repeat(16);
+  const row = (n: number, first: string, last: string, extra: Row = {}): Row => ({
+    id: id(700 + n), version: 'v1', state: 'waiting', place: null, first, last, age: 7, birthDate: '2019-05-02', school: 'Oak Elementary', grade: '2nd', wantsOn: ahead(25), note: '', askedAt: ahead(-n) + 'T18:00:00.000Z', source: 'website', saysLvlup: false, saysSibling: false,
+    parent: { name: 'Robin ' + last, phone: '(555) 010-02' + String(n).padStart(2, '0'), email: first.toLowerCase() + '@example.test' }, offer: null, joined: null, alreadyIn: false, askedAgain: [], ...extra,
+  });
+  A.rows ||= [
+    row(1, 'Avery', 'Birch', { note: 'Call after 3' }), row(2, 'Riley', 'Alder', { grade: '3rd', age: 8, saysLvlup: true }), row(3, 'Kai', 'Lowell', { grade: 'Kindergarten', age: 5, wantsOn: null, source: 'staff' }),
+  ];
+  A.row = row;
+  A.offer = (over: Row = {}): Row => ({ until: ahead(2) + 'T22:30:00.000Z', by: 'Sam Test', startsOn: ahead(25), weeklyCents: 12900, link, copyWords: 'Hi Robin, a spot opened for Avery in After School at Go Ninja Waunakee. It is held until ' + new Date(ahead(2) + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' }) + ' at 4:30 PM. Join here: ' + link, ...over });
+  A.spots = (): Row => {
+    const held = A.rows.filter((one: Row) => ['offered', 'joining', 'joined'].includes(one.state)).length + A.held, taken = A.students + A.startLater + held, free = Math.max(0, A.limit - taken);
+    const waiting = A.rows.filter((one: Row) => one.state === 'waiting'), first = waiting[0];
+    return { limit: A.limit, taken, free, words: taken > A.limit ? `${taken} of ${A.limit}. Nobody is removed. Sign-up is closed.` : !free ? 'Full.' : free === 1 ? '1 spot is open.' : `${free} spots are open.`, students: A.students, startLater: A.startLater, held, leaving: A.leaving,
+      waiting: waiting.length, toFinish: A.rows.filter((one: Row) => one.state === 'joined').length, offers: A.rows.filter((one: Row) => one.state === 'offered').length, ranOut: A.rows.filter((one: Row) => one.state === 'ran_out').length, firstInLine: first ? { id: first.id, first: first.first, last: first.last, grade: first.grade, wantsOn: first.wantsOn } : null };
+  };
+  A.settings = (): Row => ({ version: String(A.version), spots: A.limit, lastDay: '2027-06-09', weeklyCents: 12900, lvlupOffCents: 1000, siblingOffCents: 1000, signupFeeCents: 10000, billWeekday: 2, offerHours: 48, on: A.on, joinNeeds: A.joinNeeds });
+  const weekLater = (day: string) => new Date(Date.parse(day + 'T12:00:00Z') + 7 * 864e5).toISOString().slice(0, 10);
+  const tuesday = ahead(5 + ((2 - new Date(ahead(5) + 'T12:00:00Z').getUTCDay() + 7) % 7));
+  A.quote = (over: Row = {}): Row => ({ weeklyCents: 12900, why: [], words: '$129 a week. The usual price.', signupCents: 10000, usualSignupCents: 10000, signupWords: null, firstBillOn: tuesday, firstBillChoices: [tuesday, weekLater(tuesday)], missed: [], askedBefore: 0, sameName: null, noSchool: null, also: null, earlier: null, told: null, firstPaymentCents: 22900, cardFeeCents: 664, weeklyFeeCents: 374, lastBillOn: '2027-06-08', lastDay: '2027-06-09', family: { state: 'new' }, card: { onFile: false, words: 'No card yet. Add one before the first payment.' }, spot: { free: 1, words: '1 spot is open.' }, alreadyIn: false, ...over });
+  A.answer = (method: string, what: string | undefined, body: Row): Reply => {
+    A.calls.push({ method, what, body });
+    const number = () => A.rows.filter((one: Row) => one.state === 'waiting').forEach((one: Row, i: number) => { one.place = i + 1; });
+    number();
+    const said = A.replies?.[method + ' ' + (what ?? '')];
+    if (said) return typeof said === 'function' ? said(body, A) : said;
+    if (method === 'PUT') {
+      if (body.spots) A.limit = body.spots;
+      Object.assign(A.on, body.on || {}); A.version += 1;
+      return ok({ settings: A.settings(), spots: A.on.staff ? A.spots() : null });
+    }
+    if (what === 'waitlist' && method === 'GET') return ok({ rows: ['joined', 'ran_out', 'offered', 'joining', 'waiting'].flatMap((state) => A.rows.filter((one: Row) => one.state === state)) });
+    if (what === 'waitlist') { const one = row(90, body.child.first, body.child.last, { grade: body.child.grade, school: body.child.school, wantsOn: body.wantsOn }); A.rows.push(one); number(); return ok({ row: one, emailed: 'off', spots: A.spots() }, 201); }
+    if (what === 'quote') return ok(A.quote());
+    if (what === 'students') { const quote = A.quote(); A.rows = A.rows.filter((one: Row) => one.id !== body.requestId); A.students += 1; return ok({ memberId: id(2001), startsOn: body.startsOn, lastDay: '2027-06-09', weeklyCents: body.weeklyCents, signupCents: body.signupCents, firstBillOn: body.firstBillOn, firstPaymentCents: body.weeklyCents + body.signupCents, waits: false, card: quote.card, spots: A.spots() }, 201); }
+    if (what === 'leave') { A.leaving = [{ memberId: body.memberId, first: 'Milo', last: 'Fern', lastDay: body.lastDay }]; const s = A.spots(); return ok({ lastDay: body.lastDay, freeFrom: new Date(Date.parse(body.lastDay + 'T12:00:00Z') + 864e5).toISOString().slice(0, 10), backOn: null, firstInLine: s.firstInLine, spots: s }); }
+    const one = A.rows.find((it: Row) => it.id === what);
+    if (!one) return no(404, 'not_found', 'Not found.');
+    if (body.action === 'offer') { Object.assign(one, { state: 'offered', place: null, offer: A.offer() }); return ok({ row: one, link, copyWords: one.offer.copyWords, emailed: 'off', spots: A.spots() }); }
+    if (body.action === 'take_back') { Object.assign(one, { state: 'waiting', offer: null }); number(); return ok({ row: one, spots: A.spots() }); }
+    if (body.action === 'remove') { A.rows = A.rows.filter((it: Row) => it !== one); return ok({ row: { ...one, state: 'removed' }, spots: A.spots() }); }
+    Object.assign(one, body.child, { wantsOn: body.wantsOn });
+    return ok({ row: one, spots: A.spots() });
+  };
+  return A;
+}
+
 export function ninja(more: Row = {}) {
   const S: Row = {
     who: { role: 'admin', platformRole: 'owner' }, sides: SIDES, may: { facts: true, takeOffMayNot: true, pickupNames: true, money: true, same: true }, spots: true, paidOther: true, canCheckIn: true,
@@ -108,13 +158,14 @@ export function ninja(more: Row = {}) {
 
   function goNinja(method: string, path: string, body: Row, query: URLSearchParams): Reply {
     const at = path.split('/').slice(3);
-    if (path === '/v1/goninja/after-school') {
+    if (path === '/v1/goninja/after-school' && method === 'GET') {
       const on = S.after.filter((one: Row) => !one.startsLater);
       // A camp in Waunakee today: no After School, so nobody comes today.
       const camp = S.sessions.map((row: Row) => row.base).find((one: Row) => one.locationId === 'goninjaW' && one.kind !== 'parent_night_out' && one.status === 'on' && one.days.some((day: Row) => day.on === TODAY));
       if (camp) S.after.forEach((one: Row) => { one.comesToday = false; });
-      return ok({ locationId: 'goninjaW', on: TODAY, camp: camp ? { id: camp.id, name: camp.name } : null, canCheckIn: S.canCheckIn, count: on.length, here: on.filter((one: Row) => one.visit && !one.visit.leftAt).length, pickedUp: on.filter((one: Row) => one.visit?.leftAt).length, may: S.may, kids: S.after.map((one: Row) => (S.may.money ? one : { ...one, tuition: null })) });
+      return ok({ locationId: 'goninjaW', on: TODAY, camp: camp ? { id: camp.id, name: camp.name } : null, canCheckIn: S.canCheckIn, count: on.length, here: on.filter((one: Row) => one.visit && !one.visit.leftAt).length, pickedUp: on.filter((one: Row) => one.visit?.leftAt).length, may: { ...S.may, ...(S.as ? S.as.may : {}) }, ...(S.as ? { spots: S.as.on.staff ? S.as.spots() : null, settings: S.as.settings() } : {}), kids: S.after.map((one: Row) => (S.may.money ? one : { ...one, tuition: null })) });
     }
+    if (at[0] === 'after-school' && S.as) return S.as.answer(method, at[1], body);
     if (at[0] === 'visits') {
       if (!at[1]) {
         const one = body.program === 'session' ? S.sessions.flatMap((row: Row) => row.kids).find((row: Row) => row.spotId === body.spotId).kid : S.after.find((row: Row) => row.memberId === body.memberId);

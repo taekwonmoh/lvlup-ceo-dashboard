@@ -22,7 +22,7 @@
   function camps() { return root.CrmCampsDesk; }
   function enc(id) { return encodeURIComponent(id); }
   function short(date) { return kit().dayText(date, { month: 'short', day: 'numeric', year: 'numeric' }); }
-  function hashOf(s) { return '#' + (s.kind === 'parent_night_out' ? 'nights/' : 'camps/') + (s.id || s.sessionId); }
+  function hashOf(s) { return s.source === 'after_school' ? '#afterschool' : '#' + (s.kind === 'parent_night_out' ? 'nights/' : 'camps/') + (s.id || s.sessionId); }
 
   /* ---- reading ---- */
   function places(ctx) { var list = (ctx.side.sides() || {}).camps || []; return ctx.locations.filter(function (id) { return list.indexOf(id) >= 0; }); }
@@ -167,7 +167,7 @@
       var where = places(ctx).length > 1 ? ctx.side.name(place) : '';
       (a.withoutPlace || []).forEach(function (row) { out.push({ kind: 'place', place: place, row: row, id: row.itemId, title: row.child + ' was paid for and has no spot', words: ['Wanted ' + row.wanted, row.why, ctx.money(row.paidCents) + ' paid', where] }); });
       (a.movesAsked || []).forEach(function (row) { out.push({ kind: 'move', place: place, row: row, id: row.itemId, title: row.child + '’s family asks to move', words: ['Now on ' + row.from, row.to ? 'To ' + row.to.when + '. ' + row.to.words : 'No date chosen', where], quote: row.note }); });
-      (a.told || []).forEach(function (row) { out.push({ kind: 'told', place: place, row: row, id: row.orderKidId, title: row.own ? 'There is another ' + row.child + ' on file' : 'Confirm what was typed online about ' + row.child, words: (row.own ? [(row.over ? 'Typed online by ' : 'Paid online by ') + row.buyerName + ', ' + row.buyerPhone, (row.mayNot || []).length ? kit().toldWords({ mayNot: row.mayNot }) : '', 'Say first whether it is the same child'] : [row.buyerName + ' typed: ' + (kit().toldWords(row) || 'no allergies')]).concat(row.over ? ['The date is over, or the child was taken off. The name still needs an answer'] : [], where) }); });
+      (a.told || []).forEach(function (row) { out.push({ kind: 'told', place: place, row: row, id: row.orderKidId, title: row.own ? 'There is another ' + row.child + ' on file' : 'Confirm what was typed online about ' + row.child, words: (row.own ? [(row.over ? 'Typed online by ' : row.source === 'after_school' ? 'Signed up online by ' : 'Paid online by ') + row.buyerName + ', ' + row.buyerPhone, (row.mayNot || []).length ? kit().toldWords({ mayNot: row.mayNot }) : '', 'Say first whether it is the same child'] : [row.buyerName + ' typed: ' + (kit().toldWords(row) || 'no allergies')]).concat(row.over ? [row.source === 'after_school' ? 'The child is not in After School any more. The name still needs an answer' : 'The date is over, or the child was taken off. The name still needs an answer'] : [], where) }); });
       (a.bookStops || []).forEach(function (row) { out.push({ kind: 'stop', place: place, row: row, id: row.id, title: 'Somebody tried to book ' + row.child + ' again online', words: [row.asked.join('. '), 'Typed by ' + [row.buyerName, row.buyerPhone, row.buyerEmail].filter(Boolean).join(', '), row.tries > 1 ? kit().plural(row.tries, 'try', 'tries') : '', kit().dayText(kit().dayOf(row.at)) + ', ' + kit().clockOf(row.at), where] }); });
       (a.moneyBack || []).forEach(function (row) { out.push({ kind: 'back', place: place, row: row, id: row.spotId, title: 'Is ' + row.child + ' still coming?', words: [String(row.words).replace(/ Is this child still coming\?$/, ''), ctx.money(row.wentBackCents), row.date, where] }); });
       (a.canceled || []).forEach(function (row) { out.push({ kind: 'canceled', place: place, row: row, id: row.spotId, title: 'We canceled a date ' + row.child + ' was taken off', words: [row.words, row.date, where] }); });
@@ -206,7 +206,7 @@
   /** The same things for Today, each with the page it opens. */
   function todayRows(ctx) {
     return (root.CrmGnCaller && root.CrmGnCaller.pending() ? [{ title: 'A camp payment has no answer yet', words: 'Do not charge again.', hash: '#camps/book' }] : []).concat(needs(ctx).map(function (one) {
-      return { title: one.title, words: lineOf(one), hash: one.row.kind === 'parent_night_out' ? '#nights' : '#camps' };
+      return { title: one.title, words: lineOf(one), hash: one.row.source === 'after_school' ? '#afterschool' : one.row.kind === 'parent_night_out' ? '#nights' : '#camps' };
     }));
   }
 
@@ -385,7 +385,7 @@
       var esc = ctx.esc;
       var name = function (list) { return list.map(function (who) { return who.name + (who.relation ? ' (' + who.relation + ')' : '') + (who.phone ? ', ' + who.phone : ''); }).join('. '); };
       var parts = [
-        row.payer ? ['payer', row.payer.name + ', who paid, can pick up', [row.payer.relation, row.payer.phone].filter(Boolean).join(', ')] : null,
+        row.payer ? ['payer', row.payer.name + (row.source === 'after_school' ? ', who signed up, can pick up' : ', who paid, can pick up'), [row.payer.relation, row.payer.phone].filter(Boolean).join(', ')] : null,
         (row.pickup || []).length ? ['pickup', row.pickup.length > 1 ? 'These people can pick up' : 'This person can pick up', name(row.pickup) + ((row.tookOff || []).length ? '. Our staff took ' + row.tookOff.join(' and ') + ' off the list earlier' : '')] : null,
         (row.mayNot || []).length ? ['may_not', 'May NOT pick up: ' + row.mayNot.map(function (who) { return who.name; }).join(', '), row.mayNot.map(function (who) { return [who.note ? '“' + who.note + '”.' : '', who.parent ? who.name + ' is a parent on file. Ask an owner first, and look at the court paper.' : ''].filter(Boolean).join(' '); }).filter(Boolean).join('. ')] : null,
         row.emergency ? ['emergency', 'New emergency contact', [row.emergency.name, row.emergency.phone].filter(Boolean).join(', ')] : null,
@@ -398,7 +398,7 @@
       var some = parts.some(function (part) { return sheet.use[part[0]]; });
       sheet.off = false;
       if (sheet.leave) return ['About ' + esc(row.child), kit().leaveHtml(ctx, 'gb-leave')];
-      return ['About ' + esc(row.child), '<p>' + esc(row.buyerName) + ' paid online and typed this. Anybody can type a child’s name, so it does not count yet. Call a parent who is on file.</p>' +
+      return ['About ' + esc(row.child), '<p>' + esc(row.buyerName) + (row.source === 'after_school' ? ' signed up online and typed this.' : ' paid online and typed this.')  + ' Anybody can type a child’s name, so it does not count yet. Call a parent who is on file.</p>' +
         '<p class="gn-rule ask"><strong>Call</strong>' + ((row.parents || []).map(function (who) { return esc(who.name) + (who.phone ? ': <strong class="gn-phone">' + esc(who.phone) + '</strong>' : ': no phone on file'); }).join('<br>') || ((row.mayNot || []).some(function (who) { return who.parent; }) ? 'No other parent is on file. Ask a manager.' : 'No parent is on file. Look in GymDesk, or ask a manager.')) + '</p>' + wrongHtml(ctx) +
         '<fieldset class="gn-told-parts"><legend>What is right?</legend>' + parts.map(function (part) {
           return '<label class="gn-tick"><input type="checkbox" id="gb-f-use-' + part[0] + '" data-fresh' + (sheet.use[part[0]] ? ' checked' : '') + (sheet.busy ? ' disabled' : '') + '><span><strong>' + esc(part[1]) + '</strong>' + (part[2] ? '<span class="gn-quiet">' + esc(part[2]) + '</span>' : '') + '</span></label>';
@@ -661,6 +661,11 @@
       ctx.render();
     });
   }
+  /** The same window from the After School list. That row has the child, and the answers of the child. */
+  function openTold(ctx, kid, one, place, from) {
+    var row = Object.assign({}, one, { child: kit().fullName(kid), first: kid.first, parents: (kid.parents || []).filter(function (who) { return !who.barred && !who.toldNot; }) });
+    openSheet(ctx, { what: 'told', row: row, place: place, use: {}, asked: false, values: { what: '', with: '' } }, from);
+  }
   /** On the list of a date, for a child with something typed online that nobody confirmed. */
   function askButton(ctx, kid, name) {
     var one = ready(ctx) ? (kid.told || []).filter(function (row) { return !row.own && needOf(ctx, row.orderKidId); })[0] : null;
@@ -888,6 +893,6 @@
 
   root.CrmGnBooking = {
     ready: ready, data: data, bodyOf: bodyOf, places: places, program: program, mayBook: mayBook, datesOf: datesOf, siteHtml: siteHtml, keptHtml: keptHtml, panelHtml: panelHtml, dateActsHtml: dateActsHtml, lookHtml: lookHtml, creditsHtml: creditsHtml, creditWords: creditWords, creditsFor: creditsFor, todayRows: todayRows, paidHtml: paidHtml, paymentHtml: paymentHtml, linkHtml: linkHtml,
-    openMove: openMove, openOff: openOff, openPart: openPart, partButton: partButton, askButton: askButton, backButtons: backButtons, aboutRow: aboutRow, studentHtml: studentHtml, refundClosed: refundClosed, copy: copy, facts: facts, reread: reread, dialog: dialog, handle: handle, onInput: onInput, dirty: dirty, reset: reset,
+    openMove: openMove, openOff: openOff, openPart: openPart, partButton: partButton, askButton: askButton, openTold: openTold, backButtons: backButtons, aboutRow: aboutRow, studentHtml: studentHtml, refundClosed: refundClosed, copy: copy, facts: facts, reread: reread, dialog: dialog, handle: handle, onInput: onInput, dirty: dirty, reset: reset,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

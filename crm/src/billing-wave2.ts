@@ -15,7 +15,6 @@ import { isLocationId } from './automations.ts';
 import { ownsCards } from './payer-scope.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { posCategoryLabel } from './pos-charge.ts';
-import { paintReferralSchedule } from './referral-bonus.ts';
 
 export type CardState = 'unknown' | 'ok' | 'expired' | 'soon';
 
@@ -243,12 +242,7 @@ export async function listUpcoming(db: Sql, actor: Actor | null, membershipId: s
      from scheduled_payment_overrides where membership_id = $1`,
     [membership.id],
   );
-  const pending = await db.query(
-    `select count(*)::int as n from referral_rewards
-     where referrer_family_id = $1 and status = 'pending'`,
-    [membership.familyId],
-  );
-  const payments = paintReferralSchedule(upcomingPayments({
+  const payments = upcomingPayments({
     anchor: start.anchor,
     cadence: membership.cadence,
     asOf,
@@ -264,7 +258,7 @@ export async function listUpcoming(db: Sql, actor: Actor | null, membershipId: s
       skip: row.skip === true,
       undoneAt: row.undone_at ? String(row.undone_at) : null,
     })),
-  }), Number(pending.rows[0]?.n || 0));
+  }).map(row => ({ ...row, label: row.skip ? 'Skipped' : 'Tuition', bonus: false }));
   return {
     status: 200,
     body: {

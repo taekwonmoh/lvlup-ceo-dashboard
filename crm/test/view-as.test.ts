@@ -177,10 +177,10 @@ test('every write on every route is refused before any route runs, and so is eve
   // The pages a view may open, written out so that widening it takes a deliberate change here.
   const shape = (path: string) => path.replace(/00000000-0000-4000-8000-000000000001/g, ':id');
   const expected = [
-    '/v1/classes', '/v1/events', '/v1/families/:id', '/v1/family/contacts', '/v1/family/events', '/v1/family/events/:id/roster',
-    '/v1/family/private-lessons', '/v1/family/reservations', '/v1/family/schedule', '/v1/family/schedule/:id/roster', '/v1/health', '/v1/me',
-    '/v1/me/billing', '/v1/me/holds', '/v1/me/members/:id/avatar', '/v1/me/members/:id/journey', '/v1/me/payment-methods', '/v1/me/photo-consent', '/v1/me/photos',
-    '/v1/me/photos/file', '/v1/me/receipts', '/v1/me/referral', '/v1/members', '/v1/members/:id', '/v1/members/:id/black-belt', '/v1/members/:id/rank', '/v1/members/:id/resources',
+    '/v1/classes', '/v1/events', '/v1/families/:id', '/v1/family/contacts', '/v1/family/events', '/v1/family/events/:id/roster', '/v1/family/links',
+    '/v1/family/private-lessons', '/v1/family/reservations', '/v1/family/schedule', '/v1/family/schedule/:id/roster', '/v1/family/shop-custom', '/v1/family/shop-picks', '/v1/health', '/v1/me',
+    '/v1/me/billing', '/v1/me/holds', '/v1/me/members/:id/avatar', '/v1/me/members/:id/journey', '/v1/me/messages', '/v1/me/payment-methods', '/v1/me/photo-consent', '/v1/me/photos',
+    '/v1/me/photos/file', '/v1/me/receipts', '/v1/me/referral', '/v1/me/referral-link', '/v1/members', '/v1/members/:id', '/v1/members/:id/black-belt', '/v1/members/:id/rank', '/v1/members/:id/resources',
     '/v1/me/split', '/v1/pro-shop/items', '/v1/rank-progress', '/v1/referrals/invites', '/v1/shop/catalog',
   ];
   const extra = allowed.map(shape).filter(path => !expected.includes(path) && !/^\/v1\/(members|families)\/[a-z-]+$/.test(path));
@@ -200,6 +200,10 @@ test('opening every page of the view writes nothing at all', async () => {
   await storeVaultedProfile(pool, { merchantLocationId: 'waunakee', familyId: f.id, customerProfileId: '93000009', paymentProfileId: '83000009', methodType: 'card' });
   const { token } = await open(f.members[0], OWNER);
   const id = f.members[0];
+  // On, so the two pages behind these switches answer for real. The parent has a calendar link, which a view must not show.
+  await pool.query(`update crm_feature_flags set enabled = true where key in ('family_logins', 'message_choices', 'family_links')`);
+  await pool.query(
+    `insert into family_calendar_links (email, nonce, token_hash) values ('lux.parent@example.test', repeat('n', 32), repeat('a', 64))`);
   const beforeAll = await snapshot();
   const broken: string[] = [];
   for (const path of [
@@ -207,12 +211,17 @@ test('opening every page of the view writes nothing at all', async () => {
     `/v1/me/members/${id}/avatar`, `/v1/me/members/${id}/journey`, '/v1/members', `/v1/members/${id}`, `/v1/members/${id}/rank`,
     `/v1/members/${id}/resources`, `/v1/members/${id}/black-belt`, `/v1/families/${f.id}`, '/v1/family/schedule', '/v1/family/reservations',
     '/v1/family/events', '/v1/family/private-lessons', '/v1/family/contacts', '/v1/referrals/invites', '/v1/events', '/v1/pro-shop/items', '/v1/shop/catalog',
+    '/v1/me/messages', '/v1/family/links',
   ]) {
     const res = await call('GET', path, token);
     if (res.status >= 500) broken.push(`${path} ${res.status} ${JSON.stringify(res.body)}`);
   }
   assert.deepEqual(broken, []);
   assert.deepEqual(await snapshot(), beforeAll);
+  const messages = await call('GET', '/v1/me/messages', token);
+  assert.deepEqual([messages.status, messages.body.calendar.on, messages.body.calendar.link], [200, true, '']);
+  assert.equal((await call('GET', '/v1/family/links', token)).status, 200);
+  await pool.query(`update crm_feature_flags set enabled = false where key in ('family_logins', 'message_choices', 'family_links')`);
 });
 
 test('on the members site a staff login with no family gets an empty list, never the roster', async () => {

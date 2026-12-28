@@ -5,6 +5,7 @@
  * now, which is answered here so the page gets both.
  */
 import { afterSchool } from './after-school.ts';
+import { addStudent, addToLine, changeRequest, leave, quote, saveSetup, waitlist } from './after-school-spots.ts';
 import { chicagoToday } from './dates.ts';
 import { door, GnRefusal, notFound, type Answer, type Ctx, type GnInput } from './gn-access.ts';
 import { answerBookStop, answerCanceled, booking, deskBook, deskCard, deskOrder, deskQuote, giveDate, keepSpot, moveAnswered, openSession, priceSession, saveBooking, savePrices } from './gn-booking-staff.ts';
@@ -35,6 +36,10 @@ function run(ctx: Ctx, method: string, parts: string[]): Promise<Answer> {
   if (parts.length > 3) throw notFound();
   switch (route) {
     case 'GET after-school': return afterSchool(ctx);
+    case 'PUT after-school': return saveSetup(ctx);
+    case 'GET after-school/:id': if (id !== 'waitlist') throw notFound(); return waitlist(ctx);
+    case 'POST after-school/:id':
+      return id === 'quote' ? quote(ctx) : id === 'students' ? addStudent(ctx) : id === 'waitlist' ? addToLine(ctx) : id === 'leave' ? leave(ctx) : changeRequest(ctx, id);
     case 'POST visits': return checkIn(ctx);
     case 'POST visits/:id/left': return pickedUp(ctx, id);
     case 'POST visits/:id/undo': return undoVisit(ctx, id);

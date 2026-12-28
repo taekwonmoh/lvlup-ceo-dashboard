@@ -10,6 +10,7 @@
  * Read-only: it reflects whatever plans the admin has activated in the catalog — it does NOT
  * define or hardcode prices. The signup below only saves a request for the front desk.
  */
+import { codeToKeep } from './family-referrals.ts';
 import { CrmError } from './errors.ts';
 import type { Sql, SqlPool } from './query.ts';
 import { isLocationId } from './automations.ts';
@@ -135,7 +136,7 @@ export async function handlePublicEnroll(input: {
   await saveEnrollmentRequest(db, {
     locationId: school, planId, term, leadId: null,
     guardian: { ...guardian, email, phone: normalizeDeliveryAddress(input.body.phone) },
-    child: { firstName: child.first, lastName: child.last || guardian.last, birthDate: birthDay(input.body.birthDate), age: str(input.body.childAge, 3) },
+    child: { firstName: child.first, lastName: child.last || guardian.last, birthDate: birthDay(input.body.birthDate), age: str(input.body.childAge, 3), ...await codeToKeep(db, input.body.referralCode) },
   });
   // The same sentence for everybody. Saying that a class is on file would tell anyone who trains here.
   const intro = await introSetting(input.pool as unknown as Queryable, school);

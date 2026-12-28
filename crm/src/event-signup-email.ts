@@ -26,6 +26,7 @@ import { spotChargeOpen } from './desk-due.ts';
 import { normalizeEventType } from './cross-brand-events.ts';
 import { isMadeUpEmail } from './email-send.ts';
 import type { EventOrder } from './event-orders.ts';
+import { addedPersonName } from './family-logins.ts';
 import { buyerEmail, loadPayer } from './family-payer.ts';
 import { FIRST_CLASS_PLACES } from './first-class.ts';
 import { isFirstClassSchool } from './first-class-titles.ts';
@@ -40,6 +41,7 @@ import { isPrivateLessonRow } from './private-lessons.ts';
 import { isUuid, type Sql } from './query.ts';
 import type { ReceiptStatus } from './sale-receipt.ts';
 import { schoolSender } from './school-senders.ts';
+import { ENTRY_COLUMNS, entryFrom } from './tournament-entries.ts';
 import { resolveTransactionalContact, type SignupWords, type TransactionalOutcome } from './transactional.ts';
 
 /**
@@ -233,6 +235,18 @@ function wordsFor(event: EventRow, people: Person[], waitedFor: string | null = 
   };
 }
 
+/** Which events of a tournament each of them signed up for. Nothing for any other event, or before events were picked. */
+async function competingIn(db: Queryable, event: EventRow, people: Person[]): Promise<string[]> {
+  if (normalizeEventType(event.event_type) !== 'tournament') return [];
+  const rows = (await db.query(`select ${ENTRY_COLUMNS} from tournament_entries t where t.registration_id = any($1::uuid[])`, [people.map(person => person.id)])).rows;
+  const entries = people.map(person => rows.find(row => String(row.registration_id) === person.id));
+  const names = namesOf(people)(people);
+  return entries.flatMap((row, index) => {
+    const events = row ? entryFrom(row).eventNames.join(', ') : '';
+    return events ? [`Events${people.length > 1 ? ` for ${names[index]}` : ''}: ${events}.`] : [];
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Nothing was paid: the note, and its email.
 // ---------------------------------------------------------------------------
@@ -305,8 +319,8 @@ async function readersOf(db: Queryable, note: Waiting): Promise<Readers> {
   const [first] = note.people;
   if (note.email) {
     const found = await withSecond(db, note.email);
-    // An adult student who signed up alone, or somebody with no login.
-    return { ...found, name: found.name || firstWord(first.lead_parent) || (first.member_id && note.people.length === 1 ? firstWord(first.first) : '') };
+    // An adult a parent added. Then an adult student who signed up alone, or somebody with no login.
+    return { ...found, name: found.name || firstWord(await addedPersonName(db as unknown as Sql, first.family_id, note.email)) || firstWord(first.lead_parent) || (first.member_id && note.people.length === 1 ? firstWord(first.first) : '') };
   }
   const emails = await familyEmails(db, first);
   return { emails, name: (await withSecond(db, emails[0] || null)).name };
@@ -339,7 +353,7 @@ async function sendNote(db: Queryable, followUp: FollowUpDeps, id: string): Prom
   const mine = await db.query(
     `update transactional_messages set reason = null where kind = 'receipt' and idempotency_key = $1 and status = 'sending' and reason is distinct from $2`, [KEY + id, WITH_RECEIPT]);
   if (!mine.rowCount) return null;
-  const words = wordsFor(note.event, note.people, note.waitedFor);
+  const words = { ...wordsFor(note.event, note.people, note.waitedFor), events: await competingIn(db, note.event, note.people) };
   const hello = await greeting(db, emails, name);
   const { status, to, missed, bounced } = await tellEach(emails, async email => {
     const { receipt } = await applyPaymentFollowUp(accountEmailDeps(followUp, db), {
@@ -453,22 +467,24 @@ async function allTold(db: Queryable, eventId: string, registrationIds: string[]
 export async function signupOfPayment(db: Queryable, paid: PaidPayment): Promise<PaidSignup | null> {
   if (paid.source === 'event') {
     const order = (await db.query(
-      `select o.id, o.buyer_name, o.attendees from event_orders o join manual_payments p on p.claim_key = o.claim_key where p.payment_ref = $1 and p.entry_type = 'payment' and o.status = 'paid' limit 1`,
+      `select o.id, o.buyer_name, o.attendees, exists (select 1 from tournament_prepaid_extras x where x.order_id = o.id) as added from event_orders o join manual_payments p on p.claim_key = o.claim_key where p.payment_ref = $1 and p.entry_type = 'payment' and o.status = 'paid' limit 1`,
       [paid.paymentRef])).rows[0];
     if (!order) return null;
     // In the order the family picked them.
     const picked = (order.attendees as Array<{ memberId: string | null }>).map(person => person.memberId);
-    const all = ((await db.query(`${PEOPLE} where r.order_id = $1`, [order.id])).rows as Person[])
+    // Somebody who already paid and only added an event keeps the spot they had, so the order is on the paid list and not on the spot.
+    const all = ((await db.query(
+      `${PEOPLE} where r.order_id = $1 or r.id in (select p.registration_id from tournament_prepaid_extras x join tournament_prepaid p on p.id = x.prepaid_id where x.order_id = $1 and p.removed_at is null)`, [order.id])).rows as Person[])
       .sort((a, b) => picked.indexOf(a.member_id) - picked.indexOf(b.member_id));
     const people = all.filter(person => person.status === 'registered');
     const event = people.length ? await loadEvent(db as unknown as Sql, people[0].event_id) : null;
     if (!event || !sendsSignupEmail(event) || people.some(person => person.event_id !== event.id)) return null;
-    if (await allTold(db, event.id, people.map(person => person.id))) return null;
+    if (!order.added && await allTold(db, event.id, people.map(person => person.id))) return null;
     const buyer = await buyerEmail(db, paid);
     const { emails, name } = await withSecond(db, buyer);
     // Staff added them while the payment was being checked, and that email still waits.
     const noteIds = await takeNotes(db, people.map(person => person.id));
-    const words = wordsFor(event, people);
+    const words: Omit<SignupWords, 'parentName'> = { ...wordsFor(event, people), events: await competingIn(db, event, people) };
     const hello = await greeting(db, emails, name || firstWord(order.buyer_name));
     // Somebody was taken off since. The payment is still the whole one, so it says who it was for.
     if (all.length > people.length) words.paidFor = namesOf(all)(all);
@@ -486,7 +502,7 @@ export async function signupOfPayment(db: Queryable, paid: PaidPayment): Promise
   // Two payers, now or before: what one of them paid is only for that one, and their own second email. The other one reads about the sign-up only.
   const two = !!paid.payerGuardianId || await isSeparate(db, paid.familyId || note.people[0].family_id);
   const payer = buyer && (two || !family.emails.some(email => email.toLowerCase() === buyer.toLowerCase())) ? await withSecond(db, buyer) : family;
-  const words = wordsFor(note.event, note.people, note.waitedFor);
+  const words = { ...wordsFor(note.event, note.people, note.waitedFor), events: await competingIn(db, note.event, note.people) };
   const emails = two ? real([...payer.emails, ...family.emails]) : payer.emails;
   const hello = await greeting(db, emails, payer.name);
   const theirs = (email: string) => payer.emails.some(own => own.toLowerCase() === email.trim().toLowerCase());

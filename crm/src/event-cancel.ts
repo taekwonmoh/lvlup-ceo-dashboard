@@ -15,6 +15,8 @@ import { canSeeStatements } from './family-scope.ts';
 import { loadMoneyTaken, loadPaidPayment, waitingText } from './money-back.ts';
 import { canTakeCash, isCashMethod } from './owner-rules.ts';
 import type { Queryable } from './payment-link.ts';
+import type { Sql } from './query.ts';
+import { NO_REFUND, packageHeld } from './tournament-money.ts';
 import { canRefund, cardRefundsOffText, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 
 export type SpotLook = {
@@ -157,7 +159,8 @@ export async function lookAtSpot(db: Queryable, actor: Actor, env: RefundEnv, ev
     no(disputedCents ? 'The cardholder disputed this payment, so there is nothing to refund. The dispute still has to be answered in Authorize.net.'
       : returnedCents ? 'The bank took this payment back, so there is nothing to refund.' : 'There is nothing left to give back.');
     if (charge) Object.assign(look, { why: `${look.why} ${chargeNote}`, sending: charge.state === 'sending' });
-  } else if (!mayRefund) no(`Only an owner or a manager can refund. ${TOLD}`, true);
+  } else if (await packageHeld(db as unknown as Sql, registrationId)) no(NO_REFUND);
+  else if (!mayRefund) no(`Only an owner or a manager can refund. ${TOLD}`, true);
   else if (byHand && !canTakeCash(actor)) no(`Only an owner can give back cash or a check. ${TOLD}`, true);
   else if (!byHand && !(await cardRefundsOn(db, env))) no(`${await cardRefundsOffText(db)} A note about the money goes to Payments to fix.`, true);
   else if (!part) no('This payment is not in the payment history yet. Look for it in Billing, under Transactions.', true);

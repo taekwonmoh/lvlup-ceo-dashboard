@@ -103,6 +103,7 @@
     parties.filter(function (time) { return time.party.waiversMissing > 0 && time.date <= addDays(ctx.today, 3); }).forEach(function (time) {
       rows.push(row('', k.plural(time.party.waiversMissing, 'party guest has', 'party guests have') + ' no waiver', nameOf(ctx, time.party) + '’s party, ' + (time.date === ctx.today ? 'today' : k.dayText(time.date, { weekday: 'long' })), open(ctx, { 'data-party': time.party.id }, nameOf(ctx, time.party))));
     });
+    (root.CrmAfterSchoolSpots ? root.CrmAfterSchoolSpots.lookRows(after && after.body) : []).forEach(function (one) { rows.push(row('', one[0], one[1], open(ctx, { 'data-hash': '#afterschool' }, 'After School'))); });
     ((after && after.body && after.body.kids) || []).filter(function (kid) { return kid.tuition && kid.tuition.declined; }).forEach(function (kid) {
       rows.push(row('', ctx.esc(k.fullName(kid)) + '’s card was declined', 'After School' + (kid.tuition.weeklyCents != null ? ', ' + ctx.money(kid.tuition.weeklyCents) : ''), open(ctx, { 'data-member': kid.memberId }, k.fullName(kid))));
     });

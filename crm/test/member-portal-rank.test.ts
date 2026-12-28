@@ -227,12 +227,13 @@ test('portal ranks: Songahm belt plus Legacy level and collar, belt only, and no
   assert.equal(JSON.stringify(noneBody).includes('White'), false);
 });
 
-test('GET /v1/me/referral returns the public book share URL and an empty list', async () => {
+test('GET /v1/me/referral shows no link and no names: the link is on /v1/me/referral-link, while it is on', async () => {
   const withCode = mockPool({ referralCode: 'FRIEND7K', referrals: [] });
   const card = await call('/v1/me/referral', withCode);
   assert.equal(card.status, 200, JSON.stringify(card.body));
   const body = card.body as Row;
-  assert.equal(body.shareUrl, 'https://lvlupma.com/book?ref=FRIEND7K');
+  assert.equal(body.shareUrl, null);
+  assert.equal(JSON.stringify(body).includes('FRIEND7K'), false);
   assert.deepEqual(body.referrals, []);
   assert.equal(JSON.stringify(body).includes('Skyler'), false);
 

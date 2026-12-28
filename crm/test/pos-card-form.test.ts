@@ -271,8 +271,11 @@ test('a card number typed or swiped into the name, the email, or a description n
   assert.match(other.toasts.at(-1) || '', /Take the card number out/);
   // The page and the server say the same about every one of these.
   const { holds } = other.context.CrmPosCard;
+  const YEARS = ['2023', '2024', '2025', '2026'];
   for (const [text, is] of [[`Kim ${spaced(FOURS)} 12/29`, true], [SWIPE, true], [FOURS + '12/29', true], [FOURS + '1229', true], [AMEX.join(' '), true], [`%B${AMEX.join(' ')}^SAMPLE/KIM^2912`, true],
-    ['Kim Sample 608-555-0100', false], ['Kim 608-555-0100 608-555-0101', false], ['Order 2027-01-15 #1234', false], ['', false], ["O'Brien-Sample", false]] as const) {
+    ['Kim Sample 608-555-0100', false], ['Kim 608-555-0100 608-555-0101', false], ['Order 2027-01-15 #1234', false], ['', false], ["O'Brien-Sample", false],
+    // The years of a title in a row, one of which has a check digit that fits. With a card among them it is still a card.
+    [`State Champion ${YEARS.join(' ')}: Forms`, false], [`State Champion ${YEARS.join(' - ')}`, false], [['1998', '1999', '2000', '2001', '2002'].join(' '), false], [YEARS.join(''), true], [`2025 2026 ${spaced(FOURS)}`, true]] as const) {
     assert.deepEqual([holds(text), holdsCardNumber(text)], [is, is], text);
   }
 });

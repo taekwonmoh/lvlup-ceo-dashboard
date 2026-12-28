@@ -60,11 +60,6 @@
     { id: 'rev-morgan', personId: 'morgan', name: 'Morgan Sample', schoolName: 'LVLUP Waunakee', ruleLabel: 'First belt test', status: 'asked' },
     { id: 'rev-avery', personId: 'avery', name: 'Avery Sample', schoolName: 'Go Ninja Waunakee', ruleLabel: 'Birthday party', status: 'posted' },
   ];
-  var REFERRALS = [
-    { id: 'ref-jordan', referrer: 'Jordan Sample', friend: 'Riley Sample', schoolName: 'LVLUP Waunakee', perk: 'Buddy pass', status: 'earned' },
-    { id: 'ref-harper', referrer: 'Harper Sample', friend: 'Finley Sample', schoolName: 'LVLUP East Madison', perk: 'Class credit', status: 'used' },
-    { id: 'ref-robin', referrer: 'Robin Sample', friend: 'Perry Sample', schoolName: 'Go Ninja Waunakee', perk: 'Buddy pass', status: 'earned' },
-  ];
 
   function daysBetween(from, to) {
     return Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
@@ -658,11 +653,11 @@
   function page(ctx) {
     var esc = ctx.esc;
     var g = bag(ctx.store);
-    var views = [['pipeline', 'Pipeline'], ['lists', 'Smart Lists'], ['reviews', 'Reviews'], ['revive', 'Reactivate'], ['referrals', 'Referrals']];
+    var views = [['pipeline', 'Pipeline'], ['lists', 'Smart Lists'], ['reviews', 'Reviews'], ['revive', 'Reactivate']];
     var nav = '<div class="chips">' + views.map(function (view) {
       return '<button type="button" class="chip' + (g.view === view[0] ? ' on' : '') + '" data-act="growth-view" data-view="' + view[0] + '">' + esc(view[1]) + '</button>';
     }).join('') + '</div>';
-    return nav + (g.view === 'lists' ? listsHtml(ctx) : g.view === 'reviews' ? reviewsHtml(ctx) : g.view === 'revive' ? reviveHtml(ctx) : g.view === 'referrals' ? referralsHtml(ctx) : pipelineHtml(ctx));
+    return nav + (g.view === 'lists' ? listsHtml(ctx) : g.view === 'reviews' ? reviewsHtml(ctx) : g.view === 'revive' ? reviveHtml(ctx) : pipelineHtml(ctx));
   }
 
   function pipelineHtml(ctx) {
@@ -723,19 +718,6 @@
         return '<article class="card"><strong>' + esc(card.first + ' ' + card.last) + '</strong><p class="meta">' + esc(card.schoolName + ' · ' + card.source + ' · ' + card.daysInStage + ' days') + '</p>' +
           '<button type="button" class="big primary" data-act="revive-draft" data-id="' + esc(card.id) + '">Draft a new trial note</button></article>';
       }).join('') : '<p class="quiet">No cold leads in this sample.</p>');
-  }
-
-  function referralsHtml(ctx) {
-    var esc = ctx.esc;
-    var bySchool = {};
-    REFERRALS.forEach(function (row) { bySchool[row.schoolName] = (bySchool[row.schoolName] || 0) + 1; });
-    return '<h1>Referrals and perks</h1><p class="lede">Buddy passes and class credits for the sample families.</p>' +
-      REFERRALS.map(function (row) {
-        return '<article class="card"><strong>' + esc(row.referrer) + ' → ' + esc(row.friend) + '</strong><p class="meta">' + esc(row.schoolName + ' · ' + row.perk) + '</p><span class="badge' + (row.status === 'used' ? ' ok' : '') + '">' + esc(row.status) + '</span></article>';
-      }).join('') +
-      '<h2>By school</h2>' + Object.keys(bySchool).map(function (name) {
-        return '<p class="meta">' + esc(name) + ' · ' + bySchool[name] + '</p>';
-      }).join('');
   }
 
   function readSchedule(ctx) {

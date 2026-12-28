@@ -24,6 +24,8 @@ import { CrmError, priceMoved } from './errors.ts';
 import { familyLeads, lockFamily, sameChild } from './first-class.ts';
 import { afterLeadEnrolled } from './first-class-followups.ts';
 import { isFirstClassSchool } from './first-class-titles.ts';
+import { linkReferral } from './family-referrals.ts';
+import { senderPicked } from './family-referral-routes.ts';
 import { afterIntro, decideIntro, familyEmails, giveIntroCredit, introCredit, placeIntro, saveIntroSetting, startOnAt, WAITING_REQUEST, type IntroAsk } from './intro-credit.ts';
 import type { MembersPipelineEnv } from './members-pipeline.ts';
 import { assertNoPhoneText, joinName, splitName } from './names.ts';
@@ -34,6 +36,7 @@ import type { Queryable } from './payment-link.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { membershipsView } from './school-settings.ts';
 import { canDiscount, canEnroll, platformRoleOf } from './scope.ts';
+import { isOwnerActor } from './staff-access.ts';
 import { creditFits, loadLots, useLots, usedCents } from './tuition-credits.ts';
 
 export type Guardian = { first: string; last: string; email: string; phone: string };
@@ -238,6 +241,13 @@ const lessDiscount = (cents: number, discount: number) => Math.round(cents * (10
 async function requestChild(db: Sql, requestId: string | null): Promise<string> {
   const row = requestId ? (await db.query(`select children->0->>'firstName' as first from enrollment_requests where id = $1`, [requestId])).rows[0] : null;
   return String(row?.first || '').trim().toLowerCase();
+}
+
+/** The referral code the family's own form came with. */
+async function requestCode(client: Sql, requestId: string | null): Promise<string | null> {
+  if (!requestId) return null;
+  const row = (await client.query(`select children->0->>'referral' as code from enrollment_requests where id = $1`, [requestId])).rows[0];
+  return row?.code ? String(row.code) : null;
 }
 
 type QuoteStudent = { first: string; last: string; birthDate: string | null; planId: string; introOn: string | null };
@@ -481,6 +491,11 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
           [requestId, familyId, who.email],
         );
       }
+      // Who sent them. Nothing here can stop the enrollment, and nothing is saved while the switch is off.
+      await linkReferral(client, {
+        familyId, memberId: members[0].memberId, locationId, leadIds: [...new Set([...(leadId ? [leadId] : []), ...leads.map(row => row.id)])], email: guardian.email, phone: guardian.phone,
+        code: await requestCode(client, requestId), sentBy: await senderPicked(client, who, body.sentBy), by: who.email, byOwner: isOwnerActor(who),
+      });
       // Each child has a request of their own. One that somebody else is finishing now is left to them.
       const emails = await familyEmails(client as unknown as Queryable, familyId, guardian.email);
       for (const student of students.filter((_, i) => members[i].introCredit)) {
@@ -540,7 +555,8 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
  */
 export async function saveEnrollmentRequest(db: Sql, row: {
   locationId: string; planId: string | null; term: string; leadId: string | null; guardian: Guardian;
-  child: { firstName: string; lastName: string; birthDate: string; age: string };
+  /** `referral`: the code of the family that sent them. Only while referral links are on. */
+  child: { firstName: string; lastName: string; birthDate: string; age: string; referral?: string };
 }, now = new Date()): Promise<void> {
   const from = row.leadId ? 'lead:' + row.leadId : 'web:' + row.guardian.email.toLowerCase();
   await db.query(

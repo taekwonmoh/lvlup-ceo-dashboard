@@ -12,6 +12,9 @@ import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { applyStockCount, applyStockMove } from './pos-stock.ts';
 import { actorSchools, handleDesk, isDeskPath } from './pos-fulfillment.ts';
 import { handleSales, isSalesPath } from './shop-sales-history.ts';
+import { assertShopStaff } from './sale-returns.ts';
+import { handleCustom, isCustomPath } from './shop-custom.ts';
+import { handlePicks, isPicksPath } from './shop-picks.ts';
 import { handleSaleStock, isSaleStockPath } from './shop-sales.ts';
 import type { ReportEnv } from './authnet-reports.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
@@ -169,7 +172,7 @@ export function isProShopPath(method: string, parts: string[]): boolean {
   if (parts[2] === 'orders' && method === 'GET' && parts.length === 3) return true;
   if (parts[2] === 'orders' && method === 'POST' && parts.length === 3) return true;
   if (parts[2] === 'board' && method === 'GET' && parts.length === 3) return true;
-  if (isDeskPath(method, parts) || isSaleStockPath(method, parts) || isSalesPath(method, parts)) return true;
+  if (isDeskPath(method, parts) || isSaleStockPath(method, parts) || isSalesPath(method, parts) || isCustomPath(method, parts) || isPicksPath(method, parts)) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'fulfillment' && parts.length === 5) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'lines' && parts[6] === 'backorder' && parts.length === 7) return true;
   return false;
@@ -923,7 +926,7 @@ const SAMPLE_ITEMS: Record<string, [name: string, priceCents: number]> = {
 };
 
 /** Still an untouched sample. One with a GymDesk id, a new name, or a new price is a real item somebody made from it. */
-function isSampleItem(row: Record<string, unknown>): boolean {
+export function isSampleItem(row: Record<string, unknown>): boolean {
   const sample = SAMPLE_ITEMS[String(row.sku)];
   return !!sample && !row.gymdesk_product_id && row.name === sample[0] && Number(row.price_cents) === sample[1];
 }
@@ -1575,6 +1578,8 @@ export async function handleProShop(input: {
   if (isDeskPath(method, parts)) return handleDesk({ method, parts, search, actor, body, pool });
   if (isSaleStockPath(method, parts)) return handleSaleStock({ method, actor, body, pool, search });
   if (isSalesPath(method, parts)) return handleSales({ method, parts, search, actor, body, pool, env, followUp: input.followUp });
+  if (isCustomPath(method, parts)) return handleCustom({ method, parts, actor: assertShopStaff(actor), body, pool });
+  if (isPicksPath(method, parts)) return handlePicks({ method, actor: assertShopStaff(actor), body, pool });
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   if (method === 'GET' && parts[2] === 'board' && parts.length === 3) return readBoard(pool, actor, search);
   if (method === 'GET' && parts[2] === 'orders' && parts.length === 3) return listOrders(pool, actor, search);

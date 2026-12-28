@@ -34,6 +34,7 @@ import { addPaymentTask, closePaymentTasks, type PaymentTask } from './payment-t
 import { PART_COUNTED, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
 import { platformRoleOf } from './scope.ts';
+import { detailText, loadCustoms, NO_RETURNS, WAIT, type CustomOrder } from './shop-custom.ts';
 import { assertSwitch } from './staff-access.ts';
 import { LATE_MS, methodWords, missedReceiptTask, NEW_EMAIL_WORDS, tuitionReceiptKey } from './tuition-notices.ts';
 import { receiptParents } from './tuition-receipts.ts';
@@ -87,6 +88,10 @@ async function send(db: Queryable, followUp: FollowUpDeps, event: Partial<Paymen
   });
   return emailAnswer(receipt);
 }
+
+/** Every choice of a custom uniform or belt, so the family can check it. Nothing for any other item. */
+const choicesOf = (order: CustomOrder | undefined) => (order
+  ? [...order.details.map(detailText), `Please allow ${WAIT[order.product]}. ${NO_RETURNS}`] : undefined);
 
 type Told = {
   status: ReceiptStatus;
@@ -168,10 +173,11 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
       const sum = (field: 'taxCents' | 'feeCents') => (bare ? 0 : paid.lines.reduce((total, line) => total + line[field], 0));
       const taken = (await loadMoneyTaken(db, [paymentRef])).get(paymentRef);
       const givenBackCents = taken ? taken.cents - taken.waitingCents : 0;
+      const customs = bare ? new Map() : await loadCustoms(db, paid.lines.map(line => line.refId));
       const receipt = {
         outcome: 'charged' as const, source: 'pos' as const, amountCents: paid.totalCents, on, invoiceNumber: receiptNumber(paid),
         items: bare ? [{ description: note || 'Payment', qty: 1, amountCents: paid.totalCents }]
-          : paid.lines.map(line => ({ description: line.description || 'Item', qty: line.qty, amountCents: line.amountCents })),
+          : paid.lines.map(line => ({ description: line.description || 'Item', qty: line.qty, amountCents: line.amountCents, details: choicesOf(customs.get(String(line.refId))) })),
         taxCents: sum('taxCents'), feeCents: sum('feeCents'), givenBackCents,
       };
       const key = saleReceiptKey(paid);

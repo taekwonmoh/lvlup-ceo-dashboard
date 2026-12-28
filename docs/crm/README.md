@@ -34,6 +34,7 @@ Mike Moh wants to replace GymDesk with a CRM and member platform that the staff 
 | [PROFILES.md](PROFILES.md) | Staff and parent profile edits, households, and the dry-run audit. Flags stay off. |
 | [EVENT-LINKS.md](EVENT-LINKS.md) | Shareable event URLs, the public booking page, and the January 1 booking cutover. |
 | [PARTIES.md](PARTIES.md) | Birthday party guest RSVPs, the private host list, and the GymDesk handoff. Dry-run only. |
+| [TOURNAMENTS.md](TOURNAMENTS.md) | Tournament events, prices, the two-date package, the roster, and the API the website uses. Off until an owner turns it on. |
 | [AUTOMATIONS-AND-MESSAGING.md](AUTOMATIONS-AND-MESSAGING.md) | Canonical journey automations and two-way family messaging. Dry-run only. |
 | [OUTBOUND.md](OUTBOUND.md) | Resend and Twilio for receipts, the one 3-day retry notice, class and trial confirmations, and staff codes. Flags stay off until 31 Dec 2026. |
 | [ROLLOVER-CREDITS-REFERRALS.md](ROLLOVER-CREDITS-REFERRALS.md) | Prepaid rollover, tuition credits, and the referral reward. Drafts only. |
@@ -47,6 +48,8 @@ Mike Moh wants to replace GymDesk with a CRM and member platform that the staff 
 | [WAIVERS.md](WAIVERS.md) | Waiver templates, attachment rules, and signing. Binding records stay behind `WAIVER_BINDING_ENABLED`, which defaults off. |
 | [BOT-ACCESS.md](BOT-ACCESS.md) | Scoped bot credentials, newsletters, participant email, and selected session copy. Switches stay off. |
 | [PARTY-CONCIERGE.md](PARTY-CONCIERGE.md) | How Kiki processes a newly paid birthday party. The switch stays off. |
+| [FAMILY-ACCOUNTS.md](FAMILY-ACCOUNTS.md) | Added sign-ins, message choices, the calendar link, and joining family accounts. Three switches, all off. |
+| [FAMILY-GROUPS.md](FAMILY-GROUPS.md) | The page that finds one family on separate accounts and groups them. The switch stays off. |
 | [FIRST-CLASS-FOLLOWUPS.md](FIRST-CLASS-FOLLOWUPS.md) | Follow-ups after a person reports a first-class outcome. The switch stays off. |
 | [NEWSLETTER-STUDIO.md](NEWSLETTER-STUDIO.md) | Visual newsletters with images in the body. The `newsletter_studio` switch starts off. |
 

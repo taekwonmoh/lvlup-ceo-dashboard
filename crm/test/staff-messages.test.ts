@@ -286,7 +286,8 @@ test('staff see where a thread reply goes; the family copy of the thread does no
     method: 'GET', parts: ['v1', 'messages', 'threads', id], search: new URLSearchParams(), actor, body: {}, pool: pool as any, env: {},
   }))!.body as Record<string, any>;
   assert.deepEqual((await read(who())).destinations.sms.map((d: any) => d.address), ['+15555550106', '+15555550107']);
-  const parent = { ...who(), role: 'guardian', platformRole: 'family', locationIds: [], familyIds: [fam.Fir] } as Actor;
+  const { email } = (await pool.query(`select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1`, [fam.Fir])).rows[0];
+  const parent = { ...who(), email, role: 'guardian', platformRole: 'family', locationIds: [], familyIds: [fam.Fir] } as Actor;
   assert.equal('destinations' in await read(parent), false);
   const sent = await call({ channel: 'sms', body: 'Yes' }, { parts: ['v1', 'messages', 'threads', id, 'reply'] });
   assert.deepEqual(sent.body.to, ['+15555550106', '+15555550107']);

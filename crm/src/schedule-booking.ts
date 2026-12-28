@@ -22,6 +22,7 @@ import { sendConfirmation } from './first-class-messages.ts';
 import { isFirstClassSchool } from './first-class-titles.ts';
 import { parseHomeSchool, SCHOOL_LIST } from './school-scope.ts';
 import { fireDryRun, toE164 } from './automation-run.ts';
+import { wantsBookingEmails } from './message-choices.ts';
 import { memberNoticeContacts, noticeDepsFor, occurrenceFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { isValidEmail } from './email-send.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -412,7 +413,7 @@ async function confirmNewBookings(
       whenLabel: chicagoWhen(created.startsAt),
     };
     const template = trial ? 'trial_confirmation' as const : 'booking_confirmation' as const;
-    if (env?.EMAIL_DELIVERY_ENABLED === '1' && isValidEmail(email)) {
+    if (env?.EMAIL_DELIVERY_ENABLED === '1' && isValidEmail(email) && (!booking.memberId || await wantsBookingEmails(pool, email))) {
       const notice = await sendMemberNotice(env, {
         template,
         channel: 'email',

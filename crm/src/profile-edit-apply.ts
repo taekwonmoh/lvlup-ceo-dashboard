@@ -25,6 +25,7 @@ import '../lib/profile-edit.js';
 import type { Actor } from './auth.ts';
 import { canSeeLocation } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { isLoginElsewhere } from './family-logins.ts';
 import { chicagoToday } from './dates.ts';
 import { guardPagePickup } from './gn-kids.ts';
 import { beltFromText, currentBelt, programHint, promoteMember, sameBelt } from './promote.ts';
@@ -170,7 +171,7 @@ async function assertEmailFree(tx: Sql, email: string, familyId: string): Promis
      limit 1`,
     [email, familyId],
   );
-  if (taken.rowCount) throw new CrmError(409, 'email_in_use', 'Another family already uses that email.');
+  if (taken.rowCount || await isLoginElsewhere(tx, email, familyId)) throw new CrmError(409, 'email_in_use', 'Another family already uses that email.');
 }
 
 /**

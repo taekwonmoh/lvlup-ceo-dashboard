@@ -2,8 +2,9 @@
  * Give money back on a payment in the ledger.
  *
  * POST /v1/billing/payments/:paymentRef/refund
- *   { amountCents, reason, idempotencyKey, confirm: true, wentBackCents?, itemId?, registrationId?, eventId? }
+ *   { amountCents, reason, idempotencyKey, confirm: true, wentBackCents?, itemId?, lineNo?, registrationId?, eventId? }
  * itemId is only for a camp payment: the child and date the money is for. See gn-owed.ts.
+ * lineNo is only for a tournament payment for more than one person: the line of the person it is for. See tournament-money.ts.
  * takesOff (event sign-ups) and cancelsParty (a party) are what the refund window said is canceled after the
  * refund. This route cancels nothing. It keeps the choice, so a task says so until the booking is canceled.
  *
@@ -34,6 +35,7 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
+import { heldPackageLines, NO_REFUND, tournamentRefundLines } from './tournament-money.ts';
 import { assertSeen, campRefundLines, keptForOf, readCampAsk, seenBack } from './gn-owed.ts';
 import { movedAway } from './event-cancel.ts';
 import { tellRefundFailed } from './event-money-notes.ts';
@@ -144,7 +146,7 @@ function readRequest(body: Record<string, unknown>) {
   if (/\d(?:[ -]?\d){12,18}/.test(reason)) throw new CrmError(400, 'card_not_allowed', 'Leave card numbers out of the reason.');
   const key = String(body.idempotencyKey ?? '');
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(key)) throw new CrmError(400, 'idempotency_required', 'This refund needs a new request number. Close it and start again.');
-  return { amountCents, reason, claimKey: `refund:${key}`, camp: readCampAsk(body), after: readAfter(body) };
+  return { amountCents, reason, claimKey: `refund:${key}`, camp: readCampAsk(body), after: readAfter(body), lineNo: typeof body.lineNo === 'number' && Number.isInteger(body.lineNo) ? body.lineNo : null };
 }
 
 /** The bookings that are canceled after the refund. One that is not on this payment changes nothing. */
@@ -226,7 +228,7 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
   const { actor, pool, env, deps = {} } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertCanRefund(actor);
-  const { amountCents, reason, claimKey, camp, after } = readRequest(input.body);
+  const { amountCents, reason, claimKey, camp, after, lineNo } = readRequest(input.body);
   const spotId = input.body.registrationId == null ? null : assertUuid(String(input.body.registrationId));
   const paid = await loadPaidPayment(pool, { paymentRef: assertUuid(input.paymentRef) });
   if (!paid || !canSeeLocation(actor, paid.locationId)) throw new CrmError(404, 'payment_not_found', 'That payment is not in the CRM.');
@@ -257,7 +259,13 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
     const leftOn = (lineNo: number) => leftOnLine(paid.lines, taken.lines, lineNo);
     const moved = spotId && input.body.eventId != null ? await movedAway(client, assertUuid(String(input.body.eventId)), spotId) : null;
     if (moved) throw new CrmError(409, 'moved', `${moved.name} was moved to ${moved.eventName} while this was open. Nothing was refunded.`);
+    // Not one cent of a refund comes off a package that is held, also when it is for somebody else on the payment.
+    const held = await heldPackageLines(client, paid.paymentRef, paid.lines);
+    const free = held.size ? paid.lines.filter(line => !held.has(line.lineNo)) : paid.lines;
     const own = spotId ? await spotLines(client, paid, spotId) : null;
+    if (held.size && (own?.some(line => held.has(line)) || amountCents > free.reduce((sum, line) => sum + Math.max(0, leftOn(line.lineNo)), 0))) {
+      throw new CrmError(409, 'package_held', `${NO_REFUND} Nothing was sent.`);
+    }
     if (own) {
       if (!own.length) throw new CrmError(409, 'not_this_payment', 'This payment does not say which part is theirs. Refund it in Billing, under Transactions. Nothing was sent.');
       const theirs = own.reduce((sum, lineNo) => sum + Math.max(0, leftOn(lineNo)), 0);
@@ -266,9 +274,10 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
           ? `Only ${dollars(theirs)} of their part is left to give back. Nothing was sent.` : 'Their part of this payment was already given back. Nothing was sent.');
       }
     }
-    const lineNos = own || input.lineNos || (paid.source === 'camp' ? await campRefundLines(client, paid, leftOn, amountCents, camp, actor) : null);
-    const lines = lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, lineNos)
-      : splitRefundInTurn(paid.lines, taken.lines, amountCents, paid.source === 'camp' ? [] : await linesTakenOff(client, paid, leftOn, amountCents, after));
+    const offFirst = own || input.lineNos || paid.source === 'camp' ? [] : await linesTakenOff(client, paid, leftOn, amountCents, after);
+    const lineNos = own || input.lineNos || (paid.source === 'camp' ? await campRefundLines(client, paid, leftOn, amountCents, camp, actor)
+      : paid.source === 'event' && paid.lines.length > 1 ? await tournamentRefundLines(client, paid, leftOn, amountCents, lineNo, held, offFirst[0] ?? []) : null);
+    const lines = lineNos ? splitItemRefund(free, taken.lines, amountCents, lineNos) : splitRefundInTurn(free, taken.lines, amountCents, offFirst);
     return { left, lines };
   };
 

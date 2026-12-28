@@ -137,5 +137,5 @@
     return false;
   }
 
-  root.CrmTools = { newsletterHtml: newsletterHtml, copyHtml: copyHtml, participantHtml: participantHtml, handle: handle, ensure: ensure, flag: flag };
+  root.CrmTools = { newsletterHtml: newsletterHtml, copyHtml: copyHtml, participantHtml: participantHtml, handle: handle, ensure: ensure, flag: flag, known: function () { return flags !== null; } };
 })(typeof window !== 'undefined' ? window : globalThis);

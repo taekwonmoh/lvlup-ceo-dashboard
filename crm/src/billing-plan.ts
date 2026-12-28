@@ -27,7 +27,7 @@ import { countedSalesSql, importedCentsSql, importedCoversSql, importedInLedgerS
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 import { featureOn } from './feature-flags.ts';
-import { hasPayers, loadSplits, payerReady, shareCents, splitFor, wholePayer, type FamilySplit, type ShareReason, type Slot, type SplitTerms, type WholeReason } from './split-terms.ts';
+import { hasPayers, loadSplits, ownCards, payerReady, shareCents, splitFor, wholePayer, type FamilySplit, type ShareReason, type Slot, type SplitTerms, type WholeReason } from './split-terms.ts';
 import { loadLots, planCreditSchools, unuse, usedCents, useLots, type CreditBill, type CreditUse, type TuitionLot } from './tuition-credits.ts';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -573,7 +573,8 @@ function scheduleRow(row: Record<string, unknown>): ScheduleRow {
 }
 
 /** Cash and check families. A method chosen in the CRM outranks what GymDesk had. */
-function paysInPerson(row: ScheduleRow): boolean {
+/** The family pays this bill at the desk, so no saved card is charged for it. */
+export function paysInPerson(row: Pick<ScheduleRow, 'manualPayment' | 'autopayMethod' | 'methodType'>): boolean {
   if (row.manualPayment) return true;
   if (row.autopayMethod === 'card' || row.autopayMethod === 'bank') return false;
   return classifyPaymentMethod(row.methodType || '') === 'manual';
@@ -927,6 +928,21 @@ export async function methodStillChosen(db: Queryable, line: PlanLine, on: strin
   return !line.payer && familys;
 }
 
+/**
+ * Whether a bill of family `from` would be charged to the same saved method after it moved to family
+ * `to`. Asked before two households become one (family-money.ts). Anything unclear is a no, and so is
+ * a Go Ninja bill on a card saved at LVLUP: which one it takes depends on the whole household.
+ */
+export async function sameMethodAfterMove(db: Queryable, bill: { from: string; to: string; locationId: string; merchantId: string; autopay: PayMethod | null }, on: string): Promise<boolean> {
+  const all = await loadProfiles(db, [bill.from, bill.to]);
+  const rule = await loadCardRule(db, [bill.from, bill.to], await ruleIsOn(db));
+  const pick = (familyId: string) => pickFamilyMethod(all.get(familyId) || [], { familyId, account: bill.merchantId, on, autopay: bill.autopay, rule });
+  const [before, after] = [pick(bill.from), pick(bill.to)];
+  if (!before.profile || !after.profile || before.borrowed || after.borrowed || before.profile.id !== after.profile.id) return false;
+  // A shared card is shared for each school by itself.
+  return !after.profile.shared || (await db.query(`select 1 from payment_profile_links where profile_id = $1 and family_id = $2 and location_id = $3 and merchant_location_id = $4`, [after.profile.id, bill.to, bill.locationId, bill.merchantId])).rows.length > 0;
+}
+
 /** The method the bill would go to without a split: the family's own at this school, or one at LVLUP by the rule in goninja-card.ts. */
 async function isFamilyMethod(db: Queryable, profiles: SavedProfile[], { familyId, method, merchantLocationId, tried }: PlanLine, on: string): Promise<boolean> {
   if (!familyId || !method) return false;
@@ -966,6 +982,38 @@ function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string, rule
       isDefault: picked.isDefault,
     },
   };
+}
+
+/**
+ * Every plan these families are billed for, with the saved method its next bill would be charged to on
+ * this day. Asked before and after accounts are grouped (family-group-join.ts). Reads only.
+ */
+export async function methodsNow(db: Queryable, families: string[], on: string): Promise<Array<{
+  scheduleId: string; familyId: string; memberIds: string[]; planName: string; locationId: string; merchantLocationId: string; dueOn: string | null; inPerson: boolean; method: PlanMethod | null;
+}>> {
+  const rows = (await db.query(
+    `${SCHEDULE_SQL} where ms.family_id = any($2::uuid[]) and s.schedule_status in ('active', 'paused') and ms.status::text not in ('cancelled', 'superseded') order by s.id`, [on, families],
+  )).rows.map(scheduleRow);
+  const profiles = await loadProfiles(db, families);
+  // A Go Ninja bill can go to a card saved at LVLUP, and which one depends on the whole household.
+  const rule = await loadCardRule(db, families, await ruleIsOn(db));
+  return rows.map(row => ({
+    scheduleId: row.id, familyId: row.familyId!, memberIds: row.memberIds, planName: row.planName, locationId: row.locationId, merchantLocationId: row.merchantId, dueOn: row.dueOn,
+    inPerson: paysInPerson(row), method: paysInPerson(row) ? null : pickMethod(profiles.get(row.familyId!) || [], row, on, rule, null).method,
+  }));
+}
+
+/**
+ * What would pay a new bill of this family at one account on `on`, by the rules of the daily run. Reads only.
+ * At Go Ninja that can be a card saved at LVLUP: `method.merchantLocationId` is then another account.
+ * two_payers: each card is one parent's own, and a new bill is charged to neither until the one who pays it agreed.
+ */
+export async function methodForFamily(db: Queryable, familyId: string, merchantLocationId: string, on: string): Promise<{ method: PlanMethod | null; reason: NoMethod | 'two_payers' }> {
+  if (ownCards((await loadSplits(db, [familyId])).get(familyId))) return { method: null, reason: 'two_payers' };
+  const profiles = (await loadProfiles(db, [familyId])).get(familyId) || [];
+  const rule = await loadCardRule(db, [familyId], await ruleIsOn(db));
+  const { method, reason } = pickMethod(profiles, { familyId, merchantId: merchantLocationId, autopayMethod: null, methodType: null } as unknown as ScheduleRow, on, rule, null);
+  return { method, reason };
 }
 
 export function feeCentsFor(tuitionCents: number, method: PayMethod, fee: FeeConfig): number {

@@ -32,7 +32,7 @@
   /** Pages with one bank account, one list, or one price. They need one location first. */
   var ONE_PLACE = { pos: 'The shop', money: 'Billing', floor: 'Failed payments', waivers: 'Waivers', leads: 'Leads' };
   /** Pages of one side only. Any page not named here opens on both sides. */
-  var ONLY = { radar: 'lvlup', memberships: 'lvlup', 'private-lessons': 'lvlup', schedule: 'lvlup', studio: 'lvlup', parties: 'goninja', afterschool: 'goninja', camps: 'goninja', nights: 'goninja' };
+  var ONLY = { radar: 'lvlup', referrals: 'lvlup', memberships: 'lvlup', 'private-lessons': 'lvlup', schedule: 'lvlup', studio: 'lvlup', parties: 'goninja', afterschool: 'goninja', camps: 'goninja', nights: 'goninja' };
 
   var NEW_TABS = ['afterschool', 'camps', 'nights'];
 
@@ -104,7 +104,7 @@
     host.ui.listScope = host.ui.growthScope = bag.schoolScope;
   }
   function resetPages() {
-    ['CrmGoNinjaHome', 'CrmAfterSchool', 'CrmCampsDesk', 'CrmGnKid', 'CrmGnBooking', 'CrmGnCaller'].forEach(function (key) { if (root[key] && root[key].reset) root[key].reset(); });
+    ['CrmGoNinjaHome', 'CrmAfterSchoolSpots', 'CrmAfterSchool', 'CrmCampsDesk', 'CrmGnKid', 'CrmGnBooking', 'CrmGnCaller'].forEach(function (key) { if (root[key] && root[key].reset) root[key].reset(); });
     // The register keeps the location of the last sale. That location decides which bank account gets the money.
     clearShop();
   }
@@ -321,7 +321,7 @@
     var group = '';
     return list.map(function (row) {
       var head = row.group === group ? '' : '<p class="rail-label">' + (group = row.group) + '</p>';
-      if (row.id === 'clock') return head + ctx.clock(where === 'more' ? 'big' : 'railbtn').replace(/Clock in or out/, where === 'ipad' && !ctx.wide ? row.short : row.title);
+      if (row.id === 'clock') return head + ctx.clock(where === 'more' ? 'big' : 'railbtn', where === 'ipad' && !ctx.wide).replace(/Clock in or out/, where === 'ipad' && !ctx.wide ? row.short : row.title);
       var on = row.id === page;
       if (where === 'more') return head + '<button type="button" class="big' + (on ? ' primary' : '') + '"' + attrs(row) + (on ? ' aria-current="page"' : '') + '>' + row.title + badge(ctx, row) + '</button>';
       var mark = badge(ctx, row);

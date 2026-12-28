@@ -1,7 +1,7 @@
 /**
  * Ordinary families, one of each kind the daily run meets, and everything the plan and the run
  * answer for them. test/fixtures/no-split-plans.json is this list as the code of
- * release 6 (18a14728) answers it, before split payments were merged. Nobody here has a split, so nothing in it may ever change because of one.
+ * release 6 (add507d6, and 18a14728 the same) answers it, before split payments were merged. Nobody here has a split, so nothing in it may ever change because of one.
  */
 import { planBillingRun, type PlanLine } from '../src/billing-plan.ts';
 import type { World } from './billing-world.ts';

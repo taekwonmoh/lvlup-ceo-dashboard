@@ -25,6 +25,8 @@ import { isFirstClassSchool } from './first-class-titles.ts';
 import { schoolsTakingPayment, type CheckoutEnv } from './event-checkout.ts';
 import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
+import { accessOfContacts, isLead } from './family-logins.ts';
+import { featureMap } from './feature-flags.ts';
 import { wantingReceipts } from './tuition-receipts.ts';
 import { familyHoldsNowSql } from './family-hold-now.ts';
 import { canSeeStatements } from './family-scope.ts';
@@ -32,7 +34,7 @@ import { attachPortalRanks } from './member-portal-rank.ts';
 import { profileTop } from './profile-alerts.ts';
 import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
-import type { SqlPool } from './query.ts';
+import type { Sql, SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
 import { canEnroll, canSeeFamilyHolds, platformRoleOf } from './scope.ts';
 import { goNinjaSelling, staffLink } from './event-share.ts';
@@ -750,6 +752,10 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
             description, brand, capacity, price_cents, member_price_cents, non_member_price_cents,
             photo_url, featured, hidden_from_students, spots_display, rank_advancement, tournament,
             slug, published, registered, all_schools, show_in_lvlup_member_portal, audience, cancelled_at, ${OFFER_CENTS_SQL},
+            exists (select 1 from tournament_rules r where r.event_id = events.id and r.active) as tournament_on,
+            (select r.rules->>'visitors' = 'true' from tournament_rules r where r.event_id = events.id and r.active) as tournament_visitors,
+            (select r.rules->>'paidTo' = 'ata' from tournament_rules r where r.event_id = events.id and r.active) as tournament_ata,
+            coalesce((select s.sign_up_on from tournament_settings s limit 1), false) as tournament_open,
             (select json_agg(json_build_object('id', t.id, 'name', t.name, 'amountCents', t.amount_cents, 'memberOnly', t.member_only, 'capacity', t.capacity) order by t.sort, t.name)
                from event_price_tiers t where t.event_id = events.id and t.active) as tiers`;
   const eventWhere = `from events
@@ -794,6 +800,9 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
       hiddenFromStudents: row.hidden_from_students === true,
       rankAdvancement: row.rank_advancement === true,
       tournament: row.tournament === true,
+      // People pick events and the price follows. Not the same as the line above, which is credit toward black belt.
+      tournamentOn: row.tournament_on === true,
+      ...(row.tournament_on === true ? { tournamentOpen: row.tournament_open === true, tournamentVisitors: row.tournament_visitors === true, tournamentAta: row.tournament_ata === true } : {}),
       slug: row.slug ? String(row.slug) : '',
       ...staffLink(selling, row),
       audience: row.audience === 'members' ? 'members' : 'public',
@@ -1007,6 +1016,8 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
     : [];
   const wanting = await wantingReceipts(pool, guardians.flatMap(row => [row.email, row.secondary_email]));
   const contacts = familyId ? await loadFamilyContacts(pool, familyId, memberId) : [];
+  const switches = await featureMap(pool as unknown as Sql);
+  const access = switches.family_logins ? await accessOfContacts(pool as unknown as Sql, contacts.map(row => String(row.id)), true) : null;
   const facts = (await safeQuery(
     pool,
     `select (select min(ms.started_on)::text from membership_members mm join memberships ms on ms.id = mm.membership_id
@@ -1110,7 +1121,8 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       },
       profile: profileView(person, facts, ranked),
       top: await profileTop(pool, actor, env as RecurringBillingEnv, { person, lastClassOn: String(facts.last_class_on || ''), money }),
-      contacts: contacts.map(contactView),
+      contacts: contacts.map(row => (access ? { ...contactView(row), access: access.get(String(row.id)) ?? null } : contactView(row))),
+      ...(access || switches.family_links ? { familyAccounts: { logins: !!access, links: switches.family_links, canChange: isLead(actor) } } : {}),
       charges: false,
       sample: false,
     },

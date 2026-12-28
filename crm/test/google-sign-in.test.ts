@@ -162,3 +162,30 @@ test('a Google ID token is sent to the TEST Worker and is not shown', async () =
   assert.equal(page.CrmUi.token(), token);
   assert.equal(page.CrmUi.liveApi(), TEST_WORKER);
 });
+
+test('the realtime database: its script loads once, from the place the other scripts come from, only for somebody who is signed in', async () => {
+  const page = boot('https://staff.lvlupma.com/crm/index.html') as any;
+  const loaded: string[] = [];
+  let user: object | null = null;
+  const auth = { currentUser: null, onAuthStateChanged: (fn: (user: object | null) => void) => { setImmediate(() => fn(user)); return () => {}; } };
+  page.setTimeout = setTimeout;
+  page.document.createElement = () => ({});
+  page.document.head.appendChild = (tag: { src: string; onload: () => void }) => {
+    loaded.push(tag.src);
+    setImmediate(() => {
+      if (tag.src.includes('-app-')) page.firebase = { apps: [], initializeApp(config: object) { this.apps.push(config); } };
+      if (tag.src.includes('-auth-')) page.firebase.auth = () => auth;
+      if (tag.src.includes('-database-')) page.firebase.database = () => 'the database';
+      tag.onload();
+    });
+  };
+  await assert.rejects(page.CrmGoogleSignIn.database(), /signed out/);
+  user = { email: 'kim@example.test' };
+  assert.equal(await page.CrmGoogleSignIn.database(), 'the database');
+  assert.equal(await page.CrmGoogleSignIn.database(), 'the database');
+  assert.deepEqual(loaded, ['app', 'auth', 'database'].map(name => `https://www.gstatic.com/firebasejs/10.12.0/firebase-${name}-compat.js`));
+  assert.equal(page.firebase.apps.length, 1);
+  // The classic dashboard on the same address loads the same version.
+  assert.ok(readFileSync(join(root, '../../classic.html'), 'utf8').includes(loaded[2]));
+  await assert.rejects((preview('') as any).CrmGoogleSignIn.database(), /off/);
+});

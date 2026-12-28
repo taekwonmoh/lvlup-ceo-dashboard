@@ -107,6 +107,7 @@ function mockDb(opts: MockOpts & { waitDays?: number } = {}) {
       return { rows: c ? [c] : [], rowCount: c ? 1 : 0 };
     }
     if (t.includes('from newsletter_optouts')) return { rows: opts.noNewsletters ? [{ reason: 'link' }] : [], rowCount: opts.noNewsletters ? 1 : 0 };
+    if (t.includes('message_choices')) return { rows: [{ known: false }], rowCount: 1 }; // nobody chose anything in the app
     if (t.includes('from message_suppressions')) {
       // The choke points consult the unified hard-suppression store before every
       // send (com-consent). Default: nobody is suppressed in these fixtures.

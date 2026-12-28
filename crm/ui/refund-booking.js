@@ -44,9 +44,11 @@
   function items(mine) {
     var book = mine.book;
     if (!book || (mine.row.camp && mine.row.camp.length && mine.part !== 'all')) return [];
+    // A tournament payment for two or more people, and the money is for one of them.
+    if (mine.row.people && mine.row.people.length > 1 && mine.part && mine.part !== 'all') return book.items.filter(function (item) { return item.b.lineNo == null || String(item.b.lineNo) === mine.part; });
     return book.items;
   }
-  function asks(mine) { return !!mine.book && mine.book.state !== 'none' && !(mine.row.camp && mine.row.camp.length && mine.part !== 'all') && (mine.book.state !== 'ready' || mine.book.items.length > 0); }
+  function asks(mine) { return !!mine.book && mine.book.state !== 'none' && !(mine.row.camp && mine.row.camp.length && mine.part !== 'all') && (mine.book.state !== 'ready' || items(mine).length > 0); }
   function waiting(mine) { return asks(mine) && mine.book.state === 'loading'; }
 
   /** Nothing is picked in advance when all of the money goes back. After a part, the booking stays unless somebody says so. */

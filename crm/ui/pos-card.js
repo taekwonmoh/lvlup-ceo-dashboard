@@ -84,9 +84,11 @@
     if (/%?B[\d ]{12,23}\^|;\d{12,19}=|\d{16}/i.test(flat)) return true;
     return (flat.match(/\d+(?: \d+)*/g) || []).some(function (run) {
       return run.split(' ').some(function (_part, from, parts) {
-        for (var to = from, all = ''; to < parts.length; to += 1) {
+        for (var to = from, all = '', years = true; to < parts.length; to += 1) {
           all += parts[to];
-          if (/^[2-6](?:\d{12,15}|\d{18})$/.test(all) && luhn(all)) return true;
+          // Years in a row, such as the years of a title, are not a card number.
+          years = years && /^(199\d|20[0-3]\d)$/.test(parts[to]);
+          if (!years && /^[2-6](?:\d{12,15}|\d{18})$/.test(all) && luhn(all)) return true;
         }
         return false;
       });

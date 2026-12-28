@@ -42,10 +42,13 @@
     return (kid.memberId ? '<button type="button" class="gn-name"' + k.foundId(kid) + ' data-act="ak-open" data-id="' + ctx.esc(kid.memberId) + '">' + name + '</button>' : '<strong class="gn-name">' + name + '</strong>') +
       '<span class="gn-quiet">' + (kid.age != null ? 'Age ' + ctx.esc(kid.age) : 'Age: ' + k.NOTHING) + '</span>' +
       (kid.startsLater ? '<span class="gn-tag">Starts ' + k.dayText(kid.startsOn) + '</span>' : '') +
-      (kid.lastDay && Date.parse(kid.lastDay) - Date.parse(ctx.today) < 30 * 86400000 ? '<span class="gn-tag warn">Last day ' + k.dayText(kid.lastDay, { month: 'short', day: 'numeric', year: 'numeric' }) + '</span>' : '') + k.noteHtml(ctx, kid);
+      (kid.lastDay && Date.parse(kid.lastDay) - Date.parse(ctx.today) < 30 * 86400000 ? '<span class="gn-tag warn">Last day ' + k.dayText(kid.lastDay, { month: 'short', day: 'numeric', year: 'numeric' }) + (kid.backOn ? ', back ' + k.dayText(kid.backOn, { month: 'short', day: 'numeric' }) : '') + '</span>' : '') + k.noteHtml(ctx, kid);
   }
+  /** Typed on the website about this child, and not confirmed. The same window as for camps. */
+  function toldOf(kid) { return (kid.told || []).filter(function (one) { return !one.own; })[0] || null; }
   function editButton(ctx, kid, may) {
-    return kit().sameButton(ctx, kid, may, kid.memberId) + kit().button(ctx, 'ak-edit', 'Edit<span class="gn-sr"> ' + ctx.esc(kit().fullName(kid)) + '</span>', { id: 'ak-edit-' + kid.memberId, 'data-id': kid.memberId }, 'textbtn');
+    return (toldOf(kid) && may.same && root.CrmGnBooking ? kit().button(ctx, 'ak-told', 'Confirm<span class="gn-sr"> what was typed online about ' + ctx.esc(kit().fullName(kid)) + '</span>', { id: 'ak-told-' + kid.memberId, 'data-id': kid.memberId }, 'gn-in') : '') + kit().sameButton(ctx, kid, may, kid.memberId) + kit().button(ctx, 'ak-edit', 'Edit<span class="gn-sr"> ' + ctx.esc(kit().fullName(kid)) + '</span>', { id: 'ak-edit-' + kid.memberId, 'data-id': kid.memberId }, 'textbtn') +
+      (root.CrmAfterSchoolSpots ? root.CrmAfterSchoolSpots.leaveButton(ctx, kid) : '');
   }
   /** A phone shows allergies and pickup first. The rest opens with this. */
   function moreButton(ctx, kid) {
@@ -77,11 +80,14 @@
     if (!on(ctx)) return title + '<p class="lede">After School is only in Waunakee.</p></div></div><div class="gn-empty"><p>You are looking at Verona.</p><button type="button" class="big primary" data-act="ak-go">Open Waunakee</button></div>';
     var row = data(ctx);
     var body = row.body;
-    var enroll = ctx.mayEnroll ? '<div class="gn-head-acts"><button type="button" class="big primary" data-act="open-enroll">Enroll a child</button></div>' : '';
+    var desk = root.CrmAfterSchoolSpots, spots = desk && body ? desk.topHtml(ctx) : '';
+    // With spots on, a student is added here, so nobody gets past the limit.
+    var enroll = desk && desk.on(ctx) ? (body.may.add ? '<div class="gn-head-acts gn-as-head">' + desk.acts(ctx) + '</div>' : '') : ctx.mayEnroll ? '<div class="gn-head-acts"><button type="button" class="big primary" data-act="open-enroll">Enroll a child</button></div>' : '';
     if (row.state === 'error') return title + '<p class="lede">Waunakee</p></div></div>' + k.errorHtml(ctx, row.message, 'ak-retry');
     if (!body) return title + '<p class="lede" role="status">Waunakee. Loading the list.</p></div></div>' + '<div class="gn-wait" aria-hidden="true"><i></i><i></i><i></i></div>';
     var n = counts(body.kids);
     var head = title + '<p class="lede">Waunakee · ' + k.plural(n.all, 'kid') + ' · ' + n.here + ' here now · ' + n.left + ' picked up</p></div>' + enroll + '</div>' + (row.message ? '<p class="gn-old" role="status">' + ctx.esc(row.message) + '</p>' : '');
+    head += spots;
     if (!body.kids.length) return head + '<div class="gn-empty"><p><strong>Nobody is in After School yet.</strong></p><p>A child shows here after a parent joins an After School membership in Waunakee.</p></div>';
     var hasDays = body.kids.some(function (kid) { return kid.days && kid.days.length; });
     if (!hasDays) day = '';
@@ -122,6 +128,11 @@
     else if (act === 'ak-anyway') { anyway = true; kit().fresh(); ctx.side.focusOn('ak-show-all'); }
     else if (act === 'ak-camp') { ctx.go('#camps/' + el.getAttribute('data-id')); return true; }
     else if (act === 'ak-go') { ctx.side.to(PLACE); ctx.moved(); return true; }
+    else if (act === 'ak-told') {
+      var about = find(ctx, el.getAttribute('data-id')), one = about && toldOf(about);
+      if (one) root.CrmGnBooking.openTold(ctx, about, one, PLACE, el.id);
+      return true;
+    }
     else if (act === 'ak-edit') {
       var kid = find(ctx, el.getAttribute('data-id'));
       var body = data(ctx).body;

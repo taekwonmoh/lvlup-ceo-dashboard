@@ -42,6 +42,8 @@ export type NoticeInput = {
   fields: TemplateFields;
   renderedOverride?: OutboundRequest['renderedOverride'];
   previewNote?: string;
+  /** Hand the key to the mail service too, so asking it again within a day sends no second email. */
+  sendOnce?: boolean;
   now?: Date;
 };
 
@@ -155,6 +157,7 @@ export async function sendMemberNotice(
     fields: input.fields,
     ...(input.renderedOverride ? { renderedOverride: input.renderedOverride } : {}),
     ...(input.previewNote ? { previewNote: input.previewNote } : {}),
+    ...(input.sendOnce ? { sendOnce: true } : {}),
     ...(input.now ? { now: input.now } : {}),
   }, deps);
   if (delivered.status === 'disabled') return dry('delivery_off');

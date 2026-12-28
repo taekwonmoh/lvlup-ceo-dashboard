@@ -839,11 +839,15 @@ test('the 5 minute timer never runs the daily jobs, and an unknown timer runs no
   console.log = console.error = () => {};
   try {
     await runTimer({ cron: AUTO_CHECKIN_CRON }, watched, env());
-    // Who to check in, whether a free class message is on, whether first-class follow-ups are on, whether newsletters are on, then whether messages to instructors are on. Nothing else.
+    // Who to check in, whether a free class message is on, whether first-class follow-ups are on, whether member messages are on, whether newsletters are on, whether
+    // messages to instructors are on, then whether family requests and the family account emails are on. Nothing else.
     assert.deepEqual(
-      [seen.length, /auto_checkin_on/.test(seen[0]), /from first_class_settings/.test(seen[1]), /select enabled from crm_feature_flags where key = \$1/.test(seen[2] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[3] || ''), /select enabled, .* from crm_feature_flags where key = \$1/.test(seen[4] || '')],
-      [5, true, true, true, true, true]);
-    assert.deepEqual(keys, ['first_class_followups', 'newsletter_studio', 'lesson_alerts']);
+      [seen.length, /auto_checkin_on/.test(seen[0]), /from first_class_settings/.test(seen[1]), /select enabled from crm_feature_flags where key = \$1/.test(seen[2] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[3] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[4] || ''), /select enabled, .* from crm_feature_flags where key = \$1/.test(seen[5] || ''),
+        seen.slice(6).every(sql => /from crm_feature_flags/.test(sql))],
+      [8, true, true, true, true, true, true, true]);
+    // The last one asks for all switches at once.
+    assert.deepEqual(keys.slice(0, -1), ['first_class_followups', 'member_automations', 'newsletter_studio', 'lesson_alerts', 'family_links']);
+    assert.ok((keys.at(-1) as string[]).includes('family_logins'));
     assert.ok(!seen.some(sql => /billing|job_runs/.test(sql)));
     seen.length = 0;
     for (const cron of ['*/15 * * * *', '* * * * *', undefined]) await runTimer({ cron }, watched, env());
@@ -889,6 +893,11 @@ test('the owner sets the switch and the first day, and nobody else can', async (
   assert.equal((await save({ daysInAdvance: 20 })).status, 200);
   assert.equal((await save({ autoCheckin: false })).status, 200);
   assert.match((await save({ autoCheckin: true })).json.error.message, /today or later/);
+  // The version is our own hash. One that is all digits by chance is not a card number, and a card number is still refused.
+  const digits = '1234' + '5678'.repeat(3);
+  const patch = async (version: string, changes: unknown) => (await api('PATCH', '/v1/settings/waunakee/booking', { version, changes }, OWNER)).json.error.code;
+  assert.equal(await patch(digits, { daysInAdvance: 21 }), 'settings_changed');
+  assert.equal(await patch(digits, { note: digits }), 'card_not_allowed');
 });
 
 test('the change can run twice, and undoing it stops while it is in use', async () => {

@@ -22,6 +22,7 @@ import { loadMoneyTaken } from './money-back.ts';
 import { actorSchools, insertDeskLine, type DeskLine } from './pos-fulfillment.ts';
 import { applyStockMove, sellableQty, type StockLocation } from './pos-stock.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { loadCustoms } from './shop-custom.ts';
 import { lockStock, missingSchema, saveStock } from './shop-stock.ts';
 
 const METHODS = ['card', 'cash', 'check', 'none'];
@@ -103,9 +104,21 @@ async function finishSale(client: Sql, actorEmail: string | null, sale: SaleRow)
     `select id from pro_shop_items where id = any($1::uuid[]) and category = 'Uniforms'`,
     [[...books.keys()]],
   )).rows.map(row => String(row.id)));
+  const customs = await loadCustoms(client, sale.lines.map(line => line.itemId).filter(id => !books.has(id)));
   const queued: DeskLine[] = [];
   const soldOn = chicagoToday(new Date(sale.created_at));
   for (const [index, line] of sale.lines.entries()) {
+    const custom = customs.get(line.itemId);
+    if (custom) {
+      // Made to order, so nothing leaves the shelf and all of it goes on Orders.
+      const order = await insertDeskLine(client, {
+        locationId: sale.location_id, itemId: null, buyerName: sale.buyer_name, itemName: custom.name, variant: custom.variant, kind: 'uniform',
+        note: 'Made to order', soldOn, qty: line.qty, requestKey: saleOrderKey(sale.sale_key, index),
+      }, actorEmail);
+      await client.query(`update shop_custom_orders set desk_line_id = $2 where id = $1`, [custom.id, order.id]);
+      queued.push({ ...order, details: custom.details });
+      continue;
+    }
     const book = books.get(line.itemId);
     const have = book ? sellableQty(book, sale.location_id) : null;
     if (!book || have == null) continue;

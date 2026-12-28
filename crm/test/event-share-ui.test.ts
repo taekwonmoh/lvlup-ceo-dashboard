@@ -124,3 +124,22 @@ test('the member app shows why there is no sign-up instead of a price and a butt
   assert.match(app(true).signup(kids[0], shut), /Riley is signed up\./);
   assert.equal(app(false).label({ ...shut, signupNote: '' }), 'Included');
 });
+
+test('a tournament with prices of its own never says that a price is missing: not by the link, not after a copy, and not in the editor', async () => {
+  const own = { ...BLANK, type: 'tournament', eventType: 'tournament', tournamentOn: true, tournamentOpen: true, tournamentVisitors: true };
+  const MISSING = /until a price is set|No price set|cannot sign up yet|data-act="event-(price-)?free"/;
+  const page = await desk(own);
+  assert.match(page.html(), /data-act="copy-event-link"/);
+  assert.doesNotMatch(page.html(), MISSING);
+  (page.context.navigator as any).clipboard = { writeText: async () => {} };
+  await page.tap('copy-event-link', 'Copy link');
+  assert.match(page.text(), /Link copied\./);
+  assert.doesNotMatch(page.html(), MISSING);
+  await page.click('event-edit', { 'data-id': EVENT });
+  assert.match(page.html(), /id="event-member-price"/);
+  assert.doesNotMatch(page.html(), MISSING);
+  assert.match((await desk({ ...own, tournamentOpen: false })).text(), /Tournament sign-up is off\. Families are told to call the school\./);
+  assert.match((await desk({ ...own, tournamentVisitors: false })).text(), /LVLUP students only\. They sign in to the member app\./);
+  assert.match((await desk({ ...own, tournamentAta: true })).text(), /Out of our region\. Families register on the ATA site\./);
+  assert.match((await desk({ ...own, tournamentOn: false })).text(), /No price set\. Families cannot sign up yet\./, 'an ordinary event still says it');
+});

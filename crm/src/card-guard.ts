@@ -12,17 +12,19 @@ const checkDigitOk = (digits: string) => [...digits].reverse().reduce((total, di
 
 /**
  * A card number inside other text, such as a name or a description: typed, with or without a date after
- * it, or put there by a card reader. A phone number is too short to be one. Keep in step with `holds`
- * in crm/ui/pos-card.js.
+ * it, or put there by a card reader. A phone number is too short to be one, and years in a row are not
+ * one: no card starts the way a year does. Keep in step with `holds` in crm/ui/pos-card.js.
  */
 export function holdsCardNumber(text: unknown): boolean {
   const flat = String(text ?? '').replace(/[\s.-]+/g, ' ');
   if (/%?B[\d ]{12,23}\^|;\d{12,19}=|\d{16}/i.test(flat)) return true;
   return (flat.match(/\d+(?: \d+)*/g) || []).some(run => run.split(' ').some((_part, from, parts) => {
     let all = '';
+    let years = true;
     for (const part of parts.slice(from)) {
       all += part;
-      if (/^[2-6](?:\d{12,15}|\d{18})$/.test(all) && checkDigitOk(all)) return true;
+      years = years && /^(199\d|20[0-3]\d)$/.test(part);
+      if (!years && /^[2-6](?:\d{12,15}|\d{18})$/.test(all) && checkDigitOk(all)) return true;
     }
     return false;
   }));

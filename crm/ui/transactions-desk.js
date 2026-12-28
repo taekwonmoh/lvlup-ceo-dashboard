@@ -489,6 +489,32 @@
   function mayGive(part) { return Math.max(part.owedCents, part.mayGiveCents || 0); }
   /** What may go back while the child stays on the list, less than what is left. Only an owner or a manager. */
   function mayKeep(part) { return part && part.state === 'on' ? part.mayKeepCents || 0 : 0; }
+  /* ---- a tournament payment for two or more people: the money comes off one of them ----
+   * An older API sends no people. Then the window is as before. */
+  function peopleOf(row) { return !campOf(row) && Array.isArray(row.people) && row.people.length > 1 ? row.people : null; }
+  function personOf(id) { return (peopleOf(refund.row) || []).filter(function (one) { return String(one.lineNo) === String(id); })[0]; }
+  /** Nothing held back: then all of it, or all that is left, can go back at once. */
+  function mayAllPeople(row) { return !peopleOf(row).some(function (one) { return one.held; }) && row.refundableCents > 0; }
+  function choosePerson(id) {
+    var one = personOf(id);
+    refund.part = one ? String(one.lineNo) : id === 'all' ? 'all' : '';
+    refund.itemId = '';
+    refund.most = one ? (one.held ? 0 : Math.min(one.leftCents, refund.row.refundableCents)) : refund.part === 'all' ? refund.row.refundableCents : 0;
+    refund.amount = refund.most ? dollars(refund.most) : '';
+    refund.message = '';
+    setBox(refund.amount);
+  }
+  function peopleHtml(ctx) {
+    var people = peopleOf(refund.row);
+    if (!people) return '';
+    var esc = ctx.esc;
+    var pick = function (id, html) { return '<button type="button" class="tx-part' + (refund.part === id ? ' on' : '') + '" data-act="tx-refund-part" data-id="' + esc(id) + '" aria-pressed="' + (refund.part === id) + '"' + (refund.busy ? ' disabled' : '') + '>' + html + '</button>'; };
+    return '<p class="tx-parts-head"><strong>Who is this for?</strong></p><ul class="tx-parts">' + people.map(function (one) {
+      var words = (one.wentBackCents ? ctx.money(one.wentBackCents) + ' went back already. ' : '') + (one.held ? 'A 2-tournament package cannot be refunded after the first tournament.' : one.leftCents ? ctx.money(one.leftCents) + ' is for this person.' : 'Nothing is left.');
+      var line = '<span><strong>' + esc(one.name) + '</strong><span>' + esc(words) + '</span></span>';
+      return '<li>' + (!one.held && one.leftCents ? pick(String(one.lineNo), line) : '<div class="tx-part still">' + line + '</div>') + '</li>';
+    }).join('') + (mayAllPeople(refund.row) ? '<li>' + pick('all', '<span><strong>' + (refund.row.refundableCents < refund.row.amountCents ? 'All that is left' : 'The whole payment') + '</strong><span>' + esc(ctx.money(refund.row.refundableCents)) + '</span></span>') + '</li>' : '') + '</ul>';
+  }
   function partOf(id) { return (campOf(refund.row) || []).filter(function (one) { return one.itemId === id; })[0]; }
   /** What of a cheaper date is not given back yet. */
   function openPrice() { var part = partOf(refund.itemId); return part ? part.openDifferenceCents || 0 : 0; }
@@ -507,6 +533,7 @@
     return !!part && !isPartial() && centsOf(refund.amount) > part.owedCents;
   }
   function choosePart(ctx, id) {
+    if (peopleOf(refund.row)) { choosePerson(id); return; }
     var part = partOf(id);
     var keeps = mayKeep(part);
     refund.part = id;
@@ -522,6 +549,13 @@
   }
   /** Opened from Billing, where nobody said yet which child it is for. */
   function pickCamp(ctx) {
+    var people = peopleOf(refund.row);
+    if (people) {
+      var open = people.filter(function (one) { return !one.held && one.leftCents; });
+      refund.choose = true;
+      choosePerson(open.length === 1 ? open[0].lineNo : '');
+      return;
+    }
     var parts = campOf(refund.row);
     if (!parts) return;
     var owed = parts.filter(function (part) { return part.owedCents > 0; });
@@ -539,6 +573,7 @@
     return back + (part.leftCents ? 'Off the list. By the rule nothing goes back. Only an owner or a manager can change that.' : back ? '' : 'Off the list.');
   }
   function campHtml(ctx) {
+    if (peopleOf(refund.row)) return peopleHtml(ctx);
     var parts = campOf(refund.row);
     if (!parts) return '';
     var esc = ctx.esc;
@@ -569,8 +604,8 @@
   /** What happens to the booking after the refund: refund-booking.js. A page without it works as before. */
   function booking() { return root.CrmRefundBooking || null; }
   function lookBooking(ctx) { if (booking() && refund) booking().look(ctx, refund); }
-  /** Everything that is left goes back. */
-  function isAll() { return centsOf(refund.amount) === refund.row.refundableCents; }
+  /** Everything that is left goes back, of the payment or of the one person it is for. */
+  function isAll() { return centsOf(refund.amount) === (personOf(refund.part) ? refund.most : refund.row.refundableCents); }
   function asksBooking() { return !!booking() && booking().asks(refund); }
 
   /** The last refund of this payment again, when nobody knows what became of it or its booking is still to be canceled. False: there is none. */
@@ -631,7 +666,7 @@
     var body = '';
     if (refund.step === 'edit') {
       var none = refund.choose && !refund.part;
-      var parts = refund.choose && campOf(row);
+      var parts = refund.choose && (campOf(row) || peopleOf(row));
       // The message is beside the box it is about.
       var wrong = refund.message ? '<p class="tx-said bad" id="tx-refund-wrong" role="alert">' + esc(refund.message) + '</p>' : '';
       var about = ' aria-invalid="true" aria-describedby="tx-refund-wrong"';
@@ -641,14 +676,15 @@
         (amountWrong ? wrong : '') +
         // The server knows better what is left than a row that was read before.
         (refund.code === 'refund_exceeds_original' ? '' : '<p class="meta">' + (isPartial() ? 'Less than what is left: up to ' : 'Up to ') + esc(ctx.money(refund.most)) + (row.taxCents ? ', sales tax included' : '') + '.</p>') + keepsHtml(ctx) +
-        // A camp payment says it at each child.
-        (!campOf(row) && row.wentBackFor && row.wentBackFor.length ? '<p class="note">Already given back: ' + esc(row.wentBackFor.join('; ')) + '.</p>' : '') +
+        // A camp or a tournament payment says it at each person.
+        (!campOf(row) && !peopleOf(row) && row.wentBackFor && row.wentBackFor.length ? '<p class="note">Already given back: ' + esc(row.wentBackFor.join('; ')) + '.</p>' : '') +
         '<label>Reason<input id="tx-refund-reason" maxlength="200" autocomplete="off"' + (wrong && !amountWrong ? about : '') + ' value="' + esc(typed('tx-refund-reason', refund.reason)) + '"></label>' + (amountWrong ? '' : wrong) +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-review">Next</button>' + close + '</div>';
     } else if (refund.step === 'confirm') {
       var forWho = partOf(refund.itemId);
+      var person = personOf(refund.part);
       body = (refund.message ? saidHtml(ctx, 'warn', 'We do not know yet if it went through.', refund.message) : '') + '<p><strong>' + (byHand ? 'Record ' + esc(ctx.money(centsOf(refund.amount))) + ' given back?' : 'Give back ' + esc(ctx.money(centsOf(refund.amount))) + ' to ' + esc((row.payerName ? row.payerName + '’s ' : '') + row.method) + '?') + '</strong></p>' +
-        (forWho ? '<p>For ' + esc(forWho.child) + ', ' + esc(forWho.date) + '.</p>' : '') + goneHtml(ctx, forWho) + (forWho && isAnyway() ? '<p class="note">By the rule ' + (forWho.owedCents ? 'only ' + esc(ctx.money(forWho.owedCents)) + ' goes' : 'nothing goes') + ' back for this child. You give it back anyway.</p>' : '') + (forWho && isPartial() ? '<p class="note">' + esc(forWho.child) + ' keeps the spot and stays on the list.</p>' : '') + '<p class="meta">' + esc(refund.reason) + '</p>' +
+        (forWho ? '<p>For ' + esc(forWho.child) + ', ' + esc(forWho.date) + '.</p>' : person ? '<p>For ' + esc(person.name) + '.</p>' : '') + goneHtml(ctx, forWho) + (forWho && isAnyway() ? '<p class="note">By the rule ' + (forWho.owedCents ? 'only ' + esc(ctx.money(forWho.owedCents)) + ' goes' : 'nothing goes') + ' back for this child. You give it back anyway.</p>' : '') + (forWho && isPartial() ? '<p class="note">' + esc(forWho.child) + ' keeps the spot and stays on the list.</p>' : '') + '<p class="meta">' + esc(refund.reason) + '</p>' +
         (byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>'
           : centsOf(refund.amount) === row.amountCents ? '<p class="meta">If the payment has not settled yet, the charge is canceled instead.</p>' : '') +
         (booking() ? booking().askHtml(ctx, refund, centsOf(refund.amount), isAll()) : '') +
@@ -670,7 +706,7 @@
         : saidHtml(ctx, 'warn', ENDS[refund.code] || 'This refund is not finished.', refund.message, party || (booking() && booking().untouched(refund, refund.code === 'refund_unconfirmed')))) +
         '<div class="pipe-actions">' + (trouble ? '<button type="button" class="big primary" data-act="tx-refund-cancel">' + trouble.button + '</button>' : refund.partyLeft ? '<button type="button" class="big primary" data-act="party-list">Open Parties</button>' : '') + close + '</div>';
     }
-    return '<div class="sheet tx-refund' + (campOf(row) ? ' tx-camp' : '') + '"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
+    return '<div class="sheet tx-refund' + (campOf(row) || peopleOf(row) ? ' tx-camp' : '') + '"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Refund"><h2>Refund</h2>' +
       '<p class="lede">' + esc([row.memberName, row.description || row.kind, day(row.paidOn), row.payerName ? 'paid by ' + row.payerName : '', ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '</p>' + body +
       (refund.step === 'edit' && !campOf(row) ? '<p class="meta">' + (asksBooking() ? 'If this is for an event or a party, the next step asks what happens to the booking.' : 'A refund does not cancel a membership, class, party, event, or shop order. Do that separately.') + (row.monthNote ? ' ' + esc(row.monthNote) : '') + '</p>' : '') + '</div></div>';
@@ -759,8 +795,8 @@
     });
   }
 
-  /** The only refusals a different amount can fix, or for a camp another child. */
-  var AMOUNT = ['bad_amount', 'refund_exceeds_original', 'not_settled', 'changed', 'which_child', 'take_off_first', 'still_on_list', 'nothing_owed', 'already_back', 'has_credit', 'not_this_payment'];
+  /** The only refusals a different amount can fix, or for a camp or a tournament another person. */
+  var AMOUNT = ['bad_amount', 'refund_exceeds_original', 'not_settled', 'changed', 'which_child', 'take_off_first', 'still_on_list', 'nothing_owed', 'already_back', 'has_credit', 'not_this_payment', 'pick_person', 'package_held', 'refund_exceeds_person'];
 
   function send(ctx) {
     if (refund.busy || (refund.step !== 'confirm' && refund.step !== 'refused')) return;
@@ -776,7 +812,7 @@
     mine.step = 'confirm';
     unanswered[mine.row.paymentRef] = mine;
     // The same request number always goes with the same request, also after the payment was read again.
-    mine.sent = mine.sent || Object.assign({ amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key }, mine.itemId ? { itemId: mine.itemId } : {}, isAnyway() ? { anyway: true } : {}, isPartial() && mine.keeps ? { keepsSpot: true, keptFor: mine.keptFor } : {}, { wentBackCents: seenBack() }, mine.part === 'all' ? { everybody: true } : {}, booking() ? booking().sent(mine, isAll()) : {});
+    mine.sent = mine.sent || Object.assign({ amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key }, mine.itemId ? { itemId: mine.itemId } : {}, personOf(mine.part) ? { lineNo: Number(mine.part) } : {}, isAnyway() ? { anyway: true } : {}, isPartial() && mine.keeps ? { keepsSpot: true, keptFor: mine.keptFor } : {}, { wentBackCents: seenBack() }, mine.part === 'all' ? { everybody: true } : {}, booking() ? booking().sent(mine, isAll()) : {});
     ctx.render();
     sendRefund(ctx, { paymentRef: mine.row.paymentRef, memberId: mine.row.memberId, unsure: mine.unsure, body: mine.sent }).then(function (out) {
       mine.busy = false;
