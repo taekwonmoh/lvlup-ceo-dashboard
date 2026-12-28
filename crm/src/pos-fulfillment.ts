@@ -284,7 +284,8 @@ export const RETURN_NOTES = { refund: 'Refunded on a sale', exchange: 'Exchanged
 
 /**
  * A refund by amount that left nothing on a custom uniform or belt takes it off Orders, as a refund
- * by item does. It is made for one person, so nobody may buy it after that. Runs with the refund
+ * by item does. It is made for one person, so nobody may buy it after that. An order staff canceled
+ * or handed over first gets the note alone, so it cannot be put back either. Runs with the refund
  * being saved, and never stops it: Orders also reads the money and says so.
  */
 export async function cancelRefundedCustoms(client: Sql, back: { paymentRef: string; claimKey: string; actorEmail: string }): Promise<void> {
@@ -299,13 +300,15 @@ export async function cancelRefundedCustoms(client: Sql, back: { paymentRef: str
     const done = customs.filter(id => money.get(id)?.all);
     if (done.length) {
       await client.query(
-        `with open as (
+        `with mine as (
            select l.id, l.status from pro_shop_desk_lines l join shop_custom_orders c on c.desk_line_id = l.id
-            where c.id = any($1::uuid[]) and l.status not in ('picked_up', 'canceled') for update of l
+            where c.id = any($1::uuid[]) for update of l
          ), moved as (
-           update pro_shop_desk_lines l set status = 'canceled', actor_email = $2, status_at = now() from open where l.id = open.id returning l.id, open.status
+           update pro_shop_desk_lines l set status = 'canceled', actor_email = $2, status_at = now() from mine where l.id = mine.id and mine.status not in ('picked_up', 'canceled')
          )
-         insert into pro_shop_desk_events (line_id, from_status, to_status, note, actor_email) select id, status, 'canceled', $3, $2 from moved`,
+         insert into pro_shop_desk_events (line_id, from_status, to_status, note, actor_email)
+         select id, status, case when status = 'picked_up' then 'picked_up' else 'canceled' end, $3, $2 from mine
+          where not exists (select 1 from pro_shop_desk_events e where e.line_id = mine.id and e.to_status = mine.status and e.note = $3)`,
         [done, back.actorEmail || null, RETURN_NOTES.refund]);
     }
     await client.query('release savepoint refunded_customs');

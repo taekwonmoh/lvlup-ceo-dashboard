@@ -187,6 +187,8 @@ test('a student who only does Fitboxing is not told about a Taekwondo weapon', a
   assert.deepEqual([await count('LVLUP Fitboxing : Unlimited'), await count('Fitboxing 1X / Week'), await count('Fitboxing 1X / Week', 'LVLUP Fitboxing : Unlimited')], [0, 0, 0]);
   // Taekwondo and Fitboxing, Taekwondo alone, and a plan nobody has sorted yet.
   assert.deepEqual([await count('Fitboxing 1X / Week', '1x Basic'), await count('1x Basic'), await count('A New Plan')], [1, 1, 1]);
+  // Fitboxing and a plan nobody has sorted yet: that one may be Taekwondo. A fee is nothing.
+  assert.deepEqual([await count('Fitboxing 1X / Week', 'A New Plan'), await count('Fitboxing 1X / Week', 'Legacy Level 1 Collar Certification')], [1, 0]);
 });
 
 test('nothing for a student on hold, one who left, one whose membership ended, or Go Ninja', async () => {
@@ -236,6 +238,32 @@ test('staff see what each line shows and change it, and nobody else does', async
   assert.equal((await ask(desk, 'POST', '/v1/pro-shop/picks', { ...line, id: saved.id, active: false })).body.picks.length, 10);
   await flag('shop_rank_picks', false); await flag('shop_custom_orders', false);
   await assert.rejects(pool.query(read('../migrations/undo/264_shop_custom_and_picks.sql')), /changed the suggestion list/);
+});
+
+test('the staff list says when only one team sees an item, by the same rule as the family page', async () => {
+  const add = (sku: string, name: string) => pool.query(`insert into pro_shop_items (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, sort_order, stock_qty) values ($1, $2, 'lvlup', 'Weapons', 'x', 4500, array['studio_pickup'], '[]'::jsonb, 1, 3)`, [sku, name]);
+  await add('sw-comp', 'ATA Aluminum Competition Sword');
+  await pool.query(`update shop_rank_picks set cycles = '{}'`);
+  await belt(MEMBER, 'songahm.green_recommended');
+  const line = async (item = 'Sword') => { const row = (await ask(desk, 'GET', '/v1/pro-shop/picks')).body.picks.find((one: any) => one.item === item); return [row.shows, row.note]; };
+  const family = async (...plans: string[]) => { await joins(...plans); return ((await picks()).children[0]?.items || []).filter((one: any) => /sword|uniform/i.test(one.name)).map((one: any) => one.name); };
+  assert.deepEqual([await line(), await family('1x Basic')], [[null, 'Only Competition Team students see this: ATA Aluminum Competition Sword'], ['Custom uniform']]);
+  assert.deepEqual(await family('1x Basic', '2026-2027 Competition Team'), ['ATA Aluminum Competition Sword', 'Custom uniform']);
+  await add('sw-legacy', 'Legacy Sword');
+  assert.deepEqual(await line(), [null, 'Only Legacy students see this: Legacy Sword. Only Competition Team students see this: ATA Aluminum Competition Sword']);
+  // A line for that team shows it, and a plain sword is for everybody.
+  await pool.query(`update shop_rank_picks set team = 'competition' where item = 'Sword'`);
+  assert.deepEqual(await line(), ['ATA Aluminum Competition Sword', null]);
+  await pool.query(`update shop_rank_picks set team = null where item = 'Sword'`);
+  await add('sw-plain', 'Combat Sword for Class and Home');
+  assert.deepEqual([await line(), await family('1x Basic')], [['Combat Sword for Class and Home', null], ['Combat Sword for Class and Home', 'Custom uniform']]);
+  // A uniform comes with ADP, so a line for ADP only would show it to nobody.
+  assert.deepEqual(await line('custom:uniform'), ['Custom uniform', null]);
+  await pool.query(`update shop_rank_picks set team = 'adp' where item = 'custom:uniform'`);
+  assert.deepEqual([await line('custom:uniform'), await family('LVLUP Athlete Development Program')], [[null, 'Not shown to ADP. Their membership comes with a uniform'], ['Combat Sword for Class and Home']]);
+  await flag('shop_custom_orders', false);
+  assert.deepEqual(await line('custom:belt'), [null, null]);
+  await pool.query(`delete from pro_shop_items where sku like 'sw-%'`);
 });
 
 test('staff looking at the page as the family see the same, and can change nothing', async () => {

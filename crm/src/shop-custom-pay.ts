@@ -1,7 +1,7 @@
 /**
  * A family orders a custom uniform or belt on its own page and pays for it there.
  *
- *   GET  /v1/family/shop-custom                    the price list, the students, and their orders
+ *   GET  /v1/family/shop-custom                    the price list, the students who can order now, and the family's orders
  *   GET  /v1/family/shop-custom/config?school=     public keys for the secure card form
  *   POST /v1/family/shop-custom/quote              { memberId, product, choices } → every line and the total
  *   POST /v1/family/shop-custom/pay                the same, with key, expectedTotalCents, agreed, and a way to pay
@@ -24,7 +24,7 @@ import { isLvlupSchool, loadStudents } from './class-access.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { declineReason, type CheckoutDeps } from './event-checkout.ts';
-import { loadHouseholdMembers, memberIsLinked } from './family-booking.ts';
+import { loadHouseholdMembers, memberIsLinked, type FamilyMember } from './family-booking.ts';
 import { sqlClaimStore, type ClaimStore } from './gateway-claim.ts';
 import { assertFamilyRate, guardianFamilies } from './member-payment-methods.ts';
 import { schoolName as townOf } from './payment-followup.ts';
@@ -60,8 +60,11 @@ const takesCards = (env: CustomPayEnv, school: string) =>
 
 type Child = { id: string; familyId: string | null; firstName: string; lastName: string; locationId: string };
 
+const mayOrder = (member: FamilyMember) => memberIsLinked(member.status) && isLvlupSchool(member.locationId);
+
+/** The students something can be ordered for now. */
 async function children(pool: SqlPool, actor: Actor): Promise<Child[]> {
-  return (await loadHouseholdMembers(pool, actor)).filter(member => memberIsLinked(member.status) && isLvlupSchool(member.locationId));
+  return (await loadHouseholdMembers(pool, actor)).filter(mayOrder);
 }
 
 /** Students on ADP or Tiger Leaders, whose membership comes with a custom uniform. */
@@ -79,13 +82,17 @@ const ORDER_WORDS: Record<string, string> = {
 
 async function readPage(pool: SqlPool, actor: Actor): Promise<Answer> {
   if (!await customOn(pool)) return { status: 200, body: { on: false } };
-  const kids = await children(pool, actor);
-  if (!kids.length) return { status: 200, body: { on: false } };
-  const free = await freeUniform(pool, kids.map(kid => kid.id));
+  const household = await loadHouseholdMembers(pool, actor);
+  const kids = household.filter(mayOrder);
+  // What is paid for stays here, also when the student left, moved to Go Ninja, or is in another family now.
+  // A student's own login sees only the orders for them.
   const orders = (await pool.query(
-    `select c.id::text as id, c.member_id::text as member_id, c.item_name, c.variant, c.details, l.status, to_char(l.sold_on, 'YYYY-MM-DD') as sold_on
-       from shop_custom_orders c join pro_shop_desk_lines l on l.id = c.desk_line_id
-      where c.member_id = any($1::uuid[]) order by c.created_at desc limit 10`, [kids.map(kid => kid.id)])).rows;
+    `select c.id::text as id, c.member_id::text as member_id, m.first_name, c.item_name, c.variant, c.details, l.status, to_char(l.sold_on, 'YYYY-MM-DD') as sold_on
+       from shop_custom_orders c join pro_shop_desk_lines l on l.id = c.desk_line_id left join members m on m.id = c.member_id
+      where c.member_id = any($1::uuid[]) or c.family_id = any($2::uuid[]) order by c.created_at desc limit 10`,
+    [household.map(member => member.id), actor.role === 'guardian' ? actor.familyIds : []])).rows;
+  if (!kids.length && !orders.length) return { status: 200, body: { on: false } };
+  const free = await freeUniform(pool, kids.map(kid => kid.id));
   const money = await customMoney(pool, orders.map(row => String(row.id)));
   return {
     status: 200,
@@ -93,7 +100,7 @@ async function readPage(pool: SqlPool, actor: Actor): Promise<Answer> {
       on: true, ...(await customOptions(pool)),
       children: kids.map(kid => ({ id: kid.id, firstName: kid.firstName, schoolId: kid.locationId, schoolName: schoolName(kid.locationId), freeUniform: free.has(kid.id) })),
       orders: orders.map(row => ({
-        id: String(row.id), memberId: String(row.member_id), name: String(row.item_name), variant: String(row.variant),
+        id: String(row.id), memberId: row.member_id == null ? null : String(row.member_id), firstName: String(row.first_name || ''), name: String(row.item_name), variant: String(row.variant),
         // Staff looking at this page as the family may not be allowed to see what they paid.
         details: (row.details as Detail[]).map(line => (actor.viewAs?.hideMoney ? { label: line.label, value: line.value } : line)),
         orderedOn: String(row.sold_on), status: String(row.status), statusText: money.get(String(row.id))?.all ? 'Refunded' : ORDER_WORDS[String(row.status)] || '',

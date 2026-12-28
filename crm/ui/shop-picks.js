@@ -71,7 +71,7 @@
         (form ? formHtml() : '<button type="button" class="big" data-sp="new">Add a line</button>') +
         data.picks.map(function (pick) {
           return '<div class="sp-line' + (pick.active ? '' : ' off') + '"><span><strong>' + esc(itemName(pick.item)) + '</strong><small>' + esc(program(pick.program).name + ': ' + when(pick)) + '</small><small>' + esc(pick.why) + '</small></span>' +
-            '<span class="sp-shows' + (pick.active && !pick.shows ? ' none' : '') + '">' + (!pick.active ? 'Off' : pick.shows ? 'Shows ' + esc(pick.shows) : pick.item.indexOf('custom:') === 0 ? 'Custom orders are off' : 'Not in the shop, or out of stock') + '</span>' +
+            '<span class="sp-shows' + (pick.active && !pick.shows ? ' none' : '') + '">' + (!pick.active ? 'Off' : pick.shows ? 'Shows ' + esc(pick.shows) : pick.note ? esc(pick.note) : pick.item.indexOf('custom:') === 0 ? 'Custom orders are off' : 'Not in the shop, or out of stock') + '</span>' +
             '<button type="button" class="big" data-sp="edit" data-id="' + esc(pick.id) + '">Change</button></div>';
         }).join('');
     }

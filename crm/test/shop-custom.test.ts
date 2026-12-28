@@ -46,9 +46,9 @@ before(async () => {
 });
 after(closeDesk);
 beforeEach(async () => {
+  await pool.query(read('../migrations/264_shop_custom_and_picks.sql'));
   await clearMoney();
   for (const table of ['shop_custom_orders', 'pro_shop_desk_lines', 'pro_shop_sale_stock', 'payment_profile_links', 'payment_profiles', 'public_rate_events']) await pool.query(`delete from ${table}`);
-  await pool.query(read('../migrations/264_shop_custom_and_picks.sql'));
   await flag(true);
 });
 
@@ -75,6 +75,33 @@ test('the migration keeps a changed price, starts off, and can be undone', async
   assert.equal((await ask(desk, 'GET', '/v1/pro-shop/desk')).body.lines.length, 1);
   assert.deepEqual((await ask(parent, 'GET', '/v1/family/shop-custom')).body, { on: false });
   await pool.query(read('../migrations/264_shop_custom_and_picks.sql'));
+});
+
+test('the undo stops when a custom item is in a sale that is not finished, or was paid for and never got on Orders', async () => {
+  const undo = read('../migrations/undo/264_shop_custom_and_picks.sql');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const saleKey = 'pos-' + newKey();
+  const belt = (await ask(desk, 'POST', '/v1/pro-shop/custom', { locationId: 'waunakee', product: 'belt', choices: BELT })).body.item;
+  await flag(false);
+  // Only added to a cart: nothing is lost with it, so this alone does not stop the file. It is run and taken back.
+  const client = await pool.connect();
+  try { await client.query('begin'); await client.query(undo); } finally { await client.query('rollback'); client.release(); }
+  const lines = [{ itemId: belt.id, name: belt.name, variant: belt.variant, qty: 1 }];
+  assert.equal((await ask(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'start', saleKey, method: 'card', locationId: 'waunakee', buyerName: 'Riley Sample', lines })).status, 200);
+  await assert.rejects(pool.query(undo), /a sale that is not finished/);
+  // Charged, and the page closed before the last step.
+  const paid = await ask(desk, 'POST', '/v1/pos/charge', { memberId: MEMBER, locationId: 'waunakee', paymentMethodId: card, idempotencyKey: saleKey, expectedTotalCents: 5275,
+    lineItems: [{ kind: 'item', category: 'retail', description: `${belt.name} · ${belt.variant}`, amountCents: 5000, qty: 1, refId: belt.id }] });
+  assert.equal(paid.body.charged, true, JSON.stringify(paid.body));
+  await assert.rejects(pool.query(undo), /was sold/);
+  // Taken off the list of sales to finish by mistake: it is still paid for.
+  assert.equal((await ask(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'drop', saleKey })).status, 200);
+  await assert.rejects(pool.query(undo), /was sold/);
+  await pool.query(`update pro_shop_sale_stock set status = 'open', closed_at = null`);
+  // The choices are still there, so it can be finished.
+  const done = (await ask(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'finish', saleKey })).body;
+  assert.deepEqual(done.queued.map((line: any) => [line.itemName, line.details.length]), [['Custom belt', 6]]);
+  await assert.rejects(pool.query(undo), /was sold/);
 });
 
 test('while the switch is off nothing is offered, priced, or sold', async () => {
@@ -211,6 +238,24 @@ test('money given back by amount shows on Orders, and with nothing left the orde
   assert.equal((await pool.query(`select count(*)::int as n from pro_shop_desk_events where line_id = $1`, [line.id])).rows[0].n, 1);
 });
 
+test('an order staff canceled or handed over first cannot be put back after all its money went back by amount', async () => {
+  for (const status of ['canceled', 'picked_up']) {
+    const row = await paidUniform();
+    const [{ id }] = await lines();
+    const set = (body: object) => ask(desk, 'POST', '/v1/pro-shop/desk/status', { ids: [id], ...body });
+    // Before any money goes back it can be undone, also after a part went back.
+    assert.equal((await set({ status })).body.moved, 1);
+    assert.equal((await back(owner, row.payment_ref, 2000, 0)).status, 201);
+    assert.equal((await set({ undo: true })).body.moved, 1);
+    assert.equal((await set({ status })).body.moved, 1);
+    assert.equal((await back(owner, row.payment_ref, TOTAL - 2000, 2000)).status, 201);
+    assert.equal((await set({ undo: true })).body.error?.code, 'already_returned', status);
+    assert.deepEqual((await lines()).map(line => line.status), [status]);
+    assert.equal((await pool.query(`select count(*)::int as n from pro_shop_desk_events where line_id = $1 and note = 'Refunded on a sale'`, [id])).rows[0].n, 1);
+    for (const table of ['shop_custom_orders', 'pro_shop_desk_lines', 'manual_payments']) await pool.query(`delete from ${table}`);
+  }
+});
+
 test('a whole payment voided before it settled takes the order off too, and a refund by item is as it was', async () => {
   assert.equal((await pay(order({ opaqueData: token }))).body.status, 'paid');
   await pool.query(`update payment_controls set allow_card_refunds = true`);
@@ -309,6 +354,34 @@ test('only a parent pays, only for their own student, and only where the school 
   const other = login({ role: 'guardian', email: 'other@example.test', locationIds: [], familyIds: [VERONA_FAMILY], platformRole: 'family' });
   assert.equal((await ask(other, 'GET', `/v1/family/shop-custom/orders/${key}`)).status, 404);
   assert.equal(gateway.moneySent().length, 1);
+});
+
+test('a paid order stays on the family page when the student leaves, moves to Go Ninja, or changes family', async () => {
+  assert.equal((await pay(order({ opaqueData: token }))).body.status, 'paid');
+  const page = async (who = parent) => (await ask(who, 'GET', '/v1/family/shop-custom')).body;
+  const sees = async (who = parent) => { const body = await page(who); return [body.on, body.children?.length, (body.orders || []).map((row: any) => [row.firstName, row.name, row.statusText])]; };
+  const theirs = [['Riley', 'Custom uniform', 'We have your order']];
+  assert.deepEqual(await sees(), [true, 1, theirs]);
+  await pool.query(`update members set status = 'cancelled' where id = $1`, [MEMBER]);
+  assert.deepEqual([await sees(), await sees(riley)], [[true, 0, theirs], [true, 0, theirs]]);
+  // Following an order is not ordering again.
+  assert.equal((await quote(parent, order())).status, 404);
+  assert.equal((await pay(order({ opaqueData: token }))).status, 404);
+  await pool.query(`update members set status = 'active', location_id = 'goninjaW' where id = $1`, [MEMBER]);
+  assert.deepEqual(await sees(), [true, 0, theirs]);
+  // The money went back after they left: it still says so.
+  await pool.query(`update payment_controls set allow_card_refunds = true`);
+  assert.equal((await back(owner, (await ledger())[0].payment_ref, TOTAL, 0)).status, 201);
+  assert.deepEqual((await sees())[2], [['Riley', 'Custom uniform', 'Refunded']]);
+  // Another family sees nothing of it. After the student moves in with them, both do: one paid, one has the student.
+  const other = login({ role: 'guardian', email: 'other@example.test', locationIds: [], familyIds: [VERONA_FAMILY], platformRole: 'family' });
+  assert.deepEqual((await page(other)).orders, []);
+  await pool.query(`update members set location_id = 'waunakee', family_id = $2 where id = $1`, [MEMBER, VERONA_FAMILY]);
+  assert.deepEqual([(await page()).orders.length, (await page(other)).orders.length], [1, 1]);
+  await pool.query(`update members set family_id = $2 where id = $1`, [MEMBER, FAMILY]);
+  // With the switch off the page is as it is today.
+  await flag(false);
+  assert.deepEqual(await page(), { on: false });
 });
 
 test('a student on ADP is told that a uniform comes with the membership', async () => {

@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { SAM, register } from './pos-register-harness.ts';
 
 const MADE = {
@@ -79,6 +80,37 @@ test('a form left open for a sale that ended adds nothing to the next one, and G
   assert.match(desk.toasts.join(' '), /was not added/);
   const ninja = await start(ON, () => 'goninjaW');
   assert.doesNotMatch(await ninja.draw(), /pos-custom/);
+});
+
+test('the way back is blue, and only the words about money that went back are in the warning color', async () => {
+  const css = read('../ui/shop-custom.css');
+  const rules = (name: string) => [...css.matchAll(/^([^{}@\n]+)\{([^}]*)\}/gm)].filter(rule => rule[1].split(',').some(one => one.trim() === '.' + name)).map(rule => rule[2]);
+  const back = rules('sc-back').join(';');
+  assert.match(back, /color: var\(--accent\)/);
+  assert.doesNotMatch(back, /warn/);
+  assert.match(rules('sc-money-back').join(';'), /color: var\(--warn-ink\)/);
+  const line = { id: 'one', locationId: 'waunakee', itemId: null, buyerName: 'Riley Sample', itemName: 'Custom belt', variant: 'Size 4', kind: 'uniform', status: 'needs_ordering', note: '', soldOn: '2026-12-01', qty: 1, actor: '', statusAt: '2026-12-01T15:00:00Z', fromSale: true, details: MADE.details, moneyBack: { cents: 5275, all: true } };
+  const desk = register({ answer: call => (call.path === '/v1/pro-shop/desk' ? { ok: true, status: 200, body: { lines: [line] } } : null) });
+  desk.desk.openTab('fulfillment');
+  await desk.draw();
+  const html = await desk.draw();
+  assert.match(html, /<p class="sc-money-back">All the money went back/);
+  assert.doesNotMatch(html, /"sc-back"/);
+});
+
+test('a family that can only follow an order sees the order and no way to start one', () => {
+  const page: Record<string, any> = {};
+  vm.runInNewContext(read('../ui/shop-custom.js'), page);
+  const parts = [{ product: 'uniform', part: 'style', code: 'a', label: 'A', priceCents: 19900 }, { product: 'belt', part: 'base', code: 'belt', label: 'Custom belt', priceCents: 5000 }];
+  const paid = { id: 'o', memberId: 'gone', firstName: '<b>Riley', name: 'Custom belt', variant: 'Size 4', details: MADE.details, orderedOn: '2026-12-01', statusText: 'We have your order' };
+  const left = page.CrmShopCustom.shopCard({ on: true, parts, children: [], orders: [paid] });
+  assert.match(left, /Your custom orders[\s\S]*Custom belt for &lt;b&gt;Riley[\s\S]*We have your order/);
+  assert.doesNotMatch(left, /custom-open/);
+  assert.doesNotMatch(page.CrmShopCustom.shopCard({ on: true, parts, children: [], orders: [{ ...paid, firstName: '' }] }), / for </);
+  const here = page.CrmShopCustom.shopCard({ on: true, parts, children: [{ id: 'a', firstName: 'Riley' }], orders: [] });
+  assert.equal(here.match(/data-act="custom-open"/g).length, 2);
+  // The rest of the shop offers a custom one only to a family that can order.
+  assert.match(read('../ui/member.js'), /function customOn\(\) \{[^}]*children[^}]*length/);
 });
 
 test('the pages load the form before what opens it', () => {

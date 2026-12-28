@@ -93,6 +93,11 @@ function productOf(pick: string, items: ShopItem[]): ShopItem[] {
 /** The ones of that product a family can have now. */
 export const itemsFor = (pick: string, items: ShopItem[]): ShopItem[] => productOf(pick, items).filter(item => !item.out);
 
+/** A uniform comes with ADP and with Tiger Leaders, so it is not sold to them here. */
+const comesWith = (product: Product, teams: Set<PlanGroup>) => product === 'uniform' && (teams.has('adp') || teams.has('tigers'));
+/** The price a custom item starts at, or nothing while none is offered. */
+const startOf = (product: Product, custom: PriceRow[]) => custom.find(price => price.active && price.product === product && price.part === (product === 'uniform' ? 'style' : 'base'));
+
 const customOf = (item: string): Product | null => (item === 'custom:uniform' ? 'uniform' : item === 'custom:belt' ? 'belt' : null);
 
 export function suggest(input: { list: Pick[]; fit: Fit; items: ShopItem[]; bought: Bought[]; /** The custom price list, or null while custom orders are off. */ custom: PriceRow[] | null }): Suggestion[] {
@@ -112,9 +117,8 @@ export function suggest(input: { list: Pick[]; fit: Fit; items: ShopItem[]; boug
   for (const pick of picksFor(input.list, fit)) {
     const product = customOf(pick.item);
     if (product) {
-      // A uniform comes with ADP and with Tiger Leaders, so it is not sold to them here.
-      if (!custom || has('Custom ' + product) || (product === 'uniform' && (fit.teams.has('adp') || fit.teams.has('tigers')))) continue;
-      const row = custom.find(price => price.active && price.product === product && price.part === (product === 'uniform' ? 'style' : 'base'));
+      if (!custom || has('Custom ' + product) || comesWith(product, fit.teams)) continue;
+      const row = startOf(product, custom);
       if (!row) continue;
       out.push({ kind: 'custom', itemId: null, sku: null, product, style: product === 'uniform' ? row.code : null, name: product === 'uniform' ? 'Custom uniform' : 'Custom belt', priceCents: row.priceCents, photoUrl: null, why: pick.why, size: product === 'uniform' ? lastSize('Uniforms', row.sizes || []) : null });
     } else {
@@ -206,14 +210,15 @@ export async function familyPicks(pool: SqlPool, actor: Actor, today = chicagoTo
     const steps = rank?.system && rank.rankKey ? STEPS.get(`${rank.system}:${rank.rankKey}`) : undefined;
     const memberships = students.get(kid.id)?.memberships || [];
     const now = memberships.filter(row => !row.ended && (!row.endsOn || row.endsOn >= today));
-    const groups = now.flatMap(row => row.plans.map(plan => plan.group).filter((group): group is PlanGroup => !!group));
+    // A plan nobody has sorted yet (null) may be Taekwondo, so it counts as something other than Fitboxing.
+    const groups = now.flatMap(row => row.plans.map(plan => plan.group));
     // An old belt does not mean the student is in a class that uses these.
     const main = groups.filter(group => group !== 'fee');
     if (!steps || (memberships.length && !now.length) || (main.length && main.every(group => group === 'fitboxing'))) return null;
     const age = ages.rows.find(row => row.id === kid.id)?.age;
     const found = suggest({
       list, items, bought: bought.get(kid.id) || [], custom: prices,
-      fit: { program: PROGRAM_OF[rank!.system!], ranks: steps, cycle, teams: new Set(groups), age: age == null ? null : Number(age) },
+      fit: { program: PROGRAM_OF[rank!.system!], ranks: steps, cycle, teams: new Set(groups.filter((group): group is PlanGroup => !!group)), age: age == null ? null : Number(age) },
     });
     return found.length ? { id: kid.id, firstName: kid.firstName, belt: beltName(rank!.beltRank || ''), items: found } : null;
   });
@@ -232,16 +237,34 @@ export async function handleFamilyPicks(pool: SqlPool, actor: Actor | null) {
 
 export const isPicksPath = (method: string, parts: string[]) => (method === 'GET' || method === 'POST') && parts.length === 3 && parts[0] === 'v1' && parts[1] === 'pro-shop' && parts[2] === 'picks';
 
+/**
+ * What a family sees for a line today, by the rules of suggest(). `shows` is what every student the
+ * line is for gets. When nobody, or only a team, gets something, `note` says so.
+ */
+export function showsFor(pick: Pick, items: ShopItem[], custom: PriceRow[] | null): { shows: string | null; note: string | null } {
+  const own: Team[] = pick.team ? [pick.team] : [];
+  const product = customOf(pick.item);
+  if (product) {
+    if (!custom) return { shows: null, note: null };
+    if (comesWith(product, new Set(own))) return { shows: null, note: `Not shown to ${TEAMS[pick.team!]}. Their membership comes with a uniform` };
+    return startOf(product, custom) ? { shows: `Custom ${product}`, note: null } : { shows: null, note: `No custom ${product} is offered right now` };
+  }
+  const sees = (...more: Team[]) => itemsFor(pick.item, items.filter(item => teamAllows(item.name, new Set([...own, ...more]))))[0]?.name || null;
+  const shows = sees();
+  if (shows) return { shows, note: null };
+  const teams = Object.keys(TEAMS) as Team[];
+  const only = teams.flatMap(team => { const name = sees(team); return name ? [`Only ${TEAMS[team]}${team === 'tigers' ? '' : ' students'} see this: ${name}`] : []; });
+  const both = only.length ? null : sees(...teams);
+  return { shows: null, note: only.join('. ') || (both && `Only students on more than one team see this: ${both}`) };
+}
+
 async function deskList(pool: SqlPool) {
   const [list, items, withCustom] = await Promise.all([readPicks(pool), shopItems(pool), customOn(pool)]);
+  const custom = withCustom ? await readPrices(pool) : null;
   return {
     on: true,
-    picks: list.map(pick => {
-      const product = customOf(pick.item);
-      const found = product ? [] : itemsFor(pick.item, items);
-      // The names a family would see, so a row that shows nothing is easy to spot.
-      return { ...pick, shows: product ? (withCustom ? `Custom ${product}` : null) : found[0]?.name || null };
-    }),
+    // The names a family would see, so a row that shows nothing is easy to spot.
+    picks: list.map(pick => ({ ...pick, ...showsFor(pick, items, custom) })),
     programs: Object.entries(PROGRAMS).map(([code, name]) => ({ code, name, ranks: (RANKS as RankDef[]).filter(rank => rank.program === code).sort((a, b) => a.sortOrder - b.sortOrder).map(rank => ({ id: rank.canonicalId, name: rank.name })) })),
     teams: Object.entries(TEAMS).map(([code, name]) => ({ code, name })),
     items: [...new Set(items.flatMap(item => [item.name, item.group]))].sort(),

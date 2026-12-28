@@ -1085,8 +1085,8 @@
     return ui.signOpen ? uiLib.signCard('member') : '<button type="button" class="big" data-act="sign-open">Sign in</button>';
   }
 
-  /** Custom uniforms and belts, once the switch is on. Null keeps the shop as it was. */
-  function customOn() { return ui.custom && ui.custom.on && window.CrmShopCustom && window.CrmEventPay ? ui.custom : null; }
+  /** Custom uniforms and belts, once the switch is on and there is a student to order for. Null keeps the shop as it was. */
+  function customOn() { return ui.custom && ui.custom.children.length && window.CrmShopCustom && window.CrmEventPay ? ui.custom : null; }
 
   function loadCustom() {
     uiLib.api('/v1/family/shop-custom').then(function (res) {
@@ -1136,7 +1136,7 @@
       }).join('') + '</div>'
       : '<p class="quiet">' + (shopAtDesk() && !ui.catalog ? 'The shop list is not loaded. The front desk can show you what is in stock.' : 'Nothing in this category yet.') + '</p>';
     return '<h1>Pro Shop</h1>' + shopLiveHead() +
-      '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. ' + (shopAtDesk() ? 'Tap an item to see its sizes. ' + (customOn() ? 'Items on the shelf are sold at the front desk.' : 'To buy something, ask at the front desk.') : 'Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.') + '</p>' + picksHtml('shop') + (customOn() ? window.CrmShopCustom.shopCard(ui.custom) : '') +
+      '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. ' + (shopAtDesk() ? 'Tap an item to see its sizes. ' + (customOn() ? 'Items on the shelf are sold at the front desk.' : 'To buy something, ask at the front desk.') : 'Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.') + '</p>' + picksHtml('shop') + (ui.custom ? window.CrmShopCustom.shopCard(ui.custom) : '') +
       '<div class="chips shop-cats">' + cats.map(function (cat) {
         return '<button type="button" class="chip' + (ui.category === cat ? ' on' : '') + '" data-act="shop-cat" data-cat="' + esc(cat) + '">' + esc(cat) + '</button>';
       }).join('') + '</div>' +

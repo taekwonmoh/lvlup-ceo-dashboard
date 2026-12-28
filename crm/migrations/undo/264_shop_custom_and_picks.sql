@@ -1,13 +1,20 @@
--- Undo 264. Turn both switches off first. It stops when a custom item was sold, or a price or the
--- suggestion list was changed, because the choices of a sold uniform are written down nowhere else.
+-- Undo 264. Turn both switches off first. It stops when a custom item was sold, was paid for and is
+-- not on Orders yet, or is in a sale that is not finished, because the choices of a uniform are
+-- written down nowhere else. It also stops when a price or the suggestion list was changed.
 
 do $$
 begin
   if exists (select 1 from crm_feature_flags where key in ('shop_custom_orders', 'shop_rank_picks') and enabled) then
     raise exception 'Keep 264. Turn shop_custom_orders and shop_rank_picks off first.';
   end if;
-  if exists (select 1 from shop_custom_orders where desk_line_id is not null or sale_key is not null) then
+  -- An order from the register has only its payment until the last step of the sale puts it on Orders.
+  if exists (select 1 from shop_custom_orders c where c.desk_line_id is not null or c.sale_key is not null
+      or exists (select 1 from manual_payments p where lower(p.ref_id) = c.id::text)) then
     raise exception 'Keep 264. A custom uniform or belt was sold.';
+  end if;
+  if exists (select 1 from pro_shop_sale_stock s cross join lateral jsonb_array_elements(s.lines) line
+      join shop_custom_orders c on c.id::text = lower(line->>'itemId') where s.status = 'open') then
+    raise exception 'Keep 264. A custom uniform or belt is in a sale that is not finished.';
   end if;
   if exists (select 1 from shop_custom_prices where updated_by is not null) then
     raise exception 'Keep 264. An owner changed the price list.';

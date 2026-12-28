@@ -388,12 +388,12 @@
   function shopCard(on) {
     var from = Math.min.apply(null, rows(on.parts, 'uniform', 'style').map(function (row) { return row.priceCents; }));
     var belt = find(on.parts, 'belt', 'base', 'belt');
-    var kidName = function (id) { return ((on.children || []).filter(function (kid) { return kid.id === id; })[0] || {}).firstName || ''; };
-    return '<section class="sc-shop" aria-label="Custom uniforms and belts"><div><h2>Custom uniforms and belts</h2><p>Pick every detail, see the exact price, and pay here.</p></div><div class="sc-doors">' +
+    // A family whose student left, or moved to Go Ninja, still follows what it paid for.
+    return (!(on.children || []).length ? '' : '<section class="sc-shop" aria-label="Custom uniforms and belts"><div><h2>Custom uniforms and belts</h2><p>Pick every detail, see the exact price, and pay here.</p></div><div class="sc-doors">' +
       (isFinite(from) ? '<button type="button" class="sc-door" data-act="custom-open" data-id="uniform"><strong>Custom uniform</strong><span>From ' + short(from) + '</span></button>' : '') +
-      (belt ? '<button type="button" class="sc-door" data-act="custom-open" data-id="belt"><strong>Custom belt</strong><span>' + short(belt.priceCents) + '</span></button>' : '') + '</div></section>' +
+      (belt ? '<button type="button" class="sc-door" data-act="custom-open" data-id="belt"><strong>Custom belt</strong><span>' + short(belt.priceCents) + '</span></button>' : '') + '</div></section>') +
       ((on.orders || []).length ? '<section class="sc-mine" aria-label="Your custom orders"><h2>Your custom orders</h2>' + on.orders.map(function (row) {
-        return '<details><summary><span><strong>' + esc(row.name) + ' for ' + esc(kidName(row.memberId)) + '</strong><small>' + esc(row.variant) + ' · ' + esc(day(row.orderedOn)) + '</small></span><b>' + esc(row.statusText) + '</b></summary>' + linesHtml(row.details) + '</details>';
+        return '<details><summary><span><strong>' + esc(row.name) + (row.firstName ? ' for ' + esc(row.firstName) : '') + '</strong><small>' + esc(row.variant) + ' · ' + esc(day(row.orderedOn)) + '</small></span><b>' + esc(row.statusText) + '</b></summary>' + linesHtml(row.details) + '</details>';
       }).join('') + '</section>' : '');
   }
 

@@ -1690,7 +1690,7 @@
     var back = line.moneyBack;
     if (!back) return '';
     var amount = '$' + (back.cents / 100).toFixed(2);
-    return '<p class="sc-back">' + esc(!back.all ? amount + ' was given back. The rest is paid.'
+    return '<p class="sc-money-back">' + esc(!back.all ? amount + ' was given back. The rest is paid.'
       : 'All the money went back (' + amount + ').' + (line.status === 'needs_ordering' ? ' Do not order it.' : '')) + '</p>';
   }
 

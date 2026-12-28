@@ -40,6 +40,21 @@ test('while the switch is off the inventory page is drawn exactly as it was', as
   assert.match(await draw(true, true), /Suggestions by belt/);
 });
 
+test('a line only one team sees does not read like a line every family sees', async () => {
+  const pick = (id: string, over: object) => ({ id, program: 'songahm', rankFrom: 'a', rankTo: 'a', item: 'Sword', cycles: [], team: null, why: 'Why.', active: true, shows: null, note: null, ...over });
+  const node = { innerHTML: '', className: '', addEventListener() {} };
+  const had = (globalThis as any).document;
+  (globalThis as any).document = { createElement: () => node };
+  try {
+    ui.desk({ data: { programs: [{ code: 'songahm', name: 'Taekwondo', ranks: [{ id: 'a', name: 'Green' }] }], teams: [], items: [], cycle: 1, picks: [
+      pick('1', { note: 'Only Competition Team students see this: <b>Sword' }), pick('2', { shows: 'Combat Sword' }), pick('3', {}), pick('4', { active: false, note: 'Only x' }), pick('5', { item: 'custom:belt' }),
+    ] } });
+  } finally { (globalThis as any).document = had; }
+  assert.deepEqual([...node.innerHTML.matchAll(/<span class="(sp-shows[^"]*)">([^]*?)<\/span>/g)].map(row => [row[1], row[2]]), [
+    ['sp-shows none', 'Only Competition Team students see this: &lt;b&gt;Sword'], ['sp-shows', 'Shows Combat Sword'], ['sp-shows none', 'Not in the shop, or out of stock'], ['sp-shows', 'Off'], ['sp-shows none', 'Custom orders are off'],
+  ]);
+});
+
 test('the pages load the suggestions before what shows them', () => {
   assert.match(read('../index.html'), /shop-picks\.js[\s\S]*pos-desk\.js/);
   assert.match(read('../preview/staff.html'), /shop-picks\.js[\s\S]*pos-desk\.js/);
