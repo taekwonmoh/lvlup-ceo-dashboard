@@ -58,6 +58,36 @@ export async function safetyPeopleFollow(tx: Sql, input: { from: string; to: str
   if (!input.wholeHousehold) await tx.query(`update member_contacts set member_id = null, gets_texts = false, gets_emails = false, updated_at = now() where family_id = $1 and member_id = any($2::uuid[])`, [input.from, input.memberIds]);
 }
 
+/**
+ * An adult who left a family (family-links.ts) is the paying parent of an account of their own. Once staff
+ * put them on another household, that one is empty, and being its parent would open the new household to
+ * them as a parent too. There they are a student again. The parents of the family they once left stay off
+ * the new household in the next GymDesk load, unless they are its parents.
+ */
+export async function closeOwnAccount(tx: Sql, input: { from: string; to: string; memberIds: string[]; actor: Actor }): Promise<void> {
+  const { from, to, memberIds, actor } = input;
+  if (memberIds.length !== 1 || (await tx.query(`select to_regclass('family_link_requests') is not null as known`)).rows[0]?.known !== true) return;
+  const gone = await tx.query(
+    `delete from guardian_families gf using guardians g, members m
+      where gf.family_id = $1 and g.id = gf.guardian_id and m.id = $2 and lower(btrim(m.email)) in (lower(btrim(g.email)), lower(btrim(g.secondary_email)))
+        and not exists (select 1 from members where family_id = $1)
+        and exists (select 1 from family_link_requests r where r.kind = 'leave' and r.state = 'joined' and r.member_id = $2 and r.detached->>'familyId' = $1::text)
+      returning g.id::text as id, g.email`, [from, memberIds[0]],
+  );
+  if (!gone.rowCount) return;
+  await tx.query(
+    `update family_link_requests r set detached = r.detached || jsonb_build_object('familyId', $2::uuid::text, 'parents', coalesce(
+         (select jsonb_agg(p) from jsonb_array_elements(r.detached->'parents') p
+           where not exists (select 1 from guardian_families gf where gf.family_id = $2::uuid and gf.guardian_id::text = p->>'guardianId')), '[]'::jsonb))
+      where r.kind = 'leave' and r.state = 'joined' and r.member_id = $3 and r.detached->>'familyId' = $1::text`, [from, to, memberIds[0]],
+  );
+  await tx.query(
+    `insert into profile_audit (actor_email, actor_role, actor_kind, action, entity_type, entity_id, family_id, field, old_value, new_value, changed_by_parent)
+     values ($1, $2, 'staff', 'household.own_closed', 'guardian', $3, $4, 'householdId', $5, 'a student again', false)`,
+    [actor.email, actor.role, gone.rows[0].id, to, `${gone.rows[0].email}: paying parent of ${from}`],
+  );
+}
+
 /** Staff merged two records of one family. Nobody who could sign in is cut off without a word. */
 export async function everybodyFollows(tx: Sql, input: { from: string; to: string; memberIds: string[]; actor: Actor }): Promise<void> {
   const { from, to, actor } = input;

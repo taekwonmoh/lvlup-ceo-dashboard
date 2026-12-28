@@ -60,6 +60,12 @@ export async function saidNoToNewsletters(db: Sql, email: string): Promise<boole
   return await choiceOf(db, email, 'newsletters') === false;
 }
 
+/** The same for a list: the addresses that said no. */
+export async function newsletterNos(db: Sql, emails: string[]): Promise<Set<string>> {
+  if (!emails.length || (await db.query(`select to_regclass('message_choices') is not null as known`)).rows[0]?.known !== true) return new Set();
+  return new Set((await db.query(`select email from message_choices where email = any($1::text[]) and newsletters = false`, [[...new Set(emails.map(lower))]])).rows.map(row => String(row.email)));
+}
+
 /**
  * Other adults of these families who get their own copy of a newsletter, one row for each family and
  * address: a person who was added and said yes, and any sign-in that turned newsletters on itself.

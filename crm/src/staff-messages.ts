@@ -33,6 +33,7 @@ import { CrmError } from './errors.ts';
 import { renderStaffMessage, type MergePerson } from './message-merge.ts';
 import { isSuppressed, normalizeSuppressionAddress } from './message-suppressions.ts';
 import { noticeDeps } from './member-notices.ts';
+import { newsletterNos } from './message-choices.ts';
 import {
   deliverOutbound,
   emailChannelEnabled,
@@ -260,7 +261,11 @@ async function suppressedSet(pool: Sql, channel: Channel, targets: Target[]): Pr
 
 export type Sendable = { target: Target; addresses: string[]; subject: string; text: string; html?: string };
 
-/** Split recipients into who can receive this message and who is held, with the reason. */
+/**
+ * Split recipients into who can receive this message and who is held, with the reason. `group` is an email
+ * to more than one family, or a newsletter. An address that turned newsletters off is left out of those,
+ * and still gets an email written to that one family.
+ */
 export async function planRecipients(
   pool: Sql,
   channel: Channel,
@@ -268,8 +273,12 @@ export async function planRecipients(
   body: string,
   targets: Target[],
   to: Set<string> | null = null,
+  group = false,
 ): Promise<{ ready: Sendable[]; held: Held[]; blocked: Set<string> }> {
   const blocked = await suppressedSet(pool, channel, targets);
+  if (group && channel === 'email') {
+    for (const email of await newsletterNos(pool, targets.flatMap(target => target.options.map(option => option.address)))) blocked.add(email);
+  }
   const seen = new Set<string>();
   const ready: Sendable[] = [];
   const held: Held[] = [];
@@ -353,6 +362,8 @@ type Input = {
   /** Tests pass fake senders. Production builds them from the Worker secrets. */
   deps?: OutboundDeps;
   now?: Date;
+  /** The preview of an HTML newsletter (html-newsletter.ts). The confirmed send has its own path. */
+  newsletter?: boolean;
 };
 
 export async function handleStaffMessages(input: Input): Promise<{ status: number; body: unknown }> {
@@ -370,7 +381,7 @@ export async function handleStaffMessages(input: Input): Promise<{ status: numbe
   const ids = readMemberIds(input.body.memberIds, confirmed ? SEND_BATCH : PREVIEW_MAX);
   if (confirmed) assertCanDeliver(env, channel, now);
   const targets = await loadTargets(input.pool, input.actor, ids, channel);
-  const { ready, held, blocked } = await planRecipients(input.pool, channel, subject, body, targets, readTo(input.body.to));
+  const { ready, held, blocked } = await planRecipients(input.pool, channel, subject, body, targets, readTo(input.body.to), input.newsletter === true || ids.length > 1);
 
   if (!confirmed) {
     const first = ready[0];

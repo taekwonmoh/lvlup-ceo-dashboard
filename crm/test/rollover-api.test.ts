@@ -193,7 +193,8 @@ test('prepaid rollover drafts on cadence, applies credits once, and stays unchar
   assert.ok(ledger.rows.some(row => row.memo.includes('credit_applied=1500')));
   assert.ok(ledger.rows.some(row => row.source_type === 'tuition_credit' && row.amount_cents === -1500));
 
-  const family = token('guardian', { platformRole: 'family', familyIds: [home.familyId], locationIds: [] });
+  const { email } = (await pool.query(`select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1`, [home.familyId])).rows[0];
+  const family = token('guardian', { platformRole: 'family', email, familyIds: [home.familyId], locationIds: [] });
   const own = await api('GET', '/v1/families/' + home.familyId + '/credits', family);
   assert.equal(own.status, 200);
   assert.equal(own.json.balanceCents, 4000);

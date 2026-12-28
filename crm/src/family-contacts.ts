@@ -80,12 +80,12 @@ export function contactView(row: Row): FamilyContact {
   };
 }
 
-function maskPhone(phone: string): string {
+export function maskPhone(phone: string): string {
   const digits = phone.replace(/\D/g, '');
   return digits ? 'ends in ' + digits.slice(-2) : '';
 }
 
-function maskEmail(email: string): string {
+export function maskEmail(email: string): string {
   return email.includes('@') ? email.slice(0, 1) + '•••@' + email.split('@')[1] : '';
 }
 

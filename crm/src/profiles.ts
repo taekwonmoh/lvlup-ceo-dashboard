@@ -8,6 +8,8 @@ import { assertStaff, canSeeLocation } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
 import { isLocationId } from './automations.ts';
+import { maskEmail, maskPhone } from './family-contacts.ts';
+import { familyReach, type Reach } from './family-reach.ts';
 import { guardPagePickup } from './gn-kids.ts';
 import { assertNoPhoneText, joinName } from './names.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -225,8 +227,12 @@ export async function listContacts(db: Sql, actor: Actor | null, familyId: strin
   assertUuid(familyId);
   const family = await db.query(`select id from families where id = $1`, [familyId]);
   if (!family.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+  // A family reads what the school added, or another home typed in, the way its own page shows it: the phone and the
+  // email are hidden. A student's own sign-in reads no phone or email here, and nobody who is only for another student.
+  let reach: Reach | null = null;
   if (actor.role === 'guardian' || actor.role === 'member') {
     if (!actor.familyIds.includes(familyId)) throw new CrmError(404, 'not_found', 'Not found.');
+    reach = await familyReach(db as SqlPool, actor, familyId);
   } else {
     requireStaff(actor);
     const schools = await db.query(`select distinct location_id from members where family_id = $1`, [familyId]);
@@ -240,23 +246,25 @@ export async function listContacts(db: Sql, actor: Actor | null, familyId: strin
     [familyId],
   );
   const rows = await db.query(
-    `select id, member_id, kind, label, first_name, last_name, phone, email, relationship, sort_order
+    `select id, member_id, kind, label, first_name, last_name, phone, email, relationship, sort_order, added_by
      from member_contacts where family_id = $1 order by sort_order, created_at, id`,
     [familyId],
   );
+  const student = reach?.as === 'student';
+  const hides = (row: Record<string, unknown>) => !!reach && (student || row.added_by !== 'family');
   return {
     status: 200,
     body: {
       label: label.rows[0]?.contacts_label || 'Emergency contacts',
-      contacts: rows.rows.map(row => ({
+      contacts: rows.rows.filter(row => !student || row.member_id == null || reach!.memberIds.includes(String(row.member_id))).map(row => ({
         id: row.id,
         memberId: row.member_id,
         kind: row.kind,
         label: row.label,
         firstName: row.first_name,
         lastName: row.last_name,
-        email: row.email,
-        phone: row.phone,
+        email: hides(row) && row.email ? maskEmail(String(row.email)) : row.email,
+        phone: hides(row) && row.phone ? maskPhone(String(row.phone)) : row.phone,
         relationship: row.relationship,
         sortOrder: row.sort_order,
       })),

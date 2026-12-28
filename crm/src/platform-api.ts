@@ -48,6 +48,7 @@ import { settleWaitlist } from './class-seats.ts';
 import { bookMembersIntoClass, cancelMemberBooking } from './class-booking.ts';
 import type { WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { canOverrideRegistrationBlock, classBookingRules, eligibilityShown, getRegistrationEligibility } from './registration-eligibility.ts';
+import { assertFamilyMoney, familyReach, timelineFor } from './family-reach.ts';
 import { assertStaffFamilyScope, assertStatementAccess, canSeeStatements } from './family-scope.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
 import { sendConfirmation } from './first-class-messages.ts';
@@ -785,6 +786,7 @@ export async function handlePlatform(input: {
   if (method === 'GET' && parts[1] === 'families' && parts[3] === 'statements') {
     assertStatementAccess(actor);
     await assertStaffFamilyScope(pool, actor, parts[2]);
+    if (role === 'family') await assertFamilyMoney(pool as unknown as SqlPool, actor, parts[2]);
     const year = search.get('year') || '2026';
     const rows = await pool.query(
       `select to_char(occurred_on, 'YYYY-MM') as month,
@@ -805,7 +807,8 @@ export async function handlePlatform(input: {
   if (method === 'GET' && parts[1] === 'families' && parts[3] === 'timeline') {
     await assertStaffFamilyScope(pool, actor, parts[2]);
     const events = await loadFamilyTimeline(pool, parts[2], canSeeStatements(actor) ? moneyReadSchools(actor) : []);
-    return { status: 200, body: { events: events.rows.map(shown) } };
+    const rows = role === 'family' ? timelineFor(await familyReach(pool as unknown as SqlPool, actor, parts[2]), events.rows) : events.rows;
+    return { status: 200, body: { events: rows.map(shown) } };
   }
 
   if (method === 'GET' && parts[1] === 'members' && parts[3] === 'timeline') {
@@ -815,8 +818,10 @@ export async function handlePlatform(input: {
     if (role !== 'family' && role !== 'owner' && !actor.locationIds.includes(member.rows[0].location_id)) {
       throw new CrmError(404, 'not_found', 'Not found.');
     }
+    const reach = role === 'family' ? await familyReach(pool as unknown as SqlPool, actor, member.rows[0].family_id) : null;
+    if (reach?.as === 'student' && !reach.memberIds.includes(String(member.rows[0].id))) throw new CrmError(404, 'not_found', 'Not found.');
     const events = await loadFamilyTimeline(pool, member.rows[0].family_id, canSeeStatements(actor) ? moneyReadSchools(actor) : []);
-    const rows = events.rows.filter(row => !row.member_id || row.member_id === member.rows[0].id);
+    const rows = (reach ? timelineFor(reach, events.rows) : events.rows).filter(row => !row.member_id || row.member_id === member.rows[0].id);
     return { status: 200, body: { events: rows.map(shown) } };
   }
 

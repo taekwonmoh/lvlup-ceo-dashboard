@@ -280,6 +280,11 @@ export async function setAccess(tx: Sql, input: { actor: Actor; by: 'staff' | 'f
   if (allow && await studentElsewhere(tx, email, familyId)) {
     throw new CrmError(409, 'student_elsewhere', 'This is a student’s own sign-in on another account. It would open that whole account too. Ask them for another email.');
   }
+  // The older "save the whole contact list" replaces the imported contacts, and the sign-in would go with this one.
+  if (contact.added_by == null) {
+    await tx.query(`update member_contacts set added_by = 'staff' where id = $1 and added_by is null`, [contactId]);
+    contact.added_by = 'staff';
+  }
   const newSignIn = want.signIn && !before.signIn;
   // A parent with children on two records gives the same person a sign-in to both. That is not somebody else's email.
   const own = newSignIn && (by === 'staff' || place === 'payer') ? await sameParentElsewhere(tx, familyId) : [];

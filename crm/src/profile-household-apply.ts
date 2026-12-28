@@ -32,7 +32,9 @@
 import { canSeeLocation, type Actor } from './auth.ts';
 import { platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
-import { everybodyFollows, photosFollow, safetyPeopleFollow, signUpsFollow } from './family-people.ts';
+import { closeOwnAccount, everybodyFollows, photosFollow, safetyPeopleFollow, signUpsFollow } from './family-people.ts';
+import { featureOn } from './feature-flags.ts';
+import { lookupParentByEmail } from './parent-identity.ts';
 import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type HouseholdApplyEnv = { PROFILE_EDIT_ENABLED?: string };
@@ -117,11 +119,37 @@ export async function foldHousehold(tx: Sql, input: { sourceId: string; targetId
   await photosFollow(tx, memberIds);
   await signUpsFollow(tx, memberIds);
   if (input.people === 'safety') await safetyPeopleFollow(tx, { from: sourceId, to: targetId, memberIds, wholeHousehold: true });
-  else await everybodyFollows(tx, { from: sourceId, to: targetId, memberIds, actor: input.actor });
+  else {
+    await everybodyFollows(tx, { from: sourceId, to: targetId, memberIds, actor: input.actor });
+    await closeOwnAccount(tx, { from: sourceId, to: targetId, memberIds, actor: input.actor });
+  }
   // Archive the source household, clear its billing pointer, and record the merge.
   await tx.query(`update families set billing_member_id = null, archived_at = now(), merged_into = $2 where id = $1`, [sourceId, targetId]);
   await auditRow(tx, input.actor, 'household.merge', 'family', sourceId, targetId, sourceId, targetId, null, input.kind);
   return upd.rowCount ?? 0;
+}
+
+/** Does this email open the household as a parent does, and not only as one student? */
+async function opensWhole(tx: Sql, email: string, familyId: string): Promise<boolean> {
+  const match = email ? await lookupParentByEmail(tx, email) : null;
+  return !!match?.familyIds.includes(familyId) && !(match.role === 'member' && match.memberId);
+}
+
+/**
+ * The move staff make by hand. Sign-in goes by email, so an email that is also a parent somewhere, or was
+ * given a sign-in somewhere, would open the whole new household. The join of two accounts refuses that
+ * (family-links.ts), and so does this while family accounts are on.
+ */
+async function moveByStaff(tx: Sql, input: { memberId: string; sourceId: string; targetId: string; locationId: string; actor: Actor }): Promise<void> {
+  const { memberId, sourceId, targetId, actor } = input;
+  const guarded = await featureOn(tx, 'family_logins') || await featureOn(tx, 'family_links');
+  const email = guarded ? String((await tx.query(`select lower(btrim(email)) as email from members where id = $1`, [memberId])).rows[0]?.email ?? '') : '';
+  const before = guarded && await opensWhole(tx, email, targetId);
+  await moveOneMember(tx, input);
+  await closeOwnAccount(tx, { from: sourceId, to: targetId, memberIds: [memberId], actor });
+  if (guarded && !before && await opensWhole(tx, email, targetId)) {
+    throw new CrmError(409, 'shared_login', 'Nothing was moved. This student’s email also signs in to another account, so it would open everything in the new household. Give the student an email of their own, or take it off, and then move them.');
+  }
 }
 
 /**
@@ -154,7 +182,7 @@ export async function applyRealHouseholdOp(input: {
       if (!flagOn) {
         return { ok: true, op, persisted: false, enabled: false, memberId, sourceFamilyId, targetFamilyId, movedMembers: 1 };
       }
-      await withTx(pool, tx => moveOneMember(tx, { memberId, sourceId: sourceFamilyId, targetId: targetFamilyId, locationId: String(m.location_id), actor }));
+      await withTx(pool, tx => moveByStaff(tx, { memberId, sourceId: sourceFamilyId, targetId: targetFamilyId, locationId: String(m.location_id), actor }));
       return { ok: true, op, persisted: true, enabled: true, memberId, sourceFamilyId, targetFamilyId, movedMembers: 1 };
     } catch (err) {
       if (err instanceof CrmError) throw err;

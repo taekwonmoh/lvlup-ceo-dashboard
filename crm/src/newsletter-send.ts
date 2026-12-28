@@ -43,7 +43,7 @@ export async function deliverNewsletter(
   const ids = readMemberIds(input.body.memberIds, SEND_BATCH);
   assertCanDeliver(input.env, 'email', now);
   const targets = await loadTargets(input.pool, input.actor, ids, 'email');
-  const { ready, held } = await planRecipients(input.pool, 'email', subject, text, targets, readTo(input.body.to));
+  const { ready, held } = await planRecipients(input.pool, 'email', subject, text, targets, readTo(input.body.to), true);
   const deps = depsFor(input.pool, input.env, input.deps);
   await audit(input.pool, input.actor, 'staff_newsletter_send', 'staff_message', sendId);
   const results: RecipientOutcome[] = held.map(row => ({ memberId: row.memberId, status: 'held', reason: row.reason, to: [] }));

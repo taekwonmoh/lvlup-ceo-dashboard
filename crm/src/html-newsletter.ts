@@ -59,6 +59,7 @@ export async function handleNewsletter(input: {
     pool: input.pool,
     deps: input.deps,
     now: input.now,
+    newsletter: true,
   });
   if (input.body.confirm !== true) {
     return {

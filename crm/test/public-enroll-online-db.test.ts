@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import type { Actor } from '../src/auth.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { CrmError } from '../src/errors.ts';
+import { applyParentMatch, lookupParentByEmail } from '../src/parent-identity.ts';
 import { WEBSITE_PROXY_IP } from '../src/public-guard.ts';
 import {
   ENROLL_LIMITS, firstPeriodDates, handleOnlineEnrollFinish, handlePublicEnrollAccept, handlePublicEnrollCheckout, handlePublicEnrollQuote,
@@ -395,4 +396,71 @@ test('through the Worker’s own routes: dark while the switch is off, and the s
   const id = '00000000-0000-4000-8000-000000000001';
   assert.equal((await world.call('', 'POST', `/v1/billing/online-enrollments/${id}/finish`, { outcome: 'paid' })).status, 401);
   assert.equal((await world.call(world.login(), 'POST', `/v1/billing/online-enrollments/${id}/finish`, { outcome: 'paid' })).status, 404);
+});
+
+/** A family that trains here, and the sign-ins on it, the way the Worker proves an email. */
+async function signedFamily(parents: string[], students: Array<[string, string | null]>) {
+  const familyId = String((await world.one(`insert into families (display_name) values ('Alder family') returning id`)).id);
+  for (const [index, email] of parents.entries()) {
+    const guardian = (await world.one(`insert into guardians (email, first_name, last_name) values ($1, 'Pat', 'Alder') returning id`, [email])).id;
+    await world.pool.query(`insert into guardian_families (family_id, guardian_id, role) values ($1, $2, $3)`, [familyId, guardian, index ? 'contact' : 'payer']);
+  }
+  const ids: string[] = [];
+  for (const [first, email] of students) ids.push(String((await world.one(`insert into members (family_id, location_id, first_name, last_name, email, status) values ($1, 'waunakee', $2, 'Alder', $3, 'active') returning id`, [familyId, first, email])).id));
+  return { familyId, ids };
+}
+const signIn = (email: string) => async () => applyParentMatch({ role: 'none', email, locationIds: [], familyIds: [], memberId: null, canFinance: false, exp: 9e9 } as unknown as Actor, await lookupParentByEmail(world.pool as any, email));
+const cards = () => world.rows(`select payment_profile_id as id, is_default from payment_profiles order by created_at, id`);
+
+test('an added person, or a student with a parent on the account, cannot enroll a child online: no charge and no card', async () => {
+  await world.pool.query(`update crm_feature_flags set enabled = true where key = 'family_logins'`);
+  try {
+    const { familyId } = await signedFamily(['pat@example.test'], [['Lee', null], ['Sam', 'sam@example.test']]);
+    const child = form({ email: 'pat@example.test', childName: 'Kai Alder', makeDefault: true });
+    assert.equal((await checkout(child, { verifySession: signIn('pat@example.test') })).status, 201);
+    const before = await cards();
+    assert.deepEqual([charges.length, before.length, before[0].is_default], [1, 1, true]);
+    const contact = (await world.one(`insert into member_contacts (family_id, kind, first_name, last_name, email, added_by) values ($1, 'other', 'Gran', 'Alder', 'gran@example.test', 'family') returning id`, [familyId])).id;
+    await world.pool.query(`insert into family_logins (contact_id, family_id, email, can_sign_in, added_by, added_by_kind) values ($1, $2, 'gran@example.test', true, 'pat@example.test', 'family')`, [contact, familyId]);
+    for (const [who, typed, childName] of [
+      ['gran@example.test', 'gran@example.test', 'Noa Alder'], ['gran@example.test', 'pat@example.test', 'Noa Alder'],
+      ['gran@example.test', 'gran@example.test', 'Kai Alder'], ['sam@example.test', 'sam@example.test', 'Noa Alder'],
+    ]) {
+      const refused = await checkout(form({ email: typed, childName, makeDefault: true }), { verifySession: signIn(who) });
+      assert.deepEqual([refused.status, refused.body.error?.code], [403, 'parent_only'], `${who} as ${typed}: ${JSON.stringify(refused.body)}`);
+    }
+    assert.equal(charges.length, 1, 'the card was never charged');
+    assert.deepEqual(await cards(), before, 'the family keeps the card a parent chose');
+  } finally {
+    await world.pool.query(`update crm_feature_flags set enabled = false where key = 'family_logins'`);
+  }
+});
+
+test('a child who already trains is refused before the charge, whatever email the signed-in parent types', async () => {
+  const { familyId } = await signedFamily(['pat@example.test'], []);
+  const kai = (over: Record<string, unknown> = {}) => form({ email: 'pat@example.test', childName: 'Kai Alder', ...over });
+  assert.equal((await checkout(kai(), { verifySession: signIn('pat@example.test') })).status, 201);
+  const again = await checkout(kai({ email: 'pat.new@example.test' }), { verifySession: signIn('pat@example.test') });
+  assert.deepEqual([again.status, again.body.error?.code], [409, 'enroll_not_online'], JSON.stringify(again.body));
+  // At another of our schools the same student is found too: it would be refused only after the payment.
+  await world.pool.query(`update memberships set location_id = 'verona' where family_id = $1`, [familyId]);
+  const elsewhere = await checkout(kai({ email: 'pat.new@example.test' }), { verifySession: signIn('pat@example.test') });
+  assert.deepEqual([elsewhere.status, elsewhere.body.error?.code], [409, 'enroll_not_online'], JSON.stringify(elsewhere.body));
+  assert.equal(charges.length, 1);
+});
+
+test('a payment still being confirmed for this child stops the same family from another email too', async () => {
+  await signedFamily(['pat@example.test'], []);
+  answer = 'drop';
+  assert.equal((await checkout(form({ email: 'pat@example.test', childName: 'Kai Alder' }), { verifySession: signIn('pat@example.test') })).body.unclear, true);
+  answer = 'approve';
+  const again = await checkout(form({ email: 'pat.new@example.test', childName: 'Kai Alder' }), { verifySession: signIn('pat@example.test') });
+  assert.deepEqual([again.status, charges.length], [409, 1], JSON.stringify(again.body));
+});
+
+test('an adult who trains on an account with no parent on it still enrolls themself', async () => {
+  await signedFamily([], [['Ira', 'ira@example.test']]);
+  const done = await checkout(form({ email: 'ira@example.test', guardianName: 'Ira Alder', childName: 'Ira Alder', childAge: '30', birthDate: '1996-03-04',
+    waiver: { agreed: true, signature: 'Ira Alder', versionId: waiverVersion, drawnSignature: 'drawn:10,10,20,20' } }), { verifySession: signIn('ira@example.test') });
+  assert.equal(done.status, 201, JSON.stringify(done.body));
 });
