@@ -3,7 +3,7 @@
  * counts as saved only after the server answers with it. */
 (function (root) {
   var MENU = [
-    ['info', 'School info'], ['booking', 'Class booking'], ['free_classes', 'Free classes'], ['payments', 'Payments'], ['memberships', 'Memberships'],
+    ['info', 'School info'], ['booking', 'Class booking'], ['free_classes', 'Free classes'], ['automations', 'Automations'], ['payments', 'Payments'], ['memberships', 'Memberships'],
     ['checkin', 'Check-in'], ['messages', 'Messages'], ['waivers', 'Waivers'], ['shop', 'Pro shop'], ['import', 'Import'],
     ['staff', 'Staff access'], ['bots', 'Bot access'], ['connections', 'Connections'], ['history', 'History'],
   ];
@@ -467,6 +467,7 @@
     }
     if (!sc.status) load(ctx, sc);
     if (page === 'free_classes') return root.CrmFirstClassSettings.html(ctx, sc.id);
+    if (page === 'automations') return root.CrmMemberAutomations.html(ctx, sc.id);
     if (page === 'history') return historyHtml(ctx, sc);
     if (sc.status === 'error') return errorCard(ctx, sc.error, 'set-retry');
     if (!sc.body) return '<p class="quiet">Loading settings…</p>';
@@ -485,6 +486,7 @@
     // it sells sessions. They are still in Both, for every location.
     var menu = MENU.filter(function (row) {
       if (ctx.ninja && row[0] === 'memberships') return false;
+      if (row[0] === 'automations' && (ctx.ninja || !root.CrmMemberAutomations)) return false;
       if (row[0] === 'bots' && !(root.CrmTools && root.CrmTools.flag('bot_access'))) return false;
       return row[0] === 'import' ? ctx.importHtml : row[0] !== 'free_classes' || root.CrmFirstClassSettings;
     });
@@ -511,6 +513,7 @@
     st.staff = null;
     st.login = null;
     if (root.CrmFirstClassSettings) root.CrmFirstClassSettings.open();
+    if (root.CrmMemberAutomations) root.CrmMemberAutomations.open();
     Object.keys(st.schools).forEach(function (key) { st.schools[key].status = ''; st.schools[key].history = null; if (st.schools[key].limits) st.schools[key].limits.status = ''; });
   }
 
@@ -628,6 +631,7 @@
     if (act === 'bot-create' && root.CrmBotDesk) { root.CrmBotDesk.handle(ctx, act, el); return true; }
     if (String(act || '').indexOf('lim-') === 0 && root.CrmClassLimits && root.CrmClassLimits.handle(act, el, ctx, schoolState(ctx), tools)) return true;
     if (root.CrmFirstClassSettings && ctx.scope && root.CrmFirstClassSettings.handle(act, el, ctx, ctx.scope)) return true;
+    if (root.CrmMemberAutomations && ctx.scope && root.CrmMemberAutomations.handle(act, el, ctx, ctx.scope)) return true;
     if (String(act || '').indexOf('set-') !== 0) return false;
     var st = state(ctx.ui);
     var sc = schoolState(ctx);
@@ -658,6 +662,7 @@
     var act = el.getAttribute && el.getAttribute('data-act');
     if (act === 'lim-field' && root.CrmClassLimits && root.CrmClassLimits.change(el, ctx, schoolState(ctx), tools, done)) return true;
     if (root.CrmFirstClassSettings && ctx.scope && root.CrmFirstClassSettings.change(el, ctx, ctx.scope, done)) return true;
+    if (root.CrmMemberAutomations && ctx.scope && root.CrmMemberAutomations.change(el, ctx, ctx.scope, done)) return true;
     if (!isField(act)) return false;
     var st = state(ctx.ui);
     var key = el.getAttribute('data-key');

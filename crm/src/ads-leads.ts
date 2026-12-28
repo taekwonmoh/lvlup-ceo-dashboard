@@ -918,8 +918,9 @@ export function isAdsStaffPath(method: string, parts: string[]): boolean {
   return false;
 }
 
+/** The ids of Meta and Google are 15 to 18 digits long, so the fields named "...Id" and "..._id" are left out. The rest is what people typed. */
 function assertNoCard(body: Record<string, unknown>) {
-  if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted.');
+  if (findCardPayload(Object.fromEntries(Object.entries(body || {}).filter(([key]) => !/(_id|Id)$/.test(key))))) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted.');
 }
 
 export async function handleGoogleAdsWebhook(input: {

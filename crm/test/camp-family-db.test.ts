@@ -60,6 +60,10 @@ test('answers can be corrected, and what staff or another family wrote is never 
   assert.deepEqual([(await row()).allergies, (await row()).no_allergies_on], ['Bee stings', null]);
   assert.deepEqual(code(await save({ allergies: '', noAllergies: false })), [400, 'allergies_needed']);
   assert.deepEqual(code(await save({ emergencyPhone: '' })), [400, 'emergency_needed']);
+  // The code of the answers can be all digits by chance. That is no card number.
+  const digits = '4111' + '1111'.repeat(3);
+  assert.deepEqual(code(await family(link, `/children/${child}`, { care: { allergies: 'Tree nuts' }, version: digits })), [409, 'changed']);
+  assert.deepEqual(code(await save({ allergies: digits })), [400, 'card_not_allowed']);
   // A name on "may NOT pick up" is only taken off by staff.
   const left = await save({ mayNot: [] });
   assert.deepEqual([left.body.children[0].answers.mayNot.length, (await row()).may_not.length], [1, 2]);

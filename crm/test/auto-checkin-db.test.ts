@@ -839,14 +839,14 @@ test('the 5 minute timer never runs the daily jobs, and an unknown timer runs no
   console.log = console.error = () => {};
   try {
     await runTimer({ cron: AUTO_CHECKIN_CRON }, watched, env());
-    // Who to check in, whether a free class message is on, whether first-class follow-ups are on, whether newsletters are on, whether
+    // Who to check in, whether a free class message is on, whether first-class follow-ups are on, whether member messages are on, whether newsletters are on, whether
     // messages to instructors are on, then whether family requests and the family account emails are on. Nothing else.
     assert.deepEqual(
-      [seen.length, /auto_checkin_on/.test(seen[0]), /from first_class_settings/.test(seen[1]), /select enabled from crm_feature_flags where key = \$1/.test(seen[2] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[3] || ''), /select enabled, .* from crm_feature_flags where key = \$1/.test(seen[4] || ''),
-        seen.slice(5).every(sql => /from crm_feature_flags/.test(sql))],
-      [7, true, true, true, true, true, true]);
+      [seen.length, /auto_checkin_on/.test(seen[0]), /from first_class_settings/.test(seen[1]), /select enabled from crm_feature_flags where key = \$1/.test(seen[2] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[3] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[4] || ''), /select enabled, .* from crm_feature_flags where key = \$1/.test(seen[5] || ''),
+        seen.slice(6).every(sql => /from crm_feature_flags/.test(sql))],
+      [8, true, true, true, true, true, true, true]);
     // The last one asks for all switches at once.
-    assert.deepEqual(keys.slice(0, -1), ['first_class_followups', 'newsletter_studio', 'lesson_alerts', 'family_links']);
+    assert.deepEqual(keys.slice(0, -1), ['first_class_followups', 'member_automations', 'newsletter_studio', 'lesson_alerts', 'family_links']);
     assert.ok((keys.at(-1) as string[]).includes('family_logins'));
     assert.ok(!seen.some(sql => /billing|job_runs/.test(sql)));
     seen.length = 0;

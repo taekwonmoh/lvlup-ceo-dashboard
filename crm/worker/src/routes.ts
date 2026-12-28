@@ -120,6 +120,8 @@ import { handleFirstClassPublic, handleFirstClassStaff, isFirstClassStaffPath, i
 import { handleGnAsk, isGnAskPath } from '../../src/gn-ask.ts';
 import { handleWebName, isWebNamePath } from '../../src/web-names.ts';
 import { handleWebRequests, isWebRequestPath } from '../../src/web-requests.ts';
+import { handleMemberAnswer, isMemberAnswerPath } from '../../src/member-answers.ts';
+import { handleMemberAutomations, isMemberAutomationPath } from '../../src/member-automations-desk.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handleHoldCancelStaff, handlePublicHoldCancel, isHoldCancelStaffPath, isPublicHoldCancelPath } from '../../src/scheduled-cancel.ts';
 import { asDay, chicagoToday } from '../../src/dates.ts';
@@ -964,6 +966,9 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
       });
       if (cb) return cb;
+    }
+    if (isMemberAnswerPath(method, parts)) {
+      return await handleMemberAnswer({ method, search: url.searchParams, rawBody: async () => String(await readBody()), clientIp: String(input.clientIp || ''), pool, env });
     }
     // Email one-click unsubscribe: public, token-verified (no auth, no open action
     // on an unsigned request). The token rides in the `t` query param on the
@@ -2427,6 +2432,11 @@ export async function dispatchCrm(input: {
     if (isWebRequestPath(parts)) return await handleWebRequests({ method, parts, search: url.searchParams, actor, pool: pool as unknown as SqlPool });
     if (isFirstClassStaffPath(parts)) {
       return await handleFirstClassStaff({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
+      });
+    }
+    if (isMemberAutomationPath(parts)) {
+      return await handleMemberAutomations({
         method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
       });
     }
