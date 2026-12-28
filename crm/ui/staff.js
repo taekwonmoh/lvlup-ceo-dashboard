@@ -599,6 +599,8 @@
   /** A lead, operations, or an admin publishes events. */
   function canPublish() { return can('events') && ui.mayPublish !== false; }
   function noAccessHtml(id) {
+    // A saved link opens before the switch is known, and also when it is off. The page says which.
+    if (id === 'family-groups' && window.CrmFamilyGroups) return window.CrmFamilyGroups.page(familyGroupsCtx());
     if (id !== 'memberships' && ui.moneySchools && ui.moneySchools.length && !moneyAt(store.schoolScope || 'all')) {
       return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Payments at ' + esc(uiLib.school(store.schoolScope).name) + ' are not on your login. Pick ' + esc(ui.moneySchools.map(function (row) { return uiLib.school(row).name; }).join(' or ')) + ' at the top. An owner can change this in Settings, Staff access.</div>';
     }

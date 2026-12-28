@@ -12,7 +12,7 @@
   ];
   var MORE = 40;
   var state = fresh();
-  function fresh() { return { on: false, data: null, error: '', tab: 'sure', picked: '', check: null, checkError: '', asked: false, busy: '', undo: '', shown: MORE, review: null }; }
+  function fresh() { return { on: false, off: false, data: null, error: '', tab: 'sure', picked: '', check: null, checkError: '', asked: false, busy: '', undo: '', shown: MORE, review: null }; }
 
   function on() { return state.on; }
   function day(iso) {
@@ -39,13 +39,13 @@
   function pull(ctx, full) {
     if (!ctx.live) return;
     ctx.api('/v1/desk/family-groups' + (full ? '' : '?quick=1')).then(function (res) {
-      var was = JSON.stringify([state.on, state.data, state.error]);
+      var was = JSON.stringify([state.on, state.off, state.data, state.error]);
       if (res.ok && res.body) {
-        state.on = !!res.body.on; state.error = '';
+        state.on = !!res.body.on; state.error = ''; if (full) state.off = !res.body.on;
         if (full) state.data = res.body.on ? res.body : null;
         if (full && state.picked && !find(state.picked)) { state.picked = ''; state.check = null; }
       } else if (full) state.error = said(res, 'The list did not load.');
-      if (was !== JSON.stringify([state.on, state.data, state.error])) ctx.draw();
+      if (was !== JSON.stringify([state.on, state.off, state.data, state.error])) ctx.draw();
     });
   }
 
@@ -191,6 +191,7 @@
   function page(ctx) {
     var esc = ctx.esc;
     var top = '<div class="page-head"><h1>Families to group</h1></div>';
+    if (state.off) return '<section class="fg-page">' + top + '<p class="quiet">This page is switched off, or it is not on your login.</p></section>';
     if (!state.data) return '<section class="fg-page">' + top + (state.error ? '<p class="info-error" role="alert">' + esc(state.error) + '</p><button type="button" class="big fg-all" data-act="fg-retry">Try again</button>' : '<p class="quiet" role="status">Looking for families.</p>') + '</section>';
     if (state.review) return '<section class="fg-page">' + top + reviewHtml(ctx) + '</section>';
     return '<section class="fg-page' + (state.picked ? ' fg-picked' : '') + '">' + top +

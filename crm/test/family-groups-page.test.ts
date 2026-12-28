@@ -44,6 +44,14 @@ test('the menu line needs the switch, and asking for it does not search for fami
   for (const file of ['families-to-group.js', 'families-to-group.css']) assert.ok(html.includes(`./ui/${file}?v=`), file);
 });
 
+test('a saved link says that the page is off, and never talks about billing', async () => {
+  const d = desk({ 'family-groups': { on: false } });
+  assert.match(d.html(), /Looking for families\./);
+  d.page.pull(d.ctx, true); await d.settle();
+  assert.match(d.html(), /This page is switched off, or it is not on your login\./);
+  assert.match(read('../ui/staff.js'), /if \(id === 'family-groups' && window\.CrmFamilyGroups\) return window\.CrmFamilyGroups\.page/);
+});
+
 test('one family: who would see more is said before the button, and the button sends what was shown', async () => {
   const d = desk({ 'family-groups': { on: true, groups: [group('A', 'likely')], joins: [], notFamily: [] }, check: check(), join: { state: 'joined' } });
   d.page.pull(d.ctx, true); await d.settle();

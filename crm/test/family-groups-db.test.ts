@@ -65,6 +65,15 @@ async function joinAll(ids: string[], over: Record<string, unknown> = {}) {
   assert.equal(seen.status, 200, JSON.stringify(seen.body));
   return { seen: seen.body, done: await call(lead(), 'join', { familyIds: ids, print: seen.body.print, ...over }) };
 }
+/** A small stand-in for a table of another branch. When the real one is here already, it steps aside for the test. */
+async function standIn(table: string, columns: string, run: () => Promise<void>) {
+  await world.pool.query(`alter table if exists ${table} rename to ${table}_real`);
+  await world.pool.query(`create table ${table} (id uuid primary key default gen_random_uuid(), ${columns})`);
+  try { await run(); } finally {
+    await world.pool.query(`drop table ${table}`);
+    await world.pool.query(`alter table if exists ${table}_real rename to ${table}`);
+  }
+}
 const kidsOf = async (email: string) => {
   const match = await lookupParentByEmail(world.pool as any, email);
   return (await world.rows(`select first_name from members where family_id = any($1::uuid[]) order by first_name`, [match?.familyIds ?? []])).map(row => row.first_name);
@@ -153,15 +162,14 @@ test('different parents, two parents who split, and a family that was kept apart
   // One account where two parents each pay a part can never be grouped here.
   const c = await home([{ first: 'Cam', last: 'Cole', email: 'cam@example.test' }], [{ first: 'Cy', last: 'Cole' }]);
   const d = await home([{ first: 'Cam', last: 'Cole', email: 'cam@example.test' }], [{ first: 'Di', last: 'Cole' }]);
-  await world.pool.query(`create table if not exists payment_splits (id uuid primary key default gen_random_uuid(), family_id uuid)`);
-  try {
+  await standIn('payment_splits', 'family_id uuid', async () => {
     await world.pool.query(`insert into payment_splits (family_id) values ($1)`, [c.family]);
     row = (await groups()).find(one => one.familyIds.includes(c.family));
     assert.deepEqual([row.level, row.hard], ['question', true]);
     const { done: refused } = await joinAll([c.family, d.family], { asked: true });
     assert.equal(refused.body.error.code, 'in_the_way');
     assert.match(refused.body.error.message, /Two parents each pay a part for Cy/);
-  } finally { await world.pool.query(`drop table payment_splits`); }
+  });
 });
 
 test('an adult with an account of their own is asked first, unless they are the parent', async () => {
@@ -412,14 +420,13 @@ test('what families asked each other counts: a waiting request hides the pair, a
   const dana = { first: 'Dana', last: 'Ash', email: 'dana@example.test' };
   const a = await home([dana], [{ first: 'Ana', last: 'Ash' }]);
   const b = await home([dana], [{ first: 'Abe', last: 'Ash' }]);
-  await world.pool.query(`create table family_link_requests (id uuid primary key default gen_random_uuid(), kind text not null, family_id uuid, other_family_id uuid, state text, detached jsonb, created_at timestamptz default now())`);
-  try {
+  await standIn('family_link_requests', 'kind text not null, family_id uuid, other_family_id uuid, state text, detached jsonb, created_at timestamptz default now()', async () => {
     await world.pool.query(`insert into family_link_requests (kind, family_id, other_family_id, state) values ('join', $1, $2, 'with_school')`, [a.family, b.family]);
     assert.equal((await scanFamilies(world.pool as any)).groups.length, 0);
     await world.pool.query(`update family_link_requests set state = 'declined'`);
     const [row] = await groups();
     assert.deepEqual([row.level, row.questions], ['question', ['One of these families asked to join the other before, and the answer was no.']]);
-  } finally { await world.pool.query(`drop table family_link_requests`); }
+  });
 });
 
 test('SQL 260 can run twice, keeps every other switch, and undoes itself only while nothing depends on it', async () => {
