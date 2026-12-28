@@ -86,14 +86,36 @@ function chooseAction(paid: PaidPayment, details: TransactionDetails, amountCent
   return 'void';
 }
 
-/** Ask Authorize.net about the payment. Nothing is saved or sent yet, so a failure here is a clear no. */
+const LOOK_AGAIN_MS = 1_500;
+/** How long one look may take. A second look never makes the whole wait longer than that. */
+const LOOK_MS = 30_000;
+
+/** Authorize.net did not answer, answered with a fault of its own, or does not have the payment in its reports yet. */
+function mayPass(err: unknown): boolean {
+  if (!(err instanceof CrmError)) return false;
+  return ['gateway_unreachable', 'gateway_http_error', 'gateway_bad_response'].includes(err.code)
+    || ['E00001', 'E00040', 'E00053', 'E00104'].includes(String(err.details?.gatewayCode ?? ''));
+}
+
+/**
+ * Ask Authorize.net about the payment. Nothing is saved or sent yet, so a failure here is a clear no.
+ * This only reads, so a fault that may pass is asked about once more. The refund itself never is.
+ */
 async function readStatus(env: ReportEnv, input: { merchantLocationId: string; transactionId: string }, deps: SubmitChargeDeps): Promise<TransactionDetails> {
+  const asked = Date.now();
   try {
-    return await fetchTransactionDetails(env, input, deps);
+    return await fetchTransactionDetails(env, input, deps).catch(async err => {
+      if (!mayPass(err) || Date.now() - asked > LOOK_MS / 3) throw err;
+      await new Promise(resolve => setTimeout(resolve, LOOK_AGAIN_MS));
+      const details = await fetchTransactionDetails(env, input, deps);
+      if (Date.now() - asked > LOOK_MS) throw err;
+      return details;
+    });
   } catch (err) {
     if (err instanceof CrmError && err.code === 'reports_not_allowed') throw new CrmError(409, err.code, `${err.message} Nothing was sent and no money moved.`);
     const reason = err instanceof CrmError ? err.message : '';
-    throw new CrmError(409, 'status_unknown', `Authorize.net could not look this payment up, so nothing was sent. ${reason}`.trim());
+    throw new CrmError(409, 'status_unknown', `Authorize.net could not look this payment up, so nothing was sent. ${reason}`.trim(),
+      { gatewayCode: err instanceof CrmError ? err.details?.gatewayCode ?? err.code : 'unknown' });
   }
 }
 
@@ -144,7 +166,7 @@ async function replay(pool: Sql, paid: PaidPayment, claimKey: string, amountCent
   };
 }
 
-export async function handlePaymentRefund(input: {
+type RefundRequest = {
   paymentRef: string;
   actor: Actor | null;
   body: Record<string, unknown>;
@@ -154,13 +176,31 @@ export async function handlePaymentRefund(input: {
   lineNos?: number[];
   followUp?: FollowUpDeps;
   deps?: SubmitChargeDeps;
-}): Promise<{ status: number; body: RefundAnswer }> {
+};
+
+export async function handlePaymentRefund(input: RefundRequest): Promise<{ status: number; body: RefundAnswer }> {
+  const seen: { school: string | null } = { school: null };
+  try {
+    return await giveBack(input, seen);
+  } catch (err) {
+    // A refusal saves nothing, so this line is the only trace of it. Codes and the school, never a person or the words.
+    const no = err instanceof CrmError ? err : null;
+    console.error(JSON.stringify({
+      event: no && no.status < 500 ? 'refund_refused' : 'refund_not_confirmed', code: no?.code ?? 'error', status: no?.status ?? 500,
+      gateway: no?.details?.gatewayCode ?? no?.details?.status ?? null, school: seen.school,
+    }));
+    throw err;
+  }
+}
+
+async function giveBack(input: RefundRequest, seen: { school: string | null }): Promise<{ status: number; body: RefundAnswer }> {
   const { actor, pool, env, deps = {} } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertCanRefund(actor);
   const { amountCents, reason, claimKey } = readRequest(input.body);
   const paid = await loadPaidPayment(pool, { paymentRef: assertUuid(input.paymentRef) });
   if (!paid || !canSeeLocation(actor, paid.locationId)) throw new CrmError(404, 'payment_not_found', 'That payment is not in the CRM.');
+  seen.school = paid.locationId;
 
   const before = await replay(pool, paid, claimKey, amountCents);
   if (before) return { status: 200, body: before };
@@ -279,10 +319,10 @@ export async function handlePaymentRefund(input: {
     if (done) return done;
     if (unclear) throw new CrmError(502, 'refund_unconfirmed', UNCLEAR_TEXT);
     if (String(answered?.gatewayCode) === '54') {
-      throw new CrmError(402, 'refund_refused', 'Authorize.net cannot refund this payment. It may be more than 180 days old, which is as far back as it goes. No money went back. Ask an owner about paying the family another way.');
+      throw new CrmError(402, 'refund_refused', 'Authorize.net cannot refund this payment. It may be more than 180 days old, which is as far back as it goes. No money went back. Ask an owner about paying the family another way.', { gatewayCode: '54' });
     }
     const said = err instanceof CrmError ? err.message : '';
-    throw new CrmError(402, 'refund_refused', `Authorize.net did not accept the refund. No money went back. ${said}`.trim());
+    throw new CrmError(402, 'refund_refused', `Authorize.net did not accept the refund. No money went back. ${said}`.trim(), { gatewayCode: answered?.gatewayCode });
   }
 
   // Bank refunds are approved, and then reviewed before they are sent. A failed look changes nothing.

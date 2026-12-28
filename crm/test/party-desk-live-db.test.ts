@@ -41,7 +41,7 @@ function open(who: string) {
   ctx.api = (...args: unknown[]) => { waiting += 1; return api(...args).finally(() => { waiting -= 1; }); };
   const settle = async () => { for (let quiet = 0; quiet < 3;) { await new Promise(resolve => setTimeout(resolve, 5)); quiet = waiting ? 0 : quiet + 1; if (!waiting) html(); } return html(); };
   return {
-    html, settle, fields, calls, toasts,
+    html, settle, fields, calls, toasts, ctx, tx: root.CrmTransactions,
     press: async (act: string, attrs: Record<string, string> = {}) => {
       const node = { getAttribute: (key: string) => attrs[key] ?? null };
       if (!root.CrmPartyDesk.handle(act, node, ctx)) root.CrmTransactions.handle(act, node, ctx);
@@ -119,6 +119,29 @@ test('the desk takes a card, the party opens, and a canceled party stays owed un
   await boss.press('tx-refund-close');
   assert.doesNotMatch(await boss.settle(), /Still to give back/);
   assert.equal((await ledger()).reduce((sum, row) => sum + Number(row.amount_cents) + Number(row.fee_cents), 0), 0);
+});
+
+test('all of a booked party paid back from the payment history leaves the party, says so, and opens Parties', async () => {
+  const slot = await addSlot(30);
+  await pay(slot);
+  await allowRefunds();
+  const row = async () => (await ask(owner, 'GET', '/v1/billing/transactions?locationId=goninjaW')).body.transactions.find((item: any) => item.type === 'payment');
+  const paid = await row();
+  assert.equal(paid.partyBooked, true);
+  const boss = open(owner);
+  await boss.tx.openRefund(boss.ctx, { paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber, locationId: 'goninjaW', amountCents: paid.amountCents, reason: 'Family asked' });
+  await boss.press('tx-refund-review');
+  gateway.reports = 'drop';
+  const refused = await boss.press('tx-refund-send');
+  assert.match(refused, /Nothing was refunded\.<\/strong><p>Authorize\.net could not look this payment up/);
+  assert.equal(gateway.moneySent().length, 1, 'only the payment');
+  gateway.reports = 'on';
+  assert.match(await boss.press('tx-refund-send'), /\$307\.67 charge was canceled[\s\S]*The party is still on the calendar\. Cancel it in Parties to open the time again\./);
+  assert.equal(gateway.moneySent().length, 2);
+  assert.deepEqual([(await parties())[0].status, (await slotRow(slot)).status], ['booked', 'closed'], 'nothing canceled the party');
+  // Once somebody cancels it, a payment is no longer for a booked party.
+  await pool.query(`update party_bookings set status = 'canceled'`);
+  assert.equal((await row()).partyBooked, false);
 });
 
 test('a part refund before settlement is refused in the server words and stays owed', async () => {

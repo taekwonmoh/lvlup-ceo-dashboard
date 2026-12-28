@@ -113,6 +113,7 @@ test('a money button in an old page asks for the reload and sends nothing', asyn
   const answer = await page.money();
   assert.deepEqual([answer.ok, answer.status, answer.body.error.code, page.sent.length, page.bars.length], [false, 409, 'old_page', 0, 1]);
   assert.match(answer.body.error.message, /Reload the page, then try again\. Nothing was sent\./);
+  assert.equal(answer.body.reload, true);
 });
 
 test('a charge with no answer can still be asked about in the old page, with the same key only', async () => {
@@ -156,7 +157,9 @@ test('the reload is not offered while a payment is on its way or has no answer',
   await first;
   page.listeners.visibilitychange();
   assert.equal(page.bars.length, 0, 'no answer');
-  assert.match((await page.money({ ok: true, status: 200 }, { idempotencyKey: 'k2' })).body.error.message, /another payment on this page has no answer yet.*press its button again first/);
+  const held = await page.money({ ok: true, status: 200 }, { idempotencyKey: 'k2' });
+  assert.match(held.body.error.message, /another payment on this page has no answer yet.*press its button again first/);
+  assert.equal(held.body.reload, false, 'a reload would lose that number');
   assert.equal(page.bars.length, 0);
   assert.equal((await page.money()).status, 200);
   assert.equal(page.bars.length, 1, 'answered, so it is offered');

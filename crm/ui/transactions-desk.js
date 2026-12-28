@@ -11,7 +11,7 @@
   var moreOpen = false;
   var list = null; // { key, at, state: 'loading' | 'ready' | 'error', busy, body, message }
   var pageShown = false;
-  var refund = null; // { row, key, step: 'edit' | 'confirm' | 'done' | 'unclear', amount, reason, message, busy }
+  var refund = null; // { row, key, step: 'edit' | 'confirm' | 'refused' | 'done' | 'unclear', amount, reason, message, code, busy }
   var mail = null; // { ref, about, key, email, message, busy, done }
   var controls = null; // { key, state, body, message }
   var savingControls = false;
@@ -404,6 +404,24 @@
     });
   }
 
+  /** What to do next, where the server's own words do not say it. */
+  var NEXT = {
+    status_unknown: 'Wait a minute, then try again. If it keeps happening, look the payment up in Authorize.net.',
+    unauthorized: 'You are signed out. Reload the page and sign in, then open this payment again.',
+    refund_refused: 'Look the payment up in Authorize.net before you try again.',
+    '': 'Wait a minute, then try again.',
+  };
+
+  /** The answer to a refund, in a box nobody can miss. It takes the focus once, so it is read out and is in view on a phone. */
+  function saidHtml(ctx, tone, title, text, next) {
+    return '<div class="tx-said ' + tone + '" id="tx-refund-said" role="' + (tone === 'ok' ? 'status' : 'alert') + '" tabindex="-1">' + (title ? '<strong>' + ctx.esc(title) + '</strong>' : '') +
+      '<p>' + ctx.esc(text) + '</p>' + (next ? '<p>' + ctx.esc(next) + '</p>' : '') + '</div>';
+  }
+  function showSaid() {
+    var node = document.getElementById(refund && refund.step === 'edit' ? (refund.reasonWrong ? 'tx-refund-reason' : 'tx-refund-amount') : 'tx-refund-said');
+    if (node && node.focus) node.focus();
+  }
+
   /** Drawn on every staff page, after the page itself. */
   function dialog(ctx) {
     // A charge may be taken on another page, so the list is read again on the way back.
@@ -416,26 +434,41 @@
     var byHand = /^(cash|check)/i.test(row.method);
     var off = refund.busy ? ' disabled' : '';
     var close = '<button type="button" class="ghost" data-act="tx-refund-close"' + off + '>' + (refund.step === 'edit' || refund.step === 'confirm' ? 'Cancel' : 'Close') + '</button>';
-    var alert = refund.message ? '<p class="note" role="alert">' + esc(refund.message) + '</p>' : '';
     var body = '';
     if (refund.step === 'edit') {
-      body = '<label>Amount to give back<input id="tx-refund-amount" inputmode="decimal" autocomplete="off" value="' + esc(typed('tx-refund-amount', refund.amount)) + '"></label>' +
-        '<p class="meta">Up to ' + esc(ctx.money(row.refundableCents)) + (row.taxCents ? ', sales tax included' : '') + '.</p>' +
-        '<label>Reason<input id="tx-refund-reason" maxlength="200" autocomplete="off" value="' + esc(typed('tx-refund-reason', refund.reason)) + '"></label>' + alert +
+      // The message is beside the box it is about.
+      var wrong = refund.message ? '<p class="tx-said bad" id="tx-refund-wrong" role="alert">' + esc(refund.message) + '</p>' : '';
+      var about = ' aria-invalid="true" aria-describedby="tx-refund-wrong"';
+      var amountWrong = wrong && !refund.reasonWrong;
+      body = '<label>Amount to give back<input id="tx-refund-amount" inputmode="decimal" autocomplete="off"' + (amountWrong ? about : '') + ' value="' + esc(typed('tx-refund-amount', refund.amount)) + '"></label>' +
+        (amountWrong ? wrong : '') +
+        // The server knows better what is left than a row that was read before.
+        (refund.code === 'refund_exceeds_original' ? '' : '<p class="meta">Up to ' + esc(ctx.money(row.refundableCents)) + (row.taxCents ? ', sales tax included' : '') + '.</p>') +
+        '<label>Reason<input id="tx-refund-reason" maxlength="200" autocomplete="off"' + (wrong && !amountWrong ? about : '') + ' value="' + esc(typed('tx-refund-reason', refund.reason)) + '"></label>' + (amountWrong ? '' : wrong) +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-review">Next</button>' + close + '</div>';
     } else if (refund.step === 'confirm') {
-      body = '<p><strong>' + (byHand ? 'Record ' + esc(ctx.money(centsOf(refund.amount))) + ' given back?' : 'Give back ' + esc(ctx.money(centsOf(refund.amount))) + ' to ' + esc(row.method) + '?') + '</strong></p>' +
+      body = (refund.message ? saidHtml(ctx, 'warn', 'We do not know yet if it went through.', refund.message) : '') + '<p><strong>' + (byHand ? 'Record ' + esc(ctx.money(centsOf(refund.amount))) + ' given back?' : 'Give back ' + esc(ctx.money(centsOf(refund.amount))) + ' to ' + esc(row.method) + '?') + '</strong></p>' +
         '<p class="meta">' + esc(refund.reason) + '</p>' +
         (byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>'
-          : centsOf(refund.amount) === row.amountCents ? '<p class="meta">If the payment has not settled yet, the charge is canceled instead.</p>' : '') + alert +
+          : centsOf(refund.amount) === row.amountCents ? '<p class="meta">If the payment has not settled yet, the charge is canceled instead.</p>' : '') +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-send"' + off + '>' + (refund.busy ? 'Sending…' : byHand ? 'Record it' : 'Refund now') + '</button>' +
         // Once it was sent and not answered, a changed amount would be a second refund.
         (refund.unsure ? close.replace('Cancel', 'Close') : '<button type="button" class="ghost" data-act="tx-refund-back"' + off + '>Back</button>') + '</div>';
-    } else body = alert + '<div class="pipe-actions">' + close + '</div>';
+    } else if (refund.step === 'refused') {
+      body = saidHtml(ctx, 'bad', 'Nothing was refunded.', refund.message, NEXT[refund.code]) +
+        '<div class="pipe-actions">' + (refund.reload ? '<button type="button" class="big primary" data-act="tx-refund-reload">Reload the page</button>'
+          : refund.reasonWrong ? '<button type="button" class="big primary" data-act="tx-refund-back">Change the reason</button>'
+            : '<button type="button" class="big primary" data-act="tx-refund-send">Try again</button>') + close + '</div>';
+    } else {
+      var party = refund.partyLeft ? 'The party is still on the calendar. Cancel it in Parties to open the time again.' : '';
+      body = (refund.step === 'done' ? saidHtml(ctx, 'ok', '', refund.message, party)
+        : saidHtml(ctx, 'warn', refund.code === 'already_voided' ? 'There is nothing to refund.' : 'This refund is not finished.', refund.message, party)) +
+        '<div class="pipe-actions">' + (refund.partyLeft ? '<button type="button" class="big primary" data-act="party-list">Open Parties</button>' : '') + close + '</div>';
+    }
     return '<div class="sheet"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Refund"><h2>Refund</h2>' +
       '<p class="lede">' + esc([row.memberName, row.description || row.kind, day(row.paidOn), ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '</p>' + body +
-      (refund.step === 'edit' ? '<p class="meta">A refund does not cancel a membership, class, event, or shop order. Do that separately.' + (row.monthNote ? ' ' + esc(row.monthNote) : '') + '</p>' : '') + '</div></div>';
+      (refund.step === 'edit' ? '<p class="meta">A refund does not cancel a membership, class, party, event, or shop order. Do that separately.' + (row.monthNote ? ' ' + esc(row.monthNote) : '') + '</p>' : '') + '</div></div>';
   }
 
   function review(ctx) {
@@ -445,8 +478,11 @@
     refund.message = !cents ? 'Enter an amount, like 21.10.'
       : cents > refund.row.refundableCents ? 'The most you can give back is ' + ctx.money(refund.row.refundableCents) + '.'
         : !refund.reason ? 'Enter a reason.' : '';
+    refund.reasonWrong = refund.message === 'Enter a reason.';
+    refund.code = '';
     if (!refund.message) refund.step = 'confirm';
     ctx.render();
+    if (refund.message) showSaid();
   }
 
   function doneText(ctx, body) {
@@ -464,11 +500,15 @@
     return text;
   }
 
+  /** The only refusals a different amount can fix. */
+  var AMOUNT = ['bad_amount', 'refund_exceeds_original', 'not_settled'];
+
   function send(ctx) {
-    if (refund.busy) return;
+    if (refund.busy || (refund.step !== 'confirm' && refund.step !== 'refused')) return;
     var mine = refund;
     mine.busy = true;
     mine.message = '';
+    mine.step = 'confirm';
     ctx.render();
     ctx.api('/v1/billing/payments/' + encodeURIComponent(mine.row.paymentRef) + '/refund', {
       method: 'POST', body: { amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key },
@@ -477,19 +517,24 @@
       var body = (res && res.body) || {};
       var code = body.error && body.error.code;
       var refused = res && res.status >= 400 && res.status < 500;
+      mine.code = code || '';
       if (res && res.ok && body.refunded === true) {
         mine.step = 'done';
         mine.message = doneText(ctx, body);
+        mine.partyLeft = mine.row.partyBooked === true && body.remainingCents === 0;
       } else if (code === 'already_voided') {
         // Nothing is left to give back, so there is no next try.
         mine.step = 'unclear';
         mine.message = body.error.message;
+        mine.partyLeft = mine.row.partyBooked === true;
       } else if (refused && (!mine.unsure || code === 'refund_refused' || code === 'request_reused')) {
         // A clear no. The next try is a new request.
         mine.unsure = false;
-        mine.step = 'edit';
+        mine.step = AMOUNT.indexOf(code) >= 0 ? 'edit' : 'refused';
         mine.key = newKey();
-        mine.message = messageOf(res, 'Nothing was refunded.');
+        mine.message = messageOf(res, 'The CRM did not say why.');
+        mine.reasonWrong = code === 'card_not_allowed';
+        mine.reload = body.reload === true;
       } else if (res && res.status === 502 && code === 'refund_unconfirmed') {
         mine.step = 'unclear';
         mine.message = body.error.message;
@@ -501,12 +546,13 @@
           ? messageOf(res, 'That did not work.') + ' The first try may still have gone through. Press the button again to find out. It will not refund twice.'
           : 'The connection dropped, so it may or may not have gone through. Press the button again to find out. It will not refund twice.';
       }
-      if (mine.step !== 'edit') {
+      if (mine.step !== 'edit' && mine.step !== 'refused') {
         readAgain();
         if (mine.step === 'unclear' && root.CrmPaymentChecks) root.CrmPaymentChecks.readAgain();
         if (ctx.memberChanged && mine.row.memberId) ctx.memberChanged(mine.row.memberId);
       }
       ctx.render();
+      if (refund === mine) showSaid();
     });
   }
 
@@ -650,9 +696,12 @@
     if (mail && act === 'tx-receipt-close') { if (!mail.busy) { mail = null; ctx.render(); } return true; }
     if (!refund) return false;
     if (act === 'tx-refund-review') { review(ctx); return true; }
-    if (act === 'tx-refund-back') { if (!refund.busy) { refund.step = 'edit'; refund.message = ''; ctx.render(); } return true; }
+    if (act === 'tx-refund-back') { if (!refund.busy) { var kept = refund.step === 'refused'; refund.step = 'edit'; refund.code = ''; if (!kept) refund.message = ''; ctx.render(); if (kept) showSaid(); } return true; }
     if (act === 'tx-refund-send') { send(ctx); return true; }
     if (act === 'tx-refund-close') { if (!refund.busy) { refund = null; ctx.render(); } return true; }
+    if (act === 'tx-refund-reload') { root.location.reload(); return true; }
+    // The page opens Parties. This window only gets out of the way.
+    if (act === 'party-list' && !refund.busy) refund = null;
     return false;
   }
 

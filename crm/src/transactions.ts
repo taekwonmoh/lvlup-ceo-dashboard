@@ -21,6 +21,7 @@ import { receiptEmailsSending, type FollowUpEnv } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { plain } from './payments-export.ts';
 import { orderItemsSql, orderListedSql } from './gymdesk-orders.ts';
+import { LIVE } from './party-times.ts';
 import { importedInLedgerSql, importedPriceSql, importedTotalSql, movedMoneySql, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
 import { canTakeCash } from './owner-rules.ts';
@@ -68,6 +69,8 @@ export type Transaction = {
   waitingNote: string;
   /** What giving a whole tuition payment back does to its month. */
   monthNote: string;
+  /** This payment is for a birthday party that is still booked. A refund does not cancel it. */
+  partyBooked: boolean;
   refundableCents: number;
   /** This login can refund this payment here, now. */
   canRefund: boolean;
@@ -198,6 +201,11 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
   const daily = new Set((await db.query(
     `select distinct payment_ref::text as ref from manual_payments where payment_ref = any($1::uuid[]) and entry_type = 'payment' and source = 'recurring'`,
     [rows.flatMap(row => (row.payment_ref && row.type === 'payment' ? [String(row.payment_ref)] : []))])).rows.map(row => String(row.ref)));
+  const partyRefs = rows.flatMap(row => (row.payment_ref && row.type === 'payment' && String(row.kind || '').split(', ').includes('gn_parties') ? [String(row.payment_ref)] : []));
+  const booked = new Set(!partyRefs.length ? [] : (await db.query(
+    `select distinct p.payment_ref::text as ref from manual_payments p join party_orders o on o.claim_key = p.claim_key
+       join party_bookings b on b.id = o.booking_id and b.${LIVE} join party_slots s on s.id = b.slot_id and s.starts_at > now()
+      where p.payment_ref = any($1::uuid[]) and p.entry_type = 'payment'`, [partyRefs])).rows.map(row => String(row.ref)));
   const mayRefund = canRefund(actor);
   const emails = receiptEmailsSending({ env: env as FollowUpEnv });
   const cards = mayRefund && await cardRefundsOn(db, env);
@@ -239,6 +247,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
       monthNote: !paymentRef || !String(row.kind || '').split(', ').some(kind => TUITION_KINDS.includes(kind)) ? ''
         : daily.has(paymentRef) ? 'If you give all of it back, this month stays closed and the CRM does not ask for it again.'
           : 'If you give all of it back, this month can show as owed again.',
+      partyBooked: !!paymentRef && booked.has(paymentRef),
       refundableCents,
       canRefund: mayRefund && refundableCents > 0 && !waitingCents && canSeeLocation(actor, String(row.location_id)) && (byHand ? canTakeCash(actor) : cards && !!row.txn),
       canEmail: emails && !!paymentRef && row.type === 'payment',
