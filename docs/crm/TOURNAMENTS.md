@@ -78,6 +78,19 @@ The price agreed at sign-up is kept with the sign-up, with the rules of that day
 
 A tournament sign-up cannot be moved to another event. Cancel it and sign up again.
 
+### Students who already paid
+
+Some students paid for a package of two tournaments before the CRM. Put them on the second tournament as **Already paid, package**. Nothing is charged, there is no order, and it does not count as new income. The page has this only while the switch `tournament_paid_list` is on.
+
+- **Add a list** (owners): paste it, look at what every line does, then add. The first line names the columns: Student, School, Amount paid, Paid as, Extra events, Note. A line that has no match, matches two students, is on the list with other numbers, or is already signed up another way is shown and skipped. The same list again changes nothing.
+- **Add one student** (owners), or **Mark as already paid** next to somebody on the roster.
+- **Families can choose and change until**: the last day. The family can pick and change events until the end of that day, or the day before the tournament when there is none.
+- The family sees "Ana is already paid. Choose events" on Home and on the event. What the package covers is $0. Extra events that are not covered have today's price for one tournament, and the family sees it before they pay. All add-on events together are one extra event. The most expensive extra events are covered first.
+- If the family takes away an extra event they paid for, nothing goes back by itself. The roster says so.
+- The roster shows who has chosen and who has not, with a printed list of who has not.
+
+**Ask them to choose** sends one message to each family with somebody who has not chosen. It needs the switch `tournament_notice`, the list switch, rules in use, a published event, and a last day. It goes to the family's messages in the CRM and by email. Staff see the words and every family first. Pressing twice, or two people at the same time, is one message. A family is told again only as a reminder: never within 24 hours, and never without a new press. An email that stopped in the middle is not sent again by itself.
+
 ### Roster
 
 Next to each person is the state of the money: paid, not paid, refunded, returned by the bank, or in a card dispute.
@@ -137,6 +150,12 @@ Ask for the quote again after each change. Then `quote` is there, as for any eve
 
 `feeCents` is today's card fee. `bankQuote` is the price with a bank account.
 
+### Members: already paid with an old package
+
+`GET /v1/family/events` has `tournament.prepaid: [{ memberId, name, chosen, eventNames, chooseBy, open }]` for the students of that family. It is there also when sign-up is closed for everybody else.
+
+In the quote, that person has `prepaid: { covers, chosen, events, eventNames, chooseBy, open }`. `covers` is how many extra events the package covers, and `events` is what is on file. There is one group and no package to sell. Lines that are covered cost 0. Send `pay` as always, with `expectedTotalCents`. When the total is 0 the answer is `{ "status": "saved", "charged": false, "receipt": ... }`, and no card is needed. After the last day the answer is an error that says so.
+
 ### Members: paying
 
 `POST /v1/family/event-checkout/pay` with the same `entries`, and `key`, `expectedTotalCents`, and `methodId` or `opaqueData` as today. Use the same `key` again after a lost answer, and `GET /v1/family/event-checkout/:key` to ask what happened. `receipt.people[].entry` and `receipt.secondDate` say what was bought.
@@ -195,6 +214,13 @@ Each one says that nothing was booked or charged.
 | `GET /v1/events/:id/tournament/roster` | People and counts. |
 | `POST /v1/events/:id/tournament/entries/:signUp` `{ entry, reason, preview }` | A change, or a look at the difference. |
 | `POST /v1/events/:id/tournament/entries/:signUp/handled` `{ owedCents }` | The difference was collected or given back. `stale` when it is not that amount any more. |
+| `POST .../tournament/choose-by` `{ day }` | The last day to choose. |
+| `POST .../tournament/paid/check` `{ list }` | What every line of the list would do. Writes nothing. Owners only, like the next three. |
+| `POST .../tournament/paid/save` `{ list, adding }` | Adds the lines that fit. `adding` is the number the page showed. |
+| `POST .../tournament/paid/student` `{ memberId, amount, paidAs, extras, note }` | One student. Adds or changes. |
+| `POST .../tournament/paid/:memberId/off` | Off the list. |
+| `POST .../tournament/notice/check` | The words, the families, and the count. Sends nothing. Owners and operations. |
+| `POST .../tournament/notice/send` `{ sendId, token, confirm }` | Sends to exactly that list. At most 20 emails in one call, and the page goes on until none are left. |
 
 ## Where it lives
 
@@ -202,8 +228,9 @@ Each one says that nothing was booked or charged.
 - `crm/src/tournament-entries.ts`: who a student is, what they agreed to, and the second date.
 - `crm/src/tournament-money.ts`: what was paid, what a change makes them owe, and what happens when one date of a package is canceled.
 - `crm/src/tournament-staff.ts`: the staff calls.
+- `crm/src/tournament-paid.ts`: the already-paid list, and what is covered. `crm/src/tournament-notice.ts`: the message.
 - `crm/ui/tournament-desk.js`: the staff page. `crm/ui/event-pay.js`: the public page.
 - `crm/migrations/267_tournaments.sql`, and `undo/267_tournaments.sql`, which refuses when somebody is signed up.
-- `tournament_settings`, `tournament_rules`, `tournament_entries`, `tournament_entry_changes`, and `second_event_id` and `second_seats` on `event_orders`.
+- `tournament_settings`, `tournament_rules`, `tournament_entries`, `tournament_entry_changes`, `tournament_prepaid`, `tournament_prepaid_extras`, `tournament_notices`, and `second_event_id` and `second_seats` on `event_orders`.
 
 Money, the card fee, receipts, spots, the waitlist, and double presses all use today's event checkout. No new Worker variable is needed. `EVENT_REGISTRATION_ENABLED`, `EVENT_PUBLIC_BOOKING_ENABLED`, and the school's **Take payment online for events** work as before.
