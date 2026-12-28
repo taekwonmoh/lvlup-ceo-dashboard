@@ -16,10 +16,12 @@
 import { findCardPayload } from './card-guard.ts';
 import { CrmError } from './errors.ts';
 import { cleanEmail, cleanName } from './events-public.ts';
+import { withTags } from './order-source.ts';
 import { handleGuestPath } from './party-guests.ts';
 import { chargeParty, partyAnswer, partyClaimKey, quoteParty, readPartyOrder, samePress, type Answer, type PartyDeps, type PartyHost, type PartyOrder } from './party-orders.ts';
 import { isFree, NOTHING, partyCardForm, publicBooking, readSlot, slotTaken, tooSoon, whenSql, type Booking, type PartyEnv, type Slot } from './party-times.ts';
 import { EXTRA_CHILD_CENTS, INCLUDED_CHILDREN, isPartyLocation, MAX_CHILDREN, PARTY_EMAIL, PARTY_PHONE, PARTY_TEXT, partyPlace, type Child, type PartyDetails } from './party-words.ts';
+import { watchUnfinished } from './party-unfinished.ts';
 import { assertCaptcha, assertRateLimit } from './public-guard.ts';
 import type { SqlPool } from './query.ts';
 import { readOpaqueData } from './staff-payment-vault.ts';
@@ -208,7 +210,9 @@ export async function handlePartyBook(input: Input): Promise<Answer> {
       return { status: 200, body: { ...await quoteParty(pool, slot, booking.settings, booking.price!) } };
     });
   }
-  if (method === 'POST' && parts.length === 4 && what === 'pay') return sayNothingCharged(() => pay(input));
+  if (method === 'POST' && parts.length === 4 && what === 'pay') {
+    return withTags(pool, 'party_orders', input.body, body => watchUnfinished(pool, env, { body, ip: String(input.clientIp || ''), host: () => readHost(body) }, () => sayNothingCharged(() => pay({ ...input, body }))));
+  }
   if (method === 'GET' && parts.length === 5 && what === 'orders') {
     const order = await readPartyOrder(pool, partyClaimKey(id));
     if (!order || order.channel !== 'online') throw new CrmError(404, 'not_found', `There is no such payment. ${NOTHING}`);

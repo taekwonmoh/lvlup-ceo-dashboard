@@ -23,6 +23,7 @@ import { finishEventOrders } from './event-orders.ts';
 import { finishCampOrders, sendLateCampEmails } from './gn-orders.ts';
 import { sendLateSignupEmails } from './event-signup-email.ts';
 import { finishPartyOrders } from './party-orders.ts';
+import { forgetUnfinished } from './party-unfinished.ts';
 import { FINISHED_HOLDS_SQL } from './membership-finish.ts';
 import { applyDueTransfers, backFromHold } from './membership-lifecycle.ts';
 import { sweepUnrecordedRefunds } from './money-back.ts';
@@ -117,7 +118,7 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
     } },
     { job: 'payment_sweep', run: async () => ({ partial: false, detail: { ...await sweepUnrecordedPayments(pool) } }) },
     { job: 'event_orders', run: async () => ({ partial: false, detail: { ...await finishEventOrders(pool) } }) },
-    { job: 'party_orders', run: async () => ({ partial: false, detail: { ...await finishPartyOrders(pool) } }) },
+    { job: 'party_orders', run: async () => ({ partial: false, detail: { ...await finishPartyOrders(pool), ...await forgetUnfinished(pool) } }) },
     { job: 'camp_orders', run: async () => ({ partial: false, detail: { ...await finishCampOrders(pool), ...await sendLateCampEmails(pool, deps.followUp || followUpDepsFromEnv(env, pool)) } }) },
     { job: 'refund_sweep', run: async () => ({ partial: false, detail: { ...await sweepUnrecordedRefunds(pool) } }) },
     // Receipts for one-time purchases and refunds that were saved after the desk had its answer.

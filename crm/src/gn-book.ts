@@ -36,6 +36,7 @@ import { keepOrHold, whoCounts } from './gn-told.ts';
 import { ageOn, GN_LOCATIONS, isDay, isGnLocation, isKind, KIND_NAMES, KINDS, nameWords, placeWords, sameName, signUpWords, tidy, whenWords, type GnLocation, type Kind } from './gn-words.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { withTags } from './order-source.ts';
 import { readPhone, readWords, refuseCardNumbers } from './party-book.ts';
 import type { PartyDeps } from './party-orders.ts';
 import { NOTHING, partyCardForm, type PartyEnv } from './party-times.ts';
@@ -490,7 +491,7 @@ export async function handleCampBook(input: Input, now = new Date()): Promise<An
     if (route === 'GET switches') return switches(ctx);
     if (route === 'GET open') return plainly(() => open(ctx));
     if (route === 'POST quote') return campAnswers(() => quote(ctx));
-    if (route === 'POST pay') return campAnswers(() => pay(ctx));
+    if (route === 'POST pay') return withTags(pool, 'gn_orders', ctx.body, body => campAnswers(() => pay({ ...ctx, body })));
     if (route === 'GET pay-config') {
       return plainly(async () => {
         const locationId = readLocation(ctx.search.get('locationId')), on = await programsOn(pool, env, await bookSettings(pool, locationId), ctx.today);

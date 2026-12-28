@@ -96,6 +96,10 @@
       var n = count(a.paidWithoutTime) + count(a.beingChecked) + count(a.needsCheck) + count(a.refundsOwed);
       if (n) rows.push(row('', k.plural(n, 'party needs', 'parties need') + ' a look', ctx.side.name(one.id), open(ctx, { 'data-hash': '#parties' }, 'the party board')));
     });
+    list.forEach(function (one) {
+      var n = count(one.row.body && one.row.body.notFinished);
+      if (n) rows.push(row('', k.plural(n, 'party was', 'parties were') + ' not finished online', ctx.side.name(one.id) + '. Call them.', open(ctx, { 'data-hash': '#parties' }, 'the party board')));
+    });
     parties.filter(function (time) { return time.party.waiversMissing > 0 && time.date <= addDays(ctx.today, 3); }).forEach(function (time) {
       rows.push(row('', k.plural(time.party.waiversMissing, 'party guest has', 'party guests have') + ' no waiver', nameOf(ctx, time.party) + '’s party, ' + (time.date === ctx.today ? 'today' : k.dayText(time.date, { weekday: 'long' })), open(ctx, { 'data-party': time.party.id }, nameOf(ctx, time.party))));
     });
@@ -109,6 +113,11 @@
       if (s.missing && s.missing.allergies > 0) rows.push(row('', k.plural(s.missing.allergies, 'kid has', 'kids have') + ' nothing on file about allergies', words, open(ctx, { 'data-hash': hash }, s.name)));
     });
     return rows.length ? section('Needs a look', '<ul class="gn-rows">' + rows.join('') + '</ul>') : '';
+  }
+
+  /** Families who asked something on goninja.net. */
+  function asksHtml(ctx) {
+    return root.CrmWebAsks && ctx.web ? root.CrmWebAsks.todayHtml(ctx.web, function (html) { return section('Asked on the website', html); }) : '';
   }
 
   /** Where camps are off, nobody may think that there are none: the sign-ups are still only in GymDesk. */
@@ -162,7 +171,7 @@
     return '<div class="gn-head"><div><h1>' + k.dayText(ctx.today, { weekday: 'long', month: 'long', day: 'numeric' }) + '</h1><p class="lede">Go Ninja ' + ctx.locations.map(ctx.side.name).join(' and ') + '</p></div>' +
       (ctx.mayEnroll || mayBook(ctx) ? '<div class="gn-head-acts">' + (ctx.mayEnroll ? '<button type="button" class="big" data-act="open-enroll">Enroll a child</button>' : '') + (mayBook(ctx) ? k.button(ctx, 'gc-open', 'Book a camp for a caller', { id: 'gc-open' }, 'big primary') : '') + '</div>' : '') + '</div>' +
       numbers +
-      '<div class="gn-stats">' + stats + '</div><div class="gn-home' + (after ? '' : ' one') + '">' + (after ? '<div>' + running + kidsHtml(ctx, after) + tonight + '</div>' : '') + '<div>' + (after ? '' : running + tonight) + (list.length ? partyHtml(ctx, list, parties) : '') + lookHtml(ctx, after, list, parties, sessions) + nextHtml(ctx, list, parties, sessions) + '</div></div>' + (ctx.side.signOutHtml ? ctx.side.signOutHtml(ctx) : '');
+      '<div class="gn-stats">' + stats + '</div><div class="gn-home' + (after ? '' : ' one') + '">' + (after ? '<div>' + running + kidsHtml(ctx, after) + tonight + '</div>' : '') + '<div>' + (after ? '' : running + tonight) + (list.length ? partyHtml(ctx, list, parties) : '') + asksHtml(ctx) + lookHtml(ctx, after, list, parties, sessions) + nextHtml(ctx, list, parties, sessions) + '</div></div>' + (ctx.side.signOutHtml ? ctx.side.signOutHtml(ctx) : '');
   }
 
   function mayBook(ctx) { return !!(root.CrmGnBooking && root.CrmGnCaller && root.CrmGnBooking.mayBook(ctx)); }

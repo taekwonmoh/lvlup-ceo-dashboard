@@ -436,6 +436,8 @@ test('migration 243 can run twice and keeps newsletter_studio', async () => {
   await kit.pool.query(
     `alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check`,
   );
+  // The list below is from before 262, and so are the rows.
+  await kit.pool.query(`delete from crm_feature_flags where key in ('goninja_ask', 'website_names', 'order_sources', 'party_unfinished', 'party_news')`);
   await kit.pool.query(
     `alter table crm_feature_flags add constraint crm_feature_flags_key_check check (key in (
       'profile_edit', 'member_self_edit', 'public_enroll_checkout', 'waiver_easy_sign',

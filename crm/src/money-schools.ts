@@ -25,6 +25,8 @@ export const OPEN_HEADS = new Set([
   // The Go Ninja side: check-in, pick-up, and the lists are for every login at the location. The weekly tuition, the next
   // bill, a declined card (after-school.ts), and how a camp or a night was paid (seesPaid in gn-access.ts) check the location.
   'goninja',
+  // Who asked on a website and needs a call. The money of the sales table is checked per location (web-requests.ts).
+  'web-requests',
   // Messages. Amounts are left out of the text at a school without the money side.
   'automation-steps', 'automations', 'broadcasts', 'concierge', 'messages', 'newsletters', 'outbound', 'templates',
   // The login itself, its settings, and setup jobs that keep their own checks.

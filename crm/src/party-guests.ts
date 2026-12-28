@@ -27,6 +27,7 @@ import { CrmError } from './errors.ts';
 import { cleanEmail, cleanName } from './events-public.ts';
 import { readChildName, readPhone, readWords } from './party-book.ts';
 import type { Answer } from './party-orders.ts';
+import { newsBox, saveNews } from './party-news.ts';
 import { minutesBefore } from './party-orders.ts';
 import { partySettings, whenSql, type PartyEnv, type PartySettings } from './party-times.ts';
 import {
@@ -140,7 +141,7 @@ async function guestView(db: Db, party: PartyRow): Promise<Record<string, unknow
     state, ...names, brand: schoolBrand(party.location_id), secondChildFirst, school: place.school, date: party.date, time: party.time, end: party.end,
     address: place.address, mapUrl: place.mapUrl, goodToKnow: guestGoodToKnow(party.location_id, !!waiver), spotsLeft: spotsLeft(counted),
     // A family that said yes in GymDesk takes no new spot, so it can still answer here.
-    listedCanAnswer: coming(guests).some(unclaimed), waiver, ...contacts,
+    listedCanAnswer: coming(guests).some(unclaimed), waiver, ...contacts, ...await newsBox(db),
   };
 }
 
@@ -525,7 +526,10 @@ export async function handleGuestPath(input: { method: string; parts: string[]; 
   const party = await known();
   if (method === 'POST') {
     await mayWrite(party);
-    return saveRsvp(pool, by, network, code, key ?? body.submitKey, body, key !== undefined);
+    const press = key ?? body.submitKey;
+    const saved = await saveRsvp(pool, by, network, code, press, body, key !== undefined);
+    if (saved.status === 200 && saved.body.saved === true) await saveNews(pool, { locationId: party.location_id, key: sha256(`${party.id}:${press}:news`), body, phone: body.phone ? readPhone(body.phone) : '' });
+    return saved;
   }
   if (method !== 'GET' || key === undefined) return null;
   const mine = (await partyGuests(pool, party.id)).filter(guest => guest.submit_key_hash === sha256(`${party.id}:${key}`));
