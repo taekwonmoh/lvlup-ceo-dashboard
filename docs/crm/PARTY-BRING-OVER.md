@@ -2,7 +2,7 @@
 
 `crm/scripts/party-bring-over.ts` reads a GymDesk registrations file for one Go Ninja location and writes SQL that puts its birthday parties, holds, and party times in the CRM. It works offline. It never connects to a database, sends a message, or charges anything. A party it brings over is marked "Paid in GymDesk" and is not CRM income.
 
-It needs migrations 210 to 212. Do not run it before the new Worker is live: the older one would offer the open times without payment.
+It needs migrations 210 to 212, and 252 for the short links. Do not run it before the new Worker is live: the older one would offer the open times without payment.
 
 ## Steps, for one location at a time
 
@@ -22,7 +22,9 @@ It needs migrations 210 to 212. Do not run it before the new Worker is live: the
 
    **Is anything left out?** Every `unknown_title` and `other_session` line is a time the tool closed because it could not tell what is there. Look each one up in GymDesk. If "Left out, other" is above 0, each of those has a line with its date and time. Do not go on before every one is explained. A party with a title like that has to be added on the party board by hand, or renamed in GymDesk to "Name's Birthday Party" before you export again. If nothing is there after all, a manager presses "Nothing is there" on that time on the board. Then the times next to it can be opened.
 4. Run it again with `--parties <the number you counted in GymDesk> --out <private>/waunakee` instead of `--check-only`. If the file has another number of parties, it stops and writes nothing. It writes `apply.sql` and `problems.txt`. `apply.sql` holds names.
-5. Run `apply.sql` with `psql -v ON_ERROR_STOP=1 -f apply.sql`. It is one transaction: all of it happens, or none. It prints what it did.
+5. **`apply.sql` MUST be made by the same version of the CRM that is live.** Throw away one that was made before the short links, and do step 4 again. The old SQL knows nothing of them. If GymDesk sold a time again, the first family would keep a private host link that opens the party of the second family. Migration 252 now ends the old links in the database as well, but parties that old SQL adds have no short links until 252 runs again.
+
+   Run `apply.sql` with `psql -v ON_ERROR_STOP=1 -f apply.sql`. It is one transaction: all of it happens, or none. It prints what it did.
 6. Compare the party board with the GymDesk calendar, day by day until the last party. Go through "Needs a look" with the desk.
 7. Delete `apply.sql` and the export when you are done.
 
@@ -41,7 +43,7 @@ It needs migrations 210 to 212. Do not run it before the new Worker is live: the
 - A new party or guest is added. A guest who is gone from the file is taken off, unless staff changed that guest.
 - A new host or title is saved, unless staff changed the party. Then it is marked to be looked at.
 - A party that staff moved or canceled is never moved back or booked again.
-- When another family has a party's time in the newer file, it is another party. It gets new guest and host links, the guests of the first family come off, and it is marked "Another family has this time in GymDesk now." Send the new links. What the first party was is in `audit_log`.
+- When another family has a party's time in the newer file, it is another party. It gets new guest and host links, short and long, the guests of the first family come off, and it is marked "Another family has this time in GymDesk now." Send the new links. What the first party was is in `audit_log`.
 - A guest who answered on the new link is not added a second time.
 - A party that is missing from the newer file is not canceled and its time is not opened. It is marked "Not in the newest GymDesk list."
 - A time staff opened, closed, or removed stays that way.

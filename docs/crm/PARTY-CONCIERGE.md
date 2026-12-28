@@ -1,6 +1,6 @@
 # Party concierge (Kiki)
 
-When a birthday party is booked and paid in the CRM, that party already has a free guest RSVP page. Capacity is 25 unless the package sets another number. Kiki, the party concierge bot, finds those new paid parties, creates the short link in the TinyURL account, and emails the host.
+When a birthday party is booked and paid in the CRM, that party already has a free guest RSVP page. Capacity is 25 unless the package sets another number. Kiki, the party concierge bot, finds those new paid parties, uses the party's own short guest link, and emails the host.
 
 The CRM does not create TinyURL links and does not send the host email. The switch is `crm_feature_flags.party_concierge` and starts off. Bot access must also be on, and Kiki's credential needs the `party.concierge` scope for the party schools.
 
@@ -23,12 +23,12 @@ Unpaid, imported, canceled, and older parties return not found. Brand comes from
 1. `GET /v1/bot/parties/ready` with the bot token.
 2. `POST /v1/bot/parties/<id>/claim`. The answer includes a `claimToken` for this run. A second claim while that lease is open is refused, including a second claim with the same credential. Later writes must send that token.
 3. `GET /v1/bot/parties/<id>` for the host name, host email, date, and guest RSVP link. The private host link is not returned.
-4. Create the short link in the TinyURL account. Do not ask the CRM to create it.
+4. A Go Ninja party has its own short guest link from the moment it is booked, such as `https://goninja.net/p/smith0205`. It is in `guestLink` and `shortUrl`, and `linkStyle` is `goninja.net`. Use it and go on with step 6. Only when `shortUrl` is empty, create one in the TinyURL account. Do not ask the CRM to create it.
    - Go Ninja: `https://goninja.live/` plus the family last name in lowercase and the party date as `MMDD`. If that alias is taken, add `w` for Waunakee or `v` for Verona.
    - LVLUP: a plain `tinyurl.com` link.
-   - The destination is the guest RSVP page only.
-5. Check that the short link opens that guest page, then `POST /v1/bot/parties/<id>/short-link` with the claim token.
-6. Rename with `POST /v1/bot/parties/<id>/rename` when the title should change. The guest RSVP page and the host page show that title. The links stay the same.
+   - The destination is `guestLink` only.
+5. When you created one, check that the short link opens that guest page, then `POST /v1/bot/parties/<id>/short-link` with the claim token.
+6. Rename with `POST /v1/bot/parties/<id>/rename` when the title should change. The host page shows that title. The guest page does not, because its address can be guessed and a title often has a last name. The links stay the same.
 7. `GET /v1/bot/parties/<id>/confirmation?claimToken=…` returns the saved Gmail template name and the short guest link. It does not return the old confirmation text or the private host link.
    - Waunakee: `Waunakee GoNinja Party Confirmation`
    - Verona: `Verona GoNinja Party Confirmation`

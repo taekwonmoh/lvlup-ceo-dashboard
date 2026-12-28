@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import { parseExportDate, parseExportDateTime } from './gymdesk-export.ts';
 import { partySlotRef } from './goninja-cutover.ts';
+import { SHORT_LOCK } from './party-short.ts';
 import { takenSql } from './party-times.ts';
 import { MAX_CHILDREN, PARTY_EMAIL, PARTY_MINUTES, isPartyLocation } from './party-words.ts';
 import { parseCsv } from './qbo-export.ts';
@@ -300,7 +301,7 @@ function inSql(value: unknown): string {
 
 /**
  * One transaction. It reads what the CRM has now, so the same SQL can be run twice, and SQL from
- * a newer file can follow it. It needs migrations 210 to 212.
+ * a newer file can follow it. It needs migrations 210 to 212, and 252 for the short links.
  */
 export function bringOverSql(plan: BringOver): string {
   const data = inSql({ locationId: plan.locationId, asOf: plan.asOf, parties: plan.parties, holds: plan.holds, blocked: plan.blocked, closed: plan.closed, open: plan.open });
@@ -321,6 +322,8 @@ declare
   p jsonb; g jsonb; r record; s party_slots%rowtype; b party_bookings%rowtype; old party_rsvps%rowtype;
   st timestamptz; sid uuid; bid uuid; mark text; kind text; was text; same_host boolean; other boolean; refs text[]; seen uuid[] := '{}'; changed integer; hit integer;
 begin
+  -- Before the times, like the Worker: whoever books a party now waits here, not half way.
+  ${SHORT_LOCK.replace('select', 'perform')};
   perform 1 from locations where id = loc for no key update;
   if not found then raise exception 'STOP: there is no location %.', loc; end if;
   -- Nobody can take, open, or close a party time until this is done.
@@ -434,6 +437,8 @@ begin
     end if;
 
     if kind = 'staff' and b.status in ('cancelled', 'canceled') then continue; end if;
+    -- The two short links. A party that has them keeps them. When another family has it now, migration 252 made new ones above.
+    if to_regprocedure('public.party_short_codes(uuid)') is not null then perform party_short_codes(bid); end if;
     refs := '{}';
     for g in select value from jsonb_array_elements(p->'guests') loop
       refs := refs || (g->>'ref');

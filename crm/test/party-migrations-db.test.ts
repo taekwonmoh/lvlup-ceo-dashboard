@@ -19,7 +19,7 @@ before(async () => {
 after(() => pool.end());
 
 const open = async () => (await pool.query(`select id, starts_at from party_slots where status in ('open', 'held') and starts_at > now()`)).rows;
-const undoAll = async () => { for (const name of [...FILES].reverse()) await pool.query(sql('undo/' + name)); };
+const undoAll = async () => { for (const name of ['252_party_short_links.sql', ...[...FILES].reverse()]) await pool.query(sql('undo/' + name)); };
 
 test('no made-up time or extra is left, no location is on, and nothing answers without a login', async () => {
   assert.equal((await open()).length, 0);

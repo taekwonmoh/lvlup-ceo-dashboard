@@ -96,9 +96,26 @@ A party that was paid in GymDesk or another way has no refund here. Give the mon
 
 The family that booked gets two links. One is for their guests. The other is their own page with the guest list.
 
+| Link | Address | Who knows it |
+|---|---|---|
+| Guests | `goninja.net/p/smith0205`: the last name of the family that booked, and the month and day | Everybody they send it to. Anybody can guess it. |
+| Host | `goninja.net/h/` and 12 random letters and numbers | Only the family that booked, and staff |
+
+- Both are made once, when the party is booked or brought over. They stay the same when the party moves, is canceled, or gets another host name. So a party that moved keeps the first date in its guest link.
+- When a name and date are taken, the letter of the school is added, then a number: `smith0205w`, `smith0205w2`, or `smith0205v` in Verona. This counts parties at both schools.
+- Accents, hyphens, "Jr", and "III" are left out of the name. When no last name is left, a short word such as `rocket0205` is used.
+- The long links from before, `goninja.net/party-rsvp#...` and `goninja.net/party-host#...`, keep working. A party without short links still shows them.
+- The guest page shows the first names of the birthday children, the date, the time, the place, and how much room is left. It never shows a last name, a parent, an email, a phone, another guest, or the host link. Think of that before you add anything to it: a stranger can guess the address.
+- Beside the guest link of a party that is still to come, **QR code** makes a picture to post or print. It only ever opens the guest link, never the host link. The page draws it itself (`crm/ui/qr-code.js`), so no other company is told the link. goninja.net has the same file as `js/party-qr.js`. Change both together.
+- After 30 wrong links in ten minutes from one home or phone line, the short guest links do not answer there for a few minutes, not even the right one. After 300 wrong names from everybody together, no short guest link answers for a few minutes. Long links and host links always answer.
+- **A stranger who guesses a guest link can also answer on it.** They can put invented children on the list. This is what limits it:
+  - One home or phone line can add 12 children to one party in a day. After that the page says to call us. Two lines can still fill a list of 25, so look at a list that fills up fast.
+  - To take invented children off: open the party, press **Change** on one of them, then **Take off the list**, then **Take off the whole answer**. Everybody who was sent together comes off, and whoever sent them cannot change it any more. A child who was on the list from GymDesk stays, the way GymDesk had it.
+  - On a short link, a family that said yes in GymDesk has to use the email GymDesk has. With another email the child is on the list twice, the party is marked to be looked at, and the page never says that the child was listed already. Ask the family, and take one line off.
+  - Somebody who knows the email of a parent and the name of the child can still answer for that family, and can see from the number of spots that the child was listed.
 - A guest family adds each child and can change the list until the party starts.
 - A guest family never sees other guests. The host sees first names, a last initial, ages, who signed, and that there is an allergy note. The host never sees another family's email, phone, or allergy words.
-- A family that said yes in GymDesk answers once more on the new link. Each child takes over its own line on the list, by name. In the family's first answer, two more lines are taken: one with the same email, the same first name, and less of the last name, such as "Leo S", and one in the parent's own name when it is the only line with that email. The staff page then says what the line was called before.
+- A family that said yes in GymDesk answers once more on the new link. Each child takes over its own line on the list, by name, and on a short link only with the email GymDesk has. In the family's first answer, two more lines are taken: one with the same email, the same first name, and less of the last name, such as "Leo S", and one in the parent's own name when it is the only line with that email. The staff page then says what the line was called before.
 - A line with any other name could be a brother or sister, so it is never taken, however close the names are. Both children stay on the list. The staff page says under the line nobody answered for that the same email answered for another child. Ask the family if it is the same child or one more.
 - When a family changes its answer, each child keeps its own line, also when a name is fixed. If the fixed name is the one GymDesk has, that line is used, and the child is on the list once. If the family had answered for a brother or sister by mistake, that child goes back on the list as GymDesk had it.
 - A family that answers again on another phone, with the same email and the same child, is told that the child is already on the list. Nothing is added.
@@ -135,9 +152,20 @@ Everyone sees only the locations on their login. Booking by card also needs the 
 | `src/party-orders.ts` | Charging, and what each answer does |
 | `src/party-times.ts` | Settings, prices, and times |
 | `src/party-words.ts` | Addresses, contacts, rules in words |
+| `src/party-short.ts` | The two short links |
 
 Public paths start with `/v1/public/party-booking/`. goninja.net calls them straight from the browser, so the Worker allows that website for those paths and no others. Staff paths start with `/v1/parties/`.
 
 Paths from before this answer 410 and do nothing: everything else under `/v1/public/party-booking`, `/v1/public/goninja/slots` and `/bookings`, and the old staff paths. `party-flow.ts`, `party-flow-http.ts`, and the booking half of `parties.ts` are not reachable any more and can be deleted in a later release. `/v1/public/parties/<slug>` still answers with made-up sample parties and saves nothing.
 
-Migrations: 210 (times and settings), 211 (payments), 212 (party details). Each can run twice. The undo files are in `migrations/undo/`.
+Migrations: 210 (times and settings), 211 (payments), 212 (party details), 252 (short links). Each can run twice. The undo files are in `migrations/undo/`.
+
+### Putting the short links live, and going back
+
+The order matters, because a Worker from before the short links cannot open them.
+
+1. goninja.net. It opens long links as before, and is ready for short ones.
+2. The new Worker, without migration 252. It knows short links, but no party has one yet, so everybody still gets long ones. Its log says `party_short_links_failed` once for each party that is booked. That is expected now. Book one test party and look at it. Until step 3 you can go back to the Worker from before, and no family notices.
+3. Migration 252, by hand. From this moment the parties to come have short links and families send them out.
+
+**After step 3, never put a Worker from before the short links back.** Every `/p/` and `/h/` link would answer "This link does not work" until the new Worker is live again. Families who booked after step 3 have no other link. Go back to the Worker of step 2, or a later one. If an older one has to go live anyway, send each family that has a party soon its long links first.
