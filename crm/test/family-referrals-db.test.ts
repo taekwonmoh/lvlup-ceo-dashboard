@@ -352,7 +352,8 @@ test('one yes about GymDesk does not say that it is another student, or another 
   await morning('2027-02-02');
   const asked = [];
   for (let n = 0; n < 5 && (await status(to))[0] === 'check'; n += 1) { asked.push((await status(to))[1]); assert.equal(await live(), 0); await yes(to); }
-  assert.deepEqual([asked, (await status(to))[0], (await w.one(`select answered from family_referral_awards`)).answered.length], [['gymdesk', 'same_student', 'same_card'], 'placed', 3]);
+  assert.deepEqual([asked, (await status(to))[0]], [['gymdesk', 'same_student', 'same_card'], 'placed']);
+  assert.equal((await w.one(`select answered from family_referral_awards`)).answered.length, 3);
 });
 
 test('money that went back before anything was earned: a person says if it still counts', async () => {
