@@ -546,7 +546,7 @@
     // Under People, after Members and Leads (the Leads button is drawn right after Members).
     ['radar', 'Retention Radar', 'star', 'Radar', 'people'],
     ['family-requests', 'Family requests', 'users', 'Requests', 'people'],
-    ['family-groups', 'Families to group', 'users', 'Families', 'people'],
+    ['family-groups', 'Family groups', 'users', 'Families', 'people'],
     // Only while family referral links are on.
     ['referrals', 'Referrals', 'users', 'Referrals', 'people'],
     ['memberships', 'Memberships', 'card', 'Plans', 'people'],
@@ -760,7 +760,7 @@
       ['leads', 'Leads', 'star'],
       ['radar', 'Retention Radar', 'star'],
       ['family-requests', 'Family requests', 'users'],
-      ['family-groups', 'Families to group', 'users'],
+      ['family-groups', 'Family groups', 'users'],
       ['referrals', 'Referrals', 'users'],
       ['memberships', 'Memberships', 'card'],
       ['events', 'Events', 'calendar'],
