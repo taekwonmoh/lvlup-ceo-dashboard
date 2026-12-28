@@ -4,6 +4,8 @@
  * POST /v1/billing/payments/:paymentRef/refund
  *   { amountCents, reason, idempotencyKey, confirm: true, wentBackCents?, itemId?, registrationId?, eventId? }
  * itemId is only for a camp payment: the child and date the money is for. See gn-owed.ts.
+ * takesOff (event sign-ups) and cancelsParty (a party) are what the refund window said is canceled after the
+ * refund. This route cancels nothing. It keeps the choice, so a task says so until the booking is canceled.
  *
  * The browser says which payment and how much. The original amount, the school, the
  * Authorize.net account, the transaction, and the card's last four all come from the ledger
@@ -39,7 +41,7 @@ import { canceledLines, spotLines } from './event-spot-lines.ts';
 import {
   finishRefund, leftOnLine, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
   sweepUnrecordedRefunds, waitingText,
-  type PaidPayment, type RefundDetail,
+  type AfterRefund, type PaidPayment, type RefundDetail,
 } from './money-back.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import { assertUuid, FRESH, withTx, type Sql, type SqlPool } from './query.ts';
@@ -142,7 +144,13 @@ function readRequest(body: Record<string, unknown>) {
   if (/\d(?:[ -]?\d){12,18}/.test(reason)) throw new CrmError(400, 'card_not_allowed', 'Leave card numbers out of the reason.');
   const key = String(body.idempotencyKey ?? '');
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(key)) throw new CrmError(400, 'idempotency_required', 'This refund needs a new request number. Close it and start again.');
-  return { amountCents, reason, claimKey: `refund:${key}`, camp: readCampAsk(body) };
+  return { amountCents, reason, claimKey: `refund:${key}`, camp: readCampAsk(body), after: readAfter(body) };
+}
+
+/** The bookings that are canceled after the refund. One that is not on this payment changes nothing. */
+function readAfter(body: Record<string, unknown>): AfterRefund {
+  const off = Array.isArray(body.takesOff) ? body.takesOff.slice(0, 40).map(id => assertUuid(String(id))) : [];
+  return { ...(off.length ? { takesOff: off } : {}), ...(body.cancelsParty == null ? {} : { cancelsParty: assertUuid(String(body.cancelsParty)) }) };
 }
 
 const UNCLEAR_TEXT = 'Authorize.net did not give a clear answer. The money may have gone back. Do not try again. In about 5 minutes it is listed under Billing, Charges to check, for someone to look up.';
@@ -204,11 +212,19 @@ export async function handlePaymentRefund(input: RefundRequest): Promise<{ statu
   }
 }
 
+/** A part of a payment for several people comes off whoever is taken off, when it fits there, and not off who still comes. */
+async function linesTakenOff(client: Sql, paid: PaidPayment, leftOn: (lineNo: number) => number, amountCents: number, after: AfterRefund): Promise<number[] | null> {
+  if (paid.lines.length < 2) return null;
+  const lineNos: number[] = [];
+  for (const id of after.takesOff ?? []) lineNos.push(...await spotLines(client, paid, id));
+  return lineNos.length && lineNos.reduce((sum, lineNo) => sum + Math.max(0, leftOn(lineNo)), 0) >= amountCents ? [...new Set(lineNos)] : null;
+}
+
 async function giveBack(input: RefundRequest, seen: { school: string | null }): Promise<{ status: number; body: RefundAnswer }> {
   const { actor, pool, env, deps = {} } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertCanRefund(actor);
-  const { amountCents, reason, claimKey, camp } = readRequest(input.body);
+  const { amountCents, reason, claimKey, camp, after } = readRequest(input.body);
   const spotId = input.body.registrationId == null ? null : assertUuid(String(input.body.registrationId));
   const paid = await loadPaidPayment(pool, { paymentRef: assertUuid(input.paymentRef) });
   if (!paid || !canSeeLocation(actor, paid.locationId)) throw new CrmError(404, 'payment_not_found', 'That payment is not in the CRM.');
@@ -249,7 +265,7 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
       }
     }
     const lineNos = own || input.lineNos || (paid.source === 'camp' ? await campRefundLines(client, paid, leftOn, amountCents, camp, actor)
-      : paid.source === 'event' && paid.lines.length > 1 ? await canceledLines(client, paid, leftOn, amountCents) : null);
+      : await linesTakenOff(client, paid, leftOn, amountCents, after) || (paid.source === 'event' && paid.lines.length > 1 ? await canceledLines(client, paid, leftOn, amountCents) : null));
     const lines = lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, lineNos) : splitRefund(paid.lines, taken.lines, amountCents);
     return { left, lines };
   };
@@ -262,7 +278,7 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
       if (twin) return twin;
       const held = await reserve(client);
       const saved = await saveMoneyBack(client, {
-        claimKey, type: 'refund', paid, lines: held.lines, on, transactionId: null, invoiceNumber: null, reason, actorEmail, ...(spotId ? { registrationId: spotId } : {}),
+        claimKey, type: 'refund', paid, lines: held.lines, on, transactionId: null, invoiceNumber: null, reason, actorEmail, ...(spotId ? { registrationId: spotId } : {}), ...after,
       });
       if (!saved) throw new CrmError(409, 'request_reused', 'That refund was already saved.');
       return held.left - amountCents;
@@ -307,7 +323,7 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
     if (since > 0) throw new CrmError(409, 'payment_changed', `${dollars(since)} of this payment was given back a moment ago, so nothing was sent this time. Look at the payment history before you refund more.`);
     // The status was read before the lock. A void takes everything, so nothing may be back already.
     if (kind === 'void' && left !== paid.totalCents) throw new CrmError(409, 'not_settled', 'Part of this payment was already given back. Nothing was sent.');
-    const detail: RefundDetail = { refundOf: paid.paymentRef, lines, reason, actorEmail, memberId: paid.memberId, methodLabel: paid.methodLabel, ...(paid.source === 'camp' && camp.keepsSpot ? { keepsSpot: true as const, keptFor: await keptForOf(client, camp, amountCents) } : {}), ...(spotId ? { registrationId: spotId } : {}) };
+    const detail: RefundDetail = { refundOf: paid.paymentRef, lines, reason, actorEmail, memberId: paid.memberId, methodLabel: paid.methodLabel, ...(paid.source === 'camp' && camp.keepsSpot ? { keepsSpot: true as const, keptFor: await keptForOf(client, camp, amountCents) } : {}), ...(spotId ? { registrationId: spotId } : {}), ...after };
     const inserted = await client.query(
       `insert into billing_gateway_claims
          (idempotency_key, kind, location_id, amount_cents, invoice_number, status, ref_trans_id, attempt_count, automatic_retries, needs_staff, detail)

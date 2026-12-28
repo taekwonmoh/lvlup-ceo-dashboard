@@ -154,6 +154,25 @@ body[data-app="staff"] .tx-said.bad strong, body[data-app="staff"] p.tx-said.bad
 body[data-app="staff"] .tx-said.warn { border-color: var(--warn); background: var(--warn-bg); }
 body[data-app="staff"] .tx-said.ok { border-color: var(--ok); }
 body[data-app="staff"] div.tx-said:focus { outline: none; }
+/* "After the refund" in the refund window: refund-booking.js. */
+body[data-app="staff"] .rb { margin: 18px 0 4px; padding: 16px 0 0; border-top: 1px solid var(--line-2); }
+body[data-app="staff"] .rb h3 { margin: 0 0 6px; font-size: 20px; }
+body[data-app="staff"] .rb > p { margin: 0 0 10px; }
+body[data-app="staff"] .rb-one { margin: 0 0 16px; }
+body[data-app="staff"] .rb-who { display: grid; gap: 1px; margin: 0 0 8px; overflow-wrap: anywhere; }
+body[data-app="staff"] .rb-who > span { color: var(--muted); font-size: 15px; }
+body[data-app="staff"] .rb-pick, body[data-app="staff"] .rb-time { display: flex; align-items: flex-start; gap: 12px; width: 100%; min-height: 56px; margin: 0 0 8px; padding: 12px 14px; border: 1.5px solid var(--line-2); border-radius: 12px; background: #fff; color: var(--fg); font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+body[data-app="staff"] .rb-pick > span:last-child { display: grid; gap: 2px; min-width: 0; }
+body[data-app="staff"] .rb-pick > span:last-child > span { font-size: 15px; }
+body[data-app="staff"] .rb-pick.on, body[data-app="staff"] .rb-time.on { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 .5px var(--accent); }
+.rb-dot { flex: none; width: 22px; height: 22px; margin-top: 1px; border: 2px solid #6b7280; border-radius: 50%; background: #fff; }
+.on > .rb-dot { border-color: var(--accent); background: radial-gradient(circle, var(--accent) 0 5px, #fff 6px); }
+.rb-more { margin: 0 0 14px 8px; padding: 2px 0 2px 14px; border-left: 3px solid var(--accent); }
+body[data-app="staff"] .rb-more .meta { margin: 0 0 8px; }
+body[data-app="staff"] .rb-ask { margin: 0 0 8px; font-weight: 700; }
+.rb-times { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
+body[data-app="staff"] .rb-time { align-items: center; min-height: 48px; margin: 0; }
+body[data-app="staff"] .rb-time .rb-dot { margin-top: 0; }
 
 /* The sales tax report's lines. */
 @media (min-width: 640px) { body[data-app="staff"] .tax-report-actions { display: flex; gap: 8px; } body[data-app="staff"] .tax-report-actions .big { width: auto; } }

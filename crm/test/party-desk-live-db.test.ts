@@ -181,7 +181,7 @@ test('a part refund whose answer was lost is asked about again, and goes back on
     assert.match(boss.html(), /We do not know yet if it went through\.[\s\S]*Give back \$5\.00/);
     assert.match(await boss.press('tx-refund-send'), /\$5\.00 was refunded/);
     go();
-    assert.deepEqual([(await first).status, (await first).body.error.code], [502, 'refund_unconfirmed']);
+    assert.deepEqual([(await first).status, (await first).body.duplicate], [200, true], 'the first press gets the one refund as its answer too');
   } finally { globalThis.fetch = real; }
   assert.equal(gateway.moneySent().length - before, 1);
   // A page that never knew about a refund with no answer.

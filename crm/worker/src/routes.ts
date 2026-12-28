@@ -81,6 +81,7 @@ import { assertStaffFamilyScope, canSeeStatements } from '../../src/family-scope
 import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
 import { handleFailedPayments, isFailedPaymentsPath } from '../../src/failed-payments.ts';
 import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
+import { handleRefundBookings, isRefundBookingsPath } from '../../src/refund-bookings.ts';
 import { handleGymdeskHistory, isGymdeskHistoryPath } from '../../src/gymdesk-history-report.ts';
 import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
 import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
@@ -1709,6 +1710,10 @@ export async function dispatchCrm(input: {
         env,
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
+    }
+    // What the payment is booked for, so the refund window can ask what happens to it. Only reads.
+    if (isRefundBookingsPath(method, parts)) {
+      return await handleRefundBookings({ paymentRef: parts[3], actor, db: pool as unknown as Queryable, env });
     }
     if (isTransactionsPath(method, parts)) {
       return await handleTransactions({ actor, search: url.searchParams, db: pool as unknown as Queryable, env });

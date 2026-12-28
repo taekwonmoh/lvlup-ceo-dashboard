@@ -12,6 +12,7 @@ import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { campRefundLines, noteKeptSpot, OUTSIDE } from './gn-owed.ts';
 import { mayBeEvent, noteMoneyBack, refundIsBack } from './event-money-notes.ts';
+import { notePartyRefunded } from './party-money-notes.ts';
 import { ANSWER_TIME } from './event-spot-charge.ts';
 import { canceledLines } from './event-spot-lines.ts';
 import type { Queryable } from './payment-link.ts';
@@ -104,6 +105,14 @@ export async function loadPaidPayment(db: Queryable, where: { paymentRef: string
   };
 }
 
+/** What the refund window said happens to the booking once the money is back. The page does it, and a task says so until it is done. */
+export type AfterRefund = {
+  /** Event sign-ups that come off. */
+  takesOff?: string[];
+  /** The party that is canceled. */
+  cancelsParty?: string;
+};
+
 /** What a refund claim remembers, so it can be saved later if the Worker stops after approval. */
 export type RefundDetail = {
   refundOf: string;
@@ -118,7 +127,7 @@ export type RefundDetail = {
   keptFor?: 'difference' | 'price';
   /** The event sign-up it is for, when it was asked for from the event's roster. */
   registrationId?: string;
-};
+} & AfterRefund;
 
 /**
  * Why a refund that was sent is not in the ledger. held: Authorize.net has it and a person there
@@ -240,7 +249,7 @@ export type MoneyBack = {
   actorEmail: string;
   /** The event sign-up it is for, when it was asked for from the event's roster. */
   registrationId?: string;
-};
+} & AfterRefund;
 
 /** Save it inside the caller's transaction. False means it was already saved. */
 export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boolean> {
@@ -285,17 +294,20 @@ export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boole
       JSON.stringify({ amountCents: cents, reason: back.reason, claimKey: back.claimKey, transactionId: back.transactionId, method: paid.method }),
     ],
   );
-  if (mayBeEvent(paid)) {
-    // The money has moved. A note about somebody at an event must never stop it from being saved.
-    await client.query('savepoint event_notes');
+  // The money has moved. A note about a booking must never stop it from being saved.
+  const noting = async (what: string, note: () => Promise<void>) => {
+    await client.query('savepoint booking_notes');
     try {
-      await noteMoneyBack(client as unknown as Queryable, paid, back.lines, back.registrationId);
-      await client.query('release savepoint event_notes');
+      await note();
+      await client.query('release savepoint booking_notes');
     } catch (err) {
-      await client.query('rollback to savepoint event_notes');
-      console.error(JSON.stringify({ event: 'event_refund_note_failed', claimKey: back.claimKey, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+      await client.query('rollback to savepoint booking_notes');
+      console.error(JSON.stringify({ event: what, claimKey: back.claimKey, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
     }
-  }
+  };
+  if (mayBeEvent(paid)) await noting('event_refund_note_failed', () => noteMoneyBack(client as unknown as Queryable, paid, back.lines, back.registrationId, back.takesOff));
+  const party = back.cancelsParty;
+  if (party) await noting('party_refund_note_failed', () => notePartyRefunded(client as unknown as Queryable, paid, party));
   return true;
 }
 
@@ -351,7 +363,7 @@ export async function finishRefund(client: Sql, claim: RefundClaim, answer: { tr
   const saved = await saveMoneyBack(client, {
     claimKey: claim.idempotency_key, type: claim.kind, paid, lines: claim.detail.lines, on: answer.on,
     transactionId: answer.transactionId, invoiceNumber: claim.invoice_number,
-    reason: claim.detail.reason, actorEmail: claim.detail.actorEmail, registrationId: claim.detail.registrationId,
+    reason: claim.detail.reason, actorEmail: claim.detail.actorEmail, registrationId: claim.detail.registrationId, takesOff: claim.detail.takesOff, cancelsParty: claim.detail.cancelsParty,
   });
   const itemId = claim.detail.keepsSpot && claim.detail.lines[0]?.refId;
   if (saved && itemId) await noteKeptSpot(client, { itemId, cents: linesTotal(claim.detail.lines), reason: claim.detail.reason, by: claim.detail.actorEmail });

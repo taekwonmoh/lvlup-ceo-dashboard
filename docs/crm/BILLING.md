@@ -233,6 +233,34 @@ The tasks look after themselves. There is one open task for each person who is o
 
 The refund window in Transactions sends `wentBackCents`, what it said had gone back already. When money went back in the meantime the CRM answers 409 `changed` and sends nothing, so a second person who follows the same task cannot refund the same amount again. For a payment for several people the window also says what went back already and for whom.
 
+### A refund asks what happens to the booking
+
+The refund window asks "After the refund" when the payment is for an event sign-up, a birthday party, or Go Ninja camp dates that are still ahead. It is the same window everywhere: Transactions, a member's page, Parties, and Camps. Tuition, the shop, and everything else get no question, and neither does an event or a party that is over.
+
+- "Cancel the booking" takes this family's child off the list and opens the spot, or cancels their party. It is never the whole event. For a party it also asks if the time opens for others or stays closed.
+- "Keep it on the schedule" changes nothing about the booking.
+- When everything that is left goes back, nothing is picked in advance and the refund is not sent before somebody answered. After a part, the booking stays unless somebody says otherwise. With several children on one payment, each one is asked about.
+- One child of a camp payment keeps the rules it had: a part goes back and the child keeps the spot, or the child is taken off on the Camps page first and the refund is the next step there. The question comes when the whole payment goes back.
+
+The money goes first, then the booking:
+
+1. `GET /v1/billing/payments/:ref/bookings` says what the payment is booked for. It only reads, for logins that can refund.
+2. `POST /v1/billing/payments/:ref/refund` gets the choice along: `takesOff` with event sign-ups, `cancelsParty` with a party. It cancels nothing. It keeps the choice with the refund and leaves a task on Payments to fix in the same transaction that saves the money: "Refunded, and still on an event roster", or "Refunded, and the party is still on the calendar". A part for several people comes off whoever is taken off, when it fits there.
+3. Only after a clear yes the page calls the ordinary cancel of each booking, which keeps its history, version, spots, and rule. That closes the task.
+
+| What happened | The money | The booking | What staff can do |
+|---|---|---|---|
+| Refund refused | Nothing went back | As it was | Try again. The choice is still there |
+| The connection dropped | Not known yet | As it was. The choice waits, also when the window is closed and opened again | Press the button again. It is never a second refund |
+| Authorize.net gave no clear answer | Listed under Charges to check | As it was | When it is answered as sent, the task says what is still to be canceled |
+| Refunded, and the cancel failed | Went back | Still on the schedule, and the window says so | "Cancel the booking" tries only the cancel. After closing the window, the task waits |
+| The page was closed in between | Went back | Still on the schedule | The task. For camp dates, Camps asks under Needs a look |
+| Somebody moved the booking meanwhile | Went back | On its new event or day | The window says where it is now and asks before it cancels that one |
+
+The $100 rule of a party is worked out when the party is canceled, from what is left then. All of it back leaves nothing to keep. After a part, what the rule still owes the family stays on the list in Parties.
+
+The CRM sends the family nothing about the cancel. The refund email is the one it always sent.
+
 Not built: refunding everybody when a whole event is canceled. An event with people on it cannot be deleted, so today each person is taken off with this window. Moving somebody to another event keeps their payment and refunds no difference.
 
 ## Per-school routing

@@ -38,12 +38,19 @@ export async function spotNoteOpen(db: Queryable, registrationId: string): Promi
 export const closeStillOnRoster = (db: Pick<Queryable, 'query'>, registrationId: string) =>
   closePaymentTasks(db, 'idempotency_key = $1', [`event-refunded-on-roster:${registrationId}`]);
 
-type PaidSpot = { registrationId: string; off: boolean; name: string; eventName: string; lineNos: number[] };
+type PaidSpot = {
+  registrationId: string; off: boolean; waitlisted: boolean; name: string; eventId: string; eventName: string; locationId: string | null; from: string | null; to: string | null; lineNos: number[];
+  /** The payment says which part is theirs. When it does not, lineNos is every line. */
+  known: boolean;
+};
+
+/** Everybody whose spot this payment paid for. */
+export const paidSpots = async (db: Queryable, paid: PaidPayment): Promise<PaidSpot[]> => (mayBeEvent(paid) ? spotsOn(db, paid, paid.lines) : []);
 
 /** Everybody whose spot this payment paid for and who has something on these lines. Someone whose part is not known counts for every line. */
 async function spotsOn(db: Queryable, paid: PaidPayment, lines: MoneyLine[]): Promise<PaidSpot[]> {
   const rows = (await db.query(
-    `select r.id::text as id, r.status, e.name as event_name, ${SPOT_NAME} as name
+    `select r.id::text as id, r.status, e.id::text as event_id, e.name as event_name, e.location_id, to_char(e.starts_on, 'YYYY-MM-DD') as starts, to_char(e.ends_on, 'YYYY-MM-DD') as ends, ${SPOT_NAME} as name
        from event_registrations r join events e on e.id = r.event_id left join members m on m.id = r.member_id left join leads l on l.id = r.lead_id
       where r.id::text = any($2::text[])
          or r.order_id in (select o.id from event_orders o join manual_payments p on p.claim_key = o.claim_key and p.entry_type = 'payment' where p.payment_ref = $1)
@@ -53,7 +60,10 @@ async function spotsOn(db: Queryable, paid: PaidPayment, lines: MoneyLine[]): Pr
     const own = await spotLines(db, paid, String(row.id));
     const lineNos = own.length ? own : paid.lines.map(line => line.lineNo);
     if (lines.some(line => lineNos.includes(line.lineNo))) {
-      spots.push({ registrationId: String(row.id), off: row.status === 'cancelled', name: String(row.name), eventName: String(row.event_name), lineNos });
+      spots.push({
+        registrationId: String(row.id), off: row.status === 'cancelled', waitlisted: row.status === 'waitlisted', name: String(row.name), eventId: String(row.event_id), eventName: String(row.event_name),
+        locationId: row.location_id == null ? null : String(row.location_id), from: row.starts == null ? null : String(row.starts), to: row.ends == null ? null : String(row.ends), lineNos, known: own.length > 0,
+      });
     }
   }
   return spots;
@@ -76,10 +86,12 @@ export const mayBeEvent = (paid: PaidPayment) => paid.source === 'event' || paid
  * Money went back on a payment, whoever sent it and from whichever page. For everybody it was for:
  * off the event and all of it went back, their task closes. Part of it did, the task says how much is
  * left. Refunded from the roster (`asked`) and still on it, a task says so, because the page that would
- * take them off may be gone. Call it with the payment's lock held.
+ * take them off may be gone. The same when the refund window was told to cancel the booking (`takesOff`),
+ * also after a part. Call it with the payment's lock held.
  */
-export async function noteMoneyBack(db: Queryable, paid: PaidPayment, lines: MoneyLine[], asked?: string): Promise<void> {
-  const spots = await spotsOn(db, paid, lines);
+export async function noteMoneyBack(db: Queryable, paid: PaidPayment, lines: MoneyLine[], asked?: string, takesOff: string[] = []): Promise<void> {
+  const all = await spotsOn(db, paid, paid.lines);
+  const spots = all.filter(spot => takesOff.includes(spot.registrationId) || spot.lineNos.some(lineNo => lines.some(line => line.lineNo === lineNo)));
   if (!spots.length) return;
   const taken = (await loadMoneyTaken(db, [paid.paymentRef])).get(paid.paymentRef);
   for (const spot of spots) {
@@ -89,7 +101,7 @@ export async function noteMoneyBack(db: Queryable, paid: PaidPayment, lines: Mon
       await noteSpot(db, spot.registrationId, {
         body: `${spot.name} was taken off ${spot.eventName}. ${dollars(partCents - leftCents)} of the ${dollars(partCents)} paid went back, and ${dollars(leftCents)} is still at the school. Refund the rest in Billing, under Transactions, or press Done if it stays.`,
       });
-    } else if (spot.registrationId === asked && !leftCents) {
+    } else if ((spot.registrationId === asked && !leftCents) || takesOff.includes(spot.registrationId)) {
       await addPaymentTask(db, {
         key: `event-refunded-on-roster:${spot.registrationId}`, locationId: paid.locationId, memberId: null, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber,
         title: 'Refunded, and still on an event roster',

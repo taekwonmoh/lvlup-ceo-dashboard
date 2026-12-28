@@ -32,6 +32,8 @@ import {
 import {
   dollars, EXTRA_CHILD_CENTS, guestLink, hostLink, MAX_CHILDREN, partyPlace, partyWhen, type BoardTime, type Child, type PartyGuest, type PartyMay,
 } from './party-words.ts';
+import { lockPayment } from './money-back.ts';
+import { partyTaskKey } from './party-money-notes.ts';
 import { closePaymentTask } from './payment-tasks.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
@@ -440,11 +442,15 @@ async function cancelParty(input: Input, id: string): Promise<Answer> {
     assertBooked(party);
     if (party.slot_id !== seen.slot_id) throw changed();
     assertVersion(party, body.version);
+    // A refund that is being saved is counted, and its note that the party is still on the calendar is there to be closed.
+    const ref = await paymentOf(client, party);
+    if (ref) await lockPayment(client, ref);
     const out = cancelMath(party, await partySettings(client, party.location_id), fee as number | null, party.payment_source === 'card' && party.order_id ? await orderWentBack(client, party.order_id) : 0);
     const card = party.payment_source === 'card';
     await client.query(
       `update party_bookings set status = 'canceled', flow_state = 'canceled', canceled_at = now(), canceled_by = $2, cancel_reason = $3, cancel_fee_cents = $4, refund_due_cents = $5,
               needs_check = false, staff_changed_at = now(), updated_at = clock_timestamp() where id = $1`, [id, actor.email, reason, card ? out.feeCents : null, card ? out.owedCents : null]);
+    await closePaymentTask(client, partyTaskKey(id));
     const left = await leaveTime(client, from, oldTime, actor.email);
     await auditParty(client, id, party.location_id, actor.email, 'party_canceled', `Canceled: ${reason}. ${card ? out.wentBackCents ? `${money(out.feeCents)} is kept. ${backWords(out.wentBackCents, out.refundCents)}` : `${money(out.feeCents)} is kept and ${money(out.refundCents)} is to be refunded.` : 'It was not paid in the CRM.'}${left.note ? ` ${left.note}` : ''}`,
       { slotId: from.id, paidCents: out.paidCents, feeCents: out.feeCents, wentBackCents: out.wentBackCents, refundCents: out.refundCents, byRule: fee === null });

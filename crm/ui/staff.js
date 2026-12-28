@@ -848,6 +848,7 @@
     // The same student, class or event stays where it was read to. The payment sheet starts each step at its top.
     var panelOf = { '.drawer .panel': ui.drawer, '.roster-sheet .panel': ui.classOpen, '.event-sheet .panel': ui.eventFocus,
       '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' '),
+      '.tx-refund .panel': window.CrmTransactions && window.CrmTransactions.at ? window.CrmTransactions.at() : '',
       '.cmd-list': 'find ' + (ui.cmdQuery || ''), '.roster-hits': ui.rosterFind && ui.rosterFind.hits };
     var keepPanels = Object.keys(panelOf).concat(ui.holdScroll ? ['.mp-sheet .panel'] : []).map(function (sel) {
       var panel = panelOf[sel] === (ui.panelOf || {})[sel] ? document.querySelector(sel) : null;
@@ -1427,6 +1428,12 @@
       mayBill: can('billing', personSchool()),
       mayTake: can('pos', personSchool()),
       memberChanged: function (id) { if (ui.drawer === id) loadMemberDesk(findPerson(id)); },
+      // The refund window canceled a booking, and another page may still show it.
+      bookingChanged: function (booking, answer) {
+        if (booking.kind === 'event' && ui.eventFocus === booking.eventId) loadLiveEventRoster(booking.eventId);
+        if (booking.kind === 'party' && partyDesk()) partyDesk().changed();
+        if (booking.kind === 'camp' && window.CrmCampsDesk && answer && answer.session) { window.CrmCampsDesk.put(answer.session); window.CrmCampsDesk.dropRow(answer.session.id, booking.id); }
+      },
     });
   }
 
