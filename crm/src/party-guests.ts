@@ -1,6 +1,13 @@
 /**
- * The guest page and the host page of a birthday party. No login: each has a link with a code
- * nobody can guess. They keep working when booking on the website is off.
+ * The guest page and the host page of a birthday party. No login: each has its own link. They keep
+ * working when booking on the website is off.
+ *
+ * :guestCode is the long code, or the short name in goninja.net/p/smith0205. Anybody can guess that
+ * name, so the guest page never has a last name, a parent, an email, a phone, another guest, or
+ * anything about the host link. :hostCode is the long code or the short one. Nobody can guess either.
+ * A stranger can also answer there. So under a short name an answer takes over a line from GymDesk only
+ * with the email GymDesk has. With another email it never says that the child was listed, and staff look.
+ * One home or phone line can add only a few children to a party in a day.
  *
  *   GET  /v1/public/party-booking/party/:guestCode
  *   POST /v1/public/party-booking/party/:guestCode/rsvp                a family says who is coming
@@ -26,7 +33,8 @@ import {
   cancelRuleWords, COUNTS_FROM_AGE, EXTRA_CHILD_CENTS, guestGoodToKnow, guestLink, hostGoodToKnow, INCLUDED_CHILDREN, MAX_CHILDREN, PARTY_EMAIL, PARTY_PHONE, PARTY_TEXT,
   partyPlace, SET_UP_MINUTES,
 } from './party-words.ts';
-import { assertRateLimit } from './public-guard.ts';
+import { GUEST_SHORT, HOST_SHORT } from './party-short.ts';
+import { assertRateLimit, networkOf, takeGuess } from './public-guard.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 
 type Db = Pick<Sql, 'query'>;
@@ -47,13 +55,14 @@ const PARTY = `select b.*, ${whenSql('s')}, s.starts_at <= now() as started, o.i
     to_char(b.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as version
   from party_bookings b join party_slots s on s.id = b.slot_id left join party_orders o on o.id = b.order_id`;
 
-/** `by` is a column this file names, never something typed. */
-export async function loadParty(db: Db, by: 'id' | 'guest_code' | 'host_code', value: string): Promise<PartyRow | null> {
+/** A column this file names, never something typed. */
+type By = 'id' | 'guest_code' | 'host_code' | 'guest_short' | 'host_short';
+export async function loadParty(db: Db, by: By, value: string): Promise<PartyRow | null> {
   return (await db.query(`${PARTY} where b.${by} = $1`, [value])).rows[0] as PartyRow ?? null;
 }
 
 /** Locks the party first, so two families taking the last spot are counted one after the other. */
-export async function lockParty(client: Sql, by: 'id' | 'guest_code' | 'host_code', value: string): Promise<PartyRow | null> {
+export async function lockParty(client: Sql, by: By, value: string): Promise<PartyRow | null> {
   if (!(await client.query(`select id from party_bookings where ${by} = $1 for update`, [value])).rowCount) return null;
   return loadParty(client, by, value);
 }
@@ -88,7 +97,13 @@ const stateOf = (party: PartyRow, counted: number): State =>
   (isCanceled(party) ? 'canceled' : party.started ? 'closed' : spotsLeft(counted) < 1 ? 'full' : 'open');
 
 const secondFirst = (party: PartyRow): string | null => party.second_child?.first || null;
-const childFirst = (party: PartyRow): string => String(party.child_first || party.child_name || '').trim();
+/** A party from GymDesk can have only the whole name of the child. Its first word is the first name, and the rest is the last name. */
+export function birthdayChild(party: PartyRow): { first: string; last: string } {
+  const [first, last] = [String(party.child_first || '').trim(), String(party.child_last || '').trim()];
+  if (first) return { first, last };
+  const [one, ...rest] = String(party.child_name || '').trim().split(/\s+/);
+  return { first: one, last: last || rest.join(' ') };
+}
 const displayTitle = (party: PartyRow): string => {
   const saved = String(party.party_title || '').trim();
   if (saved) return saved;
@@ -106,15 +121,23 @@ const schoolBrand = (locationId: string): 'goninja' | 'lvlup' => (locationId ===
 // The guest page.
 // ---------------------------------------------------------------------------
 
+/** First names only. The title staff or Kiki gave the party often has the last name of the child, so it stays on the host page. */
+function guestNames(party: PartyRow): { childFirst: string; title: string; secondChildFirst: string | null } {
+  const { first } = birthdayChild(party);
+  return { childFirst: first, title: first ? `${first}'s Birthday Party` : 'Birthday Party', secondChildFirst: secondFirst(party) };
+}
+
+/** Everything a stranger could read who guesses the short name. Think of that before adding to it. */
 async function guestView(db: Db, party: PartyRow): Promise<Record<string, unknown>> {
   const guests = await partyGuests(db, party.id);
   const counted = countChildren(party, guests);
   const state = stateOf(party, counted);
-  if (state === 'canceled') return { state, childFirst: childFirst(party), title: displayTitle(party), brand: schoolBrand(party.location_id), ...contacts };
+  const { secondChildFirst, ...names } = guestNames(party);
+  if (state === 'canceled') return { state, ...names, brand: schoolBrand(party.location_id), ...contacts };
   const { waiver } = await partySettings(db, party.location_id);
   const place = partyPlace(party.location_id);
   return {
-    state, childFirst: childFirst(party), title: displayTitle(party), brand: schoolBrand(party.location_id), secondChildFirst: secondFirst(party), school: place.school, date: party.date, time: party.time, end: party.end,
+    state, ...names, brand: schoolBrand(party.location_id), secondChildFirst, school: place.school, date: party.date, time: party.time, end: party.end,
     address: place.address, mapUrl: place.mapUrl, goodToKnow: guestGoodToKnow(party.location_id, !!waiver), spotsLeft: spotsLeft(counted),
     // A family that said yes in GymDesk takes no new spot, so it can still answer here.
     listedCanAnswer: coming(guests).some(unclaimed), waiver, ...contacts,
@@ -154,6 +177,9 @@ const guestName = (guest: GuestRow) => plainName(guest.child_first, guest.child_
 const kidName = (kid: Kid) => plainName(kid.first, kid.last);
 const hasEmail = (guest: GuestRow, email: string) => !!guest.parent_email && String(guest.parent_email).toLowerCase() === email.toLowerCase();
 
+/** Our own address stands in GymDesk for families without one, and it is on the page, so it proves nothing. */
+const ownEmail = (guest: GuestRow, email: string) => hasEmail(guest, email) && email.toLowerCase() !== PARTY_EMAIL;
+
 /** The child a note from the desk was written for. */
 const noteFor = (guest: GuestRow): string => String(guest.desk_note_for || '').trim() || `${guest.child_first} ${guest.child_last}`.trim();
 /** True when the note on this line was written for a child with another name. */
@@ -189,9 +215,11 @@ function ownLines(was: GuestRow[], mine: GuestRow[], kids: Kid[]): Array<{ row?:
  * is never taken, however close the name is: both stay on the list, and the staff page says so.
  * Only a family's first answer may also take a line that has the same email and first name but
  * less of the last name, and a line in the parent's own name when it is the only one of that email.
+ *
+ * Under a short name, which a stranger can guess, only lines with this email count (`emailOnly`).
  */
-function fromGymdesk(guests: GuestRow[], kids: Kid[], parent: { name: string; email: string }, firstAnswer: boolean): Array<GuestRow | undefined> {
-  const free = guests.filter(unclaimed);
+function fromGymdesk(guests: GuestRow[], kids: Kid[], parent: { name: string; email: string }, firstAnswer: boolean, emailOnly: boolean): Array<GuestRow | undefined> {
+  const free = guests.filter(guest => unclaimed(guest) && (!emailOnly || ownEmail(guest, parent.email)));
   const theirs = (guest: GuestRow) => hasEmail(guest, parent.email);
   const take = (found: GuestRow | undefined): GuestRow | undefined => {
     if (found) free.splice(free.indexOf(found), 1);
@@ -233,7 +261,7 @@ const LISTED = `jsonb_build_object('child_first', child_first, 'child_last', chi
   'waiver_document_code', waiver_document_code, 'waiver_accepted', waiver_accepted, 'waiver_signed_at', waiver_signed_at, 'waiver_signer_name', waiver_signer_name,
   'waiver_version', waiver_version, 'waiver_text_hash', waiver_text_hash)`;
 /** The line is as GymDesk listed it again, and nobody answered for it. The note from the desk stays. */
-const GIVE_BACK = `update party_rsvps p set source = 'gymdesk_import', submit_key_hash = null, listed_as = null, allergy_note = '', child_first = l.child_first, child_last = l.child_last,
+export const GIVE_BACK = `update party_rsvps p set source = 'gymdesk_import', submit_key_hash = null, listed_as = null, allergy_note = '', child_first = l.child_first, child_last = l.child_last,
     child_age = coalesce(l.child_age, ''), parent_name = coalesce(l.parent_name, ''), parent_email = coalesce(l.parent_email, ''), parent_phone = l.parent_phone, status = coalesce(l.status, 'rsvp'),
     participant_role = coalesce(l.participant_role, 'participant'), counts_toward_cap = coalesce(l.counts_toward_cap, true), is_birthday_child = coalesce(l.is_birthday_child, false),
     staff_changed_at = case when p.desk_note <> '' then p.staff_changed_at else l.staff_changed_at end, waiver_document_code = coalesce(l.waiver_document_code, 'birthday_waiver_guest'),
@@ -246,13 +274,29 @@ function alreadyListed(kids: Kid[]): CrmError {
   return new CrmError(409, 'already_listed', `${who} already on the list. Nothing was saved. To add another child, send only that child. To change an earlier answer, use the phone or computer you answered on, or call us at ${PARTY_PHONE}.`);
 }
 
-async function saveRsvp(pool: SqlPool, code: string, submitKey: unknown, body: Record<string, unknown>, change: boolean): Promise<Answer> {
+export const SAME_NAME_REASON = 'Somebody answered on the guest link for a child who is on the list from GymDesk, with another email. Both are on the list now. Ask the family if it is the same child, and take one line off.';
+
+/** How many children one home or phone line can add to one party in a day, on the link that can be guessed. A list has 25. */
+const NEW_CHILDREN = 12;
+/** The party is locked, so this counts one answer after the other. An answer that is not saved is not counted. */
+async function assertFewNew(client: Sql, party: PartyRow, network: string, added: number): Promise<void> {
+  if (!network || !added) return;
+  const bucket = `party-new|${party.id}|${network}`;
+  const day = `now() - interval '24 hours'`;
+  await client.query(`delete from public_rate_events where bucket_key = $1 and created_at < ${day}`, [bucket]);
+  const had = Number((await client.query(`select count(*)::int as n from public_rate_events where bucket_key = $1`, [bucket])).rows[0].n);
+  if (had + added > NEW_CHILDREN) throw new CrmError(429, 'too_many_children', `Too many children were added to this party from one internet connection today. Nothing was saved. Call us at ${PARTY_PHONE} and we will add them.`);
+  await client.query(`insert into public_rate_events (bucket_key) select $1 from generate_series(1, $2::int)`, [bucket, added]);
+}
+
+async function saveRsvp(pool: SqlPool, by: By, network: string, code: string, submitKey: unknown, body: Record<string, unknown>, change: boolean): Promise<Answer> {
   const key = String(submitKey ?? '');
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(key)) throw new CrmError(400, 'bad_key', 'Refresh the page and try again. Nothing was saved.');
   return withTx(pool, async client => {
-    const party = await lockParty(client, 'guest_code', code);
+    const party = await lockParty(client, by, code);
     if (!party) throw gone();
     const guests = await partyGuests(client, party.id);
+    const guessable = by === 'guest_short';
     const keyHash = sha256(`${party.id}:${key}`);
     const mine = guests.filter(guest => guest.submit_key_hash === keyHash);
     if (!change && mine.length) return rsvpAnswer(client, party, mine);
@@ -279,7 +323,7 @@ async function saveRsvp(pool: SqlPool, code: string, submitKey: unknown, body: R
     if (twice.length) throw alreadyListed(twice);
     // A fixed name may be the name GymDesk has. Then that line is this child, not a second one.
     const asking = kids.filter((kid, index) => !own[index].row || guestName(own[index].row!) !== kidName(kid));
-    const found = fromGymdesk(guests, asking, parent, !change && !answered.length);
+    const found = fromGymdesk(guests, asking, parent, !change && !answered.length, guessable);
     const rows = kids.map((kid, index) => found[asking.indexOf(kid)] ?? own[index].row);
     // Lines a child moved away from. One that GymDesk listed may be a brother or sister, so it goes back on the list,
     // unless this family answers for that child on another line. A note goes to the child it is about, when that one comes too.
@@ -296,7 +340,16 @@ async function saveRsvp(pool: SqlPool, code: string, submitKey: unknown, body: R
     // GymDesk may have let more than 25 in. A family that is on the list can still answer for itself.
     if (need && others + need > Math.max(MAX_CHILDREN, countChildren(party, guests))) {
       const room = spotsLeft(others);
-      throw new CrmError(409, 'party_full', room ? `There is room for ${room} more ${room === 1 ? 'child' : 'children'}. Nothing was saved.` : `The guest list is full. Nothing was saved. ${guests.some(unclaimed) ? 'If your child is on the list already, check how the name is spelled. If not, ask' : 'Ask'} the family that invited you.`);
+      const listed = guessable ? `use the email you gave when you said yes, or call us at ${PARTY_PHONE}` : 'check how the name is spelled';
+      throw new CrmError(409, 'party_full', room ? `There is room for ${room} more ${room === 1 ? 'child' : 'children'}. Nothing was saved.` : `The guest list is full. Nothing was saved. ${guests.some(unclaimed) ? `If your child is on the list already, ${listed}. If not, ask` : 'Ask'} the family that invited you.`);
+    }
+    if (guessable) {
+      await assertFewNew(client, party, network, rows.filter(row => !row).length);
+      // It may be the same child with another email, or a stranger. The page does not say, and staff look.
+      const same = kids.some((kid, index) => !rows[index] && guests.some(guest => unclaimed(guest) && guest.status === 'rsvp' && guestName(guest) === kidName(kid)));
+      if (same) await client.query(
+        `update party_bookings set needs_check = true, updated_at = clock_timestamp(),
+                needs_check_reason = case when needs_check and position($2 in coalesce(needs_check_reason, '')) > 0 then needs_check_reason when needs_check then concat_ws(' ', needs_check_reason, $2::text) else $2 end where id = $1`, [party.id, SAME_NAME_REASON]);
     }
     // Everybody of this family is off the list first, and who is on it now goes back on below.
     for (const guest of mine) await client.query(`update party_rsvps set status = 'cancelled', guest_token_hash = $2 where id = $1`, [guest.id, sha256(`${keyHash}:off:${guest.id}`)]);
@@ -326,7 +379,7 @@ async function saveRsvp(pool: SqlPool, code: string, submitKey: unknown, body: R
       if (givenBack.includes(move.from)) await client.query(GIVE_BACK, [move.from.id]);
     }
     // Nobody of this family comes, so nobody of it stays on GymDesk's part of the list.
-    if (!kids.length) await client.query(
+    if (!kids.length && (!guessable || parent.email.toLowerCase() !== PARTY_EMAIL)) await client.query(
       `update party_rsvps set status = 'cancelled', submit_key_hash = $3, staff_changed_at = now()
         where booking_id = $1 and source = 'gymdesk_import' and submit_key_hash is null and not is_birthday_child and parent_email <> '' and lower(parent_email) = lower($2)`, [party.id, parent.email, keyHash]);
     return rsvpAnswer(client, party, (await partyGuests(client, party.id)).filter(guest => guest.submit_key_hash === keyHash));
@@ -369,10 +422,10 @@ async function hostView(db: Db, party: PartyRow): Promise<Answer> {
   return {
     status: 200,
     body: {
-      state: stateOf(party, counted), childFirst: childFirst(party), title: displayTitle(party), brand: schoolBrand(party.location_id), secondChildFirst: secondFirst(party), hostName: party.host_name, school: place.school,
+      state: stateOf(party, counted), childFirst: birthdayChild(party).first, title: displayTitle(party), brand: schoolBrand(party.location_id), secondChildFirst: secondFirst(party), hostName: party.host_name, school: place.school,
       date: party.date, time: party.time, end: party.end, setUpFrom: minutesBefore(party.time, SET_UP_MINUTES), address: place.address, mapUrl: place.mapUrl,
       paid: party.payment_source ?? null, invoiceNumber: card ? party.invoice_number : null, totalCents: card ? Number(party.order_cents) : null,
-      guestLink: guestLink(party.guest_code), counted, spotsLeft: spotsLeft(counted), includedChildren: INCLUDED_CHILDREN, extraChildren: extra, extraDueAtPartyCents: extra * EXTRA_CHILD_CENTS,
+      guestLink: guestLink(party), counted, spotsLeft: spotsLeft(counted), includedChildren: INCLUDED_CHILDREN, extraChildren: extra, extraDueAtPartyCents: extra * EXTRA_CHILD_CENTS,
       guests: coming(guests).filter(guest => !guest.is_birthday_child).map(guest => ({
         first: guest.child_first, lastInitial: String(guest.child_last || '').trim().slice(0, 1).toUpperCase(), age: ageOf(guest.child_age), toddler: guest.participant_role === 'toddler',
         waiver: signed(guest) ? 'signed' : 'at_desk', hasAllergyNote: !!`${guest.allergy_note || ''}${guest.desk_note || ''}`.trim(),
@@ -382,9 +435,9 @@ async function hostView(db: Db, party: PartyRow): Promise<Answer> {
   };
 }
 
-async function signForBirthdayChild(pool: SqlPool, code: string, body: Record<string, unknown>): Promise<Answer> {
+async function signForBirthdayChild(pool: SqlPool, by: By, code: string, body: Record<string, unknown>): Promise<Answer> {
   return withTx(pool, async client => {
-    const party = await lockParty(client, 'host_code', code);
+    const party = await lockParty(client, by, code);
     if (!party) throw gone();
     if (isCanceled(party)) throw new CrmError(409, 'party_canceled', 'This party was canceled. Nothing was saved.');
     const settings = await partySettings(client, party.location_id);
@@ -392,7 +445,7 @@ async function signForBirthdayChild(pool: SqlPool, code: string, body: Record<st
     if (!signature) throw new CrmError(409, 'no_waiver', 'You will sign the waiver at the front desk.');
     if (signature === 'changed') return waiverChanged(settings);
     const second = party.second_child as { first: string; last: string; age: unknown } | null;
-    const children = [{ first: childFirst(party), last: String(party.child_last || ''), age: party.child_age }, ...(second ? [second] : [])];
+    const children = [{ ...birthdayChild(party), age: party.child_age }, ...(second ? [second] : [])];
     const free = birthdayRows(await partyGuests(client, party.id));
     for (const [index, child] of children.entries()) {
       const at = free.findIndex(guest => String(guest.child_first).toLowerCase() === child.first.toLowerCase());
@@ -421,20 +474,42 @@ async function signForBirthdayChild(pool: SqlPool, code: string, body: Record<st
 
 const CODE = /^[0-9a-f]{32}$/;
 
+/** Wrong names and codes from one home or phone line. */
+const WRONG = { endpoint: 'party-code:ip', limit: 30 };
+/**
+ * Wrong names from everybody together, for a guesser with many lines. When it is full, no short guest
+ * link opens for some minutes, not even a right one. Long links and host links are never stopped by it.
+ */
+const WRONG_NAMES = { ip: 'everybody', endpoint: 'party-name', limit: 300 };
+
+/** Before migration 252 no party has a short name, so every one is wrong. */
+async function byShortName(db: Db, by: By, value: string): Promise<PartyRow | null> {
+  try { return await loadParty(db, by, value); }
+  catch (err) { if ((err as { code?: string })?.code === '42703') return null; throw err; }
+}
+
 /** Null when the path is not one of these. A wrong code never says whether the party exists. */
 export async function handleGuestPath(input: { method: string; parts: string[]; body: Record<string, unknown>; pool: SqlPool; env: PartyEnv; ip: string }): Promise<Answer | null> {
   const { method, parts, body, pool, env, ip } = input;
-  const [what, code = '', sub, key] = parts.slice(3);
+  const [what, typed = '', sub, key] = parts.slice(3);
   if (parts.length < 5 || (what !== 'party' && what !== 'host')) return null;
-  const column = what === 'party' ? 'guest_code' : 'host_code';
+  const code = typed.toLowerCase();
+  const long = CODE.test(code);
+  const by: By = what === 'party' ? (long ? 'guest_code' : 'guest_short') : long ? 'host_code' : 'host_short';
+  const network = networkOf(ip);
   const known = async (): Promise<PartyRow> => {
-    const party = CODE.test(code) ? await loadParty(pool, column, code) : null;
-    if (party && party.location_id.startsWith('goninja')) return party;
-    await assertRateLimit(pool, env, { ip, endpoint: 'party-code:ip', limit: 30 });
+    // A name can be guessed, so each try is counted before it is looked up, and taken off the count when it was right.
+    const wasRight = by === 'guest_short' ? await takeGuess(pool, env, [{ ip: network, ...WRONG }, WRONG_NAMES]) : null;
+    const party = long ? await loadParty(pool, by, code) : (what === 'party' ? GUEST_SHORT : HOST_SHORT).test(code) ? await byShortName(pool, by, code) : null;
+    if (party && party.location_id.startsWith('goninja')) {
+      await wasRight?.();
+      return party;
+    }
+    if (!wasRight) await assertRateLimit(pool, env, { ip: network, ...WRONG });
     throw gone();
   };
   const mayWrite = async (party: PartyRow) => {
-    await assertRateLimit(pool, env, { ip, endpoint: 'party-rsvp:ip', limit: 20 });
+    await assertRateLimit(pool, env, { ip: network, endpoint: 'party-rsvp:ip', limit: 20 });
     await assertRateLimit(pool, env, { ip: party.id, endpoint: 'party-rsvp:party', limit: 60 });
   };
   if (method === 'GET' && parts.length === 5) {
@@ -444,13 +519,13 @@ export async function handleGuestPath(input: { method: string; parts: string[]; 
   if (what === 'host') {
     if (method !== 'POST' || sub !== 'waiver' || parts.length !== 6) return null;
     await mayWrite(await known());
-    return signForBirthdayChild(pool, code, body);
+    return signForBirthdayChild(pool, by, code, body);
   }
   if (sub !== 'rsvp' || parts.length > 7) return null;
   const party = await known();
   if (method === 'POST') {
     await mayWrite(party);
-    return saveRsvp(pool, code, key ?? body.submitKey, body, key !== undefined);
+    return saveRsvp(pool, by, network, code, key ?? body.submitKey, body, key !== undefined);
   }
   if (method !== 'GET' || key === undefined) return null;
   const mine = (await partyGuests(pool, party.id)).filter(guest => guest.submit_key_hash === sha256(`${party.id}:${key}`));

@@ -63,11 +63,12 @@ function makePool(seed: Seed = {}): { pool: SqlPool; forbidden: () => number } {
 
 const eventRow: Row = {
   id: '00000000-0000-4000-8000-000000000001',
-  slug: 'summer-camp-2027-06-14',
-  name: 'Summer Camp',
+  slug: 'summer-clinic-2027-06-14',
+  // Not a camp: for those this page looks up if goninja.net sells them.
+  name: 'Summer Clinic',
   brand: 'goninja',
   location_id: 'goninjaW',
-  event_type: 'camp',
+  event_type: 'clinic',
   starts_on: '2027-06-14',
   ends_on: '2027-06-18',
   start_time: '09:00',
@@ -95,14 +96,14 @@ const eventCode: Row = {
 
 async function sampleEvent(): Promise<PublicEvent> {
   const { pool } = makePool({ event: eventRow, tiers: tierRows });
-  const event = await loadPublicEvent(pool as Sql, 'summer-camp-2027-06-14');
+  const event = await loadPublicEvent(pool as Sql, 'summer-clinic-2027-06-14');
   assert.ok(event);
   return event!;
 }
 
 test('loadPublicEvent maps a persisted event and its tiers; null for an unknown slug', async () => {
   const event = await sampleEvent();
-  assert.equal(event.name, 'Summer Camp');
+  assert.equal(event.name, 'Summer Clinic');
   assert.equal(event.brand, 'goninja');
   assert.equal(event.memberPriceCents, 14900);
   assert.equal(event.nonMemberPriceCents, 17900);
@@ -122,7 +123,9 @@ test('publicEventView shows spots-left, member/guest prices, and tiers', async (
   assert.equal(view.memberPriceCents, 14900);
   assert.equal(view.nonMemberPriceCents, 17900);
   assert.equal(view.tiers.length, 2);
-  assert.equal(view.publicUrl, 'https://lvlupma.com/events/summer-camp-2027-06-14');
+  assert.equal(view.publicUrl, 'https://lvlupma.com/events/summer-clinic-2027-06-14');
+  assert.equal(view.photoUrl, null);
+  assert.equal(publicEventView({ ...event, photoUrl: 'https://example.test/camp.jpg' }).photoUrl, 'https://example.test/camp.jpg');
 });
 
 test('spots_display is display-only: the label changes, enforcement does not', async () => {
@@ -143,7 +146,7 @@ test('spots_display is display-only: the label changes, enforcement does not', a
 
   // Enforcement is unchanged by the mode: a full 'none' event still waitlists.
   const fullPool = makePool({ event: { ...eventRow, registered: 3, spots_display: 'none' }, tiers: tierRows });
-  const ev = (await loadPublicEvent(fullPool.pool as Sql, 'summer-camp-2027-06-14'))!;
+  const ev = (await loadPublicEvent(fullPool.pool as Sql, 'summer-clinic-2027-06-14'))!;
   assert.equal(isFull(ev), true, 'true capacity still governs');
   const booking = await previewPublicBooking(fullPool.pool as Sql, ev, { guestName: 'Pat Sample', email: 'pat@example.test' }, {});
   assert.equal(booking.status, 'waitlisted');
@@ -175,14 +178,14 @@ test('member vs guest pricing and member-only tier access', async () => {
 
 test('quote with no code is just the base price; a valid code discounts via the engine', async () => {
   const noCode = makePool({ event: eventRow, tiers: tierRows });
-  const event = (await loadPublicEvent(noCode.pool as Sql, 'summer-camp-2027-06-14'))!;
+  const event = (await loadPublicEvent(noCode.pool as Sql, 'summer-clinic-2027-06-14'))!;
   const plain = await quotePublicBooking(noCode.pool as Sql, event, { buyer: 'guest', on: '2027-05-01' });
   assert.equal(plain.subtotalCents, 17900);
   assert.equal(plain.discountCents, 0);
   assert.equal(plain.totalCents, 17900);
 
   const withCode = makePool({ event: eventRow, tiers: tierRows, discounts: [eventCode] });
-  const ev2 = (await loadPublicEvent(withCode.pool as Sql, 'summer-camp-2027-06-14'))!;
+  const ev2 = (await loadPublicEvent(withCode.pool as Sql, 'summer-clinic-2027-06-14'))!;
   const quoted = await quotePublicBooking(withCode.pool as Sql, ev2, { buyer: 'guest', code: 'EVENT10', on: '2027-05-01' });
   assert.equal(quoted.subtotalCents, 17900);
   assert.equal(quoted.discountCents, 1790, '10% off 17900');
@@ -194,7 +197,7 @@ test('quote with no code is just the base price; a valid code discounts via the 
 
 test('previewPublicBooking: guest needs name+email; member books by id; nothing persists', async () => {
   const { pool, forbidden } = makePool({ event: eventRow, tiers: tierRows });
-  const event = (await loadPublicEvent(pool as Sql, 'summer-camp-2027-06-14'))!;
+  const event = (await loadPublicEvent(pool as Sql, 'summer-clinic-2027-06-14'))!;
 
   const guest = await previewPublicBooking(pool as Sql, event, { guestName: 'Jordan Sample', email: 'jordan@example.test' }, { on: '2027-05-01' });
   assert.equal(guest.buyer, 'guest');
@@ -214,7 +217,7 @@ test('previewPublicBooking: guest needs name+email; member books by id; nothing 
 
   // A full event waitlists.
   const fullPool = makePool({ event: { ...eventRow, registered: 3 }, tiers: tierRows });
-  const fullEvent = (await loadPublicEvent(fullPool.pool as Sql, 'summer-camp-2027-06-14'))!;
+  const fullEvent = (await loadPublicEvent(fullPool.pool as Sql, 'summer-clinic-2027-06-14'))!;
   const waitlisted = await previewPublicBooking(fullPool.pool as Sql, fullEvent, { guestName: 'Pat Sample', email: 'pat@example.test' }, {});
   assert.equal(waitlisted.status, 'waitlisted');
 
@@ -224,11 +227,11 @@ test('previewPublicBooking: guest needs name+email; member books by id; nothing 
 test('handleEventsPublic: GET returns the page; unknown slug returns null (fallback)', async () => {
   const { pool } = makePool({ event: eventRow, tiers: tierRows });
   const res = await handleEventsPublic({
-    method: 'GET', parts: ['v1', 'public', 'events', 'summer-camp-2027-06-14'],
+    method: 'GET', parts: ['v1', 'public', 'events', 'summer-clinic-2027-06-14'],
     search: new URLSearchParams(), body: {}, actor: null, pool,
   });
   assert.ok(res);
-  assert.equal((res!.body as any).event.name, 'Summer Camp');
+  assert.equal((res!.body as any).event.name, 'Summer Clinic');
   assert.equal((res!.body as any).persisted, false);
 
   const miss = makePool({});
@@ -242,7 +245,7 @@ test('handleEventsPublic: GET returns the page; unknown slug returns null (fallb
 test('handleEventsPublic: a signed-in member quotes at member price', async () => {
   const { pool } = makePool({ event: eventRow, tiers: tierRows });
   const res = await handleEventsPublic({
-    method: 'POST', parts: ['v1', 'public', 'events', 'summer-camp-2027-06-14', 'quote'],
+    method: 'POST', parts: ['v1', 'public', 'events', 'summer-clinic-2027-06-14', 'quote'],
     search: new URLSearchParams(), body: { on: '2027-05-01' },
     actor: { role: 'member', memberId: 'mem-9' }, pool,
   });
@@ -253,7 +256,7 @@ test('handleEventsPublic: a signed-in member quotes at member price', async () =
 test('handleEventsPublic: a draft event is not public', async () => {
   const { pool } = makePool({ event: { ...eventRow, published: false }, tiers: tierRows });
   await assert.rejects(
-    handleEventsPublic({ method: 'GET', parts: ['v1', 'public', 'events', 'summer-camp-2027-06-14'], search: new URLSearchParams(), body: {}, actor: null, pool }),
+    handleEventsPublic({ method: 'GET', parts: ['v1', 'public', 'events', 'summer-clinic-2027-06-14'], search: new URLSearchParams(), body: {}, actor: null, pool }),
     (err: unknown) => err instanceof CrmError && err.status === 404,
   );
 });
@@ -261,7 +264,7 @@ test('handleEventsPublic: a draft event is not public', async () => {
 test('handleEventsPublic: POST book previews a guest booking; bad method is 405', async () => {
   const { pool } = makePool({ event: eventRow, tiers: tierRows });
   const res = await handleEventsPublic({
-    method: 'POST', parts: ['v1', 'public', 'events', 'summer-camp-2027-06-14', 'book'],
+    method: 'POST', parts: ['v1', 'public', 'events', 'summer-clinic-2027-06-14', 'book'],
     search: new URLSearchParams(), body: { guestName: 'Jordan Sample', email: 'jordan@example.test', on: '2027-05-01' },
     actor: null, pool,
   });
@@ -270,7 +273,7 @@ test('handleEventsPublic: POST book previews a guest booking; bad method is 405'
 
   await assert.rejects(
     handleEventsPublic({
-      method: 'DELETE', parts: ['v1', 'public', 'events', 'summer-camp-2027-06-14'],
+      method: 'DELETE', parts: ['v1', 'public', 'events', 'summer-clinic-2027-06-14'],
       search: new URLSearchParams(), body: {}, actor: null, pool,
     }),
     (err: unknown) => err instanceof CrmError && err.status === 405,
@@ -291,6 +294,7 @@ function makeWritePool(seed: Seed = {}): { pool: SqlPool; calls: string[] } {
     if (sql.includes('from event_orders')) return { rows: [{ taken: 0 }], rowCount: 1 };
     if (sql.startsWith('select capacity')) return { rows: [{ capacity: 20, registered: 0, published: true, cancelled_at: null, last_day: null }], rowCount: 1 };
     if (sql.startsWith('select family_id from members')) return { rows: [{ family_id: 'fam-1' }], rowCount: 1 };
+    if (sql.startsWith('select r.id::text as id, r.status, ')) return { rows: [], rowCount: 0 };
     if (sql.startsWith('insert into leads')) return { rows: [{ id: 'lead-1' }], rowCount: 1 };
     if (sql.startsWith('insert into event_registrations')) return { rows: [{ id: 'reg-1' }], rowCount: 1 };
     if (sql.startsWith('update events set registered')) return { rows: [], rowCount: 1 };
@@ -303,13 +307,13 @@ function makeWritePool(seed: Seed = {}): { pool: SqlPool; calls: string[] } {
 test('book persists a guest registration only when EVENT_PUBLIC_BOOKING_ENABLED is on', async () => {
   const { pool, calls } = makeWritePool({ event: { ...eventRow, non_member_price_cents: 0 }, tiers: [] });
   const request = {
-    method: 'POST', parts: ['v1', 'public', 'events', 'summer-camp-2027-06-14', 'book'],
+    method: 'POST', parts: ['v1', 'public', 'events', 'summer-clinic-2027-06-14', 'book'],
     search: new URLSearchParams(),
     body: { name: 'Jordan Guardian', child: 'Sam', age: 8, email: 'jordan@example.test', on: '2027-05-01' },
     actor: null, env: { EVENT_PUBLIC_BOOKING_ENABLED: '1' },
   };
   const paid = makeWritePool({ event: eventRow, tiers: tierRows });
-  await assert.rejects(handleEventsPublic({ ...request, pool: paid.pool }), (err: unknown) => err instanceof CrmError && err.code === 'call_school' && /Call the school/.test(err.message));
+  await assert.rejects(handleEventsPublic({ ...request, pool: paid.pool }), (err: unknown) => err instanceof CrmError && err.code === 'call_school' && /text \(608\) 200-5253 and say it is for Go Ninja Waunakee/.test(err.message) && !/call/i.test(err.message));
   assert.equal(paid.calls.some(s => s.startsWith('insert')), false, 'an unpaid fee saves nothing');
   const res = await handleEventsPublic({ ...request, pool });
   assert.equal(res!.status, 201);
@@ -328,7 +332,7 @@ test('book persists a guest registration only when EVENT_PUBLIC_BOOKING_ENABLED 
 test('book stays a preview when the flag is off even with a write-aware pool', async () => {
   const { pool, calls } = makeWritePool({ event: eventRow, tiers: tierRows });
   const res = await handleEventsPublic({
-    method: 'POST', parts: ['v1', 'public', 'events', 'summer-camp-2027-06-14', 'book'],
+    method: 'POST', parts: ['v1', 'public', 'events', 'summer-clinic-2027-06-14', 'book'],
     search: new URLSearchParams(),
     body: { name: 'Jordan Guardian', email: 'jordan@example.test', on: '2027-05-01' },
     actor: null, pool, env: { EVENT_PUBLIC_BOOKING_ENABLED: '0' },
@@ -341,7 +345,7 @@ test('book refuses a card payload in the body', async () => {
   const { pool } = makeWritePool({ event: eventRow, tiers: tierRows });
   await assert.rejects(
     handleEventsPublic({
-      method: 'POST', parts: ['v1', 'public', 'events', 'summer-camp-2027-06-14', 'book'],
+      method: 'POST', parts: ['v1', 'public', 'events', 'summer-clinic-2027-06-14', 'book'],
       search: new URLSearchParams(),
       body: { name: 'Jordan Guardian', email: 'jordan@example.test', cardNumber: ['4111', '1111', '1111', '1111'].join('') },
       actor: null, pool, env: { EVENT_PUBLIC_BOOKING_ENABLED: '1' },

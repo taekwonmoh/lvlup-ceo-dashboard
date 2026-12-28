@@ -16,7 +16,8 @@ import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { toCsv } from './financials.ts';
-import { loadMoneyTaken, waitingText } from './money-back.ts';
+import { campParts, type CampPart } from './gn-owed.ts';
+import { linesTotal, loadMoneyTaken, waitingText, type MoneyTaken } from './money-back.ts';
 import { receiptEmailsSending, type FollowUpEnv } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { plain } from './payments-export.ts';
@@ -73,6 +74,8 @@ export type Transaction = {
   canRefund: boolean;
   /** Its receipt can be emailed again. */
   canEmail: boolean;
+  /** A payment for camp dates: every child on every date, what went back for it, and what is owed. Only for a login that can refund. */
+  camp?: CampPart[];
 };
 
 export type TransactionFilter = {
@@ -201,6 +204,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
   const mayRefund = canRefund(actor);
   const emails = receiptEmailsSending({ env: env as FollowUpEnv });
   const cards = mayRefund && await cardRefundsOn(db, env);
+  const camps = mayRefund ? await campsOf(db, rows, taken, actor) : new Map<string, CampPart[]>();
   const transactions = rows.map((row): Transaction => {
     const paymentRef = row.payment_ref == null ? null : String(row.payment_ref);
     const amountCents = Number(row.total_cents) || 0;
@@ -242,12 +246,30 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
       refundableCents,
       canRefund: mayRefund && refundableCents > 0 && !waitingCents && canSeeLocation(actor, String(row.location_id)) && (byHand ? canTakeCash(actor) : cards && !!row.txn),
       canEmail: emails && !!paymentRef && row.type === 'payment',
+      ...(paymentRef && row.type === 'payment' && camps.has(paymentRef) ? { camp: camps.get(paymentRef) } : {}),
     };
   });
   const sum = (field: 'count' | 'paidCents' | 'returnedCents') => days.reduce((n, row) => n + row[field], 0);
   const paidCents = sum('paidCents');
   const returnedCents = sum('returnedCents');
   return { transactions, count: sum('count'), days, totals: { paidCents, returnedCents, netCents: paidCents - returnedCents } };
+}
+
+/** The children and dates of the camp payments on this page. */
+async function campsOf(db: Queryable, rows: Record<string, unknown>[], taken: Map<string, MoneyTaken>, actor: Actor): Promise<Map<string, CampPart[]>> {
+  const lines = (await db.query(
+    `select payment_ref::text as ref, line_no, ref_id, (amount_cents + tax_cents + fee_cents)::int as cents from manual_payments
+      where payment_ref = any($1::uuid[]) and entry_type = 'payment' and source = 'camp' order by line_no`,
+    [rows.flatMap(row => (row.payment_ref && row.type === 'payment' ? [String(row.payment_ref)] : []))])).rows;
+  const out = new Map<string, CampPart[]>();
+  for (const ref of new Set(lines.map(line => String(line.ref)))) {
+    const own = lines.filter(line => line.ref === ref).map(line => ({ lineNo: Number(line.line_no), refId: line.ref_id == null ? null : String(line.ref_id), cents: Number(line.cents) }));
+    const back = taken.get(ref)?.lines ?? [];
+    out.set(ref, await campParts(db, { totalCents: own.reduce((sum, line) => sum + line.cents, 0), lines: own.map(line => ({ ...line, amountCents: line.cents, taxCents: 0, feeCents: 0 })) }, lineNo => ({
+      paid: own.find(line => line.lineNo === lineNo)?.cents ?? 0, back: linesTotal(back.filter(line => line.lineNo === lineNo)),
+    }), actor));
+  }
+  return out;
 }
 
 const TYPE_LABEL: Record<Transaction['type'], string> = {

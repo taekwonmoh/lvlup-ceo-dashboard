@@ -17,6 +17,7 @@
  * cross-brand-events; brandForLocation, EventKind from events.ts). Imported rows
  * (events-import.ts) and these staff-created rows share the same table and columns.
  */
+import { eventPrices, OFFER_CENTS_SQL } from './event-open.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -30,7 +31,8 @@ import {
   type PortalEventType,
 } from './cross-brand-events.ts';
 import { brandForLocation, type EventKind } from './events.ts';
-import { slugifyEvent, uniqueEventSlug, publicEventUrl } from './event-links.ts';
+import { assertEventSlug, slugifyEvent, uniqueEventSlug, publicEventUrl } from './event-links.ts';
+import { goNinjaSelling, hasNoEventPage, isPrivateBooking, staffLink } from './event-share.ts';
 import { normalizeCustomFields, readCustomFields, type CustomField } from './event-custom-fields.ts';
 
 export type EventsAdminEnv = { EVENTS_WRITE_ENABLED?: string };
@@ -92,6 +94,7 @@ export type AdminEventInput = {
   allSchools?: unknown;
   all_schools?: unknown;
   showInLvlupMemberPortal?: unknown;
+  audience?: unknown;
   published?: unknown;
 };
 
@@ -148,6 +151,8 @@ export type AdminEvent = {
   allSchoolsSpecified: boolean;
   /** Null = the database picks the default for this school and type. */
   lvlupPortal: boolean | null;
+  /** Who may sign up on the public link. Null when the form did not say: a new event is open, an edit keeps what was saved. */
+  audience: 'public' | 'members' | null;
 };
 
 function str(value: unknown): string {
@@ -212,6 +217,12 @@ export function readAllSchoolsFlag(input: { allSchools?: unknown; all_schools?: 
   throw new CrmError(400, 'bad_all_schools', 'Who can see and register must be this location only or all LVLUP schools.');
 }
 
+function readAudience(value: unknown): 'public' | 'members' | null {
+  if (value == null || value === '') return null;
+  if (value === 'public' || value === 'members') return value;
+  throw new CrmError(400, 'bad_audience', 'Members only must be on or off.');
+}
+
 function nonNegInt(value: unknown): number | null {
   if (value == null || value === '') return null;
   const n = Number(value);
@@ -233,7 +244,9 @@ export function normalizeTiers(value: unknown): AdminTier[] {
     if (/@/.test(name) || /\d{3}[-.\s]?\d{3}[-.\s]?\d{4}/.test(name)) {
       throw new CrmError(400, 'bad_tier_name', 'Leave contact details off a tier name.');
     }
-    const amount = Number(t.amountCents ?? t.amount_cents);
+    const typed = t.amountCents ?? t.amount_cents;
+    if (typed == null || str(typed).trim() === '') throw new CrmError(400, 'bad_tier_amount', `Add a price for "${name}". Enter 0 if it is free.`);
+    const amount = Number(typed);
     if (!Number.isFinite(amount) || amount < 0) throw new CrmError(400, 'bad_tier_amount', 'A tier price must be 0 or more.');
     const cap = t.capacity == null || t.capacity === '' ? null : nonNegInt(t.capacity);
     return {
@@ -267,7 +280,8 @@ export function normalizeAdminEvent(input: AdminEventInput): AdminEvent {
   const capacity = nonNegInt(input.capacity);
   const memberPriceCents = nonNegInt(input.memberPriceCents);
   const nonMemberPriceCents = nonNegInt(input.nonMemberPriceCents);
-  const priceCents = nonNegInt(input.priceCents) ?? nonMemberPriceCents;
+  // A 0 for guests is free for guests only. As the general price it would let members in free too.
+  const priceCents = nonNegInt(input.priceCents) ?? (nonMemberPriceCents || null);
   const purposeRaw = str(input.purpose).trim();
   const purpose = ['leads', 'profit', 'retention'].includes(purposeRaw) ? purposeRaw : null;
   const spotsRaw = str(input.spotsDisplay).trim().toLowerCase();
@@ -308,18 +322,22 @@ export function normalizeAdminEvent(input: AdminEventInput): AdminEvent {
     allSchools,
     allSchoolsSpecified: allSchoolsFlag !== undefined,
     lvlupPortal: input.showInLvlupMemberPortal == null ? null : boolFlag(input.showInLvlupMemberPortal, 'bad_portal', 'Show in the LVLUP member app'),
+    audience: readAudience(input.audience),
   };
 }
 
-/** The event as it is returned to the client (preview or persisted). */
-export function adminEventView(event: AdminEvent, id: string | null, persisted: boolean, slug?: string, published = false) {
-  const finalSlug = slug || event.slug;
+const pageRow = (event: AdminEvent) => ({ location_id: event.locationId, event_type: event.eventType, name: event.name });
+
+/** The event as it is returned to the client (preview or persisted). No slug given means it is not saved, so this is the one it would get. */
+export function adminEventView(event: AdminEvent, id: string | null, persisted: boolean, slug?: string | null, published = false, selling = new Set<string>()) {
+  const closed = hasNoEventPage(selling, pageRow(event));
+  const finalSlug = slug === undefined ? (closed ? null : event.slug) : slug;
   return {
     id,
     name: event.name,
     slug: finalSlug,
     // The shareable, no-login public booking URL for this event.
-    publicUrl: publicEventUrl(event.brand || 'lvlup', finalSlug),
+    publicUrl: finalSlug && !closed ? publicEventUrl(event.brand || 'lvlup', finalSlug) : '',
     locationId: event.locationId,
     brand: event.brand,
     eventType: event.eventType,
@@ -343,6 +361,7 @@ export function adminEventView(event: AdminEvent, id: string | null, persisted: 
     tiers: event.tiers,
     customFields: event.customFields,
     allSchools: event.allSchools || event.locationId == null,
+    audience: event.audience || 'public',
     // A new event is a draft. Only the publish action changes this.
     published,
     persisted,
@@ -355,27 +374,32 @@ const INSERT_COLUMNS = [
   'start_time', 'end_time', 'description', 'brand', 'capacity', 'price_cents',
   'member_price_cents', 'non_member_price_cents', 'photo_url',
   'featured', 'hidden_from_students', 'spots_display', 'rank_advancement', 'tournament',
-  'custom_fields', 'all_schools', 'show_in_lvlup_member_portal', 'slug',
+  'audience', 'custom_fields', 'all_schools', 'show_in_lvlup_member_portal', 'slug',
 ] as const;
 
-function writeParams(event: AdminEvent, slug: string): unknown[] {
+function writeParams(event: AdminEvent, slug: string | null): unknown[] {
   return [
     event.locationId, event.name, event.eventType, event.purpose, event.startsOn, event.endsOn,
     event.startTime, event.endTime, event.description, event.brand, event.capacity, event.priceCents,
     event.memberPriceCents, event.nonMemberPriceCents, event.photoUrl,
     event.featured, event.hiddenFromStudents, event.spotsDisplay, event.rankAdvancement, event.tournament,
-    JSON.stringify(event.customFields), event.allSchools, event.lvlupPortal, slug,
+    event.audience, JSON.stringify(event.customFields), event.allSchools, event.lvlupPortal, slug,
   ];
 }
 
 type StoredEvent = {
   locationId: string | null; name: string; allSchools: boolean; purpose: string | null; customFields: CustomField[];
   lvlupPortal: boolean; published: boolean; slug: string | null; cancelled: boolean; instructorId: string | null;
+  audience: 'public' | 'members' | null; eventType: string; day: string;
+  /** Families may have the link: the event is published, or once was. */
+  linkShared: boolean;
 };
 
 async function storedEvent(db: Sql, id: string): Promise<StoredEvent> {
   const row = (await db.query(
-    `select all_schools, location_id, name, purpose, custom_fields, show_in_lvlup_member_portal, published, slug, cancelled_at, instructor_id
+    `select all_schools, location_id, name, purpose, custom_fields, show_in_lvlup_member_portal, published, slug, cancelled_at, instructor_id,
+            audience, event_type, starts_on::text as day,
+            exists (select 1 from audit_log where entity_type = 'event' and entity_id = events.id and action = 'event_published') as was_published
        from events where id = $1 for update`,
     [id],
   )).rows[0];
@@ -391,6 +415,9 @@ async function storedEvent(db: Sql, id: string): Promise<StoredEvent> {
     slug: row.slug == null ? null : String(row.slug),
     cancelled: row.cancelled_at != null,
     instructorId: row.instructor_id == null ? null : String(row.instructor_id),
+    audience: row.audience === 'members' || row.audience === 'public' ? row.audience : null,
+    eventType: str(row.event_type), day: str(row.day),
+    linkShared: row.published === true || row.was_published === true,
   };
 }
 
@@ -402,7 +429,14 @@ function assertEventSchool(actor: Actor, locationId: string | null): void {
 
 const PUBLISHERS = new Set(['owner', 'school_lead', 'ops']);
 
-/** The one way an event reaches families. Birthday and private bookings carry a family's name, so they never do. */
+/** A link for an event that has none. An odd name, like "Phone-free night", still gets one. */
+function linkFor(client: Sql, id: string, name: string, day: string): Promise<string> {
+  let base = slugifyEvent(name, day);
+  try { assertEventSlug(base); } catch { base = slugifyEvent('event', day); }
+  return resolveUniqueSlug(client, base, id);
+}
+
+/** The one way an event reaches families, and where it gets its link. Birthday and private bookings carry a family's name, so they never do. */
 async function setPublished(pool: SqlPool, actor: Actor, id: string, published: unknown) {
   if (typeof published !== 'boolean') throw new CrmError(400, 'bad_published', 'Pick draft or published.');
   if (!PUBLISHERS.has(platformRoleOf(actor))) {
@@ -412,18 +446,48 @@ async function setPublished(pool: SqlPool, actor: Actor, id: string, published: 
     const event = await storedEvent(client, id);
     assertEventSchool(actor, event.locationId);
     if (published && event.cancelled) throw new CrmError(409, 'cancelled', 'This event was canceled.');
-    if (published && (event.instructorId || /private\s*lesson|birthday/i.test(event.name))) {
+    if (published && isPrivateBooking({ instructor_id: event.instructorId, name: event.name })) {
       throw new CrmError(409, 'private_booking', 'This is a private booking, so it stays off the family list.');
     }
-    await client.query('update events set published = $2 where id = $1', [id, published]);
-    return { status: 200, body: { id, published, persisted: true, charges: false } };
+    const row = { location_id: event.locationId, event_type: event.eventType, name: event.name };
+    const selling = await goNinjaSelling(client, [row]);
+    const slug = event.slug || (published && !hasNoEventPage(selling, row) ? await linkFor(client, id, event.name, event.day) : null);
+    await client.query('update events set published = $2, slug = $3 where id = $1', [id, published, slug]);
+    // From here on its link never changes, also while it is a draft again. The edit reads this row.
+    if (published !== event.published) {
+      await client.query(
+        `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'event_published', 'event', $2, $3, $4::jsonb)`,
+        [actor.email, id, event.locationId, JSON.stringify({ published, slug })]);
+    }
+    return { status: 200, body: { id, published, slug, ...staffLink(selling, { ...row, slug, published }), persisted: true, charges: false } };
   });
 }
 
-function adminEventListRow(row: Record<string, unknown>) {
+/** Staff say a blank price is free on purpose. Only what is blank is filled in: a price somebody set stays. */
+async function setFree(pool: SqlPool, actor: Actor, id: string) {
+  return withTx(pool, async client => {
+    const event = await storedEvent(client, id);
+    assertEventSchool(actor, event.locationId);
+    const have = (await client.query(
+      `select price_cents, member_price_cents, non_member_price_cents,
+              exists (select 1 from event_price_tiers where event_id = events.id and active) as options, ${OFFER_CENTS_SQL}
+         from events where id = $1`, [id])).rows[0];
+    const prices = eventPrices(have);
+    if (have.options || prices.member || prices.guest) throw new CrmError(409, 'has_price', 'This event has a price now. Open it and look at the prices. Nothing was changed.');
+    await client.query(
+      `update events set price_cents = coalesce(price_cents, 0), member_price_cents = coalesce(member_price_cents, 0), non_member_price_cents = coalesce(non_member_price_cents, 0) where id = $1`, [id]);
+    if (prices.member == null || prices.guest == null) {
+      await client.query(
+        `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) values ($1, 'event_marked_free', 'event', $2, $3)`, [actor.email, id, event.locationId]);
+    }
+    return { status: 200, body: { id, free: true, persisted: true, charges: false } };
+  });
+}
+
+function adminEventListRow(selling: Set<string>, row: Record<string, unknown>) {
   const allSchools = row.all_schools === true || row.location_id == null;
   // A date column arrives as a Date. The screens compare and print plain days.
-  return { ...row, starts_on: asDay(row.starts_on), ends_on: asDay(row.ends_on), all_schools: row.all_schools === true, allSchools };
+  return { ...row, ...staffLink(selling, row), starts_on: asDay(row.starts_on), ends_on: asDay(row.ends_on), all_schools: row.all_schools === true, allSchools };
 }
 
 /**
@@ -473,7 +537,7 @@ async function saveTiers(pool: Sql, eventId: string, tiers: AdminTier[]): Promis
 }
 
 /** INSERT a new events row. published=false, registered=0 (preview / no booking). */
-async function insertEvent(pool: Sql, event: AdminEvent, slug: string): Promise<string> {
+async function insertEvent(pool: Sql, event: AdminEvent, slug: string | null): Promise<string> {
   const placeholders = INSERT_COLUMNS.map((_, i) => '$' + (i + 1)).join(', ');
   const inserted = await pool.query(
     `insert into events (${INSERT_COLUMNS.join(', ')}, published, registered)
@@ -485,7 +549,7 @@ async function insertEvent(pool: Sql, event: AdminEvent, slug: string): Promise<
 }
 
 /** UPDATE every mapped column on an existing events row, keyed on its id. */
-async function updateEvent(pool: Sql, id: string, event: AdminEvent, slug: string): Promise<void> {
+async function updateEvent(pool: Sql, id: string, event: AdminEvent, slug: string | null): Promise<void> {
   const sets = INSERT_COLUMNS.map((col, i) => `${col} = $${i + 2}`).join(', ');
   await pool.query(
     `update events set ${sets} where id = $1`,
@@ -521,11 +585,13 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
         `select id, location_id, name, event_type, purpose, starts_on, ends_on,
                 start_time, end_time, description, brand, capacity, price_cents,
                 member_price_cents, non_member_price_cents, photo_url,
-                featured, hidden_from_students, spots_display, rank_advancement, tournament, slug, published, registered, custom_fields, all_schools
+                featured, hidden_from_students, spots_display, rank_advancement, tournament, slug, published, registered, custom_fields, all_schools,
+                audience, cancelled_at, instructor_id
          from events order by starts_on nulls last, name`,
         [],
       );
-      return { status: 200, body: { events: rows.rows.map(adminEventListRow), persisted: true, charges: false } };
+      const selling = await goNinjaSelling(pool, rows.rows);
+      return { status: 200, body: { events: rows.rows.map(row => adminEventListRow(selling, row)), persisted: true, charges: false } };
     }
     const sample = sortStaffEvents(sampleStudioEvents()).map(row => ({
       id: row.id,
@@ -554,13 +620,14 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
       return { status: 200, body: { event: adminEventView(event, null, false), persisted: false, charges: false } };
     }
     assertEventSchool(actor, event.locationId);
-    const { id, slug } = await withTx(pool, async client => {
-      const slug = await resolveUniqueSlug(client, event.slug, '__new__');
+    const { id, slug, selling } = await withTx(pool, async client => {
+      const selling = await goNinjaSelling(client, [pageRow(event)]);
+      const slug = hasNoEventPage(selling, pageRow(event)) ? null : await linkFor(client, '__new__', event.name, event.startsOn);
       const id = await insertEvent(client, event, slug);
       await saveTiers(client, id, event.tiers);
-      return { id, slug };
+      return { id, slug, selling };
     });
-    return { status: 201, body: { event: adminEventView(event, id, true, slug), persisted: true, charges: false } };
+    return { status: 201, body: { event: adminEventView(event, id, true, slug, false, selling), persisted: true, charges: false } };
   }
 
   // PATCH /v1/events/admin/:id — edit (full re-validate, keyed on id).
@@ -570,6 +637,9 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
     if (form.published !== undefined && form.name === undefined && form.title === undefined) {
       if (!enabled) return { status: 200, body: { id, persisted: false, charges: false } };
       return setPublished(pool, actor, id, form.published);
+    }
+    if (input.body.free === true && form.name === undefined && form.title === undefined) {
+      return enabled ? setFree(pool, actor, id) : { status: 200, body: { id, persisted: false, charges: false } };
     }
     const event = normalizeAdminEvent(form);
     if (!enabled) {
@@ -584,11 +654,18 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
       if (form.purpose === undefined) event.purpose = stored.purpose;
       if (form.customFields === undefined) event.customFields = stored.customFields;
       if (event.lvlupPortal == null) event.lvlupPortal = stored.lvlupPortal;
-      // A link families already have must keep working.
-      const slug = stored.published && stored.slug ? stored.slug : await resolveUniqueSlug(client, event.slug, id);
+      event.audience ??= stored.audience;
+      if (stored.published && isPrivateBooking({ instructor_id: stored.instructorId, name: event.name })) {
+        throw new CrmError(409, 'private_booking', 'A private lesson or a birthday party cannot be published. Change this event to a draft first. Nothing was saved.');
+      }
+      // A link families may already have must keep working, also while the event is back to a draft.
+      // Until it is published the link follows the name and the day.
+      const selling = await goNinjaSelling(client, [pageRow(event)]);
+      const slug = stored.slug && stored.linkShared ? stored.slug
+        : hasNoEventPage(selling, { ...pageRow(event), instructor_id: stored.instructorId }) ? null : await linkFor(client, id, event.name, event.startsOn);
       await updateEvent(client, id, event, slug);
       if (form.tiers !== undefined) await saveTiers(client, id, event.tiers);
-      return { status: 200, body: { event: adminEventView(event, id, true, slug, stored.published), persisted: true, charges: false } };
+      return { status: 200, body: { event: adminEventView(event, id, true, slug, stored.published, selling), persisted: true, charges: false } };
     });
   }
 

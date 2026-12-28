@@ -170,6 +170,7 @@ import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booki
 import { handlePartyRsvp, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handlePartyBook } from '../../src/party-book.ts';
 import { handlePartyStaff } from '../../src/party-staff.ts';
+import { CAMP_BASE, handleCampBook } from '../../src/gn-book.ts';
 import { handleGoNinja } from '../../src/gn-routes.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
 import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath } from '../../src/public-enroll.ts';
@@ -1070,26 +1071,26 @@ export async function dispatchCrm(input: {
       }
       // Persisted CRM events (events-admin) resolve by slug here — the staff
       // "Copy link" URL. Member-or-guest, capacity, price tiers, and promo codes
-      // (via the unified discount engine). Preview / no-charge. When the slug is
-      // not a persisted event, or this host has no database, fall through to the
-      // sample preview path. A real database error still fails the request.
-      let persisted: { status: number; body: unknown } | null = null;
+      // (via the unified discount engine). Preview / no-charge. Only a host with no
+      // database shows the made-up sample events. With one, a link that is not in it
+      // is not an event. A real database error still fails the request.
       try {
-        persisted = await handleEventsPublic({
+        const persisted = await handleEventsPublic({
           method,
           parts,
           search: url.searchParams,
           body: publicBody,
-          actor: viewer ? { role: viewer.role, memberId: viewer.memberId } : null,
+          actor: viewer ? { role: viewer.role, memberId: viewer.memberId, email: viewer.email, familyIds: viewer.familyIds } : null,
           pool: pool as unknown as SqlPool,
           env,
           clientIp: input.clientIp,
           deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
         });
+        if (!persisted) throw new CrmError(404, 'not_found', 'Event not found.');
+        return persisted;
       } catch (err) {
         if (!isCode(err, DATABASE_UNCONFIGURED)) throw err;
       }
-      if (persisted) return persisted;
       return handlePublicEvents({
         method,
         parts,
@@ -1123,6 +1124,20 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         actor: null,
+      });
+    }
+    // Booking Go Ninja camp weeks, no-school days, and nights: dates, paying, and a family's private
+    // page. No auth. Off for each program and location until an owner turns it on.
+    if (parts[0] === 'v1' && parts[1] === 'public' && parts[2] === CAMP_BASE) {
+      return await handleCampBook({
+        method,
+        parts,
+        search: url.searchParams,
+        body: method === 'GET' ? {} : await readJson(),
+        env,
+        pool: pool as unknown as SqlPool,
+        clientIp: input.clientIp,
+        deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
       });
     }
     // Booking a Go Ninja birthday party: open times, paying, and the guest and host pages. No
@@ -1579,6 +1594,7 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
     if (parts[0] === 'v1' && parts[1] === 'events') {
@@ -2707,6 +2723,7 @@ export async function dispatchCrm(input: {
         env,
         pool: pool as unknown as SqlPool,
         actor,
+        deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
       });
     }
     if (isStaffPartyListPath(method, parts)) {
@@ -2845,6 +2862,8 @@ export async function dispatchCrm(input: {
         limit: url.searchParams.get('limit'),
         find: url.searchParams.get('find'),
         locationId: url.searchParams.get('locationId'),
+        side: url.searchParams.get('side'),
+        near: url.searchParams.get('near'),
       });
     }
 
@@ -2895,7 +2914,8 @@ export async function dispatchCrm(input: {
         return { status: 200, body: { members: [] } };
       }
       const rows = await listMembers(pool, scopedLocation || undefined);
-      const visible = actor.role === 'admin' ? rows : rows.filter(r => canSeeLocation(actor, r.location_id));
+      // Also for an owner login that was narrowed to some schools.
+      const visible = rows.filter(r => canSeeLocation(actor, r.location_id));
       const ranked = await attachPortalRanks(pool, visible);
       return { status: 200, body: { members: ranked.map(r => memberView(r, actor)) } };
     }

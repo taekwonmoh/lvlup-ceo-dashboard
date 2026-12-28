@@ -93,14 +93,29 @@ export async function lockTuition(client: Queryable, familyId: string): Promise<
   await client.query('select pg_advisory_xact_lock(hashtext($1))', [`tuition-sale:${familyId}`]);
 }
 
+/** SQL: this order `o` is a payment with no answer yet for sign-up `r`, its student `m`, or its guest `l`. A guest is matched by name. */
+const CHECKING_ORDER = `o.event_id = r.event_id and o.status = 'checking'
+                and (a->>'memberId' = r.member_id::text
+                     or lower(btrim(a->>'name')) = lower(btrim(coalesce(l.child_name, l.guardian_name, concat_ws(' ', m.first_name, m.last_name)))))`;
+/** SQL: a card charge for due key $1 that has no answer, or one the ledger does not have yet. */
+const OPEN_CHARGE = `c.kind = 'charge' and c.detail->'due'->>'key' = $1 and (c.status <> 'declined' or c.staff_reason = 'unconfirmed')
+        and not exists (select 1 from manual_payments p where p.claim_key = c.idempotency_key and p.entry_type = 'payment')`;
+const spotKey = (registrationId: string) => `event:${registrationId}`;
+
+/** Nobody knows yet if this spot was paid for: online, or with a card at the desk. */
+export async function spotChargeOpen(db: Queryable, registrationId: string): Promise<boolean> {
+  return !!(await db.query(
+    `select 1 where exists (select 1 from billing_gateway_claims c where ${OPEN_CHARGE})
+        or exists (select 1 from event_registrations r left join members m on m.id = r.member_id left join leads l on l.id = r.lead_id
+                     join event_orders o on o.event_id = r.event_id cross join lateral jsonb_array_elements(o.attendees) a where r.id = $2::uuid and ${CHECKING_ORDER})`,
+    [spotKey(registrationId), registrationId])).rowCount;
+}
+
 async function eventDue(db: Queryable, actor: Actor, id: string, sale: Wanted): Promise<DeskDue> {
   const row = (await db.query(
     `select r.member_id::text as member_id, r.status, r.order_id, r.payment_status, r.amount_paid_cents, e.location_id,
-            -- An online payment for this person with no answer yet. A guest is matched by name.
-            (select o.invoice_number from event_orders o, jsonb_array_elements(o.attendees) a
-              where o.event_id = r.event_id and o.status = 'checking'
-                and (a->>'memberId' = r.member_id::text
-                     or lower(btrim(a->>'name')) = lower(btrim(coalesce(l.child_name, l.guardian_name, concat_ws(' ', m.first_name, m.last_name))))) limit 1) as checking
+            -- An online payment for this person with no answer yet.
+            (select o.invoice_number from event_orders o, jsonb_array_elements(o.attendees) a where ${CHECKING_ORDER} limit 1) as checking
        from event_registrations r join events e on e.id = r.event_id
        left join members m on m.id = r.member_id left join leads l on l.id = r.lead_id where r.id = $1`,
     [id],
@@ -118,7 +133,7 @@ async function eventDue(db: Queryable, actor: Actor, id: string, sale: Wanted): 
     throw new CrmError(409, 'charge_unanswered',
       `They may have already paid online for this. Look for ${row.checking} in Authorize.net, then answer it under Billing, Charges to check. ${sale.nothing}`);
   }
-  return { key: `event:${id}`, category: goNinja(sale.locationId) ? 'gn_events' : 'events', addsFee: false, membershipId: null, periodOn: null, refId: id };
+  return { key: spotKey(id), category: goNinja(sale.locationId) ? 'gn_events' : 'events', addsFee: false, membershipId: null, periodOn: null, refId: id };
 }
 
 /**
@@ -129,9 +144,7 @@ export async function assertNotPaid(db: Queryable, due: DeskDue, nothing: string
   // Charges with no answer first, then the ledger. One saved between the two looks is then seen in both, not missed.
   const open = (await db.query(
     `select c.invoice_number from billing_gateway_claims c
-      where c.kind = 'charge' and c.detail->'due'->>'key' = $1 and c.idempotency_key <> $2
-        and (c.status <> 'declined' or c.staff_reason = 'unconfirmed')
-        and not exists (select 1 from manual_payments p where p.claim_key = c.idempotency_key and p.entry_type = 'payment')
+      where ${OPEN_CHARGE} and c.idempotency_key <> $2
       limit 1`,
     [due.key, saleKey || ''],
   )).rows[0];

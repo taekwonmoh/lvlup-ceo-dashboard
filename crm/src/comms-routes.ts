@@ -438,8 +438,10 @@ async function queuePush(client: Db, thread: any, message: { id: string; body: s
 /** Human label for a transactional message's `kind`, used as its history preview. */
 const SYSTEM_LABEL: Record<string, string> = {
   receipt: 'Payment receipt',
+  event_signup: 'Event sign-up',
   payment_failed: 'Payment failed notice',
   waiver_request: 'Waiver request',
+  camp_confirmation: 'Camp booking confirmation',
 };
 
 /** The text parts of a saved message, with amounts taken out where this login has no money side. */
@@ -499,7 +501,7 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          'sent' as direction,
          t.channel as channel,
          null::text as party,
-         t.kind as label,
+         case when starts_with(t.idempotency_key, 'event-signup:') then 'event_signup' else t.kind end as label,
          null::text as subject,
          null::text as body,
          t.status as status,

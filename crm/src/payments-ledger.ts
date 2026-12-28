@@ -60,7 +60,7 @@ export type GatewayPayment = {
   brand?: string | null;
   last4?: string | null;
   lines: LedgerLine[];
-  source: 'pos' | 'one_off' | 'recurring' | 'plan' | 'event' | 'party';
+  source: 'pos' | 'one_off' | 'recurring' | 'plan' | 'event' | 'party' | 'camp';
   note?: string | null;
   recordedBy?: string | null;
   needsDetails?: boolean;

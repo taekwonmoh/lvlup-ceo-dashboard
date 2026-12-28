@@ -11,7 +11,7 @@ import { afterSchoolStudents } from './after-school.ts';
 import { canSeeLocation } from './auth.ts';
 import type { Answer, Ctx } from './gn-access.ts';
 import { loadKids } from './gn-kids.ts';
-import { AFTER_SCHOOL_AT, GN_LOCATIONS, tidy, type Kind } from './gn-words.ts';
+import { AFTER_SCHOOL_AT, GN_LOCATIONS, nameWords, tidy, type Kind } from './gn-words.ts';
 import { LIVE, whenSql } from './party-times.ts';
 
 export type FoundOne = {
@@ -25,8 +25,9 @@ export async function findAnyone(ctx: Ctx): Promise<Answer> {
   const { pool, actor, sides, search, today } = ctx;
   const q = tidy(search.get('q')).slice(0, 80), digits = /^[\d\s().+-]+$/.test(q) ? q.replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '') : '';
   if (digits ? digits.length < 4 : q.replace(/[^\p{L}]/gu, '').length < 2) return { status: 200, body: { found: [] } };
-  const starts = q.toLowerCase();
-  const named = (name: string) => { const text = tidy(name).toLowerCase(); return !digits && (text.startsWith(starts) || text.split(' ').some((_, i, words) => words.slice(i).join(' ').startsWith(starts))); };
+  // Every typed word starts a word of the name, in any order.
+  const words = nameWords(q);
+  const named = (name: string) => { const text = ' ' + nameWords(name).join(' '); return !digits && words.length > 0 && words.every(word => text.includes(' ' + word)); };
   const called = (phone: unknown) => digits !== '' && String(phone ?? '').replace(/\D/g, '').includes(digits);
 
   const found: FoundOne[] = [];

@@ -1,12 +1,16 @@
 /**
  * Staff lookup for the Enroll / Upgrade sheet.
- * Name, school, status, current plan, and rank only. A parent's name or phone number
+ * Name, school, status, current plan, and rank only. A parent's name, email or phone number
  * finds the student, but no phone, email, or card data is sent back.
+ * Every typed word has to match, in any order (nameWords). A student whose own name matches comes
+ * before one who is found by a parent, so the ones left out by the limit are never the closest ones.
+ * `side` narrows to LVLUP or Go Ninja before the limit, `near` puts one school first, and `more` in the
+ * answer says that somebody was left out.
  * Location grants follow canSeeLocation, including when staff access switches
  * are present (an owner with listed schools is limited to those schools).
  *
  * find=1 is the desk's Find box. It also returns canceled students and open leads, with an
- * age, and up to 25 rows. Every other caller (the register, enrolling, the door) leaves it
+ * age, and 25 rows. Every other caller (the register, enrolling, the door) leaves it
  * out and gets current students only, as before.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -16,10 +20,13 @@ import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { currentRankOrder } from './current-rank.ts';
 import { chicagoToday } from './dates.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
+import { SIDE_LOCATIONS, sideOf } from './brand-side.ts';
+import { nameLettersSql, nameWords } from './gn-words.ts';
 import { ageYears } from './testing-sheet.ts';
 
+/** Rows when the page does not say how many, and the most it may ask for. */
 const SEARCH_LIMIT = 10;
-const FIND_LIMIT = 25;
+const MOST = 25;
 
 export type MemberSearchHit = {
   id: string;
@@ -36,7 +43,7 @@ export type MemberSearchHit = {
   age?: number | null;
 };
 
-type SearchOptions = { q?: unknown; limit?: unknown; find?: unknown; locationId?: unknown };
+type SearchOptions = { q?: unknown; limit?: unknown; find?: unknown; locationId?: unknown; side?: unknown; near?: unknown };
 
 /** Schools this staff login may search. Empty means the query returns nobody. */
 export function memberSearchLocations(actor: Actor): string[] {
@@ -51,15 +58,34 @@ export function memberSearchLocations(actor: Actor): string[] {
   return actor.locationIds.filter(known).filter(id => canSeeLocation(actor, id));
 }
 
-function clampLimit(raw: unknown, most: number): number {
+function clampLimit(raw: unknown, usual: number): number {
   const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return most;
-  return Math.min(most, Math.floor(n));
+  if (!Number.isFinite(n) || n <= 0) return usual;
+  return Math.min(MOST, Math.floor(n));
 }
 
-function escapeLike(value: string): string {
+export function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, ch => '\\' + ch);
 }
+
+/** What is typed, as LIKE patterns. No words means nobody matches, never everybody. */
+function typed(q: string) {
+  const words = nameWords(q);
+  // A phone number, however it is typed. Fewer than four digits would match everyone.
+  const digits = /^[\d\s().+-]+$/.test(q) ? q.replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '') : '';
+  // With an @ any part of the address counts. Without one it has to start with what is typed: "mail" is in half of all addresses.
+  const one = q.toLowerCase(), whole = one.includes('@');
+  const email = /^\S{3,}$/.test(one) && /[a-z0-9]/.test(one) ? (whole ? '%' : '') + escapeLike(one) + '%' : null;
+  return {
+    words: words.length ? words.map(word => '%' + escapeLike(word) + '%') : null,
+    starts: '% ' + escapeLike(words.join(' ')) + '%',
+    phone: digits.length >= 4 ? '%' + digits + '%' : null,
+    email,
+  };
+}
+type Typed = ReturnType<typeof typed>;
+const phoneIs = (column: string, param: string) => `regexp_replace(coalesce(${column}, ''), '[^0-9]', '', 'g') like ${param}::text`;
+const emailIs = (column: string, param: string) => `lower(coalesce(${column}, '')) like ${param}::text`;
 
 function hitFromRow(row: Record<string, unknown>): MemberSearchHit {
   const first = row.first_name == null ? '' : String(row.first_name);
@@ -84,15 +110,18 @@ export async function searchMembersForDesk(
   pool: Sql,
   actor: Actor,
   opts: SearchOptions,
-): Promise<{ status: number; body: { members: MemberSearchHit[] } }> {
+): Promise<{ status: number; body: { members: MemberSearchHit[]; more: boolean } }> {
   assertStaff(actor);
   const q = String(opts.q ?? '').trim();
   if (q.length < 2) throw new CrmError(400, 'bad_query', 'Type at least two characters.');
   if (q.length > 80) throw new CrmError(400, 'bad_query', 'Search text is too long.');
   const find = opts.find === '1' || opts.find === true;
-  const oneSchool = String(opts.locationId ?? '').trim();
-  const locations = memberSearchLocations(actor).filter(id => !oneSchool || id === oneSchool);
-  if (!locations.length) return { status: 200, body: { members: [] } };
+  const asked = String(opts.locationId ?? '').trim();
+  const oneSchool = asked === 'all' ? '' : asked;
+  const side = sideOf(opts.side || null);
+  // The wall. Whatever the page asks for only takes schools away from this list.
+  const locations = memberSearchLocations(actor).filter(id => (!oneSchool || id === oneSchool) && (!side || SIDE_LOCATIONS[side].includes(id)));
+  if (!locations.length) return { status: 200, body: { members: [], more: false } };
 
   const params: unknown[] = [];
   const push = (value: unknown) => {
@@ -100,20 +129,55 @@ export async function searchMembersForDesk(
     return `$${params.length}`;
   };
   const locParam = push(locations);
-  const pattern = push('%' + escapeLike(q) + '%');
-  // A phone number, however it is typed. Fewer than four digits would match everyone.
-  const digits = /^[\d\s().+-]+$/.test(q) ? q.replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '') : '';
-  const phone = push(digits.length >= 4 ? '%' + digits + '%' : null);
-  const most = clampLimit(opts.limit, find ? FIND_LIMIT : SEARCH_LIMIT);
-  const limit = push(most);
+  const said = typed(q);
+  const words = push(said.words);
+  const starts = push(said.starts);
+  const phone = push(said.phone);
+  const email = push(said.email);
+  const near = push(String(opts.near ?? '').trim());
+  const most = clampLimit(opts.limit, find ? MOST : SEARCH_LIMIT);
+  // One more than is sent, to know whether somebody is left out.
+  const limit = push(most + 1);
+  // First who matches, then what is shown about them, so a short word that matches a thousand students stays quick.
   const text =
-    `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
+    `with typed as materialized (
+      select m.id, ${find ? `(m.status = 'cancelled')` : 'false'} as gone,
+             case when own.name like ${starts}::text then 0 when own.name like all(${words}::text[]) then 1 else 2 end as far
+        from members m
+        join families f on f.id = m.family_id
+        cross join lateral (select ' ' || ${nameLettersSql(`concat_ws(' ', m.first_name, m.last_name, m.preferred_name)`)} as name) own
+        cross join lateral (
+          select ${nameLettersSql(`concat_ws(' ', f.display_name, string_agg(concat_ws(' ', g.first_name, g.last_name), ' '))`)} as names,
+                 coalesce(bool_or(${phoneIs('g.phone', phone)} or ${phoneIs('g.phone_2', phone)}), false) as phone,
+                 coalesce(bool_or(${emailIs('g.email', email)} or ${emailIs('g.secondary_email', email)} or ${emailIs('g.email_2', email)}), false) as email
+            from guardian_families gf
+            join guardians g on g.id = gf.guardian_id
+           where gf.family_id = m.family_id
+        ) parents
+       where m.location_id = any(${locParam}::text[])
+         ${find ? '' : `and m.status in ('trial', 'active', 'hold')`}
+         and (
+           own.name || ' ' || parents.names like all(${words}::text[])
+           or parents.phone
+           or parents.email
+           or ${emailIs('m.email', email)}
+           or exists (
+             select 1 from member_contacts c
+              where c.family_id = m.family_id
+                and ${phoneIs('c.phone', phone)}
+           )
+         )
+       order by gone, far, (m.location_id = ${near}::text) desc, m.last_name, m.first_name, m.id
+       limit ${limit}
+    )
+    select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
             payer.name as parent_name,
             f.display_name as family_name,
             plan.plan_name as plan_name,
             rk.rank_name as rank_name${find ? `,
             to_char(m.birth_date, 'YYYY-MM-DD') as birth_date` : ''}
-       from members m
+       from typed
+       join members m on m.id = typed.id
        join families f on f.id = m.family_id
        left join lateral (
          select p.name as plan_name
@@ -140,33 +204,10 @@ export async function searchMembersForDesk(
           order by case gf.role when 'payer' then 0 else 1 end, g.created_at
           limit 1
        ) payer on true
-      where m.location_id = any(${locParam}::text[])
-        ${find ? '' : `and m.status in ('trial', 'active', 'hold')`}
-        and (
-          m.first_name ilike ${pattern} escape '\\'
-          or m.last_name ilike ${pattern} escape '\\'
-          or coalesce(m.preferred_name, '') ilike ${pattern} escape '\\'
-          or (coalesce(m.first_name, '') || ' ' || coalesce(m.last_name, '')) ilike ${pattern} escape '\\'
-          or coalesce(f.display_name, '') ilike ${pattern} escape '\\'
-          or exists (
-            select 1 from guardian_families gf
-              join guardians g on g.id = gf.guardian_id
-             where gf.family_id = m.family_id
-               and ((coalesce(g.first_name, '') || ' ' || coalesce(g.last_name, '')) ilike ${pattern} escape '\\'
-                 or regexp_replace(coalesce(g.phone, ''), '[^0-9]', '', 'g') like ${phone}::text
-                 or regexp_replace(coalesce(g.phone_2, ''), '[^0-9]', '', 'g') like ${phone}::text)
-          )
-          or exists (
-            select 1 from member_contacts c
-             where c.family_id = m.family_id
-               and regexp_replace(coalesce(c.phone, ''), '[^0-9]', '', 'g') like ${phone}::text
-          )
-        )
-      order by ${find ? `(m.status = 'cancelled'), (${beginsWith(push(escapeLike(q) + '%'))}) desc, ` : ''}m.last_name, m.first_name
-      limit ${limit}`;
+      order by typed.gone, typed.far, (m.location_id = ${near}::text) desc, m.last_name, m.first_name, m.id`;
 
   const rows = (await pool.query(text, params)).rows;
-  if (!find) return { status: 200, body: { members: rows.map(hitFromRow) } };
+  if (!find) return { status: 200, body: { members: rows.slice(0, most).map(hitFromRow), more: rows.length > most } };
 
   const today = chicagoToday();
   const belts = await attachPortalRanks(pool, rows.map(row => ({ id: String(row.id) })));
@@ -176,20 +217,16 @@ export async function searchMembersForDesk(
     kind: 'student',
     age: ageYears(row.birth_date == null ? null : String(row.birth_date), today),
   }));
-  const leads = await findLeads(pool, locations, q, digits, most);
+  const leads = await findLeads(pool, locations, said, most + 1);
   // A lead is worth more to the desk than a student who left, and less than one who trains.
   const here = students.filter(row => row.status !== 'cancelled');
   const gone = students.filter(row => row.status === 'cancelled');
-  return { status: 200, body: { members: [...here, ...leads, ...gone].slice(0, most) } };
-}
-
-function beginsWith(param: string): string {
-  return `coalesce(m.first_name, '') ilike ${param} escape '\\' or coalesce(m.last_name, '') ilike ${param} escape '\\'
-          or (coalesce(m.first_name, '') || ' ' || coalesce(m.last_name, '')) ilike ${param} escape '\\'`;
+  const all = [...here, ...leads, ...gone];
+  return { status: 200, body: { members: all.slice(0, most), more: all.length > most } };
 }
 
 /** Open leads. A lead who joined is found as the student they became. */
-async function findLeads(pool: Sql, locations: string[], q: string, digits: string, most: number): Promise<MemberSearchHit[]> {
+async function findLeads(pool: Sql, locations: string[], said: Typed, most: number): Promise<MemberSearchHit[]> {
   const { rows } = await pool.query(
     `select l.id, l.location_id, l.pipeline_status, l.child_age,
             coalesce(nullif(btrim(coalesce(l.first_name, '') || ' ' || coalesce(l.last_name, '')), ''), nullif(btrim(l.child_name), ''), l.guardian_name) as name,
@@ -198,13 +235,12 @@ async function findLeads(pool: Sql, locations: string[], q: string, digits: stri
       where l.location_id = any($1::text[])
         and l.converted_member_id is null
         and l.pipeline_status in ('new', 'trial_booked', 'trial_attended')
-        and (concat_ws(' ', l.guardian_name, l.child_name) ilike $2 escape '\\'
-          or concat_ws(' ', l.first_name, l.last_name) ilike $2 escape '\\'
-          or concat_ws(' ', l.guardian_first_name, l.guardian_last_name) ilike $2 escape '\\'
-          or regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g') like $3::text)
+        and (${nameLettersSql(`concat_ws(' ', l.first_name, l.last_name, l.child_name, l.guardian_name, l.guardian_first_name, l.guardian_last_name)`)} like all($2::text[])
+          or ${phoneIs('l.phone', '$3')}
+          or ${emailIs('l.email', '$4')})
       order by l.created_at desc
-      limit $4`,
-    [locations, '%' + escapeLike(q) + '%', digits.length >= 4 ? '%' + digits + '%' : null, most],
+      limit $5`,
+    [locations, said.words, said.phone, said.email, most],
   );
   return rows.map((row): MemberSearchHit => {
     const name = String(row.name || '').trim();

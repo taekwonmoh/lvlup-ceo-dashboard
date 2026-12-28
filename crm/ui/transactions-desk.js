@@ -384,24 +384,183 @@
 
   /**
    * The same refund window, opened from another page for one payment. about: { paymentRef,
-   * invoiceNumber, locationId, amountCents, reason }. The row is read from the payment history, so
-   * what may be given back is always what the server says. Resolves to '' or to what went wrong.
+   * invoiceNumber, locationId, amountCents, reason }, and for a part that is owed for one thing in
+   * the payment also { itemId, maxCents }: then no more than that goes back. The row is read from the payment history, so
+   * what may be given back is always what the server says. `wentBackCents` is what the other page
+   * believes went back so far: another number means that page is old. `keptFor` says what a part is
+   * for, when the child keeps the spot. Resolves to '' or to what went wrong.
    */
   function openRefund(ctx, about) {
+    return readRow(ctx, about).then(function (found) {
+      if (found.problem) return found.problem;
+      var row = found.row;
+      if (typeof about.wentBackCents === 'number' && about.wentBackCents !== goneOf(row)) return MEANWHILE;
+      refund = { row: row, about: about, key: newKey(), step: 'edit', most: 0, itemId: '', amount: '', reason: about.reason || '', message: '', busy: false };
+      var problem = fillRefund(ctx);
+      if (problem) refund = null;
+      ctx.render();
+      return problem;
+    });
+  }
+  var MEANWHILE = 'Money went back on this payment meanwhile. Look at it again first. Nothing was sent.';
+  /** What went back of the whole payment, or is on its way. */
+  function goneOf(row) { return Math.max(0, row.amountCents - row.refundableCents); }
+  /** What went back for what this window is about, as it was read. The server says no when that is not so any more. */
+  function seenBack() { var part = partOf(refund.itemId); return part ? part.wentBackCents : goneOf(refund.row); }
+  function readRow(ctx, about) {
     var params = new URLSearchParams();
     params.set('q', about.invoiceNumber || '');
     if (SCHOOLS.indexOf(about.locationId) >= 0) params.set('locationId', about.locationId);
     params.set('limit', String(PAGE));
     params.set('offset', '0');
     return ctx.api('/v1/billing/transactions?' + params.toString()).then(function (res) {
-      if (!res || !res.ok || !res.body || !Array.isArray(res.body.transactions)) return messageOf(res, 'The payment did not load. Try again.');
+      if (!res || !res.ok || !res.body || !Array.isArray(res.body.transactions)) return { problem: messageOf(res, 'The payment did not load. Try again.') };
       var row = res.body.transactions.filter(function (item) { return item.paymentRef === about.paymentRef && item.type === 'payment'; })[0];
-      if (!row) return 'This payment was not found in the payment history. Look for it in Billing, under Transactions.';
-      if (!row.canRefund) return row.waitingCents ? 'A refund of this payment has no clear answer yet. It is in Billing, under Charges to check.' : 'This payment cannot be refunded here. Look at it in Billing, under Transactions.';
-      refund = { row: row, key: newKey(), step: 'edit', amount: dollars(Math.min(about.amountCents, row.refundableCents)), reason: about.reason || '', message: '', busy: false };
-      ctx.render();
-      return '';
+      if (!row) return { problem: 'This payment was not found in the payment history. Look for it in Billing, under Transactions.' };
+      if (!row.canRefund) return { problem: row.waitingCents ? 'A refund of this payment has no clear answer yet. It is in Billing, under Charges to check.' : row.refundableCents ? 'This payment cannot be refunded here. Look at it in Billing, under Transactions.' : 'This whole payment was given back already.' };
+      return { row: row };
     });
+  }
+  /** Amounts from the payment as it was just read, never from the page that opened the window. */
+  function fillRefund(ctx) {
+    var row = refund.row;
+    var about = refund.about;
+    refund.most = Math.min(about.maxCents || row.refundableCents, row.refundableCents);
+    refund.itemId = about.itemId || '';
+    refund.amount = about.amountCents ? dollars(Math.min(about.amountCents, refund.most)) : '';
+    if (!about.itemId) pickCamp(ctx);
+    var part = about.itemId && partOf(about.itemId);
+    if (about.keepsSpot) {
+      // Somebody took the child off just now, or an older API cannot do it yet.
+      if (!mayKeep(part)) return part && part.credit ? 'This child has a free credit for the date, so no money goes back.' : 'A part of this cannot be given back right now. Look at the list again: the child may be off it.';
+      choosePart(ctx, about.itemId);
+      if (about.keptFor) {
+        keptFor(about.keptFor, about.amountCents);
+        if (about.keptFor !== refund.keptFor) refund.reason = ''; // the difference went back already, so this is something else
+      }
+      refund.keeps = true;
+    } else if (part) {
+      if (part.credit) return 'This child has a free credit for the date, so no money goes back. An owner or a manager can end the credit first, on the Camps page.';
+      if (part.owedCents) refund.amount = dollars(Math.min(part.owedCents, refund.most));
+    }
+    return '';
+  }
+  /** Somebody gave money back while this window was open. It shows the payment as it is now. */
+  function readAnew(ctx, words) {
+    var mine = refund;
+    mine.busy = true;
+    return readRow(ctx, { paymentRef: mine.row.paymentRef, invoiceNumber: mine.row.invoiceNumber, locationId: mine.row.locationId }).then(function (found) {
+      if (refund !== mine) return;
+      mine.busy = false;
+      var at = mine.part || mine.itemId;
+      var problem = found.problem;
+      if (found.row) {
+        mine.row = found.row;
+        if (mine.about) {
+          problem = fillRefund(ctx);
+          var why = document.getElementById('tx-refund-reason');
+          if (why && mine.about.keptFor && mine.about.keptFor !== mine.keptFor) why.value = ''; // the reason was for what went back meanwhile
+        }
+        else { mine.most = mine.row.refundableCents; pickCamp(ctx); if (mine.choose && at) choosePart(ctx, at); }
+        // How much of it still goes back is a new question.
+        if (!campOf(mine.row)) mine.amount = '';
+        setBox(mine.amount);
+      }
+      if (problem) mine.step = 'unclear';
+      mine.message = problem ? words + ' ' + problem : words;
+      ctx.render();
+    });
+  }
+  function setBox(value) { var node = document.getElementById('tx-refund-amount'); if (node) node.value = value; }
+
+  /* ---- a camp payment: every child on every date is a part of its own ----
+   * An older API sends no parts. Then the window is as before. */
+  function campOf(row) { return Array.isArray(row.camp) && row.camp.length ? row.camp : null; }
+  function wentBack(parts) { return parts.reduce(function (sum, part) { return sum + part.wentBackCents; }, 0); }
+  /** All of it at once: only a payment nobody touched, or what is left when nobody of it comes. */
+  function mayAll(row) {
+    var parts = campOf(row);
+    return row.refundableCents === row.amountCents || !parts.some(function (part) { return part.state === 'on' && part.leftCents > 0; });
+  }
+  /** What may go back for one child. An owner or a manager may give more than is owed to a child who is off the list. */
+  function mayGive(part) { return Math.max(part.owedCents, part.mayGiveCents || 0); }
+  /** What may go back while the child stays on the list, less than what is left. Only an owner or a manager. */
+  function mayKeep(part) { return part && part.state === 'on' ? part.mayKeepCents || 0 : 0; }
+  function partOf(id) { return (campOf(refund.row) || []).filter(function (one) { return one.itemId === id; })[0]; }
+  /** What of a cheaper date is not given back yet. */
+  function openPrice() { var part = partOf(refund.itemId); return part ? part.openDifferenceCents || 0 : 0; }
+  /** Why a child who stays gets a part back. An early price goes along when the child moves again. A price difference is over then. */
+  function keptFor(why, amount) {
+    refund.keptFor = openPrice() ? why : 'price';
+    refund.amount = refund.keptFor === 'difference' ? dollars(Math.min(openPrice(), refund.most)) : amount && why === 'price' ? dollars(Math.min(amount, refund.most)) : '';
+    refund.message = '';
+    setBox(refund.amount);
+  }
+  /** The child stays on the list. Then the person says so with a check of its own. */
+  function isPartial() { return mayKeep(partOf(refund.itemId)) > 0; }
+  /** The most is more than the rule says. The API hears that this was meant. */
+  function isAnyway() {
+    var part = partOf(refund.itemId);
+    return !!part && !isPartial() && centsOf(refund.amount) > part.owedCents;
+  }
+  function choosePart(ctx, id) {
+    var part = partOf(id);
+    var keeps = mayKeep(part);
+    refund.part = id;
+    refund.keeps = false;
+    refund.keptFor = keeps && !(part.openDifferenceCents > 0) ? 'price' : '';
+    refund.itemId = part ? part.itemId : '';
+    refund.most = part ? Math.min(keeps || mayGive(part), refund.row.refundableCents) : id === 'all' ? refund.row.refundableCents : 0;
+    // How much of it is something the person has to say. The box starts empty then.
+    refund.amount = refund.most && !keeps ? dollars(part && part.owedCents ? Math.min(part.owedCents, refund.most) : refund.most) : '';
+    refund.message = '';
+    // The box on the page still has the amount of the part before.
+    setBox(refund.amount);
+  }
+  /** Opened from Billing, where nobody said yet which child it is for. */
+  function pickCamp(ctx) {
+    var parts = campOf(refund.row);
+    if (!parts) return;
+    var owed = parts.filter(function (part) { return part.owedCents > 0; });
+    refund.choose = true;
+    // One comes and one is off the list, or a part can go back for one who comes: a person says what it is. The whole payment is never the first choice then.
+    var mixed = parts.some(function (part) { return part.state === 'on'; }) && parts.some(function (part) { return part.state !== 'on'; }) || parts.some(mayKeep);
+    choosePart(ctx, owed.length === 1 ? owed[0].itemId : !owed.length && !mixed && mayAll(refund.row) ? 'all' : '');
+  }
+  function partWords(ctx, part) {
+    var back = part.wentBackCents ? ctx.money(part.wentBackCents) + ' went back already. ' : '';
+    if (part.credit) return back + (part.credit === 'used' ? 'Off the list. A free credit for another date was given, and it is used.' : 'Off the list, with a free credit for another date. An owner or a manager can end the credit on the Camps page. Then the money can go back.');
+    if (part.owedCents) return back + (part.state === 'no_place' ? 'Paid, and never had a spot. ' : 'Off the list. ') + ctx.money(part.owedCents) + ' is still to give back.';
+    if (part.state === 'on') return back + 'Still on the list. ' + ctx.money(part.leftCents) + ' is for this child.' + (mayKeep(part) ? ' You can give back a part, and the child keeps the spot.' : '');
+    if (mayGive(part)) return back + 'Off the list. By the rule nothing goes back. You can still give back ' + ctx.money(mayGive(part)) + '.';
+    return back + (part.leftCents ? 'Off the list. By the rule nothing goes back. Only an owner or a manager can change that.' : back ? '' : 'Off the list.');
+  }
+  function campHtml(ctx) {
+    var parts = campOf(refund.row);
+    if (!parts) return '';
+    var esc = ctx.esc;
+    var line = function (part) { return '<span><strong>' + esc(part.child) + '</strong><span>' + esc(part.date) + '</span><span>' + esc(partWords(ctx, part)) + '</span></span>'; };
+    if (!refund.choose) return '<ul class="tx-parts">' + parts.filter(function (part) { return part.itemId === refund.itemId; }).map(function (part) { return '<li class="tx-part">' + line(part) + '</li>'; }).join('') + '</ul>';
+    var pick = function (id, html) { return '<button type="button" class="tx-part' + (refund.part === id ? ' on' : '') + '" data-act="tx-refund-part" data-id="' + esc(id) + '" aria-pressed="' + (refund.part === id) + '"' + (refund.busy ? ' disabled' : '') + '>' + html + '</button>'; };
+    var all = mayAll(refund.row);
+    var choices = parts.some(function (part) { return mayGive(part) || mayKeep(part); });
+    return (wentBack(parts) ? '<p class="note">' + esc(ctx.money(wentBack(parts))) + ' of this payment went back already.</p>' : '') +
+      '<p class="tx-parts-head"><strong>' + (choices || all ? 'Which child is this for?' : 'Nothing can go back now') + '</strong></p><ul class="tx-parts">' + parts.map(function (part) { return '<li>' + (mayGive(part) || mayKeep(part) ? pick(part.itemId, line(part)) : '<div class="tx-part still">' + line(part) + '</div>') + '</li>'; }).join('') +
+      (all && refund.row.refundableCents ? '<li>' + pick('all', '<span><strong>' + (wentBack(parts) ? 'All that is left' : 'The whole payment') + '</strong><span>' + esc(ctx.money(refund.row.refundableCents)) + '</span>' + (parts.some(function (part) { return part.state === 'on'; }) ? '<span>The kids stay on the list until somebody takes them off. Camps asks about it under Needs a look.</span>' : '') + '</span>') + '</li>' : '') + '</ul>' +
+      (choices || all ? '' : '<p class="meta">To give back money for a child who is on the list, take the child off on the Camps page first. The refund is the next step there. An owner or a manager can also give back a part, and the child keeps the spot.</p>');
+  }
+  /** A cheaper date and a lower price are two things. Asked only when both are possible. */
+  function whyHtml(ctx) {
+    if (!isPartial() || !openPrice()) return '';
+    var pick = function (why, title, words) { return '<li><button type="button" class="tx-part' + (refund.keptFor === why ? ' on' : '') + '" data-act="tx-refund-why" data-id="' + why + '" aria-pressed="' + (refund.keptFor === why) + '"><span><strong>' + title + '</strong><span>' + ctx.esc(words) + '</span></span></button></li>'; };
+    return '<p class="tx-parts-head"><strong>What is it for?</strong></p><ul class="tx-parts">' + pick('difference', 'The new date costs less', ctx.money(openPrice()) + ' is not given back yet.') + pick('price', 'A lower price', 'Like the early price. It stays when the child moves to another date.') + '</ul>';
+  }
+  /** Said again on the last step, so nobody sends the same money twice. */
+  function goneHtml(ctx, who) { return seenBack() ? '<p class="note" id="tx-refund-gone">' + ctx.esc(ctx.money(seenBack()) + ' already went back' + (who ? ' for ' + who.child : '') + '. This is on top of it.') + '</p>' : ''; }
+  /** "The child keeps the spot", as a check of its own. */
+  function keepsHtml(ctx) {
+    var part = partOf(refund.itemId);
+    return isPartial() ? '<button type="button" class="tx-keeps' + (refund.keeps ? ' on' : '') + '" role="checkbox" aria-checked="' + !!refund.keeps + '" id="tx-refund-keeps" data-act="tx-refund-keeps"><span class="tx-keeps-box" aria-hidden="true">' + (refund.keeps ? ctx.icon('check') : '') + '</span><span><strong>' + ctx.esc(part.child) + ' keeps the spot</strong><span>Stays on the list of ' + ctx.esc(part.date) + '.</span></span></button>' : '';
   }
 
   /** Drawn on every staff page, after the page itself. */
@@ -419,23 +578,27 @@
     var alert = refund.message ? '<p class="note" role="alert">' + esc(refund.message) + '</p>' : '';
     var body = '';
     if (refund.step === 'edit') {
-      body = '<label>Amount to give back<input id="tx-refund-amount" inputmode="decimal" autocomplete="off" value="' + esc(typed('tx-refund-amount', refund.amount)) + '"></label>' +
-        '<p class="meta">Up to ' + esc(ctx.money(row.refundableCents)) + (row.taxCents ? ', sales tax included' : '') + '.</p>' +
+      var none = refund.choose && !refund.part;
+      var parts = refund.choose && campOf(row);
+      if (none) body = campHtml(ctx) + alert + '<div class="pipe-actions">' + close + '</div>';
+      else body = campHtml(ctx) + whyHtml(ctx) + '<label>Amount to give back<input id="tx-refund-amount" inputmode="decimal" autocomplete="off"' + (parts && refund.part === 'all' ? ' readonly' : '') + ' value="' + esc(typed('tx-refund-amount', refund.amount)) + '"></label>' +
+        '<p class="meta">' + (isPartial() ? 'Less than what is left: up to ' : 'Up to ') + esc(ctx.money(refund.most)) + (row.taxCents ? ', sales tax included' : '') + '.</p>' + keepsHtml(ctx) +
         '<label>Reason<input id="tx-refund-reason" maxlength="200" autocomplete="off" value="' + esc(typed('tx-refund-reason', refund.reason)) + '"></label>' + alert +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-review">Next</button>' + close + '</div>';
     } else if (refund.step === 'confirm') {
+      var forWho = partOf(refund.itemId);
       body = '<p><strong>' + (byHand ? 'Record ' + esc(ctx.money(centsOf(refund.amount))) + ' given back?' : 'Give back ' + esc(ctx.money(centsOf(refund.amount))) + ' to ' + esc(row.method) + '?') + '</strong></p>' +
-        '<p class="meta">' + esc(refund.reason) + '</p>' +
+        (forWho ? '<p>For ' + esc(forWho.child) + ', ' + esc(forWho.date) + '.</p>' : '') + goneHtml(ctx, forWho) + (forWho && isAnyway() ? '<p class="note">By the rule ' + (forWho.owedCents ? 'only ' + esc(ctx.money(forWho.owedCents)) + ' goes' : 'nothing goes') + ' back for this child. You give it back anyway.</p>' : '') + (forWho && isPartial() ? '<p class="note">' + esc(forWho.child) + ' keeps the spot and stays on the list.</p>' : '') + '<p class="meta">' + esc(refund.reason) + '</p>' +
         (byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>'
           : centsOf(refund.amount) === row.amountCents ? '<p class="meta">If the payment has not settled yet, the charge is canceled instead.</p>' : '') + alert +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-send"' + off + '>' + (refund.busy ? 'Sending…' : byHand ? 'Record it' : 'Refund now') + '</button>' +
         // Once it was sent and not answered, a changed amount would be a second refund.
         (refund.unsure ? close.replace('Cancel', 'Close') : '<button type="button" class="ghost" data-act="tx-refund-back"' + off + '>Back</button>') + '</div>';
     } else body = alert + '<div class="pipe-actions">' + close + '</div>';
-    return '<div class="sheet"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
+    return '<div class="sheet' + (campOf(row) ? ' tx-camp' : '') + '"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Refund"><h2>Refund</h2>' +
       '<p class="lede">' + esc([row.memberName, row.description || row.kind, day(row.paidOn), ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '</p>' + body +
-      (refund.step === 'edit' ? '<p class="meta">A refund does not cancel a membership, class, event, or shop order. Do that separately.' + (row.monthNote ? ' ' + esc(row.monthNote) : '') + '</p>' : '') + '</div></div>';
+      (refund.step === 'edit' && !campOf(row) ? '<p class="meta">A refund does not cancel a membership, class, event, or shop order. Do that separately.' + (row.monthNote ? ' ' + esc(row.monthNote) : '') + '</p>' : '') + '</div></div>';
   }
 
   function review(ctx) {
@@ -443,8 +606,10 @@
     refund.reason = typed('tx-refund-reason', refund.reason).trim();
     var cents = centsOf(refund.amount);
     refund.message = !cents ? 'Enter an amount, like 21.10.'
-      : cents > refund.row.refundableCents ? 'The most you can give back is ' + ctx.money(refund.row.refundableCents) + '.'
-        : !refund.reason ? 'Enter a reason.' : '';
+      : cents > refund.most ? 'The most you can give back is ' + ctx.money(refund.most) + (isPartial() ? ' while the child keeps the spot. To give back all of it, take the child off the list first, on the Camps page.' : '.')
+        : isPartial() && !refund.keptFor ? 'Choose what it is for: the new date costs less, or a lower price.'
+        : refund.keptFor === 'difference' && isPartial() && cents > openPrice() ? 'Only ' + ctx.money(openPrice()) + ' of the price difference is not given back yet. For more, choose A lower price.'
+        : !refund.reason ? 'Enter a reason.' : isPartial() && !refund.keeps ? 'Check the box: ' + partOf(refund.itemId).child + ' keeps the spot. To take the child off, use the Camps page.' : '';
     if (!refund.message) refund.step = 'confirm';
     ctx.render();
   }
@@ -471,7 +636,7 @@
     mine.message = '';
     ctx.render();
     ctx.api('/v1/billing/payments/' + encodeURIComponent(mine.row.paymentRef) + '/refund', {
-      method: 'POST', body: { amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key },
+      method: 'POST', body: Object.assign({ amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key }, mine.itemId ? { itemId: mine.itemId } : {}, isAnyway() ? { anyway: true } : {}, isPartial() && mine.keeps ? { keepsSpot: true, keptFor: mine.keptFor } : {}, { wentBackCents: seenBack() }, mine.part === 'all' ? { everybody: true } : {}),
     }).then(function (res) {
       mine.busy = false;
       var body = (res && res.body) || {};
@@ -490,6 +655,7 @@
         mine.step = 'edit';
         mine.key = newKey();
         mine.message = messageOf(res, 'Nothing was refunded.');
+        if (code === 'changed') { readAgain(); readAnew(ctx, mine.message); }
       } else if (res && res.status === 502 && code === 'refund_unconfirmed') {
         mine.step = 'unclear';
         mine.message = body.error.message;
@@ -637,7 +803,8 @@
       var rows = el.getAttribute('data-where') === 'member' ? memberRows : (list && list.body && list.body.transactions) || [];
       var row = rows[Number(el.getAttribute('data-index'))];
       if (!row || row.paymentRef !== el.getAttribute('data-ref')) return true;
-      refund = { row: row, key: newKey(), step: 'edit', amount: dollars(row.refundableCents), reason: '', message: '', busy: false };
+      refund = { row: row, key: newKey(), step: 'edit', most: row.refundableCents, amount: dollars(row.refundableCents), reason: '', message: '', busy: false };
+      pickCamp(ctx);
       ctx.render();
       return true;
     }
@@ -649,6 +816,9 @@
     if (mail && act === 'tx-receipt-send') { sendReceipt(ctx); return true; }
     if (mail && act === 'tx-receipt-close') { if (!mail.busy) { mail = null; ctx.render(); } return true; }
     if (!refund) return false;
+    if (act === 'tx-refund-part') { if (!refund.busy) { refund.reason = typed('tx-refund-reason', refund.reason); choosePart(ctx, el.getAttribute('data-id')); ctx.render(); } return true; }
+    if (act === 'tx-refund-why') { if (!refund.busy) { refund.reason = typed('tx-refund-reason', refund.reason); keptFor(el.getAttribute('data-id')); ctx.render(); } return true; }
+    if (act === 'tx-refund-keeps') { if (!refund.busy) { refund.amount = typed('tx-refund-amount', refund.amount); refund.reason = typed('tx-refund-reason', refund.reason); refund.keeps = !refund.keeps; ctx.render(); } return true; }
     if (act === 'tx-refund-review') { review(ctx); return true; }
     if (act === 'tx-refund-back') { if (!refund.busy) { refund.step = 'edit'; refund.message = ''; ctx.render(); } return true; }
     if (act === 'tx-refund-send') { send(ctx); return true; }

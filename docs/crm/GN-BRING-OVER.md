@@ -2,13 +2,13 @@
 
 `crm/scripts/gn-bring-over.ts` reads a GymDesk bookings file for one Go Ninja location and writes SQL that puts its camp weeks, no-school days, Parent Night Out dates, and the children on them in the CRM. It works offline. It never connects to a database, sends a message, or charges anything. What a family paid is a note on the list and is not CRM income.
 
-It needs migrations 221 to 223. It can run before the pages are on: nobody sees the lists until an owner turns the location on.
+It needs migrations 221 to 223, which are in production. It can run before the pages are on: nobody sees the lists until an owner turns the location on.
 
 ## The dates
 
-- `--dates-only` makes the 2027 dates without a file: ten camp weeks and six no-school days in Waunakee, and five camp weeks in Verona. Each starts at 40 spots. Staff change that number on the page.
+- `--dates-only` makes the 2027 dates without a file: ten camp weeks, six no-school days, and four nights in Waunakee, and five camp weeks and four nights in Verona. Each starts at 40 spots. Staff change that number on the page.
 - Camp opens at 7:45 AM. Pickup is 4:30 PM in Waunakee and 4:00 PM in Verona, as goninja.net says. The end of a no-school day is not written down anywhere, so it is empty.
-- Parent Night Out on Feb 13, Apr 10, Apr 30, and Aug 7, 2027 has no location yet, so it is not made. A manager adds each one with "Add a date" when the location is known.
+- Parent Night Out is on Feb 13, Apr 10, Apr 30, and Aug 7, 2027, at both locations. When it starts and ends is not known yet, so both times are empty. A manager sets them on the date. Until a start time is set, the 24 hours of the refund rule count from the start of that day.
 
 ## Steps, for one location at a time
 

@@ -69,8 +69,7 @@ test('the open list, the program and the belt are in the address, and a link to 
 });
 
 test('the search looks in the rows that are here: student, parent, and phone', async () => {
-  const { page, names, type } = await members();
-  const asked = page.total();
+  const { page, names, type } = await members({}, call => call.path === '/v1/members/search' ? ok({ members: [], more: false }) : undefined);
   await type('birch');
   assert.deepEqual(names(), ['Ben']);
   await type('555-0177');
@@ -80,7 +79,9 @@ test('the search looks in the rows that are here: student, parent, and phone', a
   assert.match(page.text(), /Nobody in Active matches\. On hold has 1/);
   await page.tap('ml-list', 'On hold has 1');
   assert.deepEqual(names(), ['Dot']);
-  assert.equal(page.total(), asked, 'nothing was asked of the server');
+  for (const words of ['Birch, Lee', 'sample ben', 'pat', '1 (608) 555-0177']) { await page.tap('ml-list', 'Active'); await type(words); assert.ok(names().length, words); }
+  await type('example');
+  assert.deepEqual(names(), [], 'a word that is in every email address finds nobody');
 });
 
 test('sorted by last class, the ones who never came are at the end, both ways', async () => {

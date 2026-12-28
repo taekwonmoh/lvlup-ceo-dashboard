@@ -370,6 +370,21 @@ test('two refunds at the same moment cannot give back more than was paid', async
   assert.equal(gateway.moneySent().length, 2);
 });
 
+test('a window that was open while somebody else gave money back sends nothing, and says how much went back', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  assert.equal((await refund(owner, sale.ref, 500, { wentBackCents: 0 })).status, 201);
+  const old = await refund(owner, sale.ref, 500, { wentBackCents: 0 });
+  assert.deepEqual([old.status, old.body.error.code, gateway.moneySent().length], [409, 'changed', 1]);
+  assert.match(old.body.error.message, /^\$5\.00 went back meanwhile\. Look again\./);
+  assert.equal((await refund(owner, sale.ref, 500, { wentBackCents: 500 })).status, 201);
+  // Two windows that were opened at the same time: one refund.
+  const both = await Promise.all([refund(owner, sale.ref, 100, { wentBackCents: 1000 }), refund(owner, sale.ref, 100, { wentBackCents: 1000 })]);
+  assert.deepEqual([both.map(answer => answer.status).sort(), gateway.moneySent().length], [[201, 409], 3]);
+  // A page from before does not say it. It works as it always did.
+  assert.equal((await refund(owner, sale.ref, 100)).status, 201);
+});
+
 /** Holds the first query that matches until the test lets it go, after its answer is already read. */
 function pausing(match: RegExp) {
   let arrived!: () => void; let go!: () => void; let used = false;

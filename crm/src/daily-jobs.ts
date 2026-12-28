@@ -20,6 +20,8 @@ import { chicagoToday } from './dates.ts';
 import type { ScheduleBuilderEnv } from './class-schedule.ts';
 import { extendClasses } from './extend-classes.ts';
 import { finishEventOrders } from './event-orders.ts';
+import { finishCampOrders, sendLateCampEmails } from './gn-orders.ts';
+import { sendLateSignupEmails } from './event-signup-email.ts';
 import { finishPartyOrders } from './party-orders.ts';
 import { FINISHED_HOLDS_SQL } from './membership-finish.ts';
 import { applyDueTransfers, backFromHold } from './membership-lifecycle.ts';
@@ -116,9 +118,12 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
     { job: 'payment_sweep', run: async () => ({ partial: false, detail: { ...await sweepUnrecordedPayments(pool) } }) },
     { job: 'event_orders', run: async () => ({ partial: false, detail: { ...await finishEventOrders(pool) } }) },
     { job: 'party_orders', run: async () => ({ partial: false, detail: { ...await finishPartyOrders(pool) } }) },
+    { job: 'camp_orders', run: async () => ({ partial: false, detail: { ...await finishCampOrders(pool), ...await sendLateCampEmails(pool, deps.followUp || followUpDepsFromEnv(env, pool)) } }) },
     { job: 'refund_sweep', run: async () => ({ partial: false, detail: { ...await sweepUnrecordedRefunds(pool) } }) },
     // Receipts for one-time purchases and refunds that were saved after the desk had its answer.
     { job: 'sale_receipts', run: async () => ({ partial: false, detail: { ...await sendLateSaleReceipts(pool, deps.followUp || followUpDepsFromEnv(env, pool)) } }) },
+    // The same for sign-ups for an event where nothing was paid. After the receipts, which carry the others.
+    { job: 'signup_emails', run: async () => ({ partial: false, detail: { ...await sendLateSignupEmails(pool, deps.followUp || followUpDepsFromEnv(env, pool)) } }) },
     // Does nothing until an owner turns it on. A school whose login failed is read again on the next run.
     { job: 'returns_check', run: async () => {
       const out = await checkReturnsForSchools(pool, env, { now, deps: { fetch: deps.fetch }, followUp: deps.followUp });

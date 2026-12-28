@@ -61,6 +61,19 @@
     return sign + '$' + dollars + '.' + coins;
   }
 
+  var LETTERS = { 'ø': 'o', 'ł': 'l', 'đ': 'd', 'ð': 'd', 'ı': 'i', 'æ': 'ae', 'œ': 'oe', 'ß': 'ss', 'þ': 'th' };
+  /** The words of a name without capitals, accents, and marks: the rule of nameWords in src/gn-words.ts, which the server searches with. */
+  function nameWords(text) {
+    return String(text == null ? '' : text).replace(/\s+/g, ' ').trim().replace(/^([^,]+),\s*([^,]+)$/, '$2 $1').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’‘`.]/g, '').replace(/[øłđðıæœßþ]/g, function (one) { return LETTERS[one]; })
+      .split(/[^\p{L}\p{N}]+/u).filter(function (word) { return word && !/^(jr|sr|ii|iii|mr|mrs|ms|dr)$/.test(word); });
+  }
+  /** Every typed word is somewhere in the text, in any order, so "Last, First" is the same as "First Last". */
+  function nameFinds(text, typed) {
+    var words = nameWords(typed);
+    var all = nameWords(text).join(' ');
+    return words.length > 0 && words.every(function (word) { return all.indexOf(word) >= 0; });
+  }
+
   function schools() {
     if (root.CRM_PREVIEW && Array.isArray(root.CRM_PREVIEW.schools) && root.CRM_PREVIEW.schools.length) {
       return root.CRM_PREVIEW.schools;
@@ -744,6 +757,8 @@
     school: school,
     schools: schools,
     names: names,
+    nameWords: nameWords,
+    nameFinds: nameFinds,
     people: people,
     person: person,
     seed: seed,

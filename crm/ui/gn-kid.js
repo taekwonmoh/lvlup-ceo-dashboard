@@ -161,8 +161,25 @@
     var other = names.filter(function (name, at) { return name.toLowerCase() !== low && names.indexOf(name) === at; });
     return other.length ? other.join(' and ') + ', maybe the same child,' : 'Another ' + fullName(kid) + ' on file';
   }
-  /** "Other note" in the form: an inhaler in the bag, or a second parent. Wherever the child is on a list. */
-  function noteHtml(ctx, kid) { return kid.note ? '<span class="gn-note"><strong>Note:</strong> ' + ctx.esc(kid.note).replace(/\n+/g, '<br>') + '</span>' : ''; }
+  /** "Other note" in the form: an inhaler in the bag, or a second parent. Wherever the child is on a list, always
+   *  under the allergies and who may NOT pick up. A long one is shortened, and one tap shows all of it. */
+  var SHORT = 160;
+  var allOf = {};
+  function noteHtml(ctx, kid) {
+    if (!kid.note) return '';
+    var id = String(kid.kidId || kid.memberId || '');
+    var lines = kid.note.split(/\n+/).filter(Boolean);
+    var long = kid.note.length > SHORT || lines.length > 2;
+    var words = long && !allOf[id] ? lines.slice(0, 2).join('\n').slice(0, SHORT).replace(/\s+\S*$/, '') + ' …' : kid.note;
+    return '<span class="gn-note"><strong>Note:</strong> ' + ctx.esc(words).replace(/\n+/g, '<br>') + '</span>' + (long ? button(ctx, 'gk-note', (allOf[id] ? 'Show less' : 'Show all') + '<span class="gn-sr"> of the note about ' + ctx.esc(fullName(kid)) + '</span>', { 'data-id': id, 'aria-expanded': allOf[id] ? 'true' : 'false' }, 'textbtn gn-note-all') : '');
+  }
+  /** Online the youngest age is 7. Anybody on staff may add a younger child, so this is only said, and stops nothing. */
+  function youngWords(first, birthDate, age, onDay) {
+    var years = null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(birthDate || '')) && birthDate > '1990') years = Number(onDay.slice(0, 4)) - Number(birthDate.slice(0, 4)) - (onDay.slice(5) < birthDate.slice(5) ? 1 : 0);
+    else if (age != null && /^\d{1,2}$/.test(String(age).trim())) years = Number(age);
+    return years == null || years < 0 || years >= 7 ? '' : (first || 'This child') + ' is under 7. The website books from age 7. You can add ' + (first || 'the child') + ' here.';
+  }
   /** What other entries with this child's name say, and this one does not. Each thing once. */
   function alsoSaid(kid) {
     var out = { allergies: [], mayNot: [] };
@@ -182,16 +199,66 @@
   }
   /** Without anybody who is also on the "may not pick up" list. */
   function people(list, word) { return (list || []).filter(function (row) { return row && row.name && !row.barred; }).map(function (row) { return row.name + (word || row.relation ? ' (' + (word || row.relation) + ')' : ''); }); }
+  /** Who may NOT pick up, each name once. Two notes about one person are two rows on file, and both are on the child's page. */
+  function notNames(kid) { return (kid.mayNot || []).map(function (row) { return String(row.name || '').trim(); }).filter(function (name, at, all) { return name && all.map(function (one) { return one.toLowerCase(); }).indexOf(name.toLowerCase()) === at; }); }
+  /* ---- typed on the website and not confirmed ----
+   * Anybody can type a child's name there, so none of it opens the door or bars a parent. Somebody
+   * named there as "may NOT pick up" leaves with the child only after staff wrote what they checked. */
+  function told(kid) { return kid.told || []; }
+  /** The same, typed about another entry that may be this child. */
+  function twinNot(kid) { return [].concat.apply([], (kid.twins || []).map(function (twin) { return twin.toldMayNot || []; })); }
+  function notWords(list) { return list.map(function (who) { return who.name + (who.note ? ' (“' + who.note + '”)' : ''); }).join(', ') + ' may NOT pick up'; }
+  /** A waiver counts for one location. The child as the list of the location `at` shows it. */
+  function childAt(kid, at) { return at && kid.waivers ? Object.assign({}, kid, { waiver: Object.assign({ on: null, note: null }, kid.waivers[at], { at: at }) }) : kid; }
+  function waiverTold(kid) { var one = told(kid).filter(function (row) { return row.waiver; })[0]; return one ? 'Signed online by ' + one.waiver.signer + ', not a parent on file' : ''; }
+  /** `people`: only what matters at the door. */
+  function toldWords(one, people) {
+    var who = function (list) { return list.map(function (person) { return person.name + (person.relation ? ' (' + person.relation + ')' : ''); }).join(', '); };
+    var can = (one.pickup || []).slice();
+    if (one.payer) can.unshift(one.payer);
+    return [can.length ? who(can) + ' can pick up' : '', (one.tookOff || []).length ? 'Our staff took ' + one.tookOff.join(' and ') + ' off the list earlier' : '', (one.mayNot || []).length ? notWords(one.mayNot) : '', one.emergency ? 'Emergency contact ' + [one.emergency.name, one.emergency.phone].filter(Boolean).join(' ') : '', one.waiver && !people ? 'Waiver signed by ' + one.waiver.signer + ', not a parent on file' : ''].filter(Boolean).join('. ');
+  }
+  function twinWords(kid) { return notWords(twinNot(kid)) + '. That was about another ' + fullName(kid) + ' on file. Ask if it is the same child.'; }
+  /** In a table column there is only room for who may and who may not. */
+  function toldHtml(ctx, kid, cell) {
+    return told(kid).map(function (one) {
+      var names = function (list) { return list.map(function (person) { return person.name; }).join(', '); };
+      var can = (one.payer ? [one.payer] : []).concat(one.pickup || []);
+      if (cell) return can.length || (one.mayNot || []).length ? '<span class="gn-told"><span><strong>Not confirmed</strong>' + (can.length ? '<br>' + ctx.esc(names(can)) : '') + (one.mayNot.length ? '<br>May NOT: ' + ctx.esc(one.mayNot.map(function (who) { return who.name + (who.note ? ' (“' + who.note + '”)' : ''); }).join(', ')) : '') + '</span></span>' : '';
+      var words = toldWords(one, true);
+      return words ? '<span class="gn-told">' + ctx.icon('alert') + '<span><strong>Typed online, not confirmed:</strong> ' + ctx.esc(words) + '.' + (one.own ? ' Another child has this name.' : '') + '</span></span>' : '';
+    }).join('') + (twinNot(kid).length ? '<span class="gn-told">' + (cell ? '' : ctx.icon('alert')) + '<span><strong>' + (cell ? 'Not confirmed' : 'Typed online, not confirmed:') + '</strong> ' + ctx.esc(twinWords(kid)) + '</span></span>' : '');
+  }
+  /** Not the person who only paid online for a child with the name of another one. */
+  function sureParents(kid) {
+    var only = told(kid).filter(function (one) { return one.own; }).map(function (one) { return one.buyerName.toLowerCase(); });
+    return only.length ? (kid.parents || []).filter(function (who) { return only.indexOf(who.name.toLowerCase()) < 0; }) : kid.parents || [];
+  }
+  /** "Dad" and "Avery's dad" stop nobody at the door. Only what is surely no name: a page never stops one the server takes, like Marc Parent. isFullName in src/gn-words.ts decides the rest. */
+  var KIN = /^(step|god|grand|great)*(dad|daddy|father|mom|mommy|mum|mother)s?$|^(step|god|grand|great)+parents?$|^parents$|^grand(ma|pa)s?$|^granny$/;
+  var BEFORE_A_NAME = /^((step|half)*(brother|sister|sibling)|step(son|daughter)|daughter|uncle|aunt|auntie|cousin|guardian|boyfriend|girlfriend|husband|wife|partner|ex|step|neighbor|nanny|babysitter|friend|his|their|unknown|bio|biological|birth|non|adoptive|legal|former|current)$/;
+  var NOT_A_NAME = /^(of|anyone|anybody|someone|somebody|everyone|everybody|nobody|others|people|family|relatives?|except|besides|unless|without|from|who|not|any|only|custodial|noncustodial)$/;
+  var LETTERS = { ø: 'o', ł: 'l', đ: 'd', ð: 'd', ı: 'i', æ: 'ae', œ: 'oe', ß: 'ss', þ: 'th' };
+  function halfName(name) {
+    var tidy = String(name || '').replace(/\s+/g, ' ').trim();
+    var words = tidy.replace(/^([^,]+),\s*([^,]+)$/, '$2 $1').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’‘`.]/g, '').replace(/[øłđðıæœßþ]/g, function (letter) { return LETTERS[letter]; })
+      .split(/[^\p{L}\p{N}]+/u).filter(function (word) { return word && !/^(jr|sr|ii|iii|mr|mrs|ms|dr)$/.test(word); });
+    while (words.length && (KIN.test(words[0]) || BEFORE_A_NAME.test(words[0]))) words.shift();
+    var last = words[words.length - 1] || '';
+    return words.length < 2 || last.length < 2 || words.some(function (word) { return NOT_A_NAME.test(word); }) || KIN.test(last) || /['’]s\s/.test(tidy);
+  }
+  function halfNameWords(name) { return 'Type the first and last name. “' + name + '” cannot stop anybody at the door.'; }
+
   function pickupHtml(ctx, kid, cell) {
-    var parents = people(kid.parents, 'parent');
+    var parents = people(sureParents(kid), 'parent');
     var others = people(kid.pickup);
-    var no = people(kid.mayNot).map(function (name) { return name.replace(/ \(.*$/, ''); });
+    var no = notNames(kid);
     var lead = cell ? '' : 'Pickup: ';
     // A parent is known from the family. Who else may come is a fact of its own, and it can be missing.
     var words = parents.concat(others).join(', ');
     return '<span class="gn-pickup">' + (words ? lead + ctx.esc(words) + (others.length ? '' : '. <span class="gn-missing">Others: ' + NOTHING + '</span>') : '<span class="gn-missing">' + lead + NOTHING + '</span>') + '</span>' +
       (no.length ? '<span class="gn-no">' + ctx.icon('x') + '<span>May NOT pick up: ' + ctx.esc(no.join(', ')) + '</span></span>' : '') +
-      (alsoSaid(kid).mayNot.length ? '<span class="gn-no">' + ctx.icon('x') + '<span>' + ctx.esc(otherName(kid, 'mayNot').replace(/,$/, '')) + ': may NOT be picked up by ' + ctx.esc(alsoSaid(kid).mayNot.join(', ')) + '. Ask if it is the same child.</span></span>' : '');
+      (alsoSaid(kid).mayNot.length ? '<span class="gn-no">' + ctx.icon('x') + '<span>' + ctx.esc(otherName(kid, 'mayNot').replace(/,$/, '')) + ': may NOT be picked up by ' + ctx.esc(alsoSaid(kid).mayNot.join(', ')) + '. Ask if it is the same child.</span></span>' : '') + toldHtml(ctx, kid, cell);
   }
   /** Two entries with the same name. Only a person can tell if it is one child. */
   function sameButton(ctx, kid, may, id) {
@@ -231,7 +298,7 @@
         (open ? act('gk-pick', 'Picked up', 'gn-in out', name) + act('gk-undo-here', 'Undo', 'gn-undo', 'the check-in of ' + name) : '');
     } else {
       html = '<span class="gn-state left"><span>Picked up ' + clockOf(visit.leftAt) + (visit.pickedUpBy ? ' by ' + ctx.esc(visit.pickedUpBy) : '') + '</span></span>' +
-        (visit.releasedBy ? '<span class="gn-quiet">Saved by ' + ctx.esc(visit.releasedBy) + (visit.idName || (visit.idChecked || []).length ? '. ID looked at' : '') + '</span>' : '') + (open ? act('gk-undo-left', 'Undo', 'gn-undo', 'the pickup of ' + name) : '') + (how.canCheckIn ? act('gk-back', 'Came back', 'gn-undo', name + ' is here again') : '');
+        (visit.releasedBy ? '<span class="gn-quiet">Saved by ' + ctx.esc(visit.releasedBy) + (visit.idName || (visit.idChecked || []).length ? '. ID looked at' : '') + '</span>' : '') + (visit.checked ? '<span class="gn-quiet">Named online as may NOT pick up. Checked: ' + ctx.esc(visit.checked.what) + ', with ' + ctx.esc(visit.checked.with) + '</span>' : '') + (open ? act('gk-undo-left', 'Undo', 'gn-undo', 'the pickup of ' + name) : '') + (how.canCheckIn ? act('gk-back', 'Came back', 'gn-undo', name + ' is here again') : '');
     }
     return '<div class="gn-visit">' + html + before + bad + '</div>';
   }
@@ -258,13 +325,17 @@
 
   /* ---- who is picking up ---- */
   function openSheet(ctx, key, from) {
-    sheet = { key: key, other: false, name: '', yes: false, yesFor: '', saw: false, needId: false, askedId: false, bad: '', stop: false, busy: false, near: [], isNot: [], tried: null };
+    sheet = { key: key, other: false, name: '', yes: false, yesFor: '', saw: false, needId: false, askedId: false, bad: '', stop: false, busy: false, near: [], isNot: [], tried: null, ask: null };
     opener = from || '';
     ctx.side.focusOn('gk-title');
     ctx.render();
   }
   /** While anybody may NOT pick up this child, somebody who is not on file needs a photo ID. The server checks it too. */
-  function needsId(kid) { return sheet.needId || (kid.mayNot || []).length > 0 || alsoSaid(kid).mayNot.length > 0; }
+  function needsId(kid) { return sheet.needId || guarded(kid); }
+  /** A name typed online that nobody answered yet: it can be right, so it asks for the photo ID too. */
+  function namedOnline(kid) { return twinNot(kid).length > 0 || told(kid).some(function (one) { return (one.mayNot || []).length > 0; }); }
+  function onlyTold(kid) { return !(kid.mayNot || []).length && !alsoSaid(kid).mayNot.length && namedOnline(kid); }
+  function guarded(kid) { return (kid.mayNot || []).length > 0 || alsoSaid(kid).mayNot.length > 0 || namedOnline(kid); }
   /** The yes of the parent. While anybody may NOT pick up this child it counts only for the name it was ticked for. */
   function saidYes(kid) { return sheet.yes && (!needsId(kid) || sheet.yesFor === sheet.name); }
   /** Another name in the box is another person. While anybody may NOT pick up this child, both ticks were for the one before. */
@@ -272,10 +343,10 @@
     if (name === sheet.name) return;
     sheet.name = name;
     if (!needsId(rows[sheet.key].kid)) return;
-    var asked = sheet.near.length > 0;
+    var asked = sheet.near.length > 0 || !!sheet.ask;
     sheet.saw = sheet.yes = false;
     // The question was about the name before, so it goes too.
-    if (asked) { sheet.near = []; sheet.isNot = []; sheet.bad = ''; sheet.stop = false; ctx.render(); return; }
+    if (asked) { sheet.near = []; sheet.ask = null; sheet.isNot = []; sheet.bad = ''; sheet.stop = false; ctx.render(); return; }
     ['gk-saw', 'gk-yes'].forEach(function (id) { var box = root.document && root.document.getElementById(id); if (box) box.checked = false; });
   }
   /** `isNot`: names on the "may not" list that staff looked at an ID for. It is another person. `box`: the name was typed, not chosen. */
@@ -283,17 +354,25 @@
     var row = rows[sheet.key];
     if (!row || !row.kid.visit) return;
     var mine = sheet;
-    if (!mine.tried || mine.tried.name !== name) mine.isNot = [];
+    if (!mine.tried || mine.tried.name !== name) { mine.isNot = []; mine.ask = null; }
+    if (mine.ask && (mine.ask.what.trim().length < 3 || mine.ask.who.trim().length < 2)) {
+      mine.bad = 'Write what you checked, and with whom. Nothing was saved.';
+      ctx.side.focusOn('gk-bad');
+      ctx.render();
+      return;
+    }
     mine.tried = { name: name, yes: !!yes, box: !!box };
     mine.near = [];
     mine.askedId = false;
     mine.busy = true;
     mine.bad = '';
-    saveVisit(ctx, mine.key, '/v1/goninja/visits/' + encodeURIComponent(row.kid.visit.id) + '/left', Object.assign({ name: name, parentSaidYes: !!yes }, box && mine.saw ? { idName: name } : {}, mine.isNot.length ? { isNot: mine.isNot } : {}), function (bad, res) {
+    saveVisit(ctx, mine.key, '/v1/goninja/visits/' + encodeURIComponent(row.kid.visit.id) + '/left', Object.assign({ name: name, parentSaidYes: !!yes }, box && mine.saw ? { idName: name } : {}, mine.isNot.length ? { isNot: mine.isNot } : {}, mine.ask ? { checked: { what: mine.ask.what.trim(), with: mine.ask.who.trim() } } : {}), function (bad, res) {
       mine.busy = false;
       if (sheet !== mine) { if (bad) wrong[mine.key] = bad; return; }
       if (!bad) { close(ctx); ctx.side.focusOn('gk-undo-left-' + mine.key, true); return; }
-      mine.stop = codeOf(res) === 'may_not_pick_up';
+      mine.stop = /^(may_not_pick_up|told_may_not)$/.test(codeOf(res));
+      // Typed online that this person may NOT. No press alone goes past it: staff write what they checked.
+      if (codeOf(res) === 'told_may_not' && !mine.ask) mine.ask = { what: '', who: '' };
       mine.near = (res && res.body && res.body.near) || [];
       // Somebody else already saved it. The new line on the page says who, so the sheet closes.
       if (codeOf(res) === 'already_picked_up' || codeOf(res) === 'changed') { wrong[mine.key] = bad; close(ctx); return; }
@@ -315,11 +394,13 @@
       ctx.side.focusOn('gk-bad');
     });
   }
+  /** As text, like everywhere for staff: a number is never a link here. */
+  function phoneText(ctx, phone) { return phone ? '<strong class="gn-phone">' + ctx.esc(phone) + '</strong>' : ''; }
   /** While anybody may NOT pick up: who put this person on file and when, and if a photo ID is needed. */
   function onFileHtml(ctx, kid, who) {
     if (!needsId(kid)) return '';
     var on = who.added && dayOf(who.added.at);
-    var when = on ? 'Put on file' + (who.added.by ? ' by ' + who.added.by : '') + (on === dayOf(new Date().toISOString()) ? ' today at ' : ' on ' + dayText(on, { month: 'short', day: 'numeric', year: 'numeric' }) + ' at ') + clockOf(who.added.at) : '';
+    var when = on ? (who.added.by === 'Online' ? 'Typed online' : 'Put on file' + (who.added.by ? ' by ' + who.added.by : '')) + (on === dayOf(new Date().toISOString()) ? ' today at ' : ' on ' + dayText(on, { month: 'short', day: 'numeric', year: 'numeric' }) + ' at ') + clockOf(who.added.at) : '';
     return (when ? '<span>' + ctx.esc(when) + '</span>' : '') + (who.askId ? '<span class="gn-id">' + ctx.icon('alert') + '<span>' + (who.askId === 'no_name' ? 'No first and last name on file. ' : '') + 'Photo ID needed</span></span>' : '');
   }
   function sheetBody(ctx) {
@@ -329,21 +410,27 @@
     var no = (kid.mayNot || []).filter(function (who) { return who.name; });
     no = no.concat(alsoSaid(kid).mayNot.map(function (name) { return { name: name, note: 'From another entry on file, ' + (kid.twins || []).filter(function (twin) { return (twin.mayNot || []).some(function (who) { return who.name === name; }); }).map(titled).join(' and ') + '. It may be the same child.' }; }));
     var may = function (who) { return who.name && !who.barred; };
-    var list = (kid.parents || []).filter(may).map(function (who) { return { name: who.name, words: 'Parent', phone: who.phone, who: who }; })
-      .concat((kid.pickup || []).filter(may).map(function (who) { return { name: who.name, words: who.relation || 'On the pickup list', phone: who.phone, who: who }; }));
+    // Nobody is asked by calling the person it is about.
+    var call = sureParents(kid).filter(function (who) { return who.phone && may(who) && !who.toldNot; }).map(function (who) { return 'Call ' + esc(who.name) + ': ' + phoneText(ctx, who.phone); }).join('. ');
+    var named = namedOnline(kid);
+    var list = sureParents(kid).filter(may).map(function (who) { return { name: who.name, words: 'Parent', phone: who.phone, toldNot: who.toldNot, who: who }; })
+      .concat((kid.pickup || []).filter(may).map(function (who) { return { name: who.name, words: who.relation || 'On the pickup list', phone: who.phone, toldNot: who.toldNot, who: who }; }));
     var seen = {};
     list = list.filter(function (who) { var key = who.name.toLowerCase().trim(); if (seen[key]) return false; seen[key] = true; return true; });
     return (no.length ? '<div class="gn-stop" role="note">' + ctx.icon('x') + '<div>' + no.map(function (who) { return '<strong>May NOT pick up: ' + esc(who.name) + '</strong>' + (who.note ? '<span>' + esc(who.note) + '</span>' : ''); }).join('') + '</div></div>' : '') +
+      (toldHtml(ctx, kid) ? '<div class="gn-asked">' + toldHtml(ctx, kid) + '<span>' + (named ? 'Ask a manager before a person named here takes ' : 'Call the parent on file before one of these people takes ') + esc(kid.first || 'the child') + '.</span></div>' : '') +
       '<p class="gn-line">' + allergyHtml(ctx, kid) + '</p>' + noteHtml(ctx, kid) +
       (sheet.bad ? '<div class="gn-wrong box' + (sheet.stop ? ' stop' : '') + '" id="gk-bad" role="alert" tabindex="-1">' + ctx.icon('alert') + '<span>' + esc(sheet.bad) + '</span></div>' : '') +
       (sheet.near.length ? button(ctx, 'gk-not', 'I looked at an ID. ' + esc(sheet.tried.name) + ' is not ' + esc(sheet.near.join(' or ')), { id: 'gk-not', disabled: sheet.busy }, 'big') : '') +
       (list.length ? '<div class="gn-people">' + list.map(function (who, index) {
-        return button(ctx, 'gk-by', '<strong>' + esc(who.name) + '</strong><span>' + esc([who.words, who.phone].filter(Boolean).join(' · ')) + '</span>' + onFileHtml(ctx, kid, who.who), { id: 'gk-by-' + index, 'data-name': who.name, disabled: sheet.busy }, 'gn-person');
+        return button(ctx, 'gk-by', '<strong>' + esc(who.name) + '</strong><span>' + esc([who.words, who.toldNot ? '' : who.phone].filter(Boolean).join(' · ')) + '</span>' + (who.toldNot ? '<span class="gn-person-not">Named online as may NOT pick up. Ask a manager first.</span>' : '') + onFileHtml(ctx, kid, who.who), { id: 'gk-by-' + index, 'data-name': who.name, disabled: sheet.busy }, 'gn-person' + (who.toldNot ? ' ask' : ''));
       }).join('') + '</div>' : '<p class="gn-missing">' + (no.length ? 'Nobody else is on file for pickup' : 'Pickup: ' + NOTHING) + '. Ask for the name, and call the parent first.</p>') +
-      (sheet.other || !list.length ? '<div class="gn-other">' + (needsId(kid) && !sheet.askedId ? '<p class="gn-no">' + ctx.icon('x') + '<span>Somebody may NOT pick up ' + esc(kid.first || 'this child') + '. Look at this person’s photo ID first.</span></p>' : '') +
+      (sheet.ask ? '<div class="gn-other gn-check"><strong>' + esc(sheet.tried.name) + '</strong><label for="gk-check-what">What did you check?<input id="gk-check-what" autocomplete="off" maxlength="200" value="' + esc(sheet.ask.what) + '"></label><label for="gk-check-who">With whom?<input id="gk-check-who" autocomplete="off" maxlength="80" value="' + esc(sheet.ask.who) + '"></label><p class="gn-quiet">Both are saved with this pickup.</p>' +
+        (sheet.other || !list.length ? '' : button(ctx, 'gk-check-save', sheet.busy ? 'Saving' : 'I checked. ' + esc(sheet.tried.name) + ' takes ' + esc(kid.first || 'the child'), { id: 'gk-check-save', disabled: sheet.busy }, 'big primary')) + '</div>' : '') +
+      (sheet.other || !list.length ? '<div class="gn-other">' + (needsId(kid) && !sheet.askedId ? '<p class="gn-no">' + ctx.icon('x') + '<span>' + (onlyTold(kid) ? 'Somebody typed online that a person' : 'Somebody') + ' may NOT pick up ' + esc(kid.first || 'this child') + '. Look at this person’s photo ID first.</span></p>' : '') +
         '<label for="gk-other">' + (needsId(kid) ? 'First and last name on the photo ID' : 'First and last name of the person who is here') + '<input id="gk-other" data-fresh autocomplete="off" maxlength="120" value="' + esc(sheet.name) + '"></label>' +
         (needsId(kid) ? '<label class="gn-tick"><input type="checkbox" id="gk-saw" data-fresh' + (sheet.saw ? ' checked' : '') + '> I looked at the photo ID. This is the name on it.</label>' : '') +
-        '<p class="gn-quiet">' + (needsId(kid) ? '' : 'Look at an ID. ') + ((kid.parents || []).filter(function (who) { return who.phone && may(who); }).map(function (who) { return 'Call ' + esc(who.name) + ': ' + esc(who.phone); }).join('. ') || 'No parent phone on file') + '.</p>' +
+        '<p class="gn-quiet">' + (needsId(kid) ? '' : 'Look at an ID. ') + (call || (named ? 'No other parent to call is on file. Ask a manager' : 'No parent phone on file')) + '.</p>' +
         '<label class="gn-tick"><input type="checkbox" id="gk-yes"' + (saidYes(kid) ? ' checked' : '') + ' data-fresh> I called the parent. The parent said yes.</label>' +
         button(ctx, 'gk-other-save', sheet.busy ? 'Saving' : 'Picked up', { disabled: sheet.busy }, 'big primary') + '</div>'
         : button(ctx, 'gk-other-open', 'Somebody else', { disabled: sheet.busy }, 'big'));
@@ -368,7 +455,7 @@
       var parent = kid.parentName || people(kid.parents).join(', ');
       var list = (kid.allergies || []).map(function (row) { return row.text || row; });
       return '<div class="gn-who"><p class="gn-line"><strong>' + label + '</strong></p><p class="gn-quiet">' + ctx.esc([titled(kid), parent ? 'Parent: ' + parent : kid.parentElsewhere ? 'A parent is on file at another location, and your login cannot see the name' : 'No parent on file', kid.memberId ? 'Has a student page' : 'Added at Go Ninja'].join(' · ')) + '</p>' +
-        (kid.allergies ? '<p class="gn-line">' + ownAllergyHtml(ctx, { allergies: list.map(function (text) { return { text: text }; }), noAllergiesOn: kid.noAllergiesOn }) + '</p>' : '') + (people(kid.mayNot).length ? '<p class="gn-no">' + ctx.icon('x') + '<span>May NOT pick up: ' + ctx.esc(people(kid.mayNot).join(', ')) + '</span></p>' : '') + '</div>';
+        (kid.allergies ? '<p class="gn-line">' + ownAllergyHtml(ctx, { allergies: list.map(function (text) { return { text: text }; }), noAllergiesOn: kid.noAllergiesOn }) + '</p>' : '') + (notNames(kid).length ? '<p class="gn-no">' + ctx.icon('x') + '<span>May NOT pick up: ' + ctx.esc(notNames(kid).join(', ')) + '</span></p>' : '') + (saidNot(kid).length ? '<p class="gn-line"><span class="gn-told">' + ctx.icon('alert') + '<span><strong>Typed online, not confirmed:</strong> ' + ctx.esc(notWords(saidNot(kid))) + '</span></span></p>' : '') + '</div>';
     };
     return (pair.bad ? '<div class="gn-wrong box" id="gk-bad" role="alert" tabindex="-1">' + ctx.icon('alert') + '<span>' + ctx.esc(pair.bad) + '</span></div>' : '') +
       '<p>' + (pair.other.renamed ? 'GymDesk has a new name under the number of ' + ctx.esc(fullName(pair.one)) + ' and ' + ctx.esc(fullName(pair.other)) + '. It may be one child with a corrected name, or a brother or sister.' : 'There are two entries with this name.') + ' If it is one child, allergies and pickup must be together.</p>' + card(pair.one, 'This one') + card(pair.other, 'The other one') +
@@ -382,12 +469,15 @@
         : pair.one.memberId && pair.other.memberId ? 'Both have a student page. If it is one child, write the allergy and the pickup names on both pages.'
           : 'The other entry is at a location you cannot open. If it is one child, ask an owner to put them together. Until then the warning stays here.') + '</p>';
   }
+  /** Typed online about this entry, and nobody answered yet. */
+  function saidNot(kid) { return (kid.toldMayNot || []).concat([].concat.apply([], told(kid).map(function (one) { return one.mayNot || []; }))); }
   /** What only one of the two has. After "No" it stops showing for the other one. */
   function lost() {
     return [['Only the other one has: ', pair.one, pair.other], ['Only this one has: ', pair.other, pair.one]].map(function (way) {
       var own = (way[1].allergies || []).map(function (row) { return { text: row.text || row }; });
       var more = alsoSaid({ allergies: own, mayNot: way[1].mayNot, twins: [way[2]] });
-      var list = more.allergies.concat(more.mayNot.map(function (name) { return 'May NOT pick up: ' + name; }));
+      var had = saidNot(way[1]).map(function (who) { return who.name.toLowerCase(); });
+      var list = more.allergies.concat(more.mayNot.map(function (name) { return 'May NOT pick up: ' + name; }), saidNot(way[2]).filter(function (who) { return had.indexOf(who.name.toLowerCase()) < 0; }).map(function (who) { return 'Typed online: ' + who.name + ' may NOT pick up'; }));
       return list.length ? way[0] + list.join('. ') + '.' : '';
     }).filter(Boolean);
   }
@@ -493,19 +583,22 @@
     mine.bad = mine.now = mine.ask = '';
     ctx.render();
     var who = mine.kid.kidId ? { kidId: mine.kid.kidId } : { memberId: mine.kid.memberId || mine.how.memberId };
+    var at = (mine.kid.waiver || {}).at;
+    if (at) who.waiverAt = at;
     send(ctx, '/v1/goninja/kids', { method: 'POST', body: Object.assign(who, { version: mine.kid.version || null }, change) }).then(function (res) {
       mine.busy = false;
       if (res && res.ok && res.body && res.body.kid) {
-        if (mine.how.changed) mine.how.changed(res.body.kid);
+        if (mine.how.changed) mine.how.changed(childAt(res.body.kid, at));
         if (form === mine) close(ctx);
         ctx.render();
         return;
       }
       if (codeOf(res) === 'changed' && res.body.kid) {
         // What was typed stays. The next Save is against what the other person saved, so say what that is.
-        mine.now = nowWords(mine, res.body.kid);
-        mine.kid = Object.assign({}, res.body.kid, { visit: mine.kid.visit });
-        if (mine.how.changed) mine.how.changed(res.body.kid);
+        var fresh = childAt(res.body.kid, at);
+        mine.now = nowWords(mine, fresh);
+        mine.kid = Object.assign({}, fresh, { visit: mine.kid.visit });
+        if (mine.how.changed) mine.how.changed(fresh);
       }
       if (codeOf(res) === 'is_full_name') mine.ask = String(res.body.ask || '');
       mine.bad = silent(res) ? UNSURE + ' Press Save again.' : said(res, 'This was not saved. Try again.');
@@ -543,14 +636,14 @@
     var fromPage = (kid.allergies || []).filter(function (row) { return row.from === 'student'; }).map(function (row) { return row.text; });
     var pagePickup = (kid.pickup || []).filter(function (row) { return row.from === 'student'; });
     var barred = (kid.parents || []).concat(kid.pickup || []).filter(function (row) { return row.barred && row.name; }).map(function (row) { return row.name; }).filter(function (name, at, list) { return list.indexOf(name) === at; });
-    var some = (kid.mayNot || []).length > 0 || alsoSaid(kid).mayNot.length > 0; // somebody may NOT pick up
+    var some = guarded(kid); // somebody may NOT pick up
     var mayName = how.may.pickupNames !== false || !some;
     return '<section class="gn-part"><h3>Allergies and medical</h3>' +
       (fromPage.length ? '<p class="gn-line">' + allergyHtml(ctx, { allergies: [{ text: fromPage.join('. ') }] }) + ' <span class="gn-quiet">This is on the student’s page. Change it there.</span></p>' : '') +
       '<label for="gk-f-allergies">What Go Ninja must know<textarea id="gk-f-allergies" rows="2" maxlength="500"' + (v.noAllergies ? ' disabled' : '') + '>' + esc(v.allergies) + '</textarea></label>' +
       (kid.noAllergiesOn && !v.noAllergies ? '<p class="gn-quiet">No allergies. A parent told us on ' + dayText(String(kid.noAllergiesOn).slice(0, 10)) + '.</p>' : '') +
       (fromPage.length ? '' : '<label class="gn-tick"><input type="checkbox" id="gk-f-noAllergies"' + (v.noAllergies ? ' checked' : '') + '> No allergies. A parent told us today.</label>') + '</section>' +
-      '<section class="gn-part"><h3>Who can pick up</h3><p class="gn-quiet">' + (people(kid.parents).length || !barred.length ? 'Parents can always pick up' + (people(kid.parents).length ? ': ' + esc(people(kid.parents).join(', ')) : '') + '. ' : '') + (mayName ? 'Add anybody else.' + (some ? ' Type the first and last name. “Dad” or “Grandpa” needs a photo ID every time.' : '') : '') + '</p>' +
+      '<section class="gn-part"><h3>Who can pick up</h3><p class="gn-quiet">' + (people(kid.parents).length || !barred.length ? 'Parents can always pick up' + (people(kid.parents).length ? ': ' + esc(people(kid.parents).join(', ')) : '') + '. ' : '') + (mayName ? 'Add anybody else.' + (some ? ' Type the first and last name. “Dad” or “Grandpa” needs a photo ID every time.' : '') : '') + '</p>' + toldHtml(ctx, kid) +
       (people(pagePickup).length ? '<p class="gn-quiet">On the student’s page: ' + esc(people(pagePickup).join(', ')) + '. Change it there.</p>' : '') +
       (barred.length ? '<p class="gn-no">' + ctx.icon('x') + '<span>' + esc(barred.join(', ')) + ' may NOT pick up. The name is on the list below.</span></p>' : '') + peopleRows(ctx, v.pickup, 'pickup', true, mayName) + '</section>' +
       '<section class="gn-part"><h3>May NOT pick up</h3><p class="gn-quiet">First and last name. “Dad” cannot stop anybody. If you do not know the name yet, write it in “Other note”.</p>' + peopleRows(ctx, v.mayNot, 'mayNot', how.may.takeOffMayNot) + '</section>' +
@@ -561,8 +654,8 @@
         return '<button type="button" id="gk-day-' + day[0] + '" data-act="gk-day" data-day="' + day[0] + '" class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '" aria-label="' + day[2] + '">' + day[1] + '</button>';
       }).join('') + '</div>' + (v.days.length ? '' : '<p class="gn-quiet">No day chosen means every school day, Monday to Friday.</p>') + '</div>' : '') + '</section>' +
       '<section class="gn-part"><h3>Emergency and waiver</h3><div class="gn-two">' + field(ctx, 'emergencyName', 'Who to call', v.emergencyName, ' maxlength="120"') + field(ctx, 'emergencyPhone', 'Phone', v.emergencyPhone, ' type="tel" inputmode="tel" maxlength="40"') + '</div>' +
-      '<div class="gn-two">' + field(ctx, 'waiverOn', 'Waiver signed on', v.waiverOn, ' type="date"') + field(ctx, 'waiverNote', 'Note about the waiver', v.waiverNote) + '</div>' +
-      '<label for="gk-f-note">Other note<textarea id="gk-f-note" rows="2" maxlength="500">' + esc(v.note) + '</textarea></label></section>';
+      '<div class="gn-two">' + field(ctx, 'waiverOn', 'Waiver signed on', v.waiverOn, ' type="date"') + field(ctx, 'waiverNote', 'Note about the waiver', v.waiverNote) + '</div>' + (waiverTold(kid) ? '<p class="gn-quiet">' + esc(waiverTold(kid)) + '. It does not count yet.</p>' : '') +
+      '<label for="gk-f-note">Other note<textarea id="gk-f-note" rows="' + (String(v.note).length > 160 ? 6 : 2) + '" maxlength="4000">' + esc(v.note) + '</textarea></label></section>';
   }
   /** The way back from "No, two children". */
   function apartHtml(ctx) {
@@ -622,10 +715,11 @@
     sheet = null; form = null; pair = null; opener = '';
   }
   /** True while something is typed that was not saved. Leaving the CRM asks first. */
-  function dirty() { return !!(form && Object.keys(changes()).length) || !!(sheet && (sheet.name || '').trim()); }
+  function dirty() { return !!(form && Object.keys(changes()).length) || !!(sheet && ((sheet.name || '').trim() || sheet.ask && (sheet.ask.what + sheet.ask.who).trim())); }
 
   function handle(act, el, ctx) {
     if (String(act || '').indexOf('gk-') !== 0) return false;
+    if (act === 'gk-note') { var noted = el.getAttribute('data-id'); allOf[noted] = !allOf[noted]; ctx.render(); return true; }
     var key = el.getAttribute('data-key');
     if (key && early(key)) return true;
     if (act === 'gk-here' || act === 'gk-back') {
@@ -645,6 +739,7 @@
       sheet.isNot = sheet.isNot.concat(sheet.near);
       pickedUp(ctx, sheet.tried.name, sheet.tried.box && saidYes(rows[sheet.key].kid), sheet.tried.box);
     }
+    else if (act === 'gk-check-save') pickedUp(ctx, sheet.tried.name, sheet.tried.yes, sheet.tried.box);
     else if (act === 'gk-same') openPair(ctx, el);
     else if (act === 'gk-same-no' && pair && !pair.sure && lost().length) { pair.sure = true; ctx.side.focusOn('gk-sure'); ctx.render(); }
     else if (act === 'gk-sure-back') { pair.sure = false; ctx.side.focusOn('gk-title'); ctx.render(); }
@@ -666,6 +761,7 @@
   }
   function onInput(target, ctx) {
     if (target.id === 'gk-other' && sheet) { renamed(ctx, target.value); return true; }
+    if (/^gk-check-(what|who)$/.test(target.id) && sheet && sheet.ask) { sheet.ask[target.id.slice(9)] = target.value; return true; }
     if (target.id === 'gk-yes' && sheet) { sheet.yes = target.checked; sheet.yesFor = sheet.name; return true; }
     if (target.id === 'gk-saw' && sheet) { sheet.saw = target.checked; return true; }
     var v = form && form.values;
@@ -707,7 +803,8 @@
   root.CrmGnKid = {
     allergyHtml: allergyHtml, pickupHtml: pickupHtml, schoolHtml: schoolHtml, daysHtml: daysHtml, visitHtml: visitHtml, openForm: openForm, dialog: dialog, handle: handle, onInput: onInput, reset: reset,
     // shared by the other Go Ninja pages
+    notNames: notNames,
     DAYS: DAYS, NOTHING: NOTHING, UNSURE: UNSURE, said: said, codeOf: codeOf, silent: silent, dayText: dayText, clock: clock, clockOf: clockOf, dayOf: dayOf, plural: plural, newKey: newKey, fullName: fullName, titled: titled,
-    ask: ask, forget: forget, stale: stale, each: each, kept: kept, refresh: refresh, again: again, send: send, seek: seek, foundId: foundId, steady: steady, fresh: fresh, dirty: dirty, sameButton: sameButton, alsoSaid: alsoSaid, otherName: otherName, noteHtml: noteHtml, askPair: askPair, people: people, errorHtml: errorHtml, button: button, sheetHtml: sheetHtml, leaveHtml: leaveHtml, keepTyping: keepTyping, factsHtml: factsHtml, field: field,
+    youngWords: youngWords, ask: ask, forget: forget, stale: stale, each: each, kept: kept, refresh: refresh, again: again, send: send, seek: seek, foundId: foundId, steady: steady, fresh: fresh, dirty: dirty, sameButton: sameButton, alsoSaid: alsoSaid, toldWords: toldWords, twinWords: twinWords, twinNot: twinNot, waiverTold: waiverTold, sureParents: sureParents, halfName: halfName, halfNameWords: halfNameWords, otherName: otherName, noteHtml: noteHtml, askPair: askPair, people: people, errorHtml: errorHtml, button: button, sheetHtml: sheetHtml, leaveHtml: leaveHtml, keepTyping: keepTyping, factsHtml: factsHtml, field: field,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

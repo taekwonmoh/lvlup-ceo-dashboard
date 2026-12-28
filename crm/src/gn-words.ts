@@ -3,9 +3,12 @@
  * at the door with the names on file. No database here.
  */
 import { asDay, chicagoToday } from './dates.ts';
+import { dayWords } from './party-words.ts';
 
 export const GN_LOCATIONS = ['goninjaW', 'goninjaV'] as const;
 export type GnLocation = (typeof GN_LOCATIONS)[number];
+/** What gn_join_kids writes on a line that was closed, because the child was on the list twice. */
+export const ONE_CHILD_TWICE = 'The same child was on this list twice.';
 export const isGnLocation = (id: unknown): id is GnLocation => (GN_LOCATIONS as readonly unknown[]).includes(id);
 /** After School is only in Waunakee. */
 export const AFTER_SCHOOL_AT: GnLocation = 'goninjaW';
@@ -99,6 +102,13 @@ export function nameWords(name: unknown): string[] {
   return turned.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’‘`.]/g, '').replace(/[øłđðıæœßþ]/g, letter => LETTERS[letter])
     .split(/[^\p{L}\p{N}]+/u).filter(word => word && !/^(jr|sr|ii|iii|mr|mrs|ms|dr)$/.test(word));
 }
+/**
+ * SQL for the letters of a name as nameWords has them, with one space between words, to look for typed words in.
+ * gn_name says whether two names are one. It is a function with its own settings, too slow for every student at once.
+ * `expr` is our own SQL, never something typed.
+ */
+export const nameLettersSql = (expr: string): string =>
+  `regexp_replace(translate(replace(replace(replace(replace(regexp_replace(lower(normalize(${expr}, NFKD)), '[\\u0300-\\u036f''’‘\`.]', '', 'g'), 'æ', 'ae'), 'œ', 'oe'), 'ß', 'ss'), 'þ', 'th'), 'øłđðı', 'olddi'), '[\\x01-\\x2f\\x3a-\\x60\\x7b-\\xbf\\u2000-\\u206f]+', ' ', 'g')`;
 /** One name, also when a space is in another place: O'Brien and O Brien, Van Dyke and Vandyke. */
 export const sameName = (a: unknown, b: unknown): boolean => { const x = nameWords(a).join(''); return x !== '' && x === nameWords(b).join(''); };
 
@@ -230,3 +240,13 @@ export function fullNameKind(name: unknown, first: unknown = '', lastOf: unknown
 export const isNoIdName = (name: unknown): boolean => { const [first = ''] = nameWords(name); return KIN.test(first) || RELATIVE.test(first) || /['’]s\s/.test(tidy(name)); };
 /** A name that can go on the list, also when staff are asked about it first. */
 export const isFullName = (name: unknown, first?: unknown, last?: unknown): boolean => fullNameKind(name, first, last) !== 'no';
+
+/** "Feb 28, 2027" */
+export const shortDay = (day: string) => dayWords(day).replace(/^\S+ /, '');
+/** "Fri Jan 29, 2027", or "Jun 14 to Jun 18, 2027". */
+export function whenWords(session: { from: string; to: string }): string {
+  if (session.from === session.to) return dayWords(session.from);
+  const start = shortDay(session.from);
+  return `${session.from.slice(0, 4) === session.to.slice(0, 4) ? start.replace(/, \d{4}$/, '') : start} to ${shortDay(session.to)}`;
+}
+export const placeWords = (session: { name: string; from: string; to: string }) => `${session.name}, ${whenWords(session)}`;

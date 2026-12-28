@@ -243,8 +243,50 @@
   }
   function givenBack(p) { return (p.payment && p.payment.refundedCents) || 0; }
   function childText(child) { return child ? [child.first, child.last].filter(Boolean).join(' ') + (child.age ? ', ' + child.age : ', age not known') : ''; }
-  function linkRow(ctx, id, label, hint, url) {
-    return '<div class="pd-link"><label for="' + id + '">' + ctx.esc(label) + '<input id="' + id + '" readonly value="' + ctx.esc(url) + '"></label>' + button(ctx, 'pd-copy', 'Copy', { 'data-from': id, 'aria-label': 'Copy ' + label.toLowerCase() }) + '<p class="meta">' + ctx.esc(hint) + '</p></div>';
+  function linkRow(ctx, id, label, hint, url, more) {
+    return '<div class="pd-link' + (more ? ' more' : '') + '"><label for="' + id + '">' + ctx.esc(label) + '<input id="' + id + '" readonly value="' + ctx.esc(url) + '"></label>' + button(ctx, 'pd-copy', 'Copy', { 'data-from': id, 'aria-label': 'Copy ' + label.toLowerCase() }) + (more || '') + '<p class="meta">' + ctx.esc(hint) + '</p></div>';
+  }
+
+  /* ---- The QR code of the guest link ---- */
+
+  /** Only for the guests of a party that is still to come. The host link is the family's own key, so it is never made into a picture to post. */
+  function qrLink(p) {
+    var link = (p && p.status === 'booked' && !over(p) && p.guestLink) || '';
+    return link && link !== p.hostLink && !/\/(h\/|party-host)/i.test(link) ? link : '';
+  }
+  function partyTitle(p) { return ((p.child && p.child.first) || 'Birthday child') + (p.secondChild && p.secondChild.first ? ' and ' + p.secondChild.first : '') + '’s party'; }
+  /** The share sheet of an iPhone or iPad has Save Image. On Android it may only have apps to send to, so that and a computer get a file. An iPad says it is a Macintosh. */
+  function shares(file) {
+    var nav = root.navigator;
+    try { return !!(nav && nav.share && nav.canShare && /iPhone|iPad|iPod|Macintosh/.test(nav.userAgent) && root.matchMedia && root.matchMedia('(pointer: coarse)').matches && nav.canShare({ files: [file] })); } catch (err) { return false; }
+  }
+
+  function openQr(ctx) {
+    var p = current();
+    var link = qrLink(p);
+    if (!link) return;
+    // Only what the guest page says: first names, day, time, and place.
+    var about = { link: link, title: partyTitle(p), date: p.date, lines: [dayText(p.date, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }), span(p), name(ctx, p.locationId)] };
+    var picture = '';
+    try { picture = root.GnQr.poster(document.createElement('canvas'), about).toDataURL('image/png'); } catch (err) { /* the sheet says so */ }
+    openSheet(ctx, 'qr', { link: link, title: about.title, picture: picture, file: picture && root.GnQr.fileName(about) });
+  }
+  function saveQr(ctx, s) {
+    var bytes = Uint8Array.from(root.atob(s.picture.split(',')[1]), function (letter) { return letter.charCodeAt(0); });
+    var file = new root.File([bytes], s.file, { type: 'image/png' });
+    function download() {
+      var link = document.createElement('a');
+      var url = root.URL.createObjectURL(file);
+      link.href = url;
+      link.download = s.file;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      root.setTimeout(function () { root.URL.revokeObjectURL(url); }, 60000);
+    }
+    if (!shares(file)) { download(); return; }
+    // Closing the share sheet is not a problem to report.
+    root.navigator.share({ files: [file] }).catch(function (err) { if (!err || err.name !== 'AbortError') download(); });
   }
 
   /** What is still to give back on a canceled card party. The board knows what the payment history shows. */
@@ -259,6 +301,7 @@
     return '<li><div><strong>' + esc([g.first, g.last].filter(Boolean).join(' ')) + (g.age !== '' && g.age != null ? ', ' + esc(g.age) : '') + '</strong>' + (g.isBirthdayChild ? ' <span class="badge">Birthday child</span>' : '') + (g.toddler ? ' <span class="badge">Under 4, not counted</span>' : '') +
       '<div class="meta">' + esc([g.parentName, g.parentPhone, g.parentEmail].filter(Boolean).join(' · ')) + '</div>' + (g.allergyNote ? '<div class="pd-allergy">Allergies: ' + esc(g.allergyNote) + '</div>' : '') + (g.deskNote ? '<div class="pd-allergy">' + (g.deskNoteForAnother ? 'This note was written for ' + esc(g.deskNoteFor) + ', not for ' + esc([g.first, g.last].filter(Boolean).join(' ')) + ': ' : 'Note from the desk' + (g.deskNoteFor ? ' for ' + esc(g.deskNoteFor) : '') + ': ') + esc(g.deskNote) + '</div>' : '') +
       (g.gymdeskName ? '<div class="meta">Was on the list as ' + esc(g.gymdeskName) + '.</div>' : '') + (g.askAbout ? '<div class="meta">Nobody answered for this child on the new link yet. The same email answered for ' + esc(g.askAbout) + '. Ask the family if this is the same child or one more.</div>' : '') +
+      (g.sameNameAnswered ? '<div class="meta">Nobody answered for this child with the email GymDesk has. Somebody answered for a child of this name with another email. Ask the family. If it is the same child, take one line off.</div>' : '') +
       '<div class="meta">' + (g.waiver === 'signed' ? 'Waiver signed' + (g.waiverSigner ? ' by ' + esc(g.waiverSigner) : '') : 'Waiver: sign at the desk') + '</div></div>' + (may ? button(ctx, 'pd-guest', 'Change', { 'data-id': g.id, 'aria-label': 'Change ' + g.first }, 'textbtn') : '') + '</li>';
   }
 
@@ -274,7 +317,7 @@
     var live = p.status === 'booked';
     var coming = (p.guests || []).filter(function (g) { return g.status !== 'cancelled' && g.status !== 'canceled'; });
     var give = owed(ctx, p);
-    var html = back + noteHtml(ctx) + '<header class="pd-head"><h1>' + esc((p.child && p.child.first) || 'Birthday child') + (p.secondChild ? ' and ' + esc(p.secondChild.first) : '') + '’s party</h1>' + (live ? '' : '<span class="badge bad">Canceled</span>') + '</header>' +
+    var html = back + noteHtml(ctx) + '<header class="pd-head"><h1>' + esc(partyTitle(p)) + '</h1>' + (live ? '' : '<span class="badge bad">Canceled</span>') + '</header>' +
       '<p class="pd-when">' + esc(when(p)) + '</p><p class="meta">' + esc(name(ctx, p.locationId)) + '</p>';
     if (p.needsCheck) html += '<section class="card pd-attn"><h2>Check this party</h2><p>' + esc(p.needsCheckReason || 'Something about this party is not certain.') + '</p>' + (may.book ? button(ctx, 'pd-right', 'It is right', { disabled: !!S.busy }) : '') + '</section>';
     if (give) {
@@ -289,7 +332,7 @@
       (live && (may.book || may.move || may.cancel) ? '<div class="pd-acts">' + (may.book ? button(ctx, 'pd-edit', 'Edit details') : '') + (may.move ? button(ctx, 'pd-move', 'Move') : '') + (may.cancel ? button(ctx, 'pd-cancel', 'Cancel the party', null, 'big danger') : '') + '</div>' : '') + '</section>';
     if (p.guestLink || p.hostLink) {
       html += '<section class="card"><h2>Links to give the family</h2>' + (live ? '' : '<p class="meta">Both links now say that the party is canceled.</p>') +
-        (p.guestLink ? linkRow(ctx, 'pd-guest-link', 'Guest link', 'Guests say who is coming here.', p.guestLink) : '') + (p.hostLink ? linkRow(ctx, 'pd-host-link', 'Host link', 'Only for the family that booked. It shows the guest list.', p.hostLink) : '') + '</section>';
+        (p.guestLink ? linkRow(ctx, 'pd-guest-link', 'Guest link', 'Guests say who is coming here.', p.guestLink, qrLink(p) ? button(ctx, 'pd-qr', 'QR code') : '') : '') + (p.hostLink ? linkRow(ctx, 'pd-host-link', 'Host link', 'Only for the family that booked. It shows the guest list.', p.hostLink) : '') + '</section>';
     }
     html += '</div><section class="card"><div class="split"><h2>Guests (' + coming.length + ')</h2>' + (live && may.book ? button(ctx, 'pd-guest', 'Add a guest', { 'data-id': '' }, 'chip') : '') + '</div>' +
       (p.birthdayWaiver === 'needed' || p.birthdayWaiver === 'at_desk' ? '<p class="meta">Waiver of the birthday child: ' + (p.birthdayWaiver === 'needed' ? 'not signed yet' : 'sign at the desk') + '</p>' : p.birthdayWaiver === 'signed' ? '<p class="meta">Waiver of the birthday child: signed</p>' : '') +
@@ -607,7 +650,7 @@
   function sheetBody(ctx, s) {
     var esc = ctx.esc;
     var f = s.f;
-    var close = button(ctx, 'pd-close', s.kind === 'canceled' ? 'Close' : 'Not now', { disabled: s.busy }, 'ghost');
+    var close = button(ctx, 'pd-close', s.kind === 'canceled' || s.kind === 'qr' ? 'Close' : 'Not now', { disabled: s.busy }, 'ghost');
     function acts(html) { return alertHtml(ctx, s.error) + '<div class="pipe-actions">' + html + close + '</div>'; }
     function field(key, label, more) { return input(ctx, 'pd-s-' + key, label, f[key], more || 'autocomplete="off" maxlength="60"'); }
     var may = (monthBoard(ctx).body || {}).may || {};
@@ -646,12 +689,18 @@
         acts(button(ctx, 'pd-edit-save', s.busy ? 'Saving' : 'Save', { disabled: s.busy }, 'big primary'))];
     }
     if (s.kind === 'guest') {
-      if (s.remove) return ['Take off the list', '<p>Take ' + esc(f.first) + ' off the guest list?</p>' + acts(button(ctx, 'pd-guest-gone', s.busy ? 'Saving' : 'Take off the list', { disabled: s.busy }, 'big danger'))];
+      if (s.remove) return ['Take off the list', '<p>Take ' + esc(f.first) + ' off the guest list?</p>' + (s.answeredWith.length ? '<p>The same answer on the guest page also has ' + esc(s.answeredWith.join(', ')) + '. If the family that booked does not know them, take off the whole answer.' + (s.gymdesk ? ' A child who was on the list from GymDesk stays on it, the way GymDesk had it.' : '') + '</p>' : '') +
+        acts(button(ctx, 'pd-guest-gone', s.busy ? 'Saving' : 'Take off ' + (s.answeredWith.length ? 'only ' + f.first : 'the list'), { disabled: s.busy }, 'big danger') + (s.answeredWith.length ? button(ctx, 'pd-guest-all', 'Take off the whole answer, ' + plural(s.answeredWith.length + 1, 'child', 'children'), { disabled: s.busy }, 'big danger') : ''))];
       return [s.id ? 'Change this guest' : 'Add a guest', '<div class="pd-three">' + field('first', 'First name') + field('last', 'Last name') + field('age', 'Age', 'inputmode="numeric" autocomplete="off" maxlength="2"') + '</div><p class="meta">A child under 4 does not count toward the 25.</p>' +
         field('parentName', 'Parent', 'autocomplete="off" maxlength="80"') + field('parentPhone', 'Phone (optional)', 'type="tel" autocomplete="off" maxlength="30"') + field('parentEmail', 'Email (optional)', 'type="email" autocomplete="off" maxlength="120"') + (s.wrote ? '<p class="meta">The family wrote: ' + esc(s.wrote) + '</p>' : '') +
         field('deskNote', 'Allergies or a note from the desk', 'autocomplete="off" maxlength="1200"') +
         (s.noteFor ? '<fieldset class="pd-choice"><legend>Who is this note about? It was written for ' + esc(s.noteFor) + '.</legend>' + [['before', s.noteFor], ['child', 'The child on this line']].map(function (row) { return '<label class="pd-tick"><input type="radio" name="pd-about" id="pd-s-about-' + row[0] + '" value="' + row[0] + '"' + (f.about === row[0] ? ' checked' : '') + '> ' + esc(row[1]) + '</label>'; }).join('') + '</fieldset>' : '') + '<p class="meta">Only staff read this. The family cannot see it or clear it.</p>' +
         acts(button(ctx, 'pd-guest-save', s.busy ? 'Saving' : 'Save', { disabled: s.busy }, 'big primary') + (s.id ? button(ctx, 'pd-guest-off', 'Take off the list', { disabled: s.busy }) : ''))];
+    }
+    if (s.kind === 'qr') {
+      if (!s.picture) return ['QR code for guests', '<p role="alert">The QR code could not be made here. Copy the guest link instead.</p>' + acts('')];
+      return ['QR code for guests', '<p class="meta">The family can post or print it. Guests scan it to say who is coming.</p><img class="pd-qr" src="' + esc(s.picture) + '" alt="' + esc('QR code for ' + s.title + '. It opens ' + s.link) + '">' +
+        '<p class="meta">The picture is large enough to print. On a phone or iPad you can also press and hold it to save it.</p>' + acts(button(ctx, 'pd-qr-save', 'Save', null, 'big primary'))];
     }
     if (s.kind === 'move' || s.kind === 'give') {
       return [s.kind === 'move' ? 'Move the party' : 'Give the party a time', '<p class="lede">' + esc(s.about) + '</p>' + openTimes(ctx, 'pd-s-slot', f.slot) + (s.kind === 'move' ? choice(ctx, s, 'What happens to ' + dayText(s.was.date, { month: 'short', day: 'numeric' }) + ', ' + clock(s.was.time) + '?') + '<p class="meta">The links, the payment, and the guests stay. The CRM tells nobody, so tell the family yourself.</p>' : '') +
@@ -732,10 +781,12 @@
     ctx.render();
     var mineNow = S;
     var about = { paymentRef: ref, invoiceNumber: p.payment.invoiceNumber, locationId: p.locationId, amountCents: cents, reason: 'Party canceled' };
+    // More may have gone back since this page was read. Then the refund window does not open.
+    if (p.cancelPreview && typeof p.cancelPreview.wentBackCents === 'number') about.wentBackCents = p.cancelPreview.wentBackCents;
     root.CrmTransactions.openRefund(ctx, about).then(function (problem) {
       if (S !== mineNow) return;
       S.busy = false;
-      if (problem) S.note = { tone: 'bad', text: problem };
+      if (problem) { S.note = { tone: 'bad', text: problem }; stale(); } // what is owed is read again
       S.sheet = null;
       ctx.render();
     });
@@ -776,12 +827,12 @@
     return { childFirst: one.first || '', childLast: one.last || '', childAge: one.age == null ? '' : String(one.age), child2First: two.first || '', child2Last: two.last || '', child2Age: two.age == null ? '' : String(two.age) };
   }
 
-  function saveGuest(ctx, remove) {
+  function saveGuest(ctx, remove, whole) {
     var s = S.sheet;
     var p = current();
     if (!p || s.busy) return;
     var f = s.f;
-    var body = { remove: true };
+    var body = whole ? { remove: true, wholeAnswer: true } : { remove: true };
     if (!remove) {
       if (!String(f.first || '').trim() || !String(f.last || '').trim()) { s.error = 'Enter the first and last name.'; ctx.render(); return; }
       // A guest from GymDesk may have no age.
@@ -810,6 +861,8 @@
     if (act === 'pd-board') { go(ctx, 'board'); return true; }
     if (act === 'pd-party') { go(ctx, 'party', at('data-id')); return true; }
     if (act === 'pd-copy') { copy(ctx, at('data-from')); return true; }
+    if (act === 'pd-qr') { openQr(ctx); return true; }
+    if (act === 'pd-qr-save') { if (s && s.kind === 'qr' && s.picture) saveQr(ctx, s); return true; }
     if (act === 'pd-close') { if (s && !s.busy) { S.sheet = null; ctx.render(); } return true; }
 
     if (act === 'pd-time') { var slot = slotOnBoard(ctx, at('data-id')); if (slot) openSheet(ctx, 'time', { slot: slot }); return true; }
@@ -897,12 +950,13 @@
     if (act === 'pd-edit-save' && s) { saveEdit(ctx); return true; }
     if (act === 'pd-guest') {
       var guest = (p.guests || []).filter(function (row) { return row.id === at('data-id'); })[0];
-      openSheet(ctx, 'guest', { id: guest ? guest.id : '', noAge: !!guest && !String(guest.age == null ? '' : guest.age), wrote: guest ? guest.allergyNote || '' : '', noteFor: guest && guest.deskNoteForAnother ? guest.deskNoteFor : '', f: guest ? { first: guest.first || '', last: guest.last || '', age: guest.age == null ? '' : String(guest.age), parentName: guest.parentName || '', parentPhone: guest.parentPhone || '', parentEmail: guest.parentEmail || '', deskNote: guest.deskNote || '', about: 'before' } : {} });
+      openSheet(ctx, 'guest', { id: guest ? guest.id : '', noAge: !!guest && !String(guest.age == null ? '' : guest.age), wrote: guest ? guest.allergyNote || '' : '', answeredWith: (guest && guest.answeredWith) || [], gymdesk: p.paid === 'gymdesk', noteFor: guest && guest.deskNoteForAnother ? guest.deskNoteFor : '', f: guest ? { first: guest.first || '', last: guest.last || '', age: guest.age == null ? '' : String(guest.age), parentName: guest.parentName || '', parentPhone: guest.parentPhone || '', parentEmail: guest.parentEmail || '', deskNote: guest.deskNote || '', about: 'before' } : {} });
       return true;
     }
     if (act === 'pd-guest-save' && s) { saveGuest(ctx, false); return true; }
     if (act === 'pd-guest-off' && s) { s.remove = true; ctx.render(); return true; }
     if (act === 'pd-guest-gone' && s) { saveGuest(ctx, true); return true; }
+    if (act === 'pd-guest-all' && s) { saveGuest(ctx, true, true); return true; }
     if (act === 'pd-move') { forget('open|' + S.loc); S.loc = p.locationId; openSheet(ctx, 'move', { about: p.child.first + ', now ' + when(p), was: p }); return true; }
     if (act === 'pd-move-save' && s) {
       if (!s.f.slot || !s.f.old) { s.error = !s.f.slot ? 'Choose the new time.' : 'Choose what happens to the old time.'; ctx.render(); return true; }

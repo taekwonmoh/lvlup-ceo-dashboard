@@ -28,6 +28,7 @@ import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { FRESH, withTx, type Sql, type SqlPool } from './query.ts';
 import { emailSaleReceipt } from './sale-receipt.ts';
 import { giveBack, isFree, lockSlots, NOTHING, setSlot, takeTime, whenSql, type PartyEnv, type PartyPrice, type PartySettings, type Slot } from './party-times.ts';
+import { giveShortCodes } from './party-short.ts';
 import {
   cancelRuleWords, dollars, guestLink, hostGoodToKnow, hostLink, INCLUDED_CHILDREN, MAX_CHILDREN, PARTY_EMAIL, PARTY_PACKAGE, PARTY_PHONE, PARTY_TEXT,
   partyPlace, partyWhen, SET_UP_MINUTES, type Child, type Confirmation, type PaidHow, type PartyDetails, type PartyQuote,
@@ -115,8 +116,10 @@ export async function writeParty(client: Sql, party: NewParty): Promise<string> 
       `pty_${randomBytes(16).toString('hex')}`, createHash('sha256').update(randomBytes(32)).digest('hex'), PARTY_PACKAGE,
       quote?.partyCents ?? 0, quote?.cardFeeCents ?? 0, quote ? quote.partyCents + quote.lateFeeCents : 0, quote?.totalCents ?? 0,
     ]);
+  const id = String(made.rows[0].id);
+  await giveShortCodes(client, { id, hostName: host.name, date: slot.date, locationId: slot.locationId });
   await setSlot(client, slot.id, { status: 'closed', reason: 'booked', by: party.by });
-  return String(made.rows[0].id);
+  return id;
 }
 
 export type CardAnswer = { charged: false } | { charged: true; transactionId: string | null; methodLabel?: string | null; last4?: string | null };
@@ -188,7 +191,7 @@ export async function auditParty(client: Db, bookingId: string | null, locationI
 }
 
 /** SQL: what the saved claim says about its order. Null while nobody knows. */
-const CLAIM_ANSWER = `case when c.status = 'approved' then true
+export const CLAIM_ANSWER = `case when c.status = 'approved' then true
   when c.status = 'declined' and c.staff_reason is distinct from 'unconfirmed' then false end`;
 
 export async function readPartyOrder(pool: SqlPool, claimKey: string): Promise<PartyOrder | null> {
@@ -227,7 +230,7 @@ export function minutesBefore(time: string, minutes: number): string {
 
 async function confirmation(db: Db, order: PartyOrder, settings: PartySettings, followUp?: FollowUpDeps): Promise<Confirmation> {
   const booking = order.bookingId ? (await db.query(
-    `select b.status, b.guest_code, b.host_code, b.host_name, b.child_first, b.second_child, b.children_expected, ${whenSql('s')}
+    `select b.*, ${whenSql('s')}
        from party_bookings b join party_slots s on s.id = b.slot_id where b.id = $1`, [order.bookingId])).rows[0] : null;
   // Paid, no party, and no time to wait for: it was all given back.
   const refunded = !booking && !order.needsTime;
@@ -247,7 +250,7 @@ async function confirmation(db: Db, order: PartyOrder, settings: PartySettings, 
       ...(quote.cardFeeCents ? [{ label: 'Card fee', amountCents: quote.cardFeeCents }] : []),
     ],
     totalCents: quote.totalCents, methodLabel: order.methodLabel || 'Card',
-    guestLink: when ? guestLink(booking!.guest_code) : null, hostLink: when ? hostLink(booking!.host_code) : null,
+    guestLink: when ? guestLink(booking!) : null, hostLink: when ? hostLink(booking!) : null,
     goodToKnow: hostGoodToKnow(order.locationId), cancelRule: cancelRuleWords(settings), phone: PARTY_PHONE, text: PARTY_TEXT, email: PARTY_EMAIL,
     receiptEmail: !canceled && receiptEmailsSending(followUp) && order.buyerEmail !== PARTY_EMAIL ? order.buyerEmail : null,
     ...(when ? {} : {
@@ -270,7 +273,7 @@ export async function partyAnswer(db: Db, order: PartyOrder, settings: PartySett
 }
 
 /** Authorize.net's reason in plain words. Its own text is for merchants. */
-function whyDeclined(result: Pick<CollectResult, 'failureCode'>): string {
+export function whyDeclined(result: Pick<CollectResult, 'failureCode'>): string {
   const no = 'The bank said no to this payment.';
   const code = 'The security code is not right.';
   const reason: Record<string, string> = {

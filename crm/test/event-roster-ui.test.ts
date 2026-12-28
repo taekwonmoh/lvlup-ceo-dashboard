@@ -45,6 +45,14 @@ test('adding someone says waitlist or roster only as the CRM answered, and nothi
     [ok({ persisted: true, draft: { status: 'waitlisted' } }, 201), /Added to the waitlist/],
     [ok({ persisted: true, draft: { status: 'registered' } }, 201), /Added to the roster/],
     [{ status: 409, body: { error: { code: 'conflict', message: 'Ben is already signed up.' } } }, /Ben is already signed up/],
+    ...([
+      [{ status: 'sent', to: ['pat@example.test', 'lee@example.test'] }, /Nothing was charged\. .*An email went to pat@example\.test and lee@example\.test\./],
+      [{ status: 'sent', to: ['lee@example.test'], bounced: ['pat@example.test'] }, /An email went to lee@example\.test\. pat@example\.test does not work\. Ask the family for a new one\./],
+      [{ status: 'no_email', to: [] }, /There is no email on file, so no email was sent\./],
+      [{ status: 'bounced', to: [] }, /The email on file does not work, so no email was sent\./],
+      [{ status: 'later', to: [] }, /The email did not go out yet\./],
+      [{ status: 'with_payment', to: [] }, /The email goes out when you take the payment, or tomorrow morning\./],
+    ] as const).map(([confirmation, says]): [Reply, RegExp] => [ok({ persisted: true, draft: { status: 'registered' }, confirmation }, 201), says]),
     [OFFLINE, /did not answer\. Check the roster/],
   ];
   for (const [reply, says] of cases) {
@@ -109,7 +117,7 @@ test('the editor keeps the id of each saved price option and says how families w
   assert.match(off.html(), /id="event-fee-note">[^<]*told to call the school/);
 });
 
-test('a student who is not in the first 200 is found by typing, at the event’s school, and added', async () => {
+test('a student who is not in the first 200 is found by typing, and added', async () => {
   const asked: URLSearchParams[] = [];
   const far = '00000000-0000-4000-8000-0000000003e7';
   const page = await events((path, method, _body, query) => {
@@ -123,7 +131,7 @@ test('a student who is not in the first 200 is found by typing, at the event’s
     return method === 'POST' && path.endsWith('/register') ? ok({ persisted: true, draft: { status: 'registered' } }, 201) : undefined;
   });
   await page.click('roster-mode', { 'data-mode': 'member' });
-  assert.match(page.html(), /<label for="roster-q">Student at Waunakee<\/label><input id="roster-q" type="search"/);
+  assert.match(page.html(), /<label for="roster-q">Student<\/label><input id="roster-q" type="search"/, 'All Schools is picked at the top');
   assert.doesNotMatch(page.html(), /<select id="roster-member"/, 'no list that stops at 200');
   await page.click('roster-register', { 'data-event': EVENT, 'data-kind': 'member' });
   assert.match(page.text(), /Find the student first, then tap the name\./);
@@ -131,7 +139,7 @@ test('a student who is not in the first 200 is found by typing, at the event’s
   page.typeInto('roster-q', 'zel', { 'data-event': EVENT });
   await page.settle();
   assert.equal(asked[0].get('q'), 'zel');
-  assert.equal(asked[0].get('locationId'), 'waunakee');
+  assert.deepEqual([asked[0].get('locationId'), asked[0].get('near')], [null, 'waunakee'], 'every school, and the school of the event first');
   assert.match(page.text(), /Zoe Zeller\s*Red · Waunakee · Parent Lee Zeller/);
   assert.match(page.html(), new RegExp(`data-id="${ANA}"[^>]*disabled>[\\s\\S]*?Already on the roster`));
   await page.click('roster-pick', { 'data-event': EVENT, 'data-id': far, 'data-name': 'Zoe Zeller', 'data-about': 'Red' });
@@ -161,4 +169,17 @@ test('when the student search fails it says so, and never says nobody matches', 
   await page.settle();
   assert.match(page.text(), /The search did not load\. Try again/);
   assert.doesNotMatch(page.text(), /No student matches/);
+});
+
+test('with one school picked the search stays at the school of the event, until Search all schools', async () => {
+  const asked: URLSearchParams[] = [];
+  const page = await events((path, _method, _body, query) => { if (path !== '/v1/members/search') return undefined; asked.push(query); return ok({ members: [], more: false }); });
+  page.fire('change', { target: { id: 'school-scope', value: 'waunakee', getAttribute: () => null, closest: () => null, matches: () => false, classList: { contains: () => false } } }); await page.settle();
+  await page.click('event-jump', { 'data-id': EVENT });
+  await page.click('roster-mode', { 'data-mode': 'member' });
+  page.typeInto('roster-q', 'zel', { 'data-event': EVENT }); await page.settle();
+  assert.match(page.text(), /Student at Waunakee[^]*No student matches at Waunakee\.\s*Search all schools/);
+  await page.click('roster-everywhere', { 'data-event': EVENT });
+  assert.deepEqual(asked.map(row => [row.get('locationId'), row.get('near')]), [['waunakee', null], [null, 'waunakee']]);
+  assert.doesNotMatch(page.text(), /Search all schools/);
 });

@@ -61,22 +61,25 @@ test('the 2027 dates are made for each location, 40 spots each, and nobody sees 
   await pool.query(`update gn_settings set camps_on = false`);
   for (const [locationId, noSchool, weeks] of [['goninjaW', 6, 10], ['goninjaV', 0, 5]] as const) {
     const done = await save(plan(null, null, locationId));
-    assert.equal(done.counts['dates added'], noSchool + weeks);
+    assert.equal(done.counts['dates added'], noSchool + 4 + weeks);
     const made = await rows(`select kind, spots, status, count(*)::int as n from gn_sessions where location_id = $1 group by 1, 2, 3 order by 1`, [locationId]);
-    assert.deepEqual(made, [...(noSchool ? [{ kind: 'no_school_day', spots: 40, status: 'on', n: noSchool }] : []), { kind: 'summer_week', spots: 40, status: 'on', n: weeks }]);
+    assert.deepEqual(made, [...(noSchool ? [{ kind: 'no_school_day', spots: 40, status: 'on', n: noSchool }] : []), { kind: 'parent_night_out', spots: 40, status: 'on', n: 4 }, { kind: 'summer_week', spots: 40, status: 'on', n: weeks }]);
   }
-  assert.equal((await rows(`select 1 from gn_kids`)).length + (await rows(`select 1 from gn_spots`)).length + (await rows(`select 1 from gn_sessions where kind = 'parent_night_out'`)).length, 0);
+  assert.equal((await rows(`select 1 from gn_kids`)).length + (await rows(`select 1 from gn_spots`)).length, 0);
+  // The nights are at both locations. Nobody said yet when they start and end, so both times are empty, and no-school days are in Waunakee only.
+  assert.deepEqual((await rows(`select s.location_id, d.on_day::text as on_day, d.start_time, d.end_time from gn_sessions s join gn_session_days d on d.session_id = s.id where s.kind = 'parent_night_out' order by 1 desc, 2`)).map(row => [row.location_id, row.on_day, row.start_time, row.end_time]),
+    ['goninjaW', 'goninjaV'].flatMap(place => ['2027-02-13', '2027-04-10', '2027-04-30', '2027-08-07'].map(day => [place, day, null, null])));
   assert.equal((await ask(owner, 'GET', 'sessions?side=goninja', {}, NOW)).status, 404);
   await ask(owner, 'PUT', 'switches', { locationId: 'goninjaW', camps: true });
   const { sessions } = (await ask(front, 'GET', 'sessions?side=goninja', {}, NOW)).body;
-  assert.deepEqual([sessions.length, sessions[0].from, sessions[0].name, sessions[8].name, sessions[8].from, sessions[8].to, sessions[8].days[4], sessions[15].to], [16, '2027-01-18', 'No School Day Camp', 'Summer Camp Week 3', '2027-06-28', '2027-07-02', { on: '2027-07-02', start: '07:45', end: '16:30' }, '2027-08-27']);
+  assert.deepEqual([sessions.length, sessions[0].from, sessions[0].name, sessions[11].name, sessions[11].from, sessions[11].to, sessions[11].days[4], sessions[19].to], [20, '2027-01-18', 'No School Day Camp', 'Summer Camp Week 3', '2027-06-28', '2027-07-02', { on: '2027-07-02', start: '07:45', end: '16:30' }, '2027-08-27']);
   for (const locationId of ['goninjaW', 'goninjaV'] as const) for (const date of plannedDates(locationId).filter(one => one.kind === 'summer_week')) assert.deepEqual([date.days.length, new Date(date.days[0].on + 'T12:00:00Z').getUTCDay()], [5, 1]);
-  assert.match(reportLines(plan(null, null)).join('\n'), /Parent Night Out dates without a location\. Not made\..*2027-02-13, 2027-04-10, 2027-04-30, 2027-08-07/);
+  assert.match(reportLines(plan(null, null)).join('\n'), /2027-02-13 Parent Night Out: 0/);
 });
 
 test('the counts match the file, a pass is on every week, and no name reaches the screen', () => {
   const read = plan();
-  assert.deepEqual(read.counts, { rows: 8, past: 1, passes: 1, twice: 0, leftOut: { 'birthday parties and party times': 1 }, planned: 16 });
+  assert.deepEqual(read.counts, { rows: 8, past: 1, passes: 1, twice: 0, leftOut: { 'birthday parties and party times': 1 }, planned: 20 });
   assert.deepEqual([read.kids.length, read.spots.length], [3, 15]);
   const cameron = read.kids.find(kid => kid.first === 'Cameron')!;
   assert.deepEqual([cameron.last, read.spots.filter(spot => spot.kid === cameron.ref).length], ['Example', 10]);
@@ -112,7 +115,7 @@ test('a second run changes nothing, and a code from another check is refused', a
   const was = await everything();
   // The same SQL again: nothing is left to do, so it ends quietly.
   const again = await run(bringOverSql(plan(), code));
-  assert.deepEqual([again.counts['children added'], again.counts['places added'], again.counts['places already here'], again.counts['dates already here']], [0, 0, 15, 16]);
+  assert.deepEqual([again.counts['children added'], again.counts['places added'], again.counts['places already here'], again.counts['dates already here']], [0, 0, 15, 20]);
   assert.equal(await everything(), was);
   const newer = plan(file(...ROWS, book(JAN29, '01/29/2027', 'E1', 'Emery Test')));
   await assert.rejects(run(bringOverSql(newer, code)), /STOP: this is not what the check showed/);
@@ -220,7 +223,7 @@ test('a date added by hand is used, and a canceled one gets no children', async 
   const other = await ask(owner, 'POST', 'sessions', { key: 'press-by-hand-2', locationId: 'goninjaW', kind: 'no_school_day', name: 'Gone', days: [{ on: '2027-01-29' }] }, NOW);
   await ask(owner, 'POST', `sessions/${other.body.session.id}/cancel`, { reason: 'School is open' }, NOW);
   const done = await save();
-  assert.deepEqual([done.counts['dates added'], done.counts['places on a canceled date, left out']], [14, 1]);
+  assert.deepEqual([done.counts['dates added'], done.counts['places on a canceled date, left out']], [18, 1]);
   const { session } = (await ask(front, 'GET', `sessions/${made.body.session.id}`, {}, NOW)).body;
   assert.deepEqual([session.name, session.spots, session.taken, session.words], ['MLK Day Camp', 1, 2, '2 kids are signed up. Nobody is removed. Sign-up is closed.']);
 });
@@ -259,7 +262,7 @@ test('the tool writes private files outside the code, first the check and then t
       assert.equal(bad.status, 1);
       assert.match(bad.stderr, words);
     }
-    assert.match(tool('--dates-only', '--check-only').stdout, /Only the dates are made[\s\S]*Dates: 16/);
+    assert.match(tool('--dates-only', '--check-only').stdout, /Only the dates are made[\s\S]*Dates: 20/);
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 

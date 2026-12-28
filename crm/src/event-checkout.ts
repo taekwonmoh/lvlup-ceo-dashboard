@@ -33,6 +33,7 @@ import { deskEventPayments } from './desk-due.ts';
 import type { Queryable } from './payment-link.ts';
 import { applyDiscounts, loadDiscounts, normalizeCode } from './discounts.ts';
 import { CrmError } from './errors.ts';
+import { emailSignup, noteSignup, onlyTyped, orderSignupEmail, type SignupEmail } from './event-signup-email.ts';
 import { validateEventFormData } from './event-custom-fields.ts';
 import { eventBookingEnabled } from './event-links.ts';
 import {
@@ -41,7 +42,8 @@ import {
 } from './event-orders.ts';
 import { lockEventForSignup } from './event-seats.ts';
 import { hasOwnMerchantLogin, merchantCredentials } from './authorize.ts';
-import { basePriceCents, cleanEmail, cleanName, membersOnlyEvent, optionalAge, optionalChild, priceOptions, tiersForBuyer, type Buyer, type PublicEvent } from './events-public.ts';
+import { priceNotSet, refuseSoldOnGoNinja } from './event-open.ts';
+import { MAX_CHILDREN, basePriceCents, cleanEmail, cleanName, closedOnThisPage, guestChildren, membersOnlyEvent, openPrice, priceOptions, tiersForBuyer, type Buyer, type PublicEvent } from './events-public.ts';
 import { sqlClaimStore, type ClaimStore } from './gateway-claim.ts';
 import { refuseEventOnHold } from './hold-gate.ts';
 import { assertMemberCanRegisterEvent } from './home-school.ts';
@@ -56,6 +58,7 @@ import { assertCaptcha, assertRateLimit, type PublicGuardEnv } from './public-gu
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
 import { emailSaleReceipt } from './sale-receipt.ts';
+import { textTheSchool } from './school-senders.ts';
 import { loadAcceptPublicConfig, readOpaqueData, type VaultEnv } from './staff-payment-vault.ts';
 
 export type CheckoutEnv = CollectEnv & VaultEnv & PublicGuardEnv & {
@@ -107,12 +110,11 @@ export async function schoolsTakingPayment(db: Sql, env: CheckoutEnv | undefined
 export async function publicPaymentOn(db: Sql, env: CheckoutEnv | undefined, event: PublicEvent): Promise<boolean> {
   const options = tiersForBuyer(event, 'guest');
   const prices = options.length ? options.map(tier => tier.amountCents) : [event.nonMemberPriceCents];
-  if (event.membersOnly || !prices.some(price => price > 0) || !eventBookingEnabled(env)) return false;
-  if (!(await takesPayment(db, env, event.locationId))) return false;
-  return !isPrivateLessonRow(await eventRules(db, event.id) as { instructor_id: unknown; name: unknown });
+  if (event.membersOnly || closedOnThisPage(event) || !prices.some(price => price != null && price > 0) || !eventBookingEnabled(env)) return false;
+  return takesPayment(db, env, event.locationId);
 }
 
-async function payConfig(pool: SqlPool, env: CheckoutEnv, school: string | null, deps: CheckoutDeps): Promise<Answer> {
+async function payConfig(pool: SqlPool, env: CheckoutEnv, school: string | null, deps: CheckoutDeps, instead = 'Please call the school.'): Promise<Answer> {
   const config = await takesPayment(pool, env, school) ? await loadAcceptPublicConfig(pool, env, school!, { fetch: deps.fetch }) : null;
   // The card form has to belong to the account the charge goes to.
   const ready = !!config?.clientKeyConfigured && config.apiLoginId === merchantCredentials(env, merchantAccountFor(school!).merchantLocationId).apiLoginId;
@@ -123,7 +125,7 @@ async function payConfig(pool: SqlPool, env: CheckoutEnv, school: string | null,
       apiLoginId: ready ? config!.apiLoginId : '',
       clientKey: ready ? config!.clientKey : '',
       ready,
-      message: ready ? null : 'Cards cannot be taken online for this school right now. Please call the school.',
+      message: ready ? null : `Cards cannot be taken online for this school right now. ${instead}`,
     },
   };
 }
@@ -170,6 +172,7 @@ async function withOptions(event: PublicEvent, buyer: Buyer, run: () => Promise<
 async function quoteFor(db: Sql, order: Order, method: PayMethod): Promise<Quote> {
   const { event, school, people } = order;
   const each = basePriceCents(event, order.buyer, order.tierId);
+  if (each == null) throw priceNotSet(NOTHING);
   const subtotalCents = each * people.length;
   const code = normalizeCode(order.code);
   let off = people.map(() => 0);
@@ -245,7 +248,7 @@ function seatClaimStore(pool: SqlPool, draft: EventOrderDraft): ClaimStore {
 }
 
 /** Authorize.net's reason in plain words. Its own text is for merchants. */
-function whyDeclined(result: Pick<CollectResult, 'failureCode'>, label: string): string {
+function whyDeclined(result: Pick<CollectResult, 'failureCode'>, label: string, askSchool: string): string {
   const reason: Record<string, string> = {
     2: 'The bank said no to this payment.', 3: 'The bank said no to this payment.', 4: 'The bank said no to this payment.',
     6: 'The card number is not right.', 7: 'The expiration date is not right.', 8: 'The card has expired.',
@@ -253,8 +256,11 @@ function whyDeclined(result: Pick<CollectResult, 'failureCode'>, label: string):
     65: 'The security code is not right.', 78: 'The security code is not right.',
     E00114: 'The card form timed out. Enter the card again.', E00040: 'That saved card is no longer available. Use another one.',
   };
-  return `${label} was not charged. ${reason[String(result.failureCode || '')] || 'The payment did not go through.'} Nothing was booked. Try another card, or call the school.`;
+  return `${label} was not charged. ${reason[String(result.failureCode || '')] || 'The payment did not go through.'} Nothing was booked. Try another card, or ${askSchool}.`;
 }
+
+/** A signed-in family is told to call. The public page has no numbers to call, so a guest is told to text. */
+const askSchool = (order: Pick<EventOrder, 'familyId' | 'locationId'>) => (order.familyId ? 'call the school' : textTheSchool(order.locationId));
 
 const CHECKING = 'Your payment is being checked. Do not pay again. Your spot is held while the school finds out if it went through.';
 
@@ -274,7 +280,15 @@ function orderAnswer(order: EventOrder, declined?: string): Answer {
   };
   if (order.status === 'paid') return { status: 200, body };
   if (order.status === 'checking') return { status: 202, body: { ...body, message: CHECKING } };
-  return { status: 402, body: { ...body, error: { code: 'charge_declined', message: declined || `${label} was not charged. Nothing was booked. Try another card, or call the school.` } } };
+  return { status: 402, body: { ...body, error: { code: 'charge_declined', message: declined || `${label} was not charged. Nothing was booked. Try another card, or ${askSchool(order)}.` } } };
+}
+
+/** The same, with what happened to the email about it. That part is only words: a problem reading it changes nothing. */
+async function orderAnswered(pool: SqlPool, deps: CheckoutDeps, order: EventOrder, now: SignupEmail | null = null): Promise<Answer> {
+  const answer = orderAnswer(order);
+  const confirmation = now || await orderSignupEmail(pool, deps.followUp, order).catch(() => null);
+  if (!confirmation) return answer;
+  return { ...answer, body: { ...answer.body, confirmation: order.familyId ? confirmation : onlyTyped(confirmation, order.buyerEmail) } };
 }
 
 function claimKeyFor(value: unknown): string {
@@ -307,11 +321,13 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
     formData: input.formData, quote: agreed, invoiceNumber, methodLabel: pay?.label ?? null, last4: pay?.last4 ?? null,
   };
   if (quote.totalCents === 0) {
-    const saved = await withTx(pool, async client => {
-      await holdEventSeats(client, draft);
-      return settleEventOrder(client, draft.claimKey, { charged: true, transactionId: null });
+    const { saved, note } = await withTx(pool, async client => {
+      const held = await holdEventSeats(client, draft) === 'held';
+      const saved = (await settleEventOrder(client, draft.claimKey, { charged: true, transactionId: null }))!;
+      const seats = held ? (await client.query(`select id::text as id, status from event_registrations where order_id = $1`, [saved.id])).rows : [];
+      return { saved, note: await noteSignup(client, deps.followUp, { eventId: event.id, saved: seats as Array<{ id: string; status: string }>, email: draft.buyerEmail, ordered: true }) };
     });
-    return orderAnswer(saved!);
+    return orderAnswered(pool, deps, saved, note ? await emailSignup(pool, deps.followUp, note) : null);
   }
   if (!pay) throw refuse(400, 'method_required', `Choose how to pay. ${NOTHING}`);
   await assertSchoolNotPaused(pool, merchant);
@@ -354,11 +370,11 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
       });
     // To the email whoever paid gave, or signed in with.
     if (saved) await emailSaleReceipt(pool, deps.followUp, paymentRef, undefined, true);
-    if (saved) return orderAnswer(saved);
+    if (saved) return orderAnswered(pool, deps, saved);
   }
   const unknown = result.charged || result.unconfirmed === true || result.inFlight || result.staffReason === 'unconfirmed';
   if (!unknown) await withTx(pool, client => settleEventOrder(client, draft.claimKey, { charged: false }));
-  return orderAnswer((await readEventOrder(pool, draft.claimKey))!, whyDeclined(result, label));
+  return orderAnswer((await readEventOrder(pool, draft.claimKey))!, whyDeclined(result, label, askSchool(draft)));
 }
 
 // ---------------------------------------------------------------------------
@@ -371,6 +387,10 @@ type FamilyPeople = Array<{ id: string; familyId: string | null; firstName: stri
 async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event: PublicEvent, members: FamilyPeople, body: Record<string, unknown>): Promise<Order> {
   const rules = await eventRules(pool, event.id);
   const lesson = isPrivateLessonRow(rules as { instructor_id: unknown; name: unknown });
+  if (!lesson) {
+    await refuseSoldOnGoNinja(pool, { location_id: event.locationId, event_type: event.eventType, name: event.name });
+    openPrice(event, 'member', null, `${NOTHING} Nothing was booked.`);
+  }
   const school = payingSchool(event, members.map(member => member.locationId));
   if (lesson || env.EVENT_REGISTRATION_ENABLED !== '1' || !(await takesPayment(pool, env, school))) throw callSchool();
   const families = await guardianFamilies(pool, actor).catch(err => {
@@ -382,7 +402,8 @@ async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event:
   if (!families.includes(own[0])) throw refuse(404, 'not_found', 'Not found.');
   for (const member of members) {
     assertMemberCanRegisterEvent(member, rules);
-    const gate = await getRegistrationEligibility(pool, member.id, { locationId: school! });
+    // They pay on this screen, so no card has to be saved first. Most families from another school have none at the school that hosts it.
+    const gate = await getRegistrationEligibility(pool, member.id, { locationId: school!, requirePaymentMethod: false });
     if (!gate.allowed) throw refuse(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
     await refuseEventOnHold(pool, { id: member.id, name: `${member.firstName} ${member.lastName}`.trim() }, { type: event.eventType, firstDay: rules.day, lesson, locationId: event.locationId });
   }
@@ -408,7 +429,7 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
     const earlier = await readEventOrder(pool, claimKey);
     if (earlier) {
       assertSameOrder(earlier, event.id, order => !!order.familyId && actor.familyIds.includes(order.familyId));
-      return orderAnswer(earlier);
+      return orderAnswered(pool, deps, earlier);
     }
   }
   const order = await familyOrder(pool, env, actor, event, input.members, body);
@@ -461,10 +482,10 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
   });
 }
 
-export async function readFamilyOrder(pool: SqlPool, actor: Actor, key: string): Promise<Answer> {
+export async function readFamilyOrder(pool: SqlPool, actor: Actor, key: string, deps: CheckoutDeps): Promise<Answer> {
   const order = await readEventOrder(pool, claimKeyFor(key));
   if (!order || !order.familyId || !actor.familyIds.includes(order.familyId)) throw refuse(404, 'not_found', 'No such payment.');
-  return orderAnswer(order);
+  return orderAnswered(pool, deps, order);
 }
 
 export const familyPayConfig = (pool: SqlPool, env: CheckoutEnv, school: string, deps: CheckoutDeps) => payConfig(pool, env, school, deps);
@@ -558,7 +579,7 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
 }
 
 /** A full event: a place in line, and nothing is charged. Answers what each student has now. */
-export async function joinEventWaitlist(pool: SqlPool, eventId: string, members: Array<{ id: string; familyId: string | null }>, costs: boolean): Promise<Map<string, 'registered' | 'waitlisted'>> {
+export async function joinEventWaitlist(pool: SqlPool, eventId: string, members: Array<{ id: string; familyId: string | null }>, costs: boolean, by: { email: string; followUp?: FollowUpDeps }): Promise<{ now: Map<string, 'registered' | 'waitlisted'>; note: string | null }> {
   return withTx(pool, async client => {
     const left = await lockEventForSignup(client, eventId);
     const now = new Map<string, 'registered' | 'waitlisted'>();
@@ -571,13 +592,15 @@ export async function joinEventWaitlist(pool: SqlPool, eventId: string, members:
     if (joining.length && left >= joining.length) {
       throw refuse(409, 'spots_open', `There is room now. ${costs ? 'Pay to sign up.' : 'You can sign up.'} Nothing was booked.`);
     }
+    const saved = [];
     for (const member of joining) {
-      await client.query(
-        `insert into event_registrations (event_id, member_id, family_id, status, registered_at) values ($1, $2, $3, 'waitlisted', now())`,
+      const added = await client.query(
+        `insert into event_registrations (event_id, member_id, family_id, status, registered_at) values ($1, $2, $3, 'waitlisted', now()) returning id`,
         [eventId, member.id, member.familyId]);
+      saved.push({ id: String(added.rows[0]?.id), status: 'waitlisted' });
       now.set(member.id, 'waitlisted');
     }
-    return now;
+    return { now, note: await noteSignup(client, by.followUp, { eventId, saved, email: by.email }) };
   });
 }
 
@@ -595,14 +618,22 @@ async function assertGuestsMayPay(pool: SqlPool, env: CheckoutEnv, input: { emai
   await assertRateLimit(pool, env, { ip: input.eventId, endpoint: 'event-pay:event', limit: 40 });
   const declined = (await pool.query(
     `select count(*)::int as n from event_orders where location_id = $1 and family_id is null and status = 'declined' and created_at > now() - interval '1 hour'`, [input.school])).rows[0];
-  if (Number(declined?.n) >= GUEST_DECLINES_PER_HOUR) throw refuse(429, 'rate_limited', `Paying online is paused for a little while. ${NOTHING} Please call the school.`);
+  if (Number(declined?.n) >= GUEST_DECLINES_PER_HOUR) throw refuse(429, 'rate_limited', `Paying online is paused for a little while. ${NOTHING} To sign up, ${textTheSchool(input.school)}.`);
 }
 
 function guestOf(body: Record<string, unknown>) {
   const name = cleanName(body.name, 'Your name');
   const digits = String(body.phone ?? '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
   if (digits && digits.length !== 10) throw refuse(400, 'bad_phone', 'Enter a 10-digit phone number.');
-  return { name, email: cleanEmail(body.email), phone: digits || null, person: { memberId: null, name: optionalChild(body.child) || name, age: optionalAge(body.age) } };
+  const people: Person[] = guestChildren(body).map(child => ({ memberId: null, name: child.name || name, age: child.age }));
+  return { name, email: cleanEmail(body.email), phone: digits || null, people };
+}
+
+/** Before they press Pay the page only says how many are coming. */
+function peopleCounted(value: unknown): Person[] {
+  const count = value == null ? 1 : Number(value);
+  if (!Number.isInteger(count) || count < 1 || count > MAX_CHILDREN) throw refuse(400, 'too_many_children', `One sign-up can bring ${MAX_CHILDREN} children. Sign up the others after this one.`);
+  return Array.from({ length: count }, () => ({ memberId: null, name: 'You', age: null }));
 }
 
 export function isPublicCheckoutPath(method: string, parts: string[]): boolean {
@@ -621,9 +652,9 @@ async function publicCheckout(input: PublicCheckout): Promise<Answer> {
   if (action === 'orders') {
     const order = await readEventOrder(pool, claimKeyFor(parts[5]));
     if (!order || order.eventId !== event.id || order.familyId) throw refuse(404, 'not_found', 'No such payment.');
-    return orderAnswer(order);
+    return orderAnswered(pool, deps, order);
   }
-  if (action === 'pay-config') return payConfig(pool, env, await publicPaymentOn(pool, env, event) ? event.locationId : null, deps);
+  if (action === 'pay-config') return payConfig(pool, env, await publicPaymentOn(pool, env, event) ? event.locationId : null, deps, `To sign up, ${textTheSchool(event.locationId)}.`);
   if (findCardPayload({ ...body, formData: null, phone: null })) throw refuse(400, 'card_not_accepted', 'Card numbers are not accepted here.');
   const claimKey = action === 'pay' ? claimKeyFor(body.key) : '';
   const guest = action === 'pay' ? guestOf(body) : null;
@@ -631,18 +662,23 @@ async function publicCheckout(input: PublicCheckout): Promise<Answer> {
     const earlier = await readEventOrder(pool, claimKey);
     if (earlier) {
       assertSameOrder(earlier, event.id, order => !order.familyId && order.buyerEmail === guest!.email);
-      return orderAnswer(earlier);
+      return orderAnswered(pool, deps, earlier);
     }
   }
+  const closed = closedOnThisPage(event);
+  if (closed) throw closed;
   if (event.membersOnly) throw membersOnlyEvent();
-  if (!(await publicPaymentOn(pool, env, event))) throw callSchool();
+  openPrice(event, 'guest', null, `${NOTHING} Nothing was booked.`);
+  if (!(await publicPaymentOn(pool, env, event))) throw callSchool(`To sign up and pay for this event, ${textTheSchool(event.locationId)}.`);
   const school = event.locationId!;
   const order: Order = {
-    event, school, merchant: merchantAccountFor(school).merchantLocationId, buyer: 'guest', people: [guest?.person || { memberId: null, name: 'You', age: null }],
+    event, school, merchant: merchantAccountFor(school).merchantLocationId, buyer: 'guest', people: guest?.people || peopleCounted(body.people),
     tierId: pickTier(event, 'guest', body.tierId), familyId: null, email: guest?.email ?? null, code: body.promoCode,
   };
   const left = await withTx(pool, client => lockEventForSignup(client, event.id));
-  if (!guest) return { status: 200, body: { quote: quoteView(await quoteFor(pool, order, 'card')), tiers: priceOptions(event, 'guest'), full: left < 1, charged: false } };
+  if (!guest) return { status: 200, body: { quote: quoteView(await quoteFor(pool, order, 'card')), tiers: priceOptions(event, 'guest'), full: left < 1,
+    // Some spots, but not one for each child they picked.
+    short: left > 0 && left < order.people.length ? left : null, charged: false } };
   const formData = validateEventFormData(event.customFields, body.formData);
   const pay: PayWith | null = body.opaqueData ? { method: 'card', label: null, brand: null, last4: null, opaqueData: readOpaqueData(body) } : null;
   await assertGuestsMayPay(pool, env, {

@@ -128,6 +128,22 @@ export async function loadEventOrder(db: Queryable, claimKey: string): Promise<E
 const refuse = (code: string, message: string) => new CrmError(409, code, message);
 const NOTHING = 'Nothing was charged.';
 
+/** The rows a guest already has at this event, by email and the name of who is coming: signed up here, waiting for a spot, or added by staff. */
+export async function guestSignups(client: Sql, eventId: string, email: string, name: string): Promise<Array<Record<string, unknown>>> {
+  return (await client.query(
+    `select r.id::text as id, r.status, (r.order_id is not null or coalesce(r.amount_paid_cents, 0) > 0 or coalesce(r.payment_status, '') in ('paid', 'free')) as paid
+       from event_registrations r join leads l on l.id = r.lead_id
+      where r.event_id = $1 and r.status in ('registered', 'waitlisted') and lower(btrim(l.email)) = lower(btrim($2))
+        and lower(btrim(coalesce(nullif(btrim(l.child_name), ''), l.guardian_name))) = lower(btrim($3)) order by r.status, r.id`, [eventId, email, name])).rows;
+}
+
+/** The same rows. `paid`: nothing is left to pay for that row, online or at the desk. */
+async function guestRows(client: Sql, eventId: string, email: string, name: string): Promise<Array<{ id: string; status: string; paid: boolean }>> {
+  const rows = await guestSignups(client, eventId, email, name);
+  const desk = await deskEventPayments(client as unknown as Queryable, rows.map(row => String(row.id)));
+  return rows.map(row => ({ id: String(row.id), status: String(row.status), paid: row.paid === true || (desk.get(String(row.id))?.keptCents ?? 0) > 0 }));
+}
+
 /** Nobody pays twice for the same spot, from two tabs, two parents, or a second try after a lost answer. */
 async function assertNotSignedUp(client: Sql, draft: EventOrderDraft): Promise<void> {
   for (const person of draft.attendees) {
@@ -138,7 +154,9 @@ async function assertNotSignedUp(client: Sql, draft: EventOrderDraft): Promise<v
         `select 1 from event_registrations r join leads l on l.id = r.lead_id
           where r.event_id = $1 and r.status = 'registered' and lower(l.email) = lower($2) and lower(btrim(l.child_name)) = lower($3) limit 1`,
         [draft.eventId, draft.buyerEmail, person.name]);
-    if (have.rowCount) throw refuse('already_registered', `${person.name} is already signed up for this event. ${NOTHING}`);
+    // A guest staff added, who paid at the desk. One who has not paid yet may pay here, and keeps that spot.
+    const paid = !person.memberId && (await guestRows(client, draft.eventId, draft.buyerEmail, person.name)).some(row => row.status === 'registered' && row.paid);
+    if (have.rowCount || paid) throw refuse('already_registered', `${person.name} is already signed up for this event. ${NOTHING}`);
     const paying = person.memberId
       ? await client.query(
         `select 1 from event_orders where event_id = $1 and status = 'checking' and attendees @> $2::jsonb limit 1`,
@@ -200,8 +218,10 @@ export async function holdEventSeats(client: Sql, draft: EventOrderDraft): Promi
                             where o.tier_id = t.id and r.status = 'registered')
                         + (select coalesce(sum(o.seats), 0)::int from event_orders o where o.tier_id = t.id and o.status = 'checking') as taken
          from event_price_tiers t where t.id = $1`, [draft.tierId])).rows[0];
-    if (tier?.capacity != null && Number(tier.capacity) - Number(tier.taken) < seats) {
-      throw refuse('tier_full', `That price option is sold out. ${NOTHING} Choose another one.`);
+    const open = tier?.capacity == null ? Infinity : Number(tier.capacity) - Number(tier.taken);
+    if (open < seats) {
+      throw refuse('tier_full', open < 1 ? `That price option is sold out. ${NOTHING} Choose another one.`
+        : `Only ${open === 1 ? '1 spot is' : `${open} spots are`} left at that price, and you picked ${seats} people. ${NOTHING}`);
     }
   }
   await assertPromoLeft(client, draft);
@@ -223,7 +243,7 @@ export type OrderAnswer =
 
 type Seat = { freed: number };
 
-/** Put one paid person on the roster. A waitlisted student moves up; one staff already added keeps that row. */
+/** Put one paid person on the roster. Somebody on the waitlist moves up, and one staff already added keeps that row, student or guest. */
 async function seatPerson(client: Sql, order: EventOrder, person: OrderAttendee, paidOn: string): Promise<Seat> {
   const paid = [order.id, person.totalCents, person.totalCents > 0 ? 'paid' : 'free', paidOn];
   if (person.memberId) {
@@ -246,6 +266,13 @@ async function seatPerson(client: Sql, order: EventOrder, person: OrderAttendee,
     `insert into leads (location_id, guardian_name, email, phone, child_name, child_age, source, status)
      values ($1, $2, $3, $4, $5, $6, 'event_page', 'new') returning id`,
     [order.locationId, order.buyerName || person.name, order.buyerEmail, order.buyerPhone, person.name, person.age || null])).rows[0];
+  const own = person.memberId ? undefined : (await guestRows(client, order.eventId, order.buyerEmail, person.name)).find(row => !row.paid);
+  if (own) {
+    await client.query(
+      `update event_registrations set status = 'registered', order_id = $2, amount_paid_cents = $3, payment_status = $4, paid_on = $5::date, lead_id = $6 where id = $1`,
+      [own.id, ...paid, lead.id]);
+    return { freed: own.status === 'registered' ? 1 : 0 };
+  }
   await client.query(
     `insert into event_registrations (event_id, lead_id, status, order_id, amount_paid_cents, payment_status, paid_on, registered_at)
      values ($1, $2, 'registered', $3, $4, $5, $6::date, now())`,
