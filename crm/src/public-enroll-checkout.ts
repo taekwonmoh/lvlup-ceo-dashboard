@@ -27,6 +27,7 @@ import { findCardPayload } from './card-guard.ts';
 import { PUBLIC_PLAN } from './conversion-enroll.ts';
 import { applyDiscounts, loadDiscounts, recordRedemption } from './discounts.ts';
 import { chicagoToday } from './dates.ts';
+import { cleanCode, linkReferral } from './family-referrals.ts';
 import { decideIntro, giveIntroCredit, introCredit, introPlan, introSetting, type IntroAsk } from './intro-credit.ts';
 import { storeVaultedProfile, type Queryable } from './payment-link.ts';
 import { payWords } from './plan-offers.ts';
@@ -663,6 +664,8 @@ type SavedRequest = {
   waiver: Signed;
   ip: string;
   userAgent: string;
+  /** The code of the family that sent them. */
+  referral?: string;
 };
 
 const checkTask = (key: string) => `online-enroll-check:${key}`;
@@ -731,6 +734,7 @@ export async function handlePublicEnrollCheckout(input: {
   const request: SavedRequest = {
     guardianName, childName, birthDate: birthOf(body), makeDefault: body.makeDefault === true, familyId,
     quote: chargedQuote, waiver, ip: ip || '192.0.2.1', userAgent: String(input.userAgent || 'unknown').slice(0, 300),
+    ...(cleanCode(body.referralCode) ? { referral: cleanCode(body.referralCode)! } : {}),
   };
   try {
     await claimCheckout(pool, key, school, email, childName, due, prior?.status === 'declined', request);
@@ -1012,6 +1016,7 @@ async function saveEnrollment(pool: SqlPool, input: {
         [membershipId, Number(quote.introCreditCents)],
       );
     }
+    await linkReferral(client, { familyId, memberId: student.memberId, locationId: school, email: input.email, code: request.referral, by: 'website' });
     const guardianId = String((await client.query(
       `select guardian_id from guardian_families where family_id = $1 limit 1`,
       [familyId],

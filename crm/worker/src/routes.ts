@@ -107,6 +107,7 @@ import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
 import { handlePayroll, isPayrollPath } from '../../src/payroll.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
+import { handleFamilyReferrals, isFamilyReferralPath, isPublicReferralLinkPath, publicReferralLink } from '../../src/family-referral-routes.ts';
 import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-household.ts';
 import { handleFirstClassPublic, handleFirstClassStaff, isFirstClassStaffPath, isPublicFirstClassPath } from '../../src/first-class-routes.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
@@ -1146,6 +1147,8 @@ export async function dispatchCrm(input: {
         rosterToken: input.rosterFeedToken,
       });
     }
+    // Are family referral links on? No auth, and it never takes a code. 404 while they are off.
+    if (isPublicReferralLinkPath(parts)) return await publicReferralLink(pool as unknown as SqlPool, method);
     // Public per-school "join" landing pages: a cold website prospect submits interest and
     // it becomes a CRM lead (source 'join_page'). No auth. Gated OFF by JOIN_PAGES_ENABLED
     // (default '0') — while off it validates + echoes and writes no lead. Never charges.
@@ -2298,6 +2301,10 @@ export async function dispatchCrm(input: {
     // shared charge gate stays the only money path and is closed by default. Checked
     // before the generic /v1/members routes and alongside the pipeline routes
     // (convert-with-plan is not a pipeline action, so the two never collide).
+    // Family referral links: the family's own card, and the staff page. Off until an owner turns them on.
+    if (isFamilyReferralPath(parts)) {
+      return await handleFamilyReferrals({ method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
     // The desk's enrollment form, and website signups waiting for staff.
     if (isFirstClassStaffPath(parts)) {
       return await handleFirstClassStaff({

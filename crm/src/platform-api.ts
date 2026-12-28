@@ -1173,7 +1173,7 @@ async function publicRoutes(input: {
       let referral = null;
       const referralCode = referralCodeFrom(body, search);
       if (referralCode) {
-        referral = await attributeReferral(client, {
+        referral = await keepReferral(client, {
           code: referralCode,
           leadId: lead.rows[0].id,
           locationId: row.location_id,
@@ -1225,7 +1225,7 @@ async function publicRoutes(input: {
       const referralCode = referralCodeFrom(body, search);
       let referral = null;
       if (referralCode) {
-        referral = await attributeReferral(client, {
+        referral = await keepReferral(client, {
           code: referralCode,
           leadId: lead.rows[0].id,
           locationId,
@@ -1238,6 +1238,19 @@ async function publicRoutes(input: {
     return { status: 201, body: { leadId: saved.leadId, referral: saved.referral, accountRequired: false, charged: false, sent: false } };
   }
   throw new CrmError(404, 'not_found', 'Not found.');
+}
+
+/** A code that is old, mistyped, already used, or the family's own never stops a booking or a sign-up. */
+async function keepReferral(client: Db, input: Parameters<typeof attributeReferral>[1]) {
+  await client.query('savepoint referral');
+  try {
+    const saved = await attributeReferral(client, input);
+    await client.query('release savepoint referral');
+    return saved;
+  } catch {
+    await client.query('rollback to savepoint referral');
+    return null;
+  }
 }
 
 async function convertLead(client: Db, lead: any, body: Record<string, any> = {}, actorEmail: string | null = null) {

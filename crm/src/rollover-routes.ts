@@ -2,14 +2,12 @@
  * Staff and family routes for prepaid rollover, tuition credits, and referrals.
  * Draft invoices are stored. No charge is submitted and no message is sent.
  */
-import { REVIEW_URL } from './review-link.ts';
-import { randomBytes } from 'node:crypto';
 import { moneyReadSchools, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { assertStatementAccess } from './family-scope.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { platformRoleOf, type PlatformRole } from './scope.ts';
-import { isLocationId, matchingWorkflows, planEnrollment, type AutomationWorkflow, type LocationAutomationSettings } from './automations.ts';
+import { isLocationId } from './automations.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 import { billingDecision } from './holds.ts';
 import { CUTOVER_ON, membershipCadence, merchantAccountFor, periodEndOn } from './billing.ts';
@@ -26,16 +24,12 @@ import {
   type RolloverCadence,
 } from './rollover.ts';
 import {
-  applyBonusMonth,
   assertReferralAllowed,
-  confirmReferralsForDraft,
-  firstTuitionDraft,
-  generateReferralCode,
-  lockPendingBonus,
+  mintReferralCode,
   matureReferrals,
-  markBonusApplied,
   referralCodeFrom,
   referralNotice,
+  referralsMoved,
   reverseReferralRewards,
   shareLink,
   staffReferralAction,
@@ -49,7 +43,6 @@ export type Db = {
 type PoolLike = Db & { connect: () => Promise<Db> };
 
 const CREDIT_REASONS = new Set(['manual_staff', 'referral_reward', 'promo', 'refund_credit', 'adjustment']);
-const TRIGGERS = new Set(['first_paid_membership', 'trial_converted']);
 
 function isUuid(value: string) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -233,10 +226,6 @@ async function loadLots(client: Db, familyId: string, membershipId: string): Pro
   }));
 }
 
-function codeToken() {
-  return generateReferralCode(randomBytes(8));
-}
-
 export async function attributeReferral(client: Db, input: {
   code: string;
   leadId: string;
@@ -279,194 +268,7 @@ export async function attributeReferral(client: Db, input: {
   }
 }
 
-async function loadRule(client: Db, locationId: string) {
-  const loc = await client.query(`select brand::text as brand from locations where id = $1`, [locationId]);
-  const brand = loc.rows[0]?.brand || null;
-  const rule = await client.query(
-    `select id, location_id, referrer_credit_cents, new_family_credit_cents, trigger_condition
-     from referral_program_rules
-     where active and (location_id = $1 or (location_id is null and brand::text = $2))
-     order by location_id nulls last
-     limit 1`,
-    [locationId, brand],
-  );
-  return rule.rows[0] || null;
-}
-
-async function enrollThanks(client: Db, input: {
-  referralId: string;
-  locationId: string;
-  familyId: string;
-  memberId: string | null;
-  guardianName: string;
-}) {
-  const already = await client.query(
-    `select thanks_enrollment_id from referrals where id = $1`,
-    [input.referralId],
-  );
-  if (already.rows[0]?.thanks_enrollment_id) {
-    return { enrollmentId: already.rows[0].thanks_enrollment_id as string, sent: false, dryRun: true };
-  }
-  const settingsRow = await client.query(
-    `select s.location_id, ${REVIEW_URL}, s.programs, s.toggles, l.brand::text as brand, l.name
-     from location_automation_settings s
-     join locations l on l.id = s.location_id
-     where s.location_id = $1`,
-    [input.locationId],
-  );
-  if (!settingsRow.rowCount) return { enrollmentId: null, sent: false, dryRun: true };
-  const found = settingsRow.rows[0];
-  const settings: LocationAutomationSettings = {
-    locationId: found.location_id,
-    brand: found.brand === 'goninja' ? 'goninja' : 'lvlup',
-    locationName: found.name,
-    reviewUrl: found.review_url,
-    programs: found.programs || {},
-    toggles: found.toggles || {},
-  };
-  const workflows = await client.query(
-    `select id, code, category, brand, name, trigger_type, trigger_rules, exit_conditions
-     from automation_workflows where code = 'ret_referral_thanks'`,
-  );
-  if (!workflows.rowCount) return { enrollmentId: null, sent: false, dryRun: true };
-  const steps = await client.query(
-    `select step_key, step_type, sort_order, config, next_step_key, branch_yes_key, branch_no_key
-     from automation_steps where workflow_id = $1 order by sort_order`,
-    [workflows.rows[0].id],
-  );
-  const workflow: AutomationWorkflow = {
-    code: workflows.rows[0].code,
-    category: workflows.rows[0].category,
-    brand: workflows.rows[0].brand,
-    name: workflows.rows[0].name,
-    trigger: workflows.rows[0].trigger_type,
-    rules: workflows.rows[0].trigger_rules || {},
-    exits: workflows.rows[0].exit_conditions || [],
-    steps: steps.rows.map(step => ({
-      stepKey: step.step_key,
-      stepType: step.step_type,
-      sortOrder: step.sort_order,
-      config: step.config || {},
-      nextStepKey: step.next_step_key,
-      branchYesKey: step.branch_yes_key,
-      branchNoKey: step.branch_no_key,
-    })),
-  };
-  const event = {
-    trigger: 'manual',
-    locationId: input.locationId,
-    reason: 'referral_thanks',
-    facts: {},
-  };
-  if (!matchingWorkflows([workflow], event, settings).length) {
-    return { enrollmentId: null, sent: false, dryRun: true };
-  }
-  const plan = planEnrollment(workflow, event, settings, {
-    guardian_name: input.guardianName,
-    location_name: settings.locationName,
-    member_id: input.memberId || '',
-  }, {});
-  const enrollment = await client.query(
-    `insert into automation_enrollments
-       (workflow_id, location_id, family_id, member_id, status, exit_reason, context)
-     values ($1, $2, $3, $4, $5, $6, $7::jsonb)
-     returning id`,
-    [
-      workflows.rows[0].id,
-      input.locationId,
-      input.familyId,
-      input.memberId,
-      plan.status,
-      plan.exitReason,
-      JSON.stringify({ tags: plan.tags, trigger: 'manual', reason: 'referral_thanks', referralId: input.referralId, sent: false }),
-    ],
-  );
-  const stepIds = await client.query(
-    `select id, step_key from automation_steps where workflow_id = $1`,
-    [workflows.rows[0].id],
-  );
-  const ids = new Map(stepIds.rows.map(step => [step.step_key, step.id]));
-  for (const step of plan.steps) {
-    await client.query(
-      `insert into automation_step_runs (enrollment_id, step_id, status, rendered)
-       values ($1, $2, 'dry_run', $3::jsonb)`,
-      [enrollment.rows[0].id, ids.get(step.stepKey), JSON.stringify({ ...step.rendered, sent: false, dryRun: true })],
-    );
-  }
-  await client.query(
-    `update referrals set thanks_enrollment_id = $2, updated_at = now() where id = $1 and thanks_enrollment_id is null`,
-    [input.referralId, enrollment.rows[0].id],
-  );
-  return { enrollmentId: enrollment.rows[0].id as string, sent: false, dryRun: true, code: 'ret_referral_thanks' };
-}
-
-async function rewardReferral(client: Db, input: {
-  referralId: string;
-  trigger: 'trial_converted' | 'first_paid_membership';
-  actorEmail: string | null;
-  guardianName: string;
-}) {
-  const locked = await client.query(
-    `select * from referrals where id = $1 for update`,
-    [input.referralId],
-  );
-  if (!locked.rowCount) return null;
-  const row = locked.rows[0];
-  if (row.status === 'voided' || row.status === 'rewarded' || row.reward_credit_id || row.new_family_credit_id) {
-    return publicReferral(row, { sent: false, dryRun: true, enrollmentId: row.thanks_enrollment_id });
-  }
-  const rule = await loadRule(client, row.location_id);
-  if (!rule || rule.trigger_condition !== input.trigger) return publicReferral(row, null);
-  if (rule.referrer_credit_cents <= 0 && rule.new_family_credit_cents <= 0) return publicReferral(row, null);
-
-  const issuer = input.actorEmail ? await staffId(client, input.actorEmail) : null;
-  let rewardCreditId: string | null = null;
-  let newFamilyCreditId: string | null = null;
-  if (rule.referrer_credit_cents > 0) {
-    rewardCreditId = await insertCredit(client, {
-      familyId: row.referrer_family_id,
-      memberId: row.referrer_member_id,
-      locationId: row.location_id,
-      amountCents: rule.referrer_credit_cents,
-      reason: 'referral_reward',
-      expiresOn: null,
-      issuedBy: issuer,
-      actorEmail: input.actorEmail,
-      note: 'referral reward',
-    });
-  }
-  if (rule.new_family_credit_cents > 0 && row.referred_family_id) {
-    newFamilyCreditId = await insertCredit(client, {
-      familyId: row.referred_family_id,
-      memberId: row.referred_member_id,
-      locationId: row.location_id,
-      amountCents: rule.new_family_credit_cents,
-      reason: 'referral_reward',
-      expiresOn: null,
-      issuedBy: issuer,
-      actorEmail: input.actorEmail,
-      note: 'new family referral credit',
-    });
-  }
-  const thanks = await enrollThanks(client, {
-    referralId: row.id,
-    locationId: row.location_id,
-    familyId: row.referrer_family_id,
-    memberId: row.referrer_member_id,
-    guardianName: input.guardianName,
-  });
-  const updated = await client.query(
-    `update referrals
-     set status = 'rewarded', reward_credit_id = $2, new_family_credit_id = $3,
-         rewarded_at = now(), updated_at = now()
-     where id = $1 and status <> 'rewarded' and reward_credit_id is null
-     returning *`,
-    [row.id, rewardCreditId, newFamilyCreditId],
-  );
-  return publicReferral(updated.rows[0] || row, thanks);
-}
-
-function publicReferral(row: any, thanks: { sent: boolean; dryRun: boolean; enrollmentId?: string | null; code?: string } | null) {
+function publicReferral(row: any) {
   return {
     id: row.id,
     status: row.status,
@@ -477,7 +279,7 @@ function publicReferral(row: any, thanks: { sent: boolean; dryRun: boolean; enro
     rewardCreditId: row.reward_credit_id,
     newFamilyCreditId: row.new_family_credit_id,
     rewardedAt: row.rewarded_at,
-    thanks: thanks ? { ...thanks, sent: false, dryRun: true } : null,
+    thanks: null,
   };
 }
 
@@ -531,43 +333,8 @@ export async function advanceReferral(client: Db, input: {
       [found.rows[0].id, input.familyId, input.memberId, String(leadEmail.rows[0]?.email || '').toLowerCase()],
     );
   }
-  return rewardReferral(client, {
-    referralId: found.rows[0].id,
-    trigger: 'trial_converted',
-    actorEmail: input.actorEmail,
-    guardianName: input.guardianName,
-  });
-}
-
-async function rewardFirstPaid(client: Db, input: {
-  familyId: string;
-  actorEmail: string | null;
-}) {
-  const rows = await client.query(
-    `select r.id, coalesce(g.first_name, f.display_name, '') as guardian_name
-     from referrals r
-     join families f on f.id = r.referrer_family_id
-     left join lateral (
-       select gu.first_name from guardian_families gf
-       join guardians gu on gu.id = gf.guardian_id
-       where gf.family_id = r.referrer_family_id
-       order by gu.created_at limit 1
-     ) g on true
-     where r.referred_family_id = $1 and r.status = 'converted'
-     for update of r`,
-    [input.familyId],
-  );
-  const out = [];
-  for (const row of rows.rows) {
-    const rewarded = await rewardReferral(client, {
-      referralId: row.id,
-      trigger: 'first_paid_membership',
-      actorEmail: input.actorEmail,
-      guardianName: row.guardian_name || '',
-    });
-    if (rewarded) out.push(rewarded);
-  }
-  return out;
+  // Nothing is earned here. A reward waits for the first tuition payment: family-referrals.ts.
+  return publicReferral((await client.query(`select * from referrals where id = $1`, [found.rows[0].id])).rows[0]);
 }
 
 type DraftResult = {
@@ -815,27 +582,12 @@ export async function buildMembershipDraft(client: Db, input: {
 
   const lots = await loadLots(client, ms.family_id, ms.id);
   const applied = applyTuitionCredits(gross, input.on, lots);
-  const pendingBonus = await lockPendingBonus(client, ms.family_id);
-  const bonus = applyBonusMonth({
-    chargeCents: applied.chargeAmountCents,
-    pending: !!pendingBonus,
-    kind: 'tuition',
-  });
   const lines = tuitionInvoiceLines(description, applied);
-  if (bonus.description) {
-    lines.push({
-      kind: 'referral_bonus' as 'refund_credit',
-      description: bonus.description,
-      amountCents: -bonus.waivedCents,
-      creditAppliedCents: bonus.waivedCents,
-      chargeAmountCents: 0,
-    });
-  }
   const invoice = await client.query(
     `insert into invoices (membership_id, location_id, family_id, period_start, period_end, status, shadow, total_cents)
      values ($1, $2, $3, $4, $5, 'draft', false, $6)
      returning id`,
-    [ms.id, ms.location_id, ms.family_id, input.on, periodEnd, bonus.chargeCents],
+    [ms.id, ms.location_id, ms.family_id, input.on, periodEnd, applied.chargeAmountCents],
   );
   const invoiceId = invoice.rows[0].id as string;
   for (const line of lines) {
@@ -896,56 +648,15 @@ export async function buildMembershipDraft(client: Db, input: {
      values ($1, 'draft_invoice', 'invoice', $2, $3)`,
     [input.actorEmail, invoiceId, ms.location_id],
   );
-  const bonusMonths = [];
-  if (pendingBonus && bonus.waivedCents > 0) {
-    await markBonusApplied(client, {
-      rewardId: pendingBonus.id,
-      invoiceId,
-      membershipId: ms.id,
-      on: input.on,
-      periodEnd,
-      amountCents: bonus.waivedCents,
-      actorEmail: input.actorEmail,
-    });
-    bonusMonths.push({
-      rewardId: pendingBonus.id,
-      status: 'applied',
-      description: 'Referral bonus month',
-      waivedCents: bonus.waivedCents,
-      periodStart: input.on,
-      periodEnd,
-      charged: false,
-      submitted: false,
-    });
-  }
-  const referralRewards = applied.grossCents > 0
-    ? await rewardFirstPaid(client, { familyId: ms.family_id, actorEmail: input.actorEmail })
-    : [];
-  const flags = {
-    AUTOMATION_DELIVERY_ENABLED: process.env.AUTOMATION_DELIVERY_ENABLED,
-    PUSH_DELIVERY_ENABLED: process.env.PUSH_DELIVERY_ENABLED,
-  };
-  if (applied.grossCents > 0) {
-    const confirmed = await confirmReferralsForDraft(client, {
-      familyId: ms.family_id,
-      membershipStatus: ms.status,
-      grossCents: applied.grossCents,
-      kind: 'tuition',
-      on: input.on,
-      firstTuitionDraft: await firstTuitionDraft(client, ms.family_id, invoiceId),
-      actorEmail: input.actorEmail,
-      env: flags,
-    });
-    bonusMonths.push(...confirmed);
-  }
   return {
     action: 'charge',
     charged: false,
     submitted: false,
     reason,
     invoice: await readInvoice(client, invoiceId),
-    referralRewards,
-    bonusMonths,
+    // Nothing is earned from a draft any more. See family-referrals.ts.
+    referralRewards: [],
+    bonusMonths: [],
   };
 }
 
@@ -1225,57 +936,14 @@ export async function handleRolloverRoutes(input: {
         : rows.rows.filter(row => !row.location_id || actor.locationIds.includes(row.location_id));
       return { status: 200, body: { rules: visible, charged: false } };
     }
-    if (method === 'POST') {
-      if (role !== 'owner' && role !== 'school_lead' && role !== 'ops') {
-        throw new CrmError(403, 'forbidden', 'School lead access required.');
-      }
-      const locationId = body.locationId ? String(body.locationId) : null;
-      if (locationId) assertStaffSchool(actor, role, locationId);
-      else if (role !== 'owner') throw new CrmError(403, 'forbidden', 'A brand-wide rule is owner only.');
-      const trigger = String(body.triggerCondition || '');
-      if (!TRIGGERS.has(trigger)) throw new CrmError(400, 'bad_trigger', 'Trigger must be first_paid_membership or trial_converted.');
-      const referrer = cents(body.referrerCreditCents ?? 0, 'referrerCreditCents');
-      const newbie = cents(body.newFamilyCreditCents ?? 0, 'newFamilyCreditCents');
-      if (referrer < 0 || newbie < 0) throw new CrmError(400, 'bad_amount', 'Credit amounts cannot be negative.');
-      const brand = locationId
-        ? (await pool.query(`select brand::text as brand from locations where id = $1`, [locationId])).rows[0].brand
-        : String(body.brand || '');
-      if (!locationId && brand !== 'lvlup' && brand !== 'goninja') {
-        throw new CrmError(400, 'bad_brand', 'Brand must be lvlup or goninja.');
-      }
-      const saved = locationId
-        ? await pool.query(
-          `insert into referral_program_rules
-             (location_id, brand, referrer_credit_cents, new_family_credit_cents, trigger_condition, active)
-           values ($1, $2::brand_code, $3, $4, $5, true)
-           on conflict (location_id) where location_id is not null
-           do update set referrer_credit_cents = excluded.referrer_credit_cents,
-                         new_family_credit_cents = excluded.new_family_credit_cents,
-                         trigger_condition = excluded.trigger_condition,
-                         brand = excluded.brand,
-                         active = true
-           returning id, location_id, referrer_credit_cents, new_family_credit_cents, trigger_condition`,
-          [locationId, brand, referrer, newbie, trigger],
-        )
-        : await pool.query(
-          `insert into referral_program_rules
-             (location_id, brand, referrer_credit_cents, new_family_credit_cents, trigger_condition, active)
-           values (null, $1::brand_code, $2, $3, $4, true)
-           on conflict (brand) where location_id is null and brand is not null
-           do update set referrer_credit_cents = excluded.referrer_credit_cents,
-                         new_family_credit_cents = excluded.new_family_credit_cents,
-                         trigger_condition = excluded.trigger_condition,
-                         active = true
-           returning id, location_id, referrer_credit_cents, new_family_credit_cents, trigger_condition`,
-          [brand, referrer, newbie, trigger],
-        );
-      return { status: 200, body: { rule: saved.rows[0], charged: false, sent: false } };
-    }
+    if (method === 'POST') throw referralsMoved();
   }
 
   if (parts[1] === 'referrals' && parts[2] === 'codes') {
+    // A family's own link is GET and POST /v1/me/referral-link, and only while it is turned on.
+    if (role === 'family') throw new CrmError(404, 'not_found', 'Not found.');
     if (method === 'GET') {
-      const familyId = search.get('familyId') || (role === 'family' ? actor.familyIds[0] : '');
+      const familyId = search.get('familyId') || '';
       if (!isUuid(familyId)) throw new CrmError(400, 'bad_family', 'familyId is required.');
       const locations = await familyLocations(pool, familyId);
       assertFamilyRead(actor, role, familyId, locations);
@@ -1299,21 +967,15 @@ export async function handleRolloverRoutes(input: {
       };
     }
     if (method === 'POST') {
-      const familyId = String(body.familyId || (role === 'family' ? actor.familyIds[0] : ''));
+      const familyId = String(body.familyId || '');
       if (!isUuid(familyId)) throw new CrmError(400, 'bad_family', 'familyId is required.');
       const locations = await familyLocations(pool, familyId);
-      if (role === 'family') {
-        if (!actor.familyIds.includes(familyId)) throw new CrmError(404, 'not_found', 'Not found.');
-      } else if (role === 'coach') {
-        throw new CrmError(403, 'forbidden', 'Staff only.');
-      }
+      if (role === 'coach') throw new CrmError(403, 'forbidden', 'Staff only.');
       const memberId = body.memberId || null;
       if (memberId && !isUuid(String(memberId))) throw new CrmError(400, 'bad_member', 'Unknown member.');
-      let locationId = String(body.locationId || locations[0] || '');
-      if (role === 'family') locationId = locations[0] || '';
-      assertStaffSchool(actor, role === 'family' ? 'owner' : role, locationId);
-      if (role === 'family' && !locations.includes(locationId)) throw new CrmError(404, 'not_found', 'Not found.');
-      if (role !== 'family' && role !== 'owner' && !actor.locationIds.includes(locationId)) {
+      const locationId = String(body.locationId || locations[0] || '');
+      assertStaffSchool(actor, role, locationId);
+      if (role !== 'owner' && !actor.locationIds.includes(locationId)) {
         throw new CrmError(404, 'not_found', 'Not found.');
       }
       if (locations.length && !locations.includes(locationId)) throw new CrmError(404, 'not_found', 'Not found.');
@@ -1324,44 +986,10 @@ export async function handleRolloverRoutes(input: {
         );
         if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
       }
-      const existing = await pool.query(
-        `select id, code, family_id, member_id, location_id
-         from referral_codes
-         where family_id = $1 and active and member_id is not distinct from $2::uuid`,
-        [familyId, memberId],
-      );
-      if (existing.rowCount) {
-        const row = existing.rows[0];
-        return {
-          status: 200,
-          body: { id: row.id, code: row.code, familyId: row.family_id, memberId: row.member_id, locationId: row.location_id, ...shareLink(row.code) },
-        };
-      }
-      let saved: any = null;
-      for (let attempt = 0; attempt < 5 && !saved; attempt += 1) {
-        try {
-          const inserted = await pool.query(
-            `insert into referral_codes (code, family_id, member_id, location_id)
-             values ($1, $2, $3, $4)
-             returning id, code, family_id, member_id, location_id`,
-            [codeToken(), familyId, memberId, locationId],
-          );
-          saved = inserted.rows[0];
-        } catch (err) {
-          if (!(err && typeof err === 'object' && (err as { code?: string }).code === '23505')) throw err;
-        }
-      }
-      if (!saved) throw new CrmError(409, 'code_conflict', 'Could not mint a referral code.');
+      const { code: row, made } = await mintReferralCode(pool, { familyId, memberId: memberId ? String(memberId) : null, locationId });
       return {
-        status: 201,
-        body: {
-          id: saved.id,
-          code: saved.code,
-          familyId: saved.family_id,
-          memberId: saved.member_id,
-          locationId: saved.location_id,
-          ...shareLink(saved.code),
-        },
+        status: made ? 201 : 200,
+        body: { id: row.id, code: row.code, familyId: row.family_id, memberId: row.member_id, locationId: row.location_id, ...shareLink(row.code) },
       };
     }
   }
@@ -1403,38 +1031,7 @@ export async function handleRolloverRoutes(input: {
     if (role !== 'family') throw new CrmError(403, 'forbidden', 'A family login is required.');
     const familyId = actor.familyIds[0] || '';
     if (!isUuid(familyId)) throw new CrmError(404, 'not_found', 'Not found.');
-    if (method === 'POST' && !parts[3]) {
-      const locations = await familyLocations(pool, familyId);
-      const locationId = locations[0] || '';
-      if (!locationId) throw new CrmError(404, 'not_found', 'Not found.');
-      const memberId = actor.memberId && isUuid(actor.memberId) ? actor.memberId : null;
-      const existing = await pool.query(
-        `select id, code, family_id, member_id, location_id
-         from referral_codes
-         where family_id = $1 and active and member_id is not distinct from $2::uuid`,
-        [familyId, memberId],
-      );
-      if (existing.rowCount) {
-        const row = existing.rows[0];
-        return { status: 200, body: { ...shareLink(row.code), code: row.code, familyId: row.family_id, memberId: row.member_id, locationId: row.location_id, sent: false } };
-      }
-      let saved: any = null;
-      for (let attempt = 0; attempt < 5 && !saved; attempt += 1) {
-        try {
-          const inserted = await pool.query(
-            `insert into referral_codes (code, family_id, member_id, location_id)
-             values ($1, $2, $3, $4)
-             returning id, code, family_id, member_id, location_id`,
-            [codeToken(), familyId, memberId, locationId],
-          );
-          saved = inserted.rows[0];
-        } catch (err) {
-          if (!(err && typeof err === 'object' && (err as { code?: string }).code === '23505')) throw err;
-        }
-      }
-      if (!saved) throw new CrmError(409, 'code_conflict', 'Could not mint a referral code.');
-      return { status: 201, body: { ...shareLink(saved.code), code: saved.code, familyId: saved.family_id, memberId: saved.member_id, locationId: saved.location_id, sent: false } };
-    }
+    if (method === 'POST' && !parts[3]) throw referralsMoved();
     if (method === 'GET' && !parts[3]) {
       return { status: 200, body: await memberReferralCard(pool, familyId) };
     }
@@ -1569,19 +1166,7 @@ export async function handleRolloverRoutes(input: {
           [body.referrerMemberId, locationId],
         );
         if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-        const have = await client.query(
-          `select code from referral_codes where family_id = $1 and active order by member_id nulls last limit 1`,
-          [member.rows[0].family_id],
-        );
-        if (have.rowCount) code = have.rows[0].code;
-        else {
-          const inserted = await client.query(
-            `insert into referral_codes (code, family_id, member_id, location_id)
-             values ($1, $2, $3, $4) returning code`,
-            [codeToken(), member.rows[0].family_id, member.rows[0].id, locationId],
-          );
-          code = inserted.rows[0].code;
-        }
+        code = (await mintReferralCode(client, { familyId: String(member.rows[0].family_id), memberId: null, locationId })).code.code;
       }
       if (!code) throw new CrmError(400, 'bad_referrer', 'Choose a referrer or a referral code.');
       const lead = await client.query(
@@ -1682,22 +1267,10 @@ async function matureInScope(client: Db, on: string, locationId: string, actorEm
   return rows.rowCount || 0;
 }
 
+/** The older page. It reads what is on file and no longer shows a link. What a family sees now is family-referral-routes.ts. */
 async function memberReferralCard(pool: PoolLike, familyId: string) {
-  const codes = await pool.query(
-    `select code, member_id, location_id from referral_codes
-     where family_id = $1 and active order by member_id nulls last, created_at limit 1`,
-    [familyId],
-  );
-  const code = codes.rows[0]?.code || null;
   const referrals = await pool.query(
-    `select r.id, r.status, r.created_at, r.rewarded_at, c.code,
-            coalesce(m.first_name, l.child_name, 'Friend') as friend_name
-     from referrals r
-     join referral_codes c on c.id = r.referral_code_id
-     left join leads l on l.id = r.referred_lead_id
-     left join members m on m.id = r.referred_member_id
-     where r.referrer_family_id = $1
-     order by r.created_at`,
+    `select r.id, r.status, r.created_at, r.rewarded_at from referrals r where r.referrer_family_id = $1 order by r.created_at`,
     [familyId],
   );
   const rewards = await pool.query(
@@ -1709,13 +1282,14 @@ async function memberReferralCard(pool: PoolLike, familyId: string) {
   const pending = counts.pending || 0;
   const applied = counts.applied || 0;
   return {
-    code,
-    ...(code ? shareLink(code) : { sharePath: '/v1/public/trials', shareUrl: null }),
+    code: null,
+    sharePath: '/v1/public/trials',
+    shareUrl: null,
     referrals: referrals.rows.map(row => ({
       id: row.id,
       status: row.status,
-      code: row.code,
-      friendName: row.friend_name,
+      // Another family's child is never named here.
+      friendName: 'A friend',
       createdAt: row.created_at,
       rewardedAt: row.rewarded_at,
     })),

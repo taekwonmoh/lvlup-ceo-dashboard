@@ -14,6 +14,7 @@
  */
 import { loadBillingConfig } from './billing-plan.ts';
 import { refreshHoldDate } from './billing-schedule.ts';
+import { runFamilyReferrals } from './family-referrals.ts';
 import { settleDeskBills } from './desk-settle.ts';
 import { runDailyRecurringBilling, type DailyRunDeps, type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
@@ -100,6 +101,12 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
       if (!(await loadBillingConfig(pool)).finishMemberships) return { partial: false, detail: { off: true } };
       const out = await endFinishedHolds(pool, today);
       return { partial: out.failed.length > 0, detail: { ended: out.ended, failed: out.failed } };
+    } },
+    // Free payments a family earned by sending a new student. Before the bills are closed, so the credit is on
+    // its bill at that morning's price. Does nothing while an owner has not turned it on. It charges nobody.
+    { job: 'family_referrals', run: async () => {
+      const out = await runFamilyReferrals(pool, { now });
+      return { partial: out.failed.length > 0, detail: { ...out } };
     } },
     // Closes bills a register payment covers, for students this app does not charge yet. It charges nobody.
     { job: 'desk_bills', run: async () => {
