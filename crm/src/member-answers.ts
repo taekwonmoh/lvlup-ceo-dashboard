@@ -2,7 +2,8 @@
  * The page behind the three buttons of "How is it going?".
  *
  * GET only shows the page. Mail programs open every link to check it, so an answer counts only
- * when a person presses Send. "Not so good" puts a task on Today for that school right away.
+ * when a person presses Send. "Not so good" puts a task on Today for that school right away, and
+ * pauses the family like a reply does, until staff tap "Keep going".
  */
 import { FIRST_CLASS_PLACES } from './first-class.ts';
 import { ANSWER_NAMES, ANSWERS, type Answer } from './member-automation-words.ts';
@@ -30,11 +31,11 @@ export async function handleMemberAnswer(input: { method: string; search: URLSea
   const bad = () => page(404, 'This link does not work', '<p>Reply to the email instead. A person reads it.</p>');
   if (!answersReady(env) || extra !== undefined || !isUuid(id) || !sig || !safeEqual(sig, signParts(secretOf(env), ['member-answer', id]))) return bad();
   const row = (await pool.query(
-    `select s.id, s.member_id, s.location_id, s.message_key, s.occurrence::text as occurrence, coalesce(nullif(btrim(m.preferred_name), ''), m.first_name) as first, btrim(concat_ws(' ', m.first_name, m.last_name)) as name, m.birth_date <= current_date - interval '18 years' as grown
+    `select s.id, s.member_id, s.family_id, s.location_id, s.message_key, s.occurrence::text as occurrence, coalesce(nullif(btrim(m.preferred_name), ''), m.first_name) as first, btrim(concat_ws(' ', m.first_name, m.last_name)) as name, s.to_student
        from member_automation_sends s join members m on m.id = s.member_id where s.id = $1 and s.created_at > now() - interval '60 days'`, [id],
   )).rows[0];
   if (!row) return bad();
-  const about = row.grown ? 'How is LVLUP going for you?' : `How is LVLUP going for ${row.first}?`;
+  const about = row.to_student ? 'How is LVLUP going for you?' : `How is LVLUP going for ${row.first}?`;
   if (input.method === 'GET') {
     const picked = String(input.search.get('a') || '');
     return page(200, about, `<form method="post" action="/v1/member-answers?t=${esc(id)}.${esc(sig)}">${ANSWERS.map(value => `<label class="a"><input type="radio" name="answer" value="${value}" required${value === picked ? ' checked' : ''}> ${ANSWER_NAMES[value]}</label>`).join('')}
@@ -48,10 +49,11 @@ export async function handleMemberAnswer(input: { method: string; search: URLSea
   await pool.query(`update member_automation_sends set answer = $2, answer_words = $3, answered_at = now() where id = $1`, [id, answer, words || null]);
   if (answer === 'not_great' || words) {
     const unhappy = answer === 'not_great';
+    if (unhappy) await pool.query(`insert into member_automation_marks (kind, family_id, reason, created_by) select 'pause', $1, 'not_great', 'answer' where $1::uuid is not null on conflict do nothing`, [row.family_id]);
     await pool.query(
       `insert into member_automation_tasks (member_id, location_id, kind, occurrence, title, detail) values ($1, $2, $3, $4::date, $5, $6)
-       on conflict (member_id, kind, occurrence) do update set title = excluded.title, detail = excluded.detail, status = 'open', closed_at = null, closed_by = null`,
-      [row.member_id, row.location_id, `answer_${row.message_key}`, row.occurrence, unhappy ? `Not so good: call ${row.name}’s family today` : `${row.name}’s family wrote you a note`, `${unhappy ? 'They said it is not going so well.' : `They said: ${ANSWER_NAMES[answer]}.`}${words ? ` “${words}”` : ''}`],
+       on conflict (member_id, kind) where kind not in ('replied', 'legacy') do update set title = excluded.title, detail = excluded.detail, status = 'open', closed_at = null, closed_by = null`,
+      [row.member_id, row.location_id, `answer_${row.message_key}`, row.occurrence, unhappy ? `Not so good: call ${row.name}’s family today` : `${row.name}’s family wrote you a note`, `${unhappy ? 'They said it is not going so well.' : `They said: ${ANSWER_NAMES[answer]}.`}${words ? ` “${words}”` : ''}${unhappy ? ' Their automatic messages stopped. Tap “Keep going” to start them again.' : ''}`],
     );
   }
   return page(200, 'Thank you', `<p>${answer === 'not_great' ? `We're sorry to hear that. Somebody from LVLUP ${esc(FIRST_CLASS_PLACES[row.location_id as 'waunakee']?.name || '')} will get in touch soon.` : 'We read every answer.'}</p>`);

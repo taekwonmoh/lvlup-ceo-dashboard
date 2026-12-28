@@ -66,8 +66,10 @@ insert into member_automation_settings (location_id)
 select id from locations where id in ('waunakee', 'eastmad', 'verona', 'deforest')
 on conflict (location_id) do nothing;
 
--- One row for each message a student was sent. The unique key is what makes a message go once.
--- occurrence is the day it counts from: the first day of the membership, or the day of the belt.
+-- One row for each message a student was sent. The unique key is what makes a message go once: once
+-- for each student, also when the first day or the day of the belt is corrected later.
+-- occurrence is the day it counted from: the first day of the membership, or the day of the belt.
+-- track is the program it was about. to_student: the student reads it, not a parent.
 create table if not exists member_automation_sends (
   id uuid primary key default gen_random_uuid(),
   member_id uuid not null references members (id) on delete cascade,
@@ -77,7 +79,10 @@ create table if not exists member_automation_sends (
   occurrence date not null,
   channel text not null check (channel in ('email', 'sms')),
   sent_to text not null default '',
-  -- sending: claimed, and the answer never came back. It is not tried again, so nobody gets it twice.
+  track text,
+  to_student boolean not null default false,
+  -- sending: claimed. After 15 minutes it is failed with the reason 'unknown', and staff get a task.
+  -- It is not tried again, so nobody gets it twice.
   status text not null default 'sending' check (status in ('sending', 'sent', 'failed', 'stopped')),
   reason text,
   answer text check (answer in ('great', 'okay', 'not_great')),
@@ -85,9 +90,10 @@ create table if not exists member_automation_sends (
   answered_at timestamptz,
   created_at timestamptz not null default now(),
   done_at timestamptz,
-  unique (member_id, message_key, occurrence)
+  unique (member_id, message_key)
 );
 create index if not exists member_automation_sends_family_idx on member_automation_sends (family_id, created_at desc);
+create index if not exists member_automation_sends_day_idx on member_automation_sends (created_at);
 
 -- For the lead of that school, on Today. Never for one named person.
 create table if not exists member_automation_tasks (
@@ -104,6 +110,8 @@ create table if not exists member_automation_tasks (
   closed_by text,
   unique (member_id, kind, occurrence)
 );
+-- Each task comes once for a student. A reply can come again on another day, and Legacy again at a later belt.
+create unique index if not exists member_automation_tasks_once_uidx on member_automation_tasks (member_id, kind) where kind not in ('replied', 'legacy');
 create index if not exists member_automation_tasks_open_idx on member_automation_tasks (location_id, created_at) where status = 'open';
 
 -- What staff said: pause this family, this student has gear, not this message, yes to this message.

@@ -23,14 +23,16 @@ import { FIRST_CLASS_PLACES } from './first-class.ts';
 import { isFirstClassSchool, type FirstClassSchool } from './first-class-titles.ts';
 import { answerLink, answersReady, type AnswerEnv } from './member-answers.ts';
 import {
-  goodStart, htmlPage, MESSAGES, plainText, wordsMark, GROUPS, type Group, type MessageDef, type Prices, type Reader, type Track,
+  canShare, goodStart, htmlPage, messageOf, MESSAGES, plainText, wordsMark, GROUPS, type Group, type MessageDef, type Prices, type Reader, type Track,
 } from './member-automation-words.ts';
 import { noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { guessCategory, highest } from './membership-category.ts';
 import { emailChannelEnabled, smsChannelEnabled, type OutboundDeps } from './outbound.ts';
 import { deliveryRestricted } from './parked-access.ts';
-import { replyReachesSchool } from './school-senders.ts';
-import type { Sql, SqlPool } from './query.ts';
+import { beltFromText } from './promote.ts';
+import { withTx, type Sql, type SqlPool } from './query.ts';
+import { rankById } from './ranks.ts';
+import { replyReachesSchool, smsIdentityForSchool } from './school-senders.ts';
 
 type Row = Record<string, any>;
 export type MemberAutomationEnv = NoticeEnv & AnswerEnv;
@@ -42,6 +44,8 @@ const FIRST_HOUR = 10;
 const LAST_HOUR = 19;
 const chicagoHour = (now: Date) => Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', hourCycle: 'h23' }).format(now));
 export const inSendingHours = (now: Date) => chicagoHour(now) >= FIRST_HOUR && chicagoHour(now) < LAST_HOUR;
+/** Nothing more goes today. */
+export const afterHours = (now: Date) => chicagoHour(now) >= LAST_HOUR;
 const SENDS_PER_RUN = 40;
 
 // --- switches -----------------------------------------------------------------------------
@@ -88,23 +92,31 @@ export type Student = {
   days: string[]; booked: boolean; gear: boolean;
   /** Why nothing may go to this family now, or ''. */
   stop: Stop;
-  skips: string[]; yeses: string[];
-  sent: Array<{ key: string; on: string; day: string; status: string; memberId: string }>;
+  skips: string[]; yeses: Array<{ key: string; on: string }>;
+  /** Everything the family got, for any child. `track` is the program it was about. */
+  sent: Array<{ key: string; day: string; status: string; memberId: string; track: string | null }>;
 };
-export type Stop = '' | 'left' | 'hold' | 'past_due' | 'paused' | 'replied' | 'unsubscribed' | 'no_email' | 'program';
+export type Stop = '' | 'left' | 'hold' | 'asked' | 'past_due' | 'paused' | 'replied' | 'unhappy' | 'unsubscribed' | 'no_email' | 'program' | 'no_age';
+/** One of these on one child stops the whole family. */
+const FAMILY_STOPS: Stop[] = ['asked', 'past_due', 'paused', 'replied', 'unhappy', 'unsubscribed'];
+/** Staff can start these again with "Keep going". */
+export const PAUSED: Stop[] = ['paused', 'replied', 'unhappy'];
 export const STOP_WORDS: Record<Exclude<Stop, ''>, string> = {
-  left: 'Canceled, or no active membership', hold: 'On hold', past_due: 'A payment is past due', paused: 'Paused by staff', replied: 'They replied. A person answers now',
-  unsubscribed: 'Asked us to stop', no_email: 'No email on file', program: 'Program not known. Add the birth date or the belt',
+  left: 'Canceled, or no active membership', hold: 'On hold', asked: 'Asked for a hold or to cancel. Answer that first', past_due: 'A payment is past due', paused: 'Paused by staff', replied: 'They replied. A person answers now',
+  unhappy: 'Said “Not so good”. A person calls now', unsubscribed: 'Asked us to stop', no_email: 'No email on file', program: 'Program not known. Add the birth date or the belt', no_age: 'Add the birth date',
 };
 
 const LIVE = `('active', 'past_due', 'hold', 'pending_cancel')`;
 const LVLUP = `('waunakee', 'eastmad', 'verona', 'deforest')`;
+/** A trial is not a membership yet. The same test as first-class-gymdesk.ts. */
+const REAL_PLAN = `coalesce(p.name, '') !~* '\\mtrial\\M'`;
 /** A set, or the one piece nobody buys without a set. A mouthguard alone is not gear. */
 const GEAR = `(sparring|safety|protective)[a-z ]*(gear|set|kit|package|bundle)|gear (package|set|kit|bundle)|chest (protector|guard)`;
 
 /**
  * Students who may get something: joined since `from`, or earned a belt since then. `only`
- * looks at some students again, right before a send.
+ * looks at some students again, right before a send. Ask for every school at once: brothers and
+ * sisters at two schools are one family.
  */
 export async function loadStudents(db: Sql, schools: string[], from: string, now: Date, only: string[] | null = null): Promise<Student[]> {
   if (!schools.length) return [];
@@ -115,27 +127,33 @@ export async function loadStudents(db: Sql, schools: string[], from: string, now
        select mm.member_id, (array_agg(ms.location_id order by ms.started_on desc, ms.id))[1] as school,
               bool_or(ms.status::text = 'active') as active, bool_or(ms.status::text = 'hold') as held, bool_or(ms.status::text = 'pending_cancel') as leaving
          from memberships ms join membership_members mm on mm.membership_id = ms.id join plans p on p.id = ms.plan_id
-        where ms.location_id = any($1::text[]) and ms.status::text in ${LIVE} and p.program::text <> 'goninja'
+        where ms.location_id = any($1::text[]) and ms.status::text in ${LIVE} and p.program::text <> 'goninja' and ${REAL_PLAN}
         group by 1
      ), started as (
        select mm.member_id, min(ms.started_on) as start_on, (array_agg(ms.created_at order by ms.started_on, ms.created_at))[1] as made
          from memberships ms join membership_members mm on mm.membership_id = ms.id join plans p on p.id = ms.plan_id
-        where ms.location_id in ${LVLUP} and ms.status::text <> 'trial' and p.program::text <> 'goninja'
+        where ms.location_id in ${LVLUP} and ms.status::text <> 'trial' and p.program::text <> 'goninja' and ${REAL_PLAN}
         group by 1
      )
-     select m.id::text as id, m.family_id::text as family_id, live.school, coalesce(nullif(btrim(m.preferred_name), ''), m.first_name) as first, m.last_name, m.birth_date::text as born, m.program_label, m.email as own_email,
+     select m.id::text as id, m.family_id::text as family_id, live.school, coalesce(nullif(btrim(m.preferred_name), ''), m.first_name) as first, m.first_name as legal_first, m.last_name, m.birth_date::text as born, m.program_label, m.email as own_email,
+            exists (select 1 from guardian_families f join guardians o on o.id = f.guardian_id where f.family_id = m.family_id
+                       and lower(btrim(m.email)) in (lower(btrim(o.email)), lower(btrim(o.secondary_email)), lower(btrim(o.email_2)))
+                       and lower(btrim(o.first_name)) not in (lower(btrim(m.first_name)), lower(btrim(coalesce(m.preferred_name, ''))))) as parents_email,
             m.status::text as member_status, m.started_on::text as member_since, m.sms_opt_in, live.active, live.held, live.leaving, started.start_on::text as start_on, started.made,
             exists (select 1 from leads l where l.converted_member_id = m.id and l.text_consent_at is not null) as lead_texts,
             (select category from member_categories c where c.member_id = m.id) as chosen,
             (select json_agg(json_build_object('name', n.name, 'week', c.per_week, 'known', c.name_key is not null, 'group', c.plan_group, 'cadence', coalesce(
                       (select s.billing_cadence from imported_billing_schedules s where s.membership_id = ms.id and s.schedule_status in ('active', 'paused') order by s.imported_at desc limit 1), ms.billing_cadence, p.interval::text), 'prepaid', ms.prepaid))
-               from membership_members mm join memberships ms on ms.id = mm.membership_id and ms.status::text in ${LIVE} and ms.location_id in ${LVLUP} join plans p on p.id = ms.plan_id
+               from membership_members mm join memberships ms on ms.id = mm.membership_id and ms.status::text in ${LIVE} and ms.location_id in ${LVLUP} join plans p on p.id = ms.plan_id and ${REAL_PLAN}
                cross join lateral ${PLAN_NAMES_SQL} has cross join lateral unnest(has.names) as n(name) left join class_access_plans c on c.name_key = public.class_name_key(n.name)
               where mm.member_id = m.id) as plans,
-            (select json_agg(json_build_object('belt', r.canonical_id, 'ladder', r.program_code, 'at', r.sort_order, 'on', e.awarded_on::text, 'made', e.created_at, 'source', e.source) order by e.awarded_on, e.created_at)
+            (select json_agg(json_build_object('belt', r.canonical_id, 'ladder', r.program_code, 'at', r.sort_order, 'on', e.awarded_on::text, 'made', e.created_at, 'source', e.source, 'ref', e.source_ref, 'before', e.prior_label) order by e.awarded_on, e.created_at)
                from member_rank_events e join ranks r on r.id = e.rank_id where e.member_id = m.id and e.stripe_name is null) as belts,
             g.first_name as parent, g.email, g.phone, g.secondary_email, g.email_2, g.phone_2, g.no_marketing,
             exists (select 1 from holds h join membership_members mm on mm.membership_id = h.membership_id where mm.member_id = m.id and h.status::text in ('approved', 'active') and h.start_on <= $3::date and (h.end_on is null or h.end_on >= $3::date)) as on_hold,
+            exists (select 1 from memberships ms where ms.family_id = m.family_id and ms.status::text in ${LIVE}
+                       and (exists (select 1 from hold_cancel_requests q where q.membership_id = ms.id and q.status = 'pending')
+                         or exists (select 1 from holds h where h.membership_id = ms.id and h.status::text = 'requested' and h.end_on >= $3::date))) as asked,
             (exists (select 1 from memberships ms where ms.family_id = m.family_id and ms.status::text = 'past_due')
               or exists (select 1 from billing_dunning d join members o on o.id = d.member_id where o.family_id = m.family_id and d.status = 'open')
               or exists (select 1 from declined_card_rescues d left join members o on o.id = d.member_id where coalesce(d.family_id, o.family_id) = m.family_id and d.status in ('open', 'card_updated'))
@@ -148,7 +166,7 @@ export async function loadStudents(db: Sql, schools: string[], from: string, now
               or exists (select 1 from manual_payments s where (s.member_id = m.id or (s.member_id is null and s.family_id = m.family_id)) and s.status = 'paid' and s.entry_type = 'payment' and s.description ~* '${GEAR}')
               or exists (select 1 from retail_purchases s where (s.member_id = m.id or (s.member_id is null and s.family_id = m.family_id)) and s.description ~* '${GEAR}')) as gear,
             exists (select 1 from bookings b join class_sessions s on s.id = b.session_id where b.member_id = m.id and b.status = 'booked' and s.status = 'scheduled' and s.starts_at > $4::timestamptz) as booked,
-            (select json_agg(json_build_object('kind', k.kind, 'key', k.message_key)) from member_automation_marks k where k.member_id = m.id and k.cleared_at is null) as marks,
+            (select json_agg(json_build_object('kind', k.kind, 'key', k.message_key, 'on', (k.created_at at time zone 'America/Chicago')::date::text)) from member_automation_marks k where k.member_id = m.id and k.cleared_at is null) as marks,
             exists (select 1 from member_automation_marks k where k.family_id = m.family_id and k.kind = 'pause' and k.cleared_at is null) as paused,
             (select k.reason from member_automation_marks k where k.family_id = m.family_id and k.kind = 'pause' and k.cleared_at is null limit 1) as pause_reason,
             (select max(k.cleared_at) from member_automation_marks k where k.family_id = m.family_id and k.kind = 'pause') as unpaused_at
@@ -167,7 +185,7 @@ export async function loadStudents(db: Sql, schools: string[], from: string, now
   const families = [...new Set(people.map(row => row.family_id))];
   const days = await classDays(db, ids, now);
   const sent = (await db.query(
-    `select member_id::text as member_id, family_id::text as family_id, message_key, occurrence::text as occurrence, status, (created_at at time zone 'America/Chicago')::date::text as day, created_at
+    `select member_id::text as member_id, family_id::text as family_id, message_key, track, status, (created_at at time zone 'America/Chicago')::date::text as day, created_at
        from member_automation_sends where family_id = any($1::uuid[]) order by created_at`, [families],
   )).rows;
   const students = people.map(row => studentOf(row, days.get(row.id) || [], sent, today));
@@ -181,50 +199,74 @@ function studentOf(row: Row, days: string[], sent: Row[], today: string): Studen
   const belts: Row[] = row.belts || [];
   const last = belts.at(-1);
   const age = row.born && DAY.test(row.born) ? Math.floor(between(row.born, today) / 365.2425) : null;
-  const track = trackOf(category, age, last?.ladder, row.program_label);
+  const track = trackOf(category, age, last?.ladder, row.program_label, row.school);
   const own = String(row.own_email || '').trim();
   const first = String(row.first || '').trim() || 'Your student';
   const parentName = String(row.parent || '').trim();
-  // An adult reads their own email. One whose bill goes to a parent is written about, not to.
-  const adult = (track === 'adult' || track === 'fitboxing') && (isValidEmail(own) || !parentName || parentName.toLowerCase() === first.toLowerCase());
-  const email = (adult && isValidEmail(own) ? own : String(row.email || '').trim()) || own;
-  const self = !adult || !parentName || parentName.toLowerCase() === first.toLowerCase();
+  // The person who pays is the student: the name matches the legal or the preferred first name.
+  const self = !parentName || [first, String(row.legal_first || '').trim()].some(name => name.toLowerCase() === parentName.toLowerCase());
+  // An adult reads their own email. One whose email is a parent's is written about, not to. So is everybody under 18.
+  const ownInbox = isValidEmail(own) && !row.parents_email;
+  const adult = (track === 'adult' || track === 'fitboxing') && (age === null ? self : age >= 18 && (self || ownInbox));
+  const email = (adult && ownInbox ? own : String(row.email || '').trim()) || own;
   const main = plans.filter(plan => plan.known && !['competition', 'fee'].includes(plan.group));
+  const week = !main.length ? undefined : main.some(plan => plan.week == null) ? null : Math.max(...main.map(plan => Number(plan.week)));
   const cadences = plans.map(plan => cadenceOf(plan.cadence));
   // Somebody who was here before is not new, whatever this membership says.
   const returning = row.member_since && row.start_on && between(row.member_since, row.start_on) > 60;
-  const rose = (belt: Row) => belt.source === 'staff' || belt.source === 'testing' || belts.some(old => old.ladder === belt.ladder && old.at < belt.at && old.on <= belt.on);
-  const yellow = belts.filter(belt => belt.belt === 'songahm.yellow' && belt.source !== 'gymdesk_import' && rose(belt)).at(-1);
-  const green = belts.filter(belt => belt.ladder === 'songahm' && belt.at >= 50 && belt.at < 170 && belt.source !== 'gymdesk_import' && rose(belt)).at(-1);
+  const moved = belts.filter((belt, at) => belt.source !== 'gymdesk_import' && rose(belts, at));
+  // The first Yellow Belt, however often it was written down. The newest belt for Legacy.
+  const yellow = moved.find(belt => belt.belt === 'songahm.yellow');
+  const green = moved.filter(belt => belt.ladder === 'songahm' && belt.at >= 50 && belt.at < 170).at(-1);
   const marks: Row[] = row.marks || [];
   const stop: Stop = ['cancelled', 'inactive'].includes(row.member_status) || row.leaving || (!row.active && !row.held) ? 'left'
     : row.held || row.on_hold || row.member_status === 'hold' ? 'hold'
-      : row.past_due ? 'past_due' : row.paused ? (row.pause_reason === 'replied' ? 'replied' : 'paused')
-        : !isValidEmail(email) ? 'no_email' : row.no_marketing ? 'unsubscribed' : !track ? 'program' : '';
+      : row.asked ? 'asked' : row.past_due ? 'past_due' : row.paused ? (row.pause_reason === 'replied' ? 'replied' : row.pause_reason === 'not_great' ? 'unhappy' : 'paused')
+        // With no birth date, a student with the name of the one who pays may be a grown-up. Never guess "child".
+        : !isValidEmail(email) ? 'no_email' : row.no_marketing ? 'unsubscribed' : !track ? 'program' : age === null && self && !adult ? 'no_age' : '';
   return {
     id: row.id, familyId: row.family_id, school: row.school, first, name: `${first} ${row.last_name || ''}`.trim(), age, track, adult, parent: parentName || 'there', email,
-    phone: self ? toE164(row.phone) : null, textOk: self && (row.sms_opt_in === true || row.lead_texts === true),
+    phone: self || !adult ? toE164(row.phone) : null, textOk: (self || !adult) && (row.sms_opt_in === true || row.lead_texts === true),
     addresses: { emails: [...new Set([own, row.email, row.secondary_email, row.email_2].map(value => String(value || '').trim().toLowerCase()).filter(Boolean))], phones: [...new Set([row.phone, row.phone_2].map(phone10).filter(Boolean) as string[])] },
-    category, week: !main.length ? undefined : main.some(plan => plan.week == null) ? null : Math.max(...main.map(plan => Number(plan.week))),
+    // Mini Tigers is sold as one class a week.
+    category, week: category === 'mini_tigers' && week == null ? 1 : week,
     flex: cadences.length > 0 && cadences.every(one => one === 'every_4_weeks') && !plans.some(plan => plan.prepaid),
     start: returning ? null : row.start_on, startMade: row.made ? new Date(row.made) : null,
     yellow: yellow ? { on: yellow.on, made: new Date(yellow.made) } : null, legacy: green ? { on: green.on, made: new Date(green.made) } : null,
     days: row.start_on ? days.filter(day => day >= row.start_on) : days, booked: row.booked, gear: row.gear, stop,
-    skips: marks.filter(mark => mark.kind === 'skip').map(mark => mark.key), yeses: marks.filter(mark => mark.kind === 'yes').map(mark => mark.key),
-    sent: sent.filter(one => one.family_id === row.family_id).map(one => ({ key: one.message_key, on: one.occurrence, day: one.day, status: one.status, memberId: one.member_id })),
+    skips: marks.filter(mark => mark.kind === 'skip').map(mark => mark.key), yeses: marks.filter(mark => mark.kind === 'yes').map(mark => ({ key: mark.key, on: mark.on })),
+    sent: sent.filter(one => one.family_id === row.family_id).map(one => ({ key: one.message_key, day: one.day, status: one.status, memberId: one.member_id, track: one.track })),
   };
 }
 
-/** Which voice a student gets. Null when nothing on file says it. */
-export function trackOf(category: string | null, age: number | null, ladder: unknown, label: unknown): Track | null {
+/**
+ * Did the student move up to this belt? Not when they already had it or a higher one on the same
+ * ladder: that is a correction, or the same belt written down twice. GymDesk may write the belt the
+ * school just gave with an earlier day, so a copy made later, up to 30 days apart, does not count
+ * against it. A belt typed on the profile, or loaded from GymDesk, counts only with a lower one on record.
+ */
+function rose(belts: Row[], at: number): boolean {
+  const belt = belts[at];
+  const old = belts.slice(0, at).filter(row => row.ladder === belt.ladder);
+  const before = rankById(beltFromText(belt.before, belt.ladder) || '');
+  const label = before && before.program === belt.ladder ? before.sortOrder : null;
+  if (label !== null && label >= belt.at) return false;
+  if (old.some(row => row.at > belt.at || (row.at === belt.at && (Date.parse(row.made) < Date.parse(belt.made) || between(row.on, belt.on) > 30)))) return false;
+  const given = belt.source === 'testing' || (belt.source === 'staff' && !String(belt.ref || '').startsWith('profile:'));
+  return given || label !== null || old.some(row => row.at < belt.at);
+}
+
+/** Which voice a student gets. Null when nothing on file says it. Mini Tigers only by membership or belt, never by age, and never at DeForest, which has none. */
+export function trackOf(category: string | null, age: number | null, ladder: unknown, label: unknown, school = ''): Track | null {
   if (category === 'fitboxing') return 'fitboxing';
   if (age !== null && age >= 18) return 'adult';
-  if (category === 'mini_tigers' || ladder === 'mini_tiger') return 'mini_tigers';
+  const mini: Track = school === 'deforest' ? 'tigers' : 'mini_tigers';
+  if (category === 'mini_tigers' || ladder === 'mini_tiger') return mini;
   if (category === 'tiger_leaders' || ladder === 'tiger') return 'tigers';
-  if (age !== null) return age >= 8 ? 'beginners' : age >= 5 ? 'tigers' : 'mini_tigers';
-  if (ladder === 'songahm') return 'beginners';
   const words = String(label || '').toLowerCase();
-  return /mini/.test(words) ? 'mini_tigers' : /tiger/.test(words) ? 'tigers' : null;
+  if (age !== null) return age >= 8 ? 'beginners' : age < 5 && !category && /mini/.test(words) ? mini : 'tigers';
+  if (ladder === 'songahm') return 'beginners';
+  return /mini/.test(words) ? mini : /tiger/.test(words) ? 'tigers' : null;
 }
 
 /** The day of each class a student came to, oldest first. The same rule as class-credit.ts, for many students at once. */
@@ -263,7 +305,7 @@ async function stopThoseWhoAnswered(db: Sql, students: Student[], people: Row[],
   )).rows;
   const theirs = (one: Student, row: Row) => (row.channel === 'email' ? one.addresses.emails.includes(row.email) : one.addresses.phones.includes(row.phone));
   for (const [at, one] of students.entries()) {
-    if (one.stop && one.stop !== 'program') continue;
+    if (one.stop && one.stop !== 'program' && one.stop !== 'no_age') continue;
     if (out.some(row => theirs(one, row))) { one.stop = 'unsubscribed'; continue; }
     const first = sent.find(row => row.family_id === one.familyId);
     if (!first) continue;
@@ -274,7 +316,9 @@ async function stopThoseWhoAnswered(db: Sql, students: Student[], people: Row[],
 
 // --- what is due --------------------------------------------------------------------------
 
-export type Facts = { starts: Starts; prices: (category: string | null) => Prices | null; asks: boolean; today: string };
+/** What is true at one school. `sells`: the kinds of membership a new person can buy there now. */
+export type Facts = { school: string; starts: Starts; prices: (category: string | null) => Prices | null; sells: Set<string>; asks: boolean; today: string };
+export type AllFacts = Map<string, Facts>;
 export type Due = { def: MessageDef; student: Student; occurrence: string; due: string; last: string; maybe: string; why: string };
 
 const after = (since: Date | undefined, on: string | null, made: Date | null) => {
@@ -282,6 +326,11 @@ const after = (since: Date | undefined, on: string | null, made: Date | null) =>
   const day = chicagoToday(since);
   return on > day || (on === day && !!made && made >= since);
 };
+/** An invitation goes only where the school sells it. DeForest has no Tiger Leaders. */
+export const offered = (key: string, facts: { school: string; sells: Set<string> }) => !INVITES.includes(key) || (facts.sells.has(key) && !(key === 'tiger_leaders' && facts.school === 'deforest'));
+const INVITES = ['tiger_leaders', 'adp', 'legacy'];
+/** Staff said yes to Legacy for this belt. A yes from an older belt does not count. */
+const saidYes = (one: Student) => !!one.legacy && one.yeses.some(yes => yes.key === 'legacy' && yes.on >= one.legacy!.on);
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : /s$/.test(word) ? 'es' : 's'}`;
 const planTimes = (one: Student) => (one.week === 1 ? 8 : 16);
 
@@ -296,8 +345,9 @@ export function planFor(one: Student, day: string, facts: Facts): Due[] {
     const reached = def.counts === 'classes' ? one.days[(def.classes || 0) - 1] : null;
     const anchor = def.counts === 'join' ? (isNew ? one.start : null) : def.counts === 'classes' ? (isNew && reached ? reached : null) : belt && after(since, belt.on, belt.made) ? belt.on : null;
     if (!anchor) continue;
+    // Once for each student, whatever happens to the dates later.
+    if (one.sent.some(row => row.memberId === one.id && row.key === def.key)) continue;
     const occurrence = def.counts === 'classes' ? one.start as string : anchor;
-    if (one.sent.some(row => row.memberId === one.id && row.key === def.key && row.on === occurrence)) continue;
     const due = addDays(anchor, def.day);
     const last = addDays(due, def.late);
     if (day < due || day > last) continue;
@@ -312,16 +362,16 @@ export function planFor(one: Student, day: string, facts: Facts): Due[] {
 function allowed(def: MessageDef, one: Student, day: string, facts: Facts): false | string {
   const later = day > facts.today;
   const enough = (need: number) => (one.days.length >= need ? '' : later ? `Only if ${one.first} has come ${plural(need, 'time')} by then` : false as const);
-  if (one.skips.includes(def.key)) return false;
-  // The same guide to a brother or sister in the same program is not news.
-  if (['guide', 'belts', 'week3', 'plan'].includes(def.key) && one.sent.some(row => row.memberId !== one.id && row.key === def.key && row.status === 'sent' && between(row.day, day) < 60)) return false;
+  if (one.skips.includes(def.key) || !offered(def.key, facts)) return false;
+  // The same guide to a brother or sister in the same program is not news. The plan message is the same in every program.
+  if (['guide', 'belts', 'week3', 'plan'].includes(def.key) && one.sent.some(row => row.memberId !== one.id && row.key === def.key && (row.track === one.track || def.key === 'plan') && row.status === 'sent' && between(row.day, day) < 60)) return false;
   switch (def.key) {
     case 'book': return one.booked || one.days.length ? false : later ? 'Only if no class is booked by then' : '';
     case 'week2': return enough(goodStart(one.week, 2));
     case 'ask1': case 'ask2': return facts.asks ? '' : false;
     case 'tiger_leaders': return one.category === 'standard' ? '' : false;
     case 'adp': return one.category === 'standard' && one.age !== null && one.age >= 8 ? '' : false;
-    case 'legacy': return one.category === 'adp' && one.yeses.includes('legacy') ? '' : false;
+    case 'legacy': return one.category === 'adp' && saidYes(one) ? '' : false;
     case 'plan': return one.flex && one.category && facts.prices(one.category) ? enough(planTimes(one)) : false;
     case 'gear1': case 'gear2': case 'gear3': return one.gear ? false : '';
     default: return '';
@@ -337,20 +387,22 @@ function reason(def: MessageDef, one: Student, anchor: string): string {
 
 export type Pick = { def: MessageDef; dues: Due[]; reader: Reader };
 
+/** Did they come enough for the good words? Only two messages have other words. */
+const cameEnough = (key: string, one: Student) => (key !== 'week1' && key !== 'month1') || one.days.length >= goodStart(one.week, key === 'week1' ? 1 : 4);
+
 /**
- * The one message a family gets on a day, or null. The one that has waited longest goes first.
- * Brothers and sisters who are due the same words the same day are in one message.
+ * The one message a family gets on a day, or null. The one that has waited longest goes first, at
+ * whatever school. Brothers and sisters who are due the same words the same day are in one message.
  */
-export function pickFor(family: Student[], day: string, facts: Facts): Pick | null {
+export function pickFor(family: Student[], day: string, all: AllFacts): Pick | null {
   if (family.some(one => one.sent.some(row => row.day === day))) return null;
-  if (family.some(one => ['past_due', 'paused', 'replied', 'unsubscribed'].includes(one.stop))) return null;
-  const dues = family.filter(one => !one.stop).flatMap(one => planFor(one, day, facts)).filter(due => !due.def.checkin || !hadCheckin(due.student, day));
+  if (family.some(one => FAMILY_STOPS.includes(one.stop))) return null;
+  const dues = family.filter(one => !one.stop && all.has(one.school)).flatMap(one => planFor(one, day, all.get(one.school) as Facts)).filter(due => !due.def.checkin || !hadCheckin(due.student, day));
   dues.sort((a, b) => a.due.localeCompare(b.due) || MESSAGES.indexOf(a.def) - MESSAGES.indexOf(b.def));
   const lead = dues[0];
   if (!lead) return null;
-  const good = (one: Student) => one.days.length >= goodStart(one.week, 1);
-  const together = lead.student.adult ? [lead] : dues.filter(due => due.def === lead.def && !due.student.adult && due.student.track === lead.student.track && due.student.email === lead.student.email && due.maybe === lead.maybe
-    && !['ask', 'classes'].some(kind => due.def.key.startsWith(kind)) && (due.def.key !== 'week1' || good(due.student) === good(lead.student)) && due.student.week === lead.student.week);
+  const together = lead.student.adult ? [lead] : dues.filter(due => due.def === lead.def && !due.student.adult && due.student.school === lead.student.school && due.student.track === lead.student.track && due.student.email === lead.student.email && due.maybe === lead.maybe
+    && canShare(due.def) && cameEnough(due.def.key, due.student) === cameEnough(due.def.key, lead.student) && due.student.week === lead.student.week);
   const mine = together.length ? together : [lead];
   const names = mine.map(due => due.student.first);
   const one = lead.student;
@@ -358,14 +410,15 @@ export function pickFor(family: Student[], day: string, facts: Facts): Pick | nu
     school: one.school, parent: one.parent, name: names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0], many: names.length > 1, adult: one.adult,
     // An adult child whose parent pays is written about like an older student.
     track: !one.adult && (one.track === 'adult' || one.track === 'fitboxing') ? (one.track === 'fitboxing' ? 'fitboxing' : 'beginners') : one.track as Track,
-    week: one.week, classes: Math.min(...mine.map(due => due.student.days.length)), ...(lead.def.key === 'plan' ? { prices: facts.prices(one.category) || undefined } : {}),
+    week: one.week, classes: Math.min(...mine.map(due => due.student.days.length)), ...(lead.def.key === 'plan' ? { prices: all.get(one.school)?.prices(one.category) || undefined } : {}),
   } };
 }
 const hadCheckin = (one: Student, day: string) => one.sent.some(row => row.memberId === one.id && between(row.day, day) < 7 && MESSAGES.some(def => def.key === row.key && def.checkin));
 
-/** A text only where the message has one, they said yes to texts, and texts are on. */
+/** A text only where the message has one, they said yes to texts, texts are on, and the school has a text sender. If not, the email goes. */
 export const byText = (pick: Pick, env: MemberAutomationEnv) => !!pick.def.text && (pick.def.key !== 'week1' || pick.reader.classes < goodStart(pick.reader.week, 1))
-  && pick.dues[0].student.textOk && !!pick.dues[0].student.phone && smsChannelEnabled(env);
+  && pick.dues[0].student.textOk && !!pick.dues[0].student.phone && textsReady(env, pick.reader.school);
+export const textsReady = (env: MemberAutomationEnv, school: string) => smsChannelEnabled(env) && !!smsIdentityForSchool(env, school).messagingServiceSid;
 
 // --- prices and gear ------------------------------------------------------------------------
 
@@ -382,6 +435,23 @@ export async function loadPrices(db: Sql, school: string): Promise<(category: st
     const out = { four: Number(four[0].amount_cents), six: Number(six[0].amount_cents), year: Number(year[0].amount_cents) };
     return out.six < out.four * 6.5 && out.year < out.four * 13 ? out : null;
   };
+}
+
+/** The kinds of membership a new person can buy at this school today. */
+export async function loadSells(db: Sql, school: string): Promise<Set<string>> {
+  const rows = (await db.query(`select name from plans where location_id = $1 and offered and active and interval::text in ('every_4_weeks', 'monthly', 'every_6_months', 'yearly')`, [school])).rows;
+  return new Set(rows.map(row => guessCategory(row.name)).filter(Boolean) as string[]);
+}
+
+/** The programs somebody at this school can be in, sold now or still paid by a member. The owner reads only these voices. */
+export async function loadPrograms(db: Sql, school: string): Promise<{ fitboxing: boolean; mini: boolean }> {
+  const rows = (await db.query(
+    `select p.name from plans p where p.location_id = $1 and p.active and (p.offered or exists (select 1 from memberships ms where ms.plan_id = p.id and ms.status::text in ${LIVE}))
+     union select s.plan_name from imported_billing_schedules s where s.location_id = $1 and s.schedule_status in ('active', 'paused')
+     union select c.category from member_categories c join members m on m.id = c.member_id where m.location_id = $1 and m.status::text = 'active'`, [school],
+  )).rows;
+  const has = (key: string) => rows.some(row => row.name === key || guessCategory(row.name) === key);
+  return { fitboxing: has('fitboxing'), mini: school !== 'deforest' && has('mini_tigers') };
 }
 
 /** The gear set families can order now, by its name in the Pro Shop. */
@@ -402,33 +472,35 @@ const TASKS: TaskDef[] = [
   { kind: 'gear', group: 'gear', counts: 'yellow', day: 0, late: 21, want: one => !one.gear, title: one => `Size ${one.name} for sparring gear`, detail: 'Yellow Belt. The family gets up to three reminders. Tap “Has gear” to stop them.' },
   { kind: 'tiger_leaders', group: 'upgrades', counts: 'join', day: 26, late: 14, want: (one) => one.track === 'tigers' && one.category === 'standard' && !one.skips.includes('tiger_leaders'), title: one => `Is ${one.name} ready for Tiger Leaders?`, detail: 'The invitation goes out on day 33. Tap “Not yet” to hold it back.' },
   { kind: 'adp', group: 'upgrades', counts: 'yellow', day: 0, late: 10, want: one => (one.track === 'beginners' || one.track === 'adult') && one.category === 'standard' && (one.age || 0) >= 8 && !one.skips.includes('adp'), title: one => `Is ${one.name} ready for Athlete Development?`, detail: 'The invitation goes out 4 days after Yellow Belt. Tap “Not yet” to hold it back.' },
-  { kind: 'legacy', group: 'upgrades', counts: 'legacy', day: 0, late: 30, want: one => one.category === 'adp' && !one.skips.includes('legacy') && !one.yeses.includes('legacy'), title: one => `Should ${one.name} hear about Legacy?`, detail: 'Nothing goes out unless you tap “Send it.”' },
+  { kind: 'legacy', group: 'upgrades', counts: 'legacy', day: 0, late: 30, want: one => one.category === 'adp' && !one.skips.includes('legacy') && !saidYes(one), title: one => `Should ${one.name} hear about Legacy?`, detail: 'Nothing goes out unless you tap “Send it.”' },
 ];
 /** Tasks that can hold back or let go one message. */
 export const TASK_MESSAGE: Record<string, string> = { tiger_leaders: 'tiger_leaders', adp: 'adp', legacy: 'legacy' };
 
 export async function addTask(db: Sql, one: { id: string; school: string }, kind: string, occurrence: string, title: string, detail: string): Promise<void> {
   await db.query(
-    `insert into member_automation_tasks (member_id, location_id, kind, occurrence, title, detail) values ($1, $2, $3, $4::date, $5, $6) on conflict (member_id, kind, occurrence) do nothing`,
+    `insert into member_automation_tasks (member_id, location_id, kind, occurrence, title, detail) values ($1, $2, $3, $4::date, $5, $6) on conflict do nothing`,
     [one.id, one.school, kind, occurrence, title.slice(0, 200), detail],
   );
 }
 
-async function makeTasks(db: Sql, students: Student[], facts: Facts, day: string): Promise<void> {
+async function makeTasks(db: Sql, students: Student[], all: AllFacts, day: string): Promise<void> {
   for (const one of students) {
-    if (one.stop === 'left' || one.stop === 'hold' || one.stop === 'past_due') continue;
+    const facts = all.get(one.school);
+    if (!facts || ['left', 'hold', 'asked', 'past_due'].includes(one.stop)) continue;
     for (const task of TASKS) {
       const since = facts.starts[task.group];
       const belt = task.counts === 'yellow' ? one.yellow : task.counts === 'legacy' ? one.legacy : null;
       const anchor = task.counts === 'join' ? (after(since, one.start, one.startMade) ? one.start : null) : belt && after(since, belt.on, belt.made) ? belt.on : null;
       if (!anchor || day < addDays(anchor, task.day) || day > addDays(anchor, task.day + task.late) || !task.want(one, facts)) continue;
-      if (one.sent.some(row => row.memberId === one.id && row.key === TASK_MESSAGE[task.kind] && row.on === anchor)) continue;
+      const invite = TASK_MESSAGE[task.kind];
+      if (invite && (!offered(invite, facts) || one.stop === 'unhappy' || one.sent.some(row => row.memberId === one.id && row.key === invite))) continue;
       await addTask(db, one, task.kind, anchor, task.title(one), task.detail);
     }
     const isNew = after(facts.starts.welcome, one.start, one.startMade);
     if (isNew && one.days[0] && between(one.days[0], day) <= 3) await addTask(db, one, 'first_class', one.start as string, `${one.name} came to the first class as a member`, 'Write the family one thing you saw in class.');
     const plan = one.sent.find(row => row.memberId === one.id && row.key === 'plan' && row.status === 'sent');
-    if (plan && between(plan.day, day) >= 1 && between(plan.day, day) <= 10 && one.flex) await addTask(db, one, 'plan', plan.on, `Talk with ${one.name}’s family about 6 months or a year`, 'They got the prices by email. Ask at the next class if they have questions.');
+    if (plan && between(plan.day, day) >= 1 && between(plan.day, day) <= 10 && one.flex) await addTask(db, one, 'plan', one.start || plan.day, `Talk with ${one.name}’s family about 6 months or a year`, 'They got the prices by email. Ask at the next class if they have questions.');
     // No hole in a message: with no price, a person looks first.
     const seventy = after(facts.starts.upgrades, one.start, one.startMade) ? addDays(one.start as string, 70) : '';
     if (seventy && day >= seventy && day <= addDays(seventy, 21) && one.flex && one.days.length >= planTimes(one) && !one.sent.some(row => row.key === 'plan') && !facts.prices(one.category)) {
@@ -442,7 +514,21 @@ async function makeTasks(db: Sql, students: Student[], facts: Facts, day: string
 export type RunResult = { ran: boolean; why?: string; sent: number };
 
 export async function factsFor(db: Sql, env: MemberAutomationEnv, school: string, starts: Starts, today: string): Promise<Facts> {
-  return { starts, prices: await loadPrices(db, school), asks: answersReady(env), today };
+  return { school, starts, prices: await loadPrices(db, school), sells: await loadSells(db, school), asks: answersReady(env), today };
+}
+/** Every school that sends now. A school with no working sender is left out. */
+export async function factsNow(db: Sql, env: MemberAutomationEnv, today: string): Promise<AllFacts> {
+  const all: AllFacts = new Map();
+  for (const one of await loadSwitches(db)) {
+    const starts = startsOf(one);
+    if (Object.keys(starts).length && !senderProblem(env, one.school)) all.set(one.school, await factsFor(db, env, one.school, starts, today));
+  }
+  return all;
+}
+/** The first day any of these schools counts from, at most 400 days back. */
+export function firstDay(all: AllFacts, today: string): string {
+  const since = [...all.values()].flatMap(one => Object.values(one.starts)).map(at => chicagoToday(at)).sort()[0] || today;
+  return since > addDays(today, -400) ? since : addDays(today, -400);
 }
 
 /** The timer. Off, it stops after one question to the database. */
@@ -452,48 +538,73 @@ export async function runMemberAutomations(pool: SqlPool, env: MemberAutomationE
   if (env.AUTOMATION_DELIVERY_ENABLED !== '1' || !emailChannelEnabled(env) || deliveryRestricted(env)) return { ran: false, why: 'sending', sent: 0 };
   const today = chicagoToday(now);
   let sent = 0;
-  for (const one of await loadSwitches(pool)) {
-    const starts = startsOf(one);
-    const since = Object.values(starts).map(at => chicagoToday(at)).sort()[0];
-    if (!since || senderProblem(env, one.school)) continue;
-    const facts = await factsFor(pool, env, one.school, starts, today);
-    const from = since > addDays(today, -400) ? since : addDays(today, -400);
-    const students = await loadStudents(pool, [one.school], from, now);
-    await makeTasks(pool, students, facts, today);
-    const gear = await loadGearItem(pool);
-    for (const familyId of [...new Set(students.map(row => row.familyId))]) {
-      if (sent >= SENDS_PER_RUN) break;
-      if (!pickFor(students.filter(row => row.familyId === familyId), today, facts)) continue;
-      try {
-        if (await sendOne(pool, env, deps, one.school, students.filter(row => row.familyId === familyId).map(row => row.id), facts, gear, now)) sent += 1;
-      } catch { /* one family must not stop the rest */ }
-    }
+  await closeStuck(pool, now);
+  const facts = await factsNow(pool, env, today);
+  if (!facts.size) return { ran: true, sent };
+  const students = await loadStudents(pool, [...facts.keys()], firstDay(facts, today), now);
+  await makeTasks(pool, students, facts, today);
+  const gear = await loadGearItem(pool);
+  for (const familyId of new Set(students.map(row => row.familyId))) {
+    if (sent >= SENDS_PER_RUN) break;
+    const family = students.filter(row => row.familyId === familyId);
+    if (!pickFor(family, today, facts)) continue;
+    try {
+      if (await sendOne(pool, env, deps, family.map(row => row.id), facts, gear, now)) sent += 1;
+    } catch { /* one family must not stop the rest */ }
   }
   return { ran: true, sent };
 }
 
+/**
+ * A message that was claimed and never finished, because the run stopped in the middle. It may have
+ * gone, so it is not sent again. The lead hears about it.
+ */
+async function closeStuck(pool: SqlPool, now: Date): Promise<void> {
+  await withTx(pool, async db => {
+    const rows = (await db.query(
+      `update member_automation_sends s set status = 'failed', reason = 'unknown', done_at = now() from members m
+        where m.id = s.member_id and s.status = 'sending' and s.created_at < $1::timestamptz - interval '15 minutes'
+        returning s.member_id::text as id, s.family_id::text as family, s.location_id as school, s.message_key as key, s.occurrence::text as occurrence, btrim(concat_ws(' ', coalesce(nullif(btrim(m.preferred_name), ''), m.first_name), m.last_name)) as name`, [now.toISOString()],
+    )).rows;
+    const told = new Set<string>();
+    for (const row of rows) {
+      if (told.has(row.family + row.key)) continue;
+      told.add(row.family + row.key);
+      await addTask(db, row as { id: string; school: string }, `failed_${row.key}`, row.occurrence, `We do not know if a message to ${row.name}’s family went`, `“${messageOf(row.key)?.name || row.key}.” The system stopped while it was going out, and it does not try again. Ask them at the next class.`);
+    }
+  });
+}
+
 /** Looks at the family once more, claims the message, and sends it. */
-async function sendOne(pool: SqlPool, env: MemberAutomationEnv, deps: OutboundDeps, school: FirstClassSchool, ids: string[], old: Facts, gear: string | undefined, now: Date): Promise<boolean> {
+async function sendOne(pool: SqlPool, env: MemberAutomationEnv, deps: OutboundDeps, ids: string[], old: AllFacts, gear: string | undefined, now: Date): Promise<boolean> {
   const today = chicagoToday(now);
-  const on = await featureOn(pool, 'member_automations') ? (await loadSwitches(pool)).find(row => row.school === school) : null;
-  if (!on) return false;
-  const facts = { ...old, starts: startsOf(on) };
-  const family = await loadStudents(pool, [school], today, now, ids);
+  if (!await featureOn(pool, 'member_automations')) return false;
+  const facts: AllFacts = new Map();
+  for (const one of await loadSwitches(pool)) { const was = old.get(one.school); if (was) facts.set(one.school, { ...was, starts: startsOf(one) }); }
+  const family = await loadStudents(pool, [...facts.keys()], today, now, ids);
   const pick = pickFor(family, today, facts);
   if (!pick) return false;
   const [lead] = pick.dues;
-  const { email, phone } = lead.student;
-  if (await heardToday(pool, lead.student, today)) return false;
+  const { email, phone, school } = lead.student;
   const text = byText(pick, env);
   const to = text ? phone as string : email;
-  const claimed = (await pool.query(
-    `insert into member_automation_sends (member_id, family_id, location_id, message_key, occurrence, channel, sent_to, created_at)
-     select id, $2, $3, $4, day, $5, $6, $8::timestamptz from unnest($1::uuid[], $7::date[]) as t(id, day)
-     on conflict (member_id, message_key, occurrence) do nothing returning id::text as id`,
-    [pick.dues.map(due => due.student.id), lead.student.familyId, school, pick.def.key, text ? 'sms' : 'email', to, pick.dues.map(due => due.occurrence), now.toISOString()],
-  )).rows.map(row => String(row.id));
+  const claimed = await withTx(pool, async db => {
+    // One at a time for each address, so two runs cannot both find that nothing went today.
+    const { emails, phones } = lead.student.addresses;
+    for (const key of [...new Set([...emails, email.toLowerCase(), ...phones])].sort()) await db.query(`select pg_advisory_xact_lock(hashtextextended($1, 265))`, [key]);
+    if (await heardToday(db, lead.student, today)) return [];
+    const rows = (await db.query(
+      `insert into member_automation_sends (member_id, family_id, location_id, message_key, occurrence, channel, sent_to, track, to_student, created_at)
+       select id, $2, $3, $4, day, $5, $6, $9, $10, $8::timestamptz from unnest($1::uuid[], $7::date[]) as t(id, day)
+       on conflict do nothing returning id::text as id`,
+      [pick.dues.map(due => due.student.id), lead.student.familyId, school, pick.def.key, text ? 'sms' : 'email', to, pick.dues.map(due => due.occurrence), now.toISOString(), lead.student.track, lead.student.adult],
+    )).rows.map(row => String(row.id));
+    if (rows.length === pick.dues.length) return rows;
+    await db.query(`delete from member_automation_sends where id = any($1::uuid[])`, [rows]);
+    return [];
+  });
+  if (!claimed.length) return false;
   const release = () => pool.query(`delete from member_automation_sends where id = any($1::uuid[]) and status = 'sending'`, [claimed]);
-  if (claimed.length !== pick.dues.length) { await release(); return false; }
   const reader: Reader = { ...pick.reader, gear, answer: value => answerLink(env, claimed[0], value) };
   const mail = pick.def.mail(reader);
   const footer = firstClassEmailFooter(env, to);
@@ -513,13 +624,22 @@ async function sendOne(pool: SqlPool, env: MemberAutomationEnv, deps: OutboundDe
   return good;
 }
 
-/** Any automatic message to this family today, from here or from the first-class follow-ups. */
+/**
+ * Any automatic message to this family, or to one of their addresses, today: from here, also one that
+ * is still going out, or from the first-class follow-ups. A sign-up link a person texted is not one.
+ */
 async function heardToday(db: Sql, one: Student, today: string): Promise<boolean> {
+  const emails = [...new Set([...one.addresses.emails, one.email.toLowerCase()])];
   return !!(await db.query(
     `select 1 from outbound_message_log
-      where kind = 'automation' and status in ('sent', 'deferred') and created_at > $1::date - 2 and (created_at at time zone 'America/Chicago')::date = $1::date
-        and (lower(payload->>'to') = any($2::text[]) or right(regexp_replace(coalesce(payload->>'to', ''), '\\D', '', 'g'), 10) = any($3::text[]) or member_id in (select id from members where family_id = $4)) limit 1`,
-    [today, one.addresses.emails, one.addresses.phones, one.familyId],
+      where kind = 'automation' and status in ('sent', 'deferred') and idempotency_key not like 'enroll-link:%'
+        and created_at > $1::date - 2 and (created_at at time zone 'America/Chicago')::date = $1::date
+        and (lower(payload->>'to') = any($2::text[]) or right(regexp_replace(coalesce(payload->>'to', ''), '\\D', '', 'g'), 10) = any($3::text[]) or member_id in (select id from members where family_id = $4))
+     union all
+     select 1 from member_automation_sends
+      where created_at > $1::date - 2 and (created_at at time zone 'America/Chicago')::date = $1::date
+        and (family_id = $4 or lower(btrim(sent_to)) = any($2::text[]) or (channel = 'sms' and right(regexp_replace(sent_to, '\\D', '', 'g'), 10) = any($3::text[]))) limit 1`,
+    [today, emails, one.addresses.phones, one.familyId],
   )).rows[0];
 }
 

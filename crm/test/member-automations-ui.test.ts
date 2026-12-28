@@ -63,6 +63,24 @@ test('somebody who may not change it sees no working switch', async () => {
   assert.ok(switches.every((one: string) => one.includes(' disabled')));
 });
 
+test('the page says what off and on does, what is not offered here, and what nobody knows', async () => {
+  const groups = settings().groups.map(group => ({ ...group, on: true, at: '2027-01-04T17:00:00Z', messages: group.messages.map(row => ({ ...row, off: row.key === 'tiger_leaders' })) }));
+  const row = (name: string, status: string) => ({ name, day: '2027-01-09', message: 'Welcome', channel: 'email', status, answer: '', words: '' });
+  const p = page({
+    '/v1/member-automations/settings/verona': settings({ master: { on: true, at: '2027-01-04T17:00:00Z' }, on: true, onAt: '2027-01-04T17:00:00Z', gymdeskOff: { at: '2027-01-04T17:00:00Z' }, groups }),
+    '/v1/member-automations/preview/verona': { on: true, pretend: false, rows: [], stopped: [], sent: [row('Ava', 'sent'), row('Bea', 'unknown'), row('Cal', 'failed'), row('Dee', 'sending')] },
+  });
+  p.mau.html(p.ctx, 'verona'); await tick();
+  const html: string = p.mau.html(p.ctx, 'verona');
+  assert.match(html, /Turning this off stops every school at once\. Students already on their path will not start again/);
+  assert.equal(html.split('Not offered at this school, so it never goes out here.').length, 2);
+  const said = (name: string) => html.split(`<strong>${name}</strong>`)[1].split('</li>')[0];
+  assert.doesNotMatch(said('Ava'), /Did not go|know/);
+  assert.match(said('Bea'), /We do not know if it went/);
+  assert.match(said('Cal'), /Did not go/);
+  assert.match(said('Dee'), /Going out now/);
+});
+
 test('the tasks are on Today, and a button closes one', async () => {
   const p = page({ '/v1/member-automations/tasks/t1': { ok: true }, '/v1/member-automations/tasks': { tasks: [{ id: 't1', memberId: 'm1', name: BAD, locationId: 'verona', kind: 'gear', title: BAD, detail: BAD, buttons: [['has_gear', 'Has gear']] }] } });
   p.ctx.ui.tab = 'today';

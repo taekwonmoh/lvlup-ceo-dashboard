@@ -22,10 +22,10 @@ import { featureOn } from './feature-flags.ts';
 import { answersReady } from './member-answers.ts';
 import { ANSWER_NAMES, GROUPS, GROUP_NAMES, htmlPage, MESSAGES, messageOf, samplesOf, wordsMark, type Answer, type Group } from './member-automation-words.ts';
 import {
-  byText, factsFor, loadGearItem, loadPrices, loadStudents, loadSwitches, pickFor, planFor, senderProblem, startsOf, STOP_WORDS, TASK_MESSAGE,
-  type MemberAutomationEnv, type SchoolSwitches, type Starts, type Student,
+  afterHours, byText, factsFor, factsNow, firstDay, loadGearItem, loadPrices, loadPrograms, loadSells, loadStudents, loadSwitches, offered, PAUSED, pickFor, planFor, senderProblem, startsOf, STOP_WORDS, TASK_MESSAGE, textsReady,
+  type Due, type MemberAutomationEnv, type SchoolSwitches, type Starts, type Student,
 } from './member-automations.ts';
-import { emailChannelEnabled, smsChannelEnabled } from './outbound.ts';
+import { emailChannelEnabled } from './outbound.ts';
 import { deliveryRestricted } from './parked-access.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { recordSettingsChange } from './school-settings-read.ts';
@@ -62,19 +62,20 @@ async function readSettings(pool: Sql, actor: Actor, env: MemberAutomationEnv, s
   const one = await switchesOf(pool, school);
   const flag = await featureOn(pool, 'member_automations');
   const prices = await loadPrices(pool, school);
+  const sells = await loadSells(pool, school);
   return {
     locationId: school, version: Number(one.row.version), canChange: isOwnerActor(actor),
     master: { on: flag && !!one.masterAt, at: flag ? one.masterAt : null },
     on: !!one.onAt, onAt: one.onAt, onBy: one.row.on_by || '',
     gymdeskOff: one.gymdeskOffAt ? { at: one.gymdeskOffAt, by: one.row.gymdesk_off_by || '' } : null,
     sender: senderProblem(env, school),
-    sending: { email: emailChannelEnabled(env) && env.AUTOMATION_DELIVERY_ENABLED === '1', text: smsChannelEnabled(env), test: deliveryRestricted(env), answers: answersReady(env) },
+    sending: { email: emailChannelEnabled(env) && env.AUTOMATION_DELIVERY_ENABLED === '1', text: textsReady(env, school), test: deliveryRestricted(env), answers: answersReady(env) },
     noPrice: !prices('standard'),
     noGear: !await loadGearItem(pool),
     groups: GROUPS.map(key => {
       const set = one.groups[key];
       const on = set?.on === true;
-      return { key, name: GROUP_NAMES[key], on, at: on ? set?.at : null, by: on ? set?.by || '' : '', changed: on && set?.words !== wordsMark(key), messages: MESSAGES.filter(def => def.group === key).map(def => ({ key: def.key, name: def.name, when: def.when })) };
+      return { key, name: GROUP_NAMES[key], on, at: on ? set?.at : null, by: on ? set?.by || '' : '', changed: on && set?.words !== wordsMark(key), messages: MESSAGES.filter(def => def.group === key).map(def => ({ key: def.key, name: def.name, when: def.when, off: !offered(def.key, { school, sells }) })) };
     }),
   };
 }
@@ -130,15 +131,18 @@ async function saveSettings(pool: SqlPool, actor: Actor, env: MemberAutomationEn
 async function words(pool: Sql, env: MemberAutomationEnv, school: FirstClassSchool, key: string): Promise<Row> {
   const def = messageOf(key);
   if (!def) throw new CrmError(404, 'not_found', 'Not found.');
+  if (!offered(key, { school, sells: await loadSells(pool, school) })) return { missing: 'This membership is not offered at this school, so this message never goes out here.', samples: [] };
   const prices = (await loadPrices(pool, school))('standard');
   if (key === 'plan' && !prices) return { missing: 'This school has no single price for every 4 weeks, 6 months, and a year in Settings, Memberships. Until then a person gets a task, and nothing goes to the family.', samples: [] };
   const footer = firstClassEmailFooter(env, 'dana@example.test');
-  return { samples: samplesOf(def, school, { prices: prices || undefined, gear: await loadGearItem(pool) }).map(({ mail, ...row }) => ({ ...row, html: mail ? htmlPage(mail, school, footer) : undefined })) };
+  return { samples: samplesOf(def, school, { prices: prices || undefined, gear: await loadGearItem(pool), ...await loadPrograms(pool, school) }).map(({ mail, ...row }) => ({ ...row, html: mail ? htmlPage(mail, school, footer) : undefined })) };
 }
 
 /**
  * The next 14 days, one day at a time, with the same rules the sender uses. `since` pretends that
- * everything had been on for that many days, so the owner can see it work before turning it on.
+ * everything at this school had been on for that many days, so the owner can see it work before
+ * turning it on. Brothers and sisters at the other schools count, because a family gets one a day.
+ * After the last hour of today the list starts tomorrow.
  */
 async function preview(pool: Sql, env: MemberAutomationEnv, school: FirstClassSchool, since: number, now: Date): Promise<Row> {
   const today = chicagoToday(now);
@@ -147,29 +151,35 @@ async function preview(pool: Sql, env: MemberAutomationEnv, school: FirstClassSc
   const pretend = since > 0;
   const back = new Date(now.getTime() - since * 86_400_000);
   const starts: Starts = pretend ? Object.fromEntries(GROUPS.map(key => [key, back])) : live;
-  const first = Object.values(starts).map(at => chicagoToday(at)).sort()[0];
-  if (!first) return { on: false, pretend, rows: [], stopped: [], sent: await lately(pool, school) };
+  if (!Object.keys(starts).length) return { on: false, pretend, rows: [], stopped: [], sent: await lately(pool, school) };
   const facts = await factsFor(pool, env, school, starts, today);
-  const students = await loadStudents(pool, [school], first > addDays(today, -400) ? first : addDays(today, -400), now);
+  const all = (await featureOn(pool, 'member_automations') ? await factsNow(pool, env, today) : new Map()).set(school, facts);
+  const everybody = await loadStudents(pool, [...all.keys()], firstDay(all, today), now);
+  const students = everybody.filter(row => row.school === school);
+  const families = new Map([...new Set(students.map(row => row.familyId))].map(id => [id, everybody.filter(row => row.familyId === id)]));
+  // The sender reads what the whole family got, so a planned message is written on every child.
+  const plan = (due: Due, day: string) => {
+    for (const one of families.get(due.student.familyId) || []) one.sent.push({ key: due.def.key, day, status: 'sent', memberId: due.student.id, track: due.student.track });
+  };
+  const from = afterHours(now) ? 1 : 0;
   const real = new Map<Student, Student['stop']>(students.map(row => [row, row.stop]));
-  if (pretend) for (const student of students) for (const due of planFor(student, today, facts)) if (due.due < today) student.sent.push({ key: due.def.key, on: due.occurrence, day: due.due, status: 'sent', memberId: student.id });
+  if (pretend) for (const student of students) for (const due of planFor(student, today, facts)) if (due.due < today) plan(due, due.due);
   const rows: Row[] = [];
   const stopped: Row[] = [];
   for (const student of students) {
-    const next = Array.from({ length: 14 }, (_, at) => planFor({ ...student, track: student.track || 'beginners' }, addDays(today, at), facts)[0]).find(Boolean);
-    if (real.get(student) && next) stopped.push({ memberId: student.id, name: student.name, why: STOP_WORDS[real.get(student) as 'hold'], paused: ['paused', 'replied'].includes(student.stop) });
+    const next = Array.from({ length: 14 }, (_, at) => planFor({ ...student, track: student.track || 'beginners' }, addDays(today, from + at), facts)[0]).find(Boolean);
+    if (real.get(student) && next) stopped.push({ memberId: student.id, name: student.name, why: STOP_WORDS[real.get(student) as 'hold'], paused: PAUSED.includes(student.stop) });
   }
-  for (const familyId of new Set(students.map(row => row.familyId))) {
-    const family = students.filter(row => row.familyId === familyId);
-    for (let at = 0; at < 14; at += 1) {
+  for (const family of families.values()) {
+    for (let at = from; at < from + 14; at += 1) {
       const day = addDays(today, at);
-      const pick = pickFor(family, day, facts);
+      const pick = pickFor(family, day, all);
       if (!pick) continue;
-      rows.push({
+      if (pick.reader.school === school) rows.push({
         day, memberId: pick.dues[0].student.id, name: pick.dues.map(due => due.student.name).join(' and '), message: pick.def.name, key: pick.def.key, group: pick.def.group,
         why: [...new Set(pick.dues.map(due => due.why))].join('. '), maybe: pick.dues[0].maybe, channel: byText(pick, env) ? 'sms' : 'email',
       });
-      for (const due of pick.dues) due.student.sent.push({ key: due.def.key, on: due.occurrence, day, status: 'sent', memberId: due.student.id });
+      for (const due of pick.dues) plan(due, day);
     }
   }
   rows.sort((a, b) => a.day.localeCompare(b.day) || a.name.localeCompare(b.name));
@@ -178,7 +188,7 @@ async function preview(pool: Sql, env: MemberAutomationEnv, school: FirstClassSc
 
 async function lately(db: Sql, school: string): Promise<Row[]> {
   return (await db.query(
-    `select s.message_key, s.channel, s.status, s.answer, s.answer_words, (s.created_at at time zone 'America/Chicago')::date::text as day, btrim(concat_ws(' ', m.first_name, m.last_name)) as name
+    `select s.message_key, s.channel, case when s.reason = 'unknown' then 'unknown' else s.status end as status, s.answer, s.answer_words, (s.created_at at time zone 'America/Chicago')::date::text as day, btrim(concat_ws(' ', m.first_name, m.last_name)) as name
        from member_automation_sends s join members m on m.id = s.member_id where s.location_id = $1 order by s.created_at desc limit 40`, [school],
   )).rows.map(row => ({ name: row.name, day: row.day, message: messageOf(row.message_key)?.name || row.message_key, channel: row.channel, status: row.status, answer: row.answer ? ANSWER_NAMES[row.answer as Answer] : '', words: row.answer_words || '' }));
 }
@@ -211,6 +221,9 @@ async function pause(db: Sql, actor: Actor, familyId: string, on: boolean): Prom
 const BUTTONS: Record<string, Array<[string, string]>> = {
   gear: [['has_gear', 'Has gear']], tiger_leaders: [['skip', 'Not yet']], adp: [['skip', 'Not yet']], legacy: [['send', 'Send it'], ['skip', 'Not now']], replied: [['keep_going', 'Keep going'], ['has_gear', 'Has gear, keep going']],
 };
+/** `unhappy`: this family is paused because of an answer. Any answer task can start them again. */
+const buttonsOf = (kind: string, unhappy: boolean) => BUTTONS[kind] || (unhappy && kind.startsWith('answer_') ? [['keep_going', 'Keep going']] : []);
+const UNHAPPY = `exists (select 1 from member_automation_marks k where k.family_id = m.family_id and k.kind = 'pause' and k.reason = 'not_great' and k.cleared_at is null) as unhappy`;
 
 async function listTasks(pool: Sql, actor: Actor | null, locationId: string | null): Promise<Row> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
@@ -218,26 +231,26 @@ async function listTasks(pool: Sql, actor: Actor | null, locationId: string | nu
   if (!leads(actor)) return { tasks: [] };
   const schools = schoolsFor(actor, locationId || 'all');
   const rows = (await pool.query(
-    `select t.id, t.member_id, t.location_id, t.kind, t.title, t.detail, btrim(concat_ws(' ', m.first_name, m.last_name)) as name, (t.created_at at time zone 'America/Chicago')::date::text as day
+    `select t.id, t.member_id, t.location_id, t.kind, t.title, t.detail, ${UNHAPPY}, btrim(concat_ws(' ', m.first_name, m.last_name)) as name, (t.created_at at time zone 'America/Chicago')::date::text as day
        from member_automation_tasks t join members m on m.id = t.member_id
       where t.status = 'open' and ($1::text[] is null or t.location_id = any($1::text[])) and t.created_at > now() - interval '30 days'
       order by (t.kind like 'answer%' or t.kind = 'replied') desc, t.created_at, t.id limit 200`, [schools],
   )).rows;
-  return { tasks: rows.map(row => ({ id: row.id, memberId: row.member_id, name: row.name, locationId: row.location_id, kind: row.kind, title: row.title, detail: row.detail, day: row.day, urgent: /^answer|^replied/.test(row.kind), buttons: BUTTONS[row.kind] || [] })) };
+  return { tasks: rows.map(row => ({ id: row.id, memberId: row.member_id, name: row.name, locationId: row.location_id, kind: row.kind, title: row.title, detail: row.detail, day: row.day, urgent: /^answer|^replied/.test(row.kind), buttons: buttonsOf(row.kind, row.unhappy) })) };
 }
 
 async function closeTask(pool: SqlPool, actor: Actor | null, id: string, action: string): Promise<Row> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
-  const row = isUuid(id) ? (await pool.query(`select t.*, m.family_id from member_automation_tasks t join members m on m.id = t.member_id where t.id = $1`, [id])).rows[0] : null;
+  const row = isUuid(id) ? (await pool.query(`select t.*, m.family_id, ${UNHAPPY} from member_automation_tasks t join members m on m.id = t.member_id where t.id = $1`, [id])).rows[0] : null;
   if (!row) throw new CrmError(404, 'not_found', 'Not found.');
   leadAt(actor, row.location_id);
-  if (action !== 'done' && !(BUTTONS[row.kind] || []).some(button => button[0] === action)) throw new CrmError(400, 'bad_action', 'That is not a button of this task.');
+  if (action !== 'done' && !buttonsOf(row.kind, row.unhappy).some(button => button[0] === action)) throw new CrmError(400, 'bad_action', 'That is not a button of this task.');
   await withTx(pool, async db => {
     if (action === 'skip') await mark(db, actor, 'skip', row.member_id, TASK_MESSAGE[row.kind]);
     if (action === 'send') await mark(db, actor, 'yes', row.member_id, TASK_MESSAGE[row.kind]);
     if (action === 'has_gear') await mark(db, actor, 'has_gear', row.member_id, null);
-    if (row.kind === 'replied' && action !== 'done') await pause(db, actor, row.family_id, false);
+    if (action === 'keep_going' || (row.kind === 'replied' && action === 'has_gear')) await pause(db, actor, row.family_id, false);
     await db.query(`update member_automation_tasks set status = 'done', closed_at = now(), closed_by = $2 where id = $1 and status = 'open'`, [id, actor.email || null]);
     await audit(db, actor, `automation_task_${action}`, row.member_id, row.location_id);
   });

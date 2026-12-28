@@ -6,21 +6,26 @@ import { addDays } from '../src/class-access.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { recordInbound } from '../src/inbound-match.ts';
 import { noticeDepsFor } from '../src/member-notices.ts';
-import { answerLink } from '../src/member-answers.ts';
-import { GROUPS, MESSAGES, plainText, samplesOf, wordsMark } from '../src/member-automation-words.ts';
+import { answerLink, handleMemberAnswer } from '../src/member-answers.ts';
+import { canShare, GROUPS, MESSAGES, messageOf, plainText, samplesOf, TRACKS, wordsMark } from '../src/member-automation-words.ts';
+import { applyRealProfileEdit } from '../src/profile-edit-apply.ts';
+import { promoteMember, undoPromotion } from '../src/promote.ts';
+import { withTx } from '../src/query.ts';
 import { inSendingHours, runMemberAutomations, trackOf } from '../src/member-automations.ts';
 
 let kit: Kit;
 let mail: any[] = [];
 let texts: any[] = [];
 let broken = false;
+/** Runs once, while an email is on its way out. */
+let during: null | (() => Promise<unknown>) = null;
 const ENV: Record<string, string> = {
   CRM_TOKEN_SECRET: SECRET, EMAIL_DELIVERY_ENABLED: '1', SMS_DELIVERY_ENABLED: '1', AUTOMATION_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live',
   RESEND_FROM_LVLUP: 'LVLUP <desk@send.example.test>', INBOUND_EMAIL_DOMAIN: 'reply.example.test', TWILIO_MESSAGING_SERVICE_SID: 'MG' + '0'.repeat(32), CRM_PUBLIC_BASE_URL: 'https://crm.example.test',
 };
 const deps = () => ({
   ...noticeDepsFor(kit.pool as never, ENV as never),
-  emailSender: async (msg: any) => { if (broken) throw new Error('no'); mail.push(msg); return { providerMessageId: 'm' + mail.length }; },
+  emailSender: async (msg: any) => { if (broken) throw new Error('no'); const also = during; during = null; await also?.(); mail.push(msg); return { providerMessageId: 'm' + mail.length }; },
   smsSender: async (msg: any) => { texts.push(msg); return { providerMessageId: 't' + texts.length }; },
 }) as never;
 
@@ -37,20 +42,24 @@ const subjects = () => mail.map(row => row.subject);
 before(async () => { kit = await firstClassKit('crm_member_automations'); });
 after(async () => { await kit.pool.end(); });
 beforeEach(async () => {
-  mail = []; texts = []; broken = false;
+  mail = []; texts = []; broken = false; during = null;
   await kit.wipe();
   await kit.pool.query(`truncate outbound_message_log, message_suppressions, inbound_messages, member_automation_sends, member_automation_tasks, member_automation_marks, checkins, member_rank_events, membership_members, memberships, members, guardian_families, guardians, families, plans cascade`);
   await kit.pool.query(`update crm_feature_flags set enabled = false where key = 'member_automations'`);
   await kit.pool.query(`update member_automation_settings set master_at = null, on_at = null, groups = '{}', gymdesk_off_at = null, version = 0`);
 });
 
-/** Everything on at Verona since a number of days ago. */
-async function on(ago = 200, groups: readonly string[] = GROUPS) {
+/** Everything on at one school since a number of days ago, and the school sells every kind of membership. */
+async function on(ago = 200, groups: readonly string[] = GROUPS, school = 'verona') {
+  await sells(school, 'Tiger Leaders', 'LVLUP Athlete Development Program', 'Legacy Training Team');
   const at = noon(addDays(TODAY, -ago)).toISOString();
   await kit.pool.query(`update crm_feature_flags set enabled = true where key = 'member_automations'`);
   await kit.pool.query(`update member_automation_settings set master_at = $1`, [at]);
-  await kit.pool.query(`update member_automation_settings set on_at = $1, gymdesk_off_at = $1, groups = $2 where location_id = 'verona'`,
-    [at, JSON.stringify(Object.fromEntries(groups.map(key => [key, { on: true, at, words: wordsMark(key as never) }])))]);
+  await kit.pool.query(`update member_automation_settings set on_at = $1, gymdesk_off_at = $1, groups = $2 where location_id = $3`,
+    [at, JSON.stringify(Object.fromEntries(groups.map(key => [key, { on: true, at, words: wordsMark(key as never) }]))), school]);
+}
+async function sells(school: string, ...names: string[]) {
+  for (const name of names) await kit.pool.query(`insert into plans (location_id, name, program, amount_cents, interval, offered) select $1, $2, 'taekwondo', 25000, 'every_4_weeks', true where not exists (select 1 from plans where location_id = $1 and name = $2)`, [school, name]);
 }
 type Who = { first?: string; age?: number; ago?: number; plan?: string; interval?: string; school?: string; family?: string; status?: string; email?: string; own?: string; texts?: boolean; program?: string; parent?: string };
 let seq = 0;
@@ -110,7 +119,7 @@ test('nothing goes while any switch is off, and nothing is written', async () =>
   assert.deepEqual(subjects(), ['Mia is officially part of the LVLUP family']);
   assert.match(mail[0].text, /^Hey Dana,/);
   assert.match(mail[0].text, /Stop these emails: https:\/\/crm\.example\.test\/v1\/unsubscribe/);
-  assert.match(mail[0].html, /Watch our welcome video/);
+  assert.match(mail[0].html, /lvlupma\.com\/watch\?v=welcome"[^>]*>Watch our welcome video/);
 });
 
 test('the welcome goes once, even with two timers at the same time', async () => {
@@ -400,6 +409,359 @@ test('the list of the next 14 days is what the sender then does', async () => {
   assert.equal((await kit.api('POST', '/v1/member-automations/pause', { memberId: mia.id, on: false }, kit.login('school_lead', ['waunakee']))).status, 404);
 });
 
+// --- found in the check of Dec 28 ------------------------------------------------------------
+
+const LEAD = { role: 'staff', platformRole: 'school_lead', email: 'lead@example.test', locationIds: ['verona', 'waunakee', 'deforest'], familyIds: [], memberId: null } as never;
+async function list(school = 'verona', now = noon(TODAY), since = 0): Promise<any> {
+  const { handleMemberAutomations } = await import('../src/member-automations-desk.ts');
+  return (await handleMemberAutomations({ method: 'GET', parts: ['v1', 'member-automations', 'preview', school], search: new URLSearchParams(since ? { since: String(since) } : {}), actor: LEAD, body: {}, pool: kit.pool as never, env: ENV as never, now })).body;
+}
+const runs = async (from: number, to: number) => { for (let day = from; day <= to; day += 1) await run(addDays(TODAY, day)); };
+const oneOfEach = () => assert.deepEqual(subjects().filter((row, at, all) => all.indexOf(row) !== at), [], 'nothing twice');
+
+test('a corrected first day, or a membership made again, starts nothing over', async () => {
+  await on();
+  const mia = await student({ ago: 2 });
+  await runs(-2, 0);
+  assert.equal(mail.length, 3);
+  await kit.pool.query(`update memberships set started_on = started_on + 1 where id = $1`, [mia.membership]);
+  await runs(1, 3);
+  oneOfEach();
+  await kit.pool.query(`update memberships set status = 'cancelled' where id = $1`, [mia.membership]);
+  const again = (await kit.one(`insert into memberships (family_id, location_id, plan_id, started_on, anchor_on, status) select family_id, location_id, plan_id, $2::date, $2::date, 'active' from memberships where id = $1 returning id`, [mia.membership, addDays(TODAY, -3)])).id;
+  await kit.pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [again, mia.id]);
+  await runs(4, 6);
+  oneOfEach();
+  assert.equal(await kit.count(`member_automation_tasks where kind = 'start'`), 1);
+});
+
+test('one Yellow Belt written down twice sends the gear and ADP messages once', async () => {
+  await on(200, ['gear', 'upgrades']);
+  const leo = await student({ first: 'Leo', age: 9, ago: 150 });
+  await belt(leo.id, 'songahm.orange', 60);
+  await belt(leo.id, 'songahm.yellow', 4, 'testing');
+  await runs(-3, -3);
+  await belt(leo.id, 'songahm.yellow', 2, 'gymdesk_refresh');
+  await runs(-2, 3);
+  assert.deepEqual(subjects(), ['Yellow Belt! Next up: sparring', 'An invitation for Leo: Athlete Development Program']);
+  // Taken back and given again on another day.
+  mail = [];
+  const owner = { role: 'admin', platformRole: 'owner', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null } as never;
+  const max = await student({ first: 'Max', age: 10, ago: 150 });
+  const give = (ago: number, sourceRef: string) => withTx(kit.pool as never, db => promoteMember(db, owner, { memberId: max.id, canonicalId: 'songahm.yellow', awardedOn: addDays(TODAY, -ago), source: 'staff', sourceRef }));
+  await give(5, 'one');
+  await runs(-4, -1);
+  assert.equal(mail.filter(row => /Max|Yellow/.test(row.subject)).length, 2);
+  await withTx(kit.pool as never, db => undoPromotion(db, owner, max.id, 'one'));
+  await give(0, 'two');
+  await runs(1, 5);
+  assert.equal(mail.filter(row => /^Yellow Belt!/.test(row.subject)).length, 1);
+  assert.equal(mail.filter(row => /invitation for Max/.test(row.subject)).length, 1);
+  assert.deepEqual((await kit.pool.query(`select kind, count(*)::int as n from member_automation_tasks where member_id = $1 group by 1 order by 1`, [max.id])).rows, [{ kind: 'adp', n: 1 }, { kind: 'gear', n: 1 }]);
+});
+
+test('a belt GymDesk writes with an earlier day does not hide the one the school gave', async () => {
+  await on(200, ['gear']);
+  const leo = await student({ first: 'Leo', age: 9, ago: 150 });
+  await belt(leo.id, 'songahm.yellow', 1, 'testing');
+  await belt(leo.id, 'songahm.yellow', 3, 'gymdesk_refresh');
+  await run();
+  assert.deepEqual(subjects(), ['Yellow Belt! Next up: sparring']);
+});
+
+test('a belt moved down, or typed for an old member, is no promotion', async () => {
+  await on(200, ['gear', 'upgrades']);
+  const type = (memberId: string, rank: string) => applyRealProfileEdit({ pool: kit.pool as never, actor: LEAD, env: { PROFILE_EDIT_ENABLED: '1' }, body: { memberId, patch: { rank } } });
+  const max = await student({ first: 'Max', age: 12, ago: 500 });
+  await belt(max.id, 'songahm.camo_recommended', 100);
+  const noah = await student({ first: 'Noah', age: 12, ago: 700 });
+  await kit.pool.query(`update members set program_label = 'Taekwondo'`);
+  for (const one of [max, noah]) await type(one.id, 'Yellow');
+  assert.equal(await kit.count(`member_rank_events where source_ref like 'profile:%'`), 2, 'both are typed');
+  await runs(1, 5);
+  assert.deepEqual(subjects(), []);
+  assert.deepEqual([...await tasks(max.id), ...await tasks(noah.id)], []);
+  // With a lower belt on record it is a real step up.
+  const ava = await student({ first: 'Ava', age: 12, ago: 150 });
+  await belt(ava.id, 'songahm.orange', 60);
+  await type(ava.id, 'Yellow');
+  await run(addDays(TODAY, 1));
+  assert.deepEqual(subjects(), ['Yellow Belt! Next up: sparring']);
+});
+
+test('Legacy goes once, and a yes is only for the belt it was given for', async () => {
+  await on(200, ['upgrades']);
+  const lead = kit.login('school_lead', ['verona']);
+  const max = await student({ first: 'Max', age: 12, ago: 190, plan: 'LVLUP Athlete Development Program' });
+  await belt(max.id, 'songahm.green_recommended', 2);
+  await run();
+  const task = (await kit.api('GET', '/v1/member-automations/tasks', undefined, lead)).json.tasks[0];
+  await kit.api('POST', `/v1/member-automations/tasks/${task.id}`, { action: 'send' }, lead);
+  await run();
+  assert.equal(mail.length, 1);
+  const later = async (id: string, day: number) => kit.pool.query(`insert into member_rank_events (member_id, rank_id, awarded_on, source) select $1, id, $3::date, 'staff' from ranks where canonical_id = $2`, [max.id, id, addDays(TODAY, day)]);
+  await later('songahm.purple_recommended', 60);
+  await run(addDays(TODAY, 61));
+  await later('songahm.blue_recommended', 120);
+  await run(addDays(TODAY, 121));
+  assert.equal(mail.length, 1);
+  // A yes that was never used does not count for the next belt.
+  const eli = await student({ first: 'Eli', age: 12, ago: 190, plan: 'LVLUP Athlete Development Program' });
+  await belt(eli.id, 'songahm.green_recommended', 80);
+  await kit.pool.query(`insert into member_automation_marks (kind, member_id, message_key, created_at) values ('yes', $1, 'legacy', $2)`, [eli.id, noon(addDays(TODAY, -20)).toISOString()]);
+  await belt(eli.id, 'songahm.purple_recommended', 2);
+  await run();
+  assert.equal(mail.length, 1);
+  assert.deepEqual(await tasks(eli.id), ['legacy']);
+});
+
+test('“Not so good” pauses the family until staff tap “Keep going”', async () => {
+  await on(200, ['question', 'checkins']);
+  const mia = await student({ ago: 23 });
+  await came(mia.id, [22, 20, 18, 15, 13, 11, 8, 5]);
+  await runs(0, 1);
+  const send = await kit.one(`select id, created_at from member_automation_sends where message_key = 'ask1'`);
+  const search = new URL(answerLink(ENV, send.id, 'not_great')).searchParams;
+  await handleMemberAnswer({ method: 'POST', search, rawBody: async () => 'answer=not_great&words=We+want+to+quit', clientIp: '', pool: kit.pool as never, env: ENV });
+  const before = mail.length;
+  await runs(7, 9);
+  assert.equal(mail.length, before);
+  assert.equal((await list()).stopped[0].why, 'Said “Not so good”. A person calls now');
+  const lead = kit.login('school_lead', ['verona']);
+  const task = (await kit.api('GET', '/v1/member-automations/tasks', undefined, lead)).json.tasks.find((row: any) => row.kind === 'answer_ask1');
+  assert.deepEqual(task.buttons, [['keep_going', 'Keep going']]);
+  assert.equal((await kit.api('POST', `/v1/member-automations/tasks/${task.id}`, { action: 'keep_going' }, lead)).status, 200);
+  await run(addDays(TODAY, 10));
+  assert.equal(mail.length, before + 1);
+  assert.match(mail.at(-1).subject, /^One month in!/);
+});
+
+test('a hold or a cancellation that waits for an answer stops the family', async () => {
+  await on();
+  const mia = await student();
+  const ask = (await kit.one(`insert into hold_cancel_requests (kind, membership_id, location_id, received_on, earliest_completion_on) values ('cancel', $1, 'verona', $2::date, $3::date) returning id`, [mia.membership, TODAY, addDays(TODAY, 30)])).id;
+  await run();
+  assert.equal(mail.length, 0);
+  assert.deepEqual((await list()).stopped.map((row: any) => row.why), ['Asked for a hold or to cancel. Answer that first']);
+  await kit.pool.query(`update hold_cancel_requests set status = 'denied' where id = $1`, [ask]);
+  await kit.pool.query(`insert into holds (membership_id, start_on, end_on, reason, status) values ($1, $2::date, $3::date, 'travel', 'requested')`, [mia.membership, addDays(TODAY, 9), addDays(TODAY, 50)]);
+  await run();
+  assert.equal(mail.length, 0);
+  await kit.pool.query(`update holds set status = 'denied'`);
+  await run();
+  assert.equal(mail.length, 1);
+});
+
+test('a plan with the word Trial in its name is not a membership yet', async () => {
+  await on();
+  const mia = await student({ plan: '30-Day Trial', ago: 3 });
+  await run();
+  assert.equal(mail.length, 0);
+  // The path starts on the day of the real one.
+  const plan = (await kit.one(`insert into plans (location_id, name, program, amount_cents, interval, offered) values ('verona', 'Standard (Black Belt Journey)', 'taekwondo', 20000, 'every_4_weeks', true) returning id`)).id;
+  const real = (await kit.one(`insert into memberships (family_id, location_id, plan_id, started_on, anchor_on, status) values ($1, 'verona', $2, $3::date, $3::date, 'active') returning id`, [mia.familyId, plan, TODAY])).id;
+  await kit.pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [real, mia.id]);
+  await run();
+  assert.deepEqual(subjects(), ['Mia is officially part of the LVLUP family']);
+});
+
+test('one email on two family records gets one message a day, also with a second timer or a crash', async () => {
+  await on();
+  const mia = await student({ email: 'shared@example.test' });
+  const other = (await kit.one(`insert into families default values returning id`)).id;
+  await kit.pool.query(`insert into guardian_families (family_id, guardian_id, role) select $1, guardian_id, 'payer' from guardian_families where family_id = $2`, [other, mia.familyId]);
+  await student({ first: 'Leo', age: 9, family: other });
+  during = () => run();
+  await run();
+  assert.equal(mail.length, 1);
+  // It stopped in the middle: the row is there, the log is not.
+  mail = [];
+  await kit.pool.query(`truncate member_automation_sends, outbound_message_log`);
+  await kit.pool.query(`insert into member_automation_sends (member_id, family_id, location_id, message_key, occurrence, channel, sent_to, created_at) values ($1, $2, 'verona', 'welcome', $3::date, 'email', 'Shared@example.test', $4)`, [mia.id, mia.familyId, TODAY, noon(TODAY).toISOString()]);
+  await run();
+  assert.equal(mail.length, 0);
+  await run(addDays(TODAY, 1));
+  assert.deepEqual(subjects(), ['Leo is officially part of the LVLUP family']);
+});
+
+test('a message that stopped in the middle is closed after 15 minutes, and the lead hears about it', async () => {
+  await on();
+  const mia = await student();
+  const claim = (minutes: number) => kit.pool.query(`insert into member_automation_sends (member_id, family_id, location_id, message_key, occurrence, channel, sent_to, created_at) values ($1, $2, 'verona', 'welcome', $3::date, 'email', 'x@example.test', $4) on conflict do nothing`, [mia.id, mia.familyId, TODAY, new Date(noon(TODAY).getTime() - minutes * 60_000).toISOString()]);
+  await claim(14);
+  await run();
+  assert.equal((await kit.one(`select status from member_automation_sends`)).status, 'sending');
+  await kit.pool.query(`truncate member_automation_sends`);
+  await claim(16);
+  await run();
+  assert.deepEqual(await kit.one(`select status, reason from member_automation_sends`), { status: 'failed', reason: 'unknown' });
+  assert.match((await kit.one(`select title from member_automation_tasks where kind = 'failed_welcome'`)).title, /^We do not know if a message to Mia Example’s family went$/);
+  assert.equal((await list()).sent[0].status, 'unknown');
+  await runs(1, 3);
+  assert.equal(subjects().some(row => /officially/.test(row)), false);
+});
+
+test('a sign-up link a person texted does not hold back the welcome', async () => {
+  await on();
+  const mia = await student();
+  await kit.pool.query(`insert into outbound_message_log (kind, channel, location_id, status, idempotency_key, payload, preview, member_id, created_at) values ('automation', 'sms', 'verona', 'sent', 'enroll-link:abc123:1', '{"to": "+16085550199"}', '', $1, $2)`, [mia.id, noon(TODAY).toISOString()]);
+  await run();
+  assert.equal(mail.length, 1);
+});
+
+test('a brother at another school does not wait for days, and gets the guides of his own program', async () => {
+  await on();
+  await on(200, GROUPS, 'waunakee');
+  const mia = await student();
+  const leo = await student({ first: 'Leo', age: 9, family: mia.familyId, school: 'waunakee' });
+  const promised = [...(await list()).rows, ...(await list('waunakee')).rows].filter((row: any) => !row.maybe).map((row: any) => `${row.day} ${row.name} ${row.key}`).sort();
+  await runs(0, 13);
+  const got = (await kit.pool.query(`select member_id::text as id, message_key, (created_at at time zone 'America/Chicago')::date::text as day from member_automation_sends order by created_at`)).rows;
+  const day = (id: string, key: string) => got.find(row => row.id === id && row.message_key === key)?.day;
+  assert.deepEqual([day(mia.id, 'welcome'), day(leo.id, 'welcome')].sort(), [TODAY, addDays(TODAY, 1)]);
+  for (const one of [mia, leo]) for (const key of ['guide', 'belts']) assert.ok(day(one.id, key), key);
+  assert.equal(new Set(got.map(row => row.day)).size, got.length, 'one a day');
+  assert.match(mail.find(row => /^Leo is officially/.test(row.subject)).text, /LVLUP Waunakee/);
+  const sent = got.map(row => `${row.day} ${row.id === mia.id ? 'Mia' : 'Leo'} Example ${row.message_key}`);
+  assert.deepEqual(promised.filter(row => !sent.includes(row)), [], 'the two lists keep their word');
+});
+
+test('no text sender at the school: the email goes', async () => {
+  await on(200, ['checkins']);
+  await student({ ago: 7, texts: true });
+  await run(TODAY, { ...ENV, TWILIO_MESSAGING_SERVICE_SID: '' });
+  assert.equal(texts.length, 0);
+  assert.deepEqual(subjects(), ['How did the first week go?']);
+});
+
+test('an invitation goes only where the school sells it, and Tiger Leaders never at DeForest', async () => {
+  await on(200, ['upgrades'], 'deforest');
+  const kai = await student({ first: 'Kai', ago: 27, school: 'deforest', plan: '2027 Standard (Black Belt Journey)' });
+  await runs(0, 8);
+  assert.deepEqual([subjects(), await tasks(kai.id)], [[], []]);
+  await on(200, ['upgrades']);
+  await kit.pool.query(`update plans set offered = false where location_id = 'verona'`);
+  const mia = await student({ ago: 27 });
+  const leo = await student({ first: 'Leo', age: 9, ago: 150 });
+  await belt(leo.id, 'songahm.yellow', 1);
+  await runs(0, 8);
+  assert.deepEqual([subjects(), await tasks(mia.id), await tasks(leo.id)], [[], [], []]);
+  const owner = kit.login('owner');
+  const off = (await kit.api('GET', '/v1/member-automations/settings/deforest', undefined, owner)).json.groups.flatMap((group: any) => group.messages).filter((row: any) => row.off).map((row: any) => row.key);
+  assert.deepEqual(off, ['tiger_leaders']);
+  assert.match((await kit.api('GET', '/v1/member-automations/words/deforest/tiger_leaders', undefined, owner)).json.missing, /not offered at this school/);
+});
+
+test('the owner reads only the programs of that school', async () => {
+  await on(200, GROUPS, 'deforest');
+  await student({ school: 'deforest' });
+  await student({ school: 'waunakee', plan: 'LVLUP Fitboxing : Unlimited', age: 35 });
+  await student({ school: 'waunakee', plan: '2027 Mini-Tigers', age: 4 });
+  const about = async (school: string) => (await kit.api('GET', `/v1/member-automations/words/${school}/guide`, undefined, kit.login('owner'))).json.samples.map((row: any) => row.about).join('|');
+  assert.doesNotMatch(await about('deforest'), /Mini Tigers|Fitboxing/);
+  assert.match(await about('deforest'), /Beginners.*Tigers.*Adult/);
+  assert.match(await about('waunakee'), /Mini Tigers.*Fitboxing/);
+});
+
+test('a grown-up is never written to as somebody’s child', async () => {
+  await on();
+  const rob = await student({ first: 'Robert', parent: 'Robert', age: 41 });
+  await kit.pool.query(`update members set preferred_name = 'Rob' where id = $1`, [rob.id]);
+  await run();
+  assert.match(mail[0].text, /^Hey Rob,\n\nIt's official: you're part of LVLUP Verona/);
+  // No birth date, and the student is the one who pays.
+  const sam = await student({ first: 'Sam', parent: 'Sam', own: 'sam@example.test' });
+  await kit.pool.query(`update members set birth_date = null where id = $1`, [sam.id]);
+  await belt(sam.id, 'songahm.white', 0);
+  await run();
+  assert.equal(mail.length, 1);
+  assert.deepEqual((await list()).stopped.map((row: any) => row.why), ['Add the birth date']);
+  // The email on the student is the parent's.
+  await student({ first: 'Eli', age: 19, email: 'parent@example.test', own: 'Parent@example.test' });
+  await run();
+  assert.equal(mail.at(-1).subject, 'Eli is officially part of the LVLUP family');
+  assert.match(mail.at(-1).text, /^Hey Dana,/);
+});
+
+test('Fitboxing has no belt words for a partner who pays, and a teenager’s parent reads it', async () => {
+  await on();
+  await student({ first: 'Kim', age: 35, ago: 84, plan: 'LVLUP Fitboxing : Unlimited' });
+  await student({ first: 'Eli', age: 15, plan: 'LVLUP Fitboxing : Unlimited', own: 'eli@example.test' });
+  await run();
+  const [kim, eli] = [mail.find(row => /Kim/.test(row.subject)), mail.find(row => /Eli/.test(row.subject))];
+  assert.doesNotMatch(kim.text, /belt|stripe|bow/i);
+  assert.match(eli.text, /^Hey Dana,/);
+  for (const def of MESSAGES.filter(row => !row.tracks && !['belts', 'plan'].includes(row.key))) for (const adult of [true, false]) {
+    const said = plainText(def.mail({ school: 'waunakee', parent: 'Dana', name: 'Kim', adult, track: 'fitboxing', week: null, classes: def.classes || 9 }), 'waunakee');
+    assert.doesNotMatch(said, /\bbelts?\b|stripe|\bbow|\bmat\b|undefined/i, def.key);
+  }
+});
+
+test('Mini Tigers on one class a week are not behind, and no number is written for a plan nobody knows', async () => {
+  await on(200, ['checkins']);
+  const ava = await student({ first: 'Ava', age: 4, ago: 7, plan: '2027 Mini-Tigers' });
+  await came(ava.id, [5]);
+  await runs(0, 1);
+  assert.deepEqual(subjects(), ['Week 1 done!']);
+  assert.deepEqual(await tasks(ava.id), []);
+  mail = [];
+  const bea = await student({ first: 'Bea', age: 4, ago: 30, plan: '2027 Mini-Tigers' });
+  await came(bea.id, [25, 18, 11]);
+  await student({ first: 'Leo', age: 9, ago: 30, plan: 'A new plan' });
+  await run();
+  assert.match(mail.find(row => /Bea/.test(row.subject)).text, /and 3 classes for Bea\. That's real work/);
+  assert.match(mail.find(row => /Leo/.test(row.subject)).text, /Regular classes from here get Leo right on track/);
+});
+
+test('two children who both came get the good words, and share an email only in the same case', async () => {
+  await on(200, ['checkins']);
+  const max = await student({ first: 'Max', ago: 30 });
+  const zoe = await student({ first: 'Zoe', ago: 30, family: max.familyId });
+  for (const one of [max, zoe]) await came(one.id, [28, 25, 21, 18, 14, 11, 7, 4]);
+  const lia = await student({ first: 'Lia', ago: 30 });
+  await student({ first: 'Noah', ago: 30, family: lia.familyId });
+  await came(lia.id, [28, 25, 21, 18, 14, 11, 7, 4]);
+  await run();
+  assert.equal(mail.length, 2);
+  const both = mail.find(row => /Max/.test(row.subject));
+  assert.match(both.text, /(Max and Zoe|Zoe and Max) keep coming to class\. That's real work\./);
+  assert.match(both.text, /How are (Max and Zoe|Zoe and Max) doing\?/);
+  assert.doesNotMatch(both.text, /Life gets busy/);
+  assert.equal(mail.filter(row => /Lia and Noah|Noah and Lia/.test(row.subject)).length, 0);
+  for (const def of MESSAGES.filter(canShare)) {
+    assert.ok(samplesOf(def, 'waunakee').some(row => /^Two children/.test(row.about)), def.key);
+    for (const track of TRACKS) for (const classes of [0, 9]) {
+      const made = def.mail({ school: 'waunakee', parent: 'Dana', name: 'Max and Zoe', many: true, adult: false, track, week: 2, classes });
+      assert.doesNotMatch(made.subject + plainText(made, 'waunakee'), /(Is|is|Has|has) Max and Zoe|Max and Zoe (is|has|was|keeps|earns)\b/, def.key);
+    }
+  }
+});
+
+test('two children in different programs: the list is what the sender does, day by day', async () => {
+  await on();
+  const sib = await student({ first: 'Sib', age: 9, ago: 19 });
+  const tig = await student({ first: 'Tig', ago: 19, family: sib.familyId });
+  const sam = await student({ first: 'Sam', parent: 'Sam', age: 30, ago: 19 });
+  for (const one of [sib, tig, sam]) await came(one.id, [18, 16, 14, 11, 8, 5]);
+  const said = (await list()).rows.map((row: any) => [row.day, row.name, row.key, row.maybe]);
+  const pretend = (await list('verona', noon(TODAY), 90)).rows.map((row: any) => [row.day, row.name, row.key, row.maybe]);
+  await runs(0, 13);
+  const did = (await kit.pool.query(`select (s.created_at at time zone 'America/Chicago')::date::text as day, m.first_name || ' Example' as name, s.message_key as key from member_automation_sends s join members m on m.id = s.member_id order by 1, 2`)).rows.map(row => [row.day, row.name, row.key, '']);
+  assert.ok(did.length >= 8, JSON.stringify(did));
+  assert.deepEqual(said, did);
+  // As if it were on: each family has one line a day at most, and no guide twice.
+  const days = pretend.filter((row: any) => !/^Sam/.test(row[1])).map((row: any) => row[0]);
+  assert.equal(new Set(days).size, days.length);
+});
+
+test('after 7 at night the list starts tomorrow', async () => {
+  await on();
+  await student();
+  const night = new Date(noon(TODAY).getTime() + 8 * 3_600_000);
+  const rows = (await list('verona', night)).rows;
+  assert.deepEqual([rows[0].day, rows[0].key], [addDays(TODAY, 1), 'welcome']);
+});
+
 test('the voice of each student', () => {
   assert.equal(trackOf('standard', 6, null, null), 'tigers');
   assert.equal(trackOf('standard', 9, 'tiger', null), 'tigers');
@@ -408,12 +770,18 @@ test('the voice of each student', () => {
   assert.equal(trackOf('fitboxing', 40, null, null), 'fitboxing');
   assert.equal(trackOf('adp', 40, 'songahm', null), 'adult');
   assert.equal(trackOf('standard', null, null, null), null);
+  // Mini Tigers only by membership or belt, and never at DeForest.
+  assert.equal(trackOf('standard', 4, null, null, 'deforest'), 'tigers');
+  assert.equal(trackOf('standard', 4, null, null, 'waunakee'), 'tigers');
+  assert.equal(trackOf('mini_tigers', 4, 'mini_tiger', 'Mini Tigers', 'deforest'), 'tigers');
+  assert.equal(trackOf('standard', 4, 'mini_tiger', null, 'verona'), 'mini_tigers');
 });
 
 test('no hole, no price, no old link, and no name in any words', () => {
   for (const def of MESSAGES) for (const sample of samplesOf(def, 'eastmad', { prices: { four: 20_000, six: 117_000, year: 221_000 }, gear: 'Sparring Gear Set' })) {
     assert.doesNotMatch(sample.text + (sample.subject || ''), /undefined|null|NaN|\{|\}|gymdesk|—|  /i, `${def.key} ${sample.about}`);
     if (def.key !== 'plan') assert.doesNotMatch(sample.text, /\$\d/, def.key);
+    assert.doesNotMatch(sample.text, /what it costs: http/, 'the page has old prices');
     if (sample.mail) assert.ok(plainText(sample.mail, 'eastmad').includes('LVLUP East Madison'));
   }
 });

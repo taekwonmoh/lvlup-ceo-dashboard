@@ -62,9 +62,9 @@
     ].filter(Boolean);
     return '<div class="card set-card"><div class="set-head"><h3>Messages for new members, gear, and upgrades</h3><span class="badge' + (goes ? ' ok' : '') + '">' + (goes ? 'On' : 'Off') + '</span></div>' +
       '<p>' + (goes ? 'These go out by themselves, between 10 AM and 7 PM. A family gets one a day at most.' : 'Nothing goes out now.') + ' A reply, a hold, a cancellation, or a late payment stops them.</p>' +
-      toggle(st, 'set-mau-master', 'Automatic messages at all four schools', b.master.on ? 'On since ' + day(b.master.at) + '. Turning this off stops every school at once.' : 'The main switch. Each school and each group has its own switch too.', b.master.on, 'data-act="mau-master"') +
+      toggle(st, 'set-mau-master', 'Automatic messages at all four schools', b.master.on ? 'On since ' + day(b.master.at) + '. Turning this off stops every school at once. Students already on their path will not start again when you turn it back on.' : 'The main switch. Each school and each group has its own switch too.', b.master.on, 'data-act="mau-master"') +
       toggle(st, 'set-mau-gymdesk', 'GymDesk’s own messages are off for ' + name, b.gymdeskOff ? 'Checked ' + day(b.gymdeskOff.at) + (b.gymdeskOff.by ? ' by ' + esc(b.gymdeskOff.by) : '') + '.' : 'Turn them off in GymDesk first, so no family gets two.', !!b.gymdeskOff, 'data-act="mau-gymdesk"', b.on) +
-      toggle(st, 'set-mau-on', 'Send at ' + name, b.on ? 'On since ' + day(b.onAt) + '.' : 'Only for students who join or earn a belt after this is on.', b.on, 'data-act="mau-on"', !b.on && (!b.gymdeskOff || !!b.sender)) +
+      toggle(st, 'set-mau-on', 'Send at ' + name, b.on ? 'On since ' + day(b.onAt) + '. If you turn this off and on again, students already on their path will not start again.' : 'Only for students who join or earn a belt after this is on.', b.on, 'data-act="mau-on"', !b.on && (!b.gymdeskOff || !!b.sender)) +
       notes.map(function (note) { return '<p class="set-note">' + (note === b.sender ? esc(note) : note) + '</p>'; }).join('') +
       (st.problem ? '<p class="set-problem" role="alert">' + esc(st.problem) + '</p>' : '') + (b.canChange ? '' : '<p class="set-help">Only the owner changes these switches.</p>') + '</div>';
   }
@@ -88,10 +88,11 @@
       (g.changed ? '<p class="set-note">The words changed since you read them, so nothing goes out.</p>' + button('mau-read', 'I read the new words', ' data-key="' + g.key + '"', 'big', st.busy || !st.body.canChange) : '') +
       (asking ? '<div class="mau-ask" role="group" aria-labelledby="set-mau-ask"><p id="set-mau-ask" tabindex="-1">Did you read every message below? They go out in these words.</p><div class="set-bar">' + button('mau-ask-no', 'Not yet') + button('mau-read', st.busy ? 'Saving…' : 'Yes, turn it on', ' data-key="' + g.key + '"', 'big primary', st.busy) + '</div></div>' : '') +
       '<ul class="set-list">' + g.messages.map(function (item) {
-        return '<li class="set-event"><details class="fcs-words"' + (st.open[item.key] ? ' open' : '') + '><summary data-act="mau-words" data-key="' + item.key + '"><span class="mau-name">' + esc(item.name) + '</span><span class="set-help">' + esc(item.when) + '</span></summary>' + wordsHtml(st, item.key) + '</details></li>';
+        return '<li class="set-event"><details class="fcs-words"' + (st.open[item.key] ? ' open' : '') + '><summary data-act="mau-words" data-key="' + item.key + '"><span class="mau-name">' + esc(item.name) + '</span><span class="set-help">' + (item.off ? 'Not offered at this school, so it never goes out here.' : esc(item.when)) + '</span></summary>' + wordsHtml(st, item.key) + '</details></li>';
       }).join('') + '</ul></div>';
   }
 
+  function went(status) { return status === 'sent' ? '' : status === 'sending' ? ' · Going out now' : status === 'unknown' ? ' · We do not know if it went' : ' · Did not go'; }
   function who(row) { return '<button type="button" class="textbtn mau-who" data-act="open-member" data-id="' + esc(row.memberId) + '">' + esc(row.name) + '</button>'; }
   function listHtml(st) {
     var l = st.list;
@@ -114,7 +115,7 @@
         return '<li><span>' + who(row) + '<span class="set-help">' + esc(row.why) + '</span></span>' + (row.paused ? button('mau-pause', 'Keep going', ' data-id="' + esc(row.memberId) + '" data-on=""', 'big', st.busy) : '') + '</li>';
       }).join('') + '</ul></div>' : '') +
       (l.sent.length ? '<div class="card set-card"><h3>Sent lately</h3><ul class="set-list">' + l.sent.map(function (row) {
-        return '<li class="set-event"><span><strong>' + esc(row.name) + '</strong><span class="set-help">' + esc(row.message) + (row.channel === 'sms' ? ', by text' : '') + ' · ' + day(row.day) + (row.status === 'sent' ? '' : ' · Did not go') + (row.answer ? ' · Answer: ' + esc(row.answer) : '') + (row.words ? ' “' + esc(row.words) + '”' : '') + '</span></span></li>';
+        return '<li class="set-event"><span><strong>' + esc(row.name) + '</strong><span class="set-help">' + esc(row.message) + (row.channel === 'sms' ? ', by text' : '') + ' · ' + day(row.day) + went(row.status) + (row.answer ? ' · Answer: ' + esc(row.answer) : '') + (row.words ? ' “' + esc(row.words) + '”' : '') + '</span></span></li>';
       }).join('') + '</ul></div>' : '');
   }
 

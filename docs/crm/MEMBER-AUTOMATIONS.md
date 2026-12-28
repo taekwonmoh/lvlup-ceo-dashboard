@@ -20,28 +20,34 @@ It sends the way the first-class follow-ups do: the 5-minute timer, one saved ro
 1. The main switch `member_automations` is on, this school is on, and its group is on.
 2. The owner read these exact words. When any word or day of a group changes in the code, that group stops until the owner reads it again. The old start day stays.
 3. The owner checked that GymDesk's own messages are off at this school.
-4. The student joined, or earned the belt, after the latest of the three switches. Somebody who was a member before is not new.
+4. The student joined, or earned the belt, after the latest of the three switches. Somebody who was a member before is not new. A plan with the word Trial in its name is not a membership. Turning a switch off and on again sets a new day, so students already on their path do not start again.
 5. It is between 10 AM and 7 PM Central.
 6. `AUTOMATION_DELIVERY_ENABLED` and email sending are on, and the CRM is live.
 7. The school has an address, an email address to send from (`RESEND_FROM_<SCHOOL>`, `RESEND_FROM_LVLUP`, or `RESEND_FROM`), and replies reach somebody.
-8. The membership is active: no trial, hold, cancellation, or past due payment in the family.
-9. Nobody in the family unsubscribed, said STOP, or wrote back since the first message, and staff did not pause the family.
-10. The family got no other automatic message today, from here or from the first-class follow-ups.
+8. The membership is active: no trial, hold, cancellation, or past due payment in the family, and no hold or cancel request that waits for an answer.
+9. Nobody in the family unsubscribed, said STOP, wrote back, or answered "Not so good" since the first message, and staff did not pause the family.
+10. The family, and the address, got no other automatic message today, from here or from the first-class follow-ups. A run holds a short database lock on the address while it checks and claims. A sign-up link a person texted does not count.
 11. A check-in is at least 7 days after the last one for that child.
+12. The student never got this message before. Each one goes once for each student, also when the first day or the belt day is corrected later.
 
 The family is read again right before each send. A message that is too late is left out for good, never saved up.
 
 ## Good to know
 
-- Email first. Only "Book the next class" and the quiet "Week 1" can be a text, and only with a yes to texts on record.
-- Brothers and sisters who are due the same words on the same day share one email. Otherwise the second waits for another day.
-- The voice comes from the membership, then the age, then the belt. When nothing says it, the student is listed as "Program not known" and gets nothing.
+- Email first. Only "Book the next class" and the quiet "Week 1" can be a text, and only with a yes to texts on record and a text sender for the school.
+- Brothers and sisters who are due the same words on the same day share one email. Otherwise the second waits for another day. That also holds when they are at two schools: the message that waited longest goes first. A guide is skipped only when the brother or sister in the same program had it.
+- The voice comes from the membership, then the age, then the belt. When nothing says it, the student is listed as "Program not known" and gets nothing. The Mini Tigers voice comes only from the membership or the belt, never from the age, and never at DeForest.
+- An adult reads their own email. When the name of the one who pays is the student's legal or preferred first name, they are the same person. With no birth date that student gets nothing and is listed as "Add the birth date". Under 18, or when the student's email is a parent's, the parent reads it.
+- Classes a week come from the class limits list. Mini Tigers with no number there count as 1. For any other plan that is not on the list, no number is written.
+- Tiger Leaders, Athlete Development, and Legacy go out, and make their task, only where the school offers a plan of that kind. Tiger Leaders never goes at DeForest. Nothing names the price: the lead gives it.
 - The plan message uses this school's own prices for the student's kind of membership on that day. When one of the three prices is missing, there are two of one kind, or the longer plan is not lower, nothing goes and the lead gets a task.
-- Belts count when staff or testing gave them. A belt from the GymDesk refresh counts only when a lower belt is on record. A belt from the first import never counts.
+- Belts count when staff or testing gave them. A belt typed on the profile, or from the GymDesk refresh, counts only when a lower belt is on record. A belt from the first import never counts, and neither does one the student already had, or a lower one than they had. Gear and Athlete Development count from the first Yellow Belt day.
+- Legacy goes once. "Send it" is only for the belt it was tapped for. If nobody tapped it, a new belt makes a new task.
 - Gear reminders stop when the student has "has gear", or bought a gear set in the Pro Shop, at the register, or in GymDesk.
-- A message the email company refused is not tried again, because it may have taken it. The lead gets a task.
+- A message the email company refused is not tried again, because it may have taken it. The lead gets a task. A message that was still going out 15 minutes later is closed as "We do not know if it went", with the same kind of task.
 - A reply pauses the family. "Keep going" on Today starts it again.
-- Opening an answer link records nothing, because mail programs open links. The family presses Send. "Not so good" is on Today at once.
+- Opening an answer link records nothing, because mail programs open links. The family presses Send. "Not so good" is on Today at once, and pauses the family until staff tap "Keep going" on that task.
+- The 14-day list plans the whole family, also a brother or sister at another school. After 7 PM it starts with tomorrow.
 - Tasks are for the owner, ops, and the lead of that school. They name no staff.
 
 ## To change something
