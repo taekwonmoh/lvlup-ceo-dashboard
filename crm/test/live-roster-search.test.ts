@@ -42,8 +42,8 @@ test('live desk index cache-busts every script and stylesheet', () => {
   for (const file of ['staff.js', 'party-desk.js', 'member-top.js', 'owner-numbers.js', 'class-limits.js', 'memberships-desk.js', 'pos-card.js']) assert.ok(assets.includes(`./ui/${file}?v=20270113-radar`), file);
   // The files of the two sides are in the same list, with the same tag.
   for (const file of ['side.js', 'side.css', 'goninja-pages.css', 'gn-kid.js', 'goninja-home.js', 'after-school.js', 'camps-desk.js', 'growth-desk.js', 'retention-radar.js', 'live-pages.js', 'portal.js', 'message-center.js', 'party-desk.css', 'transactions-desk.js', 'settings-desk.js', 'pos-desk.js', 'upcoming-payment.js', 'live-desk-data.js', 'studio-ops.js']) assert.ok(assets.includes(`./ui/${file}?v=20270113-radar`), file);
-  // So are the files that release 4 joined: the bot tools, the newsletter studio, and easy waiver signing.
-  for (const file of ['bot-desk.js', 'crm-tools.js', 'crm-tools.css', 'newsletter-studio.js', 'newsletter-studio.css', 'waiver-easy.js', 'waiver-easy.css']) assert.ok(assets.includes(`./ui/${file}?v=20270113-radar`), file);
+  // So are the files that release 4 joined: the bot tools, the newsletter studio, and easy waiver signing. And the QR codes for party guests.
+  for (const file of ['bot-desk.js', 'crm-tools.js', 'crm-tools.css', 'newsletter-studio.js', 'newsletter-studio.css', 'waiver-easy.js', 'waiver-easy.css', 'qr-code.js']) assert.ok(assets.includes(`./ui/${file}?v=20270113-radar`), file);
   // Each file is there once.
   assert.equal(new Set(assets).size, assets.length);
 });

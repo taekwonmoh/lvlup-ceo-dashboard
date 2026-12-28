@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 import { bootDesk, type Reply } from './live-desk-harness.ts';
 
 const code = readFileSync(fileURLToPath(new URL('../ui/party-desk.js', import.meta.url)), 'utf8');
+const qrCode = readFileSync(fileURLToPath(new URL('../ui/qr-code.js', import.meta.url)), 'utf8');
 const ok = (body: unknown, status = 200): Reply => ({ status, body });
 const no = (status: number, name: string, message = 'Words from the server.', more = {}): Reply => ({ status, body: { error: { code: name, message }, ...more } });
 const LOST: Reply = { status: 0, body: null };
@@ -67,7 +69,8 @@ function mount(answers: Answers = {}, over: any = {}, saved: Record<string, stri
     CrmTransactions: { openRefund: async (_ctx: unknown, about: unknown) => { opened.push(about); return over.refundProblem || ''; } },
   };
   const log = (...args: unknown[]) => { logs.push(args.map(String).join(' ')); };
-  vm.runInNewContext(code, { globalThis: root, document: { getElementById: (id: string) => fields[id] || null, activeElement: null }, Date: FakeDate, Intl, Uint8Array, console: { log, warn: log, error: log } });
+  const document: any = { getElementById: (id: string) => fields[id] || null, activeElement: null };
+  vm.runInNewContext(code, { globalThis: root, document, Date: FakeDate, Intl, Uint8Array, console: { log, warn: log, error: log } });
   const all: Answers = { 'GET /v1/parties/board': ok(board()), 'GET /v1/parties/bookings/p1': ok(PARTY), 'GET /v1/parties/settings/goninjaW': ok(SETTINGS), 'GET /v1/parties/pay-config': ok(PAY), 'POST /v1/parties/quote': ok(QUOTE), ...answers };
   const ctx: any = {
     live: true, known: true, allowed: null, shown: true, inView: () => true, can: () => true, token: () => 'token-1', render() {}, toast: (_kind: string, text: string) => { toasts.push(text); },
@@ -88,7 +91,7 @@ function mount(answers: Answers = {}, over: any = {}, saved: Record<string, stri
   const settle = async () => { for (let i = 0; i < 12; i += 1) await new Promise(resolve => setImmediate(resolve)); };
   const html = () => desk.page(ctx) + desk.dialog(ctx);
   const page = {
-    desk, ctx, calls, toasts, fields, timers, tokens, copied, opened, store, logs, html, settle, answers: all,
+    desk, ctx, root, document, calls, toasts, fields, timers, tokens, copied, opened, store, logs, html, settle, answers: all,
     show: async () => { html(); await settle(); html(); await settle(); return html(); },
     press: async (act: string, attrs: Record<string, string> = {}) => { desk.handle(act, { getAttribute: (key: string) => attrs[key] ?? null }, ctx); await settle(); html(); await settle(); return html(); },
     type: (id: string, value: string | boolean) => { desk.onInput(typeof value === 'boolean' ? { id, checked: value } : { id, value }, ctx); },
@@ -431,6 +434,120 @@ test('the party page has the family, the money, the guests, and links to copy', 
   page.fields['pd-guest-link'] = { value: PARTY.guestLink };
   await page.press('pd-copy', { 'data-from': 'pd-guest-link' });
   assert.deepEqual([page.copied, page.toasts], [[PARTY.guestLink], ['Copied. Send it to the family yourself. The CRM sends nothing.']]);
+});
+
+/* ---- The QR code of the guest link ---- */
+
+const qr: any = {};
+vm.runInNewContext(qrCode, { globalThis: qr, TextEncoder });
+const squares = (link: string) => { const one = qr.GnQr.make(link); return Array.from({ length: one.size }, (_, y) => Array.from({ length: one.size }, (_, x) => one.isDark(x, y) ? '#' : '.').join('')); };
+
+/** The page with a pretend canvas. `drawn` has the links that were made into a picture, `words` what was written on it. */
+const qrPage = async (party: object = {}, over: any = {}) => {
+  const page = await openParty(party, {}, over);
+  const drawn: string[] = [];
+  const words: string[] = [];
+  const saved: string[] = [];
+  const shared: any[] = [];
+  const pen = { fillRect() {}, measureText: (text: string) => ({ width: text.length * 10 }), fillText: (text: string) => { words.push(text); } };
+  const node = (tag: string) => tag === 'canvas' ? { getContext: () => pen, toDataURL: () => 'data:image/png;base64,iVBORw0KGgo=' } : { click() { saved.push((this as any).download); }, remove() {} };
+  Object.assign(page.document, { createElement: node, body: { appendChild() {} } });
+  Object.assign(page.root, { File, atob, URL: { createObjectURL: () => 'blob:1', revokeObjectURL() {} }, GnQr: { ...qr.GnQr, poster: (canvas: any, about: any) => { drawn.push(about.link); return qr.GnQr.poster(canvas, about); } } });
+  /** An iPhone. */
+  const phone = (share: () => Promise<void>) => {
+    page.root.matchMedia = () => ({ matches: true });
+    Object.assign(page.root.navigator, { canShare: (what: any) => what.files.length === 1, share: (what: any) => { shared.push(what); return share(); } });
+  };
+  return { ...page, drawn, words, saved, shared, phone };
+};
+const SHORT = { guestLink: 'https://goninja.net/p/sample0116', hostLink: 'https://goninja.net/h/k7m2xq9fhw4c' };
+
+test('the QR code of a known link is square for square the one that macOS makes', () => {
+  assert.deepEqual(squares('https://goninja.net/p/a22'), [
+    '#######...#.....#.#######',
+    '#.....#..####.##..#.....#',
+    '#.###.#.#..#..#.#.#.###.#',
+    '#.###.#.#....##...#.###.#',
+    '#.###.#.###.#.#.#.#.###.#',
+    '#.....#.#.###.##..#.....#',
+    '#######.#.#.#.#.#.#######',
+    '........##......#........',
+    '#.#####..##..#....#####..',
+    '..##.#.....###.....#...#.',
+    '.######...##.#####.###.##',
+    '.#####.###.#..##.#.#....#',
+    '#...#.###...####.##.#.###',
+    '#.####...#....#.#..#.#.#.',
+    '#..#.##.#.###..#.#.###.##',
+    '#.####...###.......##...#',
+    '#..#.###..####..#####.#..',
+    '........##..##.##...##...',
+    '#######..#..###.#.#.#.###',
+    '#.....#.#####.#.#...##.##',
+    '#.###.#.#.#..########.#..',
+    '#.###.#.#..##..####.#####',
+    '#.###.#.###.#...#....##.#',
+    '#.....#...###.###..###..#',
+    '#######.#.#..#...########',
+  ]);
+  const long = squares('https://goninja.net/party-rsvp#fedcbafedcbafedcbafedcbafedcbaab');
+  assert.deepEqual([long.length, createHash('sha256').update(long.join('\n')).digest('hex')], [37, '5cfa33eee3a065ff8ff0c2ee14c53dbb768eae9f13a539fe5fd610937fb35c10']);
+});
+
+test('the QR code opens the guest link and says only what the guest page says', async () => {
+  const page = await qrPage({ ...SHORT, secondChild: { first: 'Quinn', last: 'Sample', age: 5 } });
+  const html = await page.press('pd-qr');
+  assert.deepEqual(page.drawn, [SHORT.guestLink]);
+  assert.deepEqual(page.words, ['Riley and Quinn’s party', 'Saturday, January 16, 2027', '1:00 PM to 2:45 PM', 'Go Ninja Waunakee', 'Scan to say you are coming', 'goninja.net/p/sample0116']);
+  assert.match(html, /<img class="pd-qr" src="data:image\/png;base64,[^"]+" alt="QR code for Riley and Quinn’s party\. It opens https:\/\/goninja\.net\/p\/sample0116">/);
+  await page.press('pd-qr-save');
+  assert.deepEqual([page.saved, page.shared], [['go-ninja-party-0116.png'], []]);
+  assert.doesNotMatch(await page.press('pd-close'), /class="pd-qr"/);
+});
+
+test('the host link is never made into a QR code', async () => {
+  const both = await qrPage(SHORT);
+  await both.press('pd-qr');
+  assert.doesNotMatch(JSON.stringify([both.drawn, both.words]), /k7m2xq9fhw4c/);
+  // Not even when an answer has it in the wrong place.
+  for (const link of [SHORT.hostLink, 'https://goninja.net/party-host#0123456789abcdef0123456789abcdef']) {
+    const page = await qrPage({ guestLink: link, hostLink: null });
+    assert.doesNotMatch(page.html(), /data-act="pd-qr"/);
+    await page.press('pd-qr');
+    assert.deepEqual(page.drawn, []);
+    assert.throws(() => qr.GnQr.poster({ getContext: () => ({}) }, { link, title: '' }), /Only the guest link/);
+  }
+  assert.doesNotMatch((await qrPage({ guestLink: null })).html(), /data-act="pd-qr"/);
+});
+
+test('a GymDesk party has a QR code too, and a past or canceled one has none', async () => {
+  assert.match((await qrPage({ paid: 'gymdesk', payment: null })).html(), /data-act="pd-qr"/);
+  for (const party of [{ status: 'canceled' }, { date: '2027-01-02' }, { date: '2027-01-05', time: '11:00' }]) {
+    const page = await qrPage(party);
+    assert.match(page.html(), /id="pd-guest-link"/);
+    assert.doesNotMatch(page.html(), /data-act="pd-qr"/);
+    await page.press('pd-qr');
+    assert.deepEqual(page.drawn, []);
+  }
+});
+
+test('on a phone Save opens the share sheet, and closing it saves nothing', async () => {
+  const page = await qrPage(SHORT);
+  page.phone(async () => { throw Object.assign(new Error('closed'), { name: 'AbortError' }); });
+  await page.press('pd-qr');
+  await page.press('pd-qr-save');
+  assert.deepEqual([page.shared.length, page.shared[0].files[0].name, page.shared[0].files[0].type, page.saved.length], [1, 'go-ninja-party-0116.png', 'image/png', 0]);
+  page.phone(async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); });
+  await page.press('pd-qr-save');
+  assert.deepEqual(page.saved, ['go-ninja-party-0116.png']);
+});
+
+test('a browser that cannot draw says to copy the link', async () => {
+  const page = await qrPage(SHORT);
+  page.document.createElement = () => { throw new Error('no canvas'); };
+  const html = await page.press('pd-qr');
+  assert.match(html, /The QR code could not be made here\. Copy the guest link instead\./);
+  assert.doesNotMatch(html, /pd-qr-save|class="pd-qr"/);
 });
 
 test('an instructor sees the children and no contacts, money, links, or buttons', async () => {
