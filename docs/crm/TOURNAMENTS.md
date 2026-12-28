@@ -37,7 +37,7 @@ Creative and Xtreme each count as two events, Forms and Weapons. Six extra event
 
 **The $5 processing fee** (owner, December 28, 2026). The ATA sign-up site charges the school $5 for each person. The school passes that on. So only an ATA tournament that LVLUP does not run has the fee: the ATA Regional set. The Invitational and the Intra-School are LVLUP tournaments and have no fee, for students, for Athlete Development, and for visiting schools.
 
-At an ATA Regional the fee is one for each person, and every student who signs up pays it, Athlete Development too. A sign-up with one event is $60. With all six extra events it is $180.
+At an ATA Regional the fee is one for each person, and every student who signs up pays it, Athlete Development too. A guest from another school that staff sign up there pays it as well, because the school pays the ATA sign-up site for that person too. A sign-up with one event is $60. With all six extra events it is $180.
 
 The owner's answers of December 26, 2026 are in these sets. Each one is a setting on the page:
 
@@ -45,7 +45,7 @@ The owner's answers of December 26, 2026 are in these sets. Each one is a settin
 - The $5 fee of an ATA Regional is one for each person in a tournament. It is added with the first event they sign up for, whatever that event is. Adding or changing events later never adds it again, in the same payment or a later one. Two children of one family pay one fee each. It goes back with a refund. Staff can make it stay.
 - Staff can still give any tournament a fee under Fee, or take it out. **Only with extra events** is the older kind of fee, which the Invitational had until December 28, 2026.
 - Somebody who signed up before a tournament had the fee is not asked for one later. That is true for a change of events, and for a sign-up that was paid in the old system before its events were picked. A sign-up that is not paid yet and has no events gets the price of today, with the fee.
-- Somebody who signed up at an Invitational while it had the fee next to extra events keeps what they agreed to. If they paid the $5, it stays on their sign-up and nothing goes back by itself. If they paid none, a later extra event adds none.
+- Somebody who signed up at an Invitational while it had the fee next to extra events keeps what they agreed to. If they paid the $5, it stays on their sign-up and nothing goes back by itself. If they paid none, a later extra event adds none. One thing staff should know: once the fee is out of the tournament, swapping the extra event for another keeps the paid $5 on the sign-up. Taking the extra event off and putting it back does not. The sign-up then costs $5 less than what was paid, and the roster shows $5 that can go back.
 - A student on the already paid list (package paid before the CRM) who adds an extra event pays a fee with it only in a tournament that staff gave a fee next to extra events.
 - Among Tigers, only Tiger Leaders spar. Tiger Leaders is the plan of the student in the CRM, not a belt.
 - A package for two tournaments cannot be refunded after the first one was held. Billing refuses it.
@@ -55,9 +55,13 @@ Still open, because nobody said it yet:
 
 - Athlete Development students pay the $5 at an ATA Regional, like everybody else. On the older fee sheet they paid no fee. Who pays it is a setting under Fee.
 - The fee goes back with a refund. The school may already have paid the ATA sign-up site for that person, and the CRM cannot know that. **Keep the fee when there is a refund** is a setting under Fee.
+- With **Keep the fee when there is a refund** on, somebody who cancels and signs up again for the same tournament pays the fee a second time. A new sign-up is priced from the start. Staff give one of the two back by hand. The hint under Fee says so. Decide how this should work before the setting is turned on for a Regional.
+- A promo code in percent takes its share off the whole price, the $5 fee too. With 10% off, a family pays $4.50 of the fee.
+- A guest from another school that staff sign up at a Regional pays the $5. Who pays it is a setting under Fee.
 - The fee line is called Processing fee. The name is a setting under Fee.
 - A Regional that is paid to the host school shows the $5 in the price too. Take the fee out under Fee if the host does not charge it.
 - Families who already paid $5 at an Invitational under the older fee are not given it back by the CRM.
+- A tournament that was saved before December 28, 2026 keeps its own saved fee until somebody changes it under Fee. An Invitational saved before then still has the older fee, and a new tournament made with **Or copy another tournament** from it gets the older fee too. Look at Fee before the next Invitational is set up from a copy.
 - Red / Black and black belts count as Advanced.
 - Combat Weapons is not open to Tiger Leaders at the Invitational.
 
