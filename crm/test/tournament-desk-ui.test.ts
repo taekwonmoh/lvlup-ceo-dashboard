@@ -51,22 +51,22 @@ test('off, a school lead sets up the prices, cannot turn it on, and nothing says
   await page.click('tn-rules');
   await page.tap('tn-preset', 'Intra-School');
   await page.click('tn-save');
-  assert.deepEqual([page.sent[0].path, page.sent[0].body.version, page.sent[0].body.active, page.sent[0].body.rules.groups.map((one: any) => one.oneCents)], [T, 0, false, [3000, 5000, 6000, 6000]]);
+  assert.deepEqual([page.sent[0].path, page.sent[0].body.version, page.sent[0].body.active, page.sent[0].body.rules.groups.map((one: any) => one.oneCents)], [T, 0, false, [3000, 3000, 5000, 6000, 6000]]);
   assert.match(page.text(), /does not use them until you check “Use these events and prices for this tournament” and save again/);
 });
 
 test('staff change a price, an event, who it is for, the fee, and the package, and the server gets exactly that', async () => {
   const page = await desk({ say: sent => (sent.method === 'PUT' ? { status: 409, body: { error: { code: 'stale', message: 'Somebody else changed this tournament.' } } } : undefined) });
   await page.click('tn-rules');
-  assert.match(page.text(), /Traditional \$60, package \$120\. For everybody\. Traditional Forms, Traditional Weapons, Traditional Sparring, and 5 that cost extra\./, 'closed, a part says what is in it');
+  assert.match(page.text(), /Traditional \$60, package \$120\. \$40 for one event only\. For everybody\. Traditional Forms, Traditional Weapons, Traditional Sparring, and 5 that cost extra\./, 'closed, a part says what is in it');
   assert.ok((page.html().match(/data-tn="/g) || []).length < 12, 'the form opens short');
   await page.click('tn-fold', { 'data-key': 'group.traditional' });
-  assert.match(page.html(), /data-tn="groups\.1\.oneCents" value="60\.00"/);
-  await page.set({ 'data-tn': 'groups.1.oneCents', 'data-money': '' }, '$62.50');
-  await page.set({ 'data-tn': 'groups.1.name' }, 'Color Belts');
+  assert.match(page.html(), /data-tn="groups\.2\.oneCents" value="60\.00"/);
+  await page.set({ 'data-tn': 'groups.2.oneCents', 'data-money': '' }, '$62.50');
+  await page.set({ 'data-tn': 'groups.2.name' }, 'Color Belts');
   await page.set({ 'data-tn': 'groups.0.who', 'data-in': 'visiting' }, false);
   await page.set({ 'data-tn': 'groups.0.allow.combat' }, 'extra');
-  await page.set({ 'data-tn': 'groups.1.allow.weapons' }, '');
+  await page.set({ 'data-tn': 'groups.2.allow.weapons' }, '');
   await page.set({ 'data-tn': 'partner' }, SPRING);
   await page.set({ 'data-tn': 'fee' }, false);
   await page.set({ 'data-tn': 'levelOf.camo' }, 'beginner');
@@ -76,7 +76,7 @@ test('staff change a price, an event, who it is for, the fee, and the package, a
   await page.click('tn-save');
   const { rules, version, partnerEventId } = page.sent[0].body;
   assert.deepEqual([version, partnerEventId, rules.fee, rules.levelOf.camo, rules.events[8]], [3, SPRING, null, 'beginner', { key: 'event_1', name: 'Board Breaking' }]);
-  assert.deepEqual([rules.groups[1].oneCents, rules.groups[1].name, rules.groups[1].included, rules.groups[0].who, rules.groups[0].extras], [6250, 'Color Belts', ['forms', 'sparring'], ['adp', 'member'], ['combat']]);
+  assert.deepEqual([rules.groups[2].oneCents, rules.groups[2].name, rules.groups[2].included, rules.groups[0].who, rules.groups[0].extras], [6250, 'Color Belts', ['forms', 'sparring'], ['adp', 'member'], ['combat']]);
   assert.match(page.text(), /Somebody else changed this tournament/);
   assert.match(page.html(), /value="\$62\.50"/, 'nothing typed is lost when it is refused');
   // Closing asks first.
@@ -89,12 +89,12 @@ test('staff change a price, an event, who it is for, the fee, and the package, a
 test('the money and the copy of last time: a price that is not a price is sent as wrong, never as zero', async () => {
   const page = await desk({ say: sent => (sent.method === 'PUT' ? { status: 400, body: { error: { message: 'Traditional, price: enter a price from $0 to $1,000.' } } } : undefined) });
   await page.click('tn-rules');
-  await page.set({ 'data-tn': 'groups.1.oneCents', 'data-money': '' }, 'sixty');
+  await page.set({ 'data-tn': 'groups.2.oneCents', 'data-money': '' }, 'sixty');
   await page.click('tn-save');
-  assert.equal(page.sent[0].body.rules.groups[1].oneCents, 'wrong');
+  assert.equal(page.sent[0].body.rules.groups[2].oneCents, 'wrong');
   await page.set({ 'data-tn': 'copy' }, SPRING);
   await page.click('tn-save');
-  assert.deepEqual([page.sent[1].body.rules.paidTo, page.sent[1].body.rules.groups[1].oneCents], ['host', 5500]);
+  assert.deepEqual([page.sent[1].body.rules.paidTo, page.sent[1].body.rules.groups[2].oneCents], ['host', 5500]);
 });
 
 test('staff sign up a student: the right group comes first, and the total is the one the server worked out', async () => {

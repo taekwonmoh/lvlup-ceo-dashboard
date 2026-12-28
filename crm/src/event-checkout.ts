@@ -59,7 +59,7 @@ import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
 import { emailSaleReceipt } from './sale-receipt.ts';
 import { textTheSchool } from './school-senders.ts';
-import { agree, choiceOf, dueHere, entryView, personView, studentFacts, visitorFacts, type AgreedEntry, type Facts, type Partner, type Tournament } from './tournament-entries.ts';
+import { agree, ataSite, choiceOf, dueHere, entryView, personView, studentFacts, visitorFacts, type AgreedEntry, type Facts, type Partner, type Tournament } from './tournament-entries.ts';
 import { tournamentSpotGone } from './tournament-money.ts';
 import { loadAcceptPublicConfig, readOpaqueData, type VaultEnv } from './staff-payment-vault.ts';
 
@@ -412,6 +412,7 @@ type FamilyPeople = Array<{ id: string; familyId: string | null; firstName: stri
 async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event: PublicEvent, members: FamilyPeople, body: Record<string, unknown>): Promise<Order & { choices?: TournamentChoices }> {
   const rules = await eventRules(pool, event.id);
   const lesson = isPrivateLessonRow(rules as { instructor_id: unknown; name: unknown });
+  if (event.tournament?.rules.paidTo === 'ata') throw ataSite();
   if (!lesson) {
     await refuseSoldOnGoNinja(pool, { location_id: event.locationId, event_type: event.eventType, name: event.name });
     openPrice(event, 'member', null, `${NOTHING} Nothing was booked.`);

@@ -1524,15 +1524,15 @@ export async function listFamilyEvents(
         memberPriceCents: prices.member,
         nonMemberPriceCents: prices.guest,
         /** Null when families can sign up. Otherwise what to show in place of the button. */
-        signupNote: soldOnGoNinja(selling, row) ? 'Book this one on goninja.net' : !priceSet ? OPENS_SOON
+        signupNote: soldOnGoNinja(selling, row) ? 'Book this one on goninja.net' : tournament?.rules.paidTo === 'ata' ? 'Register on the ATA site' : !priceSet ? OPENS_SOON
           : closed?.code === 'registration_not_open' ? `Registration opens ${dayLabel(row.registration_opens_on)}` : closed ? 'Registration is closed' : null,
         featured: row.featured === true,
         // Set for a tournament: the prices above are "from" prices, and the quote asks which events.
-        ...(tournament ? { tournament: { open: tournament.open, payHost: tournament.rules.paidTo === 'host' } } : {}),
+        ...(tournament ? { tournament: { open: tournament.open, payHost: tournament.rules.paidTo === 'host', ...(tournament.rules.paidTo === 'ata' ? { ataSite: true } : {}) } } : {}),
         // It costs money and the school takes payment here. The price is read again before anything
         // is charged. A free event is signed up for the usual way.
         payOnline: !soldOnGoNinja(selling, row) && (tournament
-          ? tournament.open && familyEventWriteEnabled(env) && (tournament.rules.paidTo === 'host' || online.has(row.location_id == null ? members[0]?.locationId ?? '' : String(row.location_id)))
+          ? tournament.open && tournament.rules.paidTo !== 'ata' && familyEventWriteEnabled(env) && (tournament.rules.paidTo === 'host' || online.has(row.location_id == null ? members[0]?.locationId ?? '' : String(row.location_id)))
           : costs && online.has(row.location_id == null ? members[0]?.locationId ?? '' : String(row.location_id))),
         tiers: options,
       };

@@ -5,13 +5,14 @@
  * staff see, and the difference after a change all come from priceEntry(), so they cannot disagree.
  *
  * The rules of one tournament are saved as data (tournament_rules, migration 267). The three sets at the
- * bottom are the owner's fee sheet. Staff start from one and can change anything in it.
+ * bottom are the owner's fee sheet and his answers of Dec 26, 2026. Staff start from one and can change anything in it.
  *
  *   who     adp: on an Athlete Development plan (Legacy counts too). member: any other LVLUP student.
  *           visiting: another school. Read by the server, never sent by a page.
- *   level   tigers, beginner, intermediate, advanced. From the belt.
+ *   level   tigers, tiger_leaders, beginner, intermediate, advanced. From the belt, and for Tiger Leaders from the plan.
  *   group   what they enter as. It says who it is for, what it costs, and which events come with it.
  *   extra   an event outside the group's own, with a price of its own for each `who`.
+ *   add-on  extra events that cost one amount together, for one or all of them.
  */
 import { CrmError } from './errors.ts';
 
@@ -19,9 +20,9 @@ export const WHO = ['adp', 'member', 'visiting'] as const;
 export type Who = (typeof WHO)[number];
 export const WHO_NAMES: Record<Who, string> = { adp: 'Athlete Development students', member: 'Other LVLUP students', visiting: 'Visiting schools' };
 
-export const LEVELS = ['tigers', 'beginner', 'intermediate', 'advanced'] as const;
+export const LEVELS = ['tigers', 'tiger_leaders', 'beginner', 'intermediate', 'advanced'] as const;
 export type Level = (typeof LEVELS)[number];
-export const LEVEL_NAMES: Record<Level, string> = { tigers: 'Tigers', beginner: 'Beginner', intermediate: 'Intermediate', advanced: 'Advanced' };
+export const LEVEL_NAMES: Record<Level, string> = { tigers: 'Tigers', tiger_leaders: 'Tiger Leaders', beginner: 'Beginner', intermediate: 'Intermediate', advanced: 'Advanced' };
 
 export const BELTS = ['white', 'orange', 'yellow', 'camo', 'green', 'purple', 'blue', 'brown', 'red', 'red_black', 'black'] as const;
 export type Belt = (typeof BELTS)[number];
@@ -37,6 +38,10 @@ export const PRESET_NAMES: Record<Preset, string> = {
 };
 
 export type TournamentEvent = { key: string; name: string };
+/** Extra events of a group that cost one amount together, for one or all of them. */
+export type AddOn = { events: string[]; oneCents: number; packageCents: number };
+/** What these people pay when they compete in one event only. */
+export type OneEvent = { who: Who[]; oneCents: number; packageCents: number | null };
 export type TournamentGroup = {
   key: string;
   name: string;
@@ -49,6 +54,8 @@ export type TournamentGroup = {
   oneCents: number;
   /** Null: no package for this group. */
   packageCents: number | null;
+  addOn: AddOn | null;
+  oneEvent: OneEvent | null;
 };
 export type ExtraPrice = { oneCents: number; packageCents: number };
 export type TournamentRules = {
@@ -59,9 +66,9 @@ export type TournamentRules = {
   /** A processing fee. `when`: only next to extra events, or on every sign-up. `keep`: it stays when the rest is given back. */
   fee: { name: string; cents: number; who: Who[]; when: 'extras' | 'always'; per: 'sign_up' | 'event'; keep: boolean } | null;
   package: { name: string; jersey: boolean; sizes: string[] } | null;
-  levelOf: Record<Belt, Exclude<Level, 'tigers'>>;
-  /** Null until staff say so. A tournament cannot be turned on while nobody knows who gets the money. */
-  paidTo: 'lvlup' | 'host' | null;
+  levelOf: Record<Belt, Exclude<Level, 'tigers' | 'tiger_leaders'>>;
+  /** Null until staff say so. `ata`: out of our region, so families register on the ATA site and never here. */
+  paidTo: 'lvlup' | 'host' | 'ata' | null;
   /** Another school may sign up on the public link. */
   visitors: boolean;
   /** Which school takes a visitor's payment when the event is for every school. */
@@ -82,7 +89,7 @@ export const usd = (cents: number) => '$' + (cents % 100 ? (cents / 100).toFixed
 
 /** The level a belt means in this tournament. */
 export function levelFor(rules: TournamentRules, belt: string | null): Level | null {
-  if (belt === 'tigers') return 'tigers';
+  if (belt === 'tigers' || belt === 'tiger_leaders') return belt;
   return (BELTS as readonly (string | null)[]).includes(belt) ? rules.levelOf[belt as Belt] : null;
 }
 
@@ -104,6 +111,27 @@ export const eventNames = (rules: TournamentRules, keys: string[]): string[] =>
 // The price.
 // ---------------------------------------------------------------------------
 
+/** Each extra event they picked, with its price. The ones of an add-on are together on one line. */
+export function extraLines(rules: TournamentRules, group: TournamentGroup, who: Who, picked: string[], both = false): Array<Line & { events: string[] }> {
+  const price = rules.extraPrices[who];
+  const extras = rules.events.filter(event => group.extras.includes(event.key) && picked.includes(event.key));
+  const together = extras.filter(event => group.addOn?.events.includes(event.key));
+  const dates = both ? ', both dates' : '';
+  const lines = extras.filter(event => !together.includes(event))
+    .map(event => ({ events: [event.key], label: `Extra event: ${event.name}${dates}`, cents: both ? price.packageCents : price.oneCents }));
+  if (together.length) {
+    lines.push({ events: together.map(event => event.key), label: `Add-on: ${together.map(event => event.name).join(', ')}${dates}`, cents: both ? group.addOn!.packageCents : group.addOn!.oneCents });
+  }
+  return lines;
+}
+
+/** Whether this many extra events, outside an add-on, bring the fee with them, and how much. */
+export function feeCents(rules: TournamentRules, who: Who, extras: number, picked: number): number {
+  const { fee } = rules;
+  if (!fee || !fee.cents || !fee.who.includes(who) || (fee.when === 'extras' && !extras)) return 0;
+  return fee.cents * (fee.per === 'sign_up' ? 1 : fee.when === 'extras' ? extras : picked);
+}
+
 /**
  * The one price of a sign-up, or a refusal that says what is wrong. `anyGroup` is for staff, who can put
  * somebody in a group their belt does not say. What a group may do is never bent.
@@ -124,28 +152,32 @@ export function priceEntry(rules: TournamentRules, person: { who: Who; level: Le
   const both = choice.package === true;
   if (both && (!rules.package || group.packageCents == null)) throw no('no_package', 'There is no package for this group.');
 
-  const lines: Line[] = [both
+  // One event only: for these people that is another, lower price, whichever event it is.
+  const single = picked.length === 1 && group.oneEvent?.who.includes(person.who) && (!both || group.oneEvent.packageCents != null) ? group.oneEvent : null;
+  if (single) {
+    const name = `${group.name}, one event`;
+    return withFee(rules, person.who, both
+      ? { label: `${name}, ${rules.package!.name}${rules.package!.jersey ? ' (free jersey)' : ''}`, cents: single.packageCents! }
+      : { label: name, cents: single.oneCents }, [], 1);
+  }
+  return withFee(rules, person.who, both
     ? { label: `${group.name}, ${rules.package!.name}${rules.package!.jersey ? ' (free jersey)' : ''}`, cents: group.packageCents! }
-    : { label: group.name, cents: group.oneCents }];
-  const price = rules.extraPrices[person.who];
-  const extras = rules.events.filter(event => group.extras.includes(event.key) && picked.includes(event.key));
-  for (const event of extras) {
-    lines.push({ label: `Extra event: ${event.name}${both ? ', both dates' : ''}`, cents: both ? price.packageCents : price.oneCents });
-  }
-  let keepCents = 0;
-  const { fee } = rules;
-  if (fee && fee.cents > 0 && fee.who.includes(person.who) && (fee.when === 'always' || extras.length)) {
-    const times = fee.per === 'sign_up' ? 1 : (fee.when === 'extras' ? extras.length : picked.length);
-    lines.push({ label: `${fee.name}${fee.keep ? ' (not refundable)' : ''}`, cents: fee.cents * times });
-    if (fee.keep) keepCents = fee.cents * times;
-  }
-  return { lines, totalCents: lines.reduce((sum, line) => sum + line.cents, 0), keepCents };
+    : { label: group.name, cents: group.oneCents }, extraLines(rules, group, person.who, picked, both), picked.length);
+}
+
+function withFee(rules: TournamentRules, who: Who, base: Line, extras: Array<Line & { events: string[] }>, picked: number): Price {
+  const lines: Line[] = [base, ...extras.map(({ label, cents }) => ({ label, cents }))];
+  // An add-on is one amount and nothing more, so it brings no fee.
+  const cents = feeCents(rules, who, extras.filter(line => !line.label.startsWith('Add-on')).length, picked);
+  if (cents) lines.push({ label: `${rules.fee!.name}${rules.fee!.keep ? ' (not refundable)' : ''}`, cents });
+  return { lines, totalCents: lines.reduce((sum, line) => sum + line.cents, 0), keepCents: cents && rules.fee!.keep ? cents : 0 };
 }
 
 /** The lowest price anybody of this kind can pay, for "From $40". Null when it is not for them. */
 export function fromCents(rules: TournamentRules, who: Who[]): number | null {
   const mine = rules.groups.filter(group => group.who.some(one => who.includes(one)));
-  return mine.length ? Math.min(...mine.map(group => group.oneCents)) : null;
+  if (rules.paidTo === 'ata') return null;
+  return mine.length ? Math.min(...mine.flatMap(group => [group.oneCents, ...(group.oneEvent?.who.some(one => who.includes(one)) ? [group.oneEvent.oneCents] : [])])) : null;
 }
 
 /** What a page needs to draw the form. Prices are here to be shown, and are worked out again by the server. */
@@ -153,7 +185,11 @@ export function rulesView(rules: TournamentRules, groups: TournamentGroup[], who
   return {
     who,
     events: rules.events,
-    groups: groups.map(({ key, name, included, extras, oneCents, packageCents, levels }) => ({ key, name, levels, included, extras, oneCents, packageCents: partner && rules.package ? packageCents : null })),
+    groups: groups.map(({ key, name, included, extras, oneCents, packageCents, levels, addOn, oneEvent }) => {
+      const sold = partner && rules.package;
+      const one = oneEvent?.who.includes(who) ? { oneCents: oneEvent.oneCents, packageCents: sold ? oneEvent.packageCents : null } : null;
+      return { key, name, levels, included, extras, oneCents, packageCents: sold ? packageCents : null, addOn: addOn ?? null, oneEvent: one };
+    }),
     extraCents: rules.extraPrices[who].oneCents,
     extraPackageCents: rules.extraPrices[who].packageCents,
     fee: rules.fee && rules.fee.cents > 0 && rules.fee.who.includes(who) ? { name: rules.fee.name, cents: rules.fee.cents, when: rules.fee.when, per: rules.fee.per, keep: rules.fee.keep } : null,
@@ -217,10 +253,18 @@ export function cleanRules(input: unknown, schools: readonly string[]): Tourname
     const included = some(row.included, keys, `${name}, events in the price`, 0);
     const extras = some(row.extras, keys, `${name}, extra events`, 0).filter(key => !included.includes(key));
     if (!included.length && !extras.length) throw no('bad_rules', `${name}: pick at least one event.`, 400);
+    const add = row.addOn ? record(row.addOn) : null;
+    const together = add ? extras.filter(key => Array.isArray(add.events) && add.events.includes(key)) : [];
+    const one = row.oneEvent ? record(row.oneEvent) : null;
     return {
       key: keyed(row.key, name), name, who: some(row.who, WHO, `${name}, who it is for`, 1), levels: some(row.levels, LEVELS, `${name}, levels`, 1), included, extras,
       oneCents: cents(row.oneCents, `${name}, price`),
       packageCents: pack && row.packageCents != null ? cents(row.packageCents, `${name}, package price`) : null,
+      addOn: together.length ? { events: together, oneCents: cents(add!.oneCents, `${name}, one price for the add-on`), packageCents: cents(add!.packageCents, `${name}, one price for the add-on on both dates`) } : null,
+      oneEvent: one ? {
+        who: some(one.who, WHO, `${name}, who pays less for one event`, 1), oneCents: cents(one.oneCents, `${name}, price for one event`),
+        packageCents: pack && one.packageCents != null ? cents(one.packageCents, `${name}, package price for one event`) : null,
+      } : null,
     };
   });
   unique(groups.map(group => group.key), 'Groups');
@@ -240,7 +284,7 @@ export function cleanRules(input: unknown, schools: readonly string[]): Tourname
     } : null,
     package: pack,
     levelOf: Object.fromEntries(BELTS.map(belt => [belt, oneOf(levelOf[belt], ['beginner', 'intermediate', 'advanced'] as const, `${BELT_NAMES[belt]} belts`)])) as TournamentRules['levelOf'],
-    paidTo: raw.paidTo == null ? null : oneOf(raw.paidTo, ['lvlup', 'host'] as const, 'Who gets the money'),
+    paidTo: raw.paidTo == null ? null : oneOf(raw.paidTo, ['lvlup', 'host', 'ata'] as const, 'Who gets the money'),
     visitors: raw.visitors === true,
     visitorSchool: raw.visitorSchool == null || raw.visitorSchool === '' ? null : oneOf(raw.visitorSchool, schools, 'School that takes visiting payments'),
   };
@@ -256,23 +300,33 @@ const EVENTS: TournamentEvent[] = [
   { key: 'xtreme_forms', name: 'Xtreme Forms' }, { key: 'xtreme_weapons', name: 'Xtreme Weapons' },
 ];
 // Creative and Xtreme are two events each. Only then do the Regionals reach the $175 on the sheet.
-const SPECIAL = ['combat', 'creative_forms', 'creative_weapons', 'xtreme_forms', 'xtreme_weapons'];
+const CREATIVE = ['creative_forms', 'creative_weapons', 'xtreme_forms', 'xtreme_weapons'];
+const SPECIAL = ['combat', ...CREATIVE];
 const LEVEL_OF: TournamentRules['levelOf'] = {
   white: 'beginner', orange: 'beginner', yellow: 'beginner', camo: 'intermediate', green: 'intermediate', purple: 'intermediate',
   blue: 'advanced', brown: 'advanced', red: 'advanced', red_black: 'advanced', black: 'advanced',
 };
 const flat = (oneCents: number): ExtraPrice => ({ oneCents, packageCents: oneCents * 2 });
 const EVERYBODY: Who[] = ['adp', 'member', 'visiting'];
+const ALL = EVENTS.map(event => event.key);
+const TRADITIONAL = ['forms', 'weapons', 'sparring'];
+/** Tiger Leaders: one or all of the Creative and Xtreme events for $10. */
+const LEADERS: AddOn = { events: CREATIVE, oneCents: 1000, packageCents: 2000 };
+/** Athlete Development with one event: what Tigers and Beginners pay. */
+const lone = (oneCents: number, packageCents: number | null): OneEvent => ({ who: ['adp'], oneCents, packageCents });
+type Row = Omit<TournamentGroup, 'addOn' | 'oneEvent' | 'packageCents'> & Partial<TournamentGroup>;
+const group = (row: Row): TournamentGroup => ({ packageCents: null, addOn: null, oneEvent: null, ...row });
 
 const SHEET: Record<Preset, TournamentRules> = {
   intra_school: {
     preset: 'intra_school', events: EVENTS,
     groups: [
-      { key: 'tigers_beginners', name: 'Tigers & Beginners', who: ['member'], levels: ['tigers', 'beginner'], included: ['forms', 'weapons'], extras: [], oneCents: 3000, packageCents: null },
-      { key: 'intermediate_advanced', name: 'Intermediate & Advanced', who: ['member'], levels: ['intermediate', 'advanced'], included: ['forms', 'weapons', 'sparring'], extras: [], oneCents: 5000, packageCents: null },
-      { key: 'adp', name: 'Athlete Development', who: ['adp'], levels: ['beginner', 'intermediate', 'advanced'], included: EVENTS.map(event => event.key), extras: [], oneCents: 6000, packageCents: null },
-      // Tigers do not spar.
-      { key: 'adp_tigers', name: 'Athlete Development Tigers', who: ['adp'], levels: ['tigers'], included: EVENTS.map(event => event.key).filter(key => key !== 'sparring'), extras: [], oneCents: 6000, packageCents: null },
+      group({ key: 'tigers_beginners', name: 'Tigers & Beginners', who: ['member'], levels: ['tigers', 'beginner'], included: ['forms', 'weapons'], extras: [], oneCents: 3000 }),
+      // Among Tigers, only Tiger Leaders spar.
+      group({ key: 'tiger_leaders', name: 'Tiger Leaders', who: ['member'], levels: ['tiger_leaders'], included: TRADITIONAL, extras: CREATIVE, oneCents: 3000, addOn: LEADERS }),
+      group({ key: 'intermediate_advanced', name: 'Intermediate & Advanced', who: ['member'], levels: ['intermediate', 'advanced'], included: TRADITIONAL, extras: [], oneCents: 5000 }),
+      group({ key: 'adp', name: 'Athlete Development', who: ['adp'], levels: ['tiger_leaders', 'beginner', 'intermediate', 'advanced'], included: ALL, extras: [], oneCents: 6000, oneEvent: lone(3000, null) }),
+      group({ key: 'adp_tigers', name: 'Athlete Development Tigers', who: ['adp'], levels: ['tigers'], included: ALL.filter(key => key !== 'sparring'), extras: [], oneCents: 6000, oneEvent: lone(3000, null) }),
     ],
     extraPrices: { adp: flat(0), member: flat(0), visiting: flat(0) },
     fee: null, package: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,
@@ -280,22 +334,25 @@ const SHEET: Record<Preset, TournamentRules> = {
   invitational: {
     preset: 'invitational', events: EVENTS,
     groups: [
-      { key: 'tigers_beginners', name: 'Tigers & Beginners', who: EVERYBODY, levels: ['tigers', 'beginner'], included: ['forms', 'weapons'], extras: [], oneCents: 4000, packageCents: 8000 },
-      { key: 'traditional', name: 'Traditional', who: EVERYBODY, levels: ['intermediate', 'advanced'], included: ['forms', 'weapons', 'sparring'], extras: SPECIAL, oneCents: 6000, packageCents: 12000 },
+      group({ key: 'tigers_beginners', name: 'Tigers & Beginners', who: EVERYBODY, levels: ['tigers', 'beginner'], included: ['forms', 'weapons'], extras: [], oneCents: 4000, packageCents: 8000 }),
+      group({ key: 'tiger_leaders', name: 'Tiger Leaders', who: ['adp', 'member'], levels: ['tiger_leaders'], included: TRADITIONAL, extras: CREATIVE, oneCents: 4000, packageCents: 8000, addOn: LEADERS }),
+      group({ key: 'traditional', name: 'Traditional', who: EVERYBODY, levels: ['intermediate', 'advanced'], included: TRADITIONAL, extras: SPECIAL, oneCents: 6000, packageCents: 12000, oneEvent: lone(4000, 8000) }),
     ],
     extraPrices: { adp: flat(1500), member: flat(2000), visiting: flat(2000) },
-    fee: { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'extras', per: 'sign_up', keep: true },
+    // Once for each sign-up, next to extra events, and it goes back with a refund.
+    fee: { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'extras', per: 'sign_up', keep: false },
     package: { name: '2-Invitational Package', jersey: true, sizes: JERSEY_SIZES },
     levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: true, visitorSchool: null,
   },
   regional: {
     preset: 'regional', events: EVENTS,
     groups: [
-      { key: 'tigers', name: 'Tigers', who: ['adp', 'member'], levels: ['tigers'], included: ['forms'], extras: ['weapons', ...SPECIAL], oneCents: 5500, packageCents: null },
-      { key: 'base', name: 'Base entry', who: ['adp', 'member'], levels: ['beginner', 'intermediate', 'advanced'], included: ['forms', 'sparring'], extras: ['weapons', ...SPECIAL], oneCents: 5500, packageCents: null },
+      group({ key: 'tigers', name: 'Tigers', who: ['adp', 'member'], levels: ['tigers'], included: ['forms'], extras: ['weapons', ...SPECIAL], oneCents: 5500 }),
+      group({ key: 'tiger_leaders', name: 'Tiger Leaders', who: ['adp', 'member'], levels: ['tiger_leaders'], included: ['forms', 'sparring'], extras: ['weapons', ...SPECIAL], oneCents: 5500, addOn: LEADERS }),
+      group({ key: 'base', name: 'Base entry', who: ['adp', 'member'], levels: ['beginner', 'intermediate', 'advanced'], included: ['forms', 'sparring'], extras: ['weapons', ...SPECIAL], oneCents: 5500 }),
     ],
     extraPrices: { adp: flat(2000), member: flat(2000), visiting: flat(2000) },
-    fee: null, package: null, levelOf: LEVEL_OF, paidTo: null, visitors: false, visitorSchool: null,
+    fee: null, package: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,
   },
 };
 

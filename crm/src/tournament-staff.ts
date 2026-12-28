@@ -29,7 +29,7 @@ import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { platformRoleOf } from './scope.ts';
 import { isOwnerActor } from './staff-access.ts';
 import {
-  agree, beltLabel, beltOf, BELT_CHOICES, choiceOf, dueHere, ENTRY_COLUMNS, entryFrom, entryView, lockEntries, personView, saveEntry, seatSecondDate, slimEntry, studentFacts, visitorFacts,
+  agree, beltLabel, beltOf, BELT_CHOICES, ROSTER_BELTS, choiceOf, dueHere, ENTRY_COLUMNS, entryFrom, entryView, lockEntries, personView, saveEntry, seatSecondDate, slimEntry, studentFacts, visitorFacts,
   type AgreedEntry, type Facts, type Partner,
 } from './tournament-entries.ts';
 import { differenceAfter, keepPaidFee, rulesForChange, tournamentMoney, type TournamentMoney } from './tournament-money.ts';
@@ -144,7 +144,7 @@ async function saveSetup(pool: SqlPool, actor: Actor, event: EventRow, body: Rec
       }
     }
     if (active && !saved?.active && !(await signUpOn(client))) throw refuse(409, 'switched_off', 'Tournament sign-up is off for LVLUP. An owner turns it on first. To save the prices now, uncheck “Use these events and prices for this tournament” and save again.');
-    if (active && !rules.paidTo) throw refuse(409, 'paid_to', 'Say who gets the money first: LVLUP, or the host of the tournament.');
+    if (active && !rules.paidTo) throw refuse(409, 'paid_to', 'Say who gets the money first: LVLUP, or nobody here because families register on the ATA site.');
     await client.query(
       `insert into tournament_rules (event_id, active, rules, partner_event_id, updated_by) values ($1, $2, $3::jsonb, $4, $5)
        on conflict (event_id) do update set active = excluded.active, rules = excluded.rules, partner_event_id = excluded.partner_event_id,
@@ -394,10 +394,11 @@ async function roster(pool: SqlPool, actor: Actor, event: EventRow): Promise<Ans
     const entry = row.group_key ? entryFrom(row) : null;
     const first = payer(row) === String(row.id) ? null : firsts.get(payer(row)) ?? null;
     const cash = paid.get(payer(row));
-    const own = moneyState(first ?? entry, cash, (first ? row.other_source : row.source) != null);
-    const state = !first || own === 'host' ? own : own === 'unpaid' || own === 'refunded' || own === 'returned' || own === 'disputed' ? `package_${own}` : 'package';
+    const cashState = moneyState(first ?? entry, cash, (first ? row.other_source : row.source) != null);
+    const state = !first || cashState === 'host' ? cashState : ['unpaid', 'refunded', 'returned', 'disputed'].includes(cashState) ? `package_${cashState}` : 'package';
     const born = entry?.birthDate || row.member_born;
-    const belt = entry?.who === 'visiting' ? entry.belt : beltOf(ranks.get(String(row.member_id))) ?? entry?.belt ?? null;
+    const own = entry?.who === 'visiting' ? entry.belt : beltOf(ranks.get(String(row.member_id))) ?? entry?.belt ?? null;
+    const belt = own === 'tigers' && entry?.belt === 'tiger_leaders' ? entry.belt : own;
     return {
       id: String(row.id), memberId: row.member_id ?? null, name: String(row.name), waitlisted: row.status === 'waitlisted',
       school: entry?.visitingSchool || (row.home ? String(row.home) : null), visiting: entry ? entry.who === 'visiting' : !row.member_id,
@@ -427,7 +428,7 @@ async function roster(pool: SqlPool, actor: Actor, event: EventRow): Promise<Ans
         byGroup: groups.map(([key, name]) => ({ key, name, people: count(row => row.entry?.groupKey === key) })),
         jerseys: [...sizes].map(([size, people]) => ({ size, people })),
       },
-      words: { beltChoices: BELT_CHOICES }, charged: false,
+      words: { beltChoices: ROSTER_BELTS }, charged: false,
     },
   };
 }

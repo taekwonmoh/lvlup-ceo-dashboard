@@ -28,6 +28,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
 import { canceledLines } from './event-orders.ts';
+import { NO_REFUND, packageHeld } from './tournament-money.ts';
 import { assertSeen, campRefundLines, keptForOf, readCampAsk, seenBack } from './gn-owed.ts';
 import {
   finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
@@ -189,6 +190,9 @@ export async function handlePaymentRefund(input: {
     // The person looked at another number. For a camp payment it can be about one child, so gn-owed.ts asks.
     if (paid.source !== 'camp' && !input.lineNos) assertSeen(seenBack(input.body), taken.cents);
     const leftOn = (lineNo: number) => linesTotal(paid.lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.lines.filter(line => line.lineNo === lineNo));
+    if (await packageHeld(client, paid.paymentRef, paid.lines, leftOn, amountCents)) {
+      throw new CrmError(409, 'package_held', `${NO_REFUND} Nothing was sent.`);
+    }
     const lineNos = input.lineNos || (paid.source === 'camp' ? await campRefundLines(client, paid, leftOn, amountCents, camp, actor)
       : paid.source === 'event' && paid.lines.length > 1 ? await canceledLines(client, paid, leftOn, amountCents) : null);
     const lines = lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, lineNos) : splitRefund(paid.lines, taken.lines, amountCents);

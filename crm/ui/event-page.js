@@ -196,6 +196,7 @@
   }
 
   function priceLine(m) {
+    if (m.tournament && m.tournament.ataSite) return 'Register on the ATA site';
     if (m.live && !m.priceSet) return 'Sign-up opens soon';
     var options = m.live ? pageOptions(m) : [];
     if (options.length) {
@@ -276,7 +277,9 @@
     var blocked = !eligible(m);
     var label = full ? 'Join the waitlist' : (isMember() ? 'Book as member' : 'Book');
     var fee = m.live && !m.payOnline && costs(m);
-    var action = m.live && !m.priceSet ? '<p class="note">The price is not set yet, so nobody can sign up here today. Check back soon, or ' + textSchool(m) + '.</p>'
+    var ata = m.tournament && m.tournament.ataSite;
+    var action = ata ? '<p class="note">This tournament is out of our region. Register for it on the ATA site. LVLUP does not take the sign-up or the payment.</p>'
+      : m.live && !m.priceSet ? '<p class="note">The price is not set yet, so nobody can sign up here today. Check back soon, or ' + textSchool(m) + '.</p>'
       : m.payOnline ? '<button type="button" class="big primary" data-act="' + (full ? 'book' : 'pay-live') + '"' + (closed ? ' disabled' : '') + '>' + (full ? 'Join the waitlist' : 'Sign up and pay') + '</button>' +
         '<p class="quiet">' + (full ? 'The waitlist is free. Nothing is charged. ' : '') + 'Members sign up in the member app.</p>'
       : m.tournament && !m.tournament.visitors ? '<p class="note">This tournament is for LVLUP students. Sign up in the member app.</p>'

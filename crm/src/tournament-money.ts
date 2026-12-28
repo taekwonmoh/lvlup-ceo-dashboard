@@ -13,7 +13,7 @@ import { ORDER_MONEY_BACK } from './event-orders.ts';
 import { loadMoneyTaken } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
-import type { Sql } from './query.ts';
+import { isUuid, type Sql } from './query.ts';
 import { ENTRY_COLUMNS, entryFrom, lockEntries, saveEntry, slimEntry, type AgreedEntry } from './tournament-entries.ts';
 import { priceEntry, usd, type TournamentRules } from './tournament-rules.ts';
 
@@ -144,6 +144,8 @@ export type SpotGone = {
   fee: string;
 };
 
+export const NO_REFUND = 'A 2-tournament package cannot be refunded after the first tournament.';
+
 /**
  * Call it right after a sign-up is canceled, in the same transaction. Null when there is nothing to say.
  *
@@ -170,7 +172,11 @@ export async function tournamentSpotGone(db: Sql, registrationId: string, by: st
   if (gone || other.over || other.event_off || settled) {
     const now = gone ? `The other date, ${name}, is canceled too.` : other.event_off ? `The other date, ${name}, was called off.` : other.over ? `The other date, ${name}, is over.` : `The other date, ${name}, is still on.`;
     const stays = Number(paying.keep_cents) ? `The ${usd(Number(paying.keep_cents))} processing fee is not refundable.` : '';
-    const moneyOpen = !hosted && (money ? money.leftCents > 0 : paying.source != null);
+    const moneyHere = !hosted && (money ? money.leftCents > 0 : paying.source != null);
+    // The owner's rule: once the first tournament was held, the package is not refunded.
+    const held = moneyHere && other.over && !other.event_off && !gone;
+    if (held) return { text: `${half} ${now} ${NO_REFUND}`, todo: 'Tell the family.', alone: true, moneyOpen: false, family: `This was one date of your 2-tournament package. ${NO_REFUND}`, fee: '' };
+    const moneyOpen = moneyHere;
     return {
       text: [half, now, stays].filter(Boolean).join(' '), todo: 'Decide about the money and tell the family.', alone: moneyOpen, moneyOpen,
       family: ['This was one date of your 2-tournament package.', gone ? `${name} is canceled too.` : other.over || other.event_off ? '' : `${name} is still on.`].filter(Boolean).join(' '), fee: stays,
@@ -203,6 +209,29 @@ export async function tellPackageHalf(db: Sql, registrationId: string, event: { 
     key: `tournament-cancel:${registrationId}`, locationId: String(event.locationId || row.home), memberId: row.member_id ?? null,
     title: 'One date of a tournament package was canceled', body: `${row.name} was taken off ${event.name}. ${gone.text} ${gone.todo}`,
   });
+}
+
+/**
+ * The owner's rule: a 2-tournament package is not refunded once the first tournament was held. The part of a
+ * payment that is for somebody without a package can still go back. A date the school called off is not a rule.
+ */
+export async function packageHeld(db: Sql, paymentRef: string, lines: Array<{ lineNo: number; refId?: string | null }>, left: (lineNo: number) => number, amountCents: number): Promise<boolean> {
+  const over = (a: string, b: string) => `least(coalesce(${a}.ends_on, ${a}.starts_on), coalesce(${b}.ends_on, ${b}.starts_on)) < $2::date and ${a}.cancelled_at is null and ${b}.cancelled_at is null`;
+  const today = chicagoToday();
+  const order = (await db.query(
+    `select o.attendees from event_orders o join manual_payments p on p.claim_key = o.claim_key and p.entry_type = 'payment' join events a on a.id = o.event_id join events b on b.id = o.second_event_id
+      where p.payment_ref = $1 and ${over('a', 'b')} limit 1`, [paymentRef, today])).rows[0];
+  const packages = new Set(((order?.attendees ?? []) as Array<Attendee & { entry?: { package?: boolean } }>).filter(person => person.totalCents > 0).flatMap((person, index) => (person.entry?.package ? [index + 1] : [])));
+  const refs = lines.map(line => String(line.refId ?? '')).filter(isUuid);
+  if (!order && refs.length) {
+    // Taken at the desk, where the payment names the sign-up.
+    const desk = (await db.query(
+      `select t.registration_id::text as id from tournament_entries t join event_registrations r on r.id = t.registration_id join event_registrations s on s.id = t.package_registration_id
+         join events a on a.id = r.event_id join events b on b.id = s.event_id where t.registration_id = any($1::uuid[]) and t.package and ${over('a', 'b')}`, [refs, today])).rows.map(row => String(row.id));
+    for (const line of lines) if (desk.includes(String(line.refId))) packages.add(line.lineNo);
+  }
+  if (!packages.size) return false;
+  return amountCents > lines.filter(line => !packages.has(line.lineNo)).reduce((sum, line) => sum + left(line.lineNo), 0);
 }
 
 // ---------------------------------------------------------------------------

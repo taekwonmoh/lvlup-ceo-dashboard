@@ -22,24 +22,34 @@ An Invitational is for every LVLUP school. Set **Visibility** to **All LVLUP sch
 | | One tournament | Package of two | Events in the price | Extra events |
 |---|---|---|---|---|
 | **Intra-School**: Tigers & Beginners | $30 | none | Forms, Weapons | none |
+| Tiger Leaders | $30 | none | Forms, Weapons, Sparring | $10 for one or all of Creative and Xtreme |
 | Intermediate & Advanced | $50 | none | Forms, Weapons, Sparring | none |
-| Athlete Development | $60 | none | any event | none |
-| Athlete Development Tigers | $60 | none | any event but Sparring | none |
+| Athlete Development | $60, or $30 for one event | none | any event | none |
+| Athlete Development Tigers | $60, or $30 for one event | none | any event but Sparring | none |
 | **Invitational**: Tigers & Beginners | $40 | $80 and a jersey | Forms, Weapons | none |
-| Traditional | $60 | $120 and a jersey | Forms, Weapons, Sparring | Athlete Development $15 each ($30 for both dates). Everybody else $20 each ($40 for both dates), and one $5 fee that is not refundable. |
+| Tiger Leaders | $40 | $80 and a jersey | Forms, Weapons, Sparring | $10 for one or all of Creative and Xtreme ($20 for both dates) |
+| Traditional | $60. Athlete Development with one event: $40 | $120 and a jersey. Athlete Development with one event: $80 | Forms, Weapons, Sparring | Athlete Development $15 each ($30 for both dates). Everybody else $20 each ($40 for both dates), and one $5 fee |
 | **ATA Regional**: Tigers | $55 | none | Forms | $20 each |
+| Tiger Leaders | $55 | none | Forms, Sparring | $20 each, and $10 for one or all of Creative and Xtreme |
 | Base entry | $55 | none | Forms, Sparring | $20 each |
 
 Creative and Xtreme each count as two events, Forms and Weapons. Six extra events at $20 and the $55 entry make the $175 on the fee sheet.
 
-These are safe guesses where the fee sheet is not clear. Each one is a setting on the page:
+The owner's answers of December 26, 2026 are in these sets. Each one is a setting on the page:
 
-- An Athlete Development student pays $60 at an Intra-School, even for one event.
-- The $5 fee is added once for each sign-up, only when there is an extra event, and stays when there is a refund.
-- White, Orange, and Yellow are Beginner. Camo, Green, and Purple are Intermediate. Blue and up are Advanced.
-- Tigers do not spar, also when they are in Athlete Development. Tigers and Beginners have no extra events at the Invitational.
-- Only the Invitational is open to other schools.
-- Nobody gets the money of a Regional until staff pick LVLUP or the host. The set cannot be turned on before that.
+- An Athlete Development student who does one event pays what Tigers and Beginners pay.
+- The $5 fee is added once for each sign-up. It goes back with a refund. Staff can make it stay.
+- Among Tigers, only Tiger Leaders spar. Tiger Leaders is the plan of the student in the CRM, not a belt.
+- A package for two tournaments cannot be refunded after the first one was held. Billing refuses it.
+- A Regional is paid to LVLUP. One that is not paid to us is **out of our region**: pick that under Money and visitors. Families are told to register on the ATA site, and nobody can sign up or pay here.
+
+Still open, because nobody said it yet:
+
+- The $5 is only added next to an extra event, as on the fee sheet. It can be set to every sign-up.
+- Red / Black and black belts count as Advanced.
+- Combat Weapons is not open to Tiger Leaders at the Invitational.
+
+White, Orange, and Yellow are Beginner. Camo, Green, and Purple are Intermediate. Blue and up are Advanced. Only the Invitational is open to other schools.
 
 ### Who pays which price
 
@@ -55,14 +65,14 @@ The list for the second date has only tournaments that are still to come. Set th
 
 If one date is canceled, by the family or by staff, a task says that it was half of a package and if the other date is still on.
 
-- The package was paid: nothing about the money changes by itself. Staff decide.
+- The package was paid: nothing about the money changes by itself. Staff decide. Once the first tournament was held, there is no refund, and the family and the task say so.
 - Nothing was paid yet: the date that is left becomes one tournament at its own price, without the free jersey. The register can take it there.
 
 ### Changes
 
 Staff can change events, group, or jersey size, with a reason. The page shows the difference before it is saved. **Nothing is charged or refunded by itself.** Collect it at the register or refund it in Billing, then press **Mark as done**. If the difference is another one by then, the page says so and nothing is closed.
 
-A change never gives back a fee that is not refundable. It never gives back more than what was paid, for example after a promo code. The roster shows what was paid and, when it is another number, the price now.
+A change never gives back a fee that staff set to stay. It never gives back more than what was paid, for example after a promo code. The roster shows what was paid and, when it is another number, the price now.
 
 The price agreed at sign-up is kept with the sign-up, with the rules of that day. A later price change does not touch it. A change to that sign-up uses the old rules too. For an event that was added to the tournament later, the price of today is used for that event only.
 
@@ -82,7 +92,7 @@ Prices on the page are only for show. The server works out every price again whe
 
 `GET /v1/family/events` and `GET /v1/public/events/:slug` have `tournament` on the event only when it is one.
 
-- Family: `{ "open": true, "payHost": false }`
+- Family: `{ "open": true, "payHost": false }`. `"ataSite": true` is there when it is out of our region: show `signupNote` and no button.
 - Public: `{ "open": true, "payHost": false, "visitors": true, "belts": [{ "key": "tigers", "name": "Tigers" }] }`
 
 `memberPriceCents` and `nonMemberPriceCents` are the lowest price, so show "From $40". `open: false` means: say to call the school.
@@ -109,12 +119,13 @@ Send no `entries` the first time. The answer has the form for each student:
     "groups": [ { "key": "traditional", "name": "Traditional", "levels": ["intermediate", "advanced"], "included": ["forms", "weapons", "sparring"], "extras": ["combat", "creative_forms"], "oneCents": 6000, "packageCents": 12000 } ],
     "events": [ { "key": "forms", "name": "Traditional Forms" } ],
     "extraCents": 2000, "extraPackageCents": 4000,
-    "fee": { "name": "Processing fee", "cents": 500, "when": "extras", "per": "sign_up", "keep": true },
+    "fee": { "name": "Processing fee", "cents": 500, "when": "extras", "per": "sign_up", "keep": false },
     "package": { "name": "2-Invitational Package", "jersey": true, "sizes": ["Youth S"], "otherDate": { "name": "Spring Invitational", "startsOn": "2027-04-10" } },
     "payHost": false } ] } }
 ```
 
 - Show only `groups` of that student. Pick `suggested` first. When it is `null`, ask.
+- A group can have `addOn` (`{ events, oneCents, packageCents }`: one price for one or all of those extra events) and `oneEvent` (`{ oneCents, packageCents }`: the price when only one event is checked).
 - Show a checkbox for each key in `included` (in the price) and `extras` (plus `extraCents`, or `extraPackageCents` with the package).
 - `package` is `null` when there is none to sell.
 - `quote` stays `null` until every student has at least one event.
@@ -142,7 +153,7 @@ An event in `GET /v1/family/reservations` has `tournament` when it is a tourname
 { "groupName": "Traditional", "eventNames": ["Traditional Forms"], "jerseySize": "Youth L", "payHost": false,
   "package": true, "paidWithPackage": true,
   "otherDate": { "name": "Fall Invitational", "startsOn": "2026-11-07", "canceled": false },
-  "totalCents": null, "keepCents": 500 }
+  "totalCents": null, "keepCents": 0 }
 ```
 
 `totalCents` is `null` on the second date, and for a login that may not see money. `keepCents` is the part that is not refundable. Say it, and say that the other date stays, before a family cancels one date.
@@ -166,6 +177,7 @@ Each one says that nothing was booked or charged.
 | `no_group` | No group fits this student. |
 | `total_changed` | The price is different now. The answer has the new `quote`. |
 | `event_full` | No spot here, or on the second date of a package. |
+| `ata_site` | Out of our region. Register on the ATA site. |
 | `call_school` | Not on sale online. |
 | `sign_in` | Only for LVLUP students. |
 | `pick_rank`, `bad_birth_date` | A visitor left it out. |

@@ -190,7 +190,7 @@
     /** What the first line is for. Every extra event has a line of its own. */
     function coversHtml(entry) {
       var own = (entry.eventNames || []).filter(function (name) {
-        return !entry.lines.some(function (line) { return line.label === 'Extra event: ' + name || line.label === 'Extra event: ' + name + ', both dates'; });
+        return !entry.lines.some(function (line) { return line.label === 'Extra event: ' + name || line.label === 'Extra event: ' + name + ', both dates' || (/^Add-on: /.test(line.label) && line.label.replace(/^Add-on: |, both dates$/g, '').split(', ').indexOf(name) >= 0); });
       });
       var words = [own.length ? 'For ' + own.join(', ') + '.' : '', entry.jerseySize ? 'Jersey: ' + entry.jerseySize + '.' : ''].filter(Boolean).join(' ');
       return words ? '<small>' + esc(words) + '</small>' : '';
@@ -206,9 +206,9 @@
       }).join('') + '</select></label>' : '<p class="meta">' + esc(group.name) + ', ' + money(group.oneCents) + '</p>') +
         (!group ? '' : '<fieldset class="ep-events"><legend>Events</legend>' + view.events.filter(function (event) { return group.included.concat(group.extras).indexOf(event.key) >= 0; }).map(function (event) {
           var extra = group.extras.indexOf(event.key) >= 0;
-          return '<label class="check"><input type="checkbox" data-ep-event="' + esc(event.key) + '"' + (st.pick.events.indexOf(event.key) >= 0 ? ' checked' : '') + '><span>' + esc(event.name) + ' <span class="meta">' + (extra ? '+' + money(st.pick.package ? view.extraPackageCents : view.extraCents) : 'In the price') + '</span></span></label>';
+          return '<label class="check"><input type="checkbox" data-ep-event="' + esc(event.key) + '"' + (st.pick.events.indexOf(event.key) >= 0 ? ' checked' : '') + '><span>' + esc(event.name) + ' <span class="meta">' + (!extra ? 'In the price' : group.addOn && group.addOn.events.indexOf(event.key) >= 0 ? 'Add-on, ' + money(st.pick.package ? group.addOn.packageCents : group.addOn.oneCents) + ' for one or all' : '+' + money(st.pick.package ? view.extraPackageCents : view.extraCents)) + '</span></span></label>';
         }).join('') + '</fieldset>' + feeWords(view, group) +
-        (view.package && group.packageCents != null ? '<label class="check"><input type="checkbox" id="ep-package"' + (st.pick.package ? ' checked' : '') + '><span>' + esc(view.package.name) + ', ' + money(group.packageCents) + ' <span class="meta">Also signs you up for ' + esc(view.package.otherDate.name) + (view.package.otherDate.startsOn ? ' on ' + esc(dayWords(view.package.otherDate.startsOn)) : '') + (view.package.jersey ? '. Free jersey.' : '') + '</span></span></label>' : '') +
+        (view.package && group.packageCents != null ? '<label class="check"><input type="checkbox" id="ep-package"' + (st.pick.package ? ' checked' : '') + '><span>' + esc(view.package.name) + ', ' + money(group.packageCents) + ' <span class="meta">Also signs you up for ' + esc(view.package.otherDate.name) + (view.package.otherDate.startsOn ? ' on ' + esc(dayWords(view.package.otherDate.startsOn)) : '') + (view.package.jersey ? '. Free jersey' : '') + '. No refund after the first tournament.</span></span></label>' : '') +
         (st.pick.package && view.package && view.package.jersey ? '<label for="ep-size">Jersey size<select id="ep-size"><option value="">Choose…</option>' + view.package.sizes.map(function (one) { return '<option' + (one === st.pick.size ? ' selected' : '') + '>' + esc(one) + '</option>'; }).join('') + '</select></label>' : ''));
     }
     function whoHtml() {

@@ -106,6 +106,7 @@
       : !open ? 'The prices are saved, but this tournament does not use them yet.'
         : !at.setup.on ? 'Set up. Families are told to call the school while tournament sign-up is off.'
           : !at.row.published ? 'Set up. The event is still a draft, so families do not see it yet.'
+            : saved.rules.paidTo === 'ata' ? 'Out of our region. Families are told to register on the ATA site. Nobody can sign up here.'
             : saved.rules.paidTo === 'host' ? 'Families pick their events here and pay the host.'
               : at.ctx.payOnline ? 'Families pick their events and pay online with these prices.' : 'Families are told to call the school, because this school does not take payment online for events. The switch is in Settings.';
     return '<div class="tn-status"><p class="' + (open ? '' : 'quiet') + '">' + esc(words) + '</p>' +
@@ -188,14 +189,19 @@
     var groups = draft.groups.map(function (group, i) {
       var path = 'groups.' + i + '.';
       var inside = draft.events.filter(function (event) { return group.included.indexOf(event.key) >= 0; }).map(function (event) { return event.name; });
-      return fold('group.' + group.key, group.name || 'Group ' + (i + 1), cash(group.oneCents) + (draft.package && group.packageCents != null ? ', package ' + cash(group.packageCents) : '') + '. For ' + many(group.who, words.who) + '. ' + (inside.join(', ') || 'No events in the price') + (group.extras.length ? ', and ' + group.extras.length + ' that cost extra' : '') + '.', put(path + 'name', group.name, 'Name of the group') +
+      var add = group.addOn, one = group.oneEvent;
+      return fold('group.' + group.key, group.name || 'Group ' + (i + 1), cash(group.oneCents) + (draft.package && group.packageCents != null ? ', package ' + cash(group.packageCents) : '') + (one ? '. ' + cash(one.oneCents) + ' for one event only' : '') + (add ? '. ' + cash(add.oneCents) + ' for one or all of ' + add.events.length + ' events' : '') + '. For ' + many(group.who, words.who) + '. ' + (inside.join(', ') || 'No events in the price') + (group.extras.length ? ', and ' + group.extras.length + ' that cost extra' : '') + '.', put(path + 'name', group.name, 'Name of the group') +
         '<div class="event-grid">' + price(path + 'oneCents', group.oneCents, 'Price') + (draft.package ? price(path + 'packageCents', group.packageCents, 'Price of the package') : '') + '</div>' +
         '<fieldset class="tn-set"><legend>Who it is for</legend>' + Object.keys(words.who).map(function (who) { return box(path + 'who', group.who.indexOf(who) >= 0, words.who[who], ' data-in="' + who + '"'); }).join('') + '</fieldset>' +
         '<fieldset class="tn-set"><legend>Levels</legend>' + Object.keys(words.levels).map(function (level) { return box(path + 'levels', group.levels.indexOf(level) >= 0, words.levels[level], ' data-in="' + level + '"'); }).join('') + '</fieldset>' +
         '<div class="tn-allow">' + draft.events.map(function (event) {
-          var now = group.included.indexOf(event.key) >= 0 ? 'in' : group.extras.indexOf(event.key) >= 0 ? 'extra' : '';
-          return pick(path + 'allow.' + event.key, now, [['in', 'In the price'], ['extra', 'Extra price'], ['', 'Not allowed']], event.name || 'Event');
+          var now = group.included.indexOf(event.key) >= 0 ? 'in' : add && add.events.indexOf(event.key) >= 0 ? 'add' : group.extras.indexOf(event.key) >= 0 ? 'extra' : '';
+          return pick(path + 'allow.' + event.key, now, [['in', 'In the price'], ['extra', 'Extra price'], ['add', 'In the add-on'], ['', 'Not allowed']], event.name || 'Event');
         }).join('') + '</div>' +
+        (add ? '<div class="tn-who"><strong>Add-on: one price for one or all of its events</strong><div class="event-grid">' + price(path + 'addOn.oneCents', add.oneCents, 'One tournament') + (draft.package ? price(path + 'addOn.packageCents', add.packageCents, 'Both dates') : '') + '</div></div>' : '') +
+        box(path + 'oneEvent', !!one, 'Another price for somebody with one event only') +
+        (one ? '<div class="event-grid">' + price(path + 'oneEvent.oneCents', one.oneCents, 'Price for one event') + (draft.package ? price(path + 'oneEvent.packageCents', one.packageCents, 'Price of the package with one event') : '') + '</div>' +
+          '<fieldset class="tn-set"><legend>Who pays that</legend>' + group.who.map(function (who) { return box(path + 'oneEvent.who', one.who.indexOf(who) >= 0, words.who[who], ' data-in="' + who + '"'); }).join('') + '</fieldset>' : '') +
         (edit && draft.groups.length > 1 ? '<button type="button" class="textbtn" data-act="tn-group-remove" data-i="' + i + '">Take out this group</button>' : ''));
     }).join('') + (edit ? '<button type="button" class="textbtn" data-act="tn-group-add">+ Add a group</button>' : '');
 
@@ -221,7 +227,7 @@
       return pick('levelOf.' + belt, draft.levelOf[belt], ['beginner', 'intermediate', 'advanced'].map(function (level) { return [level, words.levels[level]]; }), words.belts[belt]);
     }).join('') + '</div>', 'What each belt counts as. Tigers and Mini Tigers are always Tigers.');
 
-    var pay = block('Money and visitors', '<fieldset class="tn-set"><legend>Who gets the money</legend>' + [['lvlup', 'LVLUP. Families pay when they sign up.'], ['host', 'The host. We show the price and charge nothing.']].map(function (one) {
+    var pay = block('Money and visitors', '<fieldset class="tn-set"><legend>Who gets the money</legend>' + [['lvlup', 'LVLUP. Families pay when they sign up.'], ['ata', 'Not us. It is out of our region, and families register on the ATA site.']].concat(draft.paidTo === 'host' ? [['host', 'The host. We show the price and charge nothing.']] : []).map(function (one) {
       return '<label class="checkline"><input type="radio" name="tn-paid" data-tn="paidTo" value="' + one[0] + '"' + (draft.paidTo === one[0] ? ' checked' : '') + (edit ? '' : ' disabled') + '>' + esc(one[1]) + '</label>';
     }).join('') + '</fieldset>' + box('visitors', draft.visitors, 'Students from other schools may sign up on the public link') +
       (draft.visitors && !setup.event.locationId ? pick('visitorSchool', draft.visitorSchool, [['', 'Pick a school…']].concat(at.ctx.schools.map(function (one) { return [one.id, one.name]; })), 'School that takes the payment of a visitor') : ''));
@@ -252,7 +258,7 @@
     at.dirty = true;
     if (path === 'active') { at.active = on; return false; }
     if (path === 'partner') { at.partner = value; return false; }
-    if (path === 'fee') { draft.fee = on ? { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'extras', per: 'sign_up', keep: true } : null; return true; }
+    if (path === 'fee') { draft.fee = on ? { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'extras', per: 'sign_up', keep: false } : null; return true; }
     if (path === 'package') {
       draft.package = on ? { name: '2-tournament package', jersey: true, sizes: at.setup.words.jerseySizes.slice() } : null;
       return true;
@@ -261,12 +267,20 @@
     if (path === 'package.jersey') { draft.package.jersey = on; if (on && !draft.package.sizes.length) draft.package.sizes = at.setup.words.jerseySizes.slice(); return true; }
     if (path === 'visitors') { draft.visitors = on; return true; }
     if (path === 'visitorSchool') { draft.visitorSchool = value || null; return false; }
+    var lone = /^groups\.(\d+)\.oneEvent$/.exec(path);
+    if (lone) {
+      var own = draft.groups[Number(lone[1])];
+      own.oneEvent = on ? { who: own.who.slice(), oneCents: own.oneCents, packageCents: own.packageCents } : null;
+      return true;
+    }
     var allow = /^groups\.(\d+)\.allow\.(.+)$/.exec(path);
     if (allow) {
       var group = draft.groups[Number(allow[1])];
       group.included = toggle(group.included, allow[2], value === 'in');
-      group.extras = toggle(group.extras, allow[2], value === 'extra');
-      return false;
+      group.extras = toggle(group.extras, allow[2], value === 'extra' || value === 'add');
+      var was = !!group.addOn, inside = toggle(was ? group.addOn.events : [], allow[2], value === 'add');
+      group.addOn = inside.length ? { events: inside, oneCents: was ? group.addOn.oneCents : 1000, packageCents: was ? group.addOn.packageCents : 2000 } : null;
+      return was !== !!group.addOn;
     }
     if (el.getAttribute('data-in')) {
       var keys = path.split('.'), list = draft;
@@ -476,9 +490,9 @@
     if (group) {
       body += '<fieldset class="tn-set tn-picks"><legend>Events</legend>' + view.events.filter(function (event) { return group.included.concat(group.extras).indexOf(event.key) >= 0; }).map(function (event) {
         var extra = group.extras.indexOf(event.key) >= 0;
-        return '<label class="checkline"><input type="checkbox" data-tn-event="' + esc(event.key) + '"' + (p.events.indexOf(event.key) >= 0 ? ' checked' : '') + '><span>' + esc(event.name) + '<span class="meta">' + (extra ? '+' + money(p.package ? view.extraPackageCents : view.extraCents) : 'In the price') + '</span></span></label>';
+        return '<label class="checkline"><input type="checkbox" data-tn-event="' + esc(event.key) + '"' + (p.events.indexOf(event.key) >= 0 ? ' checked' : '') + '><span>' + esc(event.name) + '<span class="meta">' + (!extra ? 'In the price' : group.addOn && group.addOn.events.indexOf(event.key) >= 0 ? 'Add-on, ' + money(p.package ? group.addOn.packageCents : group.addOn.oneCents) + ' for one or all' : '+' + money(p.package ? view.extraPackageCents : view.extraCents)) + '</span></span></label>';
       }).join('') + '</fieldset>' +
-        (view.package && group.packageCents != null && !p.id ? '<label class="checkline"><input type="checkbox" data-tn-p="package"' + (p.package ? ' checked' : '') + '><span>' + esc(view.package.name) + ', ' + money(group.packageCents) + '<span class="meta">Also signs them up for ' + esc(view.package.otherDate.name) + (view.package.jersey ? '. Free jersey.' : '') + '</span></span></label>' : '') +
+        (view.package && group.packageCents != null && !p.id ? '<label class="checkline"><input type="checkbox" data-tn-p="package"' + (p.package ? ' checked' : '') + '><span>' + esc(view.package.name) + ', ' + money(group.packageCents) + '<span class="meta">Also signs them up for ' + esc(view.package.otherDate.name) + (view.package.jersey ? '. Free jersey' : '') + '. No refund after the first tournament.</span></span></label>' : '') +
         (p.package && p.id ? '<p class="meta">Part of a package. The events change on both dates.</p>' : '') +
         (p.package && view.package && view.package.jersey ? '<label>Jersey size<select data-tn-p="size"><option value="">Not picked yet</option>' + view.package.sizes.map(function (one) { return '<option' + (one === p.size ? ' selected' : '') + '>' + esc(one) + '</option>'; }).join('') + '</select></label>' : '');
     }
@@ -631,11 +645,11 @@
     else if (act === 'tn-event-add') { at.draft.events.push({ key: newKey(at.draft.events, 'event_'), name: '' }); at.dirty = true; }
     else if (act === 'tn-event-remove') {
       var gone = at.draft.events.splice(Number(el.getAttribute('data-i')), 1)[0];
-      at.draft.groups.forEach(function (group) { group.included = toggle(group.included, gone.key, false); group.extras = toggle(group.extras, gone.key, false); });
+      at.draft.groups.forEach(function (group) { group.included = toggle(group.included, gone.key, false); group.extras = toggle(group.extras, gone.key, false); if (group.addOn) { group.addOn.events = toggle(group.addOn.events, gone.key, false); if (!group.addOn.events.length) group.addOn = null; } });
       at.dirty = true;
     }
     else if (act === 'tn-group-add') {
-      at.draft.groups.push({ key: newKey(at.draft.groups, 'group_'), name: '', who: Object.keys(at.setup.words.who), levels: Object.keys(at.setup.words.levels), included: [], extras: [], oneCents: 0, packageCents: null });
+      at.draft.groups.push({ key: newKey(at.draft.groups, 'group_'), name: '', who: Object.keys(at.setup.words.who), levels: Object.keys(at.setup.words.levels), included: [], extras: [], oneCents: 0, packageCents: null, addOn: null, oneEvent: null });
       at.open['group.' + at.draft.groups[at.draft.groups.length - 1].key] = true;
       at.dirty = true;
     }

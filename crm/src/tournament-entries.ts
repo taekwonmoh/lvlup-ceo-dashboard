@@ -40,11 +40,17 @@ export function withTournament<T extends Priced>(event: T, tournament: Tournamen
   if (!tournament) return event;
   const member = fromCents(tournament.rules, ['adp', 'member']);
   const visiting = fromCents(tournament.rules, ['visiting']);
-  return { ...event, tournament, tiers: [], memberPriceCents: member ?? visiting ?? 0, nonMemberPriceCents: visiting ?? member ?? 0 };
+  // Out of our region there is no price here at all, so nothing can be sold.
+  const none = tournament.rules.paidTo === 'ata' ? null : 0;
+  return { ...event, tournament, tiers: [], memberPriceCents: member ?? visiting ?? none, nonMemberPriceCents: visiting ?? member ?? none };
 }
+
+/** Out of our region: LVLUP takes no money and no sign-up for it. */
+export const ataSite = () => new CrmError(409, 'ata_site', 'This tournament is out of our region. Register for it on the ATA site. Nothing was booked here.');
 
 /** Said by every older way in, so nobody joins a tournament without picking events. */
 export function pickEventsFirst(tournament: Tournament): CrmError {
+  if (tournament.rules.paidTo === 'ata') return ataSite();
   return tournament.open
     ? new CrmError(409, 'pick_events', 'Pick the tournament events first. Nothing was booked. Refresh the page if you do not see them.')
     : new CrmError(409, 'call_school', 'Call the school to sign up for this tournament. Nothing was booked.');
@@ -72,7 +78,7 @@ export function beltOf(rank: Pick<PortalRank, 'system' | 'rankKey'> | undefined)
   const belt = key === 'red_black' ? key : key.split('_')[0];
   return (BELTS as readonly string[]).includes(belt) ? belt : null;
 }
-export const beltLabel = (belt: string | null): string | null => (belt === 'tigers' ? 'Tigers' : belt ? BELT_NAMES[belt as Belt] ?? null : null);
+export const beltLabel = (belt: string | null): string | null => (belt === 'tigers' ? 'Tigers' : belt === 'tiger_leaders' ? 'Tiger Leaders' : belt ? BELT_NAMES[belt as Belt] ?? null : null);
 
 /** The groups and names of what a student is paying for today. A plan that ended says nothing here. */
 function plansToday(student: Student | undefined, today: string) {
@@ -99,8 +105,10 @@ export async function studentFacts(db: Sql, rules: TournamentRules, memberIds: s
     const chosen = row.category == null ? null : String(row.category);
     const named = plans.map(plan => plan.group ?? guessCategory(plan.name));
     const adp = chosen ? ADP.includes(chosen) : !unclear && named.some(one => !!one && ADP.includes(one));
-    const little = [chosen, ...named, ...plans.map(plan => guessCategory(plan.name))].some(one => one === 'mini_tigers' || one === 'tiger_leaders' || one === 'tigers');
-    const belt = beltOf(ranks.get(id)) ?? (little ? 'tigers' : null);
+    const kinds = [chosen, ...named, ...plans.map(plan => guessCategory(plan.name))];
+    const own = beltOf(ranks.get(id)) ?? (kinds.some(one => one === 'mini_tigers' || one === 'tiger_leaders' || one === 'tigers') ? 'tigers' : null);
+    // Tiger Leaders is a plan, not a belt. Only they spar among Tigers.
+    const belt = own === 'tigers' && kinds.includes('tiger_leaders') ? 'tiger_leaders' : own;
     const goNinja = String(row.location_id).startsWith('goninja');
     return [id, { who: adp ? 'adp' as const : 'member' as const, level: levelFor(rules, belt), belt, beltName: beltLabel(belt), unsure: !belt || (!chosen && unclear), goNinja }];
   }));
@@ -110,10 +118,14 @@ export async function studentFacts(db: Sql, rules: TournamentRules, memberIds: s
 export function visitorFacts(rules: TournamentRules, rank: unknown): Facts | null {
   const belt = String(rank ?? '');
   const level = levelFor(rules, belt);
-  return level ? { who: 'visiting', level, belt, beltName: beltLabel(belt), unsure: false, goNinja: false } : null;
+  // Tiger Leaders is an LVLUP plan. Nobody can say it about themselves.
+  return level && level !== 'tiger_leaders' ? { who: 'visiting', level, belt, beltName: beltLabel(belt), unsure: false, goNinja: false } : null;
 }
 
-export const BELT_CHOICES = ['tigers', ...BELTS].map(key => ({ key, name: beltLabel(key)! }));
+const beltChoices = (keys: readonly string[]) => keys.map(key => ({ key, name: beltLabel(key)! }));
+export const BELT_CHOICES = beltChoices(['tigers', ...BELTS]);
+/** For the staff roster, where a Tiger Leader is somebody else than a Tiger. */
+export const ROSTER_BELTS = beltChoices(['tigers', 'tiger_leaders', ...BELTS]);
 
 /** What a page shows for one person before anything is picked. */
 export function personView(tournament: Tournament, facts: Facts, everyGroup = false) {
@@ -153,6 +165,7 @@ export function agree(rules: TournamentRules, facts: Facts, choice: ReturnType<t
   partner: Partner | null; staff?: { reason: string | null }; visitingSchool?: string | null; birthDate?: string | null;
 }): AgreedEntry {
   if (facts.goNinja) throw new CrmError(409, 'lvlup_only', 'Tournaments are for LVLUP students. Nothing was booked.');
+  if (rules.paidTo === 'ata') throw ataSite();
   const outside = !groupsFor(rules, facts).some(group => group.key === choice.group) && rules.groups.some(group => group.key === choice.group);
   if (more.staff && outside && !more.staff.reason) {
     throw new CrmError(409, 'reason_required', 'That is not the group the CRM suggests. Write a short reason to use it anyway.');

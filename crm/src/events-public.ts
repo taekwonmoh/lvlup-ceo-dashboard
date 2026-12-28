@@ -331,7 +331,7 @@ export function publicEventView(event: PublicEvent) {
     /** One sign-up can bring this many children. In a tournament each person has events of their own, so it is one at a time. */
     maxChildren: event.tournament ? 1 : MAX_CHILDREN,
     // The prices above are then "from" prices. What one person pays comes from the quote.
-    ...(event.tournament ? { tournament: { open: event.tournament.open, visitors: event.tournament.rules.visitors, payHost: event.tournament.rules.paidTo === 'host', belts: BELT_CHOICES } } : {}),
+    ...(event.tournament ? { tournament: { open: event.tournament.open, visitors: event.tournament.rules.visitors, payHost: event.tournament.rules.paidTo === 'host', belts: BELT_CHOICES, ...(event.tournament.rules.paidTo === 'ata' ? { ataSite: true } : {}) } } : {}),
   };
 }
 

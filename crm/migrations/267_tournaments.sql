@@ -44,7 +44,7 @@ create table if not exists tournament_entries (
   group_name text not null,
   -- Whose price it was.
   who text not null check (who in ('adp', 'member', 'visiting')),
-  level text check (level in ('tigers', 'beginner', 'intermediate', 'advanced')),
+  level text check (level in ('tigers', 'tiger_leaders', 'beginner', 'intermediate', 'advanced')),
   belt text,
   events text[] not null check (cardinality(events) between 1 and 30),
   package boolean not null default false,
