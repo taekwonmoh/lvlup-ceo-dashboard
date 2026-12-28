@@ -3,13 +3,13 @@
  * Families that share an email get one copy. Another adult on the family gets one of their own only
  * after they asked for it (message-choices.ts). Staff only see their schools.
  */
-import { resolveRecipients, type AudienceFilter } from './audience.ts';
+import { resolveMemberIds, resolveRecipientsTogether, type AudienceFilter } from './audience.ts';
 import { assertStaff, canSeeLocation, platformRoleOf, type Actor } from './auth.ts';
 import { LOCATION_IDS, isLocationId } from './automations.ts';
 import { isValidEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
 import { moreNewsletterAdults } from './message-choices.ts';
-import { isSuppressed, normalizeSuppressionAddress } from './message-suppressions.ts';
+import { normalizeSuppressionAddress, suppressedAmong } from './message-suppressions.ts';
 import { newslettersBlocked } from './newsletter-optouts.ts';
 import { isUuid, type Sql } from './query.ts';
 import { canEnroll } from './scope.ts';
@@ -154,7 +154,7 @@ async function presetMemberIds(db: Sql, locationIds: string[], presets: BuiltinA
   return [...ids];
 }
 
-/** Nobody on this list gets a newsletter. Asked for the list, and again right before each one goes out. */
+/** Nobody on this list gets a newsletter. Asked right before each one goes out. The planner asks `newslettersBlocked` for the whole list at once. */
 export const marketingBlocked = async (db: Sql, email: string): Promise<boolean> => (await newslettersBlocked(db, [email])).size > 0;
 
 async function groupMemberIds(db: Sql, actor: Actor, groupIds: string[]): Promise<string[]> {
@@ -172,8 +172,7 @@ async function groupMemberIds(db: Sql, actor: Actor, groupIds: string[]): Promis
     if (group.kind === 'rule' && group.rule_json) {
       const filter = group.rule_json as AudienceFilter;
       if (!filter.location || !canSeeLocation(actor, filter.location)) throw new CrmError(404, 'not_found', 'Not found.');
-      const resolved = await resolveRecipients(db, actor, { filter });
-      ids.push(...resolved.memberIds);
+      ids.push(...await resolveMemberIds(db, actor, { filter }));
     } else {
       const rows = (await db.query(
         `select m.id, m.location_id from member_group_members gm join members m on m.id = gm.member_id where gm.group_id = $1 and m.status = 'active'`,
@@ -188,6 +187,14 @@ async function groupMemberIds(db: Sql, actor: Actor, groupIds: string[]): Promis
   return [...new Set(ids)];
 }
 
+/**
+ * Who gets it and who is held back. The number of queries depends on how many schools and saved
+ * groups are chosen, not on how many people: every address of a school is asked about in one
+ * query (unsubscribes, spam, a "no" on a form or in a sign-in), not one address at a time. With
+ * one query for each person the review of a few hundred addresses did not answer in time.
+ * The one thing that adds a query is a family whose first contact is shared by two parents saved
+ * at the same moment (`familyEmailsFor`): one more for each such family.
+ */
 export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAudience): Promise<AudiencePlan> {
   assertStaff(actor);
   const ready: AudiencePerson[] = [];
@@ -203,8 +210,7 @@ export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAu
   if (audience.includeMembers || memberIds.size || filterOnly) {
     for (const locationId of audience.locationIds) {
       const filter: AudienceFilter = { location: locationId, status: 'active' };
-      const matched = await resolveRecipients(db, actor, { filter });
-      let allowedIds = matched.memberIds;
+      let allowedIds = await resolveMemberIds(db, actor, { filter });
       if (audience.programs.length || audience.ranks.length) {
         const narrowed = (await db.query(
           `select m.id
@@ -236,7 +242,7 @@ export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAu
       const allowed = new Set(allowedIds);
       const chosen = [...allowed].filter(id => audience.includeMembers || filterOnly || memberIds.has(id));
       const resolved = chosen.length
-        ? await resolveRecipients(db, actor, { includeIds: chosen })
+        ? await resolveRecipientsTogether(db, actor, { includeIds: chosen })
         : { memberIds: [] as string[], willSend: [] as { memberId: string | null; email: string }[], suppressed: [] as { email: string; memberId: string | null }[] };
       const people = (await db.query(
         `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.preferred_name,
@@ -255,7 +261,10 @@ export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAu
         [resolved.memberIds],
       )).rows;
       const byId = new Map(people.map(row => [String(row.id), row]));
-      for (const line of [...resolved.willSend, ...resolved.suppressed]) {
+      const lines = [...resolved.willSend, ...resolved.suppressed];
+      const stopped = new Set(resolved.suppressed.map(item => item.email.toLowerCase()));
+      const blocked = await newslettersBlocked(db, lines.map(line => line.email));
+      for (const line of lines) {
         const row = line.memberId ? byId.get(line.memberId) : undefined;
         if (!row || !canSeeLocation(actor, String(row.location_id))) continue;
         if (!audience.locationIds.includes(String(row.location_id)) && !memberIds.has(String(row.id))) continue;
@@ -267,7 +276,7 @@ export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAu
           held.push({ email: null, name, reason: 'no_contact', memberId: String(row.id), leadId: null });
           continue;
         }
-        if (resolved.suppressed.some(item => item.email.toLowerCase() === email) || await marketingBlocked(db, email)) {
+        if (stopped.has(email) || blocked.has(email)) {
           held.push({ email, name, reason: 'opted_out', memberId: String(row.id), leadId: null });
           continue;
         }
@@ -294,9 +303,11 @@ export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAu
         const family = String(row.family_id || '');
         if (family && !byFamily.has(family) && canSeeLocation(actor, String(row.location_id)) && (audience.locationIds.includes(String(row.location_id)) || memberIds.has(String(row.id)))) byFamily.set(family, row);
       }
-      for (const adult of await moreNewsletterAdults(db, [...byFamily.keys()])) {
+      const adults = await moreNewsletterAdults(db, [...byFamily.keys()]);
+      const blockedAdults = await newslettersBlocked(db, adults.map(adult => adult.email));
+      for (const adult of adults) {
         const row = byFamily.get(adult.familyId);
-        if (!row || seen.has(adult.email) || !isValidEmail(adult.email) || await marketingBlocked(db, adult.email)) continue;
+        if (!row || seen.has(adult.email) || !isValidEmail(adult.email) || blockedAdults.has(normalizeSuppressionAddress('email', adult.email) || '')) continue;
         seen.add(adult.email);
         families.add(adult.familyId);
         const first = String(row.preferred_name || row.first_name || '').trim();
@@ -320,17 +331,20 @@ export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAu
           and (id = any($2::uuid[]) or status::text = any($4::text[]))`,
       [audience.locationIds, audience.leadIds.length ? audience.leadIds : null, audience.includeLeads, audience.leadStatuses],
     )).rows;
+    const leadEmail = (lead: Record<string, any>) => String(lead.email || lead.secondary_email || '').trim().toLowerCase();
+    const blockedLeads = await newslettersBlocked(db, leads.map(leadEmail));
+    const stoppedLeads = await suppressedAmong(db, 'email', leads.map(leadEmail));
     for (const lead of leads) {
       if (!canSeeLocation(actor, String(lead.location_id))) continue;
       if (!audience.includeLeads && !audience.leadIds.includes(String(lead.id))) continue;
-      const email = String(lead.email || lead.secondary_email || '').trim().toLowerCase();
+      const email = leadEmail(lead);
       const first = String(lead.first_name || lead.guardian_first_name || String(lead.child_name || '').split(' ')[0] || '').trim();
       const name = String(lead.child_name || lead.guardian_name || 'Lead');
       if (!isValidEmail(email)) {
         held.push({ email: null, name, reason: 'no_contact', memberId: null, leadId: String(lead.id) });
         continue;
       }
-      if (await marketingBlocked(db, email) || (normalizeSuppressionAddress('email', email) && await isSuppressed(db, 'email', email))) {
+      if (blockedLeads.has(email) || stoppedLeads.has(normalizeSuppressionAddress('email', email) || '')) {
         held.push({ email, name, reason: 'opted_out', memberId: null, leadId: String(lead.id) });
         continue;
       }
