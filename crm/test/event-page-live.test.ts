@@ -69,6 +69,12 @@ test('the date is on the event, the pay page, and the calendar file', async () =
   assert.match(await free.calendar(), /DTSTART;TZID=America\/Chicago:20270322T183000\r\nDTEND;TZID=America\/Chicago:20270322T200000/);
 });
 
+test('the page shows the picture the event has, and the drawn one only when it has none', async () => {
+  const own = 'https://firebasestorage.googleapis.com/v0/b/sample/o/events%2Fcamp.jpg?alt=media&token=abc';
+  assert.match((await page({ photoUrl: own })).html(), /class="own-photo">.*class="event-banner-img" alt="" src="https:\/\/firebasestorage[^"]*camp\.jpg\?alt=media&amp;token=abc"/);
+  for (const photoUrl of [null, '', 'javascript:alert(1)']) assert.match((await page({ photoUrl })).html(), /src="[^"]*images\/event-banners\/[a-z-]+\.svg"/);
+});
+
 test('no start time is said out loud, never guessed, and the calendar entry is all day', async () => {
   const p = await page({ startTime: null, endTime: null, endsOn: '2027-03-31', memberPriceCents: 0, nonMemberPriceCents: 0, payment: { online: false } }, () => ({ booking: { status: 'registered' }, persisted: true }));
   assert.match(p.text(), /Mon, Mar 22 – Wed, Mar 31 · Time to be announced/);

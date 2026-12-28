@@ -727,7 +727,9 @@ export async function registerFamilyForEvent(
   }
   const school = event.locationId || '';
   for (const member of members) {
-    const gate = await getRegistrationEligibility(pool, member.id, { locationId: school || undefined });
+    // Nothing is paid on this path: the event is free, or this is the waitlist. So no saved card is needed.
+    // Most families from another school have none at the school that hosts the event.
+    const gate = await getRegistrationEligibility(pool, member.id, { locationId: school || undefined, requirePaymentMethod: false });
     if (!gate.allowed) {
       throw new CrmError(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
     }

@@ -88,6 +88,8 @@ export type PublicEvent = {
   closesOn?: string | null;
   /** A private lesson or a birthday party. Its name is a family's, so this page never shows it. */
   privateBooking?: boolean;
+  /** The event's own picture, the one the members' homepage shows. */
+  photoUrl?: string | null;
 };
 
 export type Buyer = 'member' | 'guest';
@@ -148,6 +150,7 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[], onGoNinja: 
     opensOn: row.registration_opens_on == null ? null : String(row.registration_opens_on),
     closesOn: row.registration_closes_on == null ? null : String(row.registration_closes_on),
     privateBooking: isPrivateBooking(row),
+    photoUrl: String(row.photo_url ?? '').trim() || null,
   };
 }
 
@@ -156,7 +159,7 @@ const EVENT_SELECT =
   `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on,
           start_time, end_time, description, capacity, registered,
           price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields, audience,
-          rank_advancement, cancelled_at, instructor_id,
+          rank_advancement, cancelled_at, instructor_id, photo_url,
           registration_opens_on::text as registration_opens_on, registration_closes_on::text as registration_closes_on, ${OFFER_CENTS_SQL}
    from events`;
 
@@ -295,6 +298,7 @@ export function publicEventView(event: PublicEvent) {
     startTime: event.startTime,
     endTime: event.endTime,
     description: event.description,
+    photoUrl: event.photoUrl ?? null,
     capacity: event.capacity,
     registered: event.registered,
     // DISPLAY-only: the number/label honor spots_display; `full` is real capacity.
