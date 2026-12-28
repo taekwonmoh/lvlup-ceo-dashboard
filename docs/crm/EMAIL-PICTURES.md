@@ -1,6 +1,6 @@
 # Pictures in the emails staff write
 
-Staff can put pictures inside a regular email: New Message, a reply in a conversation, and a message from a member's profile. The switch is `crm_feature_flags.email_pictures`. It starts **off**, and while it is off every composer and every email is exactly as before. Email only. A text cannot have pictures.
+Staff can put pictures inside a regular email: New Message, a reply in a conversation, a message from a member's profile, and an email to an event or belt test roster (`src/event-messages.ts`, with its own switch). The switch is `crm_feature_flags.email_pictures`. It starts **off**, and while it is off every composer and every email is exactly as before. Email only. A text cannot have pictures.
 
 ## How it works
 
@@ -20,7 +20,7 @@ The message stays one piece of text. A picture in it is a short mark:
 | One picture | 2 MB. The composer first makes it 1200 pixels or smaller |
 | One email | 6 pictures, 5 MB together. Gmail takes 25 MB |
 
-The browser turns a phone picture the right way up and draws it again, which leaves out where it was taken. The server also removes that information from any file it gets.
+The browser turns a phone picture the right way up and draws it again, which leaves out where it was taken. The server also removes that information, and a second picture hidden in the same file, from any file it gets. A file that is not ready after 30 seconds, or not uploaded after 60, is refused with words, so it cannot block Send.
 
 ## Who can open a picture
 
@@ -28,16 +28,18 @@ The browser turns a phone picture the right way up and draws it again, which lea
 
 ## Use it from another composer
 
-Page: put `data-pictures` on the message box while Email is chosen, and call `CrmEmailPictures.mount()` after each draw (`staff.js` already does).
+Page: put `data-pictures="<draft>"` on the message box while Email is chosen, and call `CrmEmailPictures.mount()` after each draw (`staff.js` already does).
 
-    <textarea id="em-body" data-pictures>...</textarea>
+    <textarea id="em-body" data-pictures="roster-3">...</textarea>
+
+`<draft>` names the message being written. Use a new one for each new message and for each conversation: a picture still on its way for the old one is then not put in the new one.
 
 Server: ask for the pictures before anybody is sent anything, then make each email from the words with the names filled in.
 
     const pictures = await picturesFor(pool, actor.email, channel, body); // null when there are none
     const mail = pictures && emailWithPictures(textWithNames, pictures);   // text, html, attachments, pictured
 
-Give `mail` to `deliverOutbound` in `renderedOverride`, with `sendOnce: true`. `pictured` is kept in the send log, so history can show the pictures.
+Give `mail` to `deliverOutbound` in `renderedOverride`, with `sendOnce: true`. `pictured` is kept in the send log, so history can show the pictures. The roster is the example to copy.
 
 ## Release
 

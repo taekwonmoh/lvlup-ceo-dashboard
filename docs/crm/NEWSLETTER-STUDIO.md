@@ -24,26 +24,33 @@ The same `sendId` and address is not sent twice. Delivery sends up to 40 address
 
 ## Who gets no newsletters
 
-- Every newsletter has a link to stop, in the page and in the plain text, and the headers behind the "Unsubscribe" button in Gmail and Apple Mail (`List-Unsubscribe`, `List-Unsubscribe-Post`). One press is enough.
+- Every newsletter has a link to stop, in the page and in the plain text, and the headers behind the "Unsubscribe" button in Gmail and Apple Mail (`List-Unsubscribe`, `List-Unsubscribe-Post`). That button works with one press. The link opens a page with one Unsubscribe button, because mail apps and virus scanners open links by themselves.
+- A stop is about one address. The other parent, and the other address of the same parent, keep their newsletters.
+- The link in a preview goes nowhere, and what is kept in the history says `[their own link]`, so staff cannot stop a family by pressing it.
 - The link goes to the CRM Worker's own address, a constant in `src/unsubscribe.ts`. It does not depend on the website or on `CRM_PUBLIC_BASE_URL`. To show lvlupma.com instead, first make sure `https://lvlupma.com/v1/unsubscribe` works, then change that constant. Links in old emails keep working.
 - A send or a test is refused (`unsubscribe_required`) when the link cannot be signed, which happens only when `CRM_TOKEN_SECRET` is missing.
 - The list is `newsletter_optouts` (migration 261). It is read again right before each email, so a "no" that comes after a newsletter is scheduled counts.
 
 | What happens | Newsletters | Everything else from the CRM |
 |---|---|---|
-| The link or the "Unsubscribe" button | stop | still goes out |
-| A reply that says only "stop" or "unsubscribe" | stop | still goes out. Staff see the message as always |
+| The page behind the link, or the "Unsubscribe" button | stop | still goes out |
+| An email to us that plainly asks to stop, such as "Please take me off this list" | stop | still goes out. Staff see the message as always |
+| Staff press Turn off in the conversation | stop | still goes out |
 | "Spam" pressed on any of our emails | stop | the CRM still sends it, but see Resend below. The desk gets a task |
 | The mailbox does not exist (permanent bounce) | stop | stops, as before. A wrong address cannot get a tuition notice. The desk gets a task to call and save an address that works |
+
+Staff see it in the email conversation: "Newsletters stopped", why, and **Turn back on**. When a parent said no on a form, it counts for all their addresses, so it is turned back on from the conversation with their main email. An email that could also mean a class or a membership ("please take us off the list", after a question about a waitlist) does not stop anything. Staff read it and press Turn off when that is what the family meant.
 
 The reply is only read when school replies reach the CRM through Resend (`INBOUND_EMAIL_DOMAIN` and `RESEND_WEBHOOK_SECRET`). Otherwise it reaches the school inbox only.
 
 ### Resend's own list
 
-After a "spam" press or a permanent bounce, Resend puts the address on its own suppression list and holds back **every** email to it, tuition notices too. The CRM cannot change that. When it happens the CRM gives the desk a task. An owner then:
+After a "spam" press or a permanent bounce, Resend puts the address on its own suppression list and holds back **every** email to it, tuition notices too. The CRM does not take an address off that list. When it happens the CRM gives the desk a task, and the email shows "Not delivered. Held by our mail service." An owner then:
 
 1. Signs in to Resend and opens Suppressions.
 2. Finds the address and removes it.
+
+Resend can also do this from another program (`DELETE https://api.resend.com/suppressions/{id or email}`), so the CRM could do it after the owner decides that it should. It is not built. Somebody who presses "spam" twice can make our emails to everybody land in spam more often, so it is the owner's choice.
 
 If the person presses "spam" again, the address goes back on the list. Gmail does not tell Resend about every "spam" press. In Resend, Webhooks, the endpoint `/v1/webhooks/resend-inbound` needs `email.complained`, `email.bounced`, and `email.suppressed` ticked.
 
