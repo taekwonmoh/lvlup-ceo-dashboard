@@ -6,6 +6,7 @@ import { addDays } from './billing.ts';
 import { PAID_TWICE_NOW, PAID_TWICE_SQL } from './billing-gymdesk-check.ts';
 import { OTHER_PLANS_SQL, planBillingRun } from './billing-plan.ts';
 import { importedPaidSql, importedPriceSql } from './payments-ledger.ts';
+import { coverSql, lvlupCover } from './goninja-card.ts';
 import type { Queryable } from './payment-link.ts';
 
 export type PreflightRow = {
@@ -33,7 +34,7 @@ const HIGHER_CENTS = 3000;
 const MONEY = (cents: string) => `'$' || to_char(${cents} / 100.0, 'FM999990.00')`;
 const MEMBERSHIP = `ms.location_id, ms.id::text as membership_id, ms.family_id::text as family_id, ${FIRST} as member_id, ${NAMES} as names`;
 
-/** $1: schools. $2: today. */
+/** $1: schools. $2: today. {covered} and {choose}: whether an LVLUP method pays this Go Ninja bill, or somebody has to say which (lvlupCover). */
 export const CHECKS: Array<{ id: string; title: string; sql: string }> = [
   {
     id: 'cancelled_still_active',
@@ -191,15 +192,19 @@ export const CHECKS: Array<{ id: string; title: string; sql: string }> = [
   {
     id: 'no_saved_method',
     title: 'Members on automatic pay with no saved payment method here',
+    // Go Ninja paid from a card at LVLUP is not here, unless somebody still has to say from which one.
     sql: `select ${MEMBERSHIP},
-                 case when exists (select 1 from imported_cim_links c where c.location_id = ms.location_id and c.gymdesk_member_id = ms.gymdesk_member_id)
+                 case when {choose} then 'There are payment methods at LVLUP. An owner has to choose which one pays: Billing run, Turn billing on or off, See the families.'
+                      when exists (select 1 from imported_cim_links c where c.location_id = ms.location_id and c.gymdesk_member_id = ms.gymdesk_member_id)
                       then 'GymDesk has one, but it is not on the family''s list here.' else 'None is saved.' end as detail
             from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
             join merchant_routes r on r.location_id = s.location_id
            where s.location_id = any($1) and s.schedule_status = 'active' and ms.status::text in ${LIVE} and not ms.manual_payment and $2::date is not null
              and lower(coalesce(s.payment_method_type, '')) !~ '(manual|cash|check)'
-             and not exists (select 1 from payment_profiles pp where pp.link_status = 'confirmed' and pp.location_id = r.merchant_location_id
-                              and (pp.family_id = ms.family_id or exists (select 1 from payment_profile_links l where l.profile_id = pp.id and l.family_id = ms.family_id)))`,
+             and ({choose}
+                  or not exists (select 1 from payment_profiles pp where pp.link_status = 'confirmed' and pp.location_id = r.merchant_location_id
+                                  and (pp.family_id = ms.family_id or exists (select 1 from payment_profile_links l where l.profile_id = pp.id and l.family_id = ms.family_id))))
+             and not {covered}`,
   },
   {
     id: 'household_differs',
@@ -224,9 +229,11 @@ export const CHECKS: Array<{ id: string; title: string; sql: string }> = [
 
 export async function billingPreflight(db: Queryable, input: { locationIds: string[]; today: string }): Promise<PreflightCheck[]> {
   const out: PreflightCheck[] = [];
+  const { covered, choose } = await lvlupCover(db, input.today);
+  const filled = (sql: string) => sql.replaceAll('{covered}', coverSql('s.location_id', 'ms.family_id', covered)).replaceAll('{choose}', coverSql('s.location_id', 'ms.family_id', choose));
   for (const check of CHECKS) {
     const rows = (await db.query(
-      `select q.*, count(*) over ()::int as total from (${check.sql}) q order by location_id, names nulls last, membership_id limit ${LIMIT}`,
+      `select q.*, count(*) over ()::int as total from (${filled(check.sql)}) q order by location_id, names nulls last, membership_id limit ${LIMIT}`,
       [input.locationIds, input.today],
     )).rows;
     out.push({

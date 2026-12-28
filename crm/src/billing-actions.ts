@@ -9,6 +9,8 @@
  *   POST  /v1/admin/billing/schedules/:id/decide      answer for a bill that has not been tried yet
  *   POST  /v1/admin/billing/schedules/:id/price       the member's tuition from the next bill on (billing-price.ts)
  *   GET, PATCH /v1/admin/billing/config               the on switch, start dates, and limits (billing-settings.ts)
+ *   GET   /v1/admin/billing/goninja-card              the Go Ninja card rule and who it touches (goninja-card-desk.ts)
+ *   GET, POST /v1/admin/billing/goninja-card/choice   which LVLUP method a Go Ninja family uses
  *   GET   /v1/admin/billing/first-run                 what turning a school on would charge
  *
  * Reading, and changing one member's price, needs revenue access and covers the login's own
@@ -41,6 +43,7 @@ import {
 import { asDay, chicagoToday } from './dates.ts';
 import { settleAfterPriceChange } from './desk-settle.ts';
 import { CrmError } from './errors.ts';
+import { cardChoices, cardRulePreview, chooseCard } from './goninja-card-desk.ts';
 import { leaveCanceled } from './gymdesk-canceled.ts';
 import { newestTriedSql } from './gymdesk-loaded.ts';
 import { dueMembershipChanges } from './membership-finish.ts';
@@ -165,7 +168,7 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   const line = plan.lines.find(row => (input.itemId ? row.itemId === input.itemId : row.kind === 'due' && row.scheduleId === input.scheduleId && row.dueOn === input.dueOn && (row.action === 'charge' || row.action === 'no_method' || CAN_APPROVE.has(row.reason || ''))));
   if (!line) throw new CrmError(409, 'not_chargeable', 'This bill cannot be charged now. Nothing was charged.');
   if (line.blockedBy) throw new CrmError(409, line.blockedBy, `${REASON_TEXT[line.blockedBy]} Nothing was charged.`);
-  if (line.noMethod === 'no_default_method' && line.reason !== 'account_credit' && line.action !== 'settle') throw new CrmError(409, 'no_default_method', `${REASON_TEXT.no_default_method} Nothing was charged.`);
+  if ((line.noMethod === 'no_default_method' || line.noMethod === 'choose_lvlup_card') && line.reason !== 'account_credit' && line.action !== 'settle') throw new CrmError(409, line.noMethod, `${REASON_TEXT[line.noMethod]} Nothing was charged.`);
   if (line.reason === 'account_credit') throw new CrmError(409, 'covered_by_credit', 'A credit covers this whole bill, so there is nothing to charge. The next morning run closes it.');
   if (line.action === 'settle') throw new CrmError(409, 'already_paid', 'A payment for this bill was already found. Nothing was charged.');
   if (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || '')) throw new CrmError(409, 'not_chargeable', `${lineReason(line)} Nothing was charged.`);
@@ -178,8 +181,13 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   if (Number(input.body.expectedCents) !== line.totalCents) {
     throw new CrmError(409, 'preview_changed', 'The amount changed since you looked. Nothing was charged.', { totalCents: line.totalCents });
   }
+  // The person said yes to one card. A page from before this does not send it, which is fine for the school's own.
+  const seen = input.body.expectedMethod;
+  if (seen == null ? line.method.merchantLocationId !== line.merchantLocationId : seen !== line.method.label) {
+    throw new CrmError(409, 'method_changed', `This would now be charged to ${line.method.label}. Load the page again and check it. Nothing was charged.`);
+  }
   const runId = await startRun(pool, { on, mode: 'live', triggeredBy: 'manual', actorEmail: actor.email, locationIds: [input.locationId] });
-  const result = await chargeLine({ pool, env, deps, runId, on, now, config }, { ...line, action: 'charge', reason: null });
+  const result = await chargeLine({ pool, env, deps, runId, on, now, config }, { ...line, action: 'charge', reason: null }, { pastLimit: true });
   await finishRun(pool, runId, [result], []);
   if (result.status === 'charged' || result.status === 'unconfirmed') await sawPaidTwice(pool, line, on);
   await audit(pool, actor, CHARGED_BY_STAFF, { type: 'billing_schedule', id: line.scheduleId, locationId: line.locationId }, {
@@ -222,6 +230,8 @@ async function resolveItem(pool: SqlPool, env: RecurringBillingEnv, deps: DailyR
       tuitionCents: item.tuitionCents, creditCents: item.creditCents, feeCents: item.feeCents, totalCents: item.totalCents, invoiceNumber: recurringInvoiceNumber(item.scheduleId, item.dueOn),
       method: {
         profileId: String(row.payment_profile_id || ''), customerProfileId: String(card?.customer_profile_id || ''), paymentProfileId: String(card?.payment_profile_id || ''),
+        // The account it was sent to, never guessed from the school.
+        merchantLocationId: String(row.account || merchantAccountId(item.locationId, null)),
         type: card?.method_type === 'bank' ? 'bank' : 'card', label: item.methodLabel, brand: card?.brand ?? null, last4: card?.last4 ?? null, expires: null, isDefault: false,
       },
     } as PlanLine;
@@ -446,6 +456,7 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
 
 export function isBillingActionPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'admin' || parts[2] !== 'billing') return false;
+  if (parts[3] === 'goninja-card') return (parts.length === 4 && method === 'GET') || (parts.length === 5 && parts[4] === 'choice' && (method === 'GET' || method === 'POST'));
   if (parts.length === 4) {
     return (method === 'GET' && ['preview', 'attention', 'preflight', 'config', 'first-run', 'membership-changes'].includes(parts[3])) || (method === 'PATCH' && parts[3] === 'config') || (method === 'POST' && parts[3] === 'card-check');
   }
@@ -475,6 +486,12 @@ export async function handleBillingActions(ctx: {
     if (parts[3] === 'config' && ctx.method === 'GET') return { status: 200, body: await billingConfigView(pool, env, actor, now) };
     if (parts[3] === 'membership-changes') return { status: 200, body: { changes: (await dueMembershipChanges(pool, today)).filter(row => canSeeLocation(actor, row.locationId)) } };
     if (parts[3] === 'first-run') return { status: 200, body: await firstRunPreview(pool, env, actor, ctx.search, now) };
+    if (parts[3] === 'goninja-card' && parts.length === 4) {
+      // It names families and money of every school.
+      if (!LOCATION_IDS.every(id => canSeeLocation(actor, id))) throw new CrmError(403, 'forbidden', 'Only an owner of every school can look at this.');
+      return { status: 200, body: await cardRulePreview(pool, env, now) };
+    }
+    if (parts[3] === 'goninja-card' && ctx.method === 'GET') return { status: 200, body: await cardChoices(pool, actor, ctx.search.get('scheduleId'), now) };
     if (parts[3] === 'preflight') {
       return { status: 200, body: { checks: await billingPreflight(pool, { locationIds: schoolsFor(actor, ctx.search.get('location')), today }) } };
     }
@@ -485,6 +502,7 @@ export async function handleBillingActions(ctx: {
       return { status: 200, body: changed };
     }
     assertOwner(actor);
+    if (parts[3] === 'goninja-card') return { status: 200, body: await chooseCard(pool, actor, body, now) };
     if (parts[3] === 'config') return { status: 200, body: await patchBillingConfig(pool, env, actor, body, now) };
     if (parts[3] === 'card-check') return { status: 200, body: await checkSavedMethods(pool, env, actor, body, { today, fetch: deps.fetch }) };
     if (parts[3] === 'schedules') return { status: 200, body: await decideSchedule(pool, env, deps, actor, parts[4], body) };

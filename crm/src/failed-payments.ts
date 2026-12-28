@@ -199,7 +199,7 @@ async function readFailures(pool: SqlPool, env: RecurringBillingEnv, locationIds
     ...waiting.filter(line => isAlert(line) && !toPick.has(line.scheduleId)).map(line => ({
       id: `${line.scheduleId}:${line.dueOn}`, kind: 'waiting' as const, memberId: line.memberId, familyId: line.familyId, memberName: line.memberNames || 'Member not known', locationId: line.locationId,
       planName: line.planName, dueOn: line.dueOn, amountCents: line.totalCents, reason: line.reasonText || '', attempt: 0,
-      nextText: 'Waiting for a decision', note: null, canRetry: false, owedCents: line.dueOn <= today ? owedOf(line) : 0, ...NO_CASE,
+      nextText: line.action === 'charge' ? 'Waits for the LVLUP account' : 'Waiting for a decision', note: line.note, canRetry: false, owedCents: line.dueOn <= today ? owedOf(line) : 0, ...NO_CASE,
     })),
     ...await oldFailures(pool, locationIds, familyId),
   ];

@@ -31,6 +31,7 @@ import { settleEventOrder } from './event-orders.ts';
 import { settleCampOrder } from './gn-orders.ts';
 import { settlePartyOrder } from './party-orders.ts';
 import { claimKeyOk } from './gateway-claim.ts';
+import { lookIn } from './goninja-card.ts';
 import { finishRefund, loadPaidPayment, lockPayment, UNCLEAR_REFUND, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { walkInFromNote } from './walk-in.ts';
@@ -124,7 +125,7 @@ export async function listChargesToCheck(db: Queryable, actor: Actor): Promise<C
   );
   const recurring = await db.query(
     `select i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.total_cents, i.updated_at,
-            i.status, i.reason, i.attempt_count, coalesce(i.method_label, '') as method_label,
+            i.status, i.reason, i.attempt_count, coalesce((select pp.location_id from payment_profiles pp where pp.id = i.payment_profile_id), i.merchant_location_id) as account, coalesce(i.method_label, '') as method_label,
             m.id as member_id, ${NAME} as member_name
        from recurring_billing_items i
        left join members m on m.id = (select mm.member_id from membership_members mm
@@ -148,7 +149,7 @@ export async function listChargesToCheck(db: Queryable, actor: Actor): Promise<C
         methodLabel: String((row.detail as Record<string, unknown> | null)?.methodLabel || ''),
         description: ((row.detail as { lines?: Array<{ description?: string }> } | null)?.lines || [])
           .map(line => line.description).filter(Boolean).join(', '),
-        reason: '',
+        reason: lookIn(String(row.location_id), (row.detail as { merchantLocationId?: string } | null)?.merchantLocationId),
         kind: row.kind === 'refund' || row.kind === 'void' ? row.kind : row.status === 'approved' ? 'not_saved' : 'unclear',
         // For a refund, the payment it is on.
         transactionId: row.kind === 'charge' ? (row.gateway_trans_id == null ? null : String(row.gateway_trans_id)) : String(row.ref_trans_id || ''),
@@ -167,7 +168,7 @@ export async function listChargesToCheck(db: Queryable, actor: Actor): Promise<C
       invoiceNumber: gatewayInvoiceNumber(recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)), Number(row.attempt_count) || 1),
       methodLabel: String(row.method_label),
       description: `Tuition due ${row.bill_date}`,
-      reason: tuitionReason(String(row.status), String(row.reason || '')),
+      reason: [tuitionReason(String(row.status), String(row.reason || '')), lookIn(String(row.location_id), row.account as string | null)].filter(Boolean).join(' '),
       kind: 'tuition',
       transactionId: null,
       heldId: null,
@@ -198,7 +199,7 @@ function typedTransaction(body: Record<string, unknown>): string {
  */
 async function checkWithGateway(db: Queryable, actor: Actor, key: string, body: Record<string, unknown>, env: ReportEnv): Promise<string | null | undefined> {
   const claim = !claimKeyOk(key) || !canRefund(actor) ? undefined : (await db.query(
-    `select c.kind, c.location_id, c.amount_cents, c.ref_trans_id, c.gateway_trans_id, c.invoice_number, c.created_at, c.detail->>'refundOf' as refund_of
+    `select c.kind, c.location_id, c.amount_cents, c.ref_trans_id, c.gateway_trans_id, c.invoice_number, c.created_at, c.detail->>'refundOf' as refund_of, c.detail->>'merchantLocationId' as account
        from billing_gateway_claims c where c.idempotency_key = $1 and ${UNCLEAR_BACK}`, [key])).rows[0];
   if (!claim || !canSeeLocation(actor, String(claim.location_id))) return undefined;
   const charged = wentThrough(body);
@@ -206,7 +207,7 @@ async function checkWithGateway(db: Queryable, actor: Actor, key: string, body: 
   const known = isVoid ? String(claim.ref_trans_id) : claim.gateway_trans_id == null ? null : String(claim.gateway_trans_id);
   const no = (message: string) => refuse(409, 'answer_differs', `${message} Nothing was saved.`);
   const paid = await loadPaidPayment(db, { paymentRef: String(claim.refund_of) });
-  const merchantLocationId = paid?.merchantLocationId || merchantAccountFor(String(claim.location_id)).merchantLocationId;
+  const merchantLocationId = paid?.merchantLocationId || (claim.account as string | null) || merchantAccountFor(String(claim.location_id)).merchantLocationId;
   if (known == null && !charged && !body.transactionId) {
     const rows = await findByInvoice(env, { merchantLocationId, invoiceNumber: String(claim.invoice_number), sentAt: new Date(claim.created_at as string) }).catch(err => {
       throw refuse(409, 'status_unknown', `The CRM could not search Authorize.net for this refund, so nothing was saved. ${err instanceof CrmError ? err.message : ''} Try again in a few minutes. Until this is answered, the CRM sends no other refund on this payment. Do not send one in Authorize.net either.`.replace(/ +/g, ' '));

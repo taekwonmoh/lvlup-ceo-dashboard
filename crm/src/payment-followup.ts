@@ -152,6 +152,8 @@ export type PaymentEvent = {
   givenBackCents?: number;
   /** A sign-up for an event. `amountCents` is 0 when nothing was paid. */
   signup?: SignupWords;
+  /** The name on the family's bank statement when it is not this school's. */
+  statementName?: string | null;
 };
 
 export type ActivityEntry = {
@@ -313,6 +315,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
           feeCents: event.feeCents,
           paidBy: event.paidBy,
           givenBackCents: event.givenBackCents,
+          statementName: event.statementName,
           ...(event.tuition ? { tuition: event.tuition, membersUrl: memberCardUpdateUrl(env) } : {}),
           ...(event.signup ? { signup: { ...event.signup, canReply: replyReachesSchool(env, event.locationId) } } : {}),
         },

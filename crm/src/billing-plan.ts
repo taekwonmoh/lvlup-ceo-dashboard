@@ -20,7 +20,8 @@ import { gymdeskTuitionSql, matchDays, paidTwice } from './billing-gymdesk-check
 import { gymdeskLoadedSql } from './gymdesk-loaded.ts';
 import { inclusiveDays, LONG_CYCLES } from './hold-proration.ts';
 import { classifyPaymentMethod } from './import-job.ts';
-import { cardIsExpired, chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable } from './payment-link.ts';
+import { loadCardRule, loadProfiles, needsDefault, pickFamilyMethod, ruleIsOn, savedAtLabel, type CardRule, type SavedProfile, type Tried } from './goninja-card.ts';
+import { chosenDefault, type Queryable } from './payment-link.ts';
 import { countedSalesSql, importedCentsSql, importedCoversSql, importedInLedgerSql, importedPriceSql, PART_COUNTED, splitCents, TUITION_KINDS, WENT_THROUGH } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
@@ -144,15 +145,17 @@ export type RecurringConfig = {
   declineNotices: boolean;
   /** The morning job ends holds and cancellations whose day came. */
   finishMemberships: boolean;
+  /** A Go Ninja bill may use the family's method at an LVLUP account. See goninja-card.ts. */
+  goninjaUsesLvlupCard: boolean;
 };
 
-const CONFIG_OFF: RecurringConfig = { enabled: false, dryRun: true, maxDaysLate: 5, retryDays: [3, 7], declineNotices: false, finishMemberships: false };
+const CONFIG_OFF: RecurringConfig = { enabled: false, dryRun: true, maxDaysLate: 5, retryDays: [3, 7], declineNotices: false, finishMemberships: false, goninjaUsesLvlupCard: false };
 
 /** Settings that cannot be read mean billing is off. */
 export async function loadBillingConfig(db: Queryable): Promise<RecurringConfig> {
   try {
     const row = (await db.query(
-      `select enabled, dry_run, max_days_late, retry_days, decline_notices, finish_memberships from recurring_billing_config where id = 1`,
+      `select enabled, dry_run, max_days_late, retry_days, decline_notices, finish_memberships, goninja_uses_lvlup_card from recurring_billing_config where id = 1`,
     )).rows[0];
     if (!row) return { ...CONFIG_OFF };
     return {
@@ -162,6 +165,7 @@ export async function loadBillingConfig(db: Queryable): Promise<RecurringConfig>
       retryDays: parseRetryDays(text(row.retry_days)),
       declineNotices: row.decline_notices === true,
       finishMemberships: row.finish_memberships === true,
+      goninjaUsesLvlupCard: row.goninja_uses_lvlup_card === true,
     };
   } catch {
     return { ...CONFIG_OFF };
@@ -174,7 +178,7 @@ export type SchoolBilling = {
   /** First bill date the CRM may charge. Null: never. */
   startOn: string | null;
   dayCapCents: number | null;
-  /** Charged, or possibly charged, so far on the run date. */
+  /** Charged, or possibly charged, so far on the run date: the school's own bills, and the Go Ninja bills this account carried. */
   usedTodayCents: number;
   /** It is certain that every GymDesk payment from before the start date is loaded, so what GymDesk already collected is known. See gymdesk-loaded.ts. */
   gymdeskLoaded: boolean;
@@ -183,14 +187,34 @@ export type SchoolBilling = {
 /** Card accounts to treat as already on, to look at the first run before turning one on. */
 export type AssumeOn = Map<string, { startOn: string; dayCapCents: number | null }>;
 
+/** SQL: what card account `account` charged, or may have charged, on day `day`: the school's own bills, and the Go Ninja bills it carried. */
+const usedOnDaySql = (account: string, day: string) => `coalesce((select sum(i.total_cents) from recurring_billing_items i
+                       where i.live_claim and i.status in ('planned', 'charged', 'unconfirmed')
+                         and (i.attempted_at at time zone 'America/Chicago')::date = ${day}
+                         and (${account} = i.merchant_location_id
+                           or ${account} = coalesce((select mr.merchant_location_id from merchant_routes mr where mr.location_id = i.location_id), i.location_id))), 0)::int`;
+
+/**
+ * Keeps the daily limits while a bill is taken. The plan read them a moment ago, and another run can be
+ * charging on the same account since. Until this transaction ends nobody else takes a bill on these
+ * accounts, always locked in the same order, so what is read here is still so when the bill is saved.
+ * False when the bill does not fit any more.
+ */
+export async function takeRoom(client: Queryable, line: Pick<PlanLine, 'merchantLocationId' | 'method' | 'totalCents'>, on: string): Promise<boolean> {
+  const accounts = [...new Set([line.merchantLocationId, line.method?.merchantLocationId || line.merchantLocationId])].sort();
+  for (const account of accounts) await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`billing-day-limit:${account}`]);
+  return !(await client.query(
+    `select 1 from merchant_accounts a where a.location_id = any($1::text[]) and a.billing_day_cap_cents is not null
+        and ${usedOnDaySql('a.location_id', '$2::date')} + $3::int > a.billing_day_cap_cents`,
+    [accounts, on, line.totalCents],
+  )).rows.length;
+}
+
 /** Keyed by merchant account. */
 export async function loadSchoolBilling(db: Queryable, on: string, assume?: AssumeOn): Promise<Map<string, SchoolBilling>> {
   const rows = (await db.query(
     `select a.location_id, a.billing_paused, a.tuition_billing_on, a.environment, a.billing_start_on::text as start_on, a.billing_day_cap_cents,
-            coalesce((select sum(i.total_cents) from recurring_billing_items i
-                       where i.live_claim and i.status in ('planned', 'charged', 'unconfirmed')
-                         and (i.attempted_at at time zone 'America/Chicago')::date = $1::date
-                         and a.location_id = coalesce((select mr.merchant_location_id from merchant_routes mr where mr.location_id = i.location_id), i.location_id)), 0)::int as used_cents,
+            ${usedOnDaySql('a.location_id', '$1::date')} as used_cents,
             (exists (select 1 from merchant_routes mr where mr.merchant_location_id = a.location_id)
              and not exists (select 1 from merchant_routes mr where mr.merchant_location_id = a.location_id and not ${gymdeskLoadedSql('mr.location_id', 'a.billing_start_on', '$1::date')})) as gymdesk_loaded
        from (select location_id, billing_paused, tuition_billing_on, environment, billing_day_cap_cents,
@@ -231,13 +255,15 @@ export type PlanReason =
   | 'partial_payment' | 'payment_month_unclear' | 'paid_ahead' | 'gymdesk_unclear' | 'gymdesk_pending' | 'gymdesk_let_go' | 'gymdesk_gave_up' | 'gymdesk_hold' | 'other_school_payment' | 'declined' | 'charge_error' | 'record_not_found' | 'answered_not_charged' | 'payment_returned' | 'payment_disputed'
   | 'payment_refunded' | 'charge_unanswered'
   // no_method, or decide when the bill was tried before
-  | 'no_saved_method' | 'card_expired' | 'no_default_method'
+  | 'no_saved_method' | 'card_expired' | 'no_default_method' | 'choose_lvlup_card'
   // settle
   | 'gymdesk_payment' | 'crm_payment' | 'account_credit';
 
 /** Why a school cannot be charged at all right now. The preview still shows its lines. */
 export type SchoolBlock = 'school_billing_off' | 'school_paused' | 'school_environment_mismatch' | 'school_environment_live'
-  | 'no_start_date' | 'not_started' | 'no_own_login' | 'gymdesk_payments_old' | 'fee_unavailable';
+  | 'no_start_date' | 'not_started' | 'no_own_login' | 'gymdesk_payments_old' | 'fee_unavailable'
+  // The LVLUP account that would carry a Go Ninja bill.
+  | 'lvlup_account_paused' | 'lvlup_account_not_ready';
 
 /** GymDesk still bills here, so none of its bills is this app's to charge, close, or ask about. */
 export const NOT_BILLED_HERE = new Set<SchoolBlock | null>(['no_start_date', 'not_started']);
@@ -247,6 +273,9 @@ export type PlanMethod = {
   customerProfileId: string;
   paymentProfileId: string;
   type: PayMethod;
+  /** The account it is saved at, and so the one that is charged. Another school's only by the rule in goninja-card.ts. */
+  merchantLocationId: string;
+  /** Says where it is saved when that is not this school. */
   label: string;
   brand: string | null;
   last4: string | null;
@@ -288,7 +317,12 @@ export type PlanLine = {
   memberNames: string;
   planName: string;
   locationId: string;
+  /** The school's own account. What is charged is method.merchantLocationId. */
   merchantLocationId: string;
+  /** Where an earlier try of this bill was charged. A new try stays there. */
+  tried?: Tried | null;
+  /** Over the daily limit of the LVLUP account that would carry it, and not over this school's own. */
+  overAt?: string;
   dueOn: string;
   /** The day a register payment for this bill is saved with. Differs from dueOn after a hold that has not moved the stored date yet: the payment keeps the stored day, and moves with it. */
   paidOnDay: string;
@@ -837,78 +871,33 @@ export function paidDaysAfterMove(paid: string[], from: string, to: string, cade
   return out;
 }
 
-type SavedProfile = {
-  id: string; locationId: string; customerProfileId: string; paymentProfileId: string; methodType: PayMethod | null;
-  brand: string | null; last4: string | null; expMonth: number | null; expYear: number | null; isDefault: boolean; shared: boolean; linkDefault: boolean;
-};
-
-/**
- * Only what the family's own payment methods list shows. A card known only from the
- * GymDesk import is never charged: nobody could see it or remove it here.
- */
-async function loadProfiles(db: Queryable, families: string[]): Promise<Map<string, SavedProfile[]>> {
-  const rows = (await db.query(
-    `select f.id::text as for_family, pp.id::text as id, pp.location_id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type,
-            pp.brand, pp.last4, pp.exp_month, pp.exp_year, pp.is_default, pp.family_id is distinct from f.id as shared,
-            ${linkDefaultSql('f.id')} as link_default
-       from unnest($1::uuid[]) as f(id)
-       join payment_profiles pp on pp.link_status = 'confirmed' and pp.payment_profile_id is not null
-        and (pp.family_id = f.id or exists (select 1 from payment_profile_links ppl
-              where ppl.profile_id = pp.id and ppl.family_id = f.id and ppl.merchant_location_id = pp.location_id))
-      order by pp.created_at desc, pp.id`,
-    [families],
-  )).rows;
-  const out = new Map<string, SavedProfile[]>();
-  for (const row of rows) {
-    const family = String(row.for_family);
-    out.set(family, [...(out.get(family) || []), {
-      id: String(row.id),
-      locationId: String(row.location_id),
-      customerProfileId: String(row.customer_profile_id || ''),
-      paymentProfileId: String(row.payment_profile_id || ''),
-      methodType: row.method_type === 'bank' || row.method_type === 'card' ? row.method_type : null,
-      brand: text(row.brand),
-      last4: /^\d{4}$/.test(String(row.last4 ?? '')) ? String(row.last4) : null,
-      expMonth: row.exp_month == null ? null : int(row.exp_month),
-      expYear: row.exp_year == null ? null : int(row.exp_year),
-      isDefault: row.is_default === true,
-      shared: row.shared === true,
-      linkDefault: row.link_default === true,
-    }]);
-  }
-  return out;
-}
-
 /**
  * Whether this line's method is still the one to charge. A family can remove it, or choose
  * another, in the minutes between the plan and the charge.
  */
-export async function methodStillChosen(db: Queryable, line: Pick<PlanLine, 'familyId' | 'merchantLocationId' | 'method'>, on: string): Promise<boolean> {
-  if (!line.familyId || !line.method) return false;
-  const here = ((await loadProfiles(db, [line.familyId])).get(line.familyId) || []).filter(profile => profile.locationId === line.merchantLocationId);
-  const chosen = chosenDefault(here);
-  if (chosen) return chosen.id === line.method.profileId;
-  return here.some(profile => profile.id === line.method!.profileId) && !needsDefault(here, on);
-}
-
-/** Several methods could be charged and none of them is the one default. The owner's rule is to charge the default, so nothing is guessed. */
-function needsDefault(here: SavedProfile[], on: string): boolean {
-  if (chosenDefault(here)) return false;
-  const usable = here.filter(profile => profile.customerProfileId && profile.paymentProfileId && (profile.methodType === 'bank' || !cardIsExpired(profile.expMonth, profile.expYear, on)));
-  return new Set(usable.map(profile => profile.paymentProfileId)).size > 1;
-}
-
-function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { method: PlanMethod | null; reason: 'no_saved_method' | 'card_expired' | 'no_default_method'; expired?: SavedProfile } {
-  const here = profiles.filter(profile => profile.locationId === row.merchantId);
-  if (needsDefault(here, on)) return { method: null, reason: 'no_default_method' };
-  const picked = pickPaymentWithFallback(here, { merchantLocationId: row.merchantId, autopayMethod: autopayOf(row), on });
-  const profile = picked.profile;
-  if (!profile || !profile.customerProfileId) {
-    // The one that would have been charged, or the newest.
-    const old = here.filter(row => row.methodType !== 'bank' && cardIsExpired(row.expMonth, row.expYear, on));
-    return { method: null, reason: here.length ? 'card_expired' : 'no_saved_method', expired: old.find(row => row === chosenDefault(here)) || old[0] };
+export async function methodStillChosen(db: Queryable, line: Pick<PlanLine, 'familyId' | 'merchantLocationId' | 'method'> & Partial<Pick<PlanLine, 'tried'>>, on: string): Promise<boolean> {
+  const { familyId, method, merchantLocationId } = line;
+  if (!familyId || !method) return false;
+  const profiles = (await loadProfiles(db, [familyId])).get(familyId) || [];
+  if (method.merchantLocationId !== merchantLocationId) {
+    // A card of another school's account. The switch, a card of their own saved since, and staff's choice all count.
+    const rule = await loadCardRule(db, [familyId], await ruleIsOn(db));
+    const picked = pickFamilyMethod(profiles, { familyId, account: merchantLocationId, on, autopay: method.type, rule, tried: line.tried });
+    return picked.profile?.id === method.profileId && picked.account === method.merchantLocationId;
   }
-  const type: PayMethod = picked.method === 'bank' ? 'bank' : 'card';
+  const here = profiles.filter(profile => profile.locationId === merchantLocationId);
+  const chosen = chosenDefault(here);
+  if (chosen) return chosen.id === method.profileId;
+  return here.some(profile => profile.id === method.profileId) && !needsDefault(here, on);
+}
+
+type NoMethod = 'no_saved_method' | 'card_expired' | 'no_default_method' | 'choose_lvlup_card';
+
+function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string, rule: CardRule, tried: Tried | null): { method: PlanMethod | null; reason: NoMethod; expired?: SavedProfile } {
+  const picked = pickFamilyMethod(profiles, { familyId: row.familyId, account: row.merchantId, on, autopay: autopayOf(row), rule, tried });
+  const { profile, type } = picked;
+  if (!profile) return { method: null, reason: picked.reason, expired: picked.expired };
+  const label = savedMethodLabel(profile.brand, profile.last4, type);
   return {
     reason: 'no_saved_method',
     method: {
@@ -916,11 +905,12 @@ function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { m
       customerProfileId: profile.customerProfileId,
       paymentProfileId: profile.paymentProfileId,
       type,
-      label: savedMethodLabel(profile.brand, profile.last4, type),
+      merchantLocationId: picked.account,
+      label: picked.borrowed ? savedAtLabel(label, picked.account) : label,
       brand: profile.brand,
       last4: profile.last4,
       expires: profile.expMonth && profile.expYear ? `${String(profile.expMonth).padStart(2, '0')}/${profile.expYear}` : null,
-      isDefault: chosenDefault(here) === profile,
+      isDefault: picked.isDefault,
     },
   };
 }
@@ -956,7 +946,7 @@ const owedOn = ({ part, line }: Draft) => (part ? part.owedCents : line.tuitionC
 
 type OpenItem = {
   id: string; scheduleId: string; locationId: string; dueOn: string; status: string; reason: string | null; amountCents: number; creditCents: number;
-  attempts: number; retryOn: string | null; needsStaff: boolean; profileId: string | null;
+  attempts: number; retryOn: string | null; needsStaff: boolean; profileId: string | null; tried: Tried | null;
   back: MoneyBack | null;
 };
 
@@ -1096,6 +1086,11 @@ export async function planBillingRun(db: Queryable, input: {
   paidBefore?: Map<string, CreditUse[]>;
   /** For a day ahead, for the list of coming payments only: what is over or closed by `on` counts as over. The desk asks about today, so it never gives this: a payment is not taken during a hold because the hold ends later. */
   promise?: boolean;
+  /**
+   * For the whole time from `since` to `on` in one look: each bill gets the answer of its own day, the way one
+   * run after another would. Without it an older month only waits for a person, because a newer one is due by `on`.
+   */
+  eachDay?: boolean;
   /** For a day ahead: leave out bills an earlier run will have dealt with, so they do not use up the daily limit. */
   only?: (line: PlanLine) => boolean;
 }): Promise<BillingPlan> {
@@ -1108,7 +1103,8 @@ export async function planBillingRun(db: Queryable, input: {
   const schools = await loadSchoolBilling(db, on, input.assume);
   const items = (await db.query(
     `select i.id::text as id, i.schedule_id::text as schedule_id, i.location_id, i.bill_date::text as due_on, i.status, i.reason, i.amount_cents, i.credit_cents,
-            i.attempt_count, i.retry_on::text as retry_on, i.needs_staff, i.payment_profile_id::text as profile_id,
+            i.attempt_count, i.retry_on::text as retry_on, i.needs_staff, i.payment_profile_id::text as profile_id, i.attempted_at,
+            coalesce((select pp.location_id from payment_profiles pp where pp.id = i.payment_profile_id), i.merchant_location_id) as tried_account,
             ${moneyBackSql('$4')} as back
        from recurring_billing_items i
       where i.location_id = any($1::text[]) and ($2::uuid[] is null or i.schedule_id = any($2::uuid[]))
@@ -1122,6 +1118,7 @@ export async function planBillingRun(db: Queryable, input: {
     id: String(row.id), scheduleId: String(row.schedule_id), locationId: String(row.location_id), dueOn: String(row.due_on), status: String(row.status), reason: text(row.reason),
     amountCents: int(row.amount_cents), creditCents: creditOn(row), back: moneyBack(row.back),
     attempts: int(row.attempt_count), retryOn: asDay(row.retry_on), needsStaff: row.needs_staff === true, profileId: text(row.profile_id),
+    tried: row.tried_account == null ? null : { account: String(row.tried_account), at: row.attempted_at == null ? null : new Date(row.attempted_at as string).toISOString() },
   }));
   const rows = (await db.query(
     `${SCHEDULE_SQL}
@@ -1157,6 +1154,7 @@ export async function planBillingRun(db: Queryable, input: {
   const gymdeskFrom = [firstDue, ...[...moves.values()].flat()].sort()[0];
   const payments = await loadPayments(db, { rows, families, gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))], from: firstDue, gymdeskFrom, on });
   const profiles = await loadProfiles(db, families);
+  const cardRule = await loadCardRule(db, families, config.goninjaUsesLvlupCard && rows.some(row => row.locationId.startsWith('goninja')));
   const fees = new Map<string, FeeConfig | null>();
   for (const merchant of new Set([...rows.map(row => row.merchantId), ...items.map(item => merchantAccountId(item.locationId, null))])) {
     fees.set(merchant, await loadMerchantFee(db, merchant).catch(() => null));
@@ -1172,6 +1170,13 @@ export async function planBillingRun(db: Queryable, input: {
     if (!school.gymdeskLoaded && on <= addDays(school.startOn, 31)) return 'gymdesk_payments_old';
     return fees.get(merchant) ? null : 'fee_unavailable';
   };
+  // Whether an LVLUP account can carry a Go Ninja bill. Its tuition switch and first day are about its own bills, so they are not asked.
+  const carrierBlock = (account: string): SchoolBlock | null => {
+    const gate = schools.get(account)?.gate;
+    if (gate?.paused) return 'lvlup_account_paused';
+    if (gate?.environment !== (input.mode || 'live') || (input.env && !chargesOnOwnLogin(input.env, account))) return 'lvlup_account_not_ready';
+    return null;
+  };
 
   // 1. One line per bill, oldest first. An open line still needs the payment and lateness checks.
   const drafts: Draft[] = [];
@@ -1183,7 +1188,7 @@ export async function planBillingRun(db: Queryable, input: {
       : { ...current, locationId: item.locationId, merchantId: merchantAccountId(item.locationId, null) };
     // Looking ahead to a day inside a hold does not put an older bill on hold today. A promise is about the day itself: a hold that is over by then stops nothing, and one that has started by then does.
     const now = input.since || on;
-    const at = input.promise ? [now, on].sort()[1] : now;
+    const at = input.eachDay ? [now, item.retryOn || ''].sort()[1] : input.promise ? [now, on].sort()[1] : now;
     const running = holds.get(row.membershipId || '')?.filter(hold => hold.startOn <= at && (!hold.endOn || hold.endOn >= at));
     // One only the desk takes is never tried by itself, so a hold after its day does not stop the desk either. One over its day does until it ends.
     const stop = deskTakes(schools, row, item.dueOn) ? notBillable(row, item.dueOn, on, running)
@@ -1319,8 +1324,11 @@ export async function planBillingRun(db: Queryable, input: {
   }
 
   // 3. What is left is charged, or needs a person.
-  const lastDue = new Map<string, string>();
-  for (const draft of drafts) if (draft.line.kind === 'due') lastDue.set(draft.row.id, draft.line.dueOn);
+  const answerOn = (line: PlanLine) => (input.eachDay ? dayFor(line) : on);
+  const dues = new Map<string, string[]>();
+  for (const { row, line } of drafts) if (line.kind === 'due') dues.set(row.id, [...(dues.get(row.id) || []), line.dueOn]);
+  /** A newer month of the same plan is due by then, so this one is not charged by itself any more. */
+  const hasNewer = ({ row, line }: Draft) => !!dues.get(row.id)?.some(day => day > line.dueOn && day <= answerOn(line));
   // Memberships with a bill to charge today. A new card does not bring an older one forward as well.
   const trying = new Set(drafts.filter(draft => draft.open && (!draft.item || (!draft.item.needsStaff && draft.item.retryOn && draft.item.retryOn <= on)))
     .map(draft => draft.row.membershipId));
@@ -1329,7 +1337,8 @@ export async function planBillingRun(db: Queryable, input: {
     line.creditsSeen = creditsSeen;
     if (!draft.open) continue;
     const covered = line.creditCents > 0 && line.tuitionCents === 0;
-    const picked = pickMethod(profiles.get(row.familyId || '') || [], row, dayFor(line));
+    line.tried = item?.tried ?? null;
+    const picked = pickMethod(profiles.get(row.familyId || '') || [], row, dayFor(line), cardRule, line.tried);
     const fee = fees.get(row.merchantId);
     line.method = picked.method;
     line.noMethod = picked.method ? null : picked.reason;
@@ -1341,7 +1350,7 @@ export async function planBillingRun(db: Queryable, input: {
     const cash = paysInPerson(row);
     const askForCard = () => {
       // Several saved methods and no default: staff choose one, and no family is asked for a new card.
-      if (cash || line.deskOnly || !(line.tuitionCents > 0) || picked.reason === 'no_default_method') return;
+      if (cash || line.deskOnly || !(line.tuitionCents > 0) || picked.reason === 'no_default_method' || picked.reason === 'choose_lvlup_card') return;
       line.needsCard = {
         expired: picked.expired ? { profileId: picked.expired.id, type: 'card', brand: picked.expired.brand, last4: picked.expired.last4 } : null,
         addsFee: !!fee && feeCentsFor(line.tuitionCents, 'card', fee) > 0,
@@ -1363,7 +1372,7 @@ export async function planBillingRun(db: Queryable, input: {
       else if (item.status === 'skipped') decide(item.reason === 'gymdesk_pending' ? 'gymdesk_let_go' : (item.reason || 'late') as PlanReason);
       // Out of tries, or a person stopped or answered it. A new card does not change that.
       else if (item.needsStaff || !item.retryOn) decide(item.status === 'error' ? (item.reason === 'record_not_found' ? 'record_not_found' : 'charge_error') : item.reason === 'answered_not_charged' ? 'answered_not_charged' : 'declined');
-      else if (item.retryOn <= on && daysApart(item.retryOn, on) > config.maxDaysLate) decide('late');
+      else if (item.retryOn <= on && daysApart(item.retryOn, answerOn(line)) > config.maxDaysLate) decide('late');
       else if (item.retryOn > on && (!line.newMethod || trying.has(row.membershipId))) { line.action = 'skip'; line.reason = 'retry_later'; }
       // It leaves the daily run now, so a new card is only charged when a person does it, under Needs attention.
       else if (!picked.method) { decide(picked.reason); askForCard(); }
@@ -1375,16 +1384,16 @@ export async function planBillingRun(db: Queryable, input: {
     if (draft.holdUnclear) decide('gymdesk_hold');
     // Whatever its age, a bill only the desk takes says why it waits. So does one whose payment went back: "late" would hide that most of it may be paid.
     else if (held.has(draft) && (line.deskOnly || draft.tied || held.get(draft) === 'charge_unanswered')) {
-      decide(held.get(draft)!, lastDue.get(row.id)! > line.dueOn || (!!draft.tied && !line.deskOnly && daysApart(lateFrom, on) > config.maxDaysLate));
+      decide(held.get(draft)!, hasNewer(draft) || (!!draft.tied && !line.deskOnly && daysApart(lateFrom, answerOn(line)) > config.maxDaysLate));
     }
     else if (beforeStart(schools, draft)) decide('before_start', true);
     // GymDesk may still take this one. "Late" would hide that, however old it is.
-    else if (held.get(draft) === 'gymdesk_pending') decide('gymdesk_pending', lastDue.get(row.id)! > line.dueOn || daysApart(lateFrom, on) > config.maxDaysLate);
+    else if (held.get(draft) === 'gymdesk_pending') decide('gymdesk_pending', hasNewer(draft) || daysApart(lateFrom, answerOn(line)) > config.maxDaysLate);
     // Not an older bill nobody collected: it was, on the other plan.
-    else if (held.get(draft) === 'other_plan_charged') decide('other_plan_charged', lastDue.get(row.id)! > line.dueOn);
+    else if (held.get(draft) === 'other_plan_charged') decide('other_plan_charged', hasNewer(draft));
     else if (covered && !row.otherPlans.length && !held.has(draft)) settle(line, 'account_credit', []);
-    else if (lastDue.get(row.id)! > line.dueOn) decide(held.get(draft) === 'payment_month_unclear' ? 'payment_month_unclear' : cash ? 'unpaid_in_person' : 'older_period', true);
-    else if (daysApart(lateFrom, on) > config.maxDaysLate) decide(cash ? 'unpaid_in_person' : 'late', true);
+    else if (hasNewer(draft)) decide(held.get(draft) === 'payment_month_unclear' ? 'payment_month_unclear' : cash ? 'unpaid_in_person' : 'older_period', true);
+    else if (daysApart(lateFrom, answerOn(line)) > config.maxDaysLate) decide(cash ? 'unpaid_in_person' : 'late', true);
     else if (held.has(draft)) decide(held.get(draft)!);
     else if (row.otherPlans.length) { decide('second_plan'); line.otherPlans = row.otherPlans; }
     else if (cash) { line.action = 'skip'; line.reason = 'pays_in_person'; line.moveTo = null; }
@@ -1398,11 +1407,18 @@ export async function planBillingRun(db: Queryable, input: {
   const lines = drafts.map(draft => draft.line).filter(line => !input.only || input.only(line));
   for (const line of lines) {
     line.blockedBy = blockOf(line.merchantLocationId);
+    const carrier = line.method && line.method.merchantLocationId !== line.merchantLocationId ? line.method.merchantLocationId : null;
+    // Only what the run, or a person, could charge now needs the LVLUP account. A bill that is over does not.
+    if (!line.blockedBy && carrier && (line.action === 'charge' || line.action === 'decide' || line.reason === 'retry_later' || line.reason === 'pays_in_person')) line.blockedBy = carrierBlock(carrier);
     if (line.action !== 'charge') continue;
-    const left = room.get(line.merchantLocationId) ?? 0;
+    // One on an LVLUP account has to fit in both limits, and counts in both.
+    const accounts = carrier ? [line.merchantLocationId, carrier] : [line.merchantLocationId];
+    const full = accounts.find(account => line.totalCents > (room.get(account) ?? 0));
     const runs = !line.blockedBy || (input.assume && line.blockedBy === 'gymdesk_payments_old');
-    if (line.totalCents > left && runs) { line.action = 'skip'; line.reason = 'over_day_cap'; line.moveTo = null; }
-    else room.set(line.merchantLocationId, left - line.totalCents);
+    // One that cannot be charged does not use up another school's limit.
+    if (carrier && !runs) continue;
+    if (full && runs) { line.action = 'skip'; line.reason = 'over_day_cap'; line.moveTo = null; if (full === carrier) line.overAt = carrier; }
+    else for (const account of accounts) room.set(account, (room.get(account) ?? 0) - line.totalCents);
   }
   return { on, config, schools, lines };
 }

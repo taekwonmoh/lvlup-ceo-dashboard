@@ -33,13 +33,14 @@ import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
+import { borrowedMethod, savedAtLabel } from './goninja-card.ts';
 import { canTakePlanPayments, matchPlanPayments } from './plan-payments.ts';
 import { isLocationId } from './automations.ts';
 import { gymdeskStillCharges } from './billing-price.ts';
 import { attemptCreateProfile } from './charge-gate.ts';
 import { fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
 import {
-  crmDraftsTuition, defaultForNew, editMethod, familyMethods, recordAdded, removeMethod, setDefaultMethod,
+  crmDraftsTuition, defaultForNew, editMethod, familyMethods, merchantOf, recordAdded, removeMethod, setDefaultMethod, usedAtNinja,
   type FamilyMethod, type WalletActor, type WalletDeps, type WalletEnv,
 } from './payment-method-service.ts';
 import { savedMethodLabel } from './pos-method.ts';
@@ -235,7 +236,20 @@ export async function handlePaymentMethods(input: {
     if (await fillMissingCardDetails({ pool, env: input.env, profileIds: unnamed, fetchProfile: input.fetchProfile, gatewayDeps: input.gatewayDeps })) {
       rows = await familyMethods(pool, member.family_id, school);
     }
-    const methods = rows.map(row => publicMethod(row, memberId));
+    const methods: Array<ReturnType<typeof publicMethod> & { borrowed?: true; usedAt?: string[] }> = [];
+    for (const row of rows) {
+      const usedAt = await usedAtNinja(pool, String(member.family_id), row.id);
+      methods.push({ ...publicMethod(row, memberId), ...(usedAt.length ? { usedAt: usedAt.map(use => use.name) } : {}) });
+    }
+    // Only what it is called. This login may not see anything else of that school.
+    const other = await borrowedMethod(pool, member.family_id == null ? null : String(member.family_id), merchantOf(school), chicagoToday());
+    if (other && other !== 'choose' && other.profile) {
+      methods.push({
+        id: other.profile.id, memberId, brand: null, last4: null, expMonth: null, expYear: null, methodType: other.type,
+        label: savedAtLabel(savedMethodLabel(other.profile.brand, other.profile.last4, other.type), other.account),
+        isDefault: !methods.some(row => row.isDefault), expired: false, shared: false, otherFamilies: 0, editable: false, createdAt: null, borrowed: true,
+      });
+    }
     return { status: 200, body: { methods, ...(asked ? { locationId: asked } : {}), 
       gymdeskDrafts: await gymdeskStillCharges(pool, { familyId: String(member.family_id), schoolId: school }), tuitionDrafted: await crmDraftsTuition(pool, input.env, school), enabled, charged: false as const } };
   }

@@ -245,8 +245,8 @@ test('charges, refunds, and switching on are held. Reading and switching off nev
   assert.equal(post('admin/billing/card-check'), false);
   assert.equal(isMoney('/v1/admin/billing/config', {}), false);
   const config = (body: any) => post('admin/billing/config', body, 'PATCH');
-  assert.deepEqual([{ enabled: true }, { schools: [{ on: true }] }, { schools: [{ paused: false }] }, { retryDays: [3] }, { finishMemberships: true }].map(config), [true, true, true, true, true]);
-  assert.deepEqual([{ enabled: false }, { schools: [{ on: false }] }, { schools: [{ paused: true }] }, { finishMemberships: false }].map(config), [false, false, false, false]);
+  assert.deepEqual([{ enabled: true }, { schools: [{ on: true }] }, { schools: [{ paused: false }] }, { retryDays: [3] }, { finishMemberships: true }, { goninjaUsesLvlupCard: true }].map(config), [true, true, true, true, true, true]);
+  assert.deepEqual([{ enabled: false }, { schools: [{ on: false }] }, { schools: [{ paused: true }] }, { finishMemberships: false }, { goninjaUsesLvlupCard: false }].map(config), [false, false, false, false, false]);
   assert.deepEqual([{ allowCardRefunds: true }, { allowCardRefunds: false }].map(body => post('billing/controls', body, 'PUT')), [true, false]);
 });
 

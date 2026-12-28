@@ -29,7 +29,9 @@
           (exp ? (c.expired ? '<span class="badge bad">Expired ' + exp + '</span>' : '<span class="meta">Expires ' + exp + '</span>') : '') +
           (isDefault ? '<span class="badge ok">Default</span>' : '') +
           (c.shared ? '<span class="badge is-shared">Shared from another family</span>' : c.otherFamilies ? '<span class="badge is-shared">Shared with another family</span>' : '') +
-          '</div>' + (readOnly ? '' : '<div class="wallet-acts">' +
+          (c.usedAt && c.usedAt.length ? '<span class="meta">Also pays for ' + esc(c.usedAt.join(' and ')) + '</span>' : '') +
+          (c.borrowed ? '<span class="meta">Used here because no card at Go Ninja works. Change it at that school.</span>' : '') +
+          '</div>' + (readOnly || c.borrowed ? '' : '<div class="wallet-acts">' +
           (isDefault || c.expired ? '' : button(esc, 'wallet-default', c.id, 'Make default')) +
           (c.editable ? button(esc, 'wallet-edit', c.id, 'Edit') : '') +
           button(esc, 'wallet-remove', c.id, 'Remove') + '</div>') + '</div>';

@@ -127,6 +127,8 @@ export type RefundDetail = {
   keptFor?: 'difference' | 'price';
   /** The event sign-up it is for, when it was asked for from the event's roster. */
   registrationId?: string;
+  /** The account the refund was sent to. Not on refunds from before Dec 26 2026. */
+  merchantLocationId?: string;
 } & AfterRefund;
 
 /**

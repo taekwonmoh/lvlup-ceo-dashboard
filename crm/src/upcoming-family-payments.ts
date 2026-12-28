@@ -91,7 +91,7 @@ const PAST = new Set<PlanReason | null>(['before_start', 'older_period', 'late',
 /** This plan has no more payments. */
 const OVER = new Set<PlanReason | null>(['cancelled', 'replaced', 'trial', 'no_active_student']);
 /** A payment that was tried and did not go through, and a working card would settle it. */
-const NEEDS_CARD = new Set<PlanReason | null>([null, 'retry_later', 'over_day_cap', 'declined', 'charge_error', 'record_not_found', 'answered_not_charged', 'late', 'no_saved_method', 'card_expired', 'no_default_method', 'payment_returned']);
+const NEEDS_CARD = new Set<PlanReason | null>([null, 'retry_later', 'over_day_cap', 'declined', 'charge_error', 'record_not_found', 'answered_not_charged', 'late', 'no_saved_method', 'card_expired', 'no_default_method', 'choose_lvlup_card', 'payment_returned']);
 /** The next try cannot be made, and a new card changes that. */
 const NO_CARD = new Set<PlanReason | null>(['no_saved_method', 'card_expired', 'no_default_method']);
 const WHY: Partial<Record<PlanReason, UpcomingLine['why']>> = { card_expired: 'expired', no_default_method: 'choose' };
@@ -135,7 +135,8 @@ export async function billedPlaces(db: Queryable, families: string[], today: str
  * `places` are the ones this login may see.
  */
 export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
-  places: Array<FamilyPlace & { methods: FamilyMethod[] }>; now?: Date;
+  /** covered: Go Ninja is paid from a method saved at LVLUP, so an old card there is no problem. */
+  places: Array<FamilyPlace & { methods: FamilyMethod[]; covered?: boolean }>; now?: Date;
 }): Promise<Upcoming> {
   const now = input.now || new Date();
   const today = chicagoToday(now), run = nextRun(now).on, through = addDays(today, DAYS_AHEAD);
@@ -242,7 +243,8 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
         if (line.itemId) paidBefore.set(line.itemId, line.creditUses);
       }
       else if (line.reason === 'pays_in_person') found.push({ kind: 'in_person', ...base, method: '', methodId: null, feeCents: 0, amountCents: line.tuitionCents });
-      else if (line.action === 'no_method') found.push({ kind: 'no_card', ...base, why: WHY[line.reason!] || 'none' });
+      // The family has a card. The school has to say which one is charged.
+      else if (line.action === 'no_method' && line.reason !== 'choose_lvlup_card') found.push({ kind: 'no_card', ...base, why: WHY[line.reason!] || 'none' });
       // A person looks at this one first, so neither the day nor the amount is certain.
       else found.push(unknownPayment(place, base.who, base.plan));
     };
@@ -350,7 +352,7 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       const cardOf = (methods: FamilyMethod[]) => methods.find(method => method.isDefault) || methods[0];
       const old = stuck ? cardOf(place.methods.filter(method => method.methodType === 'card'))
         // Nobody can say when the next payment is, but none of their cards works.
-        : place.methods.length && !usable.length && here.some(line => line.kind === 'unknown') && mine.some(row => row.schoolId === place.schoolId) ? cardOf(place.methods) : null;
+        : !place.covered && place.methods.length && !usable.length && here.some(line => line.kind === 'unknown') && mine.some(row => row.schoolId === place.schoolId) ? cardOf(place.methods) : null;
       if (!old) continue;
       found.push({
         kind: old.expired ? 'expired' : 'expires_before_next', ...base, ...(stuck ? { nextOn: stuck.day, nextCents: stuck.amountCents } : {}),
