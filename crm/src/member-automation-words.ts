@@ -35,6 +35,8 @@ export type Reader = {
   week?: number | null;
   /** Classes since they joined. */
   classes: number;
+  /** Classes in the last 30 days. */
+  recent?: number;
   prices?: Prices;
   /** The sparring gear item in the Pro Shop, when one is for sale. */
   gear?: string;
@@ -192,7 +194,18 @@ function month1(p: Reader): Mail {
     p.adult ? 'How do you feel compared with day one? Reply and tell us.' : `How ${verb(p, 'is', 'are')} ${p.name} doing? What do they talk about after class? Reply and tell us.`] };
 }
 
+/** They came few times lately. No thanks for coming, and nothing about how far they are. */
+const fewLately = (p: Reader) => (p.recent ?? p.classes) < goodStart(p.week, 4);
+function quiet(p: Reader, months: string): Mail {
+  const who = p.adult ? 'you' : p.name;
+  return { subject: `We'd love to see ${who} in class`, blocks: [hey(p),
+    `It has been ${months} since ${who} started at ${place(p)}. Life gets busy, and that's okay. ${p.adult ? 'You' : p.name} can pick it up again at any class.`,
+    { button: ['Book a class', CLASSES] },
+    'Is something in the way? A time that does not fit, or something we could do better? Just reply. A person reads it, and we help you find a time that works.'] };
+}
+
 function month2(p: Reader): Mail {
+  if (fewLately(p)) return quiet(p, 'two months');
   const box = p.track === 'fitboxing';
   return { subject: p.adult ? (box ? 'Two months of Fitboxing' : 'Two months in') : `Two months of ${p.name}!`, blocks: [hey(p),
     p.adult ? 'Two months of showing up. Thank you.' : `Two months in! ${boxing(p) ? `Thank you for having ${p.name} train with us` : `Thank you for bringing ${p.name}`}. Every class counts, and it shows.`,
@@ -202,6 +215,7 @@ function month2(p: Reader): Mail {
 }
 
 function month3(p: Reader): Mail {
+  if (fewLately(p)) return quiet(p, 'three months');
   const mini = p.track === 'mini_tigers';
   return { subject: p.adult ? 'Three months in' : `Three months of ${p.name}: look how far they've come`, blocks: [hey(p),
     p.adult ? "Three months. That's a habit now." : `Three months ago, ${p.name} walked in as ${verb(p, 'a new student', 'new students')}. ${mini ? "Now they know the routine, they bow in, and they're at home on the mat." : boxing(p) ? 'Now they know the routine, the combos stick, and they can push harder than on day one.' : 'Now they know the routine, they bow in with confidence, and they know what the next stripe takes.'}`,
@@ -292,11 +306,11 @@ export const MESSAGES: MessageDef[] = [
   { key: 'week3', group: 'checkins', name: 'Week 3, a tip for home', when: 'Day 21', day: 21, late: 5, counts: 'join', mail: tip },
   { key: 'ask1', group: 'question', name: 'How is it going? First time', when: 'Day 23', day: 23, late: 5, counts: 'join', checkin: true, mail: ask },
   { key: 'month1', group: 'checkins', name: 'One month', when: 'Day 30', day: 30, late: 6, counts: 'join', checkin: true, mail: month1 },
-  { key: 'tiger_leaders', group: 'upgrades', name: 'Tiger Leaders invitation', when: 'Day 33, for Tigers, where the school offers it. Staff can say "not yet" from day 26', day: 33, late: 8, counts: 'join', tracks: ['tigers'], mail: tigerLeaders },
-  { key: 'month2', group: 'checkins', name: 'Two months', when: 'Day 62', day: 62, late: 7, counts: 'join', checkin: true, mail: month2 },
+  { key: 'tiger_leaders', group: 'upgrades', name: 'Tiger Leaders invitation', when: 'Day 33, for Tigers who came at least 4 times (3 on one class a week), where the school offers it. Staff can say "not yet" before', day: 33, late: 8, counts: 'join', tracks: ['tigers'], mail: tigerLeaders },
+  { key: 'month2', group: 'checkins', name: 'Two months', when: 'Day 62. Other words when they came fewer than 4 times in the last 30 days (3 on one class a week)', day: 62, late: 7, counts: 'join', checkin: true, mail: month2 },
   { key: 'plan', group: 'upgrades', name: '6 months or a year', when: 'Day 70, for families who pay every 4 weeks and came at least 16 times (8 on one class a week)', day: 70, late: 21, counts: 'join', mail: plan },
   { key: 'ask2', group: 'question', name: 'How is it going? Second time', when: 'Day 75', day: 75, late: 6, counts: 'join', checkin: true, mail: ask },
-  { key: 'month3', group: 'checkins', name: 'Three months', when: 'Day 84', day: 84, late: 7, counts: 'join', checkin: true, mail: month3 },
+  { key: 'month3', group: 'checkins', name: 'Three months', when: 'Day 84. Other words when they came fewer than 4 times in the last 30 days (3 on one class a week)', day: 84, late: 7, counts: 'join', checkin: true, mail: month3 },
   ...[10, 25, 50].map((n): MessageDef => ({ key: `classes${n}`, group: 'milestones', name: `${n} classes`, when: `The day after class ${n}`, day: 1, late: 7, counts: 'classes', classes: n, mail: p => milestone(p, n) })),
   { key: 'gear1', group: 'gear', name: 'Sparring starts', when: 'The day after Yellow Belt', day: 1, late: 6, counts: 'yellow', tracks: ['beginners', 'adult'], mail: gear1 },
   { key: 'adp', group: 'upgrades', name: 'Athlete Development invitation', when: '4 days after Yellow Belt, from age 8, where the school offers it. Staff can say "not yet" before', day: 4, late: 10, counts: 'yellow', tracks: ['beginners', 'adult'], mail: adp },
@@ -357,7 +371,7 @@ const example = (school: FirstClassSchool, track: Track): Reader => track === 'a
 /** Each message once for every wording it really has, at one school. `fitboxing` and `mini`: false where the school has none. */
 export function samplesOf(def: MessageDef, school: FirstClassSchool, facts: { prices?: Prices; gear?: string; fitboxing?: boolean; mini?: boolean } = {}): Sample[] {
   const out: Sample[] = [];
-  const count = def.key === 'month1' ? 8 : def.key === 'plan' ? 18 : def.classes || 3;
+  const count = /^month/.test(def.key) ? 8 : def.key === 'plan' ? 18 : def.classes || 3;
   const add = (about: string, reader: Reader) => {
     const mail = def.mail({ ...reader, prices: facts.prices, gear: facts.gear });
     const text = plainText(mail, school);
@@ -372,6 +386,7 @@ export function samplesOf(def: MessageDef, school: FirstClassSchool, facts: { pr
       out.push({ about: `${TRACK_NAMES[track]}, came less than planned, by text`, channel: 'sms', text: def.text!({ ...reader, classes: 0 }) });
     }
     if (def.key === 'month1' && (track === 'tigers' || track === 'adult')) add(`${TRACK_NAMES[track]}, came less than planned`, { ...reader, classes: 1 });
+    if ((def.key === 'month2' || def.key === 'month3') && (track === 'tigers' || track === 'adult')) add(`${TRACK_NAMES[track]}, came only a few times lately`, { ...reader, classes: 1 });
     if (def.key === 'month1' && track === 'tigers') add('Tigers, came less than planned, classes a week not known', { ...reader, classes: 1, week: undefined });
     if (track === 'fitboxing') add('Fitboxing, when a parent or a partner pays', { ...reader, parent: 'Dana', name: 'Kim', adult: false });
     if (def.key === 'book' && (track === 'tigers' || track === 'adult')) out.push({ about: `${TRACK_NAMES[track]}, by text`, channel: 'sms', text: def.text!(reader) });
@@ -379,6 +394,7 @@ export function samplesOf(def: MessageDef, school: FirstClassSchool, facts: { pr
       const two = { ...reader, name: `${reader.name} and Noah`, many: true };
       add('Two children in one email', two);
       if (def.key === 'week1' || def.key === 'month1') add('Two children in one email, came less than planned', { ...two, classes: 1 });
+      if (def.key === 'month2' || def.key === 'month3') add('Two children in one email, came only a few times lately', { ...two, classes: 1 });
     }
   }
   return out;

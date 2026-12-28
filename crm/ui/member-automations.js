@@ -111,7 +111,7 @@
     }).join('');
     return head + '<p class="set-help">' + (l.pretend ? 'A test. Nobody gets anything from this list.' : 'Classes still to come can change this list.') + ' Pause stops every automatic message on this page for one family.</p>' +
       (body ? '<ul class="set-list mau-list">' + body + '</ul>' : '<p>' + (l.pretend || l.on ? 'Nobody in the next 14 days.' : 'Nobody. The switches are off.') + '</p>') + '</div>' +
-      (l.stopped.length ? '<div class="card set-card"><h3>Gets nothing now, and why</h3><ul class="set-list">' + l.stopped.map(function (row) {
+      (l.stopped.length ? '<div class="card set-card"><h3>Who is left out, and why</h3><ul class="set-list">' + l.stopped.map(function (row) {
         return '<li><span>' + who(row) + '<span class="set-help">' + esc(row.why) + '</span></span>' + (row.paused ? button('mau-pause', 'Keep going', ' data-id="' + esc(row.memberId) + '" data-on=""', 'big', st.busy) : '') + '</li>';
       }).join('') + '</ul></div>' : '') +
       (l.sent.length ? '<div class="card set-card"><h3>Sent lately</h3><ul class="set-list">' + l.sent.map(function (row) {

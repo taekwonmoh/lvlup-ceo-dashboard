@@ -11,6 +11,7 @@
  *
  * Reading, pausing, and the tasks are for the owner, ops, and the lead of that school.
  */
+import { phone10 } from './ads-leads.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { addDays } from './class-access.ts';
 import { chicagoToday } from './dates.ts';
@@ -22,7 +23,7 @@ import { featureOn } from './feature-flags.ts';
 import { answersReady } from './member-answers.ts';
 import { ANSWER_NAMES, GROUPS, GROUP_NAMES, htmlPage, MESSAGES, messageOf, samplesOf, wordsMark, type Answer, type Group } from './member-automation-words.ts';
 import {
-  afterHours, byText, factsFor, factsNow, firstDay, loadGearItem, loadPrices, loadPrograms, loadSells, loadStudents, loadSwitches, offered, PAUSED, pickFor, planFor, senderProblem, startsOf, STOP_WORDS, TASK_MESSAGE, textsReady,
+  afterHours, byText, factsFor, factsNow, firstDay, heardToday, holdOn, loadGearItem, loadPrices, loadPrograms, loadSells, loadStudents, loadSwitches, offered, PAUSED, pickFor, planFor, senderProblem, shortDay, startsOf, STOP_WORDS, TASK_MESSAGE, textsReady,
   type Due, type MemberAutomationEnv, type SchoolSwitches, type Starts, type Student,
 } from './member-automations.ts';
 import { emailChannelEnabled } from './outbound.ts';
@@ -142,7 +143,8 @@ async function words(pool: Sql, env: MemberAutomationEnv, school: FirstClassScho
  * The next 14 days, one day at a time, with the same rules the sender uses. `since` pretends that
  * everything at this school had been on for that many days, so the owner can see it work before
  * turning it on. Brothers and sisters at the other schools count, because a family gets one a day.
- * After the last hour of today the list starts tomorrow.
+ * Two family records with one email are one family for that rule. After the last hour of today the
+ * list starts tomorrow.
  */
 async function preview(pool: Sql, env: MemberAutomationEnv, school: FirstClassSchool, since: number, now: Date): Promise<Row> {
   const today = chicagoToday(now);
@@ -156,7 +158,9 @@ async function preview(pool: Sql, env: MemberAutomationEnv, school: FirstClassSc
   const all = (await featureOn(pool, 'member_automations') ? await factsNow(pool, env, today) : new Map()).set(school, facts);
   const everybody = await loadStudents(pool, [...all.keys()], firstDay(all, today), now);
   const students = everybody.filter(row => row.school === school);
-  const families = new Map([...new Set(students.map(row => row.familyId))].map(id => [id, everybody.filter(row => row.familyId === id)]));
+  // In the order the sender goes through them.
+  const families = new Map<string, Student[]>();
+  for (const row of everybody) families.set(row.familyId, [...(families.get(row.familyId) || []), row]);
   // The sender reads what the whole family got, so a planned message is written on every child.
   const plan = (due: Due, day: string) => {
     for (const one of families.get(due.student.familyId) || []) one.sent.push({ key: due.def.key, day, status: 'sent', memberId: due.student.id, track: due.student.track });
@@ -169,15 +173,24 @@ async function preview(pool: Sql, env: MemberAutomationEnv, school: FirstClassSc
   for (const student of students) {
     const next = Array.from({ length: 14 }, (_, at) => planFor({ ...student, track: student.track || 'beginners' }, addDays(today, from + at), facts)[0]).find(Boolean);
     if (real.get(student) && next) stopped.push({ memberId: student.id, name: student.name, why: STOP_WORDS[real.get(student) as 'hold'], paused: PAUSED.includes(student.stop) });
+    if (real.get(student)) continue;
+    const held = Array.from({ length: 14 }, (_, at) => addDays(today, from + at)).find(day => holdOn(student.holds, day) && planFor(student, day, facts).length);
+    const hold = held && holdOn(student.holds, held);
+    if (hold) stopped.push({ memberId: student.id, name: student.name, why: `On hold from ${shortDay(hold.from)}${hold.to ? ` to ${shortDay(hold.to)}` : ''}. Nothing goes on those days`, paused: false });
   }
-  for (const family of families.values()) {
-    for (let at = from; at < from + 14; at += 1) {
-      const day = addDays(today, at);
+  for (let at = from; at < from + 14; at += 1) {
+    const day = addDays(today, at);
+    const got = new Set<string>();
+    for (const family of families.values()) {
       const pick = pickFor(family, day, all);
       if (!pick) continue;
+      const { student } = pick.dues[0];
+      const text = byText(pick, env);
+      if ([...student.addresses.emails, student.email.toLowerCase(), ...student.addresses.phones].some(to => got.has(to)) || (!at && await heardToday(pool, student, today))) continue;
+      got.add(text ? phone10(student.phone) : student.email.toLowerCase());
       if (pick.reader.school === school) rows.push({
         day, memberId: pick.dues[0].student.id, name: pick.dues.map(due => due.student.name).join(' and '), message: pick.def.name, key: pick.def.key, group: pick.def.group,
-        why: [...new Set(pick.dues.map(due => due.why))].join('. '), maybe: pick.dues[0].maybe, channel: byText(pick, env) ? 'sms' : 'email',
+        why: [...new Set(pick.dues.map(due => due.why))].join('. '), maybe: pick.dues[0].maybe, channel: text ? 'sms' : 'email',
       });
       for (const due of pick.dues) plan(due, day);
     }
@@ -214,16 +227,20 @@ async function mark(db: Sql, actor: Actor, kind: 'has_gear' | 'skip' | 'yes', me
 }
 async function pause(db: Sql, actor: Actor, familyId: string, on: boolean): Promise<void> {
   if (on) await db.query(`insert into member_automation_marks (kind, family_id, reason, created_by) values ('pause', $1, 'staff', $2) on conflict do nothing`, [familyId, actor.email || null]);
-  else await db.query(`update member_automation_marks set cleared_at = now(), cleared_by = $2 where kind = 'pause' and family_id = $1 and cleared_at is null`, [familyId, actor.email || null]);
+  // With no pause to end, one that is over is written. The sender looks only at replies after it.
+  else await db.query(
+    `with ended as (update member_automation_marks set cleared_at = now(), cleared_by = $2 where kind = 'pause' and family_id = $1 and cleared_at is null returning id)
+     insert into member_automation_marks (kind, family_id, reason, created_by, cleared_at, cleared_by) select 'pause', $1, 'staff', $2, now(), $2 where not exists (select 1 from ended)`, [familyId, actor.email || null],
+  );
 }
 
 /** What the buttons of a task are, besides Done. */
 const BUTTONS: Record<string, Array<[string, string]>> = {
   gear: [['has_gear', 'Has gear']], tiger_leaders: [['skip', 'Not yet']], adp: [['skip', 'Not yet']], legacy: [['send', 'Send it'], ['skip', 'Not now']], replied: [['keep_going', 'Keep going'], ['has_gear', 'Has gear, keep going']],
 };
-/** `unhappy`: this family is paused because of an answer. Any answer task can start them again. */
-const buttonsOf = (kind: string, unhappy: boolean) => BUTTONS[kind] || (unhappy && kind.startsWith('answer_') ? [['keep_going', 'Keep going']] : []);
-const UNHAPPY = `exists (select 1 from member_automation_marks k where k.family_id = m.family_id and k.kind = 'pause' and k.reason = 'not_great' and k.cleared_at is null) as unhappy`;
+/** `paused`: this family is paused, whatever the reason. Any answer task can start them again. */
+const buttonsOf = (kind: string, paused: boolean) => BUTTONS[kind] || (paused && kind.startsWith('answer_') ? [['keep_going', 'Keep going']] : []);
+const IS_PAUSED = `exists (select 1 from member_automation_marks k where k.family_id = m.family_id and k.kind = 'pause' and k.cleared_at is null) as paused`;
 
 async function listTasks(pool: Sql, actor: Actor | null, locationId: string | null): Promise<Row> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
@@ -231,21 +248,21 @@ async function listTasks(pool: Sql, actor: Actor | null, locationId: string | nu
   if (!leads(actor)) return { tasks: [] };
   const schools = schoolsFor(actor, locationId || 'all');
   const rows = (await pool.query(
-    `select t.id, t.member_id, t.location_id, t.kind, t.title, t.detail, ${UNHAPPY}, btrim(concat_ws(' ', m.first_name, m.last_name)) as name, (t.created_at at time zone 'America/Chicago')::date::text as day
+    `select t.id, t.member_id, t.location_id, t.kind, t.title, t.detail, ${IS_PAUSED}, btrim(concat_ws(' ', m.first_name, m.last_name)) as name, (t.created_at at time zone 'America/Chicago')::date::text as day
        from member_automation_tasks t join members m on m.id = t.member_id
       where t.status = 'open' and ($1::text[] is null or t.location_id = any($1::text[])) and t.created_at > now() - interval '30 days'
       order by (t.kind like 'answer%' or t.kind = 'replied') desc, t.created_at, t.id limit 200`, [schools],
   )).rows;
-  return { tasks: rows.map(row => ({ id: row.id, memberId: row.member_id, name: row.name, locationId: row.location_id, kind: row.kind, title: row.title, detail: row.detail, day: row.day, urgent: /^answer|^replied/.test(row.kind), buttons: buttonsOf(row.kind, row.unhappy) })) };
+  return { tasks: rows.map(row => ({ id: row.id, memberId: row.member_id, name: row.name, locationId: row.location_id, kind: row.kind, title: row.title, detail: row.detail, day: row.day, urgent: /^answer|^replied/.test(row.kind), buttons: buttonsOf(row.kind, row.paused) })) };
 }
 
 async function closeTask(pool: SqlPool, actor: Actor | null, id: string, action: string): Promise<Row> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
-  const row = isUuid(id) ? (await pool.query(`select t.*, m.family_id, ${UNHAPPY} from member_automation_tasks t join members m on m.id = t.member_id where t.id = $1`, [id])).rows[0] : null;
+  const row = isUuid(id) ? (await pool.query(`select t.*, m.family_id, ${IS_PAUSED} from member_automation_tasks t join members m on m.id = t.member_id where t.id = $1`, [id])).rows[0] : null;
   if (!row) throw new CrmError(404, 'not_found', 'Not found.');
   leadAt(actor, row.location_id);
-  if (action !== 'done' && !buttonsOf(row.kind, row.unhappy).some(button => button[0] === action)) throw new CrmError(400, 'bad_action', 'That is not a button of this task.');
+  if (action !== 'done' && !buttonsOf(row.kind, row.paused).some(button => button[0] === action)) throw new CrmError(400, 'bad_action', 'That is not a button of this task.');
   await withTx(pool, async db => {
     if (action === 'skip') await mark(db, actor, 'skip', row.member_id, TASK_MESSAGE[row.kind]);
     if (action === 'send') await mark(db, actor, 'yes', row.member_id, TASK_MESSAGE[row.kind]);
