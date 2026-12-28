@@ -28,24 +28,30 @@ An Invitational is for every LVLUP school. Set **Visibility** to **All LVLUP sch
 | Athlete Development Tigers | $60, or $30 for one event | none | any event but Sparring | none |
 | **Invitational**: Tigers & Beginners | $40 | $80 and a jersey | Forms, Weapons | none |
 | Tiger Leaders | $40 | $80 and a jersey | Forms, Weapons, Sparring | $10 for one or all of Creative and Xtreme ($20 for both dates) |
-| Traditional | $60. Athlete Development with one event: $40 | $120 and a jersey. Athlete Development with one event: $80 | Forms, Weapons, Sparring | Athlete Development $15 each ($30 for both dates). Everybody else $20 each ($40 for both dates), and one $5 fee |
+| Traditional | $60. Athlete Development with one event: $40 | $120 and a jersey. Athlete Development with one event: $80 | Forms, Weapons, Sparring | Athlete Development $15 each ($30 for both dates). Everybody else $20 each ($40 for both dates) |
 | **ATA Regional**: Tigers | $55 | none | Forms | $20 each |
 | Tiger Leaders | $55 | none | Forms, Sparring | $20 each, and $10 for one or all of Creative and Xtreme |
 | Base entry | $55 | none | Forms, Sparring | $20 each |
 
 Creative and Xtreme each count as two events, Forms and Weapons. Six extra events at $20 and the $55 entry make the $175 on the fee sheet.
 
+At the Invitational there is also one $5 processing fee for each person. Athlete Development students do not pay it. So a Traditional sign-up is $65 for a student who is not on Athlete Development, and for a visitor.
+
 The owner's answers of December 26, 2026 are in these sets. Each one is a setting on the page:
 
 - An Athlete Development student who does one event pays what Tigers and Beginners pay.
-- The $5 fee is added once for each sign-up. It goes back with a refund. Staff can make it stay.
+- The $5 processing fee is one for each person in a tournament (owner, December 28, 2026). It is added with the first event they sign up for, whatever that event is. Adding or changing events later never adds it again. A package for two tournaments has one fee. It goes back with a refund. Staff can make it stay.
+- A tournament can still be set to the older rule: the fee only with extra events. Under Fee, pick **Only with extra events**.
+- Somebody who signed up under the older rule and paid no fee is not asked for one later, once the tournament uses the new rule. A fee they already paid stays as they agreed to it.
+- A student on the already paid list (package paid before the CRM) who adds an extra event pays the fee with it only in a tournament on the older rule.
 - Among Tigers, only Tiger Leaders spar. Tiger Leaders is the plan of the student in the CRM, not a belt.
 - A package for two tournaments cannot be refunded after the first one was held. Billing refuses it.
 - A Regional is paid to LVLUP. One that is not paid to us is **out of our region**: pick that under Money and visitors. Families are told to register on the ATA site, and nobody can sign up or pay here.
 
 Still open, because nobody said it yet:
 
-- The $5 is only added next to an extra event, as on the fee sheet. It can be set to every sign-up.
+- Athlete Development students pay no processing fee, as on the fee sheet. Who pays it is a setting under Fee.
+- Intra-School and ATA Regional tournaments have no processing fee. One can be added under Fee.
 - Red / Black and black belts count as Advanced.
 - Combat Weapons is not open to Tiger Leaders at the Invitational.
 
@@ -145,7 +151,7 @@ Send no `entries` the first time. The answer has the form for each student:
     "groups": [ { "key": "traditional", "name": "Traditional", "levels": ["intermediate", "advanced"], "included": ["forms", "weapons", "sparring"], "extras": ["combat", "creative_forms"], "oneCents": 6000, "packageCents": 12000 } ],
     "events": [ { "key": "forms", "name": "Traditional Forms" } ],
     "extraCents": 2000, "extraPackageCents": 4000,
-    "fee": { "name": "Processing fee", "cents": 500, "when": "extras", "per": "sign_up", "keep": false },
+    "fee": { "name": "Processing fee", "cents": 500, "when": "always", "per": "sign_up", "keep": false },
     "package": { "name": "2-Invitational Package", "jersey": true, "sizes": ["Youth S"], "otherDate": { "name": "Spring Invitational", "startsOn": "2027-04-10" } },
     "payHost": false } ] } }
 ```
