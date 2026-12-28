@@ -10,6 +10,7 @@ import { lee, onePayer, twoPayers } from './split-desk.ts';
 
 const FLAGS = { EVENT_REGISTRATION_ENABLED: '1', EVENT_PUBLIC_BOOKING_ENABLED: '1', CARD_ON_FILE_ENABLED: '1', EVENTS_WRITE_ENABLED: '1' };
 const SIBLING = '00000000-0000-4000-8000-0000000000c3';
+// The package is $120, and one $5 processing fee for the sign-up: $125, and $128.75 with the card fee.
 const PACK = { group: 'traditional', events: ['forms'], package: true, jerseySize: 'Youth L' };
 const inDays = (days: number) => new Date(Date.parse(TODAY + 'T12:00:00Z') + days * 86400000).toISOString().slice(0, 10);
 const one = async (sql: string, values: unknown[] = []) => (await pool.query(sql, values)).rows[0];
@@ -63,21 +64,21 @@ test('one of two parents who pay separately pays for a package: once, with their
   const entries = { [MEMBER]: PACK };
   const quote = async (who: string) => (await ask(who, 'POST', '/v1/family/event-checkout/quote', { eventId: first, memberIds: [MEMBER], entries })).body;
   assert.deepEqual([(await quote(lee)).methods.map((row: any) => row.id), (await quote(parent)).methods.map((row: any) => row.id)], [[leeCard], [jordanCard]]);
-  assert.equal((await pay(lee, entries, { methodId: jordanCard, expectedTotalCents: 12360 })).body.error.code, 'method_not_found');
-  const paid = await pay(lee, entries, { methodId: leeCard, expectedTotalCents: 12360 });
+  assert.equal((await pay(lee, entries, { methodId: jordanCard, expectedTotalCents: 12875 })).body.error.code, 'method_not_found');
+  const paid = await pay(lee, entries, { methodId: leeCard, expectedTotalCents: 12875 });
   assert.equal(paid.body.status, 'paid', JSON.stringify(paid.body));
-  assert.equal((await pay(parent, entries, { methodId: jordanCard, expectedTotalCents: 12360 })).body.error.code, 'already_registered');
+  assert.equal((await pay(parent, entries, { methodId: jordanCard, expectedTotalCents: 12875 })).body.error.code, 'already_registered');
   assert.equal(gateway.moneySent().length, 1, 'the card company was asked once');
 
   const [own, other] = [await mine(lee), await mine(parent)];
-  assert.deepEqual(own.map((row: any) => [row.paid?.amountCents ?? null, row.tournament.totalCents]), [[12360, 12000], [null, null]]);
+  assert.deepEqual(own.map((row: any) => [row.paid?.amountCents ?? null, row.tournament.totalCents]), [[12875, 12500], [null, null]]);
   assert.deepEqual(other.map((row: any) => [row.title, row.paid, row.tournament.totalCents, row.tournament.eventNames.length]), [['Fall Invitational', null, null, 1], ['Spring Invitational', null, null, 1]]);
   assert.deepEqual([own.map((row: any) => row.tournament.paidWithPackage), other.map((row: any) => row.tournament.paidWithPackage)], [[false, true], [false, false]]);
-  assert.doesNotMatch(JSON.stringify(other), /12360|12000|4422|lee@/);
+  assert.doesNotMatch(JSON.stringify(other), /12875|12500|4422|lee@/);
 
   const off = await ask(parent, 'POST', `/v1/family/event-registrations/${other[0].id}/cancel`);
   assert.equal(off.body.message, 'Canceled. This was one date of your 2-tournament package. Spring Invitational is still on.');
-  assert.doesNotMatch(JSON.stringify(off.body), /12360|12000/);
+  assert.doesNotMatch(JSON.stringify(off.body), /12875|12500/);
   const notes = (await pool.query(`select body from billing_staff_tasks`)).rows;
   assert.equal(notes.length, 1);
   assert.match(notes[0].body, /Talk about the money only with the one who paid\./);
@@ -111,15 +112,15 @@ test('a refund for one of two people asks only about that one, on both dates, an
 test('after the first date nobody is offered a refund of the package, from the roster either, and one window is enough to say it', async () => {
   const card = (await one(
     `insert into payment_profiles (location_id, family_id, customer_profile_id, payment_profile_id, brand, last4, exp_month, exp_year, environment, method_type, link_status) values ('waunakee', $1, '92000001', '82000001', 'Visa', '1111', 12, 2099, 'sandbox', 'card', 'confirmed') returning id::text as id`, [FAMILY])).id;
-  assert.equal((await pay(parent, { [MEMBER]: PACK }, { methodId: card, expectedTotalCents: 12360 })).body.status, 'paid');
+  assert.equal((await pay(parent, { [MEMBER]: PACK }, { methodId: card, expectedTotalCents: 12875 })).body.status, 'paid');
   const ref = await settled();
   const spot = (await person(first)).id;
   const look = async () => (await ask(owner, 'GET', `/v1/events/${first}/registrations/${spot}/cancel`)).body;
-  assert.deepEqual((await look()).refund, { amountCents: 12360 }, 'before the first date all of it can go back');
+  assert.deepEqual((await look()).refund, { amountCents: 12875 }, 'before the first date all of it can go back');
   await pool.query(`update events set starts_on = $2::date where id = $1`, [first, inDays(-2)]);
   const now = await look();
   assert.deepEqual([now.refund, now.why, now.tells], [null, 'A 2-tournament package cannot be refunded after the first tournament.', false]);
-  assert.equal((await refund(ref, 12360, { registrationId: spot, eventId: first })).body.error.code, 'package_held');
+  assert.equal((await refund(ref, 12875, { registrationId: spot, eventId: first })).body.error.code, 'package_held');
   const off = (await ask(owner, 'POST', `/v1/events/${first}/registrations/${spot}/cancel`, {})).body;
   assert.ok(off.cancelled);
   assert.equal((await pool.query(`select 1 from manual_payments where entry_type = 'refund'`)).rowCount, 0);

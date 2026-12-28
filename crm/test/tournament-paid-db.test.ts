@@ -54,6 +54,9 @@ async function tournament(over: Record<string, unknown> = {}, change?: (rules: T
   event = (await pool.query(`insert into events (${keys.join(', ')}) values (${keys.map((_, i) => '$' + (i + 1)).join(', ')}) returning id::text as id`, Object.values(row))).rows[0].id;
   const rules = presetRules('invitational');
   rules.visitorSchool = 'waunakee';
+  // These students bought their package while the fee was only next to extra events, so these tournaments are
+  // on that older rule. It is the only rule under which somebody who already paid can still owe the fee.
+  rules.fee!.when = 'extras';
   change?.(rules);
   const saved = await ask(owner, 'PUT', `/v1/events/${event}/tournament`, { version: 0, active: true, rules });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
@@ -233,6 +236,15 @@ test('an extra event that is not covered: the price first, one charge for only t
   const refund = await ask(owner, 'POST', `/v1/billing/payments/${paid.payment_ref}/refund`, { confirm: true, amountCents: 2500, reason: 'Cannot come', idempotencyKey: newKey() });
   assert.equal(refund.status < 300, true, JSON.stringify(refund.body));
   assert.deepEqual([(await person('Riley Sample')).prepaid.notPaidCents, (await person('Riley Sample')).prepaid.boughtExtras], [2500, 0]);
+});
+
+test('one fee for each person, with the first event: a student who already paid adds an extra event and no fee comes with it', async () => {
+  await tournament({ name: 'LVLUP Invitational, new fee rule' }, rules => { rules.fee!.when = 'always'; });
+  await addRiley();
+  const seen = (await quote({ [MEMBER]: { events: ['forms', 'creative_forms'] } })).body;
+  assert.deepEqual([seen.quote.totalCents, seen.quote.people[0].entry.lines], [2000, [
+    { label: 'Traditional, already paid with your package', cents: 0 }, { label: 'Extra event: Creative Forms', cents: 2000 }]], 'the fee belongs to the sign-up they made before the CRM');
+  assert.equal(seen.tournament.people[0].fee, null, 'and the page says nothing about a fee');
 });
 
 test('two parents press at the same time: one extra event is paid once', async () => {

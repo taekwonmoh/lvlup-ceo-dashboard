@@ -402,3 +402,29 @@ test('no words about the fee when every extra event of the group is in one price
   assert.match(p.nodes['ep-picks'].innerHTML, /Combat Weapons/);
   assert.doesNotMatch(p.nodes['ep-picks'].innerHTML, /processing fee/);
 });
+
+test('one fee for each person: it is said for every group, also one with no extra events, and it is said once', async () => {
+  const words = async (fee: object, extras: string[]) => {
+    const p = page(() => ({ status: 500, body: {} }), {}, {
+      model: { tournament: { open: true, visitors: true, belts: BELTS } },
+      price: path => (path !== '/pay-quote' ? { status: 200, body: { ready: true, environment: 'live', clientKey: 'k', apiLoginId: 'l' } }
+        : { status: 200, body: { quote: null, full: false, tournament: { ...VIEW, fee, groups: [{ ...VIEW.groups[0], extras }] } } }),
+    });
+    p.open();
+    await settle();
+    await p.change('ep-rank', 'yellow');
+    return p.nodes['ep-picks'].innerHTML as string;
+  };
+  const once = { name: 'Processing fee', cents: 500, when: 'always', per: 'sign_up', keep: false };
+  for (const extras of [[], ['combat']]) {
+    const html = await words(once, extras);
+    assert.match(html, /<p class="meta">Each person pays one \$5\.00 processing fee\. It is added once, with the first event\.<\/p>/);
+    assert.equal(html.match(/processing fee/g)!.length, 1);
+    assert.doesNotMatch(html, /not refundable|extra events there is also/);
+  }
+  assert.match(await words({ ...once, keep: true }, []), /Each person pays one \$5\.00 processing fee\. It is added once, with the first event\. It is not refundable\.<\/p>/);
+  assert.match(await words({ ...once, per: 'event' }, []), /<p class="meta">Each event also adds a \$5\.00 processing fee\.<\/p>/);
+  // A tournament that staff left on the older rule says what it said before.
+  assert.match(await words({ ...once, when: 'extras' }, ['combat']), /<p class="meta">With one or more extra events there is also one \$5\.00 processing fee\.<\/p>/);
+  assert.doesNotMatch(await words({ ...once, when: 'extras' }, []), /processing fee/);
+});
