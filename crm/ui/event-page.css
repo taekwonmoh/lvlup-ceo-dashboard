@@ -130,3 +130,4 @@ body[data-brand="goninja"] .ep-lines { border-color: #d4d4d4; }
 .event-body .ep-now { position: sticky; bottom: 0; z-index: 1; margin: 12px 0 0; padding: 12px 14px; border: 1px solid #d5deea; border-radius: 12px; background: #fff; color: #0b1a30; font-weight: 800; font-size: 18px; text-align: right; font-variant-numeric: tabular-nums; }
 .event-body .ep-now[hidden] { display: none; }
 @media print { .event-body .ep-now { display: none; } }
+.ep-lines small { display: block; color: var(--muted); font-size: 13px; }

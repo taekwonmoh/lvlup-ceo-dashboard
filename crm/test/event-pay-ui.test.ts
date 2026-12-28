@@ -275,6 +275,7 @@ const VIEW = {
   who: 'visiting', suggested: 'traditional', extraCents: 2000, extraPackageCents: 4000,
   events: [{ key: 'forms', name: 'Traditional <b>Forms' }, { key: 'combat', name: 'Combat Weapons' }, { key: 'xtreme', name: 'Not for them' }],
   groups: [{ key: 'traditional', name: 'Traditional', included: ['forms'], extras: ['combat'], oneCents: 6000, packageCents: 12000 }],
+  fee: { name: 'Processing fee', cents: 500, when: 'extras', per: 'sign_up', keep: true },
   package: { name: '2-Invitational Package', jersey: true, sizes: ['Youth S', 'Adult M'], otherDate: { name: 'Spring Invitational', startsOn: '2027-04-10' } },
 };
 test('a visiting competitor picks a belt and events, sees each line from the server, and sends the choice, never a price', async () => {
@@ -305,6 +306,7 @@ test('a visiting competitor picks a belt and events, sees each line from the ser
   await p.change('ep-size', 'Adult M');
   assert.deepEqual(asked.at(-1), { tierId: null, promoCode: null, rank: 'red', entry: { group: 'traditional', events: ['forms', 'combat'], package: true, jerseySize: 'Adult M' } });
   assert.match(p.nodes['ep-price'].innerHTML, /both dates<\/dt><dd>\$40\.00.*Processing fee \(not refundable\)<\/dt><dd>\$5\.00.*Card fee<\/dt><dd>\$4\.95.*\$169\.95/s);
+  assert.match(p.nodes['ep-price'].innerHTML, /\(free jersey\)<small>For Traditional Forms\. Jersey: Adult M\.<\/small>/, 'the first line says what it is for');
   await p.press('pay');
   assert.match(p.nodes['ep-error'].innerHTML, /birth date/);
   p.typed['ep-born'] = '2015-06-01';

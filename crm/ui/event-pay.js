@@ -184,8 +184,16 @@
     function priceLines(q, name) {
       var n = (q.people || []).length;
       var entry = n && q.people[0].entry;
-      return entry ? entry.lines.map(function (line) { return '<dt>' + esc(line.label) + '</dt><dd>' + money(line.cents) + '</dd>'; }).join('')
+      return entry ? entry.lines.map(function (line, i) { return '<dt>' + esc(line.label) + (i ? '' : coversHtml(entry)) + '</dt><dd>' + money(line.cents) + '</dd>'; }).join('')
         : '<dt>' + esc(q.tierName || name) + (n > 1 ? ', ' + n + ' children at ' + money(q.people[0].listCents) + ' each' : '') + '</dt><dd>' + money(q.subtotalCents) + '</dd>';
+    }
+    /** What the first line is for. Every extra event has a line of its own. */
+    function coversHtml(entry) {
+      var own = (entry.eventNames || []).filter(function (name) {
+        return !entry.lines.some(function (line) { return line.label === 'Extra event: ' + name || line.label === 'Extra event: ' + name + ', both dates'; });
+      });
+      var words = [own.length ? 'For ' + own.join(', ') + '.' : '', entry.jerseySize ? 'Jersey: ' + entry.jerseySize + '.' : ''].filter(Boolean).join(' ');
+      return words ? '<small>' + esc(words) + '</small>' : '';
     }
     /** The events this belt may enter. */
     function picksHtml() {
