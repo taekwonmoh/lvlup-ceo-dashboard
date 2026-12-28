@@ -4519,7 +4519,7 @@ body[data-app="staff"] .pos-inv-item { display: flex; align-items: center; gap: 
 .fr-confirm { display: grid; gap: 10px; }
 .info-access { flex-wrap: nowrap; }
 .info-access .chip { white-space: nowrap; }
-.fj, .fj-start { margin-top: 10px; }
+.fj, .fj-start { margin: 10px 0; }
 .fj p { margin: 0; }
 .fj-find { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
 .fj-rows { display: grid; gap: 8px; }

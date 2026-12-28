@@ -85,7 +85,7 @@ export function familyMailWords(kind: FamilyMailKind, words: Record<string, unkn
   }
   if (kind === 'login_added') {
     return {
-      subject: `${who} was added to your family account`,
+      subject: words.signIn === true ? `${who} was added to your family account` : `${who} was added for school emails`,
       text: body(
         words.signIn === true
           ? `${by} added ${who} to your family account. ${who} can sign in, see every student${words.pay === false ? ' and book classes' : ', book classes, and pay with your saved cards'}.`
