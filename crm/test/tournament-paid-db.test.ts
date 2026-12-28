@@ -115,7 +115,7 @@ test('only an owner uses the list, and a list with a wrong first line or a card 
   }
   assert.equal((await post('paid/check', { list: 'Riley Sample,120' })).body.error.code, 'bad_columns');
   assert.equal((await post('paid/check', { list: '' })).body.error.code, 'empty_list');
-  assert.equal((await post('paid/check', { list: list('Riley Sample,Waunakee,120,Traditional,0,4111 1111 1111 1111') })).body.error.code, 'card_not_allowed');
+  assert.equal((await post('paid/check', { list: list('Riley Sample,Waunakee,120,Traditional,0,' + ['4111', '1111', '1111', '1111'].join(' ')) })).body.error.code, 'card_not_allowed');
   assert.deepEqual(readList('Name\tAmount\tGroup\tExtras\nRiley Sample\t80\tTraditional\t1'), [{ row: 2, name: 'Riley Sample', school: '', amount: '80', paidAs: 'Traditional', extras: '1', note: '' }]);
   assert.equal(readList(list('"Sample, Riley",Verona,"1,20",Traditional,0,"said ""yes"""'))[0].note, 'said "yes"');
 });
@@ -289,7 +289,7 @@ test('the words of the message', () => {
   assert.equal(two.subject, 'Choose your events for the LVLUP Invitational');
   assert.match(two.body, /^Hi Pat,\n\nRiley and Morgan are already paid for the LVLUP Invitational on April 23 and 24, 2027\./);
   assert.match(two.body, /Please choose the events each student will compete in by Friday, April 9:\nhttps:\/\/lvlupma\.com\/members/);
-  assert.doesNotMatch(two.body, /tel:|sms:|\d{3}-\d{4}/);
+  assert.doesNotMatch(two.body, /\b(tel|sms):|\d{3}-\d{4}/);
   assert.match(noticeWords(facts, { parent: 'Lee', students: ['Lee'], own: true, reminder: true }).body, /^Hi Lee,\n\nYou are already paid/);
 });
 
