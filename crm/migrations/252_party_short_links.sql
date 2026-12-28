@@ -2,7 +2,7 @@
 --   goninja.net/p/smith0205      for the guests: the last name of the family that booked, and the day
 --   goninja.net/h/k7m2xq9fhw4c   for the family that booked: 12 random letters and numbers
 --
--- Numbered 252. 251 is taken by another branch.
+-- Numbered 252. 251 is the event links, and does not depend on this file.
 -- Apply it by hand, AFTER the new Worker and the new goninja.net are live and good. This SQL starts the
 -- short links: from here on families send them, and a Worker from before cannot open them. The new
 -- Worker runs without this SQL too, and gives long links until then.

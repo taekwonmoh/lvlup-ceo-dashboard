@@ -168,4 +168,6 @@ The order matters, because a Worker from before the short links cannot open them
 2. The new Worker, without migration 252. It knows short links, but no party has one yet, so everybody still gets long ones. Its log says `party_short_links_failed` once for each party that is booked. That is expected now. Book one test party and look at it. Until step 3 you can go back to the Worker from before, and no family notices.
 3. Migration 252, by hand. From this moment the parties to come have short links and families send them out.
 
+**After step 3, never put a goninja.net from before the short links back either**, and never publish a branch of it that does not have them. There, every `/p/` and `/h/` address shows the front page.
+
 **After step 3, never put a Worker from before the short links back.** Every `/p/` and `/h/` link would answer "This link does not work" until the new Worker is live again. Families who booked after step 3 have no other link. Go back to the Worker of step 2, or a later one. If an older one has to go live anyway, send each family that has a party soon its long links first.
