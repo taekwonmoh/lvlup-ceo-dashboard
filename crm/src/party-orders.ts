@@ -188,7 +188,7 @@ export async function auditParty(client: Db, bookingId: string | null, locationI
 }
 
 /** SQL: what the saved claim says about its order. Null while nobody knows. */
-const CLAIM_ANSWER = `case when c.status = 'approved' then true
+export const CLAIM_ANSWER = `case when c.status = 'approved' then true
   when c.status = 'declined' and c.staff_reason is distinct from 'unconfirmed' then false end`;
 
 export async function readPartyOrder(pool: SqlPool, claimKey: string): Promise<PartyOrder | null> {
@@ -270,7 +270,7 @@ export async function partyAnswer(db: Db, order: PartyOrder, settings: PartySett
 }
 
 /** Authorize.net's reason in plain words. Its own text is for merchants. */
-function whyDeclined(result: Pick<CollectResult, 'failureCode'>): string {
+export function whyDeclined(result: Pick<CollectResult, 'failureCode'>): string {
   const no = 'The bank said no to this payment.';
   const code = 'The security code is not right.';
   const reason: Record<string, string> = {

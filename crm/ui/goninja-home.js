@@ -87,6 +87,9 @@
   function lookHtml(ctx, after, list, parties, sessions) {
     var k = kit();
     var rows = [];
+    var camps = root.CrmGnBooking ? root.CrmGnBooking.todayRows(ctx) : [];
+    camps.slice(0, camps.length > 4 ? 3 : 4).forEach(function (one) { rows.push(row('', ctx.esc(one.title), ctx.esc(one.words), open(ctx, { 'data-hash': one.hash }, one.title))); });
+    if (camps.length > 4) rows.push(row('', 'And ' + (camps.length - 3) + ' more about camps and nights', '', open(ctx, { 'data-hash': '#camps' }, 'Camps')));
     if (root.CrmPartyDesk && root.CrmPartyDesk.pending()) rows.push(row('', 'A party payment has no answer yet', 'Do not charge again. Open the party board.', open(ctx, { 'data-hash': '#parties' }, 'the party board')));
     list.forEach(function (one) {
       var a = (one.row.body && one.row.body.attention) || {};
@@ -157,14 +160,16 @@
     var running = runningHtml(ctx, sessions), tonight = runningHtml(ctx, sessions, true);
     var numbers = root.CrmStudio && root.CrmStudio.ninjaTrendsHtml ? root.CrmStudio.ninjaTrendsHtml({ esc: ctx.esc, ui: ctx.ui, locations: ctx.locations }) : '';
     return '<div class="gn-head"><div><h1>' + k.dayText(ctx.today, { weekday: 'long', month: 'long', day: 'numeric' }) + '</h1><p class="lede">Go Ninja ' + ctx.locations.map(ctx.side.name).join(' and ') + '</p></div>' +
-      (ctx.mayEnroll ? '<div class="gn-head-acts"><button type="button" class="big" data-act="open-enroll">Enroll a child</button></div>' : '') + '</div>' +
+      (ctx.mayEnroll || mayBook(ctx) ? '<div class="gn-head-acts">' + (ctx.mayEnroll ? '<button type="button" class="big" data-act="open-enroll">Enroll a child</button>' : '') + (mayBook(ctx) ? k.button(ctx, 'gc-open', 'Book a camp for a caller', { id: 'gc-open' }, 'big primary') : '') + '</div>' : '') + '</div>' +
       numbers +
       '<div class="gn-stats">' + stats + '</div><div class="gn-home' + (after ? '' : ' one') + '">' + (after ? '<div>' + running + kidsHtml(ctx, after) + tonight + '</div>' : '') + '<div>' + (after ? '' : running + tonight) + (list.length ? partyHtml(ctx, list, parties) : '') + lookHtml(ctx, after, list, parties, sessions) + nextHtml(ctx, list, parties, sessions) + '</div></div>' + (ctx.side.signOutHtml ? ctx.side.signOutHtml(ctx) : '');
   }
 
+  function mayBook(ctx) { return !!(root.CrmGnBooking && root.CrmGnCaller && root.CrmGnBooking.mayBook(ctx)); }
+
   function handle(act, el, ctx) {
     if (String(act || '').indexOf('gh-') !== 0) return false;
-    if (act === 'gh-retry') { kit().stale('after|'); kit().stale('sessions|'); kit().stale('board|'); ctx.render(); return true; }
+    if (act === 'gh-retry') { kit().stale('after|'); kit().stale('sessions|'); kit().stale('board|'); kit().stale('booking|'); ctx.render(); return true; }
     var member = el.getAttribute('data-member');
     var party = el.getAttribute('data-party');
     if (member) { ctx.openMember(member); ctx.render(); return true; }

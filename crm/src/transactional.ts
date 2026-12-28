@@ -89,8 +89,8 @@ export type Recipient = {
   hardSuppressed?: boolean;
 };
 
-/** Which message this is — the three transactional kinds. */
-export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request';
+/** Which message this is. `transactional_messages` has the same list. */
+export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation';
 
 /**
  * The outcome of one transactional send attempt. Always returned, never thrown.
@@ -646,7 +646,6 @@ export function transactionalChannelOn(env: TransactionalEnv | undefined, channe
 }
 
 function outboundKindFor(kind: TransactionalKind): OutboundKind {
-  if (kind === 'waiver_request') return 'waiver_request';
   return kind;
 }
 
@@ -859,6 +858,18 @@ export async function sendWaiverRequest(
     recipient,
     rendered: renderWaiverRequest(waiver),
     channels: ['email', 'sms'],
+  });
+}
+
+/** The booking email of a Go Ninja camp payment. The words come from gn-book-email.ts. Only by email. */
+export async function sendCampBooked(
+  deps: TransactionalDeps,
+  args: { email: string; locationId: string; invoiceNumber: string; idempotencyKey: string; subject: string; text: string },
+): Promise<TransactionalOutcome> {
+  const email = { subject: args.subject, text: args.text }, sms = null;
+  return deliver(deps, {
+    kind: 'camp_confirmation', brand: 'goninja', locationId: args.locationId, invoiceNumber: args.invoiceNumber, idempotencyKey: args.idempotencyKey,
+    recipient: { email: args.email }, rendered: { email, sms }, channels: ['email'],
   });
 }
 

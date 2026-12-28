@@ -634,6 +634,15 @@ test('a party whose money went back already shows it, reads it again before a ca
   assert.doesNotMatch(done, /data-act="pd-refund"|Ask an owner/);
 });
 
+test('the refund window hears what went back when the party was read, and a no reads the party again', async () => {
+  const page = await openParty({ status: 'canceled', cancelPreview: { ...PARTY.cancelPreview, wentBackCents: 0 } }, {}, { refundProblem: 'Money went back on this payment meanwhile. Look at it again first. Nothing was sent.' });
+  const reads = () => page.sent('GET', '/v1/parties/bookings/p1').length, before = reads();
+  await page.press('pd-refund', { 'data-ref': 'ref-1', 'data-cents': '20767' });
+  assert.equal(page.opened[0].wentBackCents, 0);
+  assert.match(page.html(), /Money went back on this payment meanwhile/);
+  assert.ok(reads() > before);
+});
+
 test('a move says when the old time had to stay closed', async () => {
   const page = await openParty({}, { 'POST /v1/parties/bookings/p1/move': ok({ ...PARTY, date: '2027-01-30', oldTimeNote: 'The old time stays closed, because another party time is too close to it.' }) });
   await page.press('pd-move');

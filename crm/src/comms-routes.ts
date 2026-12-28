@@ -440,6 +440,7 @@ const SYSTEM_LABEL: Record<string, string> = {
   receipt: 'Payment receipt',
   payment_failed: 'Payment failed notice',
   waiver_request: 'Waiver request',
+  camp_confirmation: 'Camp booking confirmation',
 };
 
 /** The text parts of a saved message, with amounts taken out where this login has no money side. */

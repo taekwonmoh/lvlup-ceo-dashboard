@@ -38,3 +38,11 @@ export function dayLabel(value: unknown): string {
   return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' })
     .format(new Date(`${day}T00:00:00Z`));
 }
+
+const WALL = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+/** The moment of a time on the clock in Chicago, also around the nights the clocks change. */
+export function chicagoInstant(day: string, time = '00:00'): Date {
+  const wall = Date.parse(`${day}T${time}:00Z`);
+  const ahead = (at: number) => Date.parse(`${WALL.format(at).replace(', ', 'T')}Z`) - at;
+  return new Date(wall - ahead(wall - ahead(wall)));
+}

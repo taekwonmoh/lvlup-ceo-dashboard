@@ -40,6 +40,8 @@ export const gateway = {
   sent: [] as Array<{ name: string; login: string; body: Record<string, any> }>,
   /** What the next charge, refund, or void gets back. */
   answer: 'approve' as 'approve' | 'decline' | 'drop' | 'duplicate' | 'hold' | 'empty' | 'too-old',
+  /** How long the bank thinks about a charge. */
+  slowMs: 0,
   /** Where a bank refund is right after it was approved. */
   bankRefund: 'refundPendingSettlement',
   reports: 'on' as 'on' | 'off' | 'drop',
@@ -83,6 +85,7 @@ async function fakeFetch(url: any, init: any): Promise<Response> {
   gateway.sent.push({ name, login, body });
   if (name === 'createTransactionRequest') {
     const txn = body.transactionRequest;
+    if (gateway.slowMs) await new Promise(resolve => setTimeout(resolve, gateway.slowMs));
     if (gateway.answer === 'drop') throw new TypeError('network down');
     if (gateway.answer === 'decline') {
       return reply({ messages: ok, transactionResponse: { responseCode: '2', transId: '0', errors: [{ errorCode: '2', errorText: 'This transaction has been declined.' }] } });
@@ -193,7 +196,7 @@ export async function clearMoney() {
     'recurring_billing_items', 'imported_billing_schedules']) await pool.query(`delete from ${table}`);
   await pool.query(`update payment_controls set allow_card_refunds = false, check_returns = false, updated_by = null`);
   await pool.query(`update merchant_accounts set billing_paused = false`);
-  Object.assign(gateway, { sent: [], answer: 'approve', bankRefund: 'refundPendingSettlement', reports: 'on', leftOut: 0, transactions: new Map(), batches: [], emails: [], mailMs: 0, mailKeys: [], mail: [] });
+  Object.assign(gateway, { sent: [], answer: 'approve', slowMs: 0, bankRefund: 'refundPendingSettlement', reports: 'on', leftOut: 0, transactions: new Map(), batches: [], emails: [], mailMs: 0, mailKeys: [], mail: [] });
 }
 
 export const allowRefunds = () => pool.query(`update payment_controls set allow_card_refunds = true`);

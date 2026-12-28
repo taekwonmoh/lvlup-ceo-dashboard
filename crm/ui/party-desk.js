@@ -732,10 +732,12 @@
     ctx.render();
     var mineNow = S;
     var about = { paymentRef: ref, invoiceNumber: p.payment.invoiceNumber, locationId: p.locationId, amountCents: cents, reason: 'Party canceled' };
+    // More may have gone back since this page was read. Then the refund window does not open.
+    if (p.cancelPreview && typeof p.cancelPreview.wentBackCents === 'number') about.wentBackCents = p.cancelPreview.wentBackCents;
     root.CrmTransactions.openRefund(ctx, about).then(function (problem) {
       if (S !== mineNow) return;
       S.busy = false;
-      if (problem) S.note = { tone: 'bad', text: problem };
+      if (problem) { S.note = { tone: 'bad', text: problem }; stale(); } // what is owed is read again
       S.sheet = null;
       ctx.render();
     });

@@ -13,7 +13,7 @@ import { canSeeStatements } from './family-scope.ts';
 import { isGoNinjaAfterschool } from './billing.ts';
 import { dueDateOf, scheduledCents } from './billing-plan.ts';
 import { isDesk, isManager, needAfterSchool, refuse, type Answer, type Ctx, type Db } from './gn-access.ts';
-import { loadKids, type KidView } from './gn-kids.ts';
+import { atLocation, loadKids, type KidView } from './gn-kids.ts';
 import { loadVisits } from './gn-visits.ts';
 import { AFTER_SCHOOL_AT, isDay, plusDays, WEEKDAYS, weekdayOf } from './gn-words.ts';
 
@@ -77,7 +77,7 @@ export async function afterSchool(ctx: Ctx): Promise<Answer> {
   // Nothing on file about days is every school day, Monday to Friday.
   const money = canSeeStatements(actor, AFTER_SCHOOL_AT), weekday = camp ? undefined : WEEKDAYS[weekdayOf(on) - 1];
   const kids: Row[] = students.map(student => {
-    const kid = byMember.get(student.memberId)!;
+    const kid = atLocation(byMember.get(student.memberId)!, AFTER_SCHOOL_AT);
     const startsLater = !!student.startsOn && student.startsOn > on;
     return {
       ...kid, visit: kid.kidId ? visits.get(kid.kidId) ?? null : null, comesToday: !startsLater && !!weekday && (!kid.days || kid.days.includes(weekday)),
@@ -85,7 +85,7 @@ export async function afterSchool(ctx: Ctx): Promise<Answer> {
     };
   });
   for (const [kidId, visit] of visits) {
-    if (!kids.some(kid => kid.kidId === kidId)) kids.push({ ...byKid.get(kidId)!, visit, comesToday: true, startsOn: null, startsLater: false, lastDay: null, tuition: null });
+    if (!kids.some(kid => kid.kidId === kidId)) kids.push({ ...atLocation(byKid.get(kidId)!, AFTER_SCHOOL_AT), visit, comesToday: true, startsOn: null, startsLater: false, lastDay: null, tuition: null });
   }
   kids.sort((a, b) => a.first.localeCompare(b.first, 'en') || a.last.localeCompare(b.last, 'en') || String(a.memberId).localeCompare(String(b.memberId)));
   const lines = [...visits.values()];

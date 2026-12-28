@@ -22,7 +22,10 @@ import { asDay, chicagoToday } from './dates.ts';
 import {
   audit, GnRefusal, isDesk, needDesk, needManager, notFound, notOn, readPhone, readText, refuse, refuseCards, staffNames, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
-import { AFTER_SCHOOL_AT, ageOn, closeTo, isDay, maybeOneName, nameWords, fullNameKind, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
+import { AFTER_SCHOOL_AT, ageOn, closeTo, isDay, isGnLocation, maybeOneName, nameWords, fullNameKind, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
+import { takenOffAfter, waiversOf } from './gn-answers.ts';
+import { loadTold, releaseHeld, waitingNames, type Told } from './gn-told.ts';
+import { loadMoneyTaken } from './money-back.ts';
 import { joinName } from './names.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 import { SCHOOL_LIST } from './school-scope.ts';
@@ -34,9 +37,9 @@ export type MayNot = { name: string; note: string };
  * Another line that may be the same child: the same name, a middle name on one of them, or a new
  * name under the old GymDesk number (`renamed`). `canJoin`: this login may put the two together.
  */
-export type Twin = { canJoin: boolean; renamed: boolean; kidId: string | null; memberId: string | null; first: string; last: string; age: number | null; parentName: string; /** A parent is on file at a location this login does not have, so the name is not told. */ parentElsewhere: boolean; allergies: string[]; noAllergiesOn: string | null; mayNot: MayNot[] };
+export type Twin = { canJoin: boolean; renamed: boolean; kidId: string | null; memberId: string | null; first: string; last: string; age: number | null; parentName: string; /** A parent is on file at a location this login does not have, so the name is not told. */ parentElsewhere: boolean; allergies: string[]; noAllergiesOn: string | null; mayNot: MayNot[]; /** Typed online about this other line, and not answered. */ toldMayNot: Array<MayNot & { buyerName: string }> };
 /** `barred`: this name is on the "may not pick up" list, so no page says this person can pick up. */
-type Barred = { barred?: true };
+type Barred = { barred?: true; /** Somebody typed online that this person may NOT pick up. Nobody is asked by calling this person. */ toldNot?: true };
 /** Who put this name on file, and when. Only told while anybody may NOT pick up the child. Names from before this was kept have none. `by` is empty for a name from the student's page. */
 type Added = { added?: { by: string; at: string } };
 /**
@@ -53,9 +56,14 @@ export type KidView = {
   parents: Array<{ name: string; phone: string; email?: string } & OnFile>;
   pickup: Array<Person & { from: From } & OnFile>; mayNot: MayNot[]; emergency: Array<Person & { from: From } & Barred>;
   grade: string | null; school: string | null; arrives: string | null; days: string[] | null;
-  waiver: { on: string | null; note: string | null }; note: string; visit: unknown; twins: Twin[];
+  /** For the location `at`: the one of the list the child is on, and otherwise the one of the child. */
+  waiver: { on: string | null; note: string | null; at: string | null };
+  /** Every waiver on file, by location. Each location is another company. */
+  waivers: Record<string, { on: string | null; note: string | null }>; note: string; visit: unknown; twins: Twin[];
   /** Staff said these are another child. The page can bring the question back. */
   apart: Twin[];
+  /** Typed on the website and not confirmed by a parent on file. See gn-told.ts. */
+  told: Told[];
 };
 
 export type KidRow = Record<string, any>;
@@ -67,6 +75,8 @@ const words = (value: unknown): string => String(value ?? '').trim();
 
 /** Everybody who may NOT pick up the child, also from another entry that may be the same child. */
 export const barredFrom = (kid: KidView): MayNot[] => [...kid.mayNot, ...kid.twins.flatMap(twin => twin.mayNot)];
+/** Whether anybody may NOT pick up the child, or was typed online as such and nobody answered yet. */
+const isGuarded = (kid: KidView): boolean => barredFrom(kid).length > 0 || waitingNames(kid).length > 0;
 /** Whether somebody on file needs a photo ID while anybody is barred. `since` is the day the child came, so a night that ends after midnight is one day. */
 export function askIdOf(kid: KidView, person: { name: string } & Added, since: string): AskId | null {
   const kind = fullNameKind(person.name, kid.first, kid.last);
@@ -78,6 +88,9 @@ export function askIdOf(kid: KidView, person: { name: string } & Added, since: s
 // ---------------------------------------------------------------------------
 // Reading.
 // ---------------------------------------------------------------------------
+
+/** The child as the list of one location shows it: only a waiver of that location counts there. */
+export const atLocation = (kid: KidView, at: string): KidView => ({ ...kid, waiver: { ...(kid.waivers[at] ?? { on: null, note: null }), at } });
 
 export type Kids = { byKid: Map<string, KidView>; byMember: Map<string, KidView> };
 
@@ -120,7 +133,7 @@ export async function loadKids(db: Db, actor: Actor, today: string, want: { kidI
       mayNot: list<MayNot>(row?.may_not),
       emergency: [...mine<Person & { from: From }>('emergency'), ...(row?.emergency_name || row?.emergency_phone ? [{ name: words(row.emergency_name), phone: words(row.emergency_phone), relation: '', from: 'goninja' as const }] : [])],
       grade: row?.grade ?? null, school: row?.school ?? null, arrives: row?.arrives ?? null, days: row?.days?.length ? WEEKDAYS.filter(day => row.days.includes(day)) : null,
-      waiver: { on: row?.waiver_on ?? null, note: row?.waiver_note ?? null }, note: words(row?.note), visit: null, twins: [], apart: [],
+      waiver: { on: row?.waiver_on ?? null, note: row?.waiver_note ?? null, at: row ? String(row.location_id) : null }, waivers: waiversOf(row), note: words(row?.note), visit: null, twins: [], apart: [], told: [],
     };
   };
   const byMemberId = new Map(members.map(row => [String(row.id), row]));
@@ -132,14 +145,17 @@ export async function loadKids(db: Db, actor: Actor, today: string, want: { kidI
   }
   for (const [id, member] of byMemberId) if (!byMember.has(id)) byMember.set(id, view(null, member));
   const all = [...new Set([...byKid.values(), ...byMember.values()])];
-  if (want.twins) await findTwins(db, actor, today, all);
+  if (want.twins) { await findTwins(db, actor, today, all); await loadTold(db, all, today); }
   for (const kid of all) {
-    const listed = barredFrom(kid);
-    for (const person of [...kid.parents, ...kid.pickup, ...kid.emergency]) if (listed.some(one => closeTo(person.name, one.name) === 'same')) person.barred = true;
+    const listed = barredFrom(kid), waits = waitingNames(kid), some = isGuarded(kid);
+    for (const person of [...kid.parents, ...kid.pickup, ...kid.emergency]) {
+      if (listed.some(one => closeTo(person.name, one.name) === 'same')) person.barred = true;
+      if (waits.some(one => closeTo(person.name, one.name) === 'same')) person.toldNot = true;
+    }
     for (const person of [...kid.parents, ...kid.pickup]) {
-      const why = listed.length && !person.barred ? askIdOf(kid, person, today) : null;
+      const why = some && !person.barred ? askIdOf(kid, person, today) : null;
       if (why) person.askId = why;
-      if (!listed.length) delete person.added;
+      if (!some) delete person.added;
     }
   }
   return { byKid, byMember };
@@ -187,7 +203,7 @@ async function findTwins(db: Db, actor: Actor, today: string, kids: KidView[]): 
       const other = (row.kid_id ? byKid.get(row.kid_id) : byMember.get(row.member_id!))!, seen = !hidden(row) || school.includes(String(row.member_id)), students = !!(row.member_id && kid.memberId);
       const twin: Twin = {
         canJoin: seen && !students, renamed: renamed(row), kidId: other.kidId, memberId: other.memberId, first: other.first, last: other.last, age: other.age, parentName: seen ? other.parents[0]?.name || '' : '', parentElsewhere: !seen && other.parents.length > 0,
-        allergies: other.allergies.map(item => item.text), noAllergiesOn: seen ? other.noAllergiesOn : null, mayNot: other.mayNot,
+        allergies: other.allergies.map(item => item.text), noAllergiesOn: seen ? other.noAllergiesOn : null, mayNot: other.mayNot, toldMayNot: [],
       };
       // Two students are two pages and never one line, so they matter only when the other page has a warning.
       if (students && !twin.allergies.length && !twin.mayNot.length) continue;
@@ -260,7 +276,7 @@ export async function guardPagePickup(db: Db, actor: Actor, familyId: string, ne
   if (next.every(isOld) || !(await db.query(`select to_regclass('public.gn_kids') is not null as there`)).rows[0].there) return;
   const children = (await db.query(`select id::text as id from members where family_id = $1`, [familyId])).rows.map(row => String(row.id));
   const { byMember } = await loadKids(db, actor, chicagoToday(), { memberIds: children, twins: true });
-  if (![...byMember.values()].some(kid => barredFrom(kid).length)) return;
+  if (![...byMember.values()].some(isGuarded)) return;
   throw refuse(403, 'forbidden', actor.role === 'staff' ? DESK_ADDS : 'Ask the front desk to change who can pick up. Nothing was saved.');
 }
 
@@ -268,7 +284,7 @@ export async function guardPagePickup(db: Db, actor: Actor, familyId: string, ne
 type Facts = Map<string, unknown>;
 const LABELS: Record<string, string> = {
   allergies: 'allergies and medical', no_allergies_on: 'allergies and medical', pickup: 'who can pick up', may_not: 'who may NOT pick up', grade: 'grade', school: 'school',
-  arrives: 'how they get here', days: 'days', emergency_name: 'emergency contact', emergency_phone: 'emergency contact', waiver_on: 'waiver', waiver_note: 'waiver', note: 'note',
+  arrives: 'how they get here', days: 'days', emergency_name: 'emergency contact', emergency_phone: 'emergency contact', waiver_on: 'waiver', waiver_note: 'waiver', waivers: 'waiver', note: 'note',
   first_name: 'name', last_name: 'name', birth_date: 'birth date', age: 'age', parent_name: 'parent', parent_phone: 'parent', parent_email: 'parent',
 };
 const WHO = ['first', 'last', 'birthDate', 'age', 'parentName', 'parentPhone', 'parentEmail'];
@@ -335,7 +351,11 @@ export function readFacts(actor: Actor, body: Record<string, unknown>, today: st
     facts.set('waiver_on', on);
   }
   text('waiverNote', 'waiver_note', 200, 'The waiver note');
-  text('note', 'note', 500, 'The note');
+  if ((facts.has('waiver_on') || facts.has('waiver_note')) && has('waiverAt') && body.waiverAt !== null) {
+    if (!isGnLocation(body.waiverAt)) throw refuse(400, 'bad_location', 'Choose Waunakee or Verona. Nothing was saved.');
+    facts.set(WAIVER_AT, body.waiverAt);
+  }
+  text('note', 'note', 4000, 'The note');
   if (WHO.some(has)) {
     needDesk(actor, 'change a child’s name or parent');
     for (const [key, column, label] of [['first', 'first_name', 'first name'], ['last', 'last_name', 'last name']] as const) {
@@ -365,7 +385,17 @@ export function readFacts(actor: Actor, body: Record<string, unknown>, today: st
   return facts;
 }
 
-const isJson = (column: string) => column === 'pickup' || column === 'may_not';
+const isJson = (column: string) => column === 'pickup' || column === 'may_not' || column === 'waivers';
+/** Not a column: the location the waiver was typed for. */
+const WAIVER_AT = 'waiver_at';
+/** A waiver of the other location is not the one in waiver_on, so it goes in `waivers`. */
+function placeWaiver(typed: Facts, row: KidRow): Facts {
+  const at = typed.get(WAIVER_AT) as string | undefined, facts: Facts = new Map([...typed].filter(([column]) => column !== WAIVER_AT));
+  if (!at || at === String(row.location_id)) return facts;
+  const was = waiversOf(row)[at] ?? { on: null, note: null }, next = { on: facts.has('waiver_on') ? facts.get('waiver_on') : was.on, note: facts.has('waiver_note') ? facts.get('waiver_note') : was.note };
+  const others = Object.entries((row.waivers ?? {}) as Record<string, unknown>).filter(([place]) => place !== at);
+  return new Map([...[...facts].filter(([column]) => column !== 'waiver_on' && column !== 'waiver_note'), ['waivers', Object.fromEntries(next.on || next.note ? [...others, [at, next]] : others)] as [string, unknown]]);
+}
 /** Key order in saved json is not the order it was sent in. */
 const plain = (value: unknown): string => JSON.stringify(value ?? null, (_, inner) => (inner && typeof inner === 'object' && !Array.isArray(inner) ? Object.fromEntries(Object.entries(inner).sort()) : inner));
 
@@ -373,7 +403,8 @@ const plain = (value: unknown): string => JSON.stringify(value ?? null, (_, inne
  * Saves the facts on a child that is already locked. `version` is what the person saw. A row
  * that only exists because the child was checked in has nothing in it, so it matches null too.
  */
-export async function saveFacts(client: Sql, actor: Actor, row: KidRow, version: unknown, facts: Facts, today: string): Promise<boolean> {
+export async function saveFacts(client: Sql, actor: Actor, row: KidRow, version: unknown, typed: Facts, today: string): Promise<boolean> {
+  const facts = placeWaiver(typed, row);
   const untouched = row.source === 'crm' && !row.staff_changed_at;
   if ((version ?? null) !== row.version && !((version ?? null) === null && untouched)) {
     throw new GnRefusal(409, 'changed', 'Somebody else changed this child just now. Nothing was saved. Look again.', async db => ({ kid: await loadKid(db, actor, today, String(row.id)) }));
@@ -388,7 +419,7 @@ export async function saveFacts(client: Sql, actor: Actor, row: KidRow, version:
     const was = list<Person & Stamp>(row.pickup), next = stamped(facts.get('pickup') as Person[], was, actor);
     facts.set('pickup', next);
     if (!isDesk(actor) && next.some(person => !was.some(one => oneWay(one.name) === oneWay(person.name)))) {
-      const barred = list(row.may_not).length || list(facts.get('may_not')).length || barredFrom(await loadKid(client, actor, today, String(row.id))).length;
+      const barred = list(row.may_not).length || list(facts.get('may_not')).length || isGuarded(await loadKid(client, actor, today, String(row.id)));
       if (barred) throw refuse(403, 'forbidden', DESK_ADDS);
     }
   }
@@ -400,11 +431,15 @@ export async function saveFacts(client: Sql, actor: Actor, row: KidRow, version:
     if (page.length) throw refuse(409, 'has_allergies', `The student’s page says: ${page.map(item => item.text).join('. ')}. Change it there. Nothing was saved.`);
   }
   const set = changed.map(([column], i) => `${column} = $${i + 3}${isJson(column) ? '::jsonb' : ''}`);
+  // Who is not on the two lists any more, so a family that saves its private page does not bring the person back.
+  const both = <T>(column: string) => (facts.has(column) ? { before: list<T>(row[column]), after: facts.get(column) as T[] } : undefined);
+  const off = takenOffAfter(row, { pickup: both<Person>('pickup'), mayNot: both<MayNot>('may_not') });
+  if (off) set.push(`taken_off = $${changed.length + 3}::jsonb`);
   if (facts.has('no_allergies_on')) set.push(`no_allergies_by = ${facts.get('no_allergies_on') ? '$2' : 'null'}`);
   if (facts.has('parent_name') && oneWay(facts.get('parent_name')) !== oneWay(row.parent_name)) set.push('parent_by = $2', 'parent_at = clock_timestamp()');
   await client.query(
     `update gn_kids set ${set.join(', ')}, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`,
-    [row.id, actor.email, ...changed.map(([column, value]) => (isJson(column) ? JSON.stringify(value) : value))]);
+    [row.id, actor.email, ...changed.map(([column, value]) => (isJson(column) ? JSON.stringify(value) : value)), ...(off ? [off] : [])]);
   const said = [...new Set(changed.map(([column]) => LABELS[column]))];
   await audit(client, {
     by: actor.email, action: 'gn_kid_changed', entity: 'gn_kid', id: String(row.id), locationId: String(row.location_id), text: `Changed ${said.join(', ')}.`,
@@ -415,7 +450,7 @@ export async function saveFacts(client: Sql, actor: Actor, row: KidRow, version:
 
 /** A child who is not a student. The desk types the name, a parent, and an age or a birth date. */
 export async function newKid(client: Sql, actor: Actor, locationId: GnLocation, typed: Record<string, unknown>, extra: Record<string, unknown>, today: string): Promise<string> {
-  const facts = readFacts(actor, { ...extra, first: '', last: '', ...typed }, today);
+  const facts = placeWaiver(readFacts(actor, { ...extra, first: '', last: '', ...typed }, today), { location_id: locationId });
   if (!facts.get('birth_date') && facts.get('age') == null) throw refuse(400, 'bad_age', 'Type the child’s birth date or age. Nothing was saved.');
   if (!facts.get('parent_name') || !facts.get('parent_phone')) throw refuse(400, 'bad_child', 'Type a parent’s name and phone number. Nothing was saved.');
   checkMayNot(facts, { first: facts.get('first_name'), last: facts.get('last_name') }, []);
@@ -468,7 +503,8 @@ export async function changeKid(ctx: Ctx): Promise<Answer> {
     await saveFacts(client, actor, row, body.version, facts, today);
     return String(row.id);
   });
-  return { status: 200, body: { kid: await loadKid(pool, actor, today, saved) } };
+  const kid = await loadKid(pool, actor, today, saved);
+  return { status: 200, body: { kid: isGnLocation(body.waiverAt) ? atLocation(kid, body.waiverAt) : kid } };
 }
 
 /** A child the search can show this login: a Go Ninja child of its locations, or its own student. */
@@ -504,7 +540,11 @@ export async function sameKid(ctx: Ctx): Promise<Answer> {
   await mayUse(one);
   if (same !== null && !(same === false && await isShown(ctx, one, other))) await mayUse(other);
   if (same === null && !(await isShown(ctx, one, other))) throw notFound();
-  const kidId = await withTx(pool, client => decide(client, actor, one, other, same));
+  const kidId = await withTx(pool, async client => {
+    const id = await decide(client, actor, one, other, same);
+    if (same === false) for (const which of [one.kidId, other.kidId].filter(Boolean)) await releaseHeld(client, which);
+    return id;
+  });
   return { status: 200, body: { kid: same ? await loadKid(pool, actor, today, kidId) : await viewOf(ctx, one) } };
 }
 
@@ -540,7 +580,20 @@ export async function decide(client: Sql, actor: Actor, one: Which, other: Which
     if (/cannot be joined/.test(String((err as Error).message))) throw refuse(409, 'changed', 'Somebody else changed this child just now. Nothing was saved. Look again.');
     throw err;
   }
+  await assertNoRefundWaits(client, String(stays.id));
   return String(stays.id);
+}
+
+/**
+ * Two payments for one date became one place and one that is owed back. While a refund of either has
+ * no clear answer, nobody knows which one still has its money. gn_join_kids holds the lock of both.
+ */
+async function assertNoRefundWaits(client: Sql, kidId: string): Promise<void> {
+  const refs = (await client.query(
+    `select distinct m.payment_ref::text as ref from gn_spots gone join gn_spots p on p.session_id = gone.session_id and p.kid_id = gone.kid_id and (p.id = gone.id or p.status = 'on')
+       join manual_payments m on m.ref_id = p.order_item_id::text and m.entry_type = 'payment' where gone.kid_id = $1 and gone.status = 'off' and gone.off_at >= now()`, [kidId])).rows.map(row => String(row.ref));
+  const taken = await loadMoneyTaken(client, refs);
+  if (refs.some(ref => taken.get(ref)?.waitingCents)) throw refuse(409, 'refund_waiting', 'A refund for this child is being sent or checked. Put the two together when it is done. Nothing was saved.');
 }
 
 /** Another child, or that answer taken back. It is written on `one`. A student without a line of ours is known by the student's id. */

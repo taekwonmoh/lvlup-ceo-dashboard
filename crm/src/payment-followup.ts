@@ -104,7 +104,7 @@ export function memberCardUpdateUrl(env: FollowUpEnv | undefined, token?: string
 
 export type PaymentEvent = {
   outcome: 'charged' | 'failed' | 'refunded' | 'voided';
-  source: 'recurring' | 'one_off' | 'pos' | 'event' | 'party' | 'refund' | 'void';
+  source: 'recurring' | 'one_off' | 'pos' | 'event' | 'party' | 'camp' | 'refund' | 'void';
   locationId: string;
   amountCents: number;
   on: string;

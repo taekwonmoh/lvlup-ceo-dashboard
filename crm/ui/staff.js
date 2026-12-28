@@ -1482,9 +1482,10 @@
     var side = window.CrmSide;
     return Object.assign(moneyCtx(), {
       ui: ui, side: side, scope: side.scope(), locations: side.here(), today: store.today, openMember: openMember, parties: partyCtx(), unread: center() ? center().badge(ui) : 0,
-      mayEnroll: ui.mayEnroll !== false, moved: sideMoved, kinds: ui.tab === 'nights' ? ['parent_night_out'] : ['summer_week', 'no_school_day'],
+      mayEnroll: ui.mayEnroll !== false, moved: sideMoved, nameOf: function (id) { var who = findPerson(id); return who ? memberNameParts(who).name : ''; }, kinds: ui.tab === 'nights' ? ['parent_night_out'] : ['summer_week', 'no_school_day'],
       go: function (hash) {
         if (hash === '#parties' && partyDesk()) { ui.tab = 'today'; ui.partyScreen = 'list'; openPartyBoard(); render(); return; }
+        if (hash === '#billing') { goPage({ tab: 'money', hash: hash }); return; }
         if (!openNinjaHash(hash)) { goPage(hash === '#messages' ? { tab: 'inbox', hash: hash } : { tab: 'floor', hash: hash, floor: hash }); return; }
         go(hash);
         window.scrollTo(0, 0);
@@ -1534,7 +1535,7 @@
   function askedFor() { return sideNow() + '|' + (sideNow() === 'both' ? store.schoolScope || 'all' : window.CrmSide.scope()); }
   /** Camps are on at every Go Ninja location on the screen. */
   function gnCampsOn() { var on = (window.CrmSide.sides() || {}).camps || []; return window.CrmSide.here().every(function (id) { return on.indexOf(id) >= 0; }); }
-  function gnFiles() { return sideNow() === 'goninja' ? [window.CrmGnKid, window.CrmCampsDesk, window.CrmAfterSchool, window.CrmGoNinjaHome].filter(Boolean) : []; }
+  function gnFiles() { return sideNow() === 'goninja' ? [window.CrmGnKid, window.CrmGnBooking, window.CrmGnCaller, window.CrmCampsDesk, window.CrmAfterSchool, window.CrmGoNinjaHome].filter(Boolean) : []; }
   function gnDialogs() {
     var ctx = gnFiles().length ? gnCtx() : null;
     return gnFiles().map(function (file) { return file.dialog ? file.dialog(ctx) : ''; }).join('');
@@ -4803,6 +4804,7 @@
       (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div>' +
       (who.school && !ninja ? window.CrmClassBook.html(classBookCtx(), who, desk && desk.profile ? desk.profile.age : null) : '') +
       (down ? '' : attendanceHtml(who)) +
+      (ninja && who.role !== 'parent' && window.CrmGnBooking ? window.CrmGnBooking.studentHtml(gnCtx(), who.id) : '') +
       (ninja ? '' : '<h2 id="part-belt">Belt</h2>' + blackBeltPanel(who) + (rank ? '<p>' + esc(rank) + '</p>' : '<p class="quiet">No belt on file.</p>') +
       sinceLastBelt(desk && desk.profile)) +
       '<div id="part-payments">' + (down ? '' : window.CrmUpcomingPayment.html(moneyCtx(), who, desk) + paymentHistoryHtml(who)) +
@@ -11053,7 +11055,7 @@
     if (window.CrmCheckIn && window.CrmCheckIn.handle(act, el, checkInCtx())) return;
     if (partyDesk() && partyDesk().handle(act, el, partyCtx())) return;
     if (/^sd-/.test(act) && window.CrmSide && window.CrmSide.handle(act, el, sideCtx())) return;
-    if (/^(gh|ak|cd|gk)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
+    if (/^(gh|ak|cd|gk|gb|gc)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
     if (liveDesk() && window.CrmClassList && window.CrmClassList.handle(act, el, classListCtx())) return;
     if (membersList() && membersList().handle(act, el, membersListCtx())) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.handle(act, el, {
@@ -11692,6 +11694,7 @@
     if (window.CrmFloorDesk && window.CrmFloorDesk.handle(act, el, floorCtx())) return;
     if (window.CrmFailedDesk && window.CrmFailedDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmPaymentChecks && window.CrmPaymentChecks.handle(act, el, floorCtx())) return;
+    if (act === 'tx-refund-close' && gnFiles().length && window.CrmGnBooking) window.CrmGnBooking.refundClosed();
     if (window.CrmTransactions && window.CrmTransactions.handle(act, el, moneyCtx())) return;
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmOwnerNumbers && window.CrmOwnerNumbers.handle(act, el, moneyCtx())) return;
@@ -13381,7 +13384,7 @@
     if (noteInput(event.target)) return;
     if (window.CrmMemberInfo && window.CrmMemberInfo.onInput(event.target, ui)) return;
     if (partyDesk() && partyDesk().onInput(event.target, partyCtx())) return;
-    if (/^(gh|ak|cd|gk)-/.test(event.target.id || '') && gnFiles().some(function (file) { return file.onInput && file.onInput(event.target, gnCtx()); })) return;
+    if (/^(gh|ak|cd|gk|gb|gc)-/.test(event.target.id || '') && gnFiles().some(function (file) { return file.onInput && file.onInput(event.target, gnCtx()); })) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.onInput(event.target, ui)) return;
     if (window.CrmClassBook && window.CrmClassBook.onInput(event.target, ui)) return;
     if (window.CrmPipeStep && window.CrmPipeStep.onInput(event.target, ui)) return;
