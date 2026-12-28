@@ -34,7 +34,14 @@
 .tn-history ul { margin: 0; padding-left: 18px; }
 .tn-acts { display: flex; flex-wrap: wrap; gap: 8px; }
 .tn-acts .big { flex: 1 1 180px; width: auto; }
-.tn-person-form { display: grid; gap: 12px; }
+.tn-person-form, .tn-paid { display: grid; gap: 12px; min-width: 0; }
+.tn-person-form > *, .tn-paid > * { min-width: 0; }
+.tn-day { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.tn-day label { flex: 1 1 220px; max-width: 340px; }
+.tn-day .big { width: auto; }
+.tn textarea[data-tn-list] { width: 100%; min-height: 170px; font: 14px/1.5 ui-monospace, Menlo, monospace; white-space: pre; overflow-x: auto; }
+.tn-plain { margin: 0; padding-left: 18px; }
+.tn-letter { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tn-total { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
 .tn-total dl { margin: 0 0 6px; }
 .tn-total dl > div { display: flex; justify-content: space-between; gap: 14px; padding: 4px 0; }

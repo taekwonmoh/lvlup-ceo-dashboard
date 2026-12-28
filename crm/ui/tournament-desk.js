@@ -10,7 +10,7 @@
   var at = fresh('');
   var seq = 0;
   function fresh(event) {
-    return { event: event, view: '', setup: null, draft: null, typed: {}, dirty: false, partner: '', active: false, roster: null, seen: '', error: '', busy: false, filter: {}, q: '', person: null, open: {}, top: false };
+    return { event: event, view: '', setup: null, draft: null, typed: {}, dirty: false, partner: '', active: false, roster: null, seen: '', error: '', busy: false, filter: {}, q: '', person: null, open: {}, top: false, list: null, one: null, notice: null, day: null };
   }
   function money(cents) { return '$' + (cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100)); }
   function said(res, fallback) { return res.offline ? 'You are offline. Nothing was saved.' : (res.body && res.body.error && res.body.error.message) || fallback; }
@@ -89,7 +89,7 @@
     if (saved && ctx.mark != null && at.seen !== ctx.mark) { at.seen = ctx.mark; loadRoster(); }
     if (at.view === 'rules') return '<section class="tn">' + rulesHtml() + '</section>';
     return '<section class="tn"><h3>Tournament</h3>' + switchHtml() + statusHtml(saved) +
-      (at.view === 'person' ? personHtml() : saved ? rosterHtml() : '') + '</section>';
+      (at.view === 'person' ? personHtml() : at.view === 'paid-list' ? listHtml() : at.view === 'paid-one' ? oneHtml() : at.view === 'notice' ? noticeHtml() : saved ? rosterHtml() : '') + '</section>';
   }
 
   function switchHtml() {
@@ -319,7 +319,7 @@
   // -------------------------------------------------------------------------
 
   var STATES = {
-    paid: 'Paid', package: 'Paid with the package', host: 'Pays the host', gymdesk: 'Paid before, in GymDesk', free: 'Nothing to pay', promo: 'Free with a promo code', unpaid: 'Not paid',
+    paid: 'Paid', package: 'Paid with the package', host: 'Pays the host', gymdesk: 'Paid before, in GymDesk', free: 'Nothing to pay', prepaid: 'Already paid, package', promo: 'Free with a promo code', unpaid: 'Not paid',
     refunded: 'Refunded', returned: 'Returned by the bank', disputed: 'Card dispute',
     package_unpaid: 'Package not paid', package_refunded: 'Package refunded', package_returned: 'Package payment returned by the bank', package_disputed: 'Card dispute on the package',
   };
@@ -329,6 +329,7 @@
   function payWords(one) {
     var entry = one.entry, said = STATES[one.state] || '';
     if (one.waitlisted) return 'Waiting for a spot';
+    if (one.prepaid) return said + (one.prepaid.amountPaidCents == null ? '' : ' · ' + money(one.prepaid.amountPaidCents)) + (one.prepaid.boughtCents ? ', and ' + money(one.prepaid.boughtCents) + ' here' : '');
     if (one.state === 'package_unpaid') return said + (one.packageDueCents ? ' · ' + money(one.packageDueCents) : '') + (entry && entry.otherDate && !entry.otherDateOff ? ', due on ' + entry.otherDate : '');
     if (one.paidCents != null) return said + ' · ' + money(one.paidCents) + (entry && entry.totalCents !== one.paidCents ? ', price ' + money(entry.totalCents) : '');
     if (!entry || !entry.totalCents || one.state === 'package' || one.state === 'free') return said;
@@ -342,15 +343,19 @@
       if (f.event && !(one.entry && one.entry.events.indexOf(f.event) >= 0)) return false;
       if (f.group && !(one.entry && one.entry.groupKey === f.group)) return false;
       if (f.belt && one.belt !== f.belt) return false;
+      if (f.look === 'chosen' && !(one.prepaid && one.prepaid.chosen)) return false;
+      if (f.look === 'notchosen' && !(one.prepaid && !one.prepaid.chosen)) return false;
       if (f.look === 'none' && one.entry) return false;
-      if (f.look === 'check' && !(one.entry && one.entry.checkGroup)) return false;
+      if (f.look === 'check' && !checks(one)) return false;
       if (f.look === 'unpaid' && !owes(one)) return false;
+      if (f.look === 'notcovered' && !(one.prepaid && one.prepaid.notPaidCents)) return false;
       if (f.look === 'back' && !wentBack(one)) return false;
       if (f.look === 'owed' && !one.owedCents) return false;
       if (f.look === 'waiting' && !one.waitlisted) return false;
       return !q || (one.name + ' ' + school(one)).toLowerCase().indexOf(q) >= 0;
     });
   }
+  function checks(one) { return !!(one.entry && one.entry.checkGroup) || !!(one.prepaid && one.prepaid.checkGroup); }
   function filterOn() { return !!at.q.trim() || Object.keys(at.filter).some(function (key) { return at.filter[key]; }); }
   function chip(kind, key, label, people) {
     var on = at.filter[kind] === key;
@@ -364,9 +369,10 @@
     var counts = roster.counts, people = roster.people;
     var owed = people.filter(function (one) { return one.owedCents; }).length, unpaid = people.filter(owes).length, back = people.filter(wentBack).length;
     var belts = roster.words.beltChoices.filter(function (one) { return people.some(function (person) { return person.belt === one.key; }); });
-    var look = [counts.noEvents && ['none', 'No events yet', counts.noEvents], counts.checkGroup && ['check', 'Check the group', counts.checkGroup], unpaid && ['unpaid', 'Not paid', unpaid], back && ['back', 'Payment went back', back], owed && ['owed', 'Difference open', owed], counts.waitlisted && ['waiting', 'Waiting', counts.waitlisted]].filter(Boolean);
+    var missing = people.filter(function (one) { return one.prepaid && one.prepaid.notPaidCents; }).length, check = people.filter(function (one) { return !one.waitlisted && checks(one); }).length;
+    var look = [counts.noEvents && ['none', 'No events yet', counts.noEvents], check && ['check', 'Check the group', check], missing && ['notcovered', 'Extra event not paid', missing], unpaid && ['unpaid', 'Not paid', unpaid], back && ['back', 'Payment went back', back], owed && ['owed', 'Difference open', owed], counts.waitlisted && ['waiting', 'Waiting', counts.waitlisted]].filter(Boolean);
     var rows = shown();
-    return '<div class="tn-top"><p><strong>' + counts.people + (counts.people === 1 ? ' competitor' : ' competitors') + '</strong></p>' +
+    return paidHtml() + '<div class="tn-top"><p><strong>' + counts.people + (counts.people === 1 ? ' competitor' : ' competitors') + '</strong></p>' +
       (at.setup.saved.active ? '<button type="button" class="big primary" data-act="tn-add">Sign up a student</button>' : '') + '</div>' +
       '<p class="meta">By event</p><div class="tn-chips">' + counts.byEvent.map(function (one) { return chip('event', one.key, one.name, one.people); }).join('') + '</div>' +
       '<p class="meta">By group</p><div class="tn-chips">' + counts.byGroup.map(function (one) { return chip('group', one.key, one.name, one.people); }).join('') + '</div>' +
@@ -376,7 +382,7 @@
       '<label>Belt<select data-tn-belt><option value="">Every belt</option>' + belts.map(function (one) { return '<option value="' + esc(one.key) + '"' + (at.filter.belt === one.key ? ' selected' : '') + '>' + esc(one.name) + '</option>'; }).join('') + '</select></label></div>' +
       '<p class="meta" role="status">' + rows.length + ' of ' + people.length + ' shown.' + (filterOn() ? ' <button type="button" class="textbtn" data-act="tn-clear">Show everybody</button>' : '') + '</p>' +
       (rows.length ? '<ul class="tn-people">' + rows.map(personRow).join('') + '</ul>' : '<p class="quiet">' + (people.length ? 'Nobody matches.' : 'Nobody is signed up yet.') + '</p>') +
-      (people.length ? '<div class="tn-acts"><button type="button" class="big" data-act="tn-print" data-what="roster">Print the roster</button><button type="button" class="big" data-act="tn-print" data-what="rings">Print a list for each event</button><button type="button" class="big" data-act="tn-csv">Download a spreadsheet</button></div>' : '');
+      (people.length ? '<div class="tn-acts"><button type="button" class="big" data-act="tn-print" data-what="roster">Print the roster</button><button type="button" class="big" data-act="tn-print" data-what="rings">Print a list for each event</button>' + (counts.alreadyPaid && counts.alreadyPaid.notChosen ? '<button type="button" class="big" data-act="tn-print" data-what="notchosen">Print who has not chosen</button>' : '') + '<button type="button" class="big" data-act="tn-csv">Download a spreadsheet</button></div>' : '');
   }
 
   function difference(cents) { return cents > 0 ? money(cents) + ' more to collect' : money(-cents) + ' to give back'; }
@@ -388,12 +394,173 @@
       return '<li>' + esc(at.ctx.day(item.on) + ', ' + item.by + ': ' + item.reason) + (item.owedCents ? '. ' + esc(difference(item.owedCents)) + (item.handledBy ? ', done by ' + esc(item.handledBy) : '') : '') + '</li>';
     }).join('') + '</ul></details>' : '';
     return '<li class="tn-person' + (one.waitlisted ? ' is-waiting' : '') + '"><div class="tn-main"><strong>' + esc(one.name) + '</strong><span class="meta">' + esc(about) + '</span>' +
-      (entry ? '<span class="tn-group">' + esc(entry.groupName) + (entry.package ? ' · Package' + (entry.otherDate ? (entry.otherDateOff ? '. ' + esc(entry.otherDate) + ' was canceled' : ', also ' + esc(entry.otherDate)) : '') + (entry.jerseySize ? ' · Jersey ' + esc(entry.jerseySize) : '') : '') + '</span><span class="tn-list">' + esc(entry.eventNames.join(', ')) + '</span>' : '<span class="roster-flag">No events picked yet</span>') +
-      (entry && entry.checkGroup ? '<span class="roster-flag">Check the group' + (entry.reason ? ': ' + esc(entry.reason) : '') + '</span>' : '') + history + '</div>' +
+      (entry ? '<span class="tn-group">' + esc(entry.groupName) + (entry.package ? ' · Package' + (entry.otherDate ? (entry.otherDateOff ? '. ' + esc(entry.otherDate) + ' was canceled' : ', also ' + esc(entry.otherDate)) : '') + (entry.jerseySize ? ' · Jersey ' + esc(entry.jerseySize) : '') : '') + '</span><span class="tn-list">' + esc(entry.eventNames.join(', ')) + '</span>' : one.prepaid ? '' : '<span class="roster-flag">No events picked yet</span>') + prepaidLine(one) +
+      (entry && entry.checkGroup && !one.prepaid ? '<span class="roster-flag">Check the group' + (entry.reason ? ': ' + esc(entry.reason) : '') + '</span>' : '') + history + '</div>' +
       '<div class="tn-end"><span class="' + (owes(one) || wentBack(one) ? 'roster-flag' : 'meta') + '">' + esc(payWords(one)) + '</span>' +
       (one.owedCents ? '<span class="roster-flag">' + esc(difference(one.owedCents)) + '</span><button type="button" class="textbtn" data-act="tn-handled" data-id="' + esc(one.id) + '" data-cents="' + one.owedCents + '">Mark as done</button>' : '') +
-      '<button type="button" class="textbtn" data-act="tn-edit" data-id="' + esc(one.id) + '">' + (entry ? 'Change' : 'Pick events') + '</button></div></li>';
+      '<button type="button" class="textbtn" data-act="tn-edit" data-id="' + esc(one.id) + '">' + (entry ? 'Change' : 'Pick events') + '</button>' +
+      (canAdd() && one.memberId && !one.waitlisted && (one.prepaid || one.state === 'unpaid' || one.state === 'gymdesk' || one.state === 'free') && !(entry && entry.package) ? '<button type="button" class="textbtn" data-act="tn-one" data-id="' + esc(one.id) + '">' + (one.prepaid ? 'Change the package' : 'Mark as already paid') + '</button>' : '') + '</div></li>';
   }
+
+  // -------------------------------------------------------------------------
+  // Already paid, package: students who paid before the CRM.
+  // -------------------------------------------------------------------------
+
+  function paidList() { return (at.roster && at.roster.paidList) || null; }
+  function canAdd() { var list = paidList(); return !!(list && list.can.add); }
+  function plural(count, one, many) { return count + ' ' + (count === 1 ? one : many); }
+
+  function prepaidLine(one) {
+    var esc = at.ctx.esc, paid = one.prepaid;
+    if (!paid) return '';
+    return '<span class="meta">Package covers ' + esc(paid.covers) + (paid.boughtExtras ? '. ' + plural(paid.boughtExtras, 'extra event', 'extra events') + ' paid here' : '') + (paid.note ? '. ' + esc(paid.note) : '') + '</span>' +
+      (paid.chosen ? '' : '<span class="roster-flag">Has not chosen events yet' + (paid.told ? '. Told ' + esc(at.ctx.day(paid.told)) : '') + '</span>') +
+      (paid.checkGroup ? '<span class="roster-flag">Check the group. The belt or the plan changed since they paid</span>' : '') +
+      (paid.notPaidCents ? '<span class="roster-flag">' + money(paid.notPaidCents) + ' for an extra event is not paid</span>' : '');
+  }
+
+  /** The part on top of the roster. Nothing at all while the switch is off. */
+  function paidHtml() {
+    var list = paidList(), esc = at.ctx.esc;
+    if (!list) return '';
+    var counts = at.roster.counts.alreadyPaid;
+    var day = at.day == null ? list.chooseBy || '' : at.day;
+    return '<div class="card tn-paid"><h4>Already paid, package</h4>' +
+      (counts.people ? '<p><strong>' + plural(counts.people, 'student', 'students') + '</strong> paid before the CRM. ' + counts.chosen + ' chose their events, ' + counts.notChosen + ' did not yet.</p><div class="tn-chips">' + chip('look', 'notchosen', 'Has not chosen', counts.notChosen) + chip('look', 'chosen', 'Has chosen', counts.chosen) + '</div>'
+        : '<p class="quiet">Nobody is on the list yet.' + (list.can.add ? '' : ' An owner adds them.') + '</p>') +
+      (list.can.day ? '<div class="tn-day"><label>Families can choose and change until<input id="tn-day" type="date" value="' + esc(day) + '"' + (at.setup.event.startsOn ? ' max="' + esc(at.setup.event.startsOn) + '"' : '') + '></label>' + (day !== (list.chooseBy || '') ? '<button type="button" class="big" data-act="tn-day-save"' + (at.busy ? ' disabled' : '') + '>Save the day</button>' : '') + '</div>' +
+        (list.chooseBy || !list.lastDay ? '' : '<p class="meta">With no day here, they can change until ' + esc(at.ctx.day(list.lastDay)) + '.</p>') : list.lastDay ? '<p class="meta">Families can choose and change until ' + esc(at.ctx.day(list.lastDay)) + '.</p>' : '') +
+      (list.can.add || (list.can.notice && counts.people) ? '<div class="tn-acts">' + (list.can.add ? '<button type="button" class="big" data-act="tn-list">Add a list</button><button type="button" class="big" data-act="tn-one">Add one student</button>' : '') +
+        (list.can.notice && counts.people ? '<button type="button" class="big primary" data-act="tn-notice">Ask them to choose</button>' : '') + '</div>' : '') + '</div>';
+  }
+
+  var LIST_WORDS = { add: 'Will be added', on_list: 'Already on the list', other_numbers: 'On the list with other numbers', canceled: 'Canceled before', no_match: 'No match', more_than_one: 'More than one match', twice: 'Twice in this list', paid_here: 'Paid here', signed_up_here: 'Signed up here', fix: 'Fix this line' };
+
+  function listHtml() {
+    var esc = at.ctx.esc, list = at.list, seen = list.seen, columns = paidList().columns;
+    var groups = paidList().groups;
+    var example = 'Riley Sample, Waunakee, 120, ' + (groups[1] || groups[0]).name + ', 0, Bought in November';
+    var rows = seen ? seen.rows.slice().sort(function (a, b) { return (a.state === 'add') - (b.state === 'add') || a.row - b.row; }) : [];
+    var problems = rows.filter(function (row) { return row.state !== 'add' && row.state !== 'on_list'; }).length;
+    return '<div class="card tn-person-form"><h4>Add a list of students who already paid</h4>' +
+      '<p class="meta">Nothing is charged, and it does not count as new income. First you see what every line does.</p>' +
+      '<label>Paste the list<textarea id="tn-list-text" data-tn-list rows="8" spellcheck="false" placeholder="' + esc(columns.join(', ') + '\n' + example) + '">' + esc(list.text) + '</textarea></label>' +
+      '<p class="meta">The first line names the columns: ' + esc(columns.join(', ')) + '. A copy from a spreadsheet works. Paid as is one of: ' + esc(groups.map(function (one) { return one.name; }).join(', ')) + '. Extra events is how many extra events the package covers.</p>' +
+      (list.error ? '<p class="roster-error" role="alert">' + esc(list.error) + '</p>' : '') +
+      (seen ? '<p role="status"><strong>' + (seen.adding ? plural(seen.adding, 'student', 'students') + ' will be added.' : 'Nobody will be added.') + '</strong> ' + (problems ? plural(problems, 'line needs', 'lines need') + ' a look, and will not be added.' : '') + '</p><ul class="tn-people">' + rows.map(function (row) {
+        var fine = row.state === 'add' || row.state === 'on_list';
+        return '<li class="tn-person"><div class="tn-main"><strong>' + esc(row.student || row.name || 'Line ' + row.row) + '</strong><span class="meta">' + esc(['Line ' + row.row, row.school, row.amountPaidCents == null ? '' : money(row.amountPaidCents), row.groupName, row.extras ? plural(row.extras, 'extra event', 'extra events') : ''].filter(Boolean).join(' · ')) + '</span><span class="tn-list">' + esc(row.message) + '</span></div><div class="tn-end"><span class="' + (fine ? 'meta' : 'roster-flag') + '">' + esc(LIST_WORDS[row.state] || row.state) + '</span></div></li>';
+      }).join('') + '</ul>' : '') +
+      '<div class="event-actions">' + (seen && seen.adding ? '<button type="button" class="big primary" data-act="tn-list-save"' + (at.busy ? ' disabled' : '') + '>Add ' + plural(seen.adding, 'student', 'students') + '</button>' : '<button type="button" class="big primary" data-act="tn-list-check"' + (at.busy ? ' disabled' : '') + '>Check the list</button>') +
+      '<button type="button" class="big" data-act="tn-paid-close">Close</button></div></div>';
+  }
+  function sendList(save) {
+    var list = at.list;
+    if (at.busy) return;
+    if (!list.text.trim()) { list.error = 'Paste the list first.'; at.ctx.render(); return; }
+    at.busy = true; list.error = '';
+    at.ctx.render();
+    ask(base() + '/paid/' + (save ? 'save' : 'check'), { method: 'POST', body: save ? { list: list.text, adding: list.seen.adding } : { list: list.text } }, function (res) {
+      at.busy = false;
+      if (!res.ok || !res.body || !res.body.rows) { list.seen = null; list.error = said(res, 'That did not work. Check the list again.'); return; }
+      if (!save) { list.seen = res.body; return; }
+      at.view = ''; at.list = null; at.top = true;
+      at.ctx.toast('ok', plural(res.body.added, 'student was', 'students were') + ' added as already paid. Nothing was charged.');
+      reload();
+    });
+  }
+
+  function openOne(row) {
+    at.view = 'paid-one';
+    var paid = row && row.prepaid;
+    at.one = { id: row ? row.memberId : '', name: row ? row.name : '', on: !!paid, amount: paid ? (paid.amountPaidCents / 100).toFixed(2) : '', paidAs: paid ? paid.coversGroup : row && row.entry ? row.entry.groupKey : '', extras: String(paid ? paid.coversExtras : 0), note: (paid && paid.note) || '', error: '' };
+  }
+  function oneHtml() {
+    var esc = at.ctx.esc, one = at.one, groups = paidList().groups;
+    var group = groups.filter(function (item) { return item.key === one.paidAs; })[0], most = group ? group.extras : 0, counts = [];
+    for (var i = 0; i <= most; i += 1) counts.push('<option value="' + i + '"' + (String(i) === one.extras ? ' selected' : '') + '>' + (i || 'None') + '</option>');
+    return '<div class="card tn-person-form"><h4>' + (one.name ? esc(one.name) : 'Add one student who already paid') + '</h4><p class="meta">Nothing is charged, and it does not count as new income.</p>' + (one.name ? '' : at.ctx.findHtml()) +
+      '<div class="event-grid"><label>Amount they paid<input id="tn-one-amount" data-tn-one="amount" inputmode="decimal" maxlength="9" value="' + esc(one.amount) + '"></label>' +
+      '<label>Paid as<select data-tn-one="paidAs"><option value="">Pick a group…</option>' + groups.map(function (item) { return '<option value="' + esc(item.key) + '"' + (item.key === one.paidAs ? ' selected' : '') + '>' + esc(item.name) + '</option>'; }).join('') + '</select></label>' +
+      '<label>Extra events the package covers<select data-tn-one="extras">' + counts.join('') + '</select></label>' +
+      '<label>Note (optional)<input id="tn-one-note" data-tn-one="note" maxlength="300" value="' + esc(one.note) + '"></label></div>' +
+      (one.error ? '<p class="roster-error" role="alert">' + esc(one.error) + '</p>' : '') +
+      '<div class="event-actions"><button type="button" class="big primary" data-act="tn-one-save"' + (at.busy ? ' disabled' : '') + '>' + (one.on ? 'Save' : 'Add as already paid') + '</button>' + (one.on ? '<button type="button" class="big" data-act="tn-one-off"' + (at.busy ? ' disabled' : '') + '>Take off the list</button>' : '') + '<button type="button" class="big" data-act="tn-paid-close">Close</button></div></div>';
+  }
+  function sendOne(off) {
+    var one = at.one, picked = one.name ? null : at.ctx.picked(), id = one.id || (picked && picked.id) || '';
+    if (at.busy) return;
+    one.error = !id ? 'Pick a student first.' : !off && !one.amount.trim() ? 'Write the amount they paid.' : !off && !one.paidAs ? 'Pick what they paid as.' : '';
+    if (one.error) { at.ctx.render(); return; }
+    if (off && !root.confirm('Take ' + one.name + ' off the already paid list? Their events are removed. They stay on the roster as not paid until you cancel them.')) return;
+    at.busy = true;
+    at.ctx.render();
+    ask(base() + '/paid/' + (off ? encodeURIComponent(id) + '/off' : 'student'), { method: 'POST', body: off ? {} : { memberId: id, amount: one.amount, paidAs: one.paidAs, extras: Number(one.extras), note: one.note } }, function (res) {
+      at.busy = false;
+      if (!res.ok || !res.body || !res.body.saved) { one.error = said(res, 'That was not saved. Try again.'); return; }
+      at.view = ''; at.one = null;
+      at.ctx.unpick();
+      at.ctx.toast('ok', off ? 'Off the list.' : res.body.added ? 'Added as already paid. Nothing was charged.' : 'Saved.');
+      reload();
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // "Choose your events", to the families who have not.
+  // -------------------------------------------------------------------------
+
+  function loadNotice() {
+    at.notice = { loading: true };
+    ask(base() + '/notice/check', { method: 'POST', body: {} }, function (res) {
+      at.notice = res.ok && res.body && res.body.families ? res.body : { failed: said(res, 'The message did not load.') };
+    });
+  }
+  function noticeHtml() {
+    var esc = at.ctx.esc, all = at.notice, close = '<button type="button" class="big" data-act="tn-paid-close">Close</button>';
+    if (all.loading) return '<p class="quiet" role="status">Loading…</p>';
+    if (all.failed) return retry(all.failed, 'notice') + close;
+    if (all.done) {
+      var done = all.done;
+      return '<div class="card tn-person-form"><h4>Choose your events</h4><p role="status"><strong>' + plural(done.families, 'family has', 'families have') + ' the message in the app.</strong> ' + plural(done.emailed, 'email', 'emails') + ' sent.' + (done.left ? ' ' + done.left + ' to go…' : '') + '</p>' +
+        (all.stopped ? '<p class="roster-error" role="alert">' + esc(all.stopped) + '</p>' : '') +
+        (done.problems.length ? '<p class="meta">No email went to:</p><ul class="tn-plain">' + done.problems.map(function (one) { return '<li>' + esc(one.family + (one.note ? ': ' + one.note : '')) + '</li>'; }).join('') + '</ul>' : '') +
+        '<div class="event-actions">' + (all.stopped && done.left ? '<button type="button" class="big primary" data-act="tn-notice-go">Send the emails that are left</button>' : '') + (at.busy ? '' : close) + '</div></div>';
+    }
+    var first = all.families[0], counts = all.counts;
+    return '<div class="card tn-person-form"><h4>Choose your events</h4>' +
+      '<p class="meta">One message for each family, only to families of students who are already paid and have not chosen. It goes to their messages in the app and by email.</p>' +
+      (all.blockers.length ? '<div class="note" role="note"><strong>Not ready to send</strong><ul class="tn-plain">' + all.blockers.map(function (one) { return '<li>' + esc(one) + '</li>'; }).join('') + '</ul></div>' : '') +
+      (all.unfinished ? '<div class="note" role="note"><strong>' + plural(all.unfinished.left, 'email was', 'emails were') + ' not sent last time.</strong><button type="button" class="big" data-act="tn-notice-rest"' + (at.busy || all.blockers.length ? ' disabled' : '') + '>Send the emails that are left</button></div>' : '') +
+      (all.toldToday.length ? '<p class="meta">Not asked again, because they were told in the last day: ' + esc(all.toldToday.map(function (one) { return one.students.join(' and '); }).join(', ')) + '.</p>' : '') +
+      (!first ? '<p class="quiet">There is nobody to ask now.</p>' : '<p role="status"><strong>' + plural(counts.families, 'family', 'families') + ', ' + plural(counts.students, 'student', 'students') + ', ' + plural(counts.emails, 'email', 'emails') + '.</strong>' + (counts.reminders ? ' ' + plural(counts.reminders, 'is a reminder', 'are reminders') + '.' : '') + '</p>' +
+        '<ul class="tn-people">' + all.families.map(function (one, index) {
+          return '<li class="tn-person"><div class="tn-main"><strong>' + esc(one.students.join(', ')) + '</strong><span class="meta">' + esc([one.family, one.schools.join(', '), one.lastTold ? 'Reminder, first told ' + at.ctx.day(one.lastTold) : ''].filter(Boolean).join(' · ')) + '</span><span class="' + (one.emails.length ? 'tn-list' : 'roster-flag') + '">' + esc(one.emails.join(', ') || one.noEmail + ', so only in the app') + '</span>' +
+            '<details class="tn-history"' + (index ? '' : ' open') + '><summary>Read the message</summary><p class="tn-letter"><strong>' + esc(one.subject) + '</strong>\n\n' + esc(one.body) + '</p></details></div></li>';
+        }).join('') + '</ul>') +
+      '<div class="event-actions">' + (first ? '<button type="button" class="big primary" data-act="tn-notice-send"' + (at.busy || all.blockers.length ? ' disabled' : '') + '>Send to ' + plural(counts.families, 'family', 'families') + '</button>' : '') + close + '</div></div>';
+  }
+  /** Twenty emails at a time, until none are left. The same id again never sends the same email twice. */
+  function sendNotice(sendId, token) {
+    var notice = at.notice;
+    at.busy = true; notice.sendId = sendId; notice.token = token; notice.stopped = '';
+    at.ctx.render();
+    ask(base() + '/notice/send', { method: 'POST', body: { sendId: sendId, token: token, confirm: true } }, function (res) {
+      if (at.notice !== notice) return;
+      if (!res.ok || !res.body || !res.body.sent) {
+        at.busy = false;
+        if (notice.done) { notice.stopped = 'The CRM did not answer. What was sent stays sent.'; return; }
+        if (!res.offline && res.body && res.body.error) { at.ctx.toast('bad', said(res, '')); loadNotice(); return; }
+        at.ctx.toast('bad', 'The CRM did not answer. The message may have started. This page shows what is left.'); loadNotice(); return;
+      }
+      var before = notice.done && notice.done.left;
+      notice.done = res.body;
+      if (res.body.left && res.body.left !== before) { sendNotice(sendId, token); return; }
+      at.busy = false;
+      if (res.body.left) notice.stopped = 'Some emails are still waiting.';
+      loadRoster();
+    });
+  }
+  function newId() { return root.crypto && root.crypto.randomUUID ? root.crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, function () { return Math.floor(Math.random() * 16).toString(16); }); }
 
   // -------------------------------------------------------------------------
   // Sign somebody up, or change them.
@@ -442,6 +609,7 @@
     var p = at.person = blank();
     at.view = 'person';
     if (!one) return;
+    p.prepaid = one.prepaid || null;
     p.id = one.id; p.name = one.name; p.visiting = one.visiting; p.kind = one.visiting ? 'guest' : 'member'; p.who = one.memberId || '';
     p.guest.rank = one.belt || ''; p.guest.school = one.visiting ? one.school || '' : ''; p.guest.birthDate = (one.entry && one.entry.birthDate) || '';
     if (one.entry) {
@@ -479,18 +647,18 @@
     var group = view && view.groups.filter(function (one) { return one.key === p.group; })[0];
     var body = '';
     if (view) {
-      body = '<p class="meta">' + esc([view.beltName || 'No belt on file', view.levelName, view.whoName].filter(Boolean).join(' · ')) + '</p>' +
+      body = '<p class="meta">' + esc([view.beltName || 'No belt on file', view.levelName, view.whoName].filter(Boolean).join(' · ')) + '</p>' + (p.prepaid ? '<p class="meta">' + esc('Already paid, package. It covers ' + p.prepaid.covers + '.') + '</p>' :
         (view.who !== 'visiting' ? '<label>Plan<select data-tn-p="plan">' + ['adp', 'member'].map(function (who) {
           return '<option value="' + who + '"' + (who === (p.plan || view.who) ? ' selected' : '') + '>' + esc(at.setup.words.who[who]) + '</option>';
         }).join('') + '</select></label>' : '') +
         '<label>Group<select data-tn-p="group"><option value="">Pick a group…</option>' + view.groups.map(function (one) {
           return '<option value="' + esc(one.key) + '"' + (one.key === p.group ? ' selected' : '') + '>' + esc(one.name + ', ' + money(one.oneCents) + (one.key === view.suggested ? ' (fits this student)' : '')) + '</option>';
-        }).join('') + '</select></label>';
+        }).join('') + '</select></label>');
     }
     if (group) {
       body += '<fieldset class="tn-set tn-picks"><legend>Events</legend>' + view.events.filter(function (event) { return group.included.concat(group.extras).indexOf(event.key) >= 0; }).map(function (event) {
         var extra = group.extras.indexOf(event.key) >= 0;
-        return '<label class="checkline"><input type="checkbox" data-tn-event="' + esc(event.key) + '"' + (p.events.indexOf(event.key) >= 0 ? ' checked' : '') + '><span>' + esc(event.name) + '<span class="meta">' + (!extra ? 'In the price' : group.addOn && group.addOn.events.indexOf(event.key) >= 0 ? 'Add-on, ' + money(p.package ? group.addOn.packageCents : group.addOn.oneCents) + ' for one or all' : '+' + money(p.package ? view.extraPackageCents : view.extraCents)) + '</span></span></label>';
+        return '<label class="checkline"><input type="checkbox" data-tn-event="' + esc(event.key) + '"' + (p.events.indexOf(event.key) >= 0 ? ' checked' : '') + '><span>' + esc(event.name) + '<span class="meta">' + (!extra ? (p.prepaid ? 'Already paid' : 'In the price') : p.prepaid ? 'Extra event' : group.addOn && group.addOn.events.indexOf(event.key) >= 0 ? 'Add-on, ' + money(p.package ? group.addOn.packageCents : group.addOn.oneCents) + ' for one or all' : '+' + money(p.package ? view.extraPackageCents : view.extraCents)) + '</span></span></label>';
       }).join('') + '</fieldset>' +
         (view.package && group.packageCents != null && !p.id ? '<label class="checkline"><input type="checkbox" data-tn-p="package"' + (p.package ? ' checked' : '') + '><span>' + esc(view.package.name) + ', ' + money(group.packageCents) + '<span class="meta">Also signs them up for ' + esc(view.package.otherDate.name) + (view.package.jersey ? '. Free jersey' : '') + '. No refund after the first tournament.</span></span></label>' : '') +
         (p.package && p.id ? '<p class="meta">Part of a package. The events change on both dates.</p>' : '') +
@@ -499,7 +667,7 @@
     var other = view && ((p.group && view.suggested && p.group !== view.suggested) || (p.plan && p.plan !== p.had));
     var why = view && (p.id || other) ? '<label>Reason<input id="tn-reason" data-tn-p="reason" maxlength="200" value="' + esc(p.reason) + '" placeholder="' + (p.id ? 'What the family asked for' : 'Why another group or plan') + '"></label>' : '';
     return '<div class="card tn-person-form">' + top + body + why + totalHtml(p) +
-      '<div class="event-actions"><button type="button" class="big primary" data-act="tn-person-save"' + (at.busy || p.loading || !p.price ? ' disabled' : '') + '>' + (p.id ? 'Save the change' : 'Sign up') + '</button><button type="button" class="big" data-act="tn-person-close">Cancel</button></div></div>';
+      '<div class="event-actions"><button type="button" class="big primary" data-act="tn-person-save"' + (at.busy || p.loading || !p.price || (p.prepaid && p.price.totalCents) ? ' disabled' : '') + '>' + (p.id ? 'Save the change' : 'Sign up') + '</button><button type="button" class="big" data-act="tn-person-close">Cancel</button></div></div>';
   }
 
   function totalHtml(p) {
@@ -509,6 +677,7 @@
     if (!p.price) return p.view ? '<p class="quiet">' + (p.group ? 'Check the events.' : 'Pick a group and check the events.') + '</p>' : '';
     var change = p.id && p.change;
     var words = !change ? (p.price.paidTo === 'host' ? 'They pay the host. Nothing is collected here.' : 'Nothing is charged now. Take the payment at the register. A card fee is added only when a family pays online.')
+      : change.alreadyPaid ? (change.notCoveredCents ? 'The package does not cover this. The family can add it on their own page and pay for it there, or an owner can change what the package covers.' : 'Already paid. Nothing to collect.')
       : !change.paid ? 'Not paid yet, so this is the new price.'
         : change.owedCents === 0 ? 'No difference. Nothing to collect or give back.'
           : 'Difference: ' + difference(change.owedCents) + '. Nothing is charged or refunded by itself.';
@@ -554,12 +723,13 @@
   function columns() { return at.roster.counts.byEvent; }
   function csv(people) {
     var events = columns();
-    var lines = [['Name', 'School', 'Age', 'Belt', 'Group', 'Status'].concat(events.map(function (one) { return one.name; }), ['Package', 'Jersey size', 'Price', 'Paid', 'Payment', 'Difference', 'Note'])];
+    var lines = [['Name', 'School', 'Age', 'Belt', 'Group', 'Status'].concat(events.map(function (one) { return one.name; }), ['Package', 'Jersey size', 'Price', 'Paid', 'Payment', 'Difference', 'Note'], paidList() ? ['Paid before the CRM', 'Package covers', 'Chose events'] : [])];
     people.forEach(function (one) {
       var entry = one.entry;
       lines.push([one.name, school(one), one.age, one.beltName, entry ? entry.groupName : '', one.waitlisted ? 'Waiting' : 'Signed up']
         .concat(events.map(function (event) { return entry && entry.events.indexOf(event.key) >= 0 ? 'X' : ''; }),
-          [entry && entry.package ? 'Yes' : '', entry && entry.jerseySize, entry ? (entry.totalCents / 100).toFixed(2) : '', one.paidCents == null ? '' : (one.paidCents / 100).toFixed(2), STATES[one.state], one.owedCents ? difference(one.owedCents) : '', !entry ? 'No events picked yet' : entry.checkGroup ? 'Check the group' : '']));
+          [entry && entry.package ? 'Yes' : '', entry && entry.jerseySize, entry ? (entry.totalCents / 100).toFixed(2) : '', one.paidCents == null ? '' : (one.paidCents / 100).toFixed(2), STATES[one.state], one.owedCents ? difference(one.owedCents) : '', !entry ? 'No events picked yet' : entry.checkGroup ? 'Check the group' : ''],
+          !paidList() ? [] : one.prepaid ? [one.prepaid.amountPaidCents == null ? 'Yes' : (one.prepaid.amountPaidCents / 100).toFixed(2), one.prepaid.covers, one.prepaid.chosen ? 'Yes' : 'No'] : ['', '', '']));
     });
     return '\ufeff' + lines.map(function (line) { return line.map(cell).join(','); }).join('\r\n') + '\r\n';
   }
@@ -576,7 +746,17 @@
   function paper(what) {
     var esc = at.ctx.esc, people = shown().filter(function (one) { return !one.waitlisted; }), events = columns();
     var head = '<h1>' + esc(at.setup.event.name) + '</h1><p>' + esc((at.setup.event.startsOn ? at.ctx.day(at.setup.event.startsOn) + ' · ' : '') + people.length + (people.length === 1 ? ' competitor' : ' competitors') + (filterOn() ? ' (only the ones you filtered)' : '')) + '</p>';
+    if (what === 'notchosen') {
+      var late = at.roster.people.filter(function (one) { return !one.waitlisted && one.prepaid && !one.prepaid.chosen; });
+      return '<h1>' + esc(at.setup.event.name) + '</h1><p>Already paid, and no events chosen yet: ' + late.length + '</p><table><thead><tr><th>Name</th><th>School</th><th>Belt</th><th>Package covers</th><th>Told</th></tr></thead><tbody>' + late.map(function (one) {
+        return '<tr><td>' + esc(one.name) + '</td><td>' + esc(school(one)) + '</td><td>' + esc(one.beltName || '') + '</td><td>' + esc(one.prepaid.covers) + '</td><td>' + esc(one.prepaid.told ? at.ctx.day(one.prepaid.told) : 'Not yet') + '</td></tr>';
+      }).join('') + '</tbody></table>';
+    }
     if (what === 'roster') {
+      var paid = people.filter(function (one) { return one.prepaid; });
+      var sum = function (list, keep) { return list.map(function (one) { return one.name + ' ' + people.filter(function (person) { return keep(person, one.key); }).length; }).join(' · '); };
+      head += '<p>' + esc('By event: ' + sum(events, function (one, key) { return !!one.entry && one.entry.events.indexOf(key) >= 0; })) + '<br>' + esc('By group: ' + sum(at.roster.counts.byGroup, function (one, key) { return !!one.entry && one.entry.groupKey === key; })) +
+        (paid.length ? '<br>' + esc('Already paid, package: ' + paid.length + ' · chose their events ' + paid.filter(function (one) { return one.prepaid.chosen; }).length + ' · not yet ' + paid.filter(function (one) { return !one.prepaid.chosen; }).length) : '') + '</p>';
       return head + '<table class="tn-wide"><thead><tr><th class="n">Name</th><th class="a">Age</th><th>Belt</th><th>School</th><th>Group</th>' + events.map(function (one) { return '<th class="x"><span>' + esc(one.name) + '</span></th>'; }).join('') + '</tr></thead><tbody>' + people.map(function (one) {
         return '<tr><td>' + esc(one.name) + '</td><td>' + (one.age == null ? '' : one.age) + '</td><td>' + esc(one.beltName || '') + '</td><td>' + esc(school(one)) + '</td><td>' + esc(one.entry ? one.entry.groupName : 'No events yet') + '</td>' +
           events.map(function (event) { return '<td class="x">' + (one.entry && one.entry.events.indexOf(event.key) >= 0 ? 'X' : '') + '</td>'; }).join('') + '</tr>';
@@ -615,7 +795,7 @@
     if (act.indexOf('tn-') !== 0) return false;
     at.ctx = Object.assign({}, at.ctx, ctx);
     var p = at.person;
-    if (act === 'tn-retry') { if (el.getAttribute('data-what') === 'setup') loadSetup(); else loadRoster(); }
+    if (act === 'tn-retry') { if (el.getAttribute('data-what') === 'setup') loadSetup(); else if (el.getAttribute('data-what') === 'notice') loadNotice(); else loadRoster(); }
     else if (act === 'tn-switch') {
       var on = el.getAttribute('data-on') === '1';
       if (!root.confirm(on ? 'Turn on tournament sign-up for LVLUP? Families can then sign up for each tournament that uses its events and prices.' : 'Turn off tournament sign-up for LVLUP? Families can no longer sign up for a tournament online.')) return true;
@@ -671,6 +851,27 @@
       });
       return true;
     }
+    else if (act === 'tn-list') { at.view = 'paid-list'; at.list = { text: '', seen: null, error: '' }; at.top = true; }
+    else if (act === 'tn-list-check' || act === 'tn-list-save') { sendList(act === 'tn-list-save'); return true; }
+    else if (act === 'tn-one') { at.ctx.unpick(); openOne(at.roster.people.filter(function (one) { return one.id === el.getAttribute('data-id'); })[0]); at.top = true; }
+    else if (act === 'tn-one-save' || act === 'tn-one-off') { sendOne(act === 'tn-one-off'); return true; }
+    else if (act === 'tn-notice') { at.view = 'notice'; at.top = true; loadNotice(); }
+    else if (act === 'tn-notice-send') {
+      if (at.busy || !root.confirm('Send “Choose your events” to ' + plural(at.notice.counts.families, 'family', 'families') + ' now? This cannot be taken back.')) return true;
+      sendNotice(newId(), at.notice.token); return true;
+    }
+    else if (act === 'tn-notice-rest') { sendNotice(at.notice.unfinished.sendId, ''); return true; }
+    else if (act === 'tn-notice-go') { sendNotice(at.notice.sendId, at.notice.token); return true; }
+    else if (act === 'tn-paid-close') { at.view = ''; at.list = at.one = at.notice = null; at.busy = false; at.top = true; at.ctx.unpick(); }
+    else if (act === 'tn-day-save') {
+      if (at.busy) return true;
+      at.busy = true;
+      ask(base() + '/choose-by', { method: 'POST', body: { day: at.day || null } }, function (res) {
+        at.busy = false;
+        at.ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? 'The day is saved.' : said(res, 'That was not saved. Try again.'));
+        if (res.ok) { at.day = null; loadRoster(); }
+      });
+    }
     else if (act === 'tn-print') { print(el.getAttribute('data-what')); return true; }
     else if (act === 'tn-csv') { download(); return true; }
     else return false;
@@ -692,6 +893,19 @@
   function onInput(el, ctx) {
     if (!el || !el.getAttribute || !at.ctx) return false;
     at.ctx = Object.assign({}, at.ctx, ctx);
+    if (el.id === 'tn-day') { at.day = el.value; at.ctx.render(); return true; }
+    if (el.getAttribute('data-tn-list') != null) {
+      if (!at.list) return true;
+      at.list.text = el.value;
+      if (at.list.seen || at.list.error) { at.list.seen = null; at.list.error = ''; at.ctx.render(); }
+      return true;
+    }
+    if (el.getAttribute('data-tn-one')) {
+      if (!at.one) return true;
+      at.one[el.getAttribute('data-tn-one')] = el.value;
+      if (el.getAttribute('data-tn-one') === 'paidAs') { at.one.extras = '0'; at.ctx.render(); }
+      return true;
+    }
     if (el.id === 'tn-q') { at.q = el.value; at.ctx.render(); return true; }
     if (el.getAttribute('data-tn-belt') != null) { at.filter.belt = el.value; at.ctx.render(); return true; }
     if (el.getAttribute('data-tn')) { if (at.draft || el.getAttribute('data-tn') === 'copy') { if (typeRule(el)) at.ctx.render(); } return true; }
