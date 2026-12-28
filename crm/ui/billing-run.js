@@ -219,6 +219,12 @@
     return row ? { id: id, tried: tried, row: row } : null;
   }
 
+  /** The other bills the same payment had closed. */
+  function openToo(others) {
+    if (!others || !others.length) return '';
+    return ' Also open again, under Needs attention: ' + others.map(function (bill) { return (bill.memberNames || 'Member not known') + ', due ' + day(bill.dueOn); }).join('; ') + '.';
+  }
+
   /** Any bill on the page a GymDesk payment is on: waiting, looked ahead at, or in a past run. */
   function findPaid(id, due) {
     var lists = [];
@@ -637,7 +643,7 @@
       var paid = row.gymdeskPaid || [];
       body = (paid.length > 1 ? paymentPick(ctx, 'Which payment was for something else?', paid.map(function (pay) { return { source: 'gymdesk', ref: pay.ref, cents: pay.cents, on: pay.on }; })) : '') +
         '<p>Say this for a down payment, a booking, a uniform, or anything else that was not tuition. The payment then never counts for tuition again, for anybody in the family.</p>' +
-        '<p>The tuition is still owed. A bill that is open is charged by the next morning run like any other. One that was closed already comes back to Needs attention, and an owner charges it there. Nothing is charged now.</p>' + noteField(ctx, 'What was it for? (you can leave this empty)');
+        '<p>The tuition is still owed. A bill that is still on its normal day is charged by the next morning run, if the family has a saved card or bank account. Any other bill stays under Needs attention until an owner answers it. A bill this payment closed already comes back there too, also one of a brother or sister. Nothing is charged now.</p>' + noteField(ctx, 'What was it for? (you can leave this empty)');
       go = 'It was for something else';
     } else if (ask.kind === 'went_through') {
       body = '<p>Find invoice ' + esc(row.invoiceNumber) + ' in Authorize.net and copy its transaction ID.</p><label>Transaction ID<input id="br-txn" inputmode="numeric" autocomplete="off" value="' + esc(typed('br-txn', '')) + '"></label>';
@@ -831,7 +837,7 @@
       }
     }
     send(ctx, base + (bill.tried ? '/resolve' : '/decide'), 'POST', body, function (res, mine) {
-      if (res.ok) finish(ctx, res.body && res.body.status === 'moved' ? 'Moved to ' + day(res.body.nextBillOn) + '.' + (res.body.thenOn ? ' The bill after that is ' + day(res.body.thenOn) + '.' : '') : res.body && res.body.status === 'picked' ? res.body.planName + ' is billed from now on. Nothing was charged.' : res.body && res.body.status === 'not_tuition' ? 'Saved. ' + (res.body.reopened ? 'The bill is open again, under Needs attention.' : 'The tuition is still owed.') + ' Nothing was charged.' : 'Saved.');
+      if (res.ok) finish(ctx, res.body && res.body.status === 'moved' ? 'Moved to ' + day(res.body.nextBillOn) + '.' + (res.body.thenOn ? ' The bill after that is ' + day(res.body.thenOn) + '.' : '') : res.body && res.body.status === 'picked' ? res.body.planName + ' is billed from now on. Nothing was charged.' : res.body && res.body.status === 'not_tuition' ? 'Saved. ' + (res.body.reopened ? 'The bill is open again, under Needs attention.' : 'The tuition is still owed.') + openToo(res.body.others) + ' Nothing was charged.' : 'Saved.');
       else if (noAnswer(res)) lost(mine);
       else {
         mine.message = messageOf(res, 'That was not saved.');

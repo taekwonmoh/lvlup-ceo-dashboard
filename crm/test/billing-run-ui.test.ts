@@ -744,7 +744,7 @@ test('a GymDesk payment that closed a bill is shown, and an owner can say it was
   const closed = { ...line({ scheduleId: 's6', memberNames: 'Sage Sample' }), action: undefined, status: 'settled', reason: 'gymdesk_payment', reasonText: 'GymDesk already collected this.' };
   const replies = (canAct: boolean) => all({
     [B + 'config']: config({ canAct }), [B + 'preview']: preview({ lines: [settled] }), [B + 'attention']: { chargingOn: false, items: [], waiting: [asked] }, [B + 'runs']: { runs: [run], stopped: [] }, [B + 'runs/r1']: { ...run, lines: [closed] },
-    ...Object.fromEntries(['s4', 's5', 's6'].map(id => ['POST ' + B + `schedules/${id}/decide`, { status: 'not_tuition', reopened: id === 's6', charged: false }])),
+    ...Object.fromEntries(['s4', 's5', 's6'].map(id => ['POST ' + B + `schedules/${id}/decide`, { status: 'not_tuition', reopened: id === 's6', others: id === 's6' ? [{ memberNames: '<b>Rowan</b> Sample', dueOn: '2026-12-29' }] : [], charged: false }])),
   });
   const page = desk('#billing-run', replies(true));
   await page.settle();
@@ -752,6 +752,7 @@ test('a GymDesk payment that closed a bill is shown, and an owner can say it was
   assert.match(page.text(), /Rowan Sample .* GymDesk took \$255\.00 for Wed, Dec 23, &lt;i&gt;Down payment&lt;\/i&gt; That payment was for something else/);
   page.click('br-ask', { 'data-kind': 'not_tuition', 'data-id': 's4', 'data-due': NEXT });
   assert.match(page.text(), /Was it for something else\?.*Rowan Sample.*The tuition is still owed\..*Nothing is charged now\./);
+  assert.match(page.text(), /A bill that is still on its normal day is charged by the next morning run, if the family has a saved card or bank account\. Any other bill stays under Needs attention until an owner answers it\. A bill this payment closed already comes back there too, also one of a brother or sister\./);
   page.click('br-go');
   await page.settle();
   // Two payments: which one is asked.
@@ -767,6 +768,7 @@ test('a GymDesk payment that closed a bill is shown, and an owner can say it was
   page.click('br-ask', { 'data-kind': 'not_tuition', 'data-id': 's6', 'data-due': NEXT });
   page.click('br-go');
   await page.settle();
+  assert.match(page.html(), /Saved\. The bill is open again, under Needs attention\. Also open again, under Needs attention: &lt;b&gt;Rowan&lt;\/b&gt; Sample, due Tue, Dec 29\. Nothing was charged\./);
   assert.deepEqual(page.sent.map(sent => [sent.path, sent.body]), ['s4', 's6'].map(id => [B + `schedules/${id}/decide`, { action: 'not_tuition', dueOn: NEXT }]));
 
   const lead = desk('#billing-run', replies(false), MANAGER);

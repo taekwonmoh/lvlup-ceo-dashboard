@@ -1287,7 +1287,7 @@ export async function planBillingRun(db: Queryable, input: {
   // The desk takes the whole price, so no bill only the desk takes gets a credit, new or opened again. GymDesk takes the ones before the start.
   const creditable = drafts.filter(draft => draft.open && !draft.line.deskOnly && !(draft.line.kind === 'due' && beforeStart(schools, draft)));
   takeCredits(creditable, lots, dayFor, turnOf);
-  const doubts = matchGymdesk(drafts, payments.gymdesk, lots);
+  const doubts = matchGymdesk(drafts, payments.gymdesk, lots, await answeredBills(db, payments.gymdesk));
   const held = matchLedger(drafts, payments, lots, input.promise);
   takeCredits(creditable.filter(draft => draft.open), lots, dayFor, turnOf);
   holdUnclearGymdesk(drafts, payments.gymdesk, held, doubts);
@@ -1515,14 +1515,39 @@ function exactlyTogether(cents: number, family: Draft[]): number[] | null {
   return add(0, []) || (left.every(price => price > 0) && isExactly(cents, left.reduce((sum, price) => sum + price, 0), family.length) ? left : null);
 }
 
+/** A bill of the family that is not open any more, and the payments it was closed with. */
+type Answered = { familyId: string; locationId: string; dueOn: string; cadence: string | null; cents: number; creditCents: number; paidWith: string[] };
+
+/**
+ * Bills around these payments that somebody answered, or that were charged. A family payment is still
+ * a question for the others then: it is compared with all of them together, not with what is left open.
+ */
+async function answeredBills(db: Queryable, payments: Payment[]): Promise<Answered[]> {
+  const asks = payments.filter(payment => payment.familyId && (payment.left || payment.rest));
+  if (!asks.length) return [];
+  const days = asks.map(payment => payment.on).sort();
+  return (await db.query(
+    `select ms.family_id::text as family_id, i.location_id, i.bill_date::text as due_on, s.billing_cadence, i.amount_cents, i.credit_cents,
+            array(select (x->>'source') || ':' || (x->>'ref') from jsonb_array_elements(i.settled_with) x) as paid_with
+       from recurring_billing_items i join memberships ms on ms.id = i.membership_id join imported_billing_schedules s on s.id = i.schedule_id
+      where ms.family_id = any($1::uuid[]) and i.bill_date between $2::date - 10 and $3::date + 10
+        and (i.status in ('charged', 'settled', 'waived', 'unconfirmed') or (i.status = 'planned' and i.live_claim))`,
+    [[...new Set(asks.map(payment => payment.familyId))], days[0], days[days.length - 1]],
+  )).rows.map((row): Answered => ({
+    familyId: String(row.family_id), locationId: String(row.location_id), dueOn: String(row.due_on), cadence: text(row.billing_cadence),
+    cents: int(row.amount_cents), creditCents: int(row.credit_cents), paidWith: row.paid_with as string[],
+  }));
+}
+
 /**
  * A payment GymDesk took for this member, close to the amount and the date, or for the whole family.
  * For the family it has to be the bills together to the cent: the sum of a few bills is near many
  * other amounts. One that is plainly for something else closes nothing, and one GymDesk does not call
  * tuition only closes a bill of exactly that price. Answers the bills such a payment comes close to: a
- * person says what it was for, and none of them is charged before that.
+ * person says what it was for, and none of them is charged before that. An answer about one child's
+ * bill (`answered`) is not one about the others.
  */
-function matchGymdesk(drafts: Draft[], payments: Payment[], lots: TuitionLot[]): Map<Draft, Set<Payment>> {
+function matchGymdesk(drafts: Draft[], payments: Payment[], lots: TuitionLot[], answered: Answered[]): Map<Draft, Set<Payment>> {
   const doubts = new Map<Draft, Set<Payment>>();
   const doubt = (draft: Draft, payment: Payment) => doubts.set(draft, (doubts.get(draft) || new Set()).add(payment));
   const open = drafts.filter(draft => draft.open).sort((a, b) => a.line.dueOn.localeCompare(b.line.dueOn));
@@ -1549,16 +1574,22 @@ function matchGymdesk(drafts: Draft[], payments: Payment[], lots: TuitionLot[]):
   }
   // One GymDesk payment for the whole family.
   for (const payment of payments) {
-    if (!(payment.left > 0) || !payment.familyId) continue;
+    if (!(payment.left || payment.rest) || !payment.familyId) continue;
     const family = open.filter(draft => draft.open && draft.row.familyId === payment.familyId && draft.row.locationId === payment.locationId && nearDate(payment, draft));
-    if (family.length < 2) continue;
+    // One that another payment closed is not part of this question.
+    const done = answered.filter(bill => bill.familyId === payment.familyId && bill.locationId === payment.locationId && Math.abs(daysApart(payment.on, bill.dueOn)) <= matchDays(bill.cadence)
+      && (!bill.paidWith.length || bill.paidWith.includes(`gymdesk:${payment.ref}`)));
+    const isNear = (bills: Answered[]) => [0, 1].some(credit => near(payment.cents, family.reduce((sum, { line }) => sum + line.tuitionCents + credit * line.creditCents, 0)
+      + bills.reduce((sum, bill) => sum + bill.cents + credit * bill.creditCents, 0)));
+    if (family.length && done.length && isNear(done)) for (const draft of family) doubt(draft, payment);
+    if (family.length < 2 || !(payment.left > 0)) continue;
     const prices = exactlyTogether(payment.cents, family);
     // The regular payment of a brother or sister whose bill is not one of these.
     const theirs = payment.prices.some(price => near(payment.cents, price.cents) && !family.some(draft => draft.row.id === price.scheduleId));
     if (prices && payment.what !== 'other' && !theirs) {
       const shares = splitCents(payment.cents, prices);
       family.forEach((draft, index) => take(draft, payment, shares[index]));
-    } else if (prices || near(payment.cents, family.reduce((sum, { line }) => sum + line.tuitionCents + line.creditCents, 0)) || near(payment.cents, family.reduce((sum, { line }) => sum + line.tuitionCents, 0))) {
+    } else if (prices || isNear([])) {
       for (const draft of family) doubt(draft, payment);
     }
   }
@@ -1659,9 +1690,10 @@ function holdUnclearGymdesk(drafts: Draft[], payments: Payment[], held: Map<Draf
     const { row, line } = draft;
     if (!draft.open || !(line.tuitionCents > 0)) continue;
     const oldSchool = (payment: Payment) => fromOldSchool(payment, payment.prices, row);
-    const spare = (payment: Payment) => payment.left || (fitsBill(payment.rest || 0, line) ? payment.rest! : 0);
+    // After an answer about another bill, what is left of the payment is still a question. Less than a tenth is GymDesk's fee, or rounding.
+    const spare = (payment: Payment) => payment.left || (doubts.get(draft)?.has(payment) || fitsBill(payment.rest || 0, line) || payment.rest! * 10 > payment.cents ? payment.rest || 0 : 0);
     const unclear = payments.filter(payment => {
-      if (payment.left > 0 && doubts.get(draft)?.has(payment)) return true;
+      if (spare(payment) > 0 && doubts.get(draft)?.has(payment)) return true;
       const mine = payment.gymdeskMemberId === row.gymdeskMemberId || oldSchool(payment);
       if (!(spare(payment) > 0) || (payment.locationId !== row.locationId && !oldSchool(payment)) || !(mine || payment.familyId === row.familyId)) return false;
       if (daysOff(payment.on, line) > matchDays(row.cadence) || payment.cents * 10 < line.tuitionCents) return false;
@@ -1794,7 +1826,9 @@ function holdPending(drafts: Draft[], pending: Pending[], held: Map<Draft, PlanR
     const all = theirs.reduce((sum, draft) => sum + whole(draft), 0);
     // The regular payment for the student it names.
     const regular = untouched && payment.plans.some(plan => near(left, plan.cents) && Math.abs(left - plan.cents) <= Math.abs(left - all));
-    const forAll = !regular && theirs.length > 0 && (theirs.length > 1 || !untouched) && (near(left, theirs.reduce((sum, { line }) => sum + line.tuitionCents, 0)) || near(left, all));
+    // What is left can be far from the open bills when the whole payment was a little off, so the whole is compared too.
+    const fits = (cents: number) => near(left, cents) || near(payment.cents, payment.cents - left + cents);
+    const forAll = !regular && theirs.length > 0 && (theirs.length > 1 || !untouched) && (fits(theirs.reduce((sum, { line }) => sum + line.tuitionCents, 0)) || fits(all));
     // One child's month can be paid already, and then the rest of the family does not add up to the payment.
     const own = [...new Map(payment.plans.map(plan => [plan.id, plan.cents])).values()].reduce((sum, cents) => sum + cents, 0);
     const more = !untouched ? left : own && !regular ? left - own : 0;

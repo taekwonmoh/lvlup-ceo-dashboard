@@ -273,7 +273,8 @@ async function approveSecondPlans(client: Sql, scheduleId: string, actor: Actor,
 /**
  * A person says a GymDesk payment was for something else than tuition: a down payment, a booking, a
  * uniform. It never counts for any bill again. A bill that is not closed yet is like any other from
- * now on. One it closed already is open again and waits for a person. Nothing is charged here.
+ * now on. Every one it closed already is open again and waits for a person, and the answer names the
+ * others. Nothing is charged here.
  * `payment` is only needed when a bill shows more than one.
  */
 async function notForTuition(pool: SqlPool, actor: Actor, input: { scheduleId: string; dueOn: string; payment: unknown; note: string; today: string }) {
@@ -290,17 +291,18 @@ async function notForTuition(pool: SqlPool, actor: Actor, input: { scheduleId: s
     const paid = (await client.query(`select id::text as id, location_id from imported_payments where gymdesk_ref = $1 for update`, [refs[0]])).rows[0];
     if (!paid) throw new CrmError(409, 'no_gymdesk_payment', 'That GymDesk payment is not here any more. Nothing was changed. Load it again.');
     await audit(client, actor, NOT_TUITION, { type: 'gymdesk_payment', id: String(paid.id), locationId: String(paid.location_id) }, { ref: refs[0], scheduleId: input.scheduleId, dueOn: input.dueOn, note: input.note || undefined });
-    await reopenGivenUp(client, input.today);
+    const opened = await reopenGivenUp(client, input.today, refs[0]);
     const stuck = (await client.query(
       `select 1 from recurring_billing_items where schedule_id = $1 and bill_date = $2::date and status = 'settled' and settled_with @> $3::jsonb`, [input.scheduleId, input.dueOn, JSON.stringify([{ source: 'gymdesk', ref: refs[0] }])],
     )).rowCount;
-    if (stuck) throw new CrmError(409, 'too_old', 'This bill is too old to open again, or another payment covers it too. Nothing was changed. Take what is owed at the register.');
+    if (stuck) throw new CrmError(409, 'paid_too', 'Another payment covers this bill too, so it is still paid. Nothing was changed.');
     // An older bill that waited only because of this payment is a plain older bill now. If another payment is in doubt, the page still says so.
     await client.query(
       `update recurring_billing_items i set reason = 'older_period', updated_at = now() from memberships ms, memberships mine, imported_billing_schedules s
         where s.id = $1 and mine.id = s.membership_id and ms.family_id = mine.family_id and i.membership_id = ms.id and i.status = 'skipped' and i.needs_staff and i.reason = 'gymdesk_unclear'`, [input.scheduleId],
     );
-    return { status: 'not_tuition', reopened: closed.length > 0, charged: false };
+    const isThis = (bill: { scheduleId: string; dueOn: string }) => bill.scheduleId === input.scheduleId && bill.dueOn === input.dueOn;
+    return { status: 'not_tuition', reopened: opened.some(isThis), others: opened.filter(bill => !isThis(bill)).map(({ memberNames, dueOn }) => ({ memberNames, dueOn })), charged: false };
   });
 }
 

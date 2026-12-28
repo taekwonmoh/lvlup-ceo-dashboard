@@ -290,9 +290,11 @@ const notCollected = (p: string) => `(not coalesce(${importedPaidSql(p)}, false)
  * not call paid any more, or never did: it was declined, returned, given back, or has a word nobody here
  * knows. The month is owed again, and a person decides: nothing is charged by itself.
  * A word the person already saw on that payment opens nothing. So is one whose payment a person said was
- * for something else: nobody paid that month. Answers how many are open again.
+ * for something else: nobody paid that month. `ref`: only the bills of that payment, right after a person
+ * said so. Then it is every one of them, however old, also from before billing started here. Nobody calls
+ * those owed until a person has looked. Answers which are open again.
  */
-export async function reopenGivenUp(db: Sql, on: string): Promise<number> {
+export async function reopenGivenUp(db: Sql, on: string, ref: string | null = null): Promise<Array<{ scheduleId: string; dueOn: string; memberNames: string }>> {
   // One statement, so the bill and its ledger row change together.
   return (await db.query(
     `with opened as (
@@ -301,24 +303,29 @@ export async function reopenGivenUp(db: Sql, on: string): Promise<number> {
             amount_cents = k.owed, fee_cents = 0, total_cents = k.owed, updated_at = now()
        from (select b.id, coalesce(jsonb_agg(y.x) filter (where not y.gone), '[]'::jsonb) as parts,
                     case when count(*) filter (where not y.gone) = 0 then b.amount_cents else least(b.amount_cents, sum((y.x->>'cents')::int) filter (where y.gone)) end::int as owed,
-                    case when bool_or(y.other) then 'older_period' else 'gymdesk_gave_up' end as why
+                    case when not bool_or(y.other) then 'gymdesk_gave_up' when b.bill_date < min(a.billing_start_on) then 'before_start' else 'older_period' end as why
                from recurring_billing_items b
-               join merchant_routes mr on mr.location_id = b.location_id join merchant_accounts a on a.location_id = mr.merchant_location_id and b.bill_date >= a.billing_start_on
+               join merchant_routes mr on mr.location_id = b.location_id join merchant_accounts a on a.location_id = mr.merchant_location_id
                cross join lateral (
                  select x, o.other, o.other or (x->>'source' = 'gymdesk' and exists (select 1 from imported_payments p where p.gymdesk_ref = x->>'ref'
                                                                   and ${notCollected('p')} and lower(btrim(coalesce(p.status, ''))) is distinct from x->>'status')) as gone
                    from jsonb_array_elements(b.settled_with) x
                    cross join lateral (select x->>'source' = 'gymdesk' and exists (select 1 from imported_payments p where p.gymdesk_ref = x->>'ref' and ${saidNotTuitionSql('p')}) as other) o) y
-              where b.status = 'settled' and b.bill_date >= $1::date - 90 and b.settled_with @> '[{"source": "gymdesk"}]'
+              where b.status = 'settled' and b.settled_with @> $2::jsonb and ($3::boolean or (b.bill_date >= a.billing_start_on and b.bill_date >= $1::date - 90))
               group by b.id
              -- A payment that only doubled one the bill already had is not missed.
              having bool_or(y.gone) and coalesce(sum((y.x->>'cents')::int) filter (where not y.gone), 0) < b.amount_cents) k
       where k.id = i.id and i.status = 'settled'
-      returning i.membership_id, i.bill_date, i.amount_cents, i.reason),
+      returning i.schedule_id, i.membership_id, i.bill_date, i.amount_cents, i.reason),
      ledger as (
      update billing_charge_ledger l set status = 'failed', needs_staff = true, retry_on = null, failure_reason = o.reason, amount_cents = o.amount_cents, fee_cents = 0, updated_at = now()
-       from opened o where l.membership_id = o.membership_id and l.period_on = o.bill_date and l.status = 'settled')
-     select membership_id from opened`,
-    [on],
-  )).rows.length;
+       from opened o where l.membership_id = o.membership_id and l.period_on = o.bill_date and l.status = 'settled' and o.reason <> 'before_start'),
+     gone as (
+     delete from billing_charge_ledger l using opened o where l.membership_id = o.membership_id and l.period_on = o.bill_date and l.status = 'settled' and o.reason = 'before_start')
+     select o.schedule_id::text as schedule_id, o.bill_date::text as due_on,
+            (select string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id)
+               from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = o.membership_id) as names
+       from opened o order by o.bill_date, names`,
+    [on, JSON.stringify([{ source: 'gymdesk', ...(ref ? { ref } : {}) }]), ref !== null],
+  )).rows.map(row => ({ scheduleId: String(row.schedule_id), dueOn: String(row.due_on), memberNames: String(row.names || '') }));
 }
