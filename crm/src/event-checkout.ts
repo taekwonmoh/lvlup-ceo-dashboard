@@ -27,7 +27,7 @@ import { merchantAccountFor } from './billing.ts';
 import { chargeStoredProfile, type CollectEnv, type CollectResult } from './billing-collect.ts';
 import { priceCharge, type PayMethod } from './billing-rules.ts';
 import { findCardPayload } from './card-guard.ts';
-import { assertSchoolNotPaused } from './charge-ledger.ts';
+import { borrowedMethod, savedAtLabel } from './goninja-card.ts';
 import { chicagoToday } from './dates.ts';
 import { deskEventPayments } from './desk-due.ts';
 import type { Queryable } from './payment-link.ts';
@@ -52,7 +52,7 @@ import { schoolName, type FollowUpDeps } from './payment-followup.ts';
 import { familyMethods } from './payment-method-service.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { recordGatewayPayment, splitCents, type GatewayPayment } from './payments-ledger.ts';
-import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
+import { assertCanCharge, loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { isPrivateLessonRow, timeOf } from './private-lessons.ts';
 import { assertCaptcha, assertRateLimit, type PublicGuardEnv } from './public-guard.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
@@ -231,6 +231,8 @@ type PayWith = {
   label: string | null;
   brand: string | null;
   last4: string | null;
+  /** Set when it is saved at an LVLUP school and pays Go Ninja. Without it the school's own account is charged. */
+  account?: string;
   customerProfileId?: string;
   paymentProfileId?: string;
   opaqueData?: { dataDescriptor: string; dataValue: string };
@@ -306,7 +308,8 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
   claimKey: string; expectedTotalCents: unknown; formData: Record<string, string>;
   buyerName: string | null; buyerPhone: string | null; recordedBy: string;
 }): Promise<Answer> {
-  const { event, school, merchant } = order;
+  const { event, school } = order;
+  const merchant = pay?.account || order.merchant;
   const method = pay?.method ?? 'card';
   const quote = await quoteFor(pool, order, method);
   if (quote.promoError) return { status: 409, body: { error: { code: 'promo_invalid', message: `${quote.promoError} ${NOTHING} Take it out and try again.` }, quote: quoteView(quote) } };
@@ -330,7 +333,7 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
     return orderAnswered(pool, deps, saved, note ? await emailSignup(pool, deps.followUp, note) : null);
   }
   if (!pay) throw refuse(400, 'method_required', `Choose how to pay. ${NOTHING}`);
-  await assertSchoolNotPaused(pool, merchant);
+  await assertCanCharge(pool, env, { merchantLocationId: merchant, schoolAccount: order.merchant });
   const on = chicagoToday();
   const label = pay.label || 'Your card';
   const payment: GatewayPayment = {
@@ -349,7 +352,7 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
     result = await chargeStoredProfile({ ...env, PAYMENT_DUNNING_ENABLED: '0', BILLING_DECLINE_RETRY_DELAY: '' }, {
       idempotencyKey: draft.claimKey, customerProfileId: pay.customerProfileId, paymentProfileId: pay.paymentProfileId, opaqueData: pay.opaqueData,
       listCents: quote.subtotalCents - quote.discountCents, invoiceNumber, locationId: school, merchantLocationId: merchant, method,
-      fee: await loadMerchantFee(pool, merchant), runOn: on, detail: payment,
+      fee: await loadMerchantFee(pool, order.merchant), runOn: on, detail: payment,
     }, { store: seatClaimStore(pool, draft), fetch: deps.fetch });
   } catch (err) {
     // A database problem after the card was sent. The order says it is being checked.
@@ -435,6 +438,8 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
   const order = await familyOrder(pool, env, actor, event, input.members, body);
   const left = await withTx(pool, client => lockEventForSignup(client, event.id));
   const methods = (await familyMethods(pool, order.familyId!, order.school)).filter(method => /^\d+$/.test(method.paymentProfileId));
+  const other = await borrowedMethod(pool, order.familyId, order.merchant, chicagoToday());
+  const lvlup = other && other !== 'choose' && other.profile ? { ...other, profile: other.profile, label: savedAtLabel(savedMethodLabel(other.profile.brand, other.profile.last4, other.type), other.account) } : null;
 
   if (input.action === 'quote') {
     const [card, bank] = [await quoteFor(pool, order, 'card'), await quoteFor(pool, order, 'bank')];
@@ -451,7 +456,10 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
         schoolId: order.school, schoolName: schoolName(order.school), familyId: order.familyId,
         // A card can be saved for later only at a school the family goes to.
         canSaveCard: input.members.some(member => member.locationId === order.school),
-        methods: methods.map(({ id, label, methodType, isDefault, expired }) => ({ id, label, methodType, isDefault, expired })),
+        methods: [
+          ...methods.map(({ id, label, methodType, isDefault, expired }) => ({ id, label, methodType, isDefault, expired })),
+          ...(lvlup ? [{ id: lvlup.profile.id, label: lvlup.label, methodType: lvlup.type, isDefault: !methods.some(method => method.isDefault), expired: false }] : []),
+        ],
         fields: event.customFields,
         tiers: priceOptions(event, 'member'),
         spotsLeft: Number.isFinite(left) ? left : null, full: left < 1,
@@ -463,7 +471,12 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
 
   const formData = validateEventFormData(event.customFields, body.formData);
   let pay: PayWith | null = null;
-  if (body.methodId) {
+  if (lvlup && body.methodId === lvlup.profile.id) {
+    pay = {
+      method: lvlup.type, label: lvlup.label, brand: lvlup.profile.brand, last4: lvlup.profile.last4, account: lvlup.account,
+      customerProfileId: lvlup.profile.customerProfileId, paymentProfileId: lvlup.profile.paymentProfileId,
+    };
+  } else if (body.methodId) {
     const saved = methods.find(method => method.id === String(body.methodId));
     if (!saved) throw refuse(404, 'method_not_found', `That way to pay is not saved for ${schoolName(order.school)}. ${NOTHING} Choose another one.`);
     if (saved.expired) throw refuse(409, 'card_expired', `${saved.label} has expired. ${NOTHING} Choose another card.`);

@@ -144,7 +144,7 @@ export async function nextPaymentOf(db: Queryable, actor: Actor, memberId: strin
     /** In that amount: the card or bank fee, where the school passes it on. */
     feeCents: line.feeCents,
     bank: !byHand && line.method?.type === 'bank',
-    how: byHand ? 'desk' as const : line.method ? 'saved' as const : line.noMethod ? 'none' as const : 'unknown' as const,
+    how: byHand ? 'desk' as const : line.method ? 'saved' as const : line.noMethod && line.noMethod !== 'choose_lvlup_card' ? 'none' as const : 'unknown' as const,
     methodLabel: byHand ? '' : line.method?.label || '',
   };
 }

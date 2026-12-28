@@ -3,6 +3,7 @@ import { matchCimProfiles, locationIdFromName, type CimProfile, type LeadRow, ty
 import { completionsFromFirebase, type FirebaseTaskExport, type TaskDef } from './tasks.ts';
 import { punchesFromFirebase, shiftsFromFirebase, timeOffFromFirebase, type ScheduleExport } from './schedule.ts';
 import { chicagoToday } from './dates.ts';
+import { coverSql, lvlupCover } from './goninja-card.ts';
 import { familyHoldsNowSql } from './family-hold-now.ts';
 import type { PromoCode } from './pricing.ts';
 import { cadenceForPlan, parseBillingFrequency } from './billing.ts';
@@ -117,7 +118,8 @@ export async function importMembers(pool: pg.Pool, members: MemberRow[], profile
  */
 export const BILLED_FIRST = `not exists (select 1 from imported_billing_schedules bs where bs.membership_id = ms.id and bs.schedule_status = 'active'), ms.id`;
 
-const MEMBER_LIST_SQL = `
+/** `covered`: Go Ninja families an LVLUP card pays for, so an old card is no problem there. */
+const memberListSql = (covered: string[]) => `
   select distinct on (m.id)
          m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
          m.ata_membership_number,
@@ -130,7 +132,7 @@ const MEMBER_LIST_SQL = `
               and pp.link_status is distinct from 'removed'
               and pp.exp_month is not null and pp.exp_year is not null
               and (make_date(pp.exp_year::int, pp.exp_month::int, 1) + interval '1 month' - interval '1 day')::date < current_date
-         ) as card_expired
+         ) and not ${coverSql('m.location_id', 'm.family_id', covered)} as card_expired
     from members m
     left join membership_members mm on mm.member_id = m.id
     left join memberships ms on ms.id = mm.membership_id
@@ -138,10 +140,11 @@ const MEMBER_LIST_SQL = `
 `;
 
 export async function listMembers(pool: pg.Pool, locationId?: string) {
+  const { covered } = await lvlupCover(pool, chicagoToday());
   const res = await pool.query(
     // The same word as on the profile: a hold the family placed counts from its first day to its last.
     `select roster.*, case when roster.status::text = 'active' and away.member_id is not null then 'hold' else roster.status::text end as status from (
-       ${MEMBER_LIST_SQL}
+       ${memberListSql(covered)}
        where ($1::text is null or m.location_id = $1)
        order by m.id,
                 case ms.status when 'active' then 0 when 'past_due' then 1 when 'hold' then 2 else 3 end,
@@ -153,8 +156,9 @@ export async function listMembers(pool: pg.Pool, locationId?: string) {
 }
 
 export async function getMember(pool: pg.Pool, id: string) {
+  const { covered } = await lvlupCover(pool, chicagoToday());
   const res = await pool.query(
-    `${MEMBER_LIST_SQL}
+    `${memberListSql(covered)}
      where m.id = $1
      order by m.id,
               case ms.status when 'active' then 0 when 'past_due' then 1 when 'hold' then 2 else 3 end,

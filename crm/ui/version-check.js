@@ -107,8 +107,8 @@
     if (/^\/v1\/admin\/billing\/schedules\/[^/]+\/decide$/.test(at)) return body.action === 'charge_now';
     if (at === '/v1/billing/controls') return Object.keys(body).some(function (name) { return body[name] === true; });
     if (at !== '/v1/admin/billing/config') return false;
-    var off = body.enabled === false || body.finishMemberships === false || (body.schools || []).some(function (row) { return row.on === false || row.paused === true; });
-    var on = body.enabled === true || body.finishMemberships === true || (body.schools || []).some(function (row) { return row.on === true || row.paused === false; });
+    var off = body.enabled === false || body.finishMemberships === false || body.goninjaUsesLvlupCard === false || (body.schools || []).some(function (row) { return row.on === false || row.paused === true; });
+    var on = body.enabled === true || body.finishMemberships === true || body.goninjaUsesLvlupCard === true || (body.schools || []).some(function (row) { return row.on === true || row.paused === false; });
     return on || !off;
   }
 

@@ -28,11 +28,10 @@ import { findCardPayload, holdsCardNumber } from './card-guard.ts';
 import { isLocationId } from './automations.ts';
 import { chargeStoredProfile, type CollectEnv } from './billing-collect.ts';
 import { DEFAULT_PROCESSING_FEE, priceCharge } from './billing-rules.ts';
-import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { chicagoToday } from './dates.ts';
 import { resolveDue, tellIfSpotCanceled } from './desk-due.ts';
 import { settleAfterDeskPayment } from './desk-settle.ts';
-import { loadMerchantFee, resolveSavedMethod, savedMethodLabel } from './pos-method.ts';
+import { assertCanCharge, loadMerchantFee, resolveSavedMethod, savedMethodLabel } from './pos-method.ts';
 import { canRetype, declineWords, newCardForm, newCardForPage, newCardMethod, readNewCard } from './pos-new-card.ts';
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, spreadTaxAndFee, type GatewayPayment } from './payments-ledger.ts';
@@ -302,11 +301,11 @@ export async function handlePosCharge(input: {
     : await resolveSavedMethod(input.db, actor, {
       memberId: draft.memberId, locationId: draft.locationId, paymentMethodId: draft.paymentMethodId, on,
     });
-  await assertSchoolNotPaused(input.db, saved.merchantLocationId);
+  await assertCanCharge(input.db, env, saved);
   const sale = await priceSale(input.db, { lines: draft.lines, locationId: draft.locationId, promoCode: body.promoCode, on });
   const due = await resolveDue(input.db, actor, body.due, { memberId: draft.memberId || null, locationId: draft.locationId, lines: draft.lines, nothing: 'Nothing was charged.' });
   // The register absorbs the processing cost, except on tuition. Only sales tax is added to a sale.
-  const fee = due?.addsFee ? await loadMerchantFee(input.db, saved.merchantLocationId) : { ...DEFAULT_PROCESSING_FEE, passThrough: false };
+  const fee = due?.addsFee ? await loadMerchantFee(input.db, saved.schoolAccount) : { ...DEFAULT_PROCESSING_FEE, passThrough: false };
   const { taxCents, taxRateMilli } = sale;
   const { feeCents } = await priceCharge({ listCents: sale.totalCents, method: saved.method, locationId: draft.locationId, fee });
   const totalCents = sale.totalCents + feeCents;

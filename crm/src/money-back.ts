@@ -113,6 +113,8 @@ export type RefundDetail = {
   keepsSpot?: true;
   /** Which part that is. A lower price goes along when the child moves, and a price difference does not. */
   keptFor?: 'difference' | 'price';
+  /** The account the refund was sent to. Not on refunds from before Dec 26 2026. */
+  merchantLocationId?: string;
 };
 
 /**

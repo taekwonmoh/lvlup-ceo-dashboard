@@ -17,6 +17,7 @@ import { MERCHANT_ACCOUNTS, MERCHANT_ROUTES } from './billing.ts';
 import { loadBillingConfig, recurringInvoiceNumber } from './billing-plan.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { borrowedFrom, lookIn } from './goninja-card.ts';
 import { DENIED_REFUND, loadPaidPayment, lockPayment, refundSaved, saveOutsideMoneyBack, takeFoundRefund, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { followUpDepsFromEnv, type FollowUpDeps, type FollowUpEnv } from './payment-followup.ts';
@@ -85,7 +86,7 @@ async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<b
       paymentRef: paid?.paymentRef ?? null,
       invoiceNumber: paid?.invoiceNumber ?? null,
       title,
-      body: `${dollars(amount)}, transaction ${back.originalId || back.id}. ${back.reason ? `Reason given: ${back.reason.replace(/\.+$/, '')}. ` : ''}${where}${call}`,
+      body: `${dollars(amount)}, transaction ${back.originalId || back.id}. ${back.reason ? `Reason given: ${back.reason.replace(/\.+$/, '')}. ` : ''}${where}${paid && lookIn(paid.locationId, account) ? ` ${lookIn(paid.locationId, account)}` : ''}${call}`,
     });
   });
 }
@@ -110,7 +111,7 @@ async function tellReturned(pool: SqlPool, followUp: FollowUpDeps): Promise<void
       status = await sendDeclineNotice(pool, followUp, {
         locationId: paid.locationId, familyId: paid.familyId, memberId: paid.memberId, membershipId: null,
         invoiceNumber: recurringInvoiceNumber(scheduleId, billDate), amountCents: Number(row.cents), on: asDay(row.paid_on)!,
-        method: { type: paid.method, brand: paid.brand, last4: paid.last4 }, attempt: 1, retryOn: null, returnedOn: asDay(row.returned_on),
+        method: { type: paid.method, brand: paid.brand, last4: paid.last4, savedAt: borrowedFrom(paid.locationId, paid.merchantLocationId) }, attempt: 1, retryOn: null, returnedOn: asDay(row.returned_on),
       });
     }
     if (status === 'sending') continue;
