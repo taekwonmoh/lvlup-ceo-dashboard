@@ -184,6 +184,95 @@ test('a school lead changes their own school and themselves only, and does not p
   assert.deepEqual(await b.run(`[...document.querySelectorAll('#sft-loc option')].map(one => one.value)`), ['waunakee']);
 });
 
+test('a school lead with no schools on their login changes nobody else, and one with a school does', { skip }, async () => {
+  const lead = (ids: string[]) => ({ platformRole: 'school_lead', rec: { role: 'staff', dashRole: 'lead' }, more: { locationIds: ids }, staffMe: { allSchools: false, locationIds: ids } });
+  for (const [ids, verona, waunakee] of [[[], 0, 0], [['waunakee'], 0, 1], [['verona'], 1, 0]] as [string[], number, number][]) {
+    await open('#staff-schedule', { who: lead(ids) });
+    await b.tap('[data-set="loc"][data-value="all"]');
+    await b.pause(100);
+    const buttons = (id: string, day = MON) => b.run(`document.querySelectorAll('${cell(id, day)} button.sft-shift').length`);
+    assert.deepEqual([await buttons('tc_blake'), await buttons('tc_gray'), await buttons('tc_kim', '2027-01-16')], [verona, waunakee, 1], ids.join() || 'no schools');
+  }
+});
+
+test('the answer to a cover, and Delete, ask who is pressing', { skip }, async () => {
+  await open('#my-schedule', { who: DESK });
+  const before = JSON.stringify(await b.tree());
+  await b.run(`CrmShiftDesk.handle('sft-trade', { getAttribute: key => ({ 'data-trade': 'tr_a', 'data-way': 'approved' })[key] || null })`);
+  await b.pause(80);
+  assert.equal(JSON.stringify(await b.tree()), before);
+  // A lead whose login loses the school while the box is open.
+  await open('#staff-schedule', { who: LEAD });
+  await b.tap(cell('tc_gray', MON) + ' .sft-shift');
+  await b.run(`window.firebase.database().ref('ceo/timeclock/schedulers/kim@example,test').set({ locs: ['verona'], self: false })`);
+  await b.press('Delete', '.sft-panel');
+  assert.match(await b.text('.sft-wrong'), /cannot delete this shift/);
+  assert.equal((await shifts('tc_gray', MON)).length, 1);
+});
+
+test('a cover for a shift that was changed: the page says so, and yes gives the shift as it is now', { skip }, async () => {
+  await open('#staff-schedule');
+  const sid = Object.keys((await b.tree()).schedule.tc_gray['2027-01-13'])[0];
+  await b.run(`window.firebase.database().ref('ceo/timeclock/schedule/tc_gray/2027-01-13/${sid}/start').set('12:00')`);
+  await b.until(`/The shift was changed after that. It is now 12p – 7:30p/.test(document.querySelector('.sft-waits').innerText)`);
+  await shot('desktop-cover-changed');
+  await b.press('Say yes');
+  await b.pause(100);
+  assert.ok((await shifts('tc_casey', '2027-01-13')).some(row => row.start === '12:00' && row.end === '19:30' && row.role === 'Front desk'));
+  assert.equal((await shifts('tc_gray', '2027-01-13')).length, 0);
+});
+
+test('two people have the same shift open: the second one is told, and nothing is lost', { skip }, async () => {
+  await open('#staff-schedule');
+  const change = (value: string) => b.run(`window.firebase.database().ref('ceo/timeclock/schedule/tc_blake/${MON}').set(${value})`);
+  const sid = Object.keys((await b.tree()).schedule.tc_blake[MON])[0];
+  await b.tap(cell('tc_blake', MON) + ' .sft-shift');
+  await change(`{ ${sid}: { start: '10:00', end: '12:00', loc: 'eastmad' } }`);
+  await b.fill('#sft-role', 'Helper');
+  for (const button of ['Save', 'Delete']) {
+    await b.press(button, '.sft-panel');
+    assert.match(await b.text('.sft-wrong'), /Somebody changed this shift while it was open. It is now 10a – 12p, East Madison/, button);
+    assert.deepEqual(await shifts('tc_blake', MON), [{ start: '10:00', end: '12:00', loc: 'eastmad' }]);
+  }
+  await change('null');
+  for (const button of ['Save', 'Delete']) { await b.press(button, '.sft-panel'); assert.match(await b.text('.sft-wrong'), /deleted or moved this shift/); }
+  assert.doesNotMatch(await b.text(), /Deleted: Blake/);
+});
+
+test('days with approved time off cannot be ticked, and Copy last week says who is off', { skip }, async () => {
+  await open('#staff-schedule');
+  await b.tap(cell('tc_avery', '2027-01-12') + ' .sft-add');
+  const off = () => b.run(`[...document.querySelectorAll('.sft-also input')].filter(one => one.disabled && !one.checked).map(one => one.value)`);
+  assert.deepEqual(await off(), ['2027-01-14', '2027-01-15']);
+  assert.match(await b.text('.sft-panel'), /Avery Oak has approved time off on Thu, Jan 14 and Fri, Jan 15\. To add a shift there anyway, press that day in the schedule/);
+  await b.tap('.sft-also input[value="2027-01-15"]');
+  await shot('dialog-desktop-more-days-time-off');
+  // A day that is ticked is approved while the box is open.
+  await b.tap('.sft-also input[value="2027-01-16"]');
+  await b.run(`window.firebase.database().ref('ceo/timeclock/timeoff/to_n').set({ empId: 'tc_avery', start: '2027-01-16', end: '2027-01-16', days: 1, type: 'unpaid', status: 'approved' })`);
+  await b.press('Save', '.sft-panel');
+  assert.match(await b.text('.sft-wrong'), /approved time off on Sat, Jan 16 now\. Nothing is saved yet/);
+  assert.equal((await shifts('tc_avery', '2027-01-12')).length, 0);
+  await b.press('Save', '.sft-panel');
+  await b.until(`!document.querySelector('.sft-panel')`);
+  assert.deepEqual([(await shifts('tc_avery', '2027-01-12')).length, (await shifts('tc_avery', '2027-01-16')).length], [1, 0]);
+  // Another person is picked: their free days are open.
+  await b.tap(cell('tc_avery', '2027-01-12') + ' .sft-shift');
+  await b.fill('#sft-id', 'tc_casey');
+  assert.deepEqual(await off(), []);
+  await b.press('Cancel', '.sft-panel').catch(() => b.tap('.sft-x'));
+  await open('#staff-schedule');
+  const many = Object.values((await b.tree()).schedule).flatMap((one: any) => Object.keys(one['2027-01-15'] || {})).length;
+  await b.press('Copy last week');
+  assert.match(await b.text('.sft-panel'), /1 of these shifts is on approved time off: Avery Oak, Fri, Jan 15\./);
+  await shot('dialog-desktop-copy-time-off');
+  await b.press('Copy the other 27', '.sft-panel');
+  await b.pause(100);
+  const now = await b.tree();
+  assert.equal(Object.keys(now.schedule.tc_avery['2027-01-15'] || {}).length, Object.keys(tree.schedule.tc_avery['2027-01-15'] || {}).length, 'nothing new on the day off');
+  assert.ok(Object.values(now.schedule).flatMap((one: any) => Object.keys(one['2027-01-15'] || {})).length > many - 1);
+});
+
 test('front desk reads the posted week, asks for time off, and cannot open the rest', { skip }, async () => {
   await open('#my-schedule', { who: DESK });
   assert.deepEqual(await b.run(`[...document.querySelectorAll('.railbtn')].map(one => one.dataset.tab).filter(one => ['my-schedule','time-off','staff-schedule','hours'].includes(one))`), ['my-schedule', 'time-off']);
@@ -218,6 +307,40 @@ test('an owner approves time off, and taking it away gives the paid days back', 
   await b.press('Remove', '.sft-panel');
   await b.until(`/8 days left of 8/.test(document.querySelector('.sft').innerText)`);
   assert.deepEqual((await b.tree()).pto.tc_drew, {});
+});
+
+test('two managers approve the same request: the paid days count once', { skip }, async () => {
+  await open('#time-off');
+  // The other one answered, and this page has not heard of it.
+  await b.run(`(() => { const all = window.__clock.tree.ceo.timeclock; const save = CrmClockRules.decideOff(Object.assign({ id: 'to_c' }, all.timeoff.to_c), 'approved', Date.now() - 3000); for (const [at, value] of Object.entries(save)) { const keys = at.split('/'); const last = keys.pop(); keys.reduce((node, key) => node[key] = node[key] || {}, all)[last] = value; } })()`);
+  await b.tap('#sft-ok-to_c');
+  await b.until(`/4 days left of 8/.test(document.querySelector('.sft').innerText)`);
+  assert.deepEqual(Object.values((await b.tree()).pto.tc_drew).map((row: any) => row.days), [4]);
+});
+
+test('hours: another start on a punch over midnight moves the end, with a star, and a change by somebody else is not undone', { skip }, async () => {
+  const over = JSON.parse(JSON.stringify(tree));
+  over.entries.tc_blake['2027-01-11'] = { e_9: { inAt: R.msAt('2027-01-11', '20:00'), outAt: R.msAt('2027-01-12', '15:00'), inOk: true, outOk: true } };
+  await open('#hours', { tree: over });
+  await b.tap('#sft-h-tc_blake-2027-01-11');
+  await b.fill('#sft-in0', '08:00');
+  await b.press('Save', '.sft-panel');
+  await b.until(`document.querySelector('#sft-h-tc_blake-2027-01-11').textContent === '7h*'`);
+  await shot('desktop-hours-corrected');
+  await b.tap('#sft-h-tc_blake-2027-01-11');
+  await b.fill('#sft-in0', '16:00');
+  await b.press('Save', '.sft-panel');
+  assert.match(await b.text('.sft-wrong'), /From 4:00 PM to 3:00 PM would be 23h\. Look at both times again/);
+  await shot('dialog-desktop-time-card-wrong');
+  await b.tap('.sft-x');
+  // The person clocks out while their card is open.
+  await b.tap('#sft-h-tc_gray-2027-01-13');
+  const eid = Object.keys(over.entries.tc_gray['2027-01-13'])[0];
+  await b.run(`window.firebase.database().ref('ceo/timeclock/entries/tc_gray/2027-01-13/${eid}/outAt').set(${NOW})`);
+  await b.fill('#sft-in0', '15:50');
+  await b.press('Save', '.sft-panel');
+  assert.match(await b.text('.sft-wrong'), /This day changed while it was open/);
+  assert.equal((await today('tc_gray'))[0].outAt, NOW);
 });
 
 test('hours: a forgotten clock-out, a correction, and payroll', { skip }, async () => {
@@ -311,6 +434,128 @@ test('the clock: away from school is refused for in and marked for out', { skip 
   assert.equal((await today('tc_gray'))[0].outOk, false);
 });
 
+/** Finding the place takes this long, and this is the answer. */
+const slow = (ms: number, at: any) => b.run(`Object.getPrototypeOf(navigator.geolocation).getCurrentPosition = (ok, no) => setTimeout(() => ${at.code ? `no(${JSON.stringify(at)})` : `ok({ coords: ${JSON.stringify(at)} })`}, ${ms})`);
+const AWAY = { latitude: 40.1, longitude: -75, accuracy: 20 };
+const NOT_IN = /Blake, you are NOT clocked in/;
+
+test('the clock: a no that comes after Done is a red box with the name, until somebody presses it', { skip }, async () => {
+  await clock();
+  await who('tc_blake');
+  await slow(900, AWAY);
+  await b.tap('.ck-big');
+  assert.deepEqual(JSON.parse(await b.run(`localStorage.getItem('lvlupClockPressed')`)).map((row: any) => [row.id, row.way, row.at > 0]), [['tc_blake', 'in', true]], 'the press is on the device at once');
+  await b.press('Done');
+  assert.match(await b.text(), /Blake, please wait/);
+  await shot('clock-ipad-wait');
+  await b.until(`${NOT_IN}.test(document.body.innerText)`);
+  assert.match(await b.text('.ck-done.no'), /You pressed at 5:20 PM\. You are 11\.1 km from LVLUP Waunakee/);
+  assert.equal((await today('tc_blake')).length, 0);
+  await shot('clock-ipad-not-clocked-in');
+  await b.run('window.later += 600000');
+  await b.pause(1200);
+  assert.match(await b.text(), NOT_IN, 'it does not go away by itself');
+  await b.tap('.ck-done.no');
+  await b.until(`!${NOT_IN}.test(document.body.innerText)`);
+  assert.equal(await b.run(`localStorage.getItem('lvlupClockPressed')`), '[]');
+});
+
+test('the clock: the answer for one person never touches the page of the next one', { skip }, async () => {
+  await clock();
+  await who('tc_blake');
+  await slow(1500, AWAY);
+  await b.tap('.ck-big');
+  await b.press('Done');
+  await who('tc_casey');
+  await b.until(`localStorage.getItem('lvlupClockPressed').includes('away')`);
+  assert.match(await b.text('.ck-me'), /Hi Casey/);
+  assert.doesNotMatch(await b.text(), /km from|Blake/);
+  await b.press('Done');
+  assert.match(await b.text(), NOT_IN);
+  // Blake reads it on their own page, tries again at school, and Casey stays on their page.
+  await who('tc_blake');
+  assert.match(await b.text('.ck-me'), NOT_IN);
+  await slow(1500, HERE);
+  await b.tap('.ck-big');
+  await b.press('Done');
+  await who('tc_casey');
+  await b.until(`localStorage.getItem('lvlupClockPressed') === '[]'`);
+  assert.match(await b.text('.ck-me'), /Hi Casey/);
+  assert.equal((await today('tc_blake')).length, 1);
+  await b.press('Done');
+  assert.match(await b.text('.ck-name[data-id="tc_blake"]'), /In since 5:20 PM/);
+  assert.doesNotMatch(await b.text(), NOT_IN, 'the old box is over once they are in');
+});
+
+test('the clock: a press survives a reload while the place is looked up', { skip }, async () => {
+  await b.send('Emulation.setGeolocationOverride', HERE);
+  const cut = async (id: string) => { await clock(); await who(id); await slow(60000, HERE); await b.tap('.ck-big'); await b.run(`localStorage.setItem('pretend-tree', JSON.stringify(window.__clock.tree))`); };
+  // At once again: it is finished, with the time of the press.
+  await cut('tc_blake');
+  await clock({ keep: true, at: NOW + 30000 });
+  await b.until(`localStorage.getItem('lvlupClockPressed') === '[]' && localStorage.getItem('lvlupClockWaiting') === '[]'`);
+  const [row] = await today('tc_blake');
+  assert.ok(Math.abs(row.inAt - NOW) < 15000 && row.inOk);
+  // An hour later: the person can be anywhere, so nothing is written, and the page says so.
+  await cut('tc_blake');
+  await clock({ keep: true, at: NOW + 3600000 });
+  await b.until(`${NOT_IN}.test(document.body.innerText)`);
+  assert.match(await b.text('.ck-done.no'), /The clock stopped before it was finished.*5:20 PM/s);
+  assert.equal((await today('tc_blake')).length, 0);
+  // A clock out counts, with the mark for a manager.
+  await cut('tc_gray');
+  await clock({ keep: true, at: NOW + 3600000 });
+  await b.until(`localStorage.getItem('lvlupClockPressed') === '[]' && localStorage.getItem('lvlupClockWaiting') === '[]'`);
+  const [out] = await today('tc_gray');
+  assert.ok(Math.abs(out.outAt - NOW) < 15000);
+  assert.equal(out.outOk, false);
+});
+
+test('the clock: OK on the schedule notice is for one person', { skip }, async () => {
+  const two = { ...tree, notices: { scheduleUpdated: { ...tree.notices.scheduleUpdated, mode: 'affected', affected: ['tc_blake', 'tc_casey'] } } };
+  await clock({ tree: two });
+  const NEWS = /and your shifts changed/;
+  await who('tc_blake');
+  assert.match(await b.text(), NEWS);
+  await b.press('OK');
+  assert.doesNotMatch(await b.text(), NEWS);
+  await b.press('Done');
+  await who('tc_casey');
+  assert.match(await b.text(), NEWS);
+  await b.press('Done');
+  await who('tc_blake');
+  assert.doesNotMatch(await b.text(), NEWS);
+  await b.press('Done');
+  await who('tc_gray');
+  assert.doesNotMatch(await b.text(), NEWS);
+});
+
+test('the clock without internet: a PIN it never saw, and a clock out that was not used', { skip }, async () => {
+  await b.send('Emulation.setGeolocationOverride', HERE);
+  await clock();
+  await who('tc_gray');
+  await b.press('Done');
+  assert.deepEqual(await b.run(`(copy => [Object.keys(copy.pins), JSON.stringify(copy).includes('@')])(JSON.parse(localStorage.getItem('lvlupClockCopy')))`), [['tc_gray'], false]);
+  await b.run(`localStorage.setItem('pretend-tree', JSON.stringify(window.__clock.tree))`);
+  await clock({ keep: true, down: true, noScripts: true, at: NOW + 1800000 });
+  await b.pause(5500);
+  await b.tap('.ck-name[data-id="tc_blake"]');
+  await b.until(`/does not know your PIN\\. Write your time on paper/.test(document.body.innerText)`);
+  assert.equal(await b.run(`document.querySelectorAll('.ck-pad').length`), 0, 'nobody can choose a new PIN for them');
+  await b.press('Back');
+  await who('tc_gray');
+  await b.tap('.ck-big');
+  await b.until(`/Gray, you are clocked out/.test(document.body.innerText)`);
+  // On another device they were clocked out ten minutes before that.
+  await b.run(`(() => { const all = JSON.parse(localStorage.getItem('pretend-tree')); Object.values(all.ceo.timeclock.entries.tc_gray['2027-01-13'])[0].outAt = ${NOW + 1200000}; localStorage.setItem('pretend-tree', JSON.stringify(all)); })()`);
+  await clock({ keep: true, at: NOW + 1860000 });
+  await b.until(`/Gray, your clock out at 5:50 PM was not used/.test(document.body.innerText)`);
+  assert.match(await b.text('.ck-done.no'), /You were clocked out at 5:40 PM already/);
+  await shot('clock-ipad-not-used');
+  assert.equal((await today('tc_gray'))[0].outAt, NOW + 1200000);
+  assert.equal(await b.run(`localStorage.getItem('lvlupClockWaiting')`), '[]');
+});
+
 test('the clock without internet: it says so, keeps the punches over a reload, and sends each one once', { skip }, async () => {
   await b.send('Emulation.setGeolocationOverride', HERE);
   await clock();
@@ -379,7 +624,23 @@ test('every page fits a phone, an iPad both ways, and a computer', { skip }, asy
     await clock({ width, height, touch });
     assert.ok(await wide(), 'clock at ' + width);
     if (name === 'phone' || name === 'desktop') await shot(`clock-${name}-names`);
-    if (name === 'phone') { await who('tc_blake'); assert.ok(await wide()); await shot('clock-phone-me'); }
+    if (name === 'phone') {
+      await who('tc_blake');
+      assert.ok(await wide());
+      await shot('clock-phone-me');
+      await slow(300, AWAY);
+      await b.tap('.ck-big');
+      await b.press('Done');
+      await b.until(`${NOT_IN}.test(document.body.innerText)`);
+      assert.ok(await wide());
+      await shot('clock-phone-not-clocked-in');
+      await open('#staff-schedule', { width, height, touch });
+      await b.tap('#sft-day-2027-01-12');
+      await b.tap(cell('tc_avery', '2027-01-12') + ' .sft-add');
+      assert.deepEqual(await b.run(`[...document.querySelectorAll('.sft-also span')].filter(one => one.scrollWidth > one.clientWidth + 1).map(one => one.textContent)`), [], 'the words fit in the days');
+      await b.run(`document.querySelector('.sft-panel').scrollTop = 9999`);
+      await shot('dialog-phone-more-days-time-off');
+    }
   }
   await b.open({ hash: '#staff-schedule', tree, width: 1440, at: NOW, side: { list: ['lvlup', 'goninja', 'both'], start: 'goninja', lvlup: ['waunakee', 'eastmad', 'verona', 'deforest'], goninja: ['goninjaW', 'goninjaV'], camps: [], afterSchool: [] } });
   await b.until(`document.documentElement.getAttribute('data-side') === 'goninja' && !!document.querySelector('.sft-grid')`);

@@ -17,6 +17,7 @@ type Tree = Record<string, any>;
 export async function browser() {
   let me: Tree = {};
   let sides: Tree | undefined;
+  let seen: Tree = {};
   let flag = true;
   const errors: string[] = [];
   const outside: string[] = [];
@@ -26,7 +27,7 @@ export async function browser() {
       const reply = full(path);
       let body = reply.body as Tree;
       if (path === '/v1/me') body = { ...body, ...me };
-      if (path === '/v1/staff/me') body = { ...body, email: me.email, ...(sides ? { sides } : {}) };
+      if (path === '/v1/staff/me') body = { ...body, email: me.email, ...(sides ? { sides } : {}), ...seen };
       if (path === '/v1/crm-flags') body = { flags: { ...body.flags, staff_schedule: flag } };
       if (path === '/v1/me/prefs') body = { home_school: '' };
       res.writeHead(reply.status, { 'content-type': 'application/json' });
@@ -75,14 +76,17 @@ export async function browser() {
   }
   const api = {
     origin, errors, outside, run, until, send, pause,
-    /** `who` is { role, platformRole, email, rec }. rec is the login's own record in Firebase. */
+    /** `who` is { role, platformRole, email, rec, staffMe }. rec is the login's own record in Firebase, staffMe is added to /v1/staff/me. */
     async open(what: { path?: string; hash?: string; tree: Tree; who?: Tree; width: number; height?: number; touch?: boolean; at?: number; on?: boolean; side?: Tree; keep?: boolean; down?: boolean; noScripts?: boolean }) {
-      const { platformRole = 'owner', role = platformRole === 'owner' ? 'admin' : 'staff', email = 'kim@example.test', rec = null, more = {} } = what.who || {};
+      const { platformRole = 'owner', role = platformRole === 'owner' ? 'admin' : 'staff', email = 'kim@example.test', rec = null, more = {}, staffMe = {} } = what.who || {};
       me = { role, platformRole, email, name: 'Kim Sample', firstName: 'Kim', locationIds: platformRole === 'owner' ? [] : ['waunakee'], ...more };
       sides = what.side;
+      seen = staffMe;
       flag = what.on !== false;
       await send('Emulation.setDeviceMetricsOverride', { width: what.width, height: what.height || 1000, deviceScaleFactor: what.width < 600 ? 2 : 1, mobile: !!what.touch });
       await send('Emulation.setTouchEmulationEnabled', { enabled: !!what.touch, maxTouchPoints: what.touch ? 1 : undefined });
+      // What the device kept from the test before is not of this one.
+      if (!what.keep) await run('localStorage.clear()').catch(() => {});
       await send('Page.navigate', { url: 'about:blank' });
       await until("location.href === 'about:blank'");
       if (script) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: script });

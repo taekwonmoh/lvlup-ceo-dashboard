@@ -1464,12 +1464,12 @@
    * While it is off, the clock link and every page are as before. See ui/HOOKS-shift.md. ---- */
   function shiftDesk() { return liveDesk() ? window.CrmShiftDesk || null : null; }
   function shiftOn() { return !!shiftDesk() && liveSignedIn() && !!window.CrmTools && window.CrmTools.flag('staff_schedule'); }
-  /** Before each draw: who is looking and where. A saved link to one of these pages opens Today while the switch is off. */
+  /** Before each draw: who is looking and where. `allowed` null is every school, an empty list is none. A saved link to one of these pages opens Today while the switch is off. */
   function settleShift() {
     if (!shiftDesk()) return;
     shiftDesk().use({
       on: shiftOn(), esc: esc, icon: uiLib.icon, toast: toast, role: ui.actorRole || '', guessed: ui.actorGuessed === true,
-      email: ui.actorEmail || '', name: ui.actorName || '', allowed: ui.allowedSchools && ui.allowedSchools.length ? ui.allowedSchools : null, side: sideNow(), scope: currentScope(),
+      email: ui.actorEmail || '', name: ui.actorName || '', allowed: ui.allowedSchools, side: sideNow(), scope: currentScope(),
     });
     if (shiftDesk().owns(ui.tab) && !shiftOn() && liveSignedIn() && window.CrmTools && window.CrmTools.known()) ui.tab = 'today';
   }

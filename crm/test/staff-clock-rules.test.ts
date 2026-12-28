@@ -202,6 +202,31 @@ test('a school lead can change what classic lets them change, and nothing else',
   }
 });
 
+test('a lead with no schools on either login changes their own shifts only', () => {
+  const now = at('2026-12-29', '15:00');
+  const d = made(5, now);
+  const me = 'tc_2';
+  d.staff[me].email = 'kim@example.test';
+  const page = classic(d, now, { dashRole: 'lead', schools: [] });
+  const who = { role: 'lead', email: 'kim@example.test', me, schools: R.schoolsOf({ dashRole: 'lead' }, []) };
+  assert.deepEqual(who.schools, []);
+  for (const loc of LOCS) for (const id of [me, 'tc_3']) assert.equal(R.canEdit(d, who, loc, id), !!page.run(`tcCanEditShift('${loc}', '${id}')`), loc + id);
+  assert.equal(R.canEdit(d, who, 'verona', 'tc_3'), false);
+  assert.deepEqual(R.schoolsOf({}, null), LOCS, 'null is what the server says for every school');
+  assert.deepEqual(R.schoolsOf({ schools: { verona: true } }, []), ['verona']);
+});
+
+test('copy last week counts the shifts that land on approved time off, and can leave them out', () => {
+  const now = at('2027-01-13', '12:00');
+  const shift = { start: '16:00', end: '19:00', loc: 'verona' };
+  const d: Tree = { staff: { tc_a: { name: 'Avery Oak' }, tc_b: { name: 'Blake Pine' } }, schedule: { tc_a: { '2027-01-04': { s_1: shift }, '2027-01-08': { s_2: shift } }, tc_b: { '2027-01-08': { s_3: shift } } },
+    timeoff: { to_1: { empId: 'tc_a', start: '2027-01-14', end: '2027-01-15', type: 'unpaid', status: 'approved' }, to_2: { empId: 'tc_b', start: '2027-01-15', end: '2027-01-15', type: 'unpaid', status: 'pending' } } };
+  const all = R.copyWeek(d, ADMIN, '2027-01-11', null, now);
+  assert.deepEqual([all.many, all.off], [3, [{ id: 'tc_a', day: '2027-01-15' }]]);
+  const some = after(d, R.copyWeek(d, ADMIN, '2027-01-11', null, now, true).save);
+  assert.deepEqual([R.planned(some, 'tc_a', '2027-01-11').length, R.planned(some, 'tc_a', '2027-01-15').length, R.planned(some, 'tc_b', '2027-01-15').length], [1, 0, 1]);
+});
+
 test('the role: the CRM and the classic record together, and the lower one counts', () => {
   const role = (rec: Tree | null, crm: string, guessed = false) => R.roleOf(rec, crm, guessed);
   assert.equal(role(null, 'owner'), 'admin');
@@ -239,6 +264,22 @@ test('time off: ask, write down, approve, deny again, and paid days are logged a
     assert.ok(!again.ptoLogged || !gone.pto?.[row.empId]?.[again.ptoLogged]);
   }
   assert.ok(logged > 2);
+  // Two managers, each with the page as it was before the other one answered.
+  const row = { id: 'to_z', empId: 'tc_1', start: '2027-02-01', end: '2027-02-04', days: 4, type: 'pto', status: 'pending', reqAt: now };
+  const base: Tree = { ...d, pto: {}, timeoff: { to_z: row } };
+  const paid = (tree: Tree) => R.ptoRows(tree, 'tc_1').map((one: Tree) => one.days);
+  const crm = (tree: Tree, way: string) => after(tree, R.decideOff(row, way, now + 9));
+  const old = (tree: Tree, way: string) => { const page = classic(base, now + 5); page.box.tree.timeclock = kept(tree); page.run(`state.timeclock = ${JSON.stringify(base)}; tcTimeoffDecision('to_z', '${way}')`); return page.tree; };
+  for (const [one, two] of [[crm, crm], [crm, old], [old, crm], [old, old]]) {
+    const twice = two(one(base, 'approved'), 'approved');
+    assert.deepEqual(paid(twice), [4], 'two times yes takes the days once');
+    assert.ok(twice.pto.tc_1[twice.timeoff.to_z.ptoLogged]);
+    const no = two(one(base, 'approved'), 'denied');
+    assert.deepEqual([no.timeoff.to_z.status, no.timeoff.to_z.ptoLogged ?? null, paid(no)], ['denied', null, []], 'a later no gives them back');
+    assert.deepEqual(paid(two(one(base, 'denied'), 'approved')), [4]);
+  }
+  // Somebody takes their request back while a manager approves it.
+  assert.deepEqual(paid(after(crm(base, 'approved'), R.dropOff(row))), []);
   assert.match(R.askWrong({ empId: 'x', start: '2027-02-02', end: '2027-02-01' }), /before/);
   assert.match(R.askWrong({ empId: 'x', start: '2027-02-31', end: '2027-03-01' }), /first and a last/);
 });
@@ -270,6 +311,11 @@ test('covering a shift: offer, take it, approve or look for somebody else', asyn
   put(covered, `schedule/tc_0/${day}/s_a/role`, 'Desk');
   const moved = after(covered, R.decideTrade(covered, row, 'approved', now));
   assert.equal(R.planned(moved, 'tc_1', day).find((one: Tree) => one.start === '16:00' && one.loc === 'verona').role, 'Desk');
+  // Not as in classic: a shift that was changed after the offer goes as it is now, and the page can say that it changed.
+  assert.equal(R.tradeShift(covered, row).moved, false);
+  const later = after(covered, { [`schedule/tc_0/${day}/s_a/start`]: '12:00', [`schedule/tc_0/${day}/s_a/loc`]: 'eastmad' });
+  assert.equal(R.tradeShift(later, row).moved, true);
+  assert.deepEqual(R.planned(after(later, R.decideTrade(later, row, 'approved', now)), 'tc_1', day).filter((one: Tree) => one.role === 'Desk' && one.end === '19:00').map((one: Tree) => [one.start, one.loc]), [['12:00', 'eastmad']]);
   put(covered, `schedule/tc_0/${day}`, null);
   assert.equal(R.decideTrade(covered, row, 'approved', now), null);
   // A shift that is planned and not posted cannot be given away.
@@ -331,6 +377,34 @@ test('a time card: a typed time, a new line, one taken away, over midnight, and 
   const start = after(d, R.saveCard(d, 'tc_0', day, [{ ...card[0], in: '15:30' }, card[1]], now).save).entries.tc_0[day].e_1;
   assert.equal(start.outAt, d.entries.tc_0[day].e_1.outAt);
   assert.equal(start.manualOut, undefined);
+  // In and Out are both possible in classic and here: another start can move the end to another day.
+  const HOUR = 3600000;
+  const cases: [string, string, string, Tree, number | null][] = [
+    ['20:00', '17:00', '+1', { in: '09:00' }, 8], ['20:00', '02:00', '+1', { in: '01:00' }, 1], ['20:00', '15:00', '+1', { in: '08:00' }, 7], ['20:00', '02:00', '+1', { in: '19:00' }, 7],
+    ['09:00', '17:00', '', { in: '18:00' }, null], ['09:00', '17:00', '', { in: '22:00', out: '06:00' }, 8], ['09:00', '17:00', '', { out: '08:00' }, null], ['06:00', '17:00', '', { out: '22:00' }, 16],
+  ];
+  for (const [from, to, next, typed, want] of cases) {
+    const start = '2027-02-10';
+    const e: Tree = { inAt: at(start, from) + 31000, outAt: at(next ? R.addDays(start, 1) : start, to) + 12000, inOk: true, outOk: true };
+    const old: Tree = { staff: d.staff, entries: { tc_0: { [start]: { e_1: e } } } };
+    const typedCard = [{ ...R.card(old, 'tc_0', start)[0], ...typed }];
+    const got = R.saveCard(old, 'tc_0', start, typedCard, now);
+    const page = classic(old, now);
+    page.run(`tcCardOpen('tc_0', '${start}'); Object.assign(state.tcCardEdit.rows[0], ${JSON.stringify(typed)}); tcCardSave()`);
+    const theirs = R.dayHours(page.tree, 'tc_0', start).mins / 60;
+    const name = `${from} to ${to}, ${JSON.stringify(typed)}`;
+    if (want === null) { assert.ok(theirs > 16, name); assert.match(got.wrong, /would be 2\dh\. Look at both times/, name); continue; }
+    assert.ok(Math.abs(theirs - want) < 0.001, name);
+    const mine = after(old, got.save);
+    // Classic drops the seconds. Here the start or the end keeps them when it is the same minute as before.
+    assert.ok(Math.abs(R.dayHours(mine, 'tc_0', start).mins / 60 - theirs) < 0.02, name);
+    const row = mine.entries.tc_0[start].e_1;
+    const moved = row.outAt !== e.outAt;
+    assert.equal(moved, page.tree.entries.tc_0[start].e_1.outAt !== Math.floor(e.outAt / 60000) * 60000, name);
+    assert.deepEqual([row.manualOut, row.manualBy], moved ? [true, 'manager'] : [undefined, undefined], name + ': a moved end has the star');
+    assert.ok(row.outAt > row.inAt && row.outAt - row.inAt <= 16 * HOUR);
+  }
+  assert.match(R.saveCard(d, 'tc_0', day, [{ in: '09:00', out: '09:00' }], now).wrong, /same as the time in/);
   // The night the clocks go forward: 9 PM to 3:30 AM is five and a half hours.
   const night = after(d, R.saveCard(d, 'tc_0', day, [card[0], { ...card[1], out: '03:30' }], now).save);
   assert.equal(R.punches(night, 'tc_0', day)[1].outAt - R.punches(night, 'tc_0', day)[1].inAt, 5.5 * 3600000);

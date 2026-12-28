@@ -86,13 +86,15 @@
 
   /* ---- One day of one person ---- */
 
+  function now(k, id, on) { return JSON.stringify(R.card(k.d(), id, on)); }
   function card(k, id, on, rows, keepIt) {
     var one = R.person(k.d(), id);
-    open = { id: id, day: on, rows: rows };
+    // `was` is the day as it stood when the box opened, to see whether somebody else changed it meanwhile.
+    open = { id: id, day: on, rows: rows, was: keepIt ? open.was : now(k, id, on) };
     k.ask({ title: R.label(one) + ', ' + R.dayWords(on, k.today()), html: (rows.length ? '' : '<p class="quiet">No hours on this day.</p>') + rows.map(function (row, i) {
       return '<div class="sft-card-row' + (row.gone ? ' gone' : '') + '">' + k.field('In', k.input('in' + i, 'time', row.in, row.gone ? ' disabled' : '')) + k.field('Out', k.input('out' + i, 'time', row.out, row.gone ? ' disabled' : '')) + k.button('card-gone', row.gone ? 'Keep' : 'Delete', { at: i }) +
         '<small>' + [row.eid ? '' : 'New', row.eid && !row.out ? 'No end yet' : '', row.away ? 'Away from school' : '', row.manual ? 'Typed by hand' : ''].filter(Boolean).join('. ') + '</small></div>';
-    }).join('') + '<p class="sft-hint">An end before the start is after midnight. A changed time gets a star.</p><p class="sft-wrong" role="alert" hidden></p>' + k.acts([k.button('card-add', 'Add a line'), k.button('close', 'Cancel'), k.button('card-save', 'Save', {}, 'primary')]) }, keepIt);
+    }).join('') + '<p class="sft-hint">An end before the start is after midnight. A changed end gets a star.</p><p class="sft-wrong" role="alert" hidden></p>' + k.acts([k.button('card-add', 'Add a line'), k.button('close', 'Cancel'), k.button('card-save', 'Save', {}, 'primary')]) }, keepIt);
   }
   function typed(k) {
     var form = k.form();
@@ -125,6 +127,7 @@
     'card-add': function (el, k) { card(k, open.id, open.day, typed(k).concat([{ in: '', out: '' }]), true); },
     'card-gone': function (el, k) { var rows = typed(k); var i = Number(el.getAttribute('data-at')); if (rows[i].eid) rows[i].gone = !rows[i].gone; else rows.splice(i, 1); card(k, open.id, open.day, rows, true); },
     'card-save': function (el, k) {
+      if (now(k, open.id, open.day) !== open.was) return k.wrong('This day changed while it was open: a new punch, or somebody else corrected it. Close this and look again.');
       var got = R.saveCard(k.d(), open.id, open.day, typed(k), k.S.now());
       if (got.wrong) return k.wrong(got.wrong);
       k.save(got.save, 'Saved: ' + R.nameOf(k.d(), open.id) + ', ' + R.dayWords(open.day, k.today()) + '.');

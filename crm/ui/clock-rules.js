@@ -142,6 +142,7 @@
     // "Manager" in the CRM is a school lead or operations in the classic record.
     return crm === 'ops' || classic === 'ops' ? 'ops' : 'lead';
   }
+  /** The schools a login leads. `allowed` is what the CRM server says: null for every school, and an empty list for none. */
   function schoolsOf(rec, allowed) {
     var raw = rec && rec.schools;
     var ids = LOCS.map(function (row) { return row.id; }).filter(function (id) { return Array.isArray(raw) ? raw.indexOf(id) >= 0 : !!(raw && raw[id]); });
@@ -246,21 +247,27 @@
     return out;
   }
   function dropShift(was) { return one(at(was.id, was.day, was.sid), null); }
-  /** The week before, added to this one. Nothing in this week is taken away. */
-  function copyWeek(d, who, from, locs, now) {
+  /** Whether a person has approved time off on a day. */
+  function isOff(d, id, day) { var off = offOn(d, id, day); return !!off && off.kind === 'approved'; }
+  /** The week before, added to this one. Nothing in this week is taken away. `off` are the shifts that would land on approved
+   *  time off, as [{ id, day }]. With `leaveOff` those are not copied. */
+  function copyWeek(d, who, from, locs, now, leaveOff) {
     var out = {};
     var many = 0;
     var there = 0;
+    var off = [];
     schedStaff(d).forEach(function (one) {
       function fits(shift) { return sees(locs, shift.loc) && canEdit(d, who, shift.loc, one.id); }
       week(from).forEach(function (day) {
         there += planned(d, one.id, day).filter(fits).length;
+        var free = isOff(d, one.id, day);
         planned(d, one.id, addDays(day, -7)).filter(fits).forEach(function (shift) {
+          if (free) { off.push({ id: one.id, day: day }); if (leaveOff) return; }
           out[at(one.id, day, newId('s_', now) + (many += 1).toString(36))] = { start: shift.start, end: shift.end, loc: shift.loc, role: shift.role || null };
         });
       });
     });
-    return { save: out, many: many, there: there };
+    return { save: out, many: many, there: there, off: off };
   }
   /** Post a week. `tell` is all, affected or none. `slack` is what the Slack server needs, or null. */
   function post(d, from, tell, note, now) {
@@ -292,13 +299,19 @@
     out['trades/' + tradeId + '/coveredAt'] = now;
     return out;
   }
-  /** `answer` is approved, or open to look for somebody else. null when the shift is not there any more. */
+  /** The shift of an offer as it is planned now, or null when it is gone. `moved`: its times or school are not as offered. */
+  function tradeShift(d, trade) {
+    var shift = planned(d, trade.empId, trade.dateKey).filter(function (row) { return row.sid === trade.sid; })[0];
+    return shift ? Object.assign({}, shift, { moved: ['start', 'end', 'loc'].some(function (key) { return (shift[key] || '') !== (trade[key] || ''); }) }) : null;
+  }
+  /** `answer` is approved, or open to look for somebody else. null when the shift is not there any more. The other person gets
+   *  the shift as it is now. (Classic gives them the times it had when it was offered.) */
   function decideTrade(d, trade, answer, now) {
     var out = {};
     if (answer === 'approved') {
-      var shift = planned(d, trade.empId, trade.dateKey).filter(function (row) { return row.sid === trade.sid; })[0];
+      var shift = tradeShift(d, trade);
       if (!shift || !trade.coverBy) return null;
-      out[at(trade.coverBy, trade.dateKey, newId('s_', now))] = { start: trade.start, end: trade.end, loc: trade.loc, role: shift.role || null };
+      out[at(trade.coverBy, trade.dateKey, newId('s_', now))] = { start: shift.start, end: shift.end, loc: shift.loc, role: shift.role || null };
       out[at(trade.empId, trade.dateKey, trade.sid)] = null;
     }
     out['trades/' + trade.id + '/status'] = answer;
@@ -332,6 +345,8 @@
   }
   /** `via` is kiosk or dash, as in classic. */
   function askOff(d, ask, via, now) { return one('timeoff/' + newId('to_', now), Object.assign(offRow(d, ask), { status: 'pending', reqAt: now, reqVia: via })); }
+  /** The paid days of a request always stand in the same place. So a second yes writes the same row again, and never a second one. */
+  function ptoId(id) { return 'p_' + id; }
   function ptoRow(id, request, now) {
     var end = request.end && request.end !== request.start ? ' (' + request.start + '→' + request.end + ')' : '';
     return { date: request.start, days: request.days || 1, note: 'Approved time off' + end, enteredAt: now, fromRequest: id };
@@ -341,30 +356,37 @@
     var id = newId('to_', now);
     var row = Object.assign(offRow(d, ask), { status: 'approved', reqAt: now, decidedAt: now, reqVia: 'schedule' });
     var out = {};
-    if (row.type === 'pto') { row.ptoLogged = newId('p_', now); out['pto/' + row.empId + '/' + row.ptoLogged] = ptoRow(id, row, now); }
+    if (row.type === 'pto') { row.ptoLogged = ptoId(id); out['pto/' + row.empId + '/' + row.ptoLogged] = ptoRow(id, row, now); }
     out['timeoff/' + id] = row;
     return out;
   }
+  /** Yes or no to a request. All of it is written each time, also what this page thinks is there already: somebody else may have
+   *  answered a moment ago. The last answer counts, for the days and for the paid days. */
   function decideOff(row, status, now) {
     var out = {};
     var base = 'timeoff/' + row.id + '/';
     out[base + 'status'] = status;
     out[base + 'decidedAt'] = now;
-    if (status === 'approved' && row.type === 'pto' && !row.ptoLogged) {
-      var eid = newId('p_', now);
+    if (status === 'approved' && row.type === 'pto' && !(row.status === 'approved' && row.ptoLogged)) {
+      var eid = row.ptoLogged || ptoId(row.id);
       out['pto/' + row.empId + '/' + eid] = ptoRow(row.id, row, now);
       out[base + 'ptoLogged'] = eid;
     }
-    if (status !== 'approved' && row.ptoLogged) {
-      out['pto/' + row.empId + '/' + row.ptoLogged] = null;
+    if (status !== 'approved' && (row.ptoLogged || row.type === 'pto')) {
+      unpaid(row, out);
       out[base + 'ptoLogged'] = null;
     }
     return out;
   }
+  /** The paid days of a request, taken off. Before December 2026 the row had an id of its own, which stands in ptoLogged. */
+  function unpaid(row, out) {
+    out['pto/' + row.empId + '/' + ptoId(row.id)] = null;
+    if (row.ptoLogged) out['pto/' + row.empId + '/' + row.ptoLogged] = null;
+  }
   /** Takes a request away. Paid days that were counted for it come back. (Classic forgets that.) */
   function dropOff(row) {
     var out = one('timeoff/' + row.id, null);
-    if (row.ptoLogged) out['pto/' + row.empId + '/' + row.ptoLogged] = null;
+    if (row.ptoLogged || row.type === 'pto') unpaid(row, out);
     return out;
   }
 
@@ -522,16 +544,20 @@
       if (!before && !row.in && !row.out) return;
       if (!isTime(row.in)) { wrong = 'Every line needs a time in.'; return; }
       if (row.out && !isTime(row.out)) { wrong = 'A time out is not complete.'; return; }
-      var inAt = before && before.in === row.in ? d.entries[id][day][row.eid].inAt : msAt(day, row.in);
-      var outAt = row.out ? (before && before.out === row.out && before.in === row.in ? d.entries[id][day][row.eid].outAt : endAt(day, inAt, row.out)) : null;
-      if (outAt === inAt) { wrong = 'The time out is the same as the time in.'; return; }
+      var kept = before ? d.entries[id][day][row.eid] : {};
+      var inAt = before && before.in === row.in ? kept.inAt : msAt(day, row.in);
+      var outAt = row.out ? endAt(day, inAt, row.out) : null;
+      // Another start can move the end to another day. The end as it was punched, with its seconds, stays only when it is the same minute.
+      if (outAt && kept.outAt > inAt && dateKey(kept.outAt) === dateKey(outAt) && hm(kept.outAt) === hm(outAt)) outAt = kept.outAt;
+      if (outAt && outAt <= inAt) { wrong = 'The time out is the same as the time in.'; return; }
+      if (outAt && outAt - inAt > MISSED_HOURS * 3600000) { wrong = 'From ' + timeOf(inAt) + ' to ' + timeOf(outAt) + ' would be ' + hours(Math.round((outAt - inAt) / 60000)) + '. Look at both times again.'; return; }
       if (!before) {
         out[base + newId('e_', now) + i] = { inAt: inAt, outAt: outAt, inOk: true, outOk: outAt ? true : null, inLoc: null, edited: true, editedAt: now, manualOut: outAt ? true : null, manualBy: outAt ? 'manager' : null };
         return;
       }
       var set = { edited: true, editedAt: now };
       if (before.in !== row.in) set.inAt = inAt;
-      if (before.out !== row.out) { set.outAt = outAt; set.manualOut = outAt ? true : null; if (outAt) set.manualBy = 'manager'; }
+      if (outAt !== (kept.outAt || null)) { set.outAt = outAt; set.manualOut = outAt ? true : null; if (outAt) set.manualBy = 'manager'; }
       Object.keys(set).forEach(function (key) { out[base + row.eid + '/' + key] = set[key]; });
     });
     return wrong ? { wrong: wrong } : { save: out };
@@ -592,8 +618,8 @@
     roleOf: roleOf, schoolsOf: schoolsOf, emailKey: emailKey, scope: scope, canEdit: canEdit, canAdd: canAdd, may: may,
     planned: planned, shiftMins: shiftMins, weekMins: weekMins, sig: sig, postedWeek: postedWeek, posted: posted, postedMins: postedMins, snapshot: snapshot, changed: changed, unposted: unposted, rows: rows, postedRows: postedRows,
     saveShift: saveShift, dropShift: dropShift, copyWeek: copyWeek, post: post, notice: notice,
-    trades: trades, offerable: offerable, offer: offer, cover: cover, decideTrade: decideTrade, dropTrade: dropTrade,
-    timeOff: timeOff, offOn: offOn, offWords: offWords, kindFor: kindFor, askWrong: askWrong, askOff: askOff, giveOff: giveOff, decideOff: decideOff, dropOff: dropOff,
+    trades: trades, offerable: offerable, offer: offer, cover: cover, tradeShift: tradeShift, decideTrade: decideTrade, dropTrade: dropTrade,
+    timeOff: timeOff, offOn: offOn, isOff: isOff, offWords: offWords, kindFor: kindFor, askWrong: askWrong, askOff: askOff, giveOff: giveOff, decideOff: decideOff, dropOff: dropOff,
     pto: pto, ptoRows: ptoRows, addPto: addPto, ptoDays: ptoDays, holidays: holidays, holiday: holiday, nextHolidays: nextHolidays, holidayList: holidayList,
     punches: punches, openPunch: openPunch, forgotten: forgotten, missed: missed, meters: meters, far: far, fence: fence, clockIn: clockIn, clockOut: clockOut, endAt: endAt, fillOut: fillOut, card: card, saveCard: saveCard,
     dayHours: dayHours, pay: pay, csv: csv, pinHash: pinHash,

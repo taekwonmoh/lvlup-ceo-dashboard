@@ -25,6 +25,7 @@ function page(tree: Tree, disk: Map<string, string>, more: { online?: boolean; u
   vm.runInContext(read('../ui/clock-store.js'), world);
   return { S: world.CrmClockStore, R: world.CrmClockRules, box: world.__clock, down: world.__down, sent, world };
 }
+const plain = (value: any) => JSON.parse(JSON.stringify(value));
 const settle = () => new Promise(resolve => setTimeout(resolve, 15));
 const start = (): Tree => ({ ceo: { timeclock: { staff: { tc_a: { name: 'Avery Oak' } }, pins: { tc_a: 'x' } } } });
 const punchIn = (R: any, d: Tree, at: number) => { const got = R.clockIn(d, 'tc_a', { error: 'unavailable' }, at, true); return { id: 'tc_a', day: got.day, eid: got.eid, way: 'in', at, save: got.save }; };
@@ -86,6 +87,59 @@ test('the answer was lost: a punch that is there already is not written over', a
   await settle();
   assert.equal(two.S.waiting().length, 0);
   assert.equal(rows(two.box.tree)[0].outAt, NOW + 5000);
+  assert.deepEqual(plain(two.S.presses()), [{ id: 'tc_a', way: 'out', at: NOW + 9000, stop: 'other', other: NOW + 5000 }], 'a press that was not used is not forgotten without a word');
+  two.S.pressDone(two.S.presses()[0]);
+  assert.equal(disk.get('lvlupClockPressed'), '[]');
+  // The same end again is only a lost answer. A punch that a manager took away is said.
+  const again = punchOut(one.R, { entries: { tc_a: { [row.day]: { [row.eid]: { inAt: NOW } } } } }, NOW + 5000);
+  two.S.punch(again);
+  await settle();
+  assert.deepEqual([two.S.waiting().length, two.S.presses().length], [0, 0]);
+  delete two.box.tree.ceo.timeclock.entries;
+  two.S.punch({ ...again, at: NOW + 7 });
+  await settle();
+  assert.deepEqual([two.S.waiting().length, two.S.presses().map((press: Tree) => press.stop).join()], [0, 'none']);
+});
+
+test('a press is on the device from the first moment, also over a reload, and on a device that keeps nothing it is on the page', async () => {
+  const disk = new Map<string, string>();
+  const press = { id: 'tc_a', way: 'in', at: NOW, eid: null };
+  page(start(), disk).S.press(press);
+  assert.deepEqual(JSON.parse(disk.get('lvlupClockPressed')!), [press]);
+  const next = page(start(), disk, { online: false }).S;
+  assert.deepEqual(plain(next.presses()), [press]);
+  next.press({ ...press, stop: 'away' });
+  assert.deepEqual(plain(next.presses()), [{ ...press, stop: 'away' }], 'one press stays one');
+  const none = page(start(), new Map(), { full: true }).S;
+  none.press(press);
+  assert.equal(none.presses().length, 1);
+  none.pressDone(press);
+  assert.equal(none.presses().length, 0);
+});
+
+test('what stays on a device: names and open punches, and the PIN only of who typed it there', async () => {
+  const tree = start();
+  const all = tree.ceo.timeclock;
+  all.staff.tc_a = { name: 'Avery Oak', loc: 'verona', email: 'avery@example.test', fullTime: true, ptoDays: 8, hireDate: '2024-01-01', slackId: 'U1' };
+  all.staff.tc_b = { name: 'Blake Pine', email: 'blake@example.test' };
+  all.pins = { tc_a: 'aaa', tc_b: 'bbb' };
+  all.entries = { tc_b: { '2027-01-13': { e_1: { inAt: NOW - 5, inLat: 1, inLng: 2, inAcc: 9 } } } };
+  const disk = new Map<string, string>();
+  const one = page(tree, disk);
+  one.S.open(true);
+  await settle();
+  const copy = () => JSON.parse(disk.get('lvlupClockCopy')!);
+  assert.deepEqual(copy().pins, {});
+  one.S.knows('tc_b');
+  assert.deepEqual(copy().pins, { tc_b: 'bbb' });
+  assert.deepEqual(copy().staff, { tc_a: { name: 'Avery Oak', loc: 'verona', fullTime: true }, tc_b: { name: 'Blake Pine', loc: null } });
+  assert.deepEqual(copy().entries, { tc_b: { '2027-01-13': { e_1: { inAt: NOW - 5 } } } });
+  // The next start knows it still, and a new PIN goes into the copy.
+  all.pins.tc_b = 'new';
+  const two = page(tree, disk);
+  two.S.open(true);
+  await settle();
+  assert.deepEqual(copy().pins, { tc_b: 'new' });
 });
 
 test('a refused punch stays on the device and is tried again', async () => {

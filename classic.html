@@ -8371,7 +8371,7 @@ function tcShiftOffQuick(n){
 function tcShiftClose(){ state.tcShiftEdit = null; render(); }
 // Same PTO row the Approve button writes. Callers still set ptoLogged on the request.
 function tcApprovedPtoWrite(empId, requestId, start, end, days){
-  const eid = 'p_' + Date.now().toString(36);
+  const eid = 'p_' + requestId;   // one row per request, so a second approval (here or in the CRM) writes the same row again
   fbSet('timeclock/pto/' + empId + '/' + eid, { date: start, days: days || 1, note: 'Approved time off' + (end && end !== start ? ' (' + start + '→' + end + ')' : ''), enteredAt: Date.now(), fromRequest: requestId });
   return eid;
 }
@@ -8929,8 +8929,10 @@ function tcTimeoffDecision(id, status){
     fbSet(base + 'ptoLogged', eid);
   }
   // Un-approving (deny/cancel) a previously-logged PTO request restores the balance.
-  if (status !== 'approved' && t.ptoLogged) {
-    fbSet('timeclock/pto/' + t.empId + '/' + t.ptoLogged, null);
+  // Also when this page has not heard yet that somebody approved it: the row of a request is always p_ + its id.
+  if (status !== 'approved' && (t.ptoLogged || t.type === 'pto')) {
+    fbSet('timeclock/pto/' + t.empId + '/p_' + id, null);
+    if (t.ptoLogged) fbSet('timeclock/pto/' + t.empId + '/' + t.ptoLogged, null);
     fbSet(base + 'ptoLogged', null);
   }
 }

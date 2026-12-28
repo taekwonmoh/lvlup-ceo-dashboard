@@ -4,18 +4,20 @@
  * On a CRM page the person is signed in with Google. The clock at /crm/clock.html works with nobody signed in, as
  * /#clock does: the database rules leave ceo/timeclock open for it.
  *
- * Punches of the clock page go through punch(). Each one is written down on the device before anything else, and
- * stays there until the database has it. So a lost connection, a reload or a flat battery does not lose a punch. */
+ * A press on Clock in or Clock out is written down on the device first, with press(). Finding the place takes up to 12
+ * seconds. Then it becomes a punch, with punch(), which stays on the device until the database has it, or it is refused, and
+ * stays with the reason until somebody has read it. So a lost connection, a reload or a flat battery does not lose one. */
 (function (root) {
   var R = root.CrmClockRules;
   var LINE = 'lvlupClockWaiting';  // punches that are not in the database yet
+  var PRESSED = 'lvlupClockPressed'; // presses that are not a punch yet, or did not become one: { id, way, at, eid, stop }
   var COPY = 'lvlupClockCopy';     // who is on the clock, for a clock that starts without internet
   var ROOT = 'ceo/timeclock';
 
   var box = fresh();
   var listeners = [];
   function fresh() {
-    return { db: null, data: null, copied: false, problem: '', online: null, since: Date.now(), offset: 0, saving: 0, stops: [], sent: {}, rec: null, recKnown: false, started: false, kiosk: false, notice: null };
+    return { db: null, data: null, copied: false, problem: '', online: null, since: Date.now(), offset: 0, saving: 0, stops: [], sent: {}, rec: null, recKnown: false, seen: null, started: false, kiosk: false, notice: null };
   }
   function tell() { listeners.forEach(function (fn) { fn(); }); }
   function read(key) { try { return JSON.parse(root.localStorage.getItem(key) || 'null'); } catch (err) { return null; } }
@@ -75,16 +77,28 @@
       tell();
     });
   }
-  /** Only what a clock needs to start without internet: people, PINs, the places, and punches that are still open. */
+  /** Only what a clock needs to start without internet: names, home schools, the places, and the start of punches that are
+   *  still open. This page opens on personal phones too. So the PINs in it are only of people who typed theirs on this device,
+   *  and emails, paid days and Slack ids are not in it. */
   function saveCopy() {
+    var staff = {};
+    var pins = {};
+    R.clockStaff(box.data).forEach(function (one) {
+      staff[one.id] = { name: R.label(one), loc: one.loc || null };
+      if (one.fullTime) staff[one.id].fullTime = true;
+      if (seen().indexOf(one.id) >= 0 && (box.data.pins || {})[one.id]) pins[one.id] = box.data.pins[one.id];
+    });
     var entries = {};
     var all = box.data.entries || {};
     Object.keys(all).forEach(function (id) {
       var open = R.openPunch(box.data, id);
-      if (open) { var row = Object.assign({}, open.row); delete row.eid; entries[id] = {}; entries[id][open.day] = {}; entries[id][open.day][open.eid] = row; }
+      if (open && staff[id]) { entries[id] = {}; entries[id][open.day] = {}; entries[id][open.day][open.eid] = { inAt: open.row.inAt }; }
     });
-    write(COPY, { staff: box.data.staff || {}, pins: box.data.pins || {}, config: box.data.config || {}, entries: entries });
+    write(COPY, { staff: staff, pins: pins, seen: seen().filter(function (id) { return staff[id]; }), config: box.data.config || {}, entries: entries });
   }
+  /** Who typed the right PIN on this device. */
+  function seen() { if (!box.seen) { var copy = read(COPY); box.seen = copy && Array.isArray(copy.seen) ? copy.seen : []; } return box.seen; }
+  function knows(id) { if (seen().indexOf(id) < 0) box.seen = seen().concat([id]); if (box.data && !box.copied) saveCopy(); }
 
   /** Several places in one save: all of them, or none. The page shows it at once; the answer comes when the database has it. */
   function save(changes) {
@@ -96,6 +110,14 @@
   }
 
   /* ---- Punches ---- */
+
+  var spare = null; // for a browser that keeps nothing
+  function presses() { var list = spare || read(PRESSED); return Array.isArray(list) ? list : []; }
+  function keepPresses(list) { spare = write(PRESSED, list) ? null : list; }
+  function samePress(a, b) { return a.id === b.id && a.way === b.way && a.at === b.at; }
+  /** Write a press down, or write it again with `stop`, the reason why it is not a punch. */
+  function press(row) { keepPresses(presses().filter(function (one) { return !samePress(one, row); }).concat([row])); }
+  function pressDone(row) { keepPresses(presses().filter(function (one) { return !samePress(one, row); })); }
 
   function waiting() { var list = read(LINE); return Array.isArray(list) ? list : []; }
   /** Keep a punch, then send it. `row` is { id, day, eid, way: 'in' or 'out', save }. False: this device cannot keep it. */
@@ -117,9 +139,15 @@
         // It may be there already: the answer was lost, or somebody typed the time meanwhile. Then it is not written again.
         return mine.db.ref(ROOT + '/entries/' + row.id + '/' + row.day + '/' + row.eid).once('value').then(function (snap) {
           var there = snap.val();
-          if (row.way === 'in' ? there && there.inAt : there && there.outAt) return null;
-          // Its start is not there: on its way still, or a manager took the punch away.
-          if (row.way === 'out' && !there) { if (waiting().some(function (one) { return one.way === 'in' && one.eid === row.eid && one.id === row.id; })) throw new Error('later'); return null; }
+          if (row.way === 'in' && there && there.inAt) return null;
+          if (row.way === 'out') {
+            var end = row.save['entries/' + row.id + '/' + row.day + '/' + row.eid + '/outAt'];
+            // Its start is on its way still.
+            if (!there && waiting().some(function (one) { return one.way === 'in' && one.eid === row.eid && one.id === row.id; })) throw new Error('later');
+            // Clocked out on another device, or a manager typed the end or took the punch away. The clock says so.
+            if (!there || (there.outAt && there.outAt !== end)) { press({ id: row.id, way: 'out', at: end, stop: there ? 'other' : 'none', other: there ? there.outAt : null }); return null; }
+            if (there.outAt) return null;
+          }
           return mine.db.ref(ROOT).update(row.save);
         }).then(function () { forget(row); }, function () { delete mine.sent[name(row)]; });
       });
@@ -161,7 +189,7 @@
   }
 
   root.CrmClockStore = {
-    open: open, reset: reset, retry: flush, data: data, save: save, punch: punch, waiting: waiting, slack: slack,
+    open: open, reset: reset, retry: flush, data: data, save: save, punch: punch, waiting: waiting, press: press, presses: presses, pressDone: pressDone, knows: knows, slack: slack,
     now: function () { return Date.now() + box.offset; },
     problem: function () { return box.problem; },
     /** The people shown are from the last time there was internet. */

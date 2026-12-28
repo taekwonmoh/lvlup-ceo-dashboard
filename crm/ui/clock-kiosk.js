@@ -1,6 +1,8 @@
 /* The staff clock at staff.lvlupma.com/crm/clock.html. A name, a PIN, one big button. Nobody signs in.
  * It writes the same punches as the clock at /#clock, so both can be used at once. It does not need the CRM server.
- * A punch is on the device before it is on its way (clock-store.js), and the page says so while it waits. */
+ * A press is on the device before anything else (clock-store.js), and the page says so while it waits.
+ * Finding the place takes some seconds, and somebody else may be at the clock by then. So an answer belongs to who pressed:
+ * it never changes the page of another person, and a "no" stays on the page with the names until it is read. */
 (function (root) {
   var R = root.CrmClockRules;
   var S = root.CrmClockStore;
@@ -8,16 +10,18 @@
   var doc = root.document;
   var OLD = '../classic.html#clock';
   var IDLE = 60000;          // nobody touched it: back to the names
-  var state = { me: '', pin: '', first: '', open: false, tab: 'shifts', busy: '', said: null, bad: '', done: null };
+  var FRESH = 120000;        // after a restart, a press this new is still finished
+  var state = { me: '', pin: '', first: '', open: false, tab: 'shifts', said: null, bad: '', done: null };
+  var looking = {};          // whose place is being looked up: id -> the press
   var touched = Date.now();
   var shown = '';
   var ICONS = { x: '<path d="M6 6l12 12M18 6 6 18"/>', back: '<path d="M20 5H9l-6 7 6 7h11zM17 9l-6 6M11 9l6 6"/>' };
 
   function esc(text) { return String(text == null ? '' : text).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function icon(name) { return '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[name] || '') + '</svg>'; }
-  function first() { return R.nameOf(S.data(), state.me).split(' ')[0]; }
+  function firstName(id) { return R.nameOf(S.data(), id).split(' ')[0]; }
   function draw() { use(); desk.draw(); }
-  function home(said) { state.me = state.pin = state.first = state.busy = state.bad = ''; state.open = false; state.tab = 'shifts'; state.done = said || null; desk.close(); draw(); root.scrollTo(0, 0); }
+  function home(said) { state.me = state.pin = state.first = state.bad = ''; state.open = false; state.tab = 'shifts'; state.done = said || null; desk.close(); draw(); root.scrollTo(0, 0); }
 
   /* ---- What is on the screen ---- */
 
@@ -32,6 +36,25 @@
     if (S.offline() || S.problem() === 'load') return '<div class="ck-line off" role="alert"><b>No internet.</b> You can clock in and out. ' + (kept || 'Your punch is kept on this device and sent when the internet is back.') + ' Do not clear this browser.</div>';
     return many && S.problem() !== 'load' ? '<div class="ck-line" role="status">Sending. ' + kept + '</div>' : '';
   }
+  function when(ms) { return R.timeOf(ms) + (R.dateKey(ms) === R.dateKey(S.now()) ? '' : ' on ' + R.dayWords(R.dateKey(ms))); }
+  /** Why a press did not become a punch. */
+  function why(row) {
+    return row.stop === 'no-place' ? 'The clock does not know where this device is. Turn on location for this page in the settings of the device, then press again.'
+      : row.stop === 'away' ? 'You are ' + R.far(row.dist) + ' from ' + R.place(row.loc).name + '. You can clock in only at a school.'
+      : row.stop === 'already' ? 'You are clocked in already.'
+      : row.stop === 'gone' ? 'You were clocked out already.'
+      : row.stop === 'unsaved' ? 'That was not saved. Write down the time, ' + R.timeOf(row.at) + ', and tell a manager.'
+      : row.stop === 'cut' ? 'The clock stopped before it was finished. Press your name and clock in again, and tell a manager you were here at ' + when(row.at) + '.'
+      : row.stop === 'other' ? 'You were clocked out at ' + when(row.other) + ' already, on another device or by a manager. If that is not right, tell a manager.'
+      : 'That punch is not on the clock any more. Tell a manager you left at ' + when(row.at) + '.';
+  }
+  /** Red boxes: one for each press that did not become a punch. On the page of a person only their own. */
+  function refused(me) {
+    return S.presses().filter(function (row) { return row.stop && (!me || row.id === me); }).map(function (row) {
+      var late = row.stop === 'other' || row.stop === 'none';
+      return '<button type="button" class="ck-done no" data-act="sft-ck-read" data-press="' + esc([row.id, row.way, row.at].join('|')) + '"><strong>' + esc(firstName(row.id)) + (late ? ', your clock out at ' + esc(when(row.at)) + ' was not used.' : ', you are NOT clocked ' + row.way + '.') + '</strong><span>' + (late ? '' : 'You pressed at ' + esc(when(row.at)) + '. ') + esc(why(row)) + '</span><small>Press here when you have read this.</small></button>';
+    }).join('');
+  }
   function names(k) {
     var d = k.d();
     var all = R.clockStaff(d).sort(function (a, b) { return R.label(a).localeCompare(R.label(b)); });
@@ -39,11 +62,14 @@
       return list.length ? '<h2>' + title + '</h2><div class="ck-names">' + list.map(function (one) {
         var open = R.openPunch(d, one.id);
         var late = R.forgotten(open, S.now());
+        if (looking[one.id]) return '<button type="button" class="ck-name" data-act="sft-ck-who" data-id="' + esc(one.id) + '"><strong>' + esc(R.label(one)) + '</strong><span>Looking where you are</span></button>';
         return '<button type="button" class="ck-name' + (open ? late ? ' late' : ' in' : '') + '" data-act="sft-ck-who" data-id="' + esc(one.id) + '"><strong>' + esc(R.label(one)) + '</strong><span>' + (open ? late ? 'Forgot to clock out' : 'In since ' + R.timeOf(open.row.inAt) : 'Not in') + '</span></button>';
       }).join('') + '</div>' : '';
     }
     var open = R.trades(d).filter(function (row) { return row.status === 'open' && row.dateKey >= k.today(); }).length;
-    return (state.done ? '<div class="ck-done ' + state.done.tone + '" role="status"><strong>' + esc(state.done.title) + '</strong><span>' + esc(state.done.words) + '</span></div>' : '') +
+    var waits = Object.keys(looking).map(firstName);
+    return '<div role="alert">' + refused() + '</div>' + (waits.length ? '<div class="ck-done wait" role="status"><strong>' + esc(waits.join(' and ')) + ', please wait.</strong><span>The clock is looking where you are. This is not done yet.</span></div>' : '') +
+      (state.done ? '<div class="ck-done ' + state.done.tone + '" role="status"><strong>' + esc(state.done.title) + '</strong><span>' + esc(state.done.words) + '</span></div>' : '') +
       '<p class="ck-ask">Press your name.</p>' + (all.length ? group('LVLUP', all.filter(function (one) { return !R.isNinja(one.loc); })) + group('Go Ninja', all.filter(function (one) { return R.isNinja(one.loc); })) : '<p class="quiet">Nobody is on the clock yet.</p>') +
       (open ? '<p class="ck-open">' + (open === 1 ? '1 shift needs' : open + ' shifts need') + ' somebody. Press your name to see ' + (open === 1 ? 'it' : 'them') + '.</p>' : '') +
       '<div class="ck-team">' + root.CrmShiftParts.team(k) + root.CrmTimeOffParts.holidaysHtml(k) + '</div>' + ways();
@@ -51,8 +77,11 @@
   function ways() {
     return '<nav class="ck-ways" aria-label="More"><a href="../assets/team-handbook.pdf" target="_blank" rel="noopener">Staff handbook</a><a href="' + OLD + '">Report an injury</a><a href="' + OLD + '">Use the old clock</a></nav>';
   }
+  /** The clock started without internet, and this person never typed their PIN on this device. */
+  function unknown() { return S.copied() && !(S.data().pins || {})[state.me]; }
   function pad(k) {
     var set = !(k.d().pins || {})[state.me];
+    if (unknown()) return '<div class="ck-pin"><h2>' + esc(R.nameOf(k.d(), state.me)) + '</h2><p>' + (S.offline() ? 'There is no internet, and you did not use this device before, so it does not know your PIN. Write your time on paper and tell a manager.' : 'Opening the clock.') + '</p></div>';
     var title = set ? (state.first ? 'Type the same PIN once more' : 'Choose a PIN of 4 digits') : 'Type your PIN';
     return '<div class="ck-pin"><h2>' + esc(R.nameOf(k.d(), state.me)) + '</h2><p>' + title + '</p><div class="ck-dots" role="img" aria-label="' + state.pin.length + ' of 4 digits">' + [0, 1, 2, 3].map(function (i) { return '<i class="' + (i < state.pin.length ? 'on' : '') + '"></i>'; }).join('') + '</div>' +
       '<p class="ck-bad" role="alert">' + esc(state.bad) + '</p><div class="ck-pad">' + ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'back'].map(function (key) {
@@ -65,11 +94,12 @@
     var late = R.forgotten(open, S.now());
     var today = R.dayHours(d, state.me, k.today()).mins;
     var week = R.week(R.monday(k.today())).reduce(function (sum, on) { return sum + R.dayHours(d, state.me, on).mins; }, 0);
-    var html = '<div class="ck-me"><h2>Hi ' + esc(first()) + '</h2>' + root.CrmShiftParts.noticeHtml(k, state.me);
+    var busy = !!looking[state.me];
+    var html = '<div class="ck-me"><h2>Hi ' + esc(firstName(state.me)) + '</h2>' + refused(state.me) + root.CrmShiftParts.noticeHtml(k, state.me);
     if (late) {
       html += '<div class="ck-late"><p><b>You forgot to clock out.</b> You clocked in on ' + esc(R.dayWords(open.day, k.today())) + ' at ' + R.timeOf(open.row.inAt) + '. When did you leave?</p><label class="sft-field"><span>I left at</span><input type="time" id="ck-left"></label><button type="button" class="ck-big" data-act="sft-ck-left">Save the time</button></div>';
     } else {
-      html += '<p class="ck-now">' + (open ? 'You are clocked in since ' + R.timeOf(open.row.inAt) + '.' : 'You are not clocked in.') + '</p><button type="button" class="ck-big' + (open ? ' out' : '') + '" data-act="sft-ck-punch"' + (state.busy ? ' disabled' : '') + '>' + (state.busy || (open ? 'Clock out' : 'Clock in')) + '</button>';
+      html += '<p class="ck-now">' + (open ? 'You are clocked in since ' + R.timeOf(open.row.inAt) + '.' : 'You are not clocked in.') + '</p><button type="button" class="ck-big' + (open ? ' out' : '') + '" data-act="sft-ck-punch"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Looking where you are' : open ? 'Clock out' : 'Clock in') + '</button>';
     }
     html += '<p class="ck-bad" role="alert">' + esc(state.bad) + '</p><p class="sft-sums"><span><b>' + R.hours(Math.round(today)) + '</b> today</span><span><b>' + R.hours(Math.round(week)) + '</b> this week</span></p></div>';
     var tabs = [['shifts', 'My shifts'], ['cover', 'Cover a shift'], ['off', 'Time off']];
@@ -90,7 +120,7 @@
   /* ---- PIN ---- */
 
   function key(value) {
-    if (!state.me || state.open) return;
+    if (!state.me || state.open || unknown()) return;
     if (value === 'back') { state.pin = state.pin.slice(0, -1); draw(); return; }
     if (state.pin.length >= 4) return;
     state.pin += value;
@@ -106,6 +136,7 @@
       if (state.me !== who || state.pin !== pin) return;
       if (hash && typed !== hash) { state.pin = ''; state.bad = 'That is not the right PIN. Try again.'; draw(); return; }
       if (!hash) { var out = {}; out['pins/' + who] = typed; S.save(out).catch(function () { say('bad', 'Your PIN was not saved. Choose it again next time.'); }); }
+      S.knows(who);
       state.open = true;
       state.pin = state.first = '';
       draw();
@@ -116,39 +147,68 @@
 
   function where() {
     return new Promise(function (resolve) {
+      // A question about location that nobody answers must not keep the person waiting for ever.
+      root.setTimeout(function () { resolve({ error: 'unavailable' }); }, 30000);
       var geo = root.navigator.geolocation;
       if (!geo) return resolve({ error: 'no-geo' });
       geo.getCurrentPosition(function (pos) { resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy }); }, function (err) { resolve({ error: err.code === 1 ? 'denied' : 'unavailable' }); }, { enableHighAccuracy: true, timeout: S.offline() ? 5000 : 12000, maximumAge: 0 });
     });
   }
   function punch() {
-    if (state.busy) return;
     var who = state.me;
-    var now = S.now(); // the time of the press, not of the answer about the place
-    var way = R.openPunch(S.data(), who) ? 'out' : 'in';
-    state.busy = 'Looking where you are';
+    if (looking[who]) return;
+    var open = R.openPunch(S.data(), who);
+    // The time of the press, not of the answer about the place. It is on the device from here on.
+    var press = { id: who, way: open ? 'out' : 'in', at: S.now(), eid: open ? open.eid : null };
+    S.press(press);
     state.bad = '';
+    look(press);
+  }
+  function look(press) {
+    looking[press.id] = press;
     draw();
-    where().then(function (pos) {
-      state.busy = '';
-      touched = Date.now();
-      var d = S.data();
-      var open = R.openPunch(d, who);
-      var name = R.nameOf(d, who).split(' ')[0];
-      var got = way === 'in' ? R.clockIn(d, who, pos, now, S.offline()) : open ? R.clockOut(d, who, open, pos, now) : { stop: 'gone' };
-      if (got.stop) {
-        state.bad = got.stop === 'no-place' ? 'The clock does not know where this device is. Turn on location for this page in the settings of the device, then press again.'
-          : got.stop === 'away' ? 'You are ' + R.far(got.fence.dist) + ' from ' + R.place(got.fence.loc).name + '. You can clock in only at a school.'
-          : got.stop === 'already' ? 'You are clocked in already.' : 'You were clocked out already.';
-        draw();
-        return;
-      }
-      var kept = S.punch({ id: who, day: way === 'in' ? got.day : open.day, eid: way === 'in' ? got.eid : open.eid, way: way, at: now, save: got.save });
-      if (!kept) { state.bad = 'That was not saved. Write down the time, ' + R.timeOf(now) + ', and tell a manager.'; draw(); return; }
-      var worked = way === 'out' ? ' You worked ' + R.hours(Math.round((now - open.row.inAt) / 60000)) + '.' : '';
-      home({ tone: way, title: name + ', you are clocked ' + way + '.', words: R.timeOf(now) + '.' + worked + (S.offline() ? ' No internet: it is kept on this device and sent later.' : '') + (pos.error && got.fence.set ? ' The place is not known, so a manager will look at it.' : way === 'out' && got.fence.set && !got.fence.ok ? ' You are not at a school, so a manager will look at it.' : '') });
-      root.setTimeout(function () { if (state.done && Date.now() - touched > 7000) { state.done = null; draw(); } }, 8000);
+    where().then(function (pos) { delete looking[press.id]; finish(press, pos); });
+  }
+  /** The place is known, or it cannot be known: the press becomes a punch, or it is refused. */
+  function finish(press, pos) {
+    var who = press.id;
+    var here = state.me === who && state.open; // else they pressed Done, and somebody else may be at the clock
+    if (here) touched = Date.now();
+    var d = S.data();
+    var open = R.openPunch(d, who);
+    var got = press.way === 'in' ? R.clockIn(d, who, pos, press.at, S.offline()) : open && open.eid === press.eid ? R.clockOut(d, who, open, pos, press.at) : { stop: 'gone' };
+    var kept = !got.stop && S.punch({ id: who, day: press.way === 'in' ? got.day : open.day, eid: press.way === 'in' ? got.eid : open.eid, way: press.way, at: press.at, save: got.save });
+    if (!kept) {
+      var no = Object.assign({}, press, { stop: got.stop || 'unsaved', dist: got.fence ? got.fence.dist : null, loc: got.fence ? got.fence.loc : null });
+      // Somebody who is still there reads it now. Being clocked in or out already is nothing to worry about later.
+      if (here || got.stop === 'already' || got.stop === 'gone') S.pressDone(press); else S.press(no);
+      if (here) state.bad = why(no);
+      draw();
+      return;
+    }
+    S.pressDone(press);
+    // They are in now, so an older "you are NOT clocked in" is over.
+    S.presses().forEach(function (row) { if (row.id === who && row.way === press.way && row.stop && row.stop !== 'other' && row.stop !== 'none') S.pressDone(row); });
+    var worked = press.way === 'out' ? ' You worked ' + R.hours(Math.round((press.at - open.row.inAt) / 60000)) + '.' : '';
+    var said = { tone: press.way, title: firstName(who) + ', you are clocked ' + press.way + '.', words: R.timeOf(press.at) + '.' + worked + (S.offline() ? ' No internet: it is kept on this device and sent later.' : '') + (pos.error && got.fence.set ? ' The place is not known, so a manager will look at it.' : press.way === 'out' && got.fence.set && !got.fence.ok ? ' You are not at a school, so a manager will look at it.' : '') };
+    if (here) home(said); else { if (!state.me) state.done = said; draw(); }
+    root.setTimeout(function () { if (state.done === said && Date.now() - touched > 7000) { state.done = null; draw(); } }, 8000);
+  }
+  /** Once after the page opened: presses that were not finished when it closed, by a reload or an empty battery. A new one is
+   *  finished now. An older clock out is written down with the mark for a manager. An older clock in is not, because the
+   *  person can be somewhere else now: a red box says so, with their name and the time. */
+  var resumed = false;
+  function resume() {
+    if (resumed || !S.data() || (S.copied() && !S.offline())) return;
+    resumed = true;
+    S.presses().forEach(function (press) {
+      if (press.stop || looking[press.id]) return;
+      if (S.now() - press.at < FRESH) look(press);
+      else if (press.way === 'out') finish(press, { error: 'unavailable' });
+      else if (R.punches(S.data(), press.id, R.dateKey(press.at)).some(function (row) { return row.inAt >= press.at; })) S.pressDone(press);
+      else S.press(Object.assign({}, press, { stop: 'cut' }));
     });
+    draw();
   }
   function left() {
     var open = R.openPunch(S.data(), state.me);
@@ -173,6 +233,11 @@
     'ck-home': function () { home(); },
     'ck-key': function (el) { key(el.getAttribute('data-key')); },
     'ck-punch': punch,
+    'ck-read': function (el) {
+      var at = el.getAttribute('data-press').split('|');
+      S.pressDone({ id: at[0], way: at[1], at: Number(at[2]) });
+      draw();
+    },
     'ck-left': left,
   }, sets: { cktab: function (value) { state.tab = value; draw(); } } });
 
@@ -199,11 +264,13 @@
     if (time && time.textContent !== R.timeOf(now)) { time.textContent = R.timeOf(now); doc.getElementById('ck-day').textContent = R.dayWords(R.dateKey(now)); }
     var line = lines();
     if (line !== shown) { shown = line; draw(); }
-    if (state.me && !state.busy && Date.now() - touched > IDLE) home();
+    resume();
+    if (state.me && !looking[state.me] && Date.now() - touched > IDLE) home();
     // A clock that is open for weeks gets the newest page once a night, when nobody is at it and nothing waits.
-    if (R.hm(now) === '04:10' && !state.me && !S.waiting().length && !S.offline() && now - opened > 3600000) root.location.reload();
+    if (R.hm(now) === '04:10' && !state.me && !S.waiting().length && !Object.keys(looking).length && !S.offline() && now - opened > 3600000) root.location.reload();
   }, 1000);
   root.setInterval(function () { S.retry(); }, 20000);
   var opened = Date.now();
   start();
+  S.listen(resume);
 })(typeof window !== 'undefined' ? window : globalThis);

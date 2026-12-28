@@ -111,14 +111,21 @@
     return many ? '<p class="sft-state wait"><b>' + (many === 1 ? 'Shifts of 1 person' : 'Shifts of ' + many + ' people') + ' changed since it was posted.</b> Staff still see the old week. ' + when + '</p>' : '<p class="sft-state">' + when + ' Staff see this week as it is here.</p>';
   }
 
+  /** A lead answers for the school of the shift: the one it was offered at, and the one it is at now. */
+  function mayAnswer(d, who, trade) {
+    var shift = R.tradeShift(d, trade);
+    return R.canEdit(d, who, trade.loc, trade.empId) && (!shift || R.canEdit(d, who, shift.loc, trade.empId));
+  }
   function asksHtml(k) {
     var d = k.d();
     var who = k.who();
-    var waiting = R.trades(d).filter(function (row) { return row.status === 'covered' && onSide(k, row) && R.canEdit(d, who, row.loc, row.empId); });
+    var waiting = R.trades(d).filter(function (row) { return row.status === 'covered' && onSide(k, row) && mayAnswer(d, who, row); });
     var off = R.timeOff(d).filter(function (row) { return row.status === 'pending'; }).length;
     if (!waiting.length && !off) return '';
     return '<div class="sft-waits">' + waiting.map(function (row) {
-      return '<div class="sft-row"><div><strong>' + esc(R.nameOf(d, row.coverBy)) + ' can work for ' + esc(R.nameOf(d, row.empId)) + '</strong><span>' + esc(R.dayWords(row.dateKey, k.today()) + ', ' + shiftWords(row)) + (row.reason ? '. Reason: ' + esc(row.reason) : '') + '</span></div>' +
+      var shift = R.tradeShift(d, row);
+      return '<div class="sft-row"><div><strong>' + esc(R.nameOf(d, row.coverBy)) + ' can work for ' + esc(R.nameOf(d, row.empId)) + '</strong><span>' + esc(R.dayWords(row.dateKey, k.today()) + ', ' + shiftWords(row)) + (row.reason ? '. Reason: ' + esc(row.reason) : '') + '</span>' +
+        (shift && shift.moved ? '<span class="sft-warned">The shift was changed after that. It is now ' + esc(shiftWords(shift)) + '. Ask ' + esc(R.nameOf(d, row.coverBy)) + ' if they can work it like this. Say yes gives them the shift as it is now.</span>' : '') + '</div>' +
         k.acts([k.button('trade', 'Look for somebody else', { id: 'sft-tn-' + row.id, trade: row.id, way: 'open' }), k.button('trade', 'Say yes', { id: 'sft-ty-' + row.id, trade: row.id, way: 'approved' }, 'primary')]) + '</div>';
     }).join('') + (off ? '<button type="button" class="sft-link" data-act="tab" data-tab="time-off">' + (off === 1 ? '1 time off request is' : off + ' time off requests are') + ' waiting for an answer</button>' : '') + '</div>';
   }
@@ -158,7 +165,8 @@
     var one = R.person(d, row.id);
     var isOff = row.mode === 'off';
     var monday = R.monday(row.day);
-    var days = row.also || [];
+    var free = R.week(monday).filter(function (on) { return on !== row.day && R.isOff(d, row.id, on); });
+    var days = (row.also || []).filter(function (on) { return free.indexOf(on) < 0; });
     var body = !was && k.may('decide') ? k.choice('mode', [['shift', 'Shift'], ['off', 'Time off']], isOff ? 'off' : 'shift', 'What to add') : '';
     body += '<div class="sft-form">' + k.field('Who', k.select('id', k.people(R.schedStaff(d).filter(function (each) { return each.id === row.id || R.canAdd(d, k.who(), each.id, ''); }), row.id), row.id, ' data-set="form"'));
     if (isOff) {
@@ -172,12 +180,20 @@
         (off ? '<p class="sft-warn">' + k.esc(R.label(one)) + (off.kind === 'approved' ? ' has approved time off (' + R.offWords(off.items) + ') on this day.' : ' asked for this day off. Nobody answered yet.') + '</p>' : '') +
         (there.length ? '<p class="sft-hint">Already on this day: ' + k.esc(there.map(shiftWords).join('. ')) + '.</p>' : '') +
         '<fieldset class="sft-also"><legend>The same shift on more days this week</legend>' + R.week(monday).map(function (on) {
-          return '<label><input type="checkbox" name="also" value="' + on + '"' + (on === row.day ? ' disabled checked' : days.indexOf(on) >= 0 ? ' checked' : '') + '><span>' + R.DOW[R.dow(on)] + '</span></label>';
-        }).join('') + '</fieldset>';
+          var off = free.indexOf(on) >= 0;
+          return '<label><input type="checkbox" name="also" value="' + on + '"' + (on === row.day ? ' disabled checked' : off ? ' disabled' : days.indexOf(on) >= 0 ? ' checked' : '') + '><span' + (off ? ' class="off"' : '') + '>' + R.DOW[R.dow(on)] + (off ? '<small>Time off</small>' : '') + '</span></label>';
+        }).join('') + '</fieldset>' + (free.length ? '<p class="sft-hint">' + k.esc(R.label(one) + ' has approved time off on ' + dayList(free)) + '. To add a shift there anyway, press that day in the schedule.</p>' : '');
     }
     body += '<p class="sft-wrong" role="alert" hidden></p>' + k.acts([was ? k.button('shift-drop', 'Delete', {}, 'bad') : '', was ? k.button('shift-copy', 'Make a copy') : k.button('close', 'Cancel'), k.button(isOff ? 'off-save' : 'shift-save', 'Save', {}, 'primary')]);
     open = { was: was, row: row };
     k.ask({ title: was ? 'Change the shift' : 'Add to the schedule', html: body }, keepIt);
+  }
+  function dayList(list) { return list.map(function (on) { return R.dayWords(on); }).join(' and '); }
+  /** The shift as it was when its box opened, against the shift now. Words when somebody else changed or deleted it, or ''. */
+  function moved(k, was) {
+    var shift = R.planned(k.d(), was.id, was.day).filter(function (row) { return row.sid === was.sid; })[0];
+    if (!shift) return 'Somebody deleted or moved this shift while it was open. Close this and look again.';
+    return R.sig(was.day, shift) === was.as ? '' : 'Somebody changed this shift while it was open. It is now ' + shiftWords(shift) + '. Close this and look again.';
   }
   var open = null;
   function offFields(k, row, one) {
@@ -206,7 +222,7 @@
       var key = el.getAttribute('data-key').split('|');
       var shift = R.planned(k.d(), key[0], key[1]).filter(function (row) { return row.sid === key[2]; })[0];
       if (!shift) { k.draw(); return; }
-      shiftDialog(k, { id: key[0], day: key[1], sid: key[2], loc: shift.loc }, { id: key[0], day: key[1], start: R.padTime(shift.start), end: R.padTime(shift.end), loc: shift.loc || 'waunakee', role: shift.role || '' });
+      shiftDialog(k, { id: key[0], day: key[1], sid: key[2], loc: shift.loc, as: R.sig(key[1], shift) }, { id: key[0], day: key[1], start: R.padTime(shift.start), end: R.padTime(shift.end), loc: shift.loc || 'waunakee', role: shift.role || '' });
     },
     'shift-save': function (el, k) {
       var row = readShift(k);
@@ -216,14 +232,23 @@
       if (!R.isTime(row.start) || !R.isTime(row.end)) return k.wrong('Fill in a start and an end.');
       if (row.start === row.end) return k.wrong('The end is the same as the start.');
       if (!R.canEdit(k.d(), who, row.loc, row.id)) return k.wrong('Your login changes shifts at ' + (who.schools.map(place).join(', ') || 'no school') + '. Pick one of those schools.');
-      if (was && !R.planned(k.d(), was.id, was.day).some(function (shift) { return shift.sid === was.sid; })) return k.wrong('Somebody deleted or moved this shift while it was open. Close this and look again.');
+      if (was && moved(k, was)) return k.wrong(moved(k, was));
+      if (was && !R.canEdit(k.d(), who, was.loc, was.id)) return k.wrong('Your login cannot change this shift.');
       var now = k.S.now();
       var changes = R.saveShift(row, was, now);
       var more = (row.also || []).filter(function (on) { return on !== row.day; });
+      // Approved while this box was open. The box is drawn again with those days closed.
+      var free = more.filter(function (on) { return R.isOff(k.d(), row.id, on); });
+      if (free.length) { shiftDialog(k, was, row, true); return k.wrong(R.nameOf(k.d(), row.id) + ' has approved time off on ' + dayList(free) + ' now. Nothing is saved yet. Press Save to save the other days.'); }
       more.forEach(function (on, i) { Object.assign(changes, R.saveShift(Object.assign({}, row, { day: on }), null, now + i + 1)); });
       k.save(changes, R.nameOf(k.d(), row.id) + ', ' + R.dayWords(row.day) + (more.length ? ' and ' + more.length + ' more ' + (more.length === 1 ? 'day' : 'days') : '') + ', ' + times(row) + '. Staff see it when the week is posted.');
     },
-    'shift-drop': function (el, k) { var row = open.row; k.save(R.dropShift(open.was), 'Deleted: ' + R.nameOf(k.d(), row.id) + ', ' + R.dayWords(row.day) + ', ' + times(row) + '.'); },
+    'shift-drop': function (el, k) {
+      var row = open.row;
+      if (!R.canEdit(k.d(), k.who(), open.was.loc, open.was.id)) return k.wrong('Your login cannot delete this shift.');
+      if (moved(k, open.was)) return k.wrong(moved(k, open.was));
+      k.save(R.dropShift(open.was), 'Deleted: ' + R.nameOf(k.d(), row.id) + ', ' + R.dayWords(row.day) + ', ' + times(row) + '.');
+    },
     'shift-copy': function (el, k) { var row = readShift(k); row.also = []; shiftDialog(k, null, row); },
     copy: function (el, k) {
       var locs = pick(k) === 'all' ? k.locs('all') : [pick(k)];
@@ -231,12 +256,16 @@
       var where = pick(k) === 'all' ? '' : ' at ' + R.place(pick(k)).name;
       if (!got.many) { k.toast('bad', 'There are no shifts' + where + ' in the week before.'); return; }
       copied = locs;
+      var rest = got.many - got.off.length;
+      var who = got.off.map(function (row) { return R.nameOf(k.d(), row.id) + ', ' + R.dayWords(row.day); }).filter(function (one, i, all) { return all.indexOf(one) === i; });
       k.ask({ title: 'Copy last week', html: '<p>' + (got.many === 1 ? '1 shift' : got.many + ' shifts') + k.esc(where) + ' from ' + k.esc(k.span(R.addDays(week(k), -7), R.addDays(week(k), -1))) + ' will be added to ' + k.esc(k.span(week(k), R.addDays(week(k), 6))) + '.</p>' +
         (got.there ? '<p class="sft-warn">This week already has ' + (got.there === 1 ? '1 shift' : got.there + ' shifts') + k.esc(where) + '. They stay, so some may be there twice.</p>' : '') +
-        k.acts([k.button('close', 'Cancel'), k.button('copy-yes', 'Copy ' + (got.many === 1 ? '1 shift' : got.many + ' shifts'), {}, 'primary')]) });
+        (who.length ? '<p class="sft-warn">' + (got.off.length === 1 ? '1 of these shifts is' : got.off.length + ' of these shifts are') + ' on approved time off: ' + k.esc(who.slice(0, 8).join('. ')) + (who.length > 8 ? '. And ' + (who.length - 8) + ' more' : '') + '.</p>' : '') +
+        k.acts([k.button('close', 'Cancel')].concat(who.length ? [k.button('copy-yes', 'Copy all ' + got.many, { all: 1 }), rest ? k.button('copy-yes', 'Copy the other ' + rest, {}, 'primary') : ''] : [k.button('copy-yes', 'Copy ' + (got.many === 1 ? '1 shift' : got.many + ' shifts'), {}, 'primary')])) });
     },
     'copy-yes': function (el, k) {
-      var got = R.copyWeek(k.d(), k.who(), week(k), copied, k.S.now());
+      var got = R.copyWeek(k.d(), k.who(), week(k), copied, k.S.now(), !el.getAttribute('data-all'));
+      if (!el.getAttribute('data-all')) got.many -= got.off.length;
       k.save(got.save, (got.many === 1 ? '1 shift' : got.many + ' shifts') + ' copied. Staff see them when the week is posted.');
     },
     post: function (el, k) {
@@ -265,10 +294,12 @@
     trade: function (el, k) {
       var row = R.trades(k.d()).filter(function (one) { return one.id === el.getAttribute('data-trade'); })[0];
       if (!row || row.status !== 'covered') return;
+      if (!mayAnswer(k.d(), k.who(), row)) { k.toast('bad', 'Your login cannot answer this.'); return; }
+      var shift = R.tradeShift(k.d(), row);
       var way = el.getAttribute('data-way');
       var changes = R.decideTrade(k.d(), row, way, k.S.now());
       if (!changes) { k.toast('bad', 'That shift is not on the schedule any more, so it was not moved. Press Look for somebody else, or leave it.'); return; }
-      k.save(changes, way === 'approved' ? R.nameOf(k.d(), row.coverBy) + ' now works ' + R.dayWords(row.dateKey) + ', ' + times(row) + '. Post the week so everybody sees it.' : 'The shift is open again for somebody else.');
+      k.save(changes, way === 'approved' ? R.nameOf(k.d(), row.coverBy) + ' now works ' + R.dayWords(row.dateKey) + ', ' + times(shift) + '. Post the week so everybody sees it.' : 'The shift is open again for somebody else.');
     },
   };
   var copied = null;
@@ -360,10 +391,12 @@
 
   /* ---- My schedule ---- */
 
+  /** Where it is kept that somebody pressed OK. A CRM page is of one login. Many people share the clock, so there each has their own. */
+  function seenKey(k, ts, me) { return 'tcNoticeSeen_' + ts + (k.ctx().kiosk ? '_' + me : ''); }
   function noticeHtml(k, me) {
     var row = R.notice(k.d(), k.S.now());
     if (!row || (row.mode === 'affected' && Object.keys(row.affected || {}).map(function (key) { return row.affected[key]; }).indexOf(me) < 0)) return '';
-    try { if (root.localStorage.getItem('tcNoticeSeen_' + row.ts)) return ''; } catch (err) { /* private mode */ }
+    try { if (root.localStorage.getItem(seenKey(k, row.ts, me))) return ''; } catch (err) { /* private mode */ }
     return '<div class="note sft-new" role="status"><p><b>The schedule for ' + k.esc(row.weekKey ? k.span(row.weekKey, R.addDays(row.weekKey, 6)) : row.label) + ' is up' + (row.mode === 'affected' ? ', and your shifts changed' : '') + '.</b>' + (row.note ? ' ' + k.esc(row.note) : '') + '</p>' + k.button('seen', 'OK', { ts: row.ts }) + '</div>';
   }
   function team(k) {
@@ -434,7 +467,7 @@
   }
 
   desk.add('my-schedule', { html: myPage, acts: {
-    seen: function (el, k) { try { root.localStorage.setItem('tcNoticeSeen_' + el.getAttribute('data-ts'), '1'); } catch (err) { /* private mode */ } k.draw(); },
+    seen: function (el, k) { try { root.localStorage.setItem(seenKey(k, el.getAttribute('data-ts'), k.who().me), '1'); } catch (err) { /* private mode */ } k.draw(); },
     offer: function (el, k) {
       var on = el.getAttribute('data-day');
       var shift = R.offerable(k.d(), el.getAttribute('data-who'), on).filter(function (row) { return row.sid === el.getAttribute('data-sid'); })[0];

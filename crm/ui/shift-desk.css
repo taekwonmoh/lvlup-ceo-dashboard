@@ -141,7 +141,7 @@ body[data-app="staff"] .sft-card { padding: 16px; margin: 0 0 14px; }
 .sft-also { border: 0; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; } .sft-also legend { font-size: 14px; font-weight: 700; padding: 0 0 6px; }
 .sft-also input { position: absolute; opacity: 0; } .sft-also label { position: relative; }
 .sft-also span { display: grid; place-items: center; min-height: 44px; border: 1px solid #cfd6e2; border-radius: 11px; font-weight: 700; font-size: 14px; }
-.sft-also input:checked + span { background: var(--accent); border-color: var(--accent); color: #fff; } .sft-also input:disabled + span { opacity: 0.55; } .sft-also input:focus-visible + span { outline: 3px solid var(--accent-2); outline-offset: 2px; }
+.sft-also input:checked + span { background: var(--accent); border-color: var(--accent); color: #fff; } .sft-also input:disabled + span { opacity: 0.55; } .sft-also input:disabled + span.off { opacity: 1; align-content: center; line-height: 1.15; color: var(--muted); background: repeating-linear-gradient(135deg, #f1f4f9 0 6px, #fff 6px 12px); } .sft-also small { font-size: 10.5px; font-weight: 600; } .sft-also input:focus-visible + span { outline: 3px solid var(--accent-2); outline-offset: 2px; }
 .sft-stack { display: grid; gap: 9px; } body[data-app="staff"] .sft-panel .sft-stack .big { width: 100%; min-height: 50px; }
 
 /* Hours and setup */

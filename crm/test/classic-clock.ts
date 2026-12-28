@@ -41,7 +41,7 @@ export function after(tree: Tree, save: Tree) {
 export function same(before: Tree, tree: Tree) {
   const old = new Set<string>();
   JSON.stringify(before, (key, value) => { old.add(key); return value; });
-  const fresh = (text: string) => /^(s|e|to|p|tr)_[a-z0-9]+$/.test(text) && !old.has(text);
+  const fresh = (text: string) => /^(s|e|to|p|tr|p_to)_[a-z0-9]+$/.test(text) && !old.has(text);
   const look = (value: any): any => {
     if (typeof value === 'string') return fresh(value) ? value.split('_')[0] + '_NEW' : value;
     if (value == null || typeof value !== 'object') return value;
