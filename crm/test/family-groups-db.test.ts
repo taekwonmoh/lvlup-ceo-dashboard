@@ -237,7 +237,7 @@ test('a look saves nothing, a join changes no bill, and undo puts every row back
   assert.deepEqual(await charges([ana, abe]), bills, 'the same bills, on the same cards');
   assert.deepEqual(await kidsOf('lee@example.test'), ['Abe', 'Ana']);
   assert.equal((await world.one(`select count(*)::int as n from families where archived_at is null and id = any($1::uuid[])`, [[ana.family, abe.family]])).n, 1);
-  assert.equal((await world.one(`select member_id::text as id from member_contacts`)).id, seen.stays === ana.family ? abe.member : ana.member, 'the contact stays with that student');
+  assert.equal((await world.one(`select member_id::text as id from member_contacts`)).id, abe.member, 'the contact stays with that student');
   assert.equal((await groups()).length, 0);
   const { joins } = (await call(lead(), '')).body;
   assert.equal(joins.length, 1);
@@ -302,6 +302,7 @@ test('an idle card that comes along is not charged in place of the one that pays
   assert.equal(done.status, 200, JSON.stringify(seen.stops));
   assert.equal(seen.stays, ana.family, 'the account with the bill stays');
   assert.deepEqual(seen.cards.map((row: any) => [row.label, row.paysFor.length]).sort(), [['Visa ending ' + ana.profile.slice(-4), 1], ['Visa ending 1111', 0]].sort());
+  assert.ok(seen.notes.some((words: string) => /New charges at Waunakee go to Visa ending /.test(words) && !/1111/.test(words)));
   assert.deepEqual(await charges([ana]), bills);
 });
 
@@ -361,7 +362,7 @@ test('who may do it: a lead with a student on every account, and names at other 
   assert.deepEqual(row.families.flatMap((one: any) => one.students.map((kid: any) => kid.name)).sort(), ['A student at Verona', 'Abe Ash', 'Ana Ash']);
   assert.equal((await groups(lead(['verona']))).length, 0, 'one of the accounts has nobody at Verona');
   const desk = lead(['waunakee'], 'front_desk');
-  assert.equal((await call(desk, '')).body.canDecide, false);
+  assert.deepEqual((await call(desk, '')).body, { on: false }, 'no menu line for a login that cannot decide');
   for (const path of ['check', 'join', 'not-family', 'undo']) assert.equal((await call(desk, path, { familyIds: [a.family, b.family] })).body.error.code, 'forbidden');
   assert.equal((await call(lead(['verona']), 'check', { familyIds: [a.family, b.family] })).status, 404);
   assert.equal((await call(lead(), 'check', { familyIds: [a.family, (await home([], [{ first: 'Zed', last: 'Zed' }])).family] })).body.error.code, 'changed', 'only what is on the list');

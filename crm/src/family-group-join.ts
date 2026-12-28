@@ -63,6 +63,8 @@ const isLead = (actor: Actor) => actor.role === 'admin' || ['owner', 'school_lea
 const sees = (actor: Actor, home: Home) => home.students.some(row => canSeeLocation(actor, row.locationId));
 const seesMoney = (actor: Actor, locationId: string) => canSeeLocation(actor, locationId) && moneyReaches(actor, locationId) && actor.access?.billing !== false;
 const shownName = (actor: Actor, row: { first: string; last: string; locationId: string }) => (canSeeLocation(actor, row.locationId) ? studentName(row) : `A student at ${schoolName(row.locationId)}`);
+/** Card digits are for a login with the money side of one of these schools. */
+const reasonOut = (actor: Actor, homes: Home[], words: string) => (/ending \d/.test(words) && !homes.every(home => home.students.some(row => seesMoney(actor, row.locationId))) ? 'They pay with the same card or bank account.' : words);
 const homeOut = (actor: Actor, home: Home) => ({
   id: home.id, parents: home.parents.map(parent => parent.name).filter(Boolean),
   students: home.students.map(row => ({ id: canSeeLocation(actor, row.locationId) ? row.id : '', name: shownName(actor, row), locationId: row.locationId, adult: isAdultStudent(row), current: row.current })),
@@ -116,7 +118,7 @@ async function rowsOf(tx: Sql, tables: Known, familyId: string): Promise<Rows> {
 type Defaults = { profiles: Record<string, boolean>; links: Record<string, boolean> };
 type MovedHome = { id: string; rows: Rows; guardians: Array<{ guardianId: string; role: string }>; billingMember: string | null; pinned: string[] };
 /** Everything an undo needs. */
-type Moved = { stays: { photoConsent: boolean; consentAt: string | null; consentBy: string | null; phoneCheckIn: boolean; featured: string[] }; homes: MovedHome[]; added: string[]; before: Defaults; after: Defaults };
+type Moved = { stays: { photoConsent: boolean; consentAt: string | null; consentBy: string | null; phoneCheckIn: boolean; featured: string[]; pinned: string[] }; homes: MovedHome[]; added: string[]; before: Defaults; after: Defaults };
 
 /** Which saved method is marked as the default, on these households. */
 async function defaultsOf(tx: Sql, familyIds: string[]): Promise<Defaults> {
@@ -236,11 +238,12 @@ async function keepTheCard(tx: Sql, familyId: string, want: Map<string, string>)
 }
 
 /** The one saved method a household would be charged with at each school, when it has no bill there. */
-async function idleCards(tx: Sql, familyId: string): Promise<Array<{ merchant: string; profileId: string }>> {
+async function idleCards(tx: Sql, familyId: string): Promise<Array<{ merchant: string; profileId: string; card: string }>> {
   return (await tx.query(
-    `select location_id as merchant, coalesce((array_agg(id::text) filter (where is_default))[1], min(id::text)) as "profileId" from payment_profiles
-      where family_id = $1 and link_status = 'confirmed' group by location_id having count(*) = 1 or count(*) filter (where is_default) = 1`, [familyId],
-  )).rows as Array<{ merchant: string; profileId: string }>;
+    `select p.location_id as merchant, p.id::text as "profileId", concat_ws('|', lower(p.brand), p.last4, p.exp_month, p.exp_year) as card from payment_profiles p
+      join (select coalesce((array_agg(id) filter (where is_default))[1], (array_agg(id))[1]) as id from payment_profiles
+             where family_id = $1 and link_status = 'confirmed' group by location_id having count(*) = 1 or count(*) filter (where is_default) = 1) one on one.id = p.id`, [familyId],
+  )).rows as Array<{ merchant: string; profileId: string; card: string }>;
 }
 
 /** Does the whole join in the caller's transaction and says what came out. The caller keeps it or takes it back. */
@@ -266,9 +269,14 @@ async function joinInside(tx: Sql, input: { homes: Home[]; actor: Actor; today: 
 
   // The card each school charges now. The household that stays comes first, so its own record of a card both have is kept.
   const want = new Map<string, string>();
+  /** Every card that is the one to use at a school today, by account. */
+  const inUse = new Map<string, Set<string>>();
   const order = [stays, ...leaving];
   for (const bill of [...was.bills].sort((a, b) => order.indexOf(a.familyId) - order.indexOf(b.familyId))) if (bill.method && !want.has(bill.merchantLocationId)) want.set(bill.merchantLocationId, bill.method.profileId);
-  for (const id of order) for (const row of await idleCards(tx, id)) if (!want.has(row.merchant)) want.set(row.merchant, row.profileId);
+  for (const id of order) for (const row of await idleCards(tx, id)) {
+    inUse.set(row.merchant, (inUse.get(row.merchant) ?? new Set()).add(row.card));
+    if (!want.has(row.merchant)) want.set(row.merchant, row.profileId);
+  }
 
   const tables = await known(tx);
   const consent = new Map((await tx.query(`select id::text as id, photo_consent, photo_consent_at::text as photo_consent_at, photo_consent_by::text as photo_consent_by, geofence_checkin_opt_in, billing_member_id::text as billing_member_id from families where id = any($1::uuid[])`, [ids])).rows.map(row => [String(row.id), row]));
@@ -276,7 +284,7 @@ async function joinInside(tx: Sql, input: { homes: Home[]; actor: Actor; today: 
   const phone = [...consent.values()].every(row => row.geofence_checkin_opt_in === true);
   const mine = consent.get(stays)!;
   const moved: Moved = {
-    stays: { photoConsent: mine.photo_consent === true, consentAt: mine.photo_consent_at ?? null, consentBy: mine.photo_consent_by ?? null, phoneCheckIn: mine.geofence_checkin_opt_in === true, featured: [] },
+    stays: { photoConsent: mine.photo_consent === true, consentAt: mine.photo_consent_at ?? null, consentBy: mine.photo_consent_by ?? null, phoneCheckIn: mine.geofence_checkin_opt_in === true, featured: [], pinned: [] },
     homes: [], added: [], before: await defaultsOf(tx, ids), after: { profiles: {}, links: {} },
   };
   moved.stays.featured = (await tx.query(`select id::text as id from member_photos where family_id = any($1::uuid[]) and featured order by id`, [ids])).rows.map(row => String(row.id));
@@ -285,12 +293,16 @@ async function joinInside(tx: Sql, input: { homes: Home[]; actor: Actor; today: 
   if (!photos && mine.photo_consent) await tx.query(`update families set photo_consent = false, photo_consent_at = null, photo_consent_by = null where id = $1`, [stays]);
   if (!phone && mine.geofence_checkin_opt_in) await tx.query(`update families set geofence_checkin_opt_in = false where id = $1`, [stays]);
 
+  // A contact for the whole account of one student stays that student's: they may pick up only that one.
+  const pin = async (id: string): Promise<string[]> => (homes.find(home => home.id === id)!.students.length !== 1 ? [] : (await tx.query(
+    `update member_contacts c set member_id = m.id from members m where m.family_id = $1 and c.family_id = $1 and c.member_id is null and (select count(*) from members x where x.family_id = $1) = 1 returning c.id::text as id`, [id],
+  )).rows.map(row => String(row.id)));
+  moved.stays.pinned = await pin(stays);
   for (const from of leaving) {
     const rows = await rowsOf(tx, tables, from);
     const row = consent.get(from)!;
     const { guardians, added } = await parentsFollow(tx, from, stays);
-    // A contact for the whole account of one student stays that student's.
-    const pinned = (rows.members?.length === 1 ? (await tx.query(`update member_contacts set member_id = $2 where family_id = $1 and member_id is null returning id::text as id`, [from, rows.members[0]])).rows : []).map(one => String(one.id));
+    const pinned = await pin(from);
     await foldHousehold(tx, { sourceId: from, targetId: stays, actor });
     for (const { table, unless, set } of tables) await tx.query(`update ${table} x set family_id = $2${set ?? ''} where x.family_id = $1${unless ? ` and not (${unless})` : ''}`, [from, stays]);
     // Only what really went along can come back.
@@ -333,16 +345,24 @@ async function joinInside(tx: Sql, input: { homes: Home[]; actor: Actor; today: 
   const payer = str((paying.find(row => row.family_id === stays) ?? paying[0])?.name);
   const notes: string[] = [];
   const others = uniq(paying.map(row => str(row.name))).filter(name => name && name !== payer);
-  if (payer && others.length) notes.push(`Payment emails go to ${payer}. ${list(others)} stays a parent and can still sign in.`);
+  if (payer && others.length) notes.push(others.length === 1 ? `${others[0]} stays a parent on the account.` : `${list(others)} stay parents on the account.`);
+  const forAll = (await tx.query(`select distinct btrim(concat_ws(' ', first_name, last_name)) as name from member_contacts where family_id = $1 and member_id is null order by 1`, [stays])).rows.map(row => str(row.name)).filter(Boolean);
+  if (forAll.length) notes.push(`${list(forAll)} ${forAll.length === 1 ? 'is a contact' : 'are contacts'} for every student on the account now.`);
   if (!photos && [...consent.values()].some(row => row.photo_consent === true)) notes.push('One account said no to showing photos. That now counts for all of them.');
   if (!phone && [...consent.values()].some(row => row.geofence_checkin_opt_in === true)) notes.push('One account has phone check-in off. It is off for all of them until a parent turns it on.');
+  const labelOf = (row: Row) => savedMethodLabel(row.brand, row.last4, row.method_type === 'bank' ? 'bank' : 'card');
   const saved = (await tx.query(`select id::text as id, location_id, brand, last4, method_type from payment_profiles where family_id = $1 and link_status = 'confirmed' order by location_id, is_default desc, id`, [stays])).rows;
+  for (const [merchant, cardsThere] of inUse) if (cardsThere.size > 1 && !otherCard) {
+    const card = saved.find(row => row.id === want.get(merchant));
+    const school = homes.flatMap(home => home.students).find(row => merchantAccountId(row.locationId, null) === merchant && seesMoney(actor, row.locationId))?.locationId;
+    if (card && school) notes.push(`One account uses one card at each school. New charges at ${schoolName(school)} go to ${labelOf(card)}.`);
+  }
   return {
     moved,
     picture: {
       stays, stops, notes, payer, parents: uniq(people.map(row => str(row.name)).filter(Boolean)), logins,
       cards: saved.filter(row => homes.some(home => home.students.some(one => merchantAccountId(one.locationId, null) === row.location_id && seesMoney(actor, one.locationId)))).map(row => ({
-        label: savedMethodLabel(row.brand, row.last4, row.method_type === 'bank' ? 'bank' : 'card'), locationId: str(row.location_id),
+        label: labelOf(row), locationId: str(row.location_id),
         paysFor: uniq(now.bills.filter(bill => bill.method?.profileId === row.id).flatMap(bill => bill.memberIds.map(nameOf))),
       })),
       bills: was.bills.filter(bill => seesMoney(actor, bill.locationId)).map(bill => ({
@@ -389,7 +409,7 @@ async function doIt(tx: Sql, actor: Actor, ids: string[], scan: Scan): Promise<C
 const groupOut = (actor: Actor, group: Group, homes: Home[]) => ({
   key: group.key, level: group.level, familyIds: group.familyIds, isNew: group.isNew, hard: group.hard,
   // A reason can name somebody. It is only shown to a login that can open every account in the group.
-  reasons: group.reasons, questions: group.questions, families: homes.map(home => homeOut(actor, home)),
+  reasons: group.reasons.map(words => reasonOut(actor, homes, words)), questions: group.questions, families: homes.map(home => homeOut(actor, home)),
 });
 
 async function check(pool: SqlPool, actor: Actor, body: Row): Promise<Answer> {
@@ -514,7 +534,7 @@ async function comeBack(tx: Sql, input: { home: MovedHome; stays: string; tables
     `update memberships ms set family_id = $1 where ms.family_id = $3 and (ms.id = any($2::uuid[]) or exists (select 1 from membership_members mm where mm.membership_id = ms.id and mm.member_id = any($4::uuid[])))`,
     [home.id, home.rows.memberships ?? [], stays, kids],
   );
-  await tx.query(`update member_contacts set member_id = null where id = any($1::uuid[]) and family_id = $2`, [home.pinned, stays]);
+  await tx.query(`update member_contacts set member_id = null where id = any($1::uuid[]) and family_id = $2`, [[...home.pinned, ...moved.stays.pinned], stays]);
   for (const { table, key, member } of tables) {
     await tx.query(`update ${table} x set family_id = $1 where x.family_id = $3 and (x.${key}::text = any($2::text[])${member ? ' or x.member_id = any($4::uuid[])' : ''})`, [home.id, home.rows[table] ?? [], stays, ...(member ? [kids] : [])]);
   }
@@ -548,7 +568,7 @@ async function page(pool: SqlPool, actor: Actor): Promise<Answer> {
   return {
     status: 200,
     body: {
-      on: true, canDecide: isLead(actor), groups: groups.map(row => groupOut(actor, row.group, row.homes)), joins,
+      on: true, groups: groups.map(row => groupOut(actor, row.group, row.homes)), joins,
       notFamily: marks.map(({ row, homes }) => ({ id: row.id, by: str(row.made_by), on: chicagoToday(new Date(row.made_at)), families: homes.map(home => homeOut(actor, home)) })),
     },
   };
@@ -559,6 +579,8 @@ export async function handleFamilyGroups(input: { method: string; parts: string[
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const on = await featureOn(pool, 'family_groups');
+  // The page is for the people who may decide. Everybody else has no menu line for it.
+  if (parts.length === 3 && !isLead(actor)) return { status: 200, body: { on: false } };
   if (parts.length === 3) return !on || input.search.get('quick') === '1' ? { status: 200, body: { on } } : page(pool, actor);
   if (!on) throw notFound();
   if (!isLead(actor)) throw new CrmError(403, 'forbidden', 'Only an owner or a school lead can group families.');
