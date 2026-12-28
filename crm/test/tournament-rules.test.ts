@@ -2,6 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CrmError } from '../src/errors.ts';
+import { agree, type Facts } from '../src/tournament-entries.ts';
+import { differenceAfter, keepPaidFee, noLateFee, rulesForChange, type TournamentMoney } from '../src/tournament-money.ts';
 import {
   BELTS, cleanRules, fromCents, groupsFor, levelFor, LEVELS, presetRules, PRESETS, priceEntry, suggestGroup, type Level, type Preset, type TournamentRules, type Who,
 } from '../src/tournament-rules.ts';
@@ -12,6 +14,8 @@ const cost = (rules: TournamentRules | Preset, who: Who, level: Level | null, gr
 const total = (...args: Parameters<typeof cost>) => cost(...args).totalCents;
 const code = (run: () => unknown): string => { try { run(); } catch (err) { return (err as CrmError).code; } return 'no refusal'; };
 const EXTRAS = ['combat', 'creative_forms', 'creative_weapons', 'xtreme_forms', 'xtreme_weapons'];
+/** The fee as it was until Dec 28, 2026: only next to extra events. A tournament can still be set to it. */
+const oldFee = (): TournamentRules => { const rules = presetRules('invitational'); rules.fee = { ...rules.fee!, when: 'extras' }; return rules; };
 
 test('A. Intra-School: $30, $50, and $60, however many of the events are checked', () => {
   for (const level of ['tigers', 'beginner'] as const) {
@@ -30,10 +34,12 @@ test('A. Intra-School: $30, $50, and $60, however many of the events are checked
 test('B. Invitational: one tournament and the package, with extra events for Athlete Development, other students, and visitors', () => {
   const base = ['forms', 'weapons', 'sparring'];
   for (const who of ['adp', 'member', 'visiting'] as const) {
-    assert.equal(total('invitational', who, 'beginner', 'tigers_beginners', ['forms']), 4000);
-    assert.equal(total('invitational', who, 'tigers', 'tigers_beginners', ['forms', 'weapons'], true), 8000);
-    assert.equal(total('invitational', who, 'advanced', 'traditional', base), 6000, 'no processing fee without an extra event');
-    assert.equal(total('invitational', who, 'intermediate', 'traditional', base, true), 12000);
+    // Athlete Development students pay no processing fee. Everybody else pays one $5 fee with the sign-up.
+    const fee = who === 'adp' ? 0 : 500;
+    assert.equal(total('invitational', who, 'beginner', 'tigers_beginners', ['forms']), 4000 + fee);
+    assert.equal(total('invitational', who, 'tigers', 'tigers_beginners', ['forms', 'weapons'], true), 8000 + fee);
+    assert.equal(total('invitational', who, 'advanced', 'traditional', base), 6000 + fee, 'the fee is there without an extra event too');
+    assert.equal(total('invitational', who, 'intermediate', 'traditional', base, true), 12000 + fee, 'one fee for the two dates of a package');
   }
   // +$15 each for Athlete Development, +$30 each over the two dates.
   EXTRAS.forEach((_, index) => {
@@ -47,6 +53,7 @@ test('B. Invitational: one tournament and the package, with extra events for Ath
       assert.equal(total('invitational', who, 'advanced', 'traditional', picked, true), 12000 + 4000 * n + 500);
     }
   });
+  assert.equal(total('invitational', 'visiting', 'advanced', 'traditional', ['forms']), 6500);
   assert.deepEqual(cost('invitational', 'visiting', 'advanced', 'traditional', ['creative_forms', 'forms', 'combat'], true), {
     lines: [
       { label: 'Traditional, 2-Invitational Package (free jersey)', cents: 12000 }, { label: 'Extra event: Combat Weapons, both dates', cents: 4000 },
@@ -61,17 +68,20 @@ test('Athlete Development with one event pays what Tigers and Beginners pay, whi
   }
   assert.equal(total('intra_school', 'adp', 'tigers', 'adp_tigers', ['forms']), 3000);
   assert.deepEqual(cost('invitational', 'adp', 'advanced', 'traditional', ['combat']).lines, [{ label: 'Traditional, one event', cents: 4000 }]);
-  assert.equal(total('invitational', 'member', 'advanced', 'traditional', ['forms']), 6000, 'only for Athlete Development');
+  assert.equal(total('invitational', 'member', 'advanced', 'traditional', ['forms']), 6500, 'only for Athlete Development, and the $5 fee comes with the one event');
   assert.equal(total('regional', 'adp', 'advanced', 'base', ['forms']), 5500, 'a Regional has one base price');
 });
 
 test('Tiger Leaders spar, and one or all of Creative and Xtreme are $10 together', () => {
   const four = EXTRAS.slice(1);
   for (const who of ['member', 'adp'] as const) {
-    assert.equal(total('invitational', who, 'tiger_leaders', 'tiger_leaders', ['forms', 'weapons', 'sparring']), 4000);
+    // The one $5 fee of the sign-up. The add-on never brings another one.
+    const fee = who === 'adp' ? 0 : 500;
+    assert.equal(total('invitational', who, 'tiger_leaders', 'tiger_leaders', ['forms', 'weapons', 'sparring']), 4000 + fee);
     for (let n = 1; n <= four.length; n += 1) {
-      assert.equal(total('invitational', who, 'tiger_leaders', 'tiger_leaders', ['forms', ...four.slice(0, n)]), 5000, 'and no $5 fee on top');
-      assert.equal(total('invitational', who, 'tiger_leaders', 'tiger_leaders', ['forms', ...four.slice(0, n)], true), 10000, '$10 at each tournament');
+      assert.equal(total('invitational', who, 'tiger_leaders', 'tiger_leaders', ['forms', ...four.slice(0, n)]), 5000 + fee, 'and no second $5 fee for the add-on');
+      assert.equal(total('invitational', who, 'tiger_leaders', 'tiger_leaders', ['forms', ...four.slice(0, n)], true), 10000 + fee, '$10 at each tournament');
+      assert.equal(total(oldFee(), who, 'tiger_leaders', 'tiger_leaders', ['forms', ...four.slice(0, n)]), 5000, 'only next to extra events: an add-on brings no fee');
     }
   }
   assert.equal(total('intra_school', 'member', 'tiger_leaders', 'tiger_leaders', ['sparring', 'creative_forms', 'xtreme_forms']), 4000);
@@ -85,6 +95,9 @@ test('out of our region: no price here, and it is saved as that', () => {
   const rules = presetRules('regional');
   rules.paidTo = 'ata';
   assert.deepEqual([fromCents(rules, ['member']), fromCents(presetRules('regional'), ['member']), fromCents(presetRules('invitational'), ['adp', 'member'])], [null, 5500, 4000]);
+  // "From": the lowest price somebody can really pay. A fee that comes with the first event is in it.
+  assert.deepEqual([fromCents(presetRules('invitational'), ['member']), fromCents(presetRules('invitational'), ['visiting']), fromCents(presetRules('invitational'), ['adp'])], [4500, 4500, 4000]);
+  assert.deepEqual([fromCents(oldFee(), ['member']), fromCents(oldFee(), ['visiting'])], [4000, 4000], 'a fee next to extra events is not in the lowest price');
   assert.equal(cleanRules(rules, SCHOOLS).paidTo, 'ata');
 });
 
@@ -134,13 +147,133 @@ test('the belt picks the group, and with no belt on file nobody guesses', () => 
   assert.equal(groupsFor(rules, { who: 'member', level: null }).length, 3);
 });
 
-test('the fee can be for each event, or on every sign-up, and can be given back', () => {
-  const rules = presetRules('invitational');
+test('the fee can be for each event, or only next to extra events, and can be kept or given back', () => {
+  const rules = oldFee();
   rules.fee = { ...rules.fee!, per: 'event' };
   assert.deepEqual([total(rules, 'visiting', 'advanced', 'traditional', ['forms', 'combat', 'creative_forms']), total(rules, 'visiting', 'advanced', 'traditional', ['forms'])], [11000, 6000]);
+  rules.fee = { ...rules.fee, when: 'always' };
+  assert.equal(total(rules, 'visiting', 'advanced', 'traditional', ['forms', 'combat', 'creative_forms']), 6000 + 4000 + 1500, 'for each event: three events, three fees');
   rules.fee = { ...rules.fee, per: 'sign_up', when: 'always', keep: false };
   const price = cost(rules, 'visiting', 'beginner', 'tigers_beginners', ['forms']);
   assert.deepEqual([price.totalCents, price.keepCents, price.lines[1].label], [4500, 0, 'Processing fee']);
+  rules.fee = { ...rules.fee, keep: true };
+  assert.deepEqual([cost(rules, 'visiting', 'beginner', 'tigers_beginners', ['forms']).keepCents, cost(rules, 'visiting', 'beginner', 'tigers_beginners', ['forms']).lines[1].label], [500, 'Processing fee (not refundable)']);
+});
+
+test('the older rule is still there for a tournament: one $5 fee only next to extra events', () => {
+  const base = ['forms', 'weapons', 'sparring'];
+  assert.deepEqual(cleanRules(JSON.parse(JSON.stringify(oldFee())), SCHOOLS).fee, { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'extras', per: 'sign_up', keep: false }, 'staff can save it');
+  for (const who of ['adp', 'member', 'visiting'] as const) {
+    assert.equal(total(oldFee(), who, 'beginner', 'tigers_beginners', ['forms']), 4000);
+    assert.equal(total(oldFee(), who, 'advanced', 'traditional', base), 6000, 'no processing fee without an extra event');
+    assert.equal(total(oldFee(), who, 'intermediate', 'traditional', base, true), 12000);
+  }
+  EXTRAS.forEach((_, index) => {
+    const picked = [...base, ...EXTRAS.slice(0, index + 1)];
+    for (const who of ['member', 'visiting'] as const) assert.equal(total(oldFee(), who, 'advanced', 'traditional', picked), 6000 + 2000 * (index + 1) + 500);
+    assert.equal(total(oldFee(), 'adp', 'advanced', 'traditional', picked), 6000 + 1500 * (index + 1));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The owner's rule of Dec 28, 2026: one $5 fee for each person, with the first event they sign up for.
+// ---------------------------------------------------------------------------
+
+const facts = (who: Who, level: Level): Facts => ({ who, level, belt: null, beltName: null, unsure: false, goNinja: false });
+const signUp = (rules: TournamentRules, who: Who, level: Level, group: string, events: string[], pack = false) =>
+  agree(rules, facts(who, level), { group, events, package: pack, jerseySize: pack ? 'Youth M' : null }, { partner: pack ? { id: 'p', name: 'Spring Invitational', startsOn: null } : null });
+const feeLines = (entry: { lines: Array<{ label: string; cents: number }> }) => entry.lines.filter(line => line.label.startsWith('Processing fee')).map(line => line.cents);
+const paidInFull = (cents: number): TournamentMoney => ({ listCents: cents, paidCents: cents, leftCents: cents, gymdesk: false, back: null });
+const NOTHING_EARLIER = { open: 0, collected: 0 };
+
+test('1 and 2. the first sign-up has one $5 fee, with one event in the price or with extra events', () => {
+  const rules = presetRules('invitational');
+  assert.deepEqual(rules.fee, { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'always', per: 'sign_up', keep: false });
+  assert.deepEqual(cost(rules, 'member', 'beginner', 'tigers_beginners', ['forms']), { lines: [{ label: 'Tigers & Beginners', cents: 4000 }, { label: 'Processing fee', cents: 500 }], totalCents: 4500, keepCents: 0 });
+  assert.deepEqual(cost(rules, 'member', 'advanced', 'traditional', ['sparring']).lines, [{ label: 'Traditional', cents: 6000 }, { label: 'Processing fee', cents: 500 }], 'whatever the one event is');
+  assert.deepEqual(cost(rules, 'visiting', 'advanced', 'traditional', ['forms', 'combat', 'creative_forms']), {
+    lines: [{ label: 'Traditional', cents: 6000 }, { label: 'Extra event: Combat Weapons', cents: 2000 }, { label: 'Extra event: Creative Forms', cents: 2000 }, { label: 'Processing fee', cents: 500 }], totalCents: 10500, keepCents: 0,
+  }, 'two extra events, and still one fee');
+  for (let n = 1; n <= 8; n += 1) assert.deepEqual(feeLines(cost(rules, 'member', 'advanced', 'traditional', rules.events.slice(0, n).map(event => event.key))), [500], `${n} events`);
+});
+
+test('3. adding or swapping an event later never adds the fee a second time', () => {
+  const today = presetRules('invitational');
+  const first = signUp(today, 'member', 'advanced', 'traditional', ['forms']);
+  assert.deepEqual([first.totalCents, feeLines(first)], [6500, [500]]);
+  const paid = paidInFull(first.totalCents);
+  // One more event in the price, then an extra event, then another extra in place of it, then both extras.
+  const steps: Array<[string[], number]> = [[['forms', 'sparring'], 6500], [['forms', 'sparring', 'combat'], 8500], [['forms', 'sparring', 'creative_forms'], 8500], [['forms', 'sparring', 'combat', 'creative_forms'], 10500], [['forms'], 6500]];
+  let before = first;
+  for (const [events, cents] of steps) {
+    const choice = { group: 'traditional', events, package: false, jerseySize: null };
+    const after = agree(noLateFee(rulesForChange(before.rules, today, choice), today, before), facts('member', 'advanced'), choice, { partner: null, staff: { reason: 'They asked' } });
+    assert.deepEqual([after.totalCents, feeLines(after)], [cents, [500]], events.join());
+    // What they owe for the change is the price of the events and nothing else.
+    assert.equal(differenceAfter(paidInFull(before.totalCents), before.totalCents, after.totalCents, NOTHING_EARLIER), cents - before.totalCents, events.join());
+    before = after;
+  }
+  assert.equal(differenceAfter(paid, first.totalCents, 8500, NOTHING_EARLIER), 2000, 'one extra event later: $20, and no second $5');
+});
+
+test('4. a refund: the fee goes back with the rest, or stays when the tournament keeps it', () => {
+  const back = presetRules('invitational');
+  const gone = signUp(back, 'member', 'advanced', 'traditional', ['forms', 'combat']);
+  assert.deepEqual([gone.totalCents, gone.keepCents], [8500, 0], 'canceled and refunded, all $85 can go back');
+  const kept = presetRules('invitational');
+  kept.fee = { ...kept.fee!, keep: true };
+  const stays = signUp(kept, 'member', 'advanced', 'traditional', ['forms', 'combat']);
+  assert.deepEqual([stays.totalCents, stays.keepCents, feeLines(stays)], [8500, 500, [500]], 'the $5 is the part that is not given back');
+  // An extra event comes off after it was paid: the $20 goes back, and the fee that is kept stays on the sign-up once.
+  const choice = { group: 'traditional', events: ['forms'], package: false, jerseySize: null };
+  const less = keepPaidFee(agree(rulesForChange(stays.rules, kept, choice), facts('member', 'advanced'), choice, { partner: null, staff: { reason: 'They asked' } }), stays.keepCents);
+  assert.deepEqual([less.totalCents, less.keepCents, feeLines(less)], [6500, 500, [500]]);
+  assert.equal(differenceAfter(paidInFull(8500), 8500, less.totalCents, NOTHING_EARLIER), -2000);
+});
+
+test('5. two children of one family: one fee each', () => {
+  const rules = presetRules('invitational');
+  const older = signUp(rules, 'member', 'advanced', 'traditional', ['forms', 'combat']);
+  const younger = signUp(rules, 'member', 'beginner', 'tigers_beginners', ['forms']);
+  assert.deepEqual([feeLines(older), feeLines(younger), older.totalCents + younger.totalCents], [[500], [500], 8500 + 4500]);
+  const adp = signUp(rules, 'adp', 'advanced', 'traditional', ['forms', 'combat']);
+  assert.deepEqual([feeLines(adp), adp.totalCents], [[], 7500], 'a sibling on Athlete Development pays none, as before');
+});
+
+test('6. signed up under the older rule with no fee: a change later never brings one', () => {
+  const today = presetRules('invitational');
+  const early = signUp(oldFee(), 'member', 'advanced', 'traditional', ['forms', 'sparring']);
+  assert.deepEqual([early.totalCents, feeLines(early), early.rules.fee?.when], [6000, [], 'extras']);
+  const choice = { group: 'traditional', events: ['forms', 'sparring', 'combat'], package: false, jerseySize: null };
+  const after = agree(noLateFee(rulesForChange(early.rules, today, choice), today, early), facts('member', 'advanced'), choice, { partner: null, staff: { reason: 'They asked' } });
+  assert.deepEqual([after.totalCents, feeLines(after), after.rules.fee], [8000, [], null], '$20 for the extra event and no $5');
+  assert.equal(differenceAfter(paidInFull(6000), early.totalCents, after.totalCents, NOTHING_EARLIER), 2000);
+  // And it stays that way with the next change.
+  const more = { ...choice, events: [...choice.events, 'creative_forms'] };
+  assert.deepEqual(feeLines(agree(noLateFee(rulesForChange(after.rules, today, more), today, after), facts('member', 'advanced'), more, { partner: null, staff: { reason: 'They asked' } })), []);
+
+  // Somebody who paid the fee under the older rule keeps what they agreed to: it stays once, and goes when the extra events go.
+  const had = signUp(oldFee(), 'member', 'advanced', 'traditional', ['forms', 'combat']);
+  assert.deepEqual([had.totalCents, feeLines(had)], [8500, [500]]);
+  const two = { group: 'traditional', events: ['forms', 'combat', 'creative_forms'], package: false, jerseySize: null };
+  const none = { ...two, events: ['forms'] };
+  const price = (pick: typeof two) => agree(noLateFee(rulesForChange(had.rules, today, pick), today, had), facts('member', 'advanced'), pick, { partner: null, staff: { reason: 'They asked' } });
+  assert.deepEqual([price(two).totalCents, feeLines(price(two)), price(none).totalCents, feeLines(price(none))], [10500, [500], 6000, []]);
+
+  // A tournament that staff left on the older rule works as it always did.
+  const still = oldFee();
+  const late = agree(noLateFee(rulesForChange(early.rules, still, choice), still, early), facts('member', 'advanced'), choice, { partner: null, staff: { reason: 'They asked' } });
+  assert.deepEqual([late.totalCents, feeLines(late)], [8500, [500]]);
+});
+
+test('7. a 2-tournament package is one sign-up: one fee for both dates', () => {
+  const rules = presetRules('invitational');
+  const pack = signUp(rules, 'member', 'advanced', 'traditional', ['forms', 'combat'], true);
+  assert.deepEqual(pack.lines, [
+    { label: 'Traditional, 2-Invitational Package (free jersey)', cents: 12000 }, { label: 'Extra event: Combat Weapons, both dates', cents: 4000 }, { label: 'Processing fee', cents: 500 },
+  ]);
+  assert.equal(signUp(rules, 'member', 'beginner', 'tigers_beginners', ['forms'], true).totalCents, 8500);
+  assert.equal(signUp(oldFee(), 'member', 'beginner', 'tigers_beginners', ['forms'], true).totalCents, 8000, 'the older rule: no extra event, no fee');
 });
 
 test('the ready-made sets pass the check that staff changes go through, and one tournament never changes another', () => {

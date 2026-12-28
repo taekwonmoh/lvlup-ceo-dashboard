@@ -217,10 +217,11 @@
     }).join(''));
 
     var fee = draft.fee;
-    var feeHtml = fold('fee', 'Fee', fee ? (fee.name || 'Fee') + ', ' + cash(fee.cents) + (fee.when === 'extras' ? ', only with extra events' : ', on every sign-up') + (fee.keep ? '. Not refundable' : '') : 'No fee', box('fee', !!fee, 'Add a fee') + (fee ? '<div class="event-grid">' + put('fee.name', fee.name, 'Name of the fee', ' maxlength="40"') + price('fee.cents', fee.cents, 'Amount') + '</div>' +
+    var feeHtml = fold('fee', 'Fee', fee ? (fee.name || 'Fee') + ', ' + cash(fee.cents) + (fee.when === 'extras' ? ', only with extra events' : fee.per === 'event' ? ', for each event' : ', once for each person') + (fee.keep ? '. Not refundable' : '') : 'No fee', box('fee', !!fee, 'Add a fee') + (fee ? '<div class="event-grid">' + put('fee.name', fee.name, 'Name of the fee', ' maxlength="40"') + price('fee.cents', fee.cents, 'Amount') + '</div>' +
       '<fieldset class="tn-set"><legend>Who pays it</legend>' + Object.keys(words.who).map(function (who) { return box('fee.who', fee.who.indexOf(who) >= 0, words.who[who], ' data-in="' + who + '"'); }).join('') + '</fieldset>' +
-      '<div class="event-grid">' + pick('fee.when', fee.when, [['extras', 'Only with extra events'], ['always', 'On every sign-up']], 'When') + pick('fee.per', fee.per, [['sign_up', 'Once for each sign-up'], ['event', 'For each event']], 'How often') + '</div>' +
-      box('fee.keep', fee.keep, 'Keep the fee when there is a refund') : ''));
+      '<div class="event-grid">' + pick('fee.when', fee.when, [['always', 'With the first event, whatever it is'], ['extras', 'Only with extra events']], 'When') + pick('fee.per', fee.per, [['sign_up', 'Once for each person'], ['event', 'For each event']], 'How often') + '</div>' +
+      box('fee.keep', fee.keep, 'Keep the fee when there is a refund') : ''),
+    fee ? 'Once for each person means one fee in this tournament. Adding or changing events later never adds it again.' : '');
 
     var pack = draft.package;
     var other = pack && setup.partners.filter(function (one) { return one.id === at.partner; })[0];
@@ -264,7 +265,7 @@
     at.dirty = true;
     if (path === 'active') { at.active = on; return false; }
     if (path === 'partner') { at.partner = value; return false; }
-    if (path === 'fee') { draft.fee = on ? { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'extras', per: 'sign_up', keep: false } : null; return true; }
+    if (path === 'fee') { draft.fee = on ? { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'always', per: 'sign_up', keep: false } : null; return true; }
     if (path === 'package') {
       draft.package = on ? { name: '2-tournament package', jersey: true, sizes: at.setup.words.jerseySizes.slice() } : null;
       return true;

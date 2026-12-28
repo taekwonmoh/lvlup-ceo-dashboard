@@ -159,8 +159,9 @@
     function feeWords(view, group) {
       var fee = view.fee;
       if (!fee || (fee.when === 'extras' && group.extras.every(function (key) { return group.addOn && group.addOn.events.indexOf(key) >= 0; }))) return '';
-      return '<p class="meta">' + (fee.when === 'extras' ? (fee.per === 'event' ? 'Each extra event also adds a ' : 'With one or more extra events there is also one ') : fee.per === 'event' ? 'Each event also adds a ' : 'There is also a ') +
-        money(fee.cents) + ' ' + esc(fee.name.toLowerCase()) + (fee.keep ? '. It is not refundable.' : '.') + '</p>';
+      // One for each person, with the first event. More events, or a change later, never add a second one.
+      return '<p class="meta">' + (fee.when === 'extras' ? (fee.per === 'event' ? 'Each extra event also adds a ' : 'With one or more extra events there is also one ') : fee.per === 'event' ? 'Each event also adds a ' : 'Each person pays one ') +
+        money(fee.cents) + ' ' + esc(fee.name.toLowerCase()) + (fee.when !== 'extras' && fee.per !== 'event' ? '. It is added once, with the first event.' : '.') + (fee.keep ? ' It is not refundable.' : '') + '</p>';
     }
     function entryOf() { return { group: st.pick.group, events: st.pick.events, package: st.pick.package, jerseySize: st.pick.size || null }; }
 

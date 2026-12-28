@@ -146,7 +146,8 @@ export function agreePaid(rules: TournamentRules, facts: Facts, prepaid: Prepaid
   const extras = extraLines(rules, group, facts.who, events).sort((a, b) => b.cents - a.cents);
   const covered = prepaid.coversExtras + prepaid.boughtExtras;
   const owed = extras.slice(covered).filter(line => line.cents > 0);
-  // The fee is once for each sign-up. With an extra event in the package it was in the package.
+  // A fee next to extra events is once for each sign-up. With an extra event in the package it was in the package.
+  // A fee that comes with the first event belongs to the sign-up they made before the CRM, so it is never added here.
   const fee = owed.length && rules.fee?.when === 'extras' && !prepaid.coversExtras && !prepaid.feePaid
     ? feeCents(rules, facts.who, owed.filter(line => !line.label.startsWith('Add-on')).length, events.length) : 0;
   const lines = [
@@ -191,6 +192,7 @@ export function paidView(tournament: Tournament, facts: Facts, prepaid: Prepaid,
   const { rules } = tournament;
   const view = personView({ ...tournament, partner: null }, facts, true);
   const group = groupOf(rules, facts, prepaid);
+  // Only a fee next to extra events can still be owed by somebody who paid for a package before the CRM.
   const feeDone = prepaid.coversExtras > 0 || prepaid.feePaid || rules.fee?.when !== 'extras';
   return {
     ...view, groups: view.groups.filter(one => one.key === group?.key).map(one => ({ ...one, oneEvent: null, packageCents: null })), suggested: group?.key ?? null, package: null, fee: feeDone ? null : view.fee,

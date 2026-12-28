@@ -365,6 +365,17 @@ export async function tournamentRefundLines(db: Sql, paid: { paymentRef: string;
 // ---------------------------------------------------------------------------
 
 /**
+ * The fee is one for each person and comes with the first event they sign up for. Somebody who signed up while it
+ * was only next to extra events, and has none, is not asked for one by a later change. A fee they already have
+ * stays as they agreed to it. A tournament that still adds the fee next to extra events works as before.
+ */
+export function noLateFee(rules: TournamentRules, today: TournamentRules, before: Pick<AgreedEntry, 'lines'>): TournamentRules {
+  if (rules.fee?.when !== 'extras' || today.fee?.when === 'extras') return rules;
+  const { name } = rules.fee;
+  return before.lines.some(line => line.cents > 0 && line.label.startsWith(name)) ? rules : { ...rules, fee: null };
+}
+
+/**
  * The rules somebody signed up with, with today's additions. What they agreed to keeps its price, and an
  * event or a group that was added later comes with the price it has today.
  */

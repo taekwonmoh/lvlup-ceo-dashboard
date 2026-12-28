@@ -40,7 +40,7 @@ import {
   agree, beltLabel, beltOf, BELT_CHOICES, ROSTER_BELTS, choiceOf, dueHere, ENTRY_COLUMNS, entryFrom, entryView, lockEntries, personView, saveEntry, seatSecondDate, slimEntry, studentFacts, visitorFacts,
   type AgreedEntry, type Facts, type Partner,
 } from './tournament-entries.ts';
-import { differenceAfter, keepPaidFee, loadDifferences, NO_REFUND, openNow, packageHeld, rulesForChange, tournamentMoney, type TournamentMoney } from './tournament-money.ts';
+import { differenceAfter, keepPaidFee, loadDifferences, noLateFee, NO_REFUND, openNow, packageHeld, rulesForChange, tournamentMoney, type TournamentMoney } from './tournament-money.ts';
 import { noticeOn, previewNotice, sendNotice } from './tournament-notice.ts';
 import { agreePaid, checkList, guestNames, isActive, LIST_COLUMNS, lastDay, loadPrepaid, oneName, paidAsChoices, paidForOne, paidListOn, paidView, readList, sameName, saveList, saveOne, savePicks, takeOff, type Prepaid } from './tournament-paid.ts';
 import type { OutboundDeps, OutboundEnv } from './outbound.ts';
@@ -315,7 +315,7 @@ async function change(input: Input, actor: Actor, event: EventRow): Promise<Answ
     const choice = { ...choiceOf(body.entry), package: before?.package ?? false };
     if (choice.package && !choice.jerseySize) choice.jerseySize = before!.jerseySize;
     const more = { partner: today.partner ?? (before?.package ? { id: '', name: '', startsOn: null } : null), staff: { reason }, visitingSchool: guest?.school || before?.visitingSchool, birthDate: guest?.birthDate || before?.birthDate };
-    let after = agree(before ? rulesForChange(before.rules, today.rules, choice) : today.rules, who, choice, more);
+    let after = agree(before ? noLateFee(rulesForChange(before.rules, today.rules, choice), today.rules, before) : today.rules, who, choice, more);
     const money = (await tournamentMoney(client, [paying])).get(paying);
     // Money that went back in full counts as not paid.
     const paid = money && (money.leftCents > 0 || !money.paidCents) ? money : null;
