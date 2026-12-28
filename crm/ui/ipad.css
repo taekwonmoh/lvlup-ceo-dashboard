@@ -234,6 +234,18 @@
     body[data-app="staff"] .rail-label {
       display: block;
     }
+    /* Words beside the icon: a long line goes onto a second line instead of being cut or pushed
+       out of the menu, whatever font the device has. */
+    body[data-app="staff"] .rail:not(.is-collapsed) .railbtn > span:not(.nav-ico):not(.nav-badge) {
+      min-width: 0;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      line-height: 1.2;
+      text-align: left;
+    }
+    body[data-app="staff"] .rail:not(.is-collapsed) .railbtn:not(.rail-sub) > span:not(.nav-ico):not(.nav-badge) {
+      flex: 1 1 auto;
+    }
     body[data-app="staff"] .rail.is-collapsed {
       width: 88px;
       min-width: 88px;
