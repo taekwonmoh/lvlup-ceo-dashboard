@@ -41,7 +41,7 @@ import {
 } from './tournament-entries.ts';
 import { differenceAfter, keepPaidFee, rulesForChange, tournamentMoney, type TournamentMoney } from './tournament-money.ts';
 import { noticeOn, previewNotice, sendNotice } from './tournament-notice.ts';
-import { agreePaid, checkList, LIST_COLUMNS, lastDay, loadPrepaid, paidListOn, paidView, readList, saveList, saveOne, savePicks, takeOff, type Prepaid } from './tournament-paid.ts';
+import { agreePaid, checkList, LIST_COLUMNS, lastDay, loadPrepaid, oneName, paidAsChoices, paidForOne, paidListOn, paidView, readList, saveList, saveOne, savePicks, takeOff, type Prepaid } from './tournament-paid.ts';
 import type { OutboundDeps, OutboundEnv } from './outbound.ts';
 import { loadPortalRanks } from './member-portal-rank.ts';
 import {
@@ -404,9 +404,9 @@ async function paidList(input: Input, actor: Actor, event: EventRow): Promise<An
     }
     if (parts[5] === 'student' && parts.length === 6) {
       const memberId = String(body.memberId || '');
-      const { added } = await saveOne(client, event.id, rules, memberId, { amount: body.amount, paidAs: body.paidAs, extras: body.extras, note: body.note }, actor.email);
+      const { added, warning } = await saveOne(client, event.id, rules, memberId, { amount: body.amount, paidAs: body.paidAs, extras: body.extras, note: body.note }, actor.email);
       await audit(client, actor, added ? 'tournament_paid_added' : 'tournament_paid_changed', 'event', event.id, event.locationId, { memberId, amount: body.amount, paidAs: body.paidAs, extras: body.extras, note: body.note ?? null });
-      return { status: 200, body: { added, saved: true, charged: false } };
+      return { status: 200, body: { added, warning, saved: true, charged: false } };
     }
     if (parts[6] === 'off') {
       const memberId = assertUuid(String(parts[5]));
@@ -459,7 +459,7 @@ async function paidListWords(pool: SqlPool, actor: Actor, event: EventRow, saved
   const chooseBy = (await pool.query(`select choose_by::text as day from tournament_rules where event_id = $1`, [event.id])).rows[0]?.day ?? null;
   return {
     on, notice, can: { add: on && isOwnerActor(actor), day: canEdit(actor), notice: notice && canTell(actor) }, chooseBy, lastDay: lastDay(chooseBy, event.startsOn), columns: LIST_COLUMNS,
-    groups: saved.rules.groups.map(group => ({ key: group.key, name: group.name, extras: group.extras.length })),
+    groups: paidAsChoices(saved.rules).map(({ key, name, extras }) => ({ key, name, extras })),
   };
 }
 /** A message to families of every school is for an owner or operations. */
@@ -499,16 +499,20 @@ async function roster(pool: SqlPool, actor: Actor, event: EventRow): Promise<Ans
     // Their belt can move, and a payment for an extra event can be given back. Then the events they picked are looked at again.
     let owed = 0;
     let check = false;
+    // They paid for one event and picked more. The owner decides what happens then.
+    let overOne = false;
     if (own) {
       const view = paidView({ rules: saved.rules, open: true, partner: null }, own, one, { chooseBy: null, startsOn: null });
       check = view.suggested !== one.coversGroup;
+      const picked = one.picked?.events.length ?? 0;
+      overOne = one.oneEvent ? picked > 1 + one.boughtExtras : picked > 1 && paidForOne(saved.rules, own, one);
       const fits = view.groups[0] && one.picked?.events.every(key => [...view.groups[0].included, ...view.groups[0].extras].includes(key));
-      if (one.picked && fits) { try { owed = agreePaid(saved.rules, own, one, one.picked.events).totalCents; } catch { check = true; } } else if (one.picked) check = true;
+      if (one.picked && fits && !(one.oneEvent && overOne)) { try { owed = agreePaid(saved.rules, own, one, one.picked.events).totalCents; } catch { check = true; } } else if (one.picked && !fits) check = true;
     }
     return {
-      covers: `${one.coversGroupName}${one.coversExtras ? ` + ${one.coversExtras} extra ${one.coversExtras === 1 ? 'event' : 'events'}` : ''}`, coversGroup: one.coversGroup, coversExtras: one.coversExtras,
-      boughtExtras: one.boughtExtras, chosen: !!one.picked, checkGroup: check, told: told.get(one.memberId) ?? null,
-      ...(money ? { amountPaidCents: one.amountPaidCents, boughtCents: one.boughtCents, notPaidCents: owed, note: one.note } : {}),
+      covers: `${one.oneEvent ? oneName(one.coversGroupName) : one.coversGroupName}${one.coversExtras ? ` + ${one.coversExtras} extra ${one.coversExtras === 1 ? 'event' : 'events'}` : ''}`, coversGroup: one.oneEvent ? `${one.coversGroup}:one` : one.coversGroup, coversExtras: one.coversExtras, oneEvent: one.oneEvent,
+      boughtExtras: one.boughtExtras, chosen: !!one.picked, checkGroup: check, overOne, told: told.get(one.memberId) ?? null,
+      ...(money ? { amountPaidCents: one.amountPaidCents, boughtCents: one.boughtCents, backCents: one.backCents, notPaidCents: owed, note: one.note } : {}),
     };
   };
   const people = rows.map(row => {

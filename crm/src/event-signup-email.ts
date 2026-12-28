@@ -39,6 +39,7 @@ import { isPrivateLessonRow } from './private-lessons.ts';
 import { isUuid, type Sql } from './query.ts';
 import type { ReceiptStatus } from './sale-receipt.ts';
 import { schoolSender } from './school-senders.ts';
+import { ENTRY_COLUMNS, entryFrom } from './tournament-entries.ts';
 import { resolveTransactionalContact, type SignupWords, type TransactionalOutcome } from './transactional.ts';
 
 /**
@@ -220,6 +221,18 @@ function wordsFor(event: EventRow, people: Person[], parentName: string, waitedF
   };
 }
 
+/** Which events of a tournament each of them signed up for. Nothing for any other event, or before events were picked. */
+async function competingIn(db: Queryable, event: EventRow, people: Person[]): Promise<string[]> {
+  if (normalizeEventType(event.event_type) !== 'tournament') return [];
+  const rows = (await db.query(`select ${ENTRY_COLUMNS} from tournament_entries t where t.registration_id = any($1::uuid[])`, [people.map(person => person.id)])).rows;
+  const entries = people.map(person => rows.find(row => String(row.registration_id) === person.id));
+  const names = namesOf(people)(people);
+  return entries.flatMap((row, index) => {
+    const events = row ? entryFrom(row).eventNames.join(', ') : '';
+    return events ? [`Events${people.length > 1 ? ` for ${names[index]}` : ''}: ${events}.`] : [];
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Nothing was paid: the note, and its email.
 // ---------------------------------------------------------------------------
@@ -325,7 +338,7 @@ async function sendNote(db: Queryable, followUp: FollowUpDeps, id: string): Prom
   const mine = await db.query(
     `update transactional_messages set reason = null where kind = 'receipt' and idempotency_key = $1 and status = 'sending' and reason is distinct from $2`, [KEY + id, WITH_RECEIPT]);
   if (!mine.rowCount) return null;
-  const signup = wordsFor(note.event, note.people, name, note.waitedFor);
+  const signup = { ...wordsFor(note.event, note.people, name, note.waitedFor), events: await competingIn(db, note.event, note.people) };
   const { status, to, missed, bounced } = await tellEach(emails, async email => {
     const { receipt } = await applyPaymentFollowUp(accountEmailDeps(followUp, db), {
       outcome: 'charged', source: 'event', locationId: note.school, amountCents: 0, on: chicagoToday(), invoiceNumber: '', receiptKey: `${KEY}${id}:${recipientKey(email)}`, transactionId: null,
@@ -450,7 +463,7 @@ export async function signupOfPayment(db: Queryable, paid: PaidPayment): Promise
     const { emails, name } = await withSecond(db, buyer);
     // Staff added them while the payment was being checked, and that email still waits.
     const noteIds = await takeNotes(db, people.map(person => person.id));
-    const words = wordsFor(event, people, name || firstWord(order.buyer_name));
+    const words: SignupWords = { ...wordsFor(event, people, name || firstWord(order.buyer_name)), events: await competingIn(db, event, people) };
     // Somebody was taken off since. The payment is still the whole one, so it says who it was for.
     if (all.length > people.length) words.paidFor = namesOf(all)(all);
     return { words, emails, buyer, noteIds, missedTask: missedTask({ people, event }) };
@@ -465,7 +478,7 @@ export async function signupOfPayment(db: Queryable, paid: PaidPayment): Promise
   const family = await readersOf(db, note);
   const buyer = await buyerEmail(db, paid);
   const payer = buyer && !family.emails.some(email => email.toLowerCase() === buyer.toLowerCase()) ? await withSecond(db, buyer) : family;
-  return { words: wordsFor(note.event, note.people, payer.name, note.waitedFor), emails: payer.emails, buyer, noteIds: [noteId], missedTask: missedTask(note) };
+  return { words: { ...wordsFor(note.event, note.people, payer.name, note.waitedFor), events: await competingIn(db, note.event, note.people) }, emails: payer.emails, buyer, noteIds: [noteId], missedTask: missedTask(note) };
 }
 
 /** The receipt went out with the sign-up in it. */

@@ -124,3 +124,23 @@ test('paper and the file: the counts, who has not chosen, and what the package c
   assert.doesNotMatch(tool.paper('notchosen'), /Bo Alder/);
   assert.match(tool.csv(), /Paid before the CRM,Package covers,Chose events\r\n.*120\.00,Traditional,No\r\n.*120\.00,Traditional,Yes/s);
 });
+
+test('paid for one event: it can be picked, the roster says when more were picked, and when a part went back', async () => {
+  const groups = [...list.groups, { key: 'traditional:one', name: 'Traditional (one event)', extras: 0 }];
+  const entry = { groupKey: 'traditional', groupName: 'Traditional', who: 'adp', events: ['forms', 'weapons', 'sparring'], eventNames: ['Traditional Forms', 'Traditional Weapons', 'Traditional Sparring'], package: false, totalCents: 0, checkGroup: false, pays: true };
+  const page = await desk({
+    list: { ...list, groups },
+    people: [person({ name: 'Ana Alder', entry, prepaid: { ...paid, note: null, chosen: true, overOne: true, amountPaidCents: 8000 } }),
+      person({ id: '00000000-0000-4000-8000-0000000000f2', name: 'Bo Alder', prepaid: { ...paid, note: null, boughtCents: 500, backCents: 2000, notPaidCents: 2000 } })],
+    say: sent => (sent.path.endsWith('/paid/student') ? ok({ added: true, saved: true, warning: 'Their family cannot see this tournament.' }) : undefined),
+  });
+  assert.match(page.text(), /Check: paid the price for one event, and picked 3/);
+  assert.match(page.text(), /Check: \$20 of the payment for extra events was given back/);
+  assert.match(page.text(), /Needs a check 2/);
+  await page.click('tn-one', { 'data-id': SIGN_UP });
+  assert.match(page.html(), /<option value="traditional:one"[^>]*>Traditional \(one event\)/);
+  await page.set('', { 'data-tn-one': 'paidAs' }, 'traditional:one');
+  await page.click('tn-one-save');
+  assert.equal(page.sent.at(-1)!.body.paidAs, 'traditional:one');
+  assert.match(page.text(), /Their family cannot see this tournament\./, 'a warning stays on the page');
+});

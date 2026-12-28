@@ -12,9 +12,10 @@ import { LVLUP_SCHOOLS } from './class-access.ts';
 import { chicagoToday } from './dates.ts';
 import { deskEventPayments } from './desk-due.ts';
 import { CrmError } from './errors.ts';
-import { ORDER_MONEY_BACK } from './event-orders.ts';
 import { lockEventForStaff } from './event-seats.ts';
 import { featureOn } from './feature-flags.ts';
+import { memberCanSeeEvent, type EventVisibilityRow } from './home-school.ts';
+import { loadMoneyTaken, type MoneyTaken } from './money-back.ts';
 import { schoolName } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { isUuid, type Sql } from './query.ts';
@@ -39,35 +40,64 @@ export type Prepaid = {
   /** Extra events the package covers, and the ones they paid for here since. */
   coversExtras: number;
   boughtExtras: number;
+  /** What the school still has of what they paid here, and what went back of it. */
   boughtCents: number;
+  backCents: number;
   feePaid: boolean;
+  /** They paid the lower price for one event, whichever event it is. */
+  oneEvent: boolean;
   note: string | null;
   /** The events they picked. Null: not yet. */
   picked: AgreedEntry | null;
 };
 
+type ExtraOrder = { attendees: Array<{ memberId: string | null; totalCents: number; feeCents: number; entry?: { lines?: Array<{ cents: number }> } }>; total_cents: unknown; member_id: string; extras: unknown; fee: unknown };
+
+/**
+ * What one payment for extra events still pays for. A refund comes off the line of one person, so a sibling
+ * on the same payment changes nothing here. An extra event counts only while the money for all of it is here.
+ */
+function stillPaid(order: ExtraOrder, back: MoneyTaken | undefined): { extras: number; fee: boolean; leftCents: number; backCents: number } {
+  const mine = order.attendees.find(person => person.memberId === order.member_id);
+  if (!mine) return { extras: 0, fee: false, leftCents: 0, backCents: 0 };
+  // One payment line for each person who cost something, in the order they were signed up.
+  const lineNo = order.attendees.filter(person => person.totalCents > 0).indexOf(mine) + 1;
+  const paid = mine.totalCents - mine.feeCents;
+  const own = (back?.lines ?? []).filter(line => line.lineNo === lineNo).reduce((sum, line) => sum + line.amountCents + line.taxCents, 0);
+  const leftCents = Math.max(0, Math.min(paid - own, Number(order.total_cents) - (back?.cents ?? 0)));
+  if (leftCents >= paid) return { extras: Number(order.extras), fee: order.fee === true, leftCents: paid, backCents: 0 };
+  const priced = (mine.entry?.lines ?? []).filter(line => line.cents > 0);
+  // A promo code made every line smaller by the same part. The fee is the last line.
+  const share = paid / Math.max(1, priced.reduce((sum, line) => sum + line.cents, 0));
+  const fee = order.fee === true ? priced.pop() : undefined;
+  let rest = leftCents;
+  const fits = (cents: number) => { const cost = Math.round(cents * share); if (!cost || rest < cost) return false; rest -= cost; return true; };
+  return { extras: priced.filter(line => fits(line.cents)).length, fee: !!fee && fits(fee.cents), leftCents, backCents: paid - leftCents };
+}
+
 /** The students on the list of an event who still have their spot, or all of them with `gone`. */
 export async function loadPrepaid(db: Sql, eventId: string, memberIds: string[] | null = null, more: { lock?: boolean; gone?: boolean } = {}): Promise<Map<string, Prepaid>> {
   const rows = (await db.query(
-    `select p.id::text as prepaid_id, p.event_id::text as event_id, p.member_id::text as member_id, p.amount_paid_cents, p.covers_group, p.covers_group_name, p.covers_extras, p.note,
+    `select p.id::text as prepaid_id, p.event_id::text as event_id, p.member_id::text as member_id, p.amount_paid_cents, p.covers_group, p.covers_group_name, p.covers_extras, p.one_event, p.note,
             r.id::text as spot, r.status as spot_status, ${ENTRY_COLUMNS}
        from tournament_prepaid p left join event_registrations r on r.id = p.registration_id left join tournament_entries t on t.registration_id = r.id
       where p.event_id = $1 and p.removed_at is null and ($2::uuid[] is null or p.member_id = any($2::uuid[])) order by p.created_at, p.id${more.lock ? ' for update of p' : ''}`, [eventId, memberIds])).rows
     .filter(row => more.gone || (row.spot && row.spot_status !== 'cancelled'));
-  // One payment can be for two children, so only a payment that went back in full stops counting.
-  const bought = rows.length ? (await db.query(
-    `select x.prepaid_id::text as id, x.extras, x.fee, o.total_cents, ${ORDER_MONEY_BACK},
-            (select coalesce((a->>'totalCents')::int - (a->>'feeCents')::int, 0) from jsonb_array_elements(o.attendees) a where a->>'memberId' = p.member_id::text limit 1) as cents
+  const orders = rows.length ? (await db.query(
+    `select x.prepaid_id::text as id, x.extras, x.fee, p.member_id::text as member_id, o.attendees, o.total_cents,
+            (select l.payment_ref::text from manual_payments l where l.claim_key = o.claim_key and l.entry_type = 'payment' limit 1) as payment_ref
        from tournament_prepaid_extras x join tournament_prepaid p on p.id = x.prepaid_id join event_orders o on o.id = x.order_id
-      where x.prepaid_id = any($1::uuid[]) and o.status = 'paid'`, [rows.map(row => row.prepaid_id)])).rows
-    .filter(row => Number(row.refunded) + Number(row.returned) + Number(row.disputed) < Math.max(1, Number(row.total_cents))) : [];
+      where x.prepaid_id = any($1::uuid[]) and o.status = 'paid'`, [rows.map(row => row.prepaid_id)])).rows : [];
+  const taken = await loadMoneyTaken(db as unknown as Queryable, [...new Set(orders.map(row => row.payment_ref).filter(Boolean).map(String))]);
+  const bought = orders.map(row => ({ id: String(row.id), ...stillPaid(row as unknown as ExtraOrder, taken.get(String(row.payment_ref))) }));
   return new Map(rows.map(row => {
     const own = bought.filter(one => one.id === row.prepaid_id);
     const here = row.spot && row.spot_status !== 'cancelled';
     return [String(row.member_id), {
       id: String(row.prepaid_id), eventId: String(row.event_id), memberId: String(row.member_id), registrationId: here ? String(row.spot) : null,
       amountPaidCents: Number(row.amount_paid_cents), coversGroup: String(row.covers_group), coversGroupName: String(row.covers_group_name), coversExtras: Number(row.covers_extras),
-      boughtExtras: own.reduce((sum, one) => sum + Number(one.extras), 0), boughtCents: own.reduce((sum, one) => sum + (Number(one.cents) || 0), 0), feePaid: own.some(one => one.fee === true),
+      boughtExtras: own.reduce((sum, one) => sum + one.extras, 0), boughtCents: own.reduce((sum, one) => sum + one.leftCents, 0), backCents: own.reduce((sum, one) => sum + one.backCents, 0), feePaid: own.some(one => one.fee),
+      oneEvent: row.one_event === true,
       note: row.note == null ? null : String(row.note), picked: here && row.group_key ? entryFrom(row) : null,
     }];
   }));
@@ -111,6 +141,7 @@ export function agreePaid(rules: TournamentRules, facts: Facts, prepaid: Prepaid
   // The same checks as for everybody: at least one event, and only events of the group.
   priceEntry(rules, facts, { group: group.key, events: picks, package: false }, true);
   const events = rules.events.filter(event => picks.includes(event.key)).map(event => event.key);
+  if (prepaid.oneEvent) return agreeOne(rules, facts, prepaid, group, events, by.reason ?? null);
   const extras = extraLines(rules, group, facts.who, events).sort((a, b) => b.cents - a.cents);
   const covered = prepaid.coversExtras + prepaid.boughtExtras;
   const owed = extras.slice(covered).filter(line => line.cents > 0);
@@ -131,6 +162,29 @@ export function agreePaid(rules: TournamentRules, facts: Facts, prepaid: Prepaid
   };
 }
 
+/** They paid the price of one event. Any one event is covered, also one that costs extra for others. A second one is refused. */
+function agreeOne(rules: TournamentRules, facts: Facts, prepaid: Prepaid, group: TournamentGroup, events: string[], reason: string | null): AgreedEntry {
+  const covered = 1 + prepaid.boughtExtras;
+  if (events.length > covered) {
+    throw refuse(409, 'one_event', `Only ${covered === 1 ? 'one event is' : `${covered} events are`} paid for this student. Nothing was saved. Pick ${covered === 1 ? 'one event' : `${covered} events`}, or send the school a message to add more.`);
+  }
+  return {
+    groupKey: group.key, groupName: group.name, who: facts.who, level: facts.level, belt: facts.belt, events, eventNames: eventNames(rules, events),
+    package: false, jerseySize: null, visitingSchool: null, birthDate: null, lines: [{ label: `${group.name}, one event, already paid with your package`, cents: 0 }], totalCents: 0,
+    keepCents: 0, paidTo: 'lvlup', checkGroup: facts.unsure || group.key !== prepaid.coversGroup, reason, rules,
+    prepaid: { id: prepaid.id, covered: prepaid.coversExtras + prepaid.boughtExtras, extras: 0, fee: false },
+  };
+}
+
+/** They paid no more than the price for one event, and the list does not say so. With a second event somebody has to look. */
+export function paidForOne(rules: TournamentRules, facts: Facts, prepaid: Prepaid): boolean {
+  const group = groupOf(rules, facts, prepaid);
+  const one = group?.oneEvent?.who.includes(facts.who) ? group.oneEvent : null;
+  if (!one || prepaid.oneEvent || prepaid.coversExtras) return false;
+  const full = one.packageCents != null && group!.packageCents != null ? group!.packageCents : group!.oneCents;
+  return prepaid.amountPaidCents <= (one.packageCents ?? one.oneCents) && prepaid.amountPaidCents < full;
+}
+
 /** What the page of the family gets for one student who already paid. */
 export function paidView(tournament: Tournament, facts: Facts, prepaid: Prepaid, days: { chooseBy: string | null; startsOn: string | null }) {
   const { rules } = tournament;
@@ -140,7 +194,7 @@ export function paidView(tournament: Tournament, facts: Facts, prepaid: Prepaid,
   return {
     ...view, groups: view.groups.filter(one => one.key === group?.key).map(one => ({ ...one, oneEvent: null, packageCents: null })), suggested: group?.key ?? null, package: null, fee: feeDone ? null : view.fee,
     prepaid: {
-      covers: prepaid.coversExtras + prepaid.boughtExtras, chosen: !!prepaid.picked, events: prepaid.picked?.events ?? [], eventNames: prepaid.picked?.eventNames ?? [],
+      covers: prepaid.coversExtras + prepaid.boughtExtras, ...(prepaid.oneEvent ? { oneEvent: true as const } : {}), chosen: !!prepaid.picked, events: prepaid.picked?.events ?? [], eventNames: prepaid.picked?.eventNames ?? [],
       chooseBy: lastDay(days.chooseBy, days.startsOn), open: picksOpen(days.chooseBy, days.startsOn),
     },
   };
@@ -179,7 +233,7 @@ export const LIST_COLUMNS = ['Student', 'School', 'Amount paid', 'Paid as', 'Ext
 const MAX_ROWS = 300;
 
 export type ListRow = { row: number; name: string; school: string; amount: string; paidAs: string; extras: string; note: string };
-export type Wanted = { amountPaidCents: number; group: TournamentGroup; extras: number; note: string | null };
+export type Wanted = { amountPaidCents: number; group: TournamentGroup; oneEvent: boolean; extras: number; note: string | null };
 export type ListState = 'add' | 'on_list' | 'other_numbers' | 'canceled' | 'no_match' | 'more_than_one' | 'twice' | 'paid_here' | 'signed_up_here' | 'fix';
 export type ListResult = {
   row: number; name: string; state: ListState; message: string;
@@ -228,6 +282,16 @@ export function readList(value: unknown): ListRow[] {
   });
 }
 
+/** What somebody can have paid as: each group, and a group with a lower price for one event a second time. */
+export function paidAsChoices(rules: TournamentRules): Array<{ key: string; name: string; group: TournamentGroup; oneEvent: boolean; extras: number }> {
+  return rules.groups.flatMap(group => [
+    { key: group.key, name: group.name, group, oneEvent: false, extras: group.extras.length },
+    ...(group.oneEvent ? [{ key: `${group.key}:one`, name: oneName(group.name), group, oneEvent: true, extras: 0 }] : []),
+  ]);
+}
+/** With no comma in it, so it can be typed in a list with commas. */
+export const oneName = (group: string): string => `${group} (one event)`;
+
 /** The numbers of one student, checked. The answer is a sentence when something is wrong. */
 export function wantedFrom(rules: TournamentRules, input: { amount: unknown; paidAs: unknown; extras: unknown; note: unknown }): Wanted | string {
   const amount = String(input.amount ?? '').replace(/[$,\s]/g, '');
@@ -235,15 +299,18 @@ export function wantedFrom(rules: TournamentRules, input: { amount: unknown; pai
   const amountPaidCents = Math.round(Number(amount) * 100);
   if (amountPaidCents > 100_000) return 'The amount paid is more than $1,000. Check it.';
   const said = letters(String(input.paidAs ?? ''));
-  const group = rules.groups.find(one => one.key === input.paidAs || letters(one.name) === said);
-  if (!group) return `“Paid as” has to be one of: ${rules.groups.map(one => one.name).join(', ')}.`;
+  const choices = paidAsChoices(rules);
+  const paidAs = choices.find(one => one.key === input.paidAs) ?? choices.find(one => letters(one.name) === said);
+  if (!paidAs) return `“Paid as” has to be one of: ${choices.map(one => one.name).join(', ')}.`;
+  const { group, oneEvent } = paidAs;
   const count = String(input.extras ?? '').trim() || '0';
   if (!/^\d{1,2}$/.test(count)) return 'Write how many extra events are paid, like 0 or 2.';
   const extras = Number(count);
+  if (oneEvent && extras) return `${paidAs.name} is one event and no more. Write 0 extra events, or write ${group.name}.`;
   if (extras > group.extras.length) return `${group.name} has ${group.extras.length || 'no'} extra events, so ${extras} cannot be right.`;
   const note = String(input.note ?? '').replace(/\s+/g, ' ').trim();
   if (note.length > 300 || /\d(?:[ -]?\d){11,}/.test(note)) return 'Keep the note under 300 letters, with no card number.';
-  return { amountPaidCents, group, extras, note: note || null };
+  return { amountPaidCents, group, oneEvent, extras, note: note || null };
 }
 
 function schoolId(value: string): string | null {
@@ -273,7 +340,7 @@ async function findStudents(db: Sql, names: string[]): Promise<Map<string, Found
 async function standing(db: Sql, eventId: string, memberIds: string[]) {
   const list = await loadPrepaid(db, eventId, memberIds, { gone: true });
   const rows = memberIds.length ? (await db.query(
-    `select r.id::text as id, r.member_id::text as member_id, r.status, r.source, r.order_id, r.payment_status, r.amount_paid_cents, t.registration_id is not null as picked, coalesce(t.package, false) as package, coalesce(t.total_cents, 0) as total_cents
+    `select r.id::text as id, r.member_id::text as member_id, r.status, r.source, r.order_id, r.amount_paid_cents, t.registration_id is not null as picked, coalesce(t.package, false) as package, coalesce(t.total_cents, 0) as total_cents
        from event_registrations r left join tournament_entries t on t.registration_id = r.id
       where r.event_id = $1 and r.member_id = any($2::uuid[]) and r.status <> 'cancelled' order by r.status`, [eventId, memberIds])).rows : [];
   const desk = await deskEventPayments(db as unknown as Queryable, rows.map(row => String(row.id)));
@@ -281,16 +348,30 @@ async function standing(db: Sql, eventId: string, memberIds: string[]) {
     const prepaid = list.get(memberId);
     const row = rows.find(one => String(one.member_id) === memberId);
     const spot = row ? { id: String(row.id), status: String(row.status) } : null;
-    if (prepaid || !row) return { prepaid, spot, stop: null };
-    if (row.order_id || (desk.get(String(row.id))?.keptCents ?? 0) > 0) return { prepaid, spot, stop: { state: 'paid_here', message: 'Paid for this tournament here in the CRM already. Not added.' } };
+    // On the list with a spot: this is that spot. An old line whose spot was canceled says nothing about a new sign-up.
+    if (prepaid?.registrationId || !row) return { prepaid, spot, stop: null };
+    const kept = desk.get(String(row.id))?.keptCents ?? 0;
+    if (row.order_id || kept > 0) {
+      const cents = kept || Number(row.amount_paid_cents) || 0;
+      return { prepaid, spot, stop: { state: 'paid_here', message: `${prepaid ? 'Was on the list, and signed up again. ' : ''}Paid ${cents ? `${usd(cents)} ` : ''}for this tournament here in the CRM already. Not added.` } };
+    }
     if (row.package) return { prepaid, spot, stop: { state: 'signed_up_here', message: 'Has a package from the CRM already. Not added.' } };
     if (row.picked && Number(row.total_cents) > 0) return { prepaid, spot, stop: { state: 'signed_up_here', message: 'Signed up here and not paid yet. Cancel that sign-up first, then add them.' } };
     return { prepaid, spot, stop: null };
   };
 }
 
-const sameNumbers = (have: Prepaid, want: Wanted) => have.amountPaidCents === want.amountPaidCents && have.coversGroup === want.group.key && have.coversExtras === want.extras && (have.note ?? '') === (want.note ?? '');
+const sameNumbers = (have: Prepaid, want: Wanted) => have.amountPaidCents === want.amountPaidCents && have.coversGroup === want.group.key && have.oneEvent === want.oneEvent && have.coversExtras === want.extras && (have.note ?? '') === (want.note ?? '');
 const inWords = (cents: number, group: string, extras: number) => `${usd(cents)}, ${group}, ${extras === 0 ? 'no extra events' : extras === 1 ? '1 extra event' : `${extras} extra events`}`;
+
+/** The amount is what one event costs in this group, and the line does not say so. */
+const looksLikeOne = ({ group, oneEvent, extras, amountPaidCents }: Wanted): boolean =>
+  !!group.oneEvent && !oneEvent && !extras && amountPaidCents === (group.oneEvent.packageCents ?? group.oneEvent.oneCents);
+
+/** Which families an event is for. */
+export const eventHost = async (db: Sql, eventId: string): Promise<EventVisibilityRow | undefined> =>
+  (await db.query(`select location_id, all_schools, brand, show_in_lvlup_member_portal from events where id = $1`, [eventId])).rows[0] as EventVisibilityRow | undefined;
+const CANNOT_SEE = 'Their family cannot see this tournament: it is for one school only. Press Edit on the event and pick All LVLUP schools under Visibility.';
 
 /** Looks at every line and writes nothing. */
 export async function checkList(db: Sql, eventId: string, rules: TournamentRules, rows: ListRow[]): Promise<Array<ListResult & { wanted?: Wanted }>> {
@@ -309,12 +390,13 @@ export async function checkList(db: Sql, eventId: string, rules: TournamentRules
   };
   const matched = rows.map(row => ({ row, ...one(row) }));
   const look = await standing(db, eventId, [...new Set(matched.flatMap(item => (item.student ? [item.student.id] : [])))]);
+  const host = await eventHost(db, eventId);
   const seen = new Set<string>();
   return matched.map(({ row, student, stop }) => {
     const wanted = wantedFrom(rules, row);
     const base = {
       row: row.row, name: row.name, memberId: student?.id ?? null, student: student?.name ?? null, school: student ? schoolName(student.school) : null,
-      amountPaidCents: typeof wanted === 'string' ? null : wanted.amountPaidCents, groupName: typeof wanted === 'string' ? null : wanted.group.name, extras: typeof wanted === 'string' ? null : wanted.extras,
+      amountPaidCents: typeof wanted === 'string' ? null : wanted.amountPaidCents, groupName: typeof wanted === 'string' ? null : wanted.oneEvent ? oneName(wanted.group.name) : wanted.group.name, extras: typeof wanted === 'string' ? null : wanted.extras,
       note: typeof wanted === 'string' ? null : wanted.note,
     };
     if (stop) return { ...base, ...stop };
@@ -322,14 +404,18 @@ export async function checkList(db: Sql, eventId: string, rules: TournamentRules
     seen.add(student!.id);
     if (typeof wanted === 'string') return { ...base, state: 'fix' as const, message: wanted };
     const now = look(student!.id);
+    if (now.stop) return { ...base, ...now.stop };
     if (now.prepaid) {
       const have = now.prepaid;
       if (!have.registrationId) return { ...base, state: 'canceled' as const, message: 'Was on the list, and the spot was canceled. Not added again. Add them by hand if they come after all.' };
       if (sameNumbers(have, wanted)) return { ...base, state: 'on_list' as const, message: 'Already on the list. Nothing changes.' };
-      return { ...base, state: 'other_numbers' as const, message: `Already on the list with ${inWords(have.amountPaidCents, have.coversGroupName, have.coversExtras)}. Not changed. Change it on the roster.` };
+      return { ...base, state: 'other_numbers' as const, message: `Already on the list with ${inWords(have.amountPaidCents, have.oneEvent ? oneName(have.coversGroupName) : have.coversGroupName, have.coversExtras)}. Not changed. Change it on the roster.` };
     }
-    if (now.stop) return { ...base, ...now.stop };
-    return { ...base, state: 'add' as const, wanted, message: now.spot ? 'On the roster already. Will be marked as already paid.' : `Will be added to the roster.${student!.active ? '' : ' Not an active student now.'}` };
+    return {
+      ...base, state: 'add' as const, wanted,
+      message: [now.spot ? 'On the roster already. Will be marked as already paid.' : `Will be added to the roster.${student!.active ? '' : ' Not an active student now.'}`,
+        host && !memberCanSeeEvent({ locationId: student!.school }, host) ? CANNOT_SEE : '', looksLikeOne(wanted) ? `${usd(wanted.amountPaidCents)} is the price for one event. If they paid for one event, write ${oneName(wanted.group.name)}.` : ''].filter(Boolean).join(' '),
+    };
   });
 }
 
@@ -350,11 +436,11 @@ async function put(client: Sql, eventId: string, memberId: string, want: Wanted,
   }
   if (spot?.status !== 'registered') await client.query(`update events set registered = coalesce(registered, 0) + 1 where id = $1`, [eventId]);
   await client.query(
-    `insert into tournament_prepaid (event_id, member_id, registration_id, amount_paid_cents, covers_group, covers_group_name, covers_extras, note, added_by)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `insert into tournament_prepaid (event_id, member_id, registration_id, amount_paid_cents, covers_group, covers_group_name, covers_extras, note, added_by, one_event)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (event_id, member_id) where removed_at is null do update set registration_id = excluded.registration_id, amount_paid_cents = excluded.amount_paid_cents,
-       covers_group = excluded.covers_group, covers_group_name = excluded.covers_group_name, covers_extras = excluded.covers_extras, note = excluded.note, updated_at = now()`,
-    [eventId, memberId, id, want.amountPaidCents, want.group.key, want.group.name, want.extras, want.note, by]);
+       covers_group = excluded.covers_group, covers_group_name = excluded.covers_group_name, covers_extras = excluded.covers_extras, one_event = excluded.one_event, note = excluded.note, updated_at = now()`,
+    [eventId, memberId, id, want.amountPaidCents, want.group.key, want.group.name, want.extras, want.note, by, want.oneEvent]);
 }
 
 /** Save the lines that say "Will be added". `expected` is that number on the screen, so a list that changed is shown again first. */
@@ -368,7 +454,7 @@ export async function saveList(client: Sql, eventId: string, rules: TournamentRu
 }
 
 /** One student, from the page. Also changes the numbers of somebody who is on the list. */
-export async function saveOne(client: Sql, eventId: string, rules: TournamentRules, memberId: string, input: { amount: unknown; paidAs: unknown; extras: unknown; note: unknown }, by: string | null): Promise<{ added: boolean }> {
+export async function saveOne(client: Sql, eventId: string, rules: TournamentRules, memberId: string, input: { amount: unknown; paidAs: unknown; extras: unknown; note: unknown }, by: string | null): Promise<{ added: boolean; warning: string | null }> {
   if (!isUuid(memberId)) throw refuse(400, 'pick_student', 'Pick a student first.');
   const want = wantedFrom(rules, input);
   if (typeof want === 'string') throw refuse(400, 'bad_numbers', want);
@@ -378,7 +464,8 @@ export async function saveOne(client: Sql, eventId: string, rules: TournamentRul
   const now = (await standing(client, eventId, [memberId]))(memberId);
   if (now.stop) throw refuse(409, now.stop.state, now.stop.message);
   await put(client, eventId, memberId, want, by);
-  return { added: !now.prepaid?.registrationId };
+  const host = await eventHost(client, eventId);
+  return { added: !now.prepaid?.registrationId, warning: host && !memberCanSeeEvent({ locationId: String(student.location_id) }, host) ? CANNOT_SEE : null };
 }
 
 /** Off the list. The spot on the roster stays and is not paid any more, so staff cancel it or take the payment. */
@@ -386,7 +473,8 @@ export async function takeOff(client: Sql, eventId: string, memberId: string, by
   await lockEventForStaff(client, eventId);
   const prepaid = (await loadPrepaid(client, eventId, [memberId], { lock: true, gone: true })).get(memberId);
   if (!prepaid) throw refuse(404, 'not_on_list', 'This student is not on the list.');
-  if (prepaid.boughtExtras) throw refuse(409, 'paid_here', `They paid ${usd(prepaid.boughtCents)} here for ${prepaid.boughtExtras === 1 ? 'an extra event' : 'extra events'}. Refund that in Billing first.`);
+  if (prepaid.boughtCents) throw refuse(409, 'paid_here', prepaid.backCents ? `${usd(prepaid.boughtCents)} of what they paid here for extra events is still here. Refund that in Billing first.`
+    : `They paid ${usd(prepaid.boughtCents)} here for ${prepaid.boughtExtras === 1 ? 'an extra event' : 'extra events'}. Refund that in Billing first.`);
   await client.query(`update tournament_prepaid set removed_at = now(), removed_by = $2 where id = $1`, [prepaid.id, by]);
   if (!prepaid.registrationId) return;
   await client.query(`delete from tournament_entries where registration_id = $1`, [prepaid.registrationId]);

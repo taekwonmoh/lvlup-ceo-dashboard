@@ -757,3 +757,56 @@ test('out of our region: nobody signs up or pays here, and the page says where t
   assert.deepEqual([gateway.sent.length, (await roster(event)).people.length], [0, 0]);
   assert.equal((await ask('', 'GET', `/v1/public/events/${event.slug}`)).body.tournament?.ataSite ?? (await ask('', 'GET', `/v1/public/events/${event.slug}`)).body.event?.tournament?.ataSite, true);
 });
+
+test('after the first date a sibling on the same payment can be refunded, and never one cent of the package', async () => {
+  const { first } = await pair();
+  await belt(SIBLING, 'red_decided');
+  await pool.query('update merchant_accounts set pass_through = false');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const entries = { [MEMBER]: PACK, [SIBLING]: { group: 'traditional', events: ['forms'] } };
+  assert.equal((await pay(first, entries, { methodId: card, expectedTotalCents: 18000 }, [MEMBER, SIBLING])).body.status, 'paid');
+  await pool.query(`update events set starts_on = $2 where id = $1`, [first.id, inDays(-1)]);
+  await allowRefunds();
+  const [row] = (await pool.query(`select payment_ref::text as ref, gateway_trans_id from manual_payments where entry_type = 'payment' order by recorded_at desc limit 1`)).rows;
+  Object.assign(gateway.transactions.get(String(row.gateway_trans_id))!, { status: 'settledSuccessfully', batchId: 'batch-1' });
+  const back = (amountCents: number, more = {}) => ask(owner, 'POST', `/v1/billing/payments/${row.ref}/refund`, { confirm: true, amountCents, reason: 'Cannot come', idempotencyKey: newKey(), ...more });
+  const people = async () => (await ask(owner, 'GET', '/v1/billing/transactions?locationId=waunakee')).body.transactions.find((one: any) => one.paymentRef === row.ref).people;
+  assert.equal((await back(18000)).body.error.code, 'package_held');
+  assert.equal((await back(1000, { lineNo: 1 })).body.error.code, 'package_held', 'the person with the package');
+  assert.equal((await back(2000)).status, 201);
+  assert.equal((await back(4000)).status, 201);
+  for (const cents of [4000, 2667, 1778, 1]) assert.equal((await back(cents)).body.error.code, 'package_held', String(cents));
+  assert.deepEqual((await people()).map((one: any) => [one.name, one.paidCents, one.wentBackCents, one.held]), [['Riley Sample', 12000, 0, true], ['Morgan Sample', 6000, 6000, false]]);
+  assert.deepEqual((await pool.query(`select line_no, -sum(total_cents)::int as cents from manual_payments where entry_type <> 'payment' group by line_no`)).rows, [{ line_no: 2, cents: 6000 }]);
+});
+
+test('the email of a sign-up says which events it is for', async () => {
+  const { first } = await pair();
+  gateway.emails.length = 0;
+  const entry = { group: 'traditional', events: ['forms', 'sparring', 'combat', 'creative_forms'] };
+  const total = (await visit(first, 'pay-quote', { rank: 'red', entry })).body.quote.totalCents;
+  assert.equal((await visit(first, 'pay', { ...visitor, entry, key: newKey(), expectedTotalCents: total })).body.status, 'paid');
+  assert.match(gateway.emails[0].text, /\nEvents: Traditional Forms, Traditional Sparring, Combat Weapons, Creative Forms\.\n/);
+  // Two students: a line for each of them.
+  await belt(SIBLING, 'white');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const both = { [MEMBER]: { group: 'traditional', events: ['weapons'] }, [SIBLING]: { group: 'tigers_beginners', events: ['forms'] } };
+  const seen = (await quote(first, both, [MEMBER, SIBLING])).body.quote.totalCents;
+  gateway.emails.length = 0;
+  assert.equal((await pay(first, both, { methodId: card, expectedTotalCents: seen }, [MEMBER, SIBLING])).body.status, 'paid');
+  assert.match(gateway.emails[0].text, /Events for Riley: Traditional Weapons\.\nEvents for Morgan: Traditional Forms\./);
+});
+
+test('the staff list of events says whether tournament sign-up is open and for whom', async () => {
+  const event = await addEvent();
+  const plain = await addEvent({ event_type: 'clinic', name: 'Sample Clinic' });
+  await flip(true);
+  await setRules(event, 'invitational', { change: rules => { rules.visitors = false; } });
+  await flip(false);
+  const rows = async () => (await ask(manager, 'GET', '/v1/desk/events')).body.events;
+  const mine = (await rows()).find((one: any) => one.id === event.id);
+  assert.deepEqual([mine.tournamentOn, mine.tournamentOpen, mine.tournamentVisitors, mine.tournamentAta], [true, false, false, false]);
+  assert.equal('tournamentOpen' in (await rows()).find((one: any) => one.id === plain.id), false);
+  await flip(true);
+  assert.equal((await rows()).find((one: any) => one.id === event.id).tournamentOpen, true);
+});

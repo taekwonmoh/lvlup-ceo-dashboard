@@ -4898,7 +4898,7 @@
   // from the stored raw onto the decorated row so edit/card/calendar keep them.
   function withEventExtras(decorated, raw) {
     if (!raw) return decorated;
-    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview', 'allSchools', 'tournamentOn'].forEach(function (key) {
+    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview', 'allSchools', 'tournamentOn', 'tournamentOpen', 'tournamentVisitors', 'tournamentAta'].forEach(function (key) {
       if (raw[key] != null) decorated[key] = raw[key];
     });
     // The practice defaults (16 spots, free belt tests, always published) must not stand in for the saved event.
@@ -4925,6 +4925,7 @@
     ctx.reloadRoster = function (id) { loadLiveEventRoster(id); };
     ctx.unpick = function () { ui.rosterFind = null; };
     if (!row) return ctx;
+    ctx.mayEdit = canPublish();
     ctx.payOnline = row.locationId && !row.allSchools ? (ui.payOnlineSchools || []).indexOf(row.locationId) >= 0 : (ui.payOnlineSchools || []).length > 0;
     var list = rosterAttendeesFor(row);
     ctx.mark = rosterLoadState(row.id).status === 'ready' ? list.map(function (one) { return one.rid + one.status + (one.unpaid ? 'u' : '') + (one.payment ? one.payment.refundedCents : ''); }).join() + '.' : null;
@@ -5322,6 +5323,8 @@
 
   /** What the two price boxes mean as they are typed. A price option counts as a price. */
   function editorPriceNote() {
+    // A tournament with prices of its own does not use the two boxes.
+    if (catalogEvents().some(function (row) { return row.id === ui.eventEditor && row.tournamentOn; })) return '';
     return window.CrmEventsLive.typedPriceNote({
       memberPriceCents: priceOrBlank(ui.eventMemberPrice), nonMemberPriceCents: priceOrBlank(ui.eventGuestPrice), membersOnly: ui.eventAudience === 'members',
       tiers: tiersForSave().filter(function (tier) { return tier.amountCents != null; }),

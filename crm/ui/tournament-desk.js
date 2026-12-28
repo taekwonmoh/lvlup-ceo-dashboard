@@ -79,6 +79,8 @@
     if (at.event !== row.id) at = fresh(row.id);
     at.ctx = ctx; at.row = row;
     if (!at.setup) loadSetup();
+    // While tournaments are not in use, the sheet stays as it was for somebody who cannot set them up.
+    if (!row.tournamentOn && (at.setup.loading || at.setup.failed) && ctx.mayEdit === false) return '';
     if (at.setup.loading) return '<section class="tn"><h3>Tournament</h3><p class="quiet" role="status">Loading…</p></section>';
     if (at.setup.failed) return '<section class="tn"><h3>Tournament</h3>' + retry(at.setup.failed, 'setup') + '</section>';
     var saved = at.setup.saved;
@@ -86,6 +88,7 @@
       return '<section class="tn"><h3>Tournament</h3><div class="note" role="note"><strong>This event is at a Go Ninja school now.</strong> Tournaments are only for LVLUP, so nobody can sign up online. Move the event back, or turn off its tournament prices to make it an ordinary event.' +
         (!at.setup.can.edit ? ' A school lead or an admin does that.' : '<button type="button" class="big" data-act="tn-off">Turn off the tournament prices</button>') + '</div></section>';
     }
+    if (!saved && !at.setup.on && !at.setup.can.edit) return '';
     if (saved && ctx.mark != null && at.seen !== ctx.mark) { at.seen = ctx.mark; loadRoster(); }
     if (at.view === 'rules') return '<section class="tn">' + rulesHtml() + '</section>';
     return '<section class="tn"><h3>Tournament</h3>' + switchHtml() + statusHtml(saved) +
@@ -99,10 +102,13 @@
       (setup.can.turnOn ? '<button type="button" class="big" data-act="tn-switch" data-on="1">Turn on tournament sign-up</button>' : '') + '</div>';
   }
 
+  /** An ordinary price, or free: families sign up with that until the tournament has prices of its own. */
+  function ownPrice(row) { var who = row.noPrice || []; return who.length < 2 && !(who.length && (row.membersOnly || row.audience === 'members')); }
+
   function statusHtml(saved) {
     var esc = at.ctx.esc;
     var open = saved && saved.active;
-    var words = !saved ? 'No events or prices yet. ' + (at.setup.can.edit ? 'Pick a ready-made set to start.' : 'A school lead or an admin sets them up. Until then, nobody can sign up for this tournament.')
+    var words = !saved ? 'No events or prices yet. ' + (at.setup.can.edit ? 'Pick a ready-made set to start.' : 'A school lead or an admin sets them up.') + (ownPrice(at.row) ? ' Until then, families sign up at the price of the event.' : ' Until then, nobody can sign up for this tournament.')
       : !open ? 'The prices are saved, but this tournament does not use them yet.'
         : !at.setup.on ? 'Set up. Families are told to call the school while tournament sign-up is off.'
           : !at.row.published ? 'Set up. The event is still a draft, so families do not see it yet.'
@@ -355,7 +361,7 @@
       return !q || (one.name + ' ' + school(one)).toLowerCase().indexOf(q) >= 0;
     });
   }
-  function checks(one) { return !!(one.entry && one.entry.checkGroup) || !!(one.prepaid && one.prepaid.checkGroup); }
+  function checks(one) { return !!(one.entry && one.entry.checkGroup) || !!(one.prepaid && (one.prepaid.checkGroup || one.prepaid.overOne || (one.prepaid.backCents && one.prepaid.boughtCents))); }
   function filterOn() { return !!at.q.trim() || Object.keys(at.filter).some(function (key) { return at.filter[key]; }); }
   function chip(kind, key, label, people) {
     var on = at.filter[kind] === key;
@@ -370,7 +376,7 @@
     var owed = people.filter(function (one) { return one.owedCents; }).length, unpaid = people.filter(owes).length, back = people.filter(wentBack).length;
     var belts = roster.words.beltChoices.filter(function (one) { return people.some(function (person) { return person.belt === one.key; }); });
     var missing = people.filter(function (one) { return one.prepaid && one.prepaid.notPaidCents; }).length, check = people.filter(function (one) { return !one.waitlisted && checks(one); }).length;
-    var look = [counts.noEvents && ['none', 'No events yet', counts.noEvents], check && ['check', 'Check the group', check], missing && ['notcovered', 'Extra event not paid', missing], unpaid && ['unpaid', 'Not paid', unpaid], back && ['back', 'Payment went back', back], owed && ['owed', 'Difference open', owed], counts.waitlisted && ['waiting', 'Waiting', counts.waitlisted]].filter(Boolean);
+    var look = [counts.noEvents && ['none', 'No events yet', counts.noEvents], check && ['check', people.some(function (one) { return one.prepaid && (one.prepaid.overOne || (one.prepaid.backCents && one.prepaid.boughtCents)); }) ? 'Needs a check' : 'Check the group', check], missing && ['notcovered', 'Extra event not paid', missing], unpaid && ['unpaid', 'Not paid', unpaid], back && ['back', 'Payment went back', back], owed && ['owed', 'Difference open', owed], counts.waitlisted && ['waiting', 'Waiting', counts.waitlisted]].filter(Boolean);
     var rows = shown();
     return paidHtml() + '<div class="tn-top"><p><strong>' + counts.people + (counts.people === 1 ? ' competitor' : ' competitors') + '</strong></p>' +
       (at.setup.saved.active ? '<button type="button" class="big primary" data-act="tn-add">Sign up a student</button>' : '') + '</div>' +
@@ -413,9 +419,11 @@
   function prepaidLine(one) {
     var esc = at.ctx.esc, paid = one.prepaid;
     if (!paid) return '';
-    return '<span class="meta">Package covers ' + esc(paid.covers) + (paid.boughtExtras ? '. ' + plural(paid.boughtExtras, 'extra event', 'extra events') + ' paid here' : '') + (paid.note ? '. ' + esc(paid.note) : '') + '</span>' +
+    return '<span class="meta">Package covers ' + esc(paid.covers)  + (paid.boughtExtras ? '. ' + plural(paid.boughtExtras, 'extra event', 'extra events') + ' paid here' : '') + (paid.note ? '. ' + esc(paid.note) : '') + '</span>' +
       (paid.chosen ? '' : '<span class="roster-flag">Has not chosen events yet' + (paid.told ? '. Told ' + esc(at.ctx.day(paid.told)) : '') + '</span>') +
       (paid.checkGroup ? '<span class="roster-flag">Check the group. The belt or the plan changed since they paid</span>' : '') +
+      (paid.overOne ? '<span class="roster-flag">Check: paid the price for one event, and picked ' + one.entry.events.length + '</span>' : '') +
+      (paid.backCents && paid.boughtCents ? '<span class="roster-flag">Check: ' + money(paid.backCents) + ' of the payment for extra events was given back</span>' : '') +
       (paid.notPaidCents ? '<span class="roster-flag">' + money(paid.notPaidCents) + ' for an extra event is not paid</span>' : '');
   }
 
@@ -501,6 +509,7 @@
       at.view = ''; at.one = null;
       at.ctx.unpick();
       at.ctx.toast('ok', off ? 'Off the list.' : res.body.added ? 'Added as already paid. Nothing was charged.' : 'Saved.');
+      if (!off && res.body.warning) at.ctx.toast('bad', res.body.warning);
       reload();
     });
   }

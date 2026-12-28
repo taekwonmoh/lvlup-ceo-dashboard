@@ -202,10 +202,9 @@ test('the printed roster asks for paper on its side, and still fits on upright p
 });
 
 test('the front desk is told who sets the prices, and nobody is told to press a button that is not there', async () => {
-  const page = await desk({ row: { tournamentOn: false }, setup: { on: false, saved: null, can: { edit: false, turnOn: false } } });
+  const page = await desk({ row: { tournamentOn: false, noPrice: ['member', 'guest'] }, setup: { on: true, saved: null, can: { edit: false, turnOn: false } } });
   const text = page.text();
-  assert.match(text, /Tournament sign-up is off\. A school lead or an admin sets up the events and prices\./);
-  assert.match(text, /No events or prices yet\. A school lead or an admin sets them up\./);
+  assert.match(text, /No events or prices yet\. A school lead or an admin sets them up\. Until then, nobody can sign up for this tournament\./);
   assert.doesNotMatch(text, /You can set up|Pick a ready-made set/);
   assert.match(text, /Waunakee · No prices yet/, 'not "Included", which reads as free');
   const note = (page.context.CrmTournamentDesk as { editorNote(...args: unknown[]): string }).editorNote;
@@ -265,4 +264,18 @@ test('taking somebody off one date of a package says what happens to the other d
   const page = await desk({ say: sent => (sent.path.endsWith('/cancel') ? ok({ persisted: true, cancelled: true, paid: true, leftCents: 12000, paidCents: 12000, paymentCents: 12000, people: 1, tournament: { text: 'This was one date of a 2-tournament package. The other date, Spring Invitational, is still on.', told: true } }) : undefined) });
   await page.click('roster-cancel', { 'data-event': EVENT, 'data-rid': SIGN_UP });
   assert.match(page.text(), /Spring Invitational, is still on\. Someone who handles billing has a task about it\./);
+});
+
+test('while tournaments are not in use, the front desk sees no tournament part, and nobody is told that families cannot sign up for an event with its own price', async () => {
+  const front = { edit: false, turnOn: false };
+  const priced = { tournamentOn: false, memberPriceCents: 6000, nonMemberPriceCents: 6000, noPrice: [] };
+  assert.doesNotMatch((await desk({ row: priced, setup: { on: false, saved: null, can: front } })).html(), /class="tn"|nobody can sign up/i);
+  for (const can of [front, { edit: true, turnOn: false }]) {
+    const text = (await desk({ row: priced, setup: { on: true, saved: null, can } })).text();
+    assert.match(text, /Until then, families sign up at the price of the event\./);
+    assert.doesNotMatch(text, /nobody can sign up/i);
+  }
+  // A price for students only, on an event for everybody, still lets students sign up.
+  assert.match((await desk({ row: { ...priced, noPrice: ['guest'] }, setup: { on: false, saved: null } })).text(), /families sign up at the price of the event/);
+  assert.match((await desk({ row: { ...priced, noPrice: ['member', 'guest'] }, setup: { on: false, saved: null } })).text(), /nobody can sign up for this tournament/);
 });

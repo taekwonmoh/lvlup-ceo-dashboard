@@ -82,14 +82,20 @@ A tournament sign-up cannot be moved to another event. Cancel it and sign up aga
 
 Some students paid for a package of two tournaments before the CRM. Put them on the second tournament as **Already paid, package**. Nothing is charged, there is no order, and it does not count as new income. The page has this only while the switch `tournament_paid_list` is on.
 
-- **Add a list** (owners): paste it, look at what every line does, then add. The first line names the columns: Student, School, Amount paid, Paid as, Extra events, Note. A line that has no match, matches two students, is on the list with other numbers, or is already signed up another way is shown and skipped. The same list again changes nothing.
+- **Add a list** (owners): paste it, look at what every line does, then add. The first line names the columns: Student, School, Amount paid, Paid as, Extra events, Note. An Athlete Development student who paid the lower price for one event is written as "Traditional (one event)": then a second event is refused. A line says so when the amount is the price for one event, or when the family cannot see the tournament. A line that has no match, matches two students, is on the list with other numbers, or is already signed up another way is shown and skipped. The same list again changes nothing.
 - **Add one student** (owners), or **Mark as already paid** next to somebody on the roster.
 - **Families can choose and change until**: the last day. The family can pick and change events until the end of that day, or the day before the tournament when there is none.
 - The family sees "Ana is already paid. Choose events" on Home and on the event. What the package covers is $0. Extra events that are not covered have today's price for one tournament, and the family sees it before they pay. All add-on events together are one extra event. The most expensive extra events are covered first.
 - If the family takes away an extra event they paid for, nothing goes back by itself. The roster says so.
+- An extra event they paid for here counts only while all of its money is here. After a refund it costs money again. The roster shows what is not paid, and when only a part went back.
+- The roster marks a student who paid the price for one event and picked more.
 - The roster shows who has chosen and who has not, with a printed list of who has not.
 
-**Ask them to choose** sends one message to each family with somebody who has not chosen. It needs the switch `tournament_notice`, the list switch, rules in use, a published event, and a last day. It goes to the family's messages in the CRM and by email. Staff see the words and every family first. Pressing twice, or two people at the same time, is one message. A family is told again only as a reminder: never within 24 hours, and never without a new press. An email that stopped in the middle is not sent again by itself.
+**Ask them to choose** sends one message to each family with somebody who has not chosen. It needs the switch `tournament_notice`, the list switch, rules in use, a published event, and a last day. It goes to the family's messages in the CRM and by email. Staff see the words and every family first. Pressing twice, or two people at the same time, is one message. A family is told again only as a reminder: never within 24 hours, and never without a new press. An email that stopped in the middle is not sent again by itself. An email that is left names only who still has to choose, and never goes out after a newer message to the same family. The message cannot be sent while a student on the list is at a school that cannot see the tournament, or by a login that does not cover the school of every student.
+
+### Refunds
+
+One payment can be for two or more people. In Billing, staff choose who the money is for, and it comes off that person's line. Without that, nothing is sent. After the first of two tournaments the package is not refunded. Another person on the same payment still can be.
 
 ### Roster
 
@@ -154,7 +160,7 @@ Ask for the quote again after each change. Then `quote` is there, as for any eve
 
 `GET /v1/family/events` has `tournament.prepaid: [{ memberId, name, chosen, eventNames, chooseBy, open }]` for the students of that family. It is there also when sign-up is closed for everybody else.
 
-In the quote, that person has `prepaid: { covers, chosen, events, eventNames, chooseBy, open }`. `covers` is how many extra events the package covers, and `events` is what is on file. There is one group and no package to sell. Lines that are covered cost 0. Send `pay` as always, with `expectedTotalCents`. When the total is 0 the answer is `{ "status": "saved", "charged": false, "receipt": ... }`, and no card is needed. After the last day the answer is an error that says so.
+In the quote, that person has `prepaid: { covers, oneEvent, chosen, events, eventNames, chooseBy, open }`. `oneEvent` is there, and `true`, when they paid for one event only: a second event is refused with the code `one_event`. `covers` is how many extra events the package covers, and `events` is what is on file. There is one group and no package to sell. Lines that are covered cost 0. Send `pay` as always, with `expectedTotalCents`. When the total is 0 the answer is `{ "status": "saved", "charged": false, "receipt": ... }`, and no card is needed. After the last day the answer is an error that says so.
 
 ### Members: paying
 
@@ -231,6 +237,7 @@ Each one says that nothing was booked or charged.
 - `crm/src/tournament-paid.ts`: the already-paid list, and what is covered. `crm/src/tournament-notice.ts`: the message.
 - `crm/ui/tournament-desk.js`: the staff page. `crm/ui/event-pay.js`: the public page.
 - `crm/migrations/267_tournaments.sql`, and `undo/267_tournaments.sql`, which refuses when somebody is signed up.
+  Run it before the new Worker. The Worker reads these tables for every event: without them the event pages answer with an error, and the staff Events page is empty.
 - `tournament_settings`, `tournament_rules`, `tournament_entries`, `tournament_entry_changes`, `tournament_prepaid`, `tournament_prepaid_extras`, `tournament_notices`, and `second_event_id` and `second_seats` on `event_orders`.
 
 Money, the card fee, receipts, spots, the waitlist, and double presses all use today's event checkout. No new Worker variable is needed. `EVENT_REGISTRATION_ENABLED`, `EVENT_PUBLIC_BOOKING_ENABLED`, and the school's **Take payment online for events** work as before.

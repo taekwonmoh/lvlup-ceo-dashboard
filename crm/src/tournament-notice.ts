@@ -10,7 +10,7 @@
  * Behind tournament_notice, which is off.
  */
 import { createHash } from 'node:crypto';
-import type { Actor } from './auth.ts';
+import { canSeeLocation, type Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { featureOn } from './feature-flags.ts';
@@ -18,6 +18,7 @@ import type { OutboundDeps, OutboundEnv } from './outbound.ts';
 import { schoolName } from './payment-followup.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { channelLive, deliverTo, depsFor, loadTargets, planRecipients, readSendId, SEND_BATCH } from './staff-messages.ts';
+import { memberCanSeeEvent, type EventVisibilityRow } from './home-school.ts';
 import { dayWords, lastDay, paidListOn, picksOpen } from './tournament-paid.ts';
 
 const refuse = (status: number, code: string, message: string) => new CrmError(status, code, message);
@@ -26,18 +27,19 @@ const MEMBERS_SITE = 'https://lvlupma.com/members';
 /** A family is not asked again within this time, whoever presses the button. */
 export const QUIET_HOURS = 24;
 
-type Student = { id: string; name: string; first: string };
+type Student = { id: string; name: string; first: string; school: string };
 export type NoticeFamily = { familyId: string; family: string; students: Student[]; schools: string[]; reminder: boolean; lastTold: string | null; subject: string; body: string };
-type EventFacts = { id: string; name: string; startsOn: string | null; endsOn: string | null; chooseBy: string | null; published: boolean; hidden: boolean; cancelled: boolean; active: boolean };
+type EventFacts = { id: string; name: string; startsOn: string | null; endsOn: string | null; chooseBy: string | null; published: boolean; hidden: boolean; cancelled: boolean; active: boolean; host: EventVisibilityRow };
 
 async function eventFacts(db: Sql, eventId: string): Promise<EventFacts> {
   const row = (await db.query(
-    `select e.id::text as id, e.name, e.starts_on::text as starts_on, e.ends_on::text as ends_on, e.published, e.hidden_from_students, e.cancelled_at, t.active, t.choose_by::text as choose_by
+    `select e.id::text as id, e.name, e.starts_on::text as starts_on, e.ends_on::text as ends_on, e.published, e.hidden_from_students, e.cancelled_at, t.active, t.choose_by::text as choose_by,
+            e.location_id, e.all_schools, e.brand, e.show_in_lvlup_member_portal
        from events e left join tournament_rules t on t.event_id = e.id where e.id = $1`, [eventId])).rows[0];
   if (!row) throw refuse(404, 'event_not_found', 'Event not found.');
   return {
     id: String(row.id), name: String(row.name), startsOn: row.starts_on ?? null, endsOn: row.ends_on ?? null, chooseBy: row.choose_by ?? null,
-    published: row.published === true, hidden: row.hidden_from_students === true, cancelled: row.cancelled_at != null, active: row.active === true,
+    published: row.published === true, hidden: row.hidden_from_students === true, cancelled: row.cancelled_at != null, active: row.active === true, host: row as EventVisibilityRow,
   };
 }
 
@@ -78,8 +80,11 @@ export function noticeWords(event: Pick<EventFacts, 'name' | 'startsOn' | 'endsO
   };
 }
 
-/** Everybody on the list who has a spot and no events yet, by family. */
-async function audience(db: Sql, event: EventFacts): Promise<{ send: NoticeFamily[]; waiting: NoticeFamily[] }> {
+/**
+ * Everybody on the list who has a spot and no events yet, by family. `only` is one family of a press that did
+ * not finish: the students it was about, those who still have to choose, in the words it had.
+ */
+async function audience(db: Sql, event: EventFacts, only?: { familyId: string; memberIds: string[]; reminder: boolean }): Promise<{ send: NoticeFamily[]; waiting: NoticeFamily[] }> {
   const rows = (await db.query(
     `select m.id::text as id, m.family_id::text as family_id, m.location_id, m.birth_date::text as born, coalesce(nullif(btrim(m.preferred_name), ''), m.first_name) as first, m.first_name, m.last_name,
             f.display_name as family, g.first_name as parent_first, g.last_name as parent_last, n.told, n.recent
@@ -88,10 +93,10 @@ async function audience(db: Sql, event: EventFacts): Promise<{ send: NoticeFamil
        left join tournament_entries t on t.registration_id = r.id
        left join lateral (select gu.first_name, gu.last_name from guardian_families gf join guardians gu on gu.id = gf.guardian_id where gf.family_id = m.family_id
                            order by case gf.role when 'payer' then 0 else 1 end, gu.created_at limit 1) g on true
-       left join lateral (select to_char(max(created_at) at time zone 'America/Chicago', 'YYYY-MM-DD') as told, max(created_at) > now() - make_interval(hours => ${QUIET_HOURS}) as recent
-                            from tournament_notices where event_id = p.event_id and family_id = m.family_id) n on true
-      where p.event_id = $1 and p.removed_at is null and t.registration_id is null and m.family_id is not null
-      order by lower(m.last_name), m.family_id, m.first_name, m.id`, [event.id])).rows;
+       left join lateral (select to_char(max(at) at time zone 'America/Chicago', 'YYYY-MM-DD') as told, max(at) > now() - make_interval(hours => ${QUIET_HOURS}) as recent
+                            from (select greatest(created_at, case when email_status in ('sending', 'sent') then email_at end) as at from tournament_notices where event_id = p.event_id and family_id = m.family_id) x) n on true
+      where p.event_id = $1 and p.removed_at is null and t.registration_id is null and m.family_id is not null and ($2::uuid is null or (m.family_id = $2 and m.id = any($3::uuid[])))
+      order by lower(m.last_name), m.family_id, m.first_name, m.id`, [event.id, only?.familyId ?? null, only?.memberIds ?? null])).rows;
   const families = new Map<string, typeof rows>();
   for (const row of rows) families.set(String(row.family_id), [...(families.get(String(row.family_id)) ?? []), row]);
   const all = [...families].map(([familyId, own]) => {
@@ -99,12 +104,12 @@ async function audience(db: Sql, event: EventFacts): Promise<{ send: NoticeFamil
     const same = (a: unknown, b: unknown) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
     const adult = one.born && Number(chicagoToday().slice(0, 4)) - Number(String(one.born).slice(0, 4)) - (chicagoToday().slice(5) < String(one.born).slice(5) ? 1 : 0) >= 18;
     const self = own.length === 1 && !!adult && (!one.parent_first || (same(one.parent_first, one.first_name) && same(one.parent_last, one.last_name)));
-    const reminder = !!one.told;
+    const reminder = only ? only.reminder : !!one.told;
     const text = noticeWords(event, { parent: String(self ? one.first : one.parent_first || ''), students: own.map(row => String(row.first)), own: self, reminder });
     return {
-      recent: one.recent === true,
+      recent: !only && one.recent === true,
       item: {
-        familyId, family: String(one.family || `${one.last_name} family`), students: own.map(row => ({ id: String(row.id), name: `${row.first} ${row.last_name}`.trim(), first: String(row.first) })),
+        familyId, family: String(one.family || `${one.last_name} family`), students: own.map(row => ({ id: String(row.id), name: `${row.first} ${row.last_name}`.trim(), first: String(row.first), school: String(row.location_id) })),
         schools: [...new Set(own.map(row => String(row.location_id)))], reminder, lastTold: one.told ?? null, ...text,
       },
     };
@@ -113,13 +118,19 @@ async function audience(db: Sql, event: EventFacts): Promise<{ send: NoticeFamil
 }
 
 /** What stops it, in words. Families have to be able to choose at the moment they read it. */
-async function blockers(db: Sql, event: EventFacts, env: OutboundEnv): Promise<string[]> {
+async function blockers(db: Sql, event: EventFacts, env: OutboundEnv, students: Student[]): Promise<string[]> {
   const out: string[] = [];
   if (!(await noticeOn(db))) out.push('This message is switched off. An owner turns it on first.');
   if (!(await paidListOn(db))) out.push('Already paid lists are switched off, so families cannot choose yet.');
   if (!event.active) out.push('The events and prices of this tournament are not in use yet.');
   if (event.cancelled) out.push('This event was canceled.');
   if (!event.published || event.hidden) out.push('Families cannot see this event yet. Publish it, and turn off “Hide from students”.');
+  // A family of another school does not see an event that is for one school only.
+  const blind = students.filter(student => !memberCanSeeEvent({ locationId: student.school }, event.host));
+  if (blind.length) {
+    const names = blind.slice(0, 5).map(student => `${student.name} (${schoolName(student.school)})`);
+    out.push(`This tournament is for one school only, so these families cannot see it: ${andList(blind.length > 5 ? [...names, `${blind.length - 5} more`] : names)}. Press Edit on the event and pick All LVLUP schools under Visibility.`);
+  }
   if (!event.chooseBy) out.push('Set the last day to choose first.');
   else if (!picksOpen(event.chooseBy, event.startsOn)) out.push('The last day to choose is over.');
   if (!channelLive(env, 'email')) out.push('Email delivery is off.');
@@ -142,6 +153,14 @@ async function emailsFor(db: Sql, actor: Actor, list: Array<Pick<NoticeFamily, '
   return out;
 }
 
+/** Somebody who works at one school does not write to the families of another one, and is told so. */
+function assertSeesAll(actor: Actor, students: Student[]): void {
+  if (students.some(student => !canSeeLocation(actor, student.school))) {
+    throw refuse(403, 'other_schools', 'Some students are at another school. A person with all schools sends this message.');
+  }
+}
+const studentsOf = (list: NoticeFamily[]) => list.flatMap(one => one.students);
+
 type Answer = { status: number; body: Record<string, unknown> };
 
 const unfinished = async (db: Sql, eventId: string) => (await db.query(
@@ -151,12 +170,13 @@ const unfinished = async (db: Sql, eventId: string) => (await db.query(
 export async function previewNotice(pool: SqlPool, actor: Actor, eventId: string, env: OutboundEnv): Promise<Answer> {
   const event = await eventFacts(pool, eventId);
   const { send, waiting } = await audience(pool, event);
+  assertSeesAll(actor, studentsOf([...send, ...waiting]));
   const emails = await emailsFor(pool, actor, send);
   const open = await unfinished(pool, eventId);
   return {
     status: 200,
     body: {
-      token: tokenOf(event, send), blockers: await blockers(pool, event, env), on: await noticeOn(pool),
+      token: tokenOf(event, send), blockers: await blockers(pool, event, env, studentsOf([...send, ...waiting])), on: await noticeOn(pool),
       counts: { families: send.length, students: send.reduce((sum, one) => sum + one.students.length, 0), emails: emails.filter(one => one.sendable).length, reminders: send.filter(one => one.reminder).length },
       families: send.map((one, index) => ({
         familyId: one.familyId, family: one.family, students: one.students.map(student => student.name), schools: one.schools.map(schoolName), reminder: one.reminder, lastTold: one.lastTold,
@@ -189,7 +209,10 @@ export async function sendNotice(input: { pool: SqlPool; actor: Actor; eventId: 
   const { pool, actor, eventId, body, env } = input;
   const pressId = readSendId(body.sendId);
   const facts = await eventFacts(pool, eventId);
-  const stop = await blockers(pool, facts, env);
+  const everybody = await audience(pool, facts);
+  const listed = studentsOf([...everybody.send, ...everybody.waiting]);
+  assertSeesAll(actor, listed);
+  const stop = await blockers(pool, facts, env, listed);
   if (stop.length) throw refuse(409, 'not_ready', `${stop[0]} Nothing was sent.`);
   if (body.confirm !== true) throw refuse(409, 'confirm', 'Look at the message and the list first. Nothing was sent.');
   await withTx(pool, async client => {
@@ -203,6 +226,9 @@ export async function sendNotice(input: { pool: SqlPool; actor: Actor; eventId: 
     await loadTargets(client, actor, send.flatMap(one => one.students.map(student => student.id)), 'email');
     const staff = (await client.query('select id::text as id from staff_users where email = $1', [actor.email])).rows[0];
     for (const one of send) {
+      // The new message says it all, so an email that still waits from an earlier press does not go out after it.
+      await client.query(
+        `update tournament_notices set email_status = 'none', email_note = 'A newer message went to this family' where event_id = $1 and family_id = $2 and email_status = 'waiting'`, [eventId, one.familyId]);
       const thread = await postInApp(client, event, one, staff?.id ?? null);
       await client.query(
         `insert into tournament_notices (event_id, family_id, press_id, reminder, member_ids, subject, body, thread_id, sent_by) values ($1, $2, $3, $4, $5::uuid[], $6, $7, $8, $9)`,
@@ -223,13 +249,17 @@ export async function sendNotice(input: { pool: SqlPool; actor: Actor; eventId: 
     const row = (await pool.query(
       `update tournament_notices n set email_status = 'sending', email_at = now()
         where n.id = (select id from tournament_notices where event_id = $1 and press_id = $2 and email_status = 'waiting' order by created_at, id limit 1 for update skip locked) and n.email_status = 'waiting'
-        returning n.id::text as id, n.member_ids::text[] as member_ids, n.subject, n.body,
-          exists (select 1 from tournament_prepaid p join event_registrations r on r.id = p.registration_id and r.status = 'registered' left join tournament_entries t on t.registration_id = r.id
-                   where p.event_id = n.event_id and p.removed_at is null and p.member_id = any(n.member_ids) and t.registration_id is null) as still`, [eventId, pressId])).rows[0];
+        returning n.id::text as id, n.family_id::text as family_id, n.member_ids::text[] as member_ids, n.reminder,
+          exists (select 1 from tournament_notices o where o.event_id = n.event_id and o.family_id = n.family_id and o.id <> n.id
+                     and (o.created_at > n.created_at or (o.email_status in ('sending', 'sent') and o.email_at > now() - make_interval(hours => ${QUIET_HOURS})))) as newer`, [eventId, pressId])).rows[0];
     if (!row) break;
     const id = String(row.id);
-    if (!row.still) { await mark(id, 'none', 'They chose their events before this email'); continue; }
-    const [{ sendable, note }] = await emailsFor(pool, actor, [{ students: (row.member_ids as string[]).map(one => ({ id: one, name: '', first: '' })), subject: String(row.subject), body: String(row.body) }]);
+    if (row.newer) { await mark(id, 'none', 'A newer message went to this family'); continue; }
+    // Written again from who still has to choose now: an email that waited names nobody who is done.
+    const [family] = (await audience(pool, facts, { familyId: String(row.family_id), memberIds: row.member_ids as string[], reminder: row.reminder === true })).send;
+    if (!family) { await mark(id, 'none', 'They chose their events before this email'); continue; }
+    await pool.query(`update tournament_notices set subject = $2, body = $3 where id = $1`, [id, family.subject, family.body]);
+    const [{ sendable, note }] = await emailsFor(pool, actor, [family]);
     if (!sendable) { await mark(id, 'none', note); continue; }
     const told = await deliverTo(env, deps, 'email', id, sendable, now);
     await mark(id, told.status === 'failed' ? 'failed' : 'sent', told.reason);

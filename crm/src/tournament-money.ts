@@ -9,8 +9,9 @@
  */
 import { chicagoToday } from './dates.ts';
 import { deskEventPayments } from './desk-due.ts';
-import { ORDER_MONEY_BACK } from './event-orders.ts';
-import { loadMoneyTaken } from './money-back.ts';
+import { CrmError } from './errors.ts';
+import { canceledLines, ORDER_MONEY_BACK } from './event-orders.ts';
+import { linesTotal, loadMoneyTaken, type MoneyLine, type MoneyTaken } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { isUuid, type Sql } from './query.ts';
@@ -209,7 +210,7 @@ async function prepaidGone(db: Sql, registrationId: string): Promise<SpotGone | 
   const row = (await db.query(`select event_id::text as event_id, member_id::text as member_id from tournament_prepaid where registration_id = $1 and removed_at is null`, [registrationId])).rows[0];
   const prepaid = row && (await loadPrepaid(db, String(row.event_id), [String(row.member_id)], { gone: true })).get(String(row.member_id));
   if (!prepaid) return null;
-  const extra = prepaid.boughtExtras ? ` ${usd(prepaid.boughtCents)} was paid here for ${prepaid.boughtExtras === 1 ? 'an extra event' : 'extra events'} and has not been refunded.` : '';
+  const extra = prepaid.boughtCents ? ` ${usd(prepaid.boughtCents)} was paid here for ${prepaid.boughtExtras === 1 ? 'an extra event' : 'extra events'} and has not been refunded.` : '';
   return {
     text: `This was one date of a 2-tournament package, paid before the CRM (${usd(prepaid.amountPaidCents)}). ${NO_REFUND}${extra}`,
     todo: extra ? 'Decide about the extra payment and tell the family.' : 'Tell the family if they ask.', alone: true, moneyOpen: !!extra,
@@ -231,10 +232,11 @@ export async function tellPackageHalf(db: Sql, registrationId: string, event: { 
 }
 
 /**
- * The owner's rule: a 2-tournament package is not refunded once the first tournament was held. The part of a
- * payment that is for somebody without a package can still go back. A date the school called off is not a rule.
+ * The payment lines nothing goes back on. The owner's rule: a 2-tournament package is not refunded once the
+ * first tournament was held. The part of a payment that is for somebody without a package can still go back,
+ * and it comes off that part. A date the school called off is not a rule.
  */
-export async function packageHeld(db: Sql, paymentRef: string, lines: Array<{ lineNo: number; refId?: string | null }>, left: (lineNo: number) => number, amountCents: number): Promise<boolean> {
+export async function heldPackageLines(db: Sql, paymentRef: string, lines: Array<{ lineNo: number; refId?: string | null }>): Promise<Set<number>> {
   const over = (a: string, b: string) => `least(coalesce(${a}.ends_on, ${a}.starts_on), coalesce(${b}.ends_on, ${b}.starts_on)) < $2::date and ${a}.cancelled_at is null and ${b}.cancelled_at is null`;
   const today = chicagoToday();
   const order = (await db.query(
@@ -249,8 +251,59 @@ export async function packageHeld(db: Sql, paymentRef: string, lines: Array<{ li
          join events a on a.id = r.event_id join events b on b.id = s.event_id where t.registration_id = any($1::uuid[]) and t.package and ${over('a', 'b')}`, [refs, today])).rows.map(row => String(row.id));
     for (const line of lines) if (desk.includes(String(line.refId))) packages.add(line.lineNo);
   }
-  if (!packages.size) return false;
-  return amountCents > lines.filter(line => !packages.has(line.lineNo)).reduce((sum, line) => sum + left(line.lineNo), 0);
+  return packages;
+}
+
+/** One person on a payment for a tournament, for the refund window. */
+export type RefundPerson = { lineNo: number; name: string; paidCents: number; wentBackCents: number; leftCents: number; held: boolean };
+
+/** Who a payment for a tournament was for, by payment line. Null for one person, and for any other payment. */
+async function peopleOnLines(db: Sql, paymentRef: string): Promise<Array<{ lineNo: number; name: string }> | null> {
+  const order = (await db.query(
+    `select o.attendees from event_orders o join manual_payments p on p.claim_key = o.claim_key and p.entry_type = 'payment' where p.payment_ref = $1 limit 1`, [paymentRef])).rows[0];
+  const people = ((order?.attendees ?? []) as Array<Attendee & { entry?: unknown }>).filter(person => person.totalCents > 0);
+  return people.length > 1 && people.some(person => person.entry) ? people.map((person, index) => ({ lineNo: index + 1, name: person.name })) : null;
+}
+
+/** The people on each of these payments, with what is left for each. A payment that is not in the answer has nobody to choose. */
+export async function refundPeople(db: Sql, payments: Array<{ paymentRef: string; lines: MoneyLine[] }>, taken: Map<string, MoneyTaken>): Promise<Map<string, RefundPerson[]>> {
+  const out = new Map<string, RefundPerson[]>();
+  for (const { paymentRef, lines } of payments) {
+    const people = await peopleOnLines(db, paymentRef);
+    if (!people) continue;
+    const held = await heldPackageLines(db, paymentRef, lines);
+    const back = taken.get(paymentRef)?.lines ?? [];
+    out.set(paymentRef, people.map(({ lineNo, name }) => {
+      const paidCents = linesTotal(lines.filter(line => line.lineNo === lineNo));
+      const wentBackCents = linesTotal(back.filter(line => line.lineNo === lineNo));
+      return { lineNo, name, paidCents, wentBackCents, leftCents: Math.max(0, paidCents - wentBackCents), held: held.has(lineNo) };
+    }));
+  }
+  return out;
+}
+
+/**
+ * The lines a refund of an event payment comes off. `lineNo`: the person staff said it is for. In a tournament
+ * each person has a price and events of their own, so a part of a payment for two is never spread over both:
+ * the amount is all that is left, or exactly what a canceled student paid, or a person says who it is for.
+ * Null is every line, as for any other event.
+ */
+export async function eventRefundLines(db: Sql, paid: { paymentRef: string; lines: MoneyLine[] }, left: (lineNo: number) => number, refundCents: number, lineNo: number | null, held: Set<number>): Promise<number[] | null> {
+  const open = paid.lines.filter(line => !held.has(line.lineNo) && left(line.lineNo) > 0).map(line => line.lineNo);
+  if (lineNo !== null) {
+    if (!paid.lines.some(line => line.lineNo === lineNo)) throw new CrmError(409, 'pick_person', 'That person is not on this payment. Close it and start again. Nothing was sent.');
+    if (held.has(lineNo)) throw new CrmError(409, 'package_held', `${NO_REFUND} Nothing was sent.`);
+    if (refundCents > left(lineNo)) throw new CrmError(409, 'refund_exceeds_person', left(lineNo) > 0 ? `Only ${usd(left(lineNo))} is left for this person. Nothing was sent.` : 'All of it was already given back for this person. Nothing was sent.');
+    return [lineNo];
+  }
+  if (open.length < 2) return held.size ? open : null;
+  const canceled = await canceledLines(db as unknown as Queryable, { ...paid, lines: paid.lines.filter(line => !held.has(line.lineNo)) }, left, refundCents);
+  if (canceled) return canceled;
+  if (refundCents < open.reduce((sum, one) => sum + left(one), 0)) {
+    const people = await peopleOnLines(db, paid.paymentRef);
+    if (people) throw new CrmError(409, 'pick_person', `This payment was for ${people.map(person => person.name).join(' and ')}. Choose who the money is for. Nothing was sent.`);
+  }
+  return held.size ? open : null;
 }
 
 // ---------------------------------------------------------------------------

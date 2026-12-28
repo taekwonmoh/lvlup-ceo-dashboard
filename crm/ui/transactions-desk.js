@@ -486,6 +486,32 @@
   function mayGive(part) { return Math.max(part.owedCents, part.mayGiveCents || 0); }
   /** What may go back while the child stays on the list, less than what is left. Only an owner or a manager. */
   function mayKeep(part) { return part && part.state === 'on' ? part.mayKeepCents || 0 : 0; }
+  /* ---- a tournament payment for two or more people: the money comes off one of them ----
+   * An older API sends no people. Then the window is as before. */
+  function peopleOf(row) { return !campOf(row) && Array.isArray(row.people) && row.people.length > 1 ? row.people : null; }
+  function personOf(id) { return (peopleOf(refund.row) || []).filter(function (one) { return String(one.lineNo) === String(id); })[0]; }
+  /** Nothing held back: then all of it, or all that is left, can go back at once. */
+  function mayAllPeople(row) { return !peopleOf(row).some(function (one) { return one.held; }) && row.refundableCents > 0; }
+  function choosePerson(id) {
+    var one = personOf(id);
+    refund.part = one ? String(one.lineNo) : id === 'all' ? 'all' : '';
+    refund.itemId = '';
+    refund.most = one ? (one.held ? 0 : Math.min(one.leftCents, refund.row.refundableCents)) : refund.part === 'all' ? refund.row.refundableCents : 0;
+    refund.amount = refund.most ? dollars(refund.most) : '';
+    refund.message = '';
+    setBox(refund.amount);
+  }
+  function peopleHtml(ctx) {
+    var people = peopleOf(refund.row);
+    if (!people) return '';
+    var esc = ctx.esc;
+    var pick = function (id, html) { return '<button type="button" class="tx-part' + (refund.part === id ? ' on' : '') + '" data-act="tx-refund-part" data-id="' + esc(id) + '" aria-pressed="' + (refund.part === id) + '"' + (refund.busy ? ' disabled' : '') + '>' + html + '</button>'; };
+    return '<p class="tx-parts-head"><strong>Who is this for?</strong></p><ul class="tx-parts">' + people.map(function (one) {
+      var words = (one.wentBackCents ? ctx.money(one.wentBackCents) + ' went back already. ' : '') + (one.held ? 'A 2-tournament package cannot be refunded after the first tournament.' : one.leftCents ? ctx.money(one.leftCents) + ' is for this person.' : 'Nothing is left.');
+      var line = '<span><strong>' + esc(one.name) + '</strong><span>' + esc(words) + '</span></span>';
+      return '<li>' + (!one.held && one.leftCents ? pick(String(one.lineNo), line) : '<div class="tx-part still">' + line + '</div>') + '</li>';
+    }).join('') + (mayAllPeople(refund.row) ? '<li>' + pick('all', '<span><strong>' + (refund.row.refundableCents < refund.row.amountCents ? 'All that is left' : 'The whole payment') + '</strong><span>' + esc(ctx.money(refund.row.refundableCents)) + '</span></span>') + '</li>' : '') + '</ul>';
+  }
   function partOf(id) { return (campOf(refund.row) || []).filter(function (one) { return one.itemId === id; })[0]; }
   /** What of a cheaper date is not given back yet. */
   function openPrice() { var part = partOf(refund.itemId); return part ? part.openDifferenceCents || 0 : 0; }
@@ -504,6 +530,7 @@
     return !!part && !isPartial() && centsOf(refund.amount) > part.owedCents;
   }
   function choosePart(ctx, id) {
+    if (peopleOf(refund.row)) { choosePerson(id); return; }
     var part = partOf(id);
     var keeps = mayKeep(part);
     refund.part = id;
@@ -519,6 +546,13 @@
   }
   /** Opened from Billing, where nobody said yet which child it is for. */
   function pickCamp(ctx) {
+    var people = peopleOf(refund.row);
+    if (people) {
+      var open = people.filter(function (one) { return !one.held && one.leftCents; });
+      refund.choose = true;
+      choosePerson(open.length === 1 ? open[0].lineNo : '');
+      return;
+    }
     var parts = campOf(refund.row);
     if (!parts) return;
     var owed = parts.filter(function (part) { return part.owedCents > 0; });
@@ -536,6 +570,7 @@
     return back + (part.leftCents ? 'Off the list. By the rule nothing goes back. Only an owner or a manager can change that.' : back ? '' : 'Off the list.');
   }
   function campHtml(ctx) {
+    if (peopleOf(refund.row)) return peopleHtml(ctx);
     var parts = campOf(refund.row);
     if (!parts) return '';
     var esc = ctx.esc;
@@ -579,7 +614,7 @@
     var body = '';
     if (refund.step === 'edit') {
       var none = refund.choose && !refund.part;
-      var parts = refund.choose && campOf(row);
+      var parts = refund.choose && (campOf(row) || peopleOf(row));
       if (none) body = campHtml(ctx) + alert + '<div class="pipe-actions">' + close + '</div>';
       else body = campHtml(ctx) + whyHtml(ctx) + '<label>Amount to give back<input id="tx-refund-amount" inputmode="decimal" autocomplete="off"' + (parts && refund.part === 'all' ? ' readonly' : '') + ' value="' + esc(typed('tx-refund-amount', refund.amount)) + '"></label>' +
         '<p class="meta">' + (isPartial() ? 'Less than what is left: up to ' : 'Up to ') + esc(ctx.money(refund.most)) + (row.taxCents ? ', sales tax included' : '') + '.</p>' + keepsHtml(ctx) +
@@ -587,15 +622,16 @@
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-review">Next</button>' + close + '</div>';
     } else if (refund.step === 'confirm') {
       var forWho = partOf(refund.itemId);
+      var person = personOf(refund.part);
       body = '<p><strong>' + (byHand ? 'Record ' + esc(ctx.money(centsOf(refund.amount))) + ' given back?' : 'Give back ' + esc(ctx.money(centsOf(refund.amount))) + ' to ' + esc(row.method) + '?') + '</strong></p>' +
-        (forWho ? '<p>For ' + esc(forWho.child) + ', ' + esc(forWho.date) + '.</p>' : '') + goneHtml(ctx, forWho) + (forWho && isAnyway() ? '<p class="note">By the rule ' + (forWho.owedCents ? 'only ' + esc(ctx.money(forWho.owedCents)) + ' goes' : 'nothing goes') + ' back for this child. You give it back anyway.</p>' : '') + (forWho && isPartial() ? '<p class="note">' + esc(forWho.child) + ' keeps the spot and stays on the list.</p>' : '') + '<p class="meta">' + esc(refund.reason) + '</p>' +
+        (forWho ? '<p>For ' + esc(forWho.child) + ', ' + esc(forWho.date) + '.</p>' : person ? '<p>For ' + esc(person.name) + '.</p>' : '') + goneHtml(ctx, forWho) + (forWho && isAnyway() ? '<p class="note">By the rule ' + (forWho.owedCents ? 'only ' + esc(ctx.money(forWho.owedCents)) + ' goes' : 'nothing goes') + ' back for this child. You give it back anyway.</p>' : '') + (forWho && isPartial() ? '<p class="note">' + esc(forWho.child) + ' keeps the spot and stays on the list.</p>' : '') + '<p class="meta">' + esc(refund.reason) + '</p>' +
         (byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>'
           : centsOf(refund.amount) === row.amountCents ? '<p class="meta">If the payment has not settled yet, the charge is canceled instead.</p>' : '') + alert +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-send"' + off + '>' + (refund.busy ? 'Sending…' : byHand ? 'Record it' : 'Refund now') + '</button>' +
         // Once it was sent and not answered, a changed amount would be a second refund.
         (refund.unsure ? close.replace('Cancel', 'Close') : '<button type="button" class="ghost" data-act="tx-refund-back"' + off + '>Back</button>') + '</div>';
     } else body = alert + '<div class="pipe-actions">' + close + '</div>';
-    return '<div class="sheet' + (campOf(row) ? ' tx-camp' : '') + '"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
+    return '<div class="sheet' + (campOf(row) || peopleOf(row) ? ' tx-camp' : '') + '"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Refund"><h2>Refund</h2>' +
       '<p class="lede">' + esc([row.memberName, row.description || row.kind, day(row.paidOn), ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '</p>' + body +
       (refund.step === 'edit' && !campOf(row) ? '<p class="meta">A refund does not cancel a membership, class, event, or shop order. Do that separately.' + (row.monthNote ? ' ' + esc(row.monthNote) : '') + '</p>' : '') + '</div></div>';
@@ -636,7 +672,7 @@
     mine.message = '';
     ctx.render();
     ctx.api('/v1/billing/payments/' + encodeURIComponent(mine.row.paymentRef) + '/refund', {
-      method: 'POST', body: Object.assign({ amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key }, mine.itemId ? { itemId: mine.itemId } : {}, isAnyway() ? { anyway: true } : {}, isPartial() && mine.keeps ? { keepsSpot: true, keptFor: mine.keptFor } : {}, { wentBackCents: seenBack() }, mine.part === 'all' ? { everybody: true } : {}),
+      method: 'POST', body: Object.assign({ amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key }, mine.itemId ? { itemId: mine.itemId } : {}, personOf(mine.part) ? { lineNo: Number(mine.part) } : {}, isAnyway() ? { anyway: true } : {}, isPartial() && mine.keeps ? { keepsSpot: true, keptFor: mine.keptFor } : {}, { wentBackCents: seenBack() }, mine.part === 'all' ? { everybody: true } : {}),
     }).then(function (res) {
       mine.busy = false;
       var body = (res && res.body) || {};

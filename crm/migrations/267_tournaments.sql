@@ -118,6 +118,8 @@ create table if not exists tournament_prepaid (
   covers_group text not null,
   covers_group_name text not null,
   covers_extras integer not null default 0 check (covers_extras between 0 and 20),
+  -- They paid the lower price for one event only, so a second event is not covered.
+  one_event boolean not null default false,
   note text check (note is null or char_length(note) <= 300),
   added_by text,
   created_at timestamptz not null default now(),

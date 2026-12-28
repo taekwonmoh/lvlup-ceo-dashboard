@@ -2,8 +2,9 @@
  * Give money back on a payment in the ledger.
  *
  * POST /v1/billing/payments/:paymentRef/refund
- *   { amountCents, reason, idempotencyKey, confirm: true, itemId? }
+ *   { amountCents, reason, idempotencyKey, confirm: true, itemId?, lineNo? }
  * itemId is only for a camp payment: the child and date the money is for. See gn-owed.ts.
+ * lineNo is only for an event payment for more than one person: the line of the person it is for. See tournament-money.ts.
  *
  * The browser says which payment and how much. The original amount, the school, the
  * Authorize.net account, the transaction, and the card's last four all come from the ledger
@@ -27,8 +28,7 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
-import { canceledLines } from './event-orders.ts';
-import { NO_REFUND, packageHeld } from './tournament-money.ts';
+import { eventRefundLines, heldPackageLines, NO_REFUND } from './tournament-money.ts';
 import { assertSeen, campRefundLines, keptForOf, readCampAsk, seenBack } from './gn-owed.ts';
 import {
   finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
@@ -114,7 +114,7 @@ function readRequest(body: Record<string, unknown>) {
   if (/\d(?:[ -]?\d){12,18}/.test(reason)) throw new CrmError(400, 'card_not_allowed', 'Leave card numbers out of the reason.');
   const key = String(body.idempotencyKey ?? '');
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(key)) throw new CrmError(400, 'idempotency_required', 'This refund needs a new request number. Close it and start again.');
-  return { amountCents, reason, claimKey: `refund:${key}`, camp: readCampAsk(body) };
+  return { amountCents, reason, claimKey: `refund:${key}`, camp: readCampAsk(body), lineNo: typeof body.lineNo === 'number' && Number.isInteger(body.lineNo) ? body.lineNo : null };
 }
 
 const UNCLEAR_TEXT = 'Authorize.net did not give a clear answer. The money may have gone back. Do not try again. In about 5 minutes it is listed under Billing, Charges to check, for someone to look up.';
@@ -163,7 +163,7 @@ export async function handlePaymentRefund(input: {
   const { actor, pool, env, deps = {} } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertCanRefund(actor);
-  const { amountCents, reason, claimKey, camp } = readRequest(input.body);
+  const { amountCents, reason, claimKey, camp, lineNo } = readRequest(input.body);
   const paid = await loadPaidPayment(pool, { paymentRef: assertUuid(input.paymentRef) });
   if (!paid || !canSeeLocation(actor, paid.locationId)) throw new CrmError(404, 'payment_not_found', 'That payment is not in the CRM.');
 
@@ -190,12 +190,15 @@ export async function handlePaymentRefund(input: {
     // The person looked at another number. For a camp payment it can be about one child, so gn-owed.ts asks.
     if (paid.source !== 'camp' && !input.lineNos) assertSeen(seenBack(input.body), taken.cents);
     const leftOn = (lineNo: number) => linesTotal(paid.lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.lines.filter(line => line.lineNo === lineNo));
-    if (await packageHeld(client, paid.paymentRef, paid.lines, leftOn, amountCents)) {
+    // Not one cent of a refund comes off a package that is held, also when it is for somebody else on the payment.
+    const held = await heldPackageLines(client, paid.paymentRef, paid.lines);
+    const free = held.size ? paid.lines.filter(line => !held.has(line.lineNo)) : paid.lines;
+    if (held.size && amountCents > free.reduce((sum, line) => sum + Math.max(0, leftOn(line.lineNo)), 0)) {
       throw new CrmError(409, 'package_held', `${NO_REFUND} Nothing was sent.`);
     }
     const lineNos = input.lineNos || (paid.source === 'camp' ? await campRefundLines(client, paid, leftOn, amountCents, camp, actor)
-      : paid.source === 'event' && paid.lines.length > 1 ? await canceledLines(client, paid, leftOn, amountCents) : null);
-    const lines = lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, lineNos) : splitRefund(paid.lines, taken.lines, amountCents);
+      : paid.source === 'event' && paid.lines.length > 1 ? await eventRefundLines(client, paid, leftOn, amountCents, lineNo, held) : null);
+    const lines = lineNos ? splitItemRefund(free, taken.lines, amountCents, lineNos) : splitRefund(free, taken.lines, amountCents);
     return { left, lines };
   };
 
