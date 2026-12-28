@@ -29,6 +29,7 @@ export const FEATURE_KEYS = [
   'tournament_notice',
   'shop_custom_orders',
   'shop_rank_picks',
+  'staff_schedule',
 ] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];

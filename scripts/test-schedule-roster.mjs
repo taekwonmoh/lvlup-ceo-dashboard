@@ -132,6 +132,8 @@ sandbox.self = sandbox;
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
 try {
+  // The page loads this list before its own script.
+  vm.runInContext(fs.readFileSync(path.join(root, 'crm/ui/clock-people.js'), 'utf8'), sandbox);
   vm.runInContext(source, sandbox, { filename: 'classic.html' });
 } catch (e) {
   console.error('Dashboard script failed to load:\n' + (e && e.stack || e));
