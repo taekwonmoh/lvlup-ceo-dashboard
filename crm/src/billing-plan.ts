@@ -903,6 +903,23 @@ function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { m
   };
 }
 
+/**
+ * Every plan these families are billed for, with the saved method its next bill would be charged to on
+ * this day. Asked before and after accounts are grouped (family-group-join.ts). Reads only.
+ */
+export async function methodsNow(db: Queryable, families: string[], on: string): Promise<Array<{
+  scheduleId: string; familyId: string; memberIds: string[]; planName: string; locationId: string; merchantLocationId: string; dueOn: string | null; inPerson: boolean; method: PlanMethod | null;
+}>> {
+  const rows = (await db.query(
+    `${SCHEDULE_SQL} where ms.family_id = any($2::uuid[]) and s.schedule_status in ('active', 'paused') and ms.status::text not in ('cancelled', 'superseded') order by s.id`, [on, families],
+  )).rows.map(scheduleRow);
+  const profiles = await loadProfiles(db, families);
+  return rows.map(row => ({
+    scheduleId: row.id, familyId: row.familyId!, memberIds: row.memberIds, planName: row.planName, locationId: row.locationId, merchantLocationId: row.merchantId, dueOn: row.dueOn,
+    inPerson: paysInPerson(row), method: paysInPerson(row) ? null : pickMethod(profiles.get(row.familyId!) || [], row, on).method,
+  }));
+}
+
 export function feeCentsFor(tuitionCents: number, method: PayMethod, fee: FeeConfig): number {
   return processingFeeCents({
     amountCents: tuitionCents,

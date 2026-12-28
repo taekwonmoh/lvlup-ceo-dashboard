@@ -85,6 +85,20 @@ async function moveMemberships(tx: Sql, input: { memberId: string } | { sourceFa
 }
 
 /**
+ * A whole household into another one, inside the caller's transaction. Returns how many students moved.
+ * The caller has checked who may do it. Changes no price, bill date, or card.
+ */
+export async function foldHousehold(tx: Sql, input: { sourceId: string; targetId: string; actor: Actor }): Promise<number> {
+  const { sourceId, targetId } = input;
+  const upd = await tx.query(`update members set family_id = $2 where family_id = $1`, [sourceId, targetId]);
+  await moveMemberships(tx, { sourceFamilyId: sourceId }, targetId);
+  // Archive the source household, clear its billing pointer, and record the merge.
+  await tx.query(`update families set billing_member_id = null, archived_at = now(), merged_into = $2 where id = $1`, [sourceId, targetId]);
+  await auditRow(tx, input.actor, 'household.merge', 'family', sourceId, targetId, sourceId, targetId, null);
+  return upd.rowCount ?? 0;
+}
+
+/**
  * Apply a real household move/merge. Returns null for sample ids (caller previews via the
  * engine). Throws CrmError for a real request that fails validation or scope.
  */
@@ -152,15 +166,7 @@ export async function applyRealHouseholdOp(input: {
     if (!flagOn) {
       return { ok: true, op, persisted: false, enabled: false, sourceFamilyId: sourceId, targetFamilyId: targetId, movedMembers: memberCount, archivedSource: true };
     }
-    let moved = 0;
-    await withTx(pool, async (tx: Sql) => {
-      const upd = await tx.query(`update members set family_id = $2 where family_id = $1`, [sourceId, targetId]);
-      moved = upd.rowCount ?? 0;
-      await moveMemberships(tx, { sourceFamilyId: sourceId }, targetId);
-      // Archive the source household, clear its billing pointer, and record the merge.
-      await tx.query(`update families set billing_member_id = null, archived_at = now(), merged_into = $2 where id = $1`, [sourceId, targetId]);
-      await auditRow(tx, actor, 'household.merge', 'family', sourceId, targetId, sourceId, targetId, null);
-    });
+    const moved = await withTx(pool, tx => foldHousehold(tx, { sourceId, targetId, actor }));
     return { ok: true, op, persisted: true, enabled: true, sourceFamilyId: sourceId, targetFamilyId: targetId, movedMembers: moved, archivedSource: true };
   } catch (err) {
     if (err instanceof CrmError) throw err;
