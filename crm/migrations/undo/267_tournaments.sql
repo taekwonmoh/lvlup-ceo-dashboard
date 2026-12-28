@@ -7,6 +7,10 @@ set local lock_timeout = '5s';
 
 do $guard$
 begin
+  if exists (select 1 from crm_feature_flags where key in ('tournament_paid_list', 'tournament_notice') and enabled) then
+    raise exception 'STOP: a tournament switch is on. Turn it off first.';
+  end if;
+  if to_regclass('public.tournament_entries') is null then return; end if; -- A second run finds nothing to ask.
   if exists (select 1 from tournament_entries) then
     raise exception 'STOP: people picked their tournament events. That must be kept.';
   end if;
@@ -15,9 +19,6 @@ begin
   end if;
   if exists (select 1 from tournament_prepaid) then
     raise exception 'STOP: there is a list of students who already paid. That must be kept.';
-  end if;
-  if exists (select 1 from crm_feature_flags where key in ('tournament_paid_list', 'tournament_notice') and enabled) then
-    raise exception 'STOP: a tournament switch is on. Turn it off first.';
   end if;
 end $guard$;
 

@@ -67,3 +67,26 @@ test('running any of them again, also an older one that widens the same list, lo
   for (const name of [...older, ...NEW]) assert.deepEqual(await stateAfter([...LIVE, name]), right, name);
   assert.deepEqual(await stateAfter(LIVE.flatMap(name => [name, name])), right, 'each one twice');
 });
+
+test('each undo of release 7 can run twice, takes only its own names, and the file can go in again', async () => {
+  const seven = byNumber([270, 265, 264, 257, 256, 260, 253, 267, 263]);
+  const undo = (name: string) => readFileSync(join(migrationsDir, 'undo', name), 'utf8').replace(/^\s*(begin|commit)\s*;\s*$/gim, '');
+  const right = await stateAfter(NEW);
+  const six = await stateAfter(NEW.filter(name => !seven.includes(name)));
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    await client.query('create table if not exists schema_migrations (name text primary key)');
+    for (const name of LIVE) await client.query(sql(name));
+    for (const name of [...seven, ...seven]) await client.query(undo(name)).catch(err => { throw new Error(`${name}: ${err.message}`); });
+    const keys = String((await client.query(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'crm_feature_flags_key_check'`)).rows[0].def);
+    const left = six.lists.find(line => line.startsWith('crm_feature_flags crm_feature_flags_key_check '))!.split(' ').slice(2);
+    assert.deepEqual([...keys.matchAll(/'([^']*)'/g)].map(hit => hit[1]).sort(), left);
+    for (const name of [...seven].reverse()) await client.query(sql(name));
+    const again = String((await client.query(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'crm_feature_flags_key_check'`)).rows[0].def);
+    assert.deepEqual([...again.matchAll(/'([^']*)'/g)].map(hit => hit[1]).sort(), right.lists.find(line => line.startsWith('crm_feature_flags crm_feature_flags_key_check '))!.split(' ').slice(2));
+  } finally {
+    await client.query('rollback');
+    client.release();
+  }
+});

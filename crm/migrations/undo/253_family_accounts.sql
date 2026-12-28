@@ -8,6 +8,7 @@ begin
   if exists (select 1 from crm_feature_flags where key in ('family_logins', 'message_choices', 'family_links') and enabled) then
     raise exception 'Turn off family_logins, message_choices, and family_links before undoing 253.';
   end if;
+  if to_regclass('public.family_logins') is null then return; end if; -- A second run finds nothing to ask.
   if exists (select 1 from family_logins) then
     raise exception 'Keep 253. A family has given somebody a sign-in or newsletters.';
   end if;

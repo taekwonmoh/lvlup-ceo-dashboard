@@ -7,6 +7,7 @@ begin
   if exists (select 1 from crm_feature_flags where key in ('shop_custom_orders', 'shop_rank_picks') and enabled) then
     raise exception 'Keep 264. Turn shop_custom_orders and shop_rank_picks off first.';
   end if;
+  if to_regclass('public.shop_custom_orders') is null then return; end if; -- A second run finds nothing to ask.
   -- An order from the register has only its payment until the last step of the sale puts it on Orders.
   if exists (select 1 from shop_custom_orders c where c.desk_line_id is not null or c.sale_key is not null
       or exists (select 1 from manual_payments p where lower(p.ref_id) = c.id::text)) then

@@ -6,6 +6,7 @@ begin
   if exists (select 1 from crm_feature_flags where key = 'member_automations' and enabled) then
     raise exception 'Keep 265. member_automations is on.';
   end if;
+  if to_regclass('public.member_automation_sends') is null then return; end if; -- A second run finds nothing to ask.
   if exists (select 1 from member_automation_sends) then
     raise exception 'Keep 265. A message was already sent.';
   end if;
