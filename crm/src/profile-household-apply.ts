@@ -64,12 +64,12 @@ async function familyInScope(pool: SqlPool, actor: Actor, familyId: string): Pro
   return (r.rowCount ?? 0) > 0;
 }
 
-async function auditRow(tx: Sql, actor: Actor, action: string, entityType: string, entityId: string, familyId: string, from: string, to: string, locationId: string | null) {
+async function auditRow(tx: Sql, actor: Actor, action: string, entityType: string, entityId: string, familyId: string, from: string, to: string, locationId: string | null, kind: 'staff' | 'parent' = 'staff') {
   await tx.query(
     `insert into profile_audit
        (actor_email, actor_role, actor_kind, action, entity_type, entity_id, family_id, field, old_value, new_value, changed_by_parent, location_id)
-     values ($1,$2,'staff',$3,$4,$5,$6,'householdId',$7,$8,false,$9)`,
-    [actor.email, actor.role, action, entityType, entityId, familyId, from.slice(0, 4000), to.slice(0, 4000), locationId],
+     values ($1,$2,$10,$3,$4,$5,$6,'householdId',$7,$8,$10 = 'parent',$9)`,
+    [actor.email, actor.role, action, entityType, entityId, familyId, from.slice(0, 4000), to.slice(0, 4000), locationId, kind],
   );
 }
 
@@ -82,6 +82,31 @@ async function moveMemberships(tx: Sql, input: { memberId: string } | { sourceFa
         and not exists (select 1 from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = ms.id and m.family_id <> $2)`,
     [byMember ? input.memberId : input.sourceFamilyId, targetFamilyId],
   );
+}
+
+/**
+ * One student to another household, inside the caller's transaction. The caller has checked who may do
+ * it. Changes no price, bill date, or card.
+ */
+export async function moveOneMember(tx: Sql, input: { memberId: string; sourceId: string; targetId: string; locationId: string; actor: Actor; kind?: 'staff' | 'parent' }): Promise<void> {
+  const { memberId, sourceId, targetId } = input;
+  // If this member was the source household's billing contact, clear it first
+  // (the FK would otherwise still point at a member who has left the family).
+  await tx.query(`update families set billing_member_id = null where id = $1 and billing_member_id = $2`, [sourceId, memberId]);
+  await tx.query(`update members set family_id = $2 where id = $1`, [memberId, targetId]);
+  await moveMemberships(tx, { memberId }, targetId);
+  await auditRow(tx, input.actor, 'household.move', 'member', memberId, targetId, sourceId, targetId, input.locationId, input.kind);
+}
+
+/** A whole household into another one, inside the caller's transaction. Returns how many students moved. */
+export async function foldHousehold(tx: Sql, input: { sourceId: string; targetId: string; actor: Actor; kind?: 'staff' | 'parent' }): Promise<number> {
+  const { sourceId, targetId } = input;
+  const upd = await tx.query(`update members set family_id = $2 where family_id = $1`, [sourceId, targetId]);
+  await moveMemberships(tx, { sourceFamilyId: sourceId }, targetId);
+  // Archive the source household, clear its billing pointer, and record the merge.
+  await tx.query(`update families set billing_member_id = null, archived_at = now(), merged_into = $2 where id = $1`, [sourceId, targetId]);
+  await auditRow(tx, input.actor, 'household.merge', 'family', sourceId, targetId, sourceId, targetId, null, input.kind);
+  return upd.rowCount ?? 0;
 }
 
 /**
@@ -114,14 +139,7 @@ export async function applyRealHouseholdOp(input: {
       if (!flagOn) {
         return { ok: true, op, persisted: false, enabled: false, memberId, sourceFamilyId, targetFamilyId, movedMembers: 1 };
       }
-      await withTx(pool, async (tx: Sql) => {
-        // If this member was the source household's billing contact, clear it first
-        // (the FK would otherwise still point at a member who has left the family).
-        await tx.query(`update families set billing_member_id = null where id = $1 and billing_member_id = $2`, [sourceFamilyId, memberId]);
-        await tx.query(`update members set family_id = $2 where id = $1`, [memberId, targetFamilyId]);
-        await moveMemberships(tx, { memberId }, targetFamilyId);
-        await auditRow(tx, actor, 'household.move', 'member', memberId, targetFamilyId, sourceFamilyId, targetFamilyId, String(m.location_id));
-      });
+      await withTx(pool, tx => moveOneMember(tx, { memberId, sourceId: sourceFamilyId, targetId: targetFamilyId, locationId: String(m.location_id), actor }));
       return { ok: true, op, persisted: true, enabled: true, memberId, sourceFamilyId, targetFamilyId, movedMembers: 1 };
     } catch (err) {
       if (err instanceof CrmError) throw err;
@@ -152,15 +170,7 @@ export async function applyRealHouseholdOp(input: {
     if (!flagOn) {
       return { ok: true, op, persisted: false, enabled: false, sourceFamilyId: sourceId, targetFamilyId: targetId, movedMembers: memberCount, archivedSource: true };
     }
-    let moved = 0;
-    await withTx(pool, async (tx: Sql) => {
-      const upd = await tx.query(`update members set family_id = $2 where family_id = $1`, [sourceId, targetId]);
-      moved = upd.rowCount ?? 0;
-      await moveMemberships(tx, { sourceFamilyId: sourceId }, targetId);
-      // Archive the source household, clear its billing pointer, and record the merge.
-      await tx.query(`update families set billing_member_id = null, archived_at = now(), merged_into = $2 where id = $1`, [sourceId, targetId]);
-      await auditRow(tx, actor, 'household.merge', 'family', sourceId, targetId, sourceId, targetId, null);
-    });
+    const moved = await withTx(pool, tx => foldHousehold(tx, { sourceId, targetId, actor }));
     return { ok: true, op, persisted: true, enabled: true, sourceFamilyId: sourceId, targetFamilyId: targetId, movedMembers: moved, archivedSource: true };
   } catch (err) {
     if (err instanceof CrmError) throw err;

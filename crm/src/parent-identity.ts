@@ -9,6 +9,8 @@
  */
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { featureOn } from './feature-flags.ts';
+import { FRESH, type Sql } from './query.ts';
 
 export type ParentMatch = {
   role: 'guardian' | 'member';
@@ -77,8 +79,24 @@ export function familyHouseholdActor(actor: Actor | null | undefined): Actor | n
 }
 
 /**
+ * Families this email was given a sign-in to (family-logins.ts). None while the switch is off, for an
+ * email staff still have to look at, or once the household was folded into another one. Read fresh
+ * every time, so taking the sign-in away counts from the next request.
+ */
+export async function addedLoginFamilies(db: ParentQuery, email: string): Promise<string[]> {
+  if (!await featureOn(db as unknown as Sql, 'family_logins')) return [];
+  const rows = (await db.query(
+    `select fl.family_id::text as family_id
+       from family_logins fl join families f on f.id = fl.family_id
+      where fl.email = $1 and fl.can_sign_in and not fl.needs_staff and f.archived_at is null ${FRESH}`,
+    [String(email || '').trim().toLowerCase()],
+  )).rows || [];
+  return uniqueIds(rows, 'family_id');
+}
+
+/**
  * Read-only lookup. Guardian email (including the secondary address) wins the
- * role. A single member row with the same email also sets `memberId`. Several
+ * role, and so does an adult a parent gave a sign-in to. A single member row with the same email also sets `memberId`. Several
  * member rows share the family ids and leave `memberId` empty so the desk does
  * not guess which student signed in. No row returns null.
  */
@@ -88,6 +106,7 @@ export async function lookupParentByEmail(db: ParentQuery, email: string): Promi
 
   let guardianRows: Array<Record<string, unknown>> = [];
   let memberRows: Array<Record<string, unknown>> = [];
+  let added: string[] = [];
   try {
     const guardians = await db.query(
       `select gf.family_id::text as family_id
@@ -105,6 +124,7 @@ export async function lookupParentByEmail(db: ParentQuery, email: string): Promi
     );
     guardianRows = guardians.rows || [];
     memberRows = members.rows || [];
+    added = await addedLoginFamilies(db, normalized);
   } catch (err) {
     const code = err && typeof err === 'object' ? (err as { code?: string }).code : '';
     if (code === UNCONFIGURED) return null;
@@ -112,6 +132,7 @@ export async function lookupParentByEmail(db: ParentQuery, email: string): Promi
   }
 
   const guardianFamilies = uniqueIds(guardianRows, 'family_id');
+  for (const id of added) if (!guardianFamilies.includes(id)) guardianFamilies.push(id);
   const memberIds = uniqueIds(memberRows, 'id');
   const familyIds = guardianFamilies.slice();
   for (const id of uniqueIds(memberRows, 'family_id')) {

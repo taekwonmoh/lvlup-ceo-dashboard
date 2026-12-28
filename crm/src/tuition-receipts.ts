@@ -11,6 +11,8 @@
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { sharedBills } from './family-payment-history.ts';
+import { featureOn } from './feature-flags.ts';
 import { guardianFamilies } from './member-payment-methods.ts';
 import { paymentDeclineNoticesEnabled, receiptEmailsSending, type FollowUpEnv } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
@@ -38,7 +40,7 @@ export async function wantingReceipts(db: Queryable, emails: unknown[]): Promise
 /** The family's parents whose sign-in email wants tuition receipts. Usually nobody. */
 export async function receiptParents(db: Queryable, familyId: string | null): Promise<Array<{ email: string; firstName: string }>> {
   if (!familyId) return [];
-  return (await db.query(
+  const parents = (await db.query(
     `select c.email, coalesce(min(g.first_name), '') as first_name
        from tuition_receipt_choices c
        join guardians g on lower(btrim(g.email)) = c.email or lower(btrim(g.secondary_email)) = c.email
@@ -47,6 +49,13 @@ export async function receiptParents(db: Queryable, familyId: string | null): Pr
       group by c.email order by c.email`,
     [familyId],
   )).rows.map(row => ({ email: String(row.email), firstName: String(row.first_name) }));
+  if (!await featureOn(db as unknown as Sql, 'family_logins')) return parents;
+  // An adult who was given a sign-in chose for itself too. Not where two parents each pay a part.
+  const added = (await db.query(
+    `select c.email, k.first_name from tuition_receipt_choices c join family_logins fl on fl.email = c.email join member_contacts k on k.id = fl.contact_id
+      where fl.family_id = $1 and c.wants and fl.can_sign_in and not fl.needs_staff order by c.email`, [familyId],
+  )).rows.map(row => ({ email: String(row.email), firstName: String(row.first_name) })).filter(row => !parents.some(parent => parent.email === row.email));
+  return added.length && !(await sharedBills(db, [familyId])).length ? [...parents, ...added] : parents;
 }
 
 /** Saves the choice, with one history row on each family this parent has. Says nothing changed when nothing did. */
@@ -67,6 +76,12 @@ async function saveChoice(tx: Sql, input: { email: string; on: boolean; actor: A
             (select m.location_id from members m where m.family_id = gf.family_id order by m.created_at, m.id limit 1)
        from guardians g join guardian_families gf on gf.guardian_id = g.id
       where lower(btrim(g.email)) = $1 or lower(btrim(g.secondary_email)) = $1`,
+    [input.email, input.actor.email, input.actor.role, input.kind, was ? 'on' : 'off', input.on ? 'on' : 'off'],
+  );
+  if (!await featureOn(tx, 'family_logins')) return;
+  await tx.query(
+    `insert into profile_audit (actor_email, actor_role, actor_kind, action, entity_type, entity_id, family_id, field, old_value, new_value, changed_by_parent)
+     select $2, $3, $4, 'guardian.receipts', 'contact', contact_id, family_id, 'tuitionReceipts', $5, $6, $4 = 'parent' from family_logins where email = $1 and can_sign_in and not needs_staff`,
     [input.email, input.actor.email, input.actor.role, input.kind, was ? 'on' : 'off', input.on ? 'on' : 'off'],
   );
 }

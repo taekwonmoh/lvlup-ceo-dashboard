@@ -1,12 +1,14 @@
 /**
  * Newsletter audience: schools, members, leads, saved groups, program, and rank.
- * Families that share an email get one copy. Staff only see their schools.
+ * Families that share an email get one copy. Another adult on the family gets one of their own only
+ * after they asked for it (message-choices.ts). Staff only see their schools.
  */
 import { resolveRecipients, type AudienceFilter } from './audience.ts';
 import { assertStaff, canSeeLocation, platformRoleOf, type Actor } from './auth.ts';
 import { LOCATION_IDS, isLocationId } from './automations.ts';
 import { isValidEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
+import { moreNewsletterAdults, saidNoToNewsletters } from './message-choices.ts';
 import { isSuppressed, normalizeSuppressionAddress } from './message-suppressions.ts';
 import { isUuid, type Sql } from './query.ts';
 import { canEnroll } from './scope.ts';
@@ -150,7 +152,7 @@ async function presetMemberIds(db: Sql, locationIds: string[], presets: BuiltinA
 }
 
 async function marketingBlocked(db: Sql, email: string): Promise<boolean> {
-  if (await isSuppressed(db, 'email', email)) return true;
+  if (await isSuppressed(db, 'email', email) || await saidNoToNewsletters(db, email)) return true;
   const row = (await db.query(
     `select p.marketing, p.marketing_revoked_at
        from guardians g
@@ -291,6 +293,24 @@ export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAu
           last,
           familyLast: String(row.family_last || row.display_name || last),
           name,
+        });
+      }
+      // The other adults who said yes, on the same families. Each address once, whatever else it is on.
+      const byFamily = new Map<string, Record<string, any>>();
+      for (const row of people) {
+        const family = String(row.family_id || '');
+        if (family && !byFamily.has(family) && canSeeLocation(actor, String(row.location_id)) && (audience.locationIds.includes(String(row.location_id)) || memberIds.has(String(row.id)))) byFamily.set(family, row);
+      }
+      for (const adult of await moreNewsletterAdults(db, [...byFamily.keys()])) {
+        const row = byFamily.get(adult.familyId);
+        if (!row || seen.has(adult.email) || !isValidEmail(adult.email) || await marketingBlocked(db, adult.email)) continue;
+        seen.add(adult.email);
+        families.add(adult.familyId);
+        const first = String(row.preferred_name || row.first_name || '').trim();
+        const last = String(row.last_name || '').trim();
+        ready.push({
+          email: adult.email, memberId: String(row.id), leadId: null, locationId: String(row.location_id), first, last,
+          familyLast: String(row.family_last || row.display_name || last), name: [first, last].filter(Boolean).join(' ') || 'Student',
         });
       }
     }

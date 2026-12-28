@@ -356,7 +356,7 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
     if (result.text != null) {
       return withCors(new Response(result.text, {
         status: result.status,
-        headers: { 'content-type': result.contentType || 'text/csv; charset=utf-8', 'cache-control': 'no-store' },
+        headers: { 'content-type': result.contentType || 'text/csv; charset=utf-8', 'cache-control': 'no-store', ...result.headers },
       }), request);
     }
     return withCors(json(result.status, result.body, secrets), request);

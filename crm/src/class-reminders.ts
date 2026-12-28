@@ -16,6 +16,8 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { chicagoWhen } from './dates.ts';
 import { memberNoticeContact, noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { isValidEmail } from './email-send.ts';
+import { featureOn } from './feature-flags.ts';
+import { outboundIdempotencyKey, recipientKey } from './outbound.ts';
 import { toE164 } from './automation-run.ts';
 
 export function isClassReminderScanPath(method: string, parts: string[]): boolean {
@@ -130,6 +132,17 @@ export async function handleClassReminderScan(input: {
   };
 }
 
+/** With each sign-in choosing for itself: this address said no, or already got its own reminder for this class. */
+async function handledByChoice(pool: Sql, email: string, event: ReminderEvent): Promise<boolean> {
+  if (!await featureOn(pool, 'message_choices')) return false;
+  const key = outboundIdempotencyKey('class_reminder', event.memberId, `${event.sessionId}:${event.startsAt}:${recipientKey(email)}`);
+  return !!(await pool.query(
+    `select 1 where exists (select 1 from message_choices where email = lower(btrim($1)) and class_reminders = false)
+        or exists (select 1 from outbound_message_log where kind = 'class_reminder' and channel = 'email' and status = 'sent' and idempotency_key = $2)`,
+    [email, key],
+  )).rows[0];
+}
+
 async function sendClassReminders(pool: Sql, env: NoticeEnv | undefined, events: ReminderEvent[]): Promise<number> {
   const deps = noticeDepsFor(pool, env);
   let sent = 0;
@@ -143,6 +156,7 @@ async function sendClassReminders(pool: Sql, env: NoticeEnv | undefined, events:
         ...(phone ? [{ channel: 'sms' as const, to: phone }] : []),
       ];
       for (const target of targets) {
+        if (target.channel === 'email' && await handledByChoice(pool, target.to, event)) continue;
         const notice = await sendMemberNotice(env, {
           template: 'class_reminder',
           ...target,

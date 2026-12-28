@@ -4498,6 +4498,29 @@ body[data-app="staff"] .pos-inv-item { display: flex; align-items: center; gap: 
 .info-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
 .info-form .info-check { display: flex; align-items: center; gap: 10px; }
 .info-form .info-check input { width: 22px; height: 22px; min-height: 0; flex: none; margin: 0; }
+/* Family requests, and bringing a family member in from a profile. */
+.fr-page { display: grid; gap: 12px; }
+.fr-page > * { margin: 0; }
+.fr-card { display: grid; gap: 12px; }
+.fr-card > *, .fr-card h3, .fr-confirm p { margin: 0; }
+.fr-card .textbtn { min-height: 44px; font-weight: 600; text-align: left; }
+.fr-who { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 20px; }
+.fr-who dt { color: var(--muted); font-size: 13px; }
+.fr-who dd { margin: 0; overflow-wrap: anywhere; }
+.fr-who dd .meta { margin-left: 8px; }
+.fr-way { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.fr-way li { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); }
+.fr-way li.stop { background: #fff4f3; border-color: #f2c1bc; }
+.fr-way li.stop strong { color: #a3241a; }
+.fr-ok { margin: 0; font-weight: 600; }
+.fr-acts { display: flex; flex-wrap: wrap; gap: 10px; }
+.fr-acts .big { flex: 0 1 220px; }
+.fr-confirm { display: grid; gap: 10px; }
+.fj { margin-top: 10px; }
+.fj p { margin: 0; }
+.fj-find { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.fj-rows { display: grid; gap: 8px; }
+.fj-rows .big { display: grid; justify-items: start; text-align: left; }
 .info-form-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .msg-recipients { margin: 12px 0; }
 .msg-recipients summary { cursor: pointer; padding: 10px 0; font-weight: 600; }

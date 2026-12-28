@@ -24,7 +24,8 @@ import type { attemptCreateProfile } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { cardOnFileEnabled, type FlexiblePaymentsEnv } from './flexible-payments.ts';
-import { mergedAway } from './family-payment-history.ts';
+import { mergedAway, sharedBills } from './family-payment-history.ts';
+import { addedLoginFamilies } from './parent-identity.ts';
 import { schoolName } from './payment-followup.ts';
 import { cardIsExpired } from './payment-link.ts';
 import {
@@ -62,7 +63,12 @@ export async function guardianFamilies(pool: SqlPool, actor: Actor): Promise<str
           and gf.family_id = any($2::uuid[])`,
       [actor.email, actor.familyIds],
     )).rows;
-    if (rows.length) return rows.map(row => String(row.id));
+    // An adult who was given a sign-in pays with the family's cards too. Not where two parents each pay
+    // a part: this person is neither of them, and neither may see the other's money.
+    const added = (await addedLoginFamilies(pool, actor.email)).filter(id => actor.familyIds.includes(id));
+    const split = added.length ? await sharedBills(pool, added) : [];
+    const ids = [...new Set([...rows.map(row => String(row.id)), ...added.filter(id => !split.includes(id))])];
+    if (ids.length) return ids;
   }
   throw new CrmError(403, 'guardian_only', 'Only a parent or guardian on the account can see payment methods.');
 }

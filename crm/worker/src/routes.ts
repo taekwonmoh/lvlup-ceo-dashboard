@@ -207,10 +207,14 @@ import { handleSessionCopy, isSessionCopyPath } from '../../src/session-copy.ts'
 import { handleEmailInbound, isEmailInboundPath, type SvixHeaders } from '../../src/email-inbound.ts';
 import { handleTwilioInbound, isTwilioInboundPath } from '../../src/sms-inbound.ts';
 import { handleUnsubscribe, isUnsubscribePath } from '../../src/unsubscribe.ts';
+import { handleFamilyCalendar, isFamilyCalendarPath } from '../../src/family-calendar.ts';
+import { handleFamilyLinks, handleStaffFamilyRequests, isFamilyLinksPath, isStaffFamilyRequestsPath } from '../../src/family-links.ts';
+import { handleFamilyEmail, isFamilyEmailPath, noteFirstSignIn } from '../../src/family-logins.ts';
+import { handleMyMessages, isMyMessagesPath } from '../../src/message-choices.ts';
 import type { SqlPool } from '../../src/query.ts';
 import { clientMessage, redactText } from './redact.ts';
 
-export type DispatchResult = { status: number; body: unknown; text?: string; contentType?: string; bytes?: Uint8Array };
+export type DispatchResult = { status: number; body: unknown; text?: string; contentType?: string; bytes?: Uint8Array; headers?: Record<string, string> };
 
 export type CrmRuntimeEnv = {
   AUTHORIZENET_MODE?: string;
@@ -937,6 +941,14 @@ export async function dispatchCrm(input: {
       });
       if (unsub) return unsub;
     }
+    // The newsletter question in an invite, and a family's private calendar link. No sign-in: both links
+    // are secret. Off with their switches in crm_feature_flags.
+    if (isFamilyEmailPath(method, parts)) {
+      return await handleFamilyEmail({ method, token: url.searchParams.get('t'), choice: url.searchParams.get('choice'), pool: pool as unknown as SqlPool, env });
+    }
+    if (isFamilyCalendarPath(method, parts)) {
+      return await handleFamilyCalendar({ parts, ip: input.clientIp, pool: pool as unknown as SqlPool });
+    }
     if (isPublicProShopPath(method, parts)) {
       return await handleProShop({
         method,
@@ -1346,16 +1358,23 @@ export async function dispatchCrm(input: {
       return await handleStaffReceipts({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool });
     }
     // Extra phones and emails for a family, such as a parent in another home. Saves
-    // contact details only. It sends nothing and grants no sign-in.
+    // contact details only, and grants no sign-in by itself. With family_logins on, `access` does.
     if (isStaffContactPath(method, parts) || isFamilyContactPath(method, parts)) {
       const handle = parts[1] === 'desk' ? handleStaffContacts : handleFamilyContacts;
       return await handle({
         method,
         parts,
         actor,
-        body: method === 'POST' || method === 'PATCH' ? await readJson() : {},
+        body: method === 'POST' || method === 'PATCH' || method === 'PUT' ? await readJson() : {},
         pool: pool as unknown as SqlPool,
       });
+    }
+    // A family asks for a relative who already trains here, and staff finish what touches money.
+    if (isFamilyLinksPath(method, parts)) {
+      return await handleFamilyLinks({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
+    if (isStaffFamilyRequestsPath(method, parts)) {
+      return await handleStaffFamilyRequests({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
     }
     // Waiver coverage / compliance report (leg-waiver). The go-live proof layer over
     // the existing waiver library: a finance-scoped staff route that classifies every
@@ -2701,6 +2720,8 @@ export async function dispatchCrm(input: {
     if (method === 'GET' && url.pathname === '/v1/me') {
       // The answer of before, key for key. `emailVerified` is only for the Worker's own checks.
       const { emailVerified: _own, ...me } = actor;
+      // The first page a new sign-in opens. Nothing to write while family_logins is off.
+      await noteFirstSignIn(pool as unknown as SqlPool, actor);
       return { status: 200, body: me };
     }
     // Member-facing billing self-service (member-billing). Member/guardian scoped:
@@ -2719,6 +2740,9 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
         env,
       });
+    }
+    if (isMyMessagesPath(method, parts)) {
+      return await handleMyMessages({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
     }
     if (isMyReceiptsPath(method, parts)) {
       return await handleMyReceipts({ method, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });

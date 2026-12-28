@@ -1,6 +1,9 @@
 /** What each of the Worker's timers does. The times are in wrangler.jsonc. */
 import { runAutoCheckins } from '../../src/auto-checkin.ts';
+import { sendDayBeforeReminders } from '../../src/class-reminder-emails.ts';
 import { runDailyTimer, type TimerEvent } from '../../src/daily-timer.ts';
+import { sendFamilyMail } from '../../src/family-account-mail.ts';
+import { endOldRequests } from '../../src/family-links.ts';
 import { runFirstClassFollowups } from '../../src/first-class-followups.ts';
 import { runFirstClassMessages } from '../../src/first-class-messages.ts';
 import { deliverNewsletterBatch } from '../../src/newsletter-studio.ts';
@@ -9,8 +12,9 @@ import type { CrmWorkerEnv } from './app.ts';
 
 /**
  * Every 5 minutes: students with a reservation are checked in once class starts, and then the free
- * class messages whose time has come go out. Then two jobs that each read one switch first and do
- * nothing while it is off: first-class follow-ups, and newsletters whose time has come.
+ * class messages whose time has come go out. Then jobs that each read their switch first and do
+ * nothing while it is off: first-class follow-ups, newsletters whose time has come, emails about
+ * family accounts, and the class reminder for tomorrow that a family asked for.
  * Nothing else runs then, and never billing.
  */
 export const AUTO_CHECKIN_CRON = '*/5 * * * *';
@@ -43,6 +47,15 @@ export async function runTimer(event: TimerEvent, pool: SqlPool, env: CrmWorkerE
     await alone('newsletter_studio', async () => {
       const run = await deliverNewsletterBatch({ pool, env });
       if (run.sent) console.log(JSON.stringify({ event: 'newsletter_studio', sent: run.sent }));
+    });
+    await alone('family_account_mail', async () => {
+      await endOldRequests(pool);
+      const run = await sendFamilyMail(pool, env);
+      if (run.sent) console.log(JSON.stringify({ event: 'family_account_mail', sent: run.sent }));
+    });
+    await alone('class_reminders', async () => {
+      const run = await sendDayBeforeReminders(pool, env, { now: deps.now });
+      if (run.sent) console.log(JSON.stringify({ event: 'class_reminders', sent: run.sent }));
     });
     return;
   }

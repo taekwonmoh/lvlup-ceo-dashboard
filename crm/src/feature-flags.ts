@@ -15,6 +15,9 @@ export const FEATURE_KEYS = [
   'session_copy',
   'party_concierge',
   'first_class_followups',
+  'family_logins',
+  'message_choices',
+  'family_links',
 ] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];

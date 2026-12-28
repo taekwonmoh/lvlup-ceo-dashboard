@@ -1,0 +1,245 @@
+/** Asking for a relative who already trains here, the answer, the join, and what each old sign-in opens after it. Invented people. */
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { CrmError } from '../src/errors.ts';
+import { sendFamilyMail } from '../src/family-account-mail.ts';
+import { endOldRequests } from '../src/family-links.ts';
+import { importHouseholdsAndContacts } from '../src/import-job.ts';
+import { lookupParentByEmail } from '../src/parent-identity.ts';
+import { ENV, familyKit, type FamilyKit } from './family-accounts-kit.ts';
+
+let kit: FamilyKit;
+const refuses = (code: string, status: number) => (err: unknown) => err instanceof CrmError && err.code === code && err.status === status;
+
+before(async () => { kit = await familyKit('crm_family_links_test'); });
+after(async () => { await kit?.pool.end(); });
+beforeEach(async () => {
+  await kit.pool.query(`truncate family_logins, message_choices, family_account_mail, family_link_requests, member_contacts, outbound_message_log, message_suppressions, public_rate_events, memberships, membership_members, payment_profiles, tuition_credits, members, guardian_families, guardians, families cascade`);
+  kit.mail.length = 0;
+  await kit.flag('family_logins', true);
+  await kit.flag('family_links', true);
+});
+
+const alder = () => kit.family('Alder', { parents: [['Pat', 'pat@example.test']], students: [['Ana', '2016-04-01']] });
+const birch = () => kit.family('Birch', { parents: [['Bo', 'bo@example.test']], students: [['Bea', '2015-05-05']] });
+const adult = () => kit.family('Alder', { parents: [['Gus', 'gus@example.test']], students: [['Gus', '1960-05-05']] });
+const ask = async (first: string, last: string, birthday: string, email = 'pat@example.test') => kit.call(await kit.signIn(email), 'POST', '/v1/family/links', { firstName: first, lastName: last, birthday });
+const links = async (email: string) => kit.call(await kit.signIn(email), 'GET', '/v1/family/links');
+const answer = async (email: string, id: string, what: 'approve' | 'decline') => kit.call(await kit.signIn(email), 'POST', `/v1/family/links/${id}/${what}`);
+const state = async () => (await kit.pool.query(`select state from family_link_requests order by created_at`)).rows.map(row => row.state);
+const familyOf = async (id: string) => String((await kit.one(`select family_id from members where id = $1`, [id])).family_id);
+const send = () => sendFamilyMail(kit.pool as never, ENV, kit.deps());
+
+test('with the switch off there is no page', async () => {
+  await alder();
+  await kit.flag('family_links', false);
+  await assert.rejects(links('pat@example.test'), refuses('not_found', 404));
+  await assert.rejects(ask('Bea', 'Birch', '2015-05-05'), refuses('not_found', 404));
+});
+
+test('the same words whether or not somebody matched, also on the list', async () => {
+  await alder();
+  await birch();
+  const hit = await ask('bea', 'BIRCH', '2015-05-05');
+  const miss = await ask('Bea', 'Birch', '2015-05-06');
+  assert.deepEqual(hit, miss);
+  const { asked } = await links('pat@example.test');
+  assert.deepEqual(asked.map((row: any) => [row.name.toLowerCase(), row.state]), [['bea birch', 'sent']], 'the same name twice in a row is one ask');
+  assert.equal((await kit.pool.query(`select 1 from family_account_mail`)).rowCount, 1);
+});
+
+test('two students with the same name and birthday, another brand, or not active: nobody is asked', async () => {
+  await alder();
+  await kit.family('Birch', { parents: [['Bo', 'bo@example.test']], students: [['Bea', '2015-05-05'], ['Cy', '2014-01-01', undefined, 'goninjaW']] });
+  const twin = await kit.family('Birch', { parents: [['Kim', 'kim@example.test']], students: [['Bea', '2015-05-05']] });
+  await ask('Bea', 'Birch', '2015-05-05');
+  await ask('Cy', 'Birch', '2014-01-01');
+  assert.deepEqual(await state(), ['no_match', 'no_match']);
+  await kit.pool.query(`update members set status = 'inactive' where family_id = $1`, [twin.familyId]).catch(async () => { await kit.pool.query(`update members set status = 'cancelled' where family_id = $1`, [twin.familyId]); });
+  assert.deepEqual((await links('bo@example.test')).toAnswer, []);
+});
+
+test('tries run out for one sign-in, and for one student across sign-ins', async () => {
+  await alder();
+  for (let n = 1; n <= 5; n += 1) await ask(`Kid${'abcde'[n - 1]}`, 'Birch', '2015-05-05');
+  await assert.rejects(ask('Another', 'Birch', '2015-05-05'), (err: unknown) => err instanceof CrmError && err.status === 429);
+  await kit.freshTries();
+  for (let n = 0; n < 5; n += 1) {
+    await kit.family('Cedar', { parents: [['P', `p${n}@example.test`]], students: [['Kid', '2016-01-01']] });
+    await ask('Bea', 'Birch', '2015-05-05', `p${n}@example.test`);
+  }
+  await assert.rejects(ask('Bea', 'Birch', '2015-05-05'), (err: unknown) => err instanceof CrmError && err.status === 429);
+});
+
+test('a yes joins two accounts with no money on them, and the old parent sign-in opens nothing', async () => {
+  const keep = await alder();
+  const old = await birch();
+  await kit.pool.query(`insert into member_contacts (family_id, kind, first_name, last_name, phone) values ($1, 'emergency', 'Nan', 'Birch', '+15555550100')`, [old.familyId]);
+  await ask('Bea', 'Birch', '2015-05-05');
+  assert.equal(await familyOf(old.students[0]), old.familyId, 'nothing is joined before a yes');
+  const [request] = (await links('bo@example.test')).toAnswer;
+  assert.deepEqual([request.by, request.student, request.self, request.others], ['Pat Alder', 'Bea', false, []]);
+  await assert.rejects(answer('pat@example.test', request.id, 'approve'), refuses('not_found', 404), 'the one who asked cannot say yes');
+  await send();
+  assert.deepEqual(kit.mail.map(row => row.to), ['bo@example.test']);
+
+  assert.equal((await answer('bo@example.test', request.id, 'approve')).state, 'joined');
+  assert.equal(await familyOf(old.students[0]), keep.familyId);
+  assert.equal(await lookupParentByEmail(kit.pool as never, 'bo@example.test'), null);
+  assert.deepEqual((await kit.signIn('pat@example.test')).familyIds, [keep.familyId]);
+  assert.equal((await links('pat@example.test')).asked[0].state, 'joined');
+  // GymDesk still lists Bo on Bea. Loading it again must not let Bo in.
+  await kit.pool.query(`update members set firebase_student_key = 'gymdesk_501' where id = $1`, [old.students[0]]);
+  await importHouseholdsAndContacts(kit.pool as never, { guardians: [{ householdId: 'h1', email: 'bo@example.test', firstName: 'Bo', lastName: 'Birch', phone: '', relationship: '', isPrimary: true, memberIds: ['501'] }] as never, emergencyContacts: [] });
+  assert.equal(await lookupParentByEmail(kit.pool as never, 'bo@example.test'), null);
+  const nan = await kit.one(`select family_id::text as f, member_id::text as m from member_contacts where first_name = 'Nan'`);
+  assert.deepEqual([nan.f, nan.m], [keep.familyId, old.students[0]]);
+  assert.deepEqual((await kit.one(`select detached->'parents'->0->>'role' as role from family_link_requests`)).role, 'payer', 'staff can see who was taken off');
+  await assert.rejects(answer('bo@example.test', request.id, 'approve'), (err: unknown) => err instanceof CrmError);
+  await send();
+  assert.deepEqual(kit.mail.map(row => row.subject), ['Pat Alder would like Bea on their family account', 'Bea is now on your family account']);
+  const steps = (await kit.pool.query(`select action from profile_audit where action like 'family_request.%' or action like 'household.%' order by at, action`)).rows.map(row => row.action);
+  assert.deepEqual([...new Set(steps)].sort(), ['family_request.approved', 'family_request.asked', 'family_request.joined', 'household.merge']);
+});
+
+test('an adult says yes for themself, keeps their sign-in, and sees and pays for only themself', async () => {
+  const keep = await alder();
+  await kit.card(keep.familyId);
+  const gus = await adult();
+  await ask('Gus', 'Alder', '1960-05-05');
+  const [request] = (await links('gus@example.test')).toAnswer;
+  assert.equal(request.self, true);
+  assert.equal((await answer('gus@example.test', request.id, 'approve')).state, 'joined');
+  const now = await kit.signIn('gus@example.test');
+  assert.deepEqual([now.role, now.memberId], ['member', gus.students[0]]);
+  const { guardianFamilies } = await import('../src/member-payment-methods.ts');
+  await assert.rejects(guardianFamilies(kit.pool as never, now), refuses('guardian_only', 403));
+  assert.equal((await kit.signIn('pat@example.test')).role, 'guardian');
+
+  // And out again, from their own sign-in.
+  assert.deepEqual((await links('gus@example.test')).leave, { can: true, waiting: false });
+  assert.equal((await kit.call(now, 'POST', '/v1/family/links/leave')).state, 'left');
+  const own = await kit.signIn('gus@example.test');
+  assert.equal(own.role, 'guardian');
+  assert.notEqual(own.familyIds[0], keep.familyId);
+  assert.equal(await familyOf(gus.students[0]), own.familyIds[0]);
+  assert.equal(own.familyIds.includes(keep.familyId), false);
+  await assert.rejects(kit.call(await kit.signIn('pat@example.test'), 'POST', '/v1/family/links/leave'), refuses('not_allowed', 403));
+});
+
+test('a parent cannot answer for an adult, and an adult with no email goes to staff', async () => {
+  await alder();
+  await kit.family('Birch', { parents: [['Bo', 'bo@example.test']], students: [['Max', '2000-01-01', 'max@example.test'], ['Zed', '1999-01-01']] });
+  await ask('Max', 'Birch', '2000-01-01');
+  assert.deepEqual((await links('bo@example.test')).toAnswer, []);
+  const [request] = (await links('max@example.test')).toAnswer;
+  assert.equal((await answer('max@example.test', request.id, 'approve')).state, 'with_school', 'the other adult has to agree too');
+  await ask('Zed', 'Birch', '1999-01-01');
+  assert.deepEqual(await state(), ['with_school', 'with_school']);
+  const list = await kit.call(kit.staff(), 'GET', '/v1/desk/family-requests');
+  assert.deepEqual(list.requests.map((row: any) => row.canJoin), [false, false]);
+});
+
+for (const [what, code, blocks] of [['a bill', 'bill', true], ['a credit', 'credit', true], ['a saved card', 'card', false]] as const) {
+  test(`${what} on the other account goes to staff`, async () => {
+    const keep = await alder();
+    const old = await birch();
+    if (code === 'bill') await kit.membership(old.familyId, old.students[0]);
+    if (code === 'card') await kit.card(old.familyId);
+    if (code === 'credit') await kit.pool.query(`insert into tuition_credits (family_id, location_id, amount_cents, remaining_cents, reason) values ($1, 'waunakee', 5000, 5000, 'manual_staff')`, [old.familyId]);
+    await ask('Bea', 'Birch', '2015-05-05');
+    const [request] = (await links('bo@example.test')).toAnswer;
+    const said = await answer('bo@example.test', request.id, 'approve');
+    assert.deepEqual([said.state, /card|bill|credit|money/i.test(said.message)], ['with_school', false]);
+    assert.equal(await familyOf(old.students[0]), old.familyId);
+
+    const lead = kit.staff();
+    const [row] = (await kit.call(lead, 'GET', '/v1/desk/family-requests')).requests;
+    assert.deepEqual([row.inTheWay.map((one: any) => one.code), row.canJoin], [[code], !blocks]);
+    await assert.rejects(kit.call(kit.staff(['waunakee'], 'front_desk'), 'POST', `/v1/desk/family-requests/${row.id}/join`), refuses('forbidden', 403));
+    if (!blocks) {
+      assert.equal((await kit.call(lead, 'POST', `/v1/desk/family-requests/${row.id}/join`)).state, 'joined');
+      assert.equal(await familyOf(old.students[0]), keep.familyId);
+      assert.equal(String((await kit.one(`select family_id from payment_profiles`)).family_id), old.familyId, 'the card stays behind');
+      return;
+    }
+    await assert.rejects(kit.call(lead, 'POST', `/v1/desk/family-requests/${row.id}/join`), refuses('in_the_way', 409));
+    const bill = code === 'bill' ? await kit.one(`select plan_id, next_bill_on, family_id::text as f from memberships`) : null;
+    if (bill) assert.equal(bill.f, old.familyId);
+    // Settled by staff, and then one press.
+    await kit.pool.query(`update memberships set status = 'cancelled'`);
+    await kit.pool.query(`update tuition_credits set remaining_cents = 0`);
+    assert.equal((await kit.call(lead, 'POST', `/v1/desk/family-requests/${row.id}/join`)).state, 'joined');
+    await assert.rejects(kit.call(lead, 'POST', `/v1/desk/family-requests/${row.id}/join`), refuses('already_answered', 409));
+  });
+}
+
+test('a no changes nothing, the asker is not told, and asking again sends nothing', async () => {
+  await alder();
+  const old = await birch();
+  await ask('Bea', 'Birch', '2015-05-05');
+  const [request] = (await links('bo@example.test')).toAnswer;
+  await answer('bo@example.test', request.id, 'decline');
+  assert.equal(await familyOf(old.students[0]), old.familyId);
+  assert.equal((await links('pat@example.test')).asked[0].state, 'sent');
+  await ask('Bea', 'Birch', '2015-05-05');
+  assert.deepEqual(await state(), ['declined']);
+  assert.deepEqual((await links('bo@example.test')).toAnswer, []);
+});
+
+test('one email for two adults would open the kept family, so nothing is joined by itself', async () => {
+  await alder();
+  // Bo is the paying parent of the old account, and also on the account that stays through a second student with that email.
+  const old = await kit.family('Birch', { parents: [['Bo', 'bo@example.test']], students: [['Bea', '2015-05-05', 'bo@example.test'], ['Ben', '2013-05-05', 'bo@example.test']] });
+  await ask('Bea', 'Birch', '2015-05-05');
+  const [request] = (await links('bo@example.test')).toAnswer;
+  const { state: next } = await answer('bo@example.test', request.id, 'approve');
+  if (next === 'joined') {
+    const bo = await kit.signIn('bo@example.test');
+    assert.equal(bo.role, 'member');
+    assert.equal(bo.memberId, null);
+    assert.fail('a login for two students must not follow into the kept family');
+  }
+  assert.equal(await familyOf(old.students[0]), old.familyId);
+  assert.equal((await kit.signIn('bo@example.test')).role, 'guardian', 'and nothing was taken from Bo');
+});
+
+test('staff start one from a profile: first what would happen, then the join', async () => {
+  const keep = await alder();
+  const old = await birch();
+  const lead = kit.staff();
+  const start = (confirm: boolean, studentId = old.students[0], actor = lead) => kit.call(actor, 'POST', `/v1/desk/members/${keep.students[0]}/family-join`, { studentId, confirm });
+  const check = await start(false);
+  assert.deepEqual([check.state, check.canJoin, check.inTheWay.map((row: any) => row.code)], ['check', true, ['ask_first']]);
+  assert.equal(await familyOf(old.students[0]), old.familyId);
+  await assert.rejects(start(true, old.students[0], kit.staff(['verona'])), refuses('not_found', 404));
+  await assert.rejects(start(true, old.students[0], kit.staff(['waunakee'], 'front_desk')), refuses('forbidden', 403));
+  assert.equal((await start(true)).state, 'joined');
+  assert.equal(await familyOf(old.students[0]), keep.familyId);
+
+  const gus = await adult();
+  assert.equal((await start(true, gus.students[0])).state, 'asked', 'an adult with a sign-in is asked first');
+  await assert.rejects(start(true, gus.students[0]), refuses('already_asked', 409));
+  assert.equal((await links('gus@example.test')).toAnswer.length, 1);
+});
+
+test('leaving with a bill on it goes to staff', async () => {
+  const fam = await kit.family('Alder', { parents: [['Pat', 'pat@example.test']], students: [['Ana', '2016-04-01'], ['Max', '2000-01-01', 'max@example.test']] });
+  await kit.membership(fam.familyId, fam.students[1]);
+  const max = await kit.signIn('max@example.test');
+  assert.equal((await kit.call(max, 'POST', '/v1/family/links/leave')).state, 'with_school');
+  assert.equal(await familyOf(fam.students[1]), fam.familyId);
+  const [row] = (await kit.call(kit.staff(), 'GET', '/v1/desk/family-requests')).requests;
+  assert.deepEqual([row.kind, row.canJoin, row.student.name], ['leave', false, 'Max Alder']);
+  await assert.rejects(kit.call(await kit.signIn('pat@example.test'), 'POST', '/v1/family/links/leave'), refuses('not_allowed', 403));
+});
+
+test('a request nobody answers ends after 30 days', async () => {
+  await alder();
+  await birch();
+  await ask('Bea', 'Birch', '2015-05-05');
+  await kit.pool.query(`update family_link_requests set expires_at = now() - interval '1 minute'`);
+  assert.deepEqual((await links('bo@example.test')).toAnswer, []);
+  await endOldRequests(kit.pool as never);
+  assert.deepEqual(await state(), ['ended']);
+});

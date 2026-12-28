@@ -6,7 +6,11 @@
  *
  * A contact can cover the whole family or one child. "Gets texts" and "gets
  * emails" decide whether staff messages include it. Billing notices still go to
- * the paying parent only, and a contact never grants a sign-in.
+ * the paying parent only. A contact is not a sign-in. Giving one is a separate choice
+ * on the same person, behind its own switch: see family-logins.ts, which adds
+ *   PUT /v1/family/contacts/:contactId/access
+ *   PUT /v1/desk/members/:id/contacts/:contactId/access
+ * and `access` on each contact while the switch is on.
  *
  * Parents who live apart may not want their number shared, so a family login
  * sees contacts the studio added with the phone and email masked, and can change
@@ -16,9 +20,10 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { toE164 } from './automation-run.ts';
 import { isValidEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
+import { accessOfContacts, accessRules, familyLoginsOn, guardContactChange, setAccess, type AccessView } from './family-logins.ts';
 import { guardPagePickup } from './gn-kids.ts';
 import { familyHouseholdActor } from './parent-identity.ts';
-import { isUuid, type Sql } from './query.ts';
+import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 
 /** Most contacts one family can add for itself. */
 export const FAMILY_CONTACT_MAX = 10;
@@ -46,13 +51,15 @@ type Values = Omit<FamilyContact, 'id' | 'addedBy' | 'kind'>;
 
 export function isStaffContactPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'desk' || parts[2] !== 'members' || parts[4] !== 'contacts') return false;
-  return (parts.length === 5 && method === 'POST') || (parts.length === 6 && (method === 'PATCH' || method === 'DELETE'));
+  return (parts.length === 5 && method === 'POST') || (parts.length === 6 && (method === 'PATCH' || method === 'DELETE'))
+    || (parts.length === 7 && parts[6] === 'access' && method === 'PUT');
 }
 
 export function isFamilyContactPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'family' || parts[2] !== 'contacts') return false;
   return (parts.length === 3 && (method === 'GET' || method === 'POST'))
-    || (parts.length === 4 && (method === 'PATCH' || method === 'DELETE'));
+    || (parts.length === 4 && (method === 'PATCH' || method === 'DELETE'))
+    || (parts.length === 5 && parts[4] === 'access' && method === 'PUT');
 }
 
 const str = (value: unknown) => String(value ?? '').trim();
@@ -214,6 +221,35 @@ async function removeContact(pool: Sql, actor: Actor, row: Row): Promise<void> {
   await audit(pool, actor, 'family_contact_remove', str(row.id));
 }
 
+const accessBody = (body: Row): Row | null => (body.access && typeof body.access === 'object' && !Array.isArray(body.access) ? body.access as Row : null);
+
+/** Adds a contact, and with the switch on also what they may do. Both or neither. */
+async function addWithAccess(pool: Sql, actor: Actor, familyId: string, body: Row, by: 'staff' | 'family'): Promise<{ row: Row; access?: AccessView | null }> {
+  const asked = accessBody(body);
+  if (!asked || !await familyLoginsOn(pool)) return { row: await addContact(pool, actor, familyId, body, by) };
+  return withTx(pool as SqlPool, async tx => {
+    const row = await addContact(tx, actor, familyId, body, by);
+    return { row, access: await setAccess(tx, { actor, by, contact: row, body: asked }) };
+  });
+}
+
+/** Taking a contact away takes the sign-in with it, so it follows the same rule and tells the paying parent. */
+async function removeWithAccess(pool: Sql, actor: Actor, row: Row, by: 'staff' | 'family'): Promise<void> {
+  if (!await familyLoginsOn(pool)) return removeContact(pool, actor, row);
+  await withTx(pool as SqlPool, async tx => {
+    await setAccess(tx, { actor, by, contact: row, body: { signIn: false, newsletters: false } });
+    await removeContact(tx, actor, row);
+  });
+}
+
+/** One contact's answer. The key is left out while the switch is off. */
+async function withAccess(pool: Sql, contact: Record<string, unknown>, staff: boolean): Promise<Record<string, unknown>> {
+  if (!await familyLoginsOn(pool)) return contact;
+  return { ...contact, access: (await accessOfContacts(pool, [str(contact.id)], staff)).get(str(contact.id)) ?? null };
+}
+
+const notThere = () => new CrmError(404, 'not_found', 'Not found.');
+
 type Input = { method: string; parts: string[]; actor: Actor | null; body: Row; pool: Sql };
 
 export async function handleStaffContacts(input: Input): Promise<{ status: number; body: unknown }> {
@@ -225,14 +261,21 @@ export async function handleStaffContacts(input: Input): Promise<{ status: numbe
   if (!member || !canSeeLocation(actor, str(member.location_id))) throw new CrmError(404, 'not_found', 'Not found.');
   const familyId = str(member.family_id);
   if (method === 'POST') {
-    return { status: 201, body: { contact: contactView(await addContact(pool, actor, familyId, input.body, 'staff')) } };
+    const { row } = await addWithAccess(pool, actor, familyId, input.body, 'staff');
+    return { status: 201, body: { contact: await withAccess(pool, contactView(row), true) } };
   }
+  if (parts.length === 7 && !await familyLoginsOn(pool)) throw notThere();
   const row = await findContact(pool, [familyId], parts[5]);
+  if (parts.length === 7) {
+    await withTx(pool as SqlPool, tx => setAccess(tx, { actor, by: 'staff', contact: row, body: input.body }));
+    return { status: 200, body: { contact: await withAccess(pool, contactView(row), true) } };
+  }
   if (method === 'DELETE') {
-    await removeContact(pool, actor, row);
+    await removeWithAccess(pool, actor, row, 'staff');
     return { status: 200, body: { removed: str(row.id) } };
   }
-  return { status: 200, body: { contact: contactView(await editContact(pool, actor, row, input.body)) } };
+  await guardContactChange(pool, { actor, by: 'staff', contact: row, body: input.body });
+  return { status: 200, body: { contact: await withAccess(pool, contactView(await editContact(pool, actor, row, input.body)), true) } };
 }
 
 export async function handleFamilyContacts(input: Input): Promise<{ status: number; body: unknown }> {
@@ -244,7 +287,15 @@ export async function handleFamilyContacts(input: Input): Promise<{ status: numb
   if (parts.length === 3 && method === 'GET') {
     const contacts: Row[] = [];
     for (const familyId of actor.familyIds) contacts.push(...await loadFamilyContacts(pool, familyId));
-    return { status: 200, body: { contacts: contacts.map(familyView) } };
+    if (!await familyLoginsOn(pool)) return { status: 200, body: { contacts: contacts.map(familyView) } };
+    const access = await accessOfContacts(pool, contacts.map(row => str(row.id)));
+    return {
+      status: 200,
+      body: {
+        contacts: contacts.map(row => ({ ...familyView(row), access: access.get(str(row.id)) ?? null })),
+        rules: actor.familyIds[0] ? await accessRules(pool, actor, actor.familyIds[0]) : null,
+      },
+    };
   }
   if (method === 'POST') {
     let familyId = actor.familyIds[0];
@@ -254,13 +305,20 @@ export async function handleFamilyContacts(input: Input): Promise<{ status: numb
       if (!child || !actor.familyIds.includes(str(child.family_id))) throw new CrmError(400, 'bad_member', 'Pick a child from this family.');
       familyId = str(child.family_id);
     }
-    return { status: 201, body: { contact: familyView(await addContact(pool, actor, familyId, input.body, 'family')) } };
+    const added = await addWithAccess(pool, actor, familyId, input.body, 'family');
+    return { status: 201, body: { contact: await withAccess(pool, familyView(added.row), false) } };
   }
+  if (parts.length === 5 && !await familyLoginsOn(pool)) throw notThere();
   const row = await findContact(pool, actor.familyIds, parts[3]);
+  if (parts.length === 5) {
+    await withTx(pool as SqlPool, tx => setAccess(tx, { actor, by: 'family', contact: row, body: input.body }));
+    return { status: 200, body: { contact: await withAccess(pool, familyView(row), false) } };
+  }
   if (row.added_by !== 'family') throw new CrmError(403, 'studio_contact', 'The studio added this contact. Ask the front desk to change it.');
   if (method === 'DELETE') {
-    await removeContact(pool, actor, row);
+    await removeWithAccess(pool, actor, row, 'family');
     return { status: 200, body: { removed: str(row.id) } };
   }
-  return { status: 200, body: { contact: familyView(await editContact(pool, actor, row, input.body)) } };
+  await guardContactChange(pool, { actor, by: 'family', contact: row, body: input.body });
+  return { status: 200, body: { contact: await withAccess(pool, familyView(await editContact(pool, actor, row, input.body)), false) } };
 }

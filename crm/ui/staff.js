@@ -503,6 +503,7 @@
     else ui.inboxView = 'compose';
   }
   if (location.hash === '#radar' || location.hash === '#retention') ui.tab = 'radar';
+  if (location.hash === '#family-requests') ui.tab = 'family-requests';
   if (location.hash === '#billing' || location.hash === '#money' || location.hash === '#transactions' || location.hash === '#transactions-refund') {
     ui.tab = 'money';
     if (location.hash === '#transactions' || location.hash === '#transactions-refund') ui.moneyView = 'transactions';
@@ -540,6 +541,7 @@
     ['people', 'Members', 'users', 'Members', 'people'],
     // Under People, after Members and Leads (the Leads button is drawn right after Members).
     ['radar', 'Retention Radar', 'star', 'Radar', 'people'],
+    ['family-requests', 'Family requests', 'users', 'Requests', 'people'],
     ['memberships', 'Memberships', 'card', 'Plans', 'people'],
     ['events', 'Events', 'calendar', 'Events', 'people'],
     ['private-lessons', 'Private Lessons', 'star', 'Lessons', 'people'],
@@ -591,6 +593,8 @@
     if (id === 'pos') return can('pos');
     if (id === 'money') return can('billing') || can('revenue');
     if (id === 'memberships') return ui.mayEnroll !== false;
+    // Only while the switches for family accounts are on.
+    if (id === 'family-requests') return !!window.CrmFamilyRequests && window.CrmFamilyRequests.on();
     return true;
   }
   function myTabs() { return TABS.filter(function (tab) { return tabAllowed(tab[0]); }); }
@@ -737,6 +741,7 @@
       ['people', 'Members', 'users'],
       ['leads', 'Leads', 'star'],
       ['radar', 'Retention Radar', 'star'],
+      ['family-requests', 'Family requests', 'users'],
       ['memberships', 'Memberships', 'card'],
       ['events', 'Events', 'calendar'],
       ['private-lessons', 'Private Lessons', 'star'],
@@ -756,7 +761,7 @@
     }).join('');
     if (!railIsExpanded()) return html;
     var extra = myTabs().filter(function (tab) {
-      return ['today', 'schedule', 'people', 'radar', 'memberships', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
+      return ['today', 'schedule', 'people', 'radar', 'family-requests', 'memberships', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
     }).map(function (tab) { return tabButton(tab, 'full') + (tab[0] === 'money' ? doingRailButton() : ''); }).join('');
     return html + '<p class="rail-label">More</p>' + extra + leadsRailButton() + clockLink('railbtn');
   }
@@ -829,7 +834,7 @@
       else if (/^#(failed-payments|dunning|card-rescue|rescue)$/.test(floorHash)) label = kind === 'short' ? 'To fix' : 'Payments to fix';
     }
     if (tab[0] === 'people') askPipelineCount();
-    var badge = tab[0] === 'people' ? countBadge(pipelineCounts().leads) : (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '');
+    var badge = tab[0] === 'people' ? countBadge(pipelineCounts().leads) : tab[0] === 'family-requests' ? countBadge(window.CrmFamilyRequests.count()) : (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '');
     // A wide side-menu row keeps the icon clear and puts the count on the right, the way Leads already does.
     // The phone bar and the narrow iPad strip keep the count on the icon.
     var onIcon = kind === 'short';
@@ -1581,6 +1586,10 @@
     };
   }
 
+  function familyCtx() {
+    return { esc: esc, live: liveDesk() && !!uiLib.token(), api: uiLib.api, render: render, toast: toast, open: function (id) { openMember(id); } };
+  }
+
   function staffWaiverCtx() {
     return {
       mode: 'staff',
@@ -1646,6 +1655,7 @@
     if (ui.tab === 'floor' && window.CrmFloorDesk) return window.CrmFloorDesk.page(floorCtx());
     if (ui.tab === 'pulse' && window.CrmPulse) return window.CrmPulse.staffPage(pulseCtx());
     if (ui.tab === 'radar' && window.CrmRetentionRadar) return window.CrmRetentionRadar.page(radarCtx());
+    if (ui.tab === 'family-requests' && window.CrmFamilyRequests) return window.CrmFamilyRequests.page(familyCtx());
     return today();
   }
 
@@ -1809,7 +1819,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'private-lessons';
+    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'family-requests' || ui.tab === 'private-lessons';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       '<span class="nav-ico">' + uiLib.icon('grid') + (center() ? countBadge(center().badge(ui)) : '') + '</span><span>More</span></button>';
@@ -1822,7 +1832,7 @@
       var tabs = myTabs().filter(function (tab) { return tab[4] === group[0] && BOTTOM.indexOf(tab[0]) < 0; });
       if (!tabs.length) return '';
       return '<p class="rail-label">' + esc(group[1]) + '</p>' + tabs.map(function (tab) {
-        return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '') + '</button>';
+        return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + (tab[0] === 'family-requests' ? countBadge(window.CrmFamilyRequests.count()) : tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '') + '</button>';
       }).join('');
     }).join('');
     var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
@@ -8567,6 +8577,7 @@
     ui.pipelineCountAsked = false;
     if (ui.peopleView === 'ads') pullAds();
     if (window.CrmRetentionRadar && sideNow() !== 'goninja') window.CrmRetentionRadar.pull(radarCtx());
+    if (window.CrmFamilyRequests && sideNow() !== 'goninja') window.CrmFamilyRequests.pull(familyCtx());
   }
 
   function pullHq() {
@@ -11063,6 +11074,7 @@
     })) return;
     if (window.CrmPulse && window.CrmPulse.handle(act, el, pulseCtx())) return;
     if (window.CrmRetentionRadar && window.CrmRetentionRadar.handle(act, el, radarCtx())) return;
+    if (window.CrmFamilyRequests && window.CrmFamilyRequests.handle(act, el, familyCtx())) return;
     if (act === 'retry-today') { pullLiveToday(); return; }
     if (act === 'retry-events') { pullLiveEvents(); return; }
     if (act === 'retry-sessions') { ui.liveSessionsError = ''; ui.holdScroll = true; pullLiveSessions(); render(); return; }
@@ -11480,6 +11492,11 @@
       return;
     }
     if (act === 'msg-only-clear') { captureMsgDraft(); ui.msgOnly = null; ui.holdScroll = true; render(); return; }
+    if (window.CrmFamilyRequests && window.CrmFamilyRequests.joinHandle(act, el, {
+      ui: ui, api: uiLib.api, render: render, toast: toast, requests: familyCtx(),
+      pack: function (id) { return (ui.memberDesk || {})[id]; },
+      reload: function (id) { loadMemberDesk(findPerson(id)); pullLiveMembers(); },
+    })) return;
     if (window.CrmMemberInfo && window.CrmMemberInfo.handle(act, el, {
       ui: ui, api: uiLib.api, render: render, toast: toast,
       pack: function (id) { return (ui.memberDesk || {})[id]; },
@@ -11741,7 +11758,7 @@
       ui.quickId = '';
       ui.toast = null;
       var tabHash = {
-        today: '#today', radar: '#radar', people: '#members', schedule: '#schedule', events: '#events',
+        today: '#today', radar: '#radar', 'family-requests': '#family-requests', people: '#members', schedule: '#schedule', events: '#events',
         'private-lessons': '#private-lessons',
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
         waivers: '#waivers', pulse: '#pulse', memberships: '#memberships',
@@ -11759,6 +11776,7 @@
       }
       if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
       if (ui.tab === 'radar' && window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
+      if (ui.tab === 'family-requests' && window.CrmFamilyRequests) window.CrmFamilyRequests.pull(familyCtx());
       if (ui.tab === 'private-lessons') pullPrivateLessons();
       if (ui.tab === 'schedule') {
         var next = upcomingHere()[0];
@@ -13379,6 +13397,7 @@
   document.addEventListener('submit', function (event) { if (event.target && event.target.getAttribute && !event.target.getAttribute('action')) event.preventDefault(); });
   document.getElementById('app').addEventListener('input', function (event) {
     if (noteInput(event.target)) return;
+    if (window.CrmFamilyRequests && window.CrmFamilyRequests.joinInput(event.target)) return;
     if (window.CrmMemberInfo && window.CrmMemberInfo.onInput(event.target, ui)) return;
     if (partyDesk() && partyDesk().onInput(event.target, partyCtx())) return;
     if (/^(gh|ak|cd|gk)-/.test(event.target.id || '') && gnFiles().some(function (file) { return file.onInput && file.onInput(event.target, gnCtx()); })) return;
@@ -13994,6 +14013,7 @@
       render();
       return;
     }
+    if (hash === '#family-requests') { ui.tab = 'family-requests'; ui.moreOpen = false; if (window.CrmFamilyRequests) window.CrmFamilyRequests.pull(familyCtx()); render(); return; }
     if (hash === '#private-lessons') { ui.tab = 'private-lessons'; ui.moreOpen = false; pullPrivateLessons(); render(); return; }
     if (hash === '#parties') { ui.tab = 'today'; ui.partyScreen = 'list'; if (partyDesk()) openPartyBoard(); render(); return; }
     if (hash === '#schedule') { ui.tab = 'schedule'; ui.moreOpen = false; render(); return; }
