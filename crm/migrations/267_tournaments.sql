@@ -8,8 +8,10 @@
 -- An event with no active row in tournament_rules works as it always did. events.tournament is another
 -- thing (credit toward black belt) and is not touched.
 --
--- Numbered 229. Additive and idempotent. Everything starts empty and off. Safe to apply before the new
--- Worker, because the current one reads none of it. Charges nothing, sends nothing, deletes nothing.
+-- Numbered 267, after 252. It was written as 229 and never ran anywhere under that number. 253 to 266 belong
+-- to other work and may come before or after it: this file needs nothing from them and takes nothing of theirs.
+-- Additive and idempotent. Everything starts empty and off. Safe to apply before the new Worker, because the
+-- current one reads none of it. Charges nothing, sends nothing, deletes nothing.
 
 create table if not exists tournament_settings (
   id boolean primary key default true check (id),

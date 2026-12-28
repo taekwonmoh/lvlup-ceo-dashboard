@@ -1,5 +1,5 @@
--- Takes back 229_tournaments.sql. Not run by migrate: this folder is only for undoing by hand.
--- Put the Worker from before 229 back first. It stops, and changes nothing, once somebody signed up
+-- Takes back 267_tournaments.sql. Not run by migrate: this folder is only for undoing by hand.
+-- Put the Worker from before 267 back first. It stops, and changes nothing, once somebody signed up
 -- for a tournament, because undoing would lose the events they picked.
 
 begin;
@@ -22,5 +22,5 @@ drop table if exists tournament_settings;
 drop index if exists event_orders_second_idx;
 alter table event_orders drop column if exists second_seats, drop column if exists second_event_id;
 
-delete from schema_migrations where name = '229_tournaments.sql';
+delete from schema_migrations where name = '267_tournaments.sql';
 commit;

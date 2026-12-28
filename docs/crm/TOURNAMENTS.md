@@ -191,7 +191,7 @@ Each one says that nothing was booked or charged.
 - `crm/src/tournament-money.ts`: what was paid, what a change makes them owe, and what happens when one date of a package is canceled.
 - `crm/src/tournament-staff.ts`: the staff calls.
 - `crm/ui/tournament-desk.js`: the staff page. `crm/ui/event-pay.js`: the public page.
-- `crm/migrations/229_tournaments.sql`, and `undo/229_tournaments.sql`, which refuses when somebody is signed up.
+- `crm/migrations/267_tournaments.sql`, and `undo/267_tournaments.sql`, which refuses when somebody is signed up.
 - `tournament_settings`, `tournament_rules`, `tournament_entries`, `tournament_entry_changes`, and `second_event_id` and `second_seats` on `event_orders`.
 
 Money, the card fee, receipts, spots, the waitlist, and double presses all use today's event checkout. No new Worker variable is needed. `EVENT_REGISTRATION_ENABLED`, `EVENT_PUBLIC_BOOKING_ENABLED`, and the school's **Take payment online for events** work as before.

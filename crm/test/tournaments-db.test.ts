@@ -94,7 +94,7 @@ beforeEach(async () => {
 });
 
 test('the migration runs twice, everything starts off, and nobody outside can read it', async () => {
-  const sql = readFileSync(new URL('../migrations/229_tournaments.sql', import.meta.url), 'utf8');
+  const sql = readFileSync(new URL('../migrations/267_tournaments.sql', import.meta.url), 'utf8');
   await pool.query(sql);
   await pool.query(sql);
   assert.equal((await ask(manager, 'GET', '/v1/tournaments')).body.on, false);

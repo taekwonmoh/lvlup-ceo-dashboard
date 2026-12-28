@@ -4,7 +4,7 @@
  * Nothing here reads a database. The price a family is shown, the price that is charged, the price
  * staff see, and the difference after a change all come from priceEntry(), so they cannot disagree.
  *
- * The rules of one tournament are saved as data (tournament_rules, migration 229). The three sets at the
+ * The rules of one tournament are saved as data (tournament_rules, migration 267). The three sets at the
  * bottom are the owner's fee sheet. Staff start from one and can change anything in it.
  *
  *   who     adp: on an Athlete Development plan (Legacy counts too). member: any other LVLUP student.
