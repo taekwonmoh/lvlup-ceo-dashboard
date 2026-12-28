@@ -7,7 +7,11 @@
     html: '', subject: '', dirty: false, saveSeq: 0, saving: false,
     source: false, sourceText: '', dialog: null, historyDetail: null,
     undo: [], redo: [], summary: null, locked: false,
+    // The preview: the picture and the count come in two answers, so each has its own place here.
+    previewSeq: 0, previewHtml: '', counting: false, countFailed: false, countWhy: '',
+    testing: false, testNote: '',
   };
+  var COUNT_WAIT_MS = 30000;
   var saveTimer = 0;
   var SCHOOLS = {
     waunakee: 'Waunakee', verona: 'Verona', eastmad: 'East Madison', deforest: 'DeForest',
@@ -96,6 +100,14 @@
   }
 
   function openDraft(draft) {
+    if (!state.draft || state.draft.id !== draft.id) {
+      // Another newsletter: its picture, count, and test note are not this one's.
+      state.previewSeq += 1;
+      state.previewHtml = '';
+      state.counting = false;
+      state.countFailed = false;
+      state.testNote = '';
+    }
     state.draft = draft;
     state.html = draft.html || '';
     state.subject = draft.subject || '';
@@ -212,6 +224,39 @@
       s.held + ' held back.' + (bits.length ? ' Audience: ' + bits.join('; ') + '.' : '');
   }
 
+  /** What stands where the count goes: still counting, could not count (with a way to try again), or the count. */
+  function countHtml() {
+    if (state.counting) return 'Counting who gets this…';
+    if (state.countFailed) {
+      return esc((state.countWhy ? state.countWhy + ' ' : '') + 'Could not count who gets this. Try again.') +
+        ' <button type="button" class="nl-quiet" data-nl="count">Count again</button>';
+    }
+    return esc(state.summary ? summaryText() : '');
+  }
+
+  function drawCount() {
+    var count = root.document.getElementById('nl-count');
+    if (count) count.innerHTML = countHtml();
+  }
+
+  function drawPicture(body) {
+    state.previewHtml = body || '';
+    var frame = root.document.getElementById('nl-preview');
+    if (!frame) return;
+    frame.className = 'nl-preview-frame' + (state.preview === 'phone' ? ' phone' : '');
+    frame.srcdoc = state.previewHtml;
+  }
+
+  function drawTest() {
+    var note = root.document.getElementById('nl-test-note');
+    if (note) note.textContent = state.testNote;
+    var button = root.document.querySelector('[data-nl="test"]');
+    if (button) {
+      button.disabled = state.testing;
+      button.textContent = state.testing ? 'Sending the test…' : 'Send a test to me';
+    }
+  }
+
   function html(ctx) {
     if (!state.loaded) return '<section class="nl-studio"><h1>Newsletters</h1><p class="nl-lede">Checking whether newsletters are on.</p></section>';
     if (!state.on) return '';
@@ -305,11 +350,12 @@
         '<div class="nl-actions">' +
         '<button type="button" class="nl-quiet" data-nl="preview" data-mode="desktop">Desktop preview</button>' +
         '<button type="button" class="nl-quiet" data-nl="preview" data-mode="phone">Phone preview</button>' +
-        '<button type="button" class="nl-quiet" data-nl="test">Send a test to me</button>' +
+        '<button type="button" class="nl-quiet" data-nl="test"' + (state.testing ? ' disabled' : '') + '>' + (state.testing ? 'Sending the test…' : 'Send a test to me') + '</button>' +
         '<button type="button" class="nl-quiet" data-nl="duplicate">Duplicate</button>' +
         (draft.status === 'scheduled' ? '<button type="button" class="nl-quiet" data-nl="cancel">Cancel schedule</button>' : '') +
         (draft.status === 'attention' ? '<button type="button" class="nl-quiet" data-nl="retry-uncertain">Review uncertain deliveries</button>' : '') +
         '</div>' +
+        '<p class="nl-note" id="nl-test-note" role="status">' + esc(state.testNote) + '</p>' +
         '<label class="nl-field">Schedule in America/Chicago<input id="nl-when" type="datetime-local" value="' + esc(draft.scheduledLocal || draft.scheduled_local || '') + '"></label>' +
         '<div class="nl-actions">' +
         '<button type="button" class="nl-quiet" data-nl="' + (state.locked ? 'reschedule' : 'ask-schedule') + '">' + (state.locked ? 'Change schedule time' : 'Schedule') + '</button>' +
@@ -337,7 +383,7 @@
       (state.options.groups || []).map(function (row) { return '<option value="' + esc(row.id) + '"' + (aud && aud.groupIds[0] === row.id ? ' selected' : '') + '>' + esc(row.name) + '</option>'; }).join('') +
       '</select></label>' +
       '<button type="button" class="big" data-nl="count">Show recipient count</button>' +
-      '<p class="nl-meta" id="nl-count">' + esc(state.summary ? summaryText() : '') + '</p>' +
+      '<p class="nl-meta" id="nl-count" role="status">' + countHtml() + '</p>' +
       '<h2>History</h2><p class="nl-meta">Opens and clicks appear when the mail service reports them. Bounces, unsubscribes, and unclear deliveries stay visible here.</p>' +
       '</aside></div></section>';
   }
@@ -398,6 +444,9 @@
         if (file) upload(ctx, file);
       });
     }
+    // The page was drawn again (a note at the top does that). The picture stays.
+    var frame = root.document.getElementById('nl-preview');
+    if (frame && state.previewHtml) frame.srcdoc = state.previewHtml;
     var file = root.document.getElementById('nl-file');
     if (file) file.addEventListener('change', function () { if (file.files[0]) upload(ctx, file.files[0]); });
     hydrateImages();
@@ -547,27 +596,73 @@
     }
     if (act === 'count' || act === 'preview') {
       if (act === 'preview') state.preview = el.getAttribute('data-mode') || 'desktop';
+      var seq = ++state.previewSeq;
+      var current = function () { return seq === state.previewSeq; };
+      state.counting = true;
+      state.countFailed = false;
+      state.countWhy = '';
+      drawCount();
       var run = state.locked ? Promise.resolve() : save(ctx);
       return run.then(function () {
-        return api(ctx, '/v1/newsletters/' + state.draft.id + '/preview', { method: 'POST', body: { audience: collectAudience(ctx), html: state.source ? state.sourceText : state.html } });
-      }).then(function (res) {
-        if (res.ok) {
-          state.summary = res.body.summary || { ready: res.body.recipientCount, held: (res.body.held || []).length, schools: collectAudience(ctx).locationIds };
+        var path = '/v1/newsletters/' + state.draft.id + '/preview';
+        var body = { audience: collectAudience(ctx), html: state.source ? state.sourceText : state.html };
+        var noPicture = false;
+        var counted = null;
+        // The picture does not wait for the count. Each is drawn when its own answer comes.
+        // "Show recipient count" asks for both too, so the picture is never older than the words.
+        var picture = api(ctx, path, {
+          method: 'POST', body: { pictureOnly: true, audience: body.audience, html: body.html },
+        }).then(function (res) {
+          if (!current()) return;
+          if (res.ok) { drawPicture(res.body.html); return; }
+          // The count's answer holds a picture too.
+          noPicture = true;
+          if (counted) drawPicture(counted.html);
+        });
+        var failed = function (why) {
+          state.counting = false;
+          state.countFailed = true;
+          state.countWhy = why || '';
+          drawCount();
+        };
+        var slow = setTimeout(function () { if (current() && state.counting) failed(''); }, COUNT_WAIT_MS);
+        var count = api(ctx, path, { method: 'POST', body: body }).then(function (res) {
+          clearTimeout(slow);
+          if (!current()) return;
+          if (!res.ok) {
+            // A reason the server gives in plain words (a school this login cannot open, a phone number in the text) is said as it is.
+            failed(res.status >= 400 && res.status < 500 && res.body && res.body.error && res.body.error.message);
+            return;
+          }
+          counted = res.body;
+          state.counting = false;
+          state.countFailed = false;
+          state.summary = res.body.summary || { ready: res.body.recipientCount, held: (res.body.held || []).length, schools: body.audience.locationIds };
           state.confirmCount = res.body.recipientCount;
-        }
-        var count = root.document.getElementById('nl-count');
-        if (count && res.ok) count.textContent = summaryText();
-        var frame = root.document.getElementById('nl-preview');
-        if (frame && res.ok) {
-          frame.className = 'nl-preview-frame' + (state.preview === 'phone' ? ' phone' : '');
-          frame.srcdoc = res.body.html || '';
-        }
-        if (!res.ok) state.error = (res.body && res.body.error && res.body.error.message) || 'Preview failed.';
+          if (noPicture) drawPicture(res.body.html);
+          drawCount();
+        });
+        return Promise.all([picture, count]);
       });
     }
     if (act === 'test') {
+      // One press, one test: a second press while the first is on its way does nothing.
+      if (state.testing) return true;
+      state.testing = true;
+      state.testNote = '';
+      drawTest();
       return save(ctx).then(function () { return api(ctx, '/v1/newsletters/' + state.draft.id + '/test', { method: 'POST', body: {} }); })
-        .then(function (res) { ctx.toast(res.ok && res.body.sent ? 'ok' : 'bad', res.ok && res.body.sent ? 'Test email sent to you.' : ((res.body && res.body.error && res.body.error.message) || 'The test did not send.')); });
+        .then(function (res) {
+          var body = res.body || {};
+          if (res.ok && body.sent) state.testNote = 'Test sent to ' + (body.to || 'your email') + '. Check your inbox.';
+          else if (res.ok) state.testNote = body.message || 'The test did not send.';
+          else state.testNote = (body.error && body.error.message) || (res.offline ? 'The test did not send. Check your connection and try again.' : 'The test did not send.');
+        }, function () {
+          state.testNote = 'The test did not send.';
+        }).then(function () {
+          state.testing = false;
+          drawTest();
+        });
     }
     if (act === 'ask-send' || act === 'ask-schedule') {
       state.pending = act === 'ask-schedule' ? 'schedule' : 'send';

@@ -478,6 +478,16 @@ async function queueSend(
   return { send: fresh, plan };
 }
 
+/** Why a test did not go out, in words for the person who pressed the button. */
+function testNotSent(result: { status: string; reason: string | null }): string {
+  if (result.status === 'disabled') return 'Email delivery is off. Nothing was sent.';
+  if (result.status === 'dropped') return 'Email is in test mode, and your address is not on the test list. Nothing was sent.';
+  if (result.status === 'suppressed') return 'Your address is on the unsubscribe list, so the test was not sent.';
+  if (result.status === 'duplicate') return 'This test was already sent. Check your inbox.';
+  if (result.status === 'failed') return 'The email service did not take the test. Try again in a minute.';
+  return 'The test did not send.';
+}
+
 type StudioAnswer = { status: number; body: unknown; bytes?: Uint8Array; contentType?: string };
 
 /**
@@ -496,7 +506,10 @@ function botAction(method: string, parts: string[]): string | null {
   return null;
 }
 
-/** A made-up person for a bot's preview, so no family's name is merged into what it reads. */
+/**
+ * A made-up person for a bot's preview, so no family's name is merged into what it reads. Also for
+ * the picture the page asks for on its own, which is drawn before anybody is counted.
+ */
 const BOT_PREVIEW_PERSON = { first: 'Alex', last: 'Example', familyLast: 'Example', name: 'Alex Example' };
 
 export async function handleNewsletters(input: Input): Promise<StudioAnswer> {
@@ -655,13 +668,19 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
 
   if (input.method === 'POST' && input.parts[3] === 'preview') {
     const audience = readAudience(input.body.audience || draft.audience, actor);
-    const plan = await planAudience(input.pool, actor, audience);
-    const sample = plan.ready[0];
+    // The page asks twice. `pictureOnly` is the email as it will look, and it never waits for the
+    // count: nobody is looked up for it. The other call counts, as before. Sending plans the
+    // audience again on its own (queueSend), whatever was asked here.
+    const pictureOnly = input.body.pictureOnly === true;
+    const plan = pictureOnly ? null : await planAudience(input.pool, actor, audience);
+    const sample = plan?.ready[0];
     const html = readHtml(input.body.html || draft.html);
+    const subject = readSubject(input.body.subject != null ? input.body.subject : draft.subject);
     const previewImages = await previewImageMap(input.pool, imageIdsInHtml(html));
     // A bot gets counts and its own words back. No family's name, email, or record id: the
-    // preview is filled with a made-up person.
-    const shown = bot ? (sample ? { ...BOT_PREVIEW_PERSON, locationId: sample.locationId } : null) : sample;
+    // preview is filled with a made-up person. So is the picture that comes before the count.
+    const shown = pictureOnly ? { ...BOT_PREVIEW_PERSON, locationId: audience.locationIds[0] }
+      : bot ? (sample ? { ...BOT_PREVIEW_PERSON, locationId: sample.locationId } : null) : sample;
     // Not the family's real link: that one works, and somebody looking at the preview could press it.
     const previewUnsub = '#';
     const previewBody = shown
@@ -670,7 +689,8 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
         unsubscribeUrl: previewUnsub, preview: true, previewImages,
       })?.html || wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub }))
       : wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub });
-    const schools = audience.locationIds.map(id => id);
+    const picture = { html: previewBody, subject, deliveryOn: emailChannelEnabled(input.env), testMode: outboundRestricted(input.env) };
+    if (!plan) return { status: 200, body: { pictureOnly: true, ...picture } };
     return {
       status: 200,
       body: {
@@ -692,9 +712,7 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
           held: plan.held.length,
         },
         sample: bot ? null : sample ? { name: sample.name, email: sample.email } : null,
-        html: previewBody,
-        deliveryOn: emailChannelEnabled(input.env),
-        testMode: outboundRestricted(input.env),
+        ...picture,
       },
     };
   }
@@ -729,7 +747,8 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
       sendOnce: true,
       now: input.now,
     }, input.deps || noticeDepsFor(input.pool, input.env));
-    return { status: 200, body: { sent: result.sent, status: result.status, reason: result.reason } };
+    // `to` is the signed-in staff member's own address, so the page can say where to look.
+    return { status: 200, body: { sent: result.sent, status: result.status, reason: result.reason, to: actor.email, ...(result.sent ? {} : { message: testNotSent(result) }) } };
   }
 
   if (input.method === 'POST' && (input.parts[3] === 'send' || input.parts[3] === 'schedule')) {

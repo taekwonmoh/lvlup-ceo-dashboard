@@ -317,19 +317,74 @@ export async function resolveEmailRecipients(
   if (familyId) sources.push(await familyContact(db, familyId));
   if (input.leadId) sources.push(await leadContact(db, input.leadId));
   for (const source of sources) {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    for (const raw of [source.email, source.secondaryEmail, ...(source.others || []).map(other => other.email)]) {
-      if (raw && isValidEmail(raw)) {
-        const addr = raw.trim();
-        const key = addr.toLowerCase();
-        if (!seen.has(key)) { seen.add(key); out.push(addr); }
-      }
-    }
+    const out = emailsOf(source);
     // First source with at least one deliverable email wins (payer before lead).
     if (out.length) return out;
   }
   return [];
+}
+
+/** One contact's deliverable addresses: main, second, then the other payers. Each once, as typed. */
+function emailsOf(source: { email: string | null; secondaryEmail: string | null; others?: Array<{ email: string | null }> }): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of [source.email, source.secondaryEmail, ...(source.others || []).map(other => other.email)]) {
+    if (raw && isValidEmail(raw)) {
+      const addr = raw.trim();
+      const key = addr.toLowerCase();
+      if (!seen.has(key)) { seen.add(key); out.push(addr); }
+    }
+  }
+  return out;
+}
+
+/**
+ * `resolveEmailRecipients` for many families at once: for each family the same addresses in the
+ * same order, asked in two queries however many families there are. A newsletter to a few hundred
+ * families asked one family at a time took longer than a Worker waits.
+ *
+ * It reads what `familyContact` reads: the payer first, then the oldest guardian, and the other
+ * payers of a split. Keep the two the same.
+ */
+export async function familyEmailsFor(db: Sql, familyIds: string[]): Promise<Map<string, string[]>> {
+  const ids = [...new Set(familyIds)];
+  const out = new Map<string, string[]>();
+  if (!ids.length) return out;
+  const firsts = (await db.query(
+    `select f.id::text as family_id, g.email, g.secondary_email
+       from unnest($1::uuid[]) as f(id)
+       left join lateral (
+         select gu.email, gu.secondary_email
+           from guardians gu
+           join guardian_families gf on gf.guardian_id = gu.id
+          where gf.family_id = f.id
+          order by case gf.role when 'payer' then 0 else 1 end, gu.created_at
+          limit 1
+       ) g on true`,
+    [ids],
+  )).rows;
+  const others = (await db.query(
+    `select distinct s.family_id::text as family_id, g.email, g.phone from payment_splits s join payment_split_payers p on p.split_id = s.id
+       join guardian_families gf on gf.family_id = s.family_id and gf.guardian_id = p.guardian_id join guardians g on g.id = p.guardian_id
+      where s.family_id = any($1::uuid[]) and (s.ends_on is null or s.after_end is null)
+      order by 1, 2, 3`,
+    [ids],
+  )).rows;
+  const otherPayers = new Map<string, Record<string, any>[]>();
+  for (const other of others) {
+    const family = String(other.family_id);
+    otherPayers.set(family, [...(otherPayers.get(family) || []), other]);
+  }
+  for (const row of firsts) {
+    const family = String(row.family_id);
+    out.set(family, emailsOf({
+      email: row.email ? String(row.email) : null,
+      secondaryEmail: row.secondary_email ? String(row.secondary_email) : null,
+      others: (otherPayers.get(family) || []).filter(other => other.email !== row.email)
+        .map(other => ({ email: other.email ? String(other.email) : null })),
+    }));
+  }
+  return out;
 }
 
 /** Has this step already been put on the wire for this enrollment? */

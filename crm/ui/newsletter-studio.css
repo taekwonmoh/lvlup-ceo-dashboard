@@ -23,6 +23,9 @@
 .nl-quiet { text-align: center; }
 .nl-primary { background: #0058f8; color: #ffffff; border-color: #0058f8; font-weight: 650; text-align: center; min-width: 96px; }
 .nl-meta { color: #6b7280; font-size: 13px; }
+/* What happened after a button was pressed. Dark, so it is read. Empty, it takes no room. */
+.nl-note { color: #111827; font-size: 14px; margin: 8px 0 12px; }
+.nl-note:empty { display: none; }
 .nl-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
 .nl-field input, .nl-field select, .nl-field textarea, .nl-studio textarea.nl-editor { min-height: 40px; border: 1px solid #e5e7eb; border-radius: 12px; padding: 8px 10px; background: #ffffff; }
 .nl-studio .nl-check { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 0 0 8px; font-weight: 500; }

@@ -36,8 +36,8 @@ import { assertFinance, canSeeLocation, platformRoleOf, seesAllSchools, type Act
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { renderStaffMessage, type MergePerson } from './message-merge.ts';
 import { findCardPayload } from './card-guard.ts';
-import { resolveEmailRecipients } from './automation-run.ts';
-import { suppressionCheckFor } from './message-suppressions.ts';
+import { familyEmailsFor, resolveEmailRecipients } from './automation-run.ts';
+import { normalizeSuppressionAddress, suppressedAmong, suppressionCheckFor } from './message-suppressions.ts';
 import { isValidEmail, isValidFromAddress, type EmailSender } from './email-send.ts';
 import { sendMemberNotice } from './member-notices.ts';
 import { currentRankOrder } from './current-rank.ts';
@@ -426,6 +426,95 @@ export async function resolveRecipients(
   actor: Actor,
   input: ResolveInput,
 ): Promise<ResolvedRecipients> {
+  const { members, filterMatched } = await pickMembers(db, actor, input);
+  const willSend: RecipientLine[] = [];
+  const suppressed: RecipientLine[] = [];
+  const seenAddr = new Set<string>();
+  const isAddrSuppressed = suppressionCheckFor(db, 'email');
+
+  for (const member of members) {
+    let emails: string[] = [];
+    try {
+      emails = await resolveEmailRecipients(
+        db,
+        { trigger: 'bulk_broadcast', locationId: member.locationId, memberId: member.memberId, familyId: member.familyId },
+        member.familyId,
+      );
+    } catch (err) {
+      rethrowDb(err);
+    }
+    for (const email of emails) {
+      if (!isValidEmail(email)) continue;
+      const key = email.trim().toLowerCase();
+      if (seenAddr.has(key)) continue;
+      seenAddr.add(key);
+      const line: RecipientLine = { memberId: member.memberId, email: email.trim() };
+      if (await isAddrSuppressed(email)) suppressed.push(line);
+      else willSend.push(line);
+    }
+  }
+
+  return {
+    memberIds: members.map(m => m.memberId),
+    filterMatched,
+    willSend,
+    suppressed,
+  };
+}
+
+/**
+ * `resolveRecipients` with a fixed number of queries, however many members there are: the same
+ * members, the same lines in the same order, the same split into `willSend` and `suppressed`.
+ * The one above asks about each family and each address on its own, which is fine for a handful
+ * and too slow for a whole school. The newsletter planner uses this one.
+ */
+export async function resolveRecipientsTogether(
+  db: Sql,
+  actor: Actor,
+  input: ResolveInput,
+): Promise<ResolvedRecipients> {
+  const { members, filterMatched } = await pickMembers(db, actor, input);
+  let byFamily = new Map<string, string[]>();
+  try {
+    byFamily = await familyEmailsFor(db, members.map(member => member.familyId).filter((id): id is string => !!id));
+  } catch (err) {
+    rethrowDb(err);
+  }
+  const lines: RecipientLine[] = [];
+  const seenAddr = new Set<string>();
+  for (const member of members) {
+    for (const email of (member.familyId && byFamily.get(member.familyId)) || []) {
+      if (!isValidEmail(email)) continue;
+      const key = email.trim().toLowerCase();
+      if (seenAddr.has(key)) continue;
+      seenAddr.add(key);
+      lines.push({ memberId: member.memberId, email: email.trim() });
+    }
+  }
+  const stopped = await suppressedAmong(db, 'email', lines.map(line => line.email));
+  const isStopped = (line: RecipientLine) => {
+    const address = normalizeSuppressionAddress('email', line.email);
+    return !!address && stopped.has(address);
+  };
+  return {
+    memberIds: members.map(m => m.memberId),
+    filterMatched,
+    willSend: lines.filter(line => !isStopped(line)),
+    suppressed: lines.filter(isStopped),
+  };
+}
+
+/** Who the filter and the picks name, in the order `resolveRecipients` keeps them. No address is looked up. */
+export async function resolveMemberIds(db: Sql, actor: Actor, input: ResolveInput): Promise<string[]> {
+  return (await pickMembers(db, actor, input)).members.map(member => member.memberId);
+}
+
+/** The members of a basket: the filter's matches, then the picks, without the ones taken out. */
+async function pickMembers(
+  db: Sql,
+  actor: Actor,
+  input: ResolveInput,
+): Promise<{ members: AudienceMember[]; filterMatched: number }> {
   const asOf = input.asOf && parseYmd(input.asOf) ? input.asOf : todayIso();
   const includeIds = cleanList(input.includeIds);
   const excludeIds = cleanList(input.excludeIds);
@@ -481,40 +570,7 @@ export async function resolveRecipients(
 
   for (const id of excludeIds) byId.delete(id);
 
-  const members = [...byId.values()];
-  const willSend: RecipientLine[] = [];
-  const suppressed: RecipientLine[] = [];
-  const seenAddr = new Set<string>();
-  const isAddrSuppressed = suppressionCheckFor(db, 'email');
-
-  for (const member of members) {
-    let emails: string[] = [];
-    try {
-      emails = await resolveEmailRecipients(
-        db,
-        { trigger: 'bulk_broadcast', locationId: member.locationId, memberId: member.memberId, familyId: member.familyId },
-        member.familyId,
-      );
-    } catch (err) {
-      rethrowDb(err);
-    }
-    for (const email of emails) {
-      if (!isValidEmail(email)) continue;
-      const key = email.trim().toLowerCase();
-      if (seenAddr.has(key)) continue;
-      seenAddr.add(key);
-      const line: RecipientLine = { memberId: member.memberId, email: email.trim() };
-      if (await isAddrSuppressed(email)) suppressed.push(line);
-      else willSend.push(line);
-    }
-  }
-
-  return {
-    memberIds: members.map(m => m.memberId),
-    filterMatched,
-    willSend,
-    suppressed,
-  };
+  return { members: [...byId.values()], filterMatched };
 }
 
 /** Location scope for an audience filter: a known school this actor can see. */
