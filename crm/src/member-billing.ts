@@ -21,6 +21,7 @@ import {
   type ChargeEnv,
 } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
+import { stillInTimeSql } from './split-time.ts';
 import { householdIds, oldPayments } from './family-payment-history.ts';
 import { guardianFamilies } from './member-payment-methods.ts';
 import { mayShowSql, purseOf, type Purse } from './payer-scope.ts';
@@ -189,18 +190,18 @@ function creditHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
 }
 
 /** The part of a split bill that this payer has not paid. */
-type OpenShare = { id: string; dueOn: string; cents: number; status: string; locationId: string };
+type OpenShare = { id: string; dueOn: string; cents: number; status: string; locationId: string; /** This payer still has time to agree. */ inTime: boolean };
 
 /** This person's own unpaid shares. In a family that has gone back to one purse, everybody's. */
 async function openShares(pool: SqlPool, familyIds: string[], purse: Purse): Promise<OpenShare[]> {
   if (![...purse.scopes.values()].some(scope => scope.split)) return [];
   return (await pool.query(
-    `select x.id::text as id, i.bill_date::text as due_on, x.amount_cents - x.paid_cents as cents, x.status, i.location_id
+    `select x.id::text as id, i.bill_date::text as due_on, x.amount_cents - x.paid_cents as cents, x.status, i.location_id, ${stillInTimeSql('$3::date')} as in_time
        from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id join memberships ms on ms.id = i.membership_id
       where i.status = 'split' and x.status not in ('paid', 'waived') and ms.family_id = any($1::uuid[])
         and x.guardian_id = any($2::uuid[]) order by i.bill_date`,
-    [familyIds, purse.mine],
-  )).rows.map(row => ({ id: String(row.id), dueOn: String(row.due_on), cents: num(row.cents), status: String(row.status), locationId: String(row.location_id) }));
+    [familyIds, purse.mine, chicagoToday()],
+  )).rows.map(row => ({ inTime: row.in_time === true, id: String(row.id), dueOn: String(row.due_on), cents: num(row.cents), status: String(row.status), locationId: String(row.location_id) }));
 }
 
 const shareHistoryItem = (share: OpenShare): BillingHistoryItem => ({
@@ -347,7 +348,7 @@ export async function currentBalance(pool: SqlPool, input: MemberBillingActor): 
     [purse.shared, chicagoToday(), seen],
   );
   const today = chicagoToday();
-  const shares = (await openShares(pool, familyIds, purse)).filter(share => (share.dueOn < today || share.status === 'declined') && (!seen || seen.includes(share.locationId)));
+  const shares = (await openShares(pool, familyIds, purse)).filter(share => !share.inTime && (share.dueOn < today || share.status === 'declined') && (!seen || seen.includes(share.locationId)));
   const pastDueCents = num(failed.rows[0]?.past_due_cents) + shares.reduce((sum, share) => sum + share.cents, 0);
   const pastDueCount = num(failed.rows[0]?.past_due_count) + shares.length;
   const openingOwedCents = num(opening.rows[0]?.owed_cents);

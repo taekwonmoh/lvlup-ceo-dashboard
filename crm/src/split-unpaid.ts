@@ -12,13 +12,15 @@ import type { ChargeEnv } from './charge-gate.ts';
 import { closeStaleClaims, finishRun, startRun, type DailyRunDeps, type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { addDays } from './hold-proration.ts';
 import type { Queryable } from './payment-link.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { chargeShare, queueShare } from './split-shares.ts';
 import type { Slot } from './split-terms.ts';
+import { agreeBySql } from './split-time.ts';
 
 const SHARE_VIEW = `
-  select x.id::text as id, x.item_id::text as item_id, x.split_id::text as split_id, x.slot, x.guardian_id::text as guardian_id, x.mode, x.amount_cents, x.paid_cents, x.fee_cents, x.total_cents, x.status, x.reason,
+  select x.id::text as id, ${agreeBySql}::text as agree_by, x.item_id::text as item_id, x.split_id::text as split_id, x.slot, x.guardian_id::text as guardian_id, x.mode, x.amount_cents, x.paid_cents, x.fee_cents, x.total_cents, x.status, x.reason,
          x.needs_staff, x.attempt_count, x.attempted_at, x.retry_on::text as retry_on, x.method_label, x.resolution_note, i.schedule_id::text as schedule_id, i.membership_id::text as membership_id,
          i.location_id, i.bill_date::text as bill_date, i.amount_cents as bill_cents, ms.family_id::text as family_id, s.plan_name, btrim(concat_ws(' ', g.first_name, g.last_name)) as payer_name,
          (select coalesce(sum(o.paid_cents), 0)::int from recurring_billing_shares o where o.item_id = i.id) as bill_paid_cents,
@@ -57,6 +59,8 @@ function shareView(row: Record<string, any>, today: string) {
     reasonText: status === 'unconfirmed' || status === 'planned' ? 'No clear answer came back. Look it up in Authorize.net before doing anything else.'
       : status === 'waived' ? 'Not owed.' : reasonText(row.reason) || (status === 'error' ? REASON_TEXT.charge_error : status === 'declined' ? 'Declined.' : ''),
     needsStaff: row.needs_staff === true, attempt: Number(row.attempt_count), attemptedAt: row.attempted_at == null ? null : new Date(row.attempted_at).toISOString(), retryOn: asDay(row.retry_on),
+    /** This payer still has time to agree until this day, so the share is not late. The morning after it is the last one that charges. */
+    agreeBy: row.agree_by && today <= addDays(String(row.agree_by), 1) ? String(row.agree_by) : null,
     methodLabel: String(row.method_label || ''), note: row.resolution_note as string | null,
     /** What to look for in Authorize.net. */
     invoiceNumber: gatewayInvoiceNumber(shareInvoiceNumber(String(row.schedule_id), String(row.bill_date), slot), Math.max(1, Number(row.attempt_count))),
@@ -123,7 +127,7 @@ export async function askedForBoth(db: Queryable, share: ShareView, ref: string,
   return (await waitingFor(db, share, line)).some(payment => payment.ref === ref && payment.otherPayer);
 }
 
-/** The unpaid shares at these schools. `lines` is a plan of today that has them, when the caller already made one. */
+/** The unpaid shares at these schools. One whose payer still has time to agree is only on the family's own page: nobody has to do anything about it. `lines` is a plan of today that has them, when the caller already made one. */
 export async function unpaidShares(db: Queryable, env: ChargeEnv, input: { locationIds: string[]; today: string; lines?: PlanLine[]; familyId?: string }): Promise<UnpaidShare[]> {
   const shares = (await db.query(
     `${SHARE_VIEW} where i.location_id = any($1::text[]) and i.status = 'split' and x.status not in ('paid', 'waived') and ($2::uuid is null or ms.family_id = $2::uuid)
@@ -140,12 +144,14 @@ export async function unpaidShares(db: Queryable, env: ChargeEnv, input: { locat
     // A share that is by hand is in no plan until somebody asks about it.
     const line = !open ? undefined : lines.get(share.id)
       ?? (await planFamily(db, { scheduleId: share.scheduleId, on: input.today, config, shareId: share.id })).lines.find(found => found.share?.id === share.id);
+    const inTime = !!share.agreeBy && (line?.action === 'share' || line?.reason === 'share_waits_to_agree');
+    if (inTime && !input.familyId) continue;
     const payments = await waitingFor(db, share, line);
     const offer = chargingOn ? shareOffer(line) : null;
     out.push({
-      ...share, chargeNow: payments.length ? null : offer, canQueue: open && !payments.length && !whyNotQueued(share, line),
+      ...share, agreeBy: inTime ? share.agreeBy : null, chargeNow: payments.length ? null : offer, canQueue: open && !payments.length && !whyNotQueued(share, line),
       // What the plan says today, when that is more than what the last try said.
-      reasonText: open && line?.reason && line.reason !== 'retry_later' && (share.status === 'due' || line.reason === 'split_off') ? reasonText(line.reason) || share.reasonText : share.reasonText,
+      reasonText: inTime && line!.action === 'share' ? 'Ready. It is charged with the next morning run.' : open && line?.reason && line.reason !== 'retry_later' && (share.status === 'due' || line.reason === 'split_off') ? reasonText(line.reason) || share.reasonText : share.reasonText,
       waiting: payments.length ? { reasonText: reasonText(line!.reason), payments, ifNot: offer } : null,
     });
   }

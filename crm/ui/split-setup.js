@@ -87,7 +87,7 @@
         (share.changes || []).map(function (row) { return '<p class="ss-quiet">From ' + esc(day(row.on)) + ': ' + esc(money(row.yourShareCents)) + '</p>'; }).join('') + '</div>';
     }).join('');
   }
-  function firstChargeHtml() { return '<p>' + (data.firstChargeOn ? 'Your first charge is on ' + esc(day(data.firstChargeOn)) + '.' : 'The school will confirm your first charge date.') + '</p>'; }
+  function firstChargeHtml() { return '<p>' + (data.firstWords ? esc(data.firstWords) : data.firstChargeOn ? 'Your first charge is on ' + esc(day(data.firstChargeOn)) + '.' : 'The school will confirm your first charge date.') + '</p>'; }
 
   /** "You are all set" only when nothing is left to do. */
   function doneHtml() {

@@ -153,6 +153,7 @@
     return '<div class="card sp-card"><div class="split"><strong>' + esc(studentWords(body, split)) + '</strong><span class="badge ' + (split.ready && !split.endsOn ? 'ok' : split.needsChoice ? 'bad' : '') + '">' +
       esc(split.endsOn ? (over ? 'Ended ' : 'Ends ') + day(split.endsOn) : split.ready ? 'Ready' : 'Not ready yet') + '</span></div>' +
       '<p class="meta">' + esc((split.startOn > today() ? 'Starts with the ' + day(split.startOn) + ' bill.' : 'Since the ' + day(split.startOn) + ' bill.') + (split.endsOn ? ' Bills already open keep their shares.' : '')) + '</p>' +
+      (split.chargeBy && split.chargeBy >= today() && !split.endsOn ? '<p class="meta">' + esc('Both payers have until ' + day(split.chargeBy) + ' to agree to the first bill. Each one’s share is charged the morning after they agree, but not before the bill date.') + '</p>' : '') +
       split.payers.map(function (payer) { return payerHtml(ctx, body, split, payer); }).join('') +
       (split.needsChoice ? chooseHtml(ctx, body, split) : '') +
       (split.endsOn || body.can.readOnly ? '' : '<div class="sp-acts">' + btn(ctx, 'sp-change', 'Change the split', on) + btn(ctx, 'sp-end', 'End the split', on) + '</div>') + '</div>';
@@ -256,6 +257,7 @@
     d.percent = typed('sp-percent', d.percent);
     d.fixed = typed('sp-fixed', d.fixed);
     d.startOn = typed('sp-start', d.startOn);
+    d.chargeBy = typed('sp-by', d.chargeBy);
     d.other = typed('sp-other', d.other);
     var body = bodyOf(sheet.memberId);
     if (body) body.methods.forEach(function (row) { d.owners[row.id] = typed('sp-own-' + row.id, d.owners[row.id] || ''); });
@@ -265,7 +267,7 @@
   function draftFrom(body, split) {
     var one = body.people[0];
     var two = body.people.filter(function (row) { return one && row.id !== one.id; })[0];
-    var d = { all: false, payer1: one ? one.id : '', payer2: two && body.people.length === 2 ? two.id : '', kind: 'percent', percent: '50', slot: 1, fixed: '', startOn: '', when: 'next', hand1: false, hand2: false, other: '', owners: {}, replacesId: null };
+    var d = { all: false, payer1: one ? one.id : '', payer2: two && body.people.length === 2 ? two.id : '', kind: 'percent', percent: '50', slot: 1, fixed: '', startOn: '', chargeBy: '', when: 'next', hand1: false, hand2: false, other: '', owners: {}, replacesId: null };
     body.methods.forEach(function (row) { d.owners[row.id] = row.owner ? row.owner.guardianId : ''; });
     if (!split) return d;
     d.all = split.allStudents;
@@ -324,6 +326,7 @@
           '<label>Dollars each time<input id="sp-fixed" inputmode="decimal" autocomplete="off" value="' + esc(typed('sp-fixed', d.fixed)) + '"' + off + '></label><p class="meta">' + esc(d.slot === 1 ? two : one) + ' pays the rest, even when the price or a credit changes the bill.</p>') +
       '<fieldset><legend>When does it start?</legend>' + radio(ctx, 'sp-when', 'next', d.when === 'next', 'With the next bill') + radio(ctx, 'sp-when', 'date', d.when === 'date', 'On a day I pick') + '</fieldset>' +
       (d.when === 'date' ? '<label>First day<input type="date" id="sp-start" value="' + esc(typed('sp-start', d.startOn)) + '"' + off + '></label><p class="meta">The first bill on or after that day is split.</p>' : '') +
+      '<label>Last day to agree (you can leave this empty)<input type="date" id="sp-by" value="' + esc(typed('sp-by', d.chargeBy)) + '"' + off + '></label><p class="meta">Pick a day to give both payers more time for the first split bill. Whoever adds a card or bank account and agrees by then is charged their share the next morning. Empty: a share nobody agreed to by the bill date is not charged by itself.</p>' +
       '<fieldset><legend>Does anyone pay by hand?</legend>' + [[1, one, d.hand1], [2, two, d.hand2]].map(function (row) {
         return '<label class="sp-choice"><input type="checkbox" data-act="sp-hand" data-slot="' + row[0] + '"' + (row[2] ? ' checked' : '') + off + '><span>' + esc(row[1] + ' pays by cash or check, and staff record it') + '</span></label>';
       }).join('') + '</fieldset>' +
@@ -501,6 +504,7 @@
       owners: Object.keys(d.owners).filter(function (id) { return d.owners[id] && (d.owners[id] === d.payer1 || d.owners[id] === d.payer2) && !ownerNow(id); }).map(function (id) { return { profileId: id, guardianId: d.owners[id] }; }),
     };
     if (d.when === 'date' && d.startOn) body.startOn = d.startOn;
+    if (d.chargeBy) body.chargeBy = d.chargeBy;
     if (!d.all && d.other) body.otherBillsGuardianId = d.other;
     if (d.replacesId) body.replacesId = d.replacesId;
     return body;
@@ -521,6 +525,7 @@
     post(ctx, '/preview', request(), function (body) { sheet.preview = body; sheet.step = 'preview'; sheet.message = note || ''; }, function (res) {
       var details = detailsOf(res);
       if (codeOf(res) === 'same_address' && details.move) { sheet.move = details.move; return true; }
+      if (codeOf(res) === 'bad_charge_by') { sheet.step = 'how'; sheet.message = messageOf(res, 'Choose another last day to agree.'); return true; }
       if (codeOf(res) !== 'too_early' || !details.earliest) return false;
       sheet.step = 'how';
       sheet.message = messageOf(res, '') + (messageOf(res, '').indexOf(day(details.earliest)) < 0 ? ' The first day you can pick is ' + day(details.earliest) + '.' : '');

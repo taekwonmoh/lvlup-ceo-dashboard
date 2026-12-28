@@ -76,7 +76,7 @@
         (can.chargeAndWaive ? btn(ctx, 'su-waive', 'Not owed', share.id) : '');
     }
     if (where !== 'profile' && share.memberId) acts += btn(ctx, 'open', 'Open profile', share.memberId);
-    return '<div class="card sp-card"><div class="split"><strong>' + esc(share.payerName + ' owes ' + ctx.money(share.leftCents)) + '</strong><span class="badge' + (share.daysLate > 0 ? ' bad' : '') + '">' + esc(share.daysLate > 0 ? share.daysLate + (share.daysLate === 1 ? ' day late' : ' days late') : 'Due today') + '</span></div>' +
+    return '<div class="card sp-card"><div class="split"><strong>' + esc(share.payerName + ' owes ' + ctx.money(share.leftCents)) + '</strong><span class="badge' + (share.daysLate > 0 && !share.agreeBy ? ' bad' : '') + '">' + esc(share.agreeBy ? (share.chargeNow ? 'Charged next morning' : 'Has until ' + day(share.agreeBy)) : share.daysLate > 0 ? share.daysLate + (share.daysLate === 1 ? ' day late' : ' days late') : 'Due today') + '</span></div>' +
       '<div class="meta">' + esc([share.memberNames, share.planName, 'bill of ' + day(share.dueOn) + ', ' + ctx.money(share.billCents), where === 'profile' ? '' : schoolName(ctx, share.locationId)].filter(Boolean).join(' · ')) + '</div>' +
       '<p>' + esc(whoPaid(ctx, share)) + '</p>' + (share.reasonText ? '<p class="meta">' + esc(share.reasonText + (share.retryOn && share.mode === 'auto' ? ' It is tried again on ' + day(share.retryOn) + '.' : '')) + '</p>' : '') +
       (share.checkKey ? '<p class="note">Invoice ' + esc(share.invoiceNumber) + '. Somebody has to answer this under Charges to check. Do not take this payment again before that.</p>' : '') +

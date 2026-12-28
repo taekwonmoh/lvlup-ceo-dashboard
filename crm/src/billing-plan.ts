@@ -26,6 +26,7 @@ import { countedSalesSql, importedCentsSql, importedCoversSql, importedInLedgerS
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 import { featureOn } from './feature-flags.ts';
+import { agreeByFor, CAN_STILL_AGREE } from './split-time.ts';
 import { hasPayers, loadSplits, payerReady, shareCents, splitFor, wholePayer, type FamilySplit, type ShareReason, type Slot, type SplitTerms, type WholeReason } from './split-terms.ts';
 import { loadLots, planCreditSchools, unuse, usedCents, useLots, type CreditBill, type CreditUse, type TuitionLot } from './tuition-credits.ts';
 
@@ -269,7 +270,7 @@ export type PlanReason =
   // no_method, or decide when the bill was tried before
   | 'no_saved_method' | 'card_expired' | 'no_default_method' | 'choose_lvlup_card'
   // a bill two payers share
-  | 'other_payer_paid_whole' | 'split_ended' | 'split_payer_left' | 'split_unclear' | 'split_off' | 'share_not_due_yet' | ShareReason | WholeReason
+  | 'other_payer_paid_whole' | 'split_ended' | 'split_payer_left' | 'split_unclear' | 'split_off' | 'share_not_due_yet' | 'share_waits_to_agree' | ShareReason | WholeReason
   // settle
   | 'gymdesk_payment' | 'crm_payment' | 'account_credit';
 
@@ -332,6 +333,8 @@ export type PlanShare = {
   method: PlanMethod | null;
   /** Why it is not charged now. */
   reason: PlanReason | null;
+  /** This payer can still agree until this day, and is charged the morning after. Nobody has to do anything yet. */
+  agreeBy?: string;
 };
 
 export type PlanLine = {
@@ -1561,7 +1564,8 @@ export async function planBillingRun(db: Queryable, input: {
   for (const draft of sharing) {
     const { line, row, share, stop } = draft;
     line.creditsSeen = creditsSeen;
-    const payer = splits.get(row.familyId || '')!.terms.find(terms => terms.id === share.splitId)!.payers.find(found => found.slot === share.slot)!;
+    const agreed = splits.get(row.familyId || '')!.terms.find(terms => terms.id === share.splitId)!;
+    const payer = agreed.payers.find(found => found.slot === share.slot)!;
     const ready = payerReady(payer, {
       membershipId: row.membershipId, cadence: row.cadence, merchantLocationId: row.merchantId, dueOn: line.dueOn, cents: share.amountCents, on: dayFor(line), feeCents: feeOf(fees.get(row.merchantId)),
     });
@@ -1585,8 +1589,11 @@ export async function planBillingRun(db: Queryable, input: {
     // Opened early to put a payment on it. Nobody is charged before the bill date.
     else if (line.dueOn > on) { line.action = 'skip'; line.reason = 'share_not_due_yet'; }
     else if (share.status === 'due') {
+      // Staff gave the payers time to agree. Whoever does is charged the next morning, also when a run was missed.
+      const by = share.needsStaff || share.attempts ? null : agreeByFor(agreed, line.dueOn);
+      if (by && on <= by && CAN_STILL_AGREE.has(ready.reason)) { line.action = 'skip'; line.reason = 'share_waits_to_agree'; }
       // Opened by a run that stopped, or waiting for this payer's new card.
-      if (daysApart(line.dueOn, answerOn(line)) > config.maxDaysLate) decide(ready.reason || 'late');
+      else if (daysApart(by || line.dueOn, answerOn(line)) > config.maxDaysLate) decide(ready.reason || 'late');
       else if (!ready.method) decide(ready.reason);
       else { line.action = 'share'; line.reason = null; }
     }
@@ -1648,6 +1655,8 @@ function shareOut(line: PlanLine, row: ScheduleRow, terms: SplitTerms, fee: FeeC
       membershipId: row.membershipId, cadence: row.cadence, merchantLocationId: row.merchantId, dueOn: line.dueOn, cents: amountCents, on, feeCents: feeOf(fee),
     });
     if (mine?.unclear) return [{ ...base, mode: 'hand', reason: ready.reason === 'pays_by_hand' ? 'pays_by_hand' : mine.unclear }];
+    const agreeBy = agreeByFor(terms, line.dueOn);
+    if (!ready.method && agreeBy && on <= agreeBy && CAN_STILL_AGREE.has(ready.reason)) return [{ ...base, mode: 'auto', reason: ready.reason, agreeBy }];
     if (!ready.method) return [{ ...base, mode: ready.auto ? 'auto' : 'hand', reason: ready.reason }];
     if (!fee) return [{ ...base, mode: 'auto', method: ready.method, totalCents: left, reason: null }];
     const feeCents = feeCentsFor(left, ready.method.type, fee);
