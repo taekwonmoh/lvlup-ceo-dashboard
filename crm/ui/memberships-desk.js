@@ -616,7 +616,7 @@
       '<div class="set-head"><h2>' + (here ? '' : 'For sale · ') + esc(ctx.school(sc.id)) + '</h2>' + (can ? '<button type="button" class="big" data-act="mem-edit">Add a membership</button>' : '') + '</div>' +
       '<p class="set-help mem-lede">A new price is for people who join from now on. Members keep the price they have.' + (can ? '' : ' Prices are changed by a login with Settings and Revenue access.') + '</p>' +
       '<p class="set-problem" role="alert">' + esc(st.problem) + '</p>' +
-      list + introHtml(ctx, sc) +
+      list + introHtml(ctx, sc) + (root.CrmReferrals ? root.CrmReferrals.settingHtml() : '') +
       (can ? '<p class="set-help">Hold and cancellation rules are in <a href="#settings-membership">Settings, Memberships</a>.</p>' : ''), enroll);
   }
 

@@ -343,7 +343,7 @@
       '<div class="en-label">Parent</div>' + field('First name', 'g.firstName', g.firstName) + field('Last name', 'g.lastName', g.lastName) +
       field('Email', 'g.email', g.email, ' type="email"') + field('Phone', 'g.phone', g.phone, ' type="tel"') +
       '<p class="en-note">If this parent is already on file, the student is added to the same family.</p>' +
-      at.students.map(studentHtml).join('') +
+      (root.CrmReferrals ? root.CrmReferrals.enrollHtml() : '') + at.students.map(studentHtml).join('') +
       '<div class="en-actions">' + button('student-add', 'Add another child', 'ghost') + (at.canSeeOld ? button('old-prices', at.oldPlans ? 'Hide old prices' : 'Show old prices', 'ghost') : '') + '</div>' +
       (at.plans && !at.plans.length ? '<p class="en-need">Nothing is for sale at this school yet. Add a membership on the Memberships page.</p>' : '') +
       (at.plansFailed ? '<div class="en-actions">' + button('plans-retry', 'Load memberships again', 'ghost') + '</div>' : '') +
@@ -422,9 +422,16 @@
     return '<p><strong>' + esc(m.dueCents ? 'First payment for ' + name + ': ' + money(m.dueCents) : 'Nothing to pay now for ' + name) + '</strong>. That is ' + money(m.amountCents) + ' less the ' + money(intro.creditCents - m.carryCents) + ' same-day intro credit' +
       (m.otherCreditCents ? ' and ' + money(m.otherCreditCents) + ' of other credit' : '') + '.' + (m.carryCents ? ' ' + money(m.carryCents) + ' is left for the next payment.' : '') + '</p>';
   }
+  /** Who sent this family. Looked up again when the lead, the sign-up or the parent on the form changes. */
+  var senderTimer = null;
+  function sender() {
+    if (root.CrmReferrals && at && at.kind === 'member' && !at.done) root.CrmReferrals.enrollFor({ form: at, schoolId: at.schoolId, leadId: at.leadId, requestId: at.requestId, email: at.guardian.email, phone: at.guardian.phone });
+  }
+  function askSender() { clearTimeout(senderTimer); senderTimer = setTimeout(sender, 500); }
   function render() {
     var host = document.getElementById('enroll-desk-root');
     if (!host || !at) return;
+    sender();
     var old = host.querySelector('.en-scroll');
     var top = old ? old.scrollTop : 0;
     host.innerHTML = '<div class="en-overlay"><div class="en-sheet" role="dialog" aria-label="' + (at.kind === 'trial' ? 'Add a lead or trial' : 'Enroll a student') + '"><div class="en-head"><div><h2>' + (at.kind === 'trial' ? 'Add a lead or trial' : 'Enroll a student') + '</h2></div>' +
@@ -454,7 +461,7 @@
     // The answer was about the student whose name was here.
     if (/^s\d+\.firstName$/.test(key)) at.students[Number(parts[0].slice(1))].introOn = '';
     if (/\.planId$/.test(key) || key === 'firstPaymentOn' || key === 'discountPercent') askQuote();
-    else if (/^s\d+\.(firstName|lastName|birthDate)$/.test(key) || key === 'g.email' || key === 'g.phone') askIntro();
+    else if (/^s\d+\.(firstName|lastName|birthDate)$/.test(key) || key === 'g.email' || key === 'g.phone') { askIntro(); askSender(); }
   }
   function nextPayments(d) {
     var dates = d.members.filter(function (m) { return m.amountCents > 0 && m.nextPaymentOn; }).map(function (m) { return m.nextPaymentOn; });
@@ -615,7 +622,7 @@
       send('/v1/enroll/household', { method: 'POST', body: {
         locationId: at.schoolId, guardian: at.guardian, firstPaymentOn: at.firstPaymentOn, discountPercent: at.discountPercent,
         students: at.students.map(function (s, i) { return Object.assign({}, s, priced ? { quotedCents: lines[i].amountCents } : {}, priced && lines[i].intro ? { quotedCreditCents: lines[i].intro.creditCents } : {}); }),
-        leadId: at.leadId || null, requestId: at.requestId || null,
+        leadId: at.leadId || null, requestId: at.requestId || null, sentBy: root.CrmReferrals ? root.CrmReferrals.enrollPick() : undefined,
       } }, 'Nothing was saved. Try again.', function (body) {
         if (!body.persisted) { at.error = 'Nothing was saved. Try again.'; return; }
         at.done = body;

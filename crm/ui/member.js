@@ -620,9 +620,8 @@
         '<button type="button" class="big primary" data-act="refer-invite"' + (ui.referBusy ? ' disabled' : '') + '>' + (ui.referBusy ? 'Sending…' : 'Send invite') + '</button>' +
         '<p class="meta">' + (ui.referLive && ui.referLive.referralEnabled ? 'Invites are sent by email.' : 'Preview only — the invite is recorded but nothing is sent while referrals are gated off.') + '</p>'
       : '';
-    var refer = '<article class="card" data-refer-card="true"><h3>Refer a Friend</h3><p>Share your link. When your friend becomes a paying member and the first tuition draft succeeds, you earn a bonus month.</p>' +
+    var refer = '<article class="card" data-refer-card="true"><h3>Refer a Friend</h3><p>When a new student joins LVLUP with your link and their first tuition payment goes through, your next tuition payment is free.</p>' +
       '<p><strong>' + esc(card.code) + '</strong></p><p class="meta">' + esc(card.shareUrl) + '</p>' + share +
-      '<p>Bonus months earned: <strong>' + esc(card.earned) + '</strong> · Pending ' + esc(card.pending) + ' · Applied ' + esc(card.applied) + '</p>' +
       friendRows + inviteForm + '</article>';
     var banners = rules.memberEventBannersHtml(portalEvents(who), store.today, esc, placeLabel);
     // "Needs your attention" — the things a family must do themselves so no front
@@ -985,7 +984,7 @@
       : '';
     return '<h1>Payments</h1>' + uiLib.liveNote(ui.liveNote) + liveBill + '<p class="lede">Preview only. Nothing is charged from this screen.</p>' +
       balanceCard() +
-      '<div class="card" data-bonus-month="true"><div class="meta">Next draft</div><div class="price">' + esc(uiLib.money(0)) + '</div><div>' + esc(rules.prettyDate(data.nextDraftOn)) + ' · Referral bonus month</div>' +
+      '<div class="card" data-bonus-month="true"><div class="meta">Next draft</div><div class="price">' + esc(uiLib.money(0)) + '</div><div>' + esc(rules.prettyDate(data.nextDraftOn)) + ' · Referral: free payment</div>' +
       '<p class="meta">Sample tuition is waived for this draft. Pro Shop stays full price. Nothing was charged.</p></div>' +
       '<div class="card"><div class="meta">Following draft</div><div class="price">' + esc(uiLib.money(amount)) + '</div><div>' + esc(who.plan) + '</div>' +
       '<p>Tuition credit ready: <strong>' + esc(uiLib.money(data.creditCents)) + '</strong></p></div>' +

@@ -8,8 +8,8 @@
  *   GET  /v1/family-referrals/settings       the switch, and what turning it off would undo.
  *   POST /v1/family-referrals/settings       { on } Owners only.
  *   GET  /v1/family-referrals/search?q=      families that can be picked as the sender.
- *   GET  /v1/family-referrals/suggest?leadId=&email=&phone=   who sent this new family, before it is enrolled.
- *   GET  /v1/family-referrals/family?familyId=   one family: who sent them, their link, and whom they sent.
+ *   GET  /v1/family-referrals/suggest?leadId=&requestId=&email=&phone=   who sent this new family, before it is enrolled.
+ *   GET  /v1/family-referrals/family?familyId= | memberId=   one family: who sent them, their link, and whom they sent.
  *   GET  /v1/family-referrals/students?id=   the sending family's students whose tuition can be the free one.
  *   POST /v1/family-referrals/link           { familyId } makes the family's link, for a printed QR code.
  *   POST /v1/family-referrals/sent-by        { familyId | leadId, referrerFamilyId | null, reason }
@@ -70,7 +70,7 @@ export async function handleFamilyReferrals(ctx: { method: string; parts: string
     if (id === 'search' && parts.length === 3) return findFamilies(pool, actor, String(search.get('q') || ''));
     if (id === 'suggest' && parts.length === 3) return suggest(pool, actor, search);
     if (id === 'students' && parts.length === 3) return students(pool, actor, String(search.get('id') || ''));
-    if (id === 'family' && parts.length === 3) return oneFamily(pool, actor, String(search.get('familyId') || ''));
+    if (id === 'family' && parts.length === 3) return oneFamily(pool, actor, await familyAsked(pool, search));
     throw HIDDEN();
   }
   if (method !== 'POST') throw HIDDEN();
@@ -335,14 +335,27 @@ async function suggest(pool: SqlPool, actor: Actor, search: URLSearchParams): Pr
   if (leadId && (!lead || !canSeeLocation(actor, String(lead.location_id)))) throw HIDDEN();
   const contacts = await contactsOf(pool, null, { email: String(lead?.email || search.get('email') || ''), phone: String(lead?.phone || search.get('phone') || '') });
   const none = { status: 200, body: { on: true, sentBy: null, nobody: false, two: false } };
-  if (!leadId && !contacts.emails.length && !contacts.phones.length) return none;
+  // The form a family filled in on the website keeps the code of its link.
+  const requestId = isId(search.get('requestId')) ? String(search.get('requestId')) : '';
+  const request = requestId ? (await pool.query(
+    `select r.location_id, c.family_id::text as family from enrollment_requests r left join referral_codes c on c.code = r.children->0->>'referral' and c.active where r.id = $1`, [requestId])).rows[0] : null;
+  if (requestId && (!request || !canSeeLocation(actor, String(request.location_id)))) throw HIDDEN();
+  const byForm = request?.family ? [String(request.family)] : [];
+  if (!leadId && !requestId && !contacts.emails.length && !contacts.phones.length) return none;
   const said = await staffSaid(pool, leadId ? [leadId] : [], null);
   if (said === 'nobody') return { status: 200, body: { on: true, sentBy: null, nobody: true, two: false } };
   const setting = await referralSetting(pool);
-  const senders = said ? [said] : [...new Set((await openReferrals(pool, { leadIds: leadId ? [leadId] : [], memberId: null }, contacts, setting.startsAt!)).map(row => row.familyId))];
+  const senders = said ? [said] : [...new Set([...byForm, ...(await openReferrals(pool, { leadIds: leadId ? [leadId] : [], memberId: null }, contacts, setting.startsAt!)).map(row => row.familyId)])];
   if (!senders.length) return none;
   if (senders.length > 1) return { status: 200, body: { on: true, sentBy: null, nobody: false, two: true } };
   return { status: 200, body: { on: true, sentBy: shown(actor, (await familiesInfo(pool, senders)).get(senders[0])), nobody: false, two: false } };
+}
+
+/** A family by its own number, or by one of its students. */
+async function familyAsked(pool: SqlPool, search: URLSearchParams): Promise<string> {
+  const memberId = search.get('memberId');
+  if (!memberId) return String(search.get('familyId') || '');
+  return String((await pool.query(`select family_id::text as id from members where id = $1`, [assertUuid(memberId)])).rows[0]?.id || '');
 }
 
 async function oneFamily(pool: SqlPool, actor: Actor, familyId: string): Promise<DispatchResult> {

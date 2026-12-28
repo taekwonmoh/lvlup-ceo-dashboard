@@ -389,6 +389,6 @@ test('a first paid membership makes no dollar reward either', async () => {
   const still = await api('GET', '/v1/families/' + referrer.familyId + '/credits', admin);
   assert.equal(still.json.balanceCents, 0);
   const statement = await api('GET', '/v1/families/' + referrer.familyId + '/statements?year=2026', admin);
-  assert.equal(statement.json.creditBalanceCents, 3000);
+  assert.equal(statement.json.creditBalanceCents, 0);
   assert.equal(statement.json.delivery, 'not_sent');
 });

@@ -40,7 +40,7 @@ import {
 } from './daily-recurring-billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { settleAfterPriceChange } from './desk-settle.ts';
-import { referralsAfterChange } from './family-referrals.ts';
+import { creditLabels, referralsAfterChange } from './family-referrals.ts';
 import { CrmError } from './errors.ts';
 import { leaveCanceled } from './gymdesk-canceled.ts';
 import { newestTriedSql } from './gymdesk-loaded.ts';
@@ -75,6 +75,7 @@ async function preview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, se
   const { lines } = await planBillingRun(pool, {
     on, locationIds, config, env, only: line => isFirst(line) || (line.kind === 'retry' ? line.retryOn === on : line.billOn === on),
   });
+  const labels = await creditLabels(pool, lines);
   const charges = lines.filter(line => line.action === 'charge');
   const sum = (pick: (line: PlanLine) => number) => charges.reduce((total, line) => total + pick(line), 0);
   const newest = (await pool.query(
@@ -103,7 +104,7 @@ async function preview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, se
       skippedCount: lines.filter(line => line.action === 'skip' || line.action === 'settle').length,
       decisionCount: lines.filter(line => line.action === 'decide' || line.action === 'no_method').length,
     },
-    lines: lines.map(lineView),
+    lines: lines.map((line, i) => ({ ...lineView(line), ...(labels[i] ? { creditLabel: labels[i] } : {}) })),
   };
 }
 

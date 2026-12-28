@@ -126,8 +126,11 @@
     return order.sort(function (a, b) { return String(a[0].memberNames).localeCompare(String(b[0].memberNames)); });
   }
 
+  /** "$180.00 (Referral: free payment)" or "a $20.00 credit" */
+  function creditWord(ctx, line) { return line.creditLabel ? ctx.money(line.creditCents) + ' (' + line.creditLabel + ')' : 'a ' + ctx.money(line.creditCents) + ' credit'; }
+
   function amounts(ctx, line) {
-    return (line.creditCents ? ctx.money(line.tuitionCents + line.creditCents) + ' less a ' + ctx.money(line.creditCents) + ' credit' : ctx.money(line.tuitionCents)) + (line.feeCents ? ' + ' + ctx.money(line.feeCents) + ' card fee' : '');
+    return (line.creditCents ? ctx.money(line.tuitionCents + line.creditCents) + ' less ' + creditWord(ctx, line) : ctx.money(line.tuitionCents)) + (line.feeCents ? ' + ' + ctx.money(line.feeCents) + ' card fee' : '');
   }
 
   function familyHtml(ctx, lines) {
@@ -154,7 +157,7 @@
       return fold(ctx, id + ':' + why, why + ' (' + groups[why].length + ')', function () {
         return groups[why].map(function (line) {
           return '<div class="br-line"><strong>' + ctx.esc(line.memberNames || 'Member not known') + '</strong><span class="meta">' +
-            ctx.esc([schoolName(ctx, line.locationId), 'due ' + day(line.dueOn), line.creditCents ? ctx.money(line.tuitionCents + line.creditCents) + ' less a ' + ctx.money(line.creditCents) + ' credit' : ctx.money(line.tuitionCents), line.until ? 'until ' + day(line.until) : ''].filter(Boolean).join(' · ')) + '</span></div>';
+            ctx.esc([schoolName(ctx, line.locationId), 'due ' + day(line.dueOn), line.creditCents ? ctx.money(line.tuitionCents + line.creditCents) + ' less ' + creditWord(ctx, line) : ctx.money(line.tuitionCents), line.until ? 'until ' + day(line.until) : ''].filter(Boolean).join(' · ')) + '</span></div>';
         }).join('');
       });
     }).join('');

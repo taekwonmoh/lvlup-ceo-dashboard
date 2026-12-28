@@ -926,6 +926,12 @@ export async function referralCredits(conn: Pick<Sql, 'query'>, creditIds: strin
   return new Set((await conn.query(`select id::text as id from tuition_credits where id = any($1::uuid[]) and reason = 'referral_reward' and note = $2`, [creditIds, REFERRAL_LABEL])).rows.map(row => String(row.id)));
 }
 
+/** The word staff see next to the credit on each of these bills: "Referral: free payment", or null for any other credit. */
+export async function creditLabels(conn: Pick<Sql, 'query'>, lines: Array<{ creditUses: Array<{ creditId: string }> }>): Promise<Array<string | null>> {
+  const free = await referralCredits(conn, [...new Set(lines.flatMap(line => line.creditUses.map(use => use.creditId)))]);
+  return lines.map(line => (line.creditUses.length && line.creditUses.every(use => free.has(use.creditId)) ? REFERRAL_LABEL : null));
+}
+
 const longDay = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric' });
 /** "March 1" or "March 1 and March 15" */
 export function daysText(days: string[]): string {
