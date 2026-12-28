@@ -174,6 +174,30 @@ for (const [what, code, blocks] of [['a bill', 'bill', true], ['a credit', 'cred
   });
 }
 
+test('a bill moves with one press only when both accounts already pay with the same card', async () => {
+  const keep = await alder();
+  const old = await birch();
+  const bill = await kit.membership(old.familyId, old.students[0]);
+  await kit.membership(keep.familyId, keep.students[0]);
+  await kit.card(old.familyId);
+  await kit.card(keep.familyId);
+  await ask('Bea', 'Birch', '2015-05-05');
+  const [request] = (await links('bo@example.test')).toAnswer;
+  await answer('bo@example.test', request.id, 'approve');
+  const lead = kit.staff();
+  const row = async () => (await kit.call(lead, 'GET', '/v1/desk/family-requests')).requests[0];
+  assert.deepEqual([(await row()).canJoin, (await row()).inTheWay.map((one: any) => one.code)], [false, ['bill', 'card']]);
+
+  // The same card on both: the kept family's default is the card the other one pays with.
+  await kit.pool.query(`insert into payment_profile_links (profile_id, family_id, location_id, merchant_location_id, is_default) select id, $1, 'waunakee', 'waunakee', true from payment_profiles where family_id = $2`, [keep.familyId, old.familyId]);
+  assert.deepEqual([(await row()).canJoin, (await row()).inTheWay.map((one: any) => one.code)], [true, ['bill_same_card']]);
+  const before = await kit.one(`select plan_id, status::text as status, next_bill_on, started_on, anchor_on from memberships where id = $1`, [bill]);
+  await kit.call(lead, 'POST', `/v1/desk/family-requests/${(await row()).id}/join`);
+  assert.deepEqual(await kit.one(`select plan_id, status::text as status, next_bill_on, started_on, anchor_on from memberships where id = $1`, [bill]), before);
+  assert.equal(String((await kit.one(`select family_id from memberships where id = $1`, [bill])).family_id), keep.familyId);
+  assert.equal(await lookupParentByEmail(kit.pool as never, 'bo@example.test'), null);
+});
+
 test('a no changes nothing, the asker is not told, and asking again sends nothing', async () => {
   await alder();
   const old = await birch();
@@ -232,12 +256,19 @@ test('leaving with a bill on it goes to staff', async () => {
   const [row] = (await kit.call(kit.staff(), 'GET', '/v1/desk/family-requests')).requests;
   assert.deepEqual([row.kind, row.canJoin, row.student.name], ['leave', false, 'Max Alder']);
   await assert.rejects(kit.call(await kit.signIn('pat@example.test'), 'POST', '/v1/family/links/leave'), refuses('not_allowed', 403));
+  // Staff moved Max another way. The request goes away by itself.
+  const other = await birch();
+  await kit.pool.query(`update members set family_id = $2 where id = $1`, [fam.students[1], other.familyId]);
+  assert.deepEqual((await kit.call(kit.staff(), 'GET', '/v1/desk/family-requests')).requests, []);
+  await endOldRequests(kit.pool as never);
+  assert.deepEqual(await state(), ['ended']);
 });
 
 test('a request nobody answers ends after 30 days', async () => {
   await alder();
   await birch();
   await ask('Bea', 'Birch', '2015-05-05');
+  await ask('Nobody', 'Here', '2015-05-05');
   await kit.pool.query(`update family_link_requests set expires_at = now() - interval '1 minute'`);
   assert.deepEqual((await links('bo@example.test')).toAnswer, []);
   await endOldRequests(kit.pool as never);

@@ -105,7 +105,7 @@
     if (c.kind && c.kind !== 'other') return '';
     if (!c.email) return '<p class="meta">Add an email to give this person a sign-in or newsletters.</p>';
     function row(key, label, words, locked) {
-      return '<div class="info-reach"><span><strong>' + label + '</strong><span class="meta">' + esc(words) + '</span></span>' + (locked ? '' : '<span class="info-reach-acts"><button type="button" class="chip' + (a[key] ? ' on' : '') + '" data-act="info-access" data-id="' + esc(c.id) + '" data-key="' + key + '" aria-pressed="' + (a[key] ? 'true' : 'false') + '"' + (st.busy ? ' disabled' : '') + '>' + (a[key] ? 'Turn off' : 'Turn on') + '</button></span>') + '</div>';
+      return '<div class="info-reach info-access"><span><strong>' + label + '</strong><span class="meta">' + esc(words) + '</span></span>' + (locked ? '' : '<span class="info-reach-acts"><button type="button" class="chip' + (a[key] ? ' on' : '') + '" data-act="info-access" data-id="' + esc(c.id) + '" data-key="' + key + '" aria-pressed="' + (a[key] ? 'true' : 'false') + '"' + (st.busy ? ' disabled' : '') + '>' + (a[key] ? 'Turn off' : 'Turn on') + '</button></span>') + '</div>';
     }
     var signIn = !a.signIn ? 'Off. Turned on, they see every student, book classes, and can pay with the saved cards.'
       : a.needsStaff ? 'Not yet. Somebody else already uses this email. See Family requests.' : a.state === 'on' ? 'On. They have signed in.' : 'On. Waiting for their first sign-in.';

@@ -869,6 +869,23 @@ export async function methodStillChosen(db: Queryable, line: Pick<PlanLine, 'fam
   return here.some(profile => profile.id === line.method!.profileId) && !needsDefault(here, on);
 }
 
+/**
+ * Whether a bill of family `from` would be charged to the same saved method after it moved to family
+ * `to`. Asked before two households become one (family-money.ts). Anything unclear is a no.
+ */
+export async function sameMethodAfterMove(db: Queryable, bill: { from: string; to: string; locationId: string; merchantId: string; autopay: PayMethod | null }, on: string): Promise<boolean> {
+  const all = await loadProfiles(db, [bill.from, bill.to]);
+  const pick = (family: string) => {
+    const here = (all.get(family) || []).filter(profile => profile.locationId === bill.merchantId);
+    return needsDefault(here, on) ? null : pickPaymentWithFallback(here, { merchantLocationId: bill.merchantId, autopayMethod: bill.autopay, on }).profile;
+  };
+  const before = pick(bill.from);
+  const after = pick(bill.to);
+  if (!before || !after || before.id !== after.id) return false;
+  // A shared card is shared for each school by itself.
+  return !after.shared || (await db.query(`select 1 from payment_profile_links where profile_id = $1 and family_id = $2 and location_id = $3 and merchant_location_id = $4`, [after.id, bill.to, bill.locationId, bill.merchantId])).rows.length > 0;
+}
+
 /** Several methods could be charged and none of them is the one default. The owner's rule is to charge the default, so nothing is guessed. */
 function needsDefault(here: SavedProfile[], on: string): boolean {
   if (chosenDefault(here)) return false;

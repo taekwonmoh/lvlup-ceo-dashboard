@@ -87,7 +87,7 @@ async function whoAnswers(db: Sql, student: Row): Promise<Array<{ email: string;
 
 /** Everything that keeps these two households from becoming one by itself. */
 async function inTheWay(db: Sql, request: { familyId: string; otherId: string; memberId: string; approved: boolean }): Promise<InTheWay[]> {
-  const found = await moneyInTheWay(db, request.otherId);
+  const found = await moneyInTheWay(db, request.otherId, null, request.familyId);
   const keep = await moneyInTheWay(db, request.familyId);
   if (keep.some(row => row.code === 'split') && !found.some(row => row.code === 'split')) found.push({ code: 'split', blocks: true, words: 'Two parents each pay a part on the family that asked.' });
   const students = await studentsOf(db, request.otherId);
@@ -410,6 +410,7 @@ async function requestOut(db: Sql, actor: Actor, request: Row): Promise<Row | nu
     id: request.id, kind: request.kind, student: studentOut(student),
     family: { name: parents[0]?.name || 'No parent on file', students: keep.filter(row => row.id !== student.id).map(studentOut) },
     alsoMoving: request.kind === 'leave' ? [] : (await studentsOf(db, request.other_family_id)).filter(row => row.id !== student.id).map(studentOut),
+    stillThere: str(student.family_id) === (request.kind === 'leave' ? request.family_id : request.other_family_id),
     startedBy: request.started_by, askedOn: chicagoToday(new Date(request.created_at)), approvedBy: request.approved_by || '', inTheWay: way, canJoin: !way.some(row => row.blocks),
   };
 }
@@ -423,7 +424,10 @@ async function staffList(pool: SqlPool, actor: Actor): Promise<Answer> {
   if (links) {
     for (const row of (await pool.query(`${REQUEST} where r.state = 'with_school' order by r.created_at limit 200`)).rows) {
       const out = await requestOut(pool, actor, row);
-      if (out) requests.push(out);
+      // Staff already moved this student another way.
+      if (!out) continue;
+      const { stillThere, ...shown } = out;
+      if (stillThere) requests.push(shown);
     }
   }
   const emails = (await loginsToCheck(pool)).filter(row => sees(actor, row.students || [])).map(row => ({
@@ -515,7 +519,15 @@ export async function handleStaffFamilyRequests(input: { method: string; parts: 
   return parts[2] === 'members' ? staffStart(pool, actor, parts[3], body) : decide(pool, actor, parts[3], parts[4] === 'join');
 }
 
-/** Requests nobody answered within 30 days end by themselves. The 5-minute timer calls it. */
+/** Requests nobody answered within 30 days end by themselves, and ones staff settled another way. The 5-minute timer calls it. */
 export async function endOldRequests(pool: Sql): Promise<void> {
-  if (await familyLinksOn(pool)) await pool.query(`update family_link_requests set state = 'ended', decided_at = now() where state in ('asked', 'no_match') and expires_at <= now()`);
+  if (!await familyLinksOn(pool)) return;
+  // A name nobody here has is not kept.
+  await pool.query(`delete from family_link_requests where state = 'no_match' and expires_at <= now()`);
+  await pool.query(
+    `update family_link_requests r set state = 'ended', decided_at = now()
+      where (r.state = 'asked' and r.expires_at <= now())
+         or (r.state in ('asked', 'with_school') and exists (select 1 from members m where m.id = r.member_id
+               and m.family_id <> case when r.kind = 'leave' then r.family_id else r.other_family_id end))`,
+  );
 }

@@ -66,7 +66,9 @@ export function familyMailWords(kind: FamilyMailKind, words: Record<string, unkn
   const by = word(words.by) || 'A parent';
   const body = (...lines: string[]) => [hi, '', ...lines, '', ...signed(goninja)].join('\n');
   const school = goninja ? 'Go Ninja' : 'LVLUP';
-  const confirm = [`${by} also asked us to send you our newsletters. We only do that if you say yes:`, link];
+  const confirm = kind === 'login_invite'
+    ? [`${by} also asked us to send you our newsletters. They start when you sign in, or say yes here:`, link, 'You can stop them at any time.']
+    : [`${by} asked us to send you our newsletters. We only do that if you say yes:`, link];
   if (kind === 'login_invite') {
     return {
       subject: `${by} added you to their ${school} family account`,

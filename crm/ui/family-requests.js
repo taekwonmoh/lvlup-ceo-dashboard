@@ -38,7 +38,7 @@
   }
 
   function student(esc, row) {
-    return '<button type="button" class="textbtn" data-act="fr-open" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button><span class="meta">' + esc(SCHOOLS[row.locationId] || '') + (row.adult ? ' · adult' : '') + '</span>';
+    return '<div class="fr-one"><button type="button" class="textbtn" data-act="fr-open" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button><span class="meta">' + esc(SCHOOLS[row.locationId] || '') + (row.adult ? ' · adult' : '') + '</span></div>';
   }
 
   function requestHtml(esc, row, canDecide) {
@@ -54,8 +54,8 @@
     return '<article class="card fr-card"><header><h3>' + (leave ? esc(row.student.name) + ' wants to leave this account' : 'Bring ' + esc(row.student.name) + ' onto ' + esc(row.family.name) + '’s account') + '</h3>' +
       '<span class="meta">Asked ' + esc(day(row.askedOn)) + (row.startedBy === 'staff' ? ' by staff' : '') + '</span></header>' +
       '<dl class="fr-who"><div><dt>Student</dt><dd>' + student(esc, row.student) + '</dd></div>' +
-      '<div><dt>' + (leave ? 'Leaves behind' : 'Joins') + '</dt><dd>' + (row.family.students.length ? row.family.students.map(function (one) { return student(esc, one); }).join('<br>') : esc(family)) + '</dd></div>' +
-      (row.alsoMoving.length ? '<div><dt>Also comes along</dt><dd>' + row.alsoMoving.map(function (one) { return student(esc, one); }).join('<br>') + '</dd></div>' : '') +
+      '<div><dt>' + (leave ? 'Leaves behind' : 'Joins') + '</dt><dd>' + (row.family.students.length ? row.family.students.map(function (one) { return student(esc, one); }).join('') : esc(family)) + '</dd></div>' +
+      (row.alsoMoving.length ? '<div><dt>Also comes along</dt><dd>' + row.alsoMoving.map(function (one) { return student(esc, one); }).join('') + '</dd></div>' : '') +
       '<div><dt>Said yes</dt><dd>' + esc(row.approvedBy || 'Nobody yet') + '</dd></div></dl>' +
       wayHtml(esc, row.inTheWay) + acts + '</article>';
   }
@@ -118,7 +118,7 @@
 
   function joinHtml(esc, pack) {
     if (!pack.familyAccounts || !pack.familyAccounts.links || !pack.familyAccounts.canChange) return '';
-    if (join.memberId !== pack.memberId || !join.open) return '<button type="button" class="big" data-act="fj-start" data-id="' + esc(pack.memberId) + '">Bring in a family member who already trains here</button>';
+    if (join.memberId !== pack.memberId || !join.open) return '<button type="button" class="big fj-start" data-act="fj-start" data-id="' + esc(pack.memberId) + '">Bring in a family member</button>';
     var body;
     if (join.check) {
       var c = join.check;
@@ -134,7 +134,7 @@
         }).join('') + '</div>' : '<p class="quiet">Nobody found on another account.</p>') : '') +
         '<div class="info-form-acts"><button type="button" class="big" data-act="fj-close">Cancel</button></div>';
     }
-    return '<div class="card info-form fj"><h3>Bring in a family member</h3>' + body + (join.error ? '<p class="info-error" role="alert">' + esc(join.error) + '</p>' : '') + '</div>';
+    return '<div class="card info-form fj"><h3>Bring in a family member</h3><p class="meta">For somebody who already trains here on another account.</p>' + body + (join.error ? '<p class="info-error" role="alert">' + esc(join.error) + '</p>' : '') + '</div>';
   }
 
   function joinInput(target) {

@@ -4504,10 +4504,11 @@ body[data-app="staff"] .pos-inv-item { display: flex; align-items: center; gap: 
 .fr-card { display: grid; gap: 12px; }
 .fr-card > *, .fr-card h3, .fr-confirm p { margin: 0; }
 .fr-card .textbtn { min-height: 44px; font-weight: 600; text-align: left; }
-.fr-who { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 20px; }
+.fr-who { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 20px; }
 .fr-who dt { color: var(--muted); font-size: 13px; }
 .fr-who dd { margin: 0; overflow-wrap: anywhere; }
-.fr-who dd .meta { margin-left: 8px; }
+.fr-one { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; }
+.fr-one .textbtn { padding-inline: 0; }
 .fr-way { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .fr-way li { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); }
 .fr-way li.stop { background: #fff4f3; border-color: #f2c1bc; }
@@ -4516,7 +4517,9 @@ body[data-app="staff"] .pos-inv-item { display: flex; align-items: center; gap: 
 .fr-acts { display: flex; flex-wrap: wrap; gap: 10px; }
 .fr-acts .big { flex: 0 1 220px; }
 .fr-confirm { display: grid; gap: 10px; }
-.fj { margin-top: 10px; }
+.info-access { flex-wrap: nowrap; }
+.info-access .chip { white-space: nowrap; }
+.fj, .fj-start { margin-top: 10px; }
 .fj p { margin: 0; }
 .fj-find { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
 .fj-rows { display: grid; gap: 8px; }
