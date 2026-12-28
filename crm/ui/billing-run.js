@@ -148,10 +148,11 @@
   }
 
   var OTHER = 'That payment was for something else';
-  /** The GymDesk payment that closes a bill, and a way to say it was not tuition. */
+  /** The GymDesk payment that closes a bill, or that is a question on it, and a way to say it was not tuition. A bill due later is not under Needs attention yet, so its question is answered here. */
   function tookHtml(ctx, line) {
     var view = cells.config && cells.config.body;
-    if (line.reason !== 'gymdesk_payment' || (line.action !== 'settle' && line.status !== 'settled')) return '';
+    var asked = (line.gymdeskPaid || []).length > 0;
+    if (!asked && (line.reason !== 'gymdesk_payment' || (line.action !== 'settle' && line.status !== 'settled'))) return '';
     var took = line.gymdeskTook;
     return (took ? '<span class="meta">' + ctx.esc('GymDesk took ' + ctx.money(took.cents) + ' for ' + day(took.on) + (took.words ? ', ' + took.words : '')) + '</span>' : '') +
       (view && view.canAct ? '<button type="button" class="textbtn" data-act="br-ask" data-kind="not_tuition" data-id="' + ctx.esc(line.scheduleId) + '" data-due="' + ctx.esc(line.dueOn) + '">' + OTHER + '</button>' : '');

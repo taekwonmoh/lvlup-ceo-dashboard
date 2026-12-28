@@ -778,6 +778,33 @@ test('a GymDesk payment that closed a bill is shown, and an owner can say it was
   assert.doesNotMatch(lead.text(), new RegExp(words));
 });
 
+test('a bill due later with a question about a GymDesk payment: an owner answers it on the day\'s list, before the run', async () => {
+  const asked = line({ scheduleId: 's8', memberNames: 'Robin Sample', dueOn: NEXT, action: 'decide', reason: 'gymdesk_unclear', reasonText: 'GymDesk took $255.00 for Dec 23 (Down payment).', gymdeskPaid: [{ ref: 'gd-8', cents: 25500, on: '2026-12-23', words: 'Down payment' }] });
+  const other = line({ scheduleId: 's9', memberNames: 'Sky Sample', dueOn: NEXT, action: 'decide', reason: 'late', reasonText: 'It is late.', gymdeskPaid: [] });
+  const replies = (canAct: boolean) => all({
+    [B + 'config']: config({ canAct }), [B + 'preview']: preview({ lines: [asked, other], totals: { ...preview().totals, decisionCount: 2 } }), [B + 'attention']: { chargingOn: true, items: [], waiting: [] },
+    ['POST ' + B + 'schedules/s8/decide']: { status: 'not_tuition', reopened: false, others: [], charged: false },
+  });
+  const button = /data-kind="not_tuition" data-id="([^"]+)"/g;
+  const page = desk('#billing-run', replies(true));
+  await page.settle();
+  for (const why of [asked.reasonText, other.reasonText]) page.click('br-fold', { 'data-id': 'decide:' + why });
+  assert.match(page.text(), /Robin Sample .*That payment was for something else.*Sky Sample/);
+  assert.deepEqual([...page.html().matchAll(button)].map(found => found[1]), ['s8']);
+  page.click('br-ask', { 'data-kind': 'not_tuition', 'data-id': 's8', 'data-due': NEXT });
+  assert.match(page.text(), /Was it for something else\?.*Robin Sample/);
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.text(), /Saved\. The tuition is still owed\. Nothing was charged\./);
+  assert.deepEqual(page.sent.map(sent => [sent.path, sent.body]), [[B + 'schedules/s8/decide', { action: 'not_tuition', dueOn: NEXT }]]);
+
+  const lead = desk('#billing-run', replies(false), MANAGER);
+  await lead.settle();
+  lead.click('br-fold', { 'data-id': 'decide:' + asked.reasonText });
+  assert.match(lead.text(), /Robin Sample/);
+  assert.equal([...lead.html().matchAll(button)].length, 0);
+});
+
 test('GymDesk payments somebody said were for something else stay on the page, and an owner can take that back', async () => {
   const other = { scheduleId: 's7', dueOn: '2027-01-01', locationId: 'waunakee', memberNames: '<b>Quinn</b> Sample', ref: 'gd-7', cents: 9800, on: '2026-12-25', words: '<i>Front desk</i>', by: 'owner@example.test', saidOn: '2026-12-28', note: 'Uniform' };
   const replies = (canAct: boolean) => all({
