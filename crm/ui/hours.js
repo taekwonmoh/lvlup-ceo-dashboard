@@ -35,7 +35,8 @@
         var at = R.dayHours(k.d(), one.id, on);
         sum += at.mins;
         var mark = (at.open ? ' open' : '') + (at.away || at.manual ? ' mark' : '');
-        var words = at.open ? (at.mins ? R.hours(at.mins) + ', in now' : 'In now') : at.mins ? R.hours(at.mins) : '-';
+        var lost = at.open && R.missed(k.d(), k.S.now()).some(function (row) { return row.id === one.id && row.day === on; });
+        var words = at.open ? (at.mins ? R.hours(at.mins) + ', ' : '') + (lost ? 'no end' : at.mins ? 'in now' : 'In now') : at.mins ? R.hours(at.mins) : '-';
         return '<td><button type="button" class="' + mark + (words === '-' ? ' none' : '') + '" id="sft-h-' + k.esc(one.id) + '-' + on + '" data-act="sft-card" data-who="' + k.esc(one.id) + '" data-day="' + on + '" aria-label="' + k.esc(R.label(one) + ', ' + R.dayWords(on) + ', ' + (words === '-' ? 'no hours' : words) + (at.away ? ', away from school' : '') + (at.manual ? ', time typed by hand' : '')) + '">' + words + (at.away || at.manual ? '*' : '') + '</button></td>';
       }).join('');
       all += sum;

@@ -64,6 +64,8 @@ export async function sampleClock(now: number): Promise<Tree> {
     if ([0, 1, 2, 3].includes((d + 7) % 7)) { punch('tc_gray', on(d), '15:55', '19:34'); punch('tc_blake', on(d), '16:02', '20:15'); }
     if ([1, 3, 5].includes((d + 7) % 7)) punch('tc_drew', on(d), '08:52', '17:05');
   }
+  punch('tc_kim', today, '15:24', null);
+  punch('tc_gray', today, '15:58', null);
   punch('tc_casey', on(-3), '15:58', '20:01', { manualOut: true, manualBy: 'manager', edited: true });
   punch('tc_finley', R.addDays(today, -1), '16:10', null);
   return tree;

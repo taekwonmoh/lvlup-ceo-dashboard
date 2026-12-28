@@ -1,0 +1,158 @@
+/** Punches that never get lost, saves that go together, and the Slack message. A pretend Firebase, no network. */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+
+const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8');
+type Tree = Record<string, any>;
+const NOW = Date.parse('2027-01-13T22:00:00Z');
+
+/** One page. `disk` is the storage of the device, which stays over a reload; `tree` is the database. */
+function page(tree: Tree, disk: Map<string, string>, more: { online?: boolean; user?: Tree | null; full?: boolean; scripts?: boolean } = {}) {
+  const sent: any[] = [];
+  const world: Tree = {
+    console, Promise, Intl, TextEncoder, crypto: globalThis.crypto, setTimeout: (fn: () => void, ms: number) => (ms ? 0 : setTimeout(fn, 0)), clearTimeout() {},
+    localStorage: { getItem: (key: string) => disk.get(key) ?? null, setItem: (key: string, value: string) => { if (more.full) throw new Error('full'); disk.set(key, value); } },
+    navigator: { onLine: more.online !== false },
+    fetch: (url: string, init: Tree) => { sent.push([url, JSON.parse(init.body)]); return Promise.resolve(new Response('{"ok":true,"dmSent":1,"notDmd":["Kim"]}')); },
+    __clock: { tree, online: more.online !== false, user: more.user ?? null },
+  };
+  world.window = world.globalThis = world;
+  vm.createContext(world);
+  for (const file of ['./staff-clock-firebase.js', '../ui/clock-people.js', '../ui/clock-rules.js']) vm.runInContext(read(file), world);
+  world.CrmGoogleSignIn = { database: () => (more.scripts === false ? Promise.reject(new Error('app')) : world.__clock.user ? Promise.resolve(world.firebase.database()) : Promise.reject(new Error('signed out'))) };
+  vm.runInContext(read('../ui/clock-store.js'), world);
+  return { S: world.CrmClockStore, R: world.CrmClockRules, box: world.__clock, down: world.__down, sent, world };
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 15));
+const start = (): Tree => ({ ceo: { timeclock: { staff: { tc_a: { name: 'Avery Oak' } }, pins: { tc_a: 'x' } } } });
+const punchIn = (R: any, d: Tree, at: number) => { const got = R.clockIn(d, 'tc_a', { error: 'unavailable' }, at, true); return { id: 'tc_a', day: got.day, eid: got.eid, way: 'in', at, save: got.save }; };
+const punchOut = (R: any, d: Tree, at: number) => { const open = R.openPunch(d, 'tc_a'); return { id: 'tc_a', day: open.day, eid: open.eid, way: 'out', at, save: R.clockOut(d, 'tc_a', open, { error: 'unavailable' }, at).save }; };
+const rows = (tree: Tree) => Object.values(Object.values(tree.ceo.timeclock.entries?.tc_a || {}).reduce((all: Tree, day) => ({ ...all, ...(day as Tree) }), {})) as Tree[];
+
+test('a punch is on the device first, and leaves it when the database has it', async () => {
+  const disk = new Map<string, string>();
+  const one = page(start(), disk);
+  one.S.open(true);
+  await settle();
+  assert.equal(one.S.punch(punchIn(one.R, one.S.data(), NOW)), true);
+  assert.equal(one.S.waiting().length, 1);
+  await settle();
+  assert.equal(one.S.waiting().length, 0);
+  assert.equal(rows(one.box.tree).length, 1);
+});
+
+test('in and out without internet, a reload in between, and each is written once', async () => {
+  const disk = new Map<string, string>();
+  const first = page(start(), disk);
+  first.S.open(true);
+  await settle(); // it has seen the people once, so it can start without internet later
+  const second = page(start(), disk, { online: false, scripts: false });
+  second.S.open(true);
+  await settle();
+  assert.equal(second.S.copied(), true);
+  assert.equal(second.S.data().staff.tc_a.name, 'Avery Oak');
+  second.S.punch(punchIn(second.R, second.S.data(), NOW));
+  assert.ok(second.R.openPunch(second.S.data(), 'tc_a'), 'the page shows them in');
+  const tree = start();
+  const third = page(tree, disk, { online: false });
+  third.S.open(true);
+  await settle();
+  third.S.punch(punchOut(third.R, third.S.data(), NOW + 3600000));
+  await settle();
+  assert.equal(third.S.waiting().length, 2, 'no answer yet, so both stay on the device');
+  third.down(false);
+  await settle();
+  assert.equal(third.S.waiting().length, 0);
+  assert.deepEqual(rows(tree).map(row => row.outAt - row.inAt), [3600000]);
+  assert.equal(third.box.writes.length, 2);
+});
+
+test('the answer was lost: a punch that is there already is not written over', async () => {
+  const disk = new Map<string, string>();
+  const one = page(start(), disk);
+  one.S.open(true);
+  await settle();
+  const row = punchIn(one.R, one.S.data(), NOW);
+  one.S.punch(row);
+  await settle();
+  // Somebody typed the end meanwhile, and the device still has the start on its list.
+  const place = one.box.tree.ceo.timeclock.entries.tc_a[row.day][row.eid];
+  place.outAt = NOW + 5000;
+  disk.set('lvlupClockWaiting', JSON.stringify([row, { ...punchOut(one.R, { entries: { tc_a: { [row.day]: { [row.eid]: { inAt: NOW } } } } }, NOW + 9000) }]));
+  const two = page(one.box.tree, disk);
+  two.S.open(true);
+  await settle();
+  assert.equal(two.S.waiting().length, 0);
+  assert.equal(rows(two.box.tree)[0].outAt, NOW + 5000);
+});
+
+test('a refused punch stays on the device and is tried again', async () => {
+  const disk = new Map<string, string>();
+  const one = page(start(), disk);
+  one.S.open(true);
+  await settle();
+  one.box.refuse = true;
+  const row = punchIn(one.R, one.S.data(), NOW);
+  one.S.punch(row);
+  one.S.punch({ ...row, way: 'out', at: NOW + 1, save: { [`entries/tc_a/${row.day}/${row.eid}/outAt`]: NOW + 1 } });
+  await settle();
+  assert.equal(one.S.waiting().length, 2);
+  one.box.refuse = false;
+  one.S.retry();
+  await settle();
+  one.S.retry();
+  await settle();
+  assert.equal(one.S.waiting().length, 0);
+  assert.equal(rows(one.box.tree)[0].outAt, NOW + 1);
+});
+
+test('a device that keeps nothing says so when there is no internet', async () => {
+  const one = page(start(), new Map(), { full: true, online: false });
+  one.S.open(true);
+  await settle();
+  assert.equal(one.S.punch(punchIn(one.R, { staff: {} }, NOW)), false);
+});
+
+test('one save is all or nothing, and a CRM page never puts punches of the clock on top', async () => {
+  const user = { email: 'kim.oak@example.test' };
+  const tree = { ...start(), staff: { 'kim,oak@example,test': { dashRole: 'lead' } } };
+  const one = page(tree, new Map([['lvlupClockWaiting', '[{"id":"tc_a"}]']]), { user });
+  one.S.open(false);
+  await settle();
+  assert.equal(one.S.own().dashRole, 'lead');
+  assert.equal(one.S.data().entries, undefined);
+  await one.S.save({ 'schedule/tc_a/2027-01-13/s_1': { start: '16:00' }, 'schedule/tc_a/2027-01-12/s_0': null });
+  assert.equal(one.box.writes.length, 1);
+  assert.equal(one.box.writes[0].length, 2);
+  one.box.refuse = true;
+  await assert.rejects(one.S.save({ 'schedule/tc_a/x': 1 }));
+  assert.equal(one.S.saving(), 0);
+});
+
+test('Slack: the key comes from the database only, and without it nothing is sent', async () => {
+  const user = { email: 'kim@example.test' };
+  const with_ = page({ ...start(), config: { reportProxyUrl: 'https://slack.example.test/', webhookSecret: 'made-up' } }, new Map(), { user });
+  with_.S.open(false);
+  await settle();
+  const got = await with_.S.slack({ mode: 'all', weekLabel: '1/11–1/17', affectedIds: [], note: '' });
+  assert.deepEqual(JSON.parse(JSON.stringify(got)), { ok: true, sent: 1, missed: ['Kim'], why: '' });
+  assert.deepEqual(with_.sent, [['https://slack.example.test/notify-schedule', { secret: 'made-up', mode: 'all', weekLabel: '1/11–1/17', affectedIds: [], note: '' }]]);
+  const without = page(start(), new Map(), { user });
+  without.S.open(false);
+  await settle();
+  assert.equal((await without.S.slack({})).ok, false);
+  assert.equal(without.sent.length, 0);
+});
+
+test('the old clock and the links to it are still there', () => {
+  const door = readFileSync(new URL('../../staff-front-door.js', import.meta.url), 'utf8');
+  assert.match(door, /name === 'clock' \|\| hash\.indexOf\('#clock'\) === 0\) \{\s+return CLASSIC/);
+  assert.match(read('../ui/live-pages.js'), /CLOCK_URL = '\/#clock'/);
+  assert.match(read('../ui/clock-kiosk.js'), /classic\.html#clock/);
+  const files = ['clock-rules', 'clock-store', 'shift-desk', 'staff-schedule', 'time-off', 'hours', 'clock-setup', 'clock-kiosk'].map(name => read(`../ui/${name}.js`)).join('\n');
+  assert.doesNotMatch(files, /[\w.]+@[\w.]+\.(com|net|org)/, 'no email of anybody');
+  assert.doesNotMatch(files, /secret:\s*['"]/, 'no key');
+  assert.doesNotMatch(files + read('../clock.html'), /(?:tel|sms):\d/);
+});

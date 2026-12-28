@@ -265,7 +265,7 @@
     use: function (next) { ctx = next; },
     add: function (id, one) { if (id) pages[id] = one; Object.assign(acts, one.acts); Object.assign(sets, one.sets); },
     on: on, owns: function (id) { return Object.prototype.hasOwnProperty.call(TITLES, id); }, allowed: allowed, menu: menu, finds: finds,
-    html: html, handle: handle, onInput: onInput, onChange: onChange, keep: keep, restore: restore,
+    html: html, draw: draw, close: close, handle: handle, onInput: onInput, onChange: onChange, keep: keep, restore: restore,
     unsaved: function () { return typed || S.saving() > 0; },
     reset: function () { S.reset(); s = Object.assign(s, fresh()); tab = ''; asking = null; typed = false; if (page) page.innerHTML = ''; if (layer) layer.innerHTML = ''; },
   };
