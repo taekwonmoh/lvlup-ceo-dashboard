@@ -33,7 +33,7 @@ import {
   dollars, EXTRA_CHILD_CENTS, guestLink, hostLink, MAX_CHILDREN, partyPlace, partyWhen, type BoardTime, type Child, type PartyGuest, type PartyMay,
 } from './party-words.ts';
 import { loadMoneyTaken, lockPayment, waitingText, type MoneyTaken } from './money-back.ts';
-import { partyTaskKey } from './party-money-notes.ts';
+import { partyTaskKey } from './refund-party-note.ts';
 import { closePaymentTask } from './payment-tasks.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';

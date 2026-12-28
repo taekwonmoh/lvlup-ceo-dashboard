@@ -12,7 +12,7 @@ import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { campRefundLines, noteKeptSpot, OUTSIDE } from './gn-owed.ts';
 import { mayBeEvent, noteMoneyBack, refundIsBack } from './event-money-notes.ts';
-import { notePartyRefunded } from './party-money-notes.ts';
+import { notePartyRefunded } from './refund-party-note.ts';
 import { ANSWER_TIME } from './event-spot-charge.ts';
 import { canceledLines } from './event-spot-lines.ts';
 import type { Queryable } from './payment-link.ts';

@@ -22,7 +22,7 @@ import { receiptEmailsSending, type FollowUpEnv } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { plain } from './payments-export.ts';
 import { orderItemsSql, orderListedSql } from './gymdesk-orders.ts';
-import { LIVE } from './party-times.ts';
+import { LIVE } from './party-words.ts';
 import { importedInLedgerSql, importedPriceSql, importedTotalSql, movedMoneySql, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
 import { canTakeCash } from './owner-rules.ts';

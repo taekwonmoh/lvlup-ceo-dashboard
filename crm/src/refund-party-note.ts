@@ -4,10 +4,11 @@
  * The refund window sends the money back first and cancels the party after it. When its page is closed in
  * between, or the refund gets its answer hours later, nobody would know that the party has to come off the
  * calendar. Canceling the party closes the task. Nothing here moves money or changes a party.
+ *
+ * The payment code (money-back.ts) uses this, so it reads the words of a party and never one of its pages.
  */
 import type { PaidPayment } from './money-back.ts';
-import { LIVE } from './party-times.ts';
-import { partyWhen } from './party-words.ts';
+import { LIVE, partyWhen } from './party-words.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 
