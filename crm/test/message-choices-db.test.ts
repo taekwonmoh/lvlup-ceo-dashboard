@@ -111,7 +111,7 @@ test('after an unsubscribe everything shows off; turning one thing on brings onl
   const before = await kit.call(pat, 'GET', '/v1/me/messages');
   assert.deepEqual([before.stopped, before.newsletters.on, before.bookingEmails.on], ['unsubscribed', false, false]);
   const next = await put('pat@example.test', { classReminders: true });
-  assert.deepEqual([next.stopped, next.classReminders.on, next.newsletters.on], ['none', true, false]);
+  assert.deepEqual([next.stopped, next.classReminders.on, next.bookingEmails.on, next.newsletters.on], ['none', true, false, false]);
   await assert.rejects(put('sam@example.test', { newsletters: true }), refuses('ask_school', 409));
   assert.equal((await put('sam@example.test', { newsletters: false })).stopped, 'school');
 });

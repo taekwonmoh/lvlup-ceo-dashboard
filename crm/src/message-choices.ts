@@ -148,9 +148,9 @@ async function save(pool: SqlPool, actor: Actor, body: Row): Promise<void> {
     const turnsOn = Object.values(change).some(on => on);
     if (turnsOn && stopped === 'school') throw new CrmError(409, 'ask_school', 'Emails to this address were stopped. Ask the school to turn them on again.');
     if (turnsOn && stopped === 'unsubscribed') {
-      // "Unsubscribe" stopped every school email. Turning one back on does not bring newsletters back with it.
+      // "Unsubscribe" stopped every school email, and the page shows them all off. Turning one back on brings back only that one.
       await tx.query(`delete from message_suppressions where channel = 'email' and address = $1 and reason = 'email_unsubscribe'`, [email]);
-      change.newsletters = change.newsletters === true;
+      for (const key of Object.keys(KEYS) as Array<keyof typeof KEYS>) change[key] = change[key] === true;
     }
     const was = (await tx.query(`select class_reminders, booking_emails, newsletters from message_choices where email = $1`, [email])).rows[0] as Row | undefined;
     const next = (key: keyof typeof KEYS) => change[key] ?? was?.[KEYS[key]] ?? null;
