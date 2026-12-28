@@ -182,13 +182,13 @@ export type ChargeOffer = { totalCents: number; tuitionCents: number; creditCent
 
 /** What a person would charge by saying yes to this bill now. Null when it cannot be charged. */
 export function chargeOffer(line: PlanLine | undefined): ChargeOffer | null {
-  if (!line || line.blockedBy || !line.method || partPaidSince(line) || (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || ''))) return null;
+  if (!line || line.blockedBy || line.beforeStart || !line.method || partPaidSince(line) || (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || ''))) return null;
   return { totalCents: line.totalCents, tuitionCents: line.tuitionCents, creditCents: line.creditCents, feeCents: line.feeCents, methodLabel: line.method.label };
 }
 
 /** A bill as the screen gets it. No card network ids, and not which credits pay it. */
 export function lineView(line: PlanLine) {
-  const { method, besides: _besides, movedFrom: _days, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, countedSales: _counted, deskSeenCents: _kept, costsAgain: _again, deskPaidCents, ...rest } = line;
+  const { method, besides: _besides, movedFrom: _days, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, countedSales: _counted, deskSeenCents: _kept, costsAgain: _again, beforeStart: _before, deskPaidCents, ...rest } = line;
   return {
     ...rest,
     paidCents: line.kind === 'due' ? deskPaidCents : 0,

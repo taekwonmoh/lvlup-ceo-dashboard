@@ -21,7 +21,7 @@ import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays } from './billing.ts';
 import { paidCents, partKept, paymentsUsed, planFamily, withCredit } from './billing-family.ts';
-import { markPaidTwiceSeen, NOT_TUITION, paidTwice } from './billing-gymdesk-check.ts';
+import { markPaidTwiceSeen, NOT_TUITION, paidTwice, saidNotTuitionSql, TUITION_AFTER_ALL } from './billing-gymdesk-check.ts';
 import { answerBill, closeBill, reopenGivenUp } from './billing-items.ts';
 import { liveGatesOpen, nextRun } from './billing-next-run.ts';
 import {
@@ -171,6 +171,7 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   if ((line.noMethod === 'no_default_method' || line.noMethod === 'choose_lvlup_card') && line.reason !== 'account_credit' && line.action !== 'settle') throw new CrmError(409, line.noMethod, `${REASON_TEXT[line.noMethod]} Nothing was charged.`);
   if (line.reason === 'account_credit') throw new CrmError(409, 'covered_by_credit', 'A credit covers this whole bill, so there is nothing to charge. The next morning run closes it.');
   if (line.action === 'settle') throw new CrmError(409, 'already_paid', 'A payment for this bill was already found. Nothing was charged.');
+  if (line.beforeStart) throw new CrmError(409, 'not_chargeable', `${REASON_TEXT.before_start} Nothing was charged.`);
   if (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || '')) throw new CrmError(409, 'not_chargeable', `${lineReason(line)} Nothing was charged.`);
   // The page may have been loaded before GymDesk's payment was. Whatever else the bill waits for, nobody charges past a payment they were not shown.
   if (!sawGymdesk(line, input.body.gymdeskSeen)) throw new CrmError(409, 'gymdesk_pending', `${lineReason(line)} Nothing was charged.`);
@@ -316,6 +317,22 @@ async function notForTuition(pool: SqlPool, actor: Actor, input: { scheduleId: s
   });
 }
 
+/** The answer above was a mistake. The payment counts for tuition again, like one nobody said anything about. */
+async function forTuitionAfterAll(pool: SqlPool, actor: Actor, input: { scheduleId: string; dueOn: string; payment: unknown; note: string }) {
+  const ref = String(input.payment || '').replace(/^gymdesk:/, '');
+  return withTx(pool, async client => {
+    // Only a payment that was answered on this very bill, so nobody reaches another school's payment.
+    const paid = (await client.query(
+      `select p.id::text as id, p.location_id from imported_payments p where p.gymdesk_ref = $1 and ${saidNotTuitionSql('p')}
+          and exists (select 1 from audit_log a where a.entity_type = 'gymdesk_payment' and a.entity_id = p.id and a.action = '${NOT_TUITION}' and a.detail->>'scheduleId' = $2 and a.detail->>'dueOn' = $3) for update`,
+      [ref, input.scheduleId, input.dueOn],
+    )).rows[0];
+    if (!paid) throw new CrmError(409, 'nothing_to_answer', 'Nobody says this payment was for something else any more. Nothing was changed. Load it again.');
+    await audit(client, actor, TUITION_AFTER_ALL, { type: 'gymdesk_payment', id: String(paid.id), locationId: String(paid.location_id) }, { ref, scheduleId: input.scheduleId, dueOn: input.dueOn, note: input.note || undefined });
+    return { status: 'tuition_after_all', charged: false };
+  });
+}
+
 async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRunDeps, actor: Actor, id: string, body: Record<string, unknown>) {
   const today = chicagoToday(deps.now || new Date());
   const schedule = (await pool.query(
@@ -330,6 +347,7 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
     if (!DAY.test(String(body.dueOn || ''))) throw new CrmError(400, 'bad_date', 'Say which bill.');
     return notForTuition(pool, actor, { scheduleId: schedule.id, dueOn: String(body.dueOn), payment: body.payment, note, today });
   }
+  if (action === 'tuition_after_all') return forTuitionAfterAll(pool, actor, { scheduleId: schedule.id, dueOn: String(body.dueOn || ''), payment: body.payment, note });
   // Only the oldest open bill of a schedule can be answered. The page says which one it showed.
   const dueOn = dueDateOf(schedule);
   if (body.dueOn !== undefined && body.dueOn !== dueOn) throw new CrmError(409, 'other_bill', 'That is not this member\'s oldest open bill any more. Nothing was changed. Load it again.');

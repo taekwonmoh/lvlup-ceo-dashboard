@@ -14,8 +14,11 @@ import { importedCentsSql, importedCoversSql, importedInLedgerSql, importedPrice
 
 /** The activity log's name for a GymDesk payment a person said was not tuition. */
 export const NOT_TUITION = 'gymdesk_payment_not_tuition';
-/** SQL: a person said this GymDesk payment was for something else. */
-export const saidNotTuitionSql = (alias: string) => `exists (select 1 from audit_log nt where nt.entity_type = 'gymdesk_payment' and nt.entity_id = ${alias}.id and nt.action = '${NOT_TUITION}')`;
+/** The activity log's name for taking that answer back. */
+export const TUITION_AFTER_ALL = 'gymdesk_payment_tuition_after_all';
+/** SQL: a person said this GymDesk payment was for something else, and nobody took that back since. */
+export const saidNotTuitionSql = (alias: string) => `exists (select 1 from audit_log nt where nt.entity_type = 'gymdesk_payment' and nt.entity_id = ${alias}.id and nt.action = '${NOT_TUITION}'
+  and not exists (select 1 from audit_log ta where ta.entity_type = 'gymdesk_payment' and ta.entity_id = nt.entity_id and ta.action = '${TUITION_AFTER_ALL}' and ta.at > nt.at))`;
 
 /** SQL: a GymDesk payment that is for tuition, as far as its category says, and nobody said otherwise. */
 export const gymdeskTuitionSql = (alias: string) =>
@@ -130,6 +133,29 @@ export const PAID_TWICE_SQL = `
                           and abs(${importedPriceSql('ip')} - o.amount_cents) * 10 <= o.amount_cents and abs(${importedPriceSql('ip')} - s.amount_cents) * 10 > s.amount_cents)
      order by ip.location_id, ip.gymdesk_ref, abs(${importedPriceSql('ip')} - s.amount_cents), s.id, h.start_on
   ) held`;
+
+/** A GymDesk payment that counts for no bill, because a person said it was for something else. scheduleId and dueOn: the bill it was said on. */
+export type NotTuition = { scheduleId: string; dueOn: string; locationId: string; memberNames: string; ref: string; cents: number; on: string; words: string | null; by: string | null; saidOn: string; note: string | null };
+
+/** Those of the last 90 days, the newest answer first. They stay on the page, so a wrong answer can be seen and taken back. */
+export async function saidNotTuition(db: Queryable, input: { locationIds: string[]; on: string }): Promise<NotTuition[]> {
+  return (await db.query(
+    `select * from (
+       select distinct on (p.id) a.at, a.actor_email, a.detail->>'scheduleId' as schedule_id, a.detail->>'dueOn' as due_on, a.detail->>'note' as note, (a.at at time zone 'America/Chicago')::date::text as said_on,
+              p.location_id, p.gymdesk_ref as ref, ${importedCentsSql('p')} as cents, coalesce(p.scheduled_on, p.paid_on)::text as on_day, nullif(btrim(p.description), '') as words,
+              coalesce((select btrim(concat_ws(' ', m.first_name, m.last_name)) from members m where m.id = p.member_id),
+                       (select string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id)
+                          from imported_billing_schedules s join membership_members mm on mm.membership_id = s.membership_id join members m on m.id = mm.member_id where s.id::text = a.detail->>'scheduleId')) as names
+         from audit_log a join imported_payments p on p.id = a.entity_id
+        where a.entity_type = 'gymdesk_payment' and a.action = '${NOT_TUITION}' and a.location_id = any($1::text[]) and a.at >= $2::date - 90 and ${saidNotTuitionSql('p')}
+        order by p.id, a.at desc) q
+      order by q.at desc, q.ref`,
+    [input.locationIds, input.on],
+  )).rows.map(row => ({
+    scheduleId: String(row.schedule_id), dueOn: String(row.due_on), locationId: String(row.location_id), memberNames: String(row.names || ''), ref: String(row.ref), cents: Number(row.cents), on: String(row.on_day),
+    words: row.words == null ? null : String(row.words).slice(0, 60), by: row.actor_email == null ? null : String(row.actor_email), saidOn: String(row.said_on), note: row.note == null ? null : String(row.note),
+  }));
+}
 
 /** SQL: which of those rows are shown on a day. $2: the day. */
 export const PAID_TWICE_NOW = `q.seen_on <= $2::date and q.last_on >= $2::date - 120`;
