@@ -154,14 +154,35 @@ export async function matchSender(pool: Queryable, channel: InboundChannel, from
   return { ...who, locationId: before ? String(before.location_id) : lead?.locationId ?? named?.locationId ?? null };
 }
 
+/**
+ * A private lesson instructor who answers one of our messages. It goes to the inbox of the school the
+ * last message was about, under their own name, and never to a family. Null for anybody else.
+ */
+async function instructorFor(pool: Queryable, channel: InboundChannel, from: string, schools: string[]): Promise<Match | null> {
+  const row = (await pool.query(
+    `select i.display_name,
+            (select o.location_id from lesson_alert_outbox o where o.instructor_id = i.id and o.channel = $1 and o.status = 'sent'
+               and (cardinality($3::text[]) = 0 or o.location_id = any($3::text[])) order by o.created_at desc limit 1) as about,
+            (select x from unnest(i.location_ids) with ordinality as l(x, n) where cardinality($3::text[]) = 0 or x = any($3::text[]) order by n limit 1) as covers
+       from instructor_alert_contacts c join private_lesson_instructors i on i.id = c.instructor_id left join staff_users s on s.id = i.staff_user_id
+      where case when $1 = 'sms' then right(c.mobile, 10) = right(regexp_replace($2, '[^0-9]', '', 'g'), 10) else lower(btrim(s.email)) = lower(btrim($2)) end
+      order by i.active desc, i.sort_order limit 1`, [channel, from, schools])).rows[0];
+  return row ? { memberId: null, name: String(row.display_name), relation: 'Instructor', locationId: row.about ? String(row.about) : row.covers ? String(row.covers) : null } : null;
+}
+
 /** How long a question with no school waits for the sender's next text to say which one. */
 const SAME_TALK = '2 days';
 
 /** Store one incoming message. A repeat of the same provider id is ignored. */
 export async function recordInbound(pool: Queryable, message: InboundMessage): Promise<void> {
   // A failed lookup must not lose the message. It shows with no school.
-  const match = await matchSender(pool, message.channel, message.from, message.schools, message.body)
+  let match = await matchSender(pool, message.channel, message.from, message.schools, message.body)
     .catch((): Match => ({ memberId: null, name: null, relation: null, locationId: message.schools?.length === 1 ? message.schools[0] : null }));
+  // A parent on file stays that parent, also when they teach.
+  if (!match.memberId) {
+    const instructor = await instructorFor(pool, message.channel, message.from, message.schools || []).catch(() => null);
+    if (instructor) match = { ...instructor, locationId: instructor.locationId ?? match.locationId };
+  }
   const mark = message.channel === 'sms' ? sentTo(message.schools || []) : '';
   const note = match.locationId ? '' : mark;
   await pool.query(

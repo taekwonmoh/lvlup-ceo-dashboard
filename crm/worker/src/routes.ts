@@ -153,6 +153,7 @@ import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
 import { handleEventsImport, isEventsImportPath } from '../../src/events-import.ts';
 import { handleEventsAdmin, isEventsAdminPath } from '../../src/events-admin.ts';
+import { handleLessonAlerts, isLessonAlertPath } from '../../src/lesson-alert-admin.ts';
 import { handlePrivateLessonsAdmin, isPrivateLessonsAdminPath } from '../../src/private-lessons-admin.ts';
 import { handleEventRegistration, isEventRegistrationPath } from '../../src/event-registration-staff.ts';
 import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
@@ -1534,6 +1535,17 @@ export async function dispatchCrm(input: {
         parts,
         actor,
         body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Who is told about a private lesson, and how. Owners and managers only: it has mobile numbers.
+    if (isLessonAlertPath(parts)) {
+      return await handleLessonAlerts({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
       });

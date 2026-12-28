@@ -350,8 +350,8 @@ export async function deliverOutbound(
     return result(req, 'failed', reason);
   }
   const preview = req.previewNote || previewForLog(req.kind, rendered, req.channel);
-  // Where it went, for the message center. Never for a sign-in code or a redirected test.
-  const record = req.kind === 'staff_2fa' || plan.originalMasked ? null : {
+  // Where it went, for the message center. Never for a sign-in code, a message to an instructor (it is not a family conversation), or a redirected test.
+  const record = req.kind === 'staff_2fa' || req.kind === 'lesson_alert' || plan.originalMasked ? null : {
     to,
     ...(req.recordText ? { text: req.channel === 'sms' ? rendered.textBody : rendered.text, ...(rendered.subject && req.channel === 'email' ? { subject: rendered.subject } : {}) } : {}),
   };

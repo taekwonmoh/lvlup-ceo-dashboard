@@ -4455,6 +4455,19 @@ body[data-app="staff"] .pos-inv-item { display: flex; align-items: center; gap: 
 .pl-sheet label.pl-check,
 .pl-check { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; min-height: 44px; }
 .pl-check input { width: auto; }
+.pl-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px 20px; margin: 12px 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: #ffffff; }
+.pl-bar > div { flex: 1 1 280px; min-width: 0; }
+.pl-bar p { margin: 4px 0 0; }
+body[data-app="staff"] .pl-bar .big { width: auto; min-width: 140px; min-height: 44px; margin: 0; }
+.pl-warn { margin: 0; color: var(--warn-ink); font-size: .9rem; line-height: 1.4; }
+.pl-card-body { flex: 1; }
+body[data-app="staff"] .pl-card-body .big { margin-top: auto; }
+.pl-alerts { display: flex; flex-direction: column; gap: 10px; min-width: 0; margin: 4px 0; padding: 14px 0 4px; border: 0; border-top: 1px solid var(--line); }
+.pl-alerts legend { float: left; width: 100%; padding: 0; font-weight: 620; }
+.pl-alerts legend + * { clear: both; }
+.pl-alerts p { margin: 0; }
+.pl-alerts select, .pl-alerts input[type="tel"] { width: 100%; min-width: 0; min-height: 44px; }
+.pl-ways { display: flex; gap: 4px 20px; margin-top: -6px; }
 
 /* Record a cash/check payment (member Payments panel). Tokens only. */
 .mp-card .mp-tender { display: flex; gap: 8px; margin: 2px 0 10px; }

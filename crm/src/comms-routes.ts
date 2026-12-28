@@ -566,7 +566,7 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          null
        from outbound_message_log o
        left join members om on om.id = o.member_id
-       where o.kind <> 'staff_2fa'
+       where o.kind not in ('staff_2fa', 'lesson_alert')
          and ($1 = 'owner' or o.location_id = any($2::text[]))
      ) h
      where ($3 = '' or h.channel = $3)
