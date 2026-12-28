@@ -429,6 +429,29 @@ test('a test goes to the staff member who pressed the button, and the answer say
   assert.equal(why.to, 'desk@example.test');
   assert.equal(why.message, 'Email is in test mode, and your address is not on the test list. Nothing was sent.');
   assert.equal(sent.length, 0);
+
+  // A copy that sends every email to one test inbox: the answer names that inbox, because that is where the test is.
+  sent.length = 0;
+  const moved = await handleNewsletters({
+    method: 'POST', parts: ['v1', 'newsletters', id, 'test'], body: {}, pool, deps: deps(),
+    env: { ...env, OUTBOUND_MODE: 'redirect', OUTBOUND_REDIRECT_EMAIL: 'Inbox@example.test', OUTBOUND_ALLOWED_RECIPIENTS: 'inbox@example.test' } as never,
+    actor: { role: 'admin', platformRole: 'owner', email: 'desk@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: false } as never,
+  });
+  assert.deepEqual(sent.map(row => row.to), ['inbox@example.test']);
+  assert.deepEqual(moved.body, { sent: true, status: 'sent', reason: null, to: 'inbox@example.test', redirected: true });
+
+  // The test inbox is not set: nothing goes out, and no inbox is named as if it had.
+  sent.length = 0;
+  const nowhere = await handleNewsletters({
+    method: 'POST', parts: ['v1', 'newsletters', id, 'test'], body: {}, pool, deps: deps(),
+    env: { ...env, OUTBOUND_MODE: 'redirect', OUTBOUND_REDIRECT_EMAIL: '', OUTBOUND_ALLOWED_RECIPIENTS: 'inbox@example.test' } as never,
+    actor: { role: 'admin', platformRole: 'owner', email: 'desk@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: false } as never,
+  });
+  const lost = nowhere.body as { sent: boolean; to: string; redirected?: boolean };
+  assert.equal(lost.sent, false);
+  assert.equal(lost.to, 'desk@example.test');
+  assert.equal('redirected' in lost, false);
+  assert.equal(sent.length, 0);
 });
 
 test('rerunning the waiver migration keeps newsletter_studio', async () => {

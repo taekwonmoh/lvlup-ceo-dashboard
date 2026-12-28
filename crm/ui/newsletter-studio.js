@@ -9,7 +9,8 @@
     undo: [], redo: [], summary: null, locked: false,
     // The preview: the picture and the count come in two answers, so each has its own place here.
     previewSeq: 0, previewHtml: '', counting: false, countFailed: false, countWhy: '',
-    testing: false, testNote: '',
+    // Tests on their way, by newsletter id. The note under the button belongs to the newsletter that is open.
+    testing: {}, testNote: '',
   };
   var COUNT_WAIT_MS = 30000;
   var saveTimer = 0;
@@ -101,11 +102,14 @@
 
   function openDraft(draft) {
     if (!state.draft || state.draft.id !== draft.id) {
-      // Another newsletter: its picture, count, and test note are not this one's.
+      // Another newsletter: the picture, the count, the send question, and the test note are not this one's.
       state.previewSeq += 1;
       state.previewHtml = '';
       state.counting = false;
       state.countFailed = false;
+      state.summary = null;
+      state.confirm = false;
+      state.confirmCount = 0;
       state.testNote = '';
     }
     state.draft = draft;
@@ -247,13 +251,18 @@
     frame.srcdoc = state.previewHtml;
   }
 
+  /** Is a test of the newsletter that is open still on its way? */
+  function testing() {
+    return !!(state.draft && state.testing[state.draft.id]);
+  }
+
   function drawTest() {
     var note = root.document.getElementById('nl-test-note');
     if (note) note.textContent = state.testNote;
     var button = root.document.querySelector('[data-nl="test"]');
     if (button) {
-      button.disabled = state.testing;
-      button.textContent = state.testing ? 'Sending the test…' : 'Send a test to me';
+      button.disabled = testing();
+      button.textContent = testing() ? 'Sending the test…' : 'Send a test to me';
     }
   }
 
@@ -350,7 +359,7 @@
         '<div class="nl-actions">' +
         '<button type="button" class="nl-quiet" data-nl="preview" data-mode="desktop">Desktop preview</button>' +
         '<button type="button" class="nl-quiet" data-nl="preview" data-mode="phone">Phone preview</button>' +
-        '<button type="button" class="nl-quiet" data-nl="test"' + (state.testing ? ' disabled' : '') + '>' + (state.testing ? 'Sending the test…' : 'Send a test to me') + '</button>' +
+        '<button type="button" class="nl-quiet" data-nl="test"' + (testing() ? ' disabled' : '') + '>' + (testing() ? 'Sending the test…' : 'Send a test to me') + '</button>' +
         '<button type="button" class="nl-quiet" data-nl="duplicate">Duplicate</button>' +
         (draft.status === 'scheduled' ? '<button type="button" class="nl-quiet" data-nl="cancel">Cancel schedule</button>' : '') +
         (draft.status === 'attention' ? '<button type="button" class="nl-quiet" data-nl="retry-uncertain">Review uncertain deliveries</button>' : '') +
@@ -647,21 +656,32 @@
     }
     if (act === 'test') {
       // One press, one test: a second press while the first is on its way does nothing.
-      if (state.testing) return true;
-      state.testing = true;
+      // The test belongs to the newsletter that was open when the button was pressed.
+      var tested = state.draft.id;
+      var testedName = state.subject;
+      if (state.testing[tested]) return true;
+      state.testing[tested] = true;
       state.testNote = '';
       drawTest();
-      return save(ctx).then(function () { return api(ctx, '/v1/newsletters/' + state.draft.id + '/test', { method: 'POST', body: {} }); })
+      return save(ctx).then(function () { return api(ctx, '/v1/newsletters/' + tested + '/test', { method: 'POST', body: {} }); })
         .then(function (res) {
           var body = res.body || {};
-          if (res.ok && body.sent) state.testNote = 'Test sent to ' + (body.to || 'your email') + '. Check your inbox.';
-          else if (res.ok) state.testNote = body.message || 'The test did not send.';
-          else state.testNote = (body.error && body.error.message) || (res.offline ? 'The test did not send. Check your connection and try again.' : 'The test did not send.');
+          if (res.ok && body.sent && body.redirected) return 'Test sent to ' + body.to + ', the test inbox. Check that inbox.';
+          if (res.ok && body.sent) return 'Test sent to ' + (body.to || 'your email') + '. Check your inbox.';
+          if (res.ok) return body.message || 'The test did not send.';
+          return (body.error && body.error.message) || (res.offline ? 'The test did not send. Check your connection and try again.' : 'The test did not send.');
         }, function () {
-          state.testNote = 'The test did not send.';
-        }).then(function () {
-          state.testing = false;
-          drawTest();
+          return 'The test did not send.';
+        }).then(function (note) {
+          delete state.testing[tested];
+          if (state.draft && state.draft.id === tested) {
+            state.testNote = note;
+            drawTest();
+            return;
+          }
+          // Another newsletter is open now. The answer is not written under it; it is told with the name of the one it was for.
+          capture();
+          if (ctx.toast) ctx.toast(/^Test sent to /.test(note) ? 'ok' : 'bad', '“' + (testedName || 'Your other newsletter') + '”: ' + note);
         });
     }
     if (act === 'ask-send' || act === 'ask-schedule') {

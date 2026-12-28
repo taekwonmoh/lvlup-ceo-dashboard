@@ -214,3 +214,71 @@ test('a test that did not go out says why, in the words of the server', async ()
     assert.doesNotMatch(page.html(), /<img src=x/, 'it is written as words, never as part of the page');
   }
 });
+
+test('a test answer that comes after another newsletter is opened is not written under that one', async () => {
+  const page = await open();
+  await page.press('test');
+  const first = page.call('/test');
+  assert.ok(first.path.includes(DRAFT));
+  await page.press('open', { 'data-id': OTHER });
+  assert.match(page.html(), /data-nl="test">Send a test to me<\/button>/, 'the other newsletter has its own button, and it is free');
+
+  // The other newsletter can have a test of its own while the first is still on its way.
+  await page.press('test');
+  const second = page.call('/test');
+  assert.ok(second.path.includes(OTHER));
+  assert.match(page.html(), /data-nl="test" disabled>Sending the test…<\/button>/);
+
+  first.answer(ok({ sent: true, status: 'sent', reason: null, to: 'riley.sample@example.test' }));
+  await page.settle();
+  assert.equal(page.nodes['nl-test-note'].textContent, '', 'nothing is written under the newsletter that is open now');
+  assert.doesNotMatch(page.html(), /Test sent to/);
+  assert.match(page.html(), /data-nl="test" disabled>Sending the test…<\/button>/, 'its own test is still on its way');
+  assert.deepEqual(page.toasts, ['“Spring news”: Test sent to riley.sample@example.test. Check your inbox.'], 'the answer is still told, with the name of the newsletter it was for');
+
+  second.answer(no(409, 'Email delivery is off. Nothing was sent.'));
+  await page.settle();
+  assert.equal(page.nodes['nl-test-note'].textContent, 'Email delivery is off. Nothing was sent.');
+  assert.equal(page.button.disabled, false);
+  assert.equal(page.toasts.length, 1);
+});
+
+test('back on a newsletter whose test is still on its way, the button waits and the answer is shown there', async () => {
+  const page = await open();
+  await page.press('test');
+  const first = page.call('/test');
+  await page.press('open', { 'data-id': OTHER });
+  await page.press('open', { 'data-id': DRAFT });
+  assert.match(page.html(), /data-nl="test" disabled>Sending the test…<\/button>/);
+  await page.press('test');
+  assert.equal(page.waiting.filter(row => row.path.endsWith('/test')).length, 1, 'still one test for this newsletter');
+  first.answer(ok({ sent: true, status: 'sent', reason: null, to: 'riley.sample@example.test' }));
+  await page.settle();
+  assert.equal(page.nodes['nl-test-note'].textContent, 'Test sent to riley.sample@example.test. Check your inbox.');
+  assert.deepEqual(page.toasts, []);
+});
+
+test('a test that went to the shared test inbox says so', async () => {
+  const page = await open();
+  await page.press('test');
+  page.call('/test').answer(ok({ sent: true, status: 'sent', reason: null, to: 'inbox@example.test', redirected: true }));
+  await page.settle();
+  assert.equal(page.nodes['nl-test-note'].textContent, 'Test sent to inbox@example.test, the test inbox. Check that inbox.');
+});
+
+test('the count and the send question of one newsletter do not show on the next one', async () => {
+  const page = await open();
+  await page.press('count');
+  page.call('/preview', true).answer(ok({ pictureOnly: true, html: '<p>Hi Alex</p>', subject: 'Spring news' }));
+  page.call('/preview', false).answer(COUNT);
+  await page.settle();
+  assert.match(page.html(), /id="nl-count" role="status">42 addresses at Verona\./);
+  await page.press('ask-send');
+  page.call('/preview', false).answer(COUNT);
+  await page.settle();
+  assert.match(page.html(), /Send this newsletter to 42 addresses\?/);
+
+  await page.press('open', { 'data-id': OTHER });
+  assert.doesNotMatch(page.html(), /42 addresses|3 held back|Send this newsletter to/, 'the other newsletter has not been counted yet');
+  assert.match(page.html(), /id="nl-count" role="status"><\/p>/);
+});

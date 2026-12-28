@@ -33,6 +33,7 @@ import {
   type OutboundDeps,
   type OutboundEnv,
 } from './outbound.ts';
+import { planDelivery } from './parked-access.ts';
 import { isUuid, type Sql, type SqlPool } from './query.ts';
 import { newsletterUnsubscribeUrl } from './unsubscribe.ts';
 
@@ -481,6 +482,7 @@ async function queueSend(
 /** Why a test did not go out, in words for the person who pressed the button. */
 function testNotSent(result: { status: string; reason: string | null }): string {
   if (result.status === 'disabled') return 'Email delivery is off. Nothing was sent.';
+  if (result.status === 'dropped' && result.reason === 'redirect_missing') return 'Email is in test mode, and the test inbox is not set up. Nothing was sent.';
   if (result.status === 'dropped') return 'Email is in test mode, and your address is not on the test list. Nothing was sent.';
   if (result.status === 'suppressed') return 'Your address is on the unsubscribe list, so the test was not sent.';
   if (result.status === 'duplicate') return 'This test was already sent. Check your inbox.';
@@ -747,8 +749,19 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
       sendOnce: true,
       now: input.now,
     }, input.deps || noticeDepsFor(input.pool, input.env));
-    // `to` is the signed-in staff member's own address, so the page can say where to look.
-    return { status: 200, body: { sent: result.sent, status: result.status, reason: result.reason, to: actor.email, ...(result.sent ? {} : { message: testNotSent(result) }) } };
+    // `to` is where the test went, so the page can say where to look: the staff member's own address,
+    // or the one test inbox when this copy sends every email there.
+    const route = planDelivery(input.env, 'email', actor.email);
+    const moved = result.sent && route.action === 'send' && !!route.originalMasked;
+    return {
+      status: 200,
+      body: {
+        sent: result.sent, status: result.status, reason: result.reason,
+        to: moved ? route.to : actor.email,
+        ...(moved ? { redirected: true } : {}),
+        ...(result.sent ? {} : { message: testNotSent(result) }),
+      },
+    };
   }
 
   if (input.method === 'POST' && (input.parts[3] === 'send' || input.parts[3] === 'schedule')) {

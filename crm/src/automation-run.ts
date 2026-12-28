@@ -226,17 +226,21 @@ type Contact = {
   others?: Array<{ email: string | null; phone: string | null }>;
 };
 
-/** The payer guardian's email/phone for a family, falling back to any guardian. */
-async function familyContact(db: Sql, familyId: string): Promise<Contact> {
-  const row = await db.query(
-    `select g.email, g.phone, g.secondary_email
+/**
+ * A family's first contact: the payer, or else the guardian who was added first. `familyEmailsFor`
+ * asks this very question again for a family where two of them were added at the same moment, so
+ * the two never name different people.
+ */
+const FIRST_GUARDIAN = `select g.email, g.phone, g.secondary_email
        from guardians g
        join guardian_families gf on gf.guardian_id = g.id
       where gf.family_id = $1
       order by case gf.role when 'payer' then 0 else 1 end, g.created_at
-      limit 1`,
-    [familyId],
-  );
+      limit 1`;
+
+/** The payer guardian's email/phone for a family, falling back to any guardian. */
+async function familyContact(db: Sql, familyId: string): Promise<Contact> {
+  const row = await db.query(FIRST_GUARDIAN, [familyId]);
   const found = row.rows[0];
   const others = (await db.query(
     `select distinct true as other_payer, g.email, g.phone from payment_splits s join payment_split_payers p on p.split_id = s.id
@@ -345,16 +349,22 @@ function emailsOf(source: { email: string | null; secondaryEmail: string | null;
  *
  * It reads what `familyContact` reads: the payer first, then the oldest guardian, and the other
  * payers of a split. Keep the two the same.
+ *
+ * One more query for each family where the first place is shared: two payers (or, with no payer,
+ * two guardians) saved at the same moment, as an import saves them. Nothing says which of the two
+ * is first, so the database answers with whichever it reads first, and that can differ between
+ * this query and the one-family one. Such a family is asked the one-family question itself.
  */
 export async function familyEmailsFor(db: Sql, familyIds: string[]): Promise<Map<string, string[]>> {
   const ids = [...new Set(familyIds)];
   const out = new Map<string, string[]>();
   if (!ids.length) return out;
   const firsts = (await db.query(
-    `select f.id::text as family_id, g.email, g.secondary_email
+    `select f.id::text as family_id, g.email, g.secondary_email, coalesce(g.shared, false) as shared
        from unnest($1::uuid[]) as f(id)
        left join lateral (
-         select gu.email, gu.secondary_email
+         select gu.email, gu.secondary_email,
+                count(*) over (partition by case gf.role when 'payer' then 0 else 1 end, gu.created_at) > 1 as shared
            from guardians gu
            join guardian_families gf on gf.guardian_id = gu.id
           where gf.family_id = f.id
@@ -363,6 +373,12 @@ export async function familyEmailsFor(db: Sql, familyIds: string[]): Promise<Map
        ) g on true`,
     [ids],
   )).rows;
+  for (const row of firsts) {
+    if (row.shared !== true) continue;
+    const first = (await db.query(FIRST_GUARDIAN, [String(row.family_id)])).rows[0];
+    row.email = first?.email ?? null;
+    row.secondary_email = first?.secondary_email ?? null;
+  }
   const others = (await db.query(
     `select distinct s.family_id::text as family_id, g.email, g.phone from payment_splits s join payment_split_payers p on p.split_id = s.id
        join guardian_families gf on gf.family_id = s.family_id and gf.guardian_id = p.guardian_id join guardians g on g.id = p.guardian_id

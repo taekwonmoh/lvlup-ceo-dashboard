@@ -192,3 +192,53 @@ test('more schools and more saved groups are the only things that add queries', 
   const twoSchools = await ask({ locationIds: ['verona', 'waunakee'], includeMembers: true });
   assert.ok(twoSchools > oneSchool && twoSchools <= oneSchool * 2, `${oneSchool} then ${twoSchools}`);
 });
+
+test('two parents saved at the same moment: the family gets the same address as one family at a time', async () => {
+  // An import saves both parents of a family in one go, so neither is older and nothing says who is
+  // first. The fast count asks the one-family question for such a family, so it names the same
+  // parent, whichever way round the two were tied to the family.
+  const at = '2026-03-01T12:00:00.000Z';
+  const later = '2026-03-02T12:00:00.000Z';
+  const parent = (tag: string, i: number, when: string) => one(
+    `insert into guardians (email, secondary_email, first_name, last_name, created_at) values ($1, $2, 'Pat', $3, $4)`,
+    [`tie${tag}${i}@example.test`, `tie${tag}${i}.second@example.test`, `Tie${tag.toUpperCase()}${i}`, when],
+  );
+  const tie = (family: string, guardian: string, role: string) => pool.query(`insert into guardian_families (family_id, guardian_id, role) values ($1, $2, $3)`, [family, guardian, role]);
+  let shared = 0;
+  for (let i = 0; i < 30; i += 1) {
+    const family = await one(`insert into families default values`);
+    const kind = i % 5;
+    if (kind === 3) {
+      // A payer and another guardian saved at the same moment: the payer is first. Nothing is shared.
+      await tie(family, await parent('a', i, at), i % 2 ? 'payer' : 'contact');
+      await tie(family, await parent('b', i, at), i % 2 ? 'contact' : 'payer');
+    } else if (kind === 4) {
+      // Two payers, one saved a day later: the older one is first. Nothing is shared.
+      await tie(family, await parent('a', i, i % 2 ? at : later), 'payer');
+      await tie(family, await parent('b', i, i % 2 ? later : at), 'payer');
+    } else {
+      // Two payers, or two guardians with no payer, saved at the same moment.
+      shared += 1;
+      const pair = [await parent('a', i, at), await parent('b', i, at)];
+      for (const guardian of i % 2 ? pair : [...pair].reverse()) await tie(family, guardian, kind === 2 ? 'contact' : 'payer');
+    }
+    await pool.query(`insert into members (family_id, location_id, first_name, last_name, birth_date, status) values ($1, 'eastmad', 'Riley', $2, '2016-05-01', 'active')`, [family, `Tie${String(i).padStart(2, '0')}`]);
+  }
+  await pool.query('analyze');
+  const audience = readAudience({ locationIds: ['eastmad'], includeMembers: true }, owner);
+  const asked: string[] = [];
+  const watched: Sql = { query: (text, params) => { asked.push(text); return pool.query(text, params); } };
+  const now = await planAudience(watched, owner, audience);
+  assert.equal(now.ready.length, 60, 'each family: the first parent, at both of their addresses');
+  assert.deepEqual(now, await planAudienceOneByOne(pool, owner, audience));
+  const filter = { location: 'eastmad', status: 'active' };
+  assert.deepEqual(await resolveRecipientsTogether(pool, owner, { filter }), await resolveRecipients(pool, owner, { filter }));
+  // The one-family question is asked for the families where the first place is shared, and for no other.
+  const oneFamily = asked.filter(text => /where gf\.family_id = \$1\s+order by case gf\.role when 'payer' then 0 else 1 end, g\.created_at\s+limit 1$/.test(text));
+  assert.equal(oneFamily.length, shared);
+  assert.equal(shared, 18);
+  // That is all they add: the rest is no more than a school with no such family needs.
+  const plain = counted(pool);
+  await planAudience(plain.db, owner, readAudience({ locationIds: ['verona'], includeMembers: true }, owner));
+  assert.ok(asked.length - shared <= plain.asked(), `${asked.length} with ${shared} shared first places, ${plain.asked()} with none`);
+});

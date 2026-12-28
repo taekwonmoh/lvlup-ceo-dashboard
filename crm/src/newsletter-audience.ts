@@ -189,9 +189,11 @@ async function groupMemberIds(db: Sql, actor: Actor, groupIds: string[]): Promis
 
 /**
  * Who gets it and who is held back. The number of queries depends on how many schools and saved
- * groups are chosen, never on how many people: every address of a school is asked about in one
+ * groups are chosen, not on how many people: every address of a school is asked about in one
  * query (unsubscribes, spam, a "no" on a form or in a sign-in), not one address at a time. With
  * one query for each person the review of a few hundred addresses did not answer in time.
+ * The one thing that adds a query is a family whose first contact is shared by two parents saved
+ * at the same moment (`familyEmailsFor`): one more for each such family.
  */
 export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAudience): Promise<AudiencePlan> {
   assertStaff(actor);
