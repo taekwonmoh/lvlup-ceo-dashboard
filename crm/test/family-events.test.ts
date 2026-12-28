@@ -60,7 +60,7 @@ function sortFamilyEventRows(rows: EventRow[], sql: string): EventRow[] {
   });
 }
 
-function makeMock() {
+function makeMock(goNinjaSells: Record<string, unknown>[] = []) {
   const members = new Map<string, Member>();
   const events = new Map<string, EventRow>();
   const empty = { rows: [] as Record<string, unknown>[], rowCount: 0 };
@@ -78,7 +78,8 @@ function makeMock() {
       const rows = sortFamilyEventRows([...events.values()], q);
       return { rows, rowCount: rows.length };
     }
-    if (q.includes('from event_price_tiers') || q.includes('from gn_settings')) return empty;
+    if (q.includes('from gn_settings')) return { rows: goNinjaSells, rowCount: goNinjaSells.length };
+    if (q.includes('from event_price_tiers')) return empty;
     throw new Error('unexpected SQL: ' + text);
   };
 
@@ -166,12 +167,14 @@ test('family events pass photoUrl, description, and endsOn through for the banne
   assert.equal(row!.publicUrl, 'https://lvlupma.com/events/belt-clinic');
 });
 
-test('a Go Ninja camp a family sees has no event page to share', async () => {
-  const mock = makeMock();
-  mock.addMember({ id: WAUNAKEE_KID, family_id: FAM, first_name: 'Riley', last_name: 'Sample', location_id: 'goninjaW' });
-  mock.addEvent(baseEvent(BANNER_EVENT, { slug: 'winter-camp', name: 'Winter Camp', event_type: 'camp', brand: 'goninja', location_id: 'goninjaW' }));
-  const listed = await listFamilyEvents(mock.pool, guardian(), new URLSearchParams('memberId=' + WAUNAKEE_KID), new Date('2026-12-23T18:00:00Z')) as { events: Array<{ name: string; publicUrl: string | null }> };
-  assert.deepEqual(listed.events.map(row => [row.name, row.publicUrl]), [['Winter Camp', null]]);
+test('a Go Ninja camp a family sees has no event page to share while goninja.net sells it', async () => {
+  for (const [sells, publicUrl] of [[true, null], [false, 'https://lvlupma.com/events/winter-camp']] as const) {
+    const mock = makeMock(sells ? [{ location_id: 'goninjaW', book_weeks_on: true }] : []);
+    mock.addMember({ id: WAUNAKEE_KID, family_id: FAM, first_name: 'Riley', last_name: 'Sample', location_id: 'goninjaW' });
+    mock.addEvent(baseEvent(BANNER_EVENT, { slug: 'winter-camp', name: 'Winter Camp', event_type: 'camp', brand: 'goninja', location_id: 'goninjaW' }));
+    const listed = await listFamilyEvents(mock.pool, guardian(), new URLSearchParams('memberId=' + WAUNAKEE_KID), new Date('2026-12-23T18:00:00Z')) as { events: Array<{ name: string; publicUrl: string | null }> };
+    assert.deepEqual(listed.events.map(row => [row.name, row.publicUrl]), [['Winter Camp', publicUrl]]);
+  }
 });
 
 test('all_schools events are visible at every LVLUP home school', async () => {

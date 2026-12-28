@@ -175,7 +175,7 @@ type MockState = {
   forbiddenSql: number; // any registration/charge statement would bump this
 };
 
-function makePool(seed: EventRow[] = []): { pool: SqlPool; state: MockState } {
+function makePool(seed: EventRow[] = [], goNinjaSells: EventRow[] = []): { pool: SqlPool; state: MockState } {
   let seq = 0;
   const state: MockState = { events: new Map(), inserts: 0, updates: 0, deletes: 0, tierInserts: 0, forbiddenSql: 0 };
   for (const row of seed) state.events.set(row.id, row);
@@ -199,6 +199,8 @@ function makePool(seed: EventRow[] = []): { pool: SqlPool; state: MockState } {
       const row = state.events.get(String(params[0]));
       return row ? { rows: [row], rowCount: 1 } : { rows: [], rowCount: 0 };
     }
+
+    if (sql.startsWith('select location_id, book_weeks_on')) return { rows: goNinjaSells, rowCount: goNinjaSells.length };
 
     // Slug uniqueness probe (resolveUniqueSlug).
     if (sql.startsWith('select id, slug from events where slug')) {
@@ -306,12 +308,13 @@ test('a second event with the same name+date gets a unique slug (-2)', async () 
   assert.equal((second.body as any).event.slug, 'open-mat-2027-02-01-2');
 });
 
-test('a Go Ninja camp gets no slug and no link, saved or not', async () => {
-  for (const env of [ON, OFF]) {
-    const { pool, state } = makePool();
-    const { event } = (await handleEventsAdmin({ method: 'POST', parts: ['v1', 'events', 'admin'], actor: admin, body: baseForm(), pool, env })).body as any;
-    assert.deepEqual([event.slug, event.publicUrl], [null, '']);
-    for (const row of state.events.values()) assert.equal(row.slug, null);
+test('a Go Ninja camp gets no slug and no link while goninja.net sells it, and one like any event until then', async () => {
+  const slug = 'summer-camp-2027-06-14';
+  for (const [sells, want] of [[true, [null, '']], [false, [slug, `https://lvlupma.com/events/${slug}`]]] as const) {
+    const { pool, state } = makePool([], sells ? [{ id: 'goninjaW', location_id: 'goninjaW', book_weeks_on: true }] : []);
+    const { event } = (await handleEventsAdmin({ method: 'POST', parts: ['v1', 'events', 'admin'], actor: admin, body: baseForm(), pool, env: ON })).body as any;
+    assert.deepEqual([event.slug, event.publicUrl], want);
+    for (const row of state.events.values()) assert.equal(row.slug, want[0]);
   }
 });
 

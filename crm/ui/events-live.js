@@ -117,7 +117,7 @@
    */
   function link(row) {
     if (row.bookOnGoNinja) return { url: '', note: 'Families book this one on goninja.net.' };
-    if (!row.publicUrl) return { url: '', note: 'No link yet. Publish this event to get one.' };
+    if (!row.publicUrl) return { url: '', note: row.published ? 'No link yet. Open this event and save it to get one.' : 'No link yet. Publish this event to get one.' };
     var guests = (row.tiers || []).filter(function (tier) { return !tier.memberOnly; }).map(function (tier) { return Number(tier.amountCents) || 0; });
     var shut = noPrice(row).indexOf('guest') >= 0;
     var cents = row.pays ? row.pays.guest : row.nonMemberPriceCents;

@@ -443,8 +443,9 @@ test('each school’s event is charged at that school’s own account', async ()
   assert.equal((await ask('', 'GET', `/v1/public/events/${everywhere.slug}`)).body.event.payment.online, false, 'a guest has no home school, so they call');
 });
 
-test('a Go Ninja camp and a private booking are never paid for on the event link, and an earlier payment can still be looked up', async () => {
+test('a Go Ninja camp that goninja.net sells and a private booking are never paid for on the event link, and an earlier payment can still be looked up', async () => {
   await turnOn('goninjaW', 'waunakee');
+  await pool.query(`insert into gn_settings (location_id, book_weeks_on) values ('goninjaW', true) on conflict (location_id) do update set book_weeks_on = true`);
   const cases: Array<[Record<string, unknown>, Record<string, unknown>, number, string]> = [
     [{ brand: 'goninja', location_id: 'goninjaW', name: 'Obstacle Race', event_type: 'other' }, { event_type: 'camp' }, 409, 'book_on_goninja'],
     [{ name: 'Open Gym', event_type: 'party' }, { name: 'Casey Birthday Party' }, 404, 'not_found'],

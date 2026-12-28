@@ -77,7 +77,41 @@ test('publishing an event saves its link, and nothing later changes it', async (
   assert.equal((await publish(odd.id)).body.slug, `event-${SOON}`, 'an odd name never stops a publish');
 });
 
-test('Go Ninja camps, no-school days, and Parent Night Out get no link here, and other Go Ninja events do', async () => {
+/** goninja.net sells all three programs at both locations, or none. */
+const goNinjaSells = (on: boolean) => pool.query(
+  `insert into gn_settings (location_id, book_weeks_on, book_days_on, book_nights_on) select place, $1, $1, $1 from unnest(array['goninjaW', 'goninjaV']) place
+   on conflict (location_id) do update set book_weeks_on = $1, book_days_on = $1, book_nights_on = $1`, [on]);
+
+test('while goninja.net sells nothing, a Go Ninja camp or night keeps its link and is booked here like any event', async () => {
+  await goNinjaSells(false);
+  const night = await addEvent({ name: 'Parent Night Out', event_type: 'pno', location_id: 'goninjaV', brand: 'goninja', slug: 'pno-verona', member_price_cents: 3500, non_member_price_cents: 3500 });
+  const seen = await api('GET', '/v1/public/events/pno-verona');
+  assert.deepEqual([seen.status, seen.body.event.nonMemberPriceCents], [200, 3500]);
+  assert.match((await book('pno-verona', { ...people, child: 'Casey', age: 9 })).body.error.message, /\$35\.00/, 'it asks for the money, like any event');
+  const url = 'https://lvlupma.com/events/pno-verona';
+  assert.deepEqual([(await listed(night.id)).bookOnGoNinja, (await listed(night.id)).publicUrl], [false, url]);
+  assert.equal((await publicRow(night.id)).publicUrl, url);
+  const admins = (await api('GET', '/v1/events/admin', null, admin())).body.events.find((row: any) => row.id === night.id);
+  assert.deepEqual([admins.bookOnGoNinja, admins.publicUrl], [false, url]);
+
+  const made = (await api('POST', '/v1/events/admin', { ...goForm, name: 'Spring Camp', eventType: 'Summer Camp', memberPriceCents: 0, nonMemberPriceCents: 0 }, admin())).body.event;
+  assert.equal((await publish(made.id)).body.publicUrl, `https://lvlupma.com/events/spring-camp-${SOON}`);
+  assert.equal((await book(made.slug, { ...people, child: 'Casey', age: 9 })).status, 201);
+  // Published before events had links: saving it gives it one, which is what the staff note says.
+  const old = await addEvent({ name: 'No School Day', location_id: 'goninjaW', brand: 'goninja' });
+  assert.equal((await listed(old.id)).publicUrl, '');
+  await api('PATCH', `/v1/events/admin/${old.id}`, { ...goForm, name: 'No School Day', eventType: 'Other' }, admin());
+  assert.equal((await listed(old.id)).publicUrl, `https://lvlupma.com/events/no-school-day-${SOON}`);
+
+  // One program at one location turned on closes only that one.
+  await pool.query(`update gn_settings set book_nights_on = true where location_id = 'goninjaV'`);
+  assert.equal((await api('GET', '/v1/public/events/pno-verona')).body.error.code, 'book_on_goninja');
+  assert.deepEqual([(await listed(night.id)).bookOnGoNinja, (await listed(night.id)).publicUrl, (await publicRow(night.id)).publicUrl], [true, '', null]);
+  assert.equal((await api('GET', `/v1/public/events/${made.slug}`)).status, 200);
+});
+
+test('a Go Ninja camp, no-school day, or Parent Night Out that goninja.net sells gets no link here, and other Go Ninja events do', async () => {
+  await goNinjaSells(true);
   for (const over of [{ event_type: 'camp', name: 'Spring Break' }, { event_type: 'pno', name: 'PNO' }, { name: 'No School Day' }, { name: "Parents' Night Out" }, { name: 'Winter Camp', brand: 'lvlup' }]) {
     const { id } = await addEvent({ location_id: 'goninjaW', brand: 'goninja', published: false, ...over });
     const done = await publish(id);
@@ -93,7 +127,8 @@ test('Go Ninja camps, no-school days, and Parent Night Out get no link here, and
 const goForm = { locationId: 'goninjaW', startsOn: SOON, startTime: '09:00' };
 const publicRow = async (id: string) => (await api('GET', '/v1/public/events')).body.events.find((row: any) => row.id === id);
 
-test('a Go Ninja camp has no link and cannot be booked here, also the way staff really make one', async () => {
+test('while goninja.net sells it, a Go Ninja camp has no link and cannot be booked here, also the way staff really make one', async () => {
+  await goNinjaSells(true);
   for (const [name, eventType] of [['Winter Break Camp', 'Summer Camp'], ['PNO December', 'Other'], ['Kids Night Out', "Parents' Night Out"]]) {
     const made = (await api('POST', '/v1/events/admin', { ...goForm, name, eventType }, admin())).body.event;
     assert.deepEqual([made.slug, made.publicUrl], [null, ''], name);

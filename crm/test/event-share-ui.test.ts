@@ -30,15 +30,15 @@ test('the link is the one the server saved, and copying it copies that', async (
 });
 
 test('with no saved link nothing is made up: no address, no button, no code to scan', async () => {
-  for (const more of [{ slug: '', publicUrl: '' }, { published: false, publicUrl: '' }]) {
+  for (const [more, how] of [[{ slug: '', publicUrl: '' }, /No link yet\. Open this event and save it to get one\./], [{ published: false, publicUrl: '' }, /No link yet\. Publish this event to get one\./]] as const) {
     for (const page of [await desk(more), await desk(more, false)]) {
-      assert.match(page.text(), /No link yet\. Publish this event to get one\./);
+      assert.match(page.text(), how);
       assert.doesNotMatch(page.html(), /lvlupma\.com\/events|goninja\.net\/events|data-act="copy-event-link"|class="event-qr"/);
     }
   }
 });
 
-test('a Go Ninja camp says where it is booked, a free event warns, and a members event says so', async () => {
+test('a Go Ninja camp that goninja.net sells says so, a free event warns, and a members event says so', async () => {
   const camp = await desk({ publicUrl: '', bookOnGoNinja: true, locationId: 'goninjaW', brand: 'goninja' });
   assert.match(camp.text(), /Families book this one on goninja\.net\./);
   assert.doesNotMatch(camp.html(), /data-act="copy-event-link"/);

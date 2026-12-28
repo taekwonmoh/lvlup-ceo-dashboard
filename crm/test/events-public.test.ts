@@ -64,7 +64,7 @@ function makePool(seed: Seed = {}): { pool: SqlPool; forbidden: () => number } {
 const eventRow: Row = {
   id: '00000000-0000-4000-8000-000000000001',
   slug: 'summer-clinic-2027-06-14',
-  // Not a camp: at Go Ninja those are booked on goninja.net, and this page refuses them.
+  // Not a camp: for those this page looks up if goninja.net sells them.
   name: 'Summer Clinic',
   brand: 'goninja',
   location_id: 'goninjaW',
