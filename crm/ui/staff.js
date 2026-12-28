@@ -527,6 +527,7 @@
   // A saved link to the party board, or a party payment this tab sent that has no answer yet.
   if (liveDesk() && window.CrmPartyDesk && (location.hash === '#parties' || window.CrmPartyDesk.pending())) { ui.tab = 'today'; ui.partyScreen = 'list'; }
   else openNinjaHash(location.hash);
+  if (shiftDesk() && shiftDesk().owns(location.hash.slice(1))) ui.tab = location.hash.slice(1);
   if (startParams.get('event')) openEventEditor(startParams.get('event'), true);
   if (ui.eventEditor || ui.eventFilter === 'portal' || startParams.get('pane') === 'events') ui.tab = 'events';
 
@@ -589,12 +590,14 @@
     if (id === 'pos') return can('pos');
     if (id === 'money') return can('billing') || can('revenue');
     if (id === 'memberships') return ui.mayEnroll !== false;
+    if (shiftDesk() && shiftDesk().owns(id)) return shiftOn();
     return true;
   }
   function myTabs() { return TABS.filter(function (tab) { return tabAllowed(tab[0]); }); }
   /** A lead, operations, or an admin publishes events. */
   function canPublish() { return can('events') && ui.mayPublish !== false; }
   function noAccessHtml(id) {
+    if (shiftDesk() && shiftDesk().owns(id)) return '<h1>' + shiftDesk().TITLES[id] + '</h1><p class="quiet" role="status">Loading.</p>';
     if (id !== 'memberships' && ui.moneySchools && ui.moneySchools.length && !moneyAt(store.schoolScope || 'all')) {
       return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Payments at ' + esc(uiLib.school(store.schoolScope).name) + ' are not on your login. Pick ' + esc(ui.moneySchools.map(function (row) { return uiLib.school(row).name; }).join(' or ')) + ' at the top. An owner can change this in Settings, Staff access.</div>';
     }
@@ -707,6 +710,7 @@
   /** Payroll reads the hours from the dashboard time clock, so the live desk sends staff there. */
   function clockLink(cls) {
     if (!liveDesk()) return '';
+    if (shiftOn()) return shiftDesk().menu(cls, ui.tab);
     return '<a class="' + cls + '" href="' + esc(window.CrmLivePages.clockUrl) + '" target="_blank" rel="noopener"><span class="nav-ico">' + uiLib.icon('clock') + '</span><span>Clock in or out</span></a>';
   }
 
@@ -840,6 +844,7 @@
     if (window.CrmTools && liveSignedIn()) window.CrmTools.ensure({ api: uiLib.api, render: render });
     if (window.CrmLivePages) window.CrmLivePages.settle(ui);
     if (liveDesk() && window.CrmSide) window.CrmSide.settle(ui);
+    settleShift();
     ensureProductivity();
     if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
     if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
@@ -857,6 +862,7 @@
     document.body.setAttribute('data-layout', isIpadLandscape() ? 'ipad-land' : isIpadPortrait() ? 'ipad-port' : (mq('(max-width: 767px)') ? 'phone' : 'desktop'));
     if (liveDesk() && !liveSignedIn()) {
       clearParties();
+      if (shiftDesk()) shiftDesk().reset();
       document.getElementById('app').innerHTML =
         uiLib.header('staff') +
         '<main class="live-signin">' +
@@ -869,6 +875,7 @@
     var pmTyped = ui.pmSheet ? readPaymentFields() : null;
     var partyTyped = partyDesk() ? partyDesk().keep() : null;
     var sideTyped = window.CrmSide ? window.CrmSide.keep() : null;
+    var shiftKept = shiftDesk() ? shiftDesk().keep() : null;
     var noteAt = noteCursor();
     document.getElementById('app').innerHTML =
       (liveDesk() ? uiLib.header('staff').replace('class="utility"', 'class="utility desk-title"') : uiLib.header('staff')) +
@@ -892,6 +899,7 @@
     if (pmTyped) restorePaymentFields(pmTyped);
     if (partyTyped) partyDesk().restore(partyTyped);
     if (sideTyped) window.CrmSide.restore(sideTyped);
+    if (shiftDesk()) shiftDesk().restore(shiftKept);
     if (noteAt) noteCursor(noteAt);
     if (liveDesk() && ui.tab === 'today' && window.CrmLiveHome) window.CrmLiveHome.measure(document);
     document.querySelectorAll('.roster-select-page').forEach(function (box) {
@@ -1140,7 +1148,7 @@
     showEntry(entry);
   });
   // Leaving the CRM, or a reload. The browser asks in its own words.
-  window.addEventListener('beforeunload', function (event) { if (memberTyped() || eventTyped() || noteLeft()) { event.preventDefault(); event.returnValue = ''; } });
+  window.addEventListener('beforeunload', function (event) { if (memberTyped() || eventTyped() || noteLeft() || (shiftDesk() && shiftDesk().unsaved())) { event.preventDefault(); event.returnValue = ''; } });
   ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (kind) {
     document.addEventListener(kind, function () { nav.wantY = null; }, { passive: true, capture: true });
   });
@@ -1436,7 +1444,7 @@
   function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchool'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
-    if (ui.actorEmail && email && ui.actorEmail !== email) clearParties();
+    if (ui.actorEmail && email && ui.actorEmail !== email) { clearParties(); if (shiftDesk()) shiftDesk().reset(); ui.actorRole = ''; }
     ui.actorEmail = email;
   }
   function partyCtx() {
@@ -1450,6 +1458,20 @@
     if (!partyDesk() || !partyDesk().mine(partyCtx()) || sideNow() === 'lvlup') return '';
     var on = !!ui.partyScreen && ui.tab === 'today';
     return '<button type="button" class="' + cls + (on ? (cls === 'big' ? ' primary' : ' on') : '') + '" data-act="party-list"' + (on ? ' aria-current="page"' : '') + '>' + (cls === 'railbtn' ? '<span class="nav-ico">' + uiLib.icon('calendar') + '</span><span>Parties</span>' : 'Parties') + '</button>';
+  }
+
+  /* ---- My schedule, Time off, Staff schedule and Hours (ui/shift-desk.js), behind the switch `staff_schedule`.
+   * While it is off, the clock link and every page are as before. See ui/HOOKS-shift.md. ---- */
+  function shiftDesk() { return liveDesk() ? window.CrmShiftDesk || null : null; }
+  function shiftOn() { return !!shiftDesk() && liveSignedIn() && !!window.CrmTools && window.CrmTools.flag('staff_schedule'); }
+  /** Before each draw: who is looking and where. A saved link to one of these pages opens Today while the switch is off. */
+  function settleShift() {
+    if (!shiftDesk()) return;
+    shiftDesk().use({
+      on: shiftOn(), esc: esc, icon: uiLib.icon, toast: toast, role: ui.actorRole || '', guessed: ui.actorGuessed === true,
+      email: ui.actorEmail || '', name: ui.actorName || '', allowed: ui.allowedSchools && ui.allowedSchools.length ? ui.allowedSchools : null, side: sideNow(), scope: currentScope(),
+    });
+    if (shiftDesk().owns(ui.tab) && !shiftOn() && liveSignedIn() && window.CrmTools && window.CrmTools.known()) ui.tab = 'today';
   }
 
   /* ---- The two sides (ui/side.js) and the Go Ninja pages. See ui/HOOKS-side.md. ---- */
@@ -1653,6 +1675,7 @@
     if (ui.waiverScreen && liveDesk()) return window.CrmWaiversLive.screen(staffWaiverCtx());
     if (ui.waiverScreen && window.CrmWaivers) return staffWaiverScreen();
     if (!tabAllowed(ui.tab)) return noAccessHtml(ui.tab);
+    if (shiftDesk() && shiftDesk().owns(ui.tab)) return shiftDesk().html(ui.tab);
     if (ui.tab === 'waivers' && liveDesk()) return window.CrmWaiversLive.staffPage(staffWaiverCtx());
     if (ui.tab === 'waivers' && window.CrmWaivers) return window.CrmWaivers.staffPage(staffWaiverCtx());
     if (ui.partyScreen && ui.tab === 'today') return partyScreen();
@@ -1836,7 +1859,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'private-lessons';
+    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'private-lessons' || (shiftDesk() && shiftDesk().owns(ui.tab));
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       '<span class="nav-ico">' + uiLib.icon('grid') + (center() ? countBadge(center().badge(ui)) : '') + '</span><span>More</span></button>';
@@ -1866,7 +1889,7 @@
   }
 
   function cmdPages() {
-    if (sideNow() === 'goninja') return window.CrmSide.findRows(sideCtx());
+    if (sideNow() === 'goninja') return window.CrmSide.findRows(sideCtx()).concat(shiftOn() ? shiftDesk().finds() : []);
     var rows = [
       { kind: 'page', tab: 'today', title: 'Today', hint: 'Check in and today’s classes', hash: '#today' },
       { kind: 'page', tab: 'radar', title: 'Retention Radar', hint: 'Students who stopped coming', hash: '#radar' },
@@ -1894,6 +1917,7 @@
       });
       rows = rows.filter(function (row) { return pageReady('tab', row.tab) && row.hash !== '#legacy' && tabAllowed(row.tab) && (!row.floor || can('billing')); });
       rows.push({ kind: 'clock', title: 'Clock in or out', hint: 'Opens the staff time clock' });
+      if (shiftOn()) rows = rows.concat(shiftDesk().finds());
     }
     if (myTabs().some(function (tab) { return tab[0] === 'memberships'; })) rows.push({ kind: 'page', tab: 'memberships', title: 'Memberships', hint: 'Prices for sale, and who is on each', words: 'price plan tuition', hash: '#memberships' });
     if (partyMenu('railbtn')) rows.push({ kind: 'page', tab: 'today', title: 'Parties', hint: 'Go Ninja birthday parties and their times', words: 'party book', hash: '#parties' });
@@ -2034,7 +2058,7 @@
   function goClock() {
     ui.cmdOpen = false;
     render();
-    window.open(window.CrmLivePages.clockUrl, '_blank', 'noopener');
+    window.open(shiftOn() ? shiftDesk().CLOCK : window.CrmLivePages.clockUrl, '_blank', 'noopener');
   }
 
   function openPartyBoard() {
@@ -11194,6 +11218,7 @@
     var act = el.getAttribute('data-act');
     if (window.CrmCheckIn && window.CrmCheckIn.handle(act, el, checkInCtx())) return;
     if (partyDesk() && partyDesk().handle(act, el, partyCtx())) return;
+    if (shiftDesk() && shiftDesk().handle(act, el)) return;
     if (/^sd-/.test(act) && window.CrmSide && window.CrmSide.handle(act, el, sideCtx())) return;
     if (/^(gh|ak|cd|gk|gb|gc)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
     if (liveDesk() && window.CrmClassList && window.CrmClassList.handle(act, el, classListCtx())) return;
@@ -11895,6 +11920,7 @@
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
         waivers: '#waivers', pulse: '#pulse', memberships: '#memberships',
         afterschool: '#afterschool', camps: '#camps', nights: '#nights',
+        'my-schedule': '#my-schedule', 'time-off': '#time-off', 'staff-schedule': '#staff-schedule', hours: '#hours',
       };
       if (ui.tab === 'memberships' && membershipsDesk()) membershipsDesk().open(ui);
       if (ui.tab === 'people' && ui.peopleView === 'pipeline') ui.peopleView = 'members';
@@ -13485,6 +13511,8 @@
       if (first && ui.peopleView === 'pipeline') pullFamilyHolds();
       if (!res.ok || !res.body) return;
       // On the live desk /v1/staff/me says which schools, whichever of the two answers first.
+      ui.actorRole = res.body.platformRole || (res.body.role === 'admin' ? 'owner' : '');
+      ui.actorGuessed = res.body.roleAssumed === true;
       if (!ui.schoolsKnown) ui.allowedSchools = (res.body.role === 'admin' && !(res.body.locationIds && res.body.locationIds.length)) ? null : (res.body.locationIds || []);
       ui.seesMoney = res.body.access ? res.body.access.revenue === true : res.body.role === 'admin' || res.body.canFinance === true;
       setActor(res.body.email || '');
@@ -13532,6 +13560,7 @@
     if (noteInput(event.target)) return;
     if (window.CrmMemberInfo && window.CrmMemberInfo.onInput(event.target, ui)) return;
     if (partyDesk() && partyDesk().onInput(event.target, partyCtx())) return;
+    if (shiftDesk() && shiftDesk().onInput(event.target)) return;
     if (/^(gh|ak|cd|gk|gb|gc)-/.test(event.target.id || '') && gnFiles().some(function (file) { return file.onInput && file.onInput(event.target, gnCtx()); })) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.onInput(event.target, ui)) return;
     if (window.CrmClassBook && window.CrmClassBook.onInput(event.target, ui)) return;
@@ -13765,6 +13794,7 @@
     }));
   }
   document.getElementById('app').addEventListener('change', function (event) {
+    if (shiftDesk() && shiftDesk().onChange(event.target)) return;
     if (inEventForm(event.target)) { ui.eventTyped = true; paintPriceNote(); }
     if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
     if (window.CrmFirstClass && window.CrmFirstClass.onInput(event.target, firstCtx())) return;
@@ -14144,6 +14174,7 @@
     }
     if (hash === '#private-lessons') { ui.tab = 'private-lessons'; ui.moreOpen = false; pullPrivateLessons(); render(); return; }
     if (hash === '#parties') { ui.tab = 'today'; ui.partyScreen = 'list'; if (partyDesk()) openPartyBoard(); render(); return; }
+    if (shiftDesk() && shiftDesk().owns(hash.slice(1))) { ui.tab = hash.slice(1); ui.moreOpen = false; ui.drawer = ''; render(); return; }
     if (hash === '#schedule') { ui.tab = 'schedule'; ui.moreOpen = false; render(); return; }
     if (hash === '#events') { ui.tab = 'events'; ui.moreOpen = false; render(); return; }
     if (hash === '#inbox' || hash === '#messages' || hash === '#compose' || hash === '#audience' || hash === '#messages-history' || hash === '#messages-system' || hash === '#newsletters') {

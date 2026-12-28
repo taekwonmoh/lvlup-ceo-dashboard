@@ -1,0 +1,38 @@
+/* The staff clock at /crm/clock.html. Large type and large buttons for an iPad on the desk. A phone gets one column. */
+body.ck { margin: 0; background: #fff; color: var(--fg); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+.ck button { font-family: var(--sans); color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.ck .sft { max-width: 1060px; margin: 0 auto; padding: 0 20px calc(30px + env(safe-area-inset-bottom)); }
+.ck h1, .ck h2, .ck h3 { letter-spacing: -0.03em; }
+.ck .big { display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 14px; background: #fff; font-weight: 700; color: var(--fg); min-height: 50px; padding: 0 20px; font-size: 16px; }
+.ck .big.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ck .card { border: 1px solid var(--line); border-radius: 18px; }
+.ck .chip { min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 999px; background: #fff; font-weight: 700; font-size: 14.5px; } .ck .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ck .note { border: 1px solid #cfdcff; background: var(--accent-soft); border-radius: 14px; padding: 12px 14px; }
+.ck .ico { width: 24px; height: 24px; } .ck a { color: var(--accent); }
+.ck :focus-visible { outline: 3px solid var(--accent-2); outline-offset: 2px; }
+.ck-first { padding: 60px 24px; text-align: center; font-size: 18px; }
+.ck-top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; padding: 18px 0 12px; } .ck-top h1 { margin: 0; font-size: 19px; color: var(--muted); font-weight: 700; } .ck-top .big { justify-self: end; }
+.ck-top b { display: block; font-size: 40px; line-height: 1.05; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; } .ck-top span { color: var(--muted); font-size: 16px; font-weight: 600; }
+.ck-line { border-radius: 14px; padding: 12px 16px; margin: 0 0 12px; font-size: 16px; line-height: 1.4; background: var(--accent-soft); } .ck-line.off { background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-ink); }
+.ck-ask { font-size: 26px; font-weight: 800; letter-spacing: -0.03em; margin: 12px 0 4px; } .ck-body > h2 { font-size: 15px; color: var(--muted); margin: 18px 0 8px; letter-spacing: 0; }
+.ck-names { display: grid; grid-template-columns: repeat(auto-fill, minmax(214px, 1fr)); gap: 10px; }
+.ck-name { min-height: 84px; text-align: left; padding: 14px 16px; border: 1px solid #cfd6e2; border-radius: 18px; background: #fff; } .ck-name strong { display: block; font-size: 20px; letter-spacing: -0.02em; line-height: 1.2; } .ck-name span { color: var(--muted); font-size: 15px; font-weight: 600; }
+.ck-name:active { background: var(--accent-soft); } .ck-name.in { border: 2px solid var(--accent); } .ck-name.in span { color: var(--accent); } .ck-name.late { border: 2px solid var(--warn); } .ck-name.late span { color: var(--warn-ink); }
+.ck-open { font-size: 17px; font-weight: 600; color: var(--accent); margin: 18px 0 0; } .ck-team { margin-top: 26px; }
+.ck-ways { display: flex; flex-wrap: wrap; gap: 10px 26px; justify-content: center; margin-top: 22px; } .ck-ways a { min-height: 44px; display: inline-flex; align-items: center; font-size: 16px; font-weight: 600; }
+.ck-done { border-radius: 20px; padding: 20px 22px; margin: 6px 0 8px; background: var(--green-bg); color: #14532d; font-size: 18px; } .ck-done strong { display: block; font-size: 30px; letter-spacing: -0.03em; } .ck-done.out { background: var(--accent-soft); color: #0b3aa8; }
+.ck-pin { width: min(360px, 100%); margin: 8px auto 0; text-align: center; } .ck-pin h2 { font-size: 30px; margin: 0 0 4px; } .ck-pin p { margin: 0 0 6px; font-size: 18px; }
+.ck-dots { display: flex; justify-content: center; gap: 16px; margin: 16px 0 10px; } .ck-dots i { width: 20px; height: 20px; border: 2px solid #9aa3b2; border-radius: 50%; } .ck-dots i.on { background: var(--accent); border-color: var(--accent); }
+.ck .ck-bad { color: var(--bad); font-weight: 700; font-size: 17px; line-height: 1.4; min-height: 1.4em; margin: 0 0 8px; }
+.ck-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; touch-action: manipulation; } .ck-pad button { height: 78px; border: 1px solid #cfd6e2; border-radius: 22px; background: #fff; font-size: 32px; font-weight: 600; display: grid; place-items: center; } .ck-pad button:active { background: var(--accent); color: #fff; } .ck-pad .ico { width: 30px; height: 30px; }
+.ck-me { text-align: center; } .ck-me h2 { font-size: 34px; margin: 6px 0 2px; } .ck-now { font-size: 18px; color: var(--muted); margin: 0 0 14px; } .ck-me .note { text-align: left; } .ck-me .sft-sums { justify-content: center; }
+.ck-big { width: min(560px, 100%); min-height: 124px; border: 0; border-radius: 28px; background: var(--accent); font-size: 38px; font-weight: 800; letter-spacing: -0.03em; } .ck button.ck-big { color: #fff; } .ck button.ck-big.out { background: #fff; color: var(--accent); border: 4px solid var(--accent); } .ck-big:disabled { opacity: 0.6; font-size: 26px; }
+.ck-late { text-align: left; border: 2px solid var(--warn); background: var(--warn-bg); border-radius: 22px; padding: 18px; display: grid; gap: 14px; font-size: 18px; margin: 12px 0; } .ck-late p { margin: 0; line-height: 1.45; } .ck-late input { min-height: 60px; font-size: 24px; } .ck-late .ck-big { min-height: 76px; font-size: 24px; width: 100%; }
+.ck-tabs { display: grid; margin: 20px 0 14px; } .ck-tabs .sft-choice { display: grid; grid-template-columns: repeat(3, 1fr); } .ck-tabs .sft-choice button { min-height: 52px; font-size: 16px; } .ck-off { margin-bottom: 14px; }
+.ck-wait { text-align: center; padding: 60px 0; font-size: 19px; line-height: 1.5; }
+.ck-toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); width: min(560px, calc(100% - 40px)); box-sizing: border-box; background: #14532d; color: #fff; border-radius: 18px; padding: 16px 20px; font-size: 17px; font-weight: 600; z-index: 80; } .ck-toast.bad { background: var(--bad); }
+@media (max-width: 600px) {
+  .ck .sft { padding: 0 14px calc(24px + env(safe-area-inset-bottom)); } .ck-top { grid-template-columns: 1fr auto; } .ck-top h1 { grid-column: 1 / -1; grid-row: 1; font-size: 15px; } .ck-top b { font-size: 34px; }
+  .ck-names { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } .ck-name { min-height: 76px; padding: 11px 12px; } .ck-name strong { font-size: 17px; } .ck-name span { font-size: 13.5px; }
+  .ck-big { min-height: 104px; font-size: 32px; } .ck-tabs .sft-choice button { min-width: 0; padding: 0 4px; font-size: 14.5px; } .ck-done strong { font-size: 24px; }
+}

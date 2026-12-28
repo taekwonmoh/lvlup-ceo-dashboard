@@ -471,12 +471,14 @@
     out.ok = Math.max(0, best.m - (acc || 0)) <= best.radius;
     return out;
   }
-  /** Clock in. Only at a school, once the places of the schools are set. { stop: words } or { save, day, eid, fence }. */
-  function clockIn(d, id, pos, now) {
+  /** Clock in. Only at a school, once the places of the schools are set. { stop: words } or { save, day, eid, fence }.
+   *  `offline`: an iPad without internet often cannot say where it is. Then the punch is kept, with the mark of a punch
+   *  away from school, so a manager looks at it. */
+  function clockIn(d, id, pos, now, offline) {
     var spot = fence(d, pos);
     if (openPunch(d, id)) return { stop: 'already', fence: spot };
-    if (spot.set && pos.error) return { stop: 'no-place', fence: spot };
-    if (spot.set && !spot.ok) return { stop: 'away', fence: spot };
+    if (spot.set && pos.error && !(offline && pos.error !== 'denied')) return { stop: 'no-place', fence: spot };
+    if (spot.set && !spot.ok && !pos.error) return { stop: 'away', fence: spot };
     var day = dateKey(now);
     var eid = 'e_' + now.toString(36);
     return { day: day, eid: eid, fence: spot, save: one('entries/' + id + '/' + day + '/' + eid, { inAt: now, inLat: pos.lat || null, inLng: pos.lng || null, inDist: spot.dist, inAcc: spot.acc, inOk: spot.ok, inLoc: spot.loc }) };
@@ -561,8 +563,9 @@
       return { id: one.id, name: one.name || 'Not on the clock any more (' + one.id + ')', loc: one.loc, gone: !!one.gone, days: list, mins: list.reduce(function (sum, row) { return sum + row.mins; }, 0) };
     }).filter(function (row) { return row.days.length; });
   }
-  /** The same file as the classic page makes, for the bookkeeper. */
-  function csv(d, from, to) {
+  /** The same file as the classic page makes, for the bookkeeper. `between` is a tab when it is copied for a sheet. */
+  function csv(d, from, to, between) {
+    var gap = between || ',';
     var out = [['Location', 'Employee', 'Date', 'Clock In', 'Clock Out', 'Hours']];
     pay(d, from, to).forEach(function (one) {
       var loc = one.loc ? place(one.loc).name : 'Other';
@@ -570,7 +573,7 @@
       var off = ptoDays(d, one.id, from, to);
       out.push([loc, one.name, 'TOTAL ' + from + '→' + to, '', off ? dayCount(off) + 'd PTO' : '', (one.mins / 60).toFixed(2)]);
     });
-    return out.map(function (row) { return row.map(function (cell) { return /[",\n]/.test(String(cell)) ? '"' + String(cell).replace(/"/g, '""') + '"' : cell; }).join(','); }).join('\n');
+    return out.map(function (row) { return row.map(function (cell) { return /["\n]/.test(String(cell)) || String(cell).indexOf(gap) >= 0 ? '"' + String(cell).replace(/"/g, '""') + '"' : cell; }).join(gap); }).join('\n');
   }
 
   /* ---- PIN. The same scrambled form as classic. ---- */
