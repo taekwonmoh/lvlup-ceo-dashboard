@@ -72,7 +72,7 @@
     return head + '<div class="split"><div><div class="meta">' + esc([next.planName, next.nextBillOn ? 'due ' + day(next.nextBillOn) : ''].filter(Boolean).join(' · ')) + '</div><strong>' + (split && split.waiting ? 'Not billed until you choose who pays' : esc(ctx.money(next.amountCents))) + '</strong>' +
       (split && split.names ? '<div class="meta">' + esc('split between ' + split.names.join(' and ')) + '</div>' : '') + '</div>' +
       (next.canChangePrice ? '<button type="button" class="ghost" data-act="up-edit" data-id="' + esc(who.id) + '">Change price</button>' : '') + '</div>' +
-      (due && due.creditCents && due.chargedHere !== false && !next.deskCollects && !next.gymdeskCollects && !(split && split.waiting) ? sums(ctx, due) : '') +
+      (due && due.creditCents && due.chargedHere !== false && !next.deskCollects && !next.gymdeskCollects && !(split && split.waiting) ? sums(ctx, due, freeLabel(who, due)) : '') +
       (STOPPED[next.membershipStatus] ? '<p class="note">' + STOPPED[next.membershipStatus] + '</p>' : '') +
       (next.onlyNext ? '<p class="meta">' + esc(onceText(ctx, next.onlyNext, next.nextBillOn)) + '</p>' : '') +
       (next.later ? '<p class="meta">' + esc(laterText(ctx, next)) + '</p>' : '') +
@@ -140,11 +140,17 @@
     return '<div class="split up-sum"><' + tag + '>' + ctx.esc(label) + '</' + tag + '><' + tag + ' class="tabular">' + ctx.esc(amount) + '</' + tag + '></div>';
   }
 
+  /** "Referral: free payment" when that is what covers this bill. */
+  function freeLabel(who, due) {
+    var rows = credits[who.id].body.credits.filter(function (row) { return row.kind === 'referral_reward' && row.owner === 'payment' && row.dueOn === due.dueOn && row.note === KIND.referral_reward; });
+    return rows.length && rows.reduce(function (sum, row) { return sum + row.remainingCents; }, 0) >= due.creditCents ? KIND.referral_reward : '';
+  }
+
   /** Normal price, the credit, and what will be charged. */
-  function sums(ctx, row) {
+  function sums(ctx, row, label) {
     return '<div class="up-sums">' + line(ctx, 'Normal price', ctx.money(row.priceCents)) +
       (row.oncePriceCents == null ? '' : line(ctx, 'Price this time', ctx.money(row.oncePriceCents))) +
-      line(ctx, 'Credit', '−' + ctx.money(row.creditCents)) +
+      line(ctx, label || 'Credit', '−' + ctx.money(row.creditCents)) +
       (row.feeCents ? line(ctx, 'Card fee', ctx.money(row.feeCents)) : '') +
       line(ctx, row.totalCents ? 'Will be charged' : 'Nothing will be charged', ctx.money(row.totalCents), true) + '</div>';
   }
@@ -162,7 +168,7 @@
 
   var OWNER = { payment: 'Only the ', student: '’s payments', family: 'The whole family’s payments' };
   var CREDIT_STATUS = { unused: 'Not used yet', partly_used: 'Partly used', used: 'Used', canceled: 'Canceled', expired: 'Expired' };
-  var KIND = { referral_reward: 'Referral reward', promo: 'Promotion', refund_credit: 'Refund', adjustment: 'Adjustment' };
+  var KIND = { referral_reward: 'Referral: free payment', promo: 'Promotion', refund_credit: 'Refund', adjustment: 'Adjustment' };
 
   function ownerText(body, row) {
     return row.owner === 'payment' ? OWNER.payment + day(row.dueOn) + ' payment' : row.owner === 'student' ? body.firstName + OWNER.student : OWNER.family;

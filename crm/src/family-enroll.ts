@@ -68,11 +68,13 @@ import {
 import { chicagoToday } from './dates.ts';
 import { matchHousehold, saveStudent } from './enroll-household.ts';
 import { CrmError } from './errors.ts';
+import { isReferralSchool, linkReferral } from './family-referrals.ts';
 import { decideIntro, giveIntroCredit, type IntroAsk, type IntroResult } from './intro-credit.ts';
 import { assertNoPhoneText, joinName } from './names.ts';
 import { assertMaySell, ON_THE_LIST, TUITION_INTERVALS } from './plan-offers.ts';
 import { askTheSchool, isSeparate } from './payer-scope.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { isOwnerActor } from './staff-access.ts';
 
 // ===========================================================================
 // Env + gating. Reuses conversion-enroll's env (CONVERSION_BILLING_ENABLED +
@@ -496,6 +498,9 @@ export async function enrollFamily(
           ...given,
         });
       }
+
+      const first = outMembers.find(row => isReferralSchool(row.locationId));
+      if (first) await linkReferral(client, { familyId: familyId as string, memberId: first.memberId, locationId: first.locationId, email: payerEmail, by: String(actor.email || ''), byOwner: isOwnerActor(actor) });
 
       // Batch record: one payer, one intent for the whole pass.
       const batch = await client.query(

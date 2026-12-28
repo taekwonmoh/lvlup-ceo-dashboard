@@ -12,6 +12,7 @@
  */
 import { toE164 } from './automation-run.ts';
 import { scheduledSendingOn } from './class-reminders.ts';
+import { referralSetting } from './family-referrals.ts';
 import { featureOn } from './feature-flags.ts';
 import { chicagoToday, chicagoWhen } from './dates.ts';
 import { isValidEmail } from './email-send.ts';
@@ -108,7 +109,8 @@ const email = (subject: string, school: FirstClassSchool, lines: string[]): Word
 const place = (person: Person) => `LVLUP ${FIRST_CLASS_PLACES[person.school].name}`;
 const whose = (person: Person, sentence = false) => (person.adult ? `${sentence ? 'Your' : 'your'}` : `${person.first}'s`);
 
-export function confirmEmail(people: Person[]): Words {
+/** `prize`: the older dice game. Its sentence is left out once family referral links are on, so two rewards are never promised for one friend. */
+export function confirmEmail(people: Person[], prize = true): Words {
   const [one] = people;
   const where = `Where: ${FIRST_CLASS_PLACES[one.school].address}`;
   const bye = 'See you soon,\nTeam LVLUP';
@@ -151,7 +153,7 @@ export function confirmEmail(people: Person[]): Words {
         ? "It's normal for 3 and 4 year olds to need a minute. You're welcome to stay close the first class."
         : `Parents watch from the lobby, so ${one.first} can focus on the mat.`,
     ].join('\n'),
-    `Bring a friend! Kids feel more comfortable trying something new with a buddy. Just reply with their name and we'll save them a spot. If your friend enrolls, ${one.first} gets to play the LVLUP dice game for a referral prize, and everyone wins.`,
+    `Bring a friend! Kids feel more comfortable trying something new with a buddy. Just reply with their name and we'll save them a spot.${prize ? ` If your friend enrolls, ${one.first} gets to play the LVLUP dice game for a referral prize, and everyone wins.` : ''}`,
     change, bye,
   ]);
 }
@@ -423,7 +425,7 @@ export async function sendConfirmation(db: Sql, env: FirstClassMessageEnv, booki
     const key = confirmKey(rows);
     const told: Told = { email: false, text: false };
     if (messages.confirm_email === true) {
-      told.email = (await send(db, env, deps, { ...key, school: rows[0].school, wording: 'confirm_email', people: rows.map(row => row.person), kind: 'trial_confirmation', note: NOTES.confirm, typed: true, email: { to: rows[0].email, words: confirmEmail(rows.map(row => row.person)) } }, now)).email;
+      told.email = (await send(db, env, deps, { ...key, school: rows[0].school, wording: 'confirm_email', people: rows.map(row => row.person), kind: 'trial_confirmation', note: NOTES.confirm, typed: true, email: { to: rows[0].email, words: confirmEmail(rows.map(row => row.person), !(await referralSetting(db)).on) } }, now)).email;
     }
     if (messages.confirm_text === true) {
       const all = [];

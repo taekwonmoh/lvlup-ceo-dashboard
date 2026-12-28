@@ -795,6 +795,24 @@ test('a Go Ninja bill never starts to use an LVLUP card because of a group, and 
   } finally { await world.pool.query(`update recurring_billing_config set goninja_uses_lvlup_card = false`); }
 });
 
+test('two accounts wait while a free payment for a friend is still open, and one that is over does not matter', async () => {
+  const a = await home([{ first: 'Dana', last: 'Ash', email: 'dana@example.test' }], [{ first: 'Ana', last: 'Ash' }]);
+  const b = await home([{ first: 'Dana', last: 'Ash', email: 'dana@example.test' }], [{ first: 'Abe', last: 'Ash' }]);
+  const friend = await home([{ first: 'Lee', last: 'Marsh', email: 'lee@example.test' }], [{ first: 'Sam', last: 'Marsh' }]);
+  const award = await id(`insert into family_referral_awards (referrer_family_id, new_family_id, location_id, status, source, sent_on, created_by) values ($1, $2, 'waunakee', 'waiting', 'link', '2026-12-01', 'test')`, [b.family, friend.family]);
+  const was = await picture();
+  for (const status of ['waiting', 'check', 'earned', 'placed']) {
+    await world.pool.query(`update family_referral_awards set status = $2, reason = case when $2 = 'check' then 'contest' end where id = $1`, [award, status]);
+    const { seen, done } = await joinAll([a.family, b.family], { asked: true });
+    assert.deepEqual([seen.canJoin, done.body.error?.code], [false, 'in_the_way'], status);
+    assert.match(done.body.error.message, /A referral reward for Abe is still waiting/);
+  }
+  assert.equal(await picture(), was);
+  await world.pool.query(`update family_referral_awards set status = 'used', reason = null where id = $1`, [award]);
+  assert.equal((await joinAll([a.family, b.family], { asked: true })).done.status, 200);
+  await world.pool.query('truncate family_referral_awards cascade');
+});
+
 test('SQL 260 can run twice, keeps every other switch, and undoes itself only while nothing depends on it', async () => {
   const read = (path: string) => readFileSync(new URL('../migrations/' + path, import.meta.url), 'utf8');
   const [up, down] = [read('260_family_groups.sql'), read('undo/260_family_groups.sql')];

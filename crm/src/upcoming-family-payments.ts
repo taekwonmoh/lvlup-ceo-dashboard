@@ -19,6 +19,7 @@ import { addDays } from './billing.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { householdIds, sharedBills } from './family-payment-history.ts';
+import { REFERRAL_LABEL, referralCredits } from './family-referrals.ts';
 import type { Queryable } from './payment-link.ts';
 import type { FamilyMethod } from './payment-method-service.ts';
 import { savedMethodLabel } from './pos-method.ts';
@@ -47,6 +48,8 @@ export type UpcomingLine = {
   amountCents: number;
   feeCents: number;
   creditCents: number;
+  /** "Referral: free payment", or null when the credit is another kind. */
+  creditLabel?: string | null;
   /** "Visa ending 1234". */
   method: string;
   methodId: string | null;
@@ -167,6 +170,8 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
   /** For each declined bill: the day it is tried again, or why nothing is tried on that day. */
   const tries = new Map<string, { on: string; cents: number }>();
   const stuck = new Map<string, PlanReason | null>();
+  /** The credits behind each line that a credit pays. */
+  const uses = new Map<UpcomingLine, string[]>();
   const whoIs = (ids: string[]) => ids.map(id => names.get(id)).filter(Boolean).sort().join(' and ');
 
   for (const familyId of families) {
@@ -188,6 +193,8 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
     if (hidden && !out.lines.some(line => line.familyId === familyId && line.kind === 'unknown' && !line.who)) out.lines.push(unknownPayment(places[0]));
     out.problems.push(...await problems(places, mine));
   }
+  const free = await referralCredits(db as never, [...uses.values()].flat());
+  for (const [line, ids] of uses) line.creditLabel = ids.length && ids.every(id => free.has(id)) ? REFERRAL_LABEL : null;
   out.lines.sort((a, b) => (a.day || '9').localeCompare(b.day || '9') || a.who.localeCompare(b.who));
   return out;
 
@@ -247,6 +254,7 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       else if (line.action === 'no_method' && line.reason !== 'choose_lvlup_card') found.push({ kind: 'no_card', ...base, why: WHY[line.reason!] || 'none' });
       // A person looks at this one first, so neither the day nor the amount is certain.
       else found.push(unknownPayment(place, base.who, base.plan));
+      if (line.creditCents) uses.set(found.at(-1)!, line.creditUses.map(use => use.creditId));
     };
 
     // Every day something can happen, from one look at the whole time.

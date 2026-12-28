@@ -42,6 +42,7 @@ import {
 } from './daily-recurring-billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { settleAfterPriceChange } from './desk-settle.ts';
+import { creditLabels, referralsAfterChange } from './family-referrals.ts';
 import { CrmError } from './errors.ts';
 import { cardChoices, cardRulePreview, chooseCard } from './goninja-card-desk.ts';
 import { leaveCanceled } from './gymdesk-canceled.ts';
@@ -78,6 +79,7 @@ async function preview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, se
   const { lines } = await planBillingRun(pool, {
     on, locationIds, config, env, only: line => isFirst(line) || (line.kind === 'retry' || line.kind === 'share' ? (line.retryOn ?? next.on) === on : line.billOn === on),
   });
+  const labels = await creditLabels(pool, lines);
   const charges = lines.filter(line => TAKES_MONEY.has(line.action) && line.totalCents > 0);
   const sum = (pick: (line: PlanLine) => number) => charges.reduce((total, line) => total + pick(line), 0);
   const newest = (await pool.query(
@@ -106,7 +108,7 @@ async function preview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, se
       skippedCount: lines.filter(line => line.action === 'skip' || line.action === 'settle').length,
       decisionCount: lines.filter(line => line.action === 'decide' || line.action === 'no_method').length,
     },
-    lines: lines.map(lineView),
+    lines: lines.map((line, i) => ({ ...lineView(line), ...(labels[i] ? { creditLabel: labels[i] } : {}) })),
   };
 }
 
@@ -534,6 +536,7 @@ export async function handleBillingActions(ctx: {
       const changed = await changePrice(pool, actor, parts[4], body);
       // What is kept for a month whose money partly went back can cover the new price.
       await settleAfterPriceChange(pool, parts[4]);
+      await referralsAfterChange(pool, { scheduleId: parts[4] });
       return { status: 200, body: changed };
     }
     assertOwner(actor);
@@ -541,7 +544,12 @@ export async function handleBillingActions(ctx: {
     if (parts[3] === 'config') return { status: 200, body: await patchBillingConfig(pool, env, actor, body, now) };
     if (parts[3] === 'card-check') return { status: 200, body: await checkSavedMethods(pool, env, actor, body, { today, fetch: deps.fetch }) };
     if (parts[3] === 'schedules') return { status: 200, body: await decideSchedule(pool, env, deps, actor, parts[4], body) };
-    if (parts[5] === 'resolve') return { status: 200, body: await resolveItem(pool, env, deps, actor, parts[4], body) };
+    if (parts[5] === 'resolve') {
+      const closed = await resolveItem(pool, env, deps, actor, parts[4], body);
+      // A waived bill gives its credit back. A free payment goes to the next bill, or away when the reward is over.
+      await referralsAfterChange(pool, { itemId: parts[4] });
+      return { status: 200, body: closed };
+    }
     const { item } = await loadItem(pool, actor, parts[4]);
     if (item.status === 'split') throw chooseShare();
     return { status: 200, body: await chargeNow(pool, env, deps, actor, { scheduleId: item.scheduleId, locationId: item.locationId, itemId: item.id, dueOn: null, body }) };

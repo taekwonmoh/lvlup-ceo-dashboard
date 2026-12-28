@@ -90,7 +90,7 @@ export type Recipient = {
 };
 
 /** Which message this is. `transactional_messages` has the same list. */
-export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation';
+export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation' | 'referral_reward';
 
 /**
  * The outcome of one transactional send attempt. Always returned, never thrown.
@@ -717,8 +717,9 @@ export function transactionalChannelOn(env: TransactionalEnv | undefined, channe
   return emailDeliveryEnabled(env);
 }
 
+/** The queue's own list is checked by the database, and it has no name for the referral email. */
 function outboundKindFor(kind: TransactionalKind): OutboundKind {
-  return kind;
+  return kind === 'referral_reward' ? 'automation' : kind;
 }
 
 /** Put one message on the wire through the outbound queue, catch any throw. */
@@ -942,6 +943,17 @@ export async function sendCampBooked(
   return deliver(deps, {
     kind: 'camp_confirmation', brand: 'goninja', locationId: args.locationId, invoiceNumber: args.invoiceNumber, idempotencyKey: args.idempotencyKey,
     recipient: { email: args.email }, rendered: { email, sms }, channels: ['email'],
+  });
+}
+
+/** "You earned a free tuition payment". The words come from family-referral-email.ts. Only by email. */
+export async function sendReferralReward(
+  deps: TransactionalDeps,
+  args: { email: string; locationId: string; idempotencyKey: string; subject: string; text: string },
+): Promise<TransactionalOutcome> {
+  return deliver(deps, {
+    kind: 'referral_reward', brand: 'lvlup', locationId: args.locationId, invoiceNumber: null, idempotencyKey: args.idempotencyKey,
+    recipient: { email: args.email }, rendered: { email: { subject: args.subject, text: args.text }, 'sms': null }, channels: ['email'],
   });
 }
 

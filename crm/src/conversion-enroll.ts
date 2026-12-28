@@ -64,12 +64,14 @@ import { findCardPayload } from './card-guard.ts';
 import { prepareCharge, type ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { linkReferral } from './family-referrals.ts';
 import { decideIntro, giveIntroCredit, type IntroAsk, type IntroResult } from './intro-credit.ts';
 import { insertConvertedMember, leadToMemberName, type ConvertibleLead } from './members-pipeline.ts';
 import { merchantAccountFor } from './billing.ts';
 import { assertMaySell, inGroups, ON_THE_LIST, TUITION_INTERVALS } from './plan-offers.ts';
 import { askTheSchool, isSeparate } from './payer-scope.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { isOwnerActor } from './staff-access.ts';
 
 // ===========================================================================
 // Flag — the BILLING intent is gated OFF by default. Reads (listPlans) need no flag.
@@ -573,6 +575,8 @@ export async function convertWithPlan(
       // The first month is due today. If the family pays it at the desk, the daily run counts that payment.
       if (!isPrepaid) await ensureBillingSchedule(client, { membershipId, amountCents: billingAmountCents, cadence: String(plan.interval), firstBillOn: today });
       const given = await giveIntroCredit(client, intro, ask, { memberId, familyId, membershipId, firstPaymentOn: today, hasSchedule: !isPrepaid, by: String(actor.email || '') });
+
+      await linkReferral(client, { familyId, memberId, locationId: String(lead.location_id), leadIds: [String(lead.id)], email: String(lead.email || ''), phone: String(lead.phone || ''), by: String(actor.email || ''), byOwner: isOwnerActor(actor) });
 
       const enrollment = await client.query(
         `insert into conversion_enrollments

@@ -176,7 +176,7 @@ export function reportAutomationSendFailure(
 export type TransactionalSendFailureEvent = {
   event: 'transactional_send_failed';
   /** Which transactional message failed. */
-  kind: 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation';
+  kind: 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation' | 'referral_reward';
   /** Which channel the failed send was on. */
   channel: 'email' | 'sms';
   /** The school the message belonged to, when known. */

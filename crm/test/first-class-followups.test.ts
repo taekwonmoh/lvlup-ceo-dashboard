@@ -446,7 +446,7 @@ test('migration 243 can run twice and keeps newsletter_studio', async () => {
     `alter table crm_feature_flags add constraint crm_feature_flags_key_check check (key in (
       'profile_edit', 'member_self_edit', 'public_enroll_checkout', 'waiver_easy_sign',
       'bot_access', 'html_newsletter', 'participant_email', 'session_copy', 'party_concierge',
-      'first_class_followups', 'newsletter_studio'
+      'first_class_followups', 'newsletter_studio', 'family_referrals'
     ))`,
   );
   await kit.pool.query(

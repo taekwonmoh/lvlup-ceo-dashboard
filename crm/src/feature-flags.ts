@@ -23,6 +23,7 @@ export const FEATURE_KEYS = [
   'message_choices',
   'family_links',
   'family_groups',
+  'family_referrals',
 ] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];

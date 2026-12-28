@@ -300,8 +300,11 @@ async function moneyStops(tx: Sql, ids: string[], bills: Bill[], today: string, 
   await ask('late', who => `A payment for ${who} did not go through and is still open. Settle it first.`,
     `select ms.family_id from recurring_billing_items i join memberships ms on ms.id = i.membership_id where ms.family_id = any($1::uuid[]) and i.live_claim and (i.status in ('declined', 'error', 'unconfirmed') or (i.needs_staff and i.resolved_at is null))
      union all select d.family_id from declined_card_rescues d where d.family_id = any($1::uuid[]) and d.status = 'open'`);
+  // Also the free tuition payments of family-referrals.ts: a reward follows the household by itself, and an undo could not bring it back.
+  const links = (await tx.query(`select to_regclass('family_referral_awards') is not null as known`)).rows[0]?.known === true;
   await ask('reward', who => `A referral reward for ${who} is still waiting. It has to be used or closed first.`,
-    `select r.referrer_family_id as family_id from referral_rewards r where r.referrer_family_id = any($1::uuid[]) and r.status = 'pending'`);
+    `select r.referrer_family_id as family_id from referral_rewards r where r.referrer_family_id = any($1::uuid[]) and r.status = 'pending'${links ? `
+     union all select v.id from family_referral_awards a cross join lateral (values (a.referrer_family_id), (a.new_family_id)) as v(id) where v.id = any($1::uuid[]) and a.status in ('waiting', 'check', 'earned', 'placed')` : ''}`);
   // An adult who left a family pays for themself. A plain join would make them a parent on the account they come to.
   if ((await tx.query(`select to_regclass('family_link_requests') is not null as known`)).rows[0]?.known === true) {
     await ask('own_account', who => `${who} left a family account to have one of their own. Put them on the other account from their profile instead, so that they are a student there and not a parent.`,

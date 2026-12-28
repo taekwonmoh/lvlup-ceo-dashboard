@@ -32,7 +32,7 @@
   /** Pages with one bank account, one list, or one price. They need one location first. */
   var ONE_PLACE = { pos: 'The shop', money: 'Billing', floor: 'Failed payments', waivers: 'Waivers', leads: 'Leads' };
   /** Pages of one side only. Any page not named here opens on both sides. */
-  var ONLY = { radar: 'lvlup', memberships: 'lvlup', 'private-lessons': 'lvlup', schedule: 'lvlup', studio: 'lvlup', parties: 'goninja', afterschool: 'goninja', camps: 'goninja', nights: 'goninja' };
+  var ONLY = { radar: 'lvlup', referrals: 'lvlup', memberships: 'lvlup', 'private-lessons': 'lvlup', schedule: 'lvlup', studio: 'lvlup', parties: 'goninja', afterschool: 'goninja', camps: 'goninja', nights: 'goninja' };
 
   var NEW_TABS = ['afterschool', 'camps', 'nights'];
 

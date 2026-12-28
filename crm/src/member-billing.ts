@@ -21,6 +21,7 @@ import {
   type ChargeEnv,
 } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
+import { REFERRAL_LABEL } from './family-referrals.ts';
 import { householdIds, oldPayments } from './family-payment-history.ts';
 import { guardianFamilies } from './member-payment-methods.ts';
 import { mayShowSql, purseOf, type Purse } from './payer-scope.ts';
@@ -184,7 +185,7 @@ function creditHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
     status: 'posted',
     locationId: row.location_id ? String(row.location_id) : undefined,
     moneyCents: 0,
-    label: row.action === 'applied' ? `Credit used on the ${due} tuition payment` : `Credit given back from the ${due} tuition payment`,
+    label: row.referral ? (row.action === 'applied' ? REFERRAL_LABEL : `${REFERRAL_LABEL}, given back`) : row.action === 'applied' ? `Credit used on the ${due} tuition payment` : `Credit given back from the ${due} tuition payment`,
   };
 }
 
@@ -280,7 +281,8 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
   // A bill shows what was collected. The credit on it is its own line, without the staff note.
   const credits = await pool.query(
     `select e.id::text as id, e.action, e.amount_cents, to_char(e.bill_date, 'YYYY-MM-DD') as bill_date,
-            to_char(e.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as occurred_on, c.location_id
+            to_char(e.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as occurred_on, c.location_id,
+            c.reason = 'referral_reward' and c.note = '${REFERRAL_LABEL}' as referral
        from tuition_credit_events e join tuition_credits c on c.id = e.credit_id
       where e.family_id = any($1::uuid[]) and e.action in ('applied', 'returned') and e.bill_date is not null
       order by e.created_at desc
@@ -343,7 +345,9 @@ export async function currentBalance(pool: SqlPool, input: MemberBillingActor): 
   const credits = await pool.query(
     `select coalesce(sum(remaining_cents), 0)::int as cents from tuition_credits
       where family_id = any($1::uuid[]) and voided = false and remaining_cents > 0 and (expires_on is null or expires_on >= $2::date)
-        and ($3::text[] is null or location_id = any($3::text[]))`,
+        and ($3::text[] is null or location_id = any($3::text[]))
+        -- A free payment from a referral is for one bill. It is shown there, not as money the family holds.
+        and not (reason = 'referral_reward' and coalesce(note, '') = '${REFERRAL_LABEL}')`,
     [purse.shared, chicagoToday(), seen],
   );
   const today = chicagoToday();

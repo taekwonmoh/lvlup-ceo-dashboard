@@ -20,6 +20,7 @@ import { addDays } from './holds.ts';
 import { endMembership, ownMemberships, refuseOverFamilyHold } from './billing-schedule.ts';
 import { recordApprovedHoldFreeze } from './membership-lifecycle.ts';
 import { CrmError } from './errors.ts';
+import { referralsAfterChange } from './family-referrals.ts';
 import { dropIntroCredit } from './intro-credit.ts';
 import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
@@ -1124,7 +1125,7 @@ export async function handleHoldCancelStaff(ctx: {
     return listHoldCancelQueue(pool, actor);
   }
   if (method === 'POST' && parts[1] === 'hold-cancel-requests' && parts[3] === 'decision') {
-    return decideHoldCancelRequest(pool, env, {
+    const decided = await decideHoldCancelRequest(pool, env, {
       actor,
       requestId: parts[2],
       decision: String(body.decision || ''),
@@ -1132,6 +1133,10 @@ export async function handleHoldCancelStaff(ctx: {
       note: body.note == null ? undefined : String(body.note),
       membershipId: body.membershipId == null ? undefined : String(body.membershipId),
     });
+    // A hold moves the bill, and a free payment from a referral goes along.
+    const held = (decided.body as { hold?: { membershipId?: string } | null }).hold?.membershipId;
+    if (held) await referralsAfterChange(pool, { membershipId: String(held) });
+    return decided;
   }
   if (method === 'GET' && parts[1] === 'memberships' && parts[3] === 'scheduled-cancel') {
     return scheduledCancelForMembership(pool, actor, parts[2], env);

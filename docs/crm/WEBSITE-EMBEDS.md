@@ -24,7 +24,7 @@ The GymDesk links that pull requests 96 and 5 still leave in place (public sched
 }
 ```
 
-A share link is `/v1/public/trials?ref=CODE`. The same code may be sent as `ref`, `referralCode`, or `referral_code`. Response: `{ "leadId", "bookingId", "accountRequired": false }`. Pipeline becomes `trial_booked`. An unknown code is 422. The referrer’s own email is 422 `self_referral`. A second booking for the same email is 409 `duplicate_referral`.
+A share link is `/v1/public/trials?ref=CODE`. The same code may be sent as `ref`, `referralCode`, or `referral_code`. Response: `{ "leadId", "bookingId", "accountRequired": false }`. Pipeline becomes `trial_booked`. An unknown code, the referrer’s own email, and an email that somebody already referred never stop the booking. The response is the same for all of them and never says whether the code is good.
 
 `POST /v1/public/enroll` is the web enrollment form. It takes `locationId`, `guardianName`, `email`, `childName`, `childAge`, and the same `ref` code. It does not collect a phone number. The lead is stored as `lead` until staff convert it. Confirmation, and the referrer’s bonus month, wait until the new member is active and the first tuition draft succeeds.
 

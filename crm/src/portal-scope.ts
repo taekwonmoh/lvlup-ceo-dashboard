@@ -78,6 +78,7 @@ export function familySelfServicePath(method: string, parts: string[]): boolean 
     || head === 'members'
     || head === 'journey'
     || head === 'referral'
+    || head === 'referral-link'
     || head === 'payment-methods'
     || head === 'split';
 }

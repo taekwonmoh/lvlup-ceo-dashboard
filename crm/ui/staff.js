@@ -44,7 +44,7 @@
 
   var openedProfile = profileBoot();
   var ui = {
-    tab: openedProfile ? 'people' : ((location.hash === '#metrics' || location.hash === '#growth' || location.hash === '#referrals' || location.hash === '#photos') ? 'people' : (location.hash === '#billing' || location.hash === '#household' || location.hash === '#money') ? 'money' : 'today'),
+    tab: openedProfile ? 'people' : ((location.hash === '#metrics' || location.hash === '#growth' || location.hash === '#photos') ? 'people' : (location.hash === '#billing' || location.hash === '#household' || location.hash === '#money') ? 'money' : 'today'),
     toast: null,
     query: '',
     cmdOpen: false,
@@ -118,7 +118,7 @@
     partyLeads: '',
     portalTouched: false,
     todayView: 'desk',
-    peopleView: openedProfile ? 'members' : ((location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#referrals' ? 'referrals' : (location.hash === '#photos' ? 'photos' : 'members'))),
+    peopleView: openedProfile ? 'members' : ((location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#photos' ? 'photos' : 'members')),
     profileScreen: openedProfile,
     profileId: 'riley',
     profileRole: 'lead',
@@ -503,6 +503,7 @@
     else if (location.hash === '#newsletters') ui.inboxView = 'newsletters';
     else ui.inboxView = 'compose';
   }
+  if (location.hash === '#referrals') ui.tab = 'referrals';
   if (location.hash === '#radar' || location.hash === '#retention') ui.tab = 'radar';
   if (location.hash === '#family-requests') ui.tab = 'family-requests';
   if (location.hash === '#families-to-group') ui.tab = 'family-groups';
@@ -545,6 +546,8 @@
     ['radar', 'Retention Radar', 'star', 'Radar', 'people'],
     ['family-requests', 'Family requests', 'users', 'Requests', 'people'],
     ['family-groups', 'Families to group', 'users', 'Families', 'people'],
+    // Only while family referral links are on.
+    ['referrals', 'Referrals', 'users', 'Referrals', 'people'],
     ['memberships', 'Memberships', 'card', 'Plans', 'people'],
     ['events', 'Events', 'calendar', 'Events', 'people'],
     ['private-lessons', 'Private Lessons', 'star', 'Lessons', 'people'],
@@ -600,6 +603,7 @@
     if (id === 'family-requests') return !!window.CrmFamilyRequests && window.CrmFamilyRequests.on();
     // Only while its switch is on, and only for an owner or a school lead.
     if (id === 'family-groups') return !!window.CrmFamilyGroups && window.CrmFamilyGroups.on();
+    if (id === 'referrals') return !!window.CrmReferrals && window.CrmReferrals.on();
     return true;
   }
   function myTabs() { return TABS.filter(function (tab) { return tabAllowed(tab[0]); }); }
@@ -611,6 +615,7 @@
     if (id !== 'memberships' && ui.moneySchools && ui.moneySchools.length && !moneyAt(store.schoolScope || 'all')) {
       return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Payments at ' + esc(uiLib.school(store.schoolScope).name) + ' are not on your login. Pick ' + esc(ui.moneySchools.map(function (row) { return uiLib.school(row).name; }).join(' or ')) + ' at the top. An owner can change this in Settings, Staff access.</div>';
     }
+    if (id === 'referrals' && window.CrmReferrals) return window.CrmReferrals.page();
     if (id === 'memberships') return '<h1>Memberships</h1><div class="note" role="note">Your login does not enroll students, so it cannot open this page.</div>';
     return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Your login cannot use ' + (id === 'pos' ? 'the shop' : 'billing') + '. An owner can turn it on in Settings, Staff access.</div>';
   }
@@ -750,6 +755,7 @@
       ['radar', 'Retention Radar', 'star'],
       ['family-requests', 'Family requests', 'users'],
       ['family-groups', 'Families to group', 'users'],
+      ['referrals', 'Referrals', 'users'],
       ['memberships', 'Memberships', 'card'],
       ['events', 'Events', 'calendar'],
       ['private-lessons', 'Private Lessons', 'star'],
@@ -769,7 +775,7 @@
     }).join('');
     if (!railIsExpanded()) return html;
     var extra = myTabs().filter(function (tab) {
-      return ['today', 'schedule', 'people', 'radar', 'family-requests', 'family-groups', 'memberships', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
+      return ['today', 'schedule', 'people', 'radar', 'referrals', 'family-requests', 'family-groups', 'memberships', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
     }).map(function (tab) { return tabButton(tab, 'full') + (tab[0] === 'money' ? doingRailButton() : ''); }).join('');
     return html + '<p class="rail-label">More</p>' + extra + leadsRailButton() + clockLink('railbtn');
   }
@@ -1462,7 +1468,7 @@
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, children, contacts, or forms of the one before. */
-  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
+  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks', 'CrmReferrals'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) clearParties();
@@ -1630,6 +1636,17 @@
     };
   }
 
+  function referralCtx() {
+    return {
+      esc: esc, api: uiLib.api, money: uiLib.money, toast: toast, live: liveDesk() && liveSignedIn(),
+      render: function () { ui.holdScroll = true; render(); },
+      scope: function () { return currentScope() || 'all'; },
+      openMember: openMember,
+      openPage: function () { ui.tab = 'referrals'; ui.moreOpen = false; window.CrmReferrals.pull(); },
+    };
+  }
+  if (window.CrmReferrals) window.CrmReferrals.start(referralCtx);
+
   function radarCtx() {
     var live = uiLib.dataMode() === 'live' && !!uiLib.token();
     return {
@@ -1715,6 +1732,7 @@
     if (ui.tab === 'radar' && window.CrmRetentionRadar) return window.CrmRetentionRadar.page(radarCtx());
     if (ui.tab === 'family-requests' && window.CrmFamilyRequests) return window.CrmFamilyRequests.page(familyCtx());
     if (ui.tab === 'family-groups' && window.CrmFamilyGroups) return window.CrmFamilyGroups.page(familyGroupsCtx());
+    if (ui.tab === 'referrals' && window.CrmReferrals) return window.CrmReferrals.page();
     return today();
   }
 
@@ -1878,7 +1896,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'family-requests' || ui.tab === 'family-groups' || ui.tab === 'private-lessons';
+    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'family-requests' || ui.tab === 'family-groups' || ui.tab === 'referrals' || ui.tab === 'private-lessons';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       '<span class="nav-ico">' + uiLib.icon('grid') + (center() ? countBadge(center().badge(ui)) : '') + '</span><span>More</span></button>';
@@ -1912,6 +1930,7 @@
     var rows = [
       { kind: 'page', tab: 'today', title: 'Today', hint: 'Check in and today’s classes', hash: '#today' },
       { kind: 'page', tab: 'radar', title: 'Retention Radar', hint: 'Students who stopped coming', hash: '#radar' },
+      { kind: 'page', tab: 'referrals', title: 'Referrals', hint: 'Who sent new families, and their free payments', hash: '#referrals' },
       { kind: 'page', tab: 'people', title: 'Members', hint: 'Students and families', hash: '#members' },
       { kind: 'page', tab: 'people', title: 'Legacy roster', hint: 'Levels and collars', hash: '#legacy' },
       { kind: 'page', tab: 'people', title: 'Leads', hint: 'New leads in the pipeline', hash: '#leads' },
@@ -3090,7 +3109,6 @@
     if (view === 'funnel') return head + conversionFunnelView();
     if (view === 'belttest') return head + beltTestingView();
     if (view === 'photos') return head + photosView();
-    if (view === 'referrals' && window.CrmReferrals) return head + window.CrmReferrals.page(studioCtx());
     if (view === 'growth' && window.CrmGrowth) return head + window.CrmGrowth.page(studioCtx());
     if (studio && view === 'report') return head + studio.reportHtml(studioCtx());
     if (studio && view === 'retention') return head + studio.retentionHtml(studioCtx());
@@ -4995,7 +5013,8 @@
       incidentsPanel(who) +
       '<h2>Membership</h2><div class="card">' + (down ? '<strong>' + esc(who.plan) + '</strong>' : window.CrmPlanChange.html(planChangeCtx(), who, desk)) + '</div>' +
       (window.CrmFamilyHolds && !ui.actorCoach && !ninja ? window.CrmFamilyHolds.profileHtml(moneyCtx(), who.id) : '') +
-      (ninja ? '' : scheduledCancelPanel(who) + membershipLinks(who, desk, status));
+      (ninja ? '' : scheduledCancelPanel(who) + membershipLinks(who, desk, status)) +
+      (ninja || down || !window.CrmReferrals ? '' : window.CrmReferrals.profileHtml(who));
   }
 
   function drawer() {
@@ -8914,6 +8933,7 @@
       ui.freeClassSchools = res.body.freeClassSchools || null;
       // Instructors do not enroll anyone, so they do not get the Memberships page.
       ui.mayEnroll = res.body.canEnroll !== false;
+      if (window.CrmReferrals && ui.mayEnroll) window.CrmReferrals.learn();
       if (window.CrmSide && window.CrmSide.learn(res.body.sides)) sideMoved(true); // asks for the lists, billing too
       else pullBillingSummary();
       render();
@@ -8935,6 +8955,7 @@
     if (window.CrmRetentionRadar && sideNow() !== 'goninja') window.CrmRetentionRadar.pull(radarCtx());
     if (window.CrmFamilyRequests && sideNow() !== 'goninja') window.CrmFamilyRequests.pull(familyCtx());
     if (window.CrmFamilyGroups && sideNow() !== 'goninja') window.CrmFamilyGroups.pull(familyGroupsCtx(), ui.tab === 'family-groups');
+    if (ui.tab === 'referrals' && window.CrmReferrals) window.CrmReferrals.pull(true);
   }
 
   function pullHq() {
@@ -9548,6 +9569,7 @@
         (row.cancelReason ? ' · ' + row.cancelReason : '');
     return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-id="' + esc(row.id) + '"><div class="split"><strong>' + esc(row.name) + '</strong>' + badge + '</div>' +
       '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' + (row.asks && window.CrmWebAsks ? window.CrmWebAsks.leadHtml(webCtx(), row) : '') +
+      (row.kind === 'lead' && window.CrmReferrals ? window.CrmReferrals.leadHtml(row) : '') +
       (liveDesk() && ui.pipeStep && ui.pipeStep.id === row.id ? window.CrmPipeStep.html(esc, ui, row.id, store.today) : '<div class="pipe-actions">' + pipeActions(row) + '</div>') + '</article>';
   }
 
@@ -12117,7 +12139,6 @@
     if (window.CrmStudio && window.CrmStudio.handle(act, el, studioCtx())) return;
     if (act === 'photo-filter') { ui.photoFilter = el.getAttribute('data-id') || 'pending'; render(); return; }
     if (act === 'photo-mod') { moderatePhoto(el.getAttribute('data-id'), el.getAttribute('data-photo-act')); return; }
-    if (window.CrmReferrals && window.CrmReferrals.handle(act, el, studioCtx())) return;
     if (act === 'party-open') { ui.partyScreen = el.getAttribute('data-id') || 'list'; ui.partyLeads = ''; ui.tab = 'today'; render(); return; }
     if (act === 'party-back' || act === 'party-list') {
       ui.partyScreen = 'list'; ui.partyLeads = ''; ui.tab = 'today';
@@ -12152,7 +12173,7 @@
       ui.quickId = '';
       ui.toast = null;
       var tabHash = {
-        today: '#today', radar: '#radar', 'family-requests': '#family-requests', 'family-groups': '#families-to-group', people: '#members', schedule: '#schedule', events: '#events',
+        today: '#today', radar: '#radar', referrals: '#referrals', 'family-requests': '#family-requests', 'family-groups': '#families-to-group', people: '#members', schedule: '#schedule', events: '#events',
         'private-lessons': '#private-lessons',
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
         waivers: '#waivers', pulse: '#pulse', memberships: '#memberships',
@@ -12172,6 +12193,7 @@
       if (ui.tab === 'radar' && window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
       if (ui.tab === 'family-requests' && window.CrmFamilyRequests) window.CrmFamilyRequests.pull(familyCtx());
       if (ui.tab === 'family-groups' && window.CrmFamilyGroups) window.CrmFamilyGroups.pull(familyGroupsCtx(), true);
+      if (ui.tab === 'referrals' && window.CrmReferrals) window.CrmReferrals.pull(true);
       if (ui.tab === 'private-lessons') pullPrivateLessons();
       if (ui.tab === 'schedule') {
         var next = upcomingHere()[0];
@@ -14422,6 +14444,7 @@
       return;
     }
     if (hash === '#family-requests') { ui.tab = 'family-requests'; ui.moreOpen = false; if (window.CrmFamilyRequests) window.CrmFamilyRequests.pull(familyCtx()); render(); return; }
+    if (hash === '#referrals') { ui.tab = 'referrals'; ui.moreOpen = false; if (window.CrmReferrals) window.CrmReferrals.pull(true); render(); return; }
     if (hash === '#private-lessons') { ui.tab = 'private-lessons'; ui.moreOpen = false; pullPrivateLessons(); render(); return; }
     if (hash === '#parties') { ui.tab = 'today'; ui.partyScreen = 'list'; if (partyDesk()) openPartyBoard(); render(); return; }
     if (hash === '#schedule') { ui.tab = 'schedule'; ui.moreOpen = false; render(); return; }

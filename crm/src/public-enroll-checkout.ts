@@ -27,6 +27,7 @@ import { findCardPayload } from './card-guard.ts';
 import { PUBLIC_PLAN } from './conversion-enroll.ts';
 import { applyDiscounts, loadDiscounts, recordRedemption } from './discounts.ts';
 import { chicagoToday } from './dates.ts';
+import { cleanCode, linkReferral } from './family-referrals.ts';
 import { decideIntro, giveIntroCredit, introCredit, introPlan, introSetting, type IntroAsk } from './intro-credit.ts';
 import { storeVaultedProfile, type Queryable } from './payment-link.ts';
 import { payWords } from './plan-offers.ts';
@@ -676,6 +677,8 @@ type SavedRequest = {
   waiver: Signed;
   ip: string;
   userAgent: string;
+  /** The code of the family that sent them. */
+  referral?: string;
 };
 
 const checkTask = (key: string) => `online-enroll-check:${key}`;
@@ -747,6 +750,7 @@ export async function handlePublicEnrollCheckout(input: {
   const request: SavedRequest = {
     guardianName, childName, birthDate: birthOf(body), makeDefault: body.makeDefault === true, familyId,
     quote: chargedQuote, waiver, ip: ip || '192.0.2.1', userAgent: String(input.userAgent || 'unknown').slice(0, 300),
+    ...(cleanCode(body.referralCode) ? { referral: cleanCode(body.referralCode)! } : {}),
   };
   try {
     await claimCheckout(pool, key, school, email, childName, due, prior?.status === 'declined', request);
@@ -855,7 +859,8 @@ async function rewordCheckTask(pool: SqlPool, facts: { key: string; school: stri
   await tellStaff(pool, { key: `${checkTask(facts.key)}:again`, school: facts.school, invoiceNumber: invoiceOf(facts.key), title, body });
 }
 
-type CardOnFile = { customerProfileId: string; paymentProfileId: string; mode: 'sandbox' | 'live' };
+/** The type and last 4 come with the answer to the payment. Authorize.net does not say when the card expires. */
+type CardOnFile = { customerProfileId: string; paymentProfileId: string; mode: 'sandbox' | 'live'; brand?: string | null; last4?: string | null };
 
 /**
  * Take the first payment with the one-time token, and only then keep the card. A card that was
@@ -900,7 +905,8 @@ async function takePayment(input: {
   await input.onCharged(transactionId);
   let card: CardOnFile | null = null;
   try {
-    card = await (input.cardFromPayment || profileFromTransaction)(input.env, { transactionId, merchantLocationId: merchant, email: input.email, description, merchantCustomerId });
+    const stored = await (input.cardFromPayment || profileFromTransaction)(input.env, { transactionId, merchantLocationId: merchant, email: input.email, description, merchantCustomerId });
+    card = { ...stored, brand: paid.brand || null, last4: paid.last4 || null };
     await input.onCard(card).catch(() => undefined);
   } catch (err) {
     // The payment stands. Staff are told to ask the family for a card before the next bill.
@@ -974,6 +980,8 @@ async function saveEnrollment(pool: SqlPool, input: {
         customerProfileId: input.card.customerProfileId,
         paymentProfileId: input.card.paymentProfileId,
         methodType: 'card',
+        brand: input.card.brand,
+        last4: input.card.last4,
         environment: input.card.mode,
         isDefault: request.familyId ? request.makeDefault : true,
       });
@@ -1028,6 +1036,7 @@ async function saveEnrollment(pool: SqlPool, input: {
         [membershipId, Number(quote.introCreditCents)],
       );
     }
+    await linkReferral(client, { familyId, memberId: student.memberId, locationId: school, email: input.email, code: request.referral, by: 'website' });
     const guardianId = String((await client.query(
       `select guardian_id from guardian_families where family_id = $1 limit 1`,
       [familyId],
@@ -1448,7 +1457,7 @@ export async function handleOnlineEnrollFinish(input: {
   const responseBody = { enabled: true, persisted: true, charged: due > 0, transactionId: due > 0 ? transactionId : null, quote: request.quote, message: 'Enrollment is complete.' };
   await finishCheckout(pool, key, 'charged', responseBody, due > 0 ? transactionId : '').catch(err => logAfter('finish', err));
   await audit({ key, transactionId: due > 0 ? transactionId : null, membershipId: saved.membershipId }).catch(err => logAfter('audit', err));
-  await afterSaved(pool, input.followUp, { ...facts, transactionId, card: card || null }, saved, String(actor.email || 'staff')).catch(err => logAfter('after', err));
+  await afterSaved(pool, input.followUp, { ...facts, transactionId, card: card || null, brand: card?.brand, last4: card?.last4 }, saved, String(actor.email || 'staff')).catch(err => logAfter('after', err));
   return {
     status: 200,
     body: {

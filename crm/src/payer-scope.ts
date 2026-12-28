@@ -101,6 +101,17 @@ export const mayShowBought = (scope: PayerScope, payerGuardianId: string | null 
 export const walletOf = (scope: PayerScope): { payerId?: string; closed: boolean } =>
   ({ ...(scope.ownCards && scope.guardianId ? { payerId: scope.guardianId } : {}), closed: scope.separate && !scope.guardianId });
 
+/** Does one of two parents who each pay a part pay anything of this bill? Everybody else sees every bill of the family. */
+export const paysSome = (scope: PayerScope, memberIds: string[], cents: number, on: string): boolean => !scope.separate || (ownCents(scope, memberIds, cents, on) ?? 0) > 0;
+
+/** The parents who each pay a part of this family's bills now. Empty for everybody else. */
+export async function separatePayers(db: Queryable, familyId: string): Promise<PayerScope[]> {
+  const split = (await loadSplits(db, [familyId])).get(familyId);
+  if (!split?.separate) return [];
+  const ids = new Set(split.terms.filter(terms => !terms.endsOn || !terms.afterEnd).flatMap(terms => terms.payers).map(payer => payer.guardianId));
+  return [...ids].map(guardianId => ({ familyId, separate: true, guardianId, selfId: guardianId, slot: null, split, ownCards: true }));
+}
+
 /** What this person pays of a student's price, for a bill on this day. Null: it is not theirs to see. */
 export function ownCents(scope: PayerScope, memberIds: string[], cents: number | null, on: string): number | null {
   if (!scope.separate || cents == null) return cents;

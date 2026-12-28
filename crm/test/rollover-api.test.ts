@@ -239,14 +239,10 @@ test('a referral code attributes a trial, rewards once, and dry-runs the thanks 
   });
   assert.equal(again.json.code, code.json.code);
 
-  const rule = await api('POST', '/v1/referrals/rules', admin, {
-    locationId: 'waunakee',
-    referrerCreditCents: 2000,
-    newFamilyCreditCents: 500,
-    triggerCondition: 'trial_converted',
-  });
-  assert.equal(rule.status, 200, JSON.stringify(rule.json));
-  assert.equal(rule.json.sent, false);
+  const rule = await api('POST', '/v1/referrals/rules', admin, { locationId: 'waunakee', referrerCreditCents: 2000, newFamilyCreditCents: 500, triggerCondition: 'trial_converted' });
+  assert.deepEqual([rule.status, rule.json.error.code], [409, 'moved']);
+  // An amount from before is still in the table. It makes nothing.
+  await pool.query(`update referral_program_rules set referrer_credit_cents = 2000, new_family_credit_cents = 500, trigger_condition = 'trial_converted', active = true`);
 
   const starts = new Date(Date.now() + 3 * 86400000).toISOString();
   const session = await pool.query(
@@ -267,56 +263,24 @@ test('a referral code attributes a trial, rewards once, and dry-runs the thanks 
   const lead = token('staff', { platformRole: 'school_lead', locationIds: ['waunakee'] });
   const converted = await api('POST', '/v1/leads/' + trial.leadId + '/convert', lead);
   assert.equal(converted.status, 200, JSON.stringify(converted.json));
-  assert.equal(converted.json.referral.status, 'rewarded');
-  assert.equal(converted.json.referral.thanks.sent, false);
-  assert.equal(converted.json.referral.thanks.dryRun, true);
-  assert.equal(converted.json.referral.thanks.code, 'ret_referral_thanks');
-
-  const referrerBalance = await api('GET', '/v1/families/' + referrer.familyId + '/credits', admin);
-  assert.equal(referrerBalance.json.balanceCents, 2000);
-  const newBalance = await api('GET', '/v1/families/' + converted.json.familyId + '/credits', admin);
-  assert.equal(newBalance.json.balanceCents, 500);
-
-  const second = await api('POST', '/v1/leads/' + trial.leadId + '/convert', lead);
-  assert.equal(second.status, 200);
-  const still = await api('GET', '/v1/families/' + referrer.familyId + '/credits', admin);
-  assert.equal(still.json.balanceCents, 2000);
-  const rewards = await pool.query(
-    `select count(*)::int as n from tuition_credits where family_id = $1 and reason = 'referral_reward'`,
-    [referrer.familyId],
-  );
-  assert.equal(rewards.rows[0].n, 1);
-  const runs = await pool.query(
-    `select r.status, w.code from automation_step_runs r
-     join automation_enrollments e on e.id = r.enrollment_id
-     join automation_workflows w on w.id = e.workflow_id
-     where e.family_id = $1 and w.code = 'ret_referral_thanks'`,
-    [referrer.familyId],
-  );
-  assert.equal(runs.rows.length, 2);
-  assert.ok(runs.rows.every(row => row.status === 'dry_run'));
-  const enrollments = await pool.query(
-    `select count(*)::int as n from automation_enrollments e
-     join automation_workflows w on w.id = e.workflow_id
-     where e.family_id = $1 and w.code = 'ret_referral_thanks'`,
-    [referrer.familyId],
-  );
-  assert.equal(enrollments.rows[0].n, 1);
+  assert.equal(converted.json.referral.status, 'converted');
+  assert.equal(converted.json.referral.thanks, null);
+  for (const familyId of [referrer.familyId, converted.json.familyId]) {
+    assert.equal((await api('GET', '/v1/families/' + familyId + '/credits', admin)).json.balanceCents, 0);
+  }
 
   const family = token('guardian', { platformRole: 'family', familyIds: [referrer.familyId], locationIds: [] });
   const mine = await api('GET', '/v1/referrals?familyId=' + referrer.familyId, family);
   assert.equal(mine.status, 200, JSON.stringify(mine.json));
   assert.equal(mine.json.referrals.length, 1);
-  assert.equal(mine.json.referrals[0].status, 'rewarded');
+  assert.equal(mine.json.referrals[0].status, 'converted');
   assert.equal(mine.json.referrals[0].code, code.json.code);
   assert.equal(mine.json.sent, false);
   assert.equal('referrerFamilyId' in mine.json.referrals[0], false);
-  const codes = await api('GET', '/v1/referrals/codes?familyId=' + referrer.familyId, family);
-  assert.equal(codes.json.codes.length, 1);
-  const other = await seedFamily('Blake');
-  const denied = await api('GET', '/v1/referrals/codes?familyId=' + other.familyId, family);
-  assert.equal(denied.status, 404);
+  // The family's own link is /v1/me/referral-link now, behind the owner's switch.
+  assert.equal((await api('GET', '/v1/referrals/codes?familyId=' + referrer.familyId, family)).status, 404);
 
+  await pool.query(`insert into tuition_credits (family_id, location_id, amount_cents, remaining_cents, reason) values ($1, 'waunakee', 100, 100, 'manual_staff')`, [referrer.familyId]);
   const client = await pool.connect();
   try {
     await client.query('begin');
@@ -355,14 +319,9 @@ test('a referral code attributes a trial, rewards once, and dry-runs the thanks 
   }
 });
 
-test('first paid membership is the referral trigger when the rule says so', async () => {
+test('a first paid membership makes no dollar reward either', async () => {
   const admin = token('admin', { locationIds: ['waunakee'] });
-  await api('POST', '/v1/referrals/rules', admin, {
-    locationId: 'waunakee',
-    referrerCreditCents: 3000,
-    newFamilyCreditCents: 0,
-    triggerCondition: 'first_paid_membership',
-  });
+  await pool.query(`update referral_program_rules set referrer_credit_cents = 3000, new_family_credit_cents = 0, trigger_condition = 'first_paid_membership', active = true`);
   const referrer = await seedFamily('Casey');
   const code = await api('POST', '/v1/referrals/codes', admin, {
     familyId: referrer.familyId,
@@ -420,18 +379,17 @@ test('first paid membership is the referral trigger when the rule says so', asyn
   });
   assert.equal(draft.json.action, 'charge', JSON.stringify(draft.json));
   assert.equal(draft.json.charged, false);
-  assert.equal(draft.json.referralRewards[0].status, 'rewarded');
-  assert.equal(draft.json.referralRewards[0].thanks.sent, false);
+  assert.deepEqual(draft.json.referralRewards, []);
   const paid = await api('GET', '/v1/families/' + referrer.familyId + '/credits', admin);
-  assert.equal(paid.json.balanceCents, 3000);
+  assert.equal(paid.json.balanceCents, 0);
   const replay = await api('POST', '/v1/billing/drafts', admin, {
     membershipId: membership.rows[0].id,
     on: view.json.nextDraftOn,
   });
   assert.equal(replay.json.reason, 'already_drafted');
   const still = await api('GET', '/v1/families/' + referrer.familyId + '/credits', admin);
-  assert.equal(still.json.balanceCents, 3000);
+  assert.equal(still.json.balanceCents, 0);
   const statement = await api('GET', '/v1/families/' + referrer.familyId + '/statements?year=2026', admin);
-  assert.equal(statement.json.creditBalanceCents, 3000);
+  assert.equal(statement.json.creditBalanceCents, 0);
   assert.equal(statement.json.delivery, 'not_sent');
 });

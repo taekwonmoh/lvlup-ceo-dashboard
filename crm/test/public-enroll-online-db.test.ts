@@ -9,12 +9,15 @@ import type { Actor } from '../src/auth.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { CrmError } from '../src/errors.ts';
 import { applyParentMatch, lookupParentByEmail } from '../src/parent-identity.ts';
+import { runFamilyReferrals, turnReferrals } from '../src/family-referrals.ts';
 import { WEBSITE_PROXY_IP } from '../src/public-guard.ts';
 import {
   ENROLL_LIMITS, firstPeriodDates, handleOnlineEnrollFinish, handlePublicEnrollAccept, handlePublicEnrollCheckout, handlePublicEnrollQuote,
 } from '../src/public-enroll-checkout.ts';
+import { mintReferralCode } from '../src/referral-bonus.ts';
 import { handlePaymentTasks } from '../src/payment-tasks.ts';
 import { ENV, makeWorld, type World } from './billing-world.ts';
+import { onlineTrial } from './book-online.ts';
 
 let world: World;
 let plan = '';
@@ -28,11 +31,12 @@ let charges: Array<Record<string, any>> = [];
 let cardsKept: string[] = [];
 let trans = 70000000000;
 let answer: 'approve' | 'decline' | 'drop' = 'approve';
+let last4 = '1111';
 const charge = (async (_env: unknown, body: Record<string, any>) => {
   charges.push(body);
   if (answer === 'decline') throw new CrmError(402, 'charge_declined', 'This transaction has been declined.', { responseCode: '2', gatewayCode: '2' });
   if (answer === 'drop') throw new CrmError(502, 'gateway_unreachable', 'Could not reach Authorize.net.');
-  return { submitted: true, approved: true, mode: 'live', transactionId: String(++trans), responseCode: '1', authCode: null, avsResultCode: null, messages: [], brand: 'Visa', last4: '1111', raw: {}, paymentProfileType: 'card' };
+  return { submitted: true, approved: true, mode: 'live', transactionId: String(++trans), responseCode: '1', authCode: null, avsResultCode: null, messages: [], brand: 'Visa', last4, raw: {}, paymentProfileType: 'card' };
 }) as never;
 const cardFromPayment = (async (_env: unknown, input: { transactionId: string }) => {
   cardsKept.push(input.transactionId);
@@ -95,7 +99,7 @@ beforeEach(async () => {
   }
   const now = (await world.call(world.login(), 'GET', '/v1/waivers/text')).body.templates.find((t: any) => t.code === 'lvlup_membership');
   waiverVersion = now.schools.find((s: any) => s.locationId === 'waunakee').versionId;
-  charges = []; cardsKept = []; sent = []; answer = 'approve'; made = 0;
+  charges = []; cardsKept = []; sent = []; answer = 'approve'; last4 = '1111'; made = 0;
 });
 
 test('a paid enrollment is in the payments ledger, gets the receipt, tells the school, and the next bill is taken once, a period later', async () => {
@@ -463,4 +467,78 @@ test('an adult who trains on an account with no parent on it still enrolls thems
   const done = await checkout(form({ email: 'ira@example.test', guardianName: 'Ira Alder', childName: 'Ira Alder', childAge: '30', birthDate: '1996-03-04',
     waiver: { agreed: true, signature: 'Ira Alder', versionId: waiverVersion, drawnSignature: 'drawn:10,10,20,20' } }), { verifySession: signIn('ira@example.test') });
   assert.equal(done.status, 201, JSON.stringify(done.body));
+});
+
+test('a referral code on the online checkout says who sent them, and a wrong one stops nothing', async () => {
+  const from = await world.kid({ schedule: false });
+  await turnReferrals(world.pool as any, owner, true, new Date(Date.now() - 86400000));
+  try {
+    const { code } = (await mintReferralCode(world.pool as any, { familyId: from.family, memberId: null, locationId: 'waunakee' })).code;
+    const done = await checkout(form({ referralCode: String(code).toLowerCase() }));
+    assert.equal(done.status, 201, JSON.stringify(done.body));
+    assert.doesNotMatch(JSON.stringify(done.body), /referral/i);
+    assert.deepEqual(await world.rows(`select referrer_family_id::text as id, status from family_referral_awards`), [{ id: from.family, status: 'waiting' }]);
+    assert.equal((await checkout(form({ referralCode: 'WRONG123' }))).status, 201);
+    assert.equal((await world.rows(`select 1 from family_referral_awards`)).length, 1);
+  } finally { await turnReferrals(world.pool as any, owner, false); }
+});
+
+test('the card of an online enrollment is saved with its type and last 4, also when staff finish it later', async () => {
+  const saved = () => world.rows(`select brand, last4, exp_month, exp_year from payment_profiles order by created_at`);
+  assert.equal((await checkout(form())).status, 201);
+  assert.deepEqual(await saved(), [{ brand: 'Visa', last4: '1111', exp_month: null, exp_year: null }]);
+  // The payment goes through, and the membership is not saved.
+  last4 = '2222';
+  await world.pool.query(`alter table memberships add constraint break_it check (biller <> 'lvlup') not valid`);
+  const body = form();
+  try { assert.equal((await checkout(body)).status, 202); } finally { await world.pool.query('alter table memberships drop constraint break_it'); }
+  const { id } = await task(`online-enroll-check:${body.idempotencyKey}`);
+  assert.equal((await finish(id, { outcome: 'paid' })).status, 200);
+  assert.deepEqual((await saved()).map(one => one.last4), ['1111', '2222']);
+  assert.deepEqual((await world.rows(`select brand, last4 from manual_payments order by recorded_at`)).at(-1), { brand: 'Visa', last4: '2222' });
+});
+
+test('a second email does not make a new family: the same card, phone, or parent name goes to a person', async () => {
+  const tomorrow = new Date(Date.now() + 86400000);
+  await turnReferrals(world.pool as any, owner, true, new Date(Date.now() - 86400000));
+  await world.pool.query(`update family_referral_settings set contest_until = '2026-01-01'`);
+  try {
+    const family = async (first: string, last: string, phone: string | null, card: string) => {
+      const kid = await world.kid({ dueOn: next, name: `Kid${first}` });
+      await world.pool.query(`update guardians set first_name = $2, last_name = $3, phone = $4 where id = (select guardian_id from guardian_families where family_id = $1)`, [kid.family, first, last, phone]);
+      await world.pool.query(`update payment_profiles set last4 = $2, exp_month = 5, exp_year = 2030 where family_id = $1`, [kid.family, card]);
+      return { ...kid, code: String((await mintReferralCode(world.pool as any, { familyId: kid.family, memberId: null, locationId: 'waunakee' })).code.code) };
+    };
+    const robin = await family('Robin', 'Sample', '608-555-0142', '1111');
+    const jamie = await family('Jamie', 'Vale', null, '7777');
+    /** Enrolls online, and looks at the reward the next morning. */
+    const enroll = async (guardianName: string, card: string, over: Record<string, unknown> = {}) => {
+      last4 = card;
+      const done = await checkout(form({ guardianName, ...over }));
+      assert.equal(done.status, 201, JSON.stringify(done.body));
+      assert.deepEqual((await runFamilyReferrals(world.pool as any, { now: tomorrow })).failed, []);
+      const got = await world.one(`select * from family_referral_awards order by created_at desc limit 1`);
+      return { status: got.status, reason: got.reason, question: got.question, sender: got.referrer_family_id };
+    };
+    // Robin's second child, with Robin's own link and another email: the same card.
+    assert.deepEqual(await enroll('Alex Other', '1111', { referralCode: robin.code }), { status: 'check', reason: 'same_card', question: `same_card:${robin.family}`, sender: robin.family });
+    // Another card, and Robin's own name.
+    assert.equal((await enroll('Robin Sample', '3333', { referralCode: robin.code })).question, `same_parent:${robin.family}`);
+    // Another card and another name, but the free class was booked with Robin's own phone.
+    const session = String((await world.one(
+      `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, trial_program) values ('waunakee', 'First class', now() + interval '3 days', now() + interval '3 days 45 minutes', 9, 'scheduled', true, 'tigers') returning id`)).id);
+    await world.pool.query(`update first_class_settings set booking_on = true where location_id = 'waunakee'`);
+    await onlineTrial(world.pool, 'waunakee', { sessionId: session, guardianName: 'Lou Third', email: 'third@example.test', childName: 'Ada Third', childAge: '8', phone: '6085550142', referralCode: robin.code });
+    assert.equal((await enroll('Lou Third', '4444', { email: 'third@example.test', childName: 'Ada Third' })).question, `same_contact:${robin.family}`);
+    // Jamie already trains here and uses a friend's link: not a new family.
+    assert.deepEqual(await enroll('Casey Else', '7777', { referralCode: robin.code }), { status: 'check', reason: 'same_card', question: `same_card:${jamie.family}`, sender: robin.family });
+    assert.equal((await enroll('Jamie Vale', '5555', { referralCode: robin.code })).question, `same_parent:${jamie.family}`);
+    assert.equal((await world.rows('select 1 from tuition_credits')).length, 0, 'nobody earned anything');
+    // A family that is really new still earns it by itself.
+    assert.equal((await enroll('Sam Newton', '6666', { referralCode: robin.code })).status, 'placed');
+    assert.equal((await world.rows('select 1 from tuition_credits')).length, 1);
+  } finally {
+    await turnReferrals(world.pool as any, owner, false);
+    await world.pool.query(`update family_referral_settings set contest_until = '2027-01-31'`);
+  }
 });

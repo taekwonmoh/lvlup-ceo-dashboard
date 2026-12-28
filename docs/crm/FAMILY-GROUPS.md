@@ -43,7 +43,7 @@ does the same and keeps it, and only if nothing changed since the check.
 
 - The plan of the morning billing run is made before and after for the same bills. One difference in a price, date, credit, fee, or card stops the join.
 - One account pays each school with one card. Two accounts that pay with different cards at one school are refused until staff give them the same default card. So is a student without a card who would start to pay with the other one's.
-- Also refused: a payment that did not go through, one that is being taken, a waiting referral reward, and a credit for a whole family when the other account has bills.
+- Also refused: a payment that did not go through, one that is being taken, a referral reward that is not used up yet (also the free tuition payments of the referral links), and a credit for a whole family when the other account has bills.
 - Payment emails go to the parent who pays. When that parent has no email on the account that stays (common after the GymDesk import) and one who came along has, the one with the email becomes the parent who pays. If a student's payment emails would still reach nobody, the join is refused.
 - Every student's booking is checked before and after by the rules of their school. When money one account owes would block the other student, the join is refused with the amount.
 - A student's own sign-in opens only that student, with nothing of the other account, and such a pair is never Sure.

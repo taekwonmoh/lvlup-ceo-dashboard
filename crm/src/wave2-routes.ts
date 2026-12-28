@@ -3,6 +3,7 @@
  * Charges, QuickBooks, and message delivery stay off.
  */
 import type { Actor } from './auth.ts';
+import { referralsAfterChange } from './family-referrals.ts';
 import { assertQboOffline, journalEntry } from './qbo.ts';
 import {
   feeForLocation,
@@ -105,7 +106,9 @@ export async function handleWave2(input: {
     return listUpcoming(pool, actor, parts[2], search.get('count'), search.get('asOf'));
   }
   if (parts[1] === 'memberships' && parts[3] === 'upcoming' && method === 'POST' && parts[5] === 'override') {
-    return overrideUpcoming(pool, actor, parts[2], parts[4], body);
+    const saved = await overrideUpcoming(pool, actor, parts[2], parts[4], body);
+    await referralsAfterChange(pool, { membershipId: parts[2] });
+    return saved;
   }
   if (parts[1] === 'memberships' && method === 'PATCH') return patchMembership(pool, actor, parts[2], body);
   if (parts[1] === 'memberships' && method === 'POST' && parts[3] === 'staff-alert') {
