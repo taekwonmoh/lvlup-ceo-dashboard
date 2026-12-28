@@ -392,7 +392,8 @@ test('a payment being checked stays on the page of a family whose student left, 
 });
 
 test('title years in a row are not a card number', async () => {
-  for (const champion of ['State Champion 2023 2024 2025 2026: Forms', 'State Champion 2023 - 2024 - 2025 - 2026', '2023 2024 2025 2026']) assert.equal((await quote(parent, order({ choices: { ...UNIFORM, champion } }))).status, 200, champion);
+  const years = ['2023', '2024', '2025', '2026'];
+  for (const champion of [`State Champion ${years.join(' ')}: Forms`, `State Champion ${years.join(' - ')}`, years.join(' ')]) assert.equal((await quote(parent, order({ choices: { ...UNIFORM, champion } }))).status, 200, champion);
   const no = await quote(parent, order({ choices: { ...UNIFORM, champion: 'pay with ' + ['4111', '1111', '1111', '1111'].join(' ') } }));
   assert.deepEqual([no.status, no.body.error.message], [400, 'That looks like a card number. Take it out, or put commas between the years. Nothing was charged.']);
 });
