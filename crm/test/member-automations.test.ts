@@ -837,16 +837,27 @@ test('sparring starts at Camo Belt in every wording, and Yellow Belt is the time
   for (const one of of('gear1')) {
     assert.match(one.words, /^Yellow Belt! Time to order sparring gear\n/);
     assert.match(one.words, /Sparring starts at the next belt, Camo Belt\. Now is the time to get the gear, so it is ready\./);
-    assert.match(one.words, /From Camo Belt on, it comes to every class/);
+    assert.match(one.words, /Sparring needs a full set of ATA-approved safety gear\. Once sparring starts, it comes to every class, because/);
+    assert.doesNotMatch(one.words, /From Camo Belt on/, 'no new fact about which classes need the gear');
     assert.match(one.words, /Next step: get sized\./);
   }
   for (const one of of('gear2')) assert.match(one.words, /If sparring starts before the gear is here, that's fine\./);
   for (const one of of('gear3')) assert.match(one.words, /Sparring starts at Camo Belt\. With the gear ready, (you|Leo|Leo and Noah) can join every drill\./);
-  // The one-month message tells Taekwondo families early, and says nothing of it to Mini Tigers or Fitboxing.
+  // The one-month message tells Beginners and Adult families early. They are on the ladder where Camo Belt comes after Yellow Belt.
   const month = of('month1');
-  assert.ok(month.some(one => /Sparring starts at Camo Belt, and students need ATA-approved safety gear for it\. Yellow Belt is the time to get sized and order\./.test(one.words)));
-  assert.ok(month.some(one => /Sparring starts at Camo Belt, and you need ATA-approved safety gear for it\. Yellow Belt is the time to get sized and order\./.test(one.words)));
+  const about = (start: RegExp) => month.filter(row => start.test(row.about));
+  assert.ok(about(/^Beginners/).length >= 1 && about(/^Adult/).length >= 2 && about(/^Tigers/).length >= 3, 'every version is read');
+  for (const one of about(/^Beginners/)) assert.match(one.words, /Sparring starts at Camo Belt, and students need ATA-approved safety gear for it\. Yellow Belt is the time to get sized and order\. The front desk helps with sizes\./, one.about);
+  for (const one of about(/^Adult/)) assert.match(one.words, /Sparring starts at Camo Belt, and you need ATA-approved safety gear for it\. Yellow Belt is the time to get sized and order\. The front desk helps with sizes\./, one.about);
+  // Tigers have their own belts, and nothing reminds them about gear at Yellow Belt. They are told gear is needed, and no belt.
+  for (const one of about(/^Tigers/)) {
+    assert.match(one.words, /weapons come from our Pro Shop\. When sparring starts, students need ATA-approved safety gear\. The front desk helps with sizes\./, one.about);
+    assert.doesNotMatch(one.words, /Camo Belt|Yellow Belt/, one.about);
+  }
+  // Mini Tigers and Fitboxing hear nothing of it.
   for (const one of month.filter(row => /Mini Tigers|Fitboxing/.test(row.about))) assert.doesNotMatch(one.words, /sparring/i, one.about);
+  // Outside the one-month message and the gear group, no message names sparring.
+  for (const one of all.filter(row => !['month1', 'gear1', 'gear2', 'gear3'].includes(row.key))) assert.doesNotMatch(one.words, /sparring (starts|begins)|Camo Belt/i, `${one.key} ${one.about}`);
   // The messages still count from Yellow Belt. Only the words changed.
   assert.deepEqual(MESSAGES.filter(def => def.group === 'gear').map(def => [def.key, def.name, def.counts, def.day]), [['gear1', 'Order sparring gear', 'yellow', 1], ['gear2', 'Get sized', 'yellow', 11], ['gear3', 'Last gear reminder', 'yellow', 21]]);
 });

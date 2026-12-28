@@ -15,5 +15,11 @@ begin
      and rank_from = 'songahm.yellow'
      and rank_to = 'songahm.bb9'
      and item = 'Sparring Gear'
-     and why = 'Sparring starts at camo belt. Order now so the gear is ready.';
+     and why = 'Sparring starts at Camo Belt. Order now so the gear is ready.'
+     and active
+     and cycles = '{}'
+     and team is null
+     and min_age is null
+     and max_age is null
+     and sort_order = 30;
 end $$;

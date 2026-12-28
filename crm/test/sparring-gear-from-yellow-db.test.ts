@@ -14,7 +14,7 @@ const UP = read('../migrations/274_sparring_gear_from_yellow.sql');
 const DOWN = read('../migrations/undo/274_sparring_gear_from_yellow.sql');
 
 const OLD = { rank_from: 'songahm.camo_recommended', why: 'From camo belt on, students spar in their own gear.' };
-const NEW = { rank_from: 'songahm.yellow', why: 'Sparring starts at camo belt. Order now so the gear is ready.' };
+const NEW = { rank_from: 'songahm.yellow', why: 'Sparring starts at Camo Belt. Order now so the gear is ready.' };
 
 const line = async (key = 'sparring-songahm') => (await pool.query(`select rank_from, why from shop_rank_picks where seed_key = $1`, [key])).rows[0];
 const whole = async () => (await pool.query(`select seed_key, program, rank_from, rank_to, item, cycles, team, why, sort_order, active, updated_by from shop_rank_picks where seed_key <> 'sparring-songahm' order by seed_key`)).rows;
@@ -123,6 +123,13 @@ test('a line staff changed is left as they made it', async () => {
     ['another first belt', `update shop_rank_picks set rank_from = 'songahm.green_recommended' where seed_key = 'sparring-songahm'`],
     ['another last belt', `update shop_rank_picks set rank_to = 'songahm.bb5' where seed_key = 'sparring-songahm'`],
     ['another item', `update shop_rank_picks set item = 'Sparring Gear Set' where seed_key = 'sparring-songahm'`],
+    // Changed by hand in SQL, or saved by a login with no email: nobody is written down, and it still stays.
+    ['turned off, nobody written down', `update shop_rank_picks set active = false where seed_key = 'sparring-songahm'`],
+    ['only for a team', `update shop_rank_picks set team = 'adp' where seed_key = 'sparring-songahm'`],
+    ['only some cycles', `update shop_rank_picks set cycles = '{2,3}' where seed_key = 'sparring-songahm'`],
+    ['from an age', `update shop_rank_picks set min_age = 8 where seed_key = 'sparring-songahm'`],
+    ['up to an age', `update shop_rank_picks set max_age = 12 where seed_key = 'sparring-songahm'`],
+    ['another place in the list', `update shop_rank_picks set sort_order = 5 where seed_key = 'sparring-songahm'`],
   ];
   for (const [what, change] of cases) {
     await seeded();
@@ -164,6 +171,20 @@ test('the undo puts Camo Belt back, twice is fine, and it leaves a changed line 
   await pool.query(`update shop_rank_picks set updated_by = null, why = 'Get sized at the front desk.' where seed_key = 'sparring-songahm'`);
   await pool.query(DOWN);
   assert.deepEqual(await line(), { rank_from: NEW.rank_from, why: 'Get sized at the front desk.' });
+  // Turned off, or narrowed, by hand after 274: the undo leaves that alone too.
+  for (const change of [`active = false`, `team = 'adp'`, `cycles = '{1}'`, `min_age = 8`, `max_age = 12`, `sort_order = 5`]) {
+    await seeded();
+    await pool.query(UP);
+    await pool.query(`update shop_rank_picks set ${change} where seed_key = 'sparring-songahm'`);
+    await pool.query(DOWN);
+    assert.deepEqual(await line(), NEW, change);
+  }
+});
+
+test('the words of the line are true and plain: sparring starts at Camo Belt, with the belt names written as the page writes them', () => {
+  assert.equal(NEW.why, 'Sparring starts at Camo Belt. Order now so the gear is ready.');
+  assert.ok(UP.includes(`why = '${NEW.why}'`) && DOWN.includes(`and why = '${NEW.why}'`), 'the migration and its undo use the same words');
+  assert.doesNotMatch(NEW.why, /yellow|[;!–—]| - /i);
 });
 
 test('274 does not stand in the way of the undo of 264, and does nothing once the list is gone', async () => {

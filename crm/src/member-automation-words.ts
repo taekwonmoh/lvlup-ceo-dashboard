@@ -63,6 +63,8 @@ const book = (p: Reader) => p.week === 1 ? 'one class for this week' : p.week ==
 /** Fitboxing has no belts, no bow, and no mat talk, also when somebody else pays and reads it. */
 const boxing = (p: Reader) => p.track === 'fitboxing';
 const taekwondo = (p: Reader) => p.track !== 'fitboxing' && p.track !== 'mini_tigers';
+/** The tracks on the Taekwondo belt ladder (White, Orange, Yellow, Camo ...). Tigers have their own ladder, so no belt is named to them. */
+const mainLadder = (p: Reader) => p.track === 'beginners' || p.track === 'adult';
 
 // --- the new member path ------------------------------------------------------------------
 
@@ -190,7 +192,7 @@ function month1(p: Reader): Mail {
     p.classes < goodStart(p.week, 4) ? `One month of LVLUP! Life gets busy. ${pace} ${who} right on track.`
       : p.many ? `One month of LVLUP, and ${who} keep coming to class. That's real work.` : `One month of LVLUP, and ${p.classes} classes for ${who}. That's real work.`,
     { button: ['See classes and progress', MEMBER_PAGE] },
-    ...(taekwondo(p) ? [`Coming up, so nothing surprises you: each cycle has weapons work, and the weapons come from our Pro Shop. Sparring starts at Camo Belt, and ${p.adult ? 'you need' : 'students need'} ATA-approved safety gear for it. Yellow Belt is the time to get sized and order. The front desk helps with sizes.`] : []),
+    ...(taekwondo(p) ? [`Coming up, so nothing surprises you: each cycle has weapons work, and the weapons come from our Pro Shop. ${mainLadder(p) ? `Sparring starts at Camo Belt, and ${p.adult ? 'you need' : 'students need'} ATA-approved safety gear for it. Yellow Belt is the time to get sized and order.` : 'When sparring starts, students need ATA-approved safety gear.'} The front desk helps with sizes.`] : []),
     p.adult ? 'How do you feel compared with day one? Reply and tell us.' : `How ${verb(p, 'is', 'are')} ${p.name} doing? What do they talk about after class? Reply and tell us.`] };
 }
 
@@ -249,7 +251,7 @@ const gearLink = (p: Reader): Block[] => [{ button: ['Open the Pro Shop', SHOP] 
 const HAVE_GEAR = 'Already have gear? Reply, and we stop these reminders.';
 
 function gear1(p: Reader): Mail {
-  return { subject: 'Yellow Belt! Time to order sparring gear', blocks: [hey(p), `Congratulations ${p.adult ? 'on your' : `to ${p.name} on the`} Yellow ${verb(p, 'Belt', 'Belts')}! Sparring starts at the next belt, Camo Belt. Now is the time to get the gear, so it is ready.`, `Sparring needs a full set of ATA-approved safety gear. From Camo Belt on, it comes to every class, because we use it for drills and board breaking too.`,
+  return { subject: 'Yellow Belt! Time to order sparring gear', blocks: [hey(p), `Congratulations ${p.adult ? 'on your' : `to ${p.name} on the`} Yellow ${verb(p, 'Belt', 'Belts')}! Sparring starts at the next belt, Camo Belt. Now is the time to get the gear, so it is ready.`, `Sparring needs a full set of ATA-approved safety gear. Once sparring starts, it comes to every class, because we use it for drills and board breaking too.`,
     'Next step: get sized. Ask at the front desk before or after class. Then order in the Pro Shop.', ...gearLink(p), HAVE_GEAR] };
 }
 function gear2(p: Reader): Mail {
