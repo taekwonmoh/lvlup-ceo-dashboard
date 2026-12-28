@@ -56,16 +56,18 @@
     // Before the records are here, by the CRM role. A manager who is in operations sees Hours once they are.
     return id === 'hours' ? lead() && ctx.role !== 'school_lead' : lead();
   }
+  var SHORT = { 'my-schedule': 'My shifts', 'time-off': 'Time off', 'staff-schedule': 'Staff', hours: 'Hours' };
   function tabs() { return ['my-schedule', 'time-off', 'staff-schedule', 'hours'].filter(allowed); }
-  /** The rows under MY SHIFT, in one place for every menu. `cls` is railbtn or big. */
-  function menu(cls, at) {
+  /** The rows under MY SHIFT, in one place for every menu. `cls` is railbtn or big. `short` is the narrow menu
+   * of an iPad held upright: an icon and one or two words. */
+  function menu(cls, at, short) {
     if (!on()) return '';
     var small = cls === 'railbtn';
     function words(name, text) { return small ? '<span class="nav-ico">' + icon(name) + '</span><span>' + text + '</span>' : text; }
-    return '<p class="rail-label">My shift</p>' +
-      '<a class="' + cls + '" href="' + CLOCK + '" target="_blank" rel="noopener">' + words('clock', 'Clock in or out') + '</a>' +
+    return (short ? '' : '<p class="rail-label">My shift</p>') +
+      '<a class="' + cls + '" href="' + CLOCK + '" target="_blank" rel="noopener">' + words('clock', short ? 'Clock' : 'Clock in or out') + '</a>' +
       tabs().map(function (id) {
-        return '<button type="button" class="' + cls + (at === id ? (small ? ' on' : ' primary') : '') + '" data-act="tab" data-tab="' + id + '"' + (at === id ? ' aria-current="page"' : '') + '>' + words(ICONS[id], TITLES[id]) + '</button>';
+        return '<button type="button" class="' + cls + (at === id ? (small ? ' on' : ' primary') : '') + '" data-act="tab" data-tab="' + id + '"' + (at === id ? ' aria-current="page"' : '') + '>' + words(ICONS[id], short ? SHORT[id] : TITLES[id]) + '</button>';
       }).join('');
   }
   function finds() {

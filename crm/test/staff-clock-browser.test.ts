@@ -378,10 +378,15 @@ test('every page fits a phone, an iPad both ways, and a computer', { skip }, asy
     }
     await clock({ width, height, touch });
     assert.ok(await wide(), 'clock at ' + width);
+    if (name === 'phone' || name === 'desktop') await shot(`clock-${name}-names`);
+    if (name === 'phone') { await who('tc_blake'); assert.ok(await wide()); await shot('clock-phone-me'); }
   }
   await b.open({ hash: '#staff-schedule', tree, width: 1440, at: NOW, side: { list: ['lvlup', 'goninja', 'both'], start: 'goninja', lvlup: ['waunakee', 'eastmad', 'verona', 'deforest'], goninja: ['goninjaW', 'goninjaV'], camps: [], afterSchool: [] } });
   await b.until(`document.documentElement.getAttribute('data-side') === 'goninja' && !!document.querySelector('.sft-grid')`);
   assert.deepEqual(await b.run(`[...document.querySelectorAll('.sft-chips .chip')].map(one => one.textContent)`), ['All', 'Waunakee', 'Verona']);
   assert.equal(await b.run(`document.querySelectorAll('.railbtn[data-tab="staff-schedule"]').length`), 1);
   await shot('goninja-staff-schedule');
+  await b.open({ hash: '#staff-schedule', tree, width: 820, height: 1180, touch: true, at: NOW, who: LEAD });
+  await b.until(`!!document.querySelector('.sft-grid')`);
+  assert.deepEqual(await b.run(`[...document.querySelectorAll('.rail .railbtn')].map(one => one.innerText.trim()).slice(-4)`), ['Clock', 'My shifts', 'Time off', 'Staff']);
 });

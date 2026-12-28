@@ -756,7 +756,7 @@
       var tab = myTabs().filter(function (row) { return row[0] === item[0]; })[0];
       return (tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short') : '') + (item[0] === 'events' ? partyMenu('railbtn') : '');
     }).join('');
-    if (!railIsExpanded()) return html;
+    if (!railIsExpanded()) return html + (shiftOn() ? shiftDesk().menu('railbtn', ui.tab, true) : '');
     var extra = myTabs().filter(function (tab) {
       return ['today', 'schedule', 'people', 'radar', 'memberships', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
     }).map(function (tab) { return tabButton(tab, 'full') + (tab[0] === 'money' ? doingRailButton() : ''); }).join('');
