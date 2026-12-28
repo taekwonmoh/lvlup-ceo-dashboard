@@ -97,7 +97,7 @@
         return '<div class="' + (on === k.today() ? 'now' : '') + (here.length || free ? '' : ' none') + '"><b><i>' + R.DOW[R.dow(on)] + ' </i>' + Number(on.slice(8)) + '</b>' + (free ? '<small>' + k.esc(free) + '</small>' : '') + here.map(function (row) {
           return '<button type="button" class="' + (row.status === 'approved' ? 'yes' : 'ask') + '" id="sft-c-' + k.esc(row.id) + '-' + on + '" data-act="sft-off-open" data-id="' + k.esc(row.id) + '">' + k.esc(R.nameOf(k.d(), row.empId)) + (row.status === 'approved' ? '' : ' asked') + '</button>';
         }).join('') + '</div>';
-      }).join('') + '</div></section>';
+      }).join('') + '</div>' + (all.length ? '' : '<p class="sft-key">Nobody is off this month.</p>') + '</section>';
   }
   function everybody(k) {
     var rows = R.staff(k.d()).filter(function (one) { return one.fullTime; });

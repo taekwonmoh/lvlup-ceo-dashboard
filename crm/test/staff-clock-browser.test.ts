@@ -373,7 +373,7 @@ test('every page fits a phone, an iPad both ways, and a computer', { skip }, asy
       const small = await b.run(`[...document.querySelectorAll('.sft button, .sft a')].filter(one => one.offsetParent && one.getBoundingClientRect().height < ${touch ? 38 : 28}).map(one => one.className + ' ' + one.textContent.slice(0, 20) + ' ' + one.getBoundingClientRect().height)`);
       assert.deepEqual(small.filter((one: string) => !/^(yes|ask|sft-away|sft-asked)/.test(one)), [], `${hash} at ${width}`);
       if (name !== 'ipad-wide' || hash === 'staff-schedule') await shot(`${name}-${hash}`);
-      if (hash === 'hours') { await b.press('Payroll'); assert.ok(await wide()); await shot(`${name}-payroll`); }
+      if (hash === 'hours') { await b.press('Payroll'); assert.ok(await wide()); assert.ok(await b.run(`(() => { const box = document.querySelector('.sft-hours .sum td').getBoundingClientRect(); return box.right <= innerWidth && box.width > 0; })()`), 'the hours are on the screen without scrolling'); await shot(`${name}-payroll`); }
       if (hash === 'staff-schedule') { await b.press(width < 768 ? 'Week' : 'Day'); assert.ok(await wide()); await shot(`${name}-staff-schedule-${width < 768 ? 'week' : 'day'}`); }
     }
     await clock({ width, height, touch });

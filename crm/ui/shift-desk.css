@@ -146,7 +146,7 @@ body[data-app="staff"] .sft-card { padding: 16px; margin: 0 0 14px; }
 
 /* Hours and setup */
 .sft-hours { width: 100%; border-collapse: collapse; font-size: 14.5px; min-width: 760px; } .sft-hours th, .sft-hours td { padding: 9px 8px; border-bottom: 1px solid var(--s-line); text-align: right; } .sft-hours th:first-child, .sft-hours td:first-child { text-align: left; }
-.sft-hours thead th { color: var(--muted); font-size: 13px; } .sft-hours .sum th, .sft-hours .sum td { background: #f8f9fb; font-weight: 700; } .sft-hours .place th { padding-top: 18px; font-size: 15.5px; }
+.sft-hours.pay { min-width: 0; } .sft-hours thead th { color: var(--muted); font-size: 13px; } .sft-hours .sum th, .sft-hours .sum td { background: #f8f9fb; font-weight: 700; } .sft-hours .place th { padding-top: 18px; font-size: 15.5px; }
 .sft-hours button { min-height: 38px; min-width: 52px; border: 1px solid transparent; background: none; border-radius: 8px; font: 600 14.5px var(--sans); color: var(--fg); padding: 0 8px; margin: 0 -8px 0 0; text-align: right; } .sft-hours button:hover, .sft-hours button:focus-visible { border-color: var(--accent); }
 .sft-hours .mark { color: var(--warn-ink); } .sft-hours .open { color: var(--accent); } .sft-hours .none { color: #aeb5c1; }
 .sft-card-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end; padding: 10px 0; border-bottom: 1px solid var(--s-line); } .sft-card-row.gone { opacity: 0.4; } .sft-card-row small { grid-column: 1 / -1; color: var(--muted); }
@@ -159,7 +159,7 @@ body[data-app="staff"] .sft-card { padding: 16px; margin: 0 0 14px; }
   .sft-bar .sft-choice { width: 100%; } .sft-bar .sft-choice button { flex: 1; }
   .sft-week { width: 100%; } .sft-week strong { flex: 1; min-width: 0; font-size: 16px; }
   .sft-panel .sft-acts > * { flex: 1 1 auto; }
-  .sft-month { display: block; } .sft-month .names, .sft-month .out, .sft-month .none { display: none; } .sft-month b i { display: inline; } .sft-month > div:not(.names) { min-height: 0; }
+  .sft-month { display: block; } .sft-month > .names, .sft-month > div.out, .sft-month > div.none:not(.names) { display: none; } .sft-month b i { display: inline; } .sft-month > div:not(.names) { min-height: 0; }
 }
 @media (min-width: 768px) {
   .sft-layer { align-items: center; justify-items: center; padding: 20px; }
