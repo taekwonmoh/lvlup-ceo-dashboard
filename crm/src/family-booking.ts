@@ -92,6 +92,7 @@ import { ORDER_MONEY_BACK, readEventOrder } from './event-orders.ts';
 import { receiptEmailsSending } from './payment-followup.ts';
 import { earlierSignupEmail, emailSignup, noteSignup, type SignupEmail } from './event-signup-email.ts';
 import { pickEventsFirst, tournamentOf, TOURNAMENT_SQL, withTournament } from './tournament-entries.ts';
+import { familyPrepaid } from './tournament-paid.ts';
 import { familyEntries } from './tournament-money.ts';
 import {
   assertBookingWindow,
@@ -1486,6 +1487,7 @@ export async function listFamilyEvents(
       [visible.map(row => row.id)])).rows
     : [];
   const selling = await goNinjaSelling(pool, visible);
+  const paid = await familyPrepaid(pool, visible.filter(row => tournamentOf(row)).map(row => String(row.id)), members.map(member => member.id));
   return {
     events: visible.map(row => {
       const tournament = tournamentOf(row);
@@ -1528,7 +1530,7 @@ export async function listFamilyEvents(
           : closed?.code === 'registration_not_open' ? `Registration opens ${dayLabel(row.registration_opens_on)}` : closed ? 'Registration is closed' : null,
         featured: row.featured === true,
         // Set for a tournament: the prices above are "from" prices, and the quote asks which events.
-        ...(tournament ? { tournament: { open: tournament.open, payHost: tournament.rules.paidTo === 'host', ...(tournament.rules.paidTo === 'ata' ? { ataSite: true } : {}) } } : {}),
+        ...(tournament ? { tournament: { open: tournament.open, payHost: tournament.rules.paidTo === 'host', ...(tournament.rules.paidTo === 'ata' ? { ataSite: true } : {}), ...(paid.has(String(row.id)) ? { prepaid: paid.get(String(row.id)) } : {}) } } : {}),
         // It costs money and the school takes payment here. The price is read again before anything
         // is charged. A free event is signed up for the usual way.
         payOnline: !soldOnGoNinja(selling, row) && (tournament

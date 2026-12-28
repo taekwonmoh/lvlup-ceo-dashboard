@@ -61,6 +61,7 @@ import { emailSaleReceipt } from './sale-receipt.ts';
 import { textTheSchool } from './school-senders.ts';
 import { agree, ataSite, choiceOf, dueHere, entryView, personView, studentFacts, visitorFacts, type AgreedEntry, type Facts, type Partner, type Tournament } from './tournament-entries.ts';
 import { tournamentSpotGone } from './tournament-money.ts';
+import { agreePaid, chooseBy, loadPrepaid, paidListOn, paidView, picksClosed, picksOpen, lastDay, savePicks, type Prepaid } from './tournament-paid.ts';
 import { loadAcceptPublicConfig, readOpaqueData, type VaultEnv } from './staff-payment-vault.ts';
 
 export type CheckoutEnv = CollectEnv & VaultEnv & PublicGuardEnv & {
@@ -413,16 +414,19 @@ async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event:
   const rules = await eventRules(pool, event.id);
   const lesson = isPrivateLessonRow(rules as { instructor_id: unknown; name: unknown });
   if (event.tournament?.rules.paidTo === 'ata') throw ataSite();
+  const paid = event.tournament && await paidListOn(pool) ? await loadPrepaid(pool, event.id, members.map(member => member.id)) : new Map<string, Prepaid>();
+  // They paid long ago and have a spot. Sign-up that has not opened, or is closed, is not about them.
+  const allPaid = paid.size === members.length;
   if (!lesson) {
     await refuseSoldOnGoNinja(pool, { location_id: event.locationId, event_type: event.eventType, name: event.name });
-    openPrice(event, 'member', null, `${NOTHING} Nothing was booked.`);
+    if (!allPaid) openPrice(event, 'member', null, `${NOTHING} Nothing was booked.`);
   }
   const school = payingSchool(event, members.map(member => member.locationId));
   const { tournament } = event;
-  if (tournament && (!tournament.open || !school || school.startsWith('goninja'))) throw callSchool('Call the school to sign up for this tournament.');
+  if (tournament && ((!tournament.open && !allPaid) || !school || school.startsWith('goninja'))) throw callSchool('Call the school to sign up for this tournament.');
   // A host that takes the money itself: nothing is charged here, so the school needs no card account.
   const payHost = tournament?.rules.paidTo === 'host';
-  if (lesson || env.EVENT_REGISTRATION_ENABLED !== '1' || !(payHost || await takesPayment(pool, env, school))) throw callSchool();
+  if (lesson || env.EVENT_REGISTRATION_ENABLED !== '1' || !(payHost || allPaid || await takesPayment(pool, env, school))) throw callSchool();
   const families = await guardianFamilies(pool, actor).catch(err => {
     if ((err as CrmError).code !== 'guardian_only') throw err;
     throw refuse(403, 'guardian_only', 'This login cannot pay online. A parent or guardian on the account can sign in and pay, or call the school to sign up and pay.');
@@ -442,7 +446,11 @@ async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event:
   };
   const named = members.map(member => ({ memberId: member.id, name: `${member.firstName} ${member.lastName}`.trim(), age: null }));
   if (!tournament) return { ...base, people: named, tierId: pickTier(event, 'member', body.tierId) };
-  const choices = await familyChoices(pool, tournament, named, body.entries);
+  const choices = await familyChoices(pool, tournament, named, body.entries, event.id, paid);
+  // Only events that are not covered are paid for here, so only then the school has to take cards.
+  if (allPaid && choices.some(one => one.entry && one.entry.totalCents > 0) && !(await takesPayment(pool, env, school))) {
+    throw refuse(409, 'call_school', `Your package does not cover all of these events, and this school does not take payment online. ${NOTHING} Take the extra event off, or send the school a message.`);
+  }
   const both = choices.filter(one => one.entry?.package);
   if (both.length) {
     // The other date has rules of its own about who may come.
@@ -452,14 +460,21 @@ async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event:
   return { ...base, choices, people: named.map((person, index) => ({ ...person, entry: choices[index].entry })), tierId: null, second: both.length ? tournament.partner : null };
 }
 
-type TournamentChoices = Array<{ memberId: string; name: string; view: ReturnType<typeof personView>; entry: AgreedEntry | null }>;
+type TournamentChoices = Array<{ memberId: string; name: string; view: ReturnType<typeof personView>; entry: AgreedEntry | null; prepaid?: Prepaid }>;
 
 /** For each student: what they may enter, read from the CRM, and what they picked. `entries` has one choice for each student id. */
-async function familyChoices(db: Sql, tournament: Tournament, people: Array<{ memberId: string; name: string }>, entries: unknown): Promise<TournamentChoices> {
+async function familyChoices(db: Sql, tournament: Tournament, people: Array<{ memberId: string; name: string }>, entries: unknown, eventId: string, paid: Map<string, Prepaid>): Promise<TournamentChoices> {
   const picked = entries && typeof entries === 'object' ? entries as Record<string, unknown> : {};
   const facts = await studentFacts(db, tournament.rules, people.map(person => person.memberId));
+  const days = paid.size ? await chooseBy(db, eventId) : null;
   return people.map(({ memberId, name }) => {
     const own = facts.get(memberId) as Facts;
+    const prepaid = paid.get(memberId);
+    if (prepaid) {
+      const picks = choiceOf(picked[memberId]).events;
+      if (picks.length && !picksOpen(days!.chooseBy, days!.startsOn)) throw picksClosed(lastDay(days!.chooseBy, days!.startsOn));
+      return { memberId, name, view: paidView(tournament, own, prepaid, days!), entry: picks.length ? agreePaid(tournament.rules, own, prepaid, picks) : null, prepaid };
+    }
     const view = personView(tournament, own);
     if (own.goNinja || !view.groups.length) throw refuse(409, 'no_group', `There is no group for ${name} in this tournament. ${NOTHING} Call the school.`);
     const choice = choiceOf(picked[memberId]);
@@ -496,7 +511,8 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
   if (input.action === 'quote') {
     // A tournament has no price until everybody has an event.
     const [card, bank] = nobodyPicked(order) ? [null, null] : [await quoteFor(pool, order, 'card'), await quoteFor(pool, order, 'bank')];
-    const ids = order.people.map(person => person.memberId);
+    // Somebody who already paid has a spot and is here to choose events, so they are not "already signed up".
+    const ids = order.people.filter(person => !order.choices?.some(one => one.memberId === person.memberId && one.prepaid)).map(person => person.memberId);
     const have = (await pool.query(
       `select member_id::text as id, status from event_registrations where event_id = $1 and member_id = any($2::uuid[]) and status <> 'cancelled'
        union all
@@ -513,7 +529,7 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
         methods: methods.map(({ id, label, methodType, isDefault, expired }) => ({ id, label, methodType, isDefault, expired })),
         fields: event.customFields,
         tiers: priceOptions(event, 'member'),
-        spotsLeft: Number.isFinite(left) ? left : null, full: left < 1,
+        spotsLeft: Number.isFinite(left) ? left : null, full: left < 1 && ids.length > 0,
         already: have.map(row => ({ memberId: String(row.id), status: String(row.status) })),
         charged: false,
       },
@@ -521,6 +537,7 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
   }
 
   if (nobodyPicked(order)) throw pickEvents();
+  if (order.choices?.every(one => one.prepaid) && order.people.every(person => !person.entry!.totalCents)) return choosePaid(pool, order, body.expectedTotalCents, actor);
   const formData = validateEventFormData(event.customFields, body.formData);
   let pay: PayWith | null = null;
   if (body.methodId) {
@@ -540,6 +557,27 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
   return chargeOrder(pool, env, deps, order, pay, {
     claimKey, expectedTotalCents: body.expectedTotalCents, expectedHostCents: body.expectedHostCents, formData, buyerName: String(named?.name || '') || null, buyerPhone: null, recordedBy: actor.email,
   });
+}
+
+/** Everything they picked is covered: the events are saved. No order, no payment, and nothing to pay. */
+async function choosePaid(pool: SqlPool, order: Order, expected: unknown, actor: Actor): Promise<Answer> {
+  const quote = await quoteFor(pool, order, 'card');
+  if (Number(expected) !== 0 || expected == null) {
+    return { status: 409, body: { error: { code: 'total_changed', message: 'The price changed. There is nothing to pay now. Nothing was saved. Look it over and save again.' }, quote: quoteView(quote) } };
+  }
+  await withTx(pool, async client => {
+    const now = await loadPrepaid(client, order.event.id, order.people.map(person => String(person.memberId)), { lock: true });
+    for (const person of order.people) {
+      const have = now.get(String(person.memberId));
+      const part = person.entry!.prepaid!;
+      if (!have || have.id !== part.id || have.coversExtras + have.boughtExtras < part.covered) throw refuse(409, 'total_changed', `What is paid for ${person.name} changed. Nothing was saved. Reload the page and look at it again.`);
+      await savePicks(client, have, person.entry!, actor.email);
+    }
+  });
+  return {
+    status: 200,
+    body: { status: 'saved', charged: false, receipt: { eventId: order.event.id, eventName: quote.eventName, startsOn: quote.startsOn, people: order.people.map(person => ({ name: person.name, amountCents: 0, entry: entryView(person.entry!) })), totalCents: 0 } },
+  };
 }
 
 export async function readFamilyOrder(pool: SqlPool, actor: Actor, key: string, deps: CheckoutDeps): Promise<Answer> {

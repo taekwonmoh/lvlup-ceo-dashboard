@@ -22,6 +22,7 @@ import { addPaymentTask } from './payment-tasks.ts';
 import type { Queryable } from './payment-link.ts';
 import { FRESH, withTx, type Sql, type SqlPool } from './query.ts';
 import { saveEntry, seatSecondDate, type AgreedEntry } from './tournament-entries.ts';
+import { loadPrepaid, savePicks } from './tournament-paid.ts';
 
 // ---------------------------------------------------------------------------
 // The switch. No row means off.
@@ -154,6 +155,42 @@ async function guestRows(client: Sql, eventId: string, email: string, name: stri
 /** The people in an order who also have a spot on the other date. */
 const onSecondDate = (order: { secondEventId?: string | null; attendees: OrderAttendee[] }) => (order.secondEventId ? order.attendees.filter(person => person.entry?.package) : []);
 
+/**
+ * A student who already paid for the package has their spot. This order is only for events on top, so it
+ * takes no other seat and never writes over the spot.
+ */
+const hasSpot = (person: OrderAttendee) => !!person.entry?.prepaid;
+const seatsToTake = (order: { attendees: OrderAttendee[] }) => order.attendees.filter(person => !hasSpot(person)).length;
+
+/** Another parent may have paid for an event a moment ago, and then this price is not right any more. */
+async function assertStillOwed(client: Sql, draft: EventOrderDraft): Promise<void> {
+  const people = draft.attendees.filter(hasSpot);
+  if (!people.length) return;
+  const now = await loadPrepaid(client, draft.eventId, people.map(person => String(person.memberId)), { lock: true });
+  for (const person of people) {
+    const have = now.get(String(person.memberId));
+    const part = person.entry!.prepaid!;
+    if (!have || have.id !== part.id) throw refuse('not_on_roster', `${person.name} has no spot in this tournament any more. ${NOTHING} Send the school a message.`);
+    if (have.coversExtras + have.boughtExtras !== part.covered || (part.fee && have.feePaid)) throw refuse('total_changed', `The price for ${person.name} changed. ${NOTHING} Reload the page and look at it again.`);
+  }
+}
+
+/** What they picked goes on the spot they have, and the extra events count as paid from now on. */
+async function settlePrepaid(client: Sql, order: EventOrder, person: OrderAttendee): Promise<void> {
+  const part = person.entry!.prepaid!;
+  if (part.extras) {
+    await client.query(`insert into tournament_prepaid_extras (prepaid_id, order_id, extras, fee) values ($1, $2, $3, $4) on conflict do nothing`, [part.id, order.id, part.extras, part.fee]);
+  }
+  const have = (await loadPrepaid(client, order.eventId, [String(person.memberId)])).get(String(person.memberId));
+  if (have?.id === part.id && have.registrationId) return savePicks(client, have, person.entry!, order.buyerEmail);
+  // Taken off the roster while the card was being charged.
+  await addPaymentTask(client, {
+    key: `tournament-prepaid-gone:${order.id}:${person.memberId}`, locationId: order.locationId, memberId: person.memberId, invoiceNumber: order.invoiceNumber,
+    title: 'Paid for a tournament event without a spot',
+    body: `${person.name} paid for an extra event at ${order.quote.eventName} while the spot was being canceled. Nothing was refunded. Decide about the money and tell the family.`,
+  });
+}
+
 /** Both dates in one order everywhere, so two payments never wait for each other. */
 async function lockDates(client: Sql, order: { eventId: string; secondEventId?: string | null }): Promise<void> {
   if (!order.secondEventId) return;
@@ -172,7 +209,7 @@ async function assertNotSignedUp(client: Sql, draft: EventOrderDraft, other?: st
         [draft.eventId, draft.buyerEmail, person.name]);
     // A guest staff added, who paid at the desk. One who has not paid yet may pay here, and keeps that spot.
     const paid = !person.memberId && (await guestRows(client, draft.eventId, draft.buyerEmail, person.name)).some(row => row.status === 'registered' && row.paid);
-    if (have.rowCount || paid) throw refuse('already_registered', `${person.name} is already signed up for ${other || 'this event'}. ${NOTHING}`);
+    if ((have.rowCount && !hasSpot(person)) || paid) throw refuse('already_registered', `${person.name} is already signed up for ${other || 'this event'}. ${NOTHING}`);
     const paying = person.memberId
       ? await client.query(
         `select 1 from event_orders where status = 'checking' and ((event_id = $1 and attendees @> $2::jsonb) or (second_event_id = $1 and attendees @> $3::jsonb)) limit 1`,
@@ -224,17 +261,19 @@ export async function holdEventSeats(client: Sql, draft: EventOrderDraft): Promi
   const left = await lockEventForSignup(client, draft.eventId);
   if (await loadEventOrder(client, draft.claimKey)) return 'exists';
   await assertNotSignedUp(client, draft);
+  await assertStillOwed(client, draft);
   const seats = draft.attendees.length;
+  const takes = seatsToTake(draft);
   if (both.length) {
     const name = draft.quote.secondDate?.name || 'the other tournament';
     const room = await lockEventForSignup(client, draft.secondEventId!);
     await assertNotSignedUp(client, { ...draft, eventId: draft.secondEventId!, attendees: both }, name);
     if (room < both.length) throw refuse('event_full', `The package needs a spot at both tournaments, and ${name} ${room < 1 ? 'is full' : `has only ${room} left`}. ${NOTHING} You can still sign up for one.`);
   }
-  if (left < seats) {
+  if (left < takes) {
     throw refuse('event_full', left < 1
       ? `This event is full now. ${NOTHING}`
-      : `Only ${left === 1 ? '1 spot is' : `${left} spots are`} left, and you picked ${seats} people. ${NOTHING}`);
+      : `Only ${left === 1 ? '1 spot is' : `${left} spots are`} left, and you picked ${takes} people. ${NOTHING}`);
   }
   if (draft.tierId) {
     const tier = (await client.query(
@@ -257,7 +296,7 @@ export async function holdEventSeats(client: Sql, draft: EventOrderDraft): Promi
       JSON.stringify(draft.attendees), seats, draft.tierId, draft.discountId, JSON.stringify(draft.formData), JSON.stringify(draft.quote),
       draft.quote.totalCents, draft.invoiceNumber, draft.methodLabel, draft.last4, both.length ? draft.secondEventId : null, both.length],
   );
-  await client.query(`update events set registered = coalesce(registered, 0) + $2 where id = $1`, [draft.eventId, seats]);
+  if (takes) await client.query(`update events set registered = coalesce(registered, 0) + $2 where id = $1`, [draft.eventId, takes]);
   if (both.length) await client.query(`update events set registered = coalesce(registered, 0) + $2 where id = $1`, [draft.secondEventId, both.length]);
   return 'held';
 }
@@ -313,7 +352,7 @@ export async function settleEventOrder(client: Sql, claimKey: string, answer: Or
   if (!answer.charged) {
     if (order.status !== 'checking') return order;
     await lockDates(client, order);
-    await client.query(`update events set registered = greatest(coalesce(registered, 0) - $2, 0) where id = $1`, [order.eventId, order.seats]);
+    await client.query(`update events set registered = greatest(coalesce(registered, 0) - $2, 0) where id = $1`, [order.eventId, seatsToTake(order)]);
     if (order.secondEventId) await client.query(`update events set registered = greatest(coalesce(registered, 0) - $2, 0) where id = $1`, [order.secondEventId, onSecondDate(order).length]);
     await client.query(`update event_orders set status = 'declined', updated_at = now() where id = $1`, [order.id]);
     return { ...order, status: 'declined' };
@@ -326,6 +365,7 @@ export async function settleEventOrder(client: Sql, claimKey: string, answer: Or
     let freed = 0;
     let secondFreed = 0;
     for (const person of order.attendees) {
+      if (hasSpot(person)) { await settlePrepaid(client, order, person); continue; }
       const seat = await seatPerson(client, order, person, chicagoToday());
       freed += seat.freed;
       if (both.includes(person)) secondFreed += (await seatSecondDate(client, { registrationId: seat.id, eventName: order.quote.eventName }, order.secondEventId!, person.entry!, order.buyerEmail)).freed;
@@ -334,7 +374,7 @@ export async function settleEventOrder(client: Sql, claimKey: string, answer: Or
     const second = (order.status === 'checking' ? 0 : both.length) - secondFreed;
     if (second) await client.query(`update events set registered = greatest(coalesce(registered, 0) + $2, 0) where id = $1`, [order.secondEventId, second]);
     // A declined order had given its seats back.
-    const change = (order.status === 'checking' ? 0 : order.seats) - freed;
+    const change = (order.status === 'checking' ? 0 : seatsToTake(order)) - freed;
     if (change) await client.query(`update events set registered = greatest(coalesce(registered, 0) + $2, 0) where id = $1`, [order.eventId, change]);
     if (order.discountId) {
       await recordRedemption(client, {

@@ -148,6 +148,8 @@ export type AgreedEntry = {
   lines: Line[]; totalCents: number; keepCents: number; paidTo: 'lvlup' | 'host'; checkGroup: boolean; reason: string | null;
   /** The rules as they were, for a change later. Never sent to a page. */
   rules: TournamentRules;
+  /** Set for a student who already paid for a package: what this payment adds to it. See tournament-paid.ts. */
+  prepaid?: { id: string; covered: number; extras: number; fee: boolean };
 };
 
 export function choiceOf(value: unknown): Choice & { jerseySize: string | null } {

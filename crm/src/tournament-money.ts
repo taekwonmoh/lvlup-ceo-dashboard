@@ -15,6 +15,7 @@ import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { isUuid, type Sql } from './query.ts';
 import { ENTRY_COLUMNS, entryFrom, lockEntries, saveEntry, slimEntry, type AgreedEntry } from './tournament-entries.ts';
+import { loadPrepaid } from './tournament-paid.ts';
 import { priceEntry, usd, type TournamentRules } from './tournament-rules.ts';
 
 export type TournamentMoney = {
@@ -105,12 +106,15 @@ export type FamilyEntry = {
   otherDate: { name: string; startsOn: string | null; canceled: boolean } | null;
   /** Null for a login that may not see money. */
   totalCents: number | null; keepCents: number;
+  /** Paid with a package before the CRM. */
+  alreadyPaid?: true;
 };
 
 /** For a family's own list: which events each sign-up is for, and the other date of a package. */
 export async function familyEntries(db: Sql, registrationIds: string[], hideMoney: boolean): Promise<Map<string, FamilyEntry>> {
   const rows = (await db.query(
-    `select ${ENTRY_COLUMNS}, o.status as other_status, e.name as other_name, e.starts_on::text as other_on, f.keep_cents as first_keep
+    `select ${ENTRY_COLUMNS}, o.status as other_status, e.name as other_name, e.starts_on::text as other_on, f.keep_cents as first_keep,
+            exists (select 1 from tournament_prepaid p where p.registration_id = t.registration_id and p.removed_at is null) as prepaid
        from tournament_entries t left join event_registrations o on o.id = t.package_registration_id left join events e on e.id = o.event_id
        left join tournament_entries f on f.registration_id = t.package_registration_id and t.pays = false
       where t.registration_id = any($1::uuid[])`, [registrationIds])).rows;
@@ -121,7 +125,7 @@ export async function familyEntries(db: Sql, registrationIds: string[], hideMone
       groupName: entry.groupName, eventNames: entry.eventNames, jerseySize: entry.jerseySize, payHost: entry.paidTo === 'host', package: entry.package,
       paidWithPackage: row.pays !== true && (firsts.get(String(row.other_date))?.leftCents ?? 0) > 0,
       otherDate: row.other_name == null ? null : { name: String(row.other_name), startsOn: row.other_on ?? null, canceled: row.other_status === 'cancelled' },
-      totalCents: hideMoney || row.pays !== true ? null : entry.totalCents, keepCents: hideMoney ? 0 : Number(row.first_keep ?? entry.keepCents),
+      totalCents: hideMoney || row.pays !== true ? null : entry.totalCents, keepCents: hideMoney ? 0 : Number(row.first_keep ?? entry.keepCents), ...(row.prepaid ? { alreadyPaid: true as const } : {}),
     }];
   }));
 }
@@ -157,6 +161,8 @@ export async function tournamentSpotGone(db: Sql, registrationId: string, by: st
     `select ${ENTRY_COLUMNS}, r.status, r.source, e.name as event_name, coalesce(e.starts_on, e.ends_on)::text < $2 as over, e.cancelled_at is not null as event_off
        from tournament_entries t join event_registrations r on r.id = t.registration_id join events e on e.id = r.event_id where t.registration_id = $1`, [id, chicagoToday()])).rows[0];
   await lockEntries(db, registrationId);
+  const old = await prepaidGone(db, registrationId);
+  if (old) return old;
   const row = await load(registrationId);
   if (!row) return null;
   const fee = Number(row.keep_cents) ? `The ${usd(Number(row.keep_cents))} processing fee is not refundable.` : '';
@@ -195,6 +201,19 @@ export async function tournamentSpotGone(db: Sql, registrationId: string, by: st
   return {
     text: `${half} Nothing was paid yet. The other date, ${name}, is still on, and now costs ${usd(single.totalCents)}, the price of one tournament.`,
     todo: 'Tell the family.', alone: true, moneyOpen: false, family: `This was one date of your 2-tournament package. ${name} is still on, and now costs ${usd(single.totalCents)}.`, fee: '',
+  };
+}
+
+/** Somebody who paid for the package before the CRM gives up the spot. The owner's rule is the same: nothing goes back. */
+async function prepaidGone(db: Sql, registrationId: string): Promise<SpotGone | null> {
+  const row = (await db.query(`select event_id::text as event_id, member_id::text as member_id from tournament_prepaid where registration_id = $1 and removed_at is null`, [registrationId])).rows[0];
+  const prepaid = row && (await loadPrepaid(db, String(row.event_id), [String(row.member_id)], { gone: true })).get(String(row.member_id));
+  if (!prepaid) return null;
+  const extra = prepaid.boughtExtras ? ` ${usd(prepaid.boughtCents)} was paid here for ${prepaid.boughtExtras === 1 ? 'an extra event' : 'extra events'} and has not been refunded.` : '';
+  return {
+    text: `This was one date of a 2-tournament package, paid before the CRM (${usd(prepaid.amountPaidCents)}). ${NO_REFUND}${extra}`,
+    todo: extra ? 'Decide about the extra payment and tell the family.' : 'Tell the family if they ask.', alone: true, moneyOpen: !!extra,
+    family: `This was one date of your 2-tournament package. ${NO_REFUND}`, fee: '',
   };
 }
 

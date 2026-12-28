@@ -10,6 +10,11 @@
  *   GET  /v1/events/:id/tournament/roster                who competes in what, and the counts
  *   POST /v1/events/:id/tournament/entries/:signUp       { entry, reason, plan?, preview? }
  *   POST /v1/events/:id/tournament/entries/:signUp/handled  { owedCents }  the difference on the screen was collected or given back
+ *   POST /v1/events/:id/tournament/choose-by             { day }  the last day families may choose their events
+ *   POST /v1/events/:id/tournament/paid/check            { list }  "Already paid, package": what every line would do. Writes nothing
+ *   POST /v1/events/:id/tournament/paid/save             { list, adding }  owners only
+ *   POST /v1/events/:id/tournament/paid/student          { memberId, amount, paidAs, extras, note }  owners only: add one, or change one
+ *   POST /v1/events/:id/tournament/paid/:memberId/off    owners only: off the list, the spot stays
  *
  * Nothing here charges, refunds, or sends anything. The price of a change is shown as a difference, and
  * a person takes it at the register or refunds it in Billing.
@@ -33,6 +38,7 @@ import {
   type AgreedEntry, type Facts, type Partner,
 } from './tournament-entries.ts';
 import { differenceAfter, keepPaidFee, rulesForChange, tournamentMoney, type TournamentMoney } from './tournament-money.ts';
+import { agreePaid, checkList, LIST_COLUMNS, lastDay, loadPrepaid, paidListOn, paidView, readList, saveList, saveOne, savePicks, takeOff, type Prepaid } from './tournament-paid.ts';
 import { loadPortalRanks } from './member-portal-rank.ts';
 import {
   BELT_NAMES, cleanRules, JERSEY_SIZES, LEVEL_NAMES, PRESET_NAMES, PRESETS, presetRules, WHO_NAMES, type TournamentRules, type Who,
@@ -143,7 +149,7 @@ async function saveSetup(pool: SqlPool, actor: Actor, event: EventRow, body: Rec
         if (!partner.startsOn || partner.startsOn < chicagoToday()) throw refuse(409, 'bad_partner', `${partner.name} has no date that is still to come. Pick another one for the package.`);
       }
     }
-    if (active && !saved?.active && !(await signUpOn(client))) throw refuse(409, 'switched_off', 'Tournament sign-up is off for LVLUP. An owner turns it on first. To save the prices now, uncheck “Use these events and prices for this tournament” and save again.');
+    if (active && !saved?.active && !(await signUpOn(client)) && !(await paidListOn(client))) throw refuse(409, 'switched_off', 'Tournament sign-up is off for LVLUP. An owner turns it on first. To save the prices now, uncheck “Use these events and prices for this tournament” and save again.');
     if (active && !rules.paidTo) throw refuse(409, 'paid_to', 'Say who gets the money first: LVLUP, or nobody here because families register on the ATA site.');
     await client.query(
       `insert into tournament_rules (event_id, active, rules, partner_event_id, updated_by) values ($1, $2, $3::jsonb, $4, $5)
@@ -276,6 +282,8 @@ async function change(input: Input, actor: Actor, event: EventRow): Promise<Answ
   const reason = reasonOf(body.reason) || (preview ? 'Looking at the price' : null);
   if (!reason) throw refuse(409, 'reason_required', 'Write a short reason for the change.');
   const asked = assertUuid(String(parts[5] || ''));
+  const old = await prepaidSpot(pool, event.id, asked);
+  if (old) return changePaid(pool, actor, event, today.rules, old, body, reason, preview);
   // Read before the change starts, because it asks several things at once.
   const student = (await pool.query(`select member_id::text as id from event_registrations where id = $1 and event_id = $2 and member_id is not null`, [asked, event.id])).rows[0];
   const read = student ? (await studentFacts(pool, today.rules, [String(student.id)])).get(String(student.id)) : undefined;
@@ -332,6 +340,80 @@ async function change(input: Input, actor: Actor, event: EventRow): Promise<Answ
   });
 }
 
+const prepaidSpot = async (db: Sql, eventId: string, registrationId: string): Promise<Prepaid | null> =>
+  [...(await loadPrepaid(db, eventId)).values()].find(one => one.registrationId === registrationId) ?? null;
+
+/** Somebody whose package was paid before the CRM. Staff pick what is covered. An event on top is paid by the family, or added to what the package covers. */
+async function changePaid(pool: SqlPool, actor: Actor, event: EventRow, rules: TournamentRules, prepaid: Prepaid, body: Record<string, unknown>, reason: string, preview: boolean): Promise<Answer> {
+  const facts = (await studentFacts(pool, rules, [prepaid.memberId])).get(prepaid.memberId)!;
+  const plan = withPlan(facts, body.plan, reason);
+  const after = agreePaid(rules, plan, prepaid, choiceOf(body.entry).events, { reason });
+  const answer = {
+    before: prepaid.picked && entryView(prepaid.picked), after: entryView(after), differenceCents: after.totalCents, owedCents: 0, paid: true, paidCents: 0,
+    alreadyPaid: true, notCoveredCents: after.totalCents, fromGymdesk: false, bothDates: false, charged: false,
+  };
+  if (preview) return { status: 200, body: { ...answer, saved: false } };
+  if (after.totalCents) {
+    throw refuse(409, 'not_covered', 'The package does not cover all of these events. Nothing was saved. The family can add the event on their own page and pay for it there, or an owner can change what the package covers.');
+  }
+  await withTx(pool, async client => {
+    const now = (await loadPrepaid(client, event.id, [prepaid.memberId], { lock: true })).get(prepaid.memberId);
+    if (!now || now.id !== prepaid.id || now.coversExtras + now.boughtExtras !== after.prepaid!.covered) throw refuse(409, 'stale', 'This student changed while you had them open. Nothing was saved. Open them again.');
+    await savePicks(client, now, after, actor.email, reason);
+    await audit(client, actor, 'tournament_entry_changed', 'event_registration', now.registrationId, event.locationId, { eventId: event.id, before: now.picked && slimEntry(now.picked), after: slimEntry(after), reason, owedCents: 0, alreadyPaid: true });
+  });
+  return { status: 200, body: { ...answer, saved: true } };
+}
+
+/** The list of students who paid before the CRM, and the last day to choose. */
+async function paidList(input: Input, actor: Actor, event: EventRow): Promise<Answer> {
+  const { pool, body, parts } = input;
+  if (parts[4] === 'choose-by') {
+    if (!canEdit(actor)) throw refuse(403, 'forbidden', 'A school lead, operations, or an owner sets the last day.');
+    const day = body.day == null || body.day === '' ? null : String(body.day);
+    if (day && (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day)) || new Date(day + 'T12:00:00Z').toISOString().slice(0, 10) !== day)) throw refuse(400, 'bad_day', 'Pick a day.');
+    if (day && event.startsOn && day > event.startsOn) throw refuse(400, 'bad_day', 'Pick a day before the tournament.');
+    await activeRules(pool, event.id);
+    await withTx(pool, async client => {
+      const before = (await client.query(`select choose_by::text as day from tournament_rules where event_id = $1 for update`, [event.id])).rows[0];
+      await client.query(`update tournament_rules set choose_by = $2 where event_id = $1`, [event.id, day]);
+      await audit(client, actor, 'tournament_choose_by', 'event', event.id, event.locationId, { before: before?.day ?? null, after: day });
+    });
+    return { status: 200, body: { chooseBy: day, lastDay: lastDay(day, event.startsOn) } };
+  }
+  if (!isOwnerActor(actor)) throw refuse(403, 'forbidden', 'Only an owner puts students on the already paid list.');
+  if (!(await paidListOn(pool))) throw refuse(409, 'switched_off', 'Already paid lists are switched off. Nothing was saved.');
+  if (findCardPayload(body)) throw refuse(400, 'card_not_allowed', 'Card numbers are not accepted here.');
+  const { rules } = await activeRules(pool, event.id);
+  if (rules.paidTo === 'ata') throw refuse(409, 'ata_site', 'This tournament is registered on the ATA site, so nobody is already paid here.');
+  if (event.cancelled) throw refuse(409, 'cancelled', 'This event was canceled.');
+  if (parts[5] === 'check' && parts.length === 6) {
+    const rows = await checkList(pool, event.id, rules, readList(body.list));
+    return { status: 200, body: { rows: rows.map(({ wanted: _, ...row }) => row), adding: rows.filter(row => row.state === 'add').length, saved: false, charged: false } };
+  }
+  return withTx(pool, async client => {
+    if (parts[5] === 'save' && parts.length === 6) {
+      const rows = await saveList(client, event.id, rules, readList(body.list), body.adding, actor.email);
+      const added = rows.filter(row => row.state === 'add');
+      if (added.length) await audit(client, actor, 'tournament_paid_list', 'event', event.id, event.locationId, { added: added.map(({ memberId, amountPaidCents, groupName, extras, note }) => ({ memberId, amountPaidCents, groupName, extras, note })) });
+      return { status: 200, body: { rows, added: added.length, saved: true, charged: false } };
+    }
+    if (parts[5] === 'student' && parts.length === 6) {
+      const memberId = String(body.memberId || '');
+      const { added } = await saveOne(client, event.id, rules, memberId, { amount: body.amount, paidAs: body.paidAs, extras: body.extras, note: body.note }, actor.email);
+      await audit(client, actor, added ? 'tournament_paid_added' : 'tournament_paid_changed', 'event', event.id, event.locationId, { memberId, amount: body.amount, paidAs: body.paidAs, extras: body.extras, note: body.note ?? null });
+      return { status: 200, body: { added, saved: true, charged: false } };
+    }
+    if (parts[6] === 'off') {
+      const memberId = assertUuid(String(parts[5]));
+      await takeOff(client, event.id, memberId, actor.email);
+      await audit(client, actor, 'tournament_paid_removed', 'event', event.id, event.locationId, { memberId });
+      return { status: 200, body: { off: true, saved: true, charged: false } };
+    }
+    throw refuse(405, 'method_not_allowed', 'That is not something this page does.');
+  });
+}
+
 async function handled(pool: SqlPool, actor: Actor, event: EventRow, id: string, body: Record<string, unknown>): Promise<Answer> {
   if (event.locationId && !moneyReaches(actor, event.locationId)) throw refuse(403, 'forbidden', 'This login does not take care of money at this school.');
   await withTx(pool, async client => {
@@ -357,13 +439,24 @@ async function handled(pool: SqlPool, actor: Actor, event: EventRow, id: string,
 /** SQL: whose changes and money a row shows. The second date of a package shows the first one's when that one was canceled, so a difference is never out of sight. */
 const MONEY_ROW = `(case when t.pays = false and o.status = 'cancelled' then o.id else r.id end)`;
 
-type Paid = 'host' | 'paid' | 'gymdesk' | 'promo' | 'free' | 'refunded' | 'returned' | 'disputed' | 'unpaid';
+type Paid = 'prepaid' | 'host' | 'paid' | 'gymdesk' | 'promo' | 'free' | 'refunded' | 'returned' | 'disputed' | 'unpaid';
 /** Where the money of one sign-up is. Nothing left of it is never "paid", and only an old sign-up is from GymDesk. */
 function moneyState(entry: AgreedEntry | null, money: TournamentMoney | undefined, fromGymdesk: boolean): Paid {
   if (entry?.paidTo === 'host') return 'host';
   if (money?.leftCents) return money.gymdesk ? 'gymdesk' : 'paid';
   if (money) return money.back ?? 'promo';
   return fromGymdesk ? 'gymdesk' : entry && dueHere(entry) === 0 ? 'free' : 'unpaid';
+}
+
+/** What the roster page needs for the already paid list. Null while the switch is off. */
+async function paidListWords(pool: SqlPool, actor: Actor, event: EventRow, saved: Saved) {
+  const on = await paidListOn(pool);
+  if (!on) return null;
+  const chooseBy = (await pool.query(`select choose_by::text as day from tournament_rules where event_id = $1`, [event.id])).rows[0]?.day ?? null;
+  return {
+    on, can: { add: on && isOwnerActor(actor), day: canEdit(actor) }, chooseBy, lastDay: lastDay(chooseBy, event.startsOn), columns: LIST_COLUMNS,
+    groups: saved.rules.groups.map(group => ({ key: group.key, name: group.name, extras: group.extras.length })),
+  };
 }
 
 async function roster(pool: SqlPool, actor: Actor, event: EventRow): Promise<Answer> {
@@ -390,12 +483,35 @@ async function roster(pool: SqlPool, actor: Actor, event: EventRow): Promise<Ans
   const ranks = await loadPortalRanks(pool, rows.filter(row => row.member_id).map(row => String(row.member_id)));
   const money = !event.locationId || moneyReaches(actor, event.locationId);
   const day = event.startsOn || chicagoToday();
+  const prepaid = new Map([...(await loadPrepaid(pool, event.id)).values()].map(one => [one.registrationId, one]));
+  const facts = prepaid.size ? await studentFacts(pool, saved.rules, [...prepaid.values()].map(one => one.memberId)) : new Map<string, Facts>();
+  const told = prepaid.size ? new Map((await pool.query(
+    `select m.id::text as id, to_char(max(n.created_at) at time zone 'America/Chicago', 'YYYY-MM-DD') as day from tournament_notices n cross join unnest(n.member_ids) as m(id) where n.event_id = $1 group by m.id`, [event.id])).rows.map(row => [String(row.id), String(row.day)])) : new Map<string, string>();
+  const paidPart = (one: Prepaid | undefined) => {
+    if (!one) return null;
+    const own = facts.get(one.memberId);
+    // Their belt can move, and a payment for an extra event can be given back. Then the events they picked are looked at again.
+    let owed = 0;
+    let check = false;
+    if (own) {
+      const view = paidView({ rules: saved.rules, open: true, partner: null }, own, one, { chooseBy: null, startsOn: null });
+      check = view.suggested !== one.coversGroup;
+      const fits = view.groups[0] && one.picked?.events.every(key => [...view.groups[0].included, ...view.groups[0].extras].includes(key));
+      if (one.picked && fits) { try { owed = agreePaid(saved.rules, own, one, one.picked.events).totalCents; } catch { check = true; } } else if (one.picked) check = true;
+    }
+    return {
+      covers: `${one.coversGroupName}${one.coversExtras ? ` + ${one.coversExtras} extra ${one.coversExtras === 1 ? 'event' : 'events'}` : ''}`, coversGroup: one.coversGroup, coversExtras: one.coversExtras,
+      boughtExtras: one.boughtExtras, chosen: !!one.picked, checkGroup: check, told: told.get(one.memberId) ?? null,
+      ...(money ? { amountPaidCents: one.amountPaidCents, boughtCents: one.boughtCents, notPaidCents: owed, note: one.note } : {}),
+    };
+  };
   const people = rows.map(row => {
     const entry = row.group_key ? entryFrom(row) : null;
     const first = payer(row) === String(row.id) ? null : firsts.get(payer(row)) ?? null;
     const cash = paid.get(payer(row));
     const cashState = moneyState(first ?? entry, cash, (first ? row.other_source : row.source) != null);
-    const state = !first || cashState === 'host' ? cashState : ['unpaid', 'refunded', 'returned', 'disputed'].includes(cashState) ? `package_${cashState}` : 'package';
+    const already = paidPart(prepaid.get(String(row.id)));
+    const state = already ? 'prepaid' : !first || cashState === 'host' ? cashState : ['unpaid', 'refunded', 'returned', 'disputed'].includes(cashState) ? `package_${cashState}` : 'package';
     const born = entry?.birthDate || row.member_born;
     const own = entry?.who === 'visiting' ? entry.belt : beltOf(ranks.get(String(row.member_id))) ?? entry?.belt ?? null;
     const belt = own === 'tigers' && entry?.belt === 'tiger_leaders' ? entry.belt : own;
@@ -404,7 +520,7 @@ async function roster(pool: SqlPool, actor: Actor, event: EventRow): Promise<Ans
       school: entry?.visitingSchool || (row.home ? String(row.home) : null), visiting: entry ? entry.who === 'visiting' : !row.member_id,
       age: born ? ageOn(String(born), day) : row.child_age ? Number(row.child_age) : null, belt, beltName: beltLabel(belt),
       entry: entry && { ...entryView(entry), otherDate: row.other_name ?? null, otherDateOff: row.other_status === 'cancelled', pays: row.pays === true },
-      state, owedCents: money ? Number(row.owed) : null,
+      state, prepaid: already, owedCents: money ? Number(row.owed) : null,
       // What was paid can be another number than the price: a promo code, or a change since.
       paidCents: money && !first && cash?.leftCents ? cash.leftCents : null,
       // The whole package, when nobody paid for it on the other date.
@@ -426,9 +542,10 @@ async function roster(pool: SqlPool, actor: Actor, event: EventRow): Promise<Ans
         people: here.length, waitlisted: people.length - here.length, noEvents: count(row => !row.entry), checkGroup: count(row => !!row.entry?.checkGroup),
         byEvent: names.map(([key, name]) => ({ key, name, people: count(row => !!row.entry?.events.includes(key)) })),
         byGroup: groups.map(([key, name]) => ({ key, name, people: count(row => row.entry?.groupKey === key) })),
+        alreadyPaid: { people: count(row => !!row.prepaid), chosen: count(row => !!row.prepaid?.chosen), notChosen: count(row => !!row.prepaid && !row.prepaid.chosen) },
         jerseys: [...sizes].map(([size, people]) => ({ size, people })),
       },
-      words: { beltChoices: ROSTER_BELTS }, charged: false,
+      paidList: await paidListWords(pool, actor, event, saved), words: { beltChoices: ROSTER_BELTS }, charged: false,
     },
   };
 }
@@ -462,6 +579,7 @@ export async function handleTournament(input: Input): Promise<Answer> {
     if (method === 'PUT') return saveSetup(pool, actor, event, body);
   }
   if (parts.length === 5 && method === 'GET' && parts[4] === 'roster') return roster(pool, actor, event);
+  if (method === 'POST' && ((parts.length === 5 && parts[4] === 'choose-by') || (parts.length >= 6 && parts[4] === 'paid'))) return paidList(input, actor, event);
   if (parts.length === 5 && method === 'POST' && parts[4] === 'quote') return quote(pool, actor, event, body);
   if (parts.length === 5 && method === 'POST' && parts[4] === 'sign-up') return signUp(input, actor, event);
   if (parts.length === 6 && method === 'POST' && parts[4] === 'entries') return change(input, actor, event);

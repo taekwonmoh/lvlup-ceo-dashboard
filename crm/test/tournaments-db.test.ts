@@ -99,7 +99,7 @@ test('the migration runs twice, everything starts off, and nobody outside can re
   await pool.query(sql);
   assert.equal((await ask(manager, 'GET', '/v1/tournaments')).body.on, false);
   const tables = (await pool.query(`select relname, relrowsecurity from pg_class where relname like 'tournament%' and relkind = 'r'`)).rows;
-  assert.deepEqual([tables.length, tables.every(row => row.relrowsecurity)], [4, true]);
+  assert.deepEqual([tables.length, tables.every(row => row.relrowsecurity)], [7, true]);
   assert.ok(EXTRA_MEMBERS.length);
 });
 
