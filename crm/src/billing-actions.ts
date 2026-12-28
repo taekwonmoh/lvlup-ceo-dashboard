@@ -451,7 +451,12 @@ export async function handleBillingActions(ctx: {
     if (parts[3] === 'config') return { status: 200, body: await patchBillingConfig(pool, env, actor, body, now) };
     if (parts[3] === 'card-check') return { status: 200, body: await checkSavedMethods(pool, env, actor, body, { today, fetch: deps.fetch }) };
     if (parts[3] === 'schedules') return { status: 200, body: await decideSchedule(pool, env, deps, actor, parts[4], body) };
-    if (parts[5] === 'resolve') return { status: 200, body: await resolveItem(pool, env, deps, actor, parts[4], body) };
+    if (parts[5] === 'resolve') {
+      const closed = await resolveItem(pool, env, deps, actor, parts[4], body);
+      // A waived bill gives its credit back. A free payment goes to the next bill, or away when the reward is over.
+      await referralsAfterChange(pool, { itemId: parts[4] });
+      return { status: 200, body: closed };
+    }
     const { item } = await loadItem(pool, actor, parts[4]);
     return { status: 200, body: await chargeNow(pool, env, deps, actor, { scheduleId: item.scheduleId, locationId: item.locationId, itemId: item.id, dueOn: null, body }) };
   } catch (err) {

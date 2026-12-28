@@ -31,7 +31,11 @@ async function boot(answers: Record<string, any>) {
     listeners.click({ target: { closest: (what: string) => (what === '[data-rf]' ? el : null) }, stopPropagation() {}, preventDefault() {} });
     await settle();
   };
-  return { R: window.CrmReferrals, calls, press, settle };
+  const type = async (picker: string, value: string) => {
+    listeners.input({ target: { value, getAttribute: (name: string) => (name === 'data-rf-in' ? 'q' : name === 'data-picker' ? picker : null) } });
+    await new Promise(done => setTimeout(done, 400));
+  };
+  return { R: window.CrmReferrals, calls, press, settle, type };
 }
 
 test('off: no page in the menu, and nothing on a lead, a profile, or the enrollment form', async () => {
@@ -71,6 +75,33 @@ test('the enrollment form shows who the link says, and sends a family only when 
   assert.equal(R.enrollPick(), 'nobody');
 });
 
+test('a family picked for one lead is forgotten when the form is cleared or another lead is chosen', async () => {
+  const BEN = { ...FROM, familyId: 'fam-9', name: 'Ben Sender' };
+  const { R, settle, press, type } = await boot({ '/v1/family-referrals/settings': { on: true }, '/v1/family-referrals/suggest': { on: true, sentBy: BEN, nobody: false, two: false }, '/v1/family-referrals/search': { on: true, families: [FROM] } });
+  const form = {};
+  const about = (over = {}) => R.enrollFor({ form, schoolId: 'waunakee', leadId: 'lead-1', requestId: '', email: 'lee@example.test', phone: '', ...over });
+  const pick = async () => { await press('open-pick', { 'data-picker': 'enroll' }); await type('enroll', 'pat'); await press('pick', { 'data-picker': 'enroll', 'data-id': 'fam-1' }); };
+  for (const next of [{ leadId: 'lead-2' }, { leadId: '' }, { requestId: 'request-2' }]) {
+    about();
+    await settle();
+    await pick();
+    assert.equal(R.enrollPick(), 'fam-1');
+    // The parent's email is corrected: it is still the same family.
+    about({ email: 'lee.marsh@example.test' });
+    assert.equal(R.enrollPick(), 'fam-1');
+    about(next);
+    await settle();
+    assert.equal(R.enrollPick(), undefined, JSON.stringify(next));
+    assert.match(R.enrollHtml(), /Ben Sender/);
+    assert.doesNotMatch(R.enrollHtml(), /Pat Alder|type="search"/);
+  }
+  // A search that was open for the first lead does not stay open for the next one.
+  about();
+  await press('open-pick', { 'data-picker': 'enroll' });
+  about({ leadId: 'lead-2' });
+  assert.doesNotMatch(R.enrollHtml(), /type="search"/);
+});
+
 test('the page: names are escaped, no amount without the money right, and only the buttons the server allows', async () => {
   const list = { on: true, tab: 'check', counts: { check: 0, waiting: 0, coming: 1, used: 0, all: 1 }, rows: [row()], givenCents: null };
   const { R, press } = await boot({ '/v1/family-referrals/settings': { on: true }, '/v1/family-referrals': list });
@@ -79,7 +110,7 @@ test('the page: names are escaped, no amount without the money right, and only t
   const html = R.page();
   assert.match(html, /Fran &lt;b>Fox/);
   assert.match(html, /Free on February 15/);
-  assert.doesNotMatch(html, /\$|Confirm first payment/);
+  assert.doesNotMatch(html, /\$|Count this referral/);
   assert.match(html, /Change who sent them[\s\S]*Use it for another student[\s\S]*Decline/);
 });
 

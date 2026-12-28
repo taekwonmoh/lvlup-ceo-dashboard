@@ -30,6 +30,11 @@ do $undo$ begin
   )
   insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
   select 'undo 256', 'tuition_credit_canceled', 'tuition_credit', id, location_id, jsonb_build_object('amountCents', cents, 'reason', 'Family referral links were taken out.') from gone;
+
+  -- A bill that used one can still give it back later: a waived bill, or a refund. By then nothing here
+  -- is left to cancel it, so it comes back ended and lowers no other bill.
+  update tuition_credits c set expires_on = current_date - 2
+    from family_referral_payments p where p.credit_id = c.id and (c.expires_on is null or c.expires_on > current_date - 2);
 end $undo$;
 
 drop table if exists family_referral_changes;

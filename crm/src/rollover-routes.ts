@@ -4,6 +4,7 @@
  */
 import { moneyReadSchools, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { refuseOwnCode } from './family-referral-routes.ts';
 import { assertStatementAccess } from './family-scope.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { platformRoleOf, type PlatformRole } from './scope.ts';
@@ -1169,6 +1170,7 @@ export async function handleRolloverRoutes(input: {
         code = (await mintReferralCode(client, { familyId: String(member.rows[0].family_id), memberId: null, locationId })).code.code;
       }
       if (!code) throw new CrmError(400, 'bad_referrer', 'Choose a referrer or a referral code.');
+      await refuseOwnCode(client as never, actor, code);
       const lead = await client.query(
         `insert into leads
            (location_id, guardian_name, email, child_name, child_age, source, status, pipeline_status)

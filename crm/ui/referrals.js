@@ -186,13 +186,16 @@
 
   /* ---- the enrollment form ---- */
 
-  /** The form says which family it is about. The link's answer is looked up, and what staff picked stays. */
+  /** The form says which family it is about. The link's answer is looked up. What staff picked stays while they fix an email or a
+   * phone, and is forgotten with the lead or the sign-up it was picked for. */
   function enrollFor(about) {
     if (!on() || !about || !here(about.schoolId)) { S.enroll = null; return; }
     var email = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(about.email || '').trim()) ? about.email.trim() : '';
     var phone = String(about.phone || '').replace(/\D/g, '').length >= 10 ? about.phone : '';
     var key = [about.leadId || '', about.requestId || '', email, phone].join('|');
-    var had = S.enroll && S.enroll.form === about.form ? S.enroll : { form: about.form, pick: null, open: false };
+    var who = [about.leadId || '', about.requestId || ''].join('|');
+    if (!S.enroll || S.enroll.form !== about.form || S.enroll.who !== who) delete S.pickers.enroll;
+    var had = S.enroll && S.enroll.form === about.form && S.enroll.who === who ? S.enroll : { form: about.form, who: who, pick: null, open: false };
     if (had.key === key) { S.enroll = had; return; }
     had.key = key;
     had.found = null;
@@ -346,7 +349,7 @@
     else if (act) panel = actHtml(row, act);
     else {
       panel = '<div class="rf-acts">' +
-        (row.can.confirm ? button('ask-confirm', 'Confirm first payment', 'big primary', data) : '') +
+        (row.can.confirm ? button('ask-confirm', 'Count this referral', 'big primary', data) : '') +
         (row.can.seen ? button('go-seen', 'Got it', 'big primary', data) : '') +
         (row.can.sender && row.to && row.to.familyId ? button('open-pick', row.from ? 'Change who sent them' : 'Choose who sent them', 'big', ' data-picker="' + esc(pick) + '"') : '') +
         (row.can.student ? button('ask-student', 'Use it for another student', 'big', data) : '') +

@@ -51,6 +51,7 @@ import { applyImportedDiscount, cadenceOf, longPriceSql } from './billing-plan.t
 import { upcomingBill } from './billing-price.ts';
 import { beforeFamilyHoldChange, changeBillingPlan, ensureBillingSchedule, refreshHoldDate, refuseOverFamilyHold, regularDateFrom, skipUndatedHold } from './billing-schedule.ts';
 import { CrmError, priceMoved } from './errors.ts';
+import { referralsAfterChange } from './family-referrals.ts';
 import {
   addDays,
   extendedThrough,
@@ -1673,14 +1674,24 @@ export function isMembershipLifecyclePath(method: string, parts: string[]): bool
   return false;
 }
 
-export async function handleMembershipLifecycle(ctx: {
+type LifecycleCall = {
   method: string;
   parts: string[];
   actor: Actor | null;
   body: Record<string, unknown>;
   pool: SqlPool;
   env: MembershipLifecycleEnv;
-}): Promise<DispatchResult> {
+};
+
+export async function handleMembershipLifecycle(ctx: LifecycleCall): Promise<DispatchResult> {
+  const out = await lifecycleRoute(ctx);
+  // Another plan, price, or bill date. A free payment from a referral follows it now, not tomorrow morning.
+  const looked = ctx.method === 'GET' || ctx.parts[4] === 'preview' || ctx.body?.preview === true;
+  if (!looked && out.status < 300 && membershipLifecycleEnabled(ctx.env)) await referralsAfterChange(ctx.pool, { membershipId: String(ctx.parts[2]) });
+  return out;
+}
+
+async function lifecycleRoute(ctx: LifecycleCall): Promise<DispatchResult> {
   if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   const membershipId = ctx.parts[2];
   const action = ctx.parts[3];

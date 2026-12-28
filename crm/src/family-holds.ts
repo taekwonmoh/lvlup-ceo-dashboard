@@ -26,6 +26,7 @@ import { beforeFamilyHoldChange, dayPickedByStaff, lockHolds, longDay, refreshHo
 import type { ChargeEnv } from './charge-gate.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { referralsAfterChange } from './family-referrals.ts';
 import { GO_NINJA_SQL, goNinjaVisitSql, inGoNinjaSql, isGoNinja, lvlupSchoolSql, refuseGoNinja } from './go-ninja.ts';
 import { addDays, addMonths, inclusiveDays } from './hold-proration.ts';
 import { assertFamilyRate } from './member-payment-methods.ts';
@@ -839,6 +840,7 @@ export async function handleFamilyHolds(input: {
     if (!students.length) throw new CrmError(404, 'not_found', 'Not found.');
     await assertFamilyRate(pool, students[0].familyId, 'hold', CHANGES_PER_HOUR);
     const gymdesk = await withdraw(pool, id, reach, actor.email, today, env);
+    for (const familyId of new Set(students.map(row => row.familyId))) await referralsAfterChange(pool, { familyId }, now);
     const message = gymdesk ? 'The hold is taken back. If the school already paused your payments, it still has to start them again and will confirm it with you.' : 'The hold is taken back.';
     return { status: 200, body: { withdrawn: true, message, charged: false, ...await familyPage(pool, env, actor, reach, today) } };
   }
@@ -867,6 +869,8 @@ export async function handleFamilyHolds(input: {
     if ((err as { code?: string }).code === '23505') throw new Refused({ code: 'year_used', message: `${student.firstName} already has a hold for that year.` });
     return rethrowDb(err);
   }
+  // The hold moved the bill, and a free payment from a referral goes along.
+  await referralsAfterChange(pool, { familyId: student.familyId }, now);
   const page = await familyPage(pool, env, actor, reach, today);
   const id = 'existing' in placed ? placed.existing : placed.id;
   const hold = page.students.find(row => row.memberId === memberId)?.holds.find(row => row.id === id) || null;
@@ -1044,5 +1048,6 @@ export async function handleStaffFamilyHolds(input: {
   // Said out loud, because the hold and the payment do not follow each other here.
   const note = picked ? `The next payment stays on ${longDay(picked)}, because staff picked that day by hand. Move it if that should change too.` : null;
   const saved = await load(db);
+  if (parts[3] !== 'gymdesk') for (const familyId of new Set(saved.students.map(row => row.familyId))) await referralsAfterChange(pool, { familyId }, input.now);
   return { status: 200, body: { hold: staffView(saved, await holdsOf(db, today, [saved])), note, charged: false } };
 }

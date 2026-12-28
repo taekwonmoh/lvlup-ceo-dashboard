@@ -70,6 +70,7 @@ import { insertConvertedMember, leadToMemberName, type ConvertibleLead } from '.
 import { merchantAccountFor } from './billing.ts';
 import { assertMaySell, inGroups, ON_THE_LIST, TUITION_INTERVALS } from './plan-offers.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { isOwnerActor } from './staff-access.ts';
 
 // ===========================================================================
 // Flag — the BILLING intent is gated OFF by default. Reads (listPlans) need no flag.
@@ -573,7 +574,7 @@ export async function convertWithPlan(
       if (!isPrepaid) await ensureBillingSchedule(client, { membershipId, amountCents: billingAmountCents, cadence: String(plan.interval), firstBillOn: today });
       const given = await giveIntroCredit(client, intro, ask, { memberId, familyId, membershipId, firstPaymentOn: today, hasSchedule: !isPrepaid, by: String(actor.email || '') });
 
-      await linkReferral(client, { familyId, memberId, locationId: String(lead.location_id), leadIds: [String(lead.id)], email: String(lead.email || ''), phone: String(lead.phone || ''), by: String(actor.email || '') });
+      await linkReferral(client, { familyId, memberId, locationId: String(lead.location_id), leadIds: [String(lead.id)], email: String(lead.email || ''), phone: String(lead.phone || ''), by: String(actor.email || ''), byOwner: isOwnerActor(actor) });
 
       const enrollment = await client.query(
         `insert into conversion_enrollments

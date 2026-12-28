@@ -32,6 +32,7 @@ import { currentRankOrder } from './current-rank.ts';
 import { curriculumForRank, cycleHasVideos, presentLesson } from './curriculum.ts';
 import { handleComms } from './comms-routes.ts';
 import { advanceReferral, attributeReferral, creditBalance, handleRolloverRoutes } from './rollover-routes.ts';
+import { refuseOwnCode } from './family-referral-routes.ts';
 import { referralCodeFrom } from './referral-bonus.ts';
 import { copyLeadWaivers, matchHousehold, nameParts, saveStudent } from './enroll-household.ts';
 import { assertMinorGuardian, joinName, splitName } from './names.ts';
@@ -912,7 +913,10 @@ export async function handlePlatform(input: {
     if (!lead.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
     const row = lead.rows[0];
     staffSchool(actor, row.location_id);
-    const result = await withTx(pool, async client => convertLead(client, row, body, actor.email));
+    const result = await withTx(pool, async client => {
+      await refuseOwnCode(client as never, actor, referralCodeFrom(body));
+      return convertLead(client, row, body, actor.email);
+    });
     try {
       const { afterLeadEnrolled } = await import('./first-class-followups.ts');
       await afterLeadEnrolled(pool, String(row.id));
@@ -1170,10 +1174,9 @@ async function publicRoutes(input: {
         `insert into attributions (lead_id, location_id, source_type, source_id) values ($1, $2, 'trial', $3)`,
         [lead.rows[0].id, row.location_id, booking.rows[0].id],
       );
-      let referral = null;
       const referralCode = referralCodeFrom(body, search);
       if (referralCode) {
-        referral = await keepReferral(client, {
+        await keepReferral(client, {
           code: referralCode,
           leadId: lead.rows[0].id,
           locationId: row.location_id,
@@ -1181,7 +1184,7 @@ async function publicRoutes(input: {
           email: String(body.email || '').toLowerCase(),
         });
       }
-      return { leadId: lead.rows[0].id, bookingId: booking.rows[0].id, referral };
+      return { leadId: lead.rows[0].id, bookingId: booking.rows[0].id };
     });
     if (adsConversionsEnabled(input.env)) {
       try {
@@ -1191,7 +1194,7 @@ async function publicRoutes(input: {
         if (err instanceof CrmError) throw err;
       }
     }
-    return { status: 201, body: { leadId: saved.leadId, bookingId: saved.bookingId, referral: saved.referral, accountRequired: false } };
+    return { status: 201, body: { leadId: saved.leadId, bookingId: saved.bookingId, accountRequired: false } };
   }
   if (method === 'POST' && parts[2] === 'enroll') {
     const locationId = String(body.locationId || '');
@@ -1223,9 +1226,8 @@ async function publicRoutes(input: {
         await saveWebsiteAttribution(client, { leadId: String(lead.rows[0].id), locationId, attr: attribution });
       }
       const referralCode = referralCodeFrom(body, search);
-      let referral = null;
       if (referralCode) {
-        referral = await keepReferral(client, {
+        await keepReferral(client, {
           code: referralCode,
           leadId: lead.rows[0].id,
           locationId,
@@ -1233,23 +1235,24 @@ async function publicRoutes(input: {
           email,
         });
       }
-      return { leadId: lead.rows[0].id as string, referral };
+      return { leadId: lead.rows[0].id as string };
     });
-    return { status: 201, body: { leadId: saved.leadId, referral: saved.referral, accountRequired: false, charged: false, sent: false } };
+    return { status: 201, body: { leadId: saved.leadId, accountRequired: false, charged: false, sent: false } };
   }
   throw new CrmError(404, 'not_found', 'Not found.');
 }
 
-/** A code that is old, mistyped, already used, or the family's own never stops a booking or a sign-up. */
-async function keepReferral(client: Db, input: Parameters<typeof attributeReferral>[1]) {
+/**
+ * A code that is old, mistyped, already used, or the family's own never stops a booking or a sign-up. The answer
+ * never says which it was: that would tell a stranger whose code it is.
+ */
+async function keepReferral(client: Db, input: Parameters<typeof attributeReferral>[1]): Promise<void> {
   await client.query('savepoint referral');
   try {
-    const saved = await attributeReferral(client, input);
+    await attributeReferral(client, input);
     await client.query('release savepoint referral');
-    return saved;
   } catch {
     await client.query('rollback to savepoint referral');
-    return null;
   }
 }
 

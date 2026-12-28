@@ -92,9 +92,11 @@ create table if not exists family_referral_awards (
   -- The day the link was first used, or staff said who sent them. A membership from before it is not a new one.
   sent_on date not null,
   first_payment_ref text,
+  -- Every payment that closed the first bill. Two parents can each pay a part.
+  first_payment_refs text[] not null default '{}',
   first_paid_on date,
   clears_on date,
-  -- 1, or 2 every 2 weeks, or 4 every week. Set when the first free payment is chosen.
+  -- 1, or 2 every 2 weeks, or 4 every week. Worked out again while the family still has some to come.
   payments_count integer check (payments_count between 1 and 4),
   -- Staff chose which student's payments are free.
   chosen_schedule_id uuid references imported_billing_schedules (id),
@@ -125,6 +127,8 @@ create table if not exists family_referral_payments (
   schedule_id uuid not null references imported_billing_schedules (id),
   due_on date not null,
   cents integer not null check (cents > 0),
+  -- One of how many: 1 of 1, 1 of 2 every 2 weeks, or 1 of 4 every week. What is left counts from this when the family pays another way.
+  part_of integer not null default 1 check (part_of in (1, 2, 4)),
   credit_id uuid not null unique references tuition_credits (id),
   state text not null default 'placed' check (state in ('placed', 'used', 'canceled')),
   why text,

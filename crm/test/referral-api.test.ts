@@ -155,10 +155,10 @@ test('ref on the trial and enroll forms attributes a code and blocks self and du
   });
   // A code that does not count never stops a form.
   assert.equal(self.status, 201, JSON.stringify(self.json));
-  assert.equal(self.json.referral, null);
+  assert.equal('referral' in self.json, false);
   const wrong = await api('POST', '/v1/public/enroll?ref=NOPE1234', undefined, { locationId: 'waunakee', guardianName: 'Lee Sample', email: 'lee.sample@example.test', childName: 'Ari Sample', childAge: '9' });
   assert.equal(wrong.status, 201, JSON.stringify(wrong.json));
-  assert.equal(wrong.json.referral, null);
+  assert.equal('referral' in wrong.json, false);
   const enroll = await api('POST', '/v1/public/enroll', undefined, {
     locationId: 'waunakee',
     guardianName: 'Quinn Sample',
@@ -168,7 +168,9 @@ test('ref on the trial and enroll forms attributes a code and blocks self and du
     ref: code.json.code,
   });
   assert.equal(enroll.status, 201, JSON.stringify(enroll.json));
-  assert.equal(enroll.json.referral.status, 'lead');
+  // It is kept, and the answer says nothing about the code.
+  assert.equal('referral' in enroll.json, false);
+  assert.deepEqual((await pool.query('select status from referrals where referred_lead_id = any($1::uuid[])', [[self, wrong, enroll].map(one => one.json.leadId)])).rows, [{ status: 'lead' }]);
   assert.equal(enroll.json.charged, false);
   const found = await api('GET', '/v1/referrals/referrers?locationId=waunakee&q=Jor', admin);
   assert.equal(found.status, 200, JSON.stringify(found.json));

@@ -22,7 +22,7 @@ import { canSeeLocation, canSeeMoney, assertStaff, type Actor } from './auth.ts'
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import {
-  assertOwner, contactsOf, daysText, isReferralSchool, joinedOn, lockAward, moveAward, note, openReferrals, openRewards, paymentsForFamily, placeFor, referralSetting, refusal,
+  assertOwner, contactsOf, daysText, familyOfCode, isReferralSchool, joinedOn, lockAward, moveAward, note, openReferrals, openRewards, paymentsForFamily, placeFor, referralSetting, refusal,
   REFERRAL_SCHOOLS, reviewAward, saveAward, staffSaid, takeBack, trainsHere, turnReferrals, type AwardRow, type AwardStatus,
 } from './family-referrals.ts';
 import { schoolName } from './payment-followup.ts';
@@ -159,14 +159,15 @@ async function friendsOf(pool: SqlPool, familyId: string) {
     const step = friendStep(row.status as AwardStatus, Number(row.payments_count) || worth, row.free as FreeRow[]);
     return { at: new Date(row.created_at as string).toISOString(), id: String(row.id), ...step, on: step.on || String(row.joined_on) };
   });
-  // Booked, and not enrolled yet. Two children of one friend are one line.
+  // Booked, and nothing is known to have come of it. Two children of one friend are one line. It stays like this for
+  // somebody who was a member already, so a family cannot find out who is by typing an email with its own link.
   const booked = (await pool.query(
     `select (array_agg(r.id::text order by r.created_at))[1] as id, min(r.created_at) as at, (min(r.created_at) at time zone 'America/Chicago')::date::text as day
        from referrals r left join leads l on l.id = r.referred_lead_id
-      where r.referrer_family_id = $1 and r.created_at >= $2::timestamptz and r.status not in ('rejected', 'expired', 'voided', 'converted') and r.location_id = any($3::text[])
-        and l.converted_member_id is null
+      where r.referrer_family_id = $1 and r.created_at >= $2::timestamptz and r.status not in ('rejected', 'expired', 'voided') and r.location_id = any($3::text[])
         and not exists (select 1 from family_referral_awards a left join guardian_families gf on gf.family_id = a.new_family_id left join guardians g on g.id = gf.guardian_id
-                         where a.referral_id = r.id or (lower(btrim(g.email)) in (lower(btrim(l.email)), lower(btrim(r.referred_email))) and g.email like '%@%'))
+                         where a.referral_id = r.id or (a.referrer_family_id = $1 and (a.new_family_id = (select family_id from members where id = l.converted_member_id)
+                            or (lower(btrim(g.email)) in (lower(btrim(l.email)), lower(btrim(r.referred_email))) and g.email like '%@%'))))
       group by coalesce(lower(btrim(l.email)), lower(btrim(r.referred_email)), r.id::text) order by 2 desc limit 50`, [familyId, setting.startsAt, REFERRAL_SCHOOLS],
   )).rows.map(row => ({ at: new Date(row.at as string).toISOString(), id: String(row.id), step: 'booked', text: 'A friend booked a free class', on: String(row.day) }));
   return [...joined, ...booked].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 50).map(({ id, step, text, on }) => ({ id, step, text, on }));
@@ -224,6 +225,8 @@ export const REASONS: Record<string, string> = {
   untied: 'A tuition payment is recorded, but it is not matched to a tuition bill.',
   gymdesk: 'Their first tuition was paid in GymDesk. Make sure that it went through, and that GymDesk did not already give a free month.',
   maybe_former: 'Someone with this email was a member before. Is this a new family?',
+  same_student: 'A student with the same name was here before, or trains with the family that sent them. Is this a new student?',
+  own_family: 'Staff saved this about their own family. Someone else has to check it.',
   same_card: 'Both families have a card that looks the same. Are they two families?',
   contest: 'They joined during the Holiday Referral Contest. Already counted in the contest?',
   switched_off: 'Referral links were turned off before this was used.',
@@ -381,7 +384,7 @@ async function oneFamily(pool: SqlPool, actor: Actor, familyId: string): Promise
 
 const HISTORY: Record<string, string> = {
   link_made: 'Link made', linked: 'Joined with a referral', sent_by: 'Changed who sent them', sent_by_nobody: 'Nobody sent them', earned: 'Free payment earned', free_payment: 'Free payment put on a bill',
-  used: 'Free payment used', taken_back: 'Free payment taken back', declined: 'Declined', check: 'Needs a look', confirmed: 'First payment confirmed', student: 'Moved to another student', price_changed: 'The price changed',
+  used: 'Free payment used', taken_back: 'Free payment taken back', declined: 'Declined', check: 'Needs a look', confirmed: 'First payment confirmed', sender_confirmed: 'Checked by someone else', student: 'Moved to another student', price_changed: 'The price changed',
 };
 
 // ---------------------------------------------------------------------------
@@ -394,12 +397,18 @@ function reasonOf(body: Record<string, unknown>): string {
   return why;
 }
 
+/** Staff cannot use their own family's code for somebody else. Says nothing while the switch is off. */
+export async function refuseOwnCode(client: Sql, actor: Actor, code: unknown): Promise<void> {
+  if (code && (await referralSetting(client)).on) await assertNotOwn(client, actor, [await familyOfCode(client, code)]);
+}
+
 /** Nobody decides about money for their own family. */
 async function assertNotOwn(conn: Pick<Sql, 'query'>, actor: Actor, familyIds: Array<string | null>): Promise<void> {
   if (isOwnerActor(actor)) return;
   const email = String(actor.email || '').trim().toLowerCase();
-  for (const id of familyIds) if (id && (await contactsOf(conn, id)).emails.includes(email)) throw new CrmError(403, 'own_family', 'This is about your own family. Ask someone else to do it.');
+  for (const id of familyIds) if (id && (await contactsOf(conn, id)).emails.includes(email)) throw ownFamily();
 }
+const ownFamily = () => new CrmError(403, 'own_family', 'This is about your own family. Ask someone else to do it.');
 
 async function staffLink(pool: SqlPool, actor: Actor, body: Record<string, unknown>): Promise<DispatchResult> {
   const familyId = assertUuid(String(body.familyId || ''));
@@ -429,6 +438,8 @@ async function sentBy(pool: SqlPool, actor: Actor, body: Record<string, unknown>
     const lead = (await pool.query(`select location_id, email, phone from leads where id = $1`, [leadId])).rows[0];
     if (!lead || !canSeeLocation(actor, String(lead.location_id))) throw HIDDEN();
     if (!isReferralSchool(lead.location_id)) throw new CrmError(409, 'not_lvlup', 'Referral links are for LVLUP schools.');
+    await assertNotOwn(pool, actor, [to]);
+    if (!isOwnerActor(actor) && String(lead.email || '').trim().toLowerCase() === String(actor.email || '').trim().toLowerCase()) throw ownFamily();
     await withTx(pool, client => note(client, { leadId, action: nobody ? 'sent_by_nobody' : 'sent_by', after: { referrerFamilyId: to }, why, by: actor.email, locationId: String(lead.location_id) }));
     return { status: 200, body: { saved: true, charged: false, sent: false } };
   }
@@ -515,9 +526,11 @@ async function decide(pool: SqlPool, actor: Actor, id: string, action: string, b
     await chooseStudent(client, award);
 
     async function confirm(at: Sql, it: AwardRow, text: string) {
-      await at.query(`update family_referral_awards set confirmed_by = $2, confirmed_at = now() where id = $1`, [id, actor.email]);
-      await note(at, { awardId: id, familyId: it.newFamilyId, action: 'confirmed', before: { reason: it.reason }, why: text, by: actor.email, locationId: it.locationId });
-      it.confirmed = true;
+      // Somebody else said the sender is right. That says nothing about the payment, the card, or the contest.
+      const sender = it.reason === 'own_family';
+      if (!sender) await at.query(`update family_referral_awards set confirmed_by = $2, confirmed_at = now() where id = $1`, [id, actor.email]);
+      await note(at, { awardId: id, familyId: it.newFamilyId, action: sender ? 'sender_confirmed' : 'confirmed', before: { reason: it.reason }, why: text, by: actor.email, locationId: it.locationId });
+      it.confirmed ||= !sender;
       await moveAward(at, it, { status: 'waiting' }, actor.email, text);
       await reviewAward(at, it, setting, today);
       place = it.referrerFamilyId;

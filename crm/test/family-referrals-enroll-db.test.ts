@@ -5,6 +5,7 @@ import pg from 'pg';
 import { signToken } from '../src/auth.ts';
 import { runFamilyReferrals, turnReferrals } from '../src/family-referrals.ts';
 import { migrate } from '../src/migrate.ts';
+import { recordGatewayPayment } from '../src/payments-ledger.ts';
 import { mintReferralCode } from '../src/referral-bonus.ts';
 import { handleWorkerRequest } from '../worker/src/app.ts';
 import { bootstrapDatabase } from './bootstrap.ts';
@@ -21,8 +22,9 @@ let plan = '';
 let n = 0;
 const one = async (sql: string, args: unknown[] = []) => (await pool.query(sql, args)).rows[0];
 
-async function api(method: string, path: string, body?: unknown, who: { role?: string; schools?: string[]; anon?: boolean } = {}) {
-  const token = signToken({ role: 'staff', platformRole: who.role || 'front_desk', email: 'desk@example.test', locationIds: who.schools || ['waunakee'], familyIds: [], memberId: null, canFinance: false, exp: 9999999999 } as never, SECRET);
+async function api(method: string, path: string, body?: unknown, who: { role?: string; schools?: string[]; anon?: boolean; email?: string; family?: string } = {}) {
+  const token = signToken(who.family ? { role: 'guardian', platformRole: 'family', email: 'me@example.test', locationIds: [], familyIds: [who.family], memberId: null, canFinance: false, exp: 9999999999 } as never
+    : { role: 'staff', platformRole: who.role || 'front_desk', email: who.email || 'desk@example.test', locationIds: who.schools || ['waunakee'], familyIds: [], memberId: null, canFinance: false, exp: 9999999999 } as never, SECRET);
   const res = await handleWorkerRequest(new Request('https://crm.test' + path, {
     method, headers: { 'content-type': 'application/json', ...(who.anon ? {} : { authorization: 'Bearer ' + token }) }, body: body == null ? undefined : JSON.stringify(body),
   }), env as never, undefined, { pool });
@@ -157,4 +159,87 @@ test('something wrong inside the referral never undoes an enrollment', async () 
     assert.equal(done.status, 201, JSON.stringify(done.json));
     assert.ok((await one(`select 1 as ok from memberships where family_id = $1`, [done.json.familyId])).ok);
   } finally { await pool.query('alter table family_referral_awards drop constraint break_it'); }
+});
+
+test('a family with a link cannot find out whose email belongs to a member', async () => {
+  const from = await sender('Ana'), member = await sender('Ben');
+  const { email } = await one(`select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1`, [member.family]);
+  const card = async () => (await api('GET', '/v1/me/referral-link', undefined, { family: from.family })).json.friends.map((row: any) => [row.step, row.text]).sort();
+  const type = (who: string, child: string) => api('POST', '/v1/public/enroll', { locationId: 'waunakee', guardianName: 'Lee Marsh', email: who, childName: child, childAge: '9', referralCode: from.code }, { anon: true });
+  const [known, unknown] = [await type(email, 'Sam Marsh'), await type('nobody.here@example.test', 'Kit Marsh')];
+  assert.deepEqual([known.status, Object.keys(known.json)], [201, Object.keys(unknown.json)]);
+  const BOTH = [['booked', 'A friend booked a free class'], ['booked', 'A friend booked a free class']];
+  assert.deepEqual(await card(), BOTH);
+  await runFamilyReferrals(pool as any);
+  assert.deepEqual(await card(), BOTH, 'the same after the morning step');
+  // The member pays again, as every month.
+  await recordGatewayPayment(pool as any, {
+    claimKey: 'paid-again', transactionId: '61234567890', paidOn: new Date().toISOString().slice(0, 10), locationId: 'waunakee', familyId: member.family, memberId: member.member,
+    method: 'card', source: 'recurring', recordedBy: 'system:billing', lines: [{ category: 'tuition', description: 'Tuition', amountCents: 15000 }],
+  } as any);
+  assert.equal((await pool.query(`select 1 from manual_payments where family_id = $1 and kind = 'tuition'`, [member.family])).rowCount, 1);
+  await runFamilyReferrals(pool as any, { now: new Date(Date.now() + 5 * 86400000) });
+  assert.deepEqual(await card(), BOTH, 'and after they pay');
+  assert.equal((await awards()).length, 0);
+  // Staff put the typed lead into the member's household. Still the same line.
+  await pool.query(`update leads set converted_member_id = $1, pipeline_status = 'converted' where email = $2`, [member.member, email]);
+  await pool.query(`update referrals set status = 'converted', referred_member_id = $1, referred_family_id = $2 where referred_email = $3`, [member.member, member.family, email]);
+  await runFamilyReferrals(pool as any);
+  assert.deepEqual(await card(), BOTH);
+  // The other one really enrolls.
+  assert.equal((await api('POST', '/v1/enroll/household', form('nobody.here@example.test'))).status, 201);
+  assert.deepEqual(await card(), [BOTH[0], ['joined', 'A friend joined']]);
+});
+
+test('a member family that adds a student with a friend’s link earns the friend nothing', async () => {
+  const from = await sender('Ana'), member = await sender('Ben');
+  const { email } = await one(`select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1`, [member.family]);
+  await pool.query(`update memberships set created_at = now() - interval '90 days' where family_id = $1`, [member.family]);
+  const leadId = await lead(email, 'Max Sender', from.code);
+  const done = await api('POST', '/v1/enroll/household', form(email, { leadId, guardian: { firstName: 'Ben', lastName: 'Sender', email, phone: '' } }));
+  assert.equal(done.status, 201, JSON.stringify(done.json));
+  assert.equal(done.json.familyId, member.family);
+  assert.deepEqual(await awards(), []);
+});
+
+test('staff cannot send themselves a free payment: not on the form, not on a lead, not with their own code', async () => {
+  const mine = await sender('Dee');
+  await pool.query(`update guardians set email = 'desk@example.test' where id = (select guardian_id from guardian_families where family_id = $1)`, [mine.family]);
+  // On the form the enrollment is saved, and somebody else has to look.
+  const done = await api('POST', '/v1/enroll/household', form('lee11@example.test', { sentBy: mine.family }));
+  assert.equal(done.status, 201, JSON.stringify(done.json));
+  assert.deepEqual(await awards(), [{ referrer: mine.family, family: done.json.familyId, status: 'check', reason: 'own_family', source: 'staff' }]);
+  const id = (await one('select id::text as id from family_referral_awards')).id;
+  assert.equal((await api('POST', `/v1/family-referrals/${id}/confirm`, {})).json.error.code, 'own_family');
+  const row = (await api('GET', '/v1/family-referrals?tab=check', undefined, { email: 'other@example.test' })).json.rows[0];
+  assert.equal(row.why, 'Staff saved this about their own family. Someone else has to check it.');
+  const other = await api('POST', `/v1/family-referrals/${id}/confirm`, {}, { email: 'other@example.test' });
+  assert.deepEqual([other.status, other.json.row.status], [200, 'waiting'], JSON.stringify(other.json));
+  // It says who sent them, and nothing about their payment, so the other questions are still asked.
+  assert.equal((await one('select confirmed_at from family_referral_awards')).confirmed_at, null);
+  // On a lead.
+  const leadId = await lead('lee12@example.test', 'Kit Marsh');
+  const said = await api('POST', '/v1/family-referrals/sent-by', { leadId, referrerFamilyId: mine.family, reason: 'I told them' });
+  assert.deepEqual([said.status, said.json.error.code], [403, 'own_family']);
+  assert.equal((await api('POST', '/v1/family-referrals/sent-by', { leadId, referrerFamilyId: mine.family, reason: 'They told me' }, { email: 'other@example.test' })).status, 200);
+  // With their own code on a lead they make or convert.
+  const made = await api('POST', '/v1/referrals/leads', { locationId: 'waunakee', guardianName: 'Kay Orr', childName: 'Jo Orr', email: 'lee13@example.test', referrerMemberId: mine.member });
+  assert.deepEqual([made.status, made.json.error?.code, (await pool.query(`select 1 from leads where email = 'lee13@example.test'`)).rowCount], [403, 'own_family', 0]);
+  const plain = await lead('lee14@example.test', 'Max Orr');
+  const turned = await api('POST', `/v1/leads/${plain}/convert`, { referralCode: mine.code }, { role: 'school_lead' });
+  assert.deepEqual([turned.status, turned.json.error?.code], [403, 'own_family']);
+});
+
+test('the website’s answer is the same for a good code, a wrong one, and the family’s own', async () => {
+  const from = await sender('Ana');
+  const { email } = await one(`select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1`, [from.family]);
+  const shapes = [];
+  for (const [who, code] of [['lee15@example.test', from.code], ['lee16@example.test', 'WRONG123'], [email, from.code], ['lee17@example.test', '']]) {
+    const got = await api('POST', '/v1/public/enroll', { locationId: 'waunakee', guardianName: 'Lee Marsh', email: who, childName: 'Sam Marsh', childAge: '9', referralCode: code }, { anon: true });
+    assert.equal(got.status, 201, JSON.stringify(got.json));
+    assert.doesNotMatch(JSON.stringify(got.json), /referral|code/i);
+    shapes.push(JSON.stringify({ ...got.json, leadId: 'x' }));
+  }
+  assert.equal(new Set(shapes).size, 1, shapes.join(' '));
+  assert.equal((await pool.query('select 1 from referrals')).rowCount, 1, 'the good one is still kept');
 });

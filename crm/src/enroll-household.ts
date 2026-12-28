@@ -36,6 +36,7 @@ import type { Queryable } from './payment-link.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { membershipsView } from './school-settings.ts';
 import { canDiscount, canEnroll, platformRoleOf } from './scope.ts';
+import { isOwnerActor } from './staff-access.ts';
 import { creditFits, loadLots, useLots, usedCents } from './tuition-credits.ts';
 
 export type Guardian = { first: string; last: string; email: string; phone: string };
@@ -493,7 +494,7 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
       // Who sent them. Nothing here can stop the enrollment, and nothing is saved while the switch is off.
       await linkReferral(client, {
         familyId, memberId: members[0].memberId, locationId, leadIds: [...new Set([...(leadId ? [leadId] : []), ...leads.map(row => row.id)])], email: guardian.email, phone: guardian.phone,
-        code: await requestCode(client, requestId), sentBy: await senderPicked(client, who, body.sentBy), by: who.email,
+        code: await requestCode(client, requestId), sentBy: await senderPicked(client, who, body.sentBy), by: who.email, byOwner: isOwnerActor(who),
       });
       // Each child has a request of their own. One that somebody else is finishing now is left to them.
       const emails = await familyEmails(client as unknown as Queryable, familyId, guardian.email);

@@ -52,7 +52,7 @@ When a tuition draft is built, open lots are applied soonest expiration first, t
 | `referrals` | Referrer family and member, referred lead, then the converted family and member. Status is `invited`, `lead`, `trial_booked`, `converted`, `rewarded`, or `voided`. |
 | `referral_program_rules` | Per school, or a brand default when `location_id` is null. Referrer cents, optional new-family cents, and a trigger: `trial_converted` or `first_paid_membership`. Seeded school rules are 0 cents until a lead sets them. A zero rule does not issue a credit. |
 
-Passing `referralCode` on `POST /v1/public/trials` (or on `POST /v1/leads/:id/convert`) attributes the lead. An unknown code rejects the booking. Convert moves the row to `converted`.
+Passing `referralCode` on `POST /v1/public/trials` (or on `POST /v1/leads/:id/convert`) attributes the lead. An unknown code never stops the booking, and the public response says nothing about the code. Convert moves the row to `converted`.
 
 The reward runs once:
 

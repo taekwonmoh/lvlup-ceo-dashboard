@@ -232,6 +232,8 @@ export type LinkAsk = {
   /** What staff picked on the form: a family, 'nobody', or undefined when they were not asked. */
   sentBy?: string | null;
   by: string;
+  /** An owner may decide about their own family. Anybody else needs a second person. */
+  byOwner?: boolean;
 };
 
 type Linked = { awardId: string; status: AwardStatus; reason: string | null } | null;
@@ -255,17 +257,28 @@ export async function linkReferral(client: Sql, ask: LinkAsk): Promise<Linked> {
 
 type OpenReferral = { id: string; familyId: string; sentOn: string };
 
-/** The links this family came through since the switch was turned on. */
-export async function openReferrals(client: Pick<Sql, 'query'>, ask: Pick<LinkAsk, 'leadIds' | 'memberId'>, contacts: Contacts, startsAt: string): Promise<OpenReferral[]> {
+/**
+ * SQL: this family already trained here at that moment. Whoever typed their email with a link did not
+ * send them, and must not find out from it that they are members.
+ */
+const TRAINED = (family: string, at: string, schools: string) => `exists (
+  select 1 from memberships had left join plans hp on hp.id = had.plan_id
+   where had.family_id = ${family} and had.location_id = any(${schools}::text[]) and had.status::text <> 'trial' and coalesce(hp.name, '') !~* '${TRY_PLAN}' and coalesce(hp.amount_cents, 1) > 0
+     and (had.created_at < ${at} or had.started_on < (${at} at time zone 'America/Chicago')::date - 14)
+     and (had.status::text in ${LIVE} or had.status::text = 'superseded' or had.ends_on >= (${at} at time zone 'America/Chicago')::date))`;
+
+/** The links this family came through since the switch was turned on. With `familyId`, only those from before it trained here. */
+export async function openReferrals(client: Pick<Sql, 'query'>, ask: Pick<LinkAsk, 'leadIds' | 'memberId'>, contacts: Contacts, startsAt: string, familyId: string | null = null): Promise<OpenReferral[]> {
   return (await client.query(
     `select r.id::text as id, ${AFTER_MERGE('r.referrer_family_id')}::text as family_id, (r.created_at at time zone 'America/Chicago')::date::text as sent_on
        from referrals r left join leads l on l.id = r.referred_lead_id
       where r.created_at >= $5::timestamptz and r.status not in ('rejected', 'expired', 'voided') and r.location_id = any($6::text[])
         and not exists (select 1 from family_referral_awards a where a.referral_id = r.id)
+        and ($7::uuid is null or not ${TRAINED('$7::uuid', 'r.created_at', '$6')})
         and (r.referred_lead_id = any($1::uuid[]) or l.converted_member_id = $2::uuid or r.referred_member_id = $2::uuid
           or lower(btrim(r.referred_email)) = any($3::text[]) or lower(btrim(l.email)) = any($3::text[]) or ${PHONE('l.phone')} = any($4::text[]))
       order by (r.referred_lead_id = any($1::uuid[])) desc nulls last, r.created_at, r.id`,
-    [ask.leadIds || [], ask.memberId, contacts.emails, contacts.phones, startsAt, REFERRAL_SCHOOLS],
+    [ask.leadIds || [], ask.memberId, contacts.emails, contacts.phones, startsAt, REFERRAL_SCHOOLS, familyId],
   )).rows.map(row => ({ id: String(row.id), familyId: String(row.family_id), sentOn: String(row.sent_on) }));
 }
 
@@ -274,7 +287,7 @@ const AFTER_MERGE = (id: string) => `(with recursive went as (select f.id, f.mer
   union all select f.id, f.merged_into, w.n + 1 from went w join families f on f.id = w.merged_into where w.n < 10) select id from went order by n desc limit 1)`;
 
 /** The family behind a code. */
-async function familyOfCode(client: Sql, code: unknown): Promise<string | null> {
+export async function familyOfCode(client: Sql, code: unknown): Promise<string | null> {
   const clean = cleanCode(code);
   const row = clean ? (await client.query(`select ${AFTER_MERGE('family_id')}::text as id from referral_codes where code = $1 and active`, [clean])).rows[0] : null;
   return row ? String(row.id) : null;
@@ -310,8 +323,9 @@ async function linkNow(client: Sql, ask: LinkAsk): Promise<Linked> {
   const picked = ask.sentBy || said;
   if (picked) from = { familyId: picked, referralId: null, sentOn: today, source: 'staff' };
   else {
-    const open = await openReferrals(client, ask, contacts, setting.startsAt!);
-    const byCode = await familyOfCode(client, ask.code);
+    const open = await openReferrals(client, ask, contacts, setting.startsAt!, ask.familyId);
+    let byCode = await familyOfCode(client, ask.code);
+    if (byCode && byCode !== ask.familyId && await trainedBefore(client, ask.familyId)) byCode = null;
     const senders = [...new Set(open.map(row => row.familyId))];
     if (senders.length > 1) from = { familyId: null, referralId: null, sentOn: open.map(row => row.sentOn).sort()[0], source: 'link' };
     else if (open.length) from = { familyId: open[0].familyId, referralId: open[0].id, sentOn: open.map(row => row.sentOn).sort()[0], source: 'link' };
@@ -319,7 +333,16 @@ async function linkNow(client: Sql, ask: LinkAsk): Promise<Linked> {
     else if (byCode) from = { familyId: byCode, referralId: null, sentOn: today, source: 'link' };
   }
   if (!from) return null;
-  return saveAward(client, { ...from, newFamilyId: ask.familyId, newMemberId: ask.memberId, locationId: ask.locationId, by: ask.by, contacts });
+  // Staff whose own family would earn it, by a pick or a link, or who picked who sent their own family. What was said on a lead was checked when it was saved.
+  const me = key(ask.by);
+  const own = !ask.byOwner && !!from.familyId && (!!ask.sentBy || !said)
+    && ((!!ask.sentBy && contacts.emails.includes(me)) || (await contactsOf(client, from.familyId)).emails.includes(me));
+  return saveAward(client, { ...from, own, newFamilyId: ask.familyId, newMemberId: ask.memberId, locationId: ask.locationId, by: ask.by, contacts });
+}
+
+/** A code on the enrollment itself. The membership that is being saved with it does not count, and neither does a sibling's from yesterday. */
+async function trainedBefore(client: Sql, familyId: string): Promise<boolean> {
+  return (await client.query(`select ${TRAINED('$1::uuid', `(now() - interval '2 days')`, '$2')} as yes`, [familyId, REFERRAL_SCHOOLS])).rows[0].yes === true;
 }
 
 /** What staff said on the lead or the profile: a family, 'nobody', or null when nobody was asked. */
@@ -348,10 +371,12 @@ async function sameCard(client: Sql, one: string, other: string, exact: boolean)
 
 export async function saveAward(client: Sql, input: {
   familyId: string | null; referralId: string | null; sentOn: string; source: 'link' | 'staff'; newFamilyId: string; newMemberId: string | null; locationId: string; by: string; contacts: Contacts;
+  /** Staff saved it about their own family, so somebody else has to look first. */
+  own?: boolean;
 }): Promise<Linked> {
   const no = input.familyId ? await refusal(client, { referrerFamilyId: input.familyId, newFamilyId: input.newFamilyId, contacts: input.contacts }) : null;
-  const status: AwardStatus = no ? 'declined' : input.familyId ? 'waiting' : 'check';
-  const reason = no || (input.familyId ? null : 'two_senders');
+  const status: AwardStatus = no ? 'declined' : input.familyId && !input.own ? 'waiting' : 'check';
+  const reason = no || (!input.familyId ? 'two_senders' : input.own ? 'own_family' : null);
   const row = (await client.query(
     `insert into family_referral_awards (referral_id, referrer_family_id, new_family_id, new_member_id, location_id, status, reason, source, sent_on, created_by)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10) on conflict do nothing returning id::text as id`,
@@ -372,11 +397,13 @@ export type FirstPayment = {
   state: 'none' | 'part' | 'clearing' | 'check' | 'ok';
   reason: 'returns_off' | 'untied' | 'gymdesk' | null;
   ref: string | null;
+  /** Every payment that closed that bill. */
+  refs: string[];
   paidOn: string | null;
   clearsOn: string | null;
 };
 
-const NOTHING: FirstPayment = { state: 'none', reason: null, ref: null, paidOn: null, clearsOn: null };
+const NOTHING: FirstPayment = { state: 'none', reason: null, ref: null, refs: [], paidOn: null, clearsOn: null };
 
 /** What is left of the tuition on one payment, after refunds, voids, bank returns, and disputes. */
 export async function keptTuition(conn: Queryable, paymentRef: string): Promise<{ paidCents: number; keptCents: number }> {
@@ -430,7 +457,7 @@ export async function firstPayment(client: Sql, input: { familyId: string; since
     if (!kept) continue;
     const last = rows.at(-1)!;
     const clears = rows.map(row => row.method === 'bank' ? addDays(row.paidOn, setting.bankWaitDays) : row.method === 'check' ? addDays([row.paidOn, row.savedOn].sort()[1], setting.checkWaitDays) : addDays([row.paidOn, row.savedOn].sort()[1], 1)).sort().at(-1)!;
-    const at = { ref: rows[0].ref, paidOn: last.paidOn, clearsOn: clears };
+    const at = { ref: rows[0].ref, refs: rows.map(row => row.ref), paidOn: last.paidOn, clearsOn: clears };
     if (today < clears) found.push({ state: 'clearing', reason: null, ...at });
     // Nobody is looking for returned bank payments, so nothing says that this one stayed.
     else if (rows.some(row => row.method === 'bank') && !returnsOn) found.push({ state: 'check', reason: 'returns_off', ...at });
@@ -438,7 +465,7 @@ export async function firstPayment(client: Sql, input: { familyId: string; since
   }
   for (const row of payments.filter(one => !inBill.has(one.ref))) {
     if (!(await keptTuition(db(client), row.ref)).keptCents) continue;
-    const at = { ref: row.ref, paidOn: row.paidOn, clearsOn: null };
+    const at = { ref: row.ref, refs: [row.ref], paidOn: row.paidOn, clearsOn: null };
     // Tied to a bill that is still open: half of it, or paid before its day.
     found.push(row.tied || today < addDays(row.paidOn, UNTIED_DAYS) ? { state: 'part', reason: null, ...at } : { state: 'check', reason: 'untied', ...at });
   }
@@ -448,7 +475,7 @@ export async function firstPayment(client: Sql, input: { familyId: string; since
         and ${importedPaidSql('i')} and ${importedTotalSql('i')} > 0
       order by i.paid_on, i.id limit 1`, [input.familyId, REFERRAL_SCHOOLS, input.since],
   )).rows[0];
-  if (gymdesk) found.push({ state: 'check', reason: 'gymdesk', ref: `gymdesk:${gymdesk.id}`, paidOn: String(gymdesk.paid_on), clearsOn: null });
+  if (gymdesk) found.push({ state: 'check', reason: 'gymdesk', ref: `gymdesk:${gymdesk.id}`, refs: [], paidOn: String(gymdesk.paid_on), clearsOn: null });
   const order = ['ok', 'clearing', 'check', 'part'];
   return found.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || String(a.paidOn).localeCompare(String(b.paidOn)))[0] || NOTHING;
 }
@@ -459,20 +486,20 @@ export async function firstPayment(client: Sql, input: { familyId: string; since
 
 export type AwardRow = {
   id: string; referrerFamilyId: string | null; newFamilyId: string; locationId: string; status: AwardStatus; reason: string | null; look: string | null; sentOn: string; createdAt: string;
-  firstPaymentRef: string | null; firstPaidOn: string | null; paymentsCount: number | null; chosenScheduleId: string | null; confirmed: boolean;
+  firstPaymentRef: string | null; firstPaymentRefs: string[]; firstPaidOn: string | null; paymentsCount: number | null; chosenScheduleId: string | null; confirmed: boolean;
 };
 
 const text = (value: unknown) => (value == null ? null : String(value));
 
 export async function loadAward(client: Sql, id: string, lock = false): Promise<AwardRow | null> {
   const row = (await client.query(
-    `select id::text as id, referrer_family_id::text as referrer, new_family_id::text as new_family, location_id, status, reason, look, sent_on::text as sent_on, created_at, first_payment_ref, first_paid_on::text as first_paid_on,
+    `select id::text as id, referrer_family_id::text as referrer, new_family_id::text as new_family, location_id, status, reason, look, sent_on::text as sent_on, created_at, first_payment_ref, first_payment_refs, first_paid_on::text as first_paid_on,
             payments_count, chosen_schedule_id::text as chosen, confirmed_at is not null as confirmed
        from family_referral_awards where id = $1 ${lock ? 'for update' : ''}`, [id],
   )).rows[0];
   return row ? {
     id: String(row.id), referrerFamilyId: text(row.referrer), newFamilyId: String(row.new_family), locationId: String(row.location_id), status: row.status as AwardStatus, reason: text(row.reason), look: text(row.look),
-    sentOn: String(row.sent_on), createdAt: new Date(row.created_at as string).toISOString(), firstPaymentRef: text(row.first_payment_ref), firstPaidOn: text(row.first_paid_on), paymentsCount: row.payments_count == null ? null : Number(row.payments_count),
+    sentOn: String(row.sent_on), createdAt: new Date(row.created_at as string).toISOString(), firstPaymentRef: text(row.first_payment_ref), firstPaymentRefs: (row.first_payment_refs as string[] | null) || [], firstPaidOn: text(row.first_paid_on), paymentsCount: row.payments_count == null ? null : Number(row.payments_count),
     chosenScheduleId: text(row.chosen), confirmed: row.confirmed === true,
   } : null;
 }
@@ -492,8 +519,8 @@ export async function moveAward(client: Sql, award: AwardRow, to: { status: Awar
   const reason = to.reason ?? null;
   await client.query(
     `update family_referral_awards set status = $2, reason = $3, first_payment_ref = coalesce($4, first_payment_ref), first_paid_on = coalesce($5::date, first_paid_on), clears_on = coalesce($6::date, clears_on),
-            earned_at = case when $2 = 'earned' then coalesce(earned_at, now()) else earned_at end, updated_at = now() where id = $1`,
-    [award.id, to.status, reason, to.paid?.ref ?? null, to.paid?.paidOn ?? null, to.paid?.clearsOn ?? null],
+            first_payment_refs = coalesce($7::text[], first_payment_refs), earned_at = case when $2 = 'earned' then coalesce(earned_at, now()) else earned_at end, updated_at = now() where id = $1`,
+    [award.id, to.status, reason, to.paid?.ref ?? null, to.paid?.paidOn ?? null, to.paid?.clearsOn ?? null, to.paid?.ref ? to.paid.refs : null],
   );
   if (award.status !== to.status || award.reason !== reason) {
     await note(client, { awardId: award.id, familyId: award.newFamilyId, action: to.status, before: { status: award.status, reason: award.reason }, after: { status: to.status, reason }, why, by, locationId: award.locationId });
@@ -510,6 +537,25 @@ export async function joinedOn(client: Sql, familyId: string): Promise<string | 
   )).rows[0]?.day);
 }
 
+/**
+ * Is a student of the new family somebody who trains with the family that sent them, or was here before,
+ * such as the same child under the other parent's account? By first and last name, and the birthday when
+ * both records have one. A person answers, because two students can share a name.
+ */
+async function sameStudent(client: Sql, award: AwardRow): Promise<boolean> {
+  const same = (one: string) => `lower(btrim(${one}.first_name)) = lower(btrim(m.first_name)) and lower(btrim(${one}.last_name)) = lower(btrim(m.last_name))`;
+  return (await client.query(
+    `select exists (
+       select 1 from members m where m.family_id = $1 and btrim(m.first_name) <> '' and btrim(m.last_name) <> '' and (
+         exists (select 1 from members o where o.family_id <> m.family_id and ${same('o')} and (o.birth_date is null or m.birth_date is null or o.birth_date = m.birth_date)
+                   and (o.family_id = $2 or exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id left join plans p on p.id = ms.plan_id
+                         where mm.member_id = o.id and ms.location_id = any($3::text[]) and ms.status::text <> 'trial' and coalesce(p.name, '') !~* '${TRY_PLAN}' and coalesce(p.amount_cents, 1) > 0
+                           and (ms.started_on < $4::date or ms.created_at < $5::timestamptz))))
+         or exists (select 1 from imported_former_members f where f.location_id = any($3::text[]) and ${same('f')} and coalesce(f.plan_name, '') !~* '${TRY_PLAN}'))) as same`,
+    [award.newFamilyId, award.referrerFamilyId, REFERRAL_SCHOOLS, award.sentOn, award.createdAt],
+  )).rows[0].same === true;
+}
+
 /** The first payment went through. Is anything else in the way? Null: the reward is earned. */
 async function whyNot(client: Sql, award: AwardRow, setting: ReferralSetting): Promise<{ status: 'declined' | 'check' | 'taken_back'; reason: string } | null> {
   const contacts = await contactsOf(client, award.newFamilyId);
@@ -523,6 +569,7 @@ async function whyNot(client: Sql, award: AwardRow, setting: ReferralSetting): P
   if (twice.rowCount) return { status: 'declined', reason: 'already_rewarded' };
   if (!award.confirmed) {
     if (unsure) return { status: 'check', reason: 'maybe_former' };
+    if (await sameStudent(client, award)) return { status: 'check', reason: 'same_student' };
     if (await sameCard(client, award.referrerFamilyId!, award.newFamilyId, false)) return { status: 'check', reason: 'same_card' };
     const joined = await joinedOn(client, award.newFamilyId);
     if (setting.contestUntil && joined && joined <= setting.contestUntil) return { status: 'check', reason: 'contest' };
@@ -541,7 +588,7 @@ export async function reviewAward(client: Sql, award: AwardRow, setting: Referra
     const paid = await firstPayment(client, { familyId: award.newFamilyId, since, today, setting });
     if (untied && paid.state !== 'ok') return;
     if (paid.state === 'none' || paid.state === 'part' || paid.state === 'clearing') {
-      if (paid.ref) await client.query(`update family_referral_awards set first_payment_ref = $2, first_paid_on = $3::date, clears_on = $4::date, updated_at = now() where id = $1`, [award.id, paid.ref, paid.paidOn, paid.clearsOn]);
+      if (paid.ref) await client.query(`update family_referral_awards set first_payment_ref = $2, first_paid_on = $3::date, clears_on = $4::date, first_payment_refs = $5::text[], updated_at = now() where id = $1`, [award.id, paid.ref, paid.paidOn, paid.clearsOn, paid.refs]);
       return;
     }
     if (paid.state === 'check' && !award.confirmed) return moveAward(client, award, { status: 'check', reason: paid.reason, paid });
@@ -551,7 +598,13 @@ export async function reviewAward(client: Sql, award: AwardRow, setting: Referra
   if (!['earned', 'placed', 'used'].includes(award.status)) return;
   const ref = award.firstPaymentRef;
   if (ref && !ref.startsWith('gymdesk:')) {
-    const { paidCents, keptCents } = await keptTuition(db(client), ref);
+    // Two parents can each have paid a part, so all of the parts count together.
+    let paidCents = 0, keptCents = 0;
+    for (const one of award.firstPaymentRefs.length ? award.firstPaymentRefs : [ref]) {
+      const part = await keptTuition(db(client), one);
+      paidCents += part.paidCents;
+      keptCents += part.keptCents;
+    }
     if (!keptCents) {
       const again = await firstPayment(client, { familyId: award.newFamilyId, since, today, setting });
       // Paid again since: the same reward goes on.
@@ -578,6 +631,8 @@ export async function takeBack(client: Sql, award: AwardRow, reason: string, why
   for (const row of rows.filter(one => one.state === 'placed')) await cancelPayment(client, String(row.id), why, by);
   const used = rows.filter(row => row.state === 'used').length;
   if (used && (reason === 'money_back' || reason === 'referrer_left')) await tell(client, award, `used_${reason}`);
+  // "The free payment stays" is not true any more.
+  await client.query(`update family_referral_awards set look = null where id = $1 and look = 'part_refunded'`, [award.id]);
   if (used && used >= (award.paymentsCount || 1)) { if (award.status !== 'used') await moveAward(client, award, { status: 'used' }, by, why); return; }
   await moveAward(client, award, { status, reason }, by, why);
 }
@@ -589,15 +644,15 @@ export async function takeBack(client: Sql, award: AwardRow, reason: string, why
 /** SQL: what bills hold of this credit now. A refund that gave it back takes it off again. */
 const HELD = `coalesce((select sum(case e.action when 'applied' then e.amount_cents else -e.amount_cents end) from tuition_credit_events e where e.credit_id = c.id and e.bill_date is not null and e.action in ('applied', 'returned')), 0)`;
 
-/** Cancels one free payment and its credit. False when a bill has used it. */
+/** Cancels one free payment and its credit. False when a bill is using it: then only what that bill does not need is canceled. */
 export async function cancelPayment(client: Sql, id: string, why: string, by: string): Promise<boolean> {
   const row = (await client.query(
     `select p.id, p.state, c.id::text as credit_id, c.family_id, c.location_id, c.remaining_cents, c.voided, ${HELD}::int as held
        from family_referral_payments p join tuition_credits c on c.id = p.credit_id where p.id = $1 for update of p, c`, [id],
   )).rows[0];
   if (!row || row.state !== 'placed') return false;
-  if (Number(row.held) > 0) return false; // A bill is using it.
   await voidCredit(client, row, why, by);
+  if (Number(row.held) > 0) return false;
   await client.query(`update family_referral_payments set state = 'canceled', why = $2, updated_at = now() where id = $1`, [id, why.slice(0, 300)]);
   return true;
 }
@@ -614,12 +669,12 @@ async function voidCredit(client: Sql, row: Record<string, unknown>, why: string
     [by, row.credit_id, row.location_id, JSON.stringify({ amountCents: cents, reason })]);
 }
 
-type Slot = { id: string; awardId: string; slot: number; scheduleId: string; dueOn: string; cents: number; creditId: string; state: 'placed' | 'used' };
+type Slot = { id: string; awardId: string; slot: number; scheduleId: string; dueOn: string; cents: number; creditId: string; state: 'placed' | 'used'; partOf: number };
 
 /** What happened to each free payment since: used on a bill, given back, moved with a bill, or canceled by staff. */
 async function syncPayments(client: Sql, awardIds: string[], by: string): Promise<{ slots: Slot[]; canceledByStaff: Set<string> }> {
   const rows = (await client.query(
-    `select p.id::text as id, p.award_id::text as award_id, p.slot, p.schedule_id::text as schedule_id, p.due_on::text as due_on, p.cents, p.state, c.id::text as credit_id, c.family_id, c.location_id,
+    `select p.id::text as id, p.award_id::text as award_id, p.slot, p.schedule_id::text as schedule_id, p.due_on::text as due_on, p.cents, p.part_of, p.state, c.id::text as credit_id, c.family_id, c.location_id,
             c.remaining_cents, c.amount_cents, c.voided, c.due_on::text as credit_due, u.schedule_id::text as used_schedule, u.bill_date::text as used_on, u.closed
        from family_referral_payments p join tuition_credits c on c.id = p.credit_id
        left join lateral (
@@ -632,7 +687,7 @@ async function syncPayments(client: Sql, awardIds: string[], by: string): Promis
   const canceledByStaff = new Set<string>();
   for (const row of rows) {
     const slot: Slot = {
-      id: String(row.id), awardId: String(row.award_id), slot: Number(row.slot), scheduleId: String(row.schedule_id), dueOn: String(row.due_on), cents: Number(row.cents), creditId: String(row.credit_id), state: row.state as Slot['state'],
+      id: String(row.id), awardId: String(row.award_id), slot: Number(row.slot), scheduleId: String(row.schedule_id), dueOn: String(row.due_on), cents: Number(row.cents), creditId: String(row.credit_id), state: row.state as Slot['state'], partOf: Number(row.part_of),
     };
     if (row.used_on) {
       slot.state = row.closed ? 'used' : slot.state;
@@ -689,6 +744,11 @@ async function comingBills(client: Sql, familyId: string, today: string): Promis
   return lines.filter(line => isReferralSchool(line.locationId)).map(line => ({ ...line, cadence: cadence.get(line.scheduleId) || null }));
 }
 
+/** One reward, in quarters: 1 monthly payment, 2 every 2 weeks, or 4 every week. */
+const WHOLE = 4;
+/** How many payments of this rhythm what is left comes to, to the nearest whole one. Half of one counts as one. */
+const comesOut = (left: number, partOf: number) => Math.max(0, Math.floor((left * partOf) / WHOLE + 0.5));
+
 /**
  * Put what this family earned on its next tuition bills, and keep it right: the credit is always the
  * price of the bill it is on, up or down. Rewards wait their turn, one bill each. Safe to repeat.
@@ -719,30 +779,45 @@ export async function placeFamily(client: Sql, familyId: string, setting: Referr
     const choices = bills.filter(bill => canTake(bill) && bill.billOn >= today && !bill.creditUses.some(use => chosen.has(use.creditId)))
       .sort((a, b) => a.dueOn.localeCompare(b.dueOn) || (b.tuitionCents + b.creditCents) - (a.tuitionCents + a.creditCents) || a.scheduleId.localeCompare(b.scheduleId));
     for (const award of going) {
-      const mine = () => slots.filter(slot => slot.awardId === award.id);
+      const mine = () => slots.filter(slot => slot.awardId === award.id).sort((a, b) => a.dueOn.localeCompare(b.dueOn) || a.slot - b.slot);
+      // What bills already used stays used. The rest follows how the family pays now.
+      let left = mine().filter(slot => slot.state === 'used').reduce((sum, slot) => sum - WHOLE / slot.partOf, WHOLE);
       for (const slot of mine().filter(one => one.state === 'placed')) {
         const bill = bills.find(line => line.scheduleId === slot.scheduleId && line.dueOn === slot.dueOn && stays(line));
-        if (bill) { await setPrice(client, slot, freeCents(bill, bill.cadence), by); continue; }
+        const partOf = bill ? paymentsFor(bill.cadence) : slot.partOf;
         // That payment is not coming any more: it was skipped, paid, or the plan changed. The next one is free instead.
-        await cancelPayment(client, slot.id, 'That payment is not coming any more.', by);
-        slots = slots.filter(one => one !== slot);
+        const why = !bill ? 'That payment is not coming any more.' : !comesOut(left, partOf) ? 'The family pays another way now, so this one is not free.' : '';
+        if (why && await cancelPayment(client, slot.id, why, by)) {
+          slots = slots.filter(one => one !== slot);
+          if (bill) taken.delete(`${slot.scheduleId}:${slot.dueOn}`);
+          continue;
+        }
+        if (bill) await setPrice(client, slot, freeCents(bill, bill.cadence), by);
+        if (partOf !== slot.partOf) {
+          await client.query(`update family_referral_payments set part_of = $2, updated_at = now() where id = $1`, [slot.id, partOf]);
+          slot.partOf = partOf;
+        }
+        left -= WHOLE / partOf;
       }
-      for (let no = 1; no <= (award.paymentsCount || 1); no += 1) {
-        if (mine().some(slot => slot.slot === no)) continue;
-        const first = mine().sort((a, b) => a.slot - b.slot)[0];
+      let partOf = mine().at(-1)?.partOf || null;
+      for (;;) {
+        const first = mine()[0];
         const free = choices.filter(bill => !taken.has(`${bill.scheduleId}:${bill.dueOn}`));
         // Two in a row are the same student's.
         const same = first && free.filter(bill => bill.scheduleId === first.scheduleId);
         const asked = award.chosenScheduleId ? free.filter(bill => bill.scheduleId === award.chosenScheduleId) : [];
         const bill = (same?.length ? same : asked.length ? asked : free)[0];
-        if (!bill || !await stillOpen(client, bill)) break;
-        if (award.paymentsCount == null) {
-          award.paymentsCount = paymentsFor(bill.cadence);
-          await client.query(`update family_referral_awards set payments_count = $2 where id = $1`, [award.id, award.paymentsCount]);
-        }
-        const slot = await put(client, award, no, bill, by);
+        if (bill) partOf = paymentsFor(bill.cadence);
+        if (!bill || !comesOut(left, partOf!) || !await stillOpen(client, bill)) break;
+        const slot = await put(client, award, [1, 2, 3, 4].find(no => !mine().some(one => one.slot === no))!, bill, by);
         taken.add(`${bill.scheduleId}:${bill.dueOn}`);
         slots.push(slot);
+        left -= WHOLE / slot.partOf;
+      }
+      const count = partOf ? mine().length + comesOut(left, partOf) : null;
+      if (count !== award.paymentsCount) {
+        award.paymentsCount = count;
+        await client.query(`update family_referral_awards set payments_count = $2 where id = $1`, [award.id, count]);
       }
     }
   }
@@ -755,6 +830,7 @@ export async function placeFamily(client: Sql, familyId: string, setting: Referr
 
 async function put(client: Sql, award: AwardRow, no: number, bill: Bill, by: string): Promise<Slot> {
   const cents = freeCents(bill, bill.cadence);
+  const partOf = paymentsFor(bill.cadence);
   const turn = Number((await client.query(`select count(*)::int as n from family_referral_payments where award_id = $1 and slot = $2`, [award.id, no])).rows[0].n) + 1;
   const own = bill.memberIds.length ? (await client.query(`select id::text as id from members where id = any($1::uuid[]) and family_id = $2 order by id limit 1`, [bill.memberIds, bill.familyId])).rows[0] : null;
   const creditId = await insertCredit(client as never, {
@@ -762,10 +838,10 @@ async function put(client: Sql, award: AwardRow, no: number, bill: Bill, by: str
     issuedBy: await staffId(client as never, by), actorEmail: by, note: REFERRAL_LABEL, scheduleId: bill.scheduleId, dueOn: bill.dueOn, requestKey: requestKey(award.id, no, turn),
   });
   const id = String((await client.query(
-    `insert into family_referral_payments (award_id, slot, schedule_id, due_on, cents, credit_id) values ($1, $2, $3, $4::date, $5, $6) returning id::text as id`, [award.id, no, bill.scheduleId, bill.dueOn, cents, creditId],
+    `insert into family_referral_payments (award_id, slot, schedule_id, due_on, cents, credit_id, part_of) values ($1, $2, $3, $4::date, $5, $6, $7) returning id::text as id`, [award.id, no, bill.scheduleId, bill.dueOn, cents, creditId, partOf],
   )).rows[0].id);
   await note(client, { awardId: award.id, familyId: bill.familyId, action: 'free_payment', after: { slot: no, scheduleId: bill.scheduleId, dueOn: bill.dueOn, cents }, by, locationId: bill.locationId });
-  return { id, awardId: award.id, slot: no, scheduleId: bill.scheduleId, dueOn: bill.dueOn, cents, creditId, state: 'placed' };
+  return { id, awardId: award.id, slot: no, scheduleId: bill.scheduleId, dueOn: bill.dueOn, cents, creditId, state: 'placed', partOf };
 }
 
 /** The price of the bill changed, so the credit does too. */
@@ -806,6 +882,7 @@ async function sweepNewFamilies(pool: SqlPool, setting: ReferralSetting): Promis
       where r.created_at >= $1::timestamptz and r.status not in ('rejected', 'expired', 'voided') and r.location_id = any($2::text[]) and ms.location_id = any($2::text[]) and ms.status::text in ${LIVE}
         and coalesce(p.name, '') !~* '${TRY_PLAN}' and coalesce(p.amount_cents, 1) > 0
         and not exists (select 1 from family_referral_awards a where a.referral_id = r.id or a.new_family_id = m.family_id)
+        and not ${TRAINED('m.family_id', 'r.created_at', '$2')}
       group by m.family_id order by 1 limit 200`, [setting.startsAt, REFERRAL_SCHOOLS],
   )).rows;
   let linked = 0;
@@ -819,14 +896,14 @@ export type ReferralRun = { off?: true; linked?: number; looked?: number; famili
 
 /**
  * Every morning, before the billing run. Each reward is on its own, so one problem does not stop the
- * others. Off: does nothing, except cancel a credit a refund gave back after the switch was turned off.
+ * others. Off: does nothing, except cancel a credit that a bill gave back after the switch was turned off.
  */
 export async function runFamilyReferrals(pool: SqlPool, input: { now?: Date; familyId?: string } = {}): Promise<ReferralRun> {
   const today = chicagoToday(input.now || new Date());
   const setting = await referralSetting(pool);
-  await cancelReturned(pool, setting.on);
-  if (!setting.on) return { off: true, failed: [] };
-  const out: ReferralRun = { linked: input.familyId ? 0 : await sweepNewFamilies(pool, setting), looked: 0, families: 0, failed: [] };
+  const stuck = await cancelReturned(pool, setting.on);
+  if (!setting.on) return { off: true, failed: stuck };
+  const out: ReferralRun = { linked: input.familyId ? 0 : await sweepNewFamilies(pool, setting), looked: 0, families: 0, failed: stuck };
   if (!input.familyId) await followMerges(pool, out);
   const awards = (await pool.query(
     `select id::text as id from family_referral_awards
@@ -855,21 +932,31 @@ export async function runFamilyReferrals(pool: SqlPool, input: { now?: Date; fam
   return out;
 }
 
-/** A refund gives a bill's credit back. When the reward it came from is over, or the switch is off, it must not lower another bill. */
-async function cancelReturned(pool: SqlPool, on: boolean): Promise<void> {
-  if (!(await pool.query(`select to_regclass('public.family_referral_payments') is not null as there`)).rows[0]?.there) return;
-  await withTx(pool, async client => {
-    await holdSwitch(client);
-    const rows = (await client.query(
-      `select p.id::text as payment_id, c.id::text as credit_id, c.family_id, c.location_id, c.remaining_cents, c.voided
-         from family_referral_payments p join tuition_credits c on c.id = p.credit_id join family_referral_awards a on a.id = p.award_id
-        where p.state = 'used' and not c.voided and c.remaining_cents > 0 and ${HELD} = 0 and (not $1 or a.status in ('taken_back', 'check', 'declined')) order by c.id for update of p, c`, [on],
-    )).rows;
-    for (const row of rows) {
-      await voidCredit(client, row, 'A refund gave this free payment back, and the reward is over.', SYSTEM);
-      await client.query(`update family_referral_payments set state = 'canceled', why = 'The payment was refunded.', updated_at = now() where id = $1`, [row.payment_id]);
-    }
-  });
+/** A reward that is over. Nothing it left behind may lower a bill. */
+const OVER = ['taken_back', 'check', 'declined'];
+
+/**
+ * A bill can give its credit back long after the reward is over or the switch is off: it was declined and
+ * then waived, or its payment was refunded. Then that credit must not lower another bill.
+ */
+async function cancelReturned(pool: SqlPool, on: boolean): Promise<string[]> {
+  const stuck: string[] = [];
+  if (!(await pool.query(`select to_regclass('public.family_referral_payments') is not null as there`)).rows[0]?.there) return stuck;
+  const awards = (await pool.query(
+    `select distinct a.id::text as id from family_referral_payments p join tuition_credits c on c.id = p.credit_id join family_referral_awards a on a.id = p.award_id
+      where (not $1 or a.status = any($2::text[])) and (p.state = 'placed' or (p.state = 'used' and not c.voided and c.remaining_cents > 0)) order by 1`, [on, OVER],
+  )).rows;
+  for (const row of awards) {
+    try {
+      await withTx(pool, async client => {
+        const held = await lockAward(client, String(row.id));
+        if (!held || (held.setting.on && !OVER.includes(held.award.status))) return;
+        const { slots } = await syncPayments(client, [held.award.id], SYSTEM);
+        for (const slot of slots.filter(one => one.state === 'placed')) await cancelPayment(client, slot.id, 'A bill gave this free payment back, and the reward is over.', SYSTEM);
+      });
+    } catch (err) { stuck.push(failed(err, { awardId: String(row.id) })); }
+  }
+  return stuck;
 }
 
 /** Two records of one household were put together, so a reward follows the family. The two families of a reward can turn out to be one. */
@@ -910,14 +997,24 @@ export function placeFor(pool: SqlPool, familyId: string, today: string, by = SY
   });
 }
 
-/** Something about this family's bills changed. The morning step does the same, so a problem here only waits until then. */
-export async function referralsAfterChange(pool: SqlPool, where: { scheduleId: string } | { familyId: string }, now = new Date()): Promise<void> {
+/**
+ * Something about this family's bills changed: a price, a plan, a hold, or a bill that staff closed. The
+ * morning step does the same, so a problem here only waits until then. Off: only cancels what a bill gave back.
+ */
+export async function referralsAfterChange(pool: SqlPool, where: { scheduleId?: string; familyId?: string; membershipId?: string; itemId?: string }, now = new Date()): Promise<void> {
   try {
-    if (!(await referralSetting(pool)).on) return;
-    const familyId = 'familyId' in where ? where.familyId
-      : text((await pool.query(`select ms.family_id::text as id from imported_billing_schedules s join memberships ms on ms.id = s.membership_id where s.id = $1`, [where.scheduleId])).rows[0]?.id);
-    if (familyId && (await pool.query(`select 1 from family_referral_awards where referrer_family_id = $1 and status in ('earned', 'placed') limit 1`, [familyId])).rowCount) await placeFor(pool, familyId, chicagoToday(now));
-  } catch (err) { failed(err, 'familyId' in where ? { familyId: where.familyId } : { scheduleId: where.scheduleId }); }
+    const { on } = await referralSetting(pool);
+    await cancelReturned(pool, on);
+    if (!on) return;
+    const families = (await pool.query(
+      `select distinct a.referrer_family_id::text as id from family_referral_awards a
+        where a.status in ('earned', 'placed') and (a.referrer_family_id = $1::uuid or a.referrer_family_id = (select family_id from memberships where id = $2::uuid)
+           or a.referrer_family_id in (select ms.family_id from memberships ms join imported_billing_schedules s on s.membership_id = ms.id
+                                        where s.id = $3::uuid or s.id = (select schedule_id from recurring_billing_items where id = $4::uuid)))`,
+      [where.familyId || null, where.membershipId || null, where.scheduleId || null, where.itemId || null],
+    )).rows;
+    for (const row of families) await placeFor(pool, String(row.id), chicagoToday(now));
+  } catch (err) { failed(err, where as Record<string, string>); }
 }
 
 /** Of these credits, the ones that are a free payment from a referral. */

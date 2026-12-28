@@ -50,7 +50,7 @@ The code goes to the CRM with the form. The name of the field is already fixed b
 
 - Use the form's own value first. If it is empty, use the `lv_ref` cookie.
 - The cookie is HttpOnly, so only the function can read it. Do not send it back to the page.
-- A wrong, old, or already used code never stops a booking or an enrollment. The CRM saves the booking and says nothing about the code. Do not show a code error.
+- A wrong, old, or already used code never stops a booking or an enrollment. The CRM saves the booking and says nothing about the code: the answer is the same for a good code, a wrong one, and the family's own. `POST /v1/public/trials` and `POST /v1/public/enroll` no longer send a `referral` field. Do not show a code error.
 - Once a family has booked, a later link does not change who sent them. Only staff can.
 - While the switch is off, do not read the cookie.
 
@@ -98,7 +98,7 @@ After the family pressed the button:
 
 | Field | |
 |---|---|
-| `payments` | How many tuition payments one new student is worth to this family now: 1 monthly or every 4 weeks, 2 every 2 weeks, 4 every week. `text` already says it. |
+| `payments` | How many tuition payments one new student is worth to this family now: 1 monthly or every 4 weeks, 2 every 2 weeks, 4 every week. `text` already says it. If the family changes how it pays, free payments that are not used yet are worked out again. |
 | `canMake` | `false` when staff look at the page as the family. Hide **Get my link**. |
 | `link` | `null` until the family presses **Get my link**. |
 | `link.qr` | What the QR code holds. Capitals keep the code small. Draw it with `members/crm-preview/qr-svg.js`. |
@@ -122,6 +122,7 @@ Staff looking at the page as the family get `403`.
 
 The card never says that a friend's payment failed or was refunded.
 A referral that staff still have to look at shows as `joined`.
+If the email belongs to a family that already had an LVLUP membership, the line stays `booked` for good, the same as for a friend who never enrolls. So nobody can use their link to find out who is a member.
 
 ### The card
 
