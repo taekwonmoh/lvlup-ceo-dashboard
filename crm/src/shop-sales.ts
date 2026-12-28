@@ -9,7 +9,12 @@
  * takes stock twice. A sale left open shows on Orders until staff finish it or say it
  * did not happen, and the daily job finishes the ones that were paid. Nothing here
  * charges, records money, or stores an amount.
+ *
+ * A sale a family paid in the members app (its number starts `app:`) is finished the other way
+ * round: nothing leaves the shelf at payment. Every item goes on Orders, held for the family when
+ * the school has it, and the count goes down when staff press Picked up.
  */
+import { isAppSale } from './app-sale.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { readSide, sideSchools } from './brand-side.ts';
 import { isLocationId } from './automations.ts';
@@ -19,7 +24,7 @@ import { CARD_MAY_HAVE_PAID, cashKey } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
 import { loadMoneyTaken } from './money-back.ts';
-import { actorSchools, insertDeskLine, type DeskLine } from './pos-fulfillment.ts';
+import { actorSchools, appOrderMoney, freeAt, insertDeskLine, type DeskLine } from './pos-fulfillment.ts';
 import { applyStockMove, sellableQty, type StockLocation } from './pos-stock.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { loadCustoms } from './shop-custom.ts';
@@ -47,6 +52,25 @@ export function isSaleStockPath(method: string, parts: string[]): boolean {
 
 /** The Orders line for pieces a sale still owes, by the item's place in the sale. */
 export const saleOrderKey = (saleKey: string, index: number) => `sale:${saleKey}:${index}`;
+
+/** What staff read on the Orders line of an app order. */
+export const APP_NOTES = {
+  here: 'Paid in the app. Set it aside for pickup.',
+  order: 'Paid in the app. Not at this school.',
+  gone: 'Paid in the app. Not enough left at this school.',
+};
+
+/**
+ * What the family read for each item of an app order, by its place in the sale. Null for a register
+ * sale, and for a sale number that only looks like the app's.
+ */
+async function appOrderSaid(client: Sql, saleKey: string): Promise<Map<number, string> | null> {
+  if (!isAppSale(saleKey)) return null;
+  if ((await client.query(`select to_regclass('public.shop_app_orders') is not null as ready`)).rows[0]?.ready !== true) return null;
+  if (!(await client.query(`select 1 from shop_app_orders where sale_key = $1`, [saleKey])).rowCount) return null;
+  const rows = (await client.query(`select line_no, said from shop_app_order_lines where sale_key = $1`, [saleKey])).rows;
+  return new Map(rows.map(row => [Number(row.line_no), String(row.said)]));
+}
 
 function clip(raw: unknown, max: number): string {
   const text = String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -77,6 +101,8 @@ async function openSale(db: Sql, actor: Actor, saleKey: string, body: Record<str
   const method = String(body.method || '');
   if (!METHODS.includes(method)) throw new CrmError(400, 'bad_method', 'Choose how this sale is paid.');
   if (isCashMethod(method)) assertCanTakeCash(actor);
+  // Only the family's own payment in the app saves a sale under one of its numbers. The register never makes one.
+  if (isAppSale(saleKey)) throw new CrmError(400, 'bad_key', 'This sale has no sale number. Refresh the page and try again.');
   await db.query(
     `insert into pro_shop_sale_stock (sale_key, location_id, buyer_name, method, lines, actor_email)
      values ($1,$2,$3,$4,$5::jsonb,$6)
@@ -107,7 +133,36 @@ async function finishSale(client: Sql, actorEmail: string | null, sale: SaleRow)
   const customs = await loadCustoms(client, sale.lines.map(line => line.itemId).filter(id => !books.has(id)));
   const queued: DeskLine[] = [];
   const soldOn = chicagoToday(new Date(sale.created_at));
+  const said = await appOrderSaid(client, sale.sale_key);
   for (const [index, line] of sale.lines.entries()) {
+    if (said) {
+      // Paid in the app. The piece stays on the shelf and in the count until it is handed over, so
+      // the line holds it: Picked up takes it off once, and Cancel leaves it to sell.
+      const free = await freeAt(client, line.itemId, sale.location_id, sale.sale_key);
+      const here = free != null && free >= line.qty;
+      const order = await insertDeskLine(client, {
+        locationId: sale.location_id,
+        itemId: line.itemId,
+        buyerName: sale.buyer_name,
+        itemName: line.name,
+        variant: line.variant,
+        kind: uniforms.has(line.itemId) ? 'uniform' : 'sold_short',
+        note: here ? APP_NOTES.here : said.get(index) === 'order' ? APP_NOTES.order : APP_NOTES.gone,
+        soldOn,
+        qty: line.qty,
+        requestKey: saleOrderKey(sale.sale_key, index),
+        ...(here ? { status: 'received' as const, stockAddedQty: line.qty } : {}),
+      }, actorEmail);
+      if (here) {
+        await client.query(
+          `insert into pro_shop_desk_events (line_id, from_status, to_status, note, actor_email)
+           select $1::uuid, null, 'received', $2::text, $3::text where not exists (select 1 from pro_shop_desk_events e where e.line_id = $1::uuid)`,
+          [order.id, APP_NOTES.here, actorEmail],
+        );
+      }
+      queued.push(order);
+      continue;
+    }
     const custom = customs.get(line.itemId);
     if (custom) {
       // Made to order, so nothing leaves the shelf and all of it goes on Orders.
@@ -231,6 +286,7 @@ async function listUnfinished(pool: SqlPool, actor: Actor, search?: URLSearchPar
     [side ? sideSchools(actor, side) : actorSchools(actor)],
   )).rows;
   const gone = await moneyGone(pool, rows.map(row => String(row.sale_key)));
+  const apps = await appOrderMoney(pool, rows.map(row => String(row.sale_key)));
   return {
     sales: rows.map(row => ({
       saleKey: String(row.sale_key),
@@ -247,6 +303,8 @@ async function listUnfinished(pool: SqlPool, actor: Actor, search?: URLSearchPar
       moneyBack: gone.get(String(row.sale_key)) ?? null,
       /** Set when the card may or may not have been charged: what to look for in Authorize.net. */
       checkInvoice: row.claim_status && row.claim_status !== 'approved' ? String(row.invoice_number) : null,
+      /** A family ordered and paid this in the members app. Only set when true. */
+      ...(apps.has(String(row.sale_key)) ? { fromApp: true } : {}),
     })),
   };
 }
@@ -280,6 +338,9 @@ export async function handleSaleStock(input: {
       const sale = await lockSale(client, actor, saleKey);
       if (sale.status === 'done') return { status: 200, body: { done: true, already: true, items: [], queued: [] } };
       if (action === 'drop') {
+        // Taking it off the list would leave a paid order nobody hands over. One with no clear answer can go: that is "not charged".
+        const app = (await appOrderMoney(client, [saleKey])).get(saleKey);
+        if (app?.paid && app.leftCents > 0) throw new CrmError(409, 'paid_in_app', 'This was paid in the app. Press Update stock, or refund it on Sales.');
         await client.query(`update pro_shop_sale_stock set status = 'dropped', closed_at = now() where sale_key = $1`, [saleKey]);
         return { status: 200, body: { dropped: true } };
       }
