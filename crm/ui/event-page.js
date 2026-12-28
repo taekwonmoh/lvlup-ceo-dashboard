@@ -107,6 +107,7 @@
       live: true, slug: ev.slug, title: ev.name, type: TYPE_LABELS[ev.eventType] || 'Event', eventType: ev.eventType,
       date: ev.startsOn || '', endDate: ev.endsOn || ev.startsOn || '', time: ev.startTime || '', endTime: ev.endTime || '',
       locationId: ev.locationId, brand: ev.brand, blurb: ev.description || '',
+      photo: /^https:\/\/[^\s"'<>]+$/.test(ev.photoUrl || '') ? ev.photoUrl : '',
       memberPriceCents: Number(ev.memberPriceCents) || 0, nonMemberPriceCents: Number(ev.nonMemberPriceCents) || 0,
       capacity: ev.capacity, registered: ev.registered,
       audience: ev.audience === 'members' ? 'members' : 'public', waiverRequired: false,
@@ -279,7 +280,8 @@
               ? '<button type="button" class="text" data-act="as-guest">Continue as guest instead</button>'
               : '<button type="button" class="text" data-act="as-member">Sign in as a member for member pricing</button>') +
           '</div>'));
-    return rules.eventBannerMedia(m, esc, function (id) { return place(id).name || id; }) +
+    var banner = rules.eventBannerMedia(m, esc, function (id) { return place(id).name || id; });
+    return (m.photo ? '<div class="own-photo">' + banner + '</div>' : banner) +
       '<div class="event-body"><p class="kicker">' + esc(m.type) + '</p><h1>' + esc(m.title) + '</h1>' +
       '<p class="when">' + esc(when(m)) + '</p>' +
       '<p class="where">' + esc(schoolName(m.locationId)) + '</p>' +

@@ -72,6 +72,8 @@ export type PublicEvent = {
   customFields: CustomField[];
   /** Only families signed in to the member app may sign up. */
   membersOnly?: boolean;
+  /** The event's own picture, the one the members' homepage shows. */
+  photoUrl?: string | null;
 };
 
 export type Buyer = 'member' | 'guest';
@@ -126,6 +128,7 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
       ? String(row.spots_display) : 'precise') as SpotsDisplay,
     customFields: readCustomFields(row.custom_fields),
     membersOnly: row.audience === 'members',
+    photoUrl: String(row.photo_url ?? '').trim() || null,
   };
 }
 
@@ -133,7 +136,7 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
 const EVENT_SELECT =
   `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on,
           start_time, end_time, description, capacity, registered,
-          price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields, audience
+          price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields, audience, photo_url
    from events`;
 
 /** Shared loader: one event row by a unique column, plus its active price tiers. */
@@ -256,6 +259,7 @@ export function publicEventView(event: PublicEvent) {
     startTime: event.startTime,
     endTime: event.endTime,
     description: event.description,
+    photoUrl: event.photoUrl ?? null,
     capacity: event.capacity,
     registered: event.registered,
     // DISPLAY-only: the number/label honor spots_display; `full` is real capacity.
