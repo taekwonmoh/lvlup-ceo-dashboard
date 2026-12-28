@@ -147,6 +147,16 @@
       (all ? '' : '<button type="button" class="textbtn" data-act="br-fold" data-id="' + id + '">Show all ' + groups.length + ' families</button>');
   }
 
+  var OTHER = 'That payment was for something else';
+  /** The GymDesk payment that closes a bill, and a way to say it was not tuition. */
+  function tookHtml(ctx, line) {
+    var view = cells.config && cells.config.body;
+    if (line.reason !== 'gymdesk_payment' || (line.action !== 'settle' && line.status !== 'settled')) return '';
+    var took = line.gymdeskTook;
+    return (took ? '<span class="meta">' + ctx.esc('GymDesk took ' + ctx.money(took.cents) + ' for ' + day(took.on) + (took.words ? ', ' + took.words : '')) + '</span>' : '') +
+      (view && view.canAct ? '<button type="button" class="textbtn" data-act="br-ask" data-kind="not_tuition" data-id="' + ctx.esc(line.scheduleId) + '" data-due="' + ctx.esc(line.dueOn) + '">' + OTHER + '</button>' : '');
+  }
+
   function byReason(ctx, id, lines) {
     var groups = {};
     lines.forEach(function (line) { var why = line.reasonText || 'Not due.'; (groups[why] = groups[why] || []).push(line); });
@@ -154,7 +164,7 @@
       return fold(ctx, id + ':' + why, why + ' (' + groups[why].length + ')', function () {
         return groups[why].map(function (line) {
           return '<div class="br-line"><strong>' + ctx.esc(line.memberNames || 'Member not known') + '</strong><span class="meta">' +
-            ctx.esc([schoolName(ctx, line.locationId), 'due ' + day(line.dueOn), line.creditCents ? ctx.money(line.tuitionCents + line.creditCents) + ' less a ' + ctx.money(line.creditCents) + ' credit' : ctx.money(line.tuitionCents), line.until ? 'until ' + day(line.until) : ''].filter(Boolean).join(' · ')) + '</span></div>';
+            ctx.esc([schoolName(ctx, line.locationId), 'due ' + day(line.dueOn), line.creditCents ? ctx.money(line.tuitionCents + line.creditCents) + ' less a ' + ctx.money(line.creditCents) + ' credit' : ctx.money(line.tuitionCents), line.until ? 'until ' + day(line.until) : ''].filter(Boolean).join(' · ')) + '</span>' + tookHtml(ctx, line) + '</div>';
         }).join('');
       });
     }).join('');
@@ -207,6 +217,17 @@
     if (!body) return null;
     var row = (tried ? body.items : body.waiting).filter(function (item) { return tried ? item.id === id : item.scheduleId === id && item.dueOn === due; })[0];
     return row ? { id: id, tried: tried, row: row } : null;
+  }
+
+  /** Any bill on the page a GymDesk payment is on: waiting, looked ahead at, or in a past run. */
+  function findPaid(id, due) {
+    var lists = [];
+    Object.keys(cells).forEach(function (name) {
+      var body = cells[name] && cells[name].body;
+      if (body) lists.push(name === 'attention' ? body.items.concat(body.waiting) : name === 'preview' || name.slice(0, 4) === 'run:' ? body.lines : []);
+    });
+    var row = [].concat.apply([], lists).filter(function (line) { return line.scheduleId === id && line.dueOn === due; })[0];
+    return row ? { id: id, tried: false, row: row } : null;
   }
 
   /** A plan GymDesk replaced. One press bills the right one, and the student keeps the same billing day. */
@@ -292,6 +313,7 @@
       var theirs = row.gymdeskShows && closes ? btn('br-ask', 'GymDesk collected it', attrs('gymdesk_paid'), again ? '' : 'primary') : '';
       actions = (row.reason === 'second_plan' ? btn('br-ask', 'Both plans are right', attrs('both_right'), 'primary') : '') + (again ? '' : theirs) +
         (row.chargeNow ? btn('br-ask', row.gymdeskShows ? 'Charge it here, ' + esc(ctx.money(row.chargeNow.totalCents)) : 'Charge ' + esc(ctx.money(row.chargeNow.totalCents)) + ' now', attrs('charge'), row.reason === 'second_plan' || (row.gymdeskShows && !again) ? '' : 'primary') : '') + (again ? theirs : '') +
+        ((row.gymdeskPaid || []).length ? btn('br-ask', OTHER, ' data-kind="not_tuition" data-id="' + esc(row.scheduleId) + '" data-due="' + esc(row.dueOn) + '"') : '') +
         (closes && (!row.gymdeskShows || othersOpen(row)) ? btn('br-ask', 'Already paid', attrs('paid')) : '') +
         (tried || row.gymdeskShows || row.canMove === false ? '' : btn('br-ask', 'Move to another day', attrs('move_to'))) +
         (closes ? btn('br-ask', 'Do not collect', attrs('waive')) : '');
@@ -479,7 +501,7 @@
         var one = load(ctx, name, 'runs/' + encodeURIComponent(run.id));
         lines = one.state !== 'ready' ? waiting(ctx, one, name) : one.body.lines.map(function (line) {
           return '<div class="br-line"><strong>' + esc(line.memberNames || 'Member not known') + '</strong><span class="meta">' +
-            esc([DID[line.status] || line.status, ctx.money(line.totalCents), 'due ' + day(line.dueOn), schoolName(ctx, line.locationId), line.reasonText].filter(Boolean).join(' · ')) + '</span></div>';
+            esc([DID[line.status] || line.status, ctx.money(line.totalCents), 'due ' + day(line.dueOn), schoolName(ctx, line.locationId), line.reasonText].filter(Boolean).join(' · ')) + '</span>' + tookHtml(ctx, line) + '</div>';
         }).join('') || '<p class="quiet">Nobody was due.</p>';
       }
       return '<div class="card"><div class="split"><strong>' + esc(day(run.runDate)) + '</strong><span class="meta">' + (run.triggeredBy === 'cron' ? 'Morning run' : 'Started by ' + esc(run.actorEmail || 'staff')) + '</span></div>' +
@@ -555,7 +577,7 @@
   /* ---- Dialogs ---- */
 
   var TITLES = {
-    gymdesk_paid: 'GymDesk collected it?', charge: 'Charge this bill now?', went_through: 'It went through', did_not: 'It did not go through?', paid: 'Already paid', waive: 'Do not collect this bill?',
+    gymdesk_paid: 'GymDesk collected it?', not_tuition: 'Was it for something else?', charge: 'Charge this bill now?', went_through: 'It went through', did_not: 'It did not go through?', paid: 'Already paid', waive: 'Do not collect this bill?',
     move_to: 'Move to another day', stop_duplicate: 'Stop this billing schedule?', keep_both: 'Bill both plans?', use_plan: 'Bill this plan?', both_right: 'Are both plans right?', leave_canceled: 'Leave this student canceled?', run: 'Charge these now?', start: 'Turn on automatic billing',
     pause: 'Pause all payments?', finish: 'End holds and cancellations each morning?', unpause: 'Start payments again?',
   };
@@ -611,6 +633,12 @@
       body = whyHtml(ctx, row) + (open.length > 1 ? paymentPick(ctx, 'Which GymDesk payment was it?', open) : '') +
         '<p>Only say this after you saw in GymDesk that the payment went through. This closes the bill here. If GymDesk\'s payments are loaded later and this one has changed to a word like declined or returned, the bill comes back to this list with the next morning run, for up to 90 days after it was due. It is not charged by itself then.</p>';
       go = 'Close this bill';
+    } else if (ask.kind === 'not_tuition') {
+      var paid = row.gymdeskPaid || [];
+      body = (paid.length > 1 ? paymentPick(ctx, 'Which payment was for something else?', paid.map(function (pay) { return { source: 'gymdesk', ref: pay.ref, cents: pay.cents, on: pay.on }; })) : '') +
+        '<p>Say this for a down payment, a booking, a uniform, or anything else that was not tuition. The payment then never counts for tuition again, for anybody in the family.</p>' +
+        '<p>The tuition is still owed. A bill that is open is charged by the next morning run like any other. One that was closed already comes back to Needs attention, and an owner charges it there. Nothing is charged now.</p>' + noteField(ctx, 'What was it for? (you can leave this empty)');
+      go = 'It was for something else';
     } else if (ask.kind === 'went_through') {
       body = '<p>Find invoice ' + esc(row.invoiceNumber) + ' in Authorize.net and copy its transaction ID.</p><label>Transaction ID<input id="br-txn" inputmode="numeric" autocomplete="off" value="' + esc(typed('br-txn', '')) + '"></label>';
       go = 'Save as paid';
@@ -786,6 +814,10 @@
         if (!body.payment) return fail('Pick the payment that went through.');
       }
     }
+    if (kind === 'not_tuition' && (bill.row.gymdeskPaid || []).length > 1) {
+      body.payment = typed('br-payment', '');
+      if (!body.payment) return fail('Pick the payment that was for something else.');
+    }
     if (kind === 'went_through') body.transactionId = String(typed('br-txn', '')).trim();
     if (kind === 'move_to') body.on = String(typed('br-move', ''));
     if (note) body.note = note;
@@ -799,7 +831,7 @@
       }
     }
     send(ctx, base + (bill.tried ? '/resolve' : '/decide'), 'POST', body, function (res, mine) {
-      if (res.ok) finish(ctx, res.body && res.body.status === 'moved' ? 'Moved to ' + day(res.body.nextBillOn) + '.' + (res.body.thenOn ? ' The bill after that is ' + day(res.body.thenOn) + '.' : '') : res.body && res.body.status === 'picked' ? res.body.planName + ' is billed from now on. Nothing was charged.' : 'Saved.');
+      if (res.ok) finish(ctx, res.body && res.body.status === 'moved' ? 'Moved to ' + day(res.body.nextBillOn) + '.' + (res.body.thenOn ? ' The bill after that is ' + day(res.body.thenOn) + '.' : '') : res.body && res.body.status === 'picked' ? res.body.planName + ' is billed from now on. Nothing was charged.' : res.body && res.body.status === 'not_tuition' ? 'Saved. ' + (res.body.reopened ? 'The bill is open again, under Needs attention.' : 'The tuition is still owed.') + ' Nothing was charged.' : 'Saved.');
       else if (noAnswer(res)) lost(mine);
       else {
         mine.message = messageOf(res, 'That was not saved.');
@@ -881,7 +913,7 @@
         var totals = cells.preview.body.totals;
         ask = { kind: kind, id: oneSchool(ctx), message: '', count: totals.readyCount, cents: totals.readyCents };
       } else {
-        var found = el.getAttribute('data-pick') === '1' ? findPlan(id) : findBill(id, el.getAttribute('data-tried') === '1', el.getAttribute('data-due'));
+        var found = kind === 'not_tuition' ? findPaid(id, el.getAttribute('data-due')) : el.getAttribute('data-pick') === '1' ? findPlan(id) : findBill(id, el.getAttribute('data-tried') === '1', el.getAttribute('data-due'));
         if (!found) return true;
         ask = { kind: kind, target: found, message: '' };
       }
