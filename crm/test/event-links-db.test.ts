@@ -163,7 +163,7 @@ test('until an event is published its link follows the name and the day', async 
 });
 
 test('staff mark an event members only, and an edit that does not say keeps it', async () => {
-  const form = { name: 'Team Practice', eventType: 'Other', locationId: 'waunakee', startsOn: SOON };
+  const form = { name: 'Team Practice', eventType: 'Other', locationId: 'waunakee', startsOn: SOON, memberPriceCents: 0, nonMemberPriceCents: 0 };
   const made = (await api('POST', '/v1/events/admin', { ...form, audience: 'members' }, admin())).body.event;
   assert.equal(made.audience, 'members');
   await api('PATCH', `/v1/events/admin/${made.id}`, { ...form, capacity: 5 }, admin());
