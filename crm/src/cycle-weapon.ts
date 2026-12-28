@@ -9,7 +9,7 @@
  * Go Ninja does not follow these cycles. The app shows nothing there.
  */
 import { chicagoToday } from './dates.ts';
-import type { Sql } from './query.ts';
+import type { Sql, SqlPool } from './query.ts';
 
 export type CycleWeaponRow = {
   /** YYYY-MM-DD. */
@@ -58,30 +58,75 @@ export function cycleWeaponOn(rows: readonly CycleWeaponRow[], today: string): C
   return named(running);
 }
 
+/** How long the catalog waits for the weapon at the very most. The database gives up long before this. */
+export const CYCLE_WEAPON_WAIT_MS = 2000;
+/** The longest the read waits for a lock on the table, and the longest it runs, in the database itself. */
+const LIMITS = `select set_config('lock_timeout', '300ms', true), set_config('statement_timeout', '1s', true)`;
+/** to_jsonb() is how a missing column reads as empty and not as an error. */
+const CYCLES = `select c.start_on::text as start_on, c.test_on::text as test_on, to_jsonb(c) ->> 'shop_weapon_category' as weapon
+         from curriculum_cycles c order by c.start_on`;
+
+/** One short line for the log. The code only: the words of a connection error can carry the address. */
+const logLine = (event: string, more: Record<string, unknown>) => console.error(JSON.stringify({ event, ...more }));
+
 /**
  * Reads the cycles and answers for today. Never throws: a database that has no such column yet
- * (migration 273 has not run), no such table, or any other trouble answers null.
- * to_jsonb() is how a missing column reads as empty and not as an error.
+ * (migration 273 has not run) answers null, and so does no such table or any other trouble, with
+ * one line in the log.
+ *
+ * Given a pool, it reads inside a short read-only transaction on one connection, with its own
+ * limits: 300 ms for a lock, 1 second in all. So when the table is locked (a migration left open)
+ * the database itself gives up, and no connection is left waiting. Right after the catalog's items
+ * the pool hands back the connection they were read on, so no second one is opened.
  */
 export async function readCycleWeapon(db: Pick<Sql, 'query'>, today: string = chicagoToday()): Promise<CycleWeapon | null> {
+  let client: Sql | null = null;
+  let open = false;
   try {
-    const found = await db.query(
-      `select c.start_on::text as start_on, c.test_on::text as test_on, to_jsonb(c) ->> 'shop_weapon_category' as weapon
-         from curriculum_cycles c order by c.start_on`,
-    );
+    const pool = db as Partial<SqlPool>;
+    let found: Awaited<ReturnType<Sql['query']>> | undefined;
+    if (typeof pool.connect === 'function' && typeof pool.release !== 'function') {
+      client = await pool.connect();
+      await client.query('begin transaction read only');
+      open = true;
+      await client.query(LIMITS);
+      found = await client.query(CYCLES);
+      await client.query('commit');
+      open = false;
+    } else {
+      // A stand-in, or a connection that is already inside a transaction of its own.
+      found = await db.query(CYCLES);
+    }
     const rows = (found?.rows || []).map(row => ({
       startOn: String(row.start_on || ''), testOn: row.test_on == null ? null : String(row.test_on), weapon: row.weapon == null ? null : String(row.weapon),
     }));
     return cycleWeaponOn(rows, today);
-  } catch {
+  } catch (err) {
+    if (client && open) {
+      try { await client.query('rollback'); } catch { /* the connection is gone; there is nothing to undo */ }
+    }
+    logLine('cycle_weapon_not_read', { code: String((err as { code?: unknown })?.code || 'error') });
     return null;
+  } finally {
+    try { client?.release?.(); } catch { /* already given back */ }
   }
 }
 
-/** The answer when it is ready, or null when it is not ready in `ms`. Never throws. */
-export function orNullAfter<T>(asked: Promise<T | null>, ms: number): Promise<T | null> {
+/**
+ * The weapon for the catalog answer. Asked after the items are read. Never throws. The wait is a
+ * last resort for a connection that does not answer at all; giving up is logged.
+ */
+export function cycleWeaponForCatalog(pool: Pick<Sql, 'query'>, today: string = chicagoToday(), ms: number = CYCLE_WEAPON_WAIT_MS): Promise<CycleWeapon | null> {
+  return orNullAfter(readCycleWeapon(pool, today), ms, () => logLine('cycle_weapon_given_up', { ms }));
+}
+
+/** The answer when it is ready, or null when it is not ready in `ms` (then `late` is told, once). Never throws. */
+export function orNullAfter<T>(asked: Promise<T | null>, ms: number, late?: () => void): Promise<T | null> {
   return new Promise(resolve => {
-    const timer = setTimeout(() => resolve(null), ms);
+    const timer = setTimeout(() => {
+      try { late?.(); } catch { /* a log that fails changes nothing */ }
+      resolve(null);
+    }, ms);
     asked.then(
       value => { clearTimeout(timer); resolve(value); },
       () => { clearTimeout(timer); resolve(null); },

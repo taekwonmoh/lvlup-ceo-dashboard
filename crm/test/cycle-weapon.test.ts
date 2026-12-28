@@ -1,7 +1,7 @@
 /** The weapon of the cycle, by the day. No database, no network. */
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cycleWeaponOn, orNullAfter, readCycleWeapon, WEAPON_DAYS_AHEAD, type CycleWeaponRow } from '../src/cycle-weapon.ts';
+import { CYCLE_WEAPON_WAIT_MS, cycleWeaponForCatalog, cycleWeaponOn, orNullAfter, readCycleWeapon, WEAPON_DAYS_AHEAD, type CycleWeaponRow } from '../src/cycle-weapon.ts';
 import { chicagoToday } from '../src/dates.ts';
 
 const KAMAS = 'Weapons - Ssahng Nat (Kama/Sickle)';
@@ -109,4 +109,101 @@ test('an answer that is late is given up, and one that fails is "no weapon"', as
   const began = Date.now();
   assert.equal(await orNullAfter(new Promise<string>(() => { /* never answers */ }), 30), null);
   assert.ok(Date.now() - began < 1000);
+});
+
+/** A stand-in pool that writes down what it is asked, in order. */
+function recordingPool(answer: (sql: string) => unknown) {
+  const asked: string[] = [];
+  let connects = 0;
+  const client = {
+    query: async (sql: string) => { asked.push(sql.replace(/\s+/g, ' ').trim()); return answer(sql) as any; },
+    release: () => { asked.push('(given back)'); },
+  };
+  return {
+    asked,
+    connects: () => connects,
+    pool: {
+      query: async (sql: string) => { asked.push('(pool) ' + sql); return answer(sql) as any; },
+      connect: async () => { connects += 1; return client; },
+    },
+  };
+}
+const logged = (spy: { mock: { calls: { arguments: unknown[] }[] } }) => spy.mock.calls.map(call => JSON.parse(String(call.arguments[0])));
+
+test('on a pool the read has its own limits in the database, on one connection that is given back', async () => {
+  const rows = LIST.map(row => ({ start_on: row.startOn, test_on: row.testOn, weapon: row.weapon }));
+  const spy = mock.method(console, 'error', () => {});
+  try {
+    const ok = recordingPool(sql => (/curriculum_cycles/.test(sql) ? { rows, rowCount: rows.length } : { rows: [], rowCount: 0 }));
+    assert.deepEqual(await readCycleWeapon(ok.pool, '2027-01-02'), kamas);
+    assert.equal(ok.connects(), 1);
+    assert.equal(ok.asked.length, 5);
+    assert.equal(ok.asked[0], 'begin transaction read only');
+    // A lock is waited for 300 ms at most, and the whole question takes 1 second at most. Both end with
+    // the transaction (the "true"), so the connection goes back to the pool as it was.
+    assert.equal(ok.asked[1], `select set_config('lock_timeout', '300ms', true), set_config('statement_timeout', '1s', true)`);
+    assert.match(ok.asked[2], /from curriculum_cycles c order by c\.start_on$/);
+    assert.equal(ok.asked[3], 'commit');
+    assert.equal(ok.asked[4], '(given back)');
+    assert.deepEqual(logged(spy), []);
+
+    // The question fails (here: the lock was not free). Rolled back, given back, one line in the log.
+    const locked = recordingPool(sql => {
+      if (/curriculum_cycles/.test(sql)) throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+      return { rows: [], rowCount: 0 };
+    });
+    assert.equal(await readCycleWeapon(locked.pool, '2027-01-02'), null);
+    assert.deepEqual(locked.asked.slice(3), ['rollback', '(given back)']);
+    assert.deepEqual(logged(spy), [{ event: 'cycle_weapon_not_read', code: '55P03' }]);
+
+    // No connection to be had: still no error, and one more line. The words of the error are not logged.
+    const none = { query: async () => ({ rows: [], rowCount: 0 }), connect: async () => { throw new Error('postgres://someone:secret@host timed out'); } };
+    assert.equal(await readCycleWeapon(none, '2027-01-02'), null);
+    assert.deepEqual(logged(spy)[1], { event: 'cycle_weapon_not_read', code: 'error' });
+    assert.doesNotMatch(JSON.stringify(logged(spy)), /secret|postgres:/);
+
+    // A rollback that fails too changes nothing.
+    const broken = recordingPool(sql => { if (sql !== 'begin transaction read only') throw new Error('gone'); return { rows: [], rowCount: 0 }; });
+    assert.equal(await readCycleWeapon(broken.pool, '2027-01-02'), null);
+    assert.equal(broken.asked.at(-1), '(given back)');
+    assert.equal(logged(spy).length, 3);
+  } finally {
+    spy.mock.restore();
+  }
+});
+
+test('the catalog waits up to 2 seconds for the weapon, and a wait that is given up is logged once', async () => {
+  assert.equal(CYCLE_WEAPON_WAIT_MS, 2000);
+  const spy = mock.method(console, 'error', () => {});
+  try {
+    let answer: (value: string) => void = () => {};
+    const slow = new Promise<string>(resolve => { answer = resolve; });
+    assert.equal(await orNullAfter(slow, 30, () => console.error(JSON.stringify({ event: 'cycle_weapon_given_up', ms: 30 }))), null);
+    // The answer that comes after that is dropped without a second line.
+    answer('late');
+    await slow;
+    assert.deepEqual(logged(spy), [{ event: 'cycle_weapon_given_up', ms: 30 }]);
+    // In time: nothing is logged.
+    assert.equal(await orNullAfter(Promise.resolve('here'), 30, () => console.error('never')), 'here');
+    assert.equal(logged(spy).length, 1);
+  } finally {
+    spy.mock.restore();
+  }
+});
+
+test('the catalog asks for the weapon through cycleWeaponForCatalog, which never throws', async () => {
+  const spy = mock.method(console, 'error', () => {});
+  try {
+    const rows = LIST.map(row => ({ start_on: row.startOn, test_on: row.testOn, weapon: row.weapon }));
+    const ok = recordingPool(sql => (/curriculum_cycles/.test(sql) ? { rows, rowCount: rows.length } : { rows: [], rowCount: 0 }));
+    assert.deepEqual(await cycleWeaponForCatalog(ok.pool, '2027-01-02'), kamas);
+    // A pool that never answers: given up after the wait, with one line.
+    const never = { query: () => new Promise<never>(() => {}), connect: () => new Promise<never>(() => {}) };
+    const began = Date.now();
+    assert.equal(await cycleWeaponForCatalog(never, '2027-01-02', 40), null);
+    assert.ok(Date.now() - began < 1500);
+    assert.deepEqual(logged(spy), [{ event: 'cycle_weapon_given_up', ms: 40 }]);
+  } finally {
+    spy.mock.restore();
+  }
 });
