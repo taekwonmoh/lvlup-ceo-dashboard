@@ -122,6 +122,7 @@
       tiers: (ev.tiers || []).map(function (t) { return { id: t.id, name: t.name, amountCents: t.amountCents, memberOnly: t.memberOnly === true }; }),
       customFields: (ev.customFields || []).map(function (f) { return { key: f.key, label: f.label, type: f.type, required: f.required === true, options: f.options || [] }; }),
       publicUrl: ev.publicUrl, maxChildren: Number(ev.maxChildren) || 1,
+      tournament: ev.tournament || null,
       payOnline: !!(ev.payment && ev.payment.online) && !!window.CrmEventPay && window.CrmEventPay.trusted(apiBase),
     };
   }
@@ -205,6 +206,8 @@
       return low === high ? rules.priceLabel(high) : low ? 'From ' + rules.priceLabel(low) : 'Free to ' + rules.priceLabel(high);
     }
     if (m.live && m.audience === 'members') return m.memberPriceCents ? rules.priceLabel(m.memberPriceCents) : 'Free';
+    // What somebody pays depends on the group and the events.
+    if (m.tournament && m.nonMemberPriceCents) return 'From ' + rules.priceLabel(m.nonMemberPriceCents);
     var guest = rules.priceLabel(m.nonMemberPriceCents);
     var member = rules.priceLabel(m.memberPriceCents);
     if (guest === 'Included' && member === 'Included') return 'Free';
@@ -276,6 +279,7 @@
     var action = m.live && !m.priceSet ? '<p class="note">The price is not set yet, so nobody can sign up here today. Check back soon, or ' + textSchool(m) + '.</p>'
       : m.payOnline ? '<button type="button" class="big primary" data-act="' + (full ? 'book' : 'pay-live') + '"' + (closed ? ' disabled' : '') + '>' + (full ? 'Join the waitlist' : 'Sign up and pay') + '</button>' +
         '<p class="quiet">' + (full ? 'The waitlist is free. Nothing is charged. ' : '') + 'Members sign up in the member app.</p>'
+      : m.tournament && !m.tournament.visitors ? '<p class="note">This tournament is for LVLUP students. Sign up in the member app.</p>'
       : m.live && membersOnly ? '<p class="note">This event is for members. Sign up in the member app.</p>'
       : fee ? '<p class="note">To sign up and pay for this event, ' + textSchool(m) + '.</p>'
       : membersOnly

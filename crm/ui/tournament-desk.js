@@ -1,0 +1,710 @@
+/**
+ * Tournaments on the staff page: the events and prices of one event, sign-up, changes, and the roster for rings.
+ *
+ * The server works out every price. This page only shows the answer, so it never adds anything up itself.
+ * Nothing here takes or gives back money. The difference of a change is shown, and a person takes care of it.
+ */
+(function (root) {
+  'use strict';
+
+  var at = fresh('');
+  var seq = 0;
+  function fresh(event) {
+    return { event: event, view: '', setup: null, draft: null, typed: {}, dirty: false, partner: '', active: false, roster: null, seen: '', error: '', busy: false, filter: {}, q: '', person: null, open: {}, top: false };
+  }
+  function money(cents) { return '$' + (cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100)); }
+  function said(res, fallback) { return res.offline ? 'You are offline. Nothing was saved.' : (res.body && res.body.error && res.body.error.message) || fallback; }
+  function base() { return '/v1/events/' + encodeURIComponent(at.event) + '/tournament'; }
+  function copy(value) { return JSON.parse(JSON.stringify(value)); }
+  function named(list, key) { var hit = list.filter(function (one) { return one.key === key; })[0]; return hit ? hit.name : key; }
+
+  function ninja(row) { return String((row && row.locationId) || '').indexOf('goninja') === 0 || !!row && row.brand === 'goninja'; }
+  /** Only an LVLUP event that is a tournament, or is called one. One that was moved to Go Ninja has to be turned off. */
+  function mine(row) {
+    if (!row) return false;
+    if (ninja(row)) return row.tournamentOn === true;
+    return row.tournamentOn === true || row.eventType === 'tournament' || row.type === 'Tournament';
+  }
+
+  function ask(path, options, done) {
+    var event = at.event;
+    at.ctx.api(path, options).then(function (res) {
+      if (at.event !== event) return;
+      done(res);
+      at.ctx.render();
+      goTop();
+    });
+  }
+  /** After a long form is opened or closed, start reading at its first line and not wherever the page ends up. */
+  function goTop() {
+    if (!at.top) return;
+    at.top = false;
+    var part = root.document.querySelector('.tn');
+    if (part && part.scrollIntoView) part.scrollIntoView({ block: 'start' });
+  }
+  function loadSetup() {
+    at.setup = { loading: true };
+    ask(base(), undefined, function (res) {
+      if (!res.ok || !res.body || !res.body.presets) { at.setup = { failed: said(res, 'The tournament settings did not load.') }; return; }
+      took(res.body);
+    });
+  }
+  function took(body) {
+    at.setup = body;
+    at.dirty = false; at.typed = {};
+    at.draft = body.saved ? copy(body.saved.rules) : null;
+    at.partner = (body.saved && body.saved.partnerEventId) || '';
+    at.active = !!(body.saved && body.saved.active);
+  }
+  function loadRoster() {
+    at.roster = at.roster && at.roster.people ? at.roster : { loading: true };
+    ask(base() + '/roster', undefined, function (res) {
+      if (res.ok && res.body && res.body.people) at.roster = res.body;
+      else if (!at.roster.people) at.roster = { failed: said(res, 'The roster did not load.') };
+    });
+  }
+  function reload() { loadRoster(); at.ctx.reloadRoster(at.event); }
+
+  function retry(message, what) {
+    return '<p class="roster-error" role="alert">' + at.ctx.esc(message) + '</p><button type="button" class="big" data-act="tn-retry" data-what="' + what + '">Try again</button>';
+  }
+
+  // -------------------------------------------------------------------------
+  // The part on the event sheet.
+  // -------------------------------------------------------------------------
+
+  /** `ready`: the ordinary roster has loaded. `mark` changes when somebody was added, moved, or canceled there. */
+  function html(row, ctx) {
+    if (!mine(row)) return '';
+    if (at.event !== row.id) at = fresh(row.id);
+    at.ctx = ctx; at.row = row;
+    if (!at.setup) loadSetup();
+    if (at.setup.loading) return '<section class="tn"><h3>Tournament</h3><p class="quiet" role="status">Loading…</p></section>';
+    if (at.setup.failed) return '<section class="tn"><h3>Tournament</h3>' + retry(at.setup.failed, 'setup') + '</section>';
+    var saved = at.setup.saved;
+    if (ninja(row)) {
+      return '<section class="tn"><h3>Tournament</h3><div class="note" role="note"><strong>This event is at a Go Ninja school now.</strong> Tournaments are only for LVLUP, so nobody can sign up online. Move the event back, or turn off its tournament prices to make it an ordinary event.' +
+        (!at.setup.can.edit ? ' A school lead or an admin does that.' : '<button type="button" class="big" data-act="tn-off">Turn off the tournament prices</button>') + '</div></section>';
+    }
+    if (saved && ctx.mark != null && at.seen !== ctx.mark) { at.seen = ctx.mark; loadRoster(); }
+    if (at.view === 'rules') return '<section class="tn">' + rulesHtml() + '</section>';
+    return '<section class="tn"><h3>Tournament</h3>' + switchHtml() + statusHtml(saved) +
+      (at.view === 'person' ? personHtml() : saved ? rosterHtml() : '') + '</section>';
+  }
+
+  function switchHtml() {
+    var setup = at.setup;
+    if (setup.on) return '';
+    return '<div class="note" role="note"><strong>Tournament sign-up is off.</strong> ' + (setup.can.edit ? 'You can set up the events and prices now.' : 'A school lead or an admin sets up the events and prices.') + ' Families see nothing new until an owner turns it on.' +
+      (setup.can.turnOn ? '<button type="button" class="big" data-act="tn-switch" data-on="1">Turn on tournament sign-up</button>' : '') + '</div>';
+  }
+
+  function statusHtml(saved) {
+    var esc = at.ctx.esc;
+    var open = saved && saved.active;
+    var words = !saved ? 'No events or prices yet. ' + (at.setup.can.edit ? 'Pick a ready-made set to start.' : 'A school lead or an admin sets them up. Until then, nobody can sign up for this tournament.')
+      : !open ? 'The prices are saved, but this tournament does not use them yet.'
+        : !at.setup.on ? 'Set up. Families are told to call the school while tournament sign-up is off.'
+          : !at.row.published ? 'Set up. The event is still a draft, so families do not see it yet.'
+            : saved.rules.paidTo === 'host' ? 'Families pick their events here and pay the host.'
+              : at.ctx.payOnline ? 'Families pick their events and pay online with these prices.' : 'Families are told to call the school, because this school does not take payment online for events. The switch is in Settings.';
+    return '<div class="tn-status"><p class="' + (open ? '' : 'quiet') + '">' + esc(words) + '</p>' +
+      (at.setup.can.edit || saved ? '<button type="button" class="big' + (saved ? '' : ' primary') + '" data-act="tn-rules">Tournament events and prices</button>' : '') + '</div>';
+  }
+
+  /** Under the kind of event, while an event is written. `edits`: this login may set the prices. */
+  function editorNote(type, id, row, edits) {
+    if (type !== 'Tournament' || ninja(row)) return '';
+    return '<p class="meta" id="tn-editor-note">' + (row && row.tournamentOn ? 'The prices come from Tournament events and prices, under Manage &amp; roster. The prices below are not used.'
+      : edits === false ? 'Save the event first. Then ask a school lead or an admin to set up the events and prices.'
+        : 'Save the event first. Then open Manage &amp; roster and press Tournament events and prices.' + (id ? ' Everybody who is signed up stays signed up.' : '')) +
+      ' For an Invitational, pick All LVLUP schools under Visibility. This location only means only that school can sign up.</p>';
+  }
+
+  // -------------------------------------------------------------------------
+  // The rules of one tournament.
+  // -------------------------------------------------------------------------
+
+  function box(path, on, label, more) {
+    return '<label class="checkline"><input type="checkbox" data-tn="' + path + '"' + (more || '') + (on ? ' checked' : '') + (at.setup.can.edit ? '' : ' disabled') + '>' + at.ctx.esc(label) + '</label>';
+  }
+  function put(path, value, label, more) {
+    return '<label>' + at.ctx.esc(label) + '<input data-tn="' + path + '" value="' + at.ctx.esc(value == null ? '' : value) + '"' + (more || ' maxlength="60"') + (at.setup.can.edit ? '' : ' disabled') + '></label>';
+  }
+  function price(path, cents, label) {
+    var typed = at.typed[path];
+    return put(path, typed != null ? typed : cents == null ? '' : (cents / 100).toFixed(2), label, ' data-money inputmode="decimal" maxlength="9"');
+  }
+  function pick(path, value, list, label) {
+    return '<label>' + at.ctx.esc(label) + '<select data-tn="' + path + '"' + (at.setup.can.edit ? '' : ' disabled') + '>' + list.map(function (one) {
+      return '<option value="' + at.ctx.esc(one[0]) + '"' + (one[0] === (value || '') ? ' selected' : '') + '>' + at.ctx.esc(one[1]) + '</option>';
+    }).join('') + '</select></label>';
+  }
+  function pairs(words) { return Object.keys(words).map(function (key) { return [key, words[key]]; }); }
+  function block(title, body, hint) {
+    return '<div class="ev-form-group"><h4 class="ev-form-head">' + at.ctx.esc(title) + '</h4>' + (hint ? '<p class="meta">' + at.ctx.esc(hint) + '</p>' : '') + body + '</div>';
+  }
+
+  /** One part of the form. Closed, it says what is in it, so the whole form fits on about one page. */
+  function fold(key, title, now, body, hint) {
+    var open = at.open[key] === true;
+    return '<div class="ev-form-group tn-part"><button type="button" class="tn-fold" data-act="tn-fold" data-key="' + key + '" aria-expanded="' + open + '"><span><strong>' + at.ctx.esc(title) + '</strong><span class="meta">' + at.ctx.esc(now) + '</span></span><span class="tn-turn" aria-hidden="true">' + (open ? '−' : '+') + '</span></button>' +
+      (open ? (hint ? '<p class="meta">' + at.ctx.esc(hint) + '</p>' : '') + body : '') + '</div>';
+  }
+  function cash(cents) { return typeof cents === 'number' ? money(cents) : 'no price'; }
+  var USE = 'Use these events and prices for this tournament';
+
+  /** Why a tournament can be missing from the list for the second date. */
+  function partnerPick(draft) {
+    var all = at.setup.partners;
+    var fits = all.filter(function (one) { return one.id === at.partner || !one.preset || !draft.preset || one.preset === draft.preset; });
+    var out = all.filter(function (one) { return fits.indexOf(one) < 0; }).map(function (one) { return one.name; });
+    return pick('partner', at.partner, [['', fits.length ? 'Not picked yet, so families do not see the package' : 'There is no other tournament to pick yet']].concat(fits.map(function (one) {
+      var more = [one.published ? '' : 'draft', one.isSet === false ? 'no prices yet' : ''].filter(Boolean).join(', ');
+      return [one.id, one.name + (one.startsOn ? ', ' + at.ctx.day(one.startsOn) : '') + (more ? ' (' + more + ')' : '')];
+    })), 'The other tournament') + '<p class="meta">Is it missing? Set up the other tournament first, with a date still to come and the same ready-made set.' + (out.length ? ' Not in the list, because the set is another one: ' + at.ctx.esc(out.join(', ')) + '.' : '') + ' Families see the package only when both are published.</p>';
+  }
+
+  function rulesHtml() {
+    var esc = at.ctx.esc, setup = at.setup, edit = setup.can.edit, draft = at.draft;
+    var start = !edit ? '' : block('Start from', '<div class="tn-chips">' + setup.presets.map(function (one) {
+      return '<button type="button" class="chip' + (draft && draft.preset === one.key ? ' on' : '') + '" data-act="tn-preset" data-key="' + esc(one.key) + '">' + esc(one.name) + '</button>';
+    }).join('') + '</div>' + (setup.copyFrom.length ? '<label>Or copy another tournament<select data-tn="copy"><option value="">Pick one…</option>' + setup.copyFrom.map(function (one) {
+      return '<option value="' + esc(one.id) + '">' + esc(one.name + (one.startsOn ? ', ' + at.ctx.day(one.startsOn) : '')) + '</option>';
+    }).join('') + '</select></label>' : ''), 'Then change anything you need. It only changes this tournament.');
+    var head = '<button type="button" class="textbtn" data-act="tn-back">‹ Back to the roster</button><h3>Tournament events and prices</h3>' + switchHtml();
+    if (!draft) return head + (start || '<p class="quiet">Not set up yet.</p>');
+
+    var words = setup.words;
+    var many = function (keys, all) { return keys.length === Object.keys(all).length ? 'everybody' : keys.map(function (key) { return all[key].replace(/^(Other|Visiting)/, function (word) { return word.toLowerCase(); }); }).join(', '); };
+    var oneSchool = setup.event.locationId && !at.row.allSchools && (draft.preset === 'invitational' || draft.package) ?
+      '<div class="note" role="note"><strong>Only ' + esc(at.ctx.school(setup.event.locationId).name) + ' families can sign up.</strong> For every LVLUP school, press Edit on the event and pick All LVLUP schools under Visibility.</div>' : '';
+
+    var events = fold('events', 'Names of the events', draft.events.map(function (event) { return event.name || 'No name yet'; }).join(', '), '<div class="tn-events">' + draft.events.map(function (event, i) {
+      return '<div class="tn-event">' + put('events.' + i + '.name', event.name, 'Event ' + (i + 1), ' maxlength="40"') +
+        (edit && draft.events.length > 1 ? '<button type="button" class="textbtn" data-act="tn-event-remove" data-i="' + i + '" aria-label="Take out ' + esc(event.name) + '">Take out</button>' : '') + '</div>';
+    }).join('') + '</div>' + (edit ? '<button type="button" class="textbtn" data-act="tn-event-add">+ Add an event</button>' : ''));
+
+    var groups = draft.groups.map(function (group, i) {
+      var path = 'groups.' + i + '.';
+      var inside = draft.events.filter(function (event) { return group.included.indexOf(event.key) >= 0; }).map(function (event) { return event.name; });
+      return fold('group.' + group.key, group.name || 'Group ' + (i + 1), cash(group.oneCents) + (draft.package && group.packageCents != null ? ', package ' + cash(group.packageCents) : '') + '. For ' + many(group.who, words.who) + '. ' + (inside.join(', ') || 'No events in the price') + (group.extras.length ? ', and ' + group.extras.length + ' that cost extra' : '') + '.', put(path + 'name', group.name, 'Name of the group') +
+        '<div class="event-grid">' + price(path + 'oneCents', group.oneCents, 'Price') + (draft.package ? price(path + 'packageCents', group.packageCents, 'Price of the package') : '') + '</div>' +
+        '<fieldset class="tn-set"><legend>Who it is for</legend>' + Object.keys(words.who).map(function (who) { return box(path + 'who', group.who.indexOf(who) >= 0, words.who[who], ' data-in="' + who + '"'); }).join('') + '</fieldset>' +
+        '<fieldset class="tn-set"><legend>Levels</legend>' + Object.keys(words.levels).map(function (level) { return box(path + 'levels', group.levels.indexOf(level) >= 0, words.levels[level], ' data-in="' + level + '"'); }).join('') + '</fieldset>' +
+        '<div class="tn-allow">' + draft.events.map(function (event) {
+          var now = group.included.indexOf(event.key) >= 0 ? 'in' : group.extras.indexOf(event.key) >= 0 ? 'extra' : '';
+          return pick(path + 'allow.' + event.key, now, [['in', 'In the price'], ['extra', 'Extra price'], ['', 'Not allowed']], event.name || 'Event');
+        }).join('') + '</div>' +
+        (edit && draft.groups.length > 1 ? '<button type="button" class="textbtn" data-act="tn-group-remove" data-i="' + i + '">Take out this group</button>' : ''));
+    }).join('') + (edit ? '<button type="button" class="textbtn" data-act="tn-group-add">+ Add a group</button>' : '');
+
+    var extras = fold('extras', 'Price of each extra event', !draft.groups.some(function (group) { return group.extras.length; }) ? 'No group has events that cost extra' : Object.keys(words.who).map(function (who) { return words.who[who] + ' ' + cash(draft.extraPrices[who].oneCents); }).join(', '), Object.keys(words.who).map(function (who) {
+      return '<div class="tn-who"><strong>' + esc(words.who[who]) + '</strong><div class="event-grid">' + price('extraPrices.' + who + '.oneCents', draft.extraPrices[who].oneCents, 'One tournament') +
+        (draft.package ? price('extraPrices.' + who + '.packageCents', draft.extraPrices[who].packageCents, 'Both dates') : '') + '</div></div>';
+    }).join(''));
+
+    var fee = draft.fee;
+    var feeHtml = fold('fee', 'Fee', fee ? (fee.name || 'Fee') + ', ' + cash(fee.cents) + (fee.when === 'extras' ? ', only with extra events' : ', on every sign-up') + (fee.keep ? '. Not refundable' : '') : 'No fee', box('fee', !!fee, 'Add a fee') + (fee ? '<div class="event-grid">' + put('fee.name', fee.name, 'Name of the fee', ' maxlength="40"') + price('fee.cents', fee.cents, 'Amount') + '</div>' +
+      '<fieldset class="tn-set"><legend>Who pays it</legend>' + Object.keys(words.who).map(function (who) { return box('fee.who', fee.who.indexOf(who) >= 0, words.who[who], ' data-in="' + who + '"'); }).join('') + '</fieldset>' +
+      '<div class="event-grid">' + pick('fee.when', fee.when, [['extras', 'Only with extra events'], ['always', 'On every sign-up']], 'When') + pick('fee.per', fee.per, [['sign_up', 'Once for each sign-up'], ['event', 'For each event']], 'How often') + '</div>' +
+      box('fee.keep', fee.keep, 'Keep the fee when there is a refund') : ''));
+
+    var pack = draft.package;
+    var other = pack && setup.partners.filter(function (one) { return one.id === at.partner; })[0];
+    var packHtml = fold('package', 'Two tournaments together', !pack ? 'No package' : other ? pack.name + ', with ' + other.name : pack.name + '. Pick the other tournament, or families do not see the package', box('package', !!pack, 'Sell a package for two tournaments') + (pack ? put('package.name', pack.name, 'Name of the package') +
+      partnerPick(draft) +
+      box('package.jersey', pack.jersey, 'Free jersey with the package') + (pack.jersey ? put('package.sizes', pack.sizes.join(', '), 'Jersey sizes, with a comma between them', ' maxlength="300"') : '') : ''),
+    pack ? 'One payment. The student gets a spot on both dates.' : '');
+
+    var belts = fold('belts', 'Belts', 'Which belts are Beginner, Intermediate, and Advanced', '<div class="tn-allow">' + Object.keys(words.belts).map(function (belt) {
+      return pick('levelOf.' + belt, draft.levelOf[belt], ['beginner', 'intermediate', 'advanced'].map(function (level) { return [level, words.levels[level]]; }), words.belts[belt]);
+    }).join('') + '</div>', 'What each belt counts as. Tigers and Mini Tigers are always Tigers.');
+
+    var pay = block('Money and visitors', '<fieldset class="tn-set"><legend>Who gets the money</legend>' + [['lvlup', 'LVLUP. Families pay when they sign up.'], ['host', 'The host. We show the price and charge nothing.']].map(function (one) {
+      return '<label class="checkline"><input type="radio" name="tn-paid" data-tn="paidTo" value="' + one[0] + '"' + (draft.paidTo === one[0] ? ' checked' : '') + (edit ? '' : ' disabled') + '>' + esc(one[1]) + '</label>';
+    }).join('') + '</fieldset>' + box('visitors', draft.visitors, 'Students from other schools may sign up on the public link') +
+      (draft.visitors && !setup.event.locationId ? pick('visitorSchool', draft.visitorSchool, [['', 'Pick a school…']].concat(at.ctx.schools.map(function (one) { return [one.id, one.name]; })), 'School that takes the payment of a visitor') : ''));
+
+    var foot = !edit ? '<p class="meta">A school lead, operations, or an owner changes these.</p>' : '<div class="ev-form-group">' + box('active', at.active, USE) +
+      '<p class="meta">' + (setup.event.signedUp ? 'Everybody who is signed up now keeps their spot and the price they agreed to.' : 'A change later never changes the price of somebody who already signed up.') + '</p>' +
+      '<div class="event-actions"><button type="button" class="big primary" data-act="tn-save"' + (at.busy ? ' disabled' : '') + '>Save</button><button type="button" class="big" data-act="tn-back">Cancel</button></div></div>';
+    if (setup.on && setup.can.turnOn) foot += '<div><button type="button" class="textbtn" data-act="tn-switch" data-on="">Turn off tournament sign-up for LVLUP</button><p class="meta">Families are told to call the school. Everybody who is signed up stays signed up.</p></div>';
+    return head + '<div class="tn-form">' + start + oneSchool + groups + extras + packHtml + feeHtml + events + belts + pay + foot + '</div>';
+  }
+
+  function set(target, path, value) {
+    var keys = path.split('.'), last = keys.pop();
+    keys.forEach(function (key) { target = target[key]; });
+    target[last] = value;
+  }
+  function toggle(list, one, on) { return on ? list.filter(function (x) { return x !== one; }).concat([one]) : list.filter(function (x) { return x !== one; }); }
+  function newKey(list, name) { var n = 1; while (list.some(function (row) { return row.key === name + n; })) n += 1; return name + n; }
+
+  /** One box of the form. True when the page has to be drawn again. */
+  function typeRule(el) {
+    var path = el.getAttribute('data-tn'), draft = at.draft, value = el.value, on = el.checked === true;
+    if (path === 'copy') {
+      var from = at.setup.copyFrom.filter(function (one) { return one.id === value; })[0];
+      if (from && sure()) { at.draft = copy(from.rules); at.typed = {}; at.dirty = true; at.open = {}; }
+      return true;
+    }
+    at.dirty = true;
+    if (path === 'active') { at.active = on; return false; }
+    if (path === 'partner') { at.partner = value; return false; }
+    if (path === 'fee') { draft.fee = on ? { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'extras', per: 'sign_up', keep: true } : null; return true; }
+    if (path === 'package') {
+      draft.package = on ? { name: '2-tournament package', jersey: true, sizes: at.setup.words.jerseySizes.slice() } : null;
+      return true;
+    }
+    if (path === 'package.sizes') { draft.package.sizes = value.split(',').map(function (one) { return one.trim(); }).filter(Boolean); return false; }
+    if (path === 'package.jersey') { draft.package.jersey = on; if (on && !draft.package.sizes.length) draft.package.sizes = at.setup.words.jerseySizes.slice(); return true; }
+    if (path === 'visitors') { draft.visitors = on; return true; }
+    if (path === 'visitorSchool') { draft.visitorSchool = value || null; return false; }
+    var allow = /^groups\.(\d+)\.allow\.(.+)$/.exec(path);
+    if (allow) {
+      var group = draft.groups[Number(allow[1])];
+      group.included = toggle(group.included, allow[2], value === 'in');
+      group.extras = toggle(group.extras, allow[2], value === 'extra');
+      return false;
+    }
+    if (el.getAttribute('data-in')) {
+      var keys = path.split('.'), list = draft;
+      keys.forEach(function (key) { list = list[key]; });
+      set(draft, path, toggle(list, el.getAttribute('data-in'), on));
+      return false;
+    }
+    if (el.getAttribute('data-money') != null) {
+      at.typed[path] = value;
+      var clean = value.replace(/[$,\s]/g, '');
+      set(draft, path, /^\d{1,4}(\.\d{0,2})?$/.test(clean) ? Math.round(Number(clean) * 100) : /packageCents$/.test(path) && /^groups/.test(path) && clean === '' ? null : 'wrong');
+      return false;
+    }
+    set(draft, path, el.type === 'checkbox' ? on : value);
+    return false;
+  }
+
+  function sure() { return !at.dirty || root.confirm('This replaces what you typed here. Go on?'); }
+
+  function saveRules() {
+    if (at.busy) return;
+    at.busy = true;
+    at.ctx.render();
+    ask(base(), { method: 'PUT', body: { version: at.setup.saved ? at.setup.saved.version : 0, active: at.active, rules: at.draft, partnerEventId: at.draft.package ? at.partner || null : null } }, function (res) {
+      at.busy = false;
+      if (!res.ok || !res.body || !res.body.presets) { at.ctx.toast('bad', said(res, 'That was not saved. Try again.')); return; }
+      took(res.body);
+      at.view = ''; at.seen = ''; at.open = {}; at.top = true;
+      at.ctx.toast('ok', at.active ? 'Saved. New sign-ups use these events and prices.' : 'Saved. This tournament does not use them until you check “' + USE + '” and save again.');
+      at.ctx.reload();
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // The roster.
+  // -------------------------------------------------------------------------
+
+  var STATES = {
+    paid: 'Paid', package: 'Paid with the package', host: 'Pays the host', gymdesk: 'Paid before, in GymDesk', free: 'Nothing to pay', promo: 'Free with a promo code', unpaid: 'Not paid',
+    refunded: 'Refunded', returned: 'Returned by the bank', disputed: 'Card dispute',
+    package_unpaid: 'Package not paid', package_refunded: 'Package refunded', package_returned: 'Package payment returned by the bank', package_disputed: 'Card dispute on the package',
+  };
+  function owes(one) { return !one.waitlisted && (one.state === 'unpaid' || one.state === 'package_unpaid'); }
+  function wentBack(one) { return /refunded$|returned$|disputed$/.test(one.state); }
+  /** What was paid and what it costs are two numbers after a promo code or a change. */
+  function payWords(one) {
+    var entry = one.entry, said = STATES[one.state] || '';
+    if (one.waitlisted) return 'Waiting for a spot';
+    if (one.state === 'package_unpaid') return said + (one.packageDueCents ? ' · ' + money(one.packageDueCents) : '') + (entry && entry.otherDate && !entry.otherDateOff ? ', due on ' + entry.otherDate : '');
+    if (one.paidCents != null) return said + ' · ' + money(one.paidCents) + (entry && entry.totalCents !== one.paidCents ? ', price ' + money(entry.totalCents) : '');
+    if (!entry || !entry.totalCents || one.state === 'package' || one.state === 'free') return said;
+    return said + (one.state === 'host' || one.state === 'unpaid' ? ' · ' : ' · price ') + money(entry.totalCents);
+  }
+
+  function school(person) { return person.visiting ? person.school || 'Another school' : person.school ? at.ctx.school(person.school).name : ''; }
+  function shown() {
+    var f = at.filter, q = at.q.trim().toLowerCase();
+    return at.roster.people.filter(function (one) {
+      if (f.event && !(one.entry && one.entry.events.indexOf(f.event) >= 0)) return false;
+      if (f.group && !(one.entry && one.entry.groupKey === f.group)) return false;
+      if (f.belt && one.belt !== f.belt) return false;
+      if (f.look === 'none' && one.entry) return false;
+      if (f.look === 'check' && !(one.entry && one.entry.checkGroup)) return false;
+      if (f.look === 'unpaid' && !owes(one)) return false;
+      if (f.look === 'back' && !wentBack(one)) return false;
+      if (f.look === 'owed' && !one.owedCents) return false;
+      if (f.look === 'waiting' && !one.waitlisted) return false;
+      return !q || (one.name + ' ' + school(one)).toLowerCase().indexOf(q) >= 0;
+    });
+  }
+  function filterOn() { return !!at.q.trim() || Object.keys(at.filter).some(function (key) { return at.filter[key]; }); }
+  function chip(kind, key, label, people) {
+    var on = at.filter[kind] === key;
+    return '<button type="button" class="chip tn-count' + (on ? ' on' : '') + '" data-act="tn-filter" data-kind="' + kind + '" data-key="' + at.ctx.esc(key) + '" aria-pressed="' + on + '">' + at.ctx.esc(label) + ' <b>' + people + '</b></button>';
+  }
+
+  function rosterHtml() {
+    var esc = at.ctx.esc, roster = at.roster;
+    if (!roster || roster.loading) return '<p class="quiet" role="status">Loading…</p>';
+    if (roster.failed) return retry(roster.failed, 'roster');
+    var counts = roster.counts, people = roster.people;
+    var owed = people.filter(function (one) { return one.owedCents; }).length, unpaid = people.filter(owes).length, back = people.filter(wentBack).length;
+    var belts = roster.words.beltChoices.filter(function (one) { return people.some(function (person) { return person.belt === one.key; }); });
+    var look = [counts.noEvents && ['none', 'No events yet', counts.noEvents], counts.checkGroup && ['check', 'Check the group', counts.checkGroup], unpaid && ['unpaid', 'Not paid', unpaid], back && ['back', 'Payment went back', back], owed && ['owed', 'Difference open', owed], counts.waitlisted && ['waiting', 'Waiting', counts.waitlisted]].filter(Boolean);
+    var rows = shown();
+    return '<div class="tn-top"><p><strong>' + counts.people + (counts.people === 1 ? ' competitor' : ' competitors') + '</strong></p>' +
+      (at.setup.saved.active ? '<button type="button" class="big primary" data-act="tn-add">Sign up a student</button>' : '') + '</div>' +
+      '<p class="meta">By event</p><div class="tn-chips">' + counts.byEvent.map(function (one) { return chip('event', one.key, one.name, one.people); }).join('') + '</div>' +
+      '<p class="meta">By group</p><div class="tn-chips">' + counts.byGroup.map(function (one) { return chip('group', one.key, one.name, one.people); }).join('') + '</div>' +
+      (look.length ? '<p class="meta">To take care of</p><div class="tn-chips">' + look.map(function (one) { return chip('look', one[0], one[1], one[2]); }).join('') + '</div>' : '') +
+      (counts.jerseys.length ? '<p class="tn-jerseys"><strong>Free jerseys:</strong> ' + esc(counts.jerseys.map(function (one) { return one.size + ' × ' + one.people; }).join(', ')) + '</p>' : '') +
+      '<div class="event-grid"><label>Find a name or school<input id="tn-q" type="search" autocomplete="off" data-caret="tournament" value="' + esc(at.q) + '"></label>' +
+      '<label>Belt<select data-tn-belt><option value="">Every belt</option>' + belts.map(function (one) { return '<option value="' + esc(one.key) + '"' + (at.filter.belt === one.key ? ' selected' : '') + '>' + esc(one.name) + '</option>'; }).join('') + '</select></label></div>' +
+      '<p class="meta" role="status">' + rows.length + ' of ' + people.length + ' shown.' + (filterOn() ? ' <button type="button" class="textbtn" data-act="tn-clear">Show everybody</button>' : '') + '</p>' +
+      (rows.length ? '<ul class="tn-people">' + rows.map(personRow).join('') + '</ul>' : '<p class="quiet">' + (people.length ? 'Nobody matches.' : 'Nobody is signed up yet.') + '</p>') +
+      (people.length ? '<div class="tn-acts"><button type="button" class="big" data-act="tn-print" data-what="roster">Print the roster</button><button type="button" class="big" data-act="tn-print" data-what="rings">Print a list for each event</button><button type="button" class="big" data-act="tn-csv">Download a spreadsheet</button></div>' : '');
+  }
+
+  function difference(cents) { return cents > 0 ? money(cents) + ' more to collect' : money(-cents) + ' to give back'; }
+
+  function personRow(one) {
+    var esc = at.ctx.esc, entry = one.entry;
+    var about = [one.beltName || 'No belt on file', one.age == null ? '' : 'Age ' + one.age, school(one)].filter(Boolean).join(' · ');
+    var history = one.changes.length ? '<details class="tn-history"><summary>' + (one.changes.length === 1 ? '1 change' : one.changes.length + ' changes') + '</summary><ul>' + one.changes.map(function (item) {
+      return '<li>' + esc(at.ctx.day(item.on) + ', ' + item.by + ': ' + item.reason) + (item.owedCents ? '. ' + esc(difference(item.owedCents)) + (item.handledBy ? ', done by ' + esc(item.handledBy) : '') : '') + '</li>';
+    }).join('') + '</ul></details>' : '';
+    return '<li class="tn-person' + (one.waitlisted ? ' is-waiting' : '') + '"><div class="tn-main"><strong>' + esc(one.name) + '</strong><span class="meta">' + esc(about) + '</span>' +
+      (entry ? '<span class="tn-group">' + esc(entry.groupName) + (entry.package ? ' · Package' + (entry.otherDate ? (entry.otherDateOff ? '. ' + esc(entry.otherDate) + ' was canceled' : ', also ' + esc(entry.otherDate)) : '') + (entry.jerseySize ? ' · Jersey ' + esc(entry.jerseySize) : '') : '') + '</span><span class="tn-list">' + esc(entry.eventNames.join(', ')) + '</span>' : '<span class="roster-flag">No events picked yet</span>') +
+      (entry && entry.checkGroup ? '<span class="roster-flag">Check the group' + (entry.reason ? ': ' + esc(entry.reason) : '') + '</span>' : '') + history + '</div>' +
+      '<div class="tn-end"><span class="' + (owes(one) || wentBack(one) ? 'roster-flag' : 'meta') + '">' + esc(payWords(one)) + '</span>' +
+      (one.owedCents ? '<span class="roster-flag">' + esc(difference(one.owedCents)) + '</span><button type="button" class="textbtn" data-act="tn-handled" data-id="' + esc(one.id) + '" data-cents="' + one.owedCents + '">Mark as done</button>' : '') +
+      '<button type="button" class="textbtn" data-act="tn-edit" data-id="' + esc(one.id) + '">' + (entry ? 'Change' : 'Pick events') + '</button></div></li>';
+  }
+
+  // -------------------------------------------------------------------------
+  // Sign somebody up, or change them.
+  // -------------------------------------------------------------------------
+
+  function blank() { return { id: '', kind: 'member', who: '', guest: { name: '', email: '', birthDate: '', school: '', rank: '' }, view: null, group: '', events: [], package: false, size: '', plan: '', reason: '', price: null, note: '', loading: false }; }
+
+  function subject() {
+    var p = at.person;
+    if (p.id) return p.visiting ? { guest: { name: p.name, rank: p.guest.rank, school: p.guest.school, birthDate: p.guest.birthDate } } : { memberId: p.who };
+    return p.kind === 'member' ? { memberId: p.who } : { guest: { name: p.guest.name, email: p.guest.email || undefined, birthDate: p.guest.birthDate || undefined, school: p.guest.school, rank: p.guest.rank } };
+  }
+  function entryOf(p) { return { group: p.group, events: p.events, package: p.package, jerseySize: p.size || null }; }
+
+  /** Asks the server what this person may enter and what it comes to. Writes nothing. */
+  function look() {
+    var p = at.person, mark = seq += 1;
+    if (p.kind === 'member' ? !p.who : !p.guest.rank) { p.view = null; p.price = null; return; }
+    p.loading = true;
+    function late() { return at.person !== p || mark !== seq; }
+    var ready = p.view && p.group && p.events.length;
+    var asks = subject();
+    asks.plan = p.plan || p.had || undefined;
+    if (ready) asks.entry = entryOf(p);
+    ask(base() + '/quote', { method: 'POST', body: asks }, function (res) {
+      if (late()) return;
+      if (!res.ok || !res.body || !res.body.person) { p.loading = false; p.price = null; p.note = said(res, 'The price did not load. Try again.'); return; }
+      var first = !p.view;
+      p.view = res.body.person;
+      if (!p.had && !p.plan && p.view.who !== 'visiting') p.had = p.view.who;
+      p.price = res.body.price; p.note = '';
+      if (first && !p.group) p.group = p.view.suggested || '';
+      if (!p.id || !p.events.length) { p.loading = false; return; }
+      // A change is priced with the rules this person signed up with, so only what changed makes a difference.
+      ask(base() + '/entries/' + encodeURIComponent(p.id), { method: 'POST', body: { entry: entryOf(p), plan: p.plan || undefined, guest: asks.guest, preview: true } }, function (seen) {
+        if (late()) return;
+        p.loading = false;
+        if (!seen.ok || !seen.body || !seen.body.after) { p.change = null; p.price = null; p.note = said(seen, 'The price did not load. Try again.'); return; }
+        p.change = seen.body;
+        p.price = { lines: seen.body.after.lines, totalCents: seen.body.after.totalCents, paidTo: seen.body.after.paidTo };
+      });
+    });
+  }
+
+  function openPerson(one) {
+    var p = at.person = blank();
+    at.view = 'person';
+    if (!one) return;
+    p.id = one.id; p.name = one.name; p.visiting = one.visiting; p.kind = one.visiting ? 'guest' : 'member'; p.who = one.memberId || '';
+    p.guest.rank = one.belt || ''; p.guest.school = one.visiting ? one.school || '' : ''; p.guest.birthDate = (one.entry && one.entry.birthDate) || '';
+    if (one.entry) {
+      p.group = one.entry.groupKey; p.events = one.entry.events.slice(); p.package = one.entry.package; p.size = one.entry.jerseySize || '';
+      if (one.entry.who !== 'visiting') p.had = one.entry.who;
+    }
+    look();
+  }
+
+  function guestHtml(p) {
+    var esc = at.ctx.esc;
+    function field(key, label, type, more) { return '<label>' + label + '<input id="tn-guest-' + key + '" data-tn-guest="' + key + '" type="' + type + '" value="' + esc(p.guest[key]) + '"' + (more || '') + '></label>'; }
+    var belt = '<label>Belt<select data-tn-guest="rank"><option value="">Pick the belt…</option>' + at.setup.words.beltChoices.map(function (one) {
+      return '<option value="' + esc(one.key) + '"' + (p.guest.rank === one.key ? ' selected' : '') + '>' + esc(one.name) + '</option>';
+    }).join('') + '</select></label>';
+    if (p.id) return '<div class="event-grid">' + belt + field('school', 'School', 'text', ' maxlength="80"') + '</div>';
+    return '<div class="event-grid">' + field('name', 'Name of the competitor', 'text', ' maxlength="60" autocomplete="off"') + field('birthDate', 'Birth date', 'date') + field('school', 'School', 'text', ' maxlength="80" autocomplete="off"') + belt + '</div>' + field('email', 'Email (optional)', 'email', ' autocomplete="off"');
+  }
+
+  function personHtml() {
+    var esc = at.ctx.esc, p = at.person, view = p.view;
+    if (!p.id && p.kind === 'member') {
+      var found = at.ctx.picked();
+      if ((found ? found.id : '') !== p.who) {
+        var kept = blank();
+        kept.who = found ? found.id : '';
+        at.person = p = kept;
+        view = null;
+        look();
+      }
+    }
+    var top = '<h4>' + (p.id ? 'Change ' + esc(p.name) : 'Sign up a student') + '</h4>' + (p.id ? (p.visiting ? guestHtml(p) : '') :
+      '<div class="tn-chips"><button type="button" class="chip' + (p.kind === 'member' ? ' on' : '') + '" data-act="tn-kind" data-kind="member">Our student</button><button type="button" class="chip' + (p.kind === 'guest' ? ' on' : '') + '" data-act="tn-kind" data-kind="guest">Student from another school</button></div>' +
+      (p.kind === 'member' ? at.ctx.findHtml() : guestHtml(p)));
+    var group = view && view.groups.filter(function (one) { return one.key === p.group; })[0];
+    var body = '';
+    if (view) {
+      body = '<p class="meta">' + esc([view.beltName || 'No belt on file', view.levelName, view.whoName].filter(Boolean).join(' · ')) + '</p>' +
+        (view.who !== 'visiting' ? '<label>Plan<select data-tn-p="plan">' + ['adp', 'member'].map(function (who) {
+          return '<option value="' + who + '"' + (who === (p.plan || view.who) ? ' selected' : '') + '>' + esc(at.setup.words.who[who]) + '</option>';
+        }).join('') + '</select></label>' : '') +
+        '<label>Group<select data-tn-p="group"><option value="">Pick a group…</option>' + view.groups.map(function (one) {
+          return '<option value="' + esc(one.key) + '"' + (one.key === p.group ? ' selected' : '') + '>' + esc(one.name + ', ' + money(one.oneCents) + (one.key === view.suggested ? ' (fits this student)' : '')) + '</option>';
+        }).join('') + '</select></label>';
+    }
+    if (group) {
+      body += '<fieldset class="tn-set tn-picks"><legend>Events</legend>' + view.events.filter(function (event) { return group.included.concat(group.extras).indexOf(event.key) >= 0; }).map(function (event) {
+        var extra = group.extras.indexOf(event.key) >= 0;
+        return '<label class="checkline"><input type="checkbox" data-tn-event="' + esc(event.key) + '"' + (p.events.indexOf(event.key) >= 0 ? ' checked' : '') + '><span>' + esc(event.name) + '<span class="meta">' + (extra ? '+' + money(p.package ? view.extraPackageCents : view.extraCents) : 'In the price') + '</span></span></label>';
+      }).join('') + '</fieldset>' +
+        (view.package && group.packageCents != null && !p.id ? '<label class="checkline"><input type="checkbox" data-tn-p="package"' + (p.package ? ' checked' : '') + '><span>' + esc(view.package.name) + ', ' + money(group.packageCents) + '<span class="meta">Also signs them up for ' + esc(view.package.otherDate.name) + (view.package.jersey ? '. Free jersey.' : '') + '</span></span></label>' : '') +
+        (p.package && p.id ? '<p class="meta">Part of a package. The events change on both dates.</p>' : '') +
+        (p.package && view.package && view.package.jersey ? '<label>Jersey size<select data-tn-p="size"><option value="">Not picked yet</option>' + view.package.sizes.map(function (one) { return '<option' + (one === p.size ? ' selected' : '') + '>' + esc(one) + '</option>'; }).join('') + '</select></label>' : '');
+    }
+    var other = view && ((p.group && view.suggested && p.group !== view.suggested) || (p.plan && p.plan !== p.had));
+    var why = view && (p.id || other) ? '<label>Reason<input id="tn-reason" data-tn-p="reason" maxlength="200" value="' + esc(p.reason) + '" placeholder="' + (p.id ? 'What the family asked for' : 'Why another group or plan') + '"></label>' : '';
+    return '<div class="card tn-person-form">' + top + body + why + totalHtml(p) +
+      '<div class="event-actions"><button type="button" class="big primary" data-act="tn-person-save"' + (at.busy || p.loading || !p.price ? ' disabled' : '') + '>' + (p.id ? 'Save the change' : 'Sign up') + '</button><button type="button" class="big" data-act="tn-person-close">Cancel</button></div></div>';
+  }
+
+  function totalHtml(p) {
+    var esc = at.ctx.esc;
+    if (p.note) return '<p class="roster-error" role="alert">' + esc(p.note) + '</p>';
+    if (p.loading && !p.price) return '<p class="quiet" role="status">Working out the price…</p>';
+    if (!p.price) return p.view ? '<p class="quiet">' + (p.group ? 'Check the events.' : 'Pick a group and check the events.') + '</p>' : '';
+    var change = p.id && p.change;
+    var words = !change ? (p.price.paidTo === 'host' ? 'They pay the host. Nothing is collected here.' : 'Nothing is charged now. Take the payment at the register. A card fee is added only when a family pays online.')
+      : !change.paid ? 'Not paid yet, so this is the new price.'
+        : change.owedCents === 0 ? 'No difference. Nothing to collect or give back.'
+          : 'Difference: ' + difference(change.owedCents) + '. Nothing is charged or refunded by itself.';
+    return '<div class="tn-total" aria-live="polite"><dl>' + p.price.lines.map(function (line) { return '<div><dt>' + esc(line.label) + '</dt><dd>' + money(line.cents) + '</dd></div>'; }).join('') +
+      '<div class="tn-sum"><dt>Total</dt><dd>' + money(p.price.totalCents) + '</dd></div></dl><p class="' + (change && change.owedCents ? 'tn-difference' : 'meta') + '">' + esc(words) + '</p></div>';
+  }
+
+  function savePerson() {
+    var p = at.person;
+    if (at.busy || !p.price || p.loading) return;
+    if (p.kind === 'guest' && !p.id && p.guest.name.trim().length < 2) { at.ctx.toast('bad', 'Add the name of the competitor.'); return; }
+    if (p.id && p.reason.trim().length < 3) { at.ctx.toast('bad', 'Write a short reason for the change.'); return; }
+    at.busy = true;
+    at.ctx.render();
+    var body = subject();
+    body.entry = entryOf(p); body.plan = p.plan && p.plan !== p.had ? p.plan : undefined; body.reason = p.reason.trim() || undefined;
+    ask(base() + (p.id ? '/entries/' + encodeURIComponent(p.id) : '/sign-up'), { method: 'POST', body: body }, function (res) {
+      at.busy = false;
+      var answer = res.body || {};
+      if (!res.ok) { at.ctx.toast('bad', res.offline ? 'The CRM did not answer. Check the roster before you try again.' : said(res, 'That was not saved. Try again.')); if (res.offline) reload(); return; }
+      if (p.id ? !answer.saved : !answer.persisted) { at.ctx.toast('bad', 'Nothing was saved. Event sign-ups are turned off in the CRM.'); return; }
+      at.view = ''; at.person = null;
+      at.ctx.unpick();
+      if (p.id) at.ctx.toast('ok', 'Saved.' + (answer.bothDates ? ' Both dates changed.' : '') + (answer.owedCents ? ' ' + difference(answer.owedCents) + '. Mark it as done when it is.' : ''));
+      else {
+        var waiting = answer.draft && answer.draft.status === 'waitlisted';
+        at.ctx.toast('ok', waiting ? 'This tournament is full. They are on the waitlist, and nothing was charged.' : 'Signed up' + (answer.alsoSignedUpFor ? ', and also for ' + answer.alsoSignedUpFor : '') + '. Nothing was charged.');
+      }
+      reload();
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Paper and a file.
+  // -------------------------------------------------------------------------
+
+  /** Written as words when it starts like a formula, so a spreadsheet never runs what a family typed. */
+  function cell(value) {
+    var text = String(value == null ? '' : value);
+    if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+    return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  }
+  function columns() { return at.roster.counts.byEvent; }
+  function csv(people) {
+    var events = columns();
+    var lines = [['Name', 'School', 'Age', 'Belt', 'Group', 'Status'].concat(events.map(function (one) { return one.name; }), ['Package', 'Jersey size', 'Price', 'Paid', 'Payment', 'Difference', 'Note'])];
+    people.forEach(function (one) {
+      var entry = one.entry;
+      lines.push([one.name, school(one), one.age, one.beltName, entry ? entry.groupName : '', one.waitlisted ? 'Waiting' : 'Signed up']
+        .concat(events.map(function (event) { return entry && entry.events.indexOf(event.key) >= 0 ? 'X' : ''; }),
+          [entry && entry.package ? 'Yes' : '', entry && entry.jerseySize, entry ? (entry.totalCents / 100).toFixed(2) : '', one.paidCents == null ? '' : (one.paidCents / 100).toFixed(2), STATES[one.state], one.owedCents ? difference(one.owedCents) : '', !entry ? 'No events picked yet' : entry.checkGroup ? 'Check the group' : '']));
+    });
+    return '\ufeff' + lines.map(function (line) { return line.map(cell).join(','); }).join('\r\n') + '\r\n';
+  }
+  function download() {
+    var people = shown();
+    var link = root.document.createElement('a');
+    link.href = root.URL.createObjectURL(new root.Blob([csv(people)], { type: 'text/csv;charset=utf-8' }));
+    link.download = (at.setup.event.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'tournament') + '-' + (at.setup.event.startsOn || 'roster') + '.csv';
+    link.click();
+    root.setTimeout(function () { root.URL.revokeObjectURL(link.href); }, 1000);
+    at.ctx.toast('ok', 'The file has ' + people.length + (people.length === 1 ? ' person.' : ' people.') + ' It has names and ages of children in it, so keep it safe.');
+  }
+
+  function paper(what) {
+    var esc = at.ctx.esc, people = shown().filter(function (one) { return !one.waitlisted; }), events = columns();
+    var head = '<h1>' + esc(at.setup.event.name) + '</h1><p>' + esc((at.setup.event.startsOn ? at.ctx.day(at.setup.event.startsOn) + ' · ' : '') + people.length + (people.length === 1 ? ' competitor' : ' competitors') + (filterOn() ? ' (only the ones you filtered)' : '')) + '</p>';
+    if (what === 'roster') {
+      return head + '<table class="tn-wide"><thead><tr><th class="n">Name</th><th class="a">Age</th><th>Belt</th><th>School</th><th>Group</th>' + events.map(function (one) { return '<th class="x"><span>' + esc(one.name) + '</span></th>'; }).join('') + '</tr></thead><tbody>' + people.map(function (one) {
+        return '<tr><td>' + esc(one.name) + '</td><td>' + (one.age == null ? '' : one.age) + '</td><td>' + esc(one.beltName || '') + '</td><td>' + esc(school(one)) + '</td><td>' + esc(one.entry ? one.entry.groupName : 'No events yet') + '</td>' +
+          events.map(function (event) { return '<td class="x">' + (one.entry && one.entry.events.indexOf(event.key) >= 0 ? 'X' : '') + '</td>'; }).join('') + '</tr>';
+      }).join('') + '</tbody></table>';
+    }
+    // For rings: together by group, then belt, then age.
+    var order = at.roster.words.beltChoices.map(function (one) { return one.key; });
+    return head + events.map(function (event) {
+      var here = people.filter(function (one) { return one.entry && one.entry.events.indexOf(event.key) >= 0; }).sort(function (a, b) {
+        return a.entry.groupName.localeCompare(b.entry.groupName) || order.indexOf(a.belt) - order.indexOf(b.belt) || (a.age == null ? 999 : a.age) - (b.age == null ? 999 : b.age) || a.name.localeCompare(b.name);
+      });
+      return !here.length ? '' : '<section><h2>' + esc(event.name) + ' (' + here.length + ')</h2><table><thead><tr><th>Group</th><th>Belt</th><th>Age</th><th>Name</th><th>School</th><th>Ring</th></tr></thead><tbody>' + here.map(function (one) {
+        return '<tr><td>' + esc(one.entry.groupName) + '</td><td>' + esc(one.beltName || '') + '</td><td>' + (one.age == null ? '' : one.age) + '</td><td>' + esc(one.name) + '</td><td>' + esc(school(one)) + '</td><td class="ring"></td></tr>';
+      }).join('') + '</tbody></table></section>';
+    }).join('');
+  }
+  function print(what) {
+    var sheet = root.document.createElement('div');
+    sheet.id = 'tn-print';
+    // The roster is wide, so it asks for paper on its side. It also fits on upright paper, for a browser that does not listen.
+    if (what === 'roster') sheet.className = 'tn-side';
+    sheet.innerHTML = paper(what);
+    root.document.body.appendChild(sheet);
+    root.document.body.classList.add('tn-printing');
+    try { root.print(); } finally {
+      root.document.body.classList.remove('tn-printing');
+      sheet.remove();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Taps and typing.
+  // -------------------------------------------------------------------------
+
+  function handle(act, el, ctx) {
+    if (act.indexOf('tn-') !== 0) return false;
+    at.ctx = Object.assign({}, at.ctx, ctx);
+    var p = at.person;
+    if (act === 'tn-retry') { if (el.getAttribute('data-what') === 'setup') loadSetup(); else loadRoster(); }
+    else if (act === 'tn-switch') {
+      var on = el.getAttribute('data-on') === '1';
+      if (!root.confirm(on ? 'Turn on tournament sign-up for LVLUP? Families can then sign up for each tournament that uses its events and prices.' : 'Turn off tournament sign-up for LVLUP? Families can no longer sign up for a tournament online.')) return true;
+      ask('/v1/tournaments/switch', { method: 'POST', body: { on: on } }, function (res) {
+        if (res.ok && res.body && res.body.on === on) { at.setup.on = on; at.ctx.toast('ok', on ? 'Tournament sign-up is on.' : 'Tournament sign-up is off.'); }
+        else at.ctx.toast('bad', said(res, 'That was not saved. Try again.'));
+      });
+      return true;
+    }
+    else if (act === 'tn-rules') { at.view = 'rules'; at.top = true; }
+    else if (act === 'tn-fold') { var part = el.getAttribute('data-key'); at.open[part] = !at.open[part]; }
+    else if (act === 'tn-off') {
+      if (!root.confirm('Turn off the tournament prices? This becomes an ordinary event. Everybody who is signed up stays signed up.')) return true;
+      ask(base(), { method: 'PUT', body: { version: at.setup.saved.version, active: false, rules: at.setup.saved.rules, partnerEventId: null } }, function (res) {
+        at.ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? 'Turned off. This is an ordinary event now.' : said(res, 'That was not saved. Try again.'));
+        if (res.ok) { took(res.body); at.ctx.reload(); }
+      });
+      return true;
+    }
+    else if (act === 'tn-back') { if (!sureToLeave()) return true; took(at.setup); at.view = ''; at.open = {}; at.top = true; }
+    else if (act === 'tn-preset') {
+      if (!sure()) return true;
+      at.draft = copy(at.setup.presets.filter(function (one) { return one.key === el.getAttribute('data-key'); })[0].rules);
+      at.typed = {}; at.dirty = true; at.open = {};
+      if (!at.setup.saved) at.active = at.setup.on;
+    }
+    else if (act === 'tn-event-add') { at.draft.events.push({ key: newKey(at.draft.events, 'event_'), name: '' }); at.dirty = true; }
+    else if (act === 'tn-event-remove') {
+      var gone = at.draft.events.splice(Number(el.getAttribute('data-i')), 1)[0];
+      at.draft.groups.forEach(function (group) { group.included = toggle(group.included, gone.key, false); group.extras = toggle(group.extras, gone.key, false); });
+      at.dirty = true;
+    }
+    else if (act === 'tn-group-add') {
+      at.draft.groups.push({ key: newKey(at.draft.groups, 'group_'), name: '', who: Object.keys(at.setup.words.who), levels: Object.keys(at.setup.words.levels), included: [], extras: [], oneCents: 0, packageCents: null });
+      at.open['group.' + at.draft.groups[at.draft.groups.length - 1].key] = true;
+      at.dirty = true;
+    }
+    else if (act === 'tn-group-remove') { at.draft.groups.splice(Number(el.getAttribute('data-i')), 1); at.typed = {}; at.dirty = true; }
+    else if (act === 'tn-save') { saveRules(); return true; }
+    else if (act === 'tn-filter') { var kind = el.getAttribute('data-kind'), key = el.getAttribute('data-key'); at.filter[kind] = at.filter[kind] === key ? '' : key; }
+    else if (act === 'tn-clear') { at.filter = {}; at.q = ''; }
+    else if (act === 'tn-add') { at.ctx.unpick(); openPerson(null); }
+    else if (act === 'tn-kind') { at.ctx.unpick(); at.person = blank(); at.person.kind = el.getAttribute('data-kind'); }
+    else if (act === 'tn-edit') openPerson(at.roster.people.filter(function (one) { return one.id === el.getAttribute('data-id'); })[0]);
+    else if (act === 'tn-person-close') { at.view = ''; at.person = null; at.ctx.unpick(); }
+    else if (act === 'tn-person-save') { if (p) savePerson(); return true; }
+    else if (act === 'tn-handled') {
+      var cents = Number(el.getAttribute('data-cents'));
+      if (!root.confirm((cents > 0 ? 'Did you collect ' + money(cents) + '?' : 'Did you give back ' + money(-cents) + '?') + ' This only marks it as done. It does not take or give back money.')) return true;
+      ask(base() + '/entries/' + encodeURIComponent(el.getAttribute('data-id')) + '/handled', { method: 'POST', body: { owedCents: cents } }, function (res) {
+        at.ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? 'Marked as done.' : said(res, 'That was not saved. Try again.'));
+        loadRoster();
+      });
+      return true;
+    }
+    else if (act === 'tn-print') { print(el.getAttribute('data-what')); return true; }
+    else if (act === 'tn-csv') { download(); return true; }
+    else return false;
+    at.ctx.render();
+    goTop();
+    return true;
+  }
+
+  function typed() { return at.dirty && at.view === 'rules'; }
+  function sureToLeave() {
+    if (!typed()) return true;
+    if (!root.confirm('Close without saving? What you typed will be gone.')) return false;
+    at.dirty = false; at.view = '';
+    if (at.setup && at.setup.presets) took(at.setup);
+    return true;
+  }
+
+  /** Typing and picking. True when the box was its own. */
+  function onInput(el, ctx) {
+    if (!el || !el.getAttribute || !at.ctx) return false;
+    at.ctx = Object.assign({}, at.ctx, ctx);
+    if (el.id === 'tn-q') { at.q = el.value; at.ctx.render(); return true; }
+    if (el.getAttribute('data-tn-belt') != null) { at.filter.belt = el.value; at.ctx.render(); return true; }
+    if (el.getAttribute('data-tn')) { if (at.draft || el.getAttribute('data-tn') === 'copy') { if (typeRule(el)) at.ctx.render(); } return true; }
+    var p = at.person;
+    var guest = el.getAttribute('data-tn-guest'), field = el.getAttribute('data-tn-p'), event = el.getAttribute('data-tn-event');
+    if (!guest && !field && !event) return false;
+    if (!p) return true;
+    if (guest) {
+      p.guest[guest] = el.value;
+      if (guest !== 'rank') return true;
+      p.view = null; if (!p.id) { p.group = ''; p.events = []; }
+    } else if (event) p.events = toggle(p.events, event, el.checked === true);
+    else if (field === 'reason') { p.reason = el.value; return true; }
+    else if (field === 'package') p.package = el.checked === true;
+    else {
+      p[field] = el.value;
+      if (field === 'group') {
+        var group = p.view.groups.filter(function (one) { return one.key === p.group; })[0];
+        p.events = group ? p.events.filter(function (one) { return group.included.concat(group.extras).indexOf(one) >= 0; }) : [];
+      }
+      if (field === 'plan' && !p.id) { p.view = null; p.group = ''; p.events = []; }
+    }
+    p.price = null; p.change = null; p.note = '';
+    look();
+    at.ctx.render();
+    return true;
+  }
+
+  root.CrmTournamentDesk = { html: html, mine: mine, editorNote: editorNote, handle: handle, onInput: onInput, typed: typed, mayLeave: sureToLeave, reset: function () { at = fresh(''); }, csv: function () { return csv(shown()); }, paper: paper };
+})(window);

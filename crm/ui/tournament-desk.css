@@ -1,0 +1,81 @@
+/* Tournaments on the event sheet: prices, sign-up, and the roster for rings. */
+.tn { display: grid; gap: 10px; min-width: 0; margin: 14px 0; }
+.tn > *, .tn-form > * { min-width: 0; }
+.tn h3, .tn h4, .tn p { margin: 0; }
+.tn h4 { font-size: 16px; }
+.tn .note .big { margin-top: 10px; }
+.tn .textbtn { justify-self: start; min-height: 44px; padding: 0 4px; color: var(--accent); }
+.tn-status { display: grid; gap: 8px; }
+.tn-form { display: grid; gap: 12px; }
+.tn-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.tn-chips .chip { min-height: 44px; }
+.tn-count b { margin-left: 4px; font-variant-numeric: tabular-nums; }
+.tn-set { display: flex; flex-wrap: wrap; gap: 0 18px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.tn-set legend, .tn-who strong { padding: 0; font-weight: 800; font-size: 14px; }
+.tn-set .checkline { min-height: 44px; }
+.tn-allow { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.tn-allow label { min-width: 0; }
+.tn-events { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px 14px; }
+.tn-event { display: flex; align-items: end; gap: 6px; }
+.tn-event label { flex: 1; min-width: 0; }
+.tn-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.tn-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.tn-top .big { width: auto; }
+.tn-jerseys { padding: 10px 12px; border-radius: 12px; background: var(--accent-soft); overflow-wrap: anywhere; }
+.tn-people { list-style: none; margin: 0; padding: 0; }
+.tn-person { display: flex; justify-content: space-between; gap: 6px 14px; padding: 12px 0; border-top: 1px solid var(--line); }
+.tn-person.is-waiting { opacity: 0.7; }
+.tn-main { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.tn-group { font-weight: 700; font-size: 14px; }
+.tn-list { font-size: 14px; }
+.tn-end { display: flex; flex-direction: column; align-items: flex-end; flex: 0 0 auto; max-width: 45%; text-align: right; }
+.tn-history { font-size: 13px; }
+.tn-history summary { display: flex; align-items: center; min-height: 44px; font-weight: 700; cursor: pointer; }
+.tn-history ul { margin: 0; padding-left: 18px; }
+.tn-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.tn-acts .big { flex: 1 1 180px; width: auto; }
+.tn-person-form { display: grid; gap: 12px; }
+.tn-total { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.tn-total dl { margin: 0 0 6px; }
+.tn-total dl > div { display: flex; justify-content: space-between; gap: 14px; padding: 4px 0; }
+.tn-total dd { margin: 0; font-variant-numeric: tabular-nums; }
+.tn-sum { border-top: 1px solid var(--line); font-weight: 800; font-size: 18px; }
+.tn-difference { color: var(--warn-ink); font-weight: 700; }
+.tn-form .ev-form-group { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.tn-form .chip { max-width: 100%; height: auto; white-space: normal; text-align: left; }
+.tn-form select { max-width: 100%; }
+.tn-part { gap: 0; }
+.tn-fold { display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; min-height: 48px; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.tn-fold > span:first-child { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.tn-turn { flex: 0 0 auto; font-size: 24px; line-height: 1; color: var(--accent); }
+.tn-fold[aria-expanded="true"] { margin-bottom: 8px; }
+@media (max-width: 480px) {
+  .tn-person { flex-direction: column; }
+  .tn-end { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; max-width: none; text-align: left; }
+}
+
+#tn-print { display: none; }
+@page tn-side { size: letter landscape; margin: 10mm; }
+@media print {
+  #tn-print.tn-side { page: tn-side; }
+  body.tn-printing > *:not(#tn-print) { display: none !important; }
+  body.tn-printing { background: #fff; }
+  body.tn-printing #tn-print { display: block; color: #000; font: 11pt/1.3 Arial, sans-serif; }
+  #tn-print h1 { margin: 0; font-size: 16pt; }
+  #tn-print h2 { margin: 14pt 0 4pt; font-size: 13pt; break-after: avoid; }
+  /* Half of an outside border is drawn outside the table. */
+  #tn-print table { width: calc(100% - 2pt); margin: 0 1pt; border-collapse: collapse; font-size: 9.5pt; }
+  #tn-print th, #tn-print td { padding: 3pt 4pt; border: 0.5pt solid #777; text-align: left; vertical-align: top; }
+  #tn-print thead { display: table-header-group; }
+  #tn-print tr { break-inside: avoid; }
+  #tn-print .x { text-align: center; font-weight: 700; }
+  #tn-print .ring { width: 60pt; }
+  /* The roster has a column for every event, so their names stand up and everything stays on the paper. */
+  #tn-print .tn-wide { table-layout: fixed; font-size: 8.5pt; }
+  #tn-print .tn-wide th, #tn-print .tn-wide td { padding: 2pt 3pt; overflow-wrap: anywhere; }
+  #tn-print .tn-wide .n { width: 21%; }
+  #tn-print .tn-wide .a { width: 5%; }
+  #tn-print .tn-wide .x { width: 4%; padding: 2pt 0; }
+  #tn-print .tn-wide th.x { height: 92pt; vertical-align: bottom; }
+  #tn-print .tn-wide th.x span { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; }
+}

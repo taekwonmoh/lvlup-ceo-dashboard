@@ -744,6 +744,7 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
             description, brand, capacity, price_cents, member_price_cents, non_member_price_cents,
             photo_url, featured, hidden_from_students, spots_display, rank_advancement, tournament,
             slug, published, registered, all_schools, show_in_lvlup_member_portal, audience, cancelled_at, ${OFFER_CENTS_SQL},
+            exists (select 1 from tournament_rules r where r.event_id = events.id and r.active) as tournament_on,
             (select json_agg(json_build_object('id', t.id, 'name', t.name, 'amountCents', t.amount_cents, 'memberOnly', t.member_only, 'capacity', t.capacity) order by t.sort, t.name)
                from event_price_tiers t where t.event_id = events.id and t.active) as tiers`;
   const eventWhere = `from events
@@ -788,6 +789,8 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
       hiddenFromStudents: row.hidden_from_students === true,
       rankAdvancement: row.rank_advancement === true,
       tournament: row.tournament === true,
+      // People pick events and the price follows. Not the same as the line above, which is credit toward black belt.
+      tournamentOn: row.tournament_on === true,
       slug: row.slug ? String(row.slug) : '',
       ...staffLink(selling, row),
       audience: row.audience === 'members' ? 'members' : 'public',

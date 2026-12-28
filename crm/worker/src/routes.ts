@@ -155,6 +155,7 @@ import { handleEventsImport, isEventsImportPath } from '../../src/events-import.
 import { handleEventsAdmin, isEventsAdminPath } from '../../src/events-admin.ts';
 import { handlePrivateLessonsAdmin, isPrivateLessonsAdminPath } from '../../src/private-lessons-admin.ts';
 import { handleEventRegistration, isEventRegistrationPath } from '../../src/event-registration-staff.ts';
+import { handleTournament, isTournamentPath } from '../../src/tournament-staff.ts';
 import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
 import { handleEventsPublic, listMemberSiteEvents } from '../../src/events-public.ts';
 import { deskVitals, isDeskVitalsPath } from '../../src/desk-vitals.ts';
@@ -1546,6 +1547,11 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
       });
+    }
+    // Tournaments: the rules of one event, signing people up for its events, changes, and the roster.
+    // Before the event roster, which shares the /v1/events/:id paths. Charges nothing.
+    if (isTournamentPath(parts)) {
+      return await handleTournament({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
     }
     // Staff event roster: add members / quick-add walk-in guests, cancel a spot,
     // move a registration to another event, and read the roster. Wired BEFORE the

@@ -43,6 +43,7 @@ import { handlePublicCheckout, isPublicCheckoutPath, publicPaymentOn, type Check
 import { refuseEventOnHold } from './hold-gate.ts';
 import { isPrivateLessonRow } from './private-lessons.ts';
 import { cardRequiredToBook, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
+import { BELT_CHOICES, pickEventsFirst, tournamentOf, TOURNAMENT_SQL, withTournament, type Tournament } from './tournament-entries.ts';
 
 export type PublicBookingEnv = RegistrationBillingEnv & CheckoutEnv;
 
@@ -90,6 +91,8 @@ export type PublicEvent = {
   privateBooking?: boolean;
   /** The event's own picture, the one the members' homepage shows. */
   photoUrl?: string | null;
+  /** Set for an active tournament: people pick events, and the price comes from these rules. */
+  tournament?: Tournament | null;
 };
 
 export type Buyer = 'member' | 'guest';
@@ -123,7 +126,7 @@ function mapTier(row: Record<string, unknown>): PublicTier {
 
 function mapEvent(row: Record<string, unknown>, tiers: PublicTier[], onGoNinja: boolean): PublicEvent {
   const prices = eventPrices(row);
-  return {
+  return withTournament<PublicEvent>({
     id: String(row.id),
     slug: String(row.slug ?? ''),
     name: String(row.name ?? ''),
@@ -151,7 +154,7 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[], onGoNinja: 
     closesOn: row.registration_closes_on == null ? null : String(row.registration_closes_on),
     privateBooking: isPrivateBooking(row),
     photoUrl: String(row.photo_url ?? '').trim() || null,
-  };
+  }, tournamentOf(row));
 }
 
 // Dates as text: a date column otherwise arrives as a Date, which no page can print.
@@ -160,7 +163,8 @@ const EVENT_SELECT =
           start_time, end_time, description, capacity, registered,
           price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields, audience,
           rank_advancement, cancelled_at, instructor_id, photo_url,
-          registration_opens_on::text as registration_opens_on, registration_closes_on::text as registration_closes_on, ${OFFER_CENTS_SQL}
+          registration_opens_on::text as registration_opens_on, registration_closes_on::text as registration_closes_on, ${OFFER_CENTS_SQL},
+          ${TOURNAMENT_SQL}
    from events`;
 
 /** Shared loader: one event row by a unique column, plus its active price tiers. */
@@ -324,8 +328,10 @@ export function publicEventView(event: PublicEvent) {
     customFields: event.customFields,
     published: event.published,
     audience: event.membersOnly ? 'members' : 'public',
-    /** One sign-up can bring this many children. */
-    maxChildren: MAX_CHILDREN,
+    /** One sign-up can bring this many children. In a tournament each person has events of their own, so it is one at a time. */
+    maxChildren: event.tournament ? 1 : MAX_CHILDREN,
+    // The prices above are then "from" prices. What one person pays comes from the quote.
+    ...(event.tournament ? { tournament: { open: event.tournament.open, visitors: event.tournament.rules.visitors, payHost: event.tournament.rules.paidTo === 'host', belts: BELT_CHOICES } } : {}),
   };
 }
 
@@ -689,6 +695,7 @@ export async function handleEventsPublic(input: {
     if (!eventBookingEnabled(env)) {
       return { status: 200, body: { booking: preview, persisted: false, charges: false } };
     }
+    if (event.tournament && body.waitlist !== true) throw pickEventsFirst(event.tournament);
     const takesPayment = await publicPaymentOn(pool, env, event);
     const limited = event.tiers.find(tier => tier.id === preview.tierId)?.capacity != null;
     // A full event: a place in line, and nothing is charged.
