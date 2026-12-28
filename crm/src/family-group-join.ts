@@ -91,7 +91,10 @@ const COME_ALONG: Array<{ table: string; key?: string; unless?: string; set?: st
   { table: 'member_photos', set: `, featured = x.featured and (select f.photo_consent from families f where f.id = $2)` },
   { table: 'member_photo_blobs', key: 'storage_path' }, { table: 'photo_upload_grants' }, { table: 'journey_milestones' },
   { table: 'event_registrations' }, { table: 'event_orders' }, { table: 'event_checkouts' }, { table: 'party_bookings' }, { table: 'family_holds' },
-  { table: 'waivers' }, { table: 'member_documents' }, { table: 'member_notes' }, { table: 'message_threads' }, { table: 'registration_block_overrides' },
+  { table: 'waivers' }, { table: 'member_documents' },
+  // A note about one student is found by the student. A family can pin three notes, and the database refuses a fourth.
+  { table: 'member_notes', unless: 'x.member_id is not null', set: `, pinned = x.pinned and (select count(*) from member_notes n where n.family_id in ($1, $2) and n.pinned and n.deleted_at is null) <= 3` },
+  { table: 'message_threads' }, { table: 'registration_block_overrides' },
   { table: 'lesson_packages' }, { table: 'private_lessons' }, { table: 'pro_shop_orders' },
   { table: 'entity_tags', unless: `exists (select 1 from entity_tags o where o.family_id = $2 and o.tag_id = x.tag_id)` },
 ];
@@ -512,7 +515,8 @@ async function undo(pool: SqlPool, actor: Actor, body: Row): Promise<Answer> {
     for (const home of moved.homes) await comeBack(tx, { home, stays, tables, moved, actor });
     await tx.query(`update families set geofence_checkin_opt_in = true where id = $1 and $2`, [stays, moved.stays.phoneCheckIn]);
     if (moved.stays.photoConsent) await tx.query(`update families set photo_consent = true, photo_consent_at = $2::timestamptz, photo_consent_by = $3 where id = $1 and not photo_consent`, [stays, moved.stays.consentAt, moved.stays.consentBy]);
-    await tx.query(`update member_photos p set featured = true from families f where f.id = p.family_id and f.photo_consent and p.id = any($1::uuid[]) and p.deleted_at is null and p.moderation_status = 'approved'`, [moved.stays.featured]);
+    // Every photo is saved again, because the database works out from the family's answer who may see it.
+    await tx.query(`update member_photos p set featured = p.featured or (p.id = any($1::uuid[]) and p.deleted_at is null and p.moderation_status = 'approved') from families f where f.id = p.family_id and f.photo_consent and f.id = any($2::uuid[])`, [moved.stays.featured, [stays, ...ids]]);
     for (const [table, marks] of [['payment_profiles', moved.before.profiles], ['payment_profile_links', moved.before.links]] as const) {
       await tx.query(`update ${table} x set is_default = v.on from unnest($1::uuid[], $2::boolean[]) as v(id, "on") where x.id = v.id and x.is_default <> v.on`, [Object.keys(marks), Object.values(marks)]);
     }

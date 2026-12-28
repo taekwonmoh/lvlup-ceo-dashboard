@@ -248,6 +248,27 @@ test('a look saves nothing, a join changes no bill, and undo puts every row back
   assert.equal((await groups()).length, 1, 'and it is on the list again');
 });
 
+test('photos follow the stricter answer, pinned notes fit, and both come back', async () => {
+  const dana = { first: 'Dana', last: 'Ash', email: 'dana@example.test' };
+  const homes = [await home([dana], [{ first: 'Ana', last: 'Ash', born: '1990-01-01' }]), await home([dana], [{ first: 'Abe', last: 'Ash' }])];
+  await world.pool.query(`update families set photo_consent = true, photo_consent_at = now(), photo_consent_by = 'dana@example.test' where id = $1`, [homes[0].family]);
+  for (const one of homes) {
+    await world.pool.query(`insert into member_photos (family_id, member_id, location_id, storage_path, content_type, byte_size, created_by_email, moderation_status, featured) values ($1, $2, 'waunakee', $3, 'image/jpeg', 10, 'dana@example.test', 'approved', $4)`,
+      [one.family, one.kids[0], `x/${one.family}.jpg`, one === homes[0]]);
+    for (const body of ['one', 'two']) await world.pool.query(`insert into member_notes (family_id, body, pinned) values ($1, $2, true)`, [one.family, body]);
+  }
+  const photos = async () => JSON.stringify(await world.rows(`select family_id, member_id, featured, audience, household_consent from member_photos order by id`));
+  const notes = async () => JSON.stringify(await world.rows(`select family_id, body from member_notes order by id`));
+  const before = [await photos(), await notes()];
+  const { seen, done } = await joinAll(homes.map(one => one.family));
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.ok(seen.notes.some((words: string) => /no to showing photos/.test(words)));
+  assert.equal((await world.one(`select count(*)::int as n from member_photos where featured or audience <> 'household'`)).n, 0);
+  assert.equal((await world.one(`select count(*)::int as n from member_notes where family_id = $1`, [seen.stays])).n, 4);
+  assert.equal((await call(lead(), 'undo', { joinId: done.body.joinId })).status, 200);
+  assert.deepEqual([await photos(), await notes()], before);
+});
+
 test('a check changes nothing at all', async () => {
   const dana = { first: 'Dana', last: 'Ash', email: 'dana@example.test' };
   const [ana, abe] = [await payingKid(dana), await payingKid(dana, { location: 'eastmad' })];
