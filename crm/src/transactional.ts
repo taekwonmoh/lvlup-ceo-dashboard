@@ -197,7 +197,7 @@ function safeLast4(last4: unknown): string | null {
 }
 
 /** One line on an itemized receipt. The amount is for the whole line, before tax and fee. */
-export type ReceiptItem = { description: string; qty: number; amountCents: number };
+export type ReceiptItem = { description: string; qty: number; amountCents: number; /** What was chosen on a custom item, one line each. */ details?: string[] };
 
 /** Automatic tuition: whose it is, who reads the email, and how it was paid ("the Visa ending in 4242"). */
 export type TuitionWords = { students: string; parentName: string; paidWith: string };
@@ -408,6 +408,7 @@ function renderReceipt(info: ReceiptInfo): RenderedMessage {
   if (info.items?.length) {
     for (const item of info.items) {
       lines.push(`${oneLine(item.description, 200) || 'Item'}${item.qty > 1 ? ` x ${item.qty}` : ''}: ${formatMoney(item.amountCents)}`);
+      for (const detail of item.details || []) lines.push(`- ${oneLine(detail, 640)}`);
     }
     lines.push('');
     if (info.taxCents || info.feeCents) lines.push(`Subtotal: ${formatMoney(info.items.reduce((sum, item) => sum + item.amountCents, 0))}`);

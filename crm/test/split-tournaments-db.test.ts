@@ -5,11 +5,11 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { presetRules } from '../src/tournament-rules.ts';
-import { allowRefunds, call, clearMoney, closeDesk, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, TODAY } from './money-desk.ts';
+import { allowRefunds, call, clearMoney, closeDesk, FAMILY, gateway, manager, MEMBER, openDesk, owner, parent, pool, TODAY } from './money-desk.ts';
+import { lee, onePayer, twoPayers } from './split-desk.ts';
 
 const FLAGS = { EVENT_REGISTRATION_ENABLED: '1', EVENT_PUBLIC_BOOKING_ENABLED: '1', CARD_ON_FILE_ENABLED: '1', EVENTS_WRITE_ENABLED: '1' };
 const SIBLING = '00000000-0000-4000-8000-0000000000c3';
-const lee = login({ role: 'guardian', email: 'lee@example.test', locationIds: [], familyIds: [FAMILY], platformRole: 'family' });
 const PACK = { group: 'traditional', events: ['forms'], package: true, jerseySize: 'Youth L' };
 const inDays = (days: number) => new Date(Date.parse(TODAY + 'T12:00:00Z') + days * 86400000).toISOString().slice(0, 10);
 const one = async (sql: string, values: unknown[] = []) => (await pool.query(sql, values)).rows[0];
@@ -22,24 +22,8 @@ async function ask(who: string, method: string, path: string, body?: unknown): P
 }
 let n = 0;
 const newKey = () => `split-tournament-${String(++n).padStart(6, '0')}`;
-let first = '', second = '', leeCard = '', jordanCard = '';
+let first = '', second = '';
 
-async function ownCard(guardian: string, digits: string) {
-  const id = (await one(
-    `insert into payment_profiles (location_id, family_id, customer_profile_id, payment_profile_id, brand, last4, exp_month, exp_year, environment, method_type, link_status)
-     values ('waunakee', null, $1, $2, 'Visa', $3, 12, 2099, 'sandbox', 'card', 'confirmed') returning id::text as id`, ['92000' + digits, '82000' + digits, digits])).id;
-  await pool.query(`insert into payer_payment_methods (payment_profile_id, family_id, guardian_id, is_default, assigned_by) values ($1, $2, $3, true, 'payer')`, [id, FAMILY, guardian]);
-  return id as string;
-}
-async function twoPayers() {
-  const jordan = (await one(`select id::text as id from guardians where email = 'parent@example.test'`)).id;
-  const other = (await one(`insert into guardians (email, first_name, last_name) values ('lee@example.test', 'Lee', 'Sample') returning id::text as id`)).id;
-  await pool.query(`insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'contact')`, [FAMILY, other]);
-  const split = (await one(`insert into payment_splits (family_id, member_id, location_id, share_kind, first_percent, start_on, created_by) values ($1, $2, 'waunakee', 'percent', 50, $3::date, 'test') returning id`, [FAMILY, MEMBER, inDays(-30)])).id;
-  await pool.query(`insert into payment_split_payers (split_id, slot, guardian_id) values ($1, 1, $2), ($1, 2, $3)`, [split, jordan, other]);
-  jordanCard = await ownCard(jordan, '4411');
-  leeCard = await ownCard(other, '4422');
-}
 const pay = (who: string, entries: Record<string, unknown>, more: Record<string, unknown>) =>
   ask(who, 'POST', '/v1/family/event-checkout/pay', { eventId: first, memberIds: Object.keys(entries), key: newKey(), entries, ...more });
 const mine = async (who: string) => (await ask(who, 'GET', '/v1/family/reservations')).body.upcoming.events;
@@ -62,9 +46,8 @@ before(async () => {
 after(closeDesk);
 beforeEach(async () => {
   await clearMoney();
-  for (const table of ['event_registrations', 'event_orders', 'events', 'payer_payment_methods', 'payment_profile_links', 'payment_profiles', 'payment_split_payers', 'payment_splits']) await pool.query(`delete from ${table}`);
-  await pool.query(`delete from guardian_families where guardian_id in (select id from guardians where email = 'lee@example.test')`);
-  await pool.query(`delete from guardians where email = 'lee@example.test'`);
+  for (const table of ['event_registrations', 'event_orders', 'events']) await pool.query(`delete from ${table}`);
+  await onePayer();
   await ask(owner, 'POST', '/v1/tournaments/switch', { on: true });
   const add = async (name: string, on: string) => (await one(
     `insert into events (slug, name, brand, location_id, event_type, starts_on, capacity, registered, price_cents, member_price_cents, published) values ($1, $2, 'lvlup', 'waunakee', 'tournament', $3, 50, 0, 0, 0, true) returning id::text as id`, [`t-${++n}`, name, on])).id;
@@ -76,7 +59,7 @@ beforeEach(async () => {
 });
 
 test('one of two parents who pay separately pays for a package: once, with their own card, and the other one sees the spot and no money', async () => {
-  await twoPayers();
+  const { jordanCard, leeCard } = await twoPayers();
   const entries = { [MEMBER]: PACK };
   const quote = async (who: string) => (await ask(who, 'POST', '/v1/family/event-checkout/quote', { eventId: first, memberIds: [MEMBER], entries })).body;
   assert.deepEqual([(await quote(lee)).methods.map((row: any) => row.id), (await quote(parent)).methods.map((row: any) => row.id)], [[leeCard], [jordanCard]]);

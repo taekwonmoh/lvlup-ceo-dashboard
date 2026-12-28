@@ -926,6 +926,7 @@
     var adminOn = document.querySelector('.admin-tabs button.on');
     if (adminOn && adminOn.scrollIntoView) adminOn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
     if (window.CrmWaivers) window.CrmWaivers.mount(document);
+    if (window.CrmShopCustom) window.CrmShopCustom.mount(document);
     var homeOps = document.querySelector('.home-ops');
     if (homeOps) homeOps.addEventListener('toggle', function () { ui.homeOpsOpen = homeOps.open; });
     var billingSettings = document.querySelector('.fin-settings');

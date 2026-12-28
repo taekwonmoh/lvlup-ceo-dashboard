@@ -107,6 +107,12 @@
   var invQuery = '';
   var invFilter = 'all';
   var cart = [];
+  var custom = null; // The custom price list, when that switch is on.
+  var customKey = null;
+  var pricesOpen = false;
+  var picksKey = null;
+  var picksOn = false;
+  var picksOpen = false;
   /** 'none' until somebody says who is paying, 'guest' for a walk-in, or 'member'. `row` is the member's name and school, kept for a student the loaded list does not have. */
   var buyer = nobody();
   var promoCode = '';
@@ -265,6 +271,7 @@
     cartOpen = false;
     sizesFor = '';
     noneLeft = '';
+    if (root.CrmShopCustom) root.CrmShopCustom.drop('desk');
     addedAt = 0;
     askResume = false;
     clearSaleState();
@@ -595,6 +602,7 @@
     var i;
     for (i = 0; i < (lines || []).length; i += 1) {
       var line = lines[i];
+      if (line.made) continue; // Nothing leaves the shelf. The server puts it on Orders.
       var item = next.filter(function (row) { return row.id === line.itemId; })[0];
       if (!item) return { ok: false, items: source, short: [], error: 'Unknown item.' };
       var have = onHand(item, locationId);
@@ -1139,6 +1147,10 @@
 
   function cartLines() {
     return cart.map(function (line) {
+      // A custom uniform or belt is not in the catalog. It is one piece, made to order.
+      if (line.made) {
+        return { itemId: line.itemId, name: line.made.name, sku: line.itemId, variant: line.made.variant, qty: 1, priceCents: line.made.priceCents, category: 'Uniforms', made: line.made };
+      }
       var item = findItem(line.itemId);
       return {
         itemId: line.itemId,
@@ -1315,7 +1327,8 @@
       body = selling + lines.map(function (line, index) {
         var owed = sale.short.filter(function (row) { return row.itemId === line.itemId && row.variant === line.variant; })[0];
         return '<div class="pos-line"><div><strong>' + esc(line.name) + '</strong><div class="meta">' + esc((line.variant ? line.variant + ' · ' : '') + '×' + line.qty) + '</div>' +
-          (line.gone ? '<div class="note">No longer in the shop. Remove it to go on.</div>' : owed ? '<div class="meta">' + owed.qty + ' not here. It goes on Orders to be ordered.</div>' : '') + '</div>' +
+          (line.gone ? '<div class="note">No longer in the shop. Remove it to go on.</div>' : owed ? '<div class="meta">' + owed.qty + ' not here. It goes on Orders to be ordered.</div>' : '') +
+          (line.made ? '<div class="meta">Made to order, so it goes on Orders. It cannot be returned.</div>' + madeHtml(line.made.details, esc) : '') + '</div>' +
           '<div>' + esc(money(line.priceCents * line.qty)) + '</div>' +
           (stuck ? '' : '<button type="button" class="textbtn" data-act="pos-remove" data-index="' + index + '" aria-label="Remove ' + esc(line.name + (line.variant ? ', ' + line.variant : '')) + '">Remove</button>') + '</div>';
       }).join('') +
@@ -1345,6 +1358,79 @@
     return '<div class="pos-bar"><p><strong>' + ctx.esc(text) + '</strong>' + justAdded() + '</p><button type="button" class="big primary" data-act="pos-cart-open">Review</button></div>';
   }
 
+  /** Every choice of a custom item, to read back to the family before they pay. */
+  function madeHtml(details, esc) {
+    return '<ul class="sc-made">' + (details || []).map(function (row) { return '<li>' + esc(row.label) + ': <b>' + esc(row.value) + '</b></li>'; }).join('') + '</ul>';
+  }
+
+  /** The custom price list, asked for once per sign-in. Nothing about it shows while the switch is off. */
+  function customList(ctx) {
+    if (!ctx.live || !ctx.api || !root.CrmShopCustom) return null;
+    var key = typeof ctx.token === 'function' ? String(ctx.token() || '') : '';
+    if (customKey !== key) {
+      customKey = key;
+      custom = null;
+      ctx.api('/v1/pro-shop/custom').then(function (res) {
+        custom = res && res.ok && res.body && res.body.on ? res.body : null;
+        if (custom && ctx.render) ctx.render();
+      });
+    }
+    return custom;
+  }
+
+  function openCustom(ctx) {
+    var schoolId = sellingSchool(ctx);
+    if (!schoolId) { toast(ctx, 'bad', 'Choose the school making the sale first.'); return; }
+    root.CrmShopCustom.open('desk', {
+      desk: true, parts: custom.parts, wait: custom.wait, noReturns: custom.noReturns, product: 'uniform', locationId: schoolId,
+      send: function (path, options) { return ctx.api(path, options).then(function (res) { return res && !res.offline && res.status ? { status: res.status, body: res.body || {} } : null; }); },
+      add: function (item) {
+        // resetSale() closes the form, so an answer for a sale that ended is not put in the next one.
+        if (!root.CrmShopCustom.isOpen('desk') || locked() || saleBusy) { toast(ctx, 'bad', 'The sale changed. The custom item was not added.'); return; }
+        root.CrmShopCustom.drop('desk');
+        if (receipt) { receipt = null; saleNote = ''; }
+        dropTwin();
+        cart.push({ itemId: item.id, variant: item.variant, qty: 1, made: item });
+        addedAt = Date.now();
+        if (ctx.render) ctx.render();
+      },
+      close: function () { if (ctx.render) ctx.render(); },
+    });
+  }
+
+  /** The Go Ninja side of the CRM. Custom items and suggestions by belt are for LVLUP. */
+  function ninjaSide() { return !!root.CrmSide && !root.CrmSide.holds('waunakee'); }
+
+  function customPricesHtml(ctx) {
+    if (ninjaSide()) return '';
+    var on = customList(ctx);
+    if (!on || !on.mayPrice) return '';
+    if (!root.CrmShopCustom.isOpen('prices')) {
+      root.CrmShopCustom.prices('prices', {
+        list: on.list, send: ctx.api, toast: function (kind, text) { toast(ctx, kind, text); },
+        saved: function (body) { custom = Object.assign({}, custom, { parts: body.parts, list: body.list }); },
+      });
+    }
+    return '<details class="card sc-owner"' + (pricesOpen ? ' open' : '') + '><summary data-act="pos-custom-prices">Custom uniform and belt prices</summary><div data-shop-custom="prices"></div></details>';
+  }
+
+  /** What the family page suggests by belt. Staff keep the list. */
+  function picksHtml(ctx) {
+    if (ninjaSide() || !ctx.live || !ctx.api || !root.CrmShopPicks || !root.CrmShopCustom) return '';
+    var key = typeof ctx.token === 'function' ? String(ctx.token() || '') : '';
+    if (picksKey !== key) {
+      picksKey = key;
+      picksOn = false;
+      ctx.api('/v1/pro-shop/picks').then(function (res) {
+        picksOn = !!(res && res.ok && res.body && res.body.on);
+        if (!picksOn) return;
+        root.CrmShopCustom.keep('picks', root.CrmShopPicks.desk({ data: res.body, send: ctx.api, toast: function (kind, text) { toast(ctx, kind, text); } }));
+        if (ctx.render) ctx.render();
+      });
+    }
+    return picksOn ? '<details class="card sc-owner"' + (picksOpen ? ' open' : '') + '><summary data-act="pos-picks">Suggestions by belt</summary><div data-shop-custom="picks"></div></details>' : '';
+  }
+
   function registerPage(ctx) {
     var esc = ctx.esc;
     var schoolId = sellingSchool(ctx);
@@ -1371,13 +1457,17 @@
       short: schoolId ? planSale(books(), schoolId, lines).short : [],
     };
     nothingDue = lines.length > 0 && !miscOpen && sale.total === 0;
+    var mayMake = String(schoolId || '').indexOf('goninja') !== 0 && !!customList(ctx);
+    var making = mayMake && root.CrmShopCustom.isOpen('desk') && !locked();
+    var bar = making ? '' : cartBar(ctx, sale); // The form has its own button at the bottom of a phone.
     keepSheetPlace();
-    return '<section class="pos-register' + (cartBar(ctx, sale) ? ' has-bar' : '') + '" aria-label="Register">' +
+    return '<section class="pos-register' + (bar ? ' has-bar' : '') + '" aria-label="Register">' +
       '<div class="pos-floor"><div class="pos-shelf">' + whoBar(ctx) +
       (locked() ? '<p class="note" role="status">The last payment has no answer yet, so nothing can be added or changed. Check it, or start a new sale.</p>' : earlierHtml(ctx) + openHereHtml(ctx, schoolId)) +
-      '<div class="pos-wares"' + (locked() ? ' inert' : '') + '><div class="pos-tools"><label>Search items<input id="pos-q" value="' + esc(productQuery) + '" placeholder="' + (root.CrmSide && root.CrmSide.now() === 'goninja' ? 'Shirt or size' : 'Shirt, belt, or size') + '" autocomplete="off"></label>' +
+      '<div class="pos-wares"' + (locked() ? ' inert' : '') + '><div class="pos-tools"' + (making ? ' hidden' : '') + '><label>Search items<input id="pos-q" value="' + esc(productQuery) + '" placeholder="' + (root.CrmSide && root.CrmSide.now() === 'goninja' ? 'Shirt or size' : 'Shirt, belt, or size') + '" autocomplete="off"></label>' +
       (miscOpen || locked() ? '' : '<button type="button" class="big" data-act="pos-misc">Other charge</button>') + '</div>' +
-      '<div class="pos-items">' + grid + '</div>' + moreButton(found.length) + '</div></div>' + cartPanel(ctx, sale) + '</div>' + cartBar(ctx, sale) + '</section>';
+      (making ? '<div data-shop-custom="desk"></div>' : (mayMake ? '<button type="button" class="big sc-desk-door" data-act="pos-custom">Custom uniform or belt</button>' : '') +
+        '<div class="pos-items">' + grid + '</div>' + moreButton(found.length)) + '</div></div>' + cartPanel(ctx, sale) + '</div>' + bar + '</section>';
   }
 
   /** staff.js draws the whole page again on every tap. The cart stays where it was scrolled. */
@@ -1452,7 +1542,7 @@
       '<button type="button" class="big primary" data-act="pos-new">Add product</button></div>' +
       '<div class="chips">' + filters + '</div>' +
       '<p class="meta">Every size has its own count at each school. Hidden items are not on the register.</p>' +
-      itemFormHtml(ctx) + adjustFormHtml(ctx) +
+      itemFormHtml(ctx) + adjustFormHtml(ctx) + customPricesHtml(ctx) + picksHtml(ctx) +
       '<div class="pos-inv">' + body + '</div>' + moreButton(found.length) + '</section>';
   }
 
@@ -1604,16 +1694,28 @@
       body.lines.forEach(putDeskLine);
       if (body.moved) liveKey = '';
       var notes = [status === 'undo' ? 'Undone.' : 'Saved.'];
-      if (status === 'canceled' && body.lines.some(function (line) { return line.fromSale; })) notes.push('This was sold at the register. Refund the family separately if they paid.');
+      if (status === 'canceled' && body.lines.some(function (line) { return line.fromSale && !(known(line.id).moneyBack || {}).all; })) notes.push('This was sold at the register. Refund the family separately if they paid.');
       (body.short || []).forEach(function (row) { notes.push('The count for ' + row.itemName + ' was ' + row.qty + ' short. Count the shelf.'); });
       toast(ctx, notes.length > 1 ? 'bad' : 'ok', notes.join(' '));
     });
   }
 
+  function known(id) { return deskLines.filter(function (row) { return row.id === id; })[0] || {}; }
+
+  /** Money that went back for a custom uniform or belt, so nobody buys one that is not paid for. */
+  function moneyBackHtml(line, esc) {
+    var back = line.moneyBack;
+    if (!back) return '';
+    var amount = '$' + (back.cents / 100).toFixed(2);
+    return '<p class="sc-money-back">' + esc(!back.all ? amount + ' was given back. The rest is paid.'
+      : 'All the money went back (' + amount + ').' + (line.status === 'needs_ordering' ? ' Do not order it.' : '')) + '</p>';
+  }
+
   function putDeskLine(line) {
     var at = deskLines.map(function (row) { return row.id; }).indexOf(line.id);
     if (at < 0) deskLines.unshift(line);
-    else deskLines[at] = line;
+    // The answer to a new status has no choices and no money on it. Those stay as they were read.
+    else deskLines[at] = Object.assign({}, deskLines[at], line);
   }
 
   /** Orders and unfinished sales, read when the tab opens and after something changes them. */
@@ -1916,7 +2018,8 @@
         '<span><select aria-label="Status" data-act="pos-desk-one" data-id="' + esc(line.id) + '"' + (open && !deskBusy ? '' : ' disabled') + '>' + options(DESK_STATUSES, line.status, esc) + '</select>' +
         '<div class="meta">' + esc([line.actor || 'Front desk', showWhen(line.statusAt)].join(' · ')) + '</div>' +
         (ctx.live && line.status !== 'needs_ordering' ? '<button type="button" class="textbtn" data-act="pos-desk-undo" data-id="' + esc(line.id) + '"' + (deskBusy ? ' disabled' : '') + '>Undo last step</button>' : '') + '</span>' +
-        '<span class="meta">' + esc(line.note || '') + '</span></div>';
+        '<span class="meta">' + esc(line.note || '') + '</span>' +
+        (line.details ? '<div class="sc-choices">' + moneyBackHtml(line, esc) + madeHtml(line.details, esc) + '</div>' : '') + '</div>';
     }).join('') : '<p class="empty-state"><strong>Nothing to order or hand over.</strong> Try another school or status.</p>';
     return '<section class="pos-fulfillment" aria-label="Orders">' +
       '<p class="lede">Items still to order, receive, or hand to a family.</p>' + allOpenHtml(ctx) + orderFormHtml(ctx) +
@@ -2902,9 +3005,9 @@
       return true;
     }
     if (act === 'pos-more') { shown += PAGE_SIZE; if (ctx && ctx.render) ctx.render(); return true; }
-    if (saleBusy && ['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-payer', 'pos-misc', 'pos-find', 'pos-new-sale'].indexOf(act) >= 0) return true;
+    if (saleBusy && ['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-payer', 'pos-misc', 'pos-find', 'pos-new-sale', 'pos-custom'].indexOf(act) >= 0) return true;
     // While a try has no answer the buyer, the way to pay, the school, and the items stay as they were sent.
-    if (locked() && ['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-saved-retry', 'pos-payer', 'pos-misc', 'pos-find', 'pos-sizes'].indexOf(act) >= 0) return true;
+    if (locked() && ['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-saved-retry', 'pos-payer', 'pos-misc', 'pos-find', 'pos-sizes', 'pos-custom'].indexOf(act) >= 0) return true;
     if (['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-misc'].indexOf(act) >= 0) dropTwin();
     // Another buyer or school is another sale. The payment the register was opened for is then not this one.
     if (due && ['pos-school', 'pos-guest', 'pos-member', 'pos-misc', 'pos-new-sale'].indexOf(act) >= 0) { due = null; miscDraft = null; miscOpen = act === 'pos-misc'; }
@@ -2972,6 +3075,9 @@
       if (ctx && ctx.render) ctx.render();
       return true;
     }
+    if (act === 'pos-custom') { openCustom(ctx); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-picks') { picksOpen = !picksOpen; return true; }
+    if (act === 'pos-custom-prices') { pricesOpen = !pricesOpen; return true; }
     if (act === 'pos-remove') {
       cart.splice(Number(el.getAttribute('data-index')), 1);
       addedAt = 0;

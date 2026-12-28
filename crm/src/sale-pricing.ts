@@ -9,6 +9,7 @@ import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
 import { spreadTaxAndFee, splitCents } from './payments-ledger.ts';
 import type { Sql } from './query.ts';
+import { customPrices } from './shop-custom.ts';
 import { normalizePromoCode, promoDiscountCents, requirePromo } from './shop-promos.ts';
 import { shopTaxCents, shopTaxMilli } from './tax.ts';
 
@@ -44,9 +45,13 @@ async function catalogPrices<T extends SaleLine>(db: Queryable, lines: T[]): Pro
     `select id::text as id, sku, price_cents from pro_shop_items where sku = any($1::text[]) or id::text = any($1::text[])`,
     [refs],
   )).rows;
+  // A custom uniform or belt is not in the catalog. Its price comes from the price list.
+  const missing = refs.filter(ref => !rows.some(row => row.sku === ref || row.id === ref));
+  const custom = missing.length ? await customPrices(db as unknown as Sql, missing) : new Map<string, number>();
   return lines.map(line => {
     if (line.kind !== 'item' || !line.refId) return line;
-    const item = rows.find(row => row.sku === line.refId || row.id === line.refId);
+    const item = rows.find(row => row.sku === line.refId || row.id === line.refId)
+      || (custom.has(String(line.refId)) ? { price_cents: custom.get(String(line.refId)) } : null);
     if (!item) {
       throw new CrmError(409, 'item_not_found', `${line.description || 'An item'} is no longer in the shop. Refresh the page and try again.`);
     }

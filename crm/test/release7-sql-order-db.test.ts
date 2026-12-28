@@ -13,16 +13,16 @@ import { bootstrapDatabase } from './bootstrap.ts';
 
 const NAME = 'crm_release_order_test';
 const files = await listMigrationFiles();
-const NEW = files.filter(name => name >= '251' && name < '264');
+const NEW = files.filter(name => name >= '251' && name < '271');
 const byNumber = (order: number[]) => order.map(no => NEW.find(name => name.startsWith(`${no}_`))!);
 /** The order they are run in on the live database. 251 and 252 are of release 5 and may come at any time. */
-const LIVE = byNumber([252, 251, 258, 259, 261, 254, 262, 263, 253, 260, 256]);
+const LIVE = byNumber([252, 251, 258, 259, 261, 254, 262, 263, 267, 253, 260, 256, 257, 264, 265]);
 const ORDERS: Record<string, string[]> = {
   'by number': NEW,
   'live': LIVE,
   'the last one first': [...LIVE].reverse(),
-  'release 7 before release 6': byNumber([263, 253, 260, 256, 258, 259, 261, 254, 262, 252, 251]),
-  'mixed': byNumber([256, 261, 253, 262, 251, 263, 254, 260, 259, 252, 258]),
+  'release 7 before release 6': byNumber([265, 264, 267, 257, 263, 253, 260, 256, 258, 259, 261, 254, 262, 252, 251]),
+  'mixed': byNumber([256, 264, 261, 267, 253, 262, 251, 265, 257, 263, 254, 260, 259, 252, 258]),
 };
 const sql = (name: string) => readFileSync(join(migrationsDir, name), 'utf8');
 let pool: pg.Pool;

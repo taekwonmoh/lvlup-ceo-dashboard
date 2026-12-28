@@ -272,7 +272,9 @@ test('a card number typed or swiped into the name, the email, or a description n
   // The page and the server say the same about every one of these.
   const { holds } = other.context.CrmPosCard;
   for (const [text, is] of [[`Kim ${spaced(FOURS)} 12/29`, true], [SWIPE, true], [FOURS + '12/29', true], [FOURS + '1229', true], [AMEX.join(' '), true], [`%B${AMEX.join(' ')}^SAMPLE/KIM^2912`, true],
-    ['Kim Sample 608-555-0100', false], ['Kim 608-555-0100 608-555-0101', false], ['Order 2027-01-15 #1234', false], ['', false], ["O'Brien-Sample", false]] as const) {
+    ['Kim Sample 608-555-0100', false], ['Kim 608-555-0100 608-555-0101', false], ['Order 2027-01-15 #1234', false], ['', false], ["O'Brien-Sample", false],
+    // The years of a title in a row, one of which has a check digit that fits. With a card among them it is still a card.
+    ['State Champion 2023 2024 2025 2026: Forms', false], ['State Champion 2023 - 2024 - 2025 - 2026', false], ['1998 1999 2000 2001 2002', false], ['2023202420252026', true], [`2025 2026 ${spaced(FOURS)}`, true]] as const) {
     assert.deepEqual([holds(text), holdsCardNumber(text)], [is, is], text);
   }
 });
