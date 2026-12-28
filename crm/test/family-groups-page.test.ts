@@ -93,3 +93,29 @@ test('all the Sure ones: each is checked first, a tick taken off is left alone, 
   const joins = d.sent.filter(row => row.path.endsWith('/join'));
   assert.deepEqual(joins.map(row => [row.body.familyIds[0], row.body.sureOnly]), [['A1', true]]);
 });
+
+test('all the Sure ones: a family whose check shows more on a sign-in is switched off with the reason', async () => {
+  for (const more of [{ gains: ['Ana'], reads: [] }, { gains: [], reads: ['Ana'] }]) {
+    const d = desk({ 'family-groups': { on: true, groups: [group('A', 'sure'), group('B', 'sure')], joins: [], notFamily: [] }, check: check({ logins: [{ name: 'Lee', email: 'lee@example.test', parent: false, before: ['Abe'], cards: false, ...more }] }), join: { state: 'joined' } });
+    d.page.pull(d.ctx, true); await d.settle();
+    await d.press('fg-review');
+    assert.match(d.html(), /A sign-in would show more than it does now\. Open this family from the list\./);
+    assert.match(d.html(), /aria-checked="false" data-act="fg-review-tick" data-id="A" disabled/);
+    assert.match(d.html(), /data-act="fg-review-go" disabled>Nothing to group/);
+    await d.press('fg-review-go');
+    assert.equal(d.sent.some(row => row.path.endsWith('/join')), false);
+  }
+});
+
+test('a student who would read messages is named, and the payment email is shown or said to be missing', async () => {
+  const shown = async (over: Record<string, unknown>) => {
+    const d = desk({ 'family-groups': { on: true, groups: [group('A', 'likely')], joins: [], notFamily: [] }, check: check(over) });
+    d.page.pull(d.ctx, true); await d.settle();
+    await d.press('fg-tab', 'likely'); await d.press('fg-pick', 'A');
+    return d.html();
+  };
+  const html = await shown({ payerEmail: 'dana@example.test', logins: [{ name: 'Max', email: 'max@example.test', parent: false, before: ['Max'], gains: [], reads: ['Ana'], cards: false }] });
+  assert.match(html, /Max<\/strong><span>max@example\.test<\/span><span>Will now also see messages for Ana\.<\/span><\/li>/);
+  assert.match(html, /Payment emails go to Dana Ash, dana@example\.test\./);
+  assert.match(await shown({ payerEmail: '' }), /Payment emails go to nobody\. No email on file for Dana Ash\./);
+});

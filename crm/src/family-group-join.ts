@@ -12,6 +12,9 @@
  * out, and takes it back. The join does the same and keeps it. So what staff are shown is what
  * happens, and `print` makes sure nothing changed in between.
  *
+ * Payment emails, bookings, and messages are looked at the same way: a join that would send receipts to
+ * nobody or keep a student from booking is refused, and every sign-in that would show more is named.
+ *
  * No price, bill date, discount, credit, or charged card may change. That is not assumed: the plan of
  * the morning run (billing-plan.ts) is made before and after, and a join with any difference is
  * refused. One household pays each school with one card, so two different cards are refused too.
@@ -27,20 +30,22 @@ import { merchantAccountId, methodsNow, planBillingRun, type PlanMethod } from '
 import { chicagoToday } from './dates.ts';
 import { isMadeUpEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
-import { isAdultStudent, pairKey, scanFamilies, studentName, type Group, type Home, type Scan } from './family-groups.ts';
+import { isAdultStudent, namesDiffer, pairKey, scanFamilies, studentName, type Group, type Home, type Scan } from './family-groups.ts';
 import { sharedBills } from './family-payment-history.ts';
 import { featureOn } from './feature-flags.ts';
+import { loadPayer } from './family-payer.ts';
 import { lookupParentByEmail } from './parent-identity.ts';
 import { clearFamilyDefault, type Queryable } from './payment-link.ts';
 import { savedMethodLabel } from './pos-method.ts';
 import { foldHousehold } from './profile-household-apply.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { classBookingRules, eligibilityShown, getRegistrationEligibility, type RegistrationBillingEnv, type RegistrationEligibility } from './registration-eligibility.ts';
 import { platformRoleOf } from './scope.ts';
 import { schoolSender } from './school-senders.ts';
 
 type Row = Record<string, any>;
 type Answer = { status: number; body: unknown };
-type Stop = { code: string; words: string };
+type Stop = { code: string; words: string; of?: string[] };
 export const UNDO_DAYS = 30;
 /** Accounts in one group. */
 const MOST = 6;
@@ -50,6 +55,7 @@ const lower = (value: unknown) => str(value).toLowerCase();
 const uniq = <T>(list: T[]) => [...new Set(list)];
 const notFound = () => new CrmError(404, 'not_found', 'Not found.');
 const schoolName = (id: string) => schoolSender(id)?.name.replace(/^LVLUP /, '') || id;
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const list = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
 export function isFamilyGroupsPath(method: string, parts: string[]): boolean {
@@ -63,8 +69,29 @@ const isLead = (actor: Actor) => actor.role === 'admin' || ['owner', 'school_lea
 const sees = (actor: Actor, home: Home) => home.students.some(row => canSeeLocation(actor, row.locationId));
 const seesMoney = (actor: Actor, locationId: string) => canSeeLocation(actor, locationId) && moneyReaches(actor, locationId) && actor.access?.billing !== false;
 const shownName = (actor: Actor, row: { first: string; last: string; locationId: string }) => (canSeeLocation(actor, row.locationId) ? studentName(row) : `A student at ${schoolName(row.locationId)}`);
+type Students = Map<string, Home['students'][number]>;
+const studentsIn = (scan: Scan): Students => new Map([...scan.homes.values()].flatMap(home => home.students.map(row => [row.id, row] as const)));
+const plainName = (value: string) => value.toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g, '');
+
+/**
+ * A reason or a question as this login may read it: the names in it follow the same rule as the account
+ * boxes. A student who is on two accounts counts as hidden when either of them is.
+ */
+function sayNames(actor: Actor, homes: Home[], students: Students, words: string): string {
+  return words.replace(/\{(s|last|email):([^{}]*)\}/g, (_, kind: string, value: string, at: number) => {
+    const open = (row?: { locationId: string }) => !!row && canSeeLocation(actor, row.locationId);
+    if (kind === 'last') return homes.every(home => home.students.some(row => open(row) && plainName(row.last) === plainName(value))) ? `The same last name: ${value}.` : 'They have the same last name.';
+    if (kind === 'email') return homes.every(home => home.parents.some(parent => parent.emails.includes(value)) || home.students.some(row => open(row) && row.email === value)) ? `The same email is on both: ${value}.` : 'The same email is on both.';
+    const names = value.split('+').map(one => {
+      const rows = one.split('|').map(id => students.get(id)).filter(row => !!row);
+      return rows.length ? shownName(actor, rows.find(row => !open(row)) ?? rows[0]) : 'A student';
+    });
+    const said = list(uniq(names));
+    return at > 0 ? said.replace(/\bA student\b/g, 'a student') : said.replace(/(?<=.)\bA student\b/g, 'a student');
+  });
+}
 /** Card digits are for a login with the money side of one of these schools. */
-const reasonOut = (actor: Actor, homes: Home[], words: string) => (/ending \d/.test(words) && !homes.every(home => home.students.some(row => seesMoney(actor, row.locationId))) ? 'They pay with the same card or bank account.' : words);
+const reasonOut = (actor: Actor, homes: Home[], students: Students, words: string) => (/ending \d/.test(words) && !homes.every(home => home.students.some(row => seesMoney(actor, row.locationId))) ? 'They pay with the same card or bank account.' : sayNames(actor, homes, students, words));
 const homeOut = (actor: Actor, home: Home) => ({
   id: home.id, parents: home.parents.map(parent => parent.name).filter(Boolean),
   students: home.students.map(row => ({ id: canSeeLocation(actor, row.locationId) ? row.id : '', name: shownName(actor, row), locationId: row.locationId, adult: isAdultStudent(row), current: row.current })),
@@ -120,8 +147,11 @@ async function rowsOf(tx: Sql, tables: Known, familyId: string): Promise<Rows> {
 
 type Defaults = { profiles: Record<string, boolean>; links: Record<string, boolean> };
 type MovedHome = { id: string; rows: Rows; guardians: Array<{ guardianId: string; role: string }>; billingMember: string | null; pinned: string[] };
+type Parent = { guardianId: string; role: string };
 /** Everything an undo needs. */
-type Moved = { stays: { photoConsent: boolean; consentAt: string | null; consentBy: string | null; phoneCheckIn: boolean; featured: string[]; pinned: string[] }; homes: MovedHome[]; added: string[]; before: Defaults; after: Defaults };
+type Moved = { stays: { photoConsent: boolean; consentAt: string | null; consentBy: string | null; phoneCheckIn: boolean; featured: string[]; pinned: string[] }; homes: MovedHome[]; added: string[]; before: Defaults; after: Defaults;
+  /** Parents of the account that stays whose part changed, as it was, and every parent right after the join. */
+  parentsWere: Parent[]; parentsNow: Parent[] };
 
 /** Which saved method is marked as the default, on these households. */
 async function defaultsOf(tx: Sql, familyIds: string[]): Promise<Defaults> {
@@ -154,6 +184,26 @@ async function billing(tx: Sql, familyIds: string[], today: string): Promise<{ b
   return { bills, lines, next };
 }
 
+/** Where payment emails for this student go: the parent who pays, or an adult with no parent on file. */
+async function paymentEmail(tx: Sql, memberId: string): Promise<string> {
+  const row = (await tx.query(
+    `select m.family_id::text as family_id, m.email, exists (select 1 from guardian_families gf where gf.family_id = m.family_id) as has_parent from members m where m.id = $1`, [memberId],
+  )).rows[0];
+  if (row?.has_parent) return str((await loadPayer(tx as unknown as Queryable, str(row.family_id))).email);
+  return isMadeUpEmail(row?.email) ? '' : str(row?.email);
+}
+
+/** Whether each current student may book a class at their own school, by the same rules as booking one. */
+async function canBook(tx: Sql, homes: Home[], today: string, env?: RegistrationBillingEnv): Promise<Map<string, RegistrationEligibility>> {
+  const rules = new Map<string, Awaited<ReturnType<typeof classBookingRules>>>();
+  const out = new Map<string, RegistrationEligibility>();
+  for (const row of homes.flatMap(home => home.students).filter(one => one.current)) {
+    if (!rules.has(row.locationId)) rules.set(row.locationId, await classBookingRules(tx, env, row.locationId));
+    out.set(row.id, await getRegistrationEligibility(tx, row.id, { locationId: row.locationId, asOf: today, ...rules.get(row.locationId)! }));
+  }
+  return out;
+}
+
 /** Which students each sign-in opens. The same lookup every request makes. */
 async function signIns(tx: Sql, emails: string[]): Promise<Map<string, { role: string; families: string[]; members: string[] }>> {
   const out = new Map();
@@ -171,10 +221,12 @@ async function signIns(tx: Sql, emails: string[]): Promise<Map<string, { role: s
 // ---------------------------------------------------------------------------
 
 type Picture = {
-  stays: string; stops: Stop[]; notes: string[]; payer: string; parents: string[];
+  stays: string; stops: Stop[]; notes: string[]; payer: string; payerEmail: string; parents: string[];
   cards: Array<{ label: string; locationId: string; paysFor: string[] }>;
   bills: Array<{ who: string; plan: string; locationId: string; on: string | null; cents: number; method: string; inPerson: boolean }>;
-  logins: Array<{ name: string; email: string; parent: boolean; before: string[]; gains: string[]; cards: boolean }>;
+  logins: Array<{ name: string; email: string; parent: boolean; before: string[]; gains: string[]; cards: boolean;
+    /** A student's own sign-in opens only that student, and still reads the messages of the whole account. */
+    reads: string[] }>;
 };
 
 /** Money that is still open on these households, or being taken right now. Each has to be settled first. */
@@ -184,7 +236,7 @@ async function moneyStops(tx: Sql, ids: string[], bills: Bill[], today: string, 
   if (split.length) stops.push({ code: 'split', words: `Two parents each pay a part for ${list(split.map(whose))}. Accounts like that stay on their own.` });
   const ask = async (code: string, words: (who: string) => string, sql: string) => {
     const found = uniq((await tx.query(sql, [ids])).rows.map(row => str(row.family_id)).filter(id => ids.includes(id)));
-    if (found.length) stops.push({ code, words: words(list(found.map(whose))) });
+    if (found.length) stops.push({ code, words: words(list(found.map(whose))), of: found });
   };
   await ask('busy', who => `A payment for ${who} is being taken right now. Try again in a few minutes.`,
     `select ms.family_id from billing_charge_ledger l join memberships ms on ms.id = l.membership_id where ms.family_id = any($1::uuid[]) and l.status = 'pending'
@@ -225,6 +277,31 @@ async function parentsFollow(tx: Sql, from: string, to: string): Promise<{ guard
   return { guardians, added };
 }
 
+/**
+ * GymDesk accounts often carry the parent without an email. When that one pays on the account that
+ * stays, and a parent who came along has an email, the one with the email pays: otherwise receipts and
+ * payment emails of both would reach nobody. Returns the parents whose part changed, as they were.
+ */
+async function payerWithEmail(tx: Sql, stays: string, homes: MovedHome[]): Promise<Parent[]> {
+  if ((await loadPayer(tx as unknown as Queryable, stays)).email) return [];
+  const here = (await tx.query(
+    `select gf.guardian_id::text as id, gf.role::text as role, g.email, btrim(concat_ws(' ', g.first_name, g.last_name)) as name from guardian_families gf join guardians g on g.id = gf.guardian_id where gf.family_id = $1 order by g.id`, [stays],
+  )).rows;
+  const paid = homes.flatMap(home => home.guardians.filter(row => row.role === 'payer').map(row => row.guardianId));
+  const came = new Set(homes.flatMap(home => home.guardians.map(row => row.guardianId)));
+  const payers = here.filter(row => row.role === 'payer');
+  const rank = (row: Row) => (payers.some(one => !namesDiffer(str(one.name), str(row.name))) ? 0 : 2) + (paid.includes(str(row.id)) ? 0 : 1);
+  const next = here.filter(row => came.has(str(row.id)) && str(row.email) && !isMadeUpEmail(row.email)).sort((a, b) => rank(a) - rank(b))[0];
+  if (!next) return [];
+  const changed = here.filter(row => row.id === next.id || row.role === 'payer').map(row => ({ guardianId: str(row.id), role: str(row.role) }));
+  await tx.query(`delete from guardian_families where family_id = $1 and guardian_id = any($2::uuid[])`, [stays, changed.map(row => row.guardianId)]);
+  await tx.query(`insert into guardian_families (family_id, guardian_id, role) select distinct $1::uuid, id, (case when id = $3::uuid then 'payer' else 'contact' end)::guardian_role from unnest($2::uuid[]) as v(id)`, [stays, changed.map(row => row.guardianId), next.id]);
+  return changed;
+}
+
+const parentsOf = async (tx: Sql, familyId: string): Promise<Parent[]> =>
+  (await tx.query(`select guardian_id::text as "guardianId", role::text as role from guardian_families where family_id = $1 order by 1, 2`, [familyId])).rows as Parent[];
+
 /** After the cards came along, each school charges the card its bills were charged to before. `want` names it. */
 async function keepTheCard(tx: Sql, familyId: string, want: Map<string, string>): Promise<void> {
   for (const [merchant, profileId] of want) {
@@ -250,7 +327,7 @@ async function idleCards(tx: Sql, familyId: string): Promise<Array<{ merchant: s
 }
 
 /** Does the whole join in the caller's transaction and says what came out. The caller keeps it or takes it back. */
-async function joinInside(tx: Sql, input: { homes: Home[]; actor: Actor; today: string }): Promise<{ picture: Picture; moved: Moved }> {
+async function joinInside(tx: Sql, input: { homes: Home[]; actor: Actor; today: string; env?: RegistrationBillingEnv }): Promise<{ picture: Picture; moved: Moved }> {
   const { homes, actor, today } = input;
   const ids = homes.map(home => home.id);
   const students = new Map(homes.flatMap(home => home.students.map(row => [row.id, row])));
@@ -262,13 +339,16 @@ async function joinInside(tx: Sql, input: { homes: Home[]; actor: Actor; today: 
   const leaving = ids.filter(id => id !== stays);
   const stops = await moneyStops(tx, ids, was.bills, today, whose);
   const people = (await tx.query(
-    `select gf.family_id::text as family_id, gf.role::text as role, btrim(concat_ws(' ', g.first_name, g.last_name)) as name, lower(btrim(g.email)) as email, lower(btrim(g.secondary_email)) as second
+    `select gf.family_id::text as family_id, g.id::text as guardian_id, gf.role::text as role, btrim(concat_ws(' ', g.first_name, g.last_name)) as name, lower(btrim(g.email)) as email, lower(btrim(g.secondary_email)) as second
        from guardian_families gf join guardians g on g.id = gf.guardian_id where gf.family_id = any($1::uuid[]) order by gf.role = 'payer' desc, g.id`, [ids],
   )).rows;
   const emails = uniq([...people.flatMap(row => [row.email, row.second]), ...(await tx.query(`select lower(btrim(email)) as email from members where family_id = any($1::uuid[]) order by id`, [ids])).rows.map(row => row.email),
     ...((await known(tx)).some(row => row.table === 'family_logins') ? (await tx.query(`select email from family_logins where family_id = any($1::uuid[]) and can_sign_in and not needs_staff order by email`, [ids])).rows.map(row => row.email) : [])]
     .map(str).filter(email => email.includes('@') && !isMadeUpEmail(email)));
   const couldSee = await signIns(tx, emails);
+  const couldBook = await canBook(tx, homes, today, input.env);
+  const reached = new Map<string, string>();
+  for (const id of students.keys()) reached.set(id, await paymentEmail(tx, id));
 
   // The card each school charges now. The household that stays comes first, so its own record of a card both have is kept.
   const want = new Map<string, string>();
@@ -288,7 +368,7 @@ async function joinInside(tx: Sql, input: { homes: Home[]; actor: Actor; today: 
   const mine = consent.get(stays)!;
   const moved: Moved = {
     stays: { photoConsent: mine.photo_consent === true, consentAt: mine.photo_consent_at ?? null, consentBy: mine.photo_consent_by ?? null, phoneCheckIn: mine.geofence_checkin_opt_in === true, featured: [], pinned: [] },
-    homes: [], added: [], before: await defaultsOf(tx, ids), after: { profiles: {}, links: {} },
+    homes: [], added: [], before: await defaultsOf(tx, ids), after: { profiles: {}, links: {} }, parentsWere: [], parentsNow: [],
   };
   moved.stays.featured = (await tx.query(`select id::text as id from member_photos where family_id = any($1::uuid[]) and featured order by id`, [ids])).rows.map(row => String(row.id));
   // A no from one of them stays a no.
@@ -318,6 +398,9 @@ async function joinInside(tx: Sql, input: { homes: Home[]; actor: Actor; today: 
   }
   await keepTheCard(tx, stays, want);
   moved.after = await defaultsOf(tx, [stays]);
+  // Somebody who came along is taken off again by an undo anyway.
+  moved.parentsWere = (await payerWithEmail(tx, stays, moved.homes)).filter(row => !moved.added.includes(row.guardianId));
+  moved.parentsNow = await parentsOf(tx, stays);
 
   // Is every bill still the same bill, on the same card?
   const now = await billing(tx, [stays], today);
@@ -332,6 +415,32 @@ async function joinInside(tx: Sql, input: { homes: Home[]; actor: Actor; today: 
     if (changed.length && !stops.length) stops.push({ code: 'bill', words: `The next payment for ${list(uniq(changed.map(whoOf)))} would change. Nothing was joined. Look at their billing first.` });
   }
 
+  // Payment emails that reached somebody still have to.
+  const lost: string[] = [];
+  for (const [id, email] of reached) if (email && !await paymentEmail(tx, id)) lost.push(nameOf(id));
+  if (lost.length) stops.push({ code: 'payer_email', words: `Payment emails for ${list(uniq(lost))} would reach nobody, because the parent who pays has no email on file. Add one first.` });
+
+  // Money one account owes, or a missing card, would keep the students of the other one from booking.
+  const canStillBook = await canBook(tx, homes, today, input.env);
+  const late = new Set(stops.filter(row => row.code === 'late').flatMap(row => row.of ?? []));
+  const owes = new Map<string, { homes: Home[]; cents: number | null; blocked: string[] }>();
+  const noCard: string[] = [];
+  for (const home of homes) for (const row of home.students) {
+    const [before, after] = [couldBook.get(row.id), canStillBook.get(row.id)];
+    if (!before || !after) continue;
+    if (after.reasons.includes('no_payment_method') && !before.reasons.includes('no_payment_method')) noCard.push(nameOf(row.id));
+    if (!after.reasons.includes('past_due') || before.reasons.includes('past_due')) continue;
+    // Not an account that was looked at and owes nothing. A visitor or a trial student is never looked at.
+    const from = homes.filter(one => one.id !== home.id && !one.students.some(kid => couldBook.has(kid.id) && !couldBook.get(kid.id)!.exempt && !couldBook.get(kid.id)!.amountDue));
+    if (!from.length || from.every(one => late.has(one.id))) continue;
+    const key = from.map(one => one.id).join();
+    owes.set(key, { homes: from, cents: eligibilityShown(actor, after).amountDue, blocked: [...(owes.get(key)?.blocked ?? []), nameOf(row.id)] });
+  }
+  for (const row of owes.values()) {
+    const who = list(row.homes.map(home => whose(home.id)));
+    stops.push({ code: 'owes', words: `${row.cents ? `The account of ${who} still owes ${dollars(row.cents)}` : `The account of ${who} has something open`}. After this, ${list(uniq(row.blocked))} could not book classes. Settle it first.` });
+  }
+
   const canSee = await signIns(tx, emails);
   const logins = emails.map(email => {
     const [before, after] = [couldSee.get(email)!, canSee.get(email)!];
@@ -342,11 +451,16 @@ async function joinInside(tx: Sql, input: { homes: Home[]; actor: Actor; today: 
       before: before.members.filter(id => students.has(id)).map(nameOf), gains: after.members.filter(id => !before.members.includes(id)).map(nameOf),
       // A saved card on an account this sign-in could not open before.
       cards: after.role === 'guardian' && homes.some(home => home.cards.some(card => card.profileId) && !before.families.includes(home.id)),
+      reads: after.role !== 'member' ? [] : homes.filter(home => !before.families.includes(home.id)).flatMap(home => home.students).map(row => row.id).filter(id => !after.members.includes(id)).map(nameOf),
     };
-  }).filter(row => row.parent || row.gains.length);
+  }).filter(row => row.parent || row.gains.length || row.reads.length)
+    .map(row => { const student = homes.flatMap(home => home.students).find(one => lower(one.email) === row.email); return row.parent || !student || canSeeLocation(actor, student.locationId) ? row : { ...row, email: '' }; });
   const paying = people.filter(row => row.role === 'payer');
-  const payer = str((paying.find(row => row.family_id === stays) ?? paying[0])?.name);
+  const payerId = moved.parentsNow.find(row => row.role === 'payer')?.guardianId;
+  const payer = str(people.find(row => row.guardian_id === payerId)?.name);
+  const payerEmail = str((await loadPayer(tx as unknown as Queryable, stays)).email);
   const notes: string[] = [];
+  if (noCard.length) notes.push(`${list(uniq(noCard))} will need a saved card at their school before the next booking.`);
   const others = uniq(paying.map(row => str(row.name))).filter(name => name && name !== payer);
   if (payer && others.length) notes.push(others.length === 1 ? `${others[0]} stays a parent on the account.` : `${list(others)} stay parents on the account.`);
   const forAll = (await tx.query(`select distinct btrim(concat_ws(' ', first_name, last_name)) as name from member_contacts where family_id = $1 and member_id is null order by 1`, [stays])).rows.map(row => str(row.name)).filter(Boolean);
@@ -363,7 +477,7 @@ async function joinInside(tx: Sql, input: { homes: Home[]; actor: Actor; today: 
   return {
     moved,
     picture: {
-      stays, stops, notes, payer, parents: uniq(people.map(row => str(row.name)).filter(Boolean)), logins,
+      stays, stops: stops.map(({ code, words }) => ({ code, words })), notes, payer, payerEmail, parents: uniq(people.map(row => str(row.name)).filter(Boolean)), logins,
       cards: saved.filter(row => homes.some(home => home.students.some(one => merchantAccountId(one.locationId, null) === row.location_id && seesMoney(actor, one.locationId)))).map(row => ({
         label: labelOf(row), locationId: str(row.location_id),
         paysFor: uniq(now.bills.filter(bill => bill.method?.profileId === row.id).flatMap(bill => bill.memberIds.map(nameOf))),
@@ -401,47 +515,47 @@ function pick(scan: Scan, actor: Actor, ids: string[]): { group: Group; homes: H
   return { group, homes };
 }
 
-async function doIt(tx: Sql, actor: Actor, ids: string[], scan: Scan): Promise<Checked> {
+async function doIt(tx: Sql, actor: Actor, ids: string[], scan: Scan, env?: RegistrationBillingEnv): Promise<Checked> {
   const { group, homes } = pick(scan, actor, ids);
   const rows = await lock(tx, ids);
   if (rows.length !== ids.length || rows.some(row => row.archived_at)) throw new CrmError(409, 'changed', 'One of these accounts was closed. Look at the list again.');
-  const { picture, moved } = await joinInside(tx, { homes, actor, today: chicagoToday() });
+  const { picture, moved } = await joinInside(tx, { homes, actor, today: chicagoToday(), env });
   return { group, homes, picture, moved, print: printOf(group, homes, picture) };
 }
 
-const groupOut = (actor: Actor, group: Group, homes: Home[]) => ({
+const groupOut = (actor: Actor, group: Group, homes: Home[], students: Students) => ({
   key: group.key, level: group.level, familyIds: group.familyIds, isNew: group.isNew, hard: group.hard,
   // A reason can name somebody. It is only shown to a login that can open every account in the group.
-  reasons: group.reasons.map(words => reasonOut(actor, homes, words)), questions: group.questions, families: homes.map(home => homeOut(actor, home)),
+  reasons: group.reasons.map(words => reasonOut(actor, homes, students, words)), questions: group.questions.map(words => sayNames(actor, homes, students, words)), families: homes.map(home => homeOut(actor, home)),
 });
 
-async function check(pool: SqlPool, actor: Actor, body: Row): Promise<Answer> {
+async function check(pool: SqlPool, actor: Actor, body: Row, env?: RegistrationBillingEnv): Promise<Answer> {
   const ids = readIds(body);
   const scan = await scanFamilies(pool);
   try {
-    await withTx(pool, async tx => { throw new TakeBack(await doIt(tx, actor, ids, scan)); });
+    await withTx(pool, async tx => { throw new TakeBack(await doIt(tx, actor, ids, scan, env)); });
   } catch (err) {
     if (err instanceof TakeBack) {
       const { group, homes, picture, print } = err.checked;
-      return { status: 200, body: { ...groupOut(actor, group, homes), ...picture, print, canJoin: !picture.stops.length } };
+      return { status: 200, body: { ...groupOut(actor, group, homes, studentsIn(scan)), ...picture, print, canJoin: !picture.stops.length } };
     }
     throw err;
   }
   throw notFound();
 }
 
-async function join(pool: SqlPool, actor: Actor, body: Row): Promise<Answer> {
+async function join(pool: SqlPool, actor: Actor, body: Row, env?: RegistrationBillingEnv): Promise<Answer> {
   const ids = readIds(body);
   const scan = await scanFamilies(pool);
   return withTx(pool, async tx => {
-    const { group, picture, moved, print } = await doIt(tx, actor, ids, scan);
+    const { group, homes, picture, moved, print } = await doIt(tx, actor, ids, scan, env);
     if (str(body.print) !== print) throw new CrmError(409, 'changed', 'Something changed since you looked. Nothing was joined. Look again.');
     if (picture.stops.length) throw new CrmError(409, 'in_the_way', picture.stops.map(row => row.words).join(' '));
     if (group.level === 'question' && body.asked !== true) throw new CrmError(409, 'ask_first', 'Ask the parents first, then tick the box.');
-    if (body.sureOnly === true && (group.level !== 'sure' || picture.logins.some(row => row.gains.length))) throw new CrmError(409, 'not_sure', 'This one needs a look of its own.');
+    if (body.sureOnly === true && (group.level !== 'sure' || picture.logins.some(row => row.gains.length || row.reads.length))) throw new CrmError(409, 'not_sure', 'This one needs a look of its own.');
     const saved = (await tx.query(
       `insert into family_group_joins (family_id, joined_family_ids, level, reasons, asked, moved, joined_by) values ($1, $2::uuid[], $3, $4::jsonb, $5, $6::jsonb, $7) returning id::text as id`,
-      [picture.stays, ids.filter(id => id !== picture.stays), group.level, JSON.stringify(group.reasons), body.asked === true, JSON.stringify(moved), actor.email],
+      [picture.stays, ids.filter(id => id !== picture.stays), group.level, JSON.stringify(groupOut(actor, group, homes, studentsIn(scan)).reasons), body.asked === true, JSON.stringify(moved), actor.email],
     )).rows[0];
     return { status: 200, body: { state: 'joined', joinId: str(saved.id), familyId: picture.stays } };
   });
@@ -500,6 +614,15 @@ async function undo(pool: SqlPool, actor: Actor, body: Row): Promise<Answer> {
     if (families.some(one => (one.id === stays ? one.archived_at : one.merged_into !== stays))) throw TOO_LATE('This account was joined with another one since then.');
     const came = moved.homes.flatMap(home => home.rows.members ?? []);
     if (students.some(one => came.includes(one.id) && one.family_id !== stays)) throw TOO_LATE('A student was moved to another account since then.');
+    // A parent who was taken off since then must not get back in, and who pays is not guessed.
+    const parents = await parentsOf(tx, stays);
+    const gone = uniq(moved.homes.flatMap(home => home.guardians.map(one => one.guardianId))).filter(id => !parents.some(one => one.guardianId === id));
+    if (gone.length) {
+      const names = (await tx.query(`select btrim(concat_ws(' ', first_name, last_name)) as name from guardians where id = any($1::uuid[]) order by id`, [gone])).rows.map(one => str(one.name)).filter(Boolean);
+      throw TOO_LATE(`${list(names) || 'A parent'} ${names.length > 1 ? 'were' : 'was'} taken off this account since then, and an undo would let ${names.length > 1 ? 'them' : 'that parent'} back in.`);
+    }
+    const payers = (rows: Parent[]) => rows.filter(one => one.role === 'payer').map(one => one.guardianId).sort();
+    if (!same(payers(parents), payers(moved.parentsNow))) throw TOO_LATE('Somebody else is the parent who pays since then.');
     if ((await sharedBills(tx as unknown as Queryable, [stays])).length) throw TOO_LATE('Two parents each pay a part on this account now.');
     if (!same([sorted((await defaultsOf(tx, [stays])).profiles), sorted((await defaultsOf(tx, [stays])).links)], [sorted(moved.after.profiles), sorted(moved.after.links)])) throw TOO_LATE('A saved card was added, removed, or changed since then.');
     for (const home of moved.homes) {
@@ -512,7 +635,13 @@ async function undo(pool: SqlPool, actor: Actor, body: Row): Promise<Answer> {
     const today = chicagoToday();
     const was = await billing(tx, [stays], today);
     const tables = await known(tx);
+    const since = await paidSince(tx, { moved, stays, from: row.joined_at });
     for (const home of moved.homes) await comeBack(tx, { home, stays, tables, moved, actor });
+    for (const [id, rows] of since) await giveBack(tx, { homeId: id, stays, kids: moved.homes.find(home => home.id === id)!.rows.members ?? [], rows, from: row.joined_at });
+    // Who pays on the account that stayed, as before. A parent who left it since then stays off.
+    const were = moved.parentsWere.filter(one => parents.some(now => now.guardianId === one.guardianId));
+    await tx.query(`delete from guardian_families where family_id = $1 and guardian_id = any($2::uuid[])`, [stays, were.map(one => one.guardianId)]);
+    await tx.query(`insert into guardian_families (family_id, guardian_id, role) select $1, v.id, v.role::guardian_role from unnest($2::uuid[], $3::text[]) as v(id, role)`, [stays, were.map(one => one.guardianId), were.map(one => one.role)]);
     await tx.query(`update families set geofence_checkin_opt_in = true where id = $1 and $2`, [stays, moved.stays.phoneCheckIn]);
     if (moved.stays.photoConsent) await tx.query(`update families set photo_consent = true, photo_consent_at = $2::timestamptz, photo_consent_by = $3 where id = $1 and not photo_consent`, [stays, moved.stays.consentAt, moved.stays.consentBy]);
     // Every photo is saved again, because the database works out from the family's answer who may see it.
@@ -526,6 +655,53 @@ async function undo(pool: SqlPool, actor: Actor, body: Row): Promise<Answer> {
     await tx.query(`update family_group_joins set undone_at = now(), undone_by = $2 where id = $1`, [joinId, actor.email]);
     return { status: 200, body: { state: 'undone' } };
   });
+}
+
+type Since = { payments: string[]; adjustments: string[]; receipts: string[] };
+
+/**
+ * What was paid, given back, or noted since the join, by the account it goes to. It goes with the
+ * student, so that whoever paid keeps the record and the other home does not read it. When that cannot
+ * be told, the undo is refused.
+ */
+async function paidSince(tx: Sql, input: { moved: Moved; stays: string; from: unknown }): Promise<Map<string, Since>> {
+  const { moved, stays, from } = input;
+  const out = new Map<string, Since>(moved.homes.map(home => [home.id, { payments: [], adjustments: [], receipts: [] }]));
+  const homeOfStudent = (id: string) => moved.homes.find(home => home.rows.members?.includes(id))?.id ?? stays;
+  const saved = (await tx.query(`select id::text as id, payment_profile_id, customer_profile_id, concat_ws('|', lower(brand), last4, exp_month, exp_year) as card from payment_profiles where family_id = $1`, [stays])).rows;
+  const homeOfCard = (id: string) => moved.homes.find(home => home.rows.payment_profiles?.includes(id))?.id ?? stays;
+  const rows = (await tx.query(
+    `select p.payment_ref::text as ref, 'payments' as what, max(p.payment_profile_id) as profile, max(p.customer_profile_id) as customer,
+            array_remove(array_agg(distinct x.id), null) as students
+       from manual_payments p left join lateral (
+         select p.member_id::text as id
+         union select mm.member_id::text from membership_members mm where p.member_id is null and mm.membership_id = p.membership_id
+         -- One order can be for students of both accounts, and the payment names only one of them.
+         union select r.member_id::text from event_orders o join event_registrations r on r.order_id = o.id where p.claim_key is not null and o.claim_key = p.claim_key
+       ) x on true
+      where p.family_id = $1 and p.recorded_at >= $2 group by p.payment_ref
+     union all select a.id::text, 'adjustments', null, null, array_remove(array[a.member_id::text], null) from account_adjustments a where a.family_id = $1 and a.created_at >= $2
+     union all select r.id::text, 'receipts', null, null, array_remove(array[r.member_id::text], null) from receipts r where r.family_id = $1 and r.created_at >= $2`, [stays, from],
+  )).rows;
+  for (const row of rows) {
+    const homes = uniq((row.students as string[]).map(homeOfStudent));
+    if (homes.length > 1) throw TOO_LATE('One payment since then was for students of both accounts.');
+    if (!homes.length) throw TOO_LATE('There is a payment since then that does not say which student it was for.');
+    const card = saved.find(one => one.payment_profile_id === row.profile && one.customer_profile_id === row.customer);
+    if (card && homeOfCard(card.id) !== homes[0] && !saved.some(one => homeOfCard(one.id) === homes[0] && one.card === card.card)) throw TOO_LATE('One payment since then was made with a card of the other account.');
+    out.get(homes[0])?.[row.what as keyof Since].push(str(row.ref));
+  }
+  return out;
+}
+
+async function giveBack(tx: Sql, input: { homeId: string; stays: string; kids: string[]; rows: Since; from: unknown }): Promise<void> {
+  const { homeId, stays, kids, rows, from } = input;
+  await tx.query(`update manual_payments set family_id = $1 where payment_ref = any($2::uuid[]) and family_id = $3`, [homeId, rows.payments, stays]);
+  await tx.query(`update account_adjustments set family_id = $1 where id = any($2::uuid[]) and family_id = $3`, [homeId, rows.adjustments, stays]);
+  await tx.query(`update receipts set family_id = $1 where id = any($2::uuid[]) and family_id = $3`, [homeId, rows.receipts, stays]);
+  // The credit is back on its own account by now. What was done with it since follows.
+  await tx.query(`update tuition_credit_events e set family_id = $1 from tuition_credits c where c.id = e.credit_id and c.family_id = $1 and e.family_id = $2 and e.created_at >= $3`, [homeId, stays, from]);
+  await tx.query(`update event_orders o set family_id = $1 where o.family_id = $2 and o.created_at >= $3 and exists (select 1 from event_registrations r where r.order_id = o.id and r.member_id = any($4::uuid[]))`, [homeId, stays, from, kids]);
 }
 
 /** One account opens again, with the rows that came from it and what its students got since. */
@@ -558,6 +734,7 @@ async function comeBack(tx: Sql, input: { home: MovedHome; stays: string; tables
 
 async function page(pool: SqlPool, actor: Actor): Promise<Answer> {
   const scan = await scanFamilies(pool);
+  const students = studentsIn(scan);
   const homesOf = (ids: string[]) => ids.map(id => scan.homes.get(id)).filter((home): home is Home => !!home);
   const groups = scan.groups.map(group => ({ group, homes: homesOf(group.familyIds) })).filter(row => row.homes.every(home => sees(actor, home)));
   const marks = (await pool.query(MARKS)).rows.map(row => ({ row, homes: homesOf([row.a, row.b]) })).filter(one => one.homes.length === 2 && one.homes.every(home => sees(actor, home)));
@@ -572,14 +749,14 @@ async function page(pool: SqlPool, actor: Actor): Promise<Answer> {
   return {
     status: 200,
     body: {
-      on: true, groups: groups.map(row => groupOut(actor, row.group, row.homes)), joins,
+      on: true, groups: groups.map(row => groupOut(actor, row.group, row.homes, students)), joins,
       notFamily: marks.map(({ row, homes }) => ({ id: row.id, by: str(row.made_by), on: chicagoToday(new Date(row.made_at)), families: homes.map(home => homeOut(actor, home)) })),
     },
   };
 }
 
-export async function handleFamilyGroups(input: { method: string; parts: string[]; search: URLSearchParams; actor: Actor | null; body: Row; pool: SqlPool }): Promise<Answer> {
-  const { parts, actor, pool, body } = input;
+export async function handleFamilyGroups(input: { method: string; parts: string[]; search: URLSearchParams; actor: Actor | null; body: Row; pool: SqlPool; env?: RegistrationBillingEnv }): Promise<Answer> {
+  const { parts, actor, pool, body, env } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const on = await featureOn(pool, 'family_groups');
@@ -588,8 +765,8 @@ export async function handleFamilyGroups(input: { method: string; parts: string[
   if (parts.length === 3) return !on || input.search.get('quick') === '1' ? { status: 200, body: { on } } : page(pool, actor);
   if (!on) throw notFound();
   if (!isLead(actor)) throw new CrmError(403, 'forbidden', 'Only an owner or a school lead can group families.');
-  if (parts[3] === 'check') return check(pool, actor, body);
-  if (parts[3] === 'join') return join(pool, actor, body);
+  if (parts[3] === 'check') return check(pool, actor, body, env);
+  if (parts[3] === 'join') return join(pool, actor, body, env);
   if (parts[3] === 'not-family') return notFamily(pool, actor, body);
   if (parts[3] === 'look-again') return lookAgain(pool, actor, body);
   return undo(pool, actor, body);

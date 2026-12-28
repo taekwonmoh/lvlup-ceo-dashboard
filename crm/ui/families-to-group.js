@@ -87,9 +87,11 @@
   }
   function loginHtml(esc, login) {
     var gains = login.gains.length > 0;
-    return '<li' + (gains ? ' class="fg-more-seen"' : '') + '><strong>' + esc(login.name) + '</strong><span>' + esc(login.name === login.email ? '' : login.email) + '</span>' +
-      (gains ? '<span>Will now also see ' + esc(and(login.gains)) + (login.parent ? (login.cards ? ': classes, bills, messages, and saved cards' : ': classes, bills, and messages') : '') + '.</span>'
-        : '<span>Sees ' + esc(and(login.before) || 'nobody') + '. No change.</span>') + '</li>';
+    var reads = login.reads || [];
+    return '<li' + (gains || reads.length ? ' class="fg-more-seen"' : '') + '><strong>' + esc(login.name) + '</strong><span>' + esc(login.name === login.email ? '' : login.email) + '</span>' +
+      (gains ? '<span>Will now also see ' + esc(and(login.gains)) + (login.parent ? (login.cards ? ': classes, bills, messages, and saved cards' : ': classes, bills, and messages') : '') + '.</span>' : '') +
+      (reads.length ? '<span>Will now also see messages for ' + esc(and(reads)) + '.</span>' : '') +
+      (gains || reads.length ? '' : '<span>Sees ' + esc(and(login.before) || 'nobody') + '. No change.</span>') + '</li>';
   }
 
   function detailHtml(ctx) {
@@ -106,7 +108,7 @@
       body += state.checkError ? '<p class="info-error" role="alert">' + esc(state.checkError) + '</p><button type="button" class="big" data-act="fg-pick" data-id="' + esc(group.key) + '">Look again</button>'
         : '<p class="quiet" role="status">Checking cards, bills, and sign-ins.</p>';
     } else {
-      body += part('After', accountHtml(esc, 'One account', check.parents, kids(group), 'fg-one') + (check.payer ? '<p class="fg-line">Payment emails go to ' + esc(check.payer) + '.</p>' : '') +
+      body += part('After', accountHtml(esc, 'One account', check.parents, kids(group), 'fg-one') + (check.payer ? '<p class="fg-line">' + (check.payerEmail ? 'Payment emails go to ' + esc(check.payer) + ', ' + esc(check.payerEmail) + '.' : 'Payment emails go to nobody. No email on file for ' + esc(check.payer) + '.') + '</p>' : '') +
           check.notes.map(function (words) { return '<p class="fg-line">' + esc(words) + '</p>'; }).join('')) +
         part('Who sees whom', check.logins.length ? '<ul class="fg-rows">' + check.logins.map(function (row) { return loginHtml(esc, row); }).join('') + '</ul>' : '<p class="fg-line">Nobody has a sign-in yet.</p>') +
         part('Cards and bills', (check.bills.length ? '<ul class="fg-rows">' + check.bills.map(function (row) { return billHtml(esc, row); }).join('') + '</ul>' : '<p class="fg-line">No bills are coming up.</p>') +
@@ -119,21 +121,25 @@
     return '<div class="fg-detail">' + body + '<div class="fg-acts">' +
       '<button type="button" class="big primary" data-act="fg-join"' + (check && check.canJoin && !busy && (group.level !== 'question' || state.asked) ? '' : ' disabled') + '>' + (state.busy === 'join' ? 'Grouping' : 'Group this family') + '</button>' +
       '<button type="button" class="big" data-act="fg-no"' + (busy ? ' disabled' : '') + '>Not a family</button></div>' +
-      '<p class="fg-foot">You can undo this for 30 days, as long as cards and payments did not change since.</p></div>';
+      '<p class="fg-foot">You can undo this for 30 days, as long as the cards, parents, and bills on the account did not change since.</p></div>';
   }
 
   // ---- All the Sure ones ---------------------------------------------------------------------------
 
+  /** This list is only for families where every sign-in stays as it is. */
+  function same(check) { return check.logins.every(function (row) { return !row.gains.length && !(row.reads || []).length; }); }
+  function ready(row) { return !!(row.check && row.check.canJoin && same(row.check)); }
+
   function reviewHtml(ctx) {
     var esc = ctx.esc;
     var review = state.review;
-    var picked = review.rows.filter(function (row) { return row.tick && row.check && row.check.canJoin && !row.done; });
+    var picked = review.rows.filter(function (row) { return row.tick && ready(row) && !row.done && !row.error; });
     var waiting = review.rows.some(function (row) { return !row.check && !row.error; });
     return '<div class="fg-review"><button type="button" class="textbtn fg-back" data-act="fg-review-close"' + (review.going ? ' disabled' : '') + '>Back to the list</button>' +
       '<h2>Review the Sure ones</h2><p class="fg-hint">Read each line. Take the tick off if you do not agree. No price, bill date, or card changes, and nobody’s sign-in shows more than it does now.</p>' +
       review.rows.map(function (row) {
-        var ok = row.check && row.check.canJoin;
-        var words = row.done ? 'Grouped.' : row.error ? row.error : !row.check ? 'Checking.' : ok ? row.group.reasons[0] : row.check.stops[0].words;
+        var ok = ready(row);
+        var words = row.done ? 'Grouped.' : row.error ? row.error : !row.check ? 'Checking.' : ok ? row.group.reasons[0] : row.check.canJoin ? 'A sign-in would show more than it does now. Open this family from the list.' : row.check.stops[0].words;
         var ticked = !!(row.done || (ok && row.tick && !row.error));
         return '<button type="button" class="fg-tick fg-each" role="checkbox" aria-checked="' + ticked + '" data-act="fg-review-tick" data-id="' + esc(row.group.key) + '"' + (ok && !row.done && !row.error && !review.going ? '' : ' disabled') + '><i aria-hidden="true"></i>' +
           '<span><strong>' + esc(title(row.group)) + '</strong><span>' + esc(uniq(row.group.families.map(function (home) { return and(home.parents); })).join(', ') + ' · ' + uniq(row.group.families.map(where)).join(', ')) + '</span>' +
@@ -156,7 +162,7 @@
   }
   function joinAll(ctx) {
     var review = state.review;
-    var row = review.rows.filter(function (one) { return one.tick && one.check && one.check.canJoin && !one.done && !one.error; })[0];
+    var row = review.rows.filter(function (one) { return one.tick && ready(one) && !one.done && !one.error; })[0];
     if (!row) {
       review.going = false;
       var done = review.rows.filter(function (one) { return one.done; }).length;

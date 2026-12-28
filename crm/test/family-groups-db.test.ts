@@ -4,8 +4,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { Actor } from '../src/auth.ts';
 import { handleFamilyGroups } from '../src/family-group-join.ts';
-import { cleanAddress, cleanEmail, cleanPhone, scanFamilies } from '../src/family-groups.ts';
+import { cleanAddress, cleanEmail, cleanPhone, namesDiffer, scanFamilies } from '../src/family-groups.ts';
 import { planBillingRun } from '../src/billing-plan.ts';
+import { buyerEmail, loadPayer } from '../src/family-payer.ts';
+import { billingHistory } from '../src/member-billing.ts';
+import { getRegistrationEligibility } from '../src/registration-eligibility.ts';
 import { lookupParentByEmail } from '../src/parent-identity.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { addDays } from '../src/billing.ts';
@@ -131,8 +134,8 @@ test('school, staff, and office emails and phones never count, and a phone many 
   }
   for (const phone of ['(608) 850-7094', '608-200-2480']) for (let i = 0; i < 2; i += 1) await home([{ first: 'Pat' + n, last: 'R' + n, email: `r${n}@example.test`, phone }], [{ first: 'C', last: 'S' + n++ }]);
   for (let i = 0; i < 6; i += 1) await home([{ first: 'Sam' + n, last: 'T' + n, email: `t${n}@example.test`, phone: '608-555-0177' }], [{ first: 'D', last: 'U' + n++, address: '1 Mill Rd', zip: '53590' }]);
-  // A staff person with two children keeps their name as a small hint. The address itself never counts.
-  assert.deepEqual((await groups()).map(row => [row.level, row.reasons.length, /has the same name/.test(row.reasons[0])]), [['maybe', 1, true]]);
+  // A staff person on two accounts keeps their name as a small hint, and is asked about. The address itself never counts.
+  assert.deepEqual((await groups()).map(row => [row.level, row.reasons.length, /has the same name/.test(row.reasons[0]), /works here\. Is P\d+ the parent of both\?/.test(row.questions[0])]), [['question', 1, true, true]]);
 });
 
 test('phone and parent name with two emails is Likely, because a sign-in would open more', async () => {
@@ -181,7 +184,9 @@ test('an adult with an account of their own is asked first, unless they are the 
   await home([{ first: 'Dana', last: 'Ash', email: 'dana@example.test' }], [{ first: 'Ana', last: 'Ash' }]);
   const own = await home([], [{ first: 'Dana', last: 'Ash', born: '1985-01-01', email: 'dana@example.test' }]);
   const [parent] = await groups();
-  assert.equal(parent.level, 'likely', 'one sign-in of the family would open the parent’s own training too');
+  assert.equal(parent.level, 'sure');
+  const looked = (await call(lead(), 'check', { familyIds: parent.familyIds })).body;
+  assert.deepEqual(looked.logins.map((one: any) => [one.before.length, one.gains, one.reads]), [[2, [], []]], 'that one sign-in opens both today');
   assert.ok(parent.reasons.includes('Dana Ash is a parent on one account and a student on the other.'));
   assert.ok(parent.familyIds.includes(own.family));
 });
@@ -427,6 +432,237 @@ test('what families asked each other counts: a waiting request hides the pair, a
     const [row] = await groups();
     assert.deepEqual([row.level, row.questions], ['question', ['One of these families asked to join the other before, and the answer was no.']]);
   });
+});
+
+// ---- What two homes, a receipt, a payment, and a sign-in must never lose or gain -------------------
+
+/** Staff moved this student from one account to another. */
+const movedOut = (member: string, from: string, to: string) => world.pool.query(
+  `insert into profile_audit (actor_email, actor_role, actor_kind, action, entity_type, entity_id, family_id, field, old_value, new_value, changed_by_parent) values ('x', 'staff', 'staff', 'household.move', 'member', $1::uuid, $3::uuid, 'householdId', $2::text, $3::text, false)`, [member, from, to]);
+
+test('one phone and two names are never one parent: the other home, an office, a coach', async () => {
+  const a = await home([{ first: 'Pat', last: 'Alder', email: 'pat@example.test', phone: '608-555-0133' }], [{ first: 'Ana', last: 'Alder' }]);
+  const b = await home([{ first: 'Sam', last: 'Alder', email: 'sam@example.test', phone: '608-555-0144' }], [{ first: 'Bea', last: 'Alder' }]);
+  await world.pool.query(`update guardians set phone_2 = '608-555-0133' where email = 'sam@example.test'`);
+  const [row] = await groups();
+  assert.equal(row.level, 'question');
+  assert.match(row.questions.join(), /^They have different parents: .*Pat Alder/);
+  assert.equal((await joinAll([a.family, b.family])).done.body.error.code, 'ask_first');
+  assert.deepEqual(await kidsOf('sam@example.test'), ['Bea']);
+  // The other parent's email as a second email is the same story.
+  await world.reset();
+  await home([{ first: 'Pat', last: 'Alder', email: 'pat@example.test' }], [{ first: 'Ana', last: 'Alder' }]);
+  await home([{ first: 'Sam', last: 'Alder', email: 'sam@example.test', second: 'pat@example.test' }], [{ first: 'Bea', last: 'Alder' }]);
+  assert.equal((await groups())[0].level, 'question');
+  // An office or daycare phone on two to five accounts says nothing by itself.
+  for (const many of [2, 3, 5]) {
+    await world.reset();
+    for (const [i, last] of ['Alder', 'Birch', 'Cedar', 'Dale', 'Elm'].slice(0, many).entries()) await home([{ first: ['Pat', 'Sam', 'Kim', 'Lee', 'Jo'][i], last, email: `${last}@example.test`, phone: '608-555-0133' }], [{ first: 'Kid' + i, last }]);
+    assert.equal((await groups()).length, 0, `${many} accounts`);
+  }
+  // The coach's own phone, typed in for another family.
+  await world.reset();
+  await home([{ first: 'Lee', last: 'Coach', email: 'lee.coach@example.test', phone: '608-555-0111' }], [{ first: 'Zoe', last: 'Coach' }]);
+  await home([{ first: 'Pat', last: 'Alder', email: 'pat@example.test', phone: '608-555-0111' }], [{ first: 'Ana', last: 'Alder' }]);
+  assert.equal((await groups()).length, 0);
+});
+
+test('names are compared like people write them', () => {
+  for (const [a, b] of [['Dana Ash', 'dana ash'], ['Dana', 'Dana Ash'], ['D. Ash', 'Dana Ash'], ['Dana M. Ash', 'Dana Ash'], ['Dana Ash-Cole', 'Dana Ash'], ['', 'Dana Ash'], ['José Ash', 'Jose Ash']]) assert.equal(namesDiffer(a, b), false, `${a} | ${b}`);
+  for (const [a, b] of [['Dana Ash', 'Lee Ash'], ['Dana Ash', 'Dana Birch'], ['Lee', 'Dana Ash']]) assert.equal(namesDiffer(a, b), true, `${a} | ${b}`);
+});
+
+test('a coach typed in as the parent of unrelated children is asked about, and one email is not enough for two last names', async () => {
+  await world.pool.query(`insert into staff_users (email, name, firebase_role, dash_role) values ('coach@example.test', 'Lee Coach', 'staff', 'frontdesk')`);
+  const coach = { first: 'Lee', last: 'Coach', email: 'lee.home@example.test', phone: '608-555-0111' };
+  await home([coach], [{ first: 'Ana', last: 'Alder' }]);
+  await home([coach], [{ first: 'Bea', last: 'Birch', school: 'verona' }]);
+  const [row] = await groups();
+  assert.deepEqual([row.level, row.questions], ['question', ['Lee Coach works here. Is Lee the parent of both?']]);
+  await world.pool.query(`truncate staff_users cascade`);
+  assert.equal((await groups())[0].level, 'likely', 'neither child has the parent’s last name');
+  await world.pool.query(`update members set last_name = 'Coach' where first_name = 'Bea'`);
+  assert.equal((await groups())[0].level, 'sure');
+});
+
+test('payment emails still reach the parent when the account that stays had none, and undo puts the parents back', async () => {
+  await world.at(today);
+  const ana = await payingKid({ first: 'Dana', last: 'Ash', phone: '608-555-0101' }, { name: 'Ana', dueOn: addDays(today, 40) });
+  await world.kid({ dueOn: addDays(today, 40), family: ana.family, name: 'Al', card: false });
+  const abe = await payingKid({ first: 'Dana', last: 'Ash', email: 'dana@example.test', phone: '608-555-0101' }, { name: 'Abe', location: 'eastmad', dueOn: today });
+  for (const school of ['waunakee', 'eastmad']) await world.startOn(school, today);
+  const before = await picture();
+  const { seen, done } = await joinAll([ana.family, abe.family]);
+  assert.equal(done.status, 200, JSON.stringify(seen.stops));
+  assert.deepEqual([seen.stays, seen.payer, seen.payerEmail], [ana.family, 'Dana Ash', 'dana@example.test']);
+  assert.equal((await loadPayer(world.pool as any, ana.family)).email, 'dana@example.test');
+  assert.equal((await call(lead(), 'undo', { joinId: done.body.joinId })).status, 200);
+  assert.equal(await picture(), before);
+  // The real run, and where its receipt goes.
+  await joinAll([ana.family, abe.family]);
+  await world.run();
+  const paid = await world.one(`select payment_ref::text as ref, family_id::text as f, member_id::text as m from manual_payments`);
+  assert.equal(await buyerEmail(world.pool as any, { paymentRef: paid.ref, familyId: paid.f, memberId: paid.m }), 'dana@example.test');
+});
+
+test('a join that would leave a student’s payment emails with nobody is refused', async () => {
+  const a = await home([{ first: 'Pat', last: 'Alder' }], [{ first: 'Ana', last: 'Alder', address: '4 Elm Court', zip: '53597' }, { first: 'Bo', last: 'Alder' }]);
+  const b = await home([], [{ first: 'Max', last: 'Alder', born: '2000-01-01', address: '4 Elm Ct', zip: '53597', email: 'max@example.test' }]);
+  const { seen, done } = await joinAll([a.family, b.family], { asked: true });
+  assert.deepEqual([seen.stops.map((row: any) => row.code), seen.payerEmail, done.body.error.code], [['payer_email'], '', 'in_the_way']);
+  assert.match(seen.stops[0].words, /^Payment emails for Max Alder would reach nobody/);
+});
+
+test('money one account owes never blocks the other child from booking by surprise', async () => {
+  const dana = { first: 'Dana', last: 'Ash', email: 'dana@example.test' };
+  const allowed = async (kid: Kid) => (await getRegistrationEligibility(world.pool as any, kid.member, { locationId: 'eastmad', blockPastDue: true, requirePaymentMethod: false })).allowed;
+  for (const [kind, words] of [['balance', '$50.00'], ['declined', '$159.00']]) {
+    await world.reset();
+    await world.pool.query('truncate imported_account_balances');
+    const [ana, abe] = [await payingKid(dana, { name: 'Ana' }), await payingKid(dana, { name: 'Abe', location: 'eastmad' })];
+    if (kind === 'balance') await world.pool.query(`insert into imported_account_balances (family_id, location_id, gymdesk_account_key, balance_cents, owed_cents, as_of) values ($1, 'waunakee', 'hh1', -5000, 5000, $2::date)`, [ana.family, addDays(today, -26)]);
+    else await world.gymdeskPaid(ana, addDays(today, -22), 15900, { status: 'declined' });
+    const { seen, done } = await joinAll([ana.family, abe.family]);
+    assert.deepEqual(seen.stops, [{ code: 'owes', words: `The account of Ana still owes ${words}. After this, Abe Sample could not book classes. Settle it first.` }]);
+    assert.equal(done.body.error.code, 'in_the_way');
+    assert.equal(await allowed(abe), true);
+    // A login without the money of that school reads no amount.
+    const desk = { ...lead(['waunakee', 'eastmad']), access: { billing: false } } as unknown as Actor;
+    const hidden = (await call(desk, 'check', { familyIds: [ana.family, abe.family] })).body.stops.map((row: any) => row.words).join();
+    assert.equal(/\$\d/.test(hidden), false, hidden);
+  }
+  await world.pool.query('truncate imported_account_balances');
+});
+
+test('a student’s own sign-in that would read the other account’s messages is named, and is never Sure', async () => {
+  const pat = { first: 'Pat', last: 'Alder', email: 'pat@example.test' };
+  const a = await home([pat], [{ first: 'Ana', last: 'Alder' }]);
+  const b = await home([pat], [{ first: 'Max', last: 'Alder', born: '2010-01-01', email: 'max@example.test' }]);
+  await world.pool.query(`insert into message_threads (family_id, location_id, subject, status) values ($1, 'waunakee', 'A late payment', 'open')`, [a.family]);
+  const threads = async () => {
+    const who = (await lookupParentByEmail(world.pool as any, 'max@example.test'))!;
+    return (await world.call(world.login({ role: who.role, email: 'max@example.test', platformRole: 'family', familyIds: who.familyIds, memberId: who.memberId, canFinance: false }), 'GET', '/v1/messages/threads')).body.threads.length;
+  };
+  assert.equal(await threads(), 0);
+  assert.equal((await groups())[0].level, 'likely');
+  const seen = (await call(lead(), 'check', { familyIds: [a.family, b.family] })).body;
+  assert.deepEqual(seen.logins.filter((row: any) => !row.parent).map((row: any) => [row.name, row.gains, row.reads]), [['Max Alder', [], ['Ana Alder']]]);
+  assert.equal((await call(lead(), 'join', { familyIds: [a.family, b.family], print: seen.print, sureOnly: true })).body.error.code, 'not_sure');
+  assert.equal((await call(lead(), 'join', { familyIds: [a.family, b.family], print: seen.print })).status, 200);
+  assert.equal(await threads(), 1, 'this is what the page said');
+});
+
+test('two spellings of one Gmail address are two sign-ins, so they are not Sure', async () => {
+  await home([{ first: 'Dana', last: 'Ash', email: 'dana.ash@gmail.com' }], [{ first: 'Ana', last: 'Ash' }]);
+  await home([{ first: 'Dana', last: 'Ash', email: 'danaash@gmail.com' }], [{ first: 'Abe', last: 'Ash' }]);
+  const [row] = await groups();
+  assert.deepEqual([row.level, row.questions, row.reasons[0]], ['likely', [], 'The same parent email is on both: danaash@gmail.com.']);
+});
+
+test('kept apart is remembered when the old account is part of another one, and the account in between is asked about', async () => {
+  const dana = { first: 'Dana', last: 'Ash', email: 'dana@example.test' };
+  const a = await home([dana], [{ first: 'Ana', last: 'Ash' }]);
+  const b = await home([dana], [{ first: 'Bo', last: 'Ash' }, { first: 'Bea', last: 'Ash' }]);
+  const c = await home([dana], [{ first: 'Cy', last: 'Ash' }]);
+  assert.equal((await groups()).length, 1);
+  await movedOut(c.kids[0], a.family, c.family);
+  let rows = await groups();
+  assert.deepEqual(rows.map(row => row.level), ['question', 'question', 'question'], 'nothing for "Review all"');
+  const pair = (one: string, two: string) => rows.find(row => row.familyIds.length === 2 && row.familyIds.includes(one) && row.familyIds.includes(two));
+  assert.deepEqual(pair(a.family, c.family).questions, ['Staff moved Cy Ash from one of these accounts to the other before.']);
+  assert.deepEqual(pair(a.family, b.family).questions, ['The account of Cy Ash looks like this family too, but it does not go with both of these. Ask who belongs together.']);
+  const { seen, done } = await joinAll([a.family, b.family], { asked: true });
+  assert.deepEqual([done.status, seen.stays], [200, b.family]);
+  rows = await groups();
+  assert.deepEqual(rows.map(row => [row.level, row.questions]), [['question', ['Staff moved Cy Ash from one of these accounts to the other before.']]]);
+  // The same when the account the student went to is folded.
+  const d = await home([dana], [{ first: 'Di', last: 'Ash' }, { first: 'Dov', last: 'Ash' }]);
+  await world.pool.query(`update members set family_id = $1 where family_id = $2`, [d.family, c.family]);
+  await world.pool.query(`update families set archived_at = now(), merged_into = $1 where id = $2`, [d.family, c.family]);
+  rows = await groups();
+  assert.match(pair(b.family, d.family).questions.join(), /^Staff moved Cy Ash/);
+});
+
+test('a payment since the join goes back with the student, or the undo is refused', async () => {
+  const history = async (email: string) => {
+    const who = (await lookupParentByEmail(world.pool as any, email))!;
+    return (await billingHistory(world.pool as any, { actor: { role: who.role, email, familyIds: who.familyIds, memberId: who.memberId, locationIds: [], canFinance: false } as any })).items.map(row => [row.who, row.amountCents]);
+  };
+  const make = async () => {
+    await world.reset();
+    await world.pool.query(`truncate family_group_joins, account_adjustments, receipts cascade`);
+    await world.at(today);
+    const ana = await payingKid({ first: 'Dana', last: 'Ash', email: 'dana@example.test', phone: '608-555-0101' }, { name: 'Ana', dueOn: addDays(today, 40) });
+    await world.kid({ dueOn: addDays(today, 40), family: ana.family, name: 'Al', card: false });
+    const abe = await payingKid({ first: 'Lee', last: 'Ash', email: 'lee@example.test', phone: '608-555-0101' }, { name: 'Abe', location: 'eastmad', dueOn: today, cents: 12900 });
+    for (const school of ['waunakee', 'eastmad']) await world.startOn(school, today);
+    const { seen, done } = await joinAll([ana.family, abe.family], { asked: true });
+    assert.deepEqual([done.status, seen.stays], [200, ana.family]);
+    return { ana, abe, undo: () => call(lead(), 'undo', { joinId: done.body.joinId }) };
+  };
+  let made = await make();
+  await world.run();
+  assert.equal(world.charges.length, 1);
+  await world.deskPaid(made.ana.family, today, 700, { memberId: made.ana.member });
+  await world.pool.query(`insert into account_adjustments (occurred_on, location_id, family_id, member_id, kind, amount_cents, reason, category, idempotency_key) values (current_date, 'eastmad', $1, $2, 'credit', 300, 'Thank you', 'goodwill', 'k1')`, [made.ana.family, made.abe.member]);
+  assert.equal((await made.undo()).status, 200);
+  assert.deepEqual((await history('lee@example.test')).map(row => row[1]).sort(), [12900, 300].sort());
+  assert.deepEqual(await history('dana@example.test'), [['Ana', 700]]);
+  // Nobody knows whose it was.
+  made = await make();
+  await world.deskPaid(made.ana.family, today, 700);
+  const before = await picture();
+  assert.match((await made.undo()).body.error.message, /does not say which student/);
+  // The other home's card.
+  await world.pool.query(`truncate manual_payments cascade`);
+  await world.deskPaid(made.ana.family, today, 700, { memberId: made.ana.member, method: 'card', customerProfileId: '91' + made.abe.profile.slice(2), paymentProfileId: made.abe.profile });
+  assert.match((await made.undo()).body.error.message, /with a card of the other account/);
+  assert.equal(await picture(), before, 'nothing moved');
+});
+
+test('one event order for students of both accounts stops the undo, and one for a student who goes back goes along', async () => {
+  const dana = { first: 'Dana', last: 'Ash', email: 'dana@example.test' };
+  const [ana, abe] = [await payingKid(dana, { name: 'Ana' }), await payingKid(dana, { name: 'Abe', location: 'eastmad' })];
+  const { seen, done } = await joinAll([ana.family, abe.family]);
+  const event = await id(`insert into events (location_id, name, event_type, starts_on, show_in_lvlup_member_portal, visible_to_brands) values ('waunakee', 'Board Break Night', 'party', current_date, true, '{LVLUP}')`, []);
+  const order = await id(`insert into event_orders (claim_key, event_id, location_id, merchant_location_id, family_id, buyer_name, buyer_email, attendees, seats, quote, total_cents, invoice_number, status) values ('event:0123456789abcdef', $1, 'waunakee', 'waunakee', $2, 'Dana Ash', 'dana@example.test', '[]', 2, '{}', 4000, 'e1', 'paid')`, [event, seen.stays]);
+  const signUp = (kid: Kid) => world.pool.query(`insert into event_registrations (event_id, member_id, family_id, order_id, status) values ($1, $2, $3, $4, 'registered')`, [event, kid.member, seen.stays, order]);
+  await signUp(ana); await signUp(abe);
+  await world.deskPaid(seen.stays, today, 4000, { claimKey: 'event:0123456789abcdef', memberId: ana.member });
+  const no = await call(lead(), 'undo', { joinId: done.body.joinId });
+  assert.match(no.body.error.message, /for students of both accounts/);
+  const back = seen.stays === ana.family ? abe : ana;
+  await world.pool.query(`delete from event_registrations where member_id = $1`, [(back === ana ? abe : ana).member]);
+  await world.pool.query(`update manual_payments set member_id = $1`, [back.member]);
+  assert.equal((await call(lead(), 'undo', { joinId: done.body.joinId })).status, 200);
+  for (const table of ['event_orders', 'event_registrations', 'manual_payments']) assert.equal((await world.one(`select family_id::text as id from ${table}`)).id, back.family, table);
+});
+
+test('an undo never lets a parent back in who was taken off since', async () => {
+  const dana = { first: 'Dana', last: 'Ash', email: 'dana@example.test' };
+  const a = await home([dana], [{ first: 'Ana', last: 'Ash' }, { first: 'Ada', last: 'Ash' }]);
+  const b = await home([dana, { first: 'Lee', last: 'Ash', email: 'lee@example.test' }], [{ first: 'Abe', last: 'Ash' }]);
+  const { seen, done } = await joinAll([a.family, b.family]);
+  await world.pool.query(`delete from guardian_families where family_id = $1 and guardian_id = (select id from guardians where email = 'lee@example.test')`, [seen.stays]);
+  const no = await call(lead(), 'undo', { joinId: done.body.joinId });
+  assert.equal(seen.stays, a.family);
+  assert.match(no.body.error.message, /^Lee Ash was taken off this account since then/);
+  assert.deepEqual(await kidsOf('lee@example.test'), []);
+});
+
+test('a reason or a question never names a student at a school this login cannot open', async () => {
+  const dana = { first: 'Dana', last: 'Ash', email: 'dana@example.test' };
+  const zed = { first: 'Zed', last: 'Quill', school: 'verona', born: '2014-02-02' };
+  await home([dana], [{ first: 'Ana', last: 'Ash' }, zed]);
+  const b = await home([dana], [{ first: 'Abe', last: 'Birch' }, zed]);
+  const c = await home([], [{ first: 'Una', last: 'Quill', school: 'verona', born: '1990-01-01', email: 'una@example.test' }, { first: 'Cy', last: 'Cole' }]);
+  await movedOut(c.kids[0], b.family, c.family);
+  const all = (rows: any[]) => rows.flatMap(row => [...row.reasons, ...row.questions]).join(' | ');
+  assert.match(all(await groups()), /Zed Quill is on both.*The same last name: Quill\./);
+  const seen = all(await groups(lead(['waunakee'])));
+  assert.match(seen, /A student at Verona is on both, with the same birthday\./);
+  assert.match(seen, /They have the same last name\./);
+  assert.equal(/Zed|Quill|Una/.test(seen), false, seen);
 });
 
 test('SQL 260 can run twice, keeps every other switch, and undoes itself only while nothing depends on it', async () => {

@@ -1363,7 +1363,7 @@ export async function dispatchCrm(input: {
     }
     // People who look like one family on separate accounts. Staff look and decide. Off with family_groups.
     if (isFamilyGroupsPath(method, parts)) {
-      return await handleFamilyGroups({ method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+      return await handleFamilyGroups({ method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env: env as never });
     }
     // Extra phones and emails for a family, such as a parent in another home. Saves
     // contact details only. It sends nothing and grants no sign-in.

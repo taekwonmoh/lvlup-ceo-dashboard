@@ -6,8 +6,13 @@
  * opens. Reads only. Grouping itself is family-group-join.ts, and only a person starts it.
  *
  * Points for each thing two accounts share (POINTS). 5 or more is Sure, 3 Likely, 2 Maybe. A last
- * name alone is 1, so it never shows. Sure also needs that nobody's sign-in would open a student it
- * cannot open now. Two homes are never a match, however many points they have: they are a question.
+ * name alone is 1, so it never shows. Sure also needs that nobody's sign-in would show more than it
+ * does now. Two homes are never a match, however many points they have: they are a question. A phone or
+ * an email that two parents with different names share is an office, a coach, or the other parent's
+ * number, so it never makes them one parent.
+ *
+ * A reason or a question names students as {s:id}, and a last name or a student's email as {last:..}
+ * and {email:..}. family-group-join.ts puts in what the login may read (sayNames).
  */
 import { SIDE_LOCATIONS } from './brand-side.ts';
 import { chicagoToday } from './dates.ts';
@@ -21,7 +26,7 @@ import { GONINJA_TEXTS, LVLUP_TEXTS, schoolPhone, schoolSender } from './school-
 type Row = Record<string, any>;
 export type Level = 'sure' | 'likely' | 'maybe' | 'question';
 
-export type HomeParent = { id: string; name: string; emails: string[]; phones: string[]; payer: boolean };
+export type HomeParent = { id: string; name: string; last: string; emails: string[]; phones: string[]; payer: boolean };
 export type HomeStudent = { id: string; first: string; last: string; preferred: string; born: string; email: string; locationId: string; current: boolean; address: string };
 export type HomeCard = { profileId: string; customer: string; type: 'card' | 'bank'; brand: string; last4: string; expires: string };
 /** One account, with what is compared. */
@@ -30,6 +35,8 @@ export type Home = {
   parents: HomeParent[]; students: HomeStudent[]; cards: HomeCard[];
   /** Who to call in an emergency and who may pick up. */
   contacts: Array<{ name: string; phone: string; email: string }>;
+  /** Every address that opens this account today, letter for letter, students' own ones too. */
+  logins: string[];
   /** Two parents each pay a part. */
   split: boolean;
 };
@@ -47,7 +54,7 @@ export type Answered = {
 export type Together = { a: string; b: string; words: string };
 export type Group = { key: string; level: Level; familyIds: string[]; points: number; reasons: string[]; questions: string[]; hard: boolean; isNew: boolean };
 
-export const POINTS = { email: 5, studentEmail: 4, profile: 4, twin: 4, phone: 3, card: 3, parent: 2, trains: 2, address: 2, contact: 2, bank: 1, together: 1, lastName: 1 };
+export const POINTS = { email: 5, studentEmail: 4, profile: 4, twin: 4, phone: 3, card: 3, otherPhone: 1, parent: 2, trains: 2, address: 2, contact: 2, bank: 1, together: 1, lastName: 1 };
 const SURE = 5;
 const LIKELY = 3;
 const MAYBE = 2;
@@ -90,8 +97,12 @@ const OFFICE = /^(info|office|admin|contact|hello|frontdesk|front\.desk|desk|sup
 const OURS = /@([a-z0-9-]+\.)*(lvlupma\.com|goninja\.net|goninjama\.com|gymdesk\.com)$/;
 const ALL_SCHOOLS = [...SIDE_LOCATIONS.lvlup, ...SIDE_LOCATIONS.goninja];
 
-/** Emails and phones of the schools and the staff. They never say that two accounts are one family. */
-export type Ours = { emails: Set<string>; phones: Set<string> };
+/**
+ * Emails and phones of the schools and the staff. They never say that two accounts are one family.
+ * `staff` are the people who work here, by email and by full name: a coach can be typed in as the
+ * parent of children who are not theirs.
+ */
+export type Ours = { emails: Set<string>; phones: Set<string>; staff: Set<string> };
 
 async function loadOurs(db: Sql): Promise<Ours> {
   const rows = (await db.query(
@@ -99,8 +110,10 @@ async function loadOurs(db: Sql): Promise<Ours> {
      union select nullif(btrim(saved->>'familyEmail'), '') from school_settings where saved ? 'familyEmail'
      union select unnest(staff_alert_emails) from locations`,
   )).rows;
+  const team = (await db.query(`/* family groups */ select email, name from staff_users`)).rows;
   const phones = [...ALL_SCHOOLS.map(schoolPhone), LVLUP_TEXTS, GONINJA_TEXTS, PARTY_PHONE].map(cleanPhone).filter(Boolean);
-  return { emails: new Set([PARTY_EMAIL, ...rows.map(row => row.email)].map(cleanEmail).filter(Boolean)), phones: new Set(phones) };
+  return { emails: new Set([PARTY_EMAIL, ...rows.map(row => row.email)].map(cleanEmail).filter(Boolean)), phones: new Set(phones),
+    staff: new Set(team.flatMap(row => [cleanEmail(row.email), /\S\s+\S/.test(str(row.name)) ? plain(row.name) : '']).filter(Boolean)) };
 }
 
 /** A school's own address. The name saved with one says nothing about the family. */
@@ -133,19 +146,25 @@ export async function loadHomes(db: Sql): Promise<Home[]> {
      union all select c.family_id::text, '', c.location_id, c.customer_profile_id, c.method_type, c.brand, c.card_last4, c.exp_month, c.exp_year
        from imported_cim_links c where c.link_state = 'linked' and c.family_id in (${LIVE})`,
   )).rows;
+  // A sign-in a parent gave to another adult (family accounts, SQL 253).
+  const given = (await db.query(`select to_regclass('family_logins') is not null as known`)).rows[0]?.known !== true ? [] : (await db.query(
+    `/* family groups */ select family_id::text as family_id, email from family_logins where can_sign_in and not needs_staff and family_id in (${LIVE})`,
+  )).rows;
   const homes = new Map<string, Home>();
   for (const row of students) {
     const id = str(row.family_id);
-    const home = homes.get(id) ?? { id, createdOn: day(row.family_at), newestOn: '', addresses: [cleanAddress(row.address_line, row.postal_code)], parents: [], students: [], cards: [], contacts: [], split: false };
+    const home = homes.get(id) ?? { id, createdOn: day(row.family_at), newestOn: '', addresses: [cleanAddress(row.address_line, row.postal_code)], parents: [], students: [], cards: [], contacts: [], logins: [], split: false };
     homes.set(id, home);
     const address = cleanAddress(row.address_line1, row.address_postal);
     home.students.push({ id: str(row.id), first: str(row.first_name), last: str(row.last_name), preferred: str(row.preferred_name), born: str(row.born), email: cleanEmail(row.email), locationId: str(row.location_id), current: row.current === true, address });
     home.addresses.push(address);
+    home.logins.push(row.email);
     home.newestOn = [home.newestOn, day(row.created_at)].sort()[1];
   }
+  for (const row of [...parents, ...given]) homes.get(str(row.family_id))?.logins.push(row.email, row.secondary_email);
   for (const row of parents) {
     homes.get(str(row.family_id))?.parents.push({
-      id: str(row.id), name: `${str(row.first_name)} ${str(row.last_name)}`.trim(), payer: row.payer === true,
+      id: str(row.id), name: `${str(row.first_name)} ${str(row.last_name)}`.trim(), last: plain(row.last_name), payer: row.payer === true,
       emails: [...new Set([row.email, row.secondary_email, row.email_2].map(cleanEmail).filter(Boolean))], phones: [...new Set([row.phone, row.phone_2].map(cleanPhone).filter(Boolean))],
     });
   }
@@ -156,7 +175,10 @@ export async function loadHomes(db: Sql): Promise<Home[]> {
       last4: /^\d{4}$/.test(str(row.last4)) ? str(row.last4) : '', expires: row.exp_month && row.exp_year ? `${row.exp_month}/${row.exp_year}` : '',
     });
   }
-  for (const home of homes.values()) home.addresses = [...new Set(home.addresses.filter(Boolean))];
+  for (const home of homes.values()) {
+    home.addresses = [...new Set(home.addresses.filter(Boolean))];
+    home.logins = [...new Set(home.logins.map(email => str(email).toLowerCase()).filter(email => email.includes('@') && !isMadeUpEmail(email)))].sort();
+  }
   for (const id of await sharedBills(db as unknown as Queryable, [...homes.keys()])) { const home = homes.get(id); if (home) home.split = true; }
   return [...homes.values()];
 }
@@ -170,11 +192,12 @@ export async function loadAnswered(db: Sql): Promise<Answered> {
   for (const row of (await db.query(
     `/* family groups */ ${SAME_ROOT} select a.id::text as a, b.id::text as b from family_group_marks k join root a on a.was = k.family_a join root b on b.was = k.family_b where k.removed_at is null and a.id <> b.id`,
   )).rows) out.no.add(pairKey(row.a, row.b));
-  // Staff took this student out of the other account.
+  // Staff took this student out of the other account. Either of the two can sit in a third one by now.
   for (const row of (await db.query(
-    `/* family groups */ select distinct on (pa.entity_id) m.first_name, m.family_id::text as a, f.id::text as b from profile_audit pa join members m on m.id = pa.entity_id join families f on f.id::text = pa.old_value
-      where pa.action = 'household.move' and pa.entity_type = 'member' and pa.field = 'householdId' and f.archived_at is null and f.id <> m.family_id and pa.new_value = m.family_id::text order by pa.entity_id, pa.at desc`,
-  )).rows) out.apart.set(pairKey(row.a, row.b), `Staff moved ${str(row.first_name)} from one of these accounts to the other before.`);
+    `/* family groups */ ${SAME_ROOT} select m.id::text as id, a.id::text as a, b.id::text as b from profile_audit pa join members m on m.id = pa.entity_id
+       join root a on a.was::text = pa.new_value and a.id = m.family_id join root b on b.was::text = pa.old_value
+      where pa.action = 'household.move' and pa.entity_type = 'member' and pa.field = 'householdId' and b.id <> a.id order by pa.at, pa.entity_id`,
+  )).rows) out.apart.set(pairKey(row.a, row.b), `Staff moved {s:${row.id}} from one of these accounts to the other before.`);
   // Family accounts (SQL 253) keeps what families asked each other.
   if ((await db.query(`select to_regclass('family_link_requests') is not null as known`)).rows[0]?.known !== true) return out;
   for (const row of (await db.query(
@@ -214,16 +237,28 @@ export async function loadTogether(db: Sql, pairs: Array<[string, string]>): Pro
 
 type Seen = { points: number; reasons: string[] };
 
-/** Who the parents of both accounts have in common. */
-function sameParent(a: Home, b: Home, usable: (kind: 'email' | 'phone', value: string) => boolean): boolean {
-  return a.parents.some(one => b.parents.some(two => one.id === two.id || (!!plain(one.name) && plain(one.name) === plain(two.name))
-    || one.emails.some(email => usable('email', email) && two.emails.includes(email)) || one.phones.some(phone => usable('phone', phone) && two.phones.includes(phone))));
+const nameWords = (value: string) => value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’.]/g, '').split(/[^a-z0-9]+/).filter(Boolean);
+
+/** Two names that cannot be one person. A name that is missing, only a first name, or an initial says nothing. */
+export function namesDiffer(one: string, two: string): boolean {
+  const [x, y] = [nameWords(one), nameWords(two)];
+  if (!x.length || !y.length || x.join('') === y.join('')) return false;
+  const first = x[0] === y[0] || (x[0].length === 1 && y[0].startsWith(x[0])) || (y[0].length === 1 && x[0].startsWith(y[0]));
+  return !first || (x.length > 1 && y.length > 1 && !x.slice(1).some(word => word.length > 1 && y.slice(1).includes(word)));
 }
 
-/** Sign-ins that open one of these accounts and not every one of them. */
+/**
+ * The parents both accounts have in common: one record, one full name, or one email or phone where the
+ * names do not say otherwise.
+ */
+function sameParents(a: Home, b: Home, usable: (kind: 'email' | 'phone', value: string) => boolean): HomeParent[] {
+  return a.parents.filter(one => b.parents.some(two => one.id === two.id || (!!plain(one.name) && plain(one.name) === plain(two.name)) || (!namesDiffer(one.name, two.name)
+    && (one.emails.some(email => usable('email', email) && two.emails.includes(email)) || one.phones.some(phone => usable('phone', phone) && two.phones.includes(phone))))));
+}
+
+/** Sign-ins that open one of these accounts and not every one of them. The sign-in goes by the exact address. */
 export function wouldSeeMore(homes: Home[]): string[] {
-  const logins = homes.map(home => new Set(home.parents.flatMap(parent => parent.emails)));
-  return [...new Set(logins.flatMap(set => [...set]))].filter(email => !logins.every(set => set.has(email)));
+  return [...new Set(homes.flatMap(home => home.logins))].filter(email => !homes.every(home => home.logins.includes(email)));
 }
 
 const adult = (born: string, today: string) => /^\d{4}-\d{2}-\d{2}$/.test(born) && Number(today.slice(0, 4)) - Number(born.slice(0, 4)) - (today.slice(5) < born.slice(5) ? 1 : 0) >= 18;
@@ -265,11 +300,19 @@ export async function findGroups(homes: Home[], input: { ours: Ours; answered: A
   const parentEmails = index(homes.flatMap(home => home.parents.flatMap(parent => parent.emails.filter(emailOk).map((email): [string, string] => [email, home.id]))), EMAIL_SHARED_BY,
     (a, b, email) => { if (byEmail(a, b)) note(a, b, POINTS.email, `The same parent email is on both: ${email}.`); });
   const anyEmails = index(homes.flatMap(home => [...home.parents.flatMap(parent => parent.emails), ...home.students.map(row => row.email)].filter(email => email && emailOk(email)).map((email): [string, string] => [email, home.id])), EMAIL_SHARED_BY,
-    (a, b, email) => { if (byEmail(a, b)) note(a, b, POINTS.studentEmail, `The same email is on both: ${email}.`); });
-  // 2. Phone.
+    (a, b, email) => { if (byEmail(a, b)) note(a, b, POINTS.studentEmail, `{email:${email}}`); });
+  // 2. Phone. Two parents with different names and one phone are the number of an office, a coach, or the
+  // other home, so it only adds to something else.
   const byPhone = once();
+  const shared = new Map<string, { a: string; b: string; phone: string; one: boolean }>();
   const phones = index(homes.flatMap(home => home.parents.flatMap(parent => parent.phones.filter(phoneOk).map((phone): [string, string] => [phone, home.id]))), SHARED_BY,
-    (a, b, phone) => { if (byPhone(a, b)) note(a, b, POINTS.phone, `The parents have the same phone: ${phoneWords(phone)}.`); });
+    (a, b, phone) => {
+      byPhone(a, b);
+      const [mine, theirs] = [a, b].map(id => byId.get(id)!.parents.filter(parent => parent.phones.includes(phone)));
+      const one = mine.some(x => theirs.some(y => x.id === y.id || !namesDiffer(x.name, y.name)));
+      if (one || !shared.has(pairKey(a, b))) shared.set(pairKey(a, b), { a, b, phone, one: one || shared.get(pairKey(a, b))?.one === true });
+    });
+  for (const row of shared.values()) note(row.a, row.b, row.one ? POINTS.phone : POINTS.otherPhone, `The parents have the same phone: ${phoneWords(row.phone)}.`);
   // 3. Saved cards. Never enough for a bank account by itself: only its last four digits are known.
   const byCard = once();
   index(homes.flatMap(home => home.cards.flatMap((card): Array<[string, string]> => [[card.profileId && `p${card.profileId}`, home.id], [card.customer && `c${card.customer}`, home.id]])), SHARED_BY,
@@ -280,20 +323,20 @@ export async function findGroups(homes: Home[], input: { ours: Ours; answered: A
     (a, b, value) => { if (byCard(a, b)) note(a, b, POINTS.bank, `Both have a bank account ending ${value}.`); });
   // 4. The same student twice, like one child at LVLUP and at Go Ninja.
   index(homes.flatMap(home => home.students.filter(row => row.born && plain(row.first) && plain(row.last)).map((row): [string, string] => [`${plain(row.first)}|${plain(row.last)}|${row.born}`, home.id])), SHARED_BY,
-    (a, b, value) => { const row = byId.get(a)!.students.find(one => `${plain(one.first)}|${plain(one.last)}|${one.born}` === value)!; note(a, b, POINTS.twin, `${studentName(row)} is on both, with the same birthday.`); });
+    (a, b, value) => note(a, b, POINTS.twin, `{s:${[a, b].map(id => byId.get(id)!.students.find(one => `${plain(one.first)}|${plain(one.last)}|${one.born}` === value)!.id).join('|')}} is on both, with the same birthday.`));
   // 5. Names, and the address.
   const parentNames = homes.flatMap(home => home.parents.filter(parent => /\S\s+\S/.test(parent.name) && !parent.emails.some(schoolEmail)).map((parent): [string, string] => [plain(parent.name), home.id]));
   const nameOf = (id: string, value: string) => byId.get(id)!.parents.find(parent => plain(parent.name) === value)!.name;
   /** Pairs whose full name says the last name already, so that it is not counted twice. */
   const fullName = new Set<string>();
   index(parentNames, SHARED_BY, (a, b, value) => { fullName.add(pairKey(a, b)); note(a, b, POINTS.parent, `A parent has the same name on both: ${nameOf(a, value)}.`); });
-  const adults = homes.flatMap(home => home.students.filter(row => adult(row.born, today) || !row.born).map(row => ({ home: home.id, name: studentName(row), key: plain(studentName(row)) })));
+  const adults = homes.flatMap(home => home.students.filter(row => adult(row.born, today) || !row.born).map(row => ({ home: home.id, id: row.id, key: plain(studentName(row)) })));
   const parentOf = new Map<string, string[]>();
   for (const [value, id] of parentNames) parentOf.set(value, [...(parentOf.get(value) ?? []), id]);
   for (const one of adults) {
     const hits = [...new Set(parentOf.get(one.key) ?? [])].filter(id => id !== one.home);
     // Their own account can carry the same name as a parent. That is already said above.
-    if (hits.length <= SHARED_BY) for (const id of hits) if (!fullName.has(pairKey(one.home, id))) { fullName.add(pairKey(one.home, id)); note(one.home, id, POINTS.trains, `${one.name} is a parent on one account and a student on the other.`); }
+    if (hits.length <= SHARED_BY) for (const id of hits) if (!fullName.has(pairKey(one.home, id))) { fullName.add(pairKey(one.home, id)); note(one.home, id, POINTS.trains, `{s:${one.id}} is a parent on one account and a student on the other.`); }
   }
   index(homes.flatMap(home => home.addresses.map((address): [string, string] => [address, home.id])), SHARED_BY, (a, b) => note(a, b, POINTS.address, 'They live at the same address.'));
   // 6. The contact to call on one account is a parent on the other, or both name the same contact.
@@ -326,16 +369,20 @@ export async function findGroups(homes: Home[], input: { ours: Ours; answered: A
     if (one.split || two.split) questions.push('Two parents each pay a part on one of these accounts.');
     const apart = input.answered.apart.get(key);
     if (apart) questions.push(apart);
-    if (one.parents.length && two.parents.length && !sameParent(one, two, usable)) questions.push(`They have different parents: ${one.parents.map(parent => parent.name).join(' and ')} on one, ${two.parents.map(parent => parent.name).join(' and ')} on the other.`);
+    const same = sameParents(one, two, usable);
+    if (one.parents.length && two.parents.length && !same.length) questions.push(`They have different parents: ${one.parents.map(parent => parent.name).join(' and ')} on one, ${two.parents.map(parent => parent.name).join(' and ')} on the other.`);
     // An adult with no parent on file answers for themself, unless they are the parent on the other account.
     for (const [mine, theirs] of [[one, two], [two, one]]) {
       const own = mine.parents.length ? undefined : mine.students.find(student => adult(student.born, today) && !theirs.parents.some(parent => plain(parent.name) === plain(studentName(student)) || parent.emails.includes(student.email)));
-      if (own && theirs.parents.length) questions.push(`${studentName(own)} is 18 or older and has an account of their own.`);
+      if (own && theirs.parents.length) questions.push(`{s:${own.id}} is 18 or older and has an account of their own.`);
     }
-    const level: Level = questions.length ? 'question' : points >= SURE && !wouldSeeMore([one, two]).length ? 'sure' : points >= LIKELY ? 'likely' : 'maybe';
-    made.push({ key, level, familyIds: [a, b], points, reasons: [...row.reasons, ...(last ? [`The same last name: ${last}.`] : [])], questions, hard: one.split || two.split, isNew: [one, two].some(home => home.createdOn >= fresh || home.newestOn >= fresh) });
+    for (const parent of same) if (input.ours.staff.has(plain(parent.name)) || parent.emails.some(email => input.ours.staff.has(email))) questions.push(`${parent.name || 'This parent'} works here. ${parent.name ? `Is ${parent.name.split(/\s+/)[0]}` : 'Are they'} the parent of both?`);
+    // One email of somebody who has neither child's last name is not enough to be sure.
+    const related = !!last || same.some(parent => !!parent.last && [one, two].some(home => lastNames(home).has(parent.last)));
+    const level: Level = questions.length ? 'question' : points >= SURE && related && !wouldSeeMore([one, two]).length ? 'sure' : points >= LIKELY ? 'likely' : 'maybe';
+    made.push({ key, level, familyIds: [a, b], points, reasons: [...row.reasons, ...(last ? [`{last:${last.replace(/[{}]/g, '')}}`] : [])], questions, hard: one.split || two.split, isNew: [one, two].some(home => home.createdOn >= fresh || home.newestOn >= fresh) });
   }
-  return together(made).map(group => ({ ...group, reasons: [...group.reasons, ...places(group.familyIds.map(id => byId.get(id)!))] }));
+  return together(made, byId, input.answered.no).map(group => ({ ...group, reasons: [...group.reasons, ...places(group.familyIds.map(id => byId.get(id)!))] }));
 }
 
 /** Where they train, when that is not one school. It says why nobody noticed them, and adds no points. */
@@ -348,8 +395,11 @@ function places(homes: Home[]): string[] {
 
 const RANK: Record<Level, number> = { sure: 0, likely: 1, maybe: 2, question: 3 };
 
-/** Three accounts of one family that are all Sure are one suggestion, unless two of them must be asked about. */
-function together(pairs: Group[]): Group[] {
+/**
+ * Three accounts of one family that are all Sure are one suggestion. When two of the three must be asked
+ * about, or are not a family, the one in between fits both: which of them it belongs to is a question too.
+ */
+function together(pairs: Group[], byId: Map<string, Home>, no: Set<string>): Group[] {
   const sure = pairs.filter(row => row.level === 'sure');
   const other = new Map(pairs.filter(row => row.level !== 'sure').map(row => [row.key, row]));
   const root = new Map<string, string>();
@@ -358,7 +408,16 @@ function together(pairs: Group[]): Group[] {
   const sets = new Map<string, Group[]>();
   for (const row of sure) sets.set(find(row.familyIds[0]), [...(sets.get(find(row.familyIds[0])) ?? []), row]);
   const out = pairs.filter(row => row.level !== 'sure');
-  for (const rows of sets.values()) {
+  for (const linked of sets.values()) {
+    const all = [...new Set(linked.flatMap(row => row.familyIds))];
+    const apart = (a: string, b: string) => other.get(pairKey(a, b))?.level === 'question' || no.has(pairKey(a, b));
+    const rows: Group[] = [];
+    for (const row of linked) {
+      const third = all.find(id => !row.familyIds.includes(id) && row.familyIds.some(own => apart(own, id)));
+      if (!third) rows.push(row);
+      else out.push({ ...row, level: 'question', questions: [`The account of {s:${byId.get(third)!.students.map(one => one.id).join('+')}} looks like this family too, but it does not go with both of these. Ask who belongs together.`] });
+    }
+    if (!rows.length) continue;
     const ids = [...new Set(rows.flatMap(row => row.familyIds))].sort();
     const clash = ids.length > 6 || ids.some((a, i) => ids.slice(i + 1).some(b => other.get(pairKey(a, b))?.level === 'question' || !rows.some(row => row.key === pairKey(a, b))));
     if (rows.length === 1 || clash) { out.push(...rows); continue; }
