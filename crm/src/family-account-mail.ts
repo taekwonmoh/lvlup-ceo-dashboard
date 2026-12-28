@@ -6,7 +6,11 @@
  * tell a stranger that somebody matched.
  *
  * Each email needs its own switch at the moment it is sent, not only when it was written. One that
- * could not go out within two days is dropped: a late invite is worse than none.
+ * could not go out is tried again later and later, for almost two days, and then dropped: a late invite
+ * is worse than none. Staff see the ones that never went out on the Family requests page.
+ *
+ * Somebody who gets an invite did not ask for it. So one address gets one at most in a day, and after a
+ * no to newsletters none that asks again.
  * The wording is in docs/crm/FAMILY-ACCOUNTS.md for the owner to approve.
  */
 import { SIDE_LOCATIONS } from './brand-side.ts';
@@ -33,7 +37,11 @@ const SWITCH: Record<FamilyMailKind, FeatureKey> = {
   link_approve: 'family_links', link_joined: 'family_links',
 };
 const BATCH = 20;
-const MAX_TRIES = 6;
+/** Minutes to wait after each try that failed. The last try is about 41 hours after the first. */
+const WAITS = [5, 15, 60, 240, 720, 1440];
+export const MAX_TRIES = WAITS.length + 1;
+/** The parent who pays and the adult who is asked must hear of these. An "unsubscribe" is about newsletters. */
+const ALWAYS: FamilyMailKind[] = ['login_added', 'login_removed', 'link_approve'];
 const APP = 'https://lvlupma.com/members';
 
 /** Where the website passes a request on to this API. The Worker has no address of its own that families know. */
@@ -73,7 +81,7 @@ export function familyMailWords(kind: FamilyMailKind, words: Record<string, unkn
     return {
       subject: `${by} added you to their ${school} family account`,
       text: body(
-        `${by} added you to their family account. You can now see the students${words.pay === false ? ' and book classes' : ', book classes, and pay with the cards saved on the account'}.`, '',
+        `${by} added you to their family account. You can now see the students${words.pay === false ? ' and book classes' : ', book classes, and pay with the cards saved on the account'}.${words.pay === false ? '' : ' Only a parent can add, change, or remove a card.'}`, '',
         `To start, sign in with this email address: ${APP}`,
         ...(words.newsletters === true ? ['', ...confirm] : []), '',
         'Not expecting this? You can ignore this email, or reply and we will remove you.',
@@ -88,7 +96,7 @@ export function familyMailWords(kind: FamilyMailKind, words: Record<string, unkn
       subject: words.signIn === true ? `${who} was added to your family account` : `${who} was added for school emails`,
       text: body(
         words.signIn === true
-          ? `${by} added ${who} to your family account. ${who} can sign in, see every student${words.pay === false ? ' and book classes' : ', book classes, and pay with your saved cards'}.`
+          ? `${by} added ${who} to your family account. ${who} can sign in, see every student${words.pay === false ? ' and book classes' : ', book classes, and pay with your saved cards'}.${words.pay === false ? '' : ` ${who} cannot add, change, or remove a card.`}`
           : `${by} asked us to send school emails to ${who}. ${who} cannot sign in to your account.`, '',
         `To change this, open your profile: ${APP}`,
       ),
@@ -121,24 +129,54 @@ export function familyMailWords(kind: FamilyMailKind, words: Record<string, unkn
   };
 }
 
-/** Leaves an email for the timer. Runs in the same transaction as the change it is about. */
-export async function queueFamilyMail(tx: Sql, mail: FamilyMail): Promise<void> {
+/** Leaves an email for the timer. Runs in the same transaction as the change it is about. `at` is for one that has to wait its turn. */
+export async function queueFamilyMail(tx: Sql, mail: FamilyMail, at: string | null = null): Promise<void> {
   const to = mail.to.trim().toLowerCase();
   if (!to.includes('@') || to.endsWith('@placeholder.invalid')) return;
   await tx.query(
-    `insert into family_account_mail (kind, to_email, family_id, location_id, contact_id, request_id, words) values ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-    [mail.kind, to, mail.familyId, mail.locationId, mail.contactId ?? null, mail.requestId ?? null, JSON.stringify(mail.words)],
+    `insert into family_account_mail (kind, to_email, family_id, location_id, contact_id, request_id, words, created_at, next_try_at)
+     values ($1, $2, $3, $4, $5, $6, $7::jsonb, coalesce($8::timestamptz, now()), coalesce($8::timestamptz, now()))`,
+    [mail.kind, to, mail.familyId, mail.locationId, mail.contactId ?? null, mail.requestId ?? null, JSON.stringify(mail.words), at],
   );
+}
+
+/**
+ * An invite, with the limit for the address that gets it. The same question is not asked twice in a day,
+ * whoever asks. A new one takes the place of one that still waits, or waits a day itself.
+ */
+export async function queueFamilyInvite(tx: Sql, mail: FamilyMail & { kind: 'login_invite' | 'newsletter_invite'; contactId: string }): Promise<void> {
+  const to = mail.to.trim().toLowerCase();
+  await tx.query(`select pg_advisory_xact_lock(hashtextextended('family-invite:' || $1, 0))`, [to]);
+  const saidNo = (await tx.query(`select 1 from message_choices where email = $1 and newsletters = false`, [to])).rows[0];
+  if (saidNo && mail.kind === 'newsletter_invite') return;
+  const asks = mail.kind === 'newsletter_invite' || (mail.words.newsletters === true && !saidNo);
+  const words = mail.kind === 'login_invite' ? { ...mail.words, newsletters: asks } : mail.words;
+  // One whose contact is gone would not be sent any more, so it does not count.
+  await tx.query(
+    `update family_account_mail m set done_at = now(), outcome = 'replaced' where m.to_email = $1 and m.kind in ('login_invite', 'newsletter_invite') and m.done_at is null
+        and (m.contact_id = $2::uuid or not exists (select 1 from family_logins fl where fl.contact_id = m.contact_id))
+        and not (m.contact_id = $2::uuid and (m.kind = $3 or m.kind = 'login_invite') and (not $4::boolean or m.kind = 'newsletter_invite' or coalesce(m.words->>'newsletters', '') = 'true'))`,
+    [to, mail.contactId, mail.kind, asks],
+  );
+  const last = (await tx.query(
+    `select max(case when m.done_at is null then m.next_try_at else m.done_at end) + interval '1 day' as after,
+            coalesce(bool_or(m.contact_id = $2::uuid and (m.kind = $3 or m.kind = 'login_invite') and (not $4::boolean or m.kind = 'newsletter_invite' or coalesce(m.words->>'newsletters', '') = 'true')), false) as asked
+       from family_account_mail m where m.to_email = $1 and m.kind in ('login_invite', 'newsletter_invite') and (m.done_at is null or (m.outcome = 'sent' and m.done_at > now() - interval '1 day'))`,
+    [to, mail.contactId, mail.kind, asks],
+  )).rows[0];
+  if (last?.asked === true) return;
+  await queueFamilyMail(tx, { ...mail, words }, last?.after ? new Date(last.after).toISOString() : null);
 }
 
 /** Still true? An invite for somebody who was removed again, or a request that ended, is not sent. */
 async function stillWanted(db: Sql, row: Record<string, any>): Promise<boolean> {
   if (row.kind === 'login_invite' || row.kind === 'newsletter_invite') {
-    const wants = row.kind === 'login_invite' ? 'can_sign_in' : 'wants_newsletters';
+    const wants = row.kind === 'login_invite' ? 'can_sign_in' : `wants_newsletters and newsletters_confirmed_at is null and not exists (select 1 from message_choices c where c.email = $2 and c.newsletters = false)`;
     return !!(await db.query(`select 1 from family_logins where contact_id = $1 and email = $2 and ${wants} and not needs_staff`, [row.contact_id, row.to_email])).rows[0];
   }
   if (row.kind === 'link_approve') {
-    return !!(await db.query(`select 1 from family_link_requests where id = $1 and state = 'asked' and expires_at > now()`, [row.request_id])).rows[0];
+    // Another parent there hears of it also when the first one already said yes: they can still say no.
+    return !!(await db.query(`select 1 from family_link_requests where id = $1 and ((state = 'asked' and expires_at > now()) or (state = 'with_school' and cardinality(said_yes) > 0))`, [row.request_id])).rows[0];
   }
   return true;
 }
@@ -154,33 +192,55 @@ export async function sendFamilyMail(pool: Sql, env: FamilyMailEnv | undefined, 
   await pool.query(`update family_account_mail set done_at = now(), outcome = 'too_late' where done_at is null and created_at < now() - interval '2 days'`);
   const rows = (await pool.query(
     `select id::text as id, kind, to_email, location_id, contact_id::text as contact_id, request_id::text as request_id, words, tries
-       from family_account_mail where done_at is null and kind = any($1::text[]) and tries < ${MAX_TRIES} order by created_at, id limit ${BATCH}`,
+       from family_account_mail where done_at is null and kind = any($1::text[]) and next_try_at <= now() order by next_try_at, id limit ${BATCH}`,
     [kinds],
   )).rows;
   const send = deps ?? noticeDepsFor(pool, env);
+  const mustHear: OutboundDeps = { ...send, checkSuppressed: async (_channel, address) => hasBounced(pool, address) };
   let sent = 0;
   for (const row of rows) {
     // Counted before the send, so one address that always fails cannot hold up the rest for ever.
     // The count is also the claim: of two runs at the same moment, only one gets the row.
-    if (!(await pool.query(`update family_account_mail set tries = tries + 1 where id = $1 and tries = $2 and done_at is null`, [row.id, row.tries])).rowCount) continue;
+    if (!(await pool.query(`update family_account_mail set tries = tries + 1, next_try_at = now() + make_interval(mins => $3::int) where id = $1 and tries = $2 and done_at is null`, [row.id, row.tries, WAITS[Number(row.tries)] ?? 1440])).rowCount) continue;
     if (!await stillWanted(pool, row)) {
       await pool.query(`update family_account_mail set done_at = now(), outcome = 'not_wanted' where id = $1`, [row.id]);
       continue;
     }
     const link = row.contact_id ? `${websiteBase(env)}/api/family-email?t=${familyEmailToken(env, String(row.contact_id), String(row.to_email))}` : '';
-    const text = familyMailWords(row.kind as FamilyMailKind, row.words, link, SIDE_LOCATIONS.goninja.includes(String(row.location_id)));
+    // They may have answered since this was written.
+    const asks = row.words.newsletters === true && !!(await pool.query(`select 1 from family_logins fl where fl.contact_id = $1 and fl.wants_newsletters and fl.newsletters_confirmed_at is null and not exists (select 1 from message_choices c where c.email = fl.email and c.newsletters = false)`, [row.contact_id])).rows[0];
+    const text = familyMailWords(row.kind as FamilyMailKind, { ...row.words, newsletters: asks }, link, SIDE_LOCATIONS.goninja.includes(String(row.location_id)));
     const notice = await sendMemberNotice(env, {
       template: 'automation', channel: 'email', locationId: String(row.location_id), to: String(row.to_email),
       entityId: String(row.id), occurrence: `family-${row.kind}`, fields: {},
       renderedOverride: { subject: text.subject, text: text.text, textBody: text.text },
       // The invite carries a private link, so the log keeps a note and not the message.
       previewNote: `Family account email: ${row.kind}`,
-    }, send);
+      sendOnce: true,
+    }, ALWAYS.includes(row.kind) ? mustHear : send);
     if (notice.sent) sent += 1;
     // Only a provider that did not answer is tried again.
     if (notice.status !== 'failed' && notice.status !== 'dry_run') {
       await pool.query(`update family_account_mail set done_at = now(), outcome = $2 where id = $1`, [row.id, notice.status]);
+    } else if (Number(row.tries) + 1 >= MAX_TRIES) {
+      await pool.query(`update family_account_mail set done_at = now(), outcome = 'gave_up' where id = $1`, [row.id]);
     }
   }
   return { sent };
+}
+
+async function hasBounced(db: Sql, address: string): Promise<boolean> {
+  return !!(await db.query(`select 1 from message_suppressions where channel = 'email' and address = $1 and reason = 'bounced'`, [address.trim().toLowerCase()])).rows[0];
+}
+
+/** Emails of the last two weeks that never went out, for staff to follow up in person. */
+export async function mailThatDidNotGo(db: Sql): Promise<Array<{ id: string; kind: FamilyMailKind; to: string; familyId: string; locationId: string; on: string; why: 'gave_up' | 'stopped' }>> {
+  const rows = (await db.query(
+    `select id::text as id, kind, to_email, family_id::text as family_id, location_id, to_char(done_at at time zone 'America/Chicago', 'YYYY-MM-DD') as on_day, outcome
+       from family_account_mail where done_at > now() - interval '14 days' and outcome not in ('sent', 'duplicate', 'not_wanted', 'replaced') order by done_at desc limit 50`,
+  )).rows;
+  return rows.map(row => ({
+    id: String(row.id), kind: row.kind as FamilyMailKind, to: String(row.to_email), familyId: String(row.family_id ?? ''), locationId: String(row.location_id), on: String(row.on_day),
+    why: row.outcome === 'gave_up' || row.outcome === 'too_late' ? 'gave_up' : 'stopped',
+  }));
 }

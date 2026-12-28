@@ -56,6 +56,8 @@ export type AudiencePerson = {
   last: string;
   familyLast: string;
   name: string;
+  /** On the list only because their family added them (family-logins.ts). */
+  added?: true;
 };
 
 export type AudiencePlan = {
@@ -311,6 +313,7 @@ export async function planAudience(db: Sql, actor: Actor, audience: NewsletterAu
         ready.push({
           email: adult.email, memberId: String(row.id), leadId: null, locationId: String(row.location_id), first, last,
           familyLast: String(row.family_last || row.display_name || last), name: [first, last].filter(Boolean).join(' ') || 'Student',
+          ...(adult.added ? { added: true as const } : {}),
         });
       }
     }

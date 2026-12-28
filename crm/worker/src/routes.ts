@@ -8,7 +8,8 @@ import { actorForRoute } from '../../src/money-schools.ts';
 import { assertRouteAccess } from '../../src/staff-access.ts';
 import { dispatchViewAs, startViewAs, viewAsToken } from '../../src/view-as.ts';
 import { handleFamilyHolds, handleStaffFamilyHolds, isFamilyHoldPath, isStaffFamilyHoldPath } from '../../src/family-holds.ts';
-import { handleMemberPaymentMethods, isMemberPaymentMethodsPath } from '../../src/member-payment-methods.ts';
+import { featureOn } from '../../src/feature-flags.ts';
+import { guardianFamilies, handleMemberPaymentMethods, isMemberPaymentMethodsPath } from '../../src/member-payment-methods.ts';
 import { actorViewingAsFamily, viewAsFamilyDecision } from '../../src/parked-access.ts';
 import { familyHouseholdActor } from '../../src/parent-identity.ts';
 import { actorForFamilySelfService, familyScopedMemberList } from '../../src/portal-scope.ts';
@@ -619,7 +620,20 @@ function isCode(err: unknown, code: string) {
   return !!err && typeof err === 'object' && (err as { code?: string }).code === code;
 }
 
-function memberView(row: Record<string, unknown>, actor: Actor) {
+/**
+ * The families whose bill this family login may read. Null means no limit, as it was before anybody
+ * could be given a sign-in. Where two parents each pay a part, neither may show the other's money to a
+ * person who was added (guardianFamilies).
+ */
+async function billFamilies(pool: pg.Pool, actor: Actor): Promise<string[] | null> {
+  if (actor.role !== 'guardian' || !await featureOn(pool as never, 'family_logins')) return null;
+  return guardianFamilies(pool as never, actor).catch((err: unknown) => {
+    if (err instanceof CrmError && err.code === 'guardian_only') return [];
+    throw err;
+  });
+}
+
+function memberView(row: Record<string, unknown>, actor: Actor, bills: string[] | null = null) {
   const base = {
     id: row.id,
     familyId: row.family_id,
@@ -636,7 +650,7 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
   };
   if (actor.role === 'member') return base;
   const school = String(row.location_id || '');
-  const money = actor.role === 'guardian' ? !actor.viewAs?.hideMoney : moneyReaches(actor, school);
+  const money = actor.role === 'guardian' ? !actor.viewAs?.hideMoney && (!bills || bills.includes(String(row.family_id))) : moneyReaches(actor, school);
   const billing = {
     biller: row.biller || null,
     membershipStatus: row.membership_status ? statusShown(actor, school, String(row.membership_status)) : null,
@@ -2872,7 +2886,8 @@ export async function dispatchCrm(input: {
           }
         }
         const ranked = await attachPortalRanks(pool, rows);
-        return { status: 200, body: { members: ranked.map(r => memberView(r, familyActor)) } };
+        const bills = await billFamilies(pool, familyActor);
+        return { status: 200, body: { members: ranked.map(r => memberView(r, familyActor, bills)) } };
       }
       assertStaff(actor);
       const scopedLocation = locationId && locationId !== 'all' ? locationId : '';
@@ -2893,7 +2908,7 @@ export async function dispatchCrm(input: {
         return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
       }
       const [ranked] = await attachPortalRanks(pool, [row]);
-      return { status: 200, body: memberView(ranked, actor) };
+      return { status: 200, body: memberView(ranked, actor, await billFamilies(pool, actor)) };
     }
 
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'families' && parts[2]) {

@@ -6,6 +6,7 @@ import { sendFamilyMail } from '../src/family-account-mail.ts';
 import { endOldRequests } from '../src/family-links.ts';
 import { importHouseholdsAndContacts } from '../src/import-job.ts';
 import { lookupParentByEmail } from '../src/parent-identity.ts';
+import { applyRealHouseholdOp } from '../src/profile-household-apply.ts';
 import { ENV, familyKit, type FamilyKit } from './family-accounts-kit.ts';
 
 let kit: FamilyKit;
@@ -14,7 +15,7 @@ const refuses = (code: string, status: number) => (err: unknown) => err instance
 before(async () => { kit = await familyKit('crm_family_links_test'); });
 after(async () => { await kit?.pool.end(); });
 beforeEach(async () => {
-  await kit.pool.query(`truncate family_logins, message_choices, family_account_mail, family_link_requests, member_contacts, outbound_message_log, message_suppressions, public_rate_events, memberships, membership_members, payment_profiles, tuition_credits, members, guardian_families, guardians, families cascade`);
+  await kit.pool.query(`truncate member_photos, member_photo_blobs, family_logins, message_choices, family_account_mail, family_link_requests, member_contacts, outbound_message_log, message_suppressions, public_rate_events, memberships, membership_members, payment_profiles, tuition_credits, members, guardian_families, guardians, families cascade`);
   kit.mail.length = 0;
   await kit.flag('family_logins', true);
   await kit.flag('family_links', true);
@@ -22,7 +23,7 @@ beforeEach(async () => {
 
 const alder = () => kit.family('Alder', { parents: [['Pat', 'pat@example.test']], students: [['Ana', '2016-04-01']] });
 const birch = () => kit.family('Birch', { parents: [['Bo', 'bo@example.test']], students: [['Bea', '2015-05-05']] });
-const adult = () => kit.family('Alder', { parents: [['Gus', 'gus@example.test']], students: [['Gus', '1960-05-05']] });
+const adult = () => kit.family('Alder', { parents: [['Gus', 'gus@example.test']], students: [['Gus', '1960-05-05', 'gus@example.test']] });
 const ask = async (first: string, last: string, birthday: string, email = 'pat@example.test') => kit.call(await kit.signIn(email), 'POST', '/v1/family/links', { firstName: first, lastName: last, birthday });
 const links = async (email: string) => kit.call(await kit.signIn(email), 'GET', '/v1/family/links');
 const answer = async (email: string, id: string, what: 'approve' | 'decline') => kit.call(await kit.signIn(email), 'POST', `/v1/family/links/${id}/${what}`);
@@ -207,8 +208,9 @@ test('a no changes nothing, the asker is not told, and asking again sends nothin
   assert.equal(await familyOf(old.students[0]), old.familyId);
   assert.equal((await links('pat@example.test')).asked[0].state, 'sent');
   await ask('Bea', 'Birch', '2015-05-05');
-  assert.deepEqual(await state(), ['declined']);
+  assert.deepEqual(await state(), ['declined', 'no_match'], 'the second one looks like nobody was found');
   assert.deepEqual((await links('bo@example.test')).toAnswer, []);
+  assert.equal((await kit.pool.query(`select 1 from family_account_mail`)).rowCount, 1);
 });
 
 test('one email for two adults would open the kept family, so nothing is joined by itself', async () => {
@@ -273,4 +275,164 @@ test('a request nobody answers ends after 30 days', async () => {
   assert.deepEqual((await links('bo@example.test')).toAnswer, []);
   await endOldRequests(kit.pool as never);
   assert.deepEqual(await state(), ['ended']);
+});
+
+const codes = (row: any) => row.inTheWay.map((one: any) => one.code).sort();
+const staffRow = async () => (await kit.call(kit.staff(), 'GET', '/v1/desk/family-requests')).requests[0];
+
+test('a parent who is on both accounts cannot answer their own request, from any of their addresses', async () => {
+  await alder();
+  // Pat lives apart from Mom Birch and is on her account with another address. She has no email on file.
+  const old = await kit.family('Birch', { parents: [['Mom', 'mom@placeholder.invalid'], ['Pat', 'pat2@example.test']], students: [['Bea', '2015-05-05']] });
+  await kit.pool.query(`update guardians set last_name = 'Alder' where email = 'pat2@example.test'`);
+  await ask('Bea', 'Birch', '2015-05-05');
+  assert.deepEqual(await state(), ['with_school']);
+  assert.equal((await kit.pool.query(`select 1 from family_account_mail`)).rowCount, 0, 'Pat is not asked about their own request');
+  for (const email of ['pat@example.test', 'pat2@example.test']) assert.deepEqual((await links(email)).toAnswer, []);
+  const row = await staffRow();
+  assert.deepEqual([row.askedBy, row.saidYes], [{ name: 'Pat Alder', email: 'pat@example.test' }, []]);
+  assert.ok(row.inTheWay.some((one: any) => one.words === 'Pat Alder asked for this and is also a parent on that account. Their own yes does not count.'), JSON.stringify(row.inTheWay));
+  assert.ok(codes(row).includes('ask_first'));
+  assert.equal(await familyOf(old.students[0]), old.familyId);
+});
+
+test('one parent says yes and there is another: it waits for staff, and the other one can still say no', async () => {
+  await alder();
+  const old = await kit.family('Birch', { parents: [['Bo', 'bo@example.test'], ['Mom', 'mom@example.test']], students: [['Bea', '2015-05-05']] });
+  await ask('Bea', 'Birch', '2015-05-05');
+  const [request] = (await links('bo@example.test')).toAnswer;
+  assert.equal((await answer('bo@example.test', request.id, 'approve')).state, 'with_school');
+  const row = await staffRow();
+  assert.deepEqual([row.askedBy.name, row.saidYes], ['Pat Alder', [{ name: 'Bo Birch', email: 'bo@example.test' }]]);
+  assert.ok(row.inTheWay.some((one: any) => one.words === 'Mom Birch is also a parent there and has not said yes.'));
+  assert.deepEqual((await links('bo@example.test')).toAnswer, []);
+  assert.equal((await links('mom@example.test')).toAnswer.length, 1);
+  await answer('mom@example.test', request.id, 'decline');
+  assert.deepEqual(await state(), ['declined']);
+  await assert.rejects(kit.call(kit.staff(), 'POST', `/v1/desk/family-requests/${request.id}/join`), refuses('already_answered', 409));
+  assert.equal(await familyOf(old.students[0]), old.familyId);
+
+  // A parent with no email on file counts as well.
+  const cedar = await kit.family('Cedar', { parents: [['Cal', 'cal@example.test'], ['Dee', 'dee@placeholder.invalid']], students: [['Cy', '2015-06-06']] });
+  await ask('Cy', 'Cedar', '2015-06-06');
+  assert.equal((await answer('cal@example.test', (await links('cal@example.test')).toAnswer[0].id, 'approve')).state, 'with_school');
+  assert.equal(await familyOf(cedar.students[0]), cedar.familyId);
+  assert.ok((await staffRow()).inTheWay.some((one: any) => one.words.startsWith('Dee Cedar is also a parent there')));
+});
+
+test('when every parent there said yes, it is one account', async () => {
+  const keep = await alder();
+  const old = await kit.family('Birch', { parents: [['Bo', 'bo@example.test'], ['Mom', 'mom@example.test']], students: [['Bea', '2015-05-05']] });
+  await kit.pool.query(`delete from guardian_families where family_id = $1 and guardian_id = (select id from guardians where email = 'mom@example.test')`, [old.familyId]);
+  await ask('Bea', 'Birch', '2015-05-05');
+  assert.equal((await answer('bo@example.test', (await links('bo@example.test')).toAnswer[0].id, 'approve')).state, 'joined');
+  assert.equal(await familyOf(old.students[0]), keep.familyId);
+});
+
+test('an adult who left stays on their own after the next GymDesk load', async () => {
+  const fam = await kit.family('Alder', { parents: [['Pat', 'pat@example.test']], students: [['Ana', '2016-04-01'], ['Max', '2000-01-01', 'max@example.test']] });
+  await kit.pool.query(`update members set firebase_student_key = 'gymdesk_601' where id = $1`, [fam.students[1]]);
+  assert.equal((await kit.call(await kit.signIn('max@example.test'), 'POST', '/v1/family/links/leave')).state, 'left');
+  const own = await familyOf(fam.students[1]);
+  assert.notEqual(own, fam.familyId);
+  const load = () => importHouseholdsAndContacts(kit.pool as never, { guardians: [{ householdId: 'h1', email: 'pat@example.test', firstName: 'Pat', lastName: 'Alder', phone: '', relationship: '', isPrimary: true, memberIds: ['601'] }] as never, emergencyContacts: [] });
+  await load();
+  await load();
+  assert.deepEqual((await kit.signIn('pat@example.test')).familyIds, [fam.familyId]);
+  assert.deepEqual((await kit.signIn('max@example.test')).familyIds, [own]);
+  assert.equal((await kit.pool.query(`select 1 from guardian_families where family_id = $1`, [own])).rowCount, 1);
+});
+
+/** A saved photo of a student, the way the app stores one. */
+async function photo(memberId: string, familyId: string) {
+  const path = `${familyId}/${memberId}/one.jpg`;
+  await kit.pool.query(`insert into member_photo_blobs (storage_path, bucket, family_id, member_id, location_id, content_type, bytes, byte_size) values ($1, 'member-photos', $2, $3, 'waunakee', 'image/jpeg', '\\x01', 1)`, [path, familyId, memberId]);
+  await kit.pool.query(`insert into member_photos (family_id, member_id, location_id, storage_path, content_type, byte_size) values ($1, $2, 'waunakee', $3, 'image/jpeg', 1)`, [familyId, memberId, path]);
+}
+const photoFamilies = async (memberId: string) => [...new Set((await kit.pool.query(`select family_id::text as f from member_photos where member_id = $1 union all select family_id::text from member_photo_blobs where member_id = $1`, [memberId])).rows.map(row => row.f))];
+
+test('photos go with the student, into a join and out again', async () => {
+  const keep = await alder();
+  const gus = await adult();
+  await photo(gus.students[0], gus.familyId);
+  await ask('Gus', 'Alder', '1960-05-05');
+  assert.equal((await answer('gus@example.test', (await links('gus@example.test')).toAnswer[0].id, 'approve')).state, 'joined');
+  assert.deepEqual(await photoFamilies(gus.students[0]), [keep.familyId]);
+  await kit.call(await kit.signIn('gus@example.test'), 'POST', '/v1/family/links/leave');
+  const own = await familyOf(gus.students[0]);
+  assert.notEqual(own, keep.familyId);
+  assert.deepEqual(await photoFamilies(gus.students[0]), [own], 'the family they left can no longer open them');
+});
+
+test('a join takes only the emergency and pickup contacts, hidden like the school’s own', async () => {
+  const keep = await alder();
+  const old = await birch();
+  for (const [kind, name, by] of [['emergency', 'Nan', 'family'], ['pickup', 'Uncle', 'staff'], ['other', 'Lawyer', 'family'], ['other', 'Coach', 'staff']]) {
+    await kit.pool.query(`insert into member_contacts (family_id, kind, first_name, last_name, phone, email, added_by) values ($1, $2, $3, 'Birch', '+16085550177', 'private@example.test', $4)`, [old.familyId, kind, name, by]);
+  }
+  await ask('Bea', 'Birch', '2015-05-05');
+  await answer('bo@example.test', (await links('bo@example.test')).toAnswer[0].id, 'approve');
+  const rows = (await kit.pool.query(`select first_name, family_id::text as f, added_by from member_contacts order by first_name`)).rows;
+  assert.deepEqual(rows.map(row => [row.first_name, row.f === keep.familyId, row.added_by]), [['Coach', false, 'staff'], ['Lawyer', false, 'family'], ['Nan', true, 'staff'], ['Uncle', true, 'staff']]);
+  const shown = JSON.stringify(await kit.call(await kit.signIn('pat@example.test'), 'GET', '/v1/family/contacts'));
+  assert.doesNotMatch(shown, /Lawyer|Coach|private@example|5550177/);
+});
+
+test('a father with the same name does not say yes for his grown son', async () => {
+  await alder();
+  // The son has an email of his own: only that one is asked.
+  const sr = await kit.family('Oak', { parents: [['Rob', 'rob.sr@example.test']], students: [['Rob', '2000-01-01', 'rob.jr@example.test']] });
+  await ask('Rob', 'Oak', '2000-01-01');
+  assert.deepEqual((await links('rob.sr@example.test')).toAnswer, []);
+  const [request] = (await links('rob.jr@example.test')).toAnswer;
+  assert.equal((await answer('rob.jr@example.test', request.id, 'approve')).state, 'with_school');
+  assert.ok((await staffRow()).inTheWay.some((one: any) => one.words === 'Rob Oak is also a parent there and has not said yes.'));
+  assert.equal(await familyOf(sr.students[0]), sr.familyId);
+});
+
+test('an adult with no email whose only parent has the same name: staff say whether it is one person', async () => {
+  const keep = await alder();
+  const one = await kit.family('Elm', { parents: [['Lou', 'lou@example.test']], students: [['Lou', '1970-01-01']] });
+  await ask('Lou', 'Elm', '1970-01-01');
+  assert.equal((await answer('lou@example.test', (await links('lou@example.test')).toAnswer[0].id, 'approve')).state, 'with_school');
+  const row = await staffRow();
+  assert.deepEqual([codes(row), row.canJoin], [['same_person'], true]);
+  await kit.call(kit.staff(), 'POST', `/v1/desk/family-requests/${row.id}/join`);
+  assert.equal(await familyOf(one.students[0]), keep.familyId);
+  assert.equal((await kit.signIn('lou@example.test')).memberId, one.students[0], 'they keep their sign-in, for only themself');
+
+  // With a second student there, the same name proves nothing: nobody is asked.
+  await kit.family('Fir', { parents: [['Lee', 'lee@example.test']], students: [['Lee', '1990-01-01'], ['Kit', '2015-01-01']] });
+  await ask('Lee', 'Fir', '1990-01-01');
+  assert.deepEqual((await links('lee@example.test')).toAnswer, []);
+});
+
+test('a wrong birthday does not stand in the way of the right one', async () => {
+  await alder();
+  await birch();
+  await ask('Bea', 'Birch', '2015-05-06');
+  await ask('Bea', 'Birch', '2015-05-05');
+  await ask('Bea', 'Birch', '2015-05-05');
+  assert.deepEqual(await state(), ['no_match', 'asked', 'no_match']);
+  assert.equal((await links('bo@example.test')).toAnswer.length, 1);
+  assert.equal((await links('pat@example.test')).asked.length, 1, 'the parent sees one line for the name');
+  await send();
+  assert.deepEqual(kit.mail.map(row => row.to), ['bo@example.test'], 'the other adult is asked once');
+});
+
+test('staff merge two records with their own tool: the people who were added keep their sign-in', async () => {
+  const keep = await alder();
+  const old = await birch();
+  const { contact } = await kit.call(await kit.signIn('bo@example.test'), 'POST', '/v1/family/contacts', { firstName: 'Gran', lastName: 'Birch', email: 'gran@example.test', phone: '6085550177', access: { signIn: true } });
+  await photo(old.students[0], old.familyId);
+  const merged = await applyRealHouseholdOp({ pool: kit.pool as never, actor: kit.staff(), env: { PROFILE_EDIT_ENABLED: '1' }, op: 'merge', body: { sourceId: old.familyId, targetId: keep.familyId, confirm: true } });
+  assert.equal(merged?.movedMembers, 1);
+  const gran = await kit.signIn('gran@example.test');
+  assert.deepEqual([gran.role, gran.familyIds], ['guardian', [keep.familyId]]);
+  assert.deepEqual(await photoFamilies(old.students[0]), [keep.familyId]);
+  const seen = await kit.call(await kit.signIn('pat@example.test'), 'GET', '/v1/family/contacts');
+  assert.deepEqual(seen.contacts.map((row: any) => [row.id, row.access.signIn]), [[contact.id, true]]);
+  assert.ok((await kit.pool.query(`select 1 from profile_audit where action = 'login.merged' and entity_id::text = $1`, [contact.id])).rowCount);
+  await send();
+  assert.ok(kit.mail.some(row => row.to === 'pat@example.test' && row.subject === 'Gran Birch was added to your family account'), 'the parent who stays hears of it');
 });

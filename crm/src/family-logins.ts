@@ -16,13 +16,18 @@
  *   - an email that already belongs to somebody else in the CRM opens nothing. The parent gets the
  *     same words as always, and staff see it (family-requests.ts);
  *   - where two parents each pay a part, only staff can add one, and that person sees no payments.
+ * Such a person pays with the saved cards but never adds, changes, or removes one: only a parent does
+ * (member-payment-methods.ts).
+ *
  * Newsletters start after the person said yes from their own inbox, or signed in for the first time.
+ * Once they said no, only they can turn them on again. A parent, staff, or a sign-in never can, and
+ * nobody asks them again.
  */
 import type { Actor } from './auth.ts';
 import { SIDE_LOCATIONS } from './brand-side.ts';
 import { isMadeUpEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
-import { familyEmailTokenFits, queueFamilyMail, readFamilyEmailToken, type FamilyMailEnv } from './family-account-mail.ts';
+import { familyEmailTokenFits, queueFamilyInvite, queueFamilyMail, readFamilyEmailToken, type FamilyMailEnv } from './family-account-mail.ts';
 import { sharedBills } from './family-payment-history.ts';
 import { featureOn } from './feature-flags.ts';
 import type { Queryable } from './payment-link.ts';
@@ -32,7 +37,7 @@ import { platformRoleOf } from './scope.ts';
 
 /** Most people a family can give a sign-in or newsletters. */
 export const FAMILY_LOGIN_MAX = 5;
-/** Every add can email a stranger, so one family can only do so many in a day. */
+/** Every add can email a stranger, also when a switch goes off and on again, so one family can only do so many in a day. */
 const ADDS_A_DAY = 10;
 
 type Row = Record<string, any>;
@@ -112,14 +117,15 @@ function view(row: Row): AccessView {
 
 const ACCESS_SQL = `select fl.contact_id::text as contact_id, fl.email, fl.can_sign_in, fl.can_manage, fl.wants_newsletters, fl.needs_staff, fl.first_sign_in_at, fl.newsletters_confirmed_at,
     (exists (select 1 from message_suppressions s where s.channel = 'email' and s.address = fl.email)
-      or exists (select 1 from message_choices c where c.email = fl.email and c.newsletters = false)) as stopped
+      or exists (select 1 from message_choices c where c.email = fl.email and c.newsletters = false)) as stopped,
+    exists (select 1 from message_choices c where c.email = fl.email and c.newsletters = false) as said_no
   from family_logins fl`;
 
-/** The access of these contacts. Empty while the switch is off. `staff` also says who needs a look. */
-export async function accessOfContacts(db: Sql, contactIds: string[], staff = false): Promise<Map<string, AccessView & { needsStaff?: boolean }>> {
+/** The access of these contacts. Empty while the switch is off. `staff` also says who needs a look, and who said no to newsletters. */
+export async function accessOfContacts(db: Sql, contactIds: string[], staff = false): Promise<Map<string, AccessView & { needsStaff?: boolean; saidNo?: boolean }>> {
   if (!contactIds.length || !await familyLoginsOn(db)) return new Map();
   const rows = (await db.query(`${ACCESS_SQL} where fl.contact_id = any($1::uuid[]) and now() is not null`, [contactIds])).rows as Row[];
-  return new Map(rows.map(row => [str(row.contact_id), staff ? { ...view(row), needsStaff: row.needs_staff === true } : view(row)]));
+  return new Map(rows.map(row => [str(row.contact_id), staff ? { ...view(row), needsStaff: row.needs_staff === true, saidNo: row.said_no === true } : view(row)]));
 }
 
 /** What the family's own page may offer this login. */
@@ -130,17 +136,41 @@ export async function accessRules(db: Sql, actor: Actor, familyId: string) {
   return { canAdd: mayAdd(place), canRemove: mayRemove(place), canLetManage: place === 'payer', askSchool: split, max: FAMILY_LOGIN_MAX, left: Math.max(0, FAMILY_LOGIN_MAX - used) };
 }
 
-/** Everybody else in the CRM who already uses this email. */
-async function takenElsewhere(db: Sql, email: string, familyId: string): Promise<boolean> {
+/**
+ * What happened to the sign-ins of this family in the last month. The email about it can be stopped or
+ * lost, so the parent who pays also reads it here.
+ */
+export async function accessChanges(db: Sql, familyIds: string[]): Promise<Array<{ on: string; what: 'added' | 'removed'; who: string; by: string; signIn: boolean }>> {
+  if (!familyIds.length) return [];
+  return (await db.query(
+    `select to_char(created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as on_day, kind, words from family_account_mail
+      where family_id = any($1::uuid[]) and kind in ('login_added', 'login_removed') and created_at > now() - interval '30 days' order by created_at desc, id limit 10`, [familyIds],
+  )).rows.map((row: Row) => ({ on: str(row.on_day), what: row.kind === 'login_added' ? 'added' as const : 'removed' as const, who: str(row.words?.who), by: str(row.words?.by), signIn: row.words?.signIn === true }));
+}
+
+/** The other records of the parent who pays here, where the same parent pays too. Their own people are not strangers there. */
+async function sameParentElsewhere(db: Sql, familyId: string): Promise<string[]> {
+  const payer = (await familyParents(db, familyId)).find(parent => parent.payer);
+  if (!payer) return [];
+  return (await db.query(
+    `select gf.family_id::text as id from guardian_families gf where gf.guardian_id = $1 and gf.family_id <> $2
+        and (gf.role::text = 'payer' or (select count(*) from guardian_families o where o.family_id = gf.family_id) = 1)`, [payer.id, familyId],
+  )).rows.map((row: Row) => str(row.id));
+}
+
+/** Everybody else in the CRM who already uses this email. `own` are other records of the very parent who pays here. */
+async function takenElsewhere(db: Sql, email: string, familyId: string, own: string[]): Promise<boolean> {
   return !!(await db.query(
     `select 1 from guardians g
       where (lower(btrim(g.email)) = $1 or lower(btrim(g.secondary_email)) = $1 or lower(btrim(g.email_2)) = $1)
         and not exists (select 1 from guardian_families gf where gf.guardian_id = g.id and gf.family_id = $2)
+        and not (exists (select 1 from guardian_families gf where gf.guardian_id = g.id)
+          and not exists (select 1 from guardian_families gf where gf.guardian_id = g.id and gf.family_id <> all($3::uuid[])))
      union all select 1 from members m where lower(btrim(m.email)) = $1
      union all select 1 from staff_users u where lower(btrim(u.email)) = $1 and u.active
-     union all select 1 from family_logins fl where fl.email = $1 and fl.family_id <> $2
+     union all select 1 from family_logins fl where fl.email = $1 and fl.family_id <> $2 and (fl.needs_staff or fl.family_id <> all($3::uuid[]))
      limit 1`,
-    [email, familyId],
+    [email, familyId, own],
   )).rows[0];
 }
 
@@ -236,10 +266,11 @@ export async function setAccess(tx: Sql, input: { actor: Actor; by: 'staff' | 'f
   }
 
   const email = was ? str(was.email) : lower(contact.email);
+  // Counted for every new person and every time something goes back on, because each can send an invite.
+  if (by === 'family' && more && email && !isMadeUpEmail(email)) await assertRateLimit(tx, {}, { ip: familyId, endpoint: 'family-login-add', limit: ADDS_A_DAY, windowSec: 86400 });
   if (!was) {
     if (!email || isMadeUpEmail(email)) throw new CrmError(400, 'email_needed', 'Add an email for this person first.');
     if (parents.some(parent => parent.emails.includes(email))) throw new CrmError(409, 'already_on_account', 'This email is already a parent on this account.');
-    if (by === 'family') await assertRateLimit(tx, {}, { ip: familyId, endpoint: 'family-login-add', limit: ADDS_A_DAY, windowSec: 86400 });
     const used = Number((await tx.query(`select count(*)::int as n from family_logins where family_id = $1`, [familyId])).rows[0]?.n) || 0;
     if (used >= FAMILY_LOGIN_MAX) throw new CrmError(409, 'too_many_people', `You can add up to ${FAMILY_LOGIN_MAX} people.`);
     if ((await tx.query(`select 1 from family_logins where family_id = $1 and email = $2`, [familyId, email])).rows[0]) {
@@ -250,7 +281,9 @@ export async function setAccess(tx: Sql, input: { actor: Actor; by: 'staff' | 'f
     throw new CrmError(409, 'student_elsewhere', 'This is a student’s own sign-in on another account. It would open that whole account too. Ask them for another email.');
   }
   const newSignIn = want.signIn && !before.signIn;
-  const needsStaff = !want.signIn || allow ? false : newSignIn ? await takenElsewhere(tx, email, familyId) : was?.needs_staff === true;
+  // A parent with children on two records gives the same person a sign-in to both. That is not somebody else's email.
+  const own = newSignIn && (by === 'staff' || place === 'payer') ? await sameParentElsewhere(tx, familyId) : [];
+  const needsStaff = !want.signIn || allow ? false : newSignIn ? await takenElsewhere(tx, email, familyId, own) : was?.needs_staff === true;
   const saved = (await tx.query(
     `insert into family_logins (contact_id, family_id, email, can_sign_in, can_manage, wants_newsletters, needs_staff, added_by, added_by_kind)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -264,14 +297,14 @@ export async function setAccess(tx: Sql, input: { actor: Actor; by: 'staff' | 'f
   await audit(tx, { actor, by, action: allow ? 'login.allow' : was ? 'login.change' : 'login.add', contactId, familyId, from: inWords(was), to: inWords(saved), school });
 
   const invite = { to: email, familyId, locationId: school, contactId, words: { to: str(contact.first_name), by: doer, newsletters: want.newsletters && !saved.newsletters_confirmed_at, ...(split ? { pay: false } : {}) } };
-  if ((newSignIn || allow) && !needsStaff) await queueFamilyMail(tx, { kind: 'login_invite', ...invite });
-  else if (want.newsletters && !before.newsletters && !needsStaff) await queueFamilyMail(tx, { kind: 'newsletter_invite', ...invite });
+  if ((newSignIn || allow) && !needsStaff) await queueFamilyInvite(tx, { kind: 'login_invite', ...invite });
+  else if (want.newsletters && !before.newsletters && !needsStaff) await queueFamilyInvite(tx, { kind: 'newsletter_invite', ...invite });
   if (newSignIn || !was) await tellPayer('login_added');
   else if (before.signIn && !want.signIn) await tellPayer('login_removed');
   return view(saved);
 }
 
-async function helperName(db: Sql, familyId: string, email: string): Promise<string> {
+export async function helperName(db: Sql, familyId: string, email: string): Promise<string> {
   return fullName((await db.query(
     `select c.first_name, c.last_name from family_logins fl join member_contacts c on c.id = fl.contact_id where fl.family_id = $1 and fl.email = $2`, [familyId, lower(email)],
   )).rows[0]);
@@ -289,13 +322,15 @@ export async function guardContactChange(db: Sql, input: { actor: Actor; by: 'st
   }
 }
 
-/** The first page a new sign-in opens. It is their proof that the address works, and their yes to newsletters. */
+/** The first page a new sign-in opens. It is their proof that the address works, and their yes to newsletters, unless they had said no. */
 export async function noteFirstSignIn(pool: Sql, actor: Actor): Promise<void> {
   if (actor.viewAs || !actor.familyIds?.length || !await familyLoginsOn(pool)) return;
   await pool.query(
     `with first as (
        update family_logins set first_sign_in_at = now(), updated_at = now(),
-              newsletters_confirmed_at = case when wants_newsletters then coalesce(newsletters_confirmed_at, now()) end
+              newsletters_confirmed_at = case when not wants_newsletters then null
+                when exists (select 1 from message_choices c where c.email = $1 and c.newsletters = false) then newsletters_confirmed_at
+                else coalesce(newsletters_confirmed_at, now()) end
         where email = $1 and can_sign_in and not needs_staff and first_sign_in_at is null
        returning contact_id, family_id)
      insert into profile_audit (actor_email, actor_role, actor_kind, action, entity_type, entity_id, family_id, field, new_value, changed_by_parent)
@@ -339,10 +374,12 @@ export async function handleFamilyEmail(input: { method: string; token: string |
       // A yes from their own inbox takes back an earlier "stop". Never one that staff set, or an address that bounced.
       await tx.query(`delete from message_suppressions where channel = 'email' and address = $1 and reason = 'email_unsubscribe'`, [row.email]);
       await tx.query(`update message_choices set newsletters = true, updated_at = now(), updated_by = $1 where email = $1 and newsletters = false`, [row.email]);
-    } else if (row.can_sign_in) {
-      await tx.query(`update family_logins set wants_newsletters = false, newsletters_confirmed_at = null, updated_at = now() where contact_id = $1`, [token.contactId]);
     } else {
-      await tx.query(`delete from family_logins where contact_id = $1`, [token.contactId]);
+      // Kept for the address and not only for this family, so turning it on again in the app does nothing.
+      await tx.query(
+        `insert into message_choices (email, newsletters, updated_by) values ($1, false, $1) on conflict (email) do update set newsletters = false, updated_at = now(), updated_by = excluded.updated_by`, [row.email]);
+      if (!row.can_sign_in) await tx.query(`delete from family_logins where contact_id = $1`, [token.contactId]);
+      await tx.query(`update family_logins set wants_newsletters = false, newsletters_confirmed_at = null, updated_at = now() where email = $1 and can_sign_in`, [row.email]);
     }
     await audit(tx, { actor, by: 'family', action: 'login.newsletters', contactId: token.contactId, familyId: str(row.family_id), from: row.newsletters_confirmed_at ? 'yes' : 'not answered', to: yes ? 'yes' : 'no', school: await familySchool(tx, str(row.family_id)) });
     return yes

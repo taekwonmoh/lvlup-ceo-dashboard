@@ -20,7 +20,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { toE164 } from './automation-run.ts';
 import { isValidEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
-import { accessOfContacts, accessRules, familyLoginsOn, guardContactChange, setAccess, type AccessView } from './family-logins.ts';
+import { accessChanges, accessOfContacts, accessRules, familyLoginsOn, guardContactChange, setAccess, type AccessView } from './family-logins.ts';
 import { guardPagePickup } from './gn-kids.ts';
 import { familyHouseholdActor } from './parent-identity.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
@@ -248,6 +248,17 @@ async function withAccess(pool: Sql, contact: Record<string, unknown>, staff: bo
   return { ...contact, access: (await accessOfContacts(pool, [str(contact.id)], staff)).get(str(contact.id)) ?? null };
 }
 
+/** Each family record this login is on, with its students and what may be done there. The first one is the one it always was. */
+async function familyRecords(pool: Sql, actor: Actor) {
+  const records = [];
+  for (const familyId of actor.familyIds) {
+    const students = (await pool.query(`select id::text as id, coalesce(nullif(btrim(preferred_name), ''), first_name) as name from members where family_id = $1 order by first_name, id`, [familyId])).rows;
+    if (familyId !== actor.familyIds[0] && !students.length) continue;
+    records.push({ familyId, students: students.map(row => ({ id: str(row.id), name: str(row.name) })), ...await accessRules(pool, actor, familyId) });
+  }
+  return records;
+}
+
 const notThere = () => new CrmError(404, 'not_found', 'Not found.');
 
 type Input = { method: string; parts: string[]; actor: Actor | null; body: Row; pool: Sql };
@@ -289,16 +300,21 @@ export async function handleFamilyContacts(input: Input): Promise<{ status: numb
     for (const familyId of actor.familyIds) contacts.push(...await loadFamilyContacts(pool, familyId));
     if (!await familyLoginsOn(pool)) return { status: 200, body: { contacts: contacts.map(familyView) } };
     const access = await accessOfContacts(pool, contacts.map(row => str(row.id)));
+    const records = await familyRecords(pool, actor);
     return {
       status: 200,
       body: {
-        contacts: contacts.map(row => ({ ...familyView(row), access: access.get(str(row.id)) ?? null })),
+        contacts: contacts.map(row => ({ ...familyView(row), access: access.get(str(row.id)) ?? null, familyId: str(row.family_id) })),
         rules: actor.familyIds[0] ? await accessRules(pool, actor, actor.familyIds[0]) : null,
+        // A parent can have children on two records. A person who was added sees one of them, so the page says which.
+        ...(records.length > 1 ? { accounts: records } : {}),
+        changes: await accessChanges(pool, records.filter(record => record.canLetManage).map(record => record.familyId)),
       },
     };
   }
   if (method === 'POST') {
-    let familyId = actor.familyIds[0];
+    // With children on two records, the page names the one it means.
+    let familyId = actor.familyIds.includes(str(input.body.familyId)) ? str(input.body.familyId) : actor.familyIds[0];
     const childId = str(input.body.memberId).toLowerCase();
     if (isUuid(childId)) {
       const child = (await pool.query(`select family_id from members where id = $1`, [childId])).rows[0] as Row | undefined;

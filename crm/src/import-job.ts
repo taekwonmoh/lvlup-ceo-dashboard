@@ -1681,12 +1681,13 @@ export async function importHouseholdsAndContacts(client: Db, input: {
   // so a guardian that recurs (several students, a shared inbox) is one row.
   const guardianByKey = new Map<string, string>();
 
-  // A parent whose household was joined into another one was taken off on purpose (family-links.ts).
-  // GymDesk still lists them on the student, and loading it again must not open the new household to them.
+  // A parent whose household was joined into another one was taken off on purpose, and so were the old
+  // parents of an adult who left (family-links.ts). GymDesk still lists them on the student, and loading
+  // it again must not open the new household to them.
   const offTheFamily = new Set<string>();
   if ((await client.query(`select to_regclass('family_link_requests') is not null as known`)).rows[0]?.known === true) {
     for (const row of (await client.query(
-      `select r.family_id::text as family_id, p->>'guardianId' as guardian_id from family_link_requests r, jsonb_array_elements(r.detached->'parents') p where r.state = 'joined' and r.kind = 'join'`,
+      `select coalesce(r.detached->>'familyId', r.family_id::text) as family_id, p->>'guardianId' as guardian_id from family_link_requests r, jsonb_array_elements(r.detached->'parents') p where r.state = 'joined' and (r.kind = 'join' or r.detached ? 'familyId')`,
     )).rows) offTheFamily.add(`${row.family_id}:${row.guardian_id}`);
   }
 

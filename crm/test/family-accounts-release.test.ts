@@ -98,9 +98,11 @@ test('the staff page is hidden while the switches are off, and never prints raw 
   assert.equal(page.on(), false);
   assert.equal(page.joinHtml(esc, { memberId: 'm' }), '');
   const who = { id: 's', name: '<img src=x>', locationId: 'waunakee', adult: false };
-  page.state.data = { on: true, canDecide: true, emails: [], requests: [{ id: 'r', kind: 'join', student: who, family: { name: '<b>', students: [who] }, alsoMoving: [], startedBy: 'family', askedOn: '2027-01-05', approvedBy: '', inTheWay: [{ code: 'bill', words: '<i>', blocks: true }], canJoin: false }] };
+  page.state.data = { on: true, canDecide: true, emails: [], unsent: [{ id: 'u', kind: 'login_added', to: '<q>@example.test', family: ['<var>'], memberId: 'm', on: '2027-01-05', why: 'gave_up' }], requests: [{ id: 'r', kind: 'join', student: who, family: { name: '<b>', students: [who] }, alsoMoving: [], startedBy: 'family', askedOn: '2027-01-05', askedBy: { name: '<u>', email: 'pat@example.test' }, saidYes: [{ name: '', email: '<s>@example.test' }], contactsThatStay: ['<em>'], inTheWay: [{ code: 'bill', words: '<i>', blocks: true }], canJoin: false }] };
   const html = page.page({ esc });
-  assert.equal(page.count(), 1);
-  assert.doesNotMatch(html, /<img|<b>|<i>/);
+  assert.equal(page.count(), 1, 'an email that did not go out is not a request');
+  assert.doesNotMatch(html, /<img|<b>|<i>|<u>|<s>|<em>|<q>|<var>/);
   assert.match(html, /data-act="fr-join"[^>]*disabled/);
+  assert.match(html, /Asked by<\/dt>[\s\S]*pat@example\.test[\s\S]*Said yes<\/dt>[\s\S]*Contacts that stay behind/);
+  assert.match(html, /Emails that did not go out[\s\S]*Jan 5/);
 });

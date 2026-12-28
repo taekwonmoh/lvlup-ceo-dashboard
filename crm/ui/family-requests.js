@@ -41,6 +41,11 @@
     return '<div class="fr-one"><button type="button" class="textbtn" data-act="fr-open" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button><span class="meta">' + esc(SCHOOLS[row.locationId] || '') + (row.adult ? ' · adult' : '') + '</span></div>';
   }
 
+  /** A name and the address behind it, so it is plain who asked and who said yes. */
+  function people(esc, list) {
+    return (list || []).filter(Boolean).map(function (row) { return '<div class="fr-one">' + (row.name ? esc(row.name) + ' <span class="meta">' + esc(row.email) + '</span>' : esc(row.email)) + '</div>'; }).join('');
+  }
+
   function requestHtml(esc, row, canDecide) {
     var leave = row.kind === 'leave';
     var busy = state.busy === row.id;
@@ -56,7 +61,9 @@
       '<dl class="fr-who"><div><dt>Student</dt><dd>' + student(esc, row.student) + '</dd></div>' +
       '<div><dt>' + (leave ? 'Leaves behind' : 'Joins') + '</dt><dd>' + (row.family.students.length ? row.family.students.map(function (one) { return student(esc, one); }).join('') : esc(family)) + '</dd></div>' +
       (row.alsoMoving.length ? '<div><dt>Also comes along</dt><dd>' + row.alsoMoving.map(function (one) { return student(esc, one); }).join('') + '</dd></div>' : '') +
-      '<div><dt>Said yes</dt><dd>' + esc(row.approvedBy || 'Nobody yet') + '</dd></div></dl>' +
+      '<div><dt>Asked by</dt><dd>' + (people(esc, [row.askedBy]) || 'Staff') + '</dd></div>' +
+      '<div><dt>Said yes</dt><dd>' + (people(esc, row.saidYes) || 'Nobody yet') + '</dd></div>' +
+      ((row.contactsThatStay || []).length ? '<div><dt>Contacts that stay behind</dt><dd>' + esc(row.contactsThatStay.join(', ')) + '</dd></div>' : '') + '</dl>' +
       wayHtml(esc, row.inTheWay) + acts + '</article>';
   }
 
@@ -71,6 +78,20 @@
         '<button type="button" class="big" data-act="fr-refuse" data-id="' + esc(row.contactId) + '"' + (busy ? ' disabled' : '') + '>Take the sign-in off</button></div>' : '<p class="meta">An owner or a school lead finishes this.</p>') + '</article>';
   }
 
+  var MAIL = {
+    login_invite: 'The email that says they were added', newsletter_invite: 'The question about newsletters', login_added: 'The note that somebody was added', login_removed: 'The note that somebody was removed',
+    link_approve: 'The question to join two accounts', link_joined: 'The note that two accounts are one now',
+  };
+
+  /** Emails that never went out, so staff can tell the person themselves. */
+  function unsentHtml(esc, rows) {
+    if (!rows || !rows.length) return '';
+    return '<section class="card fr-card"><header><h3>Emails that did not go out</h3><span class="meta">Last two weeks</span></header><p class="meta">Tell these people in person.</p>' + rows.map(function (row) {
+      return '<div class="fr-one fr-unsent"><strong>' + esc(row.to) + '</strong><span class="meta">' + esc([MAIL[row.kind] || 'An email', (row.family || []).join(', '), day(row.on), row.why === 'gave_up' ? 'tried for two days' : 'this address does not take our emails'].filter(Boolean).join(' · ')) + '</span>' +
+        (row.memberId ? '<button type="button" class="textbtn" data-act="fr-open" data-id="' + esc(row.memberId) + '">Open profile</button>' : '') + '</div>';
+    }).join('') + '</section>';
+  }
+
   function page(ctx) {
     var esc = ctx.esc;
     var top = '<div class="page-head"><h1>Family requests</h1></div>';
@@ -80,7 +101,7 @@
       .concat(state.data.emails.map(function (row) { return emailHtml(esc, row, state.data.canDecide); }));
     return '<section class="fr-page">' + top + '<p class="lede">Two accounts join by themselves when no money is attached. The rest waits here for you.</p>' +
       (state.error ? '<p class="info-error" role="alert">' + esc(state.error) + '</p>' : '') +
-      (rows.length ? rows.join('') : '<div class="card"><p>Nothing is waiting.</p></div>') + '</section>';
+      (rows.length ? rows.join('') : '<div class="card"><p>Nothing is waiting.</p></div>') + unsentHtml(esc, state.data.unsent) + '</section>';
   }
 
   /** ctx: { esc, live, api, render, toast, open }. Returns true when it handled the click. */

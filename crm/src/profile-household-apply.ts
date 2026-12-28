@@ -17,6 +17,9 @@
  * A plan shared with somebody who stays behind stays where it is. Payments keep the household
  * they were taken under: the billing plan finds them by the membership.
  *
+ * A student's photos always go along. Contacts, and sign-ins a parent gave out, go along on a merge:
+ * see family-people.ts.
+ *
  *   move  — reassign ONE member to another existing household (reversible).
  *   merge — fold a whole source household into a target: reassign every member, then archive
  *           the source. Requires confirm (destructive-ish, though non-deleting).
@@ -29,6 +32,7 @@
 import { canSeeLocation, type Actor } from './auth.ts';
 import { platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
+import { everybodyFollows, photosFollow, safetyPeopleFollow } from './family-people.ts';
 import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type HouseholdApplyEnv = { PROFILE_EDIT_ENABLED?: string };
@@ -95,14 +99,23 @@ export async function moveOneMember(tx: Sql, input: { memberId: string; sourceId
   await tx.query(`update families set billing_member_id = null where id = $1 and billing_member_id = $2`, [sourceId, memberId]);
   await tx.query(`update members set family_id = $2 where id = $1`, [memberId, targetId]);
   await moveMemberships(tx, { memberId }, targetId);
+  await photosFollow(tx, [memberId]);
   await auditRow(tx, input.actor, 'household.move', 'member', memberId, targetId, sourceId, targetId, input.locationId, input.kind);
 }
 
-/** A whole household into another one, inside the caller's transaction. Returns how many students moved. */
-export async function foldHousehold(tx: Sql, input: { sourceId: string; targetId: string; actor: Actor; kind?: 'staff' | 'parent' }): Promise<number> {
+/**
+ * A whole household into another one, inside the caller's transaction. Returns how many students moved.
+ * `people` is who comes along from the contact list: everybody when staff merge two records of one
+ * family, and only the safety contacts when two homes become one account.
+ */
+export async function foldHousehold(tx: Sql, input: { sourceId: string; targetId: string; actor: Actor; kind?: 'staff' | 'parent'; people?: 'all' | 'safety' }): Promise<number> {
   const { sourceId, targetId } = input;
-  const upd = await tx.query(`update members set family_id = $2 where family_id = $1`, [sourceId, targetId]);
+  const upd = await tx.query(`update members set family_id = $2 where family_id = $1 returning id::text as id`, [sourceId, targetId]);
+  const memberIds = upd.rows.map(row => String(row.id));
   await moveMemberships(tx, { sourceFamilyId: sourceId }, targetId);
+  await photosFollow(tx, memberIds);
+  if (input.people === 'safety') await safetyPeopleFollow(tx, { from: sourceId, to: targetId, memberIds, wholeHousehold: true });
+  else await everybodyFollows(tx, { from: sourceId, to: targetId, memberIds, actor: input.actor });
   // Archive the source household, clear its billing pointer, and record the merge.
   await tx.query(`update families set billing_member_id = null, archived_at = now(), merged_into = $2 where id = $1`, [sourceId, targetId]);
   await auditRow(tx, input.actor, 'household.merge', 'family', sourceId, targetId, sourceId, targetId, null, input.kind);

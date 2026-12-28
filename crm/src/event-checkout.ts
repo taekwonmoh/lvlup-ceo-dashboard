@@ -45,7 +45,7 @@ import { basePriceCents, cleanEmail, cleanName, membersOnlyEvent, optionalAge, o
 import { sqlClaimStore, type ClaimStore } from './gateway-claim.ts';
 import { refuseEventOnHold } from './hold-gate.ts';
 import { assertMemberCanRegisterEvent } from './home-school.ts';
-import { assertFamilyRate, guardianFamilies } from './member-payment-methods.ts';
+import { assertFamilyRate, guardianFamilies, parentFamilies } from './member-payment-methods.ts';
 import { schoolName, type FollowUpDeps } from './payment-followup.ts';
 import { familyMethods } from './payment-method-service.ts';
 import { addPaymentTask } from './payment-tasks.ts';
@@ -428,8 +428,8 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
       body: {
         quote: quoteView(card), bankQuote: quoteView(bank),
         schoolId: order.school, schoolName: schoolName(order.school), familyId: order.familyId,
-        // A card can be saved for later only at a school the family goes to.
-        canSaveCard: input.members.some(member => member.locationId === order.school),
+        // A card can be saved for later only at a school the family goes to, and only by a parent.
+        canSaveCard: input.members.some(member => member.locationId === order.school) && (await parentFamilies(pool, actor)).includes(order.familyId!),
         methods: methods.map(({ id, label, methodType, isDefault, expired }) => ({ id, label, methodType, isDefault, expired })),
         fields: event.customFields,
         tiers: priceOptions(event, 'member'),

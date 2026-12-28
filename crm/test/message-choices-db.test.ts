@@ -5,6 +5,7 @@ import { sendDayBeforeReminders } from '../src/class-reminder-emails.ts';
 import { CrmError } from '../src/errors.ts';
 import { handleFamilyCalendar } from '../src/family-calendar.ts';
 import { planAudience, readAudience } from '../src/newsletter-audience.ts';
+import { deliverNewsletterBatch, handleNewsletters } from '../src/newsletter-studio.ts';
 import { moreNewsletterAdults, wantsBookingEmails } from '../src/message-choices.ts';
 import type { Actor } from '../src/auth.ts';
 import { ENV, familyKit, type FamilyKit } from './family-accounts-kit.ts';
@@ -153,4 +154,56 @@ test('the calendar link follows bookings, tells little, and dies on reset, off, 
   assert.doesNotMatch(own, /Ana/);
   for (let n = 0; n < 60; n += 1) { const last = await read(abe.link).catch((err: unknown) => err); if (last instanceof CrmError) { assert.equal(last.status, 429); return; } }
   assert.fail('reads are limited');
+});
+
+test('two timer runs at the same moment send one reminder', async () => {
+  const { students } = await alder();
+  await put('pat@example.test', { classReminders: true });
+  await kit.booked(students[0], TOMORROW);
+  const slow = { ...(kit.deps() as any) };
+  const send = slow.emailSender;
+  slow.emailSender = async (msg: unknown) => { await new Promise(done => setTimeout(done, 150)); return send(msg); };
+  const both = await Promise.all([1, 2].map(() => sendDayBeforeReminders(kit.pool as never, ENV, { now: NOW, deps: slow })));
+  assert.equal(both[0].sent + both[1].sent, 1);
+  assert.equal(kit.mail.length, 1);
+  assert.deepEqual(await run(), { sent: 0 });
+});
+
+test('a reminder that failed is tried again by the next run', async () => {
+  const { students } = await alder();
+  await put('pat@example.test', { classReminders: true });
+  await kit.booked(students[0], TOMORROW);
+  const down = { ...(kit.deps() as any), emailSender: async () => { throw new Error('provider down'); } };
+  assert.deepEqual(await sendDayBeforeReminders(kit.pool as never, ENV, { now: NOW, deps: down }), { sent: 0 });
+  assert.deepEqual(await run(), { sent: 1 });
+});
+
+test('a scheduled newsletter asks again right before it goes: a no, or a removal, since then counts', async () => {
+  await alder();
+  const pat = await kit.signIn('pat@example.test');
+  const ids: string[] = [];
+  for (const name of ['gran', 'aunt', 'uncle']) {
+    ids.push((await kit.call(pat, 'POST', '/v1/family/contacts', { firstName: name, lastName: 'Alder', email: `${name}@example.test`, access: { signIn: true, newsletters: true } })).contact.id);
+  }
+  await kit.pool.query(`update family_logins set newsletters_confirmed_at = now()`);
+  await put('sam@example.test', { newsletters: true });
+  const audience = { locationIds: ['waunakee'], includeMembers: true };
+  const admin = { role: 'admin', platformRole: 'owner', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null } as unknown as Actor;
+  const env = { ...ENV, CRM_PUBLIC_BASE_URL: 'https://lvlupma.com' };
+  const studio = async (parts: string[], body: Record<string, unknown>) => (await handleNewsletters({ method: 'POST', parts: ['v1', 'newsletters', ...parts], actor: admin, body, env, pool: kit.pool, deps: kit.deps(env), now: new Date('2027-03-01T12:00:00Z') } as never)).body as any;
+  await kit.flag('newsletter_studio', true);
+  const { draft } = await studio([], { brand: 'lvlup', subject: 'News', html: '<p>Hi {first}</p>', audience });
+  await studio([draft.id, 'schedule'], { confirm: true, scheduledLocal: '2027-03-05T09:00', audience });
+  const rows = async () => Object.fromEntries((await kit.pool.query(`select email, status, reason from newsletter_studio_recipients order by email`)).rows.map(row => [row.email.split('@')[0], [row.status, row.reason]]));
+  assert.deepEqual(Object.keys(await rows()).sort(), ['aunt', 'gran', 'pat', 'sam', 'uncle']);
+
+  await put('sam@example.test', { newsletters: false });
+  await put('gran@example.test', { newsletters: false });
+  await kit.call(pat, 'DELETE', `/v1/family/contacts/${ids[1]}`);
+  kit.mail.length = 0;
+  const due = new Date('2027-03-05T16:00:00Z');
+  await deliverNewsletterBatch({ pool: kit.pool, env, deps: kit.deps(env), now: due } as never);
+  assert.deepEqual(kit.mail.map(row => row.to).sort(), ['pat@example.test', 'uncle@example.test']);
+  const after = await rows();
+  assert.deepEqual([after.sam, after.gran, after.aunt], [['held', 'opted_out'], ['held', 'opted_out'], ['held', 'removed']]);
 });

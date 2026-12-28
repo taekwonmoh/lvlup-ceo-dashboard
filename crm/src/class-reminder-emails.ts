@@ -7,7 +7,9 @@
  *
  * It runs from 4 PM to 8 PM Chicago time and looks at tomorrow's classes. A class booked before 8 PM
  * still gets one. The booking is read again right before each email, so a canceled class or booking
- * is left out. The send log keeps it to one for each student, class, and address.
+ * is left out. The send log keeps it to one for each student, class, and address. The log is written after
+ * the send, so two runs at the same moment also need the claim: only one of them can write that row. A run that died
+ * gives its claim up after 15 minutes.
  */
 import { SIDE_LOCATIONS } from './brand-side.ts';
 import { addDays } from './billing.ts';
@@ -49,6 +51,7 @@ export async function sendDayBeforeReminders(pool: Sql, env: NoticeEnv | undefin
   const tomorrow = addDays(chicagoToday(now), 1);
   const chosen = (await pool.query(`select email from message_choices where class_reminders order by email`)).rows.map(row => String(row.email));
   const deps = input.deps ?? noticeDepsFor(pool, env);
+  await pool.query(`delete from class_reminder_claims where claimed_at < now() - interval '7 days'`);
   let sent = 0;
   let tried = 0;
   for (const email of chosen) {
@@ -83,14 +86,17 @@ export async function sendDayBeforeReminders(pool: Sql, env: NoticeEnv | undefin
       )).rows[0];
       if (!still) continue;
       tried += 1;
+      if (!(await pool.query(`insert into class_reminder_claims (key) values ($1) on conflict (key) do update set claimed_at = now() where class_reminder_claims.claimed_at < now() - interval '15 minutes'`, [`${row.member_id}:${mine}`])).rowCount) continue;
       const text = reminderWords({
         student: String(row.student), className: String(row.title), time: chicagoWhen(row.starts_at).split(' at ')[1] || '', school: schoolName(String(row.location_id)),
         goninja: SIDE_LOCATIONS.goninja.includes(String(row.location_id)),
       });
       const notice = await sendMemberNotice(env, {
         template: 'class_reminder', channel: 'email', locationId: String(row.location_id), to: email, entityId: String(row.member_id), occurrence: mine,
-        memberId: String(row.member_id), requiresAutomation: true, fields: {}, renderedOverride: { subject: text.subject, text: text.text, textBody: text.text }, now,
+        memberId: String(row.member_id), requiresAutomation: true, fields: {}, renderedOverride: { subject: text.subject, text: text.text, textBody: text.text }, sendOnce: true, now,
       }, deps);
+      // One that did not go out may be tried again by the next run.
+      if (['failed', 'dry_run', 'dropped', 'skipped'].includes(notice.status)) await pool.query(`delete from class_reminder_claims where key = $1`, [`${row.member_id}:${mine}`]);
       if (notice.sent) sent += 1;
     }
   }

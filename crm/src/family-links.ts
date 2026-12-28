@@ -11,10 +11,12 @@
  *
  * The parent who asks always gets the same words, whether or not somebody matched. The other
  * account's own adult says yes or no: a parent on it, or the student when they are 18 or older. An
- * adult student always answers for themself.
+ * adult student always answers for themself. Whoever asked can never be the one who says yes, also not
+ * when they are a parent on the other account too: parents who live apart often are.
  *
- * After a yes the two households become one by itself only when no money can change (family-money.ts).
- * Otherwise staff get it. The join is the CRM's own one (foldHousehold). On top of it, the parents of
+ * After a yes the two households become one by itself only when no money can change (family-money.ts)
+ * and no other parent is on the account that closes. Otherwise staff get it. Until staff finish it,
+ * another parent there can still say no. The join is the CRM's own one (foldHousehold). On top of it, the parents of
  * the account that closes are taken off it. Without that, their old sign-in could open the household
  * that stays. A student who has an email of their own keeps signing in with it and sees only
  * themself. That is checked again after the join, and anything else undoes it.
@@ -25,11 +27,12 @@ import { SIDE_LOCATIONS } from './brand-side.ts';
 import { chicagoToday } from './dates.ts';
 import { isMadeUpEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
-import { queueFamilyMail } from './family-account-mail.ts';
-import { familyParents, familySchool, isLead, loginsToCheck, placeInFamily } from './family-logins.ts';
+import { mailThatDidNotGo, queueFamilyMail } from './family-account-mail.ts';
+import { familyParents, familySchool, helperName, isLead, loginsToCheck, placeInFamily } from './family-logins.ts';
 import { brandsOf, moneyInTheWay, type InTheWay } from './family-money.ts';
 import { featureOn } from './feature-flags.ts';
 import { familyHouseholdActor, lookupParentByEmail } from './parent-identity.ts';
+import { safetyPeopleFollow } from './family-people.ts';
 import { foldHousehold, moveOneMember } from './profile-household-apply.ts';
 import { assertRateLimit } from './public-guard.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
@@ -73,20 +76,47 @@ async function studentsOf(db: Sql, familyId: string): Promise<Row[]> {
   return (await db.query(`select ${STUDENT} from members m where m.family_id = $1 order by m.created_at, m.id`, [familyId])).rows;
 }
 
+type Parent = Awaited<ReturnType<typeof familyParents>>[number];
+type Request = { familyId: string; otherId: string; memberId: string; askedBy: string; saidYes: string[] };
+
+/**
+ * Is this the person who asked? By the parent on file and not only by the one address, because a parent
+ * can have two addresses, and can be on both accounts, also twice with the same name.
+ */
+async function whoAsked(db: Sql, request: { familyId: string; otherId: string; askedBy: string }): Promise<{ is: (parent: Parent) => boolean; emails: Set<string> }> {
+  const asked = lower(request.askedBy);
+  const all = [...await familyParents(db, request.familyId), ...await familyParents(db, request.otherId)];
+  const same = all.filter(parent => parent.emails.includes(asked));
+  const ids = new Set(same.map(parent => parent.id));
+  const names = new Set([...same.map(parent => parent.name), await helperName(db, request.familyId, asked)].map(plain).filter(Boolean));
+  const is = (parent: Parent) => ids.has(parent.id) || parent.emails.includes(asked) || names.has(plain(parent.name));
+  return { is, emails: new Set([asked, ...all.filter(is).flatMap(parent => parent.emails)]) };
+}
+
+const ownEmail = (student: Row) => { const email = lower(student.email); return email && !isMadeUpEmail(email) ? email : ''; };
+
+/**
+ * Many adults were saved as their own paying parent. Only when nobody else is on the account can that
+ * parent stand for the student: a father and a son can have the same name. Even then staff look at it.
+ */
+function parentWhoIsTheStudent(student: Row, students: Row[], parents: Parent[]): Parent | null {
+  return isAdult(student.birth_date) && !ownEmail(student) && students.length === 1 && parents.length === 1 && plain(parents[0].name) === plain(nameOf(student)) ? parents[0] : null;
+}
+
 /** Who answers for this student. An adult is only themself. Nobody when there is no real email to ask. */
-async function whoAnswers(db: Sql, student: Row): Promise<Array<{ email: string; name: string; self: boolean }>> {
-  const parents = await familyParents(db, str(student.family_id));
+async function whoAnswers(db: Sql, student: Row, request: { familyId: string; askedBy: string }): Promise<Array<{ email: string; name: string; self: boolean }>> {
+  const otherId = str(student.family_id);
+  const parents = await familyParents(db, otherId);
+  const asked = await whoAsked(db, { ...request, otherId });
   if (isAdult(student.birth_date)) {
-    // Many adults were saved as their own paying parent, with the same name.
-    const own = parents.filter(parent => plain(parent.name) === plain(nameOf(student))).flatMap(parent => parent.emails);
-    const email = lower(student.email);
-    return [...new Set([...(email && !isMadeUpEmail(email) ? [email] : []), ...own])].map(one => ({ email: one, name: str(student.first_name), self: true }));
+    const own = ownEmail(student) ? [ownEmail(student)] : parentWhoIsTheStudent(student, await studentsOf(db, otherId), parents)?.emails ?? [];
+    return own.filter(email => !asked.emails.has(email)).map(email => ({ email, name: str(student.first_name), self: true }));
   }
-  return parents.flatMap(parent => parent.emails.map(email => ({ email, name: parent.name, self: false })));
+  return parents.filter(parent => !asked.is(parent)).flatMap(parent => parent.emails.filter(email => !asked.emails.has(email)).map(email => ({ email, name: parent.name, self: false })));
 }
 
 /** Everything that keeps these two households from becoming one by itself. */
-async function inTheWay(db: Sql, request: { familyId: string; otherId: string; memberId: string; approved: boolean }): Promise<InTheWay[]> {
+async function inTheWay(db: Sql, request: Request): Promise<InTheWay[]> {
   const found = await moneyInTheWay(db, request.otherId, null, request.familyId);
   const keep = await moneyInTheWay(db, request.familyId);
   if (keep.some(row => row.code === 'split') && !found.some(row => row.code === 'split')) found.push({ code: 'split', blocks: true, words: 'Two parents each pay a part on the family that asked.' });
@@ -99,15 +129,31 @@ async function inTheWay(db: Sql, request: { familyId: string; otherId: string; m
     else if (!BIRTHDAY.test(str(row.birth_date))) found.push({ code: 'no_birthday', blocks: false, words: `${nameOf(row)} has no birthday on file. Check that they are not an adult.` });
   }
   const parents = await familyParents(db, request.otherId);
-  const logins = new Set([...parents.flatMap(parent => parent.emails), ...students.map(row => lower(row.email)).filter(email => email && !isMadeUpEmail(email)),
+  const logins = new Set([...parents.flatMap(parent => parent.emails), ...students.map(ownEmail).filter(Boolean),
     ...(await db.query(`select email from family_logins where family_id = $1 and can_sign_in`, [request.otherId])).rows.map(row => str(row.email))]);
   if (logins.size > 1) found.push({ code: 'logins', blocks: false, words: `${logins.size} people sign in to that account. After the join, only a student with an email of their own still can.` });
-  if (!request.approved) {
-    const student = students.find(row => row.id === request.memberId);
-    const adult = isAdult(student?.birth_date);
-    found.push(adult
-      ? { code: 'ask_first', blocks: false, words: `${nameOf(student)} is 18 or older and has no sign-in. Ask them in person first.` }
-      : { code: 'ask_first', blocks: false, words: `${parents[0]?.name || 'The parent on that account'} will no longer be able to open it. Make sure they said yes.` });
+
+  const student = students.find(row => row.id === request.memberId);
+  const adult = isAdult(student?.birth_date);
+  const asked = await whoAsked(db, request);
+  const self = student ? parentWhoIsTheStudent(student, students, parents) : null;
+  const saidYes = (emails: string[]) => emails.some(email => request.saidYes.includes(email));
+  let toAsk = !request.saidYes.length;
+  if (toAsk && adult) {
+    toAsk = false;
+    found.push({ code: 'ask_first', blocks: false, words: `${nameOf(student)} is 18 or older and has not said yes. Ask them in person first.` });
+  }
+  for (const parent of parents) {
+    const name = parent.name || 'A parent';
+    if (asked.is(parent)) found.push({ code: 'asker', blocks: false, words: `${name} asked for this and is also a parent on that account. Their own yes does not count.` });
+    else if (saidYes(parent.emails)) {
+      if (self?.id === parent.id) found.push({ code: 'same_person', blocks: false, words: `${nameOf(student)} has no email of their own. The parent on that account has the same name. Join only if they are one person.` });
+    } else if (toAsk) {
+      toAsk = false;
+      found.push({ code: 'ask_first', blocks: false, words: `${name} will no longer be able to open that account. Make sure they said yes.` });
+    } else if (self?.id !== parent.id) {
+      found.push({ code: 'other_parent', blocks: false, words: `${name} is also a parent there and has not said yes.` });
+    }
   }
   return found;
 }
@@ -127,26 +173,40 @@ async function lockFamilies(tx: Sql, ids: string[]): Promise<Row[]> {
 
 class SeesTooMuch extends Error {}
 
+type TakenOff = { guardianId: string; role: string };
+
+/** Parents an earlier join or leave took off this household. The next change must not forget them, or the GymDesk load brings them back. */
+async function takenOffBefore(tx: Sql, familyId: string): Promise<TakenOff[]> {
+  return (await tx.query(
+    `select distinct p->>'guardianId' as "guardianId", p->>'role' as role from family_link_requests r, jsonb_array_elements(r.detached->'parents') p
+      where r.state = 'joined' and coalesce(r.detached->>'familyId', r.family_id::text) = $1`, [familyId],
+  )).rows as TakenOff[];
+}
+
+const withEarlier = (now: TakenOff[], earlier: TakenOff[], stay: string[]): TakenOff[] =>
+  [...now, ...earlier.filter(old => !now.some(one => one.guardianId === old.guardianId))].filter(one => !stay.includes(one.guardianId));
+
 /** The join itself. Everything it touches is in the caller's transaction. */
-async function joinNow(tx: Sql, input: { requestId: string; familyId: string; otherId: string; actor: Actor; kind: 'staff' | 'parent' }): Promise<void> {
+async function joinNow(tx: Sql, input: { requestId: string; familyId: string; otherId: string; saidYes: string[]; actor: Actor; kind: 'staff' | 'parent' }): Promise<void> {
   const { familyId, otherId, actor, kind } = input;
   const parents = await familyParents(tx, otherId);
   const students = await studentsOf(tx, otherId);
-  const stays = new Set((await familyParents(tx, familyId)).flatMap(parent => parent.emails));
+  const staying = await familyParents(tx, familyId);
+  const stays = new Set(staying.flatMap(parent => parent.emails));
   const added = (await tx.query(`select contact_id::text as contact_id, email from family_logins where family_id = $1`, [otherId])).rows;
 
   // An adult who signed in as their own paying parent keeps the same email, now as a student.
-  for (const student of students.filter(row => isAdult(row.birth_date) && !lower(row.email))) {
-    const own = parents.find(parent => plain(parent.name) === plain(nameOf(student)) && parent.emails.length);
-    if (own && !stays.has(own.emails[0])) await tx.query(`update members set email = $2 where id = $1`, [student.id, own.emails[0]]);
+  // Only one who said yes from that email, and never a parent who only has the same name.
+  for (const student of students) {
+    const email = parentWhoIsTheStudent(student, students, parents)?.emails.find(one => input.saidYes.includes(one));
+    if (email && !stays.has(email)) await tx.query(`update members set email = $2 where id = $1`, [student.id, email]);
   }
-  const detached = (await tx.query(`delete from guardian_families where family_id = $1 returning guardian_id::text as "guardianId", role::text as role`, [otherId])).rows;
+  const detached = (await tx.query(`delete from guardian_families where family_id = $1 returning guardian_id::text as "guardianId", role::text as role`, [otherId])).rows as TakenOff[];
   await tx.query(`delete from family_logins where family_id = $1`, [otherId]);
-  await foldHousehold(tx, { sourceId: otherId, targetId: familyId, actor, kind });
-  // Who to call in an emergency goes along. A whole-family contact of one student stays that student's.
-  await tx.query(`update member_contacts set family_id = $2, member_id = coalesce(member_id, $3::uuid), updated_at = now() where family_id = $1`, [otherId, familyId, students.length === 1 ? students[0].id : null]);
+  // The other home's own contacts stay behind for staff. Only who to call and who may pick up goes along.
+  await foldHousehold(tx, { sourceId: otherId, targetId: familyId, actor, kind, people: 'safety' });
   await tx.query(`update family_link_requests set state = 'ended', decided_at = now() where state in ('asked', 'with_school') and id <> $1 and (other_family_id = $2 or family_id = $2)`, [input.requestId, otherId]);
-  await tx.query(`update family_link_requests set detached = $2::jsonb where id = $1`, [input.requestId, JSON.stringify({ parents: detached, logins: added })]);
+  await tx.query(`update family_link_requests set detached = $2::jsonb where id = $1`, [input.requestId, JSON.stringify({ parents: withEarlier(detached, await takenOffBefore(tx, otherId), staying.map(parent => parent.id)), logins: added })]);
 
   const emails = new Set([...parents.flatMap(parent => parent.emails), ...added.map(row => str(row.email)), ...students.map(row => lower(row.email)).filter(Boolean)]);
   for (const email of emails) {
@@ -163,7 +223,7 @@ async function finishJoin(tx: Sql, input: { request: Row; actor: Actor; kind: 's
   const familyId = str(request.family_id);
   await tx.query('savepoint join_it');
   try {
-    await joinNow(tx, { requestId: str(request.id), familyId, otherId: str(request.other_family_id), actor, kind });
+    await joinNow(tx, { requestId: str(request.id), familyId, otherId: str(request.other_family_id), saidYes: request.said_yes || [], actor, kind });
   } catch (err) {
     if (!(err instanceof SeesTooMuch)) throw err;
     await tx.query('rollback to savepoint join_it');
@@ -217,24 +277,29 @@ async function ask(pool: SqlPool, actor: Actor, body: Row): Promise<Answer> {
     const typed = `${first} ${last}`;
     const student = await match(tx, first, last, birthday);
     if (student && str(student.family_id) === familyId) throw new CrmError(409, 'already_here', `${str(student.first_name)} is already on your account.`);
-    const before = (await tx.query(
-      `select member_id::text as member_id, state, lower(typed_name) = lower($2) as same_name, created_at > now() - interval '30 days' as recent from family_link_requests where family_id = $1 and kind = 'join' and expires_at > now()`, [familyId, typed],
-    )).rows;
-    // Asking again changes nothing and sends nothing. After a no, it stays a no for a month, and nobody is told.
-    if (before.some(row => row.same_name && row.recent && row.state !== 'joined' && row.state !== 'ended')) return;
-    const again = student && before.some(row => row.member_id === student.id && row.state !== 'joined' && row.state !== 'ended');
+    // Somebody already asked for this very student: nothing is sent again, and after a no it stays a no
+    // for a month. A name or birthday that found nobody never stands in the way of a corrected one.
+    const again = student && !!(await tx.query(
+      `select 1 from family_link_requests where family_id = $1 and kind = 'join' and member_id = $2 and (state in ('asked', 'with_school') or (state = 'declined' and expires_at > now())) limit 1`, [familyId, student.id],
+    )).rows[0];
     const found = student && !again ? student : null;
-    const answers = found ? await whoAnswers(tx, found) : [];
+    const askedBy = lower(actor.email);
+    const answers = found ? await whoAnswers(tx, found, { familyId, askedBy }) : [];
     const state = !found ? 'no_match' : answers.length ? 'asked' : 'with_school';
-    const way = found && !answers.length ? await inTheWay(tx, { familyId, otherId: str(found.family_id), memberId: str(found.id), approved: false }) : [];
+    const way = found && !answers.length ? await inTheWay(tx, { familyId, otherId: str(found.family_id), memberId: str(found.id), askedBy, saidYes: [] }) : [];
     const saved = (await tx.query(
       `insert into family_link_requests (family_id, asked_by, started_by, typed_name, member_id, other_family_id, state, in_the_way) values ($1, $2, 'family', $3, $4, $5, $6, $7::jsonb) returning id::text as id`,
-      [familyId, lower(actor.email), typed, found?.id ?? null, found?.family_id ?? null, state, JSON.stringify(way)],
+      [familyId, askedBy, typed, found?.id ?? null, found?.family_id ?? null, state, JSON.stringify(way)],
     )).rows[0];
     await audit(tx, { actor, kind: 'parent', action: 'family_request.asked', requestId: str(saved.id), familyId, to: state, school: await familySchool(tx, familyId) });
-    if (found) await askTheAdult(tx, { requestId: str(saved.id), familyId, student: found, answers, by: (await familyParents(tx, familyId)).find(parent => parent.emails.includes(lower(actor.email)))?.name || 'A parent' });
+    if (found) await askTheAdult(tx, { requestId: str(saved.id), familyId, student: found, answers, by: await personName(tx, familyId, askedBy) || 'A parent' });
   });
   return { status: 200, body: { sent: true, message: SENT } };
+}
+
+/** The name of a sign-in on this family: a parent, or an adult a parent added. */
+async function personName(db: Sql, familyId: string, email: string): Promise<string> {
+  return (await familyParents(db, familyId)).find(parent => parent.emails.includes(lower(email)))?.name || await helperName(db, familyId, email);
 }
 
 async function askTheAdult(tx: Sql, input: { requestId: string; familyId: string; student: Row; answers: Array<{ email: string; name: string; self: boolean }>; by: string }): Promise<void> {
@@ -246,19 +311,22 @@ async function askTheAdult(tx: Sql, input: { requestId: string; familyId: string
   }
 }
 
-/** The open requests this sign-in may answer. */
+/**
+ * The open requests this sign-in may answer. One that waits for staff after a yes is still open to the
+ * other parents there: they can say no until staff finish it.
+ */
 async function toAnswer(db: Sql, actor: Actor, id?: string): Promise<Array<{ request: Row; student: Row }>> {
   if (!actor.familyIds.length) return [];
   const rows = (await db.query(
     `select r.*, r.id::text as id, r.family_id::text as family_id, r.other_family_id::text as other_family_id, r.member_id::text as member_id
-       from family_link_requests r where r.state = 'asked' and r.kind = 'join' and r.expires_at > now() and r.other_family_id = any($1::uuid[]) and ($2::uuid is null or r.id = $2::uuid) order by r.created_at`,
-    [actor.familyIds, id ?? null],
+       from family_link_requests r where r.kind = 'join' and ((r.state = 'asked' and r.expires_at > now()) or (r.state = 'with_school' and cardinality(r.said_yes) > 0)) and not ($3 = any(r.said_yes)) and r.other_family_id = any($1::uuid[]) and ($2::uuid is null or r.id = $2::uuid) order by r.created_at`,
+    [actor.familyIds, id ?? null, lower(actor.email)],
   )).rows;
   const mine = [];
   for (const request of rows) {
     const student = (await db.query(`select ${STUDENT} from members m where m.id = $1`, [request.member_id])).rows[0];
     if (!student || str(student.family_id) !== request.other_family_id) continue;
-    if ((await whoAnswers(db, student)).some(one => one.email === lower(actor.email))) mine.push({ request, student });
+    if ((await whoAnswers(db, student, { familyId: request.family_id, askedBy: str(request.asked_by) })).some(one => one.email === lower(actor.email))) mine.push({ request, student });
   }
   return mine;
 }
@@ -268,13 +336,15 @@ async function list(pool: SqlPool, actor: Actor): Promise<Answer> {
   const place = parent && actor.familyIds[0] ? await placeInFamily(pool, actor.familyIds[0], actor.email) : null;
   const canAsk = (place === 'payer' || place === 'parent' || place === 'manager') && (await brandsOf(pool, actor.familyIds[0])).lvlup;
   const asked = canAsk ? (await pool.query(
-    `select id::text as id, typed_name, state, created_at from family_link_requests where family_id = any($1::uuid[]) and kind = 'join' and started_by = 'family' and created_at > now() - interval '30 days' and state <> 'ended' order by created_at desc limit 20`,
+    // One line for each name, however often it was typed. More lines would say that one of them was found.
+    `select * from (select distinct on (lower(typed_name)) id::text as id, typed_name, state, created_at from family_link_requests where family_id = any($1::uuid[]) and kind = 'join' and started_by = 'family' and created_at > now() - interval '30 days' and state <> 'ended'
+       order by lower(typed_name), (state = 'joined') desc, created_at desc) x order by created_at desc limit 20`,
     [actor.familyIds],
   )).rows : [];
   const answers = [];
   for (const { request, student } of await toAnswer(pool, actor)) {
-    const by = (await familyParents(pool, request.family_id)).find(one => one.emails.includes(lower(request.asked_by))) ?? (await familyParents(pool, request.family_id))[0];
-    answers.push({ id: request.id, by: by?.name || 'A parent', student: str(student.first_name), self: isAdult(student.birth_date), others: (await studentsOf(pool, request.other_family_id)).filter(row => row.id !== student.id).map(row => str(row.first_name)) });
+    const by = await personName(pool, request.family_id, str(request.asked_by)) || (await familyParents(pool, request.family_id))[0]?.name;
+    answers.push({ id: request.id, by: by || 'A parent', student: str(student.first_name), self: isAdult(student.birth_date), others: (await studentsOf(pool, request.other_family_id)).filter(row => row.id !== student.id).map(row => str(row.first_name)) });
   }
   const leaving = await leaveState(pool, actor);
   return {
@@ -305,11 +375,11 @@ async function answerRequest(pool: SqlPool, actor: Actor, id: string, yes: boole
       await audit(tx, { actor, kind: 'parent', action: 'family_request.declined', requestId: id, familyId: ids[1], to: 'declined', school });
       return 'declined';
     }
-    await tx.query(`update family_link_requests set approved_by = $2, approved_at = now() where id = $1`, [id, lower(actor.email)]);
+    const saidYes: string[] = (await tx.query(`update family_link_requests set approved_by = coalesce(approved_by, $2), approved_at = coalesce(approved_at, now()), said_yes = array_append(said_yes, $2) where id = $1 returning said_yes`, [id, lower(actor.email)])).rows[0].said_yes;
     await audit(tx, { actor, kind: 'parent', action: 'family_request.approved', requestId: id, familyId: ids[1], to: 'approved', school });
-    let way = await inTheWay(tx, { familyId: ids[0], otherId: ids[1], memberId: str(open.student.id), approved: true });
+    let way = await inTheWay(tx, { familyId: ids[0], otherId: ids[1], memberId: str(open.student.id), askedBy: str(request.asked_by), saidYes });
     if (!way.length) {
-      if (await finishJoin(tx, { request, actor, kind: 'parent', school })) return 'joined';
+      if (await finishJoin(tx, { request: { ...request, said_yes: saidYes }, actor, kind: 'parent', school })) return 'joined';
       way = [SHARED_LOGIN];
     }
     await tx.query(`update family_link_requests set state = 'with_school', in_the_way = $2::jsonb where id = $1`, [id, JSON.stringify(way)]);
@@ -343,15 +413,19 @@ async function leaveState(db: Sql, actor: Actor): Promise<{ can: boolean; waitin
 }
 
 /** An account of their own, with their own email as the paying parent. Changes no price and takes no card along. */
-async function leaveNow(tx: Sql, input: { student: Row; actor: Actor; kind: 'staff' | 'parent' }): Promise<void> {
+async function leaveNow(tx: Sql, input: { requestId: string; student: Row; actor: Actor; kind: 'staff' | 'parent' }): Promise<void> {
   const { student, actor, kind } = input;
+  const oldId = str(student.family_id);
   const email = lower(student.email);
   const familyId = str((await tx.query(`insert into families (display_name) values ($1) returning id::text as id`, [nameOf(student)])).rows[0].id);
-  await moveOneMember(tx, { memberId: str(student.id), sourceId: str(student.family_id), targetId: familyId, locationId: str(student.location_id), actor, kind });
-  await tx.query(`update member_contacts set family_id = $2, updated_at = now() where member_id = $1 and not exists (select 1 from family_logins fl where fl.contact_id = member_contacts.id)`, [student.id, familyId]);
+  await moveOneMember(tx, { memberId: str(student.id), sourceId: oldId, targetId: familyId, locationId: str(student.location_id), actor, kind });
+  await safetyPeopleFollow(tx, { from: oldId, to: familyId, memberIds: [str(student.id)], wholeHousehold: false });
   const guardian = str((await tx.query(`select id::text as id from guardians where lower(btrim(email)) = $1`, [email])).rows[0]?.id)
     || str((await tx.query(`insert into guardians (email, first_name, last_name) values ($1, $2, $3) returning id::text as id`, [email, student.first_name, student.last_name])).rows[0].id);
   await tx.query(`insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer')`, [familyId, guardian]);
+  // GymDesk still lists the old parents on this student. Written down so its next load skips them here.
+  const old = (await tx.query(`select guardian_id::text as "guardianId", role::text as role from guardian_families where family_id = $1`, [oldId])).rows as TakenOff[];
+  await tx.query(`update family_link_requests set detached = $2::jsonb where id = $1`, [input.requestId, JSON.stringify({ parents: withEarlier(old, await takenOffBefore(tx, oldId), [guardian]), familyId })]);
 }
 
 async function leave(pool: SqlPool, actor: Actor): Promise<Answer> {
@@ -368,7 +442,7 @@ async function leave(pool: SqlPool, actor: Actor): Promise<Answer> {
       [student.family_id, lower(actor.email), nameOf(student), student.id, done ? 'joined' : 'with_school', JSON.stringify(way), done ? lower(actor.email) : null],
     )).rows[0];
     await audit(tx, { actor, kind: 'parent', action: done ? 'family_request.left' : 'family_request.leave_asked', requestId: str(saved.id), familyId: str(student.family_id), to: done ? 'left' : 'with the school', school: str(student.location_id) });
-    if (done) await leaveNow(tx, { student, actor, kind: 'parent' });
+    if (done) await leaveNow(tx, { requestId: str(saved.id), student, actor, kind: 'parent' });
     return done ? 'left' : 'with_school';
   });
   return { status: 200, body: { state, message: state === 'left' ? 'Done. You now have an account of your own.' : 'Thank you. The school will finish this for you.' } };
@@ -403,15 +477,21 @@ async function requestOut(db: Sql, actor: Actor, request: Row): Promise<Row | nu
   // Read again each time: staff may have settled something since it came in.
   const way = request.kind === 'leave'
     ? await moneyInTheWay(db, str(student.family_id), str(student.id))
-    : await inTheWay(db, { familyId: request.family_id, otherId: request.other_family_id, memberId: str(student.id), approved: request.approved_at != null });
+    : await inTheWay(db, { familyId: request.family_id, otherId: request.other_family_id, memberId: str(student.id), askedBy: str(request.asked_by), saidYes: request.said_yes });
   if ((request.in_the_way as InTheWay[]).some(row => row.code === 'shared_login') && !way.some(row => row.blocks)) way.push({ ...SHARED_LOGIN, blocks: false });
   const parents = await familyParents(db, request.family_id);
+  // Who asked and who said yes stand next to each other, with their names, so nobody has to guess who an address is.
+  const person = async (familyId: string, email: string) => ({ name: await personName(db, familyId, email) || (email === ownEmail(student) ? nameOf(student) : ''), email });
+  const stays = request.kind === 'leave' ? [] : (await db.query(`select first_name, last_name from member_contacts where family_id = $1 and kind = 'other' order by sort_order, created_at limit 20`, [request.other_family_id])).rows.map(nameOf);
   return {
     id: request.id, kind: request.kind, student: studentOut(student),
     family: { name: parents[0]?.name || 'No parent on file', students: keep.filter(row => row.id !== student.id).map(studentOut) },
     alsoMoving: request.kind === 'leave' ? [] : (await studentsOf(db, request.other_family_id)).filter(row => row.id !== student.id).map(studentOut),
     stillThere: str(student.family_id) === (request.kind === 'leave' ? request.family_id : request.other_family_id),
-    startedBy: request.started_by, askedOn: chicagoToday(new Date(request.created_at)), approvedBy: request.approved_by || '', inTheWay: way, canJoin: !way.some(row => row.blocks),
+    startedBy: request.started_by, askedOn: chicagoToday(new Date(request.created_at)),
+    askedBy: await person(request.family_id, str(request.asked_by)),
+    saidYes: request.kind === 'leave' ? [await person(request.family_id, str(request.asked_by))] : await Promise.all((request.said_yes as string[]).map(email => person(request.other_family_id, email))),
+    contactsThatStay: stays, inTheWay: way, canJoin: !way.some(row => row.blocks),
   };
 }
 
@@ -436,7 +516,13 @@ async function staffList(pool: SqlPool, actor: Actor): Promise<Answer> {
     // Somebody at a school this login cannot open is counted, not named.
     alsoUsedBy: (row.also || []).filter((one: Row) => canSeeLocation(actor, str(one.locationId))), usedElsewhere: (row.also || []).filter((one: Row) => !canSeeLocation(actor, str(one.locationId))).length,
   }));
-  return { status: 200, body: { on: links || await featureOn(pool, 'family_logins'), canDecide: isLead(actor), requests, emails } };
+  const on = links || await featureOn(pool, 'family_logins');
+  const unsent = [];
+  for (const { familyId, ...mail } of on ? await mailThatDidNotGo(pool) : []) {
+    const mine = (await studentsOf(pool, familyId)).filter(row => canSeeLocation(actor, str(row.location_id)));
+    if (canSeeLocation(actor, mail.locationId)) unsent.push({ ...mail, memberId: str(mine[0]?.id), family: mine.map(nameOf).slice(0, 4) });
+  }
+  return { status: 200, body: { on, canDecide: isLead(actor), requests, emails, unsent } };
 }
 
 async function decide(pool: SqlPool, actor: Actor, id: string, yes: boolean): Promise<Answer> {
@@ -460,7 +546,7 @@ async function decide(pool: SqlPool, actor: Actor, id: string, yes: boolean): Pr
     if (!out.canJoin) throw new CrmError(409, 'in_the_way', `Settle this first. ${(out.inTheWay as InTheWay[]).filter(row => row.blocks).map(row => row.words).join(' ')}`);
     if (request.kind === 'leave') {
       if (!lower(student.email) || str(student.family_id) !== request.family_id) throw new CrmError(409, 'changed', 'This student changed since they asked. Open their profile.');
-      await leaveNow(tx, { student, actor, kind: 'staff' });
+      await leaveNow(tx, { requestId: id, student, actor, kind: 'staff' });
       await tx.query(`update family_link_requests set state = 'joined', decided_by = $2, decided_at = now() where id = $1`, [id, actor.email]);
       await audit(tx, { actor, kind: 'staff', action: 'family_request.left', requestId: id, familyId: request.family_id, to: 'left', school });
       return 'left';
@@ -486,8 +572,10 @@ async function staffStart(pool: SqlPool, actor: Actor, memberId: string, body: R
     if (familyId === otherId) throw new CrmError(409, 'already_here', `${nameOf(student)} is already on this account.`);
     const families = await lockFamilies(tx, [familyId, otherId]);
     if (families.length !== 2 || families.some(row => row.archived_at)) throw new CrmError(409, 'changed', 'One of these accounts was closed. Open the profile again.');
-    const answers = isAdult(student.birth_date) ? await whoAnswers(tx, student) : [];
-    const way = await inTheWay(tx, { familyId, otherId, memberId: studentId, approved: answers.length > 0 });
+    const askedBy = lower(actor.email);
+    const answers = isAdult(student.birth_date) ? await whoAnswers(tx, student, { familyId, askedBy }) : [];
+    // An adult with an email is asked first, so what is shown is what is left after their yes.
+    const way = await inTheWay(tx, { familyId, otherId, memberId: studentId, askedBy, saidYes: answers.map(one => one.email) });
     const shown = { student: studentOut(student), alsoMoving: (await studentsOf(tx, otherId)).filter(row => row.id !== studentId).map(studentOut), inTheWay: way, canJoin: !way.some(row => row.blocks), asksFirst: answers.length > 0 };
     if (body.confirm !== true) return { status: 200, body: { state: 'check', ...shown } };
     const open = (await tx.query(`${REQUEST} where r.kind = 'join' and r.family_id = $1 and r.member_id = $2 and r.state in ('asked', 'with_school')`, [familyId, studentId])).rows[0];
@@ -495,7 +583,7 @@ async function staffStart(pool: SqlPool, actor: Actor, memberId: string, body: R
     const state = answers.length ? 'asked' : 'with_school';
     const saved = (await tx.query(
       `insert into family_link_requests (family_id, asked_by, started_by, typed_name, member_id, other_family_id, state, in_the_way) values ($1, $2, 'staff', $3, $4, $5, $6, $7::jsonb) returning id::text as id`,
-      [familyId, actor.email, nameOf(student), studentId, otherId, state, JSON.stringify(state === 'asked' ? [] : way)],
+      [familyId, askedBy, nameOf(student), studentId, otherId, state, JSON.stringify(state === 'asked' ? [] : way)],
     )).rows[0];
     const request = (await tx.query(`${REQUEST} where r.id = $1`, [saved.id])).rows[0];
     const school = str(student.location_id);

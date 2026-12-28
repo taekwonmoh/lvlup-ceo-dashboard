@@ -14,6 +14,8 @@
  * Guardians only, checked against the guardian rows for the signed-in email. A student or
  * a staff person who shares the family does not get in. The family and the school always
  * come from the database: another family's id is "not found", never "not allowed".
+ * An adult a parent gave a sign-in to (family-logins.ts) sees the saved methods and may pay with them,
+ * and changes nothing: adding, removing, editing, and choosing the default is for a parent.
  * Nothing here charges.
  */
 import type { Actor } from './auth.ts';
@@ -51,23 +53,32 @@ type Place = { familyId: string; schoolId: string; students: string[] };
 export const ADDS_PER_HOUR = 5;
 const CHANGES_PER_HOUR = 20;
 
-/** Families this login is a guardian of. Fails closed on anything else. */
+/** Families this login is a parent of. Without the ones where it was only given a sign-in. */
+export async function parentFamilies(pool: SqlPool, actor: Actor): Promise<string[]> {
+  if (actor.viewAs && actor.role === 'guardian' && !actor.email) return actor.familyIds;
+  if (!actor.familyIds.length) return [];
+  return (await pool.query(
+    `select distinct gf.family_id::text as id
+       from guardians g join guardian_families gf on gf.guardian_id = g.id
+      where (lower(g.email) = lower($1) or lower(g.secondary_email) = lower($1))
+        and gf.family_id = any($2::uuid[])`,
+    [actor.email, actor.familyIds],
+  )).rows.map(row => String(row.id));
+}
+
+export const PARENT_ONLY = 'Only a parent on this account can add, change, or remove a card.';
+
+/** Families whose money this login may see and pay with their saved methods. Fails closed on anything else. */
 export async function guardianFamilies(pool: SqlPool, actor: Actor): Promise<string[]> {
   // Staff look at a family where nobody has an email yet, so there is no login to check.
   if (actor.viewAs && actor.role === 'guardian' && !actor.email) return actor.familyIds;
   if (actor.familyIds.length) {
-    const rows = (await pool.query(
-      `select distinct gf.family_id::text as id
-         from guardians g join guardian_families gf on gf.guardian_id = g.id
-        where (lower(g.email) = lower($1) or lower(g.secondary_email) = lower($1))
-          and gf.family_id = any($2::uuid[])`,
-      [actor.email, actor.familyIds],
-    )).rows;
+    const mine = await parentFamilies(pool, actor);
     // An adult who was given a sign-in pays with the family's cards too. Not where two parents each pay
     // a part: this person is neither of them, and neither may see the other's money.
     const added = (await addedLoginFamilies(pool, actor.email)).filter(id => actor.familyIds.includes(id));
     const split = added.length ? await sharedBills(pool, added) : [];
-    const ids = [...new Set([...rows.map(row => String(row.id)), ...added.filter(id => !split.includes(id))])];
+    const ids = [...new Set([...mine, ...added.filter(id => !split.includes(id))])];
     if (ids.length) return ids;
   }
   throw new CrmError(403, 'guardian_only', 'Only a parent or guardian on the account can see payment methods.');
@@ -142,7 +153,9 @@ async function familyNames(pool: Pick<SqlPool, 'query'>, places: Place[]): Promi
   return [...new Set(rows.map(row => String(row.name).trim()).filter(Boolean))].join(' and ');
 }
 
-async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, families: string[], places: Place[], canEdit: boolean) {
+async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, families: string[], places: Place[], open: boolean, parentOf: string[]) {
+  const edits = (familyId: string) => open && parentOf.includes(familyId);
+  const canEdit = places.length ? places.some(place => edits(place.familyId)) : open;
   // Reads only from here on. Coming up looks at one day after another, and most of what it reads is the same on each.
   const db = readOnce(pool);
   // Schools move over from GymDesk one at a time.
@@ -173,7 +186,7 @@ async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, families: string[
         isDefault,
         shared: method.shared,
         expired: method.expired,
-        editable: canEdit && !method.shared && method.methodType === 'card',
+        editable: edits(place.familyId) && !method.shared && method.methodType === 'card',
         autopay: next?.profileId === method.id ? { nextOn: next.nextOn, amountCents: next.amountCents, creditCents: next.creditCents || 0, coveredOn: next.coveredOn || null } : null,
       });
     }
@@ -187,7 +200,7 @@ async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, families: string[
   if (await mergedAway(db, families)) lines.push(unknownPayment({ familyId: '', schoolId: '' }));
   return {
     methods,
-    schools: places.map(place => ({ id: place.schoolId, name: schoolName(place.schoolId), familyId: place.familyId, students: place.students })),
+    schools: places.map(place => ({ id: place.schoolId, name: schoolName(place.schoolId), familyId: place.familyId, students: place.students, ...(open && !edits(place.familyId) ? { canEdit: false } : {}) })),
     /** What is due in the next weeks, for every student. Empty means that nothing is scheduled for certain. */
     upcoming: { through, lines },
     /** '' when every card is fine. The list says which card, at which school. */
@@ -196,6 +209,8 @@ async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, families: string[
     /** For the top of a printed list of payments. */
     familyName: await familyNames(db, places),
     canEdit,
+    /** Said instead of "ask at the front desk" to somebody who may pay and not change. */
+    ...(open && places.some(place => !edits(place.familyId)) ? { editNote: PARENT_ONLY } : {}),
     tuitionDraftedHere: draftsHere,
     notice: places.every(place => drafting(place.schoolId) || takenOver(place.schoolId)) ? null
       : 'Tuition may still be drafted from the payment method you gave the front desk before. Call the front desk if you need that changed now.',
@@ -220,6 +235,9 @@ export async function handleMemberPaymentMethods(input: {
   const places = await loadPlaces(pool, actor, families);
   const canEdit = cardOnFileEnabled(env) && env.BILLING_CHARGES_ENABLED === '1';
   const deps: WalletDeps = { gateway: input.gatewayDeps, outbound: input.outbound };
+  const parentOf = await parentFamilies(pool, actor);
+  const parentOnly = () => new CrmError(403, 'parent_only', PARENT_ONLY);
+  const own = places.filter(place => parentOf.includes(place.familyId));
 
   if (method === 'GET' && parts.length === 3) {
     if (!actor.viewAs) {
@@ -227,7 +245,7 @@ export async function handleMemberPaymentMethods(input: {
       for (const place of places) unnamed.push(...(await familyMethods(pool, place.familyId, place.schoolId)).filter(m => !m.last4).map(m => m.id));
       await fillMissingCardDetails({ pool, env, profileIds: [...new Set(unnamed)], fetchProfile: input.fetchProfile, gatewayDeps: input.gatewayDeps });
     }
-    return { status: 200, body: await wallet(pool, env, families, places, canEdit) };
+    return { status: 200, body: await wallet(pool, env, families, places, canEdit, parentOf) };
   }
 
   // Also refused centrally. A staff view must never reach the card form or a write.
@@ -235,6 +253,7 @@ export async function handleMemberPaymentMethods(input: {
 
   if (method === 'GET') {
     const school = placeFor(places.filter((place, i) => places.findIndex(p => p.schoolId === place.schoolId) === i), String(input.search.get('school') || ''), '').schoolId;
+    if (!own.some(place => place.schoolId === school)) throw parentOnly();
     const config = canEdit ? await loadAcceptPublicConfig(pool, env, school, input.gatewayDeps) : null;
     const ready = !!config?.clientKeyConfigured;
     return {
@@ -253,18 +272,29 @@ export async function handleMemberPaymentMethods(input: {
   if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
   const familyId = String(body.familyId || '');
   if (familyId && !families.includes(familyId)) throw new CrmError(404, 'not_found', 'Not found.');
+  if (familyId && !parentOf.includes(familyId)) throw parentOnly();
+  /** One of a family this login is a parent of. One it can only pay with is refused with the reason. */
+  const findOwn = (id: string) => findMethod(pool, own, id, familyId).catch(async (err: unknown) => {
+    if (own.length < places.length) {
+      await findMethod(pool, places, id, familyId);
+      throw parentOnly();
+    }
+    throw err;
+  });
   const acting = (place: Place): WalletActor => ({ familyId: place.familyId, schoolId: place.schoolId, email: actor.email, by: 'family' });
   const refused = (result: { code: string; message: string; choices: unknown[] }) =>
     ({ status: 409, body: { error: { code: result.code, message: result.message }, choices: result.choices } });
 
   if (parts.length === 3) {
     const replaceId = body.replaceId ? assertUuid(String(body.replaceId)) : null;
-    const old = replaceId ? await findMethod(pool, places, replaceId, familyId) : null;
-    const place = old ? old.place : placeFor(places, String(body.schoolId || ''), familyId);
+    const old = replaceId ? await findOwn(replaceId) : null;
+    const wantedSchool = String(body.schoolId || '');
+    if (!old && !own.some(place => place.schoolId === wantedSchool) && placeFor(places, wantedSchool, familyId)) throw parentOnly();
+    const place = old ? old.place : placeFor(own, wantedSchool, familyId);
     if (old && body.schoolId && body.schoolId !== place.schoolId) throw new CrmError(400, 'bad_school', 'A replacement has to be for the same school.');
     const who = acting(place);
     if (old && !old.method.shared && old.method.otherFamilies) {
-      const check = await removeMethod(pool, env, who, { profileId: old.method.id, ownFamilyIds: families, dryRun: true });
+      const check = await removeMethod(pool, env, who, { profileId: old.method.id, ownFamilyIds: parentOf, dryRun: true });
       if (!check.removed && (check.code === 'shared_with_others' || check.code === 'used_by_your_family')) return refused(check);
     }
     await assertFamilyRate(pool, place.familyId, 'add', ADDS_PER_HOUR);
@@ -287,11 +317,11 @@ export async function handleMemberPaymentMethods(input: {
       const result = await removeMethod(pool, env, who, {
         profileId: old.method.id,
         replacementId: saved.isDefault ? saved.profileId : null,
-        ownFamilyIds: families,
+        ownFamilyIds: parentOf,
       }, deps);
       replaced = result.removed;
     }
-    const after = await wallet(pool, env, families, places, canEdit);
+    const after = await wallet(pool, env, families, places, canEdit, parentOf);
     const now = after.methods.find(m => m.id === saved.profileId && m.familyId === place.familyId) ?? null;
     // Its own old date is not another card that had expired.
     const wasDefault = before.some(m => m.id === saved.profileId && m.isDefault);
@@ -319,7 +349,7 @@ export async function handleMemberPaymentMethods(input: {
 
   const id = parts[3];
   if (!isUuid(id)) throw new CrmError(404, 'not_found', 'No such payment method.');
-  const { place } = await findMethod(pool, places, id, familyId);
+  const { place } = await findOwn(id);
   const who = acting(place);
   await assertFamilyRate(pool, place.familyId, 'change', CHANGES_PER_HOUR);
   if (method === 'PATCH') {
@@ -330,9 +360,9 @@ export async function handleMemberPaymentMethods(input: {
     const result = await removeMethod(pool, env, who, {
       profileId: id,
       replacementId: body.replacementId ? assertUuid(String(body.replacementId)) : null,
-      ownFamilyIds: families,
+      ownFamilyIds: parentOf,
     }, deps);
     if (!result.removed) return refused(result);
   }
-  return { status: 200, body: await wallet(pool, env, families, places, canEdit) };
+  return { status: 200, body: await wallet(pool, env, families, places, canEdit, parentOf) };
 }

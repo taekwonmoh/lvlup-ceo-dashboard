@@ -106,9 +106,12 @@ create table if not exists family_link_requests (
   in_the_way jsonb not null default '[]'::jsonb check (jsonb_typeof(in_the_way) = 'array'),
   approved_by text,
   approved_at timestamptz,
+  -- Every sign-in on the other account that said yes. Another parent there can still say no.
+  said_yes text[] not null default '{}',
   decided_by text,
   decided_at timestamptz,
-  -- Which parents were on the household that was folded in, in case staff have to put it back.
+  -- Which parents were taken off, in case staff have to put it back, and so the next GymDesk load
+  -- does not put them on the household the student is in now.
   detached jsonb,
   created_at timestamptz not null default now(),
   expires_at timestamptz not null default now() + interval '30 days',
@@ -135,18 +138,30 @@ create table if not exists family_account_mail (
   created_at timestamptz not null default now(),
   done_at timestamptz,
   outcome text,
-  tries smallint not null default 0
+  tries smallint not null default 0,
+  -- Later after every try, so a mail service that is down for a few hours loses nothing.
+  next_try_at timestamptz not null default now()
 );
-create index if not exists family_account_mail_waiting_idx on family_account_mail (created_at) where done_at is null;
+create index if not exists family_account_mail_waiting_idx on family_account_mail (next_try_at) where done_at is null;
+create index if not exists family_account_mail_family_idx on family_account_mail (family_id, created_at desc);
+create index if not exists family_account_mail_address_idx on family_account_mail (to_email, created_at desc);
+
+-- One row for each class reminder that is being sent or was sent. Two timer runs at the same moment
+-- both try to write it, and only one can. Rows older than a week are deleted.
+create table if not exists class_reminder_claims (
+  key text primary key,
+  claimed_at timestamptz not null default now()
+);
 
 alter table family_logins enable row level security;
 alter table message_choices enable row level security;
 alter table family_calendar_links enable row level security;
 alter table family_link_requests enable row level security;
 alter table family_account_mail enable row level security;
+alter table class_reminder_claims enable row level security;
 
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
-    execute 'revoke all on family_logins, message_choices, family_calendar_links, family_link_requests, family_account_mail from anon, authenticated';
+    execute 'revoke all on family_logins, message_choices, family_calendar_links, family_link_requests, family_account_mail, class_reminder_claims from anon, authenticated';
   end if;
 end $$;

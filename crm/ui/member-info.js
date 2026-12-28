@@ -107,9 +107,9 @@
     function row(key, label, words, locked) {
       return '<div class="info-reach info-access"><span><strong>' + label + '</strong><span class="meta">' + esc(words) + '</span></span>' + (locked ? '' : '<span class="info-reach-acts"><button type="button" class="chip' + (a[key] ? ' on' : '') + '" data-act="info-access" data-id="' + esc(c.id) + '" data-key="' + key + '" aria-pressed="' + (a[key] ? 'true' : 'false') + '"' + (st.busy ? ' disabled' : '') + '>' + (a[key] ? 'Turn off' : 'Turn on') + '</button></span>') + '</div>';
     }
-    var signIn = !a.signIn ? 'Off. Turned on, they see every student, book classes, and can pay with the saved cards.'
+    var signIn = !a.signIn ? 'Off. Turned on, they see every student, book classes, and can pay with the saved cards. They cannot add, change, or remove a card.'
       : a.needsStaff ? 'Not yet. Somebody else already uses this email. See Family requests.' : a.state === 'on' ? 'On. They have signed in.' : 'On. Waiting for their first sign-in.';
-    var news = { off: 'Off.', waiting: 'Waiting for their yes. We email them a link.', on: 'On.', stopped: 'Stopped. They unsubscribed.' }[a.newslettersState] || 'Off.';
+    var news = a.saidNo ? 'They said no. Only they can turn this on.' : { off: 'Off.', waiting: 'Waiting for their yes. We email them a link.', on: 'On.', stopped: 'Stopped. They unsubscribed.' }[a.newslettersState] || 'Off.';
     return row('signIn', 'Can sign in to this family account', signIn, !lead) + row('newsletters', 'Gets newsletters and school emails', news, false) +
       (a.signIn && !a.needsStaff ? row('manage', 'Can add and remove other people', a.manage ? 'On.' : 'Off.', !lead) : '');
   }

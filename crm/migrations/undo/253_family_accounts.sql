@@ -19,6 +19,7 @@ begin
   end if;
 end $$;
 
+drop table if exists class_reminder_claims;
 drop table if exists family_account_mail;
 drop table if exists family_link_requests;
 drop table if exists family_calendar_links;

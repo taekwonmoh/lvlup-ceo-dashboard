@@ -24,7 +24,7 @@ import { scheduledSendingOn } from './class-reminders.ts';
 import { noticeChannelOn, type NoticeEnv } from './member-notices.ts';
 import { familyHouseholdActor } from './parent-identity.ts';
 import type { FollowUpEnv } from './payment-followup.ts';
-import { withTx, type Sql, type SqlPool } from './query.ts';
+import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { handleMyReceipts } from './tuition-receipts.ts';
 
 export type MessageChoiceEnv = NoticeEnv & FollowUpEnv & CalendarEnv;
@@ -64,27 +64,35 @@ export async function saidNoToNewsletters(db: Sql, email: string): Promise<boole
  * Other adults of these families who get their own copy of a newsletter, one row for each family and
  * address: a person who was added and said yes, and any sign-in that turned newsletters on itself.
  * The caller still drops every address on the unsubscribe list and every address it already has.
+ * `added` means that being on the family's list is the only reason. It is asked again right before a
+ * scheduled newsletter goes out, because somebody may have been removed since.
  */
-export async function moreNewsletterAdults(db: Sql, familyIds: string[]): Promise<Array<{ familyId: string; email: string }>> {
+export async function moreNewsletterAdults(db: Sql, familyIds: string[]): Promise<Array<{ familyId: string; email: string; added?: true }>> {
   if (!familyIds.length) return [];
   const logins = await featureOn(db, 'family_logins');
   const choices = await messageChoicesOn(db);
   if (!logins && !choices) return [];
   const rows = (await db.query(
-    `select distinct x.family_id::text as family_id, x.email from (
-       select fl.family_id, fl.email from family_logins fl left join message_choices c on c.email = fl.email
+    `select x.family_id::text as family_id, x.email, bool_and(x.added) as added from (
+       select fl.family_id, fl.email, true as added from family_logins fl left join message_choices c on c.email = fl.email
         where $2::boolean and not fl.needs_staff
           and ((fl.wants_newsletters and fl.newsletters_confirmed_at is not null and c.newsletters is distinct from false)
             or ($3::boolean and fl.can_sign_in and fl.first_sign_in_at is not null and c.newsletters))
        union
-       select gf.family_id, c.email from message_choices c
+       select gf.family_id, c.email, false from message_choices c
          join guardians g on c.email in (lower(btrim(g.email)), lower(btrim(g.secondary_email)))
          join guardian_families gf on gf.guardian_id = g.id
         where $3::boolean and c.newsletters
-     ) x where x.family_id = any($1::uuid[]) order by 1, 2`,
+     ) x where x.family_id = any($1::uuid[]) group by 1, 2 order by 1, 2`,
     [familyIds, logins, choices],
   )).rows as Row[];
-  return rows.map(row => ({ familyId: String(row.family_id), email: String(row.email) }));
+  return rows.map(row => ({ familyId: String(row.family_id), email: String(row.email), ...(row.added === true ? { added: true as const } : {}) }));
+}
+
+/** Is this address still on the list of this student's family, with newsletters on? */
+export async function stillAnAddedAdult(db: Sql, memberId: string, email: string): Promise<boolean> {
+  const family = isUuid(memberId) ? (await db.query(`select family_id::text as id from members where id = $1`, [memberId])).rows[0] : null;
+  return !!family && (await moreNewsletterAdults(db, [String(family.id)])).some(row => row.email === lower(email));
 }
 
 /** How this address stands on the one unsubscribe list. */
@@ -163,6 +171,8 @@ async function save(pool: SqlPool, actor: Actor, body: Row): Promise<void> {
     if (change.newsletters === true) {
       // The older "marketing" stop is kept for each parent, not for each address. Only this parent's own yes lifts it.
       await tx.query(`update notification_preferences set marketing_revoked_at = null where marketing_revoked_at is not null and guardian_id in (select id from guardians where lower(btrim(email)) = $1)`, [email]);
+      // Their own yes, from their own sign-in. It also answers the question in an invite.
+      await tx.query(`update family_logins set newsletters_confirmed_at = coalesce(newsletters_confirmed_at, now()), updated_at = now() where email = $1 and wants_newsletters and can_sign_in and not needs_staff`, [email]);
     }
     for (const key of Object.keys(change) as Array<keyof typeof KEYS>) {
       const before = was?.[KEYS[key]] ?? null;
