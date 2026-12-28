@@ -16,23 +16,31 @@ export type Attendee = { student: string; paid: Paid };
 export type LessonAt = { day: string; start: string | null; end: string | null; place: string };
 export type AlertWords = { subject: string; text: string; html: string; sms: string };
 
-/** Anybody can type a name on a public page, so only letters are kept. */
-const letters = (value: unknown) => String(value ?? '').replace(/[^\p{L}\p{M}'’ -]/gu, ' ').replace(/’/g, "'").replace(/\s+/g, ' ').trim();
+/** Anybody can type a name on a public page, so only letters are kept. Fancy ones become plain. */
+const letters = (value: unknown) => String(value ?? '').normalize('NFKC').replace(/[^\p{L}\p{M}'’ -]/gu, ' ').replace(/’/g, "'").replace(/\s+/g, ' ').trim();
 
-/** "Riley S." */
+/** "Riley S." Cut between letters, never inside one that takes two characters: the database refuses half a letter. */
 export function shortName(first: unknown, last: unknown): string {
-  const name = letters(first).slice(0, 24).trim();
+  const name = [...letters(first)].slice(0, 24).join('').trim();
   if (!name) return '';
-  const initial = letters(last).replace(/^['-]+/, '').charAt(0).toUpperCase();
+  const initial = ([...letters(last).replace(/^['-]+/, '')][0] || '').toUpperCase();
   return initial ? `${name} ${initial}.` : name;
 }
 
+/** The words of a name in small letters, to see whether two names can be one person. */
+export const nameWords = (name: unknown): string[] => letters(name).toLowerCase().split(' ').filter(Boolean);
+
 /** "Private Lesson with Coach Sam, reserved for Riley Sample (at Waunakee)" is for Riley S. */
 export function reservedStudent(eventName: unknown): string {
-  const after = /reserved for\s*:?\s*(.*)$/i.exec(String(eventName ?? ''))?.[1] || '';
-  const words = letters(after.split(/[(,|:;0-9]|\s[-–—]\s|\s(?:at|on|with)\s/i)[0]).split(' ').filter(Boolean);
+  const words = reservedWords(eventName);
   return shortName(words[0], words.length > 1 ? words[words.length - 1] : '');
 }
+function reservedWords(eventName: unknown): string[] {
+  const after = /reserved for\s*:?\s*(.*)$/i.exec(String(eventName ?? ''))?.[1] || '';
+  return letters(after.split(/[(,|:;0-9]|\s[-–—]\s|\s(?:at|on|with)\s/i)[0]).split(' ').filter(Boolean);
+}
+/** The whole name a slot is reserved for, in small letters. Empty when it says no name. */
+export const reservedName = (eventName: unknown): string => reservedWords(eventName).join(' ').toLowerCase();
 
 export const SOMEONE = 'a student';
 

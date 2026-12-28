@@ -2,8 +2,9 @@
  * How to reach each private lesson instructor, and the switch for the messages to them.
  *
  * A mobile number is private. Only an owner, or a manager of every school the instructor covers, reads
- * or changes it. No family or public page reads instructor_alert_contacts. The email is the one on
- * the instructor's staff login. Only an owner turns the messages on or off.
+ * or changes it, also when the instructor writes to us: Messages shows everybody else the name and
+ * the last 2 digits. No family or public page reads instructor_alert_contacts. The email is the one
+ * on the instructor's staff login. Only an owner turns the messages on or off.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { chicagoWhen } from './dates.ts';
@@ -32,6 +33,34 @@ function manages(actor: Actor): boolean {
   return isOwnerActor(actor) || ((role === 'owner' || role === 'school_lead' || role === 'ops') && actor.roleAssumed !== true);
 }
 const covers = (actor: Actor, schools: string[]) => isOwnerActor(actor) || (schools.length > 0 && schools.every(id => canSeeLocation(actor, id)));
+
+type Address = { channel: string; address: string };
+const addressKey = (one: Address) => `${one.channel} ${one.address.toLowerCase()}`;
+/**
+ * What this login reads in place of the phone or email of an instructor who wrote to us. Everybody
+ * else's address comes back as it is, and so does that of a parent on file who also teaches.
+ */
+export async function shownAddresses(db: Pick<Sql, 'query'>, actor: Actor, list: Address[]): Promise<(channel: unknown, address: string) => string> {
+  const hidden = new Map<string, string>();
+  const asked = [...new Set(list.map(one => one.address.toLowerCase()))];
+  if (!isOwnerActor(actor) && asked.length) {
+    const wrote = (await db.query(
+      `select distinct i.channel, lower(i.from_address) as address from inbound_messages i
+        where i.channel in ('sms', 'email') and lower(i.from_address) = any($1::text[]) and i.contact_relation = 'Instructor' and i.member_id is null
+          and not exists (select 1 from inbound_messages p where p.channel = i.channel and lower(p.from_address) = lower(i.from_address) and p.member_id is not null)`, [asked])).rows;
+    // An address nobody has any more, or a table that is not there, keeps it hidden.
+    const schools = !wrote.length || !manages(actor) ? [] : (await db.query(
+      `select x.channel, x.address, i.location_ids from jsonb_to_recordset($1::jsonb) as x(channel text, address text)
+         join instructor_alert_contacts c on true join private_lesson_instructors i on i.id = c.instructor_id left join staff_users s on s.id = i.staff_user_id
+        where case when x.channel = 'sms' then c.mobile = x.address else lower(btrim(s.email)) = x.address end`, [JSON.stringify(wrote)]).catch(() => ({ rows: [] }))).rows;
+    for (const row of wrote as Address[]) {
+      const own = schools.filter(one => one.channel === row.channel && one.address === row.address);
+      if (own.length && own.every(one => covers(actor, one.location_ids || []))) continue;
+      hidden.set(addressKey(row), row.channel === 'sms' ? `the number ending in ${row.address.slice(-2)}` : 'their staff email');
+    }
+  }
+  return (channel, address) => hidden.get(addressKey({ channel: String(channel), address })) ?? address;
+}
 const refused = () => new CrmError(403, 'forbidden', 'Only an owner or a manager can see or change this.');
 
 const TOLD: Record<string, string> = {

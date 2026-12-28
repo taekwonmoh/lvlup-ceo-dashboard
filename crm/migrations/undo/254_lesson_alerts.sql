@@ -33,6 +33,7 @@ begin
   end loop;
 end $$;
 
+drop index if exists audit_log_moved_off_idx;
 drop table if exists lesson_alert_outbox;
 drop table if exists lesson_alert_state;
 drop table if exists lesson_alert_settings;

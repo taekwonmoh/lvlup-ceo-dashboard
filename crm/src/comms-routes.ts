@@ -7,6 +7,7 @@ import { platformRoleOf } from './scope.ts';
 import { AUTOMATION_CATALOG } from './automation-catalog.ts';
 import { readSide, SIDE_LOCATIONS, type Side } from './brand-side.ts';
 import { sideView, unfiledOnSide } from './conversations.ts';
+import { shownAddresses } from './lesson-alert-admin.ts';
 import { familyMarketingOptIn } from './automation-run.ts';
 import { REVIEW_URL, saveReviewLink } from './review-link.ts';
 import { threadDestinations } from './staff-messages.ts';
@@ -468,7 +469,8 @@ function previewOf(value: unknown, max = 140): string {
  * returned newest-first. Filterable by channel and direction; paginated with a `before`
  * timestamp cursor. Staff-only; an owner sees every school, other staff see their own
  * locations. A row with no location is for an owner, or staff who have every school. A
- * student at a school the reader does not have is not named: the phone or email shows.
+ * student at a school the reader does not have is not named: the phone or email shows. The phone
+ * or email of a private lesson instructor shows only to a login that may see it.
  * With `side`, only that brand's schools, and the texts with no school sent to its number.
  * Reading only — no send path here.
  */
@@ -580,6 +582,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
 
   const hasMore = rows.rows.length > limit;
   const page = hasMore ? rows.rows.slice(0, limit) : rows.rows;
+  const shown = await shownAddresses(pool, actor, page.flatMap(row => [row.sender, row.destination].filter(Boolean).map(address => ({ channel: String(row.channel), address: String(address) }))));
+  const address = (row: Record<string, any>, value: unknown) => value ? shown(row.channel, String(value)) : null;
   const items = page.map(row => {
     const subjectOrPreview = row.label
       ? (SYSTEM_LABEL[row.label] || String(row.label).replace(/_/g, ' ').replace(/^./, first => first.toUpperCase()))
@@ -588,9 +592,9 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
       id: row.id,
       direction: row.direction as 'sent' | 'received',
       channel: row.channel as 'email' | 'sms',
-      party: row.party || null,
-      to: row.destination || null,
-      from: row.sender || null,
+      party: address(row, row.party),
+      to: address(row, row.destination),
+      from: address(row, row.sender),
       locationId: row.location_id || null,
       // Opens the conversation with that phone or email.
       conversationId: row.source === 'in' || (row.source === 'out' && row.destination) ? String(row.id).replace(':', '_') : null,

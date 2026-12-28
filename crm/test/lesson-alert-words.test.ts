@@ -11,6 +11,8 @@ const was = { day: '2027-09-22', start: '10:30', end: '11:00', place: 'waunakee'
 
 test('a name is a first name and one letter, and nothing else typed into it gets through', () => {
   assert.deepEqual([shortName('Riley', 'Sample'), shortName('Mary Ann', "o'Neil"), shortName('Zoë', ''), shortName('', 'Sample')], ['Riley S.', 'Mary Ann O.', 'Zoë', '']);
+  // Fancy letters become plain ones, and a letter that takes two characters is never cut in half.
+  assert.deepEqual([shortName('𝓡𝓲𝓵𝓮𝔂', '𝓢𝓪𝓶𝓹𝓵𝓮'), shortName('𞤀'.repeat(30), '𞤁𞤂')], ['Riley S.', `${'𞤀'.repeat(24)} 𞤁.`]);
   assert.doesNotMatch(shortName('evil.test/x 608-555-0100', 'a@b.test'), /[0-9@/.]{2}/);
   assert.deepEqual(['Private Lesson reserved for Riley Sample', 'Private Lesson with Sam (at Waunakee) RESERVED FOR: riley sample (at Waunakee)', 'Private Lesson - reserved for Riley at 4:00', 'Private Lesson reserved for'].map(reservedStudent),
     ['Riley S.', 'riley S.', 'Riley', '']);

@@ -515,6 +515,224 @@ test('messages to an instructor stay out of family conversations, and an answer 
   assert.equal(open.messages.length, 1, 'our own message is not shown in it');
 });
 
+const HELD = 'Private Lesson with Coach Sam, reserved for Riley Sample';
+/** What a GymDesk file leaves on a slot and on a sign-up. */
+const fromGymdesk = async (event: string, reg = '', batch = 'load-1') => {
+  await pool.query(`update events set import_batch = $2 where id = $1`, [event, batch]);
+  if (reg) await pool.query(`update event_registrations set source = 'gymdesk_import', import_batch = $2, payment_status = 'paid' where id = $1`, [reg, batch]);
+};
+const rename = (event: string, name: string) => edit(event, { name });
+const LATER = inDays(22);
+
+for (const kind of ['CRM', 'GymDesk']) {
+  test(`a student moved off a slot with their name on it (${kind}): one message, and the name left behind is no lesson`, async () => {
+    const [first, second] = [await slot({ name: HELD }), await slot({ starts_on: LATER, ends_on: LATER, start_time: '18:00', end_time: '18:30' })];
+    const reg = await add(first);
+    if (kind === 'GymDesk') { await fromGymdesk(first, reg); await fromGymdesk(second); }
+    await turnOn();
+    await move(reg, second);
+    assert.equal((await settle(at('10:10'))).length, 2);
+    assert.match(texts()[0], /^LVLUP: Private lesson with Riley S\. moved to .* at 6:00 PM.* It was .* at 4:00 PM\./);
+    assert.equal(texts().length, 1);
+    assert.deepEqual(await settle(at('10:20')), []);
+    // Another change to the slot does not bring the name back, and no reminder has it.
+    await edit(first, { name: 'Private Lesson with Coach Sam , Reserved For:  riley sample', startTime: '16:15', endTime: '16:45' });
+    assert.deepEqual(await settle(at('10:30')), []);
+    assert.deepEqual(await settle(at('18:00', inDays(19))), []);
+    // Staff write another name on it: that is a lesson.
+    await rename(first, 'Private Lesson with Coach Sam, reserved for Casey Sample');
+    assert.ok(texts(await settle(at('18:20', inDays(19)))).some(text => /New private lesson with Casey S\./.test(text)));
+  });
+}
+
+test('a name left behind before the switch, or between two looks, is no lesson either', async () => {
+  const [first, second, third] = [await slot({ name: HELD }), await slot({ start_time: '18:00', end_time: '18:30' }), await slot({ start_time: '19:00', end_time: '19:30', name: HELD.replace('Riley', 'Casey') })];
+  await move(await add(first), second);
+  await turnOn();
+  // Put on the roster and moved away before anybody looked: the hold itself is what moved.
+  await move(await add(third, id.casey), await slot({ start_time: '20:00', end_time: '20:30' }));
+  assert.equal((await settle(at('10:10'))).length, 2);
+  assert.match(texts()[0], /Casey S\. moved to .* at 8:00 PM.* It was .* at 7:00 PM/);
+  sent = [];
+  await run(at('18:00', inDays(19)));
+  assert.equal(texts().length, 1);
+  assert.match(texts()[0], /: 6:00 PM Riley S\. \(free\), 8:00 PM Casey S\. \(free\), LVLUP Waunakee\.$/);
+});
+
+test('somebody else put on a reserved slot by mistake does not use up the name on it', async () => {
+  const event = await slot({ name: 'Private Lesson with Coach Sam, reserved for Drew Example' });
+  await turnOn();
+  const reg = await add(event);
+  await run(at('10:05'));
+  await cancel(event, reg);
+  assert.deepEqual(await settle(at('10:10')), [], 'Drew still has the lesson');
+  sent = [];
+  await run(at('18:00', inDays(19)));
+  assert.match(texts()[0], /4:00 PM Drew E\./);
+});
+
+test('a preferred name on the roster and the full name on the slot are one student', async () => {
+  await pool.query(`update members set preferred_name = 'Ry' where id = $1`, [id.riley]);
+  try {
+    const event = await slot({ name: HELD });
+    await turnOn();
+    const reg = await add(event);
+    assert.deepEqual(await settle(at('10:10')), [], 'the hold was told, and Ry is Riley');
+    await cancel(event, reg);
+    await settle(at('10:20'));
+    assert.deepEqual(texts(), [`LVLUP: Canceled: private lesson with Ry S. on ${dayLabel(DAY)} at 4:00 PM, LVLUP Waunakee.`]);
+    await add(event);
+    await settle(at('10:30'));
+    assert.deepEqual(texts(), [`LVLUP: New private lesson with Ry S. on ${dayLabel(DAY)} at 4:00 PM, LVLUP Waunakee. Free.`]);
+  } finally { await pool.query(`update members set preferred_name = null where id = $1`, [id.riley]); }
+  // A lead signs up with the parent's name, and the slot may have either one.
+  const lead = (await pool.query(`insert into leads (location_id, guardian_name, child_name, email) values ('waunakee', 'Morgan Example', 'Drew Example', 'morgan@example.test') returning id`)).rows[0].id;
+  const other = await slot({ name: 'Private Lesson with Coach Sam, reserved for Morgan Example', start_time: '17:00', end_time: '17:30' });
+  await settle(at('10:40'));
+  const reg = (await pool.query(`insert into event_registrations (event_id, lead_id, status) values ($1, $2, 'registered') returning id`, [other, lead])).rows[0].id;
+  assert.deepEqual(await settle(at('10:50')), []);
+  await pool.query(`update event_registrations set status = 'cancelled' where id = $1`, [reg]);
+  assert.deepEqual(texts(await settle(at('11:00'))).map(text => text.slice(0, 48)), ['LVLUP: Canceled: private lesson with Drew E. on ']);
+});
+
+test('a slot reserved by name again after a cancel is a new lesson, and is in the reminder', async () => {
+  const event = await slot();
+  await turnOn();
+  const reg = await add(event);
+  await settle(at('10:10'));
+  await cancel(event, reg);
+  assert.match(texts(await settle(at('10:20')))[0], /Canceled/);
+  await rename(event, HELD);
+  await settle(at('10:30'));
+  assert.deepEqual(texts(), [`LVLUP: New private lesson with Riley S. on ${dayLabel(DAY)} at 4:00 PM, LVLUP Waunakee. Payment: see the CRM.`]);
+  sent = [];
+  await run(at('18:00', inDays(19)));
+  assert.match(texts()[0], /4:00 PM Riley S\. \(payment: see the CRM\)/);
+  // The sign-up is traded for a name on the slot in one go: the lesson never went away.
+  const two = await slot({ start_time: '17:00', end_time: '17:30' });
+  const again = await add(two);
+  await settle(at('18:10', inDays(19)));
+  await cancel(two, again);
+  await rename(two, HELD);
+  await pool.query(`update events set start_time = '17:00', end_time = '17:30' where id = $1`, [two]);
+  assert.deepEqual(await settle(at('18:20', inDays(19))), []);
+});
+
+test('a lesson whose day has passed is told when staff give it a new day, wherever it came from', async () => {
+  const past = inDays(2);
+  const [dated, moved, own, target] = [
+    await slot({ starts_on: past, ends_on: past }), await slot({ starts_on: past, ends_on: past, start_time: '17:00', end_time: '17:30' }),
+    await slot({ starts_on: past, ends_on: past, start_time: '18:00', end_time: '18:30' }), await slot({ start_time: '19:00', end_time: '19:30' })];
+  const regs = [await add(dated), await add(moved, id.casey), await add(own)];
+  await fromGymdesk(dated, regs[0]); await fromGymdesk(moved, regs[1]);
+  await turnOn(at('10:00', past));
+  assert.deepEqual(await settle(at('10:00')), []);
+  await edit(dated, {});
+  await move(regs[1], target);
+  await edit(own, { startTime: '18:00', endTime: '18:30' });
+  await settle(at('10:10'));
+  assert.deepEqual(texts().map(text => text.replace(/^LVLUP: New private lesson with (\w+) S\. on .* at (\d+:\d+ PM), .*$/, '$1 $2')).sort(), ['Casey 7:00 PM', 'Riley 4:00 PM', 'Riley 6:00 PM']);
+  // What a later file writes still counts as told, and what staff do to it after that does not.
+  const loaded = await slot({ starts_on: past, ends_on: past, start_time: '20:00', end_time: '20:30' });
+  const seat = await add(loaded, id.casey);
+  await fromGymdesk(loaded, seat, 'load-2');
+  const fresh = await slot({ start_time: '20:00', end_time: '20:30' });
+  await fromGymdesk(fresh, await add(fresh), 'load-2');
+  assert.deepEqual(await settle(at('10:20')), []);
+  await edit(loaded, { startTime: '20:00', endTime: '20:30' });
+  assert.match(texts(await settle(at('10:30')))[0], /New private lesson with Casey S\. .* at 8:00 PM/);
+});
+
+test('a GymDesk lesson with no payment here is never called not paid', async () => {
+  const eve = inDays(19);
+  const [open, unknown, mine] = [await slot({ member_price_cents: 3000 }), await slot({ member_price_cents: 3000, start_time: '17:00', end_time: '17:30' }), await slot({ member_price_cents: 3000, start_time: '18:00', end_time: '18:30' })];
+  for (const [event, status] of [[open, null], [unknown, 'unknown']] as const) {
+    const reg = await add(event);
+    await fromGymdesk(event, reg);
+    await pool.query(`update event_registrations set payment_status = $2 where id = $1`, [reg, status]);
+  }
+  await add(mine);
+  await turnOn(at('12:00', eve));
+  sent = [];
+  await run(at('18:00', eve));
+  assert.deepEqual(texts(), [`LVLUP: Private lessons tomorrow, ${dayLabel(DAY)}: 4:00 PM Riley S. (payment: see the CRM), 5:00 PM Riley S. (payment: see the CRM), 6:00 PM Riley S. (not paid yet), LVLUP Waunakee.`]);
+});
+
+test('a name in fancy letters, or a lesson the database refuses, does not stop the others', async () => {
+  const guest = (await pool.query(`insert into members (family_id, location_id, first_name, last_name, status) values ($1, 'waunakee', '𝓡𝓲𝓵𝓮𝔂', '𝓢𝓪𝓶𝓹𝓵𝓮', 'active') returning id`, [id.family])).rows[0].id;
+  const [first, second] = [await slot(), await slot({ start_time: '17:00', end_time: '17:30' })];
+  const reg = await add(first, guest);
+  ok(await api('PUT', '/v1/private-lessons/alerts', { on: true }));
+  await run(at('10:00'));
+  await cancel(first, reg);
+  await add(second, id.casey);
+  assert.equal(texts(await settle(at('10:10'))).length, 2);
+  assert.match(texts().join(), /Canceled: private lesson with Riley S\./);
+
+  // Something else about one lesson that cannot be saved.
+  const bad = await add(first);
+  await pool.query(`create function lesson_alert_test_stop() returns trigger language plpgsql as $f$ begin raise exception 'no'; end $f$;
+    create trigger lesson_alert_test_stop before insert or update on lesson_alert_state for each row when (new.sign_up = 'reg:${bad}') execute function lesson_alert_test_stop()`);
+  const said: string[] = [];
+  const log = console.error;
+  console.error = (line: string) => { said.push(line); };
+  try {
+    const third = await slot({ start_time: '18:00', end_time: '18:30' });
+    await add(third, id.casey);
+    assert.equal(texts(await settle(at('10:30'))).length, 1);
+    assert.match(texts()[0], /Casey S\. .* at 6:00 PM/);
+    assert.match(said.join(), new RegExp(`lesson_alert_skipped.*reg:${bad}`));
+    assert.doesNotMatch(said.join(), /Riley|Sample/);
+    ok(await api('PUT', '/v1/private-lessons/alerts', { on: false }));
+    assert.equal(ok(await api('PUT', '/v1/private-lessons/alerts', { on: true })).body.on, true, 'the owner can still turn it on');
+  } finally {
+    console.error = log;
+    await pool.query('drop trigger lesson_alert_test_stop on lesson_alert_state; drop function lesson_alert_test_stop()');
+  }
+});
+
+test('an instructor who answers is shown by name, and the number only to who may see it', async () => {
+  const from = { channel: 'sms' as const, from: '+16085550111', schools: ['waunakee', 'eastmad', 'verona', 'deforest'] };
+  await recordInbound(pool, { ...from, body: 'Thanks', providerMessageId: 'SM1' });
+  await recordInbound(pool, { ...from, channel: 'email', from: 'Sam@staff.example.test', schools: ['waunakee'], body: 'Thanks', providerMessageId: 'EM1' });
+  await recordInbound(pool, { ...from, from: '+16085550199', body: 'Hi', providerMessageId: 'SM2' });
+  // A message from before their number was saved has no name on it.
+  await pool.query(`insert into inbound_messages (channel, from_address, location_id, body, provider_message_id, received_at) values ('sms', '+16085550111', 'waunakee', 'Before', 'SM0', now() - interval '1 day')`);
+  const look = async (who: any) => {
+    const list = ok(await api('GET', '/v1/messages/conversations', null, who));
+    const talk = list.body.conversations.find((one: any) => one.name === 'Sam Coachman' && one.channel === 'sms');
+    const open = ok(await api('GET', '/v1/messages/conversations/' + talk.id, null, who));
+    const log = ok(await api('GET', '/v1/messages/history', null, who));
+    return { talk, open, log, all: list.text + open.text + log.text };
+  };
+  const PRIVATE = /5550111|555-0111|sam@staff/i;
+  for (const who of [staff('front_desk'), staff('coach'), token('staff', { locationIds: ['waunakee'], roleAssumed: true, email: 'guess@example.test' })]) {
+    const { talk, open, log, all } = await look(who);
+    assert.doesNotMatch(all, PRIVATE);
+    assert.deepEqual([talk.address, talk.relation, open.body.conversation.address, open.body.conversation.name], ['the number ending in 11', 'Instructor', 'the number ending in 11', 'Sam Coachman']);
+    assert.deepEqual(log.body.items.filter((one: any) => /Thanks|Before/.test(one.body)).map((one: any) => [one.party, one.from]).sort(), [['Sam Coachman', 'the number ending in 11'], ['Sam Coachman', 'their staff email'], ['the number ending in 11', 'the number ending in 11']]);
+    assert.match(all, /\+16085550199/, 'a parent is shown as before');
+  }
+  for (const who of [owner(), staff('school_lead')]) assert.equal((await look(who)).talk.address, '+16085550111');
+  // The instructor also covers a school this manager does not have.
+  await pool.query(`update private_lesson_instructors set location_ids = '{waunakee,verona}' where id = $1`, [id.sam]);
+  assert.doesNotMatch((await look(staff('school_lead'))).all, PRIVATE);
+  await pool.query(`update private_lesson_instructors set location_ids = '{waunakee}' where id = $1`, [id.sam]);
+  // The number was taken off again: nobody knows whose it is, so only an owner sees it.
+  await contact('sam', { mobile: '', byText: false, byEmail: false, staffUserId: null });
+  assert.doesNotMatch((await look(staff('school_lead'))).all, PRIVATE);
+  assert.equal((await look(owner())).talk.address, '+16085550111');
+  await contact('sam');
+  // An answer from the desk does not name it either, there or in the list of what went out.
+  const { talk } = await look(staff('front_desk'));
+  await pool.query(`insert into outbound_message_log (kind, channel, location_id, status, idempotency_key, payload, preview) values ('broadcast', 'sms', 'waunakee', 'sent', 'staff-message:x:1', '{"to":"+16085550111","text":"See you"}', 'See you')`);
+  const { log, all } = await look(staff('front_desk'));
+  assert.doesNotMatch(all, PRIVATE);
+  assert.equal(log.body.items.find((one: any) => one.body === 'See you').to, 'the number ending in 11');
+  const said = await api('POST', `/v1/messages/conversations/${talk.id}/reply`, { body: 'See you then', sendId: 'a0000000-0000-4000-8000-00000000000a' }, staff('front_desk'));
+  assert.doesNotMatch(said.text, PRIVATE);
+});
+
 test('the name on the slot decides when it names another instructor', () => {
   const all = [{ id: 'a', patterns: ['sam'] }, { id: 'b', patterns: ['toni'] }, { id: 'c', patterns: ['coach samson'] }];
   const who = (name: string, instructor_id: string | null = null) => instructorOf({ name, instructor_id }, all);
@@ -537,10 +755,14 @@ test('254 runs twice and keeps what is saved, is closed to the public roles, and
   await pool.query(sql('undo/254_lesson_alerts.sql'));
   assert.deepEqual(names(await checks()), names(saved).map(list => list.filter((name: string) => !/lesson_alert/.test(name))));
   assert.equal((await pool.query(`select 1 from schema_migrations where name like '254%'`)).rowCount, 0);
+  assert.equal((await pool.query(`select to_regclass('audit_log_moved_off_idx') as i`)).rows[0].i, null);
   // The new Worker before the SQL: the job does nothing, and booking still works.
   assert.equal((await run(at('10:00'))).on, false);
   await recordInbound(pool, { channel: 'sms', from: '+16085550111', body: 'hi', providerMessageId: 'SM9', schools: ['waunakee'] });
   assert.equal((await pool.query(`select 1 from inbound_messages where provider_message_id = 'SM9'`)).rowCount, 1);
+  // Messages still opens, and the number of an instructor who wrote before stays private.
+  await pool.query(`update inbound_messages set contact_relation = 'Instructor', contact_name = 'Sam Coachman' where provider_message_id = 'SM9'`);
+  assert.equal(ok(await api('GET', '/v1/messages/conversations', null, staff('school_lead'))).body.conversations[0].address, 'the number ending in 11');
   await migrate(pool);
   assert.deepEqual(names(await checks()), names(saved));
 });

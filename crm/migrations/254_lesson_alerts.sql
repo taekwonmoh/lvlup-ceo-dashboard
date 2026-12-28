@@ -69,7 +69,9 @@ create table if not exists lesson_alert_settings (
   id boolean primary key default true check (id),
   baseline_at timestamptz,
   changed_by text,
-  changed_at timestamptz
+  changed_at timestamptz,
+  -- The mark (import_batch) of every GymDesk load the job has seen. Only a new load is taken as already told.
+  loads text[] not null default '{}'
 );
 insert into lesson_alert_settings (id) values (true) on conflict (id) do nothing;
 
@@ -82,6 +84,8 @@ create table if not exists lesson_alert_state (
   seen_at timestamptz,
   since timestamptz,
   batch text not null default '',
+  -- On a slot: the "reserved for" name that a sign-up has stood for already.
+  used jsonb,
   primary key (sign_up, channel)
 );
 
@@ -111,6 +115,10 @@ create index if not exists lesson_alert_outbox_open_idx
   on lesson_alert_outbox (created_at) where status in ('waiting', 'sending');
 create index if not exists lesson_alert_outbox_instructor_idx
   on lesson_alert_outbox (instructor_id, created_at desc);
+
+-- Who was moved off a slot. The job asks for a few slots at a time.
+create index if not exists audit_log_moved_off_idx
+  on audit_log ((detail->>'fromEventId')) where action = 'registration_moved';
 
 alter table instructor_alert_contacts enable row level security;
 alter table lesson_alert_settings enable row level security;

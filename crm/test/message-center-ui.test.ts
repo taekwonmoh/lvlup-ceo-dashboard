@@ -94,6 +94,20 @@ test('opening a message shows the conversation, marks it read, and replies once 
   assert.match(desk.html(), /Text sent to \(555\) 555-0107\./);
 });
 
+test('an instructor whose number this login may not see is answered by name', async () => {
+  const net = api({ who: { name: 'Sam Coachman', relation: 'Instructor', memberId: null, student: null, address: 'the number ending in 11' } });
+  const desk = bootDesk('#inbox', net.answer);
+  await desk.settle();
+  desk.click('mc-open', { 'data-id': IN });
+  await desk.settle();
+  assert.match(desk.html(), /<h2>Sam Coachman<\/h2><p class="meta">the number ending in 11 · /);
+  assert.match(desk.html(), /Goes right away to the number ending in 11 only\./);
+  desk.fields['staff-draft'] = 'Thank you.';
+  desk.click('mc-send');
+  await desk.settle();
+  assert.match(desk.html(), /Text sent to the number ending in 11\./);
+});
+
 test('a lost answer keeps the draft and retries with the same id', async () => {
   const net = api({ reply: () => ({ status: 502, body: { error: { message: 'The reply did not send.' } } }) });
   const desk = bootDesk('#inbox', net.answer);

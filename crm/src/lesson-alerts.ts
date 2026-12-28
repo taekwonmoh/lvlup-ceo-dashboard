@@ -10,13 +10,15 @@
  * message nor write it twice. Sending comes after that, one saved message at a time.
  *
  * A change has to stay the same from one look to the next, so a booking that is undone right away
- * says nothing and a move is one message. What a GymDesk load wrote is taken as already told.
+ * says nothing and a move is one message. What a GymDesk load wrote is taken as already told, once.
+ * A slot "reserved for Riley" is a lesson until Riley has been on its roster. After that the name is
+ * only what was left behind, until staff write another one.
  * A text waits from 9 PM to 8 AM, and then says only what is still different.
  */
 import { chicagoInstant, chicagoToday } from './dates.ts';
 import { isMadeUpEmail, isValidEmail } from './email-send.ts';
 import { rosterPayments } from './event-orders.ts';
-import { changeWords, reminderWords, reservedStudent, shortName, SOMEONE, type AlertKind, type AlertWords, type Attendee, type LessonAt, type Paid } from './lesson-alert-words.ts';
+import { changeWords, nameWords, reminderWords, reservedName, reservedStudent, shortName, SOMEONE, type AlertKind, type AlertWords, type Attendee, type LessonAt, type Paid } from './lesson-alert-words.ts';
 import { noticeDepsFor } from './member-notices.ts';
 import { deliverOutbound, inQuietHours, type OutboundDeps, type OutboundEnv } from './outbound.ts';
 import { hostLocationIdForSlot, isPrivateLessonRow, isReservedPrivateLesson } from './private-lessons.ts';
@@ -47,8 +49,17 @@ type Lesson = {
   school: string; place: string;
   student: string; person: string | null;
 };
-type State = { key: string; channel: Channel; told: Lesson | null; seen: string; seenAt: number; since: number | null; batch: string };
-type Seen = { key: string; lesson: Lesson | null; batch: string; imported: boolean; row: Record<string, any> };
+/** On a slot: the "reserved for" name that somebody on the roster has stood for, and the last move away from it that counted. */
+type Used = { name: string | null; move: string | null };
+type State = { key: string; channel: Channel; told: Lesson | null; seen: string; seenAt: number; since: number | null; batch: string; used: Used | null };
+type Seen = {
+  key: string; lesson: Lesson | null; batch: string; imported: boolean; row: Record<string, any>;
+  /** A sign-up: every first name this student may be called. */
+  firsts: string[];
+  used: Used | null;
+  /** A slot whose student was moved away since the last look: that sign-up. */
+  movedTo?: string;
+};
 type Instructor = { id: string; name: string; patterns: string[]; schools: string[]; price: number | null; email: string | null; mobile: string | null };
 
 export type LessonAlertRun = { on: boolean; written: number; sent: number; failed: number };
@@ -64,6 +75,10 @@ function hhmm(value: unknown): string | null {
 /** When it starts. A lesson with no time counts until the end of its day. */
 const startOf = (lesson: Lesson) => chicagoInstant(lesson.day, lesson.start || '23:59').getTime();
 const firstWord = (name: string) => name.split(' ')[0].toLowerCase();
+const firstsOf = (row: Record<string, any>) => [row.legal_first, row.preferred_name, row.child_name, row.guardian_name].flatMap(name => nameWords(name).slice(0, 1));
+/** Whether a sign-up can be the one a slot is reserved for. A nickname with the same last name counts too. */
+const canBe = (row: Record<string, any>, reserved: string) => !reserved
+  || [row.legal_first, row.preferred_name, row.last_name, row.child_name, row.guardian_name].some(name => nameWords(name).some(word => reserved.split(' ').includes(word)));
 const isSlot = (key: string) => key.startsWith('slot:');
 /** Two of these the same: nothing an instructor needs to hear. A spelling fixed on a name is not a change. */
 const markOf = (key: string, lesson: Lesson | null) => lesson
@@ -96,13 +111,32 @@ export async function loadInstructors(db: Sql): Promise<Instructor[]> {
   }));
 }
 
-/** Every sign-up on a private lesson from today on, and the ones we told somebody about before. Canceled ones too. */
-async function loadLessons(db: Sql, instructors: Instructor[], today: string, known: string[]): Promise<Map<string, Seen>> {
+type Move = { id: string; reg: string; name: string; row: Record<string, any> };
+/** Who staff moved off these slots, and what each slot was called then. The oldest first. */
+async function movedOff(db: Sql, events: string[]): Promise<Map<string, Move[]>> {
+  const out = new Map<string, Move[]>();
+  if (!events.length) return out;
   const rows = (await db.query(
-    `select r.id::text as reg, r.status, r.source, coalesce(r.import_batch, '') as reg_batch, r.payment_status, r.amount_paid_cents,
+    `select a.id::text as id, a.entity_id::text as reg, a.detail->>'fromEventId' as event, a.detail->>'fromEventName' as name,
+            m.first_name as legal_first, m.preferred_name, m.last_name, l.child_name, l.guardian_name
+       from audit_log a
+       join event_registrations r on r.id = a.entity_id
+       left join members m on m.id = r.member_id
+       left join leads l on l.id = r.lead_id
+      where a.action = 'registration_moved' and a.detail->>'fromEventId' = any($1::text[]) ${FRESH}
+      order by a.at, a.id`, [events])).rows;
+  for (const row of rows) out.set(row.event, [...(out.get(row.event) || []), { id: row.id, reg: row.reg, name: String(row.name || ''), row }]);
+  return out;
+}
+
+/** Every sign-up on a private lesson from today on, and the ones we told somebody about before. Canceled ones too. */
+async function loadLessons(db: Sql, instructors: Instructor[], today: string, states: State[]): Promise<Map<string, Seen>> {
+  const known = new Map(states.map(state => [state.key, state]));
+  const rows = (await db.query(
+    `select r.id::text as reg, r.status, r.source, coalesce(r.import_batch, '') as reg_batch, r.payment_status, r.amount_paid_cents, r.order_id,
             r.member_id::text as member_id, r.lead_id::text as lead_id,
-            coalesce(nullif(btrim(m.preferred_name), ''), m.first_name) as first_name, m.last_name,
-            coalesce(nullif(btrim(l.child_name), ''), l.guardian_name) as lead_name,
+            coalesce(nullif(btrim(m.preferred_name), ''), m.first_name) as first_name, m.last_name, m.first_name as legal_first, m.preferred_name,
+            coalesce(nullif(btrim(l.child_name), ''), l.guardian_name) as lead_name, l.child_name, l.guardian_name,
             e.id::text as event, e.name, e.location_id, coalesce(e.starts_on, e.ends_on)::text as day, e.start_time, e.end_time,
             e.instructor_id::text as instructor_id, e.cancelled_at, coalesce(e.import_batch, '') as event_batch,
             coalesce(e.member_price_cents, e.price_cents) as price
@@ -112,7 +146,7 @@ async function loadLessons(db: Sql, instructors: Instructor[], today: string, kn
        left join leads l on l.id = r.lead_id
       where ((coalesce(e.starts_on, e.ends_on) >= $1::date and (e.instructor_id is not null or e.name ~* 'private\\s+lesson'))
              or 'slot:' || e.id::text = any($2::text[]) or 'reg:' || r.id::text = any($2::text[])) ${FRESH}
-      order by e.id, r.id`, [today, known])).rows;
+      order by e.id, r.id`, [today, [...known.keys()]])).rows;
   const lessonOf = (row: Record<string, any>, student: string, person: string | null): Lesson | null => {
     if (row.cancelled_at || !row.day || !isPrivateLessonRow(row)) return null;
     const instructor = instructorOf(row, instructors);
@@ -127,28 +161,33 @@ async function loadLessons(db: Sql, instructors: Instructor[], today: string, kn
   const out = new Map<string, Seen>();
   const byEvent = new Map<string, Record<string, any>[]>();
   for (const row of rows) byEvent.set(row.event, [...(byEvent.get(row.event) || []), row]);
+  const going = (row: Record<string, any>) => row.reg && row.status === 'registered';
+  const moves = await movedOff(db, [...byEvent].filter(([, on]) => isReservedPrivateLesson(on[0].name) && !on.some(going)).map(([event]) => event));
   for (const [event, on] of byEvent) {
-    const gone: string[] = [];
-    let going = 0;
     for (const row of on) {
       if (!row.reg) continue;
       const [first, ...rest] = String(row.lead_name || '').trim().split(/\s+/);
       const student = row.member_id ? shortName(row.first_name, row.last_name) : shortName(first, rest[rest.length - 1]);
-      const active = row.status === 'registered';
-      if (active) going += 1;
-      else if (row.status === 'cancelled') gone.push(firstWord(student));
       out.set(`reg:${row.reg}`, {
-        key: `reg:${row.reg}`, row, imported: row.source === IMPORT_SOURCE, batch: `${event}|${row.event_batch}|${row.reg_batch}`,
-        lesson: active ? lessonOf(row, student, row.member_id ? `member:${row.member_id}` : `lead:${row.lead_id}`) : null,
+        key: `reg:${row.reg}`, row, imported: row.source === IMPORT_SOURCE, batch: `${event}|${row.event_batch}|${row.reg_batch}`, firsts: firstsOf(row), used: null,
+        lesson: going(row) ? lessonOf(row, student, row.member_id ? `member:${row.member_id}` : `lead:${row.lead_id}`) : null,
       });
     }
-    // "Reserved for Riley" with nobody on the roster is a lesson too. Not when that sign-up was canceled and only the name was left behind.
+    // "Reserved for Riley" with nobody on the roster is a lesson too. Not when Riley was on it, and was canceled or moved, and only the name was left behind.
     const [slot] = on;
-    const held = isReservedPrivateLesson(slot.name) && !going;
-    const student = held ? reservedStudent(slot.name) : '';
-    out.set(`slot:${event}`, {
-      key: `slot:${event}`, row: { ...slot, reg: null }, imported: !!slot.event_batch, batch: `${event}|${slot.event_batch}|`,
-      lesson: held && !(gone.length && (!student || gone.includes(firstWord(student)))) ? lessonOf(slot, student, null) : null,
+    const key = `slot:${event}`;
+    const name = isReservedPrivateLesson(slot.name) ? reservedName(slot.name) : null;
+    const before = known.get(key)?.used;
+    const all = moves.get(event) || [];
+    const moved = all.slice(all.findIndex(move => move.id === before?.move) + 1).reverse()
+      .find(move => isReservedPrivateLesson(move.name) && reservedName(move.name) === name && canBe(move.row, name!));
+    const used = name !== null && (before?.name === name || !!moved
+      // Canceled before we ever looked at it counts too. A cancel we saw was under the name the slot had then.
+      || on.some(row => row.reg && (going(row) || (row.status === 'cancelled' && !known.has(`reg:${row.reg}`))) && canBe(row, name)));
+    out.set(key, {
+      key, row: { ...slot, reg: null }, imported: !!slot.event_batch, batch: `${event}|${slot.event_batch}|`, firsts: [],
+      used: { name: used ? name : null, move: all[all.length - 1]?.id ?? before?.move ?? null }, ...(moved ? { movedTo: `reg:${moved.reg}` } : {}),
+      lesson: name !== null && !used && !on.some(going) ? lessonOf(slot, reservedStudent(slot.name), null) : null,
     });
   }
   return out;
@@ -156,13 +195,30 @@ async function loadLessons(db: Sql, instructors: Instructor[], today: string, kn
 
 /** Every lesson with a student on it from now on, for the settings screen. */
 export async function bookedLessons(db: Sql, now: Date): Promise<Array<{ instructor: string | null; school: string }>> {
-  const seen = await loadLessons(db, await loadInstructors(db), chicagoToday(now), []);
+  const seen = await loadLessons(db, await loadInstructors(db), chicagoToday(now), await loadStates(db, now));
   return [...seen.values()].flatMap(({ lesson }) => lesson && startOf(lesson) > now.getTime() ? [{ instructor: lesson.instructor, school: lesson.school }] : []);
 }
 
-/** What a GymDesk load wrote since the last look. A staff move to a slot from an older load is not that. */
-function loadedSince(state: State | undefined, seen: Seen): boolean {
-  if (!state) return seen.imported;
+async function loadStates(db: Sql, now: Date): Promise<State[]> {
+  return (await db.query(`select * from lesson_alert_state where true ${FRESH}`)).rows.map(row => ({
+    key: String(row.sign_up), channel: row.channel as Channel, told: row.told as Lesson | null, seen: String(row.seen || ''),
+    seenAt: row.seen_at ? new Date(row.seen_at).getTime() : now.getTime(), since: row.since ? new Date(row.since).getTime() : null,
+    batch: String(row.batch), used: row.used as Used | null,
+  }));
+}
+
+/** The mark of every GymDesk load so far. Each load has its own. */
+async function loadMarks(db: Sql): Promise<string[]> {
+  return (await db.query(
+    `select import_batch as mark from events where import_batch is not null union select import_batch from event_registrations where import_batch is not null`)).rows.map(row => String(row.mark));
+}
+
+/**
+ * What a GymDesk load wrote since the last look. A staff move to a slot from an older load is not that,
+ * and neither is a loaded lesson we have no state for because its day had passed: staff gave it a new day.
+ */
+function loadedSince(state: State | undefined, seen: Seen, fresh: Set<string>): boolean {
+  if (!state) return seen.imported && seen.batch.split('|').slice(1).some(mark => fresh.has(mark));
   const [event, slotBatch, regBatch] = state.batch.split('|');
   const [nowEvent, nowSlot, nowReg] = seen.batch.split('|');
   return (!!nowReg && nowReg !== regBatch) || (!!nowSlot && nowEvent === event && nowSlot !== slotBatch);
@@ -170,18 +226,19 @@ function loadedSince(state: State | undefined, seen: Seen): boolean {
 
 const paidOf = (cents: number, back: number, refunded: number): Paid => cents > back ? 'paid' : refunded > 0 ? 'refunded' : 'unpaid';
 
-/** Whether each sign-up is paid, as the roster shows it. Never an amount. */
+/** Whether each sign-up is paid, as the roster shows it. Never an amount. A sign-up from GymDesk may be paid there and not here, so it is never called unpaid. */
 async function paidWords(db: Sql, seen: Seen[], instructors: Instructor[]): Promise<Map<string, Paid>> {
   const out = new Map<string, Paid>();
   const rosters = new Map<string, Awaited<ReturnType<typeof rosterPayments>>['paid']>();
   for (const { key, row } of seen) {
     if (isSlot(key)) { out.set(key, 'unknown'); continue; }
-    if (!rosters.has(row.event)) rosters.set(row.event, (await rosterPayments(db, row.event)).paid);
+    if (!rosters.has(row.event)) rosters.set(row.event, await attempt(db, `payments of ${row.event}`, async () => (await rosterPayments(db, row.event)).paid) || new Map());
     const pay = rosters.get(row.event)!.get(row.reg);
     const price = row.price ?? instructors.find(one => one.id === instructorOf(row, instructors))?.price;
     out.set(key, pay && pay.amountCents > 0 ? paidOf(pay.paymentCents || pay.amountCents, pay.refundedCents + pay.returnedCents + pay.disputedCents, pay.refundedCents)
       : row.payment_status === 'paid' || row.payment_status === 'free' || row.payment_status === 'refunded' ? row.payment_status
-        : Number(row.amount_paid_cents) > 0 ? 'paid' : price == null ? 'unknown' : Number(price) === 0 ? 'free' : 'unpaid');
+        : Number(row.amount_paid_cents) > 0 ? 'paid' : row.payment_status === 'unknown' || price == null ? 'unknown'
+          : Number(price) === 0 ? 'free' : row.source || row.order_id ? 'unknown' : 'unpaid');
   }
   return out;
 }
@@ -199,20 +256,40 @@ async function writeOut(db: Sql, now: Date, row: { kind: AlertKind; instructor: 
       row.once || null, row.goodUntil.toISOString(), now.toISOString()])).rowCount || 0;
 }
 
-async function saveStates(db: Sql, rows: State[], gone: Array<{ key: string; channel: Channel }>): Promise<void> {
-  if (rows.length) {
-    await db.query(
-      `insert into lesson_alert_state (sign_up, channel, told, seen, seen_at, since, batch)
-       select x.key, x.channel, x.told, x.seen, to_timestamp(x.seen_ms / 1000.0), to_timestamp(x.since_ms / 1000.0), x.batch
-         from jsonb_to_recordset($1::jsonb) as x(key text, channel text, told jsonb, seen text, seen_ms double precision, since_ms double precision, batch text)
-       on conflict (sign_up, channel) do update set told = excluded.told, seen = excluded.seen, seen_at = excluded.seen_at, since = excluded.since, batch = excluded.batch`,
-      [JSON.stringify(rows.map(row => ({ key: row.key, channel: row.channel, told: row.told, seen: row.seen, seen_ms: row.seenAt, since_ms: row.since, batch: row.batch })))]);
+/** Inside a transaction. What the database refuses about one lesson is skipped and logged, and the rest goes on. Never a name in the log. */
+async function attempt<T>(db: Sql, what: string | null, work: () => Promise<T>): Promise<T | null> {
+  await db.query('savepoint one_lesson');
+  try {
+    const out = await work();
+    await db.query('release savepoint one_lesson');
+    return out;
+  } catch (err) {
+    await db.query('rollback to savepoint one_lesson');
+    if (what) console.error(JSON.stringify({ event: 'lesson_alert_skipped', what, code: String((err as { code?: unknown }).code || (err as Error).name) }));
+    return null;
+  }
+}
+
+const stateId = (state: { key: string; channel: Channel }) => `${state.channel} ${state.key}`;
+
+/** Gives back the ones that could not be saved. Nothing may be sent about those: it would go out again at every look. */
+async function saveStates(db: Sql, rows: State[], gone: Array<{ key: string; channel: Channel }>): Promise<Set<string>> {
+  const refused = new Set<string>();
+  const write = async (some: State[]) => (await db.query(
+    `insert into lesson_alert_state (sign_up, channel, told, seen, seen_at, since, batch, used)
+     select x.key, x.channel, x.told, x.seen, to_timestamp(x.seen_ms / 1000.0), to_timestamp(x.since_ms / 1000.0), x.batch, x.used
+       from jsonb_to_recordset($1::jsonb) as x(key text, channel text, told jsonb, seen text, seen_ms double precision, since_ms double precision, batch text, used jsonb)
+     on conflict (sign_up, channel) do update set told = excluded.told, seen = excluded.seen, seen_at = excluded.seen_at, since = excluded.since, batch = excluded.batch, used = excluded.used`,
+    [JSON.stringify(some.map(row => ({ key: row.key, channel: row.channel, told: row.told, seen: row.seen, seen_ms: row.seenAt, since_ms: row.since, batch: row.batch, used: row.used })))])).rowCount;
+  if (rows.length && await attempt(db, null, () => write(rows)) === null) {
+    for (const row of rows) if (await attempt(db, stateId(row), () => write([row])) === null) refused.add(stateId(row));
   }
   if (gone.length) {
     await db.query(
       `delete from lesson_alert_state s using jsonb_to_recordset($1::jsonb) as x(key text, channel text) where s.sign_up = x.key and s.channel = x.channel`,
       [JSON.stringify(gone)]);
   }
+  return refused;
 }
 
 /** Everything on the calendar now counts as told. Nobody hears about it except in the reminder. */
@@ -220,8 +297,8 @@ export async function startLessonAlerts(db: Sql, now: Date): Promise<void> {
   const seen = await loadLessons(db, await loadInstructors(db), chicagoToday(now), []);
   await db.query(`delete from lesson_alert_state`);
   await saveStates(db, [...seen.values()].flatMap(one => CHANNELS.map(channel =>
-    ({ key: one.key, channel, told: one.lesson, seen: markOf(one.key, one.lesson), seenAt: now.getTime(), since: null, batch: one.batch }))), []);
-  await db.query(`update lesson_alert_settings set baseline_at = $1`, [now.toISOString()]);
+    ({ key: one.key, channel, told: one.lesson, seen: markOf(one.key, one.lesson), seenAt: now.getTime(), since: null, batch: one.batch, used: one.used }))), []);
+  await db.query(`update lesson_alert_settings set baseline_at = $1, loads = $2`, [now.toISOString(), await loadMarks(db)]);
 }
 
 /** Off: nothing that waits goes out later, and turning it on again starts fresh. */
@@ -241,7 +318,7 @@ const nextDay = (day: string) => new Date(Date.parse(`${day}T12:00:00Z`) + 86_40
 async function look(pool: SqlPool, env: OutboundEnv | undefined, now: Date): Promise<number> {
   return withTx(pool, async db => {
     const mine = (await db.query(
-      `select s.baseline_at, f.enabled from lesson_alert_settings s, crm_feature_flags f where s.id and f.key = 'lesson_alerts' for update of s skip locked`)).rows[0];
+      `select s.baseline_at, s.loads, f.enabled from lesson_alert_settings s, crm_feature_flags f where s.id and f.key = 'lesson_alerts' for update of s skip locked`)).rows[0];
     if (!mine?.enabled) return 0;
     if (!mine.baseline_at) { await startLessonAlerts(db, now); return 0; }
 
@@ -249,11 +326,10 @@ async function look(pool: SqlPool, env: OutboundEnv | undefined, now: Date): Pro
     const today = chicagoToday(now);
     const quiet = inQuietHours(now, env);
     const instructors = await loadInstructors(db);
-    const states = new Map((await db.query(`select * from lesson_alert_state`)).rows.map(row => [`${row.channel} ${row.sign_up}`, {
-      key: String(row.sign_up), channel: row.channel as Channel, told: row.told as Lesson | null, seen: String(row.seen || ''),
-      seenAt: row.seen_at ? new Date(row.seen_at).getTime() : at, since: row.since ? new Date(row.since).getTime() : null, batch: String(row.batch),
-    } satisfies State]));
-    const seen = await loadLessons(db, instructors, today, [...new Set([...states.values()].map(state => state.key))]);
+    const states = new Map((await loadStates(db, now)).map(state => [stateId(state), state]));
+    const seen = await loadLessons(db, instructors, today, [...states.values()]);
+    const marks = await loadMarks(db);
+    const fresh = new Set(marks.filter(mark => !mine.loads.includes(mark)));
     const drafts = new Map<string, Draft>();
     const save: State[] = [];
     const gone: Array<{ key: string; channel: Channel }> = [];
@@ -264,23 +340,27 @@ async function look(pool: SqlPool, env: OutboundEnv | undefined, now: Date): Pro
       for (const one of seen.values()) {
         const old = states.get(`${channel} ${one.key}`);
         const mark = markOf(one.key, one.lesson);
-        const state: State = old ? { ...old, batch: one.batch } : { key: one.key, channel, told: null, seen: '', seenAt: at, since: null, batch: one.batch };
-        if (loadedSince(old, one) && mark !== state.seen) { state.told = one.lesson; state.since = null; }
+        const state: State = { ...(old || { key: one.key, channel, told: null, seen: '', seenAt: at, since: null }), batch: one.batch, used: one.used };
+        if (loadedSince(old, one, fresh) && mark !== state.seen) { state.told = one.lesson; state.since = null; }
         if (mark !== state.seen) { state.seen = mark; state.seenAt = at; }
         next.set(one.key, state);
       }
       // A sign-up that is gone from the database, and was told about, counts as canceled.
       for (const old of states.values()) if (old.channel === channel && !next.has(old.key)) next.set(old.key, { ...old, ...(old.seen ? { seen: '', seenAt: at } : {}) });
 
-      // Canceled and booked again, or a reserved slot whose student is now on the roster: one lesson, not two.
+      // Canceled and booked again, or a reserved slot whose student is now on the roster, or the other way around: one lesson, not two.
       const left = [...next.values()].filter(state => state.told && !seen.get(state.key)?.lesson);
+      const sameOne = (reserved: string, reg: string) => reserved === SOMEONE || !!seen.get(reg)?.firsts.includes(firstWord(reserved));
       for (const state of next.values()) {
         const lesson = seen.get(state.key)?.lesson;
-        if (!lesson || state.told || isSlot(state.key)) continue;
-        const pair = left.find(old => old.told && old.told.event === lesson.event && (isSlot(old.key) ? old.told.student === SOMEONE || firstWord(old.told.student) === firstWord(lesson.student) : old.told.person === lesson.person))
-          || left.find(old => old.told && ahead(old.told) && old.told.person && old.told.person === lesson.person && old.told.instructor === lesson.instructor);
+        if (!lesson || state.told) continue;
+        const here = (old: State) => old.told!.event === lesson.event;
+        const pair = isSlot(state.key) ? left.find(old => old.told && here(old) && !isSlot(old.key) && sameOne(lesson.student, old.key))
+          : left.find(old => old.told && (isSlot(old.key) ? (here(old) && sameOne(old.told.student, state.key)) || seen.get(old.key)?.movedTo === state.key : here(old) && old.told.person === lesson.person))
+            || left.find(old => old.told && ahead(old.told) && old.told.person && old.told.person === lesson.person && old.told.instructor === lesson.instructor);
         if (!pair) continue;
-        [state.told, state.since] = [pair.told, pair.since];
+        // A slot is known by its student's name, so it takes over the lesson under the name that is on it now.
+        [state.told, state.since] = [isSlot(state.key) ? { ...pair.told!, student: lesson.student } : pair.told, pair.since];
         [pair.told, pair.since] = [null, null];
       }
 
@@ -320,20 +400,28 @@ async function look(pool: SqlPool, env: OutboundEnv | undefined, now: Date): Pro
         const old = states.get(`${channel} ${state.key}`);
         const days = [lesson?.day, state.told?.day, seen.get(state.key)?.row.day].filter(Boolean) as string[];
         if (!days.some(day => day >= today)) { if (old) gone.push({ key: state.key, channel }); }
-        else if (!old || JSON.stringify([old.told, old.seen, old.since, old.batch]) !== JSON.stringify([state.told, state.seen, state.since, state.batch])) save.push(state);
+        else if (!old || JSON.stringify(saved(old)) !== JSON.stringify(saved(state))) save.push(state);
       }
     }
+
+    const refused = await saveStates(db, save, gone);
+    if (fresh.size) await db.query(`update lesson_alert_settings set loads = $1`, [marks]);
 
     let written = 0;
     const person = (id: string) => instructors.find(one => one.id === id)!;
     const reaches = (id: string, channel: Channel) => !!(channel === 'email' ? person(id)?.email : person(id)?.mobile);
-    const told = [...drafts.values()].filter(draft => reaches(draft.instructor, draft.channel));
+    const told = [...drafts.values()].filter(draft => reaches(draft.instructor, draft.channel)).flatMap(draft => {
+      const kept = draft.keys.map((key, i) => ({ key, student: draft.students[i] })).filter(({ key }) => !refused.has(stateId({ key, channel: draft.channel })));
+      return kept.length ? [{ ...draft, keys: kept.map(one => one.key), students: kept.map(one => one.student) }] : [];
+    });
     const paid = await paidWords(db, [...new Set(told.flatMap(draft => draft.keys))].map(key => seen.get(key)!).filter(Boolean), instructors);
     for (const draft of told) {
       const people = draft.students.map((student, i): Attendee => ({ student, paid: paid.get(draft.keys[i]) || 'unknown' }));
-      const words = changeWords(draft.kind as 'booked', { school: draft.lesson.school, instructor: person(draft.instructor).name, people, at: atOf(draft.lesson), ...(draft.was ? { was: atOf(draft.was) } : {}) });
-      const last = Math.max(startOf(draft.lesson), draft.was ? startOf(draft.was) : 0);
-      written += await writeOut(db, now, { kind: draft.kind, instructor: draft.instructor, channel: draft.channel, school: draft.lesson.school, words, goodUntil: new Date(last) });
+      written += await attempt(db, `${draft.channel} ${draft.kind} ${draft.lesson.event}`, () => {
+        const words = changeWords(draft.kind as 'booked', { school: draft.lesson.school, instructor: person(draft.instructor).name, people, at: atOf(draft.lesson), ...(draft.was ? { was: atOf(draft.was) } : {}) });
+        const last = Math.max(startOf(draft.lesson), draft.was ? startOf(draft.was) : 0);
+        return writeOut(db, now, { kind: draft.kind, instructor: draft.instructor, channel: draft.channel, school: draft.lesson.school, words, goodUntil: new Date(last) });
+      }) || 0;
     }
 
     const minutes = minutesNow(now);
@@ -351,23 +439,26 @@ async function look(pool: SqlPool, env: OutboundEnv | undefined, now: Date): Pro
       for (const { id, channel } of open) {
         const own = lessons.filter(one => one.lesson!.instructor === id);
         const byEvent = [...new Set(own.map(one => one.lesson!.event))].map(event => own.filter(one => one.lesson!.event === event));
-        const words = reminderWords({
-          school: own[0].lesson!.school, instructor: person(id).name, day,
-          lessons: byEvent.map(on => ({ at: atOf(on[0].lesson!), people: on.map(one => ({ student: one.lesson!.student, paid: pays.get(one.key) || 'unknown' })) })),
-        });
-        // "Tomorrow" stops being true at midnight, and a text stops at 9 PM.
-        written += await writeOut(db, now, {
-          kind: 'reminder', instructor: id, channel, school: own[0].lesson!.school, words, once: `reminder:${id}:${day}`,
-          goodUntil: channel === 'email' ? midnight : new Date(at + (REMIND_TEXT_UNTIL - minutes) * MINUTE),
-        });
+        written += await attempt(db, `${channel} reminder ${id}`, () => {
+          const words = reminderWords({
+            school: own[0].lesson!.school, instructor: person(id).name, day,
+            lessons: byEvent.map(on => ({ at: atOf(on[0].lesson!), people: on.map(one => ({ student: one.lesson!.student, paid: pays.get(one.key) || 'unknown' })) })),
+          });
+          // "Tomorrow" stops being true at midnight, and a text stops at 9 PM.
+          return writeOut(db, now, {
+            kind: 'reminder', instructor: id, channel, school: own[0].lesson!.school, words, once: `reminder:${id}:${day}`,
+            goodUntil: channel === 'email' ? midnight : new Date(at + (REMIND_TEXT_UNTIL - minutes) * MINUTE),
+          });
+        }) || 0;
       }
     }
-    await saveStates(db, save, gone);
     await db.query(`delete from lesson_alert_outbox where created_at < $1::timestamptz`, [new Date(at - KEEP_DAYS * 1440 * MINUTE).toISOString()]);
     return written;
   });
 }
 
+/** What makes a state worth writing again. Postgres gives the fields of a saved one back in another order. */
+const saved = ({ told, seen, since, batch, used }: State) => [told && Object.entries(told).sort(), seen, since, batch, used?.name, used?.move];
 const atKey = (lesson: Lesson) => [lesson.day, lesson.start, lesson.end, lesson.place].join('|');
 
 /** Send what is written down. Each one is taken before it goes out, so two runs cannot send it twice. */
