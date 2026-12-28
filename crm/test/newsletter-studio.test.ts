@@ -10,6 +10,7 @@ import { migrate } from '../src/migrate.ts';
 import { handleNewsletters, deliverNewsletterBatch } from '../src/newsletter-studio.ts';
 import { samplePng } from '../src/photo-bytes.ts';
 import { suppress } from '../src/message-suppressions.ts';
+import { stopNewsletters } from '../src/newsletter-optouts.ts';
 import { handleWorkerRequest, type CrmWorkerEnv } from '../worker/src/app.ts';
 import { bootstrapDatabase } from './bootstrap.ts';
 
@@ -19,7 +20,7 @@ const uuid = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, 
 const [FAM_A, FAM_B, PLAN, KID_A, KID_B, KID_C, LEAD] = [1, 2, 3, 4, 5, 6, 7].map(uuid);
 
 let pool: pg.Pool;
-const sent: { to: string; html?: string; attachments?: { contentId?: string; content: string }[] }[] = [];
+const sent: { to: string; html?: string; text?: string; headers?: Record<string, string>; attachments?: { contentId?: string; content: string }[] }[] = [];
 
 const env = {
   AUTHORIZENET_MODE: 'sandbox',
@@ -28,7 +29,6 @@ const env = {
   EMAIL_DELIVERY_ENABLED: '1',
   OUTBOUND_MODE: 'test',
   OUTBOUND_ALLOWED_RECIPIENTS: 'pat@example.test,sam@example.test,lee@example.test,staff@example.test',
-  CRM_PUBLIC_BASE_URL: 'https://lvlupma.com',
 } as CrmWorkerEnv;
 
 const staff = () => signToken({
@@ -41,7 +41,7 @@ const leadStaff = () => signToken({
 
 function deps() {
   return {
-    emailSender: async (msg: { to: string; html?: string; attachments?: { contentId?: string; content: string }[] }) => {
+    emailSender: async (msg: { to: string; html?: string; text?: string; headers?: Record<string, string>; attachments?: { contentId?: string; content: string }[] }) => {
       sent.push(msg);
       return { providerMessageId: 'msg-' + sent.length };
     },
@@ -141,6 +141,10 @@ test('image upload, delivered cid content, audience dedupe, send, and duplicate 
     assert.match(String(row.html), /cid:brand-lvlup/);
     assert.ok((row.attachments || []).some(file => file.contentId && file.contentId.startsWith('nl-')));
     assert.ok((row.attachments || []).some(file => file.contentId === 'brand-lvlup'));
+    // One link, in the page, in the plain text, and behind the mail app's own Unsubscribe button.
+    const link = /^<(https:\/\/lvlup-crm-api\.mike-moh\.workers\.dev\/v1\/unsubscribe\?t=[^>]+)>$/.exec(row.headers!['List-Unsubscribe'])![1];
+    assert.equal(row.headers!['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
+    assert.equal(row.html!.includes(`href="${link}"`) && row.text!.endsWith(link), true);
   }
   const sendId = (queued.body as { send: { send_id: string; id: string } }).send;
   const again = await deliverNewsletterBatch({ pool, env, deps: deps(), sendRowId: sendId.id });
@@ -311,7 +315,8 @@ test('a send without an unsubscribe address is refused, and a missing studio tab
     audience: { locationIds: ['verona'], includeMembers: true },
   });
   const id = (created.body as { draft: { id: string } }).draft.id;
-  const bare = { ...env, CRM_PUBLIC_BASE_URL: '' };
+  // Nothing to sign the link with, so it could not work.
+  const bare = { ...env, CRM_TOKEN_SECRET: '' };
   await assert.rejects(
     () => handleNewsletters({
       method: 'POST', parts: ['v1', 'newsletters', id, 'send'], actor: {
@@ -324,6 +329,19 @@ test('a send without an unsubscribe address is refused, and a missing studio tab
   await pool.query(`alter table newsletter_studio_recipients rename to newsletter_studio_recipients_hold`);
   await assert.rejects(() => recordNewsletterProviderEvent(pool, 'email.bounced', { email_id: 'missing' }));
   await pool.query(`alter table newsletter_studio_recipients_hold rename to newsletter_studio_recipients`);
+});
+
+test('somebody who says no after a newsletter is scheduled does not get it', async () => {
+  const audience = { locationIds: ['waunakee'], includeMembers: true };
+  const id = ((await call('POST', ['v1', 'newsletters'], { brand: 'lvlup', subject: 'Later', html: '<p>Hi {first}</p>', audience })).body as { draft: { id: string } }).draft.id;
+  const now = new Date('2026-12-28T18:00:00Z');
+  await call('POST', ['v1', 'newsletters', id, 'schedule'], { confirm: true, audience, scheduledLocal: '2026-12-29T09:00' }, { now });
+  await stopNewsletters(pool, 'lee@example.test', 'reply');
+  sent.length = 0;
+  await deliverNewsletterBatch({ pool, env, deps: deps(), now: new Date('2026-12-29T16:00:00Z') });
+  assert.equal(sent.length, 0);
+  assert.deepEqual((await pool.query(`select status, reason from newsletter_studio_recipients where email = 'lee@example.test'`)).rows, [{ status: 'held', reason: 'opted_out' }]);
+  await pool.query(`delete from newsletter_optouts`);
 });
 
 test('audience filters, readable names, and inactive members', async () => {

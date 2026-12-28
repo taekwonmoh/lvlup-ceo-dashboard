@@ -508,7 +508,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          t.created_at as at,
          null::text as destination,
          t.location_id as location_id,
-         null::text as sender
+         null::text as sender,
+         null::text as pictured
        from transactional_messages t
        where t.status <> 'sending' and t.reason is distinct from 'desk_copy' and ($1 = 'owner' or t.location_id = any($2::text[]))
        union all
@@ -525,6 +526,7 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          r.created_at,
          null,
          e.location_id,
+         null,
          null
        from automation_step_runs r
        join automation_enrollments e on e.id = r.enrollment_id
@@ -545,7 +547,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          i.received_at,
          null,
          i.location_id,
-         i.from_address
+         i.from_address,
+         null
        from inbound_messages i
        where ($1 = 'owner' or i.location_id = any($2::text[]) or ${unfiledOnSide('i', '$8')})
        union all
@@ -563,7 +566,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          o.created_at,
          o.payload->>'to',
          o.location_id,
-         null
+         null,
+         case when o.idempotency_key like 'staff-message:%' then o.payload->>'pictured' end
        from outbound_message_log o
        left join members om on om.id = o.member_id
        where o.kind <> 'staff_2fa'
@@ -596,6 +600,7 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
       conversationId: row.source === 'in' || (row.source === 'out' && row.destination) ? String(row.id).replace(':', '_') : null,
       subjectOrPreview: textShown(actor, row.location_id, subjectOrPreview),
       body: row.body == null ? null : textShown(actor, row.location_id, previewOf(row.body, 600)),
+      ...(row.pictured ? { pictured: textShown(actor, row.location_id, row.pictured) } : {}),
       status: row.status,
       at: row.at,
     };
@@ -848,7 +853,7 @@ export async function handleComms(input: {
   if (parts[1] === 'messages' && parts[2] === 'threads' && parts[3] && method === 'GET' && !parts[4]) {
     const thread = await visibleThread(pool, actor, parts[3]);
     const messages = await pool.query(
-      `select id, thread_id, sender_type, sender_id, body, created_at from messages where thread_id = $1 order by created_at`,
+      `select id, thread_id, sender_type, sender_id, body, created_at, to_jsonb(messages)->>'pictured' as pictured from messages where thread_id = $1 order by created_at`,
       [thread.id],
     );
     const family = platformRoleOf(actor) === 'family';
@@ -856,7 +861,10 @@ export async function handleComms(input: {
       status: 200,
       body: {
         thread: { ...thread, subject: textShown(actor, thread.location_id, thread.subject) },
-        messages: messages.rows.map(row => ({ ...row, body: textShown(actor, thread.location_id, row.body) })),
+        // A family has the picture in their email. Only staff can open it here.
+        messages: messages.rows.map(({ pictured, ...row }) => ({
+          ...row, body: textShown(actor, thread.location_id, row.body), ...(pictured && !family ? { pictured: textShown(actor, thread.location_id, pictured) } : {}),
+        })),
         ...(family ? {} : { destinations: await threadDestinations(pool, thread) }),
       },
     };

@@ -61,6 +61,7 @@ import { handleFamilyWaivers, isFamilyWaiverPath } from '../../src/waiver-easy.t
 import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublicShopPath, isShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
+import { handleEmailPictures, isEmailPicturePath, isPictureUpload } from '../../src/email-picture-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
 import { handleNewsletters, isNewsletterImageUpload, isNewsletterPath as isNewsletterStudioPath } from '../../src/newsletter-studio.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
@@ -1327,6 +1328,18 @@ export async function dispatchCrm(input: {
         rawBody: raw ? await input.readRawBody?.() : undefined,
         contentType: input.contentType,
         env,
+        pool: pool as unknown as SqlPool,
+      });
+    }
+    // Pictures inside the emails staff write.
+    if (isEmailPicturePath(method, parts)) {
+      return await handleEmailPictures({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        rawBody: isPictureUpload(method, parts) ? await input.readRawBody?.() : undefined,
+        contentType: input.contentType,
         pool: pool as unknown as SqlPool,
       });
     }

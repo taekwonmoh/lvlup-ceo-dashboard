@@ -17,6 +17,9 @@
     return ui.center;
   }
 
+  /** The words, with the pictures of an email in them. */
+  function shown(esc, text, message) { return root.CrmEmailPictures ? root.CrmEmailPictures.html(text, message) : esc(text); }
+
   function kindName(channel) { return channel === 'sms' ? 'Text' : 'Email'; }
   function show(address) { return root.CrmMemberInfo ? root.CrmMemberInfo.address(address) : String(address || ''); }
   function failText(res, what) {
@@ -28,6 +31,7 @@
   function draw(ctx, quiet) {
     var doc = root.document;
     var active = doc && doc.activeElement;
+    if (active && active.isContentEditable && active.closest('.ep')) active = doc.getElementById(active.closest('.ep').getAttribute('data-ep-for'));
     if (active && active.id === 'staff-draft') {
       ctx.ui.draft = active.value;
       ctx.ui.composeFocusId = 'staff-draft';
@@ -174,7 +178,7 @@
     var title = name || (address ? show(address) : (received ? 'Unknown sender' : 'Recipient not recorded'));
     var note = received || it.status === 'sent' || it.status === 'delivered' ? '' : (STATUS[it.status] || 'Not sent');
     var text = it.body && it.subjectOrPreview && it.body.indexOf(it.subjectOrPreview.slice(0, 60)) !== 0 && it.channel === 'email'
-      ? '<strong>' + esc(it.subjectOrPreview) + '</strong> ' + esc(it.body) : esc(it.body || it.subjectOrPreview || '');
+      ? '<strong>' + esc(it.subjectOrPreview) + '</strong> ' + shown(esc, it.pictured || it.body, it.conversationId) : shown(esc, it.pictured || it.body || it.subjectOrPreview || '', it.conversationId);
     var inside = '<span class="mc-row-top"><span class="mc-way ' + (received ? 'in' : 'out') + '">' + (received ? 'In' : 'Out') + '</span><strong>' + esc(title) + '</strong><span class="meta">' + esc(ctx.when(it.at)) + '</span></span>' +
       '<span class="mc-row-text">' + text + '</span>' +
       '<span class="meta">' + esc([kindName(it.channel), name && address ? show(address) : '', where(ctx, it.locationId)].filter(Boolean).join(' · ')) +
@@ -236,7 +240,7 @@
     var text = msg.body || (msg.kind ? 'Automatic message: ' + String(msg.kind).replace(/_/g, ' ') : '');
     return '<div class="mc-msg ' + (ours ? 'out' : 'in') + '">' +
       (channel === 'email' && msg.subject ? '<strong>' + esc(msg.subject) + '</strong>' : '') +
-      '<p>' + esc(text) + '</p><span class="meta">' + (ours ? 'Sent ' : 'Received ') + esc(ctx.when(msg.at)) + (note ? ' · <span class="mc-bad">' + esc(note) + '</span>' : '') + '</span></div>';
+      '<p>' + shown(esc, msg.pictured || text, msg.id) + '</p><span class="meta">' + (ours ? 'Sent ' : 'Received ') + esc(ctx.when(msg.at)) + (note ? ' · <span class="mc-bad">' + esc(note) + '</span>' : '') + '</span></div>';
   }
 
   function openHtml(ctx) {
@@ -261,7 +265,7 @@
       return back + head + log + '<p class="compose-warn">' + (sms ? 'This phone opted out of texts by replying STOP. We can text again after they reply START.' : 'This email unsubscribed, so we cannot email it.') + '</p>';
     }
     var on = who.deliveryOn && ctx.canSend(who.channel);
-    return back + head + log + '<div class="family-compose"><label>Reply by ' + (sms ? 'text' : 'email') + '<textarea id="staff-draft" maxlength="' + sendMax(who.channel) + '">' + esc(ctx.ui.draft || '') + '</textarea></label>' +
+    return back + head + log + '<div class="family-compose"><label>Reply by ' + (sms ? 'text' : 'email') + '<textarea id="staff-draft"' + (sms ? '' : ' data-pictures') + ' maxlength="' + sendMax(who.channel) + '">' + esc(ctx.ui.draft || '') + '</textarea></label>' +
       ctx.tools('staff-draft') +
       '<button type="button" class="big primary" data-act="mc-send"' + (!on || st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Sending…' : (sms ? 'Send text' : 'Send email')) + '</button>' +
       '<p class="meta">' + (on ? 'Goes right away to ' + esc(show(who.address)) + ' only.' : (sms ? 'Texting' : 'Email') + ' is turned off on the live CRM. Nothing can be sent.') + '</p></div>';
@@ -277,6 +281,7 @@
     if (box) ctx.ui.draft = box.value;
     var text = String(ctx.ui.draft || '').trim();
     if (!text) { ctx.toast('bad', 'Write a reply first.'); return; }
+    if (root.CrmEmailPictures && root.CrmEmailPictures.busy()) { ctx.toast('bad', root.CrmEmailPictures.WAIT); return; }
     // The same words keep the same id, so pressing send again after a lost answer cannot send twice.
     if (current.sendKey !== text) { current.sendKey = text; current.sendId = root.CrmMessageSend.newId(); }
     st.busy = true;

@@ -8,6 +8,7 @@ import { LOCATION_IDS, isLocationId } from './automations.ts';
 import { isValidEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
 import { isSuppressed, normalizeSuppressionAddress } from './message-suppressions.ts';
+import { newslettersStopped } from './newsletter-optouts.ts';
 import { isUuid, type Sql } from './query.ts';
 import { canEnroll } from './scope.ts';
 
@@ -149,8 +150,9 @@ async function presetMemberIds(db: Sql, locationIds: string[], presets: BuiltinA
   return [...ids];
 }
 
-async function marketingBlocked(db: Sql, email: string): Promise<boolean> {
-  if (await isSuppressed(db, 'email', email)) return true;
+/** Nobody on this list gets a newsletter. Asked for the list, and again right before each one goes out. */
+export async function marketingBlocked(db: Sql, email: string): Promise<boolean> {
+  if (await isSuppressed(db, 'email', email) || await newslettersStopped(db, email)) return true;
   const row = (await db.query(
     `select p.marketing, p.marketing_revoked_at
        from guardians g

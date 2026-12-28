@@ -54,6 +54,7 @@ import { CrmError } from '../src/errors.ts';
 /** A tiny query mock backing message_suppressions + notification_preferences. */
 class MockDb implements Queryable {
   suppressions = new Map<string, { reason: string }>(); // key: channel\0address
+  newsletters = new Set<string>(); // who said no to newsletters
   marketing = new Map<string, boolean>(); // key: lower(email) -> marketing flag
   guardians = new Map<string, string>(); // lower(email) -> guardian_id
   constructor(guardianEmails: string[] = []) {
@@ -75,6 +76,10 @@ class MockDb implements Queryable {
       const [channel, address] = params as [string, string];
       const existed = this.suppressions.delete(channel + '\0' + address);
       return { rows: [], rowCount: existed ? 1 : 0 };
+    }
+    if (/^insert into newsletter_optouts/i.test(s)) {
+      this.newsletters.add(String(params[0]));
+      return { rows: [], rowCount: 1 };
     }
     if (/insert into notification_preferences/i.test(s)) {
       const [email] = params as [string];
@@ -313,6 +318,7 @@ test('unsubscribe scope `marketing` revokes marketing only, not a hard suppressi
   assert.equal(res?.status, 200);
   // Marketing revoked, but NOT hard-suppressed (receipts still flow).
   assert.equal(db.marketing.get('parent@example.com'), false);
+  assert.equal(db.newsletters.has('parent@example.com'), true);
   assert.equal(await isSuppressed(db, 'email', 'parent@example.com'), false);
 });
 

@@ -155,7 +155,7 @@
     return '<div class="msg-review" role="group" aria-label="Review before sending">' +
       '<h3>' + verb + ' ' + plural(n, 'family', 'families') + '?</h3>' +
       (plan.sample ? '<div class="compose-preview"><strong>As ' + esc(plan.sample.name) + '’s family will see it</strong>' +
-        (plan.sample.subject ? '<p class="meta">Subject: ' + esc(plan.sample.subject) + '</p>' : '') + '<p>' + esc(plan.sample.text) + '</p></div>' : '') +
+        (plan.sample.subject ? '<p class="meta">Subject: ' + esc(plan.sample.subject) + '</p>' : '') + '<p>' + (root.CrmEmailPictures ? root.CrmEmailPictures.html(plan.sample.text) : esc(plan.sample.text)) + '</p></div>' : '') +
       recipientsHtml(esc, state) + heldHtml(esc, plan) +
       (blocked ? '<p class="compose-warn">' + esc(blocked) + '</p>' : '') +
       (blocked ? '' : '<button type="button" class="big primary" data-act="msg-send-confirm"' + (state.busy ? ' disabled' : '') + '>' +

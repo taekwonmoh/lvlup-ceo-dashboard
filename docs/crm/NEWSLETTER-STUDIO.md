@@ -20,7 +20,32 @@ This change does not send a real email, does not apply the migration to a live d
 
 Delivered mail embeds images as `cid:` attachments so Gmail and Apple Mail can show them without opening a staff URL. The browser preview uses the same pictures as data URLs, because a mail client address cannot load in the page. The LVLUP header is the official Martial Arts wordmark from the website, kept transparent and colored so it reads on white. PNG and WebP uploads keep transparency.
 
-Unsubscribe uses the existing `/v1/unsubscribe` link and `List-Unsubscribe` headers. A send or test is refused when that link cannot be built. A bounce or complaint is stored on the suppression list. The same `sendId` and address is not sent twice. Delivery sends up to 40 addresses at a time and keeps going for a short time budget, on an immediate send and on the 5-minute timer. A send interrupted mid-batch is retried with the same idempotency key. An unclear provider result is stored as `uncertain` and shown in sent history.
+The same `sendId` and address is not sent twice. Delivery sends up to 40 addresses at a time and keeps going for a short time budget, on an immediate send and on the 5-minute timer. A send interrupted mid-batch is retried with the same idempotency key. An unclear provider result is stored as `uncertain` and shown in sent history.
+
+## Who gets no newsletters
+
+- Every newsletter has a link to stop, in the page and in the plain text, and the headers behind the "Unsubscribe" button in Gmail and Apple Mail (`List-Unsubscribe`, `List-Unsubscribe-Post`). One press is enough.
+- The link goes to the CRM Worker's own address, a constant in `src/unsubscribe.ts`. It does not depend on the website or on `CRM_PUBLIC_BASE_URL`. To show lvlupma.com instead, first make sure `https://lvlupma.com/v1/unsubscribe` works, then change that constant. Links in old emails keep working.
+- A send or a test is refused (`unsubscribe_required`) when the link cannot be signed, which happens only when `CRM_TOKEN_SECRET` is missing.
+- The list is `newsletter_optouts` (migration 261). It is read again right before each email, so a "no" that comes after a newsletter is scheduled counts.
+
+| What happens | Newsletters | Everything else from the CRM |
+|---|---|---|
+| The link or the "Unsubscribe" button | stop | still goes out |
+| A reply that says only "stop" or "unsubscribe" | stop | still goes out. Staff see the message as always |
+| "Spam" pressed on any of our emails | stop | the CRM still sends it, but see Resend below. The desk gets a task |
+| The mailbox does not exist (permanent bounce) | stop | stops, as before. A wrong address cannot get a tuition notice. The desk gets a task to call and save an address that works |
+
+The reply is only read when school replies reach the CRM through Resend (`INBOUND_EMAIL_DOMAIN` and `RESEND_WEBHOOK_SECRET`). Otherwise it reaches the school inbox only.
+
+### Resend's own list
+
+After a "spam" press or a permanent bounce, Resend puts the address on its own suppression list and holds back **every** email to it, tuition notices too. The CRM cannot change that. When it happens the CRM gives the desk a task. An owner then:
+
+1. Signs in to Resend and opens Suppressions.
+2. Finds the address and removes it.
+
+If the person presses "spam" again, the address goes back on the list. Gmail does not tell Resend about every "spam" press. In Resend, Webhooks, the endpoint `/v1/webhooks/resend-inbound` needs `email.complained`, `email.bounced`, and `email.suppressed` ticked.
 
 ## Overlap with pull request 425
 
@@ -39,5 +64,7 @@ Do not merge or deploy from this pull request.
 3. Leave `newsletter_studio` off until the owner has seen the pictures and turns it on.
 4. Email delivery still needs `EMAIL_DELIVERY_ENABLED=1`. Test mode still uses the allowlist.
 5. Point the Resend webhook at `/v1/webhooks/resend-inbound` if opens and clicks should appear. Bounces already use that route.
+
+Migration 261 has to be in before the switch goes on.
 
 Undo is `crm/migrations/undo/250_newsletter_studio.sql`, and only when no draft or send is stored.

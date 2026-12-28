@@ -22,6 +22,7 @@
 import { assertLocationId, listsEverySchool } from './automations.ts';
 import { platformRoleOf, textShown, type Actor } from './auth.ts';
 import { readSide, SIDE_LOCATIONS, sideOf, sideSchools, type Side } from './brand-side.ts';
+import { emailWithPictures, picturesFor } from './email-pictures.ts';
 import { CrmError } from './errors.ts';
 import { sentTo } from './inbound-match.ts';
 import { renderStaffMessage } from './message-merge.ts';
@@ -67,7 +68,7 @@ export function sideView(actor: Actor, side: Side, locationId?: string | null): 
 export const unfiledOnSide = (row: string, mark: string) =>
   `(${mark}::text <> '' and ${row}.location_id is null and ${row}.channel = 'sms' and right(${row}.body, char_length(${mark}::text)) = ${mark}::text)`;
 
-async function loadAnchor(pool: Sql, actor: Actor, id: string, on: SideView | null = null): Promise<Anchor> {
+export async function loadAnchor(pool: Sql, actor: Actor, id: string, on: SideView | null = null): Promise<Anchor> {
   const allowed = on ? on.allowed : schoolsFor(actor);
   const [, side, uuid] = /^(in|out)_(.+)$/.exec(id || '') || [];
   if (!uuid || !isUuid(uuid)) throw notFound();
@@ -190,7 +191,7 @@ async function readConversation(pool: Sql, actor: Actor, id: string, env: Outbou
   // A system message can carry a private link, so only its kind is shown.
   const rows = (await pool.query(
     `select * from (
-       select 'in_' || i.id as id, 'received' as direction, null as kind, i.subject, i.body, 'received' as status, i.received_at as at
+       select 'in_' || i.id as id, 'received' as direction, null as kind, i.subject, i.body, null as pictured, 'received' as status, i.received_at as at
          from inbound_messages i
         where i.channel = $1 and lower(i.from_address) = $2 and i.location_id is not distinct from $3
           and ($4::text = '' or ${unfiledOnSide('i', '$4')})
@@ -198,6 +199,7 @@ async function readConversation(pool: Sql, actor: Actor, id: string, env: Outbou
        select 'out_' || o.id, 'sent', case when o.idempotency_key like '${STAFF_MESSAGE_KEY}:%' then null else o.kind end,
               o.payload->>'subject',
               case when o.idempotency_key like '${STAFF_MESSAGE_KEY}:%' then coalesce(o.payload->>'text', o.preview) end,
+              case when o.idempotency_key like '${STAFF_MESSAGE_KEY}:%' then o.payload->>'pictured' end,
               o.status, o.created_at
          from outbound_message_log o
         where o.channel = $1 and lower(o.payload->>'to') = $2 and o.location_id is not distinct from $3 and $4::text = ''
@@ -208,8 +210,8 @@ async function readConversation(pool: Sql, actor: Actor, id: string, env: Outbou
     status: 200,
     body: {
       conversation: { id, ...await describe(pool, anchor), deliveryOn: channelLive(env, anchor.channel) },
-      messages: rows.reverse().map(row => ({
-        ...row, subject: textShown(actor, anchor.locationId, row.subject), body: textShown(actor, anchor.locationId, row.body),
+      messages: rows.reverse().map(({ pictured, ...row }) => ({
+        ...row, ...(pictured ? { pictured: textShown(actor, anchor.locationId, String(pictured)) } : {}), subject: textShown(actor, anchor.locationId, row.subject), body: textShown(actor, anchor.locationId, row.body),
       })),
     },
   };
@@ -230,6 +232,7 @@ async function reply(input: Input, actor: Actor, id: string) {
   const anchor = await loadAnchor(pool, actor, id);
   const body = readBody(input.body.body, anchor.channel);
   const sendId = readSendId(input.body.sendId);
+  const pictures = await picturesFor(pool, actor.email, anchor.channel, body);
   if (!anchor.locationId) throw new CrmError(409, 'needs_school', 'Choose a school for this conversation first.');
   assertCanDeliver(env, anchor.channel, now);
   // The reply is kept with the student it is about, at whatever school that is. A name tag
@@ -264,6 +267,8 @@ async function reply(input: Input, actor: Actor, id: string) {
     subject = `Re: ${String(last?.subject || 'Your message').replace(/^(\s*re:\s*)+/i, '')}`.slice(0, 200);
   }
 
+  const pictured = pictures && emailWithPictures(rendered.text, pictures);
+  const email = pictured && { ...pictured, textBody: pictured.text };
   await audit(pool, actor, 'staff_message_reply', 'conversation', id.replace(/^\w+_/, ''));
   const result = await deliverOutbound(env, {
     kind: 'broadcast',
@@ -273,8 +278,9 @@ async function reply(input: Input, actor: Actor, id: string) {
     idempotencyKey: outboundIdempotencyKey(STAFF_MESSAGE_KEY, recipientKey(anchor.address), sendId),
     memberId: who.memberId,
     fields: {},
-    renderedOverride: { subject, text: rendered.text, textBody: rendered.text },
+    renderedOverride: { subject, text: rendered.text, textBody: rendered.text, ...email },
     recordText: true,
+    ...(email ? { sendOnce: true } : {}),
     now,
   }, depsFor(pool, env, input.deps));
   const already = result.status === 'duplicate' && result.reason === 'sent';

@@ -24,7 +24,7 @@ export function isNewsletterPath(method: string, parts: string[]): boolean {
 export async function handleNewsletter(input: {
   actor: Actor | null;
   body: Record<string, unknown>;
-  env: OutboundEnv;
+  env: OutboundEnv & { CRM_TOKEN_SECRET?: string; AUTHORIZENET_MODE?: string };
   pool: Sql;
   deps?: OutboundDeps;
   now?: Date;
@@ -81,7 +81,7 @@ async function sendNewsletter(
   input: {
     actor: Actor | null;
     body: Record<string, unknown>;
-    env: OutboundEnv;
+    env: OutboundEnv & { CRM_TOKEN_SECRET?: string; AUTHORIZENET_MODE?: string };
     pool: Sql;
     deps?: OutboundDeps;
     now?: Date;

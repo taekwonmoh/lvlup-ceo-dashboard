@@ -921,6 +921,7 @@
     if (window.CrmMessageCompose) {
       window.CrmMessageCompose.trackFocus(['msg-body', 'msg-subject', 'staff-draft', 'review-message']);
     }
+    if (window.CrmEmailPictures) window.CrmEmailPictures.mount();
     if (ui.tab === 'inbox' && ui.inboxView === 'newsletters' && window.CrmNewsletterStudio) {
       window.CrmNewsletterStudio.bind({ live: true, api: uiLib.api, render: render, toast: toast, schools: previewSchools() });
     }
@@ -8175,13 +8176,24 @@
     }).join('') + '</div>';
   }
 
+  /** Message words, with the pictures of an email in them. `message` is the sent message they belong to. */
+  function wordsHtml(text, message) { return window.CrmEmailPictures ? window.CrmEmailPictures.html(text, message) : esc(text); }
+  /** The words for the chosen channel. A text has no pictures, so they wait until Email is chosen again. */
+  function wordsFor(key, isText) { return window.CrmEmailPictures ? window.CrmEmailPictures.forChannel(ui, key, isText) : ui[key] || ''; }
+  function leftOutHtml(key) { return window.CrmEmailPictures ? window.CrmEmailPictures.leftOut(ui, key) : ''; }
+  function pictureWait() {
+    var wait = !!window.CrmEmailPictures && window.CrmEmailPictures.busy();
+    if (wait) toast('bad', window.CrmEmailPictures.WAIT);
+    return wait;
+  }
+
   function liveThreadHtml() {
     var row = liveThreadRow() || {};
     var head = '<button type="button" class="textbtn" data-act="thread-close">‹ All conversations</button><h2>' + esc(row.family_name || 'Family') + '</h2><p class="meta">' + esc(row.subject || '') + '</p>';
     if (ui.thread.error) return head + '<p class="compose-warn">' + esc(ui.thread.error) + '</p>';
     if (!ui.thread.messages) return head + '<p class="quiet">Loading…</p>';
     var list = ui.thread.messages.map(function (msg) {
-      return '<div class="card"><strong>' + (msg.sender_type === 'family' ? 'Family' : 'Studio') + '</strong><p>' + esc(msg.body) + '</p><div class="meta">' + esc(histWhen(msg.created_at)) + '</div></div>';
+      return '<div class="card"><strong>' + (msg.sender_type === 'family' ? 'Family' : 'Studio') + '</strong><p>' + (msg.pictured ? wordsHtml(msg.pictured, 'msg_' + msg.id) : esc(msg.body)) + '</p><div class="meta">' + esc(histWhen(msg.created_at)) + '</div></div>';
     }).join('');
     if (row.status && row.status !== 'open') return head + list + '<p class="meta">This conversation is archived.</p>';
     var channel = ui.replyChannel === 'email' ? 'email' : 'sms';
@@ -8191,7 +8203,7 @@
     }
     return head + list +
       '<div class="family-compose"><div class="chips" role="group" aria-label="Send the reply by">' + chip('sms', 'Text (SMS)') + chip('email', 'Email') + '</div>' +
-      '<label>Reply<textarea id="staff-draft" maxlength="' + (channel === 'sms' ? 480 : 4000) + '">' + esc(ui.draft) + '</textarea></label>' +
+      '<label>Reply<textarea id="staff-draft"' + (channel === 'sms' ? '' : ' data-pictures') + ' maxlength="' + (channel === 'sms' ? 480 : 4000) + '">' + esc(wordsFor('draft', channel === 'sms')) + '</textarea></label>' + leftOutHtml('draft') +
       composeToolsHtml('staff-draft', true) +
       '<button type="button" class="big primary" data-act="reply"' + (!on || ui.replyBusy ? ' disabled' : '') + '>' +
       (ui.replyBusy ? 'Sending…' : (channel === 'sms' ? 'Text this reply' : 'Email this reply')) + '</button>' +
@@ -8212,6 +8224,7 @@
     if (draft) ui.draft = draft.value;
     var text = (ui.draft || '').trim();
     if (!text) { toast('bad', 'Write a reply first.'); return; }
+    if (pictureWait()) return;
     if (!canSendLive(channel)) { toast('bad', 'That channel is not available on the live CRM yet. Nothing was sent.'); return; }
     var id = ui.thread.id;
     var key = JSON.stringify([id, channel, text]);
@@ -9719,7 +9732,7 @@
     var emptyRecipients = '<p class="quiet">No recipients yet. ' + (sideNow() === 'goninja' ? 'Search for a child, or add a location, program or age filter.' : 'Search for a student, or add a school, program, rank, or age filter.') + '</p>';
     var recipientChips = n ? '<div class="basket-chips">' + basketList + '</div>' : emptyRecipients;
 
-    var body = ui.msgBody || '';
+    var body = wordsFor('msgBody', isText);
     var templates = '<div class="chips compose-templates">' + previewRows('templates').map(function (row) {
       return '<button type="button" class="chip" data-act="compose-template" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button>';
     }).join('') + '</div>';
@@ -9727,10 +9740,10 @@
     var mergeLib = window.CrmMessageMerge;
     var countLine = mergeLib ? mergeLib.smsCountLabel(body, sample) : (body.length + '/480 characters');
     var composer = isText
-      ? '<label class="msg-field">Message<textarea id="msg-body" rows="4" maxlength="480" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' +
+      ? '<label class="msg-field">Message<textarea id="msg-body" rows="4" maxlength="480" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' + leftOutHtml('msgBody') +
         '<p class="meta" id="msg-count">' + esc(countLine) + '</p>'
       : '<label class="msg-field">Subject<input id="msg-subject" value="' + esc(ui.msgSubject || '') + '" placeholder="Subject line"></label>' +
-        '<label class="msg-field">Message<textarea id="msg-body" rows="6" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' +
+        '<label class="msg-field">Message<textarea id="msg-body" data-pictures rows="6" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' +
         '<p class="meta">Tap a name tag to drop it in. Each recipient gets their own names.</p>';
     var sendBtn = '<button type="button" class="big primary" data-act="msg-send">Preview ' + (isText ? 'text' : 'email') + ' to ' + n + ' recipient' + (n === 1 ? '' : 's') + '</button>';
 
@@ -9843,7 +9856,7 @@
     var previewSubject = subject && subject.ok ? subject.text : (ui.msgSubject || '');
     return '<div class="compose-preview" id="msg-preview"><strong>' + (liveDesk() ? 'How it reads' + (sample.name ? ' to ' + esc(sample.name) : '') : 'Preview · ' + esc(sample.name || 'sample recipient')) + '</strong>' +
       (isText ? '' : '<p class="meta">Subject: ' + esc(previewSubject || '—') + '</p>') +
-      '<p>' + esc(previewBody || 'Write a message to see how it reads.') + '</p></div>' +
+      '<p>' + wordsHtml(previewBody || 'Write a message to see how it reads.') + '</p></div>' +
       (warn ? '<p class="compose-warn" id="msg-missing">' + esc(warn) + '</p>' : '');
   }
 
@@ -11076,6 +11089,7 @@
     var body = (ui.msgBody || '').trim();
     if (!n) { toast('bad', 'Add at least one recipient first.'); return; }
     if (!body) { toast('bad', 'Write a message first.'); return; }
+    if (pictureWait()) return;
     if (!isText && !(ui.msgSubject || '').trim()) { toast('bad', 'Add a subject first.'); return; }
     if (canSendLive(isText ? 'sms' : 'email')) { reviewLiveMessage(); return; }
     var verb = isText ? 'text' : 'email';
@@ -13719,7 +13733,7 @@
         var sampleNow = composeSamplePerson();
         var renderedNow = window.CrmMessageMerge.renderStaffMessage(ui.msgBody, sampleNow);
         var p = previewEl.querySelector('p:last-child');
-        if (p) p.textContent = renderedNow.ok ? renderedNow.text : ui.msgBody;
+        if (p) p.innerHTML = wordsHtml(renderedNow.ok ? renderedNow.text : ui.msgBody);
       }
     }
     if (event.target.id === 'compose-link-query') {

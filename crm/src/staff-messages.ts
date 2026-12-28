@@ -29,6 +29,7 @@
 import { assertStaff, canSeeLocation, platformRoleOf, type Actor } from './auth.ts';
 import { toE164 } from './automation-run.ts';
 import { isValidEmail } from './email-send.ts';
+import { emailWithPictures, picturesFor, type EmailPictures } from './email-pictures.ts';
 import { CrmError } from './errors.ts';
 import { renderStaffMessage, type MergePerson } from './message-merge.ts';
 import { isSuppressed, normalizeSuppressionAddress } from './message-suppressions.ts';
@@ -44,6 +45,7 @@ import {
   smsChannelEnabled,
   type OutboundDeps,
   type OutboundEnv,
+  type OutboundRequest,
 } from './outbound.ts';
 import { dbOutboundLog } from './outbound-log.ts';
 import { isUuid, type Sql } from './query.ts';
@@ -258,7 +260,13 @@ async function suppressedSet(pool: Sql, channel: Channel, targets: Target[]): Pr
   return new Set(rows.map(row => String(row.address)));
 }
 
-export type Sendable = { target: Target; addresses: string[]; subject: string; text: string; html?: string };
+export type Sendable = {
+  target: Target; addresses: string[]; subject: string; text: string; html?: string;
+  /** Set by emailWithPictures, for an email with pictures in it. */
+  attachments?: NonNullable<OutboundRequest['renderedOverride']>['attachments']; pictured?: string;
+  /** Set by a newsletter. */
+  unsubscribeUrl?: string;
+};
 
 /** Split recipients into who can receive this message and who is held, with the reason. */
 export async function planRecipients(
@@ -314,8 +322,14 @@ export async function deliverTo(
       idempotencyKey: outboundIdempotencyKey(STAFF_MESSAGE_KEY, recipientKey(address), sendId),
       memberId: item.target.lead ? null : item.target.memberId,
       fields: {},
-      renderedOverride: { subject: item.subject, text: item.text, textBody: item.text, ...(item.html ? { html: item.html } : {}) },
+      renderedOverride: {
+        subject: item.subject, text: item.text, textBody: item.text, ...(item.html ? { html: item.html } : {}),
+        ...(item.pictured ? { attachments: item.attachments, pictured: item.pictured } : {}),
+      },
       recordText: true,
+      // A big email can take longer than we wait for an answer. Asking again then sends no second one.
+      ...(item.pictured ? { sendOnce: true } : {}),
+      ...(item.unsubscribeUrl ? { marketing: true, marketingOptIn: true, unsubscribeUrl: item.unsubscribeUrl } : {}),
       now,
     }, deps);
     if (result.sent) { sent = true; to.push(address); }
@@ -363,7 +377,8 @@ export async function handleStaffMessages(input: Input): Promise<{ status: numbe
   const channel = readChannel(input.body.channel);
   const body = readBody(input.body.body, channel);
   const sendId = readSendId(input.body.sendId);
-  if (input.parts[2] === 'threads') return replyToThread(input, input.actor, env, now, channel, body, sendId);
+  const pictures = await picturesFor(input.pool, input.actor.email, channel, body);
+  if (input.parts[2] === 'threads') return replyToThread(input, input.actor, env, now, channel, body, sendId, pictures);
 
   const subject = readSubject(input.body.subject, channel);
   const confirmed = input.body.confirm === true;
@@ -403,7 +418,7 @@ export async function handleStaffMessages(input: Input): Promise<{ status: numbe
   const deps = depsFor(input.pool, env, input.deps);
   await audit(input.pool, input.actor, 'staff_message_send', 'staff_message', sendId);
   const results: RecipientOutcome[] = held.map(row => ({ memberId: row.memberId, status: 'held', reason: row.reason, to: [] }));
-  for (const item of ready) results.push(await deliverTo(env, deps, channel, sendId, item, now));
+  for (const item of ready) results.push(await deliverTo(env, deps, channel, sendId, pictures ? { ...item, ...emailWithPictures(item.text, pictures) } : item, now));
   const count = (status: RecipientOutcome['status']) => results.filter(row => row.status === status).length;
   return {
     status: 200,
@@ -452,6 +467,7 @@ async function replyToThread(
   channel: Channel,
   body: string,
   sendId: string,
+  pictures: EmailPictures | null,
 ): Promise<{ status: number; body: unknown }> {
   const threadId = input.parts[3];
   if (!isUuid(threadId)) throw new CrmError(404, 'not_found', 'Not found.');
@@ -471,7 +487,7 @@ async function replyToThread(
   // The thread subject is stored text, not a template, so only the body is merged.
   const { ready, held } = await planRecipients(pool, channel, '', body, [toTarget(row, channel)]);
   if (!ready.length) throw new CrmError(409, held[0].reason, HELD_MESSAGE[held[0].reason]);
-  const item = { ...ready[0], subject };
+  const item: Sendable = { ...ready[0], subject, ...(pictures ? emailWithPictures(ready[0].text, pictures) : {}) };
 
   await audit(pool, actor, 'staff_message_reply', 'message_thread', threadId);
   const outcome = await deliverTo(env, depsFor(pool, env, input.deps), channel, sendId, item, now);
@@ -481,12 +497,12 @@ async function replyToThread(
   if (outcome.status === 'sent') {
     await pool.query(
       `with saved as (
-         insert into messages (thread_id, sender_type, sender_id, body) values ($1, 'staff', null, $2) returning thread_id
+         insert into messages (thread_id, sender_type, sender_id, body${item.pictured ? ', pictured' : ''}) values ($1, 'staff', null, $2${item.pictured ? ', $3' : ''}) returning thread_id
        )
        update message_threads
           set last_message_at = now(), family_unread_count = family_unread_count + 1
         where id = (select thread_id from saved)`,
-      [threadId, item.text],
+      [threadId, item.text, ...(item.pictured ? [item.pictured] : [])],
     );
   }
   return { status: 200, body: { threadId, channel, status: outcome.status, to: outcome.to, sent: outcome.status === 'sent' } };

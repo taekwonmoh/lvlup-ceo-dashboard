@@ -25,6 +25,11 @@ function escapeAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/** Text from an attribute, as it reads. Without this "A &amp; B" was escaped once more on every save. */
+function readAttr(value: string): string {
+  return value.replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#0?39;|&apos;/gi, "'").replace(/&amp;/gi, '&');
+}
+
 function httpsUrl(value: string): string | null {
   try {
     const url = new URL(value);
@@ -66,7 +71,7 @@ function cleanAttrs(tag: string, raw: string): string {
   let match: RegExpExecArray | null;
   while ((match = re.exec(raw))) {
     const name = match[1].toLowerCase();
-    const value = match[3] ?? match[4] ?? match[5] ?? '';
+    const value = readAttr(match[3] ?? match[4] ?? match[5] ?? '');
     if (name.startsWith('on') || name === 'srcset') continue;
     if (name === 'style') {
       const style = cleanStyle(value);

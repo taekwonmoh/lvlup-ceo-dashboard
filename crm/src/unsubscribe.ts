@@ -23,11 +23,11 @@
  * Scope:
  *   - `all`       → a HARD suppression of that email (blocks transactional too).
  *                   This is what a marketing one-click unsubscribe does.
- *   - `marketing` → revoke the softer marketing opt-out only
- *                   (`notification_preferences.marketing = false`); receipts still
- *                   flow. Offered for a "manage preferences" style link.
+ *   - `marketing` → newsletters and other marketing only; receipts still flow. This is the
+ *                   link in every newsletter.
  */
 import { photoSecret, signParts, safeEqual } from './photo-sign.ts';
+import { stopNewsletters } from './newsletter-optouts.ts';
 import { suppress, normalizeSuppressionAddress, type Queryable } from './message-suppressions.ts';
 
 export type UnsubscribeScope = 'all' | 'marketing';
@@ -144,6 +144,23 @@ export function unsubscribeHeaders(
   return headers;
 }
 
+/**
+ * Where the stop link of a newsletter points: the CRM's own address, which answers from the first
+ * day. CRM_PUBLIC_BASE_URL is not used on purpose. Where it is set it says lvlupma.com, and that site
+ * does not pass /v1/unsubscribe on yet. Once it does, this can say https://lvlupma.com.
+ */
+const NEWSLETTER_LINK_BASE = { live: 'https://lvlup-crm-api-prod.mike-moh.workers.dev', sandbox: 'https://lvlup-crm-api.mike-moh.workers.dev' };
+
+/** Null when a link could not work: no secret to sign it with, or no real address. Then no newsletter goes out. */
+export function newsletterUnsubscribeUrl(env: { CRM_TOKEN_SECRET?: string; AUTHORIZENET_MODE?: string } | undefined, address: string): string | null {
+  const secret = String(env?.CRM_TOKEN_SECRET || '');
+  const token = secret ? unsubscribeToken(secret, address, 'marketing') : null;
+  return token && `${NEWSLETTER_LINK_BASE[env?.AUTHORIZENET_MODE === 'sandbox' ? 'sandbox' : 'live']}/v1/unsubscribe?t=${encodeURIComponent(token)}`;
+}
+
+/** The Unsubscribe button Gmail and Apple Mail show at the top. One press, no page. */
+export const oneClickHeaders = (url: string): Record<string, string> => ({ 'List-Unsubscribe': `<${url}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' });
+
 /** Revoke the soft marketing opt-out for an email's guardian (scope `marketing`). */
 async function revokeMarketing(db: Queryable, address: string): Promise<void> {
   // Set marketing=false on the guardian that owns this email. If no preferences
@@ -166,7 +183,7 @@ const CONFIRM_HTML = (scope: UnsubscribeScope) => `<!doctype html>
 <h1 style="font-size:1.25rem">You're unsubscribed</h1>
 <p>${scope === 'all'
     ? 'You will no longer receive messages at this address, except about your own payments, such as a receipt or a payment that was declined.'
-    : 'You will no longer receive marketing email at this address. Account and billing notices still apply.'}</p>
+    : 'You will not get newsletters at this address anymore. We will still email you about your own classes, events, and payments.'}</p>
 </body></html>`;
 
 /** True when the request targets the public unsubscribe route. */
@@ -200,6 +217,7 @@ export async function handleUnsubscribe(input: {
   }
 
   if (parsed.scope === 'marketing') {
+    await stopNewsletters(input.pool, parsed.address, 'link');
     await revokeMarketing(input.pool, parsed.address);
   } else {
     await suppress(input.pool, 'email', parsed.address, 'email_unsubscribe');

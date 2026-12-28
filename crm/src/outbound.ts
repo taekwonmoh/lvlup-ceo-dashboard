@@ -58,6 +58,8 @@ export type OutboundRequest = {
     textBody: string;
     html?: string;
     attachments?: { cid: string; filename: string; contentType: string; contentBase64: string }[];
+    /** The words with their picture marks (email-pictures.ts), kept on the log next to the plain text. */
+    pictured?: string;
   };
   /** Marketing mail also requires a live opt-in. Transactional does not. */
   marketing?: boolean;
@@ -67,6 +69,8 @@ export type OutboundRequest = {
    * messages only: a system message can carry a private link.
    */
   recordText?: boolean;
+  /** A newsletter's own stop link. It goes in the header the mail app's Unsubscribe button uses. */
+  unsubscribeUrl?: string;
   /** Hand the key to the mail service too, so asking it again within a day sends no second email. */
   sendOnce?: boolean;
   /** Written on the log instead of the start of the message, when that would hold a private link. */
@@ -353,7 +357,7 @@ export async function deliverOutbound(
   // Where it went, for the message center. Never for a sign-in code or a redirected test.
   const record = req.kind === 'staff_2fa' || plan.originalMasked ? null : {
     to,
-    ...(req.recordText ? { text: req.channel === 'sms' ? rendered.textBody : rendered.text, ...(rendered.subject && req.channel === 'email' ? { subject: rendered.subject } : {}) } : {}),
+    ...(req.recordText ? { text: req.channel === 'sms' ? rendered.textBody : rendered.text, ...(rendered.subject && req.channel === 'email' ? { subject: rendered.subject } : {}), ...(req.renderedOverride?.pictured ? { pictured: req.renderedOverride.pictured } : {}) } : {}),
   };
   const now = req.now || new Date();
   const smsSid = req.channel === 'sms' ? smsIdentityForSchool(env, req.locationId).messagingServiceSid : '';
@@ -439,6 +443,7 @@ async function putOnWire(
             contentId: file.cid,
           })),
         } : {}),
+        ...(req.unsubscribeUrl ? { unsubscribeUrl: req.unsubscribeUrl } : {}),
         ...(req.sendOnce ? { idempotencyKey: req.idempotencyKey } : {}),
         kind: req.marketing ? 'marketing' : 'transactional',
         marketingOptIn: req.marketingOptIn === true,
