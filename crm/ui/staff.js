@@ -885,7 +885,7 @@
       (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') +
       (window.CrmBillingRun ? window.CrmBillingRun.dialog(moneyCtx()) : '') +
       (partyDesk() ? partyDesk().dialog(partyCtx()) : '') + gnDialogs() +
-      composeSheet() +
+      (window.CrmEventMessages ? window.CrmEventMessages.sheetHtml(eventMessagesCtx()) : '') + composeSheet() +
       (window.CrmMessageCompose ? window.CrmMessageCompose.pickerHtml(composeLinkState()) : '') +
       cmdPalette() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
@@ -921,6 +921,7 @@
     if (window.CrmMessageCompose) {
       window.CrmMessageCompose.trackFocus(['msg-body', 'msg-subject', 'staff-draft', 'review-message']);
     }
+    if (window.CrmEventMessages) window.CrmEventMessages.drawn(ui);
     if (ui.tab === 'inbox' && ui.inboxView === 'newsletters' && window.CrmNewsletterStudio) {
       window.CrmNewsletterStudio.bind({ live: true, api: uiLib.api, render: render, toast: toast, schools: previewSchools() });
     }
@@ -1474,7 +1475,7 @@
   function sideMoved(quiet) {
     if (sideNow() !== sideWas) {
       // Written to families of the other side: the text and the people are gone, so it is never sent from here.
-      ui.basket = []; ui.msgBody = ''; ui.msgSubject = ''; ui.msgOnly = null; ui.msgReview = null; ui.msgSendKey = ''; ui.composeOpen = false; ui.composeLinkOpen = false; ui.audPreview = null; ui.reviewPreview = null;
+      ui.basket = []; ui.msgBody = ''; ui.msgSubject = ''; ui.msgOnly = null; ui.msgReview = null; ui.msgSendKey = ''; ui.eventMsg = null; ui.composeOpen = false; ui.composeLinkOpen = false; ui.audPreview = null; ui.reviewPreview = null;
       if (ui.filter === 'hold') ui.filter = 'all';
       ui.pipelineEventId = ''; // an event of the other side would hide everybody, and its box is not on this side
       ui.audRank = 'all'; ui.audProgram = 'all';
@@ -5458,7 +5459,7 @@
         store.eventRoster[eventId] = source.map(function (item) { return mapLiveRosterAttendee(item, row); });
         // The event rows are built again on every draw, so what came with the roster is kept here.
         ui.eventRosterLive = ui.eventRosterLive || {};
-        ui.eventRosterLive[eventId] = { checking: Array.isArray(body.checking) ? body.checking : [], taken: Number(body.registered) || 0 };
+        ui.eventRosterLive[eventId] = { checking: Array.isArray(body.checking) ? body.checking : [], taken: Number(body.registered) || 0, canMessage: body.canMessage === true };
         if (body.registered != null) row.registered = Number(body.registered) || 0;
         if (body.capacity != null) row.capacity = body.capacity;
         setRosterLoadState(eventId, 'ready', '');
@@ -5761,10 +5762,19 @@
     }
 
     return summary +
+      (live && window.CrmEventMessages ? window.CrmEventMessages.barHtml(eventMessagesCtx(), liveDesk() && !!(ui.eventRosterLive && ui.eventRosterLive[row.id] || {}).canMessage, 'events', row.id, active.length + waits.length) : '') +
       transferDialog(row) +
       (activeItems ? '<ul class="roster-list">' + activeItems + '</ul>' : '<p class="quiet">No one on the roster yet.</p>') +
       cancelledBlock +
       form;
+  }
+
+  /** Email and Text on a roster (event-messages.js). The server says when it is on. */
+  function eventMessagesCtx() {
+    return {
+      ui: ui, esc: esc, api: uiLib.api, render: render, toast: toast, can: can, when: histWhen, templates: previewRows('templates'), tools: composeToolsHtml,
+      openChat: center() ? function (el) { if (!mayLeaveEvent()) return; closeEvent(); openMessagesHub('family'); center().handle('mc-open', el, centerCtx()); } : null,
+    };
   }
 
   /** The student box on an event. It asks the server, so a school with 400 students has all 400. */
@@ -7599,7 +7609,7 @@
   function openBtEvent(id) {
     if (!btLive()) { ui.btOpen = BT_SAMPLE_EVENT; render(); return; }
     uiLib.api('/v1/testing-events/' + encodeURIComponent(id)).then(function (res) {
-      if (res.ok && res.body && res.body.event) { ui.btOpen = { event: res.body.event, roster: res.body.roster || [] }; render(); }
+      if (res.ok && res.body && res.body.event) { ui.btOpen = { event: res.body.event, roster: res.body.roster || [], canMessage: res.body.canMessage === true }; render(); }
       else toast('bad', 'That testing event did not open. Try again.');
     });
   }
@@ -7772,7 +7782,7 @@
         '<h1>' + esc(ev.name) + '</h1><p class="lede">' + esc(rules.prettyDate(ev.testOn)) + ' · ' + esc(uiLib.school(ev.locationId).name) + (ev.priceCents ? ' · ' + esc(uiLib.money(ev.priceCents)) : '') + '</p>' +
         '<button type="button" class="big primary" data-act="bt-sheet">Open score sheet</button>' +
         '<h2>Belt order</h2>' + (orderHtml || '<p class="quiet">No ranks assigned yet.</p>') +
-        '<h2>Roster</h2>' + rows +
+        '<h2>Roster</h2>' + (window.CrmEventMessages ? window.CrmEventMessages.barHtml(eventMessagesCtx(), btLive() && liveDesk() && ui.btOpen.canMessage, 'testing-events', ev.id, roster.length) : '') + rows +
         '<p class="meta">' + (btLive() ? 'Promote changes the student’s belt right away. Leave Next rank blank to use the next belt.' : 'Sample event. Connect live data to manage a real test.') + '</p>';
     }
     var events = btLive() ? (ui.btEvents || []) : [BT_SAMPLE_EVENT.event];
@@ -11108,6 +11118,7 @@
       if (field.id === 'msg-subject') ui.msgSubject = field.value;
       if (field.id === 'staff-draft') ui.draft = field.value;
       if (field.id === 'review-message') ui.reviewMessage = field.value;
+      if (window.CrmEventMessages) window.CrmEventMessages.keep(field);
       ui.composeFocusId = field.id;
       try { ui.composeCursor = field.selectionStart; } catch (err) { ui.composeCursor = field.value.length; }
     } else if (fallbackId === 'msg-body' || !fallbackId) {
@@ -11197,6 +11208,7 @@
     if (/^sd-/.test(act) && window.CrmSide && window.CrmSide.handle(act, el, sideCtx())) return;
     if (/^(gh|ak|cd|gk|gb|gc)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
     if (liveDesk() && window.CrmClassList && window.CrmClassList.handle(act, el, classListCtx())) return;
+    if (window.CrmEventMessages && window.CrmEventMessages.handle(act, el, eventMessagesCtx())) return;
     if (membersList() && membersList().handle(act, el, membersListCtx())) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.handle(act, el, {
       ui: ui, api: uiLib.api, render: render, toast: toast,
@@ -11584,6 +11596,7 @@
       var channel = (ui.audChannel === 'email' || (document.getElementById('msg-subject'))) ? (ui.audChannel === 'sms' ? 'sms' : 'email') : 'sms';
       if (document.getElementById('review-message') && !document.getElementById('msg-body')) channel = (ui.reviewChannel === 'sms') ? 'sms' : 'email';
       if (document.getElementById('staff-draft') && !document.getElementById('msg-body')) channel = 'sms';
+      if (document.getElementById('em-body')) channel = document.getElementById('em-subject') ? 'email' : 'sms';
       var linkText = window.CrmMessageMerge
         ? window.CrmMessageMerge.insertLinkText({ name: el.getAttribute('data-name') || 'Sign up', url: el.getAttribute('data-url') || '' }, channel)
         : (el.getAttribute('data-url') || '');
@@ -13536,6 +13549,7 @@
     if (window.CrmMemberEdit && window.CrmMemberEdit.onInput(event.target, ui)) return;
     if (window.CrmClassBook && window.CrmClassBook.onInput(event.target, ui)) return;
     if (window.CrmPipeStep && window.CrmPipeStep.onInput(event.target, ui)) return;
+    if (window.CrmEventMessages && window.CrmEventMessages.onInput(event.target, eventMessagesCtx())) return;
     if (event.target.id === 'roster-q') { rosterFind(event.target.getAttribute('data-event')).q = event.target.value; pullRosterFind(); return; }
     if (event.target.id === 'pm-card-exp') { typeExpiry(event.target); return; }
     if (window.CrmCheckIn && window.CrmCheckIn.onInput(event.target, checkInCtx())) return;
@@ -14041,6 +14055,11 @@
       event.preventDefault();
       ui.composeLinkOpen = false;
       render();
+      return;
+    }
+    if (ui.eventMsg && ui.eventMsg.open && !ui.composeOpen && key === 'Escape') {
+      event.preventDefault();
+      window.CrmEventMessages.handle('em-close', event.target, eventMessagesCtx());
       return;
     }
     if (ui.composeOpen && key === 'Escape') {

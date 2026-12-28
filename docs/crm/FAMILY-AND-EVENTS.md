@@ -33,3 +33,14 @@ Dunning dates are attempt 1 on the bill date, +3 days, +7 days (`past_due`), +14
 Statements are a year of non-shadow ledger totals with `delivery: not_sent`.
 
 At-risk attendance is a query: recent classes at or below half of a baseline of at least four. It does not message anyone.
+
+## Email or text the people on an event's roster
+
+`GET` and `POST /v1/events/:id/messages`, and the same under `/v1/testing-events/:id` for a belt test (`crm/src/event-messages.ts`). Off until `event_roster_messages` is on in `crm_feature_flags` (migration 259); then the roster answers `canMessage` and the staff CRM shows Email and Text above it.
+
+- Staff pick everyone, going, waitlist, not paid, no waiver, or names. Each phone or email gets one message that names every child it speaks for. Children of one family, and a guest who gave the same contact, are one family.
+- Without `confirm` it is a preview: who gets it, who does not and why, the words, and the length. Nothing is stored. With `confirm`, at most 20 families a call.
+- Contacts, second email, name tags, opt-outs, quiet hours, test mode, senders and the log are the staff composer's (`staff-messages.ts`). They count as service messages. A stopped number or address is still left out.
+- `event_messages` keeps the words and `event_message_sends` one row for each address, written before the message goes out. The same words for the same event within 12 hours are one message, so a second press, a retry, or a second device sends nothing twice. When nobody can tell if it went out, it is kept as unclear and not sent again.
+- Email comes from the event's school and the reply goes there. A text to a family of another school that shares the number is filed at the family's own school, because that is where a reply to that number is filed.
+- Not covered: birthday parties, After School, and Go Ninja camp weeks, no-school days and Parents Night Out (`gn_sessions`). Their people are in other tables.
