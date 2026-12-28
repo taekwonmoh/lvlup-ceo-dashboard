@@ -370,6 +370,95 @@ const cardAtDesk = (registrationId: string) => ask(owner, 'POST', '/v1/pos/charg
 });
 const second = () => pool.query(`update guardians set secondary_email = 'second@example.test' where email = 'parent@example.test'`);
 
+/** Two people pay for this family: Jordan, and Lee, who each have a card and a second email of their own. */
+async function twoPayers(work: (who: Record<'Jordan' | 'Lee', { id: string; card: string; emails: string[] }>) => Promise<void>) {
+  const one = async (sql: string, args: unknown[] = []) => (await pool.query(sql, args)).rows[0].id as string;
+  const jordan = await one(`select id from guardians where email = 'parent@example.test'`);
+  const lee = await one(`insert into guardians (email, first_name, last_name, secondary_email) values ('lee@example.test', 'Lee', 'Sample', 'lee.second@example.test') returning id`);
+  await pool.query(`insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'contact')`, [FAMILY, lee]);
+  // The family's old second email is Lee's own address. It is still Lee who reads it.
+  await pool.query(`update guardians set secondary_email = 'lee@example.test' where id = $1`, [jordan]);
+  await pool.query(`update crm_feature_flags set enabled = true where key = 'split_payments'`);
+  const split = await one(`insert into payment_splits (family_id, member_id, location_id, share_kind, first_percent, start_on, created_by) values ($1, $2, 'waunakee', 'percent', 50, current_date - 5, 'test') returning id`, [FAMILY, MEMBER]);
+  const cards: string[] = [];
+  for (const [slot, id] of [[1, jordan], [2, lee]] as const) {
+    await pool.query(`insert into payment_split_payers (split_id, slot, guardian_id, pays_by_hand) values ($1, $2, $3, false)`, [split, slot, id]);
+    const card = await one(`insert into payment_profiles (location_id, family_id, customer_profile_id, payment_profile_id, brand, last4, exp_month, exp_year, environment, method_type, link_status)
+      values ('waunakee', null, $1, $2, 'Visa', $3, 12, 2099, 'sandbox', 'card', 'confirmed') returning id`, [`9200000${slot}`, `8200000${slot}`, `222${slot}`]);
+    await pool.query(`insert into payer_payment_methods (payment_profile_id, family_id, guardian_id, is_default, assigned_by) values ($1, $2, $3, true, 'payer')`, [card, FAMILY, id]);
+    cards.push(card);
+  }
+  try {
+    await work({ Jordan: { id: jordan, card: cards[0], emails: ['parent@example.test'] }, Lee: { id: lee, card: cards[1], emails: ['lee@example.test', 'lee.second@example.test'] } });
+  } finally {
+    await clearMoney();
+    await pool.query(`delete from payer_payment_methods`);
+    await pool.query(`delete from event_registrations`);
+    await pool.query(`delete from payment_split_payers`);
+    await pool.query(`delete from payment_splits`);
+    await pool.query(`delete from guardian_families where guardian_id = $1`, [lee]);
+    await pool.query(`delete from guardians where id = $1`, [lee]);
+    await pool.query(`update crm_feature_flags set enabled = false where key = 'split_payments'`);
+  }
+}
+const MONEY = /\$|Paid|Receipt number|Visa|Cash|ending/;
+
+test('two payers: what one of them pays at the desk is only in their own email, with cash and with a card, each way round', async () => {
+  await twoPayers(async who => {
+    for (const [payer, other] of [['Lee', 'Jordan'], ['Jordan', 'Lee']] as const) {
+      for (const how of ['cash', 'card'] as const) {
+        const said = `${payer} by ${how}`;
+        const added = await staff(await addEvent(PRICED));
+        gateway.emails.length = 0;
+        const sale = how === 'cash'
+          ? await ask(owner, 'POST', '/v1/pos/manual-payment', {
+            memberId: MEMBER, method: 'cash', register: true, saleKey: newKey(), payerGuardianId: who[payer].id, expectedTotalCents: 3500, due: { registrationId: added.body.registrationId },
+            lineItems: [{ kind: 'misc', category: 'events', description: 'Kick Camp', amountCents: 3500, qty: 1 }],
+          })
+          : await ask(owner, 'POST', '/v1/pos/charge', {
+            memberId: MEMBER, locationId: 'waunakee', paymentMethodId: who[payer].card, saleKey: newKey(), idempotencyKey: newKey(), expectedTotalCents: 3500, due: { registrationId: added.body.registrationId },
+            lineItems: [{ kind: 'misc', category: 'events', description: 'Kick Camp', amountCents: 3500, qty: 1 }],
+          });
+        assert.ok(sale.status < 300 && sale.body.receiptEmail === 'sent', `${said}: ${JSON.stringify(sale.body)}`);
+        const paid = gateway.emails.filter(mail => MONEY.test(JSON.stringify([mail.subject, mail.text, mail.html])));
+        assert.deepEqual(paid.map(mail => [mail.to].flat().join(',')), who[payer].emails, said);
+        for (const mail of paid) assert.match(mail.text, new RegExp(`^Hi ${payer},\\n[^]*Paid: \\$35\\.00`), said);
+        const rest = gateway.emails.filter(mail => !paid.includes(mail));
+        // The other parent reads that the student is going, and nothing about who paid, or how much.
+        assert.deepEqual(rest.map(mail => [mail.to].flat().join(',')), [who[other].emails[0]], said);
+        assert.match(rest[0].text, new RegExp(`^Hi ${other},\\n\\nRiley is signed up for Kick Camp\\.`), said);
+        assert.doesNotMatch(JSON.stringify([rest[0].subject, rest[0].text]), new RegExp(payer), said);
+        const count = gateway.emails.length;
+        await morning();
+        assert.deepEqual([gateway.emails.length, await owed()], [count, 0], `${said}: nobody is written to again`);
+      }
+    }
+  });
+});
+
+test('two payers: nobody reads an amount when staff do not know who paid', async () => {
+  await twoPayers(async () => {
+    const added = await staff(await addEvent(PRICED));
+    gateway.emails.length = 0;
+    const sale = await ask(owner, 'POST', '/v1/pos/manual-payment', {
+      memberId: MEMBER, method: 'cash', register: true, saleKey: newKey(), payerGuardianId: 'unknown', expectedTotalCents: 3500, due: { registrationId: added.body.registrationId },
+      lineItems: [{ kind: 'misc', category: 'events', description: 'Kick Camp', amountCents: 3500, qty: 1 }],
+    });
+    assert.equal(sale.status, 201, JSON.stringify(sale.body));
+    assert.deepEqual(mails(), ['parent@example.test', 'lee@example.test']);
+    for (const mail of gateway.emails) assert.doesNotMatch(JSON.stringify([mail.subject, mail.text, mail.html]), MONEY);
+  });
+});
+
+test('two payers: the sign-up email of a spot nobody paid for greets each parent by their own name', async () => {
+  await twoPayers(async () => {
+    await staff(await addEvent(PRICED));
+    gateway.emails.length = 0;
+    await morning();
+    assert.deepEqual(gateway.emails.map(mail => [[mail.to].flat().join(','), mail.text.split('\n')[0]]), [['parent@example.test', 'Hi Jordan,'], ['lee@example.test', 'Hi Lee,']]);
+  });
+});
+
 test('an event staff made for all schools is from the school of the student: LVLUP for LVLUP, Go Ninja for Go Ninja', async () => {
   const made = await ask(owner, 'POST', '/v1/events/admin', { name: 'All School Picnic', eventType: 'other', startsOn: inDays(9), startTime: '10:00', memberPriceCents: 0, nonMemberPriceCents: 0, allSchools: true }, { EVENTS_WRITE_ENABLED: '1' });
   assert.ok(made.status < 300, JSON.stringify(made.body));

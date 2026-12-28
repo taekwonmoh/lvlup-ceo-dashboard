@@ -51,7 +51,7 @@ const LINES = () => `
    where s.schedule_status = 'active' and s.source = 'gymdesk' and ms.status::text in ${LIVE} and ${BILLED('s')}`;
 
 /** Paid, closed, or not answered yet: more than a question about it. */
-const MOVED = new Set(['charged', 'settled', 'waived', 'planned', 'unconfirmed', 'declined', 'error']);
+const MOVED = new Set(['charged', 'settled', 'waived', 'planned', 'unconfirmed', 'declined', 'error', 'split']);
 type Item = { on: string; status: string };
 const itemsOf = (row: Record<string, any>): Item[] => (row.items || []) as Item[];
 const moneyOn = (row: Record<string, any>) => row.desk_paid === true || itemsOf(row).some(item => MOVED.has(item.status));

@@ -71,6 +71,7 @@ import { CrmError } from './errors.ts';
 import { decideIntro, giveIntroCredit, type IntroAsk, type IntroResult } from './intro-credit.ts';
 import { assertNoPhoneText, joinName } from './names.ts';
 import { assertMaySell, ON_THE_LIST, TUITION_INTERVALS } from './plan-offers.ts';
+import { askTheSchool, isSeparate } from './payer-scope.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -338,6 +339,8 @@ export async function enrollFamily(
 
   if (linkFamilyId) {
     assertCanUseFamily(actor, kind, linkFamilyId);
+    // Two payers: nobody online can say who pays for one more membership.
+    if (kind !== 'staff' && await isSeparate(pool, linkFamilyId)) throw askTheSchool();
     const famCheck = await pool.query(`select id from families where id = $1`, [linkFamilyId]);
     if (!famCheck.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
     if (kind === 'staff') {

@@ -243,7 +243,7 @@
   function rowHtml(ctx, row, index, where) {
     var esc = ctx.esc;
     var school = ctx.school(row.locationId);
-    var facts = [day(row.paidOn), where === 'list' ? (school && school.name) || row.locationId : '', row.method, statusText(ctx, row)].filter(Boolean).join(' · ');
+    var facts = [day(row.paidOn), where === 'list' ? (school && school.name) || row.locationId : '', row.payerName ? (row.type === 'payment' ? 'paid by ' : 'paid back to ') + row.payerName : '', row.method, statusText(ctx, row)].filter(Boolean).join(' · ');
     var more = [parts(ctx, row), row.invoiceNumber ? 'Invoice ' + row.invoiceNumber : '', row.transactionId ? 'Transaction ' + row.transactionId : '', noteText(row),
       row.source === 'gymdesk' && row.type === 'payment' && (row.status === 'paid' || row.status === 'approved') ? 'Taken in GymDesk, so refund it there' : ''].filter(Boolean).join(' · ');
     var title = where === 'list' ? [row.memberName || 'No name', row.description || row.kind].filter(Boolean).join(' · ') : row.description || row.kind || 'Payment';
@@ -647,7 +647,7 @@
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-review">Next</button>' + close + '</div>';
     } else if (refund.step === 'confirm') {
       var forWho = partOf(refund.itemId);
-      body = (refund.message ? saidHtml(ctx, 'warn', 'We do not know yet if it went through.', refund.message) : '') + '<p><strong>' + (byHand ? 'Record ' + esc(ctx.money(centsOf(refund.amount))) + ' given back?' : 'Give back ' + esc(ctx.money(centsOf(refund.amount))) + ' to ' + esc(row.method) + '?') + '</strong></p>' +
+      body = (refund.message ? saidHtml(ctx, 'warn', 'We do not know yet if it went through.', refund.message) : '') + '<p><strong>' + (byHand ? 'Record ' + esc(ctx.money(centsOf(refund.amount))) + ' given back?' : 'Give back ' + esc(ctx.money(centsOf(refund.amount))) + ' to ' + esc((row.payerName ? row.payerName + '’s ' : '') + row.method) + '?') + '</strong></p>' +
         (forWho ? '<p>For ' + esc(forWho.child) + ', ' + esc(forWho.date) + '.</p>' : '') + goneHtml(ctx, forWho) + (forWho && isAnyway() ? '<p class="note">By the rule ' + (forWho.owedCents ? 'only ' + esc(ctx.money(forWho.owedCents)) + ' goes' : 'nothing goes') + ' back for this child. You give it back anyway.</p>' : '') + (forWho && isPartial() ? '<p class="note">' + esc(forWho.child) + ' keeps the spot and stays on the list.</p>' : '') + '<p class="meta">' + esc(refund.reason) + '</p>' +
         (byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>'
           : centsOf(refund.amount) === row.amountCents ? '<p class="meta">If the payment has not settled yet, the charge is canceled instead.</p>' : '') +
@@ -672,7 +672,7 @@
     }
     return '<div class="sheet tx-refund' + (campOf(row) ? ' tx-camp' : '') + '"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Refund"><h2>Refund</h2>' +
-      '<p class="lede">' + esc([row.memberName, row.description || row.kind, day(row.paidOn), ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '</p>' + body +
+      '<p class="lede">' + esc([row.memberName, row.description || row.kind, day(row.paidOn), row.payerName ? 'paid by ' + row.payerName : '', ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '</p>' + body +
       (refund.step === 'edit' && !campOf(row) ? '<p class="meta">' + (asksBooking() ? 'If this is for an event or a party, the next step asks what happens to the booking.' : 'A refund does not cancel a membership, class, party, event, or shop order. Do that separately.') + (row.monthNote ? ' ' + esc(row.monthNote) : '') + '</p>' : '') + '</div></div>';
   }
 

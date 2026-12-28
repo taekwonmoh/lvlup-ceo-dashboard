@@ -175,12 +175,11 @@ test('two parents who share the bill see no GymDesk payment, because it does not
   const other = await w.kid();
   await gymdesk(kid);
   await gymdesk(other);
-  await w.pool.query('create table if not exists payment_splits (family_id uuid)');
-  await w.pool.query('insert into payment_splits (family_id) values ($1)', [kid.family]);
+  await w.pool.query(`insert into payment_splits (family_id, location_id, share_kind, first_percent, start_on, created_by) values ($1, 'waunakee', 'percent', 50, '2027-01-01', 'test')`, [kid.family]);
   try {
     assert.deepEqual([(await page(kid.family)).items, (await page(kid.family)).askSchoolAboutEarlier], [[], true]);
     assert.equal((await page(other.family)).items.length, 1);
-  } finally { await w.pool.query('drop table payment_splits'); }
+  } finally { await w.pool.query('delete from payment_splits'); }
 });
 
 test('no more of a card number than its last four digits is ever sent', () => {

@@ -23,6 +23,7 @@ import type { Queryable } from './payment-link.ts';
 import { canceledButListed } from './gymdesk-canceled.ts';
 import { plansToPick } from './plan-pick.ts';
 import type { Sql } from './query.ts';
+import { unpaidShares } from './split-unpaid.ts';
 
 export const ITEM_SQL = `
   select i.id::text as id, i.schedule_id::text as schedule_id, i.membership_id::text as membership_id, i.location_id, i.bill_date::text as bill_date,
@@ -104,7 +105,7 @@ function whyNotQueued(item: { status: string; attempt: number; reason: string | 
   if (!['declined', 'error'].includes(item.status) || item.attempt >= 9 || !line) return 'Check whether it was already paid or closed.';
   if (line.action === 'charge' || line.reason === 'retry_later') return 'It is already set to be tried again.';
   if (!QUEUE_CLEARS.has(line.reason || '')) return reasonText(line.reason);
-  return line.method ? null : line.noMethod === 'no_default_method' || line.noMethod === 'choose_lvlup_card' ? REASON_TEXT[line.noMethod] : 'This family has no saved payment method that works here.';
+  return line.method ? null : line.noMethod === 'no_default_method' || line.noMethod === 'choose_lvlup_card' || line.noMethod === 'split_off' ? REASON_TEXT[line.noMethod] : 'This family has no saved payment method that works here.';
 }
 
 /** Of the bills only the desk takes, the ones somebody has to answer for. The rest are taken on the profile. */
@@ -134,13 +135,16 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
   const lines = items.length || started ? (await planBillingRun(pool, { on: today, locationIds, scheduleIds, config, env })).lines : [];
   // Tomorrow's run takes a bill today's limit left. One that is more than the whole limit is never taken, so a person has to.
   const overCap = (line: PlanLine) => line.reason === 'over_day_cap' && line.totalCents > (schools.get(line.overAt || line.merchantLocationId)?.dayCapCents ?? Infinity);
-  const lineOf = new Map(lines.flatMap(line => (line.itemId ? [[line.itemId, line] as const] : [])));
+  const lineOf = new Map(lines.flatMap(line => (line.itemId && line.kind !== 'share' ? [[line.itemId, line] as const] : [])));
   // The morning run passes over a bill whose LVLUP account is paused or not ready, without a word. A person is told the day it is due.
   const onHold = (line: PlanLine | undefined) => carrierWaits(line, config.maxDaysLate);
   const waiting = lines.filter(line => line.kind === 'due' && (!NOT_BILLED_HERE.has(line.blockedBy) || (line.deskOnly && ASKED_AT_DESK.has(line.reason || ''))) && (line.action === 'decide' || line.action === 'no_method' || line.reason === 'pays_in_person' || overCap(line) || (chargingOn && line.action === 'charge' && !!onHold(line))));
   const offer = (line: PlanLine | undefined) => (chargingOn ? chargeOffer(line) : null);
+  const shares = await unpaidShares(pool, env, { locationIds, today, lines });
   return {
     chargingOn,
+    /** Split bills with a share nobody has paid, one row for each share. */
+    ...(shares.length ? { shares } : {}),
     items: items.map(item => {
       const line = item.status === 'unconfirmed' ? undefined : lineOf.get(item.id);
       const words = wordsFor(item, line, today);

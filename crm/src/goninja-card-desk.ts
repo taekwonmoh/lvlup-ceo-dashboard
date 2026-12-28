@@ -107,13 +107,16 @@ async function choices(pool: SqlPool, actor: Actor, rawId: unknown, on: string) 
   const familyId = String(row.family_id), locationId = String(row.location_id);
   const account = merchantAccountKey(locationId);
   if (!isGoNinjaAccount(account)) throw new CrmError(409, 'not_used', 'Only a Go Ninja bill can use a payment method saved at LVLUP. Nothing was changed.');
+  const rule = await loadCardRule(pool, [familyId], true);
+  // Two payers: every saved method is one parent's own, and the rule never takes one.
+  if (rule.own.has(familyId)) throw new CrmError(409, 'own_cards', 'This family has two payers, and each payment method belongs to one of them. The parent who pays this bill can save one for Go Ninja. Nothing was changed.');
   const profiles = (await loadProfiles(pool, [familyId])).get(familyId) || [];
   const usable = lvlupChoices(profiles, on);
   // Which LVLUP schools a family pays at is theirs to know only for a login that sees those schools.
   if (usable.some(profile => !canSeeLocation(actor, profile.locationId))) {
     throw new CrmError(403, 'ask_lvlup', 'This family has payment methods at an LVLUP school you cannot see. Ask an owner to choose.');
   }
-  const now = pickFamilyMethod(profiles, { familyId, account, on, autopay: null, rule: await loadCardRule(pool, [familyId], true) });
+  const now = pickFamilyMethod(profiles, { familyId, account, on, autopay: null, rule });
   return {
     familyId, locationId, chosenId: now.borrowed ? now.profile!.id : null,
     methods: usable.map(profile => ({ id: profile.id, label: savedAtLabel(savedMethodLabel(profile.brand, profile.last4, profile.methodType === 'bank' ? 'bank' : 'card'), profile.locationId) })),

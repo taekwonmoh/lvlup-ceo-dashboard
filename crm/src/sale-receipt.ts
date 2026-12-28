@@ -104,7 +104,7 @@ const NOT_REACHED = new Set<ReceiptStatus>(['not_sent', 'no_email', 'bounced']);
 async function toEach(db: Queryable, paid: PaidPayment, tuition: boolean, back: boolean, one: (email: string | null, who: string) => Promise<ReceiptStatus>): Promise<Told> {
   const payer = !tuition || back ? await buyerEmail(db, paid) : null;
   if (!tuition && !back) return { status: await one(payer, ''), missed: [] };
-  const asked = await receiptParents(db, paid.familyId);
+  const asked = await receiptParents(db, paid.familyId, paid.payerGuardianId);
   const same = (email: string) => email.trim().toLowerCase() === payer?.trim().toLowerCase();
   if (payer && !asked.some(parent => same(parent.email))) asked.unshift({ email: payer, firstName: '' });
   if (!asked.length && back) return { status: await one(null, ''), missed: [] };
@@ -178,10 +178,10 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
       const allBack = givenBackCents > 0 && givenBackCents >= paid.totalCents;
       const plain = tuition || (asked && paid.source === 'event' && ['sent', 'before', 'off', 'not_asked'].includes(before!));
       const signup = plain ? null : await signupOfPayment(db, paid);
-      const words = signup ? { signup: signup.words } : {};
+      const words = (to: string | null) => (signup ? { signup: signup.words(to) } : {});
       if (asked) {
         const email = asked.email || await buyerEmail(db, paid);
-        status = await send(db, followUp!, { ...receipt, ...words, email, receiptKey: `sale-receipt:${paymentRef}:${asked.sendKey}` }, paid);
+        status = await send(db, followUp!, { ...receipt, ...words(email), email, receiptKey: `sale-receipt:${paymentRef}:${asked.sendKey}` }, paid);
         if (status === 'sent') {
           await closeReceiptTasks(db, paid, email!);
           open = tuition && (before === null || before === 'part_sent');
@@ -191,7 +191,7 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
       } else if (allBack && !signup) status = 'not_asked'; // "Thank you for your payment" now would only confuse them.
       else if (signup) {
         // Another email told them that all of the money went back. They still have the spot, so this one is only about that.
-        const told = await tellEach(signup.emails, email => send(db, followUp!, { ...receipt, ...words, ...(allBack ? { amountCents: 0 } : {}), email, receiptKey: paidEmailKey(paid, email, signup.buyer) }, paid));
+        const told = await tellEach(signup.emails, email => send(db, followUp!, { ...receipt, ...words(email), ...(allBack || signup.noMoney(email) ? { amountCents: 0 } : {}), email, receiptKey: paidEmailKey(paid, email, signup.buyer) }, paid));
         status = told.status;
         // The family still has to be told the day and the time, so the morning job tries this one again too, also when only one address missed it.
         open = !how.last && told.missed.length > 0 && (status === 'sent' || (status === 'not_sent' && signup.noteIds.length > 0));

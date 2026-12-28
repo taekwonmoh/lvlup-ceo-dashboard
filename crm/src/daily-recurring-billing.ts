@@ -20,7 +20,7 @@ import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays, isGoNinjaAfterschool } from './billing.ts';
 import {
-  gatewayInvoiceNumber, loadBillingConfig, merchantAccountId, methodStillChosen, planBillingRun, scheduledCents, takeRoom,
+  gatewayInvoiceNumber, loadBillingConfig, merchantAccountId, methodStillChosen, planBillingRun, scheduledCents, takeRoom, TAKES_MONEY,
   type BillingPlan, type PlanLine, type RecurringConfig,
 } from './billing-plan.ts';
 import { chargeUnconfirmed } from './billing-collect.ts';
@@ -37,6 +37,7 @@ import { lockPayment } from './money-back.ts';
 import { followUpDepsFromEnv, type FollowUpDeps, type FollowUpEnv } from './payment-followup.ts';
 import { recordGatewayPayment, recurringClaimKey, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { chargeShare, closeStaleShares, openAndCharge } from './split-shares.ts';
 import { creditedDescription, creditedItems, newCredit, settleCredits } from './tuition-credits.ts';
 import { closeDoneBillTasks, closeCardTasks } from './payment-tasks.ts';
 import { askAboutExpiredCard, askForSavedCard, askToChargeNewCard, billOf, sendDeclineNotice, sendLateDeclines, sendLateReceipts, sendTuitionReceipts } from './tuition-notices.ts';
@@ -64,6 +65,8 @@ export type LineStatus =
   /** Would be charged. Only in a dry run, or when the run ran out of time. */
   | 'planned' | 'leftover'
   | 'charged' | 'declined' | 'unconfirmed' | 'error'
+  /** A split bill was opened and nobody's share could be charged. */
+  | 'opened'
   | 'settled' | 'skipped' | 'decision' | 'missing_profile';
 
 /** One line of a run, as saved. Ids, amounts, and codes. No names and no card details. */
@@ -91,6 +94,12 @@ export type RunLine = {
   transactionId: string | null;
   /** The charge was never asked for: the login was refused, or the account or saved record is wrong. */
   stops?: 'setup' | 'record';
+  /** Each payer's part of a split bill. On such a line, status is the worst of them. */
+  shares?: RunLine[];
+  /** On a share's own line. */
+  shareId?: string;
+  slot?: 1 | 2;
+  payerName?: string;
 };
 
 export type DailyRunResult = {
@@ -108,6 +117,8 @@ export type DailyRunResult = {
   leftoverCount: number;
   plannedCents: number;
   chargedCents: number;
+  /** Split bills with one share in and one not. Left out when there is none. */
+  partPaidCount?: number;
   lines: RunLine[];
   errorSummary: string | null;
   config: RecurringConfig;
@@ -147,18 +158,18 @@ export type RunContext = {
   config: RecurringConfig;
 };
 
-function runLine(line: PlanLine, status: LineStatus, extra: Partial<RunLine> = {}): RunLine {
+export function runLine(line: PlanLine, status: LineStatus, extra: Partial<RunLine> = {}): RunLine {
   return {
     scheduleId: line.scheduleId, membershipId: line.membershipId, familyId: line.familyId, memberId: line.memberId, locationId: line.locationId,
     dueOn: line.dueOn, tuitionCents: line.tuitionCents, creditCents: line.creditCents, feeCents: line.feeCents, totalCents: line.totalCents, attempt: line.attempt,
     itemId: line.itemId, invoiceNumber: line.invoiceNumber, status, reason: line.reason, nextOn: line.moveTo, until: line.until,
-    retryOn: line.retryOn, transactionId: null, ...extra,
+    retryOn: line.retryOn, transactionId: null, ...(line.share ? { shareId: line.share.id, slot: line.share.slot, payerName: line.share.name } : {}), ...extra,
   };
 }
 
 /** The status a line has when nothing was carried out. */
 function plannedStatus(line: PlanLine): LineStatus {
-  if (line.action === 'charge') return line.blockedBy ? 'skipped' : 'planned';
+  if (TAKES_MONEY.has(line.action)) return line.blockedBy ? 'skipped' : 'planned';
   if (line.action === 'settle') return 'settled';
   if (line.action === 'no_method') return 'missing_profile';
   if (line.reason === 'over_day_cap') return 'leftover';
@@ -167,7 +178,7 @@ function plannedStatus(line: PlanLine): LineStatus {
 
 /** Somebody else changed or claimed this bill since the plan was made. */
 export class Changed extends Error {
-  readonly reason: 'already_handled' | 'price_changed' | 'method_changed' | 'credit_changed' | 'over_day_cap';
+  readonly reason: 'already_handled' | 'price_changed' | 'method_changed' | 'credit_changed' | 'over_day_cap' | 'split_changed' | 'split_off';
   constructor(reason: Changed['reason'] = 'already_handled') {
     super(reason);
     this.reason = reason;
@@ -198,7 +209,7 @@ export async function useCredit(client: Sql, line: PlanLine, input: { on: string
 }
 
 /** A price, credit, or payment method that changed under the run, or a daily limit another run used up, is looked at again next time. Anything else was dealt with elsewhere. */
-const changedLine = (line: PlanLine, { reason }: Changed): RunLine => runLine(line, reason === 'already_handled' ? 'skipped' : 'leftover', { reason });
+export const changedLine = (line: PlanLine, { reason }: Changed): RunLine => runLine(line, reason === 'already_handled' ? 'skipped' : 'leftover', { reason });
 
 /** SQL: the bill has a row already, and costs something else now: a credit, a part paid, or a new price after its money went back. */
 const REPRICED = `recurring_billing_items.credit_cents <> excluded.credit_cents or (excluded.status = 'skipped' and excluded.settled_with <> '[]'::jsonb)
@@ -217,7 +228,7 @@ export async function saveItem(client: Sql, ctx: Pick<RunContext, 'runId'>, line
             total_cents = case when ${REPRICED} then excluded.total_cents else recurring_billing_items.total_cents end,
             credit_cents = excluded.credit_cents, run_id = excluded.run_id, status = excluded.status, live_claim = false, needs_staff = excluded.needs_staff, retry_on = null,
             reason = excluded.reason, settled_with = recurring_billing_items.settled_with || excluded.settled_with, updated_at = now()
-      where recurring_billing_items.status not in ('charged', 'settled', 'waived')
+      where recurring_billing_items.status not in ('charged', 'settled', 'waived', 'split')
         and not (recurring_billing_items.live_claim and recurring_billing_items.status in ('planned', 'unconfirmed'))
      returning id::text as id`,
     [ctx.runId, line.scheduleId, line.dueOn, line.locationId, line.membershipId, line.tuitionCents, line.rateSource, item.status,
@@ -297,6 +308,15 @@ export async function stillPaid(client: Sql, line: PlanLine): Promise<void> {
 
 /** Leave a bill for a person, and let later months go on. */
 async function saveDecision(ctx: RunContext, line: PlanLine): Promise<RunLine> {
+  // It waits as it is, and goes on the day split payments are turned on again.
+  if (line.reason === 'split_off') return runLine(line, 'decision');
+  if (line.share) {
+    // Only this payer's share. The bill, and the other share, are left as they are.
+    await ctx.pool.query(
+      `update recurring_billing_shares set needs_staff = true, retry_on = null, updated_at = now()
+        where id = $1 and status in ('due', 'declined', 'error') and (not needs_staff or retry_on is not null)`, [line.share.id]);
+    return runLine(line, 'decision');
+  }
   if (line.kind === 'retry') {
     // Cancelled, on hold, partly paid, or no card since the decline: still owed, no longer tried by itself.
     await ctx.pool.query(`update recurring_billing_items set needs_staff = true, retry_on = null, updated_at = now() where id = $1 and not needs_staff`, [line.itemId]);
@@ -341,7 +361,7 @@ type Claim = { itemId: string; attempt: number; firstFailedOn: string | null; /*
 /** Take the bill before the card is charged. Changed when it was already taken, or is not what the plan saw. */
 async function claimLine(ctx: RunContext, line: PlanLine, pastLimit: boolean): Promise<Claim | Changed> {
   const method = line.method!;
-  const values = [ctx.runId, line.tuitionCents, line.feeCents, line.totalCents, ctx.now.toISOString(), method.profileId, method.label, line.creditCents, method.merchantLocationId];
+  const values = [ctx.runId, line.tuitionCents, line.feeCents, line.totalCents, ctx.now.toISOString(), method.profileId, method.label, line.creditCents, method.merchantLocationId, line.payer?.guardianId ?? null];
   try {
     return await withTx(ctx.pool, async client => {
       if (line.kind === 'due') {
@@ -355,20 +375,20 @@ async function claimLine(ctx: RunContext, line: PlanLine, pastLimit: boolean): P
       const row = (line.itemId
         ? await client.query(
           `update recurring_billing_items
-              set run_id = $1, amount_cents = $2, fee_cents = $3, total_cents = $4, attempted_at = $5, payment_profile_id = $6, method_label = $7, credit_cents = $8, merchant_location_id = $9,
+              set run_id = $1, amount_cents = $2, fee_cents = $3, total_cents = $4, attempted_at = $5, payment_profile_id = $6, method_label = $7, credit_cents = $8, merchant_location_id = $9, payer_guardian_id = $10,
                   status = 'planned', live_claim = true, attempt_count = attempt_count + 1, needs_staff = false, retry_on = null, reason = null, notification_status = null, updated_at = now()
-            where id = $10 and status in ('declined', 'error', 'skipped') and attempt_count = $11 and attempt_count < 9
+            where id = $11 and status in ('declined', 'error', 'skipped') and attempt_count = $12 and attempt_count < 9
             returning id::text as id, attempt_count, first_failed_on::text as first_failed_on`,
           [...values, line.itemId, line.attempt - 1],
         )
         : await client.query(
           `insert into recurring_billing_items
-             (run_id, amount_cents, fee_cents, total_cents, attempted_at, payment_profile_id, method_label, credit_cents, merchant_location_id,
+             (run_id, amount_cents, fee_cents, total_cents, attempted_at, payment_profile_id, method_label, credit_cents, merchant_location_id, payer_guardian_id,
               schedule_id, bill_date, location_id, membership_id, rate_source, settled_with, status, live_claim, attempt_count)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::date, $12, $13, $14, $15::jsonb, 'planned', true, 1)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::date, $13, $14, $15, $16::jsonb, 'planned', true, 1)
            on conflict (schedule_id, bill_date) do update
               set run_id = excluded.run_id, amount_cents = excluded.amount_cents, fee_cents = excluded.fee_cents, total_cents = excluded.total_cents,
-                  attempted_at = excluded.attempted_at, payment_profile_id = excluded.payment_profile_id, method_label = excluded.method_label, credit_cents = excluded.credit_cents, merchant_location_id = excluded.merchant_location_id,
+                  attempted_at = excluded.attempted_at, payment_profile_id = excluded.payment_profile_id, method_label = excluded.method_label, credit_cents = excluded.credit_cents, merchant_location_id = excluded.merchant_location_id, payer_guardian_id = excluded.payer_guardian_id,
                   rate_source = excluded.rate_source, settled_with = recurring_billing_items.settled_with || excluded.settled_with, status = 'planned', live_claim = true, attempt_count = 1, reason = null, notification_status = null, updated_at = now()
             where not recurring_billing_items.live_claim and not recurring_billing_items.needs_staff
               and recurring_billing_items.status in ('planned', 'skipped', 'missing_profile', 'error')
@@ -532,6 +552,7 @@ export async function finishCharged(ctx: RunContext, line: PlanLine, claim: { it
     brand: line.method?.brand || null,
     last4: line.method?.last4 || null,
     source: 'recurring',
+    ...(line.payer?.guardianId ? { payerGuardianId: line.payer.guardianId } : {}),
     lines: [{
       category: isGoNinjaAfterschool(line.locationId, line.planName) ? 'gn_after_school' : line.locationId.startsWith('goninja') ? 'gn_classes' : 'tuition',
       // The amount is what was collected. The credit is said, never booked as money.
@@ -621,7 +642,7 @@ async function tellFamily(ctx: RunContext, itemId: string, send: (followUp: Foll
 
 const notSent = (err: unknown) => console.error(JSON.stringify({ event: 'late_tuition_emails_failed', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
 
-const followUpOf = (ctx: { deps: DailyRunDeps; env: RecurringBillingEnv; pool: SqlPool }) =>
+export const followUpOf = (ctx: { deps: DailyRunDeps; env: RecurringBillingEnv; pool: SqlPool }) =>
   ({ ...(ctx.deps.followUp || followUpDepsFromEnv(ctx.env, ctx.pool)), ...(ctx.deps.clock ? { clock: ctx.deps.clock } : {}) });
 
 /** Goes on from the time a run was given. */
@@ -649,7 +670,7 @@ export async function closeStaleClaims(pool: SqlPool, now: Date): Promise<number
       [row.membership_id, row.bill_date, row.status === 'charged' ? 'charged' : 'pending', row.status !== 'charged', row.gateway_transaction_id],
     );
   }
-  return rows.length;
+  return rows.length + await closeStaleShares(pool, new Date(now.getTime() - STALE_MS));
 }
 
 export async function startRun(pool: SqlPool, input: { on: string; mode: 'dry_run' | 'live'; triggeredBy: 'cron' | 'manual'; actorEmail: string | null; locationIds: string[] }): Promise<string> {
@@ -661,18 +682,24 @@ export async function startRun(pool: SqlPool, input: { on: string; mode: 'dry_ru
 
 function totalsOf(lines: RunLine[]) {
   const of = (...statuses: LineStatus[]) => lines.filter(line => statuses.includes(line.status));
-  const cents = (rows: RunLine[]) => rows.reduce((sum, line) => sum + line.totalCents, 0);
+  // One bill in the counts, and each payer's own charge in the money.
+  const money = lines.flatMap(line => line.shares || [line]);
+  const cents = (...statuses: LineStatus[]) => money.filter(line => statuses.includes(line.status)).reduce((sum, line) => sum + line.totalCents, 0);
+  const partPaid = lines.filter(line => line.shares?.some(share => share.status === 'charged' || share.status === 'settled')
+    && line.shares.some(share => share.status !== 'charged' && share.status !== 'settled')).length;
   return {
     plannedCount: of('planned', 'charged', 'leftover').length,
     chargedCount: of('charged').length,
     declinedCount: of('declined').length,
-    skippedCount: of('skipped', 'settled', 'decision').length,
+    skippedCount: of('skipped', 'settled', 'decision', 'opened').length,
     missingProfileCount: of('missing_profile').length,
     errorCount: of('error').length,
     unconfirmedCount: of('unconfirmed').length,
     leftoverCount: of('leftover').length,
-    plannedCents: cents(of('planned', 'charged', 'leftover')),
-    chargedCents: cents(of('charged')),
+    plannedCents: cents('planned', 'charged', 'leftover'),
+    chargedCents: cents('charged'),
+    /** Split bills where one payer's share is in and the other's is not. */
+    ...(partPaid ? { partPaidCount: partPaid } : {}),
   };
 }
 
@@ -754,11 +781,33 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
   /** How many bills in a row went wrong on a card account, and how. */
   const inRow = new Map<string, { unclear: number; declined: number; record: number }>();
   let off = false;
-  const work = (line: PlanLine) => !line.blockedBy && (line.action === 'charge' || line.action === 'settle' || !!line.moveTo || line.kind === 'retry');
+  /** `carrier`: the LVLUP account that takes a Go Ninja bill. */
+  const stillOn = async (school: string, carrier: string | null = null): Promise<boolean> => {
+    const now = await switchesNow(ctx.pool, school, carrier);
+    if (now.on && now.schoolOn && now.carrierOn) return true;
+    if (now.on && now.schoolOn) {
+      notes.push(`lvlup_account_stopped:${school}`);
+      return false;
+    }
+    if (!now.on) off = true;
+    else stopped.add(school);
+    notes.push(now.on ? `school_turned_off:${school}` : 'turned_off');
+    return false;
+  };
+  /** `account`: the card account that was asked. */
+  const count = (account: string, result: RunLine): RunLine => {
+    const stop = stopAfter(inRow, account, result);
+    if (stop) {
+      stopped.add(account);
+      notes.push(`${stop}:${account}`);
+    }
+    return result;
+  };
+  const work = (line: PlanLine) => !line.blockedBy && (TAKES_MONEY.has(line.action) || line.action === 'settle' || !!line.moveTo || line.kind !== 'due');
   for (const family of families(plan)) {
     // Everyone after this waits for the next run, and is reported.
     if (off || Date.now() - started >= budget) {
-      lines.push(...family.lines.map(line => runLine(line, work(line) && line.action === 'charge' ? 'leftover' : plannedStatus(line))));
+      lines.push(...family.lines.map(line => runLine(line, work(line) && TAKES_MONEY.has(line.action) ? 'leftover' : plannedStatus(line))));
       if (family.lines.some(work)) notes.push(off ? 'turned_off' : 'out_of_time');
       continue;
     }
@@ -784,7 +833,7 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
           if (since) notes.push(`${line.blockedBy === 'lvlup_account_paused' ? 'lvlup_account_stopped' : 'school_turned_off'}:${school}`);
           lines.push(runLine(line, since ? 'leftover' : 'skipped', { reason: line.blockedBy }));
         }
-        else if (off) lines.push(runLine(line, line.action === 'charge' ? 'leftover' : plannedStatus(line)));
+        else if (off) lines.push(runLine(line, TAKES_MONEY.has(line.action) ? 'leftover' : plannedStatus(line)));
         else if (line.action === 'settle') lines.push(await settleLine(ctx, line));
         else if (line.action === 'decide') {
           // First, so a run that stops here tells them the next time.
@@ -801,29 +850,11 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
           notes.push(`lvlup_account_stopped:${school}`);
           lines.push(runLine(line, 'leftover'));
         }
-        else {
-          const account = carrierOf(line) || school;
-          const now = await switchesNow(ctx.pool, school, carrierOf(line));
-          if (!now.on || !now.schoolOn) {
-            if (!now.on) off = true;
-            else stopped.add(school);
-            notes.push(now.on ? `school_turned_off:${school}` : 'turned_off');
-            lines.push(runLine(line, 'leftover'));
-            continue;
-          }
-          if (!now.carrierOn) {
-            notes.push(`lvlup_account_stopped:${school}`);
-            lines.push(runLine(line, 'leftover'));
-            continue;
-          }
-          const result = await chargeLine(ctx, line);
-          lines.push(result);
-          const stop = stopAfter(inRow, account, result);
-          if (stop) {
-            stopped.add(account);
-            notes.push(`${stop}:${account}`);
-          }
+        else if (!(await stillOn(school, carrierOf(line)))) lines.push(runLine(line, 'leftover'));
+        else if (line.action === 'split') {
+          lines.push(await openAndCharge(ctx, line, async (share, charge) => (off || stopped.has(school) || !(await stillOn(school)) ? runLine(share, 'leftover') : count(school, await charge()))));
         }
+        else lines.push(count(carrierOf(line) || school, await (line.action === 'share' ? chargeShare(ctx, line) : chargeLine(ctx, line))));
       } catch (err) {
         if (err instanceof Changed) lines.push(changedLine(line, err));
         else {
@@ -868,7 +899,7 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
     if (noLogin) throw new CrmError(409, 'no_own_login', `${reasonText('no_own_login')} Nothing was charged.`);
   }
   if (manualLive && (input.expectedCount != null || input.expectedCents != null)) {
-    const charges = plan.lines.filter(line => line.action === 'charge' && !line.blockedBy);
+    const charges = plan.lines.filter(line => TAKES_MONEY.has(line.action) && line.totalCents > 0 && !line.blockedBy);
     const cents = charges.reduce((sum, line) => sum + line.totalCents, 0);
     if (charges.length !== input.expectedCount || cents !== input.expectedCents) {
       throw new CrmError(409, 'preview_changed', 'The list changed since you looked. Check it again. Nothing was charged.', { count: charges.length, totalCents: cents });
@@ -962,7 +993,10 @@ function runView(row: Record<string, unknown>, actor: Actor, withLines: boolean)
   const all = Array.isArray(row.lines) ? row.lines as RunLine[] : [];
   const mine = all.filter(line => canSeeLocation(actor, line.locationId));
   const everything = LOCATION_IDS.every(id => canSeeLocation(actor, id));
+  // Read from the saved lines: it has no column of its own.
+  const { partPaidCount } = totalsOf(mine);
   const saved = {
+    ...(partPaidCount ? { partPaidCount } : {}),
     plannedCount: Number(row.planned_count), chargedCount: Number(row.charged_count), declinedCount: Number(row.declined_count),
     skippedCount: Number(row.skipped_count), missingProfileCount: Number(row.missing_profile_count), errorCount: Number(row.error_count),
     unconfirmedCount: Number(row.unconfirmed_count), leftoverCount: Number(row.leftover_count),
@@ -1017,7 +1051,8 @@ async function getRun(pool: SqlPool, actor: Actor, id: string) {
        from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = any($1::uuid[]) group by 1`,
     [[...new Set(view.lines.flatMap(line => line.membershipId || []))]],
   )).rows.map(item => [String(item.id), { names: String(item.names), memberId: String(item.member_id) }]));
-  return { status: 200, body: { ...view, lines: view.lines.map(line => ({ ...line, memberNames: names.get(line.membershipId || '')?.names || '', memberId: names.get(line.membershipId || '')?.memberId || null, reasonText: runText(line.reason) })) } };
+  return { status: 200, body: { ...view, lines: view.lines.map(line => ({ ...line, memberNames: names.get(line.membershipId || '')?.names || '', memberId: names.get(line.membershipId || '')?.memberId || null, reasonText: runText(line.reason),
+    ...(line.shares ? { shares: line.shares.map(share => ({ ...share, reasonText: runText(share.reason) })) } : {}) })) } };
 }
 
 const optionalInt = (value: unknown): number | undefined => (value == null || value === '' ? undefined : Number(value));

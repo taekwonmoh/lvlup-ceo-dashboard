@@ -22,7 +22,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { fetchTransactionDetails, findByInvoice, refundStage, type ReportEnv } from './authnet-reports.ts';
 import { merchantAccountFor } from './billing.ts';
 import { answerBill } from './billing-items.ts';
-import { advanceBillDate, cadenceOf, gatewayInvoiceNumber, recurringInvoiceNumber } from './billing-plan.ts';
+import { advanceBillDate, cadenceOf, gatewayInvoiceNumber, recurringInvoiceNumber, shareInvoiceNumber } from './billing-plan.ts';
 import { setBillDate } from './billing-schedule.ts';
 import { closeRescueForBill } from './card-rescue.ts';
 import { chicagoToday } from './dates.ts';
@@ -35,11 +35,12 @@ import { lookIn } from './goninja-card.ts';
 import { finishRefund, loadPaidPayment, lockPayment, UNCLEAR_REFUND, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { walkInFromNote } from './walk-in.ts';
-import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, paymentFromDailyBill, recordGatewayPayment } from './payments-ledger.ts';
+import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, paymentFromDailyBill, paymentFromShare, recordGatewayPayment, SHARE_BILL_SELECT } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { tellRefundFailed } from './event-money-notes.ts';
 import { canRefund } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
+import { lockShare, markSharePaid, shareNotCharged } from './split-shares.ts';
 import { assertSwitch } from './staff-access.ts';
 
 /** A charge takes seconds. After this long nobody is still waiting for the answer. */
@@ -65,6 +66,10 @@ const UNCLEAR_TUITION = `i.live_claim and i.updated_at < now() - ${WAIT}
   and coalesce(i.reason, '') !~ '^(An apiLoginId|An existing CIM|amountCents|No fetch|Live Authorize|AUTHORIZENET_|This backbone|Card numbers)'
   and not exists (select 1 from manual_payments p where p.entry_type = 'payment'
                     and p.claim_key = 'recurring:' || i.schedule_id || ':' || to_char(i.bill_date, 'YYYY-MM-DD'))`;
+
+/** The same for one payer's share of a split bill. An 'error' there never reached the card. */
+const UNCLEAR_SHARE = `i.status = 'split' and x.status in ('planned', 'unconfirmed') and x.updated_at < now() - ${WAIT}
+  and not exists (select 1 from manual_payments p where p.entry_type = 'payment' and p.claim_key = x.claim_key)`;
 
 /** A refund held for review is listed at once: its transaction id is known. One the ledger has is finished. */
 const UNCLEAR_BACK = `${UNCLEAR_REFUND} and (c.updated_at < now() - ${WAIT} or (c.gateway_trans_id is not null and c.staff_reason = 'unconfirmed'))
@@ -133,6 +138,11 @@ export async function listChargesToCheck(db: Queryable, actor: Actor): Promise<C
       where ${UNCLEAR_TUITION}
       order by i.updated_at desc limit 200`,
   );
+  const shares = await db.query(
+    `select q.*, ${NAME} as member_name, btrim(concat_ws(' ', g.first_name, g.last_name)) as payer_name
+       from (${SHARE_BILL_SELECT} where ${UNCLEAR_SHARE}) q left join members m on m.id = q.member_id join guardians g on g.id = q.guardian_id
+      order by q.updated_at desc limit 200`,
+  );
   const at = (value: unknown) => new Date(value as string).toISOString();
   return [
     ...claims.rows.map((row): ChargeToCheck => {
@@ -169,6 +179,23 @@ export async function listChargesToCheck(db: Queryable, actor: Actor): Promise<C
       methodLabel: String(row.method_label),
       description: `Tuition due ${row.bill_date}`,
       reason: [tuitionReason(String(row.status), String(row.reason || '')), lookIn(String(row.location_id), row.account as string | null)].filter(Boolean).join(' '),
+      kind: 'tuition',
+      transactionId: null,
+      heldId: null,
+      canSettle: maySettle(actor),
+    })),
+    ...shares.rows.map((row): ChargeToCheck => ({
+      key: `recurring:${row.schedule_id}:${row.bill_date}:${row.slot}`,
+      locationId: String(row.location_id),
+      memberId: row.member_id == null ? null : String(row.member_id),
+      memberName: String(row.member_name || ''),
+      walkIn: null,
+      amountCents: Number(row.total_cents) || 0,
+      chargedAt: at(row.updated_at),
+      invoiceNumber: gatewayInvoiceNumber(shareInvoiceNumber(String(row.schedule_id), String(row.bill_date), Number(row.slot) as 1 | 2), Number(row.attempt_count) || 1),
+      methodLabel: String(row.method_label || ''),
+      description: `Tuition due ${row.bill_date}, ${row.payer_name || 'one payer'}'s share`,
+      reason: tuitionReason(String(row.status), String(row.reason || '')),
       kind: 'tuition',
       transactionId: null,
       heldId: null,
@@ -260,7 +287,8 @@ async function foundTransaction(db: Queryable, body: Record<string, unknown>): P
   const used = await db.query(
     `select 1 from manual_payments where gateway_trans_id = $1
       union all select 1 from billing_gateway_claims where gateway_trans_id = $1
-      union all select 1 from recurring_billing_items where gateway_transaction_id = $1 limit 1`,
+      union all select 1 from recurring_billing_items where gateway_transaction_id = $1
+      union all select 1 from recurring_billing_shares where gateway_transaction_id = $1 limit 1`,
     [transactionId],
   );
   if (used.rowCount) throw transactionUsed();
@@ -323,6 +351,40 @@ async function settleTuition(db: Sql, actor: Actor, scheduleId: string, billDate
   const transactionId = await foundTransaction(db, body);
   await saveTuitionCharged(db, bill, transactionId, String(actor.email || ''));
   await audit(db, actor, 'charge_checked_charged', String(bill.location_id), { ...detail, transactionId });
+  return { settled: true, charged: true, recorded: true };
+}
+
+/**
+ * One payer's share went through: save the payment and close the share, and the bill if it was
+ * the last one. False when the share already has an answer.
+ */
+export async function saveShareCharged(db: Sql, shareId: string, transactionId: string, recordedBy: string): Promise<boolean> {
+  // The bill is locked first, like everywhere else.
+  const share = await lockShare(db, shareId);
+  if (!share || !['planned', 'unconfirmed', 'error'].includes(share.status)) return false;
+  const row = (await db.query(`${SHARE_BILL_SELECT} where x.id = $1`, [shareId])).rows[0];
+  const invoiceNumber = gatewayInvoiceNumber(shareInvoiceNumber(share.scheduleId, share.dueOn, share.slot), Math.max(1, share.attempts));
+  const saved = await recordGatewayPayment(db, { ...paymentFromShare(row), transactionId, invoiceNumber, recordedBy });
+  if (!saved.recorded) throw refuse(500, 'not_recorded', 'The payment could not be saved. Try again.');
+  await markSharePaid(db, shareId, { transactionId, paymentRef: saved.paymentRef, cents: Number(row.amount_cents) });
+  return true;
+}
+
+/** Staff looked up a charge of one payer's share. */
+async function settleShare(db: Sql, actor: Actor, claimKey: string, body: Record<string, unknown>): Promise<Settled> {
+  const found = (await db.query(
+    `select x.id::text as id, i.location_id, x.total_cents from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id where x.claim_key = $1 and ${UNCLEAR_SHARE}`, [claimKey])).rows[0];
+  if (!found || !canSeeLocation(actor, String(found.location_id))) throw notListed();
+  if (!maySettle(actor)) throw refuse(403, 'forbidden', 'Only an owner or a school lead can settle this.');
+  const detail = { claimKey, amountCents: Number(found.total_cents) };
+  if (!wentThrough(body)) {
+    if (!(await shareNotCharged(db, String(found.id), chicagoToday()))) throw notListed();
+    await audit(db, actor, 'charge_checked_not_charged', String(found.location_id), detail);
+    return { settled: true, charged: false, recorded: false };
+  }
+  const transactionId = await foundTransaction(db, body);
+  if (!(await saveShareCharged(db, String(found.id), transactionId, String(actor.email || '')))) throw notListed();
+  await audit(db, actor, 'charge_checked_charged', String(found.location_id), { ...detail, transactionId });
   return { settled: true, charged: true, recorded: true };
 }
 
@@ -408,11 +470,12 @@ export async function handleChargesToCheck(input: {
   else if (role === 'coach') throw new CrmError(403, 'forbidden', 'An instructor login cannot open billing.');
   if (input.method === 'GET') return { status: 200, body: { charges: await listChargesToCheck(pool, actor) } };
   const key = decodeURIComponent(input.parts[3]);
+  const share = /^recurring:[0-9a-f-]{36}:\d{4}-\d{2}-\d{2}:[12]$/.test(key);
   const tuition = key.match(/^recurring:([0-9a-f-]{36}):(\d{4}-\d{2}-\d{2})$/);
   const looked = tuition ? undefined : await checkWithGateway(pool, actor, key, input.body, input.env);
   return {
     status: 200,
-    body: await withTx(pool, client => tuition
+    body: await withTx(pool, client => share ? settleShare(client, actor, key, input.body) : tuition
       ? settleTuition(client, actor, tuition[1], tuition[2], input.body)
       : settleClaim(client, actor, key, input.body, looked)),
   };

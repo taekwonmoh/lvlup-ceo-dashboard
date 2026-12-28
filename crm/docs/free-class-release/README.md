@@ -9,7 +9,7 @@ For one person, from top to bottom. Stop at the first thing that is not as writt
 - Never run a GymDesk class load for Verona. Until January 2, do not edit a weekly Verona class with "all future days".
 - The parties release may go first. Then migration 198 is in already, and that is fine: file 3 can still be run. Main has moved, so step 2 brings the party pages into this branch. Without that, step 12 would take them away.
 - Never mark a regular class as a free first class. Members do not see or book a marked class. A first class is its own class next to the regular one.
-- Do not run migrations 186 (split payments) and 189 (funnel). They are not in this release.
+- Do not run migrations 263 (split payments, numbered 186 before) and 189 (funnel). They are not in this release.
 
 ## A. Before
 

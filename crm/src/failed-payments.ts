@@ -18,18 +18,23 @@ import { REASON_TEXT } from './billing-words.ts';
 import { canSeeLocation, type Actor } from './auth.ts';
 import { retryLabel } from './card-rescue.ts';
 import { LOCATION_IDS } from './automations.ts';
+import { loadBillingConfig } from './billing-plan.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { unpaidGymdeskFailures } from './gymdesk-unpaid.ts';
+import { ownCardsSql } from './payer-scope.ts';
 import { importedCentsSql, importedCoversSql } from './payments-ledger.ts';
 import { rethrowDb, type SqlPool } from './query.ts';
 import { assertMayCloseDeclined, assertSwitch, mayCloseDeclined } from './staff-access.ts';
 
 export type FailedPayment = {
   id: string;
-  /** bill: tried and failed. waiting: nobody has decided what to do with it yet. old: from before the daily run. */
-  kind: 'bill' | 'waiting' | 'old';
+  /**
+   * bill: tried and failed. waiting: nobody has decided what to do with it yet. old: from before the daily run.
+   * share: one payer's part of a split bill. Its actions are at /v1/billing/shares/:id.
+   */
+  kind: 'bill' | 'waiting' | 'old' | 'share';
   memberId: string | null;
   familyId: string | null;
   memberName: string;
@@ -50,6 +55,9 @@ export type FailedPayment = {
   followupNote: string | null;
   /** The cardholder disputed it. Answered in Authorize.net, and nobody is called about it. */
   disputed: boolean;
+  /** Whose share it is. Only on kind share. */
+  payerName?: string;
+  payerGuardianId?: string;
 };
 
 export type PastDueSchool = { cents: number; count: number; families: number };
@@ -82,7 +90,7 @@ export type PayingParent = { name: string; phone: string | null; email: string |
 
 /** While one of these is asked about a bill, the family may have paid it, or nobody owes it. */
 const MAYBE_PAID = new Set<string>([
-  'gymdesk_payment', 'crm_payment', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'gymdesk_unclear', 'payment_month_unclear', 'paid_ahead', 'other_school_payment',
+  'gymdesk_payment', 'crm_payment', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'gymdesk_unclear', 'payment_month_unclear', 'paid_ahead', 'other_payer_paid_whole', 'other_school_payment',
   'charge_unanswered', 'two_schedules', 'plan_replaced', 'payment_refunded', 'payment_disputed',
 ]);
 
@@ -139,17 +147,18 @@ async function openCases(pool: SqlPool, locationIds: string[], familyId: string 
 
 /**
  * Who to call about a family's payments: the parent who pays, or the first one with a phone. Asked
- * for only after the login passed the Billing check of this page.
+ * for only after the login passed the Billing check of this page. `owes`: the parents whose own
+ * payments these are. Two parents who each pay their own part are never called for each other.
  */
-export async function payingParents(pool: SqlPool, familyIds: string[]): Promise<Map<string, PayingParent>> {
+export async function payingParents(pool: SqlPool, familyIds: string[], owes: string[] | null = null): Promise<Map<string, PayingParent>> {
   if (!familyIds.length) return new Map();
   return new Map((await pool.query(
     `select distinct on (gf.family_id) gf.family_id::text as family_id, btrim(concat_ws(' ', g.first_name, g.last_name)) as name, nullif(btrim(g.phone), '') as phone, nullif(btrim(g.email), '') as email,
             exists (select 1 from message_suppressions s where s.channel = 'sms' and right(regexp_replace(s.address, '\\D', '', 'g'), 10) = right(regexp_replace(g.phone, '\\D', '', 'g'), 10)) as no_texts
        from guardian_families gf join guardians g on g.id = gf.guardian_id
-      where gf.family_id = any($1::uuid[])
+      where gf.family_id = any($1::uuid[]) and ($2::uuid[] is null or g.id = any($2::uuid[]) or not ${ownCardsSql('gf.family_id')})
       order by gf.family_id, (gf.role = 'payer') desc, (nullif(btrim(g.phone), '') is null), g.id`,
-    [familyIds],
+    [familyIds, owes],
   )).rows.map(row => [String(row.family_id), { name: String(row.name || ''), phone: row.phone, email: row.email, noTexts: row.no_texts === true }]));
 }
 
@@ -166,6 +175,7 @@ async function expiredCards(pool: SqlPool, locationIds: string[], today: string,
                join payment_profiles pp on pp.id = f.profile_id and pp.link_status = 'confirmed' and pp.payment_profile_id is not null
               group by 1) cards on cards.family_id = m.family_id and cards.all_expired
       where m.location_id = any($1::text[]) and m.status::text = 'active' and ($3::uuid is null or m.family_id = $3::uuid)
+        and not exists (select 1 from payment_splits sp where sp.family_id = m.family_id and (sp.ends_on is null or sp.after_end is null))
         and exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
                      where mm.member_id = m.id and ms.status::text in ('active', 'past_due') and not ms.manual_payment)
       group by m.family_id order by 4`,
@@ -173,11 +183,30 @@ async function expiredCards(pool: SqlPool, locationIds: string[], today: string,
   )).rows.map(row => ({ familyId: String(row.family_id), memberId: String(row.member_id), memberName: String(row.names), locationId: String(row.location_id), locationIds: row.location_ids as string[] }));
 }
 
+/** The same for one payer of a split payment, whose own cards have all expired. */
+async function expiredPayerCards(pool: SqlPool, locationIds: string[], today: string, familyId: string | null = null) {
+  return (await pool.query(
+    `select o.family_id::text as family_id, o.guardian_id::text as guardian_id, btrim(concat_ws(' ', g.first_name, g.last_name)) as payer_name, s.member_id, s.location_id, s.name
+       from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id and pp.link_status = 'confirmed' and pp.payment_profile_id is not null
+       join guardians g on g.id = o.guardian_id
+       join lateral (select m.id::text as member_id, m.location_id, btrim(concat_ws(' ', m.first_name, m.last_name)) as name from members m
+                      where m.family_id = o.family_id and m.location_id = any($1::text[]) and m.status::text = 'active' order by m.first_name, m.id limit 1) s on true
+      where ($3::uuid is null or o.family_id = $3::uuid) and exists (select 1 from payment_splits ps join payment_split_payers p on p.split_id = ps.id
+                     where ps.family_id = o.family_id and ps.ends_on is null and p.guardian_id = o.guardian_id and not p.pays_by_hand)
+      group by 1, 2, 3, 4, 5, 6
+     having bool_and(pp.exp_month is not null and pp.exp_year is not null and (make_date(pp.exp_year::int, pp.exp_month::int, 1) + interval '1 month')::date <= $2::date)
+      order by 6, 3`,
+    [locationIds, today, familyId],
+  )).rows.map(row => ({ familyId: String(row.family_id), memberId: String(row.member_id), memberName: String(row.name), locationId: String(row.location_id), locationIds: [String(row.location_id)], payerGuardianId: String(row.guardian_id), payerName: String(row.payer_name) }));
+}
+
 async function readFailures(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date, familyId: string | null = null) {
   const today = chicagoToday(now);
-  const { chargingOn, items, waiting, plansToPick, canceledButListed } = await billsWaiting(pool, env, locationIds, today, familyId);
+  const { chargingOn, items, waiting, plansToPick, canceledButListed, shares = [] } = await billsWaiting(pool, env, locationIds, today, familyId);
   const toPick = new Set(plansToPick.flatMap(pick => pick.plans.map(plan => plan.scheduleId)));
   const charging = await schoolsCharging(pool, env, now);
+  // A payer who pays by hand has the same few days as a cash family.
+  const lateDays = shares.length ? (await loadBillingConfig(pool)).maxDaysLate : 0;
   const payments: FailedPayment[] = [
     ...items.filter(item => item.status !== 'unconfirmed').map(item => ({
       id: item.id, kind: 'bill' as const, memberId: item.memberId, familyId: item.familyId, memberName: item.memberNames || 'Member not known', locationId: item.locationId, planName: item.planName,
@@ -196,6 +225,12 @@ async function readFailures(pool: SqlPool, env: RecurringBillingEnv, locationIds
       planName: row.planName, dueOn: null, amountCents: row.amountCents, reason: 'Canceled in the CRM, but still active in GymDesk. Nobody is billed here.', attempt: 0,
       nextText: 'Waiting for a decision', note: null, canRetry: false, owedCents: 0, ...NO_CASE,
     })),
+    ...shares.filter(share => share.checkKey === null && (share.needsStaff || share.retryOn || share.reason !== 'pays_by_hand' || share.daysLate > lateDays)).map(share => ({
+      id: share.id, kind: 'share' as const, memberId: share.memberId, familyId: share.familyId, memberName: share.memberNames || 'Member not known', locationId: share.locationId, planName: share.planName,
+      dueOn: share.dueOn, amountCents: share.leftCents, reason: share.reasonText, attempt: share.attempt, payerName: share.payerName,
+      nextText: retryLabel(share, charging(share.locationId), nextRun(now).on), note: share.note, canRetry: share.canQueue, payerGuardianId: share.guardianId,
+      owedCents: share.dueOn <= today && !MAYBE_PAID.has(share.reason || '') ? share.leftCents : 0, ...NO_CASE,
+    })),
     ...waiting.filter(line => isAlert(line) && !toPick.has(line.scheduleId)).map(line => ({
       id: `${line.scheduleId}:${line.dueOn}`, kind: 'waiting' as const, memberId: line.memberId, familyId: line.familyId, memberName: line.memberNames || 'Member not known', locationId: line.locationId,
       planName: line.planName, dueOn: line.dueOn, amountCents: line.totalCents, reason: line.reasonText || '', attempt: 0,
@@ -205,13 +240,14 @@ async function readFailures(pool: SqlPool, env: RecurringBillingEnv, locationIds
   ];
   // Nobody should call these families about a declined card. The dispute has its own note under Payments to look at.
   const disputed = new Set(items.filter(item => item.reason === 'payment_disputed').map(item => item.id));
-  const unclear = items.filter(item => item.status === 'unconfirmed');
+  const unclear = [...items.filter(item => item.status === 'unconfirmed'), ...shares.filter(share => share.checkKey !== null)];
   const listed = new Set([...payments, ...unclear].map(row => row.familyId));
-  const old = await expiredCards(pool, locationIds, today, familyId);
+  const old = [...await expiredCards(pool, locationIds, today, familyId), ...await expiredPayerCards(pool, locationIds, today, familyId)];
   const expired = old.filter(row => !listed.has(row.familyId));
   // Tried, and the bank or the card said no, or the bank took the money back. Anything else on the list was never tried, or says nothing about the family's card.
   // While GymDesk may have this month, or may still collect it, somebody looks there before anybody calls.
-  const refused = new Set(items.filter(item => !item.gymdeskShows && !item.gymdeskPaid.length).filter(item => (item.status === 'declined' && item.reason !== 'payment_disputed') || (item.status === 'error' && item.firstFailedOn)).map(item => item.id));
+  const refused = new Set(items.filter(item => !item.gymdeskShows && !item.gymdeskPaid.length).filter(item => (item.status === 'declined' && item.reason !== 'payment_disputed') || (item.status === 'error' && item.firstFailedOn)).map(item => item.id)
+    .concat(shares.filter(share => share.status === 'declined' && share.reason !== 'payment_disputed' && share.reason !== 'payment_refunded').map(share => share.id)));
   const saidNo = payments.filter(row => row.kind === 'old' || refused.has(row.id));
   const declined = new Set(saidNo.map(row => row.familyId || row.id));
   const found = await openCases(pool, locationIds, familyId);
@@ -226,6 +262,8 @@ async function readFailures(pool: SqlPool, env: RecurringBillingEnv, locationIds
     payments, expired, chargingOn, unclearCount: unclear.length, charged: false,
     /** One card for each family, and what Today counts. A family with two failed payments, or a failed payment and an old card, is one. */
     cards, families: cards.length,
+    /** Shares of split bills nobody has paid, for the Today page. */
+    splitShares: shares.length,
     /** Of those, the ones to call: a card or bank account was really tried and said no. */
     declinedFamilies: count('declined'),
     /** And the ones with only expired cards, before the next try. The rest wait for somebody to look. */
@@ -309,8 +347,10 @@ export async function handleFailedPayments(input: {
     if (parts.length === 3) {
       const ids = LOCATION_IDS.filter(id => canSeeLocation(actor, id));
       const list = await listFailedPayments(pool, env, ids, now);
-      const parents = await payingParents(pool, list.cards.flatMap(card => card.familyId || []));
-      for (const card of list.cards) card.contact = (card.familyId && parents.get(card.familyId)) || null;
+      const whose = new Map(list.payments.map(row => [row.id, row.payerGuardianId]));
+      const owing = (card: FixCard) => [...new Set(card.paymentIds.flatMap(id => whose.get(id) || []))];
+      const parents = await payingParents(pool, list.cards.flatMap(card => card.familyId || []), list.cards.flatMap(owing));
+      for (const card of list.cards) card.contact = (owing(card).length < 2 && card.familyId && parents.get(card.familyId)) || null;
       return { status: 200, body: { ...list, mayClose: mayCloseDeclined(actor), gymdesk: await unpaidGymdeskFailures(pool, ids, chicagoToday(now)) } };
     }
     if (parts[4] === 'resolve') assertMayCloseDeclined(actor);

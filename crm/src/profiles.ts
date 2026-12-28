@@ -10,6 +10,8 @@ import { findCardPayload } from './card-guard.ts';
 import { isLocationId } from './automations.ts';
 import { guardPagePickup } from './gn-kids.ts';
 import { assertNoPhoneText, joinName } from './names.ts';
+import { payerOf } from './payer-scope.ts';
+import { ANOTHER_PARENT, contactRule } from './family-contacts.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { applyTaskTags, writeTag } from './tag-effects.ts';
 
@@ -240,15 +242,23 @@ export async function listContacts(db: Sql, actor: Actor | null, familyId: strin
     [familyId],
   );
   const rows = await db.query(
-    `select id, member_id, kind, label, first_name, last_name, phone, email, relationship, sort_order
+    `select id, member_id, kind, label, first_name, last_name, phone, email, relationship, sort_order, added_by_guardian_id::text as added_by_guardian_id
      from member_contacts where family_id = $1 order by sort_order, created_at, id`,
     [familyId],
   );
+  const scope = actor.role === 'guardian' || actor.role === 'member' ? await payerOf(db, actor, familyId) : null;
+  // The same rule as /v1/family/contacts: with two payers, each sees the phone and email only of contacts they added.
+  const rule = scope ? await contactRule(db, scope) : null;
+  const shown = (row: Record<string, unknown>): Record<string, unknown> => {
+    const may = rule ? rule(row) : 'all';
+    if (may === 'all') return row;
+    return { ...row, phone: null, email: null, ...(may === 'nothing' ? { first_name: ANOTHER_PARENT, last_name: '', label: null, relationship: null } : {}) };
+  };
   return {
     status: 200,
     body: {
       label: label.rows[0]?.contacts_label || 'Emergency contacts',
-      contacts: rows.rows.map(row => ({
+      contacts: rows.rows.map(shown).map(row => ({
         id: row.id,
         memberId: row.member_id,
         kind: row.kind,

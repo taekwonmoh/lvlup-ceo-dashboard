@@ -14,7 +14,7 @@
 import { fetchBatchTransactions, fetchSettledBatches, fetchTransactionDetails, type ReportEnv, type TransactionDetails } from './authnet-reports.ts';
 import { merchantCredentials, type SubmitChargeDeps } from './authorize.ts';
 import { MERCHANT_ACCOUNTS, MERCHANT_ROUTES } from './billing.ts';
-import { loadBillingConfig, recurringInvoiceNumber } from './billing-plan.ts';
+import { loadBillingConfig, recurringInvoiceNumber, shareInvoiceNumber } from './billing-plan.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { borrowedFrom, lookIn } from './goninja-card.ts';
@@ -105,12 +105,13 @@ async function tellReturned(pool: SqlPool, followUp: FollowUpDeps): Promise<void
   const { declineNotices } = await loadBillingConfig(pool);
   for (const row of rows) {
     const paid = await loadPaidPayment(pool as unknown as Queryable, { paymentRef: String(row.paid_ref) });
-    const [kind, scheduleId, billDate] = String(row.claim_key || '').split(':');
+    const [kind, scheduleId, billDate, slot] = String(row.claim_key || '').split(':');
     let status = 'off';
     if (declineNotices && paid && kind === 'recurring' && billDate) {
       status = await sendDeclineNotice(pool, followUp, {
         locationId: paid.locationId, familyId: paid.familyId, memberId: paid.memberId, membershipId: null,
-        invoiceNumber: recurringInvoiceNumber(scheduleId, billDate), amountCents: Number(row.cents), on: asDay(row.paid_on)!,
+        // One of two payers: their own share, and only they are told.
+        payerGuardianId: paid.payerGuardianId, invoiceNumber: slot === '1' || slot === '2' ? shareInvoiceNumber(scheduleId, billDate, Number(slot) as 1 | 2) : recurringInvoiceNumber(scheduleId, billDate), amountCents: Number(row.cents), on: asDay(row.paid_on)!,
         method: { type: paid.method, brand: paid.brand, last4: paid.last4, savedAt: borrowedFrom(paid.locationId, paid.merchantLocationId) }, attempt: 1, retryOn: null, returnedOn: asDay(row.returned_on),
       });
     }

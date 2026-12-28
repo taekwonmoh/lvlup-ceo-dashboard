@@ -33,6 +33,8 @@
     if (failed && declined) rows.push(item(esc, people(declined, 'family has a payment that did not go through', 'families have a payment that did not go through'), 'Open the list and call them', list));
     if (failed && expired) rows.push(item(esc, people(expired, 'family has only expired cards', 'families have only expired cards'), 'Open the list and ask for a new card', list));
     if (look > 0) rows.push(item(esc, people(look, 'family has a tuition payment that needs a look', 'families have a tuition payment that needs a look'), 'Open the list before you call anybody', list));
+    if (today && today.splitChoices) rows.push(item(esc, 'Choose who pays for ' + people(today.splitChoices, 'family', 'families'), 'Nothing is billed until you do', list));
+    if (today && today.splitShares) rows.push(item(esc, people(today.splitShares, 'share of a split bill is', 'shares of split bills are') + ' not paid', 'Open the list and call them', list));
     if (ctx.leads) rows.push(item(esc, people(ctx.leads, 'new lead', 'new leads'), 'Call or book a trial', 'data-act="member-stage" data-stage="leads"'));
     var radar = 'data-act="tab" data-tab="radar"';
     if (away && away.away) rows.push(item(esc, people(away.away, 'student has', 'students have') + ' been away 14 days or more', 'Open Retention Radar', radar));

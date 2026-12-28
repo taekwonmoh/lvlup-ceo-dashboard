@@ -22,6 +22,7 @@ import { CrmError } from './errors.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { newestTriedSql } from './gymdesk-loaded.ts';
 import { isGoNinjaAccount, LVLUP_ACCOUNTS } from './goninja-card.ts';
+import { payerOf } from './payer-scope.ts';
 import { cardIsExpired } from './payment-link.ts';
 import { importedPriceSql } from './payments-ledger.ts';
 import type { Sql } from './query.ts';
@@ -42,6 +43,8 @@ export type RegistrationEligibility = {
   /** Where the student trains, and the school of each bill counted in amountDue. An empty name is a bill with no school on it. */
   homeSchool?: string;
   dueSchools?: string[];
+  /** For staff, where two payers share the family: whose share is unpaid. */
+  unpaidPayers?: string[];
 };
 
 /** What says whether the morning run charges cards. */
@@ -83,6 +86,10 @@ export type Obligation = {
   automaticRetries: number;
   paid: boolean;
   locationId?: string | null;
+  /** One payer's share of a split bill: whose it is. */
+  payerId?: string | null;
+  /** That payer can still agree to it until this day, and is charged the morning after. */
+  agreeBy?: string | null;
 };
 
 type MembershipFact = {
@@ -158,6 +165,15 @@ select
     where pp.link_status = 'confirmed'
       and (pp.family_id = m.family_id or ppl.id is not null)
   ), '[]'::json) as profiles,
+  -- One payer's own methods. They have no family, so the list above does not find them.
+  coalesce((
+    select json_agg(json_build_object(
+      'merchantLocationId', pp.location_id, 'methodType', pp.method_type, 'expMonth', pp.exp_month, 'expYear', pp.exp_year,
+      'linkStatus', pp.link_status, 'owned', true
+    ))
+    from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id
+    where o.family_id = m.family_id and pp.link_status = 'confirmed' and pp.family_id is null
+  ), '[]'::json) as own_profiles,
   coalesce((
     select json_agg(item) from (
       select json_build_object(
@@ -176,6 +192,26 @@ select
       join memberships ms on ms.id = l.membership_id
       where ms.family_id = m.family_id
         and l.status = 'failed'
+        -- A split bill is its shares, below. Half of it paid here does not close the other half.
+        and not exists (select 1 from recurring_billing_items x where x.membership_id = l.membership_id and x.bill_date = l.period_on and x.status = 'split')
+      union all
+      select json_build_object(
+        'key', 'share:' || x.id::text,
+        'dueOn', to_char(it.bill_date, 'YYYY-MM-DD'),
+        'amountCents', x.amount_cents - x.paid_cents,
+        'declinedOn', to_char(it.bill_date, 'YYYY-MM-DD'),
+        'retryOn', to_char(x.retry_on, 'YYYY-MM-DD'),
+        'needsStaff', x.needs_staff,
+        'automaticRetries', 0,
+        'paid', false,
+        'payerId', x.guardian_id,
+        'agreeBy', case when x.status = 'due' and x.attempt_count = 0 and (x.reason is null or x.reason in ('share_no_method', 'share_not_agreed'))
+          then (select to_char(ps.charge_by, 'YYYY-MM-DD') from payment_splits ps where ps.id = x.split_id and ps.ends_on is null and it.bill_date <= ps.charge_by) end
+      )
+      from recurring_billing_shares x
+      join recurring_billing_items it on it.id = x.item_id
+      join memberships ms on ms.id = it.membership_id
+      where ms.family_id = m.family_id and it.status = 'split' and x.status not in ('paid', 'waived')
       union all
       select json_build_object(
         'locationId', i.location_id,
@@ -238,6 +274,7 @@ select
       from imported_billing_schedules s
       where s.schedule_status = 'active'
         and ${DUE} is not null
+        and not exists (select 1 from recurring_billing_items x where x.schedule_id = s.id and x.bill_date = ${DUE} and x.status = 'split')
         and (
           s.membership_id in (select id from memberships where family_id = m.family_id)
           or (
@@ -344,6 +381,7 @@ export function obligationPastDue(ob: Obligation, asOf: string): boolean {
   if (ob.paid) return false;
   if (!ob.dueOn || ob.dueOn >= asOf) return false;
   if (ob.needsStaff) return true;
+  if (ob.agreeBy && asOf <= addCalendarDays(ob.agreeBy, 1)) return false;
   if (ob.retryOn) return ob.retryOn < asOf;
   if (ob.automaticRetries >= 1) return true;
   const anchor = ob.declinedOn || ob.dueOn;
@@ -432,6 +470,8 @@ function parseObligation(raw: Record<string, unknown>): Obligation {
     automaticRetries: Math.max(0, num(raw.automaticRetries)),
     paid: raw.paid === true,
     locationId: text(raw.locationId),
+    ...(raw.payerId ? { payerId: String(raw.payerId) } : {}),
+    ...(raw.agreeBy ? { agreeBy: String(raw.agreeBy) } : {}),
   };
 }
 
@@ -518,7 +558,11 @@ export function evaluateRegistrationEligibility(input: {
 export async function getRegistrationEligibility(
   db: Sql,
   memberId: string,
-  opts: { locationId?: string | null; asOf?: string; requirePaymentMethod?: boolean; blockPastDue?: boolean } = {},
+  opts: {
+    locationId?: string | null; asOf?: string; requirePaymentMethod?: boolean; blockPastDue?: boolean;
+    /** Who is booking. Where two payers share the family, a parent is stopped only by their own share, and nobody else but staff hears about money. */
+    actor?: Actor | null;
+  } = {},
 ): Promise<RegistrationEligibility> {
   const found = await db.query(FACTS_SQL, [memberId]);
   const row = found.rows[0] as Record<string, unknown> | undefined;
@@ -533,7 +577,7 @@ export async function getRegistrationEligibility(
     locationId: String(item.locationId || ''),
     linked: item.linked === true,
   }));
-  const profiles = asList<ProfileFact>(row.profiles).map(item => ({
+  const profiles = [...asList<ProfileFact>(row.profiles), ...asList<ProfileFact>(row.own_profiles)].map(item => ({
     merchantLocationId: String(item.merchantLocationId || ''),
     methodType: item.methodType == null ? null : String(item.methodType),
     expMonth: item.expMonth == null ? null : num(item.expMonth),
@@ -543,18 +587,32 @@ export async function getRegistrationEligibility(
     linkSchoolId: item.linkSchoolId == null ? null : String(item.linkSchoolId),
     linkMerchantId: item.linkMerchantId == null ? null : String(item.linkMerchantId),
   }));
-  const obligations = asList<Record<string, unknown>>(row.obligations).map(parseObligation);
-  return { ...evaluateRegistrationEligibility({
+  let obligations = asList<Record<string, unknown>>(row.obligations).map(parseObligation);
+  let requirePaymentMethod = opts.requirePaymentMethod;
+  const asOf = opts.asOf || chicagoToday();
+  const staff = opts.actor != null && (opts.actor.role === 'admin' || opts.actor.role === 'staff');
+  const familyId = String(row.family_id || '');
+  const scope = familyId ? await payerOf(db, opts.actor && !staff ? opts.actor : { role: 'member', email: '' }, familyId) : null;
+  if (scope?.separate) {
+    if (!staff) obligations = obligations.filter(ob => !!ob.payerId && ob.payerId === scope.guardianId);
+    // A share that is paid by hand needs no card, and neither does one whose payer still has time to add it.
+    if (scope.split!.terms.some(terms => (!terms.endsOn || !terms.afterEnd) && (terms.payers.some(payer => payer.byHand) || (!!terms.chargeBy && !terms.endsOn && asOf <= terms.chargeBy)))) requirePaymentMethod = false;
+  }
+  const answer: RegistrationEligibility = { ...evaluateRegistrationEligibility({
     memberStatus: String(row.member_status || ''),
     locationId: school,
     memberships,
     profiles,
     obligations,
-    asOf: opts.asOf || chicagoToday(),
-    requirePaymentMethod: opts.requirePaymentMethod,
+    asOf,
+    requirePaymentMethod,
     blockPastDue: opts.blockPastDue,
     goninjaUsesLvlupCard: row.goninja_uses_lvlup_card === true,
   }), homeSchool: home };
+  if (!staff || !scope?.separate) return answer;
+  const late = new Set(obligations.filter(ob => ob.payerId && obligationPastDue(ob, asOf)).map(ob => ob.payerId));
+  const names = new Map(scope.split!.terms.flatMap(terms => terms.payers).map(payer => [payer.guardianId, payer.name]));
+  return late.size ? { ...answer, unpaidPayers: [...names].filter(([id]) => late.has(id)).map(([, name]) => name) } : answer;
 }
 
 export async function enforceRegistration(
@@ -572,6 +630,7 @@ export async function enforceRegistration(
   },
 ): Promise<RegistrationEligibility> {
   const eligibility = await getRegistrationEligibility(db, input.memberId, {
+    actor: input.actor,
     locationId: input.locationId,
     asOf: input.asOf,
     requirePaymentMethod: input.requirePaymentMethod,

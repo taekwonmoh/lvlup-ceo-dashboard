@@ -654,7 +654,7 @@ test('a waitlisted student who pays when a spot opens moves up, and a spot staff
 
   const busy = await addEvent({ capacity: 5 });
   const draft = {
-    claimKey: 'event:held-before-staff-1', eventId: busy.id, locationId: 'waunakee', merchantLocationId: 'waunakee', familyId: FAMILY, buyerName: null, buyerEmail: 'parent@example.test',
+    claimKey: 'event:held-before-staff-1', eventId: busy.id, locationId: 'waunakee', merchantLocationId: 'waunakee', familyId: FAMILY, payerGuardianId: null, buyerName: null, buyerEmail: 'parent@example.test',
     buyerPhone: null, attendees: [{ memberId: MEMBER, name: 'Riley Sample', listCents: 5000, discountCents: 0, feeCents: 0, totalCents: 5000 }], tierId: null, discountId: null, formData: {},
     quote: { eventName: 'Spring Camp', startsOn: null, startTime: null, tierName: null, promoLabel: null, subtotalCents: 5000, discountCents: 0, feeCents: 0, totalCents: 5000 },
     invoiceNumber: 'evt1', methodLabel: null, last4: null,
@@ -1231,3 +1231,71 @@ test('a family from another school signs up for an open event with no card saved
     await pool.query('delete from memberships where id = $1', [membership]);
   }
 });
+
+/** Pat (`parent`) and Lee pay this family's tuition apart. Pat's card was saved for the family before that. */
+async function payingApart(work: (two: { pat: string; lee: string; second: string; card: string; theirs: () => Promise<unknown> }) => Promise<void>): Promise<void> {
+  await turnOn('waunakee');
+  const lee = String((await pool.query(`insert into guardians (email, first_name, last_name) values ('second@example.test', 'Lee', 'Sample') returning id`)).rows[0].id);
+  await pool.query(`insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'contact')`, [FAMILY, lee]);
+  const pat = String((await pool.query(`select g.id from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1 and g.email = 'parent@example.test'`, [FAMILY])).rows[0].id);
+  const second = login({ role: 'guardian', email: 'second@example.test', locationIds: [], familyIds: [FAMILY], platformRole: 'family' });
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  try {
+    const split = (await pool.query(`insert into payment_splits (family_id, location_id, share_kind, first_percent, start_on, created_by) values ($1, 'waunakee', 'percent', 50, $2::date, 'test') returning id`, [FAMILY, inDays(3)])).rows[0].id;
+    await pool.query(`insert into payment_split_payers (split_id, slot, guardian_id) values ($1, 1, $2), ($1, 2, $3)`, [split, pat, lee]);
+    // Staff say the card is Pat's.
+    await work({ pat, lee, second, card, theirs: () => pool.query(`insert into payer_payment_methods (payment_profile_id, family_id, guardian_id, is_default, assigned_by) values ($1, $2, $3, true, 'test')`, [card, FAMILY, pat]) });
+  } finally {
+    await clearMoney();
+    for (const sql of ['delete from event_registrations', 'delete from event_orders', 'delete from payer_payment_methods', 'delete from payment_split_payers', 'delete from payment_splits']) await pool.query(sql);
+    await pool.query('delete from guardian_families where guardian_id = $1', [lee]);
+    await pool.query('delete from guardians where id = $1', [lee]);
+  }
+}
+
+test('two parents who pay apart: neither is offered the other one’s card for an event, or can pay with it', () => payingApart(async ({ pat, second, card, theirs }) => {
+  const event = await addEvent();
+  for (const who of [parent, second]) {
+    const seen = (await quote(who, event)).body;
+    assert.deepEqual([seen.methods, seen.canSaveCard, seen.quote.totalCents], [[], true, 5150], 'a card nobody was named for is offered to neither');
+    assert.equal((await pay(who, event, { methodId: card, expectedTotalCents: 5150 })).body.error.code, 'method_not_found');
+  }
+  assert.equal(gateway.moneySent().length, 0);
+  await theirs();
+  assert.deepEqual([(await quote(parent, event)).body.methods.map((row: any) => row.id), (await quote(second, event)).body.methods], [[card], []]);
+  assert.equal((await pay(second, event, { methodId: card, expectedTotalCents: 5150 })).body.error.code, 'method_not_found');
+  const key = newKey();
+  assert.equal((await pay(parent, event, { methodId: card, expectedTotalCents: 5150, key })).body.status, 'paid');
+  assert.deepEqual([(await order(key)).payer_guardian_id, (await ledger()).map(row => row.payer_guardian_id)], [pat, [pat]]);
+}));
+
+test('two parents who pay apart: the one who did not pay for an event sees the sign-up, and nothing about the payment', () => payingApart(async ({ lee, second, card, theirs }) => {
+  const reads = async (who: string) => (await ask(who, 'GET', '/v1/family/reservations')).body;
+  // A payment at the desk is only for the parent staff picked. One nobody was picked for is shown to neither.
+  const spot = (await pool.query(`insert into event_registrations (event_id, member_id, family_id, status) values ($1, $2, $3, 'registered') returning id::text as id`, [(await addEvent()).id, MEMBER, FAMILY])).rows[0].id;
+  await pool.query(`insert into manual_payments (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind, method, method_label, source, recorded_by, ref_id, payer_guardian_id)
+    values (gen_random_uuid(), 'waunakee', $1, $2, $3::date, 4100, 'paid', 'events', 'cash', 'Cash', 'pos', 'test', $4, $5)`, [MEMBER, FAMILY, TODAY, spot, lee]);
+  const paidOf = async (who: string) => (await reads(who)).upcoming.events.find((row: any) => row.id === spot).paid?.amountCents ?? null;
+  assert.deepEqual([await paidOf(parent), await paidOf(second)], [null, 4100]);
+  await pool.query(`update manual_payments set payer_guardian_id = null where ref_id = $1`, [spot]);
+  assert.deepEqual([await paidOf(parent), await paidOf(second)], [null, null]);
+
+  // Online. Pat pays with the card that is Pat's.
+  await theirs();
+  const event = await addEvent();
+  const key = newKey();
+  assert.equal((await pay(parent, event, { methodId: card, expectedTotalCents: 5150, key })).body.status, 'paid');
+  const [mine, other] = await Promise.all([parent, second].map(async who => (await reads(who)).upcoming.events.filter((row: any) => row.id !== spot)));
+  assert.deepEqual([mine[0].paid.amountCents, mine[0].paid.methodLabel], [5150, 'Visa ending 1111']);
+  assert.deepEqual([other.length, other[0].status, other[0].memberId, other[0].paid], [1, 'registered', MEMBER, null]);
+  assert.equal((await ask(parent, 'GET', `/v1/family/event-checkout/${key}`)).body.status, 'paid');
+  assert.equal((await ask(second, 'GET', `/v1/family/event-checkout/${key}`)).status, 404);
+  assert.equal((await pay(second, event, { methodId: card, expectedTotalCents: 5150, key })).body.error.code, 'key_in_use');
+
+  // Lee gives the spot back. Lee reads that it is canceled, and staff read what was paid.
+  const gone = (await ask(second, 'POST', `/v1/family/event-registrations/${other[0].id}/cancel`, {})).body;
+  assert.deepEqual([gone.cancelled, gone.message], [true, 'Canceled.']);
+  assert.doesNotMatch(JSON.stringify(gone), /51|1111|evt/);
+  const task = (await pool.query(`select body from billing_staff_tasks where title = 'A family canceled a paid event'`)).rows[0].body;
+  assert.match(task, /\$51\.50 was paid with Visa ending 1111\..*Talk about the money only with the one who paid\./s);
+}));

@@ -7,6 +7,7 @@ import { assertStaff, canSeeLocation } from './auth.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { normalizePromoCode, promoDiscountCents, requirePromo } from './shop-promos.ts';
 import { CrmError } from './errors.ts';
+import { mayShowBought, payerOf, payersOf } from './payer-scope.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { applyStockCount, applyStockMove } from './pos-stock.ts';
 import { actorSchools, handleDesk, isDeskPath } from './pos-fulfillment.ts';
@@ -136,6 +137,8 @@ export function stockStatus(stockQty: number | null | undefined, lowStockAt?: nu
 
 type OrderRow = {
   id: string;
+  /** Set where two payers share the family. */
+  payer_guardian_id?: string | null;
   family_id: string;
   member_id: string;
   location_id: string;
@@ -369,7 +372,7 @@ function presentItem(row: Record<string, unknown>) {
 const ORDER_SQL = `
   select o.id, o.family_id, o.member_id, o.location_id, o.fulfillment_method,
          o.pickup_location_id, o.shipping_address, o.shipping_cents, o.tracking_number,
-         o.fulfillment_status, o.subtotal_cents, o.discount_cents, o.promo_code, o.total_cents, o.charged, o.preview, o.created_at,
+         o.fulfillment_status, o.subtotal_cents, o.discount_cents, o.promo_code, o.total_cents, o.charged, o.preview, o.created_at, o.payer_guardian_id,
          (select e.note from pro_shop_order_events e
             where e.order_id = o.id and e.note is not null
             order by e.created_at desc limit 1) as latest_note,
@@ -568,6 +571,9 @@ async function createOrder(pool: SqlPool, actor: Actor, body: Record<string, unk
   discount = Math.max(0, Math.min(subtotal, discount));
   const total = Math.max(0, subtotal - discount) + shippingCents;
 
+  // Where two payers share the family, the order is the one who placed it.
+  const payer = actor.role === 'guardian' || actor.role === 'member' ? await payerOf(pool, actor, String(who.family_id)) : null;
+
   const client = await pool.connect();
   try {
     await client.query('begin');
@@ -575,8 +581,8 @@ async function createOrder(pool: SqlPool, actor: Actor, body: Record<string, unk
       `insert into pro_shop_orders (
          family_id, member_id, location_id, fulfillment_method, pickup_location_id,
          shipping_address, shipping_cents, fulfillment_status, subtotal_cents, discount_cents,
-         promo_code, total_cents, charged, preview
-       ) values ($1,$2,$3,$4,$5,$6::jsonb,$7,'ordered',$8,$9,$10,$11,false,true)
+         promo_code, total_cents, charged, preview, payer_guardian_id
+       ) values ($1,$2,$3,$4,$5,$6::jsonb,$7,'ordered',$8,$9,$10,$11,false,true,$12)
        returning id`,
       [
         who.family_id,
@@ -590,6 +596,7 @@ async function createOrder(pool: SqlPool, actor: Actor, body: Record<string, unk
         discount,
         appliedPromo,
         total,
+        payer?.separate ? payer.selfId : null,
       ],
     );
     const orderId = inserted.rows[0].id as string;
@@ -664,10 +671,16 @@ async function listOrders(pool: SqlPool, actor: Actor, search: URLSearchParams) 
   }
   const sql = ORDER_SQL + (where.length ? ' where ' + where.join(' and ') : '') + ' group by o.id order by o.created_at desc limit 100';
   const rows = await pool.query(sql, params);
+  // Where two payers share the family, an order and its address are shown to the parent who placed it.
+  const scopes = actor.role === 'guardian' || actor.role === 'member' ? await payersOf(pool, actor, actor.familyIds) : null;
+  const mine = (row: OrderRow) => {
+    const scope = scopes?.get(String(row.family_id));
+    return !scope || mayShowBought(scope, row.payer_guardian_id == null ? null : String(row.payer_guardian_id));
+  };
   return {
     status: 200,
     body: {
-      orders: (rows.rows as OrderRow[]).map(presentOrder),
+      orders: (rows.rows as OrderRow[]).filter(mine).map(presentOrder),
       charges: false,
       preview: true,
     },

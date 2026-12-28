@@ -33,6 +33,7 @@
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { chicagoToday, dayLabel } from './dates.ts';
+import { mayShowBought, payersOf } from './payer-scope.ts';
 import { deskEventPayments } from './desk-due.ts';
 import type { Queryable } from './payment-link.ts';
 import {
@@ -292,6 +293,7 @@ async function previewClassSeats(
   members: FamilyMember[],
   env?: FamilyBookingEnv | null,
   you: string | null = null,
+  actor?: Actor,
 ): Promise<ClassMemberOutcome[]> {
   const school = String(session.location_id);
   const ids = members.map(m => m.id);
@@ -349,6 +351,7 @@ async function previewClassSeats(
       continue;
     }
     const gate = await getRegistrationEligibility(db, member.id, {
+      actor,
       locationId: school,
       ...rules,
     });
@@ -433,7 +436,7 @@ export async function bookFamilyForClass(
 
   // Gate OFF — a read-only preview, no writes, no charge.
   if (!bookingEnabled(env ?? undefined)) {
-    const results = await previewClassSeats(pool, session, members, env, selfOf(actor));
+    const results = await previewClassSeats(pool, session, members, env, selfOf(actor), actor);
     await addWeeks(pool, sessionId, results);
     return summariseClass(session, results, { enabled: false, mode: 'preview', persisted: false });
   }
@@ -729,7 +732,7 @@ export async function registerFamilyForEvent(
   for (const member of members) {
     // Nothing is paid on this path: the event is free, or this is the waitlist. So no saved card is needed.
     // Most families from another school have none at the school that hosts the event.
-    const gate = await getRegistrationEligibility(pool, member.id, { locationId: school || undefined, requirePaymentMethod: false });
+    const gate = await getRegistrationEligibility(pool, member.id, { actor, locationId: school || undefined, requirePaymentMethod: false });
     if (!gate.allowed) {
       throw new CrmError(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
     }
@@ -943,7 +946,7 @@ export async function listFamilyReservations(
   const checking = await paymentsBeingChecked(pool, family.familyIds, members, today);
   const eventRows = await pool.query(
     `select r.id, r.event_id, r.member_id, r.status, r.source, r.order_id, r.payment_status, r.amount_paid_cents,
-            o.total_cents as order_total, o.seats, ${ORDER_MONEY_BACK},
+            o.total_cents as order_total, o.seats, o.payer_guardian_id::text as payer_id, m.family_id::text as family_id, ${ORDER_MONEY_BACK},
             o.method_label, o.invoice_number, coalesce(e.starts_on, e.ends_on)::text > $2 as before_day, e.instructor_id, e.cancelled_at is not null as event_canceled,
             e.name, e.starts_on, e.ends_on, e.start_time, e.end_time, e.location_id,
             m.first_name, m.last_name
@@ -960,9 +963,15 @@ export async function listFamilyReservations(
   // Staff looking at this family without payments at one of its schools see the sign-ups, not what was paid.
   const hideMoney = family.viewAs?.hideMoney === true;
   const desk = await deskEventPayments(pool as unknown as Queryable, eventRows.rows.filter(row => row.order_id == null).map(row => String(row.id)));
-  const deskPaid = (id: string) => {
-    const pay = desk.get(id);
-    return !pay ? null : {
+  const scopes = await payersOf(pool as unknown as Queryable, family, [...new Set(eventRows.rows.flatMap(row => (row.family_id == null ? [] : [String(row.family_id)])))]);
+  // With two payers, the parent who did not pay sees that the student is signed up, and nothing about the payment.
+  const theirs = (row: Record<string, unknown>, payerId: string | null) => {
+    const scope = scopes.get(String(row.family_id));
+    return !scope || mayShowBought(scope, payerId);
+  };
+  const deskPaid = (row: Record<string, unknown>) => {
+    const pay = desk.get(String(row.id));
+    return !pay || !theirs(row, pay.payerGuardianId) ? null : {
       amountCents: pay.totalCents, methodLabel: pay.methodLabel, invoiceNumber: pay.invoiceNumber,
       payment: { totalCents: pay.totalCents, refundedCents: pay.refundedCents, returnedCents: pay.returnedCents, disputedCents: pay.disputedCents, people: 1 },
     };
@@ -1013,7 +1022,7 @@ export async function listFamilyReservations(
       source: row.source == null ? null : String(row.source),
       // Only what was paid here. An amount copied from the old system is not shown to a family.
       paid: hideMoney ? null : row.order_id != null && row.payment_status === 'paid'
-        ? {
+        ? !theirs(row, row.payer_id == null ? null : String(row.payer_id)) ? null : {
           amountCents: Number(row.amount_paid_cents) || 0, methodLabel: String(row.method_label || ''), invoiceNumber: String(row.invoice_number || ''),
           // The whole payment, which can cover more than one student. What went back comes off all of it.
           payment: {
@@ -1021,7 +1030,7 @@ export async function listFamilyReservations(
             disputedCents: Number(row.disputed) || 0, people: Number(row.seats) || 1,
           },
         }
-        : deskPaid(String(row.id)),
+        : deskPaid(row),
       /** The school called the whole event off. */
       eventCanceled: row.event_canceled === true,
       // The same rule cancelFamilyRegistration enforces.

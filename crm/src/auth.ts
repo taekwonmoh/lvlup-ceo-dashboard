@@ -42,7 +42,7 @@ export type Actor = {
    */
   moneySchools?: string[];
   /** A staff person looking at the members site as this parent. Read only. Set by view-as.ts alone. */
-  viewAs?: { name: string; canSignIn: boolean; partial: boolean; staffEmail: string; expiresAt: string; locationIds: string[] | null; hideMoney?: boolean };
+  viewAs?: { name: string; canSignIn: boolean; partial: boolean; staffEmail: string; expiresAt: string; locationIds: string[] | null; hideMoney?: boolean; guardianId?: string | null };
   exp: number;
 };
 

@@ -343,6 +343,13 @@ export async function importPaymentCrosswalk(
       [familyId, row.merchantLocationId, row.customerProfileId, row.paymentProfileId],
     );
     if (removed.rowCount) return false;
+    // One payer's own card. A link would give it to the whole family.
+    const own = await client.query(
+      `select true as payers_own from payment_profiles pp join payer_payment_methods o on o.payment_profile_id = pp.id
+        where pp.location_id = $1 and pp.customer_profile_id = $2 and pp.payment_profile_id = $3 and pp.family_id is null`,
+      [row.merchantLocationId, row.customerProfileId, row.paymentProfileId],
+    );
+    if (own.rows[0]?.payers_own === true) return true;
     await client.query(
       `insert into payment_profiles
          (location_id, family_id, customer_profile_id, payment_profile_id, method_type, exp_month, exp_year, is_default, environment, link_status)
@@ -479,7 +486,49 @@ export type VaultedProfileInput = {
   brand?: string | null;
   last4?: string | null;
   environment?: 'sandbox' | 'live';
+  /** One of two payers. The method is theirs alone: it gets no family, so no bill of the family finds it. */
+  owner?: { guardianId: string; assignedBy: string };
 };
+
+/** A saved method that already belongs to one payer of a family. */
+const someonesOwn = () => new CrmError(409, 'saved_elsewhere', 'That payment method is already saved for somebody else.');
+
+/** storeVaultedProfile for a payer's own method. */
+async function storeOwnMethod(client: Queryable, input: VaultedProfileInput, owner: NonNullable<VaultedProfileInput['owner']>, last4: string | null): Promise<{ id: string; shared: boolean }> {
+  const row = (await client.query(
+    `insert into payment_profiles (location_id, family_id, customer_profile_id, payment_profile_id, method_type, brand, last4, exp_month, exp_year, is_default, environment, link_status)
+     values ($1, null, $2, $3, $4, $5, $6, $7, $8, false, $9, 'confirmed')
+     on conflict (location_id, customer_profile_id, payment_profile_id) do update set
+       method_type = coalesce(excluded.method_type, payment_profiles.method_type), brand = coalesce(excluded.brand, payment_profiles.brand), last4 = coalesce(excluded.last4, payment_profiles.last4),
+       exp_month = coalesce(excluded.exp_month, payment_profiles.exp_month), exp_year = coalesce(excluded.exp_year, payment_profiles.exp_year), environment = excluded.environment,
+       -- One that was taken off file comes back as this payer's own.
+       family_id = case when payment_profiles.link_status = 'removed' then null else payment_profiles.family_id end,
+       is_default = case when payment_profiles.link_status = 'removed' then false else payment_profiles.is_default end,
+       link_status = 'confirmed', removed_at = null, removed_by = null, gateway_removed_at = null
+     returning id::text as id, family_id::text as family_id`,
+    [input.merchantLocationId, input.customerProfileId, input.paymentProfileId, input.methodType, input.brand ?? null, last4, input.expMonth ?? null, input.expYear ?? null,
+      input.environment === 'live' ? 'live' : 'sandbox'],
+  )).rows[0];
+  const taken = (await client.query(`select 1 from payer_payment_methods where payment_profile_id = $1 and (family_id, guardian_id) <> ($2::uuid, $3::uuid)`, [row.id, input.familyId, owner.guardianId])).rowCount;
+  if (taken || (row.family_id && row.family_id !== input.familyId)) throw someonesOwn();
+  await client.query(
+    `insert into payer_payment_methods (payment_profile_id, family_id, guardian_id, is_default, assigned_by) values ($1, $2, $3, false, $4)
+     on conflict (payment_profile_id, family_id) do update set assigned_by = excluded.assigned_by, assigned_at = now()`,
+    [row.id, input.familyId, owner.guardianId, owner.assignedBy],
+  );
+  if (input.isDefault ?? true) {
+    await client.query(
+      `update payer_payment_methods o set is_default = o.payment_profile_id = $3 from payment_profiles pp
+        where pp.id = o.payment_profile_id and pp.location_id = $4 and o.family_id = $1 and o.guardian_id = $2`,
+      [input.familyId, owner.guardianId, row.id, input.merchantLocationId],
+    );
+  }
+  await client.query(
+    `delete from payment_method_removals where family_id = $1 and merchant_location_id = $2 and customer_profile_id = $3 and payment_profile_id = $4`,
+    [input.familyId, input.merchantLocationId, input.customerProfileId, input.paymentProfileId],
+  );
+  return { id: String(row.id), shared: false };
+}
 
 /**
  * SQL fragment: this family picked this shared card as its default. `pp` is payment_profiles.
@@ -523,6 +572,7 @@ export async function storeVaultedProfile(client: Queryable, input: VaultedProfi
   }
   const last4 = input.last4 && /^[0-9]{4}$/.test(input.last4) ? input.last4 : null;
   const environment = input.environment === 'live' ? 'live' : 'sandbox';
+  if (input.owner) return storeOwnMethod(client, input, input.owner, last4);
   const makeDefault = input.isDefault ?? true;
   // Billing charges the default, so a family has one per merchant account.
   if (makeDefault) {
@@ -567,6 +617,8 @@ export async function storeVaultedProfile(client: Queryable, input: VaultedProfi
   )).rows[0];
   const id = String(saved?.id || '');
   const shared = !!saved && String(saved.family_id) !== input.familyId;
+  // One payer's private card has no family. A link would give it to the whole family.
+  if (saved && saved.family_id == null) throw someonesOwn();
   if (shared) {
     const linked = await client.query(
       `insert into payment_profile_links (profile_id, family_id, location_id, merchant_location_id, is_default)

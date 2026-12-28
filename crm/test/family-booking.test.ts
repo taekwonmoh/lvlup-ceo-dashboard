@@ -167,6 +167,7 @@ function makeMock(): Mock {
     if (q.includes('from recurring_billing_config')) return { rows: [{ enabled: false, dry_run: true }], rowCount: 1 };
     if (q.includes('from gymdesk_settings')) return empty;
     if (q.includes('from gn_settings')) return empty;
+    if (/payment_splits|payer_payment_methods/.test(text)) return { rows: [], rowCount: 0 }; // no split payments here
     throw new Error('unexpected SQL: ' + text);
   };
 

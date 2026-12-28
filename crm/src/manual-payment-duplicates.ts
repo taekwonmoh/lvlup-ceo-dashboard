@@ -44,6 +44,8 @@ export type DuplicateQuery = {
   lines: Array<{ category: string; lineTotalCents: number }>;
   checkNumber: string;
   note: string;
+  /** Which of two payers paid. The other one paying the same amount on the same day is not a duplicate. */
+  payerGuardianId?: string | null;
 };
 
 async function rowsOrNone(pool: Sql, sql: string, params: unknown[]): Promise<Record<string, unknown>[]> {
@@ -145,6 +147,7 @@ export async function findPossibleDuplicates(pool: Sql, actor: Actor, q: Duplica
       where ${whoClause('p')}
         and p.status = 'paid'
         and p.entry_type = 'payment'
+        and ($11::uuid is null or p.payer_guardian_id is null or p.payer_guardian_id = $11::uuid)
         and (p.method = $5 or (p.method in ('card', 'bank') and p.paid_on = $6::date))
         and (
           ($7 <> '' and p.check_number = $7 and p.paid_on between $6::date - $8::int and $6::date + $8::int)
@@ -157,7 +160,7 @@ export async function findPossibleDuplicates(pool: Sql, actor: Actor, q: Duplica
      having sum(p.total_cents) = $10::int
       order by max(p.recorded_at) desc
       limit ${MAX_MATCHES}`,
-    [...who, q.method, q.paidOn, q.checkNumber, CHECK_WINDOW_DAYS, q.note, q.totalCents],
+    [...who, q.method, q.paidOn, q.checkNumber, CHECK_WINDOW_DAYS, q.note, q.totalCents, q.payerGuardianId || null],
   );
 
   const row = (source: PossibleDuplicate['source'], r: Record<string, unknown>, method: string): PossibleDuplicate => ({

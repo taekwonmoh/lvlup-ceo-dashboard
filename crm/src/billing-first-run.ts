@@ -4,7 +4,7 @@
  */
 import type { SubmitChargeEnv } from './authorize.ts';
 import { addDays } from './billing.ts';
-import { merchantAccountId, planBillingRun, type AssumeOn, type PlanLine, type RecurringConfig, type SchoolBlock } from './billing-plan.ts';
+import { merchantAccountId, planBillingRun, TAKES_MONEY, type AssumeOn, type PlanLine, type RecurringConfig, type SchoolBlock } from './billing-plan.ts';
 import { REASON_TEXT } from './billing-words.ts';
 import { chargesOnOwnLogin } from './own-login.ts';
 import type { Queryable } from './payment-link.ts';
@@ -21,7 +21,7 @@ export type FirstRun = {
 };
 
 /** The GymDesk payments up to the start date are loaded later, so this does not hide what the run would charge. */
-export const wouldCharge = (line: PlanLine): boolean => line.action === 'charge' && (!line.blockedBy || line.blockedBy === 'gymdesk_payments_old');
+export const wouldCharge = (line: PlanLine): boolean => TAKES_MONEY.has(line.action) && line.totalCents > 0 && (!line.blockedBy || line.blockedBy === 'gymdesk_payments_old');
 
 export async function firstRun(db: Queryable, input: { schools: SchoolToStart[]; nextOn: string; config: RecurringConfig; env: SubmitChargeEnv }): Promise<FirstRun> {
   const assume: AssumeOn = new Map(input.schools.map(school => [merchantAccountId(school.locationId, null), school]));
@@ -53,6 +53,6 @@ export async function firstRun(db: Queryable, input: { schools: SchoolToStart[];
   const charges = lines.filter(wouldCharge);
   const sum = (pick: (line: PlanLine) => number) => charges.reduce((total, line) => total + pick(line), 0);
   return {
-    chargeCount: charges.length, tuitionCents: sum(line => line.tuitionCents), feeCents: sum(line => line.feeCents), totalCents: sum(line => line.totalCents), schools, lines,
+    chargeCount: charges.length, tuitionCents: sum(line => line.totalCents - line.feeCents), feeCents: sum(line => line.feeCents), totalCents: sum(line => line.totalCents), schools, lines,
   };
 }

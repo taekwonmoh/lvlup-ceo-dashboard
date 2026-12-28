@@ -13,6 +13,7 @@ import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { inclusiveDays } from './hold-proration.ts';
 import type { Sql } from './query.ts';
+import { loadSplits, movedDates } from './split-terms.ts';
 import { moveChosenCredit } from './tuition-credits.ts';
 
 /** Move a schedule to a new bill date, and mark the date as the CRM's so an import leaves it alone. */
@@ -22,6 +23,7 @@ export async function setBillDate(client: Sql, input: {
   /** The bill date that is now dealt with. */
   billedThrough?: string | null;
 }): Promise<void> {
+  if (!input.billedThrough) await moveSplitDates(client, input.scheduleId, input.to);
   const row = (await client.query(
     `update imported_billing_schedules
         set crm_next_bill_on = $2::date, crm_date_owned = true,
@@ -90,6 +92,30 @@ async function moveDeskPayment(client: Sql, input: { scheduleId: string; from: s
       where kind = 'charge' and detail->'due'->>'key' = 'bill:' || $1::text || ':' || m.from_day`,
     days,
   );
+}
+
+/**
+ * The next bill goes to another day without being dealt with. A split that starts or ends with
+ * that bill starts or ends with it on the new day too, so moving a bill never turns two shares
+ * into one full charge, or one bill back into two shares.
+ */
+async function moveSplitDates(client: Sql, scheduleId: string, to: string): Promise<void> {
+  const row = (await client.query(
+    `select s.membership_id::text as membership_id, ms.family_id::text as family_id, coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due_on,
+            (select array_agg(mm.member_id::text) from membership_members mm where mm.membership_id = ms.id) as member_ids
+       from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
+      where s.id = $1 and exists (select 1 from payment_splits p where p.family_id = ms.family_id)`, [scheduleId])).rows[0];
+  if (!row?.due_on || row.due_on === to) return;
+  const memberIds = ((row.member_ids || []) as unknown[]).map(String);
+  for (const terms of (await loadSplits(client, [String(row.family_id)])).get(String(row.family_id))?.terms || []) {
+    if (terms.memberId && !memberIds.includes(terms.memberId)) continue;
+    const next = movedDates(terms, { membershipId: String(row.membership_id), memberIds }, String(row.due_on), to);
+    if (!next) continue;
+    const { memberIds: _, ...dates } = next;
+    await client.query(
+      `update payment_splits set moved = case when $3::jsonb = '{}'::jsonb then moved - $2::text else moved || jsonb_build_object($2::text, $3::jsonb) end where id = $1`,
+      [terms.id, row.membership_id, JSON.stringify(dates)]);
+  }
 }
 
 /**
@@ -574,6 +600,11 @@ export async function endMembership(client: Sql, input: { membershipId: string; 
   await client.query(
     `update recurring_billing_items set needs_staff = true, retry_on = null, updated_at = now()
       where membership_id = $1 and status = 'declined' and not needs_staff`,
+    [input.membershipId],
+  );
+  await client.query(
+    `update recurring_billing_shares x set needs_staff = true, retry_on = null, updated_at = now()
+       from recurring_billing_items i where i.id = x.item_id and i.membership_id = $1 and i.status = 'split' and x.mode = 'auto' and x.status in ('due', 'declined', 'error') and not x.needs_staff`,
     [input.membershipId],
   );
 }

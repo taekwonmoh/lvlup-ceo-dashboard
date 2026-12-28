@@ -530,6 +530,9 @@ async function assertUnderDayCap(pool: SqlPool, school: string, account: SchoolA
     `select coalesce((select sum(i.total_cents) from recurring_billing_items i
                        where i.live_claim and i.status in ('planned', 'charged', 'unconfirmed')
                          and (i.attempted_at at time zone 'America/Chicago')::date = $2::date and ${account_of('i')} = $1), 0)
+          + coalesce((select sum(x.total_cents) from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id
+                       where x.status in ('planned', 'paid', 'unconfirmed')
+                         and (x.attempted_at at time zone 'America/Chicago')::date = $2::date and ${account_of('i')} = $1), 0)
           + coalesce((select sum(c.amount_cents) from public_enroll_checkouts c
                        where c.idempotency_key <> $3 and c.status in ('pending', 'charged', 'unclear', 'reconcile')
                          and (c.created_at at time zone 'America/Chicago')::date = $2::date and ${account_of('c')} = $1), 0) as used`,

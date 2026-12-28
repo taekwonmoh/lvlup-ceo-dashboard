@@ -67,7 +67,9 @@ export async function closeDoneBillTasks(db: Pick<Queryable, 'query'>): Promise<
   const of = (id: string) => `'r' || right(replace(${id}::text, '-', ''), 12)`;
   const bill = `from recurring_billing_items i where ${of('i.schedule_id')} || to_char(i.bill_date, 'YYMMDD') = t.invoice_number`;
   await closePaymentTasks(db, `split_part(t.idempotency_key, ':', 1) in ('no-saved-card', 'family-not-told', 'new-card-waiting', 'card-still-expired')
-    and (exists (select 1 ${bill} and (i.status in ('charged', 'settled', 'waived') or (i.status = 'skipped' and not i.needs_staff)))
+    and (exists (select 1 from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id
+                  where (case x.slot when 1 then 's' else 't' end) || right(${of('i.schedule_id')}, 12) || to_char(i.bill_date, 'YYMMDD') = t.invoice_number and x.status in ('paid', 'waived'))
+      or exists (select 1 ${bill} and (i.status in ('charged', 'settled', 'waived') or (i.status = 'skipped' and not i.needs_staff)))
       or (not exists (select 1 ${bill})
           and exists (select 1 from imported_billing_schedules s where ${of('s.id')} = left(t.invoice_number, 13)
                         and (s.schedule_status = 'cancelled' or to_char(coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on), 'YYMMDD') > right(t.invoice_number, 6)))))`);

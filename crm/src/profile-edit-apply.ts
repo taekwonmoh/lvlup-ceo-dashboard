@@ -28,6 +28,7 @@ import { CrmError } from './errors.ts';
 import { chicagoToday } from './dates.ts';
 import { guardPagePickup } from './gn-kids.ts';
 import { beltFromText, currentBelt, programHint, promoteMember, sameBelt } from './promote.ts';
+import { askTheSchool, payerOf } from './payer-scope.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { rankById } from './ranks.ts';
 
@@ -236,6 +237,18 @@ export async function applyRealProfileEdit(input: {
     const newEmail = 'email' in patch && emailOf(patch.email) !== emailOf(row.email) ? emailOf(patch.email) : null;
     if (newEmail !== null && role === 'instructor') {
       throw new CrmError(403, 'forbidden', 'Only an owner or a school lead can change a student’s email, because it opens the family’s account.');
+    }
+
+    // Two payers: one parent cannot take over, or hand themselves, an address the other one uses.
+    if (isSelf && (newEmail !== null || Array.isArray(input.body.contacts))) {
+      const scope = await payerOf(input.pool, input.actor, String(row.family_id));
+      if (scope.separate) {
+        if (Array.isArray(input.body.contacts)) throw new CrmError(409, 'use_contacts', 'Change your own contacts under Contacts.');
+        const others = (await input.pool.query(
+          `select lower(g.email) as email, lower(g.secondary_email) as second from guardians g join guardian_families gf on gf.guardian_id = g.id
+            where gf.family_id = $1 and g.id::text <> $2`, [row.family_id, scope.selfId || ''])).rows.flatMap(other => [other.email, other.second]).filter(Boolean);
+        if (others.includes(emailOf(row.email)) || others.includes(newEmail)) throw askTheSchool();
+      }
     }
 
     // Validate + apply through the shared engine using a one-member book.

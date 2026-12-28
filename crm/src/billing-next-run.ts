@@ -31,14 +31,14 @@ export function liveGatesOpen(env: ChargeEnv & { AUTHORIZENET_LIVE?: string }, c
   }
 }
 
-/** The schools where the next morning run really charges cards. */
-export async function schoolsCharging(db: Queryable, env: ChargeEnv, now: Date): Promise<(locationId: string) => boolean> {
+/** The schools where the next morning run really charges cards. `by`: the run of that day, when a school is all set and only its first day is still ahead. */
+export async function schoolsCharging(db: Queryable, env: ChargeEnv, now: Date, by?: string): Promise<(locationId: string) => boolean> {
   if (!liveGatesOpen(env, await loadBillingConfig(db))) return () => false;
   const { on } = nextRun(now);
   const schools = await loadSchoolBilling(db, on);
   return locationId => {
     const school = schools.get(merchantAccountId(locationId, null));
-    return !!school?.startOn && school.startOn <= on && schoolChargeAllowed(school.gate, 'live');
+    return !!school?.startOn && school.startOn <= (by && by > on ? by : on) && schoolChargeAllowed(school.gate, 'live');
   };
 }
 
