@@ -321,7 +321,7 @@
     var group = '';
     return list.map(function (row) {
       var head = row.group === group ? '' : '<p class="rail-label">' + (group = row.group) + '</p>';
-      if (row.id === 'clock') return head + ctx.clock(where === 'more' ? 'big' : 'railbtn').replace(/Clock in or out/, where === 'ipad' && !ctx.wide ? row.short : row.title);
+      if (row.id === 'clock') return head + ctx.clock(where === 'more' ? 'big' : 'railbtn', where === 'ipad' && !ctx.wide).replace(/Clock in or out/, where === 'ipad' && !ctx.wide ? row.short : row.title);
       var on = row.id === page;
       if (where === 'more') return head + '<button type="button" class="big' + (on ? ' primary' : '') + '"' + attrs(row) + (on ? ' aria-current="page"' : '') + '>' + row.title + badge(ctx, row) + '</button>';
       var mark = badge(ctx, row);

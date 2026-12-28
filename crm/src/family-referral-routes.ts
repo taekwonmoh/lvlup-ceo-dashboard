@@ -105,12 +105,17 @@ export const cardWords = (payments: number, oneMonth: boolean) => ({
  * One of the actor's families that has LVLUP lessons now. The card says when tuition is due, so like
  * the billing pages it is for parents. A student who signs in as themselves sees it when nobody else is
  * the parent: no parent on the account can sign in, or the parent on it is that same person. Somebody a
- * parent gave a sign-in to (family-logins.ts) does not get it.
+ * parent gave a sign-in to (family-logins.ts) does not get it. They are told so with a code of its own:
+ * the website then shows no card at all, where a plain "not found" keeps the one from before.
  */
-async function lvlupFamily(pool: SqlPool, actor: Actor): Promise<string | null> {
-  if (actor.role !== 'guardian' && actor.role !== 'member') return null;
-  for (const id of actor.familyIds || []) if (await trainsHere(pool, id) && (actor.role === 'guardian' ? (await familyReach(pool, actor, id)).as === 'parent' : await ownAccount(pool, actor, id))) return id;
-  return null;
+async function lvlupFamily(pool: SqlPool, actor: Actor): Promise<string> {
+  if (actor.role !== 'guardian' && actor.role !== 'member') throw HIDDEN();
+  let parents = false;
+  for (const id of actor.familyIds || []) if (await trainsHere(pool, id)) {
+    if (actor.role === 'guardian' ? (await familyReach(pool, actor, id)).as === 'parent' : await ownAccount(pool, actor, id)) return id;
+    parents = true;
+  }
+  throw parents ? new CrmError(404, 'parents_only', 'Only a parent on the account gets a link.') : HIDDEN();
 }
 async function ownAccount(pool: SqlPool, actor: Actor, familyId: string): Promise<boolean> {
   return (await pool.query(
@@ -126,7 +131,6 @@ async function familyCard(pool: SqlPool, actor: Actor, method: string): Promise<
   if (method !== 'GET' && method !== 'POST') throw HIDDEN();
   if (!(await referralSetting(pool)).on) throw HIDDEN();
   const familyId = await lvlupFamily(pool, actor);
-  if (!familyId) throw HIDDEN();
   if (method === 'POST') {
     if (actor.viewAs) throw new CrmError(403, 'view_only', 'This is a read-only view.');
     await makeLink(pool, familyId, String(actor.email || 'family'));

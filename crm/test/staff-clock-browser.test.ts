@@ -326,6 +326,67 @@ test('front desk reads the posted week, asks for time off, and cannot open the r
   assert.equal(Object.values((await b.tree()).timeoff).length, 5 - 0);
 });
 
+const SIDES = { list: ['lvlup', 'goninja', 'both'], lvlup: ['waunakee', 'eastmad', 'verona', 'deforest'], goninja: ['goninjaW', 'goninjaV'], camps: [], afterSchool: [] };
+
+test('each side counts and lists the time off of its own staff, and somebody who works at both is on both', { skip }, async () => {
+  const both = JSON.parse(JSON.stringify(tree));
+  both.staff.tc_drew.fullTime = both.staff.tc_kim.fullTime = true;
+  const seen = async (start: string, given = both) => {
+    const side = { ...SIDES, start };
+    await b.open({ hash: '#staff-schedule', tree: given, width: 1440, at: NOW, side });
+    await b.until(`!!document.querySelector('.sft-grid')`);
+    const count = await b.run(`document.querySelector('.sft-link[data-tab="time-off"]')?.textContent || ''`);
+    await b.open({ hash: '#time-off', tree: given, width: 1440, at: NOW, side });
+    await b.until(`/Who is off/.test(document.querySelector('.sft')?.innerText || '')`);
+    await shot(`${start}-time-off`);
+    const names = (find: string) => b.run(`[...new Set([...document.querySelectorAll('${find}')].map(one => one.textContent.replace(/ asked$/, '')))].sort()`);
+    return { count, waiting: await names('[id^="sft-ok-"]') && await b.run(`[...document.querySelectorAll('[id^="sft-ok-"]')].map(one => one.id.slice(7)).sort()`), month: await names('.sft-month button'), paid: await b.run(`[...document.querySelectorAll('[id^="sft-d-"]')].map(one => one.id.slice(6)).sort()`) };
+  };
+  const all = await seen('both');
+  const [lvlup, goninja] = [await seen('lvlup'), await seen('goninja')];
+  assert.deepEqual([all.waiting, lvlup.waiting, goninja.waiting], [['to_b', 'to_c', 'to_d'], ['to_b', 'to_d'], ['to_c']]);
+  assert.deepEqual([all.count, lvlup.count, goninja.count], ['3 time off requests are waiting for an answer', '2 time off requests are waiting for an answer', '1 time off request is waiting for an answer']);
+  assert.deepEqual([...lvlup.month, ...goninja.month].sort(), all.month, 'nobody is lost, and nobody is on the wrong side');
+  assert.equal(goninja.month.length, 1);
+  assert.ok(goninja.paid.includes('tc_drew') && !goninja.paid.includes('tc_kim') && lvlup.paid.includes('tc_kim') && !lvlup.paid.includes('tc_drew'), JSON.stringify([lvlup.paid, goninja.paid]));
+  both.staff.tc_drew.schedLocs = ['verona'];
+  assert.deepEqual([(await seen('lvlup', both)).waiting, (await seen('goninja', both)).waiting], [['to_b', 'to_c', 'to_d'], ['to_c']]);
+  const nobody = JSON.parse(JSON.stringify(tree));
+  delete nobody.staff.tc_blake.loc;
+  assert.deepEqual([(await seen('lvlup', nobody)).waiting, (await seen('goninja', nobody)).waiting], [['to_b', 'to_d'], ['to_b', 'to_c']], 'no home school yet: both see the request');
+});
+
+/** The narrow menu of an iPad: which words are cut, below or at the side. */
+const CUT = `[...document.querySelectorAll('.rail > button, .rail > a')].filter(one => one.offsetParent).filter(one => {
+  const box = one.getBoundingClientRect();
+  return [...one.querySelectorAll('span:not(.nav-ico):not(.nav-badge)')].filter(word => word.textContent && word.offsetParent && !word.closest('.nav-badge')).some(word => {
+    const at = word.getBoundingClientRect();
+    return at.bottom > box.bottom + 1 || at.top < box.top - 1 || at.right > box.right + 1 || word.scrollWidth > word.clientWidth + 1 && word.clientWidth > 0 || at.height < 0.8 * parseFloat(getComputedStyle(word).fontSize) || word.clientHeight > 0 && word.scrollHeight > word.clientHeight + 2;
+  });
+}).map(one => one.innerText.trim() + ' ' + Math.round(one.getBoundingClientRect().height))`;
+
+/** Every page that has a switch of its own is on. */
+const FULL_MENU = { '/v1/desk/family-requests': { on: true, requests: [], emails: [] }, '/v1/desk/family-groups': { on: true }, '/v1/family-referrals/settings': { on: true } };
+
+test('the narrow menu of an iPad shows every word, however many pages there are', { skip }, async () => {
+  for (const [width, height] of [[820, 1180], [768, 1024], [1180, 820], [1024, 768]]) for (const start of ['lvlup', 'goninja', 'both']) {
+    await b.open({ hash: '#staff-schedule', tree, width, height, touch: true, at: NOW, side: { ...SIDES, start }, answers: FULL_MENU });
+    await b.until(`!!document.querySelector('.sft-grid')${start === 'lvlup' ? ` && ['family-requests', 'family-groups', 'referrals'].every(id => document.querySelector('.rail [data-tab="' + id + '"]'))` : ''}`);
+    const at = `${start} at ${width} by ${height}`;
+    if (width > 1000) { await b.tap('.rail-toggle'); await b.pause(300); }
+    assert.ok(await b.run(`document.querySelectorAll('.rail > button, .rail > a').length`) > 9, at);
+    await shot(`dialog-ipad-menu-${start}-${width}`);
+    assert.deepEqual(await b.run(CUT), [], at);
+    // The menu scrolls instead, and the last button can be reached.
+    assert.ok(await b.run(`(() => { const rail = document.querySelector('.rail'); rail.scrollTop = 99999; const last = [...rail.querySelectorAll('button, a')].filter(one => one.offsetParent).pop().getBoundingClientRect(); return last.bottom <= innerHeight + 1; })()`), at);
+    if (start === 'goninja') assert.deepEqual(await b.run(`[...document.querySelectorAll('.rail .railbtn')].map(one => one.innerText.trim()).filter(one => /Clock|shifts|schedule|Time off|Staff|Hours/.test(one))`), ['Clock', 'My shifts', 'Time off', 'Staff', 'Hours'], at);
+    await b.tap('.rail-toggle');
+    await b.pause(300);
+    assert.deepEqual(await b.run(CUT), [], 'open, ' + at);
+    if (start === 'goninja') assert.match(await b.run(`document.querySelector('.rail').innerText`), /Staff schedule/, at);
+  }
+});
+
 test('an owner approves time off, and taking it away gives the paid days back', { skip }, async () => {
   await open('#time-off');
   assert.match(await b.text('.sft'), /Has shifts: Thu, Jan 14 4p – 8:15p/);

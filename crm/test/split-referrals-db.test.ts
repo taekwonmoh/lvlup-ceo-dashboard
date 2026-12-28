@@ -172,10 +172,13 @@ test('a sign-in that a parent gave to somebody else has no referral card, and no
   const contact = (await w.one(`insert into member_contacts (family_id, kind, first_name, last_name, email, added_by) values ($1, 'other', 'Gran', 'Sample', 'gran@example.test', 'family') returning id`, [kid.family])).id;
   await w.pool.query(`insert into family_logins (contact_id, family_id, email, can_sign_in, added_by, added_by_kind) values ($1, $2, 'gran@example.test', true, 'pat@example.test', 'family')`, [contact, kid.family]);
   const gran = as({ email: 'gran@example.test' }, kid);
-  assert.deepEqual([(await ask(gran, 'GET', '/v1/me/referral-link')).status, (await ask(gran, 'POST', '/v1/me/referral-link', {})).status], [404, 404]);
+  // They hear that it is not for them, so the website shows no card, where "not_found" keeps the card from before.
+  for (const method of ['GET', 'POST']) { const said = await ask(gran, method, '/v1/me/referral-link', {}); assert.deepEqual([said.status, said.body.error.code], [404, 'parents_only']); }
   assert.equal((await w.rows('select 1 from referral_codes')).length, 0);
   const { email } = await w.one(`select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1`, [kid.family]);
   assert.equal((await ask(as({ email }, kid), 'GET', '/v1/me/referral-link')).status, 200);
+  await turnReferrals(w.pool as any, OWNER, false);
+  assert.equal((await ask(gran, 'GET', '/v1/me/referral-link')).body.error.code, 'not_found', 'switched off it is for nobody');
 });
 
 test('a parent who pays a part and opens a second account with the same card is asked about first', async () => {

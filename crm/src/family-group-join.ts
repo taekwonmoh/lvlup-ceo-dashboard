@@ -124,7 +124,7 @@ const COME_ALONG: Array<{ table: string; key?: string; unless?: string; set?: st
   // A note about one student is found by the student. A family can pin three notes, and the database refuses a fourth.
   { table: 'member_notes', unless: 'x.member_id is not null', set: `, pinned = x.pinned and (select count(*) from member_notes n where n.family_id in ($1, $2) and n.pinned and n.deleted_at is null) <= 3` },
   { table: 'message_threads' }, { table: 'registration_block_overrides' },
-  { table: 'lesson_packages' }, { table: 'private_lessons' }, { table: 'pro_shop_orders' },
+  { table: 'lesson_packages' }, { table: 'private_lessons' }, { table: 'pro_shop_orders' }, { table: 'shop_custom_orders' },
   { table: 'entity_tags', unless: `exists (select 1 from entity_tags o where o.family_id = $2 and o.tag_id = x.tag_id)` },
 ];
 type Known = Array<{ table: string; key: string; unless?: string; set?: string; member: boolean }>;

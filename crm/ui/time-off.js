@@ -11,6 +11,9 @@
   function dates(k, row) { return row.start === (row.end || row.start) ? R.dayWords(row.start, k.today()) : R.dayWords(row.start, k.today()) + ' to ' + R.dayWords(row.end, k.today()); }
   function find(k, id) { return R.timeOff(k.d()).filter(function (row) { return row.id === id; })[0] || null; }
 
+  /** The time off of the staff on this side of the CRM. */
+  function ofSide(k) { return R.timeOff(k.d()).filter(function (row) { return k.here(R.person(k.d(), row.empId)); }); }
+
   /* ---- Ask ---- */
 
   /** `me` asks for themselves. With `forWho` a manager writes down time off for anybody, and it is approved at once. */
@@ -63,7 +66,7 @@
     return html + '</section>';
   }
   function waiting(k) {
-    var rows = R.timeOff(k.d()).filter(function (row) { return row.status === 'pending'; }).sort(function (a, b) { return a.start.localeCompare(b.start); });
+    var rows = ofSide(k).filter(function (row) { return row.status === 'pending'; }).sort(function (a, b) { return a.start.localeCompare(b.start); });
     return '<section class="card sft-card"><h2>Waiting for an answer</h2>' + (rows.length ? '<ul class="sft-rows">' + rows.map(function (row) {
       var one = R.person(k.d(), row.empId);
       var also = clash(k, row);
@@ -76,7 +79,7 @@
   }
   function clash(k, row) {
     var names = {};
-    R.timeOff(k.d()).forEach(function (one) { if (one.status === 'approved' && one.empId !== row.empId && one.start <= (row.end || row.start) && (one.end || one.start) >= row.start) names[R.nameOf(k.d(), one.empId)] = true; });
+    ofSide(k).forEach(function (one) { if (one.status === 'approved' && one.empId !== row.empId && one.start <= (row.end || row.start) && (one.end || one.start) >= row.start) names[R.nameOf(k.d(), one.empId)] = true; });
     return Object.keys(names);
   }
   function monthHtml(k) {
@@ -88,7 +91,7 @@
     var from = R.monday(first);
     var to = R.addDays(R.monday(last), 6);
     var name = R.MON[Number(month.slice(5)) - 1] + ' ' + month.slice(0, 4);
-    var all = R.timeOff(k.d()).filter(function (row) { return row.status !== 'denied' && row.start <= to && (row.end || row.start) >= from; });
+    var all = ofSide(k).filter(function (row) { return row.status !== 'denied' && row.start <= to && (row.end || row.start) >= from; });
     return '<section class="card sft-card"><h2>Who is off</h2><div class="sft-week"><button type="button" class="sft-arrow" id="sft-m-back" data-act="sft-set" data-set="month" data-value="' + before + '" aria-label="The month before">' + k.arrow('left') + '</button><strong>' + name + '</strong><button type="button" class="sft-arrow" id="sft-m-next" data-act="sft-set" data-set="month" data-value="' + next + '" aria-label="The month after">' + k.arrow('right') + '</button></div>' +
       '<div class="sft-month"><div class="names" aria-hidden="true">' + ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(function (word) { return '<span>' + word + '</span>'; }).join('') + '</div>' + R.range(from, to).map(function (on) {
         var free = R.holiday(k.d(), on);
@@ -100,7 +103,7 @@
       }).join('') + '</div>' + (all.length ? '' : '<p class="sft-key">Nobody is off this month.</p>') + '</section>';
   }
   function everybody(k) {
-    var rows = R.staff(k.d()).filter(function (one) { return one.fullTime; });
+    var rows = R.staff(k.d()).filter(function (one) { return one.fullTime && k.here(one); });
     return '<section class="card sft-card"><h2>Paid days of full-time staff</h2>' + (rows.length ? '<ul class="sft-rows">' + rows.map(function (one) {
       var b = balance(k, one);
       return '<li class="sft-row"><div><strong>' + k.esc(R.label(one)) + '</strong><span>' + k.esc(b.words) + (b.p.allot ? ', until ' + k.esc(R.dayWords(R.addDays(b.p.end, -1), k.today())) : '') + '</span></div>' + k.button('days', 'See the days', { id: 'sft-d-' + one.id, who: one.id }) + '</li>';

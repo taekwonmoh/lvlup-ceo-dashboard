@@ -732,6 +732,8 @@ th, td { text-align: left; padding: 10px 6px; border-bottom: 1px solid var(--lin
   padding: 10px 12px; font-weight: 800; color: var(--muted); white-space: nowrap;
 }
 .railbtn.on { background: var(--accent-soft); color: var(--accent); }
+/* With many pages the staff menu scrolls. Its buttons do not get lower: that cut the words under the icons. */
+body[data-app="staff"] .rail > * { flex-shrink: 0; }
 .desk-main { flex: 1; padding: 18px 18px 40px; min-width: 0; }
 .kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0 16px; }
 .kpi {

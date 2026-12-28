@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { Actor } from '../src/auth.ts';
 import { handleFamilyGroups } from '../src/family-group-join.ts';
+import { handleFamilyCustom } from '../src/shop-custom-pay.ts';
 import { cleanAddress, cleanEmail, cleanPhone, namesDiffer, scanFamilies } from '../src/family-groups.ts';
 import { planBillingRun } from '../src/billing-plan.ts';
 import { buyerEmail, loadPayer } from '../src/family-payer.ts';
@@ -653,6 +654,37 @@ test('one event order for students of both accounts stops the undo, and one for 
   await world.pool.query(`update manual_payments set member_id = $1`, [back.member]);
   assert.equal((await call(lead(), 'undo', { joinId: done.body.joinId })).status, 200);
   for (const table of ['event_orders', 'event_registrations', 'manual_payments']) assert.equal((await world.one(`select family_id::text as id from ${table}`)).id, back.family, table);
+});
+
+test('a custom uniform goes back with the student it is for, and the other home does not see it', async () => {
+  await world.pool.query(`truncate shop_custom_orders, pro_shop_desk_lines cascade`);
+  await world.pool.query(`update crm_feature_flags set enabled = true where key = 'shop_custom_orders'`);
+  try {
+    const ana = await payingKid({ first: 'Dana', last: 'Ash', email: 'dana@example.test', phone: '608-555-0101' }, { name: 'Ana' });
+    await world.kid({ dueOn: due, family: ana.family, name: 'Al', card: false });
+    const abe = await payingKid({ first: 'Lee', last: 'Ash', email: 'lee@example.test', phone: '608-555-0101' }, { name: 'Abe', location: 'eastmad' });
+    const order = async (family: string, kid: Kid, name: string) => {
+      const line = await id(`insert into pro_shop_desk_lines (location_id, buyer_name, item_name, kind, sold_on) values ('waunakee', $1, $1, 'uniform', current_date)`, [name]);
+      return id(`insert into shop_custom_orders (location_id, member_id, family_id, product, choices, details, item_name, price_cents, desk_line_id) values ('waunakee', $1, $2, 'uniform', '{}', '[]', $3, 36300, $4)`, [kid.member, family, name, line]);
+    };
+    const seenBy = async (email: string) => {
+      const who = (await lookupParentByEmail(world.pool as any, email))!;
+      const actor = { role: who.role, email, familyIds: who.familyIds, memberId: who.memberId, locationIds: [], canFinance: false } as any;
+      return ((await handleFamilyCustom({ method: 'GET', parts: ['v1', 'family', 'shop-custom'], search: new URLSearchParams(), body: {}, actor, pool: world.pool as any, env: {} as any })).body.orders as any[] ?? []).map(row => row.name).sort();
+    };
+    await order(ana.family, ana, 'Ana now');
+    await order(abe.family, abe, 'Abe before');
+    const { seen, done } = await joinAll([ana.family, abe.family], { asked: true });
+    assert.deepEqual([done.status, seen.stays, await seenBy('dana@example.test')], [200, ana.family, ['Abe before', 'Ana now']], 'one account now');
+    await order(ana.family, abe, 'Abe since');
+    assert.equal((await call(lead(), 'undo', { joinId: done.body.joinId })).status, 200);
+    assert.deepEqual(await seenBy('dana@example.test'), ['Ana now']);
+    assert.deepEqual(await seenBy('lee@example.test'), ['Abe before', 'Abe since']);
+    assert.deepEqual(await world.rows(`select item_name from shop_custom_orders where family_id = $1 order by 1`, [abe.family]), [{ item_name: 'Abe before' }, { item_name: 'Abe since' }]);
+  } finally {
+    await world.pool.query(`truncate shop_custom_orders, pro_shop_desk_lines cascade`);
+    await world.pool.query(`update crm_feature_flags set enabled = false where key = 'shop_custom_orders'`);
+  }
 });
 
 test('an undo never lets a parent back in who was taken off since', async () => {

@@ -120,7 +120,7 @@
     var d = k.d();
     var who = k.who();
     var waiting = R.trades(d).filter(function (row) { return row.status === 'covered' && onSide(k, row) && mayAnswer(d, who, row); });
-    var off = R.timeOff(d).filter(function (row) { return row.status === 'pending'; }).length;
+    var off = R.timeOff(d).filter(function (row) { return row.status === 'pending' && k.here(R.person(d, row.empId)); }).length;
     if (!waiting.length && !off) return '';
     return '<div class="sft-waits">' + waiting.map(function (row) {
       var shift = R.tradeShift(d, row);

@@ -614,6 +614,7 @@
   function noAccessHtml(id) {
     // A saved link opens before the switch is known, and also when it is off. The page says which.
     if (id === 'family-groups' && window.CrmFamilyGroups) return window.CrmFamilyGroups.page(familyGroupsCtx());
+    if (id === 'family-requests' && window.CrmFamilyRequests) return window.CrmFamilyRequests.page(familyCtx());
     if (shiftDesk() && shiftDesk().owns(id)) return '<h1>' + shiftDesk().TITLES[id] + '</h1><p class="quiet" role="status">Loading.</p>';
     if (id !== 'memberships' && ui.moneySchools && ui.moneySchools.length && !moneyAt(store.schoolScope || 'all')) {
       return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Payments at ' + esc(uiLib.school(store.schoolScope).name) + ' are not on your login. Pick ' + esc(ui.moneySchools.map(function (row) { return uiLib.school(row).name; }).join(' or ')) + ' at the top. An owner can change this in Settings, Staff access.</div>';
@@ -690,6 +691,7 @@
       ui: ui, esc: esc, api: uiLib.api, render: render, toast: toast, when: histWhen,
       schools: schoolOptions(), scope: currentScope(), signedIn: liveSignedIn(), pickSchool: applyScope, importHtml: isAdminStaff() ? adminImportTab : null,
       school: function (id) { return uiLib.school(id).name; }, ninja: sideNow() === 'goninja',
+      owner: !liveDesk() || ui.actorOwner === true,
     };
   }
   /** Hides the way in for a login without the Settings right. The server checks it again. */
@@ -726,9 +728,9 @@
   }
 
   /** Payroll reads the hours from the dashboard time clock, so the live desk sends staff there. */
-  function clockLink(cls) {
+  function clockLink(cls, short) {
     if (!liveDesk()) return '';
-    if (shiftOn()) return shiftDesk().menu(cls, ui.tab);
+    if (shiftOn()) return shiftDesk().menu(cls, ui.tab, short);
     return '<a class="' + cls + '" href="' + esc(window.CrmLivePages.clockUrl) + '" target="_blank" rel="noopener"><span class="nav-ico">' + uiLib.icon('clock') + '</span><span>Clock in or out</span></a>';
   }
 
@@ -9571,8 +9573,13 @@
       : '';
     var src = ui.pipelineSource ? '&source=' + encodeURIComponent(ui.pipelineSource) : '';
     var asked = askedFor();
+    var turn = ui.pipelineTurn = (ui.pipelineTurn || 0) + 1;
     uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev + src).then(function (res) {
-      if (asked !== askedFor()) return;
+      if (asked !== askedFor()) {
+        // A saved link asks before the login has said which school it has. Then this answer is for another place, so ask once more.
+        if (turn === ui.pipelineTurn && liveSignedIn()) pullPipeline();
+        return;
+      }
       if (res.ok && res.body && res.body.rows) { ui.pipelineLive = res.body; ui.pipelineError = ''; render(); return; }
       ui.pipelineLive = null;
       ui.pipelineError = 'This list did not load.' + (res.offline ? ' The CRM did not answer.' : '');
@@ -13857,6 +13864,7 @@
       // Names, emails, and birthdays are changed by a lead or an admin. The server holds the rule.
       ui.access = res.body.access || null;
       ui.mayPublish = !res.body.platformRole || ['owner', 'school_lead', 'ops'].indexOf(res.body.platformRole) >= 0;
+      ui.actorOwner = res.body.role === 'admin' || res.body.platformRole === 'owner';
       ui.actorLead = res.body.role === 'admin' || res.body.platformRole === 'owner' || res.body.platformRole === 'school_lead';
       if (ui.actorLead && liveDesk() && sideNow() !== 'goninja') window.CrmCheckIn.loadAhead(checkInCtx()); // classes are LVLUP's
       uiLib.api('/v1/me/prefs').then(function (prefs) {

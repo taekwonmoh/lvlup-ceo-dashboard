@@ -19,6 +19,7 @@ export async function browser() {
   let sides: Tree | undefined;
   let seen: Tree = {};
   let flag = true;
+  let answers: Tree = {};
   const errors: string[] = [];
   const outside: string[] = [];
   const server = createServer((req, res) => {
@@ -30,6 +31,7 @@ export async function browser() {
       if (path === '/v1/staff/me') body = { ...body, email: me.email, ...(sides ? { sides } : {}), ...seen };
       if (path === '/v1/crm-flags') body = { flags: { ...body.flags, staff_schedule: flag } };
       if (path === '/v1/me/prefs') body = { home_school: '' };
+      if (answers[path]) body = answers[path];
       res.writeHead(reply.status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
       return;
@@ -81,12 +83,13 @@ export async function browser() {
     async stop() { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); },
     start: () => listen(Number(new URL(origin).port)),
     /** `who` is { role, platformRole, email, rec, staffMe }. rec is the login's own record in Firebase, staffMe is added to /v1/staff/me. */
-    async open(what: { path?: string; hash?: string; tree: Tree; who?: Tree; width: number; height?: number; touch?: boolean; at?: number; on?: boolean; side?: Tree; keep?: boolean; down?: boolean; noScripts?: boolean; offset?: number }) {
+    async open(what: { path?: string; hash?: string; tree: Tree; who?: Tree; width: number; height?: number; touch?: boolean; at?: number; on?: boolean; side?: Tree; keep?: boolean; down?: boolean; noScripts?: boolean; offset?: number; answers?: Tree }) {
       const { platformRole = 'owner', role = platformRole === 'owner' ? 'admin' : 'staff', email = 'kim@example.test', rec = null, more = {}, staffMe = {} } = what.who || {};
       me = { role, platformRole, email, name: 'Kim Sample', firstName: 'Kim', locationIds: platformRole === 'owner' ? [] : ['waunakee'], ...more };
       sides = what.side;
       seen = staffMe;
       flag = what.on !== false;
+      answers = what.answers || {};
       await send('Emulation.setDeviceMetricsOverride', { width: what.width, height: what.height || 1000, deviceScaleFactor: what.width < 600 ? 2 : 1, mobile: !!what.touch });
       await send('Emulation.setTouchEmulationEnabled', { enabled: !!what.touch, maxTouchPoints: what.touch ? 1 : undefined });
       // What the device kept from the test before is not of this one.

@@ -2,7 +2,7 @@
  * one just opened, buttons a login could not use, and made-up or misleading figures. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ANA, BEN, CLASS, EVENT, full, ok } from './live-desk-fixtures.ts';
+import { ANA, BEN, CLASS, EVENT, full, ok, stage } from './live-desk-fixtures.ts';
 import { bootDesk, type Reply } from './live-desk-harness.ts';
 
 type Sent = { method: string; path: string; body: any };
@@ -262,4 +262,52 @@ test('a class put back names who stays off in the old words, and in new ones onl
     await page.click('sched-restore', { 'data-id': CLASS });
     assert.ok(page.text().includes(says), says);
   }
+});
+
+test('a saved link to Leads loads the list for every login, also after the login says which school it has', async () => {
+  const lvlup = { list: ['lvlup', 'goninja', 'both'], start: 'both', lvlup: ['waunakee', 'eastmad', 'verona', 'deforest'], goninja: ['goninjaW', 'goninjaV'], camps: [], afterSchool: [] };
+  const logins: Array<[string, Record<string, unknown>, string]> = [
+    ['an owner', { allSchools: true, role: 'admin', sides: lvlup }, 'owner'],
+    ['a school lead', { locationIds: ['verona'] }, 'school_lead'],
+    ['the front desk at two schools', { locationIds: ['waunakee', 'verona'] }, 'front_desk'],
+    ['a Go Ninja lead', { locationIds: ['goninjaW'] }, 'school_lead'],
+    ['a Go Ninja lead on the Go Ninja side', { locationIds: ['goninjaW'], sides: { ...lvlup, list: ['goninja'], start: 'goninja', lvlup: [], goninja: ['goninjaW'] } }, 'school_lead'],
+  ];
+  for (const hash of ['#leads', '#pipeline', '#trials']) for (const [who, over, platformRole] of logins) {
+    stage(hash === '#trials' ? 'trials' : 'leads');
+    const login = me(over, null, platformRole);
+    const page = await desk(hash, call => {
+      const reply = login(call);
+      return reply && call.path === '/v1/me' && over.locationIds ? ok({ ...(reply.body as object), locationIds: over.locationIds }) : reply;
+    });
+    assert.doesNotMatch(page.text(), /Loading…|Loading\.\.\./, `${hash} for ${who}`);
+    assert.match(page.text(), hash === '#trials' ? /Ana Alder/ : /Nia Fox/, `${hash} for ${who}`);
+    const asked = page.count('/v1/members/pipeline');
+    await page.settle();
+    assert.equal(page.count('/v1/members/pipeline'), asked, 'it is not asked again and again');
+    assert.ok(asked <= 4, `${asked} times for ${who}`);
+  }
+  stage('leads');
+});
+
+test('Family requests says its own words while its switch is off, also for an owner', async () => {
+  for (const login of [me({ allSchools: true, role: 'admin' }, null, 'owner'), me({}, OFF, 'coach')]) {
+    const page = await desk('#family-requests', call => (call.path === '/v1/desk/family-requests' ? ok({ on: false, requests: [], emails: [] }) : login(call)));
+    assert.match(page.text(), /Family requests are switched off\./);
+    assert.doesNotMatch(page.text(), /Your login cannot use billing/);
+    assert.doesNotMatch(page.html(), /data-tab="family-requests"/, 'nothing leads there');
+  }
+});
+
+test('the Automations settings are only for an owner while automatic messages are off', async () => {
+  const flags = (on: boolean) => ok({ flags: { ...((full('/v1/crm-flags').body as any).flags), member_automations: on } });
+  const open = (login: (call: Sent) => Reply | undefined, on: boolean) => desk('#settings', call => (call.path === '/v1/crm-flags' ? flags(on) : login(call)));
+  const access = { ...OFF, settings: true };
+  const lead = me({ locationIds: ['waunakee'] }, access, 'school_lead');
+  const owner = me({ allSchools: true, role: 'admin' }, null, 'owner');
+  const tab = /data-act="set-page" data-id="automations"/;
+  assert.match((await open(owner, false)).html(), tab, 'the owner reads the words and turns it on here');
+  assert.doesNotMatch((await open(lead, false)).html(), tab);
+  assert.doesNotMatch((await open(me({ allSchools: true, role: 'staff' }, access, 'ops'), false)).html(), tab, 'operations sees every school and is not an owner');
+  assert.match((await open(lead, true)).html(), tab);
 });

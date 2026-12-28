@@ -45,6 +45,12 @@
   /** A picked school as a list, or null for everybody. */
   function locs(id) { return id && id !== 'all' ? [id] : schools().length === R.LOCS.length ? null : schools().map(function (row) { return row.id; }); }
 
+  /** Is this person on this side? By the home school, or because they work at a school of this side too.
+   * Somebody with no home school, or one this page does not know, is on both, so a request is never lost. */
+  function here(one) {
+    return !R.LOCS.some(function (row) { return row.id === one.loc; }) || schools().some(function (row) { return row.id === one.loc || R.worksAt(one, row.id); });
+  }
+
   /* ---- The menu ---- */
 
   function on() { return !!(ctx && ctx.on); }
@@ -256,7 +262,7 @@
   }
 
   var kit = {
-    R: R, S: S, s: s, d: d, who: who, may: may, today: today, phone: phone, schools: schools, locs: locs, ctx: function () { return ctx; },
+    R: R, S: S, s: s, d: d, who: who, may: may, today: today, phone: phone, schools: schools, locs: locs, here: here, ctx: function () { return ctx; },
     esc: esc, icon: icon, button: button, field: field, input: input, select: select, choice: choice, chips: chips, weekBar: weekBar, span: span, when: when, people: people, acts: acts_, arrow: arrow,
     ask: ask, close: close, form: form, wrong: wrong, save: save, draw: draw, toast: function (tone, words) { ctx.toast(tone, words); },
   };
