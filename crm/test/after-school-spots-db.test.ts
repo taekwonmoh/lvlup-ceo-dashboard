@@ -302,6 +302,9 @@ test('a card that is refused, an answer that is lost, two presses, a wrong code,
   const good = joinBody(), first = await site('POST', 'join', good), saved = cards.asked.length, second = await site('POST', 'join', good);
   assert.deepEqual([second, cards.asked.length], [first, saved]);
   assert.deepEqual(code(await site('POST', 'join', { ...good, startsOn: '2027-01-14' })), [409, 'key_used']);
+  // The same child and email from another press: it is saved already, and the card is not shown.
+  const other = await site('POST', 'join', { ...joinBody(), key: newKey() });
+  assert.deepEqual([other.status, other.body.state, other.body.card, cards.asked.length], [200, 'joined', '', saved]);
   assert.equal((await line()).length, 1);
   const row = await w.one('select * from gn_after_school_requests where status = \'joined\'');
   assert.equal(row.terms_text, 'I agree that Go Ninja charges this card every Tuesday: $129 plus a 2.9% card fee each week, from January 19, 2027 to June 8, 2027. The first payment also has the one-time $100 signup fee. I will tell Go Ninja before my child stops coming.');

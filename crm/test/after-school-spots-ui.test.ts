@@ -55,8 +55,8 @@ test('Add a student: the price first, then one press. A lost answer keeps its ke
   await page.press('add');
   page.type(RILEY);
   await page.press('quote');
-  page.has('$129 a week. The usual price. The card fee is $4.52 more.');
-  page.has('$229 plus the $8.02 card fee. That is the first week ($129) and the one-time signup fee ($100).');
+  page.has('$129 a week. The usual price. The card fee is $3.74 more.');
+  page.has('$229 plus the $6.64 card fee. That is the first week ($129) and the one-time signup fee ($100).');
   page.has('Add Riley');
   await page.press('save');
   page.has('We do not know if this was saved. Press the same button again. Nothing is saved twice.');

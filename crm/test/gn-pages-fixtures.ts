@@ -72,7 +72,7 @@ export function spotsOn(more: Row = {}): Row {
   };
   A.settings = (): Row => ({ version: String(A.version), spots: A.limit, lastDay: '2027-06-09', weeklyCents: 12900, lvlupOffCents: 1000, siblingOffCents: 1000, signupFeeCents: 10000, billWeekday: 2, offerHours: 48, on: A.on, joinNeeds: A.joinNeeds });
   const tuesday = ahead(5 + ((2 - new Date(ahead(5) + 'T12:00:00Z').getUTCDay() + 7) % 7));
-  A.quote = (over: Row = {}): Row => ({ weeklyCents: 12900, why: [], words: '$129 a week. The usual price.', signupCents: 10000, firstBillOn: tuesday, firstPaymentCents: 22900, cardFeeCents: 802, weeklyFeeCents: 452, lastBillOn: '2027-06-08', lastDay: '2027-06-09', family: { state: 'new' }, card: { onFile: false, words: 'No card yet. Add one before the first payment.' }, spot: { free: 1, words: '1 spot is open.' }, alreadyIn: false, ...over });
+  A.quote = (over: Row = {}): Row => ({ weeklyCents: 12900, why: [], words: '$129 a week. The usual price.', signupCents: 10000, firstBillOn: tuesday, firstPaymentCents: 22900, cardFeeCents: 664, weeklyFeeCents: 374, lastBillOn: '2027-06-08', lastDay: '2027-06-09', family: { state: 'new' }, card: { onFile: false, words: 'No card yet. Add one before the first payment.' }, spot: { free: 1, words: '1 spot is open.' }, alreadyIn: false, ...over });
   A.answer = (method: string, what: string | undefined, body: Row): Reply => {
     A.calls.push({ method, what, body });
     const number = () => A.rows.filter((one: Row) => one.state === 'waiting').forEach((one: Row, i: number) => { one.place = i + 1; });

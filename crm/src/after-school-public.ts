@@ -246,7 +246,8 @@ async function join(ctx: PublicCtx): Promise<Answer> {
     } else {
       // Somebody else typed this child too. Nothing is said about it.
       if (row && tidy(row.email).toLowerCase() !== typed.parent.email) throw textUs();
-      if (row && state === 'joined') return { answer: { status: 200, body: joinedBody(locked, row) } };
+      // The same child and email again, but another press: the family sees that it is saved, without the card.
+      if (row && state === 'joined') return { answer: { status: 200, body: { ...joinedBody(locked, row), card: '' } } };
       if (row && state === 'waiting') throw full();
       if (!await isOpen(client, locked, startsOn, now, row?.id)) throw full();
     }
