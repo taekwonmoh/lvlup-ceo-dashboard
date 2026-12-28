@@ -35,14 +35,24 @@ An Invitational is for every LVLUP school. Set **Visibility** to **All LVLUP sch
 
 Creative and Xtreme each count as two events, Forms and Weapons. Six extra events at $20 and the $55 entry make the $175 on the fee sheet.
 
-**The $5 processing fee** (owner, December 28, 2026). The ATA sign-up site charges the school $5 for each person. The school passes that on. So only an ATA tournament that LVLUP does not run has the fee: the ATA Regional set. The Invitational and the Intra-School are LVLUP tournaments and have no fee, for students, for Athlete Development, and for visiting schools.
+**The $5 ATA sign-up fee** (owner, December 28, 2026). The ATA sign-up site charges the school $5 for each person. The school passes that on. So only an ATA tournament that LVLUP does not run has the fee: the ATA Regional set. The Invitational and the Intra-School are LVLUP tournaments and have no fee, for students, for Athlete Development, and for visiting schools.
 
-At an ATA Regional the fee is one for each person, and every student who signs up pays it, Athlete Development too. A guest from another school that staff sign up there pays it as well, because the school pays the ATA sign-up site for that person too. A sign-up with one event is $60. With all six extra events it is $180.
+At an ATA Regional the fee is one for each person, and every student who signs up pays it, Athlete Development too. A sign-up with one event is $60. With all six extra events it is $180. Families see the line **ATA sign-up fee (not refundable)**, and before the total: "Each person pays one $5.00 ATA sign-up fee. It is added once, with the first event. It is not refundable."
+
+The owner's answers about the fee, December 28, 2026. All of them are built:
+
+- **It is not given back.** When a Regional sign-up is refunded, the $5 stays at the school. The ready-made Regional set has **Keep the fee when there is a refund** on. A family that cancels reads "The $5 ATA sign-up fee is not refundable." So does the note staff get. On the roster, **Take off and refund** offers the paid amount without the $5 and says why. A refund for that sign-up that would take the fee too is refused, and nothing is sent. When only the fee is left, nothing is open about the money.
+- **Known, and it stays:** somebody who cancels and signs up again for the same tournament pays the fee a second time. A new sign-up is priced from the start. Staff give one of the two back by hand, in Billing under Transactions. Billing does not stop that refund. The hint under Fee says so.
+- **The name** is ATA sign-up fee. A tournament that staff saved with another fee name keeps that name. Every page and message prints the name the tournament has.
+- **Who LVLUP collects for.** At a Regional, LVLUP signs up only its own students in the CRM. Nobody from another school is signed up here. For a Regional in our region the family pays LVLUP, with the $5, and LVLUP pays the host one bulk payment. For a tournament out of our region the family registers and pays on the ATA site. LVLUP collects nothing there, so there is no fee from LVLUP and nobody is shown one. The same is true for an older tournament that is still set to **paid to the host**: its saved fee is not added and not shown. Fee says "No fee. Families do not pay LVLUP for this tournament". The saved fee is kept, and counts again when the tournament is paid to LVLUP.
+- **A promo code never lowers the fee.** A code in percent or in dollars comes off the events only. With 10% off a $75 sign-up, the family pays $67.50 and the whole $5. A code worth more than the events makes the events free, and the $5 is still owed. When the fee is all there is to pay, the code is not used and the page says so. A code's lowest purchase is counted on the events, without the fee. A later change or refund counts the fee as paid in full.
+- **The $5 that families paid at an Invitational under the older fee is not given back.** Nothing sends it back, and nobody has to do anything.
+- A guest that staff add by hand at a Regional pays the $5 too, because the school pays the ATA sign-up site for each person. Who pays it is a setting under Fee.
 
 The owner's answers of December 26, 2026 are in these sets. Each one is a setting on the page:
 
 - An Athlete Development student who does one event pays what Tigers and Beginners pay.
-- The $5 fee of an ATA Regional is one for each person in a tournament. It is added with the first event they sign up for, whatever that event is. Adding or changing events later never adds it again, in the same payment or a later one. Two children of one family pay one fee each. It goes back with a refund. Staff can make it stay.
+- The $5 fee of an ATA Regional is one for each person in a tournament. It is added with the first event they sign up for, whatever that event is. Adding or changing events later never adds it again, in the same payment or a later one. Two children of one family pay one fee each. It stays at the school when there is a refund. Staff can turn that off under Fee for one tournament.
 - Staff can still give any tournament a fee under Fee, or take it out. **Only with extra events** is the older kind of fee, which the Invitational had until December 28, 2026.
 - Somebody who signed up before a tournament had the fee is not asked for one later. That is true for a change of events, and for a sign-up that was paid in the old system before its events were picked. A sign-up that is not paid yet and has no events gets the price of today, with the fee.
 - Somebody who signed up at an Invitational while it had the fee next to extra events keeps what they agreed to. If they paid the $5, it stays on their sign-up and nothing goes back by itself. If they paid none, a later extra event adds none. One thing staff should know: once the fee is out of the tournament, swapping the extra event for another keeps the paid $5 on the sign-up. Taking the extra event off and putting it back does not. The sign-up then costs $5 less than what was paid, and the roster shows $5 that can go back.
@@ -54,14 +64,7 @@ The owner's answers of December 26, 2026 are in these sets. Each one is a settin
 Still open, because nobody said it yet:
 
 - Athlete Development students pay the $5 at an ATA Regional, like everybody else. On the older fee sheet they paid no fee. Who pays it is a setting under Fee.
-- The fee goes back with a refund. The school may already have paid the ATA sign-up site for that person, and the CRM cannot know that. **Keep the fee when there is a refund** is a setting under Fee.
-- With **Keep the fee when there is a refund** on, somebody who cancels and signs up again for the same tournament pays the fee a second time. A new sign-up is priced from the start. Staff give one of the two back by hand. The hint under Fee says so. Decide how this should work before the setting is turned on for a Regional.
-- A promo code in percent takes its share off the whole price, the $5 fee too. With 10% off, a family pays $4.50 of the fee.
-- A guest from another school that staff sign up at a Regional pays the $5. Who pays it is a setting under Fee.
-- The fee line is called Processing fee. The name is a setting under Fee.
-- A Regional that is paid to the host school shows the $5 in the price too. Take the fee out under Fee if the host does not charge it.
-- Families who already paid $5 at an Invitational under the older fee are not given it back by the CRM.
-- A tournament that was saved before December 28, 2026 keeps its own saved fee until somebody changes it under Fee. An Invitational saved before then still has the older fee, and a new tournament made with **Or copy another tournament** from it gets the older fee too. Look at Fee before the next Invitational is set up from a copy.
+- A tournament that was saved before December 28, 2026 keeps its own saved fee until somebody changes it under Fee. An Invitational saved before then still has the older fee, and a new tournament made with **Or copy another tournament** from it gets the older fee too. Look at Fee before the next Invitational is set up from a copy. A Regional that was saved with the fee under its first name, Processing fee, keeps that name and gives the fee back with a refund until the prepared script `A-tournament-fee.sql` is run, or somebody changes it under Fee. A sign-up keeps the fee name and the refund rule of the day it was made.
 - Red / Black and black belts count as Advanced.
 - Combat Weapons is not open to Tiger Leaders at the Invitational.
 
@@ -90,7 +93,7 @@ Staff can change events, group, or jersey size, with a reason. The page shows th
 
 After the first tournament of a package a change never says to give money back. What stayed here pays for an event that is added later. On an event for every school, only a login with the money of the student's own school sees what was paid and what is open.
 
-A change never gives back a fee that staff set to stay. It never gives back more than what was paid, for example after a promo code. The roster shows what was paid and, when it is another number, the price now.
+A change never gives back a fee that is set to stay. It never gives back more than what was paid, for example after a promo code. A promo code never lowered the fee, so the fee counts as paid in full and the code counts for the events only. The roster shows what was paid and, when it is another number, the price now.
 
 The price agreed at sign-up is kept with the sign-up, with the rules of that day. A later price change does not touch it. A change to that sign-up uses the old rules too. For an event that was added to the tournament later, the price of today is used for that event only.
 
@@ -119,6 +122,8 @@ Some students paid for a package of two tournaments before the CRM. Put them on 
 ### Refunds
 
 One payment can be for two or more people. In Billing, staff choose who the money is for, and it comes off that person's line. Without that, nothing is sent. After the first of two tournaments the package is not refunded. Another person on the same payment still can be.
+
+A fee that is set to stay is not part of a refund from the roster. **Take off and refund** shows the amount without it, with the sentence "The $5 ATA sign-up fee is not refundable. It stays at the school and is not in this refund." A refund for that sign-up above that amount answers `fee_stays` and sends nothing. A refund in Billing, under Transactions, is not held to this, also when staff choose the person there. That is the way to give a fee back by hand.
 
 ### Roster
 
@@ -170,12 +175,13 @@ Send no `entries` the first time. The answer has the form for each student:
 - A group can have `addOn` (`{ events, oneCents, packageCents }`: one price for one or all of those extra events) and `oneEvent` (`{ oneCents, packageCents }`: the price when only one event is checked).
 - Show a checkbox for each key in `included` (in the price) and `extras` (plus `extraCents`, or `extraPackageCents` with the package).
 - `package` is `null` when there is none to sell.
-- `fee` is `null` when the tournament has none, as at an Invitational. At an ATA Regional it is `{ "name": "Processing fee", "cents": 500, "when": "always", "per": "sign_up", "keep": false }`: one for each person, with the first event. Say it before the total.
+- `fee` is `null` when the tournament has none, as at an Invitational, and when the family does not pay LVLUP for it. At an ATA Regional it is `{ "name": "ATA sign-up fee", "cents": 500, "when": "always", "per": "sign_up", "keep": true }`: one for each person, with the first event. Say it before the total, with the name as it comes. The name can be another one that staff saved. `keep: true` means it is not refundable. Say that too.
 - `quote` stays `null` until every student has at least one event.
 
 Ask for the quote again after each change. Then `quote` is there, as for any event, with two additions:
 
 - `quote.people[].entry`: `{ groupName, eventNames, package, jerseySize, lines: [{ "label": "Extra event: Combat Weapons", "cents": 2000 }], totalCents, keepCents, paidTo }`. Show each line.
+- `quote.people[].fixedCents` is there only with a promo code: the part of that person's price the code could not lower, which is the fee. `discountCents` never includes it.
 - `quote.secondDate`: the other tournament, or nothing.
 
 `feeCents` is today's card fee. `bankQuote` is the price with a bank account.
@@ -202,10 +208,10 @@ An event in `GET /v1/family/reservations` has `tournament` when it is a tourname
 { "groupName": "Traditional", "eventNames": ["Traditional Forms"], "jerseySize": "Youth L", "payHost": false,
   "package": true, "paidWithPackage": true,
   "otherDate": { "name": "Fall Invitational", "startsOn": "2026-11-07", "canceled": false },
-  "totalCents": null, "keepCents": 0 }
+  "totalCents": null, "keepCents": 0, "keepName": null }
 ```
 
-`totalCents` is `null` on the second date, and for a login that may not see money. `keepCents` is the part that is not refundable. Say it, and say that the other date stays, before a family cancels one date.
+`totalCents` is `null` on the second date, and for a login that may not see money. `keepCents` is the part that is not refundable, and `keepName` is what the tournament calls it (`"ATA sign-up fee"`, or `null`). Say it with that name, and say that the other date stays, before a family cancels one date. The members app says "The $5.00 ATA sign-up fee is not refundable."
 
 ### Visitors
 
@@ -234,6 +240,7 @@ Each one says that nothing was booked or charged.
 | `payment_being_checked` | A payment for this student has no answer yet. `already` in the quote says it before. |
 | `one_school` | An extra event for students at two schools. One student at a time. |
 | `guardian_only` | This login cannot pay, or cannot choose for that student. |
+| `fee_stays` | Staff only, on a refund for one sign-up: the amount would take a fee that is not refundable. The message says how much can go back. |
 
 ## For staff pages
 
