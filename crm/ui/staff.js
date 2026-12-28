@@ -1468,7 +1468,7 @@
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, children, contacts, or forms of the one before. */
-  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks', 'CrmReferrals'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
+  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchoolSpots', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks', 'CrmReferrals'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) clearParties();
@@ -1596,7 +1596,7 @@
   function askedFor() { return sideNow() + '|' + (sideNow() === 'both' ? store.schoolScope || 'all' : window.CrmSide.scope()); }
   /** Camps are on at every Go Ninja location on the screen. */
   function gnCampsOn() { var on = (window.CrmSide.sides() || {}).camps || []; return window.CrmSide.here().every(function (id) { return on.indexOf(id) >= 0; }); }
-  function gnFiles() { return sideNow() === 'goninja' ? [window.CrmGnKid, window.CrmGnBooking, window.CrmGnCaller, window.CrmCampsDesk, window.CrmAfterSchool, window.CrmGoNinjaHome].filter(Boolean) : []; }
+  function gnFiles() { return sideNow() === 'goninja' ? [window.CrmGnKid, window.CrmGnBooking, window.CrmGnCaller, window.CrmCampsDesk, window.CrmAfterSchoolSpots, window.CrmAfterSchool, window.CrmGoNinjaHome].filter(Boolean) : []; }
   function gnDialogs() {
     var ctx = gnFiles().length ? gnCtx() : null;
     return gnFiles().map(function (file) { return file.dialog ? file.dialog(ctx) : ''; }).join('');
@@ -11146,6 +11146,14 @@
   };
 
   /** The live enrollment form. With a lead it opens filled in, so a trial becomes a member with a membership. `kind` 'trial' opens the lead form. */
+  /** After School on the Go Ninja side has a limit and its own price, so Enroll hands over to that form. */
+  function afterSchoolForm() {
+    var form = window.CrmAfterSchoolSpots;
+    if (sideNow() !== 'goninja' || !form || !window.CrmAfterSchool.on(gnCtx())) return null;
+    var body = window.CrmAfterSchool.data(gnCtx()).body;
+    return body && body.spots && body.may.add ? function () { if (openNinjaHash('#afterschool')) go('#afterschool'); form.openAdd(gnCtx()); } : null;
+  }
+
   function openEnrollment(leadId, kind) {
     var lead = leadId ? ((ui.pipelineLive && ui.pipelineLive.rows) || []).concat(ui.liveLeads || [], ui.foundLead || []).filter(function (row) { return row.id === leadId; })[0] : null;
     window.CrmEnrollLive.open({
@@ -11157,6 +11165,7 @@
       },
       schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
       openProfile: function (id) { openMember(id); },
+      afterSchool: afterSchoolForm(),
       leadSaved: function () { if (ui.peopleView === 'pipeline') { ui.pipelineLive = null; pullPipeline(); } pullLiveDesk(); if (window.CrmFirstClass) firstCtx().changed(); render(); },
     }, (lead && (lead.locationId || lead.school)) || schoolId(), leadId, kind);
   }

@@ -191,6 +191,8 @@
 .enl .en-drop { border: none; background: none; padding: 6px 0; font: inherit; font-size: 13px; font-weight: 700; color: #9a3412; cursor: pointer; }
 .enl .en-done { margin-bottom: 12px; }
 .enl p { font-size: 14px; color: #3a4154; line-height: 1.45; }
+.enl .en-aside { margin: 0 0 14px; padding: 12px 14px; border: 1px solid #d5d9e0; border-radius: 12px; }
+.enl .en-aside p { margin: 0 0 8px; font-size: 14px; line-height: 1.45; }
 .enl p.en-need { color: #9a3412; }
 .enl .en-check { display: flex; gap: 10px; align-items: center; min-height: 44px; font-weight: 600; }
 .enl .en-check input { width: 20px; height: 20px; }

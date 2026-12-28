@@ -9,7 +9,9 @@ import { bootDesk, type Reply } from './live-desk-harness.ts';
 import { agreeWhole, splitKid, splitsOn } from './split-world.ts';
 
 let w: World;
-before(async () => { w = await makeWorld('crm_split_ui_test'); });
+before(async () => { w = await makeWorld('crm_split_ui_test');
+  // With a public key on file the card form never asks the card company for one.
+  await w.pool.query(`update merchant_accounts set client_key = 'public-client-key'`); });
 after(async () => { await w.pool.end(); });
 
 const today = chicagoToday(new Date());

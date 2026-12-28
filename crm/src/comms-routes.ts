@@ -462,6 +462,7 @@ const SYSTEM_LABEL: Record<string, string> = {
   waiver_request: 'Waiver request',
   camp_confirmation: 'Camp booking confirmation',
   referral_reward: 'Free tuition payment earned',
+  after_school: 'After School email',
 };
 
 /** The text parts of a saved message, with amounts taken out where this login has no money side. */

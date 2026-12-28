@@ -773,7 +773,7 @@
 
   /** Leaving the CRM with something typed: the browser asks first, in its own words. */
   if (root.addEventListener) root.addEventListener('beforeunload', function (event) {
-    if (!dirty() && !(root.CrmCampsDesk && root.CrmCampsDesk.dirty())) return;
+    if (!dirty() && !(root.CrmCampsDesk && root.CrmCampsDesk.dirty()) && !(root.CrmAfterSchoolSpots && root.CrmAfterSchoolSpots.dirty())) return;
     event.preventDefault();
     event.returnValue = '';
   });

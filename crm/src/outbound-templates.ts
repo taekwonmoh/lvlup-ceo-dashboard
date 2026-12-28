@@ -26,6 +26,7 @@ export const OUTBOUND_KINDS = [
   'retention_checkin',
   'class_change',
   'lesson_alert',
+  'after_school',
 ] as const;
 
 export type OutboundKind = (typeof OUTBOUND_KINDS)[number];
@@ -267,7 +268,7 @@ export function renderOutbound(kind: OutboundKind, fields: TemplateFields): Rend
       text: withPeople(fields, lines).join('\n'),
       textBody: when ? `${who}: ${cls} is booked for ${when}.` : `${who}: ${cls} is booked.`,
     };
-  } else if (kind === 'broadcast' || kind === 'automation') {
+  } else if (kind === 'broadcast' || kind === 'automation' || kind === 'after_school') {
     const detail = String(fields.detail || '').trim();
     const lines = [detail || `A note from ${who}.`];
     rendered = {

@@ -183,6 +183,7 @@ import { handlePartyRsvp, isPartyBookingPath, isStaffPartyListPath, listStaffPar
 import { handlePartyBook } from '../../src/party-book.ts';
 import { handlePartyStaff } from '../../src/party-staff.ts';
 import { CAMP_BASE, handleCampBook } from '../../src/gn-book.ts';
+import { AFTER_SCHOOL_BASE, handleAfterSchoolPublic } from '../../src/after-school-public.ts';
 import { handleGoNinja } from '../../src/gn-routes.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
 import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath } from '../../src/public-enroll.ts';
@@ -1146,6 +1147,20 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         actor: null,
+      });
+    }
+    // Go Ninja After School: signing up, the waitlist, and a spot held for one family. No auth, and it
+    // never charges. Off until an owner turns it on.
+    if (parts[0] === 'v1' && parts[1] === 'public' && parts[2] === AFTER_SCHOOL_BASE) {
+      return await handleAfterSchoolPublic({
+        method,
+        parts,
+        search: url.searchParams,
+        body: method === 'GET' ? {} : await readJson(),
+        env,
+        pool: pool as unknown as SqlPool,
+        clientIp: input.clientIp,
+        deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
       });
     }
     // Booking Go Ninja camp weeks, no-school days, and nights: dates, paying, and a family's private

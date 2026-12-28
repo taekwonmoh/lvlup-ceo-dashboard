@@ -90,7 +90,7 @@ export type Recipient = {
 };
 
 /** Which message this is. `transactional_messages` has the same list. */
-export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation' | 'referral_reward';
+export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation' | 'referral_reward' | 'after_school';
 
 /**
  * The outcome of one transactional send attempt. Always returned, never thrown.
@@ -954,6 +954,18 @@ export async function sendReferralReward(
   return deliver(deps, {
     kind: 'referral_reward', brand: 'lvlup', locationId: args.locationId, invoiceNumber: null, idempotencyKey: args.idempotencyKey,
     recipient: { email: args.email }, rendered: { email: { subject: args.subject, text: args.text }, 'sms': null }, channels: ['email'],
+  });
+}
+
+/** The three emails of Go Ninja After School. The words come from after-school-email.ts. Only by email. */
+export async function sendAfterSchool(
+  deps: TransactionalDeps,
+  args: { email: string; locationId: string; idempotencyKey: string; subject: string; text: string },
+): Promise<TransactionalOutcome> {
+  const sms = null;
+  return deliver(deps, {
+    kind: 'after_school', brand: 'goninja', locationId: args.locationId, invoiceNumber: null, idempotencyKey: args.idempotencyKey,
+    recipient: { email: args.email }, rendered: { email: { subject: args.subject, text: args.text }, sms }, channels: ['email'],
   });
 }
 

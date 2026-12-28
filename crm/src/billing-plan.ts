@@ -26,7 +26,7 @@ import { countedSalesSql, importedCentsSql, importedCoversSql, importedInLedgerS
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 import { featureOn } from './feature-flags.ts';
-import { hasPayers, loadSplits, payerReady, shareCents, splitFor, wholePayer, type FamilySplit, type ShareReason, type Slot, type SplitTerms, type WholeReason } from './split-terms.ts';
+import { hasPayers, loadSplits, ownCards, payerReady, shareCents, splitFor, wholePayer, type FamilySplit, type ShareReason, type Slot, type SplitTerms, type WholeReason } from './split-terms.ts';
 import { loadLots, planCreditSchools, unuse, usedCents, useLots, type CreditBill, type CreditUse, type TuitionLot } from './tuition-credits.ts';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -570,7 +570,8 @@ function scheduleRow(row: Record<string, unknown>): ScheduleRow {
 }
 
 /** Cash and check families. A method chosen in the CRM outranks what GymDesk had. */
-function paysInPerson(row: ScheduleRow): boolean {
+/** The family pays this bill at the desk, so no saved card is charged for it. */
+export function paysInPerson(row: Pick<ScheduleRow, 'manualPayment' | 'autopayMethod' | 'methodType'>): boolean {
   if (row.manualPayment) return true;
   if (row.autopayMethod === 'card' || row.autopayMethod === 'bank') return false;
   return classifyPaymentMethod(row.methodType || '') === 'manual';
@@ -997,6 +998,19 @@ export async function methodsNow(db: Queryable, families: string[], on: string):
     scheduleId: row.id, familyId: row.familyId!, memberIds: row.memberIds, planName: row.planName, locationId: row.locationId, merchantLocationId: row.merchantId, dueOn: row.dueOn,
     inPerson: paysInPerson(row), method: paysInPerson(row) ? null : pickMethod(profiles.get(row.familyId!) || [], row, on, rule, null).method,
   }));
+}
+
+/**
+ * What would pay a new bill of this family at one account on `on`, by the rules of the daily run. Reads only.
+ * At Go Ninja that can be a card saved at LVLUP: `method.merchantLocationId` is then another account.
+ * two_payers: each card is one parent's own, and a new bill is charged to neither until the one who pays it agreed.
+ */
+export async function methodForFamily(db: Queryable, familyId: string, merchantLocationId: string, on: string): Promise<{ method: PlanMethod | null; reason: NoMethod | 'two_payers' }> {
+  if (ownCards((await loadSplits(db, [familyId])).get(familyId))) return { method: null, reason: 'two_payers' };
+  const profiles = (await loadProfiles(db, [familyId])).get(familyId) || [];
+  const rule = await loadCardRule(db, [familyId], await ruleIsOn(db));
+  const { method, reason } = pickMethod(profiles, { familyId, merchantId: merchantLocationId, autopayMethod: null, methodType: null } as unknown as ScheduleRow, on, rule, null);
+  return { method, reason };
 }
 
 export function feeCentsFor(tuitionCents: number, method: PayMethod, fee: FeeConfig): number {

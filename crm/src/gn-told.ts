@@ -19,20 +19,26 @@
  * page again adds only what it changed. So an answer staff gave stays an answer. Somebody staff took
  * off the pickup list stays off, also on a child of this very booking, until the family types the
  * person as new: then that name waits for a call like any other.
+ *
+ * Two tables have such answers: the children of a camp payment (gn_order_kids), and an After School
+ * sign-up from the website that staff finished (gn_after_school_requests). Both have the same columns
+ * for what waits and what was answered, so everything below reads and writes either one.
  */
 import { createHash } from 'node:crypto';
 import { afterSchoolStudents } from './after-school.ts';
 import { chicagoToday } from './dates.ts';
-import { audit, needCamps, needDesk, notFound, readText, refuse, type Answer, type Ctx, type Db } from './gn-access.ts';
+import { audit, needAfterSchool, needCamps, needDesk, notFound, readText, refuse, type Answer, type Ctx, type Db } from './gn-access.ts';
 import { careOf, keepAnswers, signaturesOf, studentAllergies, takenOffOf, waiversOf, wasTakenOff, type Care, type Signature } from './gn-answers.ts';
 import { loadKid, loadKids, lockLiveKid, type KidRow, type KidView, type MayNot, type Person } from './gn-kids.ts';
-import { sameName, tidy } from './gn-words.ts';
+import { AFTER_SCHOOL_AT, sameName, tidy } from './gn-words.ts';
 import { PARTY_TEXT, partyPlace } from './party-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
 export type Told = {
   /** This booking made the line, and another child has the same name. The parent on it is only who typed it. */
   own: boolean;
+  /** `after_school`: from an After School sign-up, and nobody paid yet. Otherwise from a camp payment. */
+  source: 'camp' | 'after_school';
   orderKidId: string; version: string; at: string; buyerName: string; buyerPhone: string;
   pickup: Person[];
   /** `parent`: this is a parent on file. The website never bars one. */
@@ -84,7 +90,7 @@ function toldOf(row: Record<string, any>, kid: KidView): Told | null {
   const signed = over || !waits.waiver ? [] : newSignatures(row, kid);
   if (!pickup.length && !mayNot.length && !emergency && !noAllergies && !payer && !signed.length) return null;
   return {
-    own, orderKidId: String(row.id), version: versionOf(row), at: new Date(row.created_at).toISOString(), buyerName: String(row.buyer_name), buyerPhone: String(row.buyer_phone),
+    own, source: row.source === 'after_school' ? 'after_school' : 'camp', orderKidId: String(row.id), version: versionOf(row), at: new Date(row.created_at).toISOString(), buyerName: String(row.buyer_name), buyerPhone: String(row.buyer_phone),
     pickup: payer ? pickup.filter(person => !sameName(person.name, row.buyer_name)) : pickup, mayNot, emergency, noAllergies,
     payer: payer ? { name: String(row.buyer_name), phone: String(row.buyer_phone), relation: care.pickup.find(person => sameName(person.name, row.buyer_name))?.relation || '' } : null,
     tookOff: pickup.filter(person => wasTakenOff(row.taken_off?.pickup ?? [], person.name)).map(person => person.name),
@@ -99,7 +105,7 @@ function toldOf(row: Record<string, any>, kid: KidView): Told | null {
  * live, only an answer with a "may NOT pick up" name waits, and the date it was typed for is shown. A
  * date the child comes to with the free credit of that payment is live too, also at the other location.
  */
-const WAITING = `select c.*, c.id::text as id, c.kid_id::text as kid_id, c.no_allergies_on::text as no_allergies_on, coalesce(k.joined_to, k.id)::text as live_id, live_kid.taken_off, o.buyer_name, o.buyer_phone, o.created_at, o.location_id, place.live, place.session_id::text as session_id, place.kind, place.location_id as place_at
+const CAMP_WAITING = `select 'camp' as source, c.*, c.id::text as id, c.kid_id::text as kid_id, c.no_allergies_on::text as no_allergies_on, coalesce(k.joined_to, k.id)::text as live_id, live_kid.taken_off, o.buyer_name, o.buyer_phone, o.created_at, o.location_id, place.live, place.session_id::text as session_id, place.kind, place.location_id as place_at
     from gn_order_kids c join gn_kids k on k.id = c.kid_id join gn_kids live_kid on live_kid.id = coalesce(k.joined_to, k.id) join gn_orders o on o.id = c.order_id
     join lateral (select * from (select coalesce(p.session_id, i.session_id) as session_id, s.kind, s.location_id, i.n,
            exists (select 1 from gn_session_days d where d.session_id = s.id and d.on_day >= $2::date - 1)
@@ -108,18 +114,42 @@ const WAITING = `select c.*, c.id::text as id, c.kid_id::text as kid_id, c.no_al
          left join lateral (select x.session_id, x.status from gn_spots x where x.order_item_id = i.id or x.status = 'on' and x.credit_id in (select g.id from gn_credits g where g.order_item_id = i.id) order by (x.status = 'on') desc, x.off_at desc nulls last limit 1) p on true
          join gn_sessions s on s.id = coalesce(p.session_id, i.session_id) where i.order_kid_id = c.id) every order by live desc, n limit 1) place on true
    where c.waits is not null and (place.live or c.waits ? 'mayNot')`;
+/** The same for an After School sign-up. `live`: the membership staff made with it is not over. */
+const AFTER_SCHOOL_WAITING = `select c.*, c.kid_id::text as kid_id, coalesce(k.joined_to, k.id)::text as live_id, live_kid.taken_off, place.live, null as session_id, 'after_school' as kind, c.location_id as place_at
+    from (${afterSchoolAnswers('r.waits is not null')}) c join gn_kids k on k.id = c.kid_id join gn_kids live_kid on live_kid.id = coalesce(k.joined_to, k.id)
+    join lateral (select exists (select 1 from memberships ms where ms.id = c.membership_id and ms.status::text in ('active', 'past_due', 'hold', 'pending_cancel') and (ms.ends_on is null or ms.ends_on >= $2::date)) as live) place on true
+   where (place.live or c.waits ? 'mayNot')`;
+
+/** SQL: After School sign-ups, with the names of the columns of gn_order_kids and gn_orders. */
+function afterSchoolAnswers(where: string): string {
+  return `select 'after_school' as source, r.id::text as id, r.kid_id, r.membership_id, r.location_id, r.parent_name as buyer_name, coalesce(r.phone, '') as buyer_phone, coalesce(r.agreed_at, r.created_at) as created_at, r.held, r.made_kid, r.waits, r.applied, r.told_answer,
+       r.care->>'allergies' as allergies, case when (r.care->>'noAllergies')::boolean then coalesce(r.agreed_at, r.created_at)::date::text end as no_allergies_on, r.care->>'emergencyName' as emergency_name, r.care->>'emergencyPhone' as emergency_phone,
+       coalesce(r.care->'pickup', '[]') as pickup, coalesce(r.care->'mayNot', '[]') as may_not, r.waiver_at as waiver_signed_at, r.waiver_signer, r.waiver_version, null::jsonb as waivers from gn_after_school_requests r where ${where}`;
+}
+const tableOf = (row: Record<string, any>): string => (row.source === 'after_school' ? 'gn_after_school_requests' : 'gn_order_kids');
+/** The table is there after migration 257. */
+const hasAfterSchool = async (db: Db): Promise<boolean> => (await db.query(`select to_regclass('public.gn_after_school_requests') is not null as there`)).rows[0]?.there === true;
+
+/** Every answer that waits, of both tables, the oldest first. `$1` of `where` is `value`, and $2 is today. */
+async function waiting(db: Db, where: string, value: unknown, today: string): Promise<Record<string, any>[]> {
+  const camp = (await db.query(`${CAMP_WAITING} and ${where} order by o.created_at, c.n limit 400`, [value, today])).rows;
+  if (!(await hasAfterSchool(db))) return camp;
+  const school = (await db.query(`${AFTER_SCHOOL_WAITING} and ${where.replaceAll('o.location_id', 'c.location_id').replaceAll('place.location_id', 'c.location_id')} order by c.created_at, c.id limit 400`, [value, today])).rows;
+  return school.length ? [...camp, ...school].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()) : camp;
+}
+const OF_KIDS = `coalesce(k.joined_to, k.id) = any($1::uuid[])`;
 
 /** Puts them on each child. The twins have to be there first. */
 export async function loadTold(db: Db, kids: KidView[], today: string): Promise<void> {
   const ids = kids.map(kid => kid.kidId).filter(Boolean);
-  const rows = !ids.length ? [] : (await db.query(`${WAITING} and coalesce(k.joined_to, k.id) = any($1::uuid[]) order by o.created_at, c.n`, [ids, today])).rows;
+  const rows = !ids.length ? [] : await waiting(db, OF_KIDS, ids, today);
   for (const row of rows) for (const kid of kids.filter(one => one.kidId === row.live_id)) {
     const told = toldOf(row, kid);
     if (told) kid.told.push(told);
   }
   // Typed about another line that may be this child: the name is a warning here too, until staff say who is who.
   const twins = kids.flatMap(kid => kid.twins).filter(twin => twin.kidId);
-  const others = twins.length ? (await db.query(`${WAITING} and coalesce(k.joined_to, k.id) = any($1::uuid[]) and c.waits ? 'mayNot' order by o.created_at, c.n`, [[...new Set(twins.map(twin => twin.kidId))], today])).rows : [];
+  const others = twins.length ? await waiting(db, `${OF_KIDS} and c.waits ? 'mayNot'`, [...new Set(twins.map(twin => twin.kidId))], today) : [];
   for (const row of others) for (const twin of twins.filter(one => one.kidId === row.live_id)) {
     twin.toldMayNot.push(...careOf(row).mayNot.filter(person => named(waitsOf(row).mayNot, person.name) && !has(twin.mayNot, person.name)).map(person => ({ ...person, buyerName: String(row.buyer_name) })));
   }
@@ -143,7 +173,7 @@ const ASKED_AT = `(case when place.live then place.location_id else o.location_i
 /** For Needs a look: every child of a location with an answer that waits. */
 export async function toldRows(ctx: Ctx, locationId: string): Promise<Record<string, unknown>[]> {
   const { pool, actor, today } = ctx;
-  const ids = (await pool.query(`${WAITING} and ${ASKED_AT} = $1 order by o.created_at, c.n limit 200`, [locationId, today])).rows;
+  const ids = await waiting(pool, `${ASKED_AT} = $1`, locationId, today);
   const { byKid } = await loadKids(pool, actor, today, { kidIds: [...new Set(ids.map(row => String(row.live_id)))], twins: true });
   return ids.flatMap(row => {
     const kid = byKid.get(String(row.live_id)), told = kid?.told.find(one => one.orderKidId === row.id);
@@ -177,7 +207,7 @@ const alsoSaid = async (client: Sql, kid: KidRow, orderKidId: unknown): Promise<
 
 /**
  * Saves the answers of one booked child on the child of the lists, who is locked, or holds them.
- * `row` is the gn_order_kids row before the change, `before` what it said earlier. `desk`: staff
+ * `row` is the row of gn_order_kids, or of gn_after_school_requests with `source` in it, before the change, `before` what it said earlier. `desk`: staff
  * typed it with the caller on the phone, so it counts.
  */
 export async function keepOrHold(client: Sql, kid: KidRow, row: Row, said: { care: Care; before: Care | null; by: string; buyerName: string; desk?: boolean; waivers: Signature[] }): Promise<void> {
@@ -206,7 +236,7 @@ export async function keepOrHold(client: Sql, kid: KidRow, row: Row, said: { car
     emergency: now.emergency || fresh.emergency, noAllergies: (now.noAllergies || fresh.noAllergies) && care.noAllergies, payer: now.payer || fresh.payer, waiver: now.waiver || fresh.waiver,
   };
   await client.query(
-    `update gn_order_kids set held = true, told_answer = case when $2 then null else told_answer end, applied = $3::jsonb, waits = $4::jsonb where id = $1`,
+    `update ${tableOf(row)} set held = true, told_answer = case when $2 then null else told_answer end, applied = $3::jsonb, waits = $4::jsonb where id = $1`,
     [row.id, saveWaits(fresh) !== null, applied ? JSON.stringify({ ...applied, pickup: stays }) : null, saveWaits(waits)]);
 }
 
@@ -225,7 +255,7 @@ async function letCount(client: Sql, kid: KidRow, row: Row, said: { care: Care; 
     studentSays: await studentAllergies(client, kid.member_id), waivers: said.waivers, alsoSaid: before?.allergies ? await alsoSaid(client, kid, row.id) : [],
   });
   const waits = saveWaits({ ...now, pickup: ask, emergency: now.emergency && !!before && contactOf(before) === contactOf(care) });
-  await client.query(`update gn_order_kids set waits = $2::jsonb, told_answer = case when $3 then null else told_answer end where id = $1`, [row.id, waits, ask.some(name => !named(now.pickup, name))]);
+  await client.query(`update ${tableOf(row)} set waits = $2::jsonb, told_answer = case when $3 then null else told_answer end where id = $1`, [row.id, waits, ask.some(name => !named(now.pickup, name))]);
 }
 
 /** The parents on file of a child: the family of the student, or the one written on the line. */
@@ -236,8 +266,9 @@ async function parentNames(db: Db, kid: KidRow): Promise<string[]> {
 
 /** Staff said a line that a booking made is another child. Then its own answers are the only ones, and go on it. */
 export async function releaseHeld(client: Sql, kidId: string): Promise<void> {
-  const rows = (await client.query(
+  const camp = (await client.query(
     `select c.*, c.id::text as id, c.no_allergies_on::text as no_allergies_on, o.buyer_name, o.location_id from gn_order_kids c join gn_orders o on o.id = c.order_id where c.kid_id = $1 and c.made_kid and c.held`, [kidId])).rows;
+  const rows = [...camp, ...(await hasAfterSchool(client) ? (await client.query(afterSchoolAnswers('r.kid_id = $1 and r.made_kid and r.held'), [kidId])).rows : [])] as Row[];
   if (!rows.length || await hasTwin(client, kidId)) return;
   for (const row of rows) {
     const kid = await lockLiveKid(client, kidId);
@@ -245,9 +276,13 @@ export async function releaseHeld(client: Sql, kidId: string): Promise<void> {
     // Staff may have written down another emergency contact on the line meanwhile. That one stays, and they ask about the one that was typed.
     const care = careOf(row), other = kid.emergency_phone && care.emergencyPhone && digits(kid.emergency_phone) !== digits(care.emergencyPhone);
     await letCount(client, kid, { ...row, waits: other ? { emergency: true } : null }, { care: other ? { ...care, emergencyName: null, emergencyPhone: null } : care, before: null, by: 'Online', buyerName: String(row.buyer_name), waivers: signaturesOf(row, String(row.location_id)) }, true);
-    await client.query(`update gn_order_kids set held = false${other ? `, waits = coalesce(waits, '{}') || '{"emergency": true}'` : ''} where id = $1`, [row.id]);
+    await client.query(`update ${tableOf(row)} set held = false${other ? `, waits = coalesce(waits, '{}') || '{"emergency": true}'` : ''} where id = $1`, [row.id]);
+    if (row.source === 'after_school') await forgetCare(client, row.id);
   }
 }
+
+/** What a family typed for After School is not kept once nothing of it waits. */
+export const forgetCare = (client: Sql, id: unknown) => client.query(`update gn_after_school_requests set care = null where id = $1 and status = 'enrolled' and waits is null`, [id]);
 
 export type Counted = { name: string; counts: boolean; words: string | null };
 /** What of one booked child counts now, for the page of who paid. */
@@ -299,25 +334,27 @@ export async function whoCounts(db: Db, orderId: string): Promise<Map<string, Wh
 /** Staff talked to a parent on file. `use` names the parts that are right. Nothing chosen: none of it is used. */
 export async function answerTold(ctx: Ctx, id: string): Promise<Answer> {
   const { pool, actor, body, today } = ctx;
-  const seen = isUuid(id) ? (await pool.query(
+  const school = isUuid(id) && await hasAfterSchool(pool) ? (await pool.query(`select kid_id::text as kid_id from gn_after_school_requests where id = $1`, [id])).rows[0] : null;
+  const seen = school ?? (isUuid(id) ? (await pool.query(
     `select c.kid_id::text as kid_id, o.location_id, array(select s.location_id from gn_order_items i join gn_credits g on g.order_item_id = i.id join gn_spots p on p.id = g.used_spot_id join gn_sessions s on s.id = p.session_id where i.order_kid_id = c.id and p.status = 'on') as also
-       from gn_order_kids c join gn_orders o on o.id = c.order_id where c.id = $1`, [id])).rows[0] : null;
+       from gn_order_kids c join gn_orders o on o.id = c.order_id where c.id = $1`, [id])).rows[0] : null);
   if (!seen?.kid_id) throw notFound();
   // Paid at one location, and the child comes to the other one with a free credit: that desk answers it too.
-  needCamps(ctx, (seen.also as string[]).find(at => ctx.sides.camps.includes(at)) ?? String(seen.location_id));
+  if (school) needAfterSchool(ctx, AFTER_SCHOOL_AT);
+  else needCamps(ctx, (seen.also as string[]).find(at => ctx.sides.camps.includes(at)) ?? String(seen.location_id));
   needDesk(actor, 'answer this');
   const use = Array.isArray(body.use) ? body.use.map(String) : [];
   if (!use.every(part => (TOLD_PARTS as readonly string[]).includes(part))) throw refuse(400, 'bad_answer', 'Choose what is right. Nothing was saved.');
   if (use.length && body.asked !== true) throw refuse(400, 'ask_first', 'Call a parent on file first, and check the box. Nothing was saved.');
   const kidId = await withTx(pool, async client => {
     const kid = (await lockLiveKid(client, seen.kid_id))!;
-    await client.query(`select id from gn_order_kids where id = $1 for update`, [id]);
-    const row = (await client.query(`${WAITING} and c.id = $1`, [id, today])).rows[0];
+    await client.query(`select id from ${school ? 'gn_after_school_requests' : 'gn_order_kids'} where id = $1 for update`, [id]);
+    const row = (await waiting(client, 'c.id::text = $1::text', id, today))[0];
     const view = await loadKid(client, actor, today, String(kid.id)), told = row ? toldOf(row, view) : null;
     if (!told || told.version !== body.version) throw refuse(409, 'changed', 'This was answered or changed just now. Nothing was saved. Look again.');
     if (told.own) throw refuse(409, 'same_child_first', `Another child has this name. Say first whether it is the same child. Nothing was saved.`);
     const used = (part: string) => use.includes(part);
-    const people = [...(used('pickup') ? told.pickup : []), ...(used('payer') && told.payer ? [{ ...told.payer, relation: told.payer.relation || 'Paid online' }] : [])];
+    const people = [...(used('pickup') ? told.pickup : []), ...(used('payer') && told.payer ? [{ ...told.payer, relation: told.payer.relation || (school ? 'Signed up online' : 'Paid online') }] : [])];
     // A name that is set aside opens the door again, so it is written down what staff checked, and with whom.
     const aside = used('may_not') ? [] : told.mayNot.map(person => person.name), checked = readChecked(body.checked, told.mayNot.map(person => person.name));
     if (aside.length && !checked) throw refuse(400, 'say_what', `Write what you checked about ${aside.join(' and ')}, and with whom. Nothing was saved.`);
@@ -330,11 +367,12 @@ export async function answerTold(ctx: Ctx, id: string): Promise<Answer> {
     if (use.length) await keepAnswers(client, kid, { answers: care, before: null, by: actor.email, from: told.buyerName, studentSays: await studentAllergies(client, kid.member_id), waivers: used('waiver') && told.waiver ? newSignatures(row, view) : [] });
     const before = row.applied as Care | null;
     await client.query(
-      `update gn_order_kids set told_answer = $2, told_at = clock_timestamp(), told_by = $3, applied = $4::jsonb, told_checked = $5::jsonb, waits = null where id = $1`,
+      `update ${tableOf(row)} set told_answer = $2, told_at = clock_timestamp(), told_by = $3, applied = $4::jsonb, told_checked = $5::jsonb, waits = null where id = $1`,
       [id, use.length ? 'used' : 'not_used', actor.email, use.length || before ? JSON.stringify({ ...NOBODY, pickup: [...(before?.pickup ?? []), ...care.pickup] }) : null, checked ? JSON.stringify(checked) : null]);
     // The same person said the same with another booking: one answer is enough.
-    const twins = (await client.query(`${WAITING} and coalesce(k.joined_to, k.id) = $1 and c.id <> $3`, [kid.id, today, id])).rows.filter(one => sameName(one.buyer_name, row.buyer_name) && digits(one.buyer_phone) === digits(row.buyer_phone) && saidOf(careOf(one), signersOf(one)) === saidOf(careOf(row), signersOf(row)));
-    for (const one of twins) await client.query(`update gn_order_kids set told_answer = $2, told_at = clock_timestamp(), told_by = $3, told_checked = $4::jsonb, waits = null where id = $1`, [one.id, use.length ? 'used' : 'not_used', actor.email, checked ? JSON.stringify(checked) : null]);
+    const twins = (await waiting(client, OF_KIDS, [kid.id], today)).filter(one => String(one.id) !== id && sameName(one.buyer_name, row.buyer_name) && digits(one.buyer_phone) === digits(row.buyer_phone) && saidOf(careOf(one), signersOf(one)) === saidOf(careOf(row), signersOf(row)));
+    for (const one of twins) await client.query(`update ${tableOf(one)} set told_answer = $2, told_at = clock_timestamp(), told_by = $3, told_checked = $4::jsonb, waits = null where id = $1`, [one.id, use.length ? 'used' : 'not_used', actor.email, checked ? JSON.stringify(checked) : null]);
+    for (const one of [row, ...twins]) if (one.source === 'after_school') await forgetCare(client, one.id);
     await audit(client, {
       by: actor.email, action: use.length ? 'gn_told_used' : 'gn_told_not_used', entity: 'gn_kid', id: String(kid.id), locationId: String(kid.location_id),
       text: use.length ? `Asked a parent on file about what ${told.buyerName} typed on the website, and used it.` : `Did not use what ${told.buyerName} typed on the website.${checked ? ` Checked: ${checked.what}, with ${checked.with}.` : ''}`, more: { orderKidId: id, use, told, checked },
