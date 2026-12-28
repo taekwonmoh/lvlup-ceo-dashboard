@@ -1,7 +1,7 @@
 /**
  * A family orders a custom uniform or belt on its own page and pays for it there.
  *
- *   GET  /v1/family/shop-custom                    the price list, the students who can order now, and the family's orders
+ *   GET  /v1/family/shop-custom                    the price list, the students who can order now, the family's orders, and its payments being checked
  *   GET  /v1/family/shop-custom/config?school=     public keys for the secure card form
  *   POST /v1/family/shop-custom/quote              { memberId, product, choices } → every line and the total
  *   POST /v1/family/shop-custom/pay                the same, with key, expectedTotalCents, agreed, and a way to pay
@@ -11,7 +11,8 @@
  * the same receipt email, and a line on Orders. The price and the total are worked out here from
  * the price list. The total the family saw is sent back, and a different one is shown again
  * instead of charged. `key` is one press of Pay: the same key never charges twice, and an answer
- * nobody knows is "being checked", never paid and never tried again.
+ * nobody knows is "being checked", never paid and never tried again. While one is being checked,
+ * the same thing for the same student is not sold again.
  */
 import type { Actor } from './auth.ts';
 import { hasOwnMerchantLogin, merchantCredentials } from './authorize.ts';
@@ -31,7 +32,7 @@ import { schoolName as townOf } from './payment-followup.ts';
 import { familyMethods } from './payment-method-service.ts';
 import { recordGatewayPayment, type GatewayPayment } from './payments-ledger.ts';
 import { savedMethodLabel } from './pos-method.ts';
-import { withTx, type Sql, type SqlPool } from './query.ts';
+import { FRESH, withTx, type Sql, type SqlPool } from './query.ts';
 import { emailSaleReceipt, savedReceipt, type ReceiptStatus } from './sale-receipt.ts';
 import { customMoney, customOff, customOn, customOptions, NO_RETURNS, priceCustom, readPrices, saveCustom, WAIT, type Detail, type Priced, type Product } from './shop-custom.ts';
 import { finishPaidSale } from './shop-sales.ts';
@@ -80,18 +81,41 @@ const ORDER_WORDS: Record<string, string> = {
   needs_ordering: 'We have your order', ordered: 'Ordered from the maker', received: 'It is here', ready_for_pickup: 'Ready to pick up', picked_up: 'Picked up', canceled: 'Canceled',
 };
 
+/** SQL: nobody knows yet if this card claim `c` was charged. */
+const UNCLEAR = `(c.status = 'pending' or (c.status = 'declined' and c.staff_reason = 'unconfirmed'))`;
+/** SQL: orders whose payment is still being checked. Staff who found no charge take the sale `s` off their list, and that ends it. */
+const CHECKING = `shop_custom_orders o join billing_gateway_claims c on c.idempotency_key = o.sale_key and ${UNCLEAR}
+       join pro_shop_sale_stock s on s.sale_key = o.sale_key and s.status = 'open'`;
+
+/** Stops a second payment for the same thing for the same student while nobody knows if the first one went through. */
+async function assertNotChecking(db: Sql, child: Child, product: Product, saleKey = ''): Promise<void> {
+  const found = await db.query(`select 1 from ${CHECKING} where o.member_id = $1 and o.product = $2 and o.sale_key <> $3 ${FRESH} limit 1`, [child.id, product, saleKey]);
+  if (found.rows.length) {
+    throw refuse(409, 'still_checking', `A payment for a custom ${product} for ${child.firstName} is still being checked. Do not pay again. Nothing new was charged. If you want another one, ask at the front desk.`);
+  }
+}
+
 async function readPage(pool: SqlPool, actor: Actor): Promise<Answer> {
   if (!await customOn(pool)) return { status: 200, body: { on: false } };
   const household = await loadHouseholdMembers(pool, actor);
   const kids = household.filter(mayOrder);
   // What is paid for stays here, also when the student left, moved to Go Ninja, or is in another family now.
   // A student's own login sees only the orders for them.
+  const theirs = [household.map(member => member.id), actor.role === 'guardian' ? actor.familyIds : []];
   const orders = (await pool.query(
-    `select c.id::text as id, c.member_id::text as member_id, m.first_name, c.item_name, c.variant, c.details, l.status, to_char(l.sold_on, 'YYYY-MM-DD') as sold_on
-       from shop_custom_orders c join pro_shop_desk_lines l on l.id = c.desk_line_id left join members m on m.id = c.member_id
-      where c.member_id = any($1::uuid[]) or c.family_id = any($2::uuid[]) order by c.created_at desc limit 10`,
-    [household.map(member => member.id), actor.role === 'guardian' ? actor.familyIds : []])).rows;
-  if (!kids.length && !orders.length) return { status: 200, body: { on: false } };
+    `select o.id::text as id, o.member_id::text as member_id, m.first_name, o.item_name, o.variant, o.details, coalesce(l.status, 'needs_ordering') as status,
+            to_char(coalesce(l.sold_on, (o.created_at at time zone 'America/Chicago')::date), 'YYYY-MM-DD') as sold_on
+       from shop_custom_orders o left join pro_shop_desk_lines l on l.id = o.desk_line_id left join members m on m.id = o.member_id
+      where (o.member_id = any($1::uuid[]) or o.family_id = any($2::uuid[]))
+        -- One that is paid shows before the daily job puts it on Orders.
+        and (l.id is not null or exists (select 1 from billing_gateway_claims c join pro_shop_sale_stock s on s.sale_key = c.idempotency_key
+              where c.idempotency_key = o.sale_key and c.status = 'approved' and s.status = 'open'))
+        ${FRESH} order by o.created_at desc limit 10`, theirs)).rows;
+  const checking = (await pool.query(
+    `select o.id::text as id, m.first_name, o.item_name, o.variant, c.amount_cents, to_char(o.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as made_on
+       from ${CHECKING} left join members m on m.id = o.member_id
+      where (o.member_id = any($1::uuid[]) or o.family_id = any($2::uuid[])) ${FRESH} order by o.created_at desc limit 10`, theirs)).rows;
+  if (!kids.length && !orders.length && !checking.length) return { status: 200, body: { on: false } };
   const free = await freeUniform(pool, kids.map(kid => kid.id));
   const money = await customMoney(pool, orders.map(row => String(row.id)));
   return {
@@ -104,6 +128,10 @@ async function readPage(pool: SqlPool, actor: Actor): Promise<Answer> {
         // Staff looking at this page as the family may not be allowed to see what they paid.
         details: (row.details as Detail[]).map(line => (actor.viewAs?.hideMoney ? { label: line.label, value: line.value } : line)),
         orderedOn: String(row.sold_on), status: String(row.status), statusText: money.get(String(row.id))?.all ? 'Refunded' : ORDER_WORDS[String(row.status)] || '',
+      })),
+      checking: checking.map(row => ({
+        id: String(row.id), firstName: String(row.first_name || ''), name: String(row.item_name), variant: String(row.variant),
+        totalCents: actor.viewAs?.hideMoney ? null : Number(row.amount_cents), orderedOn: String(row.made_on),
       })),
     },
   };
@@ -136,7 +164,7 @@ type Saved = { familyId: string; memberId: string | null; product: Product; name
 /** One payment from this page. The card claim says how it ended, so nothing here can call it paid before that does. */
 async function readSaved(pool: SqlPool, saleKey: string): Promise<Saved | null> {
   const row = (await pool.query(
-    `select o.family_id::text as family_id, o.member_id::text as member_id, o.product, o.item_name, o.variant, o.details, o.price_cents, c.amount_cents, c.status, c.staff_reason, c.invoice_number,
+    `select o.family_id::text as family_id, o.member_id::text as member_id, o.product, o.item_name, o.variant, o.details, o.price_cents, c.amount_cents, c.status, ${UNCLEAR} as unclear, c.invoice_number,
             c.detail->>'methodLabel' as planned, to_char(c.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as made_on, p.payment_ref::text as payment_ref, p.method_label, p.tax_cents
        from shop_custom_orders o
        join billing_gateway_claims c on c.idempotency_key = o.sale_key
@@ -145,12 +173,11 @@ async function readSaved(pool: SqlPool, saleKey: string): Promise<Saved | null> 
   if (!row) return null;
   const subtotalCents = Number(row.price_cents);
   const taxCents = Number(row.amount_cents) - subtotalCents;
-  const unclear = row.status === 'pending' || (row.status === 'declined' && row.staff_reason === 'unconfirmed');
   return {
     familyId: String(row.family_id), memberId: row.member_id == null ? null : String(row.member_id), product: row.product, name: String(row.item_name), variant: String(row.variant), details: row.details as Detail[],
     total: { details: row.details as Detail[], subtotalCents, taxCents, taxRateMilli: 0, totalCents: Number(row.amount_cents) },
     methodLabel: String(row.method_label || row.planned || ''), invoiceNumber: String(row.invoice_number), on: String(row.made_on),
-    paymentRef: row.payment_ref == null ? null : String(row.payment_ref), status: row.status === 'approved' ? 'paid' : unclear ? 'checking' : 'declined',
+    paymentRef: row.payment_ref == null ? null : String(row.payment_ref), status: row.status === 'approved' ? 'paid' : row.unclear ? 'checking' : 'declined',
   };
 }
 
@@ -172,12 +199,16 @@ async function answered(pool: SqlPool, saved: Saved, more: { declined?: string; 
 type PayWith = { method: PayMethod; label: string | null; brand: string | null; last4: string | null; customerProfileId?: string; paymentProfileId?: string; opaqueData?: { dataDescriptor: string; dataValue: string } };
 
 /** The order, its place on the list of sales to finish, and the card claim are saved together, before the card is charged. */
-function orderClaimStore(pool: SqlPool, save: (client: Sql) => Promise<void>): ClaimStore {
+function orderClaimStore(pool: SqlPool, child: Child, product: Product, save: (client: Sql) => Promise<void>): ClaimStore {
   return {
     ...sqlClaimStore(pool),
     insertPending: row => withTx(pool, async client => {
+      await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`shop-custom:${child.id}:${product}`]);
       const claimed = await sqlClaimStore(client).insertPending(row);
-      if (claimed === 'inserted') await save(client);
+      if (claimed !== 'inserted') return claimed;
+      // Asked again here, one at a time, for two phones that press Pay together.
+      await assertNotChecking(client, child, product, row.key);
+      await save(client);
       return claimed;
     }),
   };
@@ -200,6 +231,7 @@ async function quoteOrPay(input: { pay: boolean; pool: SqlPool; env: CustomPayEn
   if (!child) throw refuse(404, 'not_found', 'Choose who this is for.');
   const school = child.locationId;
   const priced = priceCustom(await readPrices(pool), body.product, body.choices);
+  await assertNotChecking(pool, child, priced.product, saleKey);
   const total = await totalOf(pool, priced, school);
   const cards = takesCards(env, school) && total.totalCents > 0;
 
@@ -259,7 +291,7 @@ async function charge(input: {
   };
   const id = crypto.randomUUID();
   line.refId = id;
-  const store = orderClaimStore(pool, async client => {
+  const store = orderClaimStore(pool, child, priced.product, async client => {
     await saveCustom(client, { id, priced, locationId: school, memberId: child.id, familyId: child.familyId, saleKey, createdBy: actor.email });
     await client.query(
       `insert into pro_shop_sale_stock (sale_key, location_id, buyer_name, method, lines, actor_email) values ($1, $2, $3, 'card', $4::jsonb, $5)`,

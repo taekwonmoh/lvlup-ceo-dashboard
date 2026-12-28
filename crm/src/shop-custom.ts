@@ -61,7 +61,7 @@ function words(raw: unknown, field: keyof typeof TEXTS, what: string): string {
   const text = String(raw ?? '').replace(/[ \t]+/g, ' ').trim();
   if (text.length > TEXTS[field]) throw bad('too_long', `${what} is too long. Use ${TEXTS[field]} letters or fewer.`);
   if (LINK.test(text)) throw bad('bad_text', `Take the link out of ${what.toLowerCase()}.`);
-  if (holdsCardNumber(text)) throw bad('card_not_allowed', 'A card number was typed where it does not belong. Nothing was charged.');
+  if (holdsCardNumber(text)) throw bad('card_not_allowed', 'That looks like a card number. Take it out, or put commas between the years. Nothing was charged.');
   return text;
 }
 

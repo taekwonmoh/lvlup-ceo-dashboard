@@ -80,10 +80,12 @@
     var kids = ctx.children || [];
     var st = {
       view: 'form', product: ctx.product || 'uniform', childId: ctx.childId || (kids.length === 1 ? kids[0].id : ''), busy: false, error: '', quote: null, config: null,
-      methodId: '', key: '', polls: 0, agreed: false,
+      methodId: '', key: '', polls: 0, timer: 0, missingSince: 0, told: '', agreed: false,
       pick: { style: ctx.style || '', size: ctx.size || '', collar: 'none', lettering: 'standard', champion: '', patch: 'none', thread: '', rank: 'none', beltSize: '', name: '', motto: '', ataNumber: '' },
     };
     var savedKey = 'shopCustomPay';
+    /** How long a payment the server does not have yet is looked for. It can still be on its way after a reload. */
+    var LOOK_MS = 25000;
 
     function box(what) { return node.querySelector('#' + pre + what); }
     function child() { return kids.filter(function (row) { return row.id === st.childId; })[0] || null; }
@@ -316,9 +318,12 @@
       if (body.status === 'checking') { checking(body.message); return; }
       // A clear no. The next press is a new payment.
       remember('');
-      if (body.quote) { st.quote.quote = body.quote; st.busy = false; st.error = ''; st.view = 'review'; draw(); }
+      if (body.quote) {
+        // Only the lines. The message below draws the new total on the button, so a typed card stays in its boxes.
+        st.quote.quote = body.quote;
+        node.querySelector('.sc-fields').innerHTML = linesHtml(body.quote.details, body.quote);
+      }
       if (st.view !== 'review') {
-        st.busy = false;
         st.error = said(res, 'That did not go through. Nothing was charged.');
         show('form', formHtml());
         return;
@@ -327,21 +332,36 @@
     }
 
     function lookUp() {
-      return ctx.send('/v1/family/shop-custom/orders/' + st.key).then(function (res) {
+      var asked = st.key;
+      clearTimeout(st.timer);
+      return ctx.send('/v1/family/shop-custom/orders/' + asked).then(function (res) {
+        // An older look that comes back after the answer did.
+        if (st.key !== asked) return;
         if (res && res.body && res.body.status) { answered(res); return; }
         if (res && res.status === 404) {
           if (st.view === 'review') { problem('The connection dropped before we got an answer. Press Pay again. You will not be charged twice.'); return; }
+          // This tab sent it, so "not here" can mean "not here yet". An empty form now could be paid a second time.
+          st.missingSince = st.missingSince || Date.now();
+          if (Date.now() - st.missingSince < LOOK_MS) { checking('We are looking for it now. This can take up to half a minute. Do not pay again.', 3000); return; }
           remember('');
+          st.busy = false;
+          st.error = 'No payment was found. Nothing was charged. You can order again.';
           show('form', formHtml());
           return;
         }
         checking(UNREACHED);
       });
     }
-    function checking(message) {
+    /** `again` is how soon to look when the server does not have the payment yet. That ends by itself, so it is not counted. */
+    function checking(message, again) {
       st.busy = false;
-      show('checking', checkingHtml(message));
-      if ((st.polls += 1) <= 8) setTimeout(function () { if (st.view === 'checking' && st.key && forms[name] === self) lookUp(); }, 5000);
+      // The shop says it too, once the family goes back there.
+      st.changed = true;
+      // Drawn once, so a screen reader hears it once and the buttons keep their place.
+      if (st.view !== 'checking' || st.told !== message) show('checking', checkingHtml(message));
+      st.told = message;
+      clearTimeout(st.timer);
+      if (again || (st.polls += 1) <= 8) st.timer = setTimeout(function () { if (st.view === 'checking' && st.key && forms[name] === self) lookUp(); }, again || 5000);
     }
 
     node.addEventListener('click', function (evt) {
@@ -376,12 +396,23 @@
     node.addEventListener('input', noted);
     node.addEventListener('change', noted);
 
-    var self = { node: node, open: function () { return st.view !== 'done'; } };
+    var self = {
+      node: node,
+      paying: function () { return !!st.key || (st.view === 'review' && st.busy); },
+    };
     forms[name] = self;
     // A payment this tab already sent comes first.
     if (!ctx.desk) { try { st.key = sessionStorage.getItem(savedKey) || ''; } catch (err) { st.key = ''; } }
     if (st.key) { show('checking', '<h1>Loading…</h1>'); lookUp(); } else { show('form', formHtml()); }
     return self;
+  }
+
+  /** Payments nobody has an answer about yet, at the very top of the shop. An older server does not send them. */
+  function checkingCard(on) {
+    return (on.checking || []).map(function (row) {
+      return '<div class="sc-checking" role="status"><strong>Your payment is being checked. Do not pay again.</strong>' +
+        '<span>' + [row.name + (row.firstName ? ' for ' + row.firstName : ''), row.totalCents == null ? '' : money(row.totalCents), day(row.orderedOn)].filter(Boolean).map(esc).join(' · ') + '</span></div>';
+    }).join('');
   }
 
   /** What the family sees at the top of the shop. `on` is the answer of GET /v1/family/shop-custom. */
@@ -451,10 +482,12 @@
   }
 
   root.CrmShopCustom = {
-    open: open, prices: prices, mount: mount, shopCard: shopCard, linesHtml: linesHtml, tally: tally,
+    open: open, prices: prices, mount: mount, shopCard: shopCard, checkingCard: checkingCard, linesHtml: linesHtml, tally: tally,
     isOpen: function (name) { return !!forms[name]; }, drop: function (name) { delete forms[name]; },
     /** Another file's node that also has to outlive a redraw. */
     keep: function (name, node) { forms[name] = { node: node }; },
+    /** The open form has a payment on its way, or one with no answer yet. A new form in its place would hide that. */
+    paying: function (name) { return !!(forms[name] && forms[name].paying && forms[name].paying()); },
     /** A payment from this tab whose answer never came. */
     pending: function () { try { return !!sessionStorage.getItem('shopCustomPay'); } catch (err) { return false; } },
   };

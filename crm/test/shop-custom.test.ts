@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { runDailyJobs } from '../src/daily-jobs.ts';
+import { handleFamilyCustom } from '../src/shop-custom-pay.ts';
 import { priceCustom, readPrices, type PriceRow } from '../src/shop-custom.ts';
 import {
   call, clearMoney, closeDesk, coach, desk, ENV, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, saveCard, VERONA_FAMILY, VERONA_MEMBER,
@@ -325,6 +326,74 @@ test('an answer that never came is being checked, is not tried again, and is ord
   assert.equal((await ledger()).length, 1, claim.idempotency_key);
   assert.deepEqual([(await lines()).length, await steps()], [1, ['done']]);
   assert.equal((await ask(parent, 'GET', `/v1/family/shop-custom/orders/${press.key}`)).body.status, 'paid');
+});
+
+const seesChecking = async (who = parent) => (await ask(who, 'GET', '/v1/family/shop-custom')).body.checking?.map((row: any) => [row.firstName, row.name, row.totalCents, /^20\d\d-\d\d-\d\d$/.test(row.orderedOn)]);
+
+test('a payment being checked is on the family page, and the same thing is not paid a second time until it is settled', async () => {
+  const belt = (over: Record<string, unknown> = {}) => order({ product: 'belt', choices: BELT, expectedTotalCents: 5275, opaqueData: token, ...over });
+  assert.deepEqual(await seesChecking(), []);
+  gateway.answer = 'drop';
+  const press = belt();
+  assert.equal((await pay(press)).body.status, 'checking');
+  gateway.answer = 'approve';
+  assert.deepEqual([await seesChecking(), await seesChecking(riley)], [[['Riley', 'Custom belt', 5275, true]], [['Riley', 'Custom belt', 5275, true]]]);
+  const text = JSON.stringify((await ask(parent, 'GET', '/v1/family/shop-custom')).body.checking);
+  assert.doesNotMatch(text, /1111|Visa|shop:|invoice/i);
+  const other = login({ role: 'guardian', email: 'other@example.test', locationIds: [], familyIds: [VERONA_FAMILY], platformRole: 'family' });
+  assert.deepEqual(await seesChecking(other), []);
+
+  // Another key is another phone, or the app opened again.
+  for (const res of [await pay(belt()), await quote(parent, belt())]) {
+    assert.deepEqual([res.status, res.body.error.code], [409, 'still_checking']);
+    assert.match(res.body.error.message, /custom belt for Riley is still being checked\. Do not pay again\. Nothing new was charged\./);
+  }
+  assert.equal((await pay(press)).body.status, 'checking');
+  assert.equal(gateway.moneySent().length, 1);
+  // Something else for the same student goes on.
+  assert.equal((await pay(order({ opaqueData: token }))).body.status, 'paid');
+  assert.equal(gateway.moneySent().length, 2);
+
+  // It went through after all: it is an order at once, before the daily job.
+  const saleKey = `shop:${press.key}`;
+  await pool.query(`update billing_gateway_claims set status = 'approved', gateway_trans_id = '40099', staff_reason = null where idempotency_key = $1`, [saleKey]);
+  assert.deepEqual([await seesChecking(), (await familySees())], [[], ['We have your order', 'We have your order']]);
+  // Or staff looked, found no charge, and took it off their list.
+  await pool.query(`update billing_gateway_claims set status = 'declined', gateway_trans_id = null, staff_reason = 'unconfirmed' where idempotency_key = $1`, [saleKey]);
+  assert.equal((await seesChecking()).length, 1);
+  assert.equal((await ask(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'drop', saleKey })).body.dropped, true);
+  assert.deepEqual([await seesChecking(), await familySees()], [[], ['We have your order']]);
+  assert.equal((await pay(belt())).body.status, 'paid');
+});
+
+test('two phones that pay for the same thing at the same moment send one charge', async () => {
+  gateway.slowMs = 400;
+  try {
+    const answers = await Promise.all([1, 2, 3].map(() => pay(order({ opaqueData: token }))));
+    assert.deepEqual(answers.map(res => res.body.status || res.body.error.code).sort(), ['paid', 'still_checking', 'still_checking']);
+  } finally { gateway.slowMs = 0; }
+  assert.equal(gateway.moneySent().length, 1);
+  assert.equal((await pool.query('select count(*)::int as n from shop_custom_orders')).rows[0].n, 1);
+  assert.equal((await pool.query('select count(*)::int as n from billing_gateway_claims')).rows[0].n, 1);
+});
+
+test('a payment being checked stays on the page of a family whose student left, and staff who may not see money see no amount', async () => {
+  gateway.answer = 'drop';
+  assert.equal((await pay(order({ opaqueData: token }))).body.status, 'checking');
+  gateway.answer = 'approve';
+  await pool.query(`update members set status = 'cancelled' where id = $1`, [MEMBER]);
+  try {
+    assert.deepEqual(await seesChecking(), [['Riley', 'Custom uniform', TOTAL, true]]);
+    const page = await handleFamilyCustom({ method: 'GET', parts: ['v1', 'family', 'shop-custom'], search: new URLSearchParams(), body: {}, pool: pool as any, env: ENV as any,
+      actor: { role: 'guardian', email: 'parent@example.test', locationIds: [], familyIds: [FAMILY], memberId: null, viewAs: { hideMoney: true } } as any });
+    assert.deepEqual((page.body.checking as any[]).map(row => [row.name, row.totalCents]), [['Custom uniform', null]]);
+  } finally { await pool.query(`update members set status = 'active' where id = $1`, [MEMBER]); }
+});
+
+test('title years in a row are not a card number', async () => {
+  for (const champion of ['State Champion 2023 2024 2025 2026: Forms', 'State Champion 2023 - 2024 - 2025 - 2026', '2023 2024 2025 2026']) assert.equal((await quote(parent, order({ choices: { ...UNIFORM, champion } }))).status, 200, champion);
+  const no = await quote(parent, order({ choices: { ...UNIFORM, champion: 'pay with ' + ['4111', '1111', '1111', '1111'].join(' ') } }));
+  assert.deepEqual([no.status, no.body.error.message], [400, 'That looks like a card number. Take it out, or put commas between the years. Nothing was charged.']);
 });
 
 test('only a parent pays, only for their own student, and only where the school takes cards', async () => {

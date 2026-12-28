@@ -113,6 +113,21 @@ test('a family that can only follow an order sees the order and no way to start 
   assert.match(read('../ui/member.js'), /function customOn\(\) \{[^}]*children[^}]*length/);
 });
 
+test('a payment being checked is said above the shop, with no price when the server sent none', () => {
+  const page: Record<string, any> = {};
+  vm.runInNewContext(read('../ui/shop-custom.js'), page);
+  const { checkingCard } = page.CrmShopCustom;
+  const row = { id: 'o', firstName: '<b>Riley', name: 'Custom belt', variant: 'Size 4', totalCents: 5275, orderedOn: '2026-12-01' };
+  assert.match(checkingCard({ checking: [row] }), /Your payment is being checked\. Do not pay again\.<\/strong><span>Custom belt for &lt;b&gt;Riley · \$52\.75 · Dec 1, 2026</);
+  assert.match(checkingCard({ checking: [{ ...row, totalCents: null }] }), /Riley · Dec 1, 2026</);
+  // The server of today sends no list.
+  assert.equal(checkingCard({}), '');
+  // The CRM's own family page has the same two rules: say it first, and never put a new form over one that is paying.
+  const member = read('../ui/member.js');
+  assert.match(member, /<h1>Pro Shop<\/h1>'[^;]*?checkingCard\(ui\.custom\)[^;]*?picksHtml\('shop'\)/);
+  assert.match(member, /function openCustom\([\s\S]{0,250}?paying\('family'\)\) return;\s*window\.CrmShopCustom\.open\(/);
+});
+
 test('the pages load the form before what opens it', () => {
   assert.match(read('../index.html'), /shop-custom\.js[\s\S]*pos-desk\.js/);
   assert.match(read('../preview/staff.html'), /shop-custom\.js[\s\S]*pos-desk\.js/);

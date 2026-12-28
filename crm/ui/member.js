@@ -1090,9 +1090,11 @@
 
   function loadCustom() {
     uiLib.api('/v1/family/shop-custom').then(function (res) {
+      var first = !ui.custom;
       ui.custom = res.ok && res.body && res.body.on ? res.body : null;
       if (!ui.custom) return;
-      if (window.CrmShopCustom.pending()) openCustom('uniform');
+      // Once, when the page opens. After that the family went back to the shop from it.
+      if (first && window.CrmShopCustom.pending() && !window.CrmShopCustom.isOpen('family')) openCustom('uniform');
       render();
     });
   }
@@ -1110,6 +1112,8 @@
     var on = customOn();
     if (!on) return;
     ui.product = '';
+    // A form that is paying stays, so the family sees what happened to that payment.
+    if (window.CrmShopCustom.paying('family')) return;
     window.CrmShopCustom.open('family', {
       parts: on.parts, wait: on.wait, noReturns: on.noReturns, children: on.children, product: product, childId: childId, style: style, size: size,
       send: function (path, options) { return uiLib.api(path, options).then(function (res) { return res && !res.offline && res.status ? { status: res.status, body: res.body || {} } : null; }); },
@@ -1135,7 +1139,7 @@
           '<span class="product-add">' + uiLib.icon('bag') + 'View</span></span></button>';
       }).join('') + '</div>'
       : '<p class="quiet">' + (shopAtDesk() && !ui.catalog ? 'The shop list is not loaded. The front desk can show you what is in stock.' : 'Nothing in this category yet.') + '</p>';
-    return '<h1>Pro Shop</h1>' + shopLiveHead() +
+    return '<h1>Pro Shop</h1>' + shopLiveHead() + (ui.custom ? window.CrmShopCustom.checkingCard(ui.custom) : '') +
       '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. ' + (shopAtDesk() ? 'Tap an item to see its sizes. ' + (customOn() ? 'Items on the shelf are sold at the front desk.' : 'To buy something, ask at the front desk.') : 'Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.') + '</p>' + picksHtml('shop') + (ui.custom ? window.CrmShopCustom.shopCard(ui.custom) : '') +
       '<div class="chips shop-cats">' + cats.map(function (cat) {
         return '<button type="button" class="chip' + (ui.category === cat ? ' on' : '') + '" data-act="shop-cat" data-cat="' + esc(cat) + '">' + esc(cat) + '</button>';
