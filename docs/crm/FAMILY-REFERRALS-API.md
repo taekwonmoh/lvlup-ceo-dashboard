@@ -98,11 +98,15 @@ After the family pressed the button:
 
 | Field | |
 |---|---|
-| `payments` | How many tuition payments one new student is worth to this family now: 1 monthly or every 4 weeks, 2 every 2 weeks, 4 every week. `text` already says it. If the family changes how it pays, free payments that are not used yet are worked out again. |
+| `payments` | How many tuition payments one new student is worth to this family now: 1 monthly or every 4 weeks, 2 every 2 weeks, 4 every week. `text` already says it. If the family changes how it pays, free payments that are not used yet are worked out again. It is also 1 for a family that pays every 6 months or every year, but then only one month of that payment is free, not all of it. So never write "free payment" from this number. Show `text`. |
 | `canMake` | `false` when staff look at the page as the family. Hide **Get my link**. |
 | `link` | `null` until the family presses **Get my link**. |
 | `link.qr` | What the QR code holds. Capitals keep the code small. Draw it with `members/crm-preview/qr-svg.js`. |
 | `friends` | Newest first, 50 at most. |
+
+For a family that pays every 6 months or every year, `text` is: "When a new student joins LVLUP with your link and their first tuition payment goes through, one month of your tuition is free. It comes off your next tuition payment." The website shows it as sent, so it needs no change.
+
+**Who gets the card.** A parent on the account. A student who signs in as themselves gets it only when nobody else is the parent: no parent on the account has an email to sign in with, or the parent on it has the same first and last name as the student. Any other student login gets the 404, because the card says when tuition is due, and that is for parents, like the billing pages. Staff can make and print the link for anybody on the student's profile.
 
 ### `POST /v1/me/referral-link`
 
@@ -115,8 +119,8 @@ Staff looking at the page as the family get `403`.
 |---|---|
 | `booked` | A friend booked a free class |
 | `joined` | A friend joined |
-| `earned` | Your free payment is on the way / Your 2 free payments are on the way |
-| `placed` | Your tuition on March 1 is free / Your tuition on March 1 and March 15 is free |
+| `earned` | Your free payment is on the way / Your 2 free payments are on the way. Every 6 months or every year: Your free month is on the way |
+| `placed` | Your tuition on March 1 is free / Your tuition on March 1 and March 15 is free. Every 6 months or every year: $200 comes off your tuition on March 1 |
 | `used` | Used on March 1 / Used on March 1 and March 15 |
 | `none` | No reward for this one. Questions? Ask your school. |
 
@@ -133,6 +137,7 @@ Buttons, in this order: **Get my link** (only when `link` is `null` and `canMake
 
 It is an ordinary tuition credit for the whole payment, so the pages that already show credits need no change to add up:
 
+- Every 6 months or every year: the credit is one month of the bill, and the rest is still charged.
 - `GET /v1/me/payment-methods`, in `upcoming.lines[]`: that payment has `kind: "covered"`, `creditCents` equal to the price, nothing to pay, no card fee, and `creditLabel: "Referral: free payment"`. `creditLabel` is `null` on other payments. (There is no separate address for upcoming payments.)
 - Billing history: one line, "Referral: free payment", on the day it was used.
 

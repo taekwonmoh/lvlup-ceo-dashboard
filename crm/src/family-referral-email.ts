@@ -20,7 +20,7 @@ export function earnedEmail(words: EarnedWords): { subject: string; text: string
   const many = words.days.length > 1;
   const what = words.offCents ? `${formatMoney(words.offCents)} comes off your tuition on ${daysText(words.days)}.` : many ? `Your tuition payments on ${daysText(words.days)} are free.` : `Your tuition on ${daysText(words.days)} is free.`;
   return {
-    subject: many ? `You earned ${words.days.length} free tuition payments` : 'You earned a free tuition payment',
+    subject: words.offCents ? 'You earned a free month of tuition' : many ? `You earned ${words.days.length} free tuition payments` : 'You earned a free tuition payment',
     text: [
       words.firstName ? `Hi ${words.firstName},` : 'Hi,', '',
       'A new student you sent us joined LVLUP, and their first tuition payment went through. Thank you for telling a friend about us.', '',

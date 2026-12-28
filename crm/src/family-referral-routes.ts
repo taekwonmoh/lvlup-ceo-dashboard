@@ -13,23 +13,25 @@
  *   GET  /v1/family-referrals/students?id=   the sending family's students whose tuition can be the free one.
  *   POST /v1/family-referrals/link           { familyId } makes the family's link, for a printed QR code.
  *   POST /v1/family-referrals/sent-by        { familyId | leadId, referrerFamilyId | null, reason }
- *   POST /v1/family-referrals/:id/confirm | decline | student | seen
+ *   POST /v1/family-referrals/:id/confirm | decline | student | seen     confirm: { question } the one that was on screen.
  *
  * While the switch is off the public and family addresses answer 404, the staff pages say only that
  * it is off, and no button does anything. A family is named only to staff who can see one of its schools.
  */
 import { canSeeLocation, canSeeMoney, assertStaff, type Actor } from './auth.ts';
+import { cadenceOf } from './billing-plan.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import {
-  assertOwner, contactsOf, daysText, familyOfCode, isReferralSchool, joinedOn, lockAward, moveAward, note, openReferrals, openRewards, paymentsForFamily, placeFor, referralSetting, refusal,
-  REFERRAL_SCHOOLS, reviewAward, saveAward, staffSaid, takeBack, trainsHere, turnReferrals, type AwardRow, type AwardStatus,
+  assertOwner, contactsOf, daysText, familyOfCode, isReferralSchool, joinedOn, lockAward, manyMonths, moveAward, note, openReferrals, openRewards, placeFor, referralSetting, refusal,
+  REFERRAL_SCHOOLS, reviewAward, rewardForFamily, saveAward, staffSaid, takeBack, trainsHere, turnReferrals, type AwardRow, type AwardStatus,
 } from './family-referrals.ts';
 import { schoolName } from './payment-followup.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { mintReferralCode } from './referral-bonus.ts';
 import { isOwnerActor } from './staff-access.ts';
 import { canEnroll, platformRoleOf } from './scope.ts';
+import { formatMoney } from './transactional.ts';
 
 type DispatchResult = { status: number; body: unknown };
 
@@ -90,16 +92,30 @@ const off = () => new CrmError(409, 'off', 'Family referral links are off. Nothi
 const COUNT = ['no', 'one', 'two', 'three', 'four'];
 const nextPayments = (n: number) => (n === 1 ? 'your next tuition payment is free' : `your next ${COUNT[n]} tuition payments are free`);
 
-export const cardWords = (payments: number) => ({
+/** `oneMonth`: they pay for 6 months or a year at once, so the next payment is not free, only one month of it. */
+export const cardWords = (payments: number, oneMonth: boolean) => ({
   title: 'Give a friend a free class',
-  text: `When a new student joins LVLUP with your link and their first tuition payment goes through, ${nextPayments(payments)}.`,
+  text: `When a new student joins LVLUP with your link and their first tuition payment goes through, ${oneMonth ? 'one month of your tuition is free. It comes off your next tuition payment' : nextPayments(payments)}.`,
 });
 
-/** One of the actor's families that has LVLUP lessons now. */
+/**
+ * One of the actor's families that has LVLUP lessons now. The card says when tuition is due, so like
+ * the billing pages it is for parents. A student who signs in as themselves sees it when nobody else is
+ * the parent: no parent on the account can sign in, or the parent on it is that same person.
+ */
 async function lvlupFamily(pool: SqlPool, actor: Actor): Promise<string | null> {
-  if (actor.role !== 'guardian') return null;
-  for (const id of actor.familyIds || []) if (await trainsHere(pool, id)) return id;
+  if (actor.role !== 'guardian' && actor.role !== 'member') return null;
+  for (const id of actor.familyIds || []) if (await trainsHere(pool, id) && (actor.role === 'guardian' || await ownAccount(pool, actor, id))) return id;
   return null;
+}
+async function ownAccount(pool: SqlPool, actor: Actor, familyId: string): Promise<boolean> {
+  return (await pool.query(
+    `select exists (select 1 from members m where m.family_id = $1 and lower(btrim(m.email)) = $2 and not exists (
+       select 1 from guardian_families gf join guardians g on g.id = gf.guardian_id
+        where gf.family_id = $1 and g.email like '%@%' and g.email not like '%@placeholder.invalid'
+          and (lower(btrim(g.first_name)), lower(btrim(g.last_name))) is distinct from (lower(btrim(m.first_name)), lower(btrim(m.last_name))))) as own`,
+    [familyId, String(actor.email || '').trim().toLowerCase()],
+  )).rows[0].own === true;
 }
 
 async function familyCard(pool: SqlPool, actor: Actor, method: string): Promise<DispatchResult> {
@@ -111,8 +127,8 @@ async function familyCard(pool: SqlPool, actor: Actor, method: string): Promise<
     if (actor.viewAs) throw new CrmError(403, 'view_only', 'This is a read-only view.');
     await makeLink(pool, familyId, String(actor.email || 'family'));
   }
-  const payments = await paymentsForFamily(pool, familyId);
-  return { status: 200, body: { on: true, ...cardWords(payments), payments, canMake: !actor.viewAs, link: await linkOf(pool, familyId), friends: await friendsOf(pool, familyId) } };
+  const { payments, oneMonth } = await rewardForFamily(pool, familyId);
+  return { status: 200, body: { on: true, ...cardWords(payments, oneMonth), payments, canMake: !actor.viewAs, link: await linkOf(pool, familyId), friends: await friendsOf(pool, familyId) } };
 }
 
 const linkFor = (code: string) => ({ code, url: `https://lvlupma.com/r/${code}`, show: `lvlupma.com/r/${code}`, qr: `HTTPS://LVLUPMA.COM/R/${code}` });
@@ -134,15 +150,25 @@ async function makeLink(pool: SqlPool, familyId: string, by: string) {
   });
 }
 
-type FreeRow = { slot: number; dueOn: string; usedOn: string | null; cents: number; state: string; scheduleId: string };
+type FreeRow = { slot: number; dueOn: string; usedOn: string | null; cents: number; state: string; scheduleId: string; cadence: string | null };
+/** SQL: the free payments of award `a`, each with how often its bill comes. */
+const FREE = `coalesce((select json_agg(json_build_object('slot', p.slot, 'dueOn', p.due_on, 'usedOn', p.used_on, 'cents', p.cents, 'state', p.state, 'scheduleId', p.schedule_id, 'cadence', s.billing_cadence) order by p.slot)
+  from family_referral_payments p join imported_billing_schedules s on s.id = p.schedule_id where p.award_id = a.id and p.state <> 'canceled'), '[]'::json)`;
+/** Only one month of a bill for 6 months or a year. */
+const partOfBill = (row: FreeRow) => manyMonths(cadenceOf(row.cadence));
+const dollars = (cents: number) => formatMoney(cents).replace(/\.00$/, '');
 
 /** Nothing here names the friend, their school, their program, or their payment. */
-export function friendStep(status: AwardStatus, payments: number, free: FreeRow[]): { step: string; text: string; on: string | null } {
-  const placed = free.filter(row => row.state === 'placed').map(row => row.dueOn).sort();
+export function friendStep(status: AwardStatus, worth: { payments: number; oneMonth: boolean }, free: FreeRow[]): { step: string; text: string; on: string | null } {
+  const placed = free.filter(row => row.state === 'placed').sort((a, b) => a.dueOn.localeCompare(b.dueOn));
   const used = free.filter(row => row.state === 'used').map(row => row.usedOn || row.dueOn).sort();
   if (status === 'waiting' || status === 'check') return { step: 'joined', text: 'A friend joined', on: null };
-  if (status === 'earned' && !used.length) return { step: 'earned', text: payments > 1 ? `Your ${payments} free payments are on the way` : 'Your free payment is on the way', on: null };
-  if (placed.length) return { step: 'placed', text: `Your tuition on ${daysText(placed)} is free`, on: placed[0] };
+  if (status === 'earned' && !used.length) return { step: 'earned', text: worth.payments > 1 ? `Your ${worth.payments} free payments are on the way` : worth.oneMonth ? 'Your free month is on the way' : 'Your free payment is on the way', on: null };
+  if (placed.length) {
+    const whole = placed.filter(row => !partOfBill(row)).map(row => row.dueOn);
+    const text = [...placed.filter(partOfBill).map(row => `${dollars(row.cents)} comes off your tuition on ${daysText([row.dueOn])}`), ...(whole.length ? [`Your tuition on ${daysText(whole)} is free`] : [])].join('. ');
+    return { step: 'placed', text, on: placed[0].dueOn };
+  }
   if (used.length) return { step: 'used', text: `Used on ${daysText(used)}`, on: used.at(-1)! };
   return { step: 'none', text: 'No reward for this one. Questions? Ask your school.', on: null };
 }
@@ -151,12 +177,12 @@ async function friendsOf(pool: SqlPool, familyId: string) {
   const setting = await referralSetting(pool);
   const awards = (await pool.query(
     `select a.id::text as id, a.status, a.payments_count, (a.created_at at time zone 'America/Chicago')::date::text as joined_on, a.created_at,
-            coalesce((select json_agg(json_build_object('slot', p.slot, 'dueOn', p.due_on, 'usedOn', p.used_on, 'cents', p.cents, 'state', p.state, 'scheduleId', p.schedule_id) order by p.slot) from family_referral_payments p where p.award_id = a.id and p.state <> 'canceled'), '[]'::json) as free
+            ${FREE} as free
        from family_referral_awards a where a.referrer_family_id = $1 order by a.created_at desc, a.id limit 50`, [familyId],
   )).rows;
-  const worth = await paymentsForFamily(pool, familyId);
+  const worth = await rewardForFamily(pool, familyId);
   const joined = awards.map(row => {
-    const step = friendStep(row.status as AwardStatus, Number(row.payments_count) || worth, row.free as FreeRow[]);
+    const step = friendStep(row.status as AwardStatus, { ...worth, payments: Number(row.payments_count) || worth.payments }, row.free as FreeRow[]);
     return { at: new Date(row.created_at as string).toISOString(), id: String(row.id), ...step, on: step.on || String(row.joined_on) };
   });
   // Booked, and nothing is known to have come of it. Two children of one friend are one line. It stays like this for
@@ -227,7 +253,10 @@ export const REASONS: Record<string, string> = {
   maybe_former: 'Someone with this email was a member before. Is this a new family?',
   same_student: 'A student with the same name was here before, or trains with the family that sent them. Is this a new student?',
   own_family: 'Staff saved this about their own family. Someone else has to check it.',
-  same_card: 'Both families have a card that looks the same. Are they two families?',
+  same_card: 'Another family here has a card or bank account that looks the same. Is this a new family?',
+  same_contact: 'The phone or email on their free class booking belongs to another family here. Is this a new family?',
+  same_parent: 'Another family here has someone with the same name as this parent. Is this a new family?',
+  part_back: 'Part of their first tuition payment already went back. Should it still count?',
   contest: 'They joined during the Holiday Referral Contest. Already counted in the contest?',
   switched_off: 'Referral links were turned off before this was used.',
   credit_canceled: 'Someone canceled the free payment on the profile.',
@@ -246,22 +275,26 @@ export const LOOKS: Record<string, string> = {
 };
 
 type Row = {
-  id: string; status: AwardStatus; reason: string | null; look: string | null; source: string; locationId: string; referrerId: string | null; newId: string; createdAt: string; sentOn: string;
+  id: string; status: AwardStatus; reason: string | null; question: string | null; look: string | null; source: string; locationId: string; referrerId: string | null; newId: string; createdAt: string; sentOn: string;
   paidOn: string | null; clearsOn: string | null; payments: number | null; scheduleId: string | null; free: FreeRow[];
 };
 
 async function awardRows(conn: Pick<Sql, 'query'>, where: string, params: unknown[]): Promise<Row[]> {
   return (await conn.query(
-    `select a.id::text as id, a.status, a.reason, a.look, a.source, a.location_id, a.referrer_family_id::text as referrer, a.new_family_id::text as new_family, a.created_at, a.sent_on::text as sent_on,
+    `select a.id::text as id, a.status, a.reason, a.question, a.look, a.source, a.location_id, a.referrer_family_id::text as referrer, a.new_family_id::text as new_family, a.created_at, a.sent_on::text as sent_on,
             a.first_paid_on::text as paid_on, a.clears_on::text as clears_on, a.payments_count, a.chosen_schedule_id::text as chosen,
-            coalesce((select json_agg(json_build_object('slot', p.slot, 'dueOn', p.due_on, 'usedOn', p.used_on, 'cents', p.cents, 'state', p.state, 'scheduleId', p.schedule_id) order by p.slot) from family_referral_payments p where p.award_id = a.id and p.state <> 'canceled'), '[]'::json) as free
+            ${FREE} as free
        from family_referral_awards a where ${where} order by a.created_at desc, a.id limit 1000`, params,
   )).rows.map(row => ({
-    id: String(row.id), status: row.status as AwardStatus, reason: row.reason == null ? null : String(row.reason), look: row.look == null ? null : String(row.look), source: String(row.source), locationId: String(row.location_id),
+    id: String(row.id), status: row.status as AwardStatus, reason: row.reason == null ? null : String(row.reason), question: row.question == null ? null : String(row.question), look: row.look == null ? null : String(row.look), source: String(row.source), locationId: String(row.location_id),
     referrerId: row.referrer == null ? null : String(row.referrer), newId: String(row.new_family), createdAt: new Date(row.created_at as string).toISOString(), sentOn: String(row.sent_on), paidOn: row.paid_on == null ? null : String(row.paid_on),
     clearsOn: row.clears_on == null ? null : String(row.clears_on), payments: row.payments_count == null ? null : Number(row.payments_count), scheduleId: row.chosen == null ? null : String(row.chosen), free: row.free as FreeRow[],
   }));
 }
+
+/** The other family that a question is about. */
+const likeOf = (row: Row): string | null => (row.status === 'check' && /^same_\w+:[0-9a-f-]{36}$/.exec(row.question || '') ? row.question!.split(':')[1] : null);
+const familiesOf = (rows: Row[]) => rows.flatMap(row => [row.referrerId, row.newId, likeOf(row)]);
 
 const visible = (actor: Actor, row: Row, info: Map<string, FamilyInfo>) => canSeeLocation(actor, row.locationId) || sees(actor, info.get(row.referrerId || ''));
 
@@ -276,10 +309,10 @@ function staffRow(actor: Actor, row: Row, info: Map<string, FamilyInfo>, today: 
   const money = (from?.schools || []).some(school => canSeeMoney(actor, school));
   const used = row.free.some(one => one.state === 'used');
   return {
-    id: row.id, status: row.status, needsLook: TABS.check(row), why: row.look ? LOOKS[row.look] || null : row.reason ? REASONS[row.reason] || row.reason : null, seenOnly: row.status !== 'check' && !!row.look,
+    id: row.id, status: row.status, needsLook: TABS.check(row), why: row.look ? LOOKS[row.look] || null : row.reason ? REASONS[row.reason] || row.reason : null, question: row.status === 'check' ? row.question || row.reason : null, like: shown(actor, info.get(likeOf(row) || '')), seenOnly: row.status !== 'check' && !!row.look,
     from: shown(actor, from), to: shown(actor, info.get(row.newId)), school: schoolName(row.locationId), staffPicked: row.source === 'staff', joinedOn: chicagoToday(new Date(row.createdAt)),
     firstPayment: firstPaymentWords(row, today), payments: row.payments,
-    free: row.free.map(one => ({ dueOn: one.dueOn, day: daysText([one.usedOn || one.dueOn]), used: one.state === 'used', ...(money ? { cents: one.cents } : {}) })),
+    free: row.free.map(one => ({ dueOn: one.dueOn, day: daysText([one.usedOn || one.dueOn]), used: one.state === 'used', oneMonth: partOfBill(one), ...(money ? { cents: one.cents } : {}) })),
     can: {
       confirm: row.status === 'check' && !!row.referrerId,
       decline: !['declined', 'used', 'taken_back'].includes(row.status),
@@ -296,7 +329,7 @@ async function list(pool: SqlPool, actor: Actor, search: URLSearchParams): Promi
   const school = search.get('locationId') || '';
   if (school && !canSeeLocation(actor, school)) throw HIDDEN();
   const rows = await awardRows(pool, 'true', []);
-  const info = await familiesInfo(pool, rows.flatMap(row => [row.referrerId, row.newId]));
+  const info = await familiesInfo(pool, familiesOf(rows));
   const mine = rows.filter(row => visible(actor, row, info) && (!school || row.locationId === school || info.get(row.referrerId || '')?.schools.includes(school)));
   const today = chicagoToday();
   const schools = REFERRAL_SCHOOLS.filter(id => canSeeLocation(actor, id) && (!school || id === school));
@@ -366,7 +399,7 @@ async function oneFamily(pool: SqlPool, actor: Actor, familyId: string): Promise
   const self = (await familiesInfo(pool, [familyId])).get(familyId);
   if (!sees(actor, self)) throw HIDDEN();
   const rows = await awardRows(pool, '(a.referrer_family_id = $1 or a.new_family_id = $1)', [familyId]);
-  const info = await familiesInfo(pool, rows.flatMap(row => [row.referrerId, row.newId]));
+  const info = await familiesInfo(pool, familiesOf(rows));
   const today = chicagoToday();
   const came = rows.find(row => row.newId === familyId && row.status !== 'declined') || rows.find(row => row.newId === familyId);
   const history = (await pool.query(
@@ -376,7 +409,7 @@ async function oneFamily(pool: SqlPool, actor: Actor, familyId: string): Promise
   return {
     status: 200,
     body: {
-      on: true, familyId, trains: await trainsHere(pool, familyId), payments: await paymentsForFamily(pool, familyId), link: await linkOf(pool, familyId),
+      on: true, familyId, trains: await trainsHere(pool, familyId), payments: (await rewardForFamily(pool, familyId)).payments, link: await linkOf(pool, familyId),
       sentBy: came ? staffRow(actor, came, info, today) : null, sent: rows.filter(row => row.referrerId === familyId).map(row => staffRow(actor, row, info, today)), history,
     },
   };
@@ -384,7 +417,7 @@ async function oneFamily(pool: SqlPool, actor: Actor, familyId: string): Promise
 
 const HISTORY: Record<string, string> = {
   link_made: 'Link made', linked: 'Joined with a referral', sent_by: 'Changed who sent them', sent_by_nobody: 'Nobody sent them', earned: 'Free payment earned', free_payment: 'Free payment put on a bill',
-  used: 'Free payment used', taken_back: 'Free payment taken back', declined: 'Declined', check: 'Needs a look', confirmed: 'First payment confirmed', sender_confirmed: 'Checked by someone else', student: 'Moved to another student', price_changed: 'The price changed',
+  used: 'Free payment used', taken_back: 'Free payment taken back', declined: 'Declined', check: 'Needs a look', confirmed: 'Checked by staff', sender_confirmed: 'Checked by someone else', student: 'Moved to another student', price_changed: 'The price changed',
 };
 
 // ---------------------------------------------------------------------------
@@ -492,10 +525,10 @@ async function sentBy(pool: SqlPool, actor: Actor, body: Record<string, unknown>
     // What was not used comes off the first family's bills. What was used does not move.
     if (['earned', 'placed'].includes(award.status)) await takeBack(client, award, 'sender_changed', why, actor.email, 'check');
     await client.query(
-      `update family_referral_awards set referrer_family_id = $2, source = 'staff', chosen_schedule_id = null, confirmed_at = null, confirmed_by = null, payments_count = case when $4 then payments_count else null end, decided_by = $3, decided_at = now(), updated_at = now() where id = $1`, [award.id, to, actor.email, usedAny]);
+      `update family_referral_awards set referrer_family_id = $2, source = 'staff', chosen_schedule_id = null, answered = '{}', payments_count = case when $4 then payments_count else null end, decided_by = $3, decided_at = now(), updated_at = now() where id = $1`, [award.id, to, actor.email, usedAny]);
     if (!usedAny) award.paymentsCount = null;
     award.referrerFamilyId = to;
-    award.confirmed = false;
+    award.answered = [];
     await note(client, { awardId: award.id, familyId, action: 'sent_by', before: { referrerFamilyId: before }, after: { referrerFamilyId: to }, why, by: actor.email, locationId: award.locationId });
     if (wasUsed) return;
     await moveAward(client, award, { status: 'waiting' }, actor.email, why);
@@ -508,7 +541,7 @@ async function sentBy(pool: SqlPool, actor: Actor, body: Record<string, unknown>
 async function decide(pool: SqlPool, actor: Actor, id: string, action: string, body: Record<string, unknown>, now = new Date()): Promise<DispatchResult> {
   const today = chicagoToday(now);
   const row = (await awardRows(pool, 'a.id = $1', [id]))[0];
-  const info = row ? await familiesInfo(pool, [row.referrerId, row.newId]) : new Map<string, FamilyInfo>();
+  const info = row ? await familiesInfo(pool, familiesOf([row])) : new Map<string, FamilyInfo>();
   if (!row || !visible(actor, row, info)) throw HIDDEN();
   await assertNotOwn(pool, actor, [row.referrerId, row.newId]);
   const can = staffRow(actor, row, info, today).can;
@@ -526,11 +559,12 @@ async function decide(pool: SqlPool, actor: Actor, id: string, action: string, b
     await chooseStudent(client, award);
 
     async function confirm(at: Sql, it: AwardRow, text: string) {
-      // Somebody else said the sender is right. That says nothing about the payment, the card, or the contest.
-      const sender = it.reason === 'own_family';
-      if (!sender) await at.query(`update family_referral_awards set confirmed_by = $2, confirmed_at = now() where id = $1`, [id, actor.email]);
-      await note(at, { awardId: id, familyId: it.newFamilyId, action: sender ? 'sender_confirmed' : 'confirmed', before: { reason: it.reason }, why: text, by: actor.email, locationId: it.locationId });
-      it.confirmed ||= !sender;
+      // A yes is only for the question that was on their screen. The next one may be there by now.
+      const question = it.question || '';
+      if (String(body.question || '') !== question) throw changed();
+      it.answered = [...it.answered, question];
+      await at.query(`update family_referral_awards set answered = $2::text[] where id = $1`, [id, it.answered]);
+      await note(at, { awardId: id, familyId: it.newFamilyId, action: it.reason === 'own_family' ? 'sender_confirmed' : 'confirmed', before: { reason: it.reason, question }, why: text, by: actor.email, locationId: it.locationId });
       await moveAward(at, it, { status: 'waiting' }, actor.email, text);
       await reviewAward(at, it, setting, today);
       place = it.referrerFamilyId;
@@ -552,7 +586,7 @@ async function decide(pool: SqlPool, actor: Actor, id: string, action: string, b
   });
   if (place) await placeFor(pool, place, today, actor.email);
   const fresh = (await awardRows(pool, 'a.id = $1', [id]))[0];
-  return { status: 200, body: { row: staffRow(actor, fresh, await familiesInfo(pool, [fresh.referrerId, fresh.newId]), today), charged: false, sent: false } };
+  return { status: 200, body: { row: staffRow(actor, fresh, await familiesInfo(pool, familiesOf([fresh])), today), charged: false, sent: false } };
 }
 
 const changed = () => new CrmError(409, 'changed', 'This changed since you opened it. Look again.');

@@ -58,7 +58,7 @@
       body = '<div class="rf-sure"><p><strong>Turn on family referral links?</strong></p><ul class="rf-facts">' +
         '<li>Each family with LVLUP lessons gets a link on their account page. No message is sent.</li>' +
         '<li>Only new families who join from today on count. Families who joined before today earn nothing.</li>' +
-        '<li>When the new student’s first tuition payment goes through, the family that sent them gets their next tuition payment free. Every 2 weeks: their next two.</li>' +
+        '<li>When the new student’s first tuition payment goes through, the family that sent them gets their next tuition payment free. Every 2 weeks: their next two. Every 6 months or every year: one month of it.</li>' +
         '<li>The free class emails stop offering a turn at the prize dice for bringing a friend.</li></ul>' +
         '<p class="set-help">Turn it on after GymDesk no longer bills tuition, and after the check for returned bank payments is on.' + (row.contestUntil ? ' Through ' + esc(shortDay(row.contestUntil)) + ', staff are asked if a new family was already counted in the Holiday Referral Contest.' : '') + '</p>' +
         '<div class="set-bar">' + button('set-on', st.busy ? 'Saving…' : 'Yes, turn it on', 'big primary', off) + button('set-close', 'Not now', 'big', off) + '</div></div>';
@@ -267,7 +267,7 @@
   /** What happened, in one line. */
   function freeText(row) {
     if (!row.free.length) return row.status === 'taken_back' || row.status === 'declined' ? '' : row.status === 'waiting' ? 'Not earned yet' : row.status === 'earned' ? 'Waiting for their next bill' : '';
-    return row.free.map(function (one) { return (one.used ? 'Used on ' : 'Free on ') + one.day + (one.cents == null ? '' : ' (' + ctx().money(one.cents) + ')'); }).join(', ');
+    return row.free.map(function (one) { return (one.used ? 'Used on ' : one.oneMonth ? 'One month off on ' : 'Free on ') + one.day + (one.cents == null ? '' : ' (' + ctx().money(one.cents) + ')'); }).join(', ');
   }
 
   function linkHtml(got, memberId) {
@@ -357,7 +357,7 @@
     }
     return '<div class="card rf-detail">' + button('back', 'Back to the list', 'textbtn rf-back') +
       (row.why ? '<div class="note" role="note">' + esc(row.why) + '</div>' : '') +
-      '<dl class="rf-facts-grid">' + fact('Who sent them', row.from ? openable(row.from) + (row.staffPicked ? '<span class="meta">Picked by staff</span>' : '') : 'Not chosen yet') + fact('New family', openable(row.to)) + fact('Joined', esc(shortDay(row.joinedOn))) +
+      '<dl class="rf-facts-grid">' + fact('Who sent them', row.from ? openable(row.from) + (row.staffPicked ? '<span class="meta">Picked by staff</span>' : '') : 'Not chosen yet') + fact('New family', openable(row.to)) + fact('Looks like', openable(row.like)) + fact('Joined', esc(shortDay(row.joinedOn))) +
       fact('First payment', esc(row.firstPayment)) + fact(row.payments === 2 ? 'Free payments' : 'Free payment', esc(freeText(row) || 'None')) + fact('Status', esc(STATUS[row.status])) + '</dl>' + panel + '</div>';
   }
 
@@ -366,7 +366,7 @@
     var data = ' data-id="' + esc(row.id) + '"';
     var bar = function (go, label, cls) { return '<p class="rf-problem" role="alert">' + esc(act.problem || '') + '</p><div class="rf-acts">' + button(go, act.busy ? 'Saving…' : label, cls || 'big primary', data + off) + button('close-act', 'Go back', 'big', off) + '</div>'; };
     if (act.kind === 'confirm') {
-      return '<h3>Count this referral?</h3><p>' + esc('If all is fine, count it. ' + (row.from ? row.from.name : 'The family that sent them') + ' gets the free payment after ' + (row.to ? row.to.name : 'the new family') + '’s first tuition payment.') + '</p>' + bar('go-confirm', 'Yes, count it');
+      return '<h3>Count this referral?</h3>' + (row.why ? '<p><strong>' + esc(row.why) + '</strong></p>' : '') + '<p>' + esc('If you checked this and it is fine, count it. If there is another question, you will see it next. ' + (row.from ? row.from.name : 'The family that sent them') + ' gets the free payment after ' + (row.to ? row.to.name : 'the new family') + '’s first tuition payment.') + '</p>' + bar('go-confirm', 'Yes, count it');
     }
     if (act.kind === 'decline') {
       return '<h3>Decline this referral?</h3><p>Nobody earns a free payment for it.' + (row.free.some(function (one) { return !one.used; }) ? ' The free payment that is coming is canceled, and that bill goes back to its full price.' : '') + '</p>' +
@@ -408,11 +408,12 @@
       if (res.ok) {
         S.act = null;
         S.families = {};
-        ctx().toast('ok', said);
+        // Each yes answers one question. The next one is on the page.
+        ctx().toast('ok', action === 'confirm' && res.body && res.body.row && res.body.row.status === 'check' ? 'Saved. There is one more question.' : said);
         reload();
       } else {
         act.problem = problem(res, res.offline ? 'Look again before you try once more.' : 'Nothing was changed.');
-        if (action === 'seen') { S.act = null; ctx().toast('bad', act.problem); }
+        if (action === 'seen' || (action === 'confirm' && res.status === 409)) { S.act = null; ctx().toast('bad', act.problem); }
         if (res.offline || res.status === 409) reload();
       }
       draw();
@@ -458,7 +459,11 @@
     if (act === 'open') { S.open = id; S.act = null; S.pickers = {}; draw(); return; }
     if (act === 'back') { S.open = ''; S.act = null; S.pickers = {}; return draw(); }
     if (act === 'close-act') { S.act = null; return draw(); }
-    if (act === 'ask-confirm' || act === 'ask-decline') { S.act = { id: id, kind: act.slice(4), reason: '' }; return draw(); }
+    if (act === 'ask-confirm' || act === 'ask-decline') {
+      var asked = (((S.lists[listKey()] || {}).body || {}).rows || []).filter(function (row) { return row.id === id; })[0];
+      S.act = { id: id, kind: act.slice(4), reason: '', question: asked ? asked.question : null };
+      return draw();
+    }
     if (act === 'ask-student') {
       var mine = S.act = { id: id, kind: 'student', students: null, scheduleId: '', reason: '' };
       draw();
@@ -471,7 +476,7 @@
       return;
     }
     if (act === 'go-seen') { S.act = null; return decide(id, 'seen', {}, 'Taken off the list.'); }
-    if (act === 'go-confirm') return decide(id, 'confirm', {}, 'Confirmed.');
+    if (act === 'go-confirm') return decide(id, 'confirm', { question: S.act.question }, 'Confirmed.');
     if (act === 'go-decline') {
       if (S.act.reason.trim().length < 3) { S.act.problem = 'Write a short reason.'; return draw(); }
       return decide(id, 'decline', { reason: S.act.reason }, 'Declined.');

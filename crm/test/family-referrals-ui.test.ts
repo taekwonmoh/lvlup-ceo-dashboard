@@ -114,6 +114,27 @@ test('the page: names are escaped, no amount without the money right, and only t
   assert.match(html, /Change who sent them[\s\S]*Use it for another student[\s\S]*Decline/);
 });
 
+test('Needs a look: the question, the family it looks like, and a yes only for the question on the screen', async () => {
+  const asked = row({ status: 'check', needsLook: true, free: [], why: 'Is this a new family?', question: 'same_card:fam-7', like: { familyId: 'fam-7', memberId: 'kid-7', name: 'Jamie Vale', students: 'Ada', school: 'Verona' }, can: { confirm: true, decline: true, sender: true, student: false, seen: false } });
+  const list = { on: true, tab: 'check', counts: { check: 1, waiting: 0, coming: 0, used: 0, all: 1 }, rows: [asked], givenCents: null };
+  const { R, press, calls } = await boot({ '/v1/family-referrals/settings': { on: true }, '/v1/family-referrals': list, '/v1/family-referrals/a1/confirm': { row: asked } });
+  R.page();
+  await press('open', { 'data-id': 'a1' });
+  assert.match(R.page(), /Is this a new family\?[\s\S]*Looks like[\s\S]*Jamie Vale/);
+  await press('ask-confirm', { 'data-id': 'a1' });
+  assert.match(R.page(), /<strong>Is this a new family\?<\/strong>[\s\S]*If there is another question, you will see it next/);
+  await press('go-confirm', { 'data-id': 'a1' });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(call => call.path.endsWith('/confirm')))), [{ path: '/v1/family-referrals/a1/confirm', body: { question: 'same_card:fam-7' } }]);
+});
+
+test('one month off a bill for a year is not called a free payment', async () => {
+  const list = { on: true, tab: 'check', counts: {}, rows: [row({ free: [{ dueOn: '2027-02-15', day: 'February 15', used: false, oneMonth: true, cents: 20000 }] })], givenCents: null };
+  const { R } = await boot({ '/v1/family-referrals/settings': { on: true }, '/v1/family-referrals': list });
+  R.page();
+  await new Promise(done => setTimeout(done, 0));
+  assert.match(R.page(), /One month off on February 15 \(\$200\.00\)/);
+});
+
 test('the old sample words are gone, and the bill says what it is', () => {
   for (const file of ['referrals', 'growth-desk', 'member', 'staff']) assert.doesNotMatch(read(`../ui/${file}.js`), /Bonus months earned|Buddy pass/, file);
   assert.match(read('../ui/upcoming-payment.js'), /Referral: free payment/);

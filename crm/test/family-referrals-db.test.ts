@@ -37,12 +37,19 @@ beforeEach(async () => {
   await turnReferrals(w.pool as any, ownerActor, true, START);
 });
 
+/** Every new family has a parent with a name of their own. */
+let parents = 0;
+async function newKid(input: KidInput = {}): Promise<Kid> {
+  const kid = await w.kid(input);
+  if (!input.family) await w.pool.query(`update guardians set last_name = $2 where id in (select guardian_id from guardian_families where family_id = $1)`, [kid.family, `Parent${++parents}`]);
+  return kid;
+}
 const codeOf = async (kid: Kid) => (await mintReferralCode(w.pool as any, { familyId: kid.family, memberId: null, locationId: 'waunakee' })).code.code as string;
 const link = (kid: Kid, over: Partial<LinkAsk> = {}) => withTx(w.pool as any, client => linkReferral(client, { familyId: kid.family, memberId: kid.member, locationId: 'waunakee', by: 'website', ...over }));
 /** A family that pays and has a link, and a new student who came with it. */
 async function pair(sender: KidInput = {}, friend: KidInput = {}) {
-  const from = await w.kid({ dueOn: '2027-02-15', cents: 20000, ...sender });
-  const to = await w.kid({ dueOn: '2027-02-01', started: '2027-02-01', cents: 18000, ...friend });
+  const from = await newKid({ dueOn: '2027-02-15', cents: 20000, ...sender });
+  const to = await newKid({ dueOn: '2027-02-01', started: '2027-02-01', cents: 18000, ...friend });
   assert.equal((await link(to, { code: await codeOf(from) }))?.status, 'waiting');
   return { from, to };
 }
@@ -74,6 +81,9 @@ async function balanced() {
   assert.equal(Number((await w.one(`select count(*)::int as n from recurring_billing_items where total_cents < 0 or amount_cents < 0 or credit_cents < 0`)).n), 0);
 }
 const owner = () => w.login();
+/** Staff read the question, and say that it is fine. */
+const yes = async (to: Kid, who = owner(), question?: string) => ask(who, 'POST', `/v1/family-referrals/${(await award(to)).id}/confirm`,
+  { question: question ?? (await ask(owner(), 'GET', '/v1/family-referrals?tab=check')).body.rows.find((row: any) => row.to.familyId === to.family)?.question });
 const desk = (over: Record<string, unknown> = {}) => w.login({ role: 'staff', email: 'desk@example.test', locationIds: ['waunakee'], canFinance: false, platformRole: 'front_desk', access: presetAccess('front_desk'), ...over });
 const ask = async (who: string, method: string, path: string, body?: unknown) => {
   try { return await w.call(who, method, path, body); } catch (err: any) {
@@ -103,7 +113,7 @@ for (const [cadence, count, cents, days] of [
   test(`${cadence}: ${count} free, one after the other, for one student`, async () => {
     const { from, to } = await pair({ cadence, cents });
     // A brother or sister with a bill in between keeps paying.
-    const other = await w.kid({ family: from.family, cadence: 'monthly', dueOn: '2027-02-20', cents: 9000 });
+    const other = await newKid({ family: from.family, cadence: 'monthly', dueOn: '2027-02-20', cents: 9000 });
     await mornings('2027-02-01', '2027-02-02');
     assert.deepEqual((await free()).map(row => row[0]), [...days]);
     await mornings('2027-02-03', '2027-03-16');
@@ -145,9 +155,9 @@ test('a family that pays nothing keeps it, and it has no cash value', async () =
 });
 
 test('two rewards wait their turn: one bill each, never the same one', async () => {
-  const from = await w.kid({ dueOn: '2027-02-15', cents: 20000 });
+  const from = await newKid({ dueOn: '2027-02-15', cents: 20000 });
   const code = await codeOf(from);
-  for (const name of ['Ari', 'Bo']) await link(await w.kid({ name, dueOn: '2027-02-01', started: '2027-02-01' }), { code });
+  for (const name of ['Ari', 'Bo']) await link(await newKid({ name, dueOn: '2027-02-01', started: '2027-02-01' }), { code });
   await mornings('2027-02-01', '2027-04-16');
   assert.deepEqual([await free(), await paidBy(from)], [[['2027-02-15', 20000, 'used'], ['2027-03-15', 20000, 'used']], [['2027-04-15', 20000]]]);
   await balanced();
@@ -251,7 +261,7 @@ test('tuition with no bill beside it goes to staff after 3 days, and they can co
   await w.deskPaid(to.family, '2027-02-01', 18000, { memberId: to.member, method: 'cash', lines: [{ category: 'tuition', description: 'Tuition', amountCents: 18000, kind: 'tuition' }] });
   await mornings('2027-02-02', '2027-02-04');
   assert.deepEqual(await status(to), ['check', 'untied']);
-  const done = await ask(owner(), 'POST', `/v1/family-referrals/${(await award(to)).id}/confirm`, {});
+  const done = await yes(to);
   assert.equal(done.status, 200, JSON.stringify(done.body));
   assert.ok(['earned', 'placed'].includes(done.body.row.status));
 });
@@ -308,11 +318,94 @@ test('a bank payment waits 7 days, needs the check for returned payments, and a 
   await morning('2027-02-08');
   assert.deepEqual([await status(to), await live()], [['check', 'returns_off'], 0]);
   await w.pool.query(`update payment_controls set check_returns = true`);
-  await ask(owner(), 'POST', `/v1/family-referrals/${(await award(to)).id}/confirm`, {});
+  await yes(to);
   assert.deepEqual(await status(to).then(row => row[0]), 'placed');
   await giveBack((await award(to)).ref, 18000, 'return');
   await mornings('2027-02-09', '2027-02-25');
   assert.deepEqual([await status(to), await paidBy(from)], [['taken_back', 'money_back'], [['2027-02-25', 20000]]]);
+});
+
+test('one yes answers one question: the contest is still asked after a bank payment, and another payment is asked about again', async () => {
+  const { to } = await pair({ dueOn: '2027-02-15' }, { started: '2027-01-20', dueOn: '2027-01-20', bank: true });
+  await w.pool.query(`update payment_controls set check_returns = false`);
+  await mornings('2027-01-20', '2027-01-28');
+  assert.deepEqual([await status(to), await live()], [['check', 'returns_off'], 0]);
+  const first = await yes(to, desk());
+  assert.deepEqual([first.status, first.body.row.status, first.body.row.why], [200, 'check', 'They joined during the Holiday Referral Contest. Already counted in the contest?'], JSON.stringify(first.body));
+  // The same press again, from another tab that still shows the first question, answers nothing.
+  for (const old of [`returns_off:${(await award(to)).ref}`, '']) assert.deepEqual((await yes(to, desk(), old)).body.error?.code, 'changed');
+  await morning('2027-01-29');
+  assert.deepEqual([await status(to), await live()], [['check', 'contest'], 0], 'the morning step does not answer it');
+  assert.equal((await yes(to, desk())).body.row.status, 'placed');
+  // It comes back, and the family pays again from the bank. That payment is a new question. The contest is not asked twice.
+  await giveBack((await award(to)).ref, 18000, 'return');
+  await mornings('2027-01-30', '2027-02-27');
+  assert.deepEqual([await status(to), await live()], [['check', 'returns_off'], 0]);
+  assert.equal((await yes(to, desk())).body.row.status, 'placed');
+});
+
+test('one yes about GymDesk does not say that it is another student, or another card', async () => {
+  const { from, to } = await pair({}, { schedule: false });
+  await w.pool.query(`update members set first_name = 'Robin', birth_date = '2016-05-01' where id = any($1::uuid[])`, [[to.member, (await newKid({ family: from.family, status: 'cancelled', schedule: false, memberStatus: 'inactive' })).member]]);
+  await w.pool.query(`update payment_profiles set last4 = '1111' where family_id = any($1::uuid[])`, [[from.family, to.family]]);
+  await w.gymdeskPaid(to, '2027-02-01', 18000);
+  await morning('2027-02-02');
+  const asked = [];
+  for (let n = 0; n < 5 && (await status(to))[0] === 'check'; n += 1) { asked.push((await status(to))[1]); assert.equal(await live(), 0); await yes(to); }
+  assert.deepEqual([asked, (await status(to))[0], (await w.one(`select answered from family_referral_awards`)).answered.length], [['gymdesk', 'same_student', 'same_card'], 'placed', 3]);
+});
+
+test('money that went back before anything was earned: a person says if it still counts', async () => {
+  const { to } = await pair();
+  await morning('2027-02-01');
+  const { ref } = await w.one(`select payment_ref::text as ref from manual_payments where family_id = $1`, [to.family]);
+  await giveBack(ref, 17999);
+  await mornings('2027-02-02', '2027-02-03');
+  assert.deepEqual([await status(to), await live()], [['check', 'part_back'], 0]);
+  assert.equal((await yes(to)).body.row.status, 'placed');
+  await morning('2027-02-04');
+  assert.deepEqual([(await status(to))[0], (await award(to)).look], ['placed', null], 'staff are not told again what they just said yes to');
+  // Tuition with no bill, and GymDesk, are asked the same way, one after the other.
+  const gym = await pair({ dueOn: '2027-02-20' }, { schedule: false });
+  await w.gymdeskPaid(gym.to, '2027-02-04', 18000, { status: 'refunded', refunded: 17000 });
+  await mornings('2027-02-05', '2027-02-05');
+  assert.deepEqual(await status(gym.to), ['check', 'gymdesk']);
+  assert.equal((await yes(gym.to)).body.row.why, 'Part of their first tuition payment already went back. Should it still count?');
+});
+
+test('the same parent name, or a card that looks the same, in any family that trains or trained here', async () => {
+  const look = async (change: (to: Kid, other: Kid) => Promise<unknown>, sender = false) => {
+    const { from, to } = await pair();
+    const other = sender ? from : await newKid({ status: 'cancelled', schedule: false, memberStatus: 'inactive', name: 'Jo' });
+    await change(to, other);
+    await w.pool.query('delete from payment_profile_links');
+    await mornings('2027-02-01', '2027-02-02');
+    const out = await status(to);
+    const row = (await ask(owner(), 'GET', '/v1/family-referrals?tab=all')).body.rows.find((one: any) => one.to.familyId === to.family);
+    if (out[0] === 'check') assert.equal(row.like.familyId, other.family, 'staff see which family it looks like');
+    on('2027-01-01');
+    await w.pool.query(`truncate family_referral_payments, family_referral_awards cascade`);
+    await w.pool.query(`update memberships set status = 'trial' where family_id = any($1::uuid[])`, [[from.family, to.family, other.family]]);
+    return out;
+  };
+  const name = (first: string, last: string) => async (to: Kid, other: Kid) => {
+    const set = `update guardians set first_name = $2, last_name = $3 where id in (select guardian_id from guardian_families where family_id = $1)`;
+    await w.pool.query(set, [to.family, 'Alex', 'Example']);
+    await w.pool.query(set, [other.family, first, last]);
+  };
+  const card = (one: Record<string, unknown>, two: Record<string, unknown>) => async (to: Kid, other: Kid) => {
+    for (const [family, set] of [[to.family, one], [other.family, two]] as const) await w.pool.query(
+      `update payment_profiles set last4 = $2, brand = $3, exp_month = $4, exp_year = $5 where family_id = $1`, [family, set.last4 ?? '4242', set.brand === undefined ? 'Visa' : set.brand, set.month ?? null, set.year ?? null]);
+  };
+  for (const sender of [true, false]) {
+    assert.deepEqual(await look(name(' alex ', 'EXAMPLE'), sender), ['check', 'same_parent']);
+    assert.deepEqual(await look(name('Alex', 'Other'), sender), ['placed', null]);
+    assert.deepEqual(await look(card({}, { month: 5, year: 2030 }), sender), ['check', 'same_card'], 'one expiry is not known');
+    assert.deepEqual(await look(card({ month: 4, year: 2030 }, { month: 5, year: 2030 }), sender), ['placed', null], 'two different expiries are two cards');
+    assert.deepEqual(await look(card({ brand: 'AmericanExpress' }, { brand: 'American Express' }), sender), ['check', 'same_card']);
+    assert.deepEqual(await look(card({}, { brand: 'Mastercard' }), sender), ['placed', null]);
+    assert.deepEqual(await look(card({}, { brand: null }), sender), sender ? ['check', 'same_card'] : ['placed', null], 'the last 4 alone is enough only for the sender');
+  }
 });
 
 test('a card with no answer does not count', async () => {
@@ -340,7 +433,7 @@ test('paid in GymDesk, or joined during the Holiday contest: a person answers fi
 
 test('two students of one new family are one reward, whatever runs twice', async () => {
   const { from, to } = await pair();
-  const second = await w.kid({ family: to.family, dueOn: '2027-02-01', started: '2027-02-01' });
+  const second = await newKid({ family: to.family, dueOn: '2027-02-01', started: '2027-02-01' });
   const code = await codeOf(from);
   assert.equal((await link(second, { code }))?.awardId, (await award(to)).id);
   await Promise.all([link(second, { code }), link(to, { code })]);
@@ -353,25 +446,25 @@ test('two students of one new family are one reward, whatever runs twice', async
 });
 
 test('the family itself, a second email, a phone, a saved card, a former member, and a second record', async () => {
-  const from = await w.kid({ dueOn: '2027-02-15' });
+  const from = await newKid({ dueOn: '2027-02-15' });
   const code = await codeOf(from);
   assert.equal(await link(from, { code }).then(row => row?.reason), 'self_referral');
   const guardian = (family: string) => w.one(`select g.id, g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1`, [family]);
   const mine = await guardian(from.family);
   await w.pool.query(`update guardians set secondary_email = 'other@example.test', phone = '(608) 555-0101' where id = $1`, [mine.id]);
-  const byEmail = await w.kid({ started: '2027-02-01', dueOn: '2027-02-01' });
+  const byEmail = await newKid({ started: '2027-02-01', dueOn: '2027-02-01' });
   assert.equal((await link(byEmail, { code, email: 'Other@example.test' }))?.reason, 'self_referral');
-  const byPhone = await w.kid({ started: '2027-02-01', dueOn: '2027-02-01' });
+  const byPhone = await newKid({ started: '2027-02-01', dueOn: '2027-02-01' });
   assert.equal((await link(byPhone, { code, phone: '+16085550101' }))?.reason, 'self_referral');
-  const byCard = await w.kid({ started: '2027-02-01', dueOn: '2027-02-01' });
+  const byCard = await newKid({ started: '2027-02-01', dueOn: '2027-02-01' });
   await w.pool.query(`update payment_profiles set customer_profile_id = p.customer_profile_id, payment_profile_id = p.payment_profile_id, location_id = 'eastmad' from (select * from payment_profiles where family_id = $1) p where payment_profiles.family_id = $2`, [from.family, byCard.family]);
   assert.equal((await link(byCard, { code }))?.reason, 'self_referral');
 
-  const back = await w.kid({ started: '2027-02-01', dueOn: '2027-02-01' });
+  const back = await newKid({ started: '2027-02-01', dueOn: '2027-02-01' });
   await w.pool.query(`insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, created_at) select family_id, location_id, plan_id, 'cancelled', biller, '2024-01-01', '2024-01-01', '2024-01-01' from memberships where id = $1`, [back.membership]);
   assert.equal((await link(back, { code }))?.status, 'waiting');
   // The same friend under two records, with one email.
-  const one = await w.kid({ started: '2027-02-01', dueOn: '2027-02-01' }), two = await w.kid({ started: '2027-02-01', dueOn: '2027-02-01' });
+  const one = await newKid({ started: '2027-02-01', dueOn: '2027-02-01' }), two = await newKid({ started: '2027-02-01', dueOn: '2027-02-01' });
   await link(one, { code });
   await link(two, { code });
   await w.pool.query(`update guardians set email_2 = $2 where id = $1`, [(await guardian(two.family)).id, (await guardian(one.family)).email]);
@@ -382,16 +475,16 @@ test('the family itself, a second email, a phone, a saved card, a former member,
 });
 
 test('a brother or sister who joins later earns the family nothing', async () => {
-  const from = await w.kid({ dueOn: '2027-02-15' });
-  const sibling = await w.kid({ family: from.family, started: '2027-02-01', dueOn: '2027-02-01' });
+  const from = await newKid({ dueOn: '2027-02-15' });
+  const sibling = await newKid({ family: from.family, started: '2027-02-01', dueOn: '2027-02-01' });
   assert.equal((await link(sibling, { code: await codeOf(from) }))?.status, 'declined');
   await mornings('2027-02-01', '2027-02-16');
   assert.deepEqual([await live(), await paidBy(from)], [0, [['2027-02-15', 10000]]]);
 });
 
 test('two families may have sent them: staff choose, and only then does it count', async () => {
-  const a = await w.kid({ dueOn: '2027-02-15', name: 'Ana' }), b = await w.kid({ dueOn: '2027-02-16', name: 'Ben' });
-  const to = await w.kid({ started: '2027-02-01', dueOn: '2027-02-01' });
+  const a = await newKid({ dueOn: '2027-02-15', name: 'Ana' }), b = await newKid({ dueOn: '2027-02-16', name: 'Ben' });
+  const to = await newKid({ started: '2027-02-01', dueOn: '2027-02-01' });
   for (const from of [a, b]) {
     const code = await codeOf(from);
     const lead = (await w.one(`insert into leads (location_id, guardian_name, child_name, email, pipeline_status) values ('waunakee', 'Pat Sample', 'Kid', $1, 'trial_booked') returning id`, [(await w.one(`select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1`, [to.family])).email])).id;
@@ -407,8 +500,8 @@ test('two families may have sent them: staff choose, and only then does it count
 });
 
 test('a booking link: the first one stays, and the morning step finds a lead that was enrolled another way', async () => {
-  const from = await w.kid({ dueOn: '2027-02-15' }), later = await w.kid({ dueOn: '2027-02-16' });
-  const to = await w.kid({ started: '2027-02-01', dueOn: '2027-02-01' });
+  const from = await newKid({ dueOn: '2027-02-15' }), later = await newKid({ dueOn: '2027-02-16' });
+  const to = await newKid({ started: '2027-02-01', dueOn: '2027-02-01' });
   const lead = (await w.one(`insert into leads (location_id, guardian_name, child_name, email, pipeline_status, converted_member_id) values ('waunakee', 'Pat Sample', 'Kid', 'lead@example.test', 'converted', $1) returning id`, [to.member])).id;
   await w.pool.query(`insert into referrals (referral_code_id, referrer_family_id, referred_lead_id, location_id, status, created_at) select id, family_id, $2, 'waunakee', 'converted', $3 from referral_codes where code = $1`, [await codeOf(from), lead, BOOKED]);
   void later;
@@ -419,7 +512,7 @@ test('a booking link: the first one stays, and the morning step finds a lead tha
 
 test('staff change who sent them: what was not used moves, what was used does not', async () => {
   const { from, to } = await pair({ cadence: 'every_2_weeks' });
-  const other = await w.kid({ dueOn: '2027-03-05', cents: 7000 });
+  const other = await newKid({ dueOn: '2027-03-05', cents: 7000 });
   await mornings('2027-02-01', '2027-02-03');
   assert.equal((await ask(desk(), 'POST', '/v1/family-referrals/sent-by', { familyId: to.family, referrerFamilyId: other.family })).body.error.code, 'reason_required');
   await ask(desk(), 'POST', '/v1/family-referrals/sent-by', { familyId: to.family, referrerFamilyId: other.family, reason: 'Wrong family' });
@@ -437,7 +530,7 @@ test('staff change who sent them: what was not used moves, what was used does no
 
 test('staff say nobody, or use it for another student', async () => {
   const { from, to } = await pair();
-  const sister = await w.kid({ family: from.family, name: 'Sister', dueOn: '2027-02-20', cents: 8000 });
+  const sister = await newKid({ family: from.family, name: 'Sister', dueOn: '2027-02-20', cents: 8000 });
   await mornings('2027-02-01', '2027-02-02');
   const id = (await award(to)).id;
   const list = await ask(desk(), 'GET', `/v1/family-referrals/students?id=${id}`);
@@ -476,7 +569,7 @@ test('a hold moves the bill, and the free payment goes with it', async () => {
 
 test('two records of one household put together: the reward follows, and one family is never both sides', async () => {
   const { from, to } = await pair();
-  const target = await w.kid({ schedule: false });
+  const target = await newKid({ schedule: false });
   await mornings('2027-02-01', '2027-02-02');
   await w.pool.query(`update memberships set family_id = $2 where family_id = $1`, [from.family, target.family]);
   await w.pool.query(`update members set family_id = $2 where family_id = $1`, [from.family, target.family]);
@@ -510,9 +603,9 @@ for (const [method, last, day] of [['cash', '2027-02-01', '2027-02-02'], ['check
 
 test('off: nothing is made, no bill changes, and every address acts as if it is not there', async () => {
   await turnReferrals(w.pool as any, ownerActor, false);
-  const from = await w.kid({ dueOn: '2027-02-15', cents: 20000 });
+  const from = await newKid({ dueOn: '2027-02-15', cents: 20000 });
   const code = await codeOf(from);
-  const to = await w.kid({ started: '2027-02-01', dueOn: '2027-02-01' });
+  const to = await newKid({ started: '2027-02-01', dueOn: '2027-02-01' });
   const before = await w.rows(`select action from family_referral_changes`);
   assert.equal(await link(to, { code }), null);
   assert.equal(await link(to, { sentBy: from.family }), null);
@@ -649,7 +742,7 @@ test('every 2 weeks to monthly before anything is used: two free payments become
 
 test('the student leaves and a sister pays monthly: one of her payments is free, not two', async () => {
   const { from, to } = await pair({ cadence: 'every_2_weeks', cents: 10000 });
-  const sister = await w.kid({ family: from.family, name: 'Sister', dueOn: '2027-02-20', cents: 21000 });
+  const sister = await newKid({ family: from.family, name: 'Sister', dueOn: '2027-02-20', cents: 21000 });
   await mornings('2027-02-01', '2027-02-03');
   await w.pool.query(`update memberships set status = 'cancelled' where id = $1`, [from.membership]);
   await w.pool.query(`update imported_billing_schedules set schedule_status = 'cancelled' where id = $1`, [from.schedule]);
@@ -727,16 +820,16 @@ test('the same child under the other parent’s account, or somebody who was her
   const born = (kid: Kid, name: string, day: string | null) => w.pool.query(`update members set first_name = $2, last_name = 'Sample', birth_date = $3 where id = $1`, [kid.member, name, day]);
   const { from, to } = await pair();
   // A former student of the family that sent them.
-  const former = await w.kid({ family: from.family, status: 'cancelled', schedule: false, memberStatus: 'inactive' });
+  const former = await newKid({ family: from.family, status: 'cancelled', schedule: false, memberStatus: 'inactive' });
   await born(former, 'Robin', '2016-05-01');
   await born(to, ' robin ', '2016-05-01');
   // Here before, in a third family, and no birthday on one side.
   const other = await pair({ dueOn: '2027-02-16' }, {});
-  await born(await w.kid({ status: 'cancelled', schedule: false }), 'Casey', null);
+  await born(await newKid({ status: 'cancelled', schedule: false }), 'Casey', null);
   await born(other.to, 'Casey', '2015-03-03');
   // The same name and another birthday is another child.
   const twin = await pair({ dueOn: '2027-02-17' }, {});
-  await born(await w.kid({ status: 'cancelled', schedule: false }), 'Devon', '2012-01-01');
+  await born(await newKid({ status: 'cancelled', schedule: false }), 'Devon', '2012-01-01');
   await born(twin.to, 'Devon', '2017-09-09');
   // On the old GymDesk list.
   const list = await pair({ dueOn: '2027-02-18' }, {});
@@ -745,14 +838,14 @@ test('the same child under the other parent’s account, or somebody who was her
   await mornings('2027-02-01', '2027-02-02');
   assert.deepEqual([await status(to), await status(other.to), await status(twin.to), await status(list.to)], [['check', 'same_student'], ['check', 'same_student'], ['placed', null], ['check', 'same_student']]);
   assert.match((await ask(owner(), 'GET', '/v1/family-referrals?tab=check')).body.rows[0].why, /Is this a new student\?/);
-  await ask(owner(), 'POST', `/v1/family-referrals/${(await award(other.to)).id}/confirm`, {});
+  await yes(other.to);
   assert.equal((await status(other.to))[0], 'placed');
   await w.pool.query(`delete from imported_former_members where gymdesk_member_id = 'gd-old-1'`);
 });
 
 test('a family that was here before the link was used is nobody’s new family, also after it pays again', async () => {
-  const from = await w.kid({ dueOn: '2027-02-15', cents: 20000 });
-  const member = await w.kid({ started: '2027-02-01', dueOn: '2027-02-01' });
+  const from = await newKid({ dueOn: '2027-02-15', cents: 20000 });
+  const member = await newKid({ started: '2027-02-01', dueOn: '2027-02-01' });
   const { email } = await w.one(`select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1`, [member.family]);
   await morning('2027-02-01');
   // Somebody types their email with a link the day after. No class, and nobody enrolls.
@@ -763,8 +856,8 @@ test('a family that was here before the link was used is nobody’s new family, 
 });
 
 test('credits, bonus months, and dollar rules from before change no bill, on or off', async () => {
-  const kid = await w.kid({ dueOn: '2027-02-15', cents: 20000 });
-  const had = await w.kid({ dueOn: '2027-02-15', cents: 20000 });
+  const kid = await newKid({ dueOn: '2027-02-15', cents: 20000 });
+  const had = await newKid({ dueOn: '2027-02-15', cents: 20000 });
   await w.pool.query(`insert into tuition_credits (family_id, location_id, amount_cents, remaining_cents, reason, note) values ($1, 'waunakee', 3000, 3000, 'referral_reward', 'An older reward')`, [had.family]);
   const code = await codeOf(kid);
   await w.pool.query(`insert into referrals (referral_code_id, referrer_family_id, location_id, status, created_at) select id, family_id, 'waunakee', 'converted', '2026-01-01' from referral_codes where code = $1`, [code]);
@@ -782,8 +875,8 @@ test('credits, bonus months, and dollar rules from before change no bill, on or 
 });
 
 test('Go Ninja is not part of it', async () => {
-  const from = await w.kid({ dueOn: '2027-02-15' });
-  const to = await w.kid({ location: 'goninjaW', started: '2027-02-01', dueOn: '2027-02-01' });
+  const from = await newKid({ dueOn: '2027-02-15' });
+  const to = await newKid({ location: 'goninjaW', started: '2027-02-01', dueOn: '2027-02-01' });
   assert.equal(await link(to, { locationId: 'goninjaW', code: await codeOf(from) }), null);
   const only = w.login({ role: 'guardian', email: 'gn@example.test', familyIds: [to.family], platformRole: 'family', canFinance: false });
   assert.equal((await ask(only, 'GET', '/v1/me/referral-link')).status, 404);
@@ -812,6 +905,43 @@ test('the family’s card: a link only when they press the button, and nothing a
   assert.match(told, /No reward for this one\. Questions\? Ask your school\./);
   assert.doesNotMatch(told, /Zelda|refund|Waunakee|180/i);
   assert.equal((await ask('', 'GET', '/v1/public/referral-link')).body.on, true);
+});
+
+test('a family that pays for a year or 6 months at once is told about one month, never a free payment', async () => {
+  for (const [cadence, cents] of [['yearly', 240000], ['every_6_months', 120000]] as const) {
+    const { from } = await pair({ cadence, cents });
+    const me = () => w.login({ role: 'guardian', email: 'me@example.test', familyIds: [from.family], platformRole: 'family', canFinance: false });
+    const card = async () => (await ask(me(), 'GET', '/v1/me/referral-link')).body;
+    assert.equal((await card()).text, 'When a new student joins LVLUP with your link and their first tuition payment goes through, one month of your tuition is free. It comes off your next tuition payment.');
+    await mornings('2027-02-01', '2027-02-02');
+    assert.deepEqual((await card()).friends.map((row: any) => row.text), ['$200 comes off your tuition on February 15']);
+    const rows = (await ask(owner(), 'GET', '/v1/family-referrals?tab=coming')).body.rows;
+    assert.ok(rows.every((row: any) => row.free[0].oneMonth), 'staff see that it is one month');
+    await mornings('2027-02-03', '2027-02-16');
+    assert.deepEqual([await paidBy(from), (await card()).friends[0].text], [[['2027-02-15', cents - 20000]], 'Used on February 15']);
+    await w.pool.query(`truncate family_referral_payments, family_referral_awards cascade`);
+    on('2027-01-01');
+  }
+  const late = await pair({ cadence: 'yearly', cents: 240000, dueOn: '2028-02-01' });
+  await mornings('2027-02-01', '2027-02-02');
+  const me = w.login({ role: 'guardian', email: 'me@example.test', familyIds: [late.from.family], platformRole: 'family', canFinance: false });
+  assert.equal((await ask(me, 'GET', '/v1/me/referral-link')).body.friends[0].text, 'Your free month is on the way');
+});
+
+test('a grown student who signs in as themselves has the card. A child on a parent’s account does not', async () => {
+  const kid = await newKid({ dueOn: '2027-02-15' });
+  await w.pool.query(`update members set email = 'grown@example.test' where id = $1`, [kid.member]);
+  const me = (over = {}) => w.login({ role: 'member', email: 'grown@example.test', familyIds: [kid.family], memberId: kid.member, platformRole: 'family', canFinance: false, ...over });
+  assert.equal((await ask(me(), 'GET', '/v1/me/referral-link')).status, 404, 'the parent has it');
+  // The parent on the account is the same person, with another email.
+  await w.pool.query(`update guardians g set first_name = m.first_name, last_name = m.last_name from guardian_families gf, members m where gf.guardian_id = g.id and gf.family_id = $1 and m.id = $2`, [kid.family, kid.member]);
+  assert.equal((await ask(me(), 'GET', '/v1/me/referral-link')).status, 200);
+  const made = await ask(me(), 'POST', '/v1/me/referral-link', {});
+  assert.match(made.body.link.url, /\/r\/[A-Z0-9]{8}$/);
+  // Nobody else on the account can sign in.
+  await w.pool.query(`update guardians g set first_name = 'Pat', email = 'none-1@placeholder.invalid' from guardian_families gf where gf.guardian_id = g.id and gf.family_id = $1`, [kid.family]);
+  assert.equal((await ask(me(), 'GET', '/v1/me/referral-link')).status, 200);
+  assert.equal((await ask(me({ email: 'else@example.test' }), 'GET', '/v1/me/referral-link')).status, 404);
 });
 
 test('the free payment is plain on the family’s next payment and history, and is not money they hold', async () => {

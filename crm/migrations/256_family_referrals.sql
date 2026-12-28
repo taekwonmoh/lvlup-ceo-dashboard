@@ -100,8 +100,10 @@ create table if not exists family_referral_awards (
   payments_count integer check (payments_count between 1 and 4),
   -- Staff chose which student's payments are free.
   chosen_schedule_id uuid references imported_billing_schedules (id),
-  confirmed_by text,
-  confirmed_at timestamptz,
+  -- What staff are asked now, and what they already said yes to. A yes is only for that one question: each names
+  -- the payment or the other family it is about, such as same_card:FAMILY. Who said it is in family_referral_changes.
+  question text,
+  answered text[] not null default '{}',
   decided_by text,
   decided_at timestamptz,
   earned_at timestamptz,

@@ -5,10 +5,10 @@ import { splitName } from '../src/names.ts';
 import type { SqlPool } from '../src/query.ts';
 
 let phones = 0;
-export async function onlineTrial(pool: unknown, locationId: string, input: { sessionId: string; guardianName: string; email: string; childName: string; childAge: string; referralCode?: string }) {
+export async function onlineTrial(pool: unknown, locationId: string, input: { sessionId: string; guardianName: string; email: string; childName: string; childAge: string; referralCode?: string; phone?: string }) {
   const name = (whole: string) => { const parts = splitName(whole); return { first: parts.firstName, last: parts.lastName }; };
   const form = readForm({
-    key: randomUUID(), school: locationId, parent: { ...name(input.guardianName), email: input.email, phone: '608555' + String(100 + phones++).padStart(4, '0') },
+    key: randomUUID(), school: locationId, parent: { ...name(input.guardianName), email: input.email, phone: input.phone || '608555' + String(100 + phones++).padStart(4, '0') },
     students: [{ ...name(input.childName), age: input.childAge, classId: input.sessionId }], from: { referral: input.referralCode || '' },
   }, { classes: true });
   const got = await bookOnline(pool as SqlPool, {}, form, new Date());

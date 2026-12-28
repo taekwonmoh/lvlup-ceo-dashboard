@@ -210,13 +210,13 @@ test('staff cannot send themselves a free payment: not on the form, not on a lea
   assert.equal(done.status, 201, JSON.stringify(done.json));
   assert.deepEqual(await awards(), [{ referrer: mine.family, family: done.json.familyId, status: 'check', reason: 'own_family', source: 'staff' }]);
   const id = (await one('select id::text as id from family_referral_awards')).id;
-  assert.equal((await api('POST', `/v1/family-referrals/${id}/confirm`, {})).json.error.code, 'own_family');
+  assert.equal((await api('POST', `/v1/family-referrals/${id}/confirm`, { question: 'own_family' })).json.error.code, 'own_family');
   const row = (await api('GET', '/v1/family-referrals?tab=check', undefined, { email: 'other@example.test' })).json.rows[0];
   assert.equal(row.why, 'Staff saved this about their own family. Someone else has to check it.');
-  const other = await api('POST', `/v1/family-referrals/${id}/confirm`, {}, { email: 'other@example.test' });
+  const other = await api('POST', `/v1/family-referrals/${id}/confirm`, { question: row.question }, { email: 'other@example.test' });
   assert.deepEqual([other.status, other.json.row.status], [200, 'waiting'], JSON.stringify(other.json));
   // It says who sent them, and nothing about their payment, so the other questions are still asked.
-  assert.equal((await one('select confirmed_at from family_referral_awards')).confirmed_at, null);
+  assert.deepEqual((await one('select answered from family_referral_awards')).answered, ['own_family']);
   // On a lead.
   const leadId = await lead('lee12@example.test', 'Kit Marsh');
   const said = await api('POST', '/v1/family-referrals/sent-by', { leadId, referrerFamilyId: mine.family, reason: 'I told them' });
