@@ -839,11 +839,11 @@ test('the 5 minute timer never runs the daily jobs, and an unknown timer runs no
   console.log = console.error = () => {};
   try {
     await runTimer({ cron: AUTO_CHECKIN_CRON }, watched, env());
-    // Who to check in, whether a free class message is on, whether first-class follow-ups are on, then whether newsletters are on. Nothing else.
+    // Who to check in, whether a free class message is on, whether first-class follow-ups, member messages, and newsletters are on. Nothing else.
     assert.deepEqual(
-      [seen.length, /auto_checkin_on/.test(seen[0]), /from first_class_settings/.test(seen[1]), /select enabled from crm_feature_flags where key = \$1/.test(seen[2] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[3] || '')],
-      [4, true, true, true, true]);
-    assert.deepEqual(keys, ['first_class_followups', 'newsletter_studio']);
+      [seen.length, /auto_checkin_on/.test(seen[0]), /from first_class_settings/.test(seen[1]), /select enabled from crm_feature_flags where key = \$1/.test(seen[2] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[3] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[4] || '')],
+      [5, true, true, true, true, true]);
+    assert.deepEqual(keys, ['first_class_followups', 'member_automations', 'newsletter_studio']);
     assert.ok(!seen.some(sql => /billing|job_runs/.test(sql)));
     seen.length = 0;
     for (const cron of ['*/15 * * * *', '* * * * *', undefined]) await runTimer({ cron }, watched, env());
