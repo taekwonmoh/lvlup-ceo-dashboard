@@ -2,12 +2,17 @@
  * Give money back on a payment in the ledger.
  *
  * POST /v1/billing/payments/:paymentRef/refund
- *   { amountCents, reason, idempotencyKey, confirm: true, itemId? }
+ *   { amountCents, reason, idempotencyKey, confirm: true, wentBackCents?, itemId?, registrationId?, eventId? }
  * itemId is only for a camp payment: the child and date the money is for. See gn-owed.ts.
  *
  * The browser says which payment and how much. The original amount, the school, the
  * Authorize.net account, the transaction, and the card's last four all come from the ledger
  * and from Authorize.net.
+ *
+ * registrationId is one event sign-up on the payment. The money then comes off that person's
+ * part only, and never more than is left of it, so a brother's or sister's part stays paid.
+ * eventId is the event the staff member was looking at. Somebody moved off it since is not refunded.
+ * wentBackCents is what the page said had gone back already. When that changed since, nothing is sent.
  *
  * Cash and checks: recorded only. Staff hand the money back.
  * Card and bank: Authorize.net is asked for the payment's status first. A payment that has
@@ -27,10 +32,12 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
-import { canceledLines } from './event-orders.ts';
 import { assertSeen, campRefundLines, keptForOf, readCampAsk, seenBack } from './gn-owed.ts';
+import { movedAway } from './event-cancel.ts';
+import { tellRefundFailed } from './event-money-notes.ts';
+import { canceledLines, spotLines } from './event-spot-lines.ts';
 import {
-  finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
+  finishRefund, leftOnLine, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
   sweepUnrecordedRefunds, waitingText,
   type PaidPayment, type RefundDetail,
 } from './money-back.ts';
@@ -202,6 +209,7 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertCanRefund(actor);
   const { amountCents, reason, claimKey, camp } = readRequest(input.body);
+  const spotId = input.body.registrationId == null ? null : assertUuid(String(input.body.registrationId));
   const paid = await loadPaidPayment(pool, { paymentRef: assertUuid(input.paymentRef) });
   if (!paid || !canSeeLocation(actor, paid.locationId)) throw new CrmError(404, 'payment_not_found', 'That payment is not in the CRM.');
   seen.school = paid.locationId;
@@ -228,8 +236,19 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
     }
     // The person looked at another number. For a camp payment it can be about one child, so gn-owed.ts asks.
     if (paid.source !== 'camp' && !input.lineNos) assertSeen(seenBack(input.body), taken.cents);
-    const leftOn = (lineNo: number) => linesTotal(paid.lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.lines.filter(line => line.lineNo === lineNo));
-    const lineNos = input.lineNos || (paid.source === 'camp' ? await campRefundLines(client, paid, leftOn, amountCents, camp, actor)
+    const leftOn = (lineNo: number) => leftOnLine(paid.lines, taken.lines, lineNo);
+    const moved = spotId && input.body.eventId != null ? await movedAway(client, assertUuid(String(input.body.eventId)), spotId) : null;
+    if (moved) throw new CrmError(409, 'moved', `${moved.name} was moved to ${moved.eventName} while this was open. Nothing was refunded.`);
+    const own = spotId ? await spotLines(client, paid, spotId) : null;
+    if (own) {
+      if (!own.length) throw new CrmError(409, 'not_this_payment', 'This payment does not say which part is theirs. Refund it in Billing, under Transactions. Nothing was sent.');
+      const theirs = own.reduce((sum, lineNo) => sum + Math.max(0, leftOn(lineNo)), 0);
+      if (amountCents > theirs) {
+        throw new CrmError(409, 'refund_exceeds_original', theirs
+          ? `Only ${dollars(theirs)} of their part is left to give back. Nothing was sent.` : 'Their part of this payment was already given back. Nothing was sent.');
+      }
+    }
+    const lineNos = own || input.lineNos || (paid.source === 'camp' ? await campRefundLines(client, paid, leftOn, amountCents, camp, actor)
       : paid.source === 'event' && paid.lines.length > 1 ? await canceledLines(client, paid, leftOn, amountCents) : null);
     const lines = lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, lineNos) : splitRefund(paid.lines, taken.lines, amountCents);
     return { left, lines };
@@ -243,7 +262,7 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
       if (twin) return twin;
       const held = await reserve(client);
       const saved = await saveMoneyBack(client, {
-        claimKey, type: 'refund', paid, lines: held.lines, on, transactionId: null, invoiceNumber: null, reason, actorEmail,
+        claimKey, type: 'refund', paid, lines: held.lines, on, transactionId: null, invoiceNumber: null, reason, actorEmail, ...(spotId ? { registrationId: spotId } : {}),
       });
       if (!saved) throw new CrmError(409, 'request_reused', 'That refund was already saved.');
       return held.left - amountCents;
@@ -278,16 +297,17 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
 
   const invoiceNumber = `ref${claimKey.replace(/[^A-Za-z0-9]/g, '').slice(-17)}`;
   const held = await withTx(pool, async client => {
+    // The same request may have arrived twice. Its twin's refund is the answer, not a reason to say no.
     await lockPayment(client, paid.paymentRef);
-    // This very request, pressed again, got here first. It is not another refund.
-    if ((await client.query(`select 1 from billing_gateway_claims where idempotency_key = $1`, [claimKey])).rows.length) return null;
+    const twin = await replay(client, paid, claimKey, amountCents);
+    if (twin) return twin;
     const { left, lines } = await reserve(client);
     const since = paid.totalCents - left - backAtFirst;
     // It may be the same money, asked for twice by somebody who got no answer.
     if (since > 0) throw new CrmError(409, 'payment_changed', `${dollars(since)} of this payment was given back a moment ago, so nothing was sent this time. Look at the payment history before you refund more.`);
     // The status was read before the lock. A void takes everything, so nothing may be back already.
     if (kind === 'void' && left !== paid.totalCents) throw new CrmError(409, 'not_settled', 'Part of this payment was already given back. Nothing was sent.');
-    const detail: RefundDetail = { refundOf: paid.paymentRef, lines, reason, actorEmail, memberId: paid.memberId, methodLabel: paid.methodLabel, ...(paid.source === 'camp' && camp.keepsSpot ? { keepsSpot: true as const, keptFor: await keptForOf(client, camp, amountCents) } : {}) };
+    const detail: RefundDetail = { refundOf: paid.paymentRef, lines, reason, actorEmail, memberId: paid.memberId, methodLabel: paid.methodLabel, ...(paid.source === 'camp' && camp.keepsSpot ? { keepsSpot: true as const, keptFor: await keptForOf(client, camp, amountCents) } : {}), ...(spotId ? { registrationId: spotId } : {}) };
     const inserted = await client.query(
       `insert into billing_gateway_claims
          (idempotency_key, kind, location_id, amount_cents, invoice_number, status, ref_trans_id, attempt_count, automatic_retries, needs_staff, detail)
@@ -299,6 +319,7 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
   });
   // The same request won the race. It is still running, so its answer is not known here.
   if (!held) throw new CrmError(502, 'refund_unconfirmed', 'This refund is already being sent. Wait a minute, then reload the page.');
+  if ('refunded' in held) return { status: 200, body: held };
 
   /** It was answered some other way while this request waited, such as by a notice. */
   const answeredAlready = async () => {
@@ -326,10 +347,16 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
     const heldId = String(answered?.transactionId ?? '');
     if (kind === 'refund' && String(answered?.responseCode) === '4' && /^[1-9]\d*$/.test(heldId)) return holdForReview(heldId);
     const unclear = chargeUnconfirmed(err);
-    const marked = await pool.query(
-      `update billing_gateway_claims set status = $2, needs_staff = $3, staff_reason = $4, updated_at = now() where idempotency_key = $1 and status = 'pending'`,
-      [claimKey, unclear ? 'error' : 'declined', unclear, unclear ? 'unconfirmed' : 'refused'],
-    );
+    const marked = await withTx(pool, async client => {
+      await lockPayment(client, paid.paymentRef);
+      const saved = await client.query(
+        `update billing_gateway_claims set status = $2, needs_staff = $3, staff_reason = $4, updated_at = now() where idempotency_key = $1 and status = 'pending'`,
+        [claimKey, unclear ? 'error' : 'declined', unclear, unclear ? 'unconfirmed' : 'refused'],
+      );
+      // Whoever it was for may be off the event by now, and then no page asks about their money again.
+      if (saved.rowCount && !unclear) await tellRefundFailed(client, claimKey);
+      return saved;
+    });
     const done = marked.rowCount ? null : await answeredAlready();
     if (done) return done;
     if (unclear) throw new CrmError(502, 'refund_unconfirmed', UNCLEAR_TEXT);

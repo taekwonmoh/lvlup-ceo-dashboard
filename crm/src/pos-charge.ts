@@ -30,7 +30,7 @@ import { chargeStoredProfile, type CollectEnv } from './billing-collect.ts';
 import { DEFAULT_PROCESSING_FEE, priceCharge } from './billing-rules.ts';
 import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { chicagoToday } from './dates.ts';
-import { resolveDue, tellIfSpotCanceled } from './desk-due.ts';
+import { resolveDue } from './desk-due.ts';
 import { settleAfterDeskPayment } from './desk-settle.ts';
 import { loadMerchantFee, resolveSavedMethod, savedMethodLabel } from './pos-method.ts';
 import { canRetype, declineWords, newCardForm, newCardForPage, newCardMethod, readNewCard } from './pos-new-card.ts';
@@ -371,9 +371,6 @@ export async function handlePosCharge(input: {
       Object.assign(payment, { brand, last4: result.last4, methodLabel: savedMethodLabel(brand, result.last4, 'card') });
     }
     const row = await recordGatewayPayment(input.db, { ...payment, transactionId: result.transactionId });
-    await tellIfSpotCanceled(input.db, due, {
-      locationId: draft.locationId, memberId: draft.memberId || null, paymentRef: row.paymentRef ?? null, invoiceNumber, totalCents, what: draft.lines[0].description || 'an event',
-    });
     await settleAfterDeskPayment(input.db as unknown as SqlPool, { familyId: saved.familyId, memberId: draft.memberId, kinds: sale.lines.map(line => line.category) });
     receiptEmail = await emailSaleReceipt(input.db, input.followUp, row.paymentRef);
     paymentRef = row.paymentRef;

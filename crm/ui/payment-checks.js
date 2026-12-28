@@ -92,6 +92,12 @@
       charges.rows.map(function (row) { return chargeRow(ctx, row); }).join('') + '</section>';
   }
 
+  /** Whoever is off the event already has a note. This list is on every Billing page, and the notes are only on Payments to fix. */
+  function offEvent(names) {
+    if (!names || !names.length) return '';
+    return ' ' + names.join(' and ') + (names.length > 1 ? ' are' : ' is') + ' off the event already, so Payments to fix has a note to refund ' + (names.length > 1 ? 'each of them.' : 'them.');
+  }
+
   function settle(ctx, key, outcome) {
     var field = document.getElementById('check-charge-id');
     var transactionId = field ? field.value.trim() : '';
@@ -112,7 +118,8 @@
       if (res && res.ok && res.body && res.body.settled) {
         openKey = '';
         charges = null;
-        ctx.toast('ok', res.body.recorded ? 'Saved. The ' + (back ? 'refund' : 'payment') + ' is now in the payment history.' : back ? 'Marked as not refunded. It can be refunded again.' : res.body.charged ? 'Left out of the payment history.' : 'Marked as not charged.');
+        if (tasks) tasks.at = 0;
+        ctx.toast('ok', res.body.recorded ? 'Saved. The ' + (back ? 'refund' : 'payment') + ' is now in the payment history.' : back ? 'Marked as not refunded. It can be refunded again.' + offEvent(res.body.offEvent) : res.body.charged ? 'Left out of the payment history.' : 'Marked as not charged.');
         ctx.render();
         return;
       }
@@ -207,8 +214,8 @@
     return false;
   }
 
-  /** A refund was just left without an answer, so the list is read again. */
-  function readAgain() { if (charges) charges.at = 0; }
+  /** Money moved, or was left without an answer, on another page, so both lists are read again. */
+  function readAgain() { if (charges) charges.at = 0; if (tasks) tasks.at = 0; }
 
   root.CrmPaymentChecks = { readAgain: readAgain, chargesHtml: chargesHtml, tasksHtml: tasksHtml, handle: handle };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

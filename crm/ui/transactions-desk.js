@@ -631,6 +631,8 @@
         (amountWrong ? wrong : '') +
         // The server knows better what is left than a row that was read before.
         (refund.code === 'refund_exceeds_original' ? '' : '<p class="meta">' + (isPartial() ? 'Less than what is left: up to ' : 'Up to ') + esc(ctx.money(refund.most)) + (row.taxCents ? ', sales tax included' : '') + '.</p>') + keepsHtml(ctx) +
+        // A camp payment says it at each child.
+        (!campOf(row) && row.wentBackFor && row.wentBackFor.length ? '<p class="note">Already given back: ' + esc(row.wentBackFor.join('; ')) + '.</p>' : '') +
         '<label>Reason<input id="tx-refund-reason" maxlength="200" autocomplete="off"' + (wrong && !amountWrong ? about : '') + ' value="' + esc(typed('tx-refund-reason', refund.reason)) + '"></label>' + (amountWrong ? '' : wrong) +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-review">Next</button>' + close + '</div>';
     } else if (refund.step === 'confirm') {
@@ -690,6 +692,41 @@
     return text;
   }
 
+  /**
+   * Sends one refund and says what became of it. Pressing again sends the same request number, so
+   * it is never a second refund. job: { paymentRef, memberId, unsure, body }, and body goes to the CRM as it is.
+   * Resolves to { state, message, code, body }. done: the money went back. gone: it was never taken.
+   * refused: a clear no, so the next try needs a new number. changed: nothing was sent, because money went
+   * back or may have since the page was read. unclear: a person has to look it up. unsure: no answer, so
+   * the next press must send the same request.
+   */
+  function sendRefund(ctx, job) {
+    return ctx.api('/v1/billing/payments/' + encodeURIComponent(job.paymentRef) + '/refund', { method: 'POST', body: job.body }).then(function (res) {
+      var body = (res && res.body) || {};
+      var code = (body.error && body.error.code) || '';
+      var refused = res && res.status >= 400 && res.status < 500;
+      var out = { code: code, body: body, state: 'unsure', message: messageOf(res, '') };
+      if (res && res.ok && body.refunded === true) { out.state = 'done'; out.message = doneText(ctx, body); }
+      // Nothing is left to give back, so there is no next try.
+      else if (code === 'already_voided') out.state = 'gone';
+      // Nothing was sent now, but other money went back or may have, so this is not a plain no.
+      // After either of the first two no earlier try of this request can go out either: the server compares each one the same way.
+      else if (code === 'payment_changed' || (code === 'changed' && job.unsure) || (code === 'refund_waiting' && !job.unsure)) out.state = 'changed';
+      // A clear no.
+      else if (refused && (!job.unsure || code === 'refund_refused' || code === 'request_reused')) out.state = 'refused';
+      else if (res && res.status === 502 && code === 'refund_unconfirmed') out.state = 'unclear';
+      // Being signed out, or refused for another reason, says nothing about the first try.
+      else out.message = (refused ? messageOf(res, 'That did not work.') + ' The first try may still have gone through.' : 'The connection dropped, so it may or may not have gone through.') +
+        ' Press the button again to find out. It will not refund twice.';
+      if (out.state !== 'refused') {
+        readAgain();
+        if (root.CrmPaymentChecks) root.CrmPaymentChecks.readAgain();
+        if (ctx.memberChanged && job.memberId) ctx.memberChanged(job.memberId);
+      }
+      return out;
+    });
+  }
+
   /** The only refusals a different amount can fix, or for a camp another child. */
   var AMOUNT = ['bad_amount', 'refund_exceeds_original', 'not_settled', 'changed', 'which_child', 'take_off_first', 'still_on_list', 'nothing_owed', 'already_back', 'has_credit', 'not_this_payment'];
 
@@ -703,58 +740,28 @@
     // The same request number always goes with the same request, also after the payment was read again.
     mine.sent = mine.sent || Object.assign({ amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key }, mine.itemId ? { itemId: mine.itemId } : {}, isAnyway() ? { anyway: true } : {}, isPartial() && mine.keeps ? { keepsSpot: true, keptFor: mine.keptFor } : {}, { wentBackCents: seenBack() }, mine.part === 'all' ? { everybody: true } : {});
     ctx.render();
-    ctx.api('/v1/billing/payments/' + encodeURIComponent(mine.row.paymentRef) + '/refund', {
-      method: 'POST', body: mine.sent,
-    }).then(function (res) {
+    sendRefund(ctx, { paymentRef: mine.row.paymentRef, memberId: mine.row.memberId, unsure: mine.unsure, body: mine.sent }).then(function (out) {
       mine.busy = false;
-      var body = (res && res.body) || {};
-      var code = body.error && body.error.code;
-      var refused = res && res.status >= 400 && res.status < 500;
-      var settled = true;
-      mine.code = code || '';
-      if (res && res.ok && body.refunded === true) {
+      mine.code = out.code;
+      mine.message = out.message;
+      mine.unsure = out.state === 'unsure';
+      if (out.state !== 'unsure' && out.state !== 'unclear') delete unanswered[mine.row.paymentRef];
+      if (out.state === 'done') {
         mine.step = 'done';
-        mine.message = doneText(ctx, body);
-        mine.partyLeft = mine.row.partyBooked === true && body.remainingCents === 0;
-      } else if (code === 'already_voided') {
-        // Nothing is left to give back, so there is no next try.
-        mine.step = 'unclear';
-        mine.message = body.error.message;
-        mine.partyLeft = mine.row.partyBooked === true;
-      } else if (code === 'payment_changed' || (code === 'changed' && mine.unsure) || (code === 'refund_waiting' && !mine.unsure)) {
-        // Nothing was sent now, but other money went back or may have, so this is not a plain no.
-        // After either of the first two no earlier try of this request can go out either: the server compares each one the same way.
-        mine.step = 'unclear';
-        mine.message = body.error.message;
-      } else if (refused && (!mine.unsure || code === 'refund_refused' || code === 'request_reused')) {
-        // A clear no. The next try is a new request.
-        mine.unsure = false;
+        mine.partyLeft = mine.row.partyBooked === true && out.body.remainingCents === 0;
+      } else if (out.state === 'refused') {
+        // The next try is a new request.
         mine.sent = null;
-        mine.step = AMOUNT.indexOf(code) >= 0 ? 'edit' : 'refused';
         mine.key = newKey();
-        mine.message = messageOf(res, 'The CRM did not say why.');
-        mine.reasonWrong = code === 'card_not_allowed';
-        mine.reload = body.reload === true;
+        mine.step = AMOUNT.indexOf(out.code) >= 0 ? 'edit' : 'refused';
+        mine.message = out.message || 'The CRM did not say why.';
+        mine.reasonWrong = out.code === 'card_not_allowed';
+        mine.reload = out.body.reload === true;
         // What went back is another amount now, so the payment is read again and the person starts over.
-        if (code === 'changed') { readAgain(); readAnew(ctx, mine.message); } else mine.saidAt = Date.now();
-      } else if (res && res.status === 502 && code === 'refund_unconfirmed') {
-        settled = false;
+        if (out.code === 'changed') { readAgain(); readAnew(ctx, mine.message); } else mine.saidAt = Date.now();
+      } else if (out.state !== 'unsure') {
         mine.step = 'unclear';
-        mine.message = body.error.message;
-      } else {
-        settled = false;
-        // The same request number is sent again, so pressing the button twice cannot refund twice.
-        mine.unsure = true;
-        // Being signed out, or refused for another reason, says nothing about the first try.
-        mine.message = refused
-          ? messageOf(res, 'That did not work.') + ' The first try may still have gone through. Press the button again to find out. It will not refund twice.'
-          : 'The connection dropped, so it may or may not have gone through. Press the button again to find out. It will not refund twice.';
-      }
-      if (settled) delete unanswered[mine.row.paymentRef];
-      if (mine.step !== 'edit' && mine.step !== 'refused') {
-        readAgain();
-        if (mine.step === 'unclear' && root.CrmPaymentChecks) root.CrmPaymentChecks.readAgain();
-        if (ctx.memberChanged && mine.row.memberId) ctx.memberChanged(mine.row.memberId);
+        mine.partyLeft = out.state === 'gone' && mine.row.partyBooked === true;
       }
       ctx.render();
       if (refund === mine) showSaid();
@@ -928,5 +935,5 @@
     fill();
   }
 
-  root.CrmTransactions = { show: show, page: page, memberHtml: memberHtml, dialog: dialog, openRefund: openRefund, controlsHtml: controlsHtml, handle: handle };
+  root.CrmTransactions = { show: show, page: page, memberHtml: memberHtml, dialog: dialog, openRefund: openRefund, sendRefund: sendRefund, newKey: newKey, controlsHtml: controlsHtml, handle: handle };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

@@ -2398,6 +2398,7 @@ ul.roster-list { list-style: none; padding-left: 0; }
 .roster-cancelled summary { cursor: pointer; font-weight: 700; padding: 8px 0; }
 .roster-rank, .roster-school, .roster-when { display: block; }
 .roster-x { color: var(--danger, #dc2626); font-weight: 700; }
+.roster-x:disabled { opacity: 0.45; cursor: default; }
 .roster-move-btn { font-weight: 800; }
 .roster-move {
   margin: 8px 0 12px;
@@ -2415,6 +2416,14 @@ ul.roster-list { list-style: none; padding-left: 0; }
 .roster-paid { display: block; overflow-wrap: anywhere; }
 .roster-checking { border: 1px solid var(--silver); border-left: 4px solid #b45309; border-radius: 12px; padding: 10px 12px; margin: 0 0 10px; }
 .roster-move-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ec-acts { display: grid; gap: 8px; margin: 12px 0 8px; }
+.ec-acts .big { width: 100%; min-height: 48px; margin: 0; white-space: normal; text-align: center; }
+.ec-acts .ghost { min-height: 44px; }
+.ec-sheet h2 { overflow-wrap: anywhere; }
+@media (min-width: 768px) {
+  body[data-app="staff"] .ec-sheet { align-items: center; justify-content: center; }
+  body[data-app="staff"] .ec-sheet .panel { width: min(460px, 100%); border-radius: 24px; padding-bottom: 18px; }
+}
 .roster-price { margin: 8px 0 10px; }
 .roster-add { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .roster-add label { display: flex; flex-direction: column; gap: 4px; font-weight: 700; }

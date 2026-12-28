@@ -352,7 +352,7 @@ test('the same request sent twice is never told that another refund got in its w
     assert.equal((await refund(owner, sale.ref, 500, { idempotencyKey: key })).status, 201);
     look.go();
     const late = await first;
-    assert.deepEqual([late.status, late.body.error.code], [502, 'refund_unconfirmed']);
+    assert.deepEqual([late.status, late.body.refunded, late.body.duplicate], [200, true, true], 'both presses get the one refund as their answer');
   } finally { look.done(); }
   assert.equal((await refund(owner, sale.ref, 500, { idempotencyKey: key })).body.duplicate, true);
   assert.equal(gateway.moneySent().length, 1);
