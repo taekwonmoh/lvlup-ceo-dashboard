@@ -58,21 +58,23 @@
     return previewStaffPage() && testWorkerParam();
   }
 
+  /** Every page of ours that uses Firebase, the classic dashboard too, loads this one version from this one place. */
+  function script(name) {
+    return new Promise(function (resolve, reject) {
+      var tag = document.createElement('script');
+      tag.src = 'https://www.gstatic.com/firebasejs/10.12.0/firebase-' + name + '-compat.js';
+      tag.onload = function () { resolve(); };
+      tag.onerror = function () { reject(new Error(name)); };
+      document.head.appendChild(tag);
+    });
+  }
+
+  var loading = null;
   function loadSdk() {
     if (root.firebase && root.firebase.auth) return Promise.resolve();
-    return new Promise(function (resolve, reject) {
-      var app = document.createElement('script');
-      app.src = 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js';
-      app.onload = function () {
-        var auth = document.createElement('script');
-        auth.src = 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js';
-        auth.onload = function () { resolve(); };
-        auth.onerror = function () { reject(new Error('auth')); };
-        document.head.appendChild(auth);
-      };
-      app.onerror = function () { reject(new Error('app')); };
-      document.head.appendChild(app);
-    });
+    // Two callers at once share one load.
+    loading = loading || script('app').then(function () { return script('auth'); });
+    return loading.catch(function (err) { loading = null; throw err; });
   }
 
   function cardHtml(esc) {
@@ -134,5 +136,34 @@
     }).catch(function () { /* stay on the sign-in card */ });
   }
 
-  root.CrmGoogleSignIn = { enabled: enabled, cardHtml: cardHtml, start: start, restore: restore };
+  /** The person who is signed in with Google on this browser, or null. The first answer takes a moment. */
+  function whoIs(auth) {
+    if (auth.currentUser) return Promise.resolve(auth.currentUser);
+    return new Promise(function (resolve) {
+      var stop = auth.onAuthStateChanged(function (user) {
+        setTimeout(function () { stop(); }, 0);
+        resolve(user || null);
+      });
+    });
+  }
+
+  /** The realtime database the classic dashboard uses, as the person who is signed in here. Its script is
+   *  loaded the first time a page asks for it. Fails with 'signed out' when nobody is. */
+  function database() {
+    if (!enabled()) return Promise.reject(new Error('off'));
+    return loadSdk().then(function () {
+      if (!root.firebase.apps || !root.firebase.apps.length) root.firebase.initializeApp(CONFIG);
+      return root.firebase.database ? null : script('database');
+    }).then(function () {
+      return whoIs(root.firebase.auth());
+    }).then(function (user) {
+      if (!user) throw new Error('signed out');
+      return root.firebase.database();
+    });
+  }
+  function signedIn() {
+    try { return !!root.firebase.auth().currentUser; } catch (err) { return false; }
+  }
+
+  root.CrmGoogleSignIn = { enabled: enabled, cardHtml: cardHtml, start: start, restore: restore, database: database, signedIn: signedIn };
 })(typeof window !== 'undefined' ? window : globalThis);

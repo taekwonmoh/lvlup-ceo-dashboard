@@ -18,6 +18,7 @@
 <!-- Leaflet — geofence map picker (free, no API key) -->
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="crm/ui/clock-people.js?v=1"></script>
 <style>
 :root { 
   --bg: #f0f2f5;
@@ -7299,27 +7300,20 @@ function renderLeadDashboard(){
 /* ── Time Clock — staff clock-in/out with geo-fence (replaces the Homebase CSV import) ── */
 function tcData(){ return state.timeclock || {}; }
 function tcStaffList(){ const s = tcData().staff || {}; return Object.entries(s).map(([id, v]) => ({ id, ...(v || {}) })).sort((a, b) => (a.name || '').localeCompare(b.name || '')); }
+// One list for this page and for the schedule in the CRM: crm/ui/clock-people.js. It has the
+// whole-name labels, the surnames, who is not on the schedule, and who may also work at a second
+// school. If that file does not load, the stored clock names and home schools are used.
+const TC_PEOPLE = window.LvlupClockPeople || { off: ['tc_jam', 'tc_grokbot'], full: {}, last: {}, hidden: { ids: [], bare: [] }, also: [] };
 // Admins / bots that shouldn't appear on the schedule grids
-const TC_NO_SCHEDULE = new Set(['tc_jam', 'tc_grokbot']);
-// Whole-name labels. Display only — the stored clock name is not rewritten.
-// Ms K (msk.lvlupma@gmail.com) is the Sue seat. Abigail (ahoefling7) is a
-// different clock record; her schedule name is Abigail Hoefling.
-const TC_DISPLAY_FULL = {
-  tc_muloo5prks0u: 'Sue Kondratowicz',
-  'msk.lvlupma@gmail.com': 'Sue Kondratowicz',
-};
-// Surnames supplied for a one-word clock name, or already written in this file.
-// A stored name that already has a last name (two words, last word longer than an initial) is kept.
-const TC_DISPLAY_LAST = {
-  tc_bryan: 'Goad', 'bgoad.lvlupma@gmail.com': 'Goad',                 // “Bryan Goad”, Mr. Goad, hbGuessSeat goad
-  tc_joey: 'Zaworski', 'jz.lvlupma@gmail.com': 'Zaworski',             // hbGuessSeat zaworski → joeyZ
-  tc_miranda: 'Smith', 'msmith.lvlupma@gmail.com': 'Smith',            // Ms. Smith, hbGuessSeat smith → mirandaS
-  tc_ash: 'Mouille', 'amouille.lvlupma@gmail.com': 'Mouille',
-  tc_mumrsmkzjt7z: 'Trevino', 'ctrevino.lvlupma@gmail.com': 'Trevino',
-  tc_mario: 'Sanchez', 'mariosanchez566@gmail.com': 'Sanchez',
-  tc_muq58dnhkazw: 'Hoefling', 'ahoefling7@gmail.com': 'Hoefling',
-  tc_ruthe: 'Sagartz', 'ruthe.sagartz@gmail.com': 'Sagartz',
-};
+const TC_NO_SCHEDULE = new Set(TC_PEOPLE.off);
+const TC_DISPLAY_FULL = TC_PEOPLE.full;
+const TC_DISPLAY_LAST = TC_PEOPLE.last;
+function tcIsOneOf(s, list){
+  s = s || {};
+  const email = String(s.email || '').trim().toLowerCase();
+  const name = String(s.name || '').toLowerCase();
+  return list.some(p => p.ids.includes(s.id) || p.emails.includes(email) || (!!p.nameHas && name.includes(p.nameHas)));
+}
 function tcStaffLabel(s, id){
   s = s || {};
   const sid = id || s.id || '';
@@ -7341,9 +7335,9 @@ function tcSchedHidden(s){
   if (!s) return false;
   const email = String(s.email || '').trim().toLowerCase();
   const name = String(s.name || '').trim().toLowerCase();
-  // Location-less Meredith. Same Slack identity as Meredith Fitz, no school.
-  if (s.id === 'tc_mvvjbiq88fhd') return true;
-  if (name === 'meredith' && !s.loc && !email) return true;
+  // A location-less copy of a person who has their own record.
+  if (TC_PEOPLE.hidden.ids.includes(s.id)) return true;
+  if (TC_PEOPLE.hidden.bare.includes(name) && !s.loc && !email) return true;
   return false;
 }
 function tcSchedStaff(){
@@ -7352,30 +7346,15 @@ function tcSchedStaff(){
 }
 // People who actually punch the clock (schedule-only staff appear on the schedule but don't clock in/out).
 function tcClockStaff(){ return tcStaffList().filter(s => !s.scheduleOnly && !TC_NO_SCHEDULE.has(s.id)); }
-// Tarik Murrell stays based at Waunakee. He is also assignable on the East Madison
-// Master Schedule before he has a shift there. His tarikM checklist is unchanged.
-function tcIsTarik(s){
-  s = s || {};
-  const email = String(s.email || '').trim().toLowerCase();
-  const name = String(s.name || '').toLowerCase();
-  return s.id === 'tc_tarik' || email === 'tmurrell.lvlupma@gmail.com' || name.includes('murrell');
-}
-function tcIsAbigail(s){
-  s = s || {};
-  const email = String(s.email || '').trim().toLowerCase();
-  return s.id === 'tc_muq58dnhkazw' || email === 'ahoefling7@gmail.com';
-}
 function tcSchedulableAt(s, locId){
   if (!s || !locId || locId === 'all') return true;
   if (s.schedAll && LVLUP_LOC_IDS.includes(locId)) return true;
   if (Array.isArray(s.schedLocs) && s.schedLocs.indexOf(locId) >= 0) return true;
-  if (locId === 'eastmad' && tcIsTarik(s)) return true;
-  // Abigail is assignable at Go Ninja Waunakee before she has a shift there.
-  // LVLUP chips still show her only in a week she already has a shift.
-  return locId === 'goninjaW' && tcIsAbigail(s);
+  // People who can be scheduled at a second school before they have a shift there. The list says who and where.
+  return tcIsOneOf(s, TC_PEOPLE.also.filter(p => p.loc === locId));
 }
-// Posted board: same Go Ninja Waunakee exception. Tarik still waits for a posted East Madison shift.
-function tcPostedAlways(s, locId){ return locId === 'goninjaW' && tcIsAbigail(s); }
+// Posted board: only the ones the list marks as always shown there. The others wait for a posted shift.
+function tcPostedAlways(s, locId){ return tcIsOneOf(s, TC_PEOPLE.also.filter(p => p.loc === locId && p.posted)); }
 function tcCfg(loc){ return (tcData().config || {})[loc] || null; }
 function tcEmpEntries(id){ return (tcData().entries || {})[id] || {}; }
 async function tcHash(pin){ const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('lvlup:' + pin)); return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join(''); }
