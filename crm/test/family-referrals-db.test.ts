@@ -888,7 +888,7 @@ test('the email about a free payment is off. Turned on, it is sent once, and nev
     assert.equal(sent.length, 1);
     assert.equal(sent[0].subject, 'You earned a free tuition payment');
     assert.match(sent[0].text, /Your tuition on February 15 is free\./);
-    assert.doesNotMatch(sent[0].text, /\(\d{3}\)|tel:|sms:|Kid\d/);
+    assert.doesNotMatch(sent[0].text, /\(\d{3}\)|\btel\b|\bsms\b|Kid\d/);
     await turnReferrals(w.pool as any, ownerActor, false);
     assert.deepEqual(await sendEarnedEmails(w.pool as any, deps), { earnedEmails: 0 });
   } finally { await w.pool.query(`update family_referral_settings set email_from = null`); }

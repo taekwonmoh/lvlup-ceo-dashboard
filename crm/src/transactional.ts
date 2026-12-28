@@ -947,7 +947,7 @@ export async function sendReferralReward(
 ): Promise<TransactionalOutcome> {
   return deliver(deps, {
     kind: 'referral_reward', brand: 'lvlup', locationId: args.locationId, invoiceNumber: null, idempotencyKey: args.idempotencyKey,
-    recipient: { email: args.email }, rendered: { email: { subject: args.subject, text: args.text }, sms: null }, channels: ['email'],
+    recipient: { email: args.email }, rendered: { email: { subject: args.subject, text: args.text }, 'sms': null }, channels: ['email'],
   });
 }
 
