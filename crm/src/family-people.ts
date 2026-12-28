@@ -1,5 +1,6 @@
 /**
- * What goes along when students change household: their photos, and the people on the contact list.
+ * What goes along when students change household: their photos, their event sign-ups, and the people on
+ * the contact list.
  *
  * Photos are opened by the household they were saved under, so they always follow the student. The
  * household a student left can no longer open them, and the one they are in now can.
@@ -32,6 +33,17 @@ export async function photosFollow(tx: Sql, memberIds: string[]): Promise<void> 
   for (const table of ['member_photo_blobs', 'photo_upload_grants', 'journey_milestones']) {
     await tx.query(`update ${table} t set family_id = m.family_id from members m where t.member_id = m.id and m.id = any($1::uuid[]) and t.family_id <> m.family_id`, [memberIds]);
   }
+}
+
+/**
+ * After the students moved. The emails about a sign-up, such as a spot from the waitlist or another
+ * date, go to the household on it, and the one that closed has nobody left. Payments stay where they are.
+ */
+export async function signUpsFollow(tx: Sql, memberIds: string[]): Promise<void> {
+  if (!memberIds.length) return;
+  await tx.query(
+    `update event_registrations r set family_id = m.family_id from members m where r.member_id = m.id and m.id = any($1::uuid[]) and r.status <> 'cancelled' and r.family_id <> m.family_id`, [memberIds],
+  );
 }
 
 /** Who to call in an emergency and who may pick up. A whole-family contact of one student stays that student's. */

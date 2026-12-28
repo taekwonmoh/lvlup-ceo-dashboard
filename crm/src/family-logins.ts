@@ -304,6 +304,11 @@ export async function setAccess(tx: Sql, input: { actor: Actor; by: 'staff' | 'f
   return view(saved);
 }
 
+/** For a greeting or a payment: the name of an adult a parent added. Empty for anybody else, and while the switch is off. */
+export async function addedPersonName(db: Sql, familyId: string | null, email: string): Promise<string> {
+  return familyId && email && await familyLoginsOn(db) ? helperName(db, familyId, email) : '';
+}
+
 export async function helperName(db: Sql, familyId: string, email: string): Promise<string> {
   return fullName((await db.query(
     `select c.first_name, c.last_name from family_logins fl join member_contacts c on c.id = fl.contact_id where fl.family_id = $1 and fl.email = $2`, [familyId, lower(email)],

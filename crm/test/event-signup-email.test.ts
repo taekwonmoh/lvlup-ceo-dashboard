@@ -134,6 +134,25 @@ test('family app: one spot left for two is one email that says who has the spot 
   assert.match(last().text, /Riley is signed up for Kick Camp\. Morgan is on the waitlist\.\n[^]*We will contact you if a spot opens\.[^]*See you there!/);
 });
 
+test('an adult a parent added signs a child up, free or paid: the email greets that adult, not the child', async () => {
+  const contact = (await pool.query(`insert into member_contacts (family_id, kind, first_name, last_name, email) values ($1, 'other', 'Robin', 'Sample', 'robin@example.test') returning id`, [FAMILY])).rows[0].id;
+  try {
+    await pool.query(`insert into family_logins (contact_id, family_id, email, can_sign_in, added_by, added_by_kind) values ($1, $2, 'robin@example.test', true, 'parent@example.test', 'family')`, [contact, FAMILY]);
+    await pool.query(`update crm_feature_flags set enabled = true where key = 'family_logins'`);
+    const robin = login({ role: 'guardian', email: 'robin@example.test', locationIds: [], familyIds: [FAMILY], platformRole: 'family' });
+    const free = await ask(robin, 'POST', '/v1/family/event-registrations', { eventId: (await addEvent()).id, memberIds: [MEMBER] });
+    assert.deepEqual(free.body.registration.confirmation, { status: 'sent', to: ['robin@example.test'] });
+    assert.match(last().text, /^Hi Robin,\n\nRiley is signed up for Kick Camp\./);
+    const paid = await ask(robin, 'POST', '/v1/family/event-checkout/pay', { eventId: (await addEvent(PRICED)).id, memberIds: [MEMBER], key: newKey(), methodId: CARD, expectedTotalCents: 3605 });
+    assert.deepEqual([paid.body.status, paid.body.confirmation], ['paid', { status: 'sent', to: ['robin@example.test'] }]);
+    assert.match(last().text, /^Hi Robin,\n\nRiley is signed up for Kick Camp\.[^]*Paid: \$36\.05/);
+    assert.equal((await pool.query(`select buyer_name from event_orders`)).rows[0].buyer_name, 'Robin Sample');
+  } finally {
+    await pool.query(`update crm_feature_flags set enabled = false where key = 'family_logins'`);
+    await pool.query(`delete from member_contacts where id = $1`, [contact]);
+  }
+});
+
 test('family app, waitlist: it says so, and never "See you there"', async () => {
   for (const event of [await addEvent({ capacity: 1, registered: 1 }), await addEvent({ capacity: 1, registered: 1, ...PRICED })]) {
     gateway.emails.length = 0;

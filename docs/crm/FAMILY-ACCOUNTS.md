@@ -43,7 +43,7 @@ The emails and their wording: `family-account-mail.ts`. Pages leave a row, and t
 - Joined by itself only when nothing is in the way. Otherwise it waits on **Family requests** (People menu). Red items must be settled first. The others need a look.
 - A bill can move only when both accounts already pay with the very same saved card, because one household pays each school with one card.
 - After a join the old parents are taken off (`family_link_requests.detached` keeps who). A GymDesk load does not put them back. A student with an email of their own still signs in and sees only themself. The join undoes itself if any old sign-in would see more.
-- Photos go with the student. From the contact list only emergency and pickup contacts come along, with phone and email hidden. The rest stays on the old record, and the request says who.
+- Photos and event sign-ups go with the student, so an email about a waitlist spot reaches the household they are in now. Event payments stay on the old record. From the contact list only emergency and pickup contacts come along, with phone and email hidden. The rest stays on the old record, and the request says who.
 - An adult who leaves is kept apart from the old parents in the same way.
 - When staff merge two records with their own tool, everybody on the contact list comes along and keeps their sign-in.
 - There is no undo button for a join. Use `detached` and the household history in `profile_audit`.

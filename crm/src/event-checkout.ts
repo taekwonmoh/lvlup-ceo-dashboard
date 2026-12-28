@@ -47,6 +47,7 @@ import { MAX_CHILDREN, basePriceCents, cleanEmail, cleanName, closedOnThisPage, 
 import { sqlClaimStore, type ClaimStore } from './gateway-claim.ts';
 import { refuseEventOnHold } from './hold-gate.ts';
 import { assertMemberCanRegisterEvent } from './home-school.ts';
+import { addedPersonName } from './family-logins.ts';
 import { assertFamilyRate, guardianFamilies, parentFamilies } from './member-payment-methods.ts';
 import { schoolName, type FollowUpDeps } from './payment-followup.ts';
 import { familyMethods } from './payment-method-service.ts';
@@ -478,7 +479,7 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
   const named = (await pool.query(
     `select btrim(concat_ws(' ', first_name, last_name)) as name from guardians where lower(email) = lower($1) limit 1`, [actor.email])).rows[0];
   return chargeOrder(pool, env, deps, order, pay, {
-    claimKey, expectedTotalCents: body.expectedTotalCents, formData, buyerName: String(named?.name || '') || null, buyerPhone: null, recordedBy: actor.email,
+    claimKey, expectedTotalCents: body.expectedTotalCents, formData, buyerName: String(named?.name || '') || await addedPersonName(pool, order.familyId, actor.email) || null, buyerPhone: null, recordedBy: actor.email,
   });
 }
 

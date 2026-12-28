@@ -892,6 +892,11 @@ test('the owner sets the switch and the first day, and nobody else can', async (
   assert.equal((await save({ daysInAdvance: 20 })).status, 200);
   assert.equal((await save({ autoCheckin: false })).status, 200);
   assert.match((await save({ autoCheckin: true })).json.error.message, /today or later/);
+  // The version is our own hash. One that is all digits by chance is not a card number, and a card number is still refused.
+  const digits = '1234' + '5678'.repeat(3);
+  const patch = async (version: string, changes: unknown) => (await api('PATCH', '/v1/settings/waunakee/booking', { version, changes }, OWNER)).json.error.code;
+  assert.equal(await patch(digits, { daysInAdvance: 21 }), 'settings_changed');
+  assert.equal(await patch(digits, { note: digits }), 'card_not_allowed');
 });
 
 test('the change can run twice, and undoing it stops while it is in use', async () => {

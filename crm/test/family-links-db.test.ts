@@ -364,6 +364,17 @@ test('photos go with the student, into a join and out again', async () => {
   assert.deepEqual(await photoFamilies(gus.students[0]), [own], 'the family they left can no longer open them');
 });
 
+test('event sign-ups go with the student, so the emails about them reach the household they are in now', async () => {
+  const keep = await alder();
+  const old = await birch();
+  const event = await kit.idOf(`insert into events (slug, name, event_type, location_id, starts_on, capacity) values ('kick-camp-links', 'Kick Camp', 'camp', 'waunakee', '2027-06-01', 10)`);
+  for (const status of ['waitlisted', 'cancelled']) await kit.pool.query(`insert into event_registrations (event_id, member_id, family_id, status) values ($1, $2, $3, $4)`, [event, old.students[0], old.familyId, status]);
+  const families = async () => (await kit.pool.query(`select status, family_id::text as f from event_registrations order by status desc`)).rows.map(row => [row.status, row.f]);
+  await ask('Bea', 'Birch', '2015-05-05');
+  assert.equal((await answer('bo@example.test', (await links('bo@example.test')).toAnswer[0].id, 'approve')).state, 'joined');
+  assert.deepEqual(await families(), [['waitlisted', keep.familyId], ['cancelled', old.familyId]]);
+});
+
 test('a join takes only the emergency and pickup contacts, hidden like the school’s own', async () => {
   const keep = await alder();
   const old = await birch();

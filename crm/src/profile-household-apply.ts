@@ -17,7 +17,7 @@
  * A plan shared with somebody who stays behind stays where it is. Payments keep the household
  * they were taken under: the billing plan finds them by the membership.
  *
- * A student's photos always go along. Contacts, and sign-ins a parent gave out, go along on a merge:
+ * A student's photos and event sign-ups always go along. Contacts, and sign-ins a parent gave out, go along on a merge:
  * see family-people.ts.
  *
  *   move  — reassign ONE member to another existing household (reversible).
@@ -32,7 +32,7 @@
 import { canSeeLocation, type Actor } from './auth.ts';
 import { platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
-import { everybodyFollows, photosFollow, safetyPeopleFollow } from './family-people.ts';
+import { everybodyFollows, photosFollow, safetyPeopleFollow, signUpsFollow } from './family-people.ts';
 import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type HouseholdApplyEnv = { PROFILE_EDIT_ENABLED?: string };
@@ -100,6 +100,7 @@ export async function moveOneMember(tx: Sql, input: { memberId: string; sourceId
   await tx.query(`update members set family_id = $2 where id = $1`, [memberId, targetId]);
   await moveMemberships(tx, { memberId }, targetId);
   await photosFollow(tx, [memberId]);
+  await signUpsFollow(tx, [memberId]);
   await auditRow(tx, input.actor, 'household.move', 'member', memberId, targetId, sourceId, targetId, input.locationId, input.kind);
 }
 
@@ -114,6 +115,7 @@ export async function foldHousehold(tx: Sql, input: { sourceId: string; targetId
   const memberIds = upd.rows.map(row => String(row.id));
   await moveMemberships(tx, { sourceFamilyId: sourceId }, targetId);
   await photosFollow(tx, memberIds);
+  await signUpsFollow(tx, memberIds);
   if (input.people === 'safety') await safetyPeopleFollow(tx, { from: sourceId, to: targetId, memberIds, wholeHousehold: true });
   else await everybodyFollows(tx, { from: sourceId, to: targetId, memberIds, actor: input.actor });
   // Archive the source household, clear its billing pointer, and record the merge.
