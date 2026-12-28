@@ -66,23 +66,31 @@ function shareView(row: Record<string, any>, today: string) {
 }
 export type ShareView = ReturnType<typeof shareView>;
 /** A payment that may be for this share already. Staff say so before anything can be charged. */
-export type WaitingPayment = { ref: string; on: string; cents: number; how: string; payerName: string | null; text: string };
+export type WaitingPayment = {
+  ref: string; on: string; cents: number; how: string; payerName: string | null; text: string;
+  /** The other payer made it, and may have paid this share too. */
+  otherPayer: boolean;
+};
 export type UnpaidShare = ShareView & { chargeNow: ChargeOffer | null; canQueue: boolean; waiting: { reasonText: string; payments: WaitingPayment[]; ifNot: ChargeOffer | null } | null };
 
-const PAID_MAYBE = new Set<string>(['partial_payment', 'payment_month_unclear', 'paid_ahead']);
+const PAID_MAYBE = new Set<string>(['partial_payment', 'payment_month_unclear', 'paid_ahead', 'other_payer_paid_whole']);
 
 /** "Rob paid $104.50 cash on December 25, 2026. Is it for this bill?" */
 async function waitingFor(db: Queryable, share: ShareView, line: PlanLine | undefined): Promise<WaitingPayment[]> {
   if (!line || !PAID_MAYBE.has(line.reason || '')) return [];
   const refs = line.openPayments.filter(payment => payment.source === 'ledger').map(payment => payment.ref);
   const rows = refs.length ? (await db.query(
-    `select p.payment_ref::text as ref, max(p.method_label) as how, max(btrim(concat_ws(' ', g.first_name, g.last_name))) as payer_name from manual_payments p left join guardians g on g.id = p.payer_guardian_id
+    `select p.payment_ref::text as ref, max(p.method_label) as how, max(btrim(concat_ws(' ', g.first_name, g.last_name))) as payer_name,
+            max(p.payer_guardian_id::text) as payer_id, sum(p.amount_cents)::int as cents from manual_payments p left join guardians g on g.id = p.payer_guardian_id
       where p.payment_ref = any($1::uuid[]) and p.entry_type = 'payment' group by p.payment_ref`, [refs])).rows : [];
   return line.openPayments.map(payment => {
     const row = rows.find(found => found.ref === payment.ref);
     const how = String(row?.how || (payment.source === 'gymdesk' ? 'in GymDesk' : '')).trim();
     const payerName = String(row?.payer_name || '').trim() || null;
-    return { ref: payment.ref, on: payment.on, cents: payment.cents, how, payerName, text: `${payerName || 'Somebody in this family'} paid ${dollars(payment.cents)}${how ? ` ${how.toLowerCase().startsWith('in ') ? how : how.toLowerCase()}` : ''} on ${prettyDay(payment.on)}. Is it for this bill?` };
+    const otherPayer = !!row?.payer_id && row.payer_id !== share.guardianId;
+    const paid = (cents: number) => `${payerName || 'Somebody in this family'} paid ${dollars(cents)}${how ? ` ${how.toLowerCase().startsWith('in ') ? how : how.toLowerCase()}` : ''} on ${prettyDay(payment.on)}.`;
+    const text = otherPayer ? `${paid(Number(row.cents))} ${dollars(payment.cents)} of it is not used yet. Did it pay the whole bill, or only ${payerName}'s own share, this month and later?` : `${paid(payment.cents)} Is it for this bill?`;
+    return { ref: payment.ref, on: payment.on, cents: payment.cents, how, payerName, otherPayer, text };
   });
 }
 
@@ -104,6 +112,12 @@ function whyNotQueued(share: ShareView, line: PlanLine | undefined): string | nu
   if (line.action === 'share' || line.reason === 'retry_later') return 'It is already set to be tried again.';
   if (!['declined', 'charge_error', 'record_not_found', 'answered_not_charged', 'late'].includes(line.reason || '')) return reasonText(line.reason);
   return line.method ? null : REASON_TEXT.share_no_method;
+}
+
+/** Did the plan ask whether this payment of the other payer is for this share too? */
+export async function askedForBoth(db: Queryable, share: ShareView, ref: string, today: string): Promise<boolean> {
+  const line = (await planFamily(db, { scheduleId: share.scheduleId, on: today, shareId: share.id })).lines.find(found => found.share?.id === share.id);
+  return (await waitingFor(db, share, line)).some(payment => payment.ref === ref && payment.otherPayer);
 }
 
 /** The unpaid shares at these schools. `lines` is a plan of today that has them, when the caller already made one. */
@@ -166,6 +180,9 @@ export async function chargeShareNow(pool: SqlPool, env: RecurringBillingEnv, de
   if (asked.length) throw new CrmError(409, 'payment_waiting', `${asked[0].text} Say so first. Nothing was charged.`, { payments: asked });
   if (Number(input.expectedCents) !== line.totalCents) throw new CrmError(409, 'preview_changed', 'The amount changed since you looked. Nothing was charged.', { totalCents: line.totalCents });
   const runId = await startRun(pool, { on, mode: 'live', triggeredBy: 'manual', actorEmail: input.by, locationIds: [share.locationId] });
+  // Staff just said it is only the other payer's own money, so it is not asked again next month.
+  const own = waiting.filter(payment => payment.otherPayer).map(payment => payment.ref);
+  if (own.length) await pool.query(`update manual_payments set split_covers = 'own' where payment_ref = any($1::uuid[]) and entry_type = 'payment' and split_covers is null`, [own]);
   const result = await chargeShare({ pool, env, deps, runId, on, now, config }, { ...line, action: 'share', reason: null });
   await finishRun(pool, runId, [result], []);
   await pool.query(

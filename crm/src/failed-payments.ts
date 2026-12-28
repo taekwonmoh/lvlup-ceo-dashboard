@@ -90,7 +90,7 @@ export type PayingParent = { name: string; phone: string | null; email: string |
 
 /** While one of these is asked about a bill, the family may have paid it, or nobody owes it. */
 const MAYBE_PAID = new Set<string>([
-  'gymdesk_payment', 'crm_payment', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'gymdesk_unclear', 'payment_month_unclear', 'paid_ahead', 'other_school_payment',
+  'gymdesk_payment', 'crm_payment', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'gymdesk_unclear', 'payment_month_unclear', 'paid_ahead', 'other_payer_paid_whole', 'other_school_payment',
   'charge_unanswered', 'two_schedules', 'plan_replaced', 'payment_refunded', 'payment_disputed',
 ]);
 

@@ -234,7 +234,7 @@ test('back to one family bill shows every next charge before it is saved, and th
   await agreeWhole(w, kid, kid.pat, max);
   const page = await desk();
   await page.open(kid.member);
-  assert.match(flat(section(page.html())), /Bills that are not split Pat Sample is set to pay it\. It is charged only after Pat agrees to all of it\. ✓ Max's .* bill is not split\. Pat Sample pays all \$150\.00\. It will be charged to Visa ending/);
+  assert.match(flat(section(page.html())), /Bills that are not split Pat Sample is set to pay it\. ✓ Max's .* bill is not split\. Pat Sample pays all \$150\.00\. It will be charged to Visa ending/);
   await page.tap('sp-end', { 'data-member': kid.member, 'data-id': kid.split });
   await page.tap('sp-yes');
   assert.match(page.text(), /Not billed until you choose who pays/);
@@ -394,6 +394,37 @@ test('cash for a family with two payers has to say who paid, on the profile and 
   const rows = await w.rows(`select payer_guardian_id::text as who, total_cents from manual_payments where member_id = $1 and payer_guardian_id is not null order by total_cents desc`, [kid.member]);
   assert.deepEqual(rows, [{ who: kid.pat.id, total_cents: 1251 }, { who: kid.lee.id, total_cents: 1250 }], 'the odd cent is the first payer’s');
   assert.match(page.text(), /\$12\.51 is recorded for Pat Sample\. \$12\.50 for Lee Sample is recorded too\./);
+
+  // Pat pays more than Pat's share of the tuition. Staff say what it is for before it is saved.
+  const put = (name: string, value: string) => { try { field(name, value); } catch { /* same */ } };
+  for (const [name, value] of [['category', 'tuition'], ['once', 'month'], ['amount', '209'], ['payer', kid.pat.id]] as const) put(name, value);
+  await page.tap('mp-record', { 'data-key': kid.member });
+  assert.match(page.text(), /What does it pay for\? Pat’s share of one bill is \$104\.50, and the whole bill is \$209\.00\./);
+  assert.match(page.text(), /This is more than one parent’s share\. Choose what it pays for\. Nothing was recorded\./);
+  await page.tap('mp-record', { 'data-key': kid.member });
+  assert.match(page.text(), /Choose what it pays for: the whole bill, or one parent’s share\./);
+  assert.equal((await w.rows(`select 1 from manual_payments where kind = 'tuition'`)).length, 0);
+  put('covers', 'both');
+  await page.tap('mp-record', { 'data-key': kid.member });
+  assert.deepEqual(await w.rows(`select total_cents, split_covers, payer_guardian_id::text as who from manual_payments where kind = 'tuition'`), [{ total_cents: 20900, split_covers: 'both', who: kid.pat.id }]);
+  assert.doesNotMatch(page.text(), /What does it pay for\?/);
+});
+
+test('when one parent paid about the whole bill, staff answer that before the other card is charged', async () => {
+  const kid = await splitKid(w, { name: 'Finn', dueOn: today, startOn: plus(-5) });
+  await w.pool.query(`update split_agreements set first_charge_on = $2::date where split_id = $1`, [kid.split, plus(-5)]);
+  await w.deskPaid(kid.family, today, 20900, { memberId: kid.member, payerGuardianId: kid.pat.id });
+  await w.at(today).run();
+  assert.deepEqual(w.charges, []);
+  const page = await desk();
+  await page.open(kid.member);
+  assert.match(page.text(), /Lee Sample owes \$104\.50/);
+  assert.match(page.text(), /Pat Sample paid \$209\.00 card on .*Did it pay the whole bill, or only Pat Sample's own share, this month and later\? It paid the whole bill\. Put it on this share too/);
+  assert.match(page.text(), /It is not for this share\. Charge \$104\.50/);
+  const lee = (await w.one(`select id::text as id from recurring_billing_shares where guardian_id = $1`, [kid.lee.id])).id;
+  await page.tap('su-place', { 'data-id': lee, 'data-nth': '0' });
+  assert.deepEqual((await w.rows(`select status from recurring_billing_shares`)).map(row => row.status), ['paid', 'paid']);
+  assert.deepEqual(w.charges, []);
 });
 
 test('saved methods and transactions name the payer, and a new card needs an owner', async () => {

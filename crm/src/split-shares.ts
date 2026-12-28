@@ -483,7 +483,7 @@ export async function recordShareByHand(client: Sql, shareId: string, pay: HandP
 }
 
 /** Put a tuition payment that is already saved on one payer's share. Answers how much of it was used. */
-export async function placePayment(client: Sql, shareId: string, input: { paymentRef: string; by: string }): Promise<number> {
+export async function placePayment(client: Sql, shareId: string, input: { paymentRef: string; by: string; /** Staff said the other payer paid this share too. */ forBoth?: boolean }): Promise<number> {
   const share = await lockShare(client, shareId);
   assertOpen(share);
   await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`refund:${input.paymentRef}`]);
@@ -497,10 +497,12 @@ export async function placePayment(client: Sql, shareId: string, input: { paymen
     [input.paymentRef, share.membershipId, TUITION_KINDS],
   )).rows[0];
   if (row?.cents == null || !row.same_family) throw new CrmError(404, 'payment_not_found', 'That payment was not found for this family.');
-  if (row.payer && row.payer !== share.guardianId) throw new CrmError(409, 'other_payer', 'That payment was made by the other payer.');
+  const otherPaid = !!row.payer && row.payer !== share.guardianId;
+  if (otherPaid && !input.forBoth) throw new CrmError(409, 'other_payer', 'That payment was made by the other payer.');
   const cents = Math.min(Number(row.cents) - Number(row.used), share.amountCents - share.paidCents);
   if (cents <= 0) throw new CrmError(409, 'payment_used', 'That payment was already used for other bills.');
-  await client.query(
+  // It stays the payment of whoever made it: only that parent sees it.
+  if (!otherPaid) await client.query(
     `update manual_payments set payer_guardian_id = $2, billing_share_id = coalesce(billing_share_id, $3) where payment_ref = $1 and entry_type = 'payment'`,
     [input.paymentRef, share.guardianId, share.id],
   );

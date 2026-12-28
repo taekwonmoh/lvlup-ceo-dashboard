@@ -47,7 +47,7 @@ import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.t
 import { agreedInPerson, changeAddress, copyLink, createPayer, dateTold, isLead, memberAgree, memberSplit, moveAddress, payerNext, payerPlan, secondAddresses, sendSetup, setupEmail, slotOf, type SplitEnv } from './split-setup.ts';
 import { openSplitIn, placePayment, recordShareByHand, stopShare, waiveShare } from './split-shares.ts';
 import { loadSplits, ownCards, realEmail, type SplitTerms } from './split-terms.ts';
-import { chargeShareNow, retryShare, shareById, unpaidShares, type ShareView } from './split-unpaid.ts';
+import { askedForBoth, chargeShareNow, retryShare, shareById, unpaidShares, type ShareView } from './split-unpaid.ts';
 import { assertSwitch } from './staff-access.ts';
 
 type Env = SplitEnv & RecurringBillingEnv;
@@ -271,7 +271,8 @@ async function placeOnShare(pool: SqlPool, actor: Actor, body: Record<string, un
   if (body.shareId) {
     const share = await shareById(pool, assertUuid(String(body.shareId)), today);
     if (!share || !canSeeLocation(actor, share.locationId)) throw missing();
-    const cents = await withTx(pool, tx => placePayment(tx, share.id, { paymentRef, by: actor.email }));
+    const forBoth = await askedForBoth(pool, share, paymentRef, today);
+    const cents = await withTx(pool, tx => placePayment(tx, share.id, { paymentRef, by: actor.email, forBoth }));
     return ok({ usedCents: cents, share: await shareById(pool, share.id, today) });
   }
   const scheduleId = assertUuid(String(body.scheduleId || ''));

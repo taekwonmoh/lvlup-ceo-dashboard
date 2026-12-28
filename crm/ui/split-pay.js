@@ -121,7 +121,7 @@
         if (payer.agreed) acts.push(btn(ctx, 'sp-unagree', 'Stop charging this payer', on));
       }
     }
-    if (payer.nextCharge && !split.endsOn) charge = payer.nextCharge.checking ? 'A payment ' + first(payer.name) + ' made has to be looked at first, so no charge date is set. See Shares not paid yet, or Billing run.' : payer.nextCharge.on ? 'Next charge: ' + day(payer.nextCharge.on) + '.' : '';
+    if (payer.nextCharge && !split.endsOn) charge = payer.nextCharge.checking ? 'A payment has to be looked at first, so ' + first(payer.name) + ' has no charge date yet. See Shares not paid yet, or Billing run.' : payer.nextCharge.on ? 'Next charge: ' + day(payer.nextCharge.on) + '.' : '';
     var lines = payer.shares.filter(function (row) { return row.shareCents > 0; }).map(function (row) {
       return (row.whole ? 'All of ' + listed(row.students) + '’s tuition' + (row.until ? ' before ' + day(row.until) : '') + ': ' : payer.shares.length > 1 ? listed(row.students) + ': ' : '') + ctx.money(row.shareCents) + ' ' + row.every + (row.changes || []).map(function (next) { return ', then ' + ctx.money(next.shareCents) + ' from ' + day(next.on); }).join('');
     });
@@ -214,7 +214,10 @@
       return btn(ctx, 'sp-whole', first(payer.name) + ' pays these', { member: on.member, id: on.id, person: payer.guardianId });
     }).join('') + (other.agree ? btn(ctx, 'sp-yeswhole', 'They agreed in person', on, true) : '');
     var who = other.payers.filter(function (payer) { return payer.guardianId === other.guardianId; })[0];
-    return chosen + '<div class="card sp-card"><strong>Bills that are not split</strong><p class="meta">' + ctx.esc(who ? who.name + ' is set to pay ' + (open.length === 1 ? 'it' : 'them') + '. It is charged only after ' + first(who.name) + ' agrees to all of it.' : 'Nobody has been chosen to pay these.') + '</p>' +
+    // Before a later start the card that paid until now goes on, so nobody has to agree to that again.
+    var goes = open.every(function (bill) { return bill.chargeOn; });
+    var says = who ? who.name + ' is set to pay ' + (open.length === 1 ? 'it' : 'them') + '.' + (goes ? '' : ' It is charged only after ' + first(who.name) + ' agrees to all of it.') : goes ? '' : 'Nobody has been chosen to pay these.';
+    return chosen + '<div class="card sp-card"><strong>Bills that are not split</strong>' + (says ? '<p class="meta">' + ctx.esc(says) + '</p>' : '') +
       wholeRows(ctx, open) + (acts ? '<div class="sp-acts">' + acts + '</div>' : '') + '</div>' + rest;
   }
 

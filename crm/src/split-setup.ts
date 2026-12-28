@@ -74,7 +74,8 @@ async function unpaidOf(db: Queryable, familyId: string, guardianId: string, tod
   })));
 }
 
-const CHECKING = 'The school is checking a payment you made. Please do not pay it again.';
+/** Never says who paid: it can be the other parent. */
+const CHECKING = 'The school is checking this bill. Please wait to pay it until you hear from the school.';
 const unpaidWords = (unpaid: OwnUnpaid[]): string[] => unpaid.map(share => `Your ${longDay(share.dueOn)} share of ${money(share.leftCents)}${share.students.length ? ` for ${listed(share.students)}` : ''} is not paid yet. ${share.checking ? CHECKING : 'Please pay it at the front desk.'}`);
 
 export async function payerPlan(db: Queryable, env: SplitEnv, terms: SplitTerms, slot: Slot, now: Date, short = false): Promise<PayerPlan> {

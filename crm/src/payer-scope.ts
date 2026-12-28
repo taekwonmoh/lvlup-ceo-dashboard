@@ -85,6 +85,17 @@ export const mayShowSql = (row: string, all: string, shared: string, mine: strin
 export const mayShow = (scope: PayerScope, payerGuardianId: string | null | undefined): boolean =>
   (payerGuardianId ? payerGuardianId === scope.guardianId : !scope.separate);
 
+/** Who a payment this person makes for themselves belongs to, like an event. Null in a family that never had a split. */
+export const boughtBy = (scope: PayerScope): string | null => (scope.split ? scope.selfId : null);
+
+/** May this login see a payment somebody made that way? A parent who is not a payer still sees their own. */
+export const mayShowBought = (scope: PayerScope, payerGuardianId: string | null | undefined): boolean =>
+  !scope.split || (payerGuardianId ? payerGuardianId === scope.selfId : !scope.separate);
+
+/** Whose saved methods this login may use here. closed: none, in a family with two payers where they are neither. */
+export const walletOf = (scope: PayerScope): { payerId?: string; closed: boolean } =>
+  ({ ...(scope.ownCards && scope.guardianId ? { payerId: scope.guardianId } : {}), closed: scope.separate && !scope.guardianId });
+
 /** What this person pays of a student's price, for a bill on this day. Null: it is not theirs to see. */
 export function ownCents(scope: PayerScope, memberIds: string[], cents: number | null, on: string): number | null {
   if (!scope.separate || cents == null) return cents;

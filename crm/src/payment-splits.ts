@@ -127,6 +127,21 @@ export function payerBills(terms: SplitTerms, slot: Slot, tuition: Tuition[], fa
   return [...shares, ...otherBillsOf(terms, slot, tuition, family)];
 }
 
+/**
+ * What one payer pays of this student's next split bills, and what those bills cost. Null when none
+ * of them is split. ownCents: everything this payer owes next in the family.
+ */
+export async function nextShareOf(db: Queryable, input: { familyId: string; memberId: string; guardianId: string; today: string }): Promise<{ shareCents: number; billCents: number; ownCents: number } | null> {
+  const family = (await loadSplits(db, [input.familyId])).get(input.familyId);
+  const tuition = family ? await loadTuition(db, input.familyId, input.today) : [];
+  const own = (family?.terms || []).filter(terms => !terms.endsOn).flatMap(terms => {
+    const slot = terms.payers.find(payer => payer.guardianId === input.guardianId)?.slot;
+    return slot ? payerBills(terms, slot, tuition, family!) : [];
+  });
+  const bills = own.filter(bill => !bill.whole && bill.tuition.memberIds.includes(input.memberId));
+  return bills.length ? { shareCents: bills.reduce((sum, bill) => sum + bill.shareCents, 0), billCents: bills.reduce((sum, bill) => sum + bill.priceCents, 0), ownCents: own.reduce((sum, bill) => sum + bill.shareCents, 0) } : null;
+}
+
 /** The bills that are not split, when these terms say this payer pays them. */
 export function otherBillsOf(terms: SplitTerms, slot: Slot, tuition: Tuition[], family: FamilySplit): PayerBill[] {
   const guardianId = terms.payers.find(payer => payer.slot === slot)?.guardianId;

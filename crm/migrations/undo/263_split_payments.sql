@@ -24,8 +24,10 @@ drop function if exists refuse_whole_bill_when_split();
 
 alter table manual_payments drop column if exists billing_share_id;
 alter table manual_payments drop column if exists payer_guardian_id;
+alter table manual_payments drop column if exists split_covers;
 alter table recurring_billing_items drop column if exists payer_guardian_id;
 alter table pro_shop_orders drop column if exists payer_guardian_id;
+alter table event_orders drop column if exists payer_guardian_id;
 alter table message_threads drop column if exists guardian_id;
 alter table member_contacts drop column if exists added_by_guardian_id;
 alter table view_as_sessions drop column if exists guardian_id;

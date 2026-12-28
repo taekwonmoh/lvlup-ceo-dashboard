@@ -368,8 +368,10 @@ export type WholePayer = { guardianId: string; name: string; earlier?: true } & 
  * said pays this bill, only with a method of their own, and only when they agreed to all of it.
  * `tried` is a bill that was tried before: it never moves to another parent's card. `earlier` in
  * the answer: it was tried before anybody chose, so choosing again does not change who pays it.
+ * `familyMethod` is the method the bill would be charged to without a split. Until the first bill of a
+ * student's split nothing changes for that student: when staff said whose that method is, it still pays.
  */
-export function wholePayer(family: FamilySplit | undefined, bill: ShareBill & { memberIds: string[]; tried?: { profileId: string | null; payerId?: string | null; openedAt: string } | null }): WholePayer | undefined {
+export function wholePayer(family: FamilySplit | undefined, bill: ShareBill & { memberIds: string[]; tried?: { profileId: string | null; payerId?: string | null; openedAt: string } | null; familyMethod?: PlanMethod | null }): WholePayer | undefined {
   if (!family) return undefined;
   const nobody = (reason: WholeReason): WholePayer => ({ guardianId: null, name: '', method: null, reason });
   const chosen = chosenAfterEnd(family, bill);
@@ -405,11 +407,16 @@ export function wholePayer(family: FamilySplit | undefined, bill: ShareBill & { 
     return saved.id === chosen.profileId || saved.assignedBy === 'payer' ? { ...who, method, reason: null } : { ...who, method: null, reason: 'other_bills_not_agreed' };
   }
 
+  const soon = family.terms.find(terms => !terms.endsOn && (!terms.memberId || bill.memberIds.includes(terms.memberId)) && bill.dueOn < boundsFor(terms, bill).startOn);
+  const goesOn = soon && bill.familyMethod ? soon.payers.find(row => row.guardianId === family.owners.get(bill.familyMethod!.profileId) && row.inFamily && !row.byHand) : undefined;
+  const asBefore = goesOn && [null, goesOn.guardianId].includes(family.otherBillsGuardianId) && [undefined, goesOn.guardianId].includes(firstOwner)
+    ? { guardianId: goesOn.guardianId, name: goesOn.name, method: bill.familyMethod!, reason: null } : undefined;
   const payer = rule.payers.find(row => row.guardianId === family.otherBillsGuardianId);
-  if (!payer?.inFamily) return nobody('other_bills_payer');
+  if (!payer?.inFamily) return (!family.otherBillsGuardianId && asBefore) || nobody('other_bills_payer');
   const who = { guardianId: payer.guardianId, name: payer.name };
   if (firstOwner && firstOwner !== payer.guardianId) return { ...who, method: null, reason: 'other_parent_card' };
   const ready = payerReady(payer, { ...bill, whole: true });
   if (ready.method) return { ...who, method: ready.method, reason: null };
+  if (asBefore && ready.reason !== 'pays_by_hand' && ready.reason !== 'share_over_agreed') return asBefore;
   return { ...who, method: null, reason: ready.reason === 'pays_by_hand' || ready.reason === 'share_date_not_told' ? ready.reason : ready.reason === 'share_no_method' ? noCard(payer.guardianId) : 'other_bills_not_agreed' };
 }

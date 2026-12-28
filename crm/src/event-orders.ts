@@ -81,6 +81,8 @@ export type EventOrderDraft = {
   locationId: string;
   merchantLocationId: string;
   familyId: string | null;
+  /** The parent who paid, in a family where two parents pay apart. */
+  payerGuardianId: string | null;
   buyerName: string | null;
   buyerEmail: string;
   buyerPhone: string | null;
@@ -102,7 +104,7 @@ export type EventOrder = EventOrderDraft & {
   createdOn: string;
 };
 
-const COLUMNS = `id, claim_key, event_id, location_id, merchant_location_id, family_id, buyer_name, buyer_email, buyer_phone, attendees,
+const COLUMNS = `id, claim_key, event_id, location_id, merchant_location_id, family_id, payer_guardian_id, buyer_name, buyer_email, buyer_phone, attendees,
   seats, tier_id, discount_id, form_data, quote, invoice_number, method_label, last4, transaction_id, status,
   to_char(created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as created_on`;
 
@@ -111,7 +113,7 @@ const maybe = (value: unknown) => (value == null ? null : String(value));
 function fromRow(row: Record<string, any>): EventOrder {
   return {
     id: String(row.id), claimKey: String(row.claim_key), eventId: String(row.event_id), locationId: String(row.location_id),
-    merchantLocationId: String(row.merchant_location_id), familyId: maybe(row.family_id),
+    merchantLocationId: String(row.merchant_location_id), familyId: maybe(row.family_id), payerGuardianId: maybe(row.payer_guardian_id),
     buyerName: maybe(row.buyer_name), buyerEmail: String(row.buyer_email), buyerPhone: maybe(row.buyer_phone),
     attendees: row.attendees as OrderAttendee[], seats: Number(row.seats), tierId: maybe(row.tier_id), discountId: maybe(row.discount_id),
     formData: row.form_data as Record<string, string>, quote: row.quote as OrderQuote, invoiceNumber: String(row.invoice_number),
@@ -227,11 +229,11 @@ export async function holdEventSeats(client: Sql, draft: EventOrderDraft): Promi
   await assertPromoLeft(client, draft);
   await client.query(
     `insert into event_orders (claim_key, event_id, location_id, merchant_location_id, family_id, buyer_name, buyer_email, buyer_phone, attendees,
-                               seats, tier_id, discount_id, form_data, quote, total_cents, invoice_number, method_label, last4)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13::jsonb, $14::jsonb, $15, $16, $17, $18)`,
+                               seats, tier_id, discount_id, form_data, quote, total_cents, invoice_number, method_label, last4, payer_guardian_id)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13::jsonb, $14::jsonb, $15, $16, $17, $18, $19::uuid)`,
     [draft.claimKey, draft.eventId, draft.locationId, draft.merchantLocationId, draft.familyId, draft.buyerName, draft.buyerEmail, draft.buyerPhone,
       JSON.stringify(draft.attendees), seats, draft.tierId, draft.discountId, JSON.stringify(draft.formData), JSON.stringify(draft.quote),
-      draft.quote.totalCents, draft.invoiceNumber, draft.methodLabel, draft.last4],
+      draft.quote.totalCents, draft.invoiceNumber, draft.methodLabel, draft.last4, draft.payerGuardianId],
   );
   await client.query(`update events set registered = coalesce(registered, 0) + $2 where id = $1`, [draft.eventId, seats]);
   return 'held';

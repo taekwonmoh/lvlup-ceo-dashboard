@@ -70,7 +70,7 @@
     if (!can.readOnly && !share.checkKey) {
       acts = (can.recordByHand ? btn(ctx, 'su-record', 'Record a payment', share.id, true) : '') +
         (can.chargeAndWaive && share.chargeNow ? btn(ctx, 'su-charge', 'Charge ' + ctx.money(share.chargeNow.totalCents) + ' now', share.id) : '') +
-        (can.chargeAndWaive && wait && wait.ifNot ? btn(ctx, 'su-charge', 'It is not for this bill. Charge ' + ctx.money(wait.ifNot.totalCents), share.id) : '') +
+        (can.chargeAndWaive && wait && wait.ifNot ? btn(ctx, 'su-charge', (wait.payments.every(function (row) { return row.otherPayer; }) ? 'It is not for this share. Charge ' : 'It is not for this bill. Charge ') + ctx.money(wait.ifNot.totalCents), share.id) : '') +
         (share.canQueue ? btn(ctx, 'su-retry', 'Try again with the next run', share.id) : '') +
         (share.retryOn && share.mode === 'auto' && !share.needsStaff ? btn(ctx, 'su-stop', 'Stop trying the card', share.id) : '') +
         (can.chargeAndWaive ? btn(ctx, 'su-waive', 'Not owed', share.id) : '');
@@ -81,7 +81,7 @@
       '<p>' + esc(whoPaid(ctx, share)) + '</p>' + (share.reasonText ? '<p class="meta">' + esc(share.reasonText + (share.retryOn && share.mode === 'auto' ? ' It is tried again on ' + day(share.retryOn) + '.' : '')) + '</p>' : '') +
       (share.checkKey ? '<p class="note">Invoice ' + esc(share.invoiceNumber) + '. Somebody has to answer this under Charges to check. Do not take this payment again before that.</p>' : '') +
       (wait ? '<div class="note sp-new">' + wait.payments.map(function (row, index) {
-        return '<p>' + esc(row.text) + '</p>' + (can.readOnly || !can.recordByHand ? '' : btn(ctx, 'su-place', 'Yes. Put it on this bill', share.id).replace('data-act=', 'data-nth="' + index + '" data-act='));
+        return '<p>' + esc(row.text) + '</p>' + (can.readOnly || !can.recordByHand ? '' : btn(ctx, 'su-place', row.otherPayer ? 'It paid the whole bill. Put it on this share too' : 'Yes. Put it on this bill', share.id).replace('data-act=', 'data-nth="' + index + '" data-act='));
       }).join('') + '</div>' : '') +
       (share.note ? '<p class="meta">' + esc(share.note) + '</p>' : '') + (acts ? '<div class="sp-acts">' + acts + '</div>' : '') + '</div>';
   }
@@ -142,7 +142,7 @@
         '<p class="meta">This records money you already have. It charges nobody, and it counts only for ' + esc(name) + '’s share.</p>';
       go = 'Record it';
     } else if (ask.kind === 'charge') {
-      body = (share.waiting ? share.waiting.payments.map(function (row) { return '<p class="note">' + esc(row.text) + '</p>'; }).join('') + '<label class="sp-choice"><input type="checkbox" data-act="su-not"' + (ask.notFor ? ' checked' : '') + off + '><span>' + (share.waiting.payments.length === 1 ? 'That payment is not for this bill' : 'None of these payments are for this bill') + '</span></label>' : '') + '<p><strong>Charge ' + esc(ctx.money(offer.totalCents)) + ' to ' + esc(name) + '’s ' + esc(offer.methodLabel) + '?</strong></p>' +
+      body = (share.waiting ? share.waiting.payments.map(function (row) { return '<p class="note">' + esc(row.text) + '</p>'; }).join('') + '<label class="sp-choice"><input type="checkbox" data-act="su-not"' + (ask.notFor ? ' checked' : '') + off + '><span>' + (share.waiting.payments.length === 1 ? (share.waiting.payments[0].otherPayer ? 'That payment is not for this share' : 'That payment is not for this bill') : 'None of these payments are for this bill') + '</span></label>' : '') + '<p><strong>Charge ' + esc(ctx.money(offer.totalCents)) + ' to ' + esc(name) + '’s ' + esc(offer.methodLabel) + '?</strong></p>' +
         (offer.feeCents ? '<p class="meta">' + esc(ctx.money(offer.tuitionCents) + ' + ' + ctx.money(offer.feeCents) + ' card fee') + '</p>' : '') + '<p class="meta">A real card is charged as soon as you press the button.</p>';
       go = 'Charge ' + ctx.money(offer.totalCents);
     } else if (ask.kind === 'waive') {

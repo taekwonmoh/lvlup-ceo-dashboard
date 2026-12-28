@@ -34,6 +34,7 @@ import { assertNoCardCharge, cashKey, earlierCash, itemList, lockSaleNumber } fr
 import { claimKeyOk } from './gateway-claim.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { twoPayers } from './payer-scope.ts';
+import { nextShareOf } from './payment-splits.ts';
 import { chicagoToday } from './dates.ts';
 import { lockDue, lockTuition, resolveDue, type DeskDue } from './desk-due.ts';
 import { settleAfterDeskPayment } from './desk-settle.ts';
@@ -86,6 +87,8 @@ export type ManualPaymentBody = {
   saleKey?: string;
   /** Which of two payers paid, where the family has split payments. 'unknown' when staff cannot say. */
   payerGuardianId?: string;
+  /** The payment form on a profile, when one of two payers paid more than their share: 'own' or 'both'. */
+  splitCovers?: string;
   promoCode?: string;
   /** Register sales: the total on the screen, sales tax included. */
   expectedTotalCents?: number;
@@ -239,7 +242,7 @@ export function buildManualPaymentDraft(body: ManualPaymentBody, today: string =
   };
 }
 
-export type PaymentTarget = { locationId: string; familyId: string | null; payerGuardianId?: string | null };
+export type PaymentTarget = { locationId: string; familyId: string | null; payerGuardianId?: string | null; splitCovers?: 'own' | 'both' | null };
 
 /**
  * The school the money is credited to, and the member's household. The actor must
@@ -259,6 +262,19 @@ async function payerNamed(pool: SqlPool, familyId: string | null, asked: unknown
     `select p.guardian_id::text as payer_id from payment_split_payers p join payment_splits s on s.id = p.split_id where s.family_id = $1 and p.guardian_id = $2 limit 1`, [familyId, id])).rows[0]?.payer_id;
   if (!found) throw new CrmError(400, 'bad_payer', 'That person is not one of the two payers.');
   return String(found);
+}
+
+/**
+ * One of two payers paid more than their share of a month. Only staff know if that was the whole
+ * month for both parents, or this parent's own next months, so they say it before it is saved.
+ */
+async function sharePaidFor(pool: SqlPool, draft: ManualPaymentDraft, target: PaymentTarget, asked: unknown): Promise<'own' | 'both' | null> {
+  const cents = draft.lines.filter(line => TUITION_KINDS.includes(line.category)).reduce((sum, line) => sum + line.lineTotalCents, 0);
+  if (!target.payerGuardianId || !target.familyId || !draft.memberId || !cents) return null;
+  if (asked === 'own' || asked === 'both') return asked;
+  const next = await nextShareOf(pool as unknown as Queryable, { familyId: target.familyId, memberId: draft.memberId, guardianId: target.payerGuardianId, today: chicagoToday() });
+  if (!next || cents <= next.shareCents || (cents === next.ownCents && cents !== next.billCents)) return null;
+  throw new CrmError(409, 'whole_or_share', 'This is more than this parent’s share of one bill. Say what it pays for. Nothing was recorded.', next);
 }
 
 export async function resolvePaymentTarget(pool: SqlPool, draft: ManualPaymentDraft, actor: Actor): Promise<PaymentTarget> {
@@ -316,8 +332,8 @@ export async function persistManualPayment(
         `insert into manual_payments
            (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind,
             method, method_label, check_number, note, source, recorded_by,
-            tax_cents, description, ref_id, qty, line_no, claim_key, membership_id, period_on, tuition_paid_once, payer_guardian_id, recorded_at)
-         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::uuid, $21::date, $22, $23::uuid, clock_timestamp())
+            tax_cents, description, ref_id, qty, line_no, claim_key, membership_id, period_on, tuition_paid_once, payer_guardian_id, split_covers, recorded_at)
+         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::uuid, $21::date, $22, $23::uuid, $24, clock_timestamp())
          on conflict (claim_key, entry_type, line_no) where claim_key is not null do nothing`,
         [
           paymentRef,
@@ -343,6 +359,7 @@ export async function persistManualPayment(
           due?.periodOn ?? null,
           draft.tuitionPaidOnce,
           target.payerGuardianId || null,
+          target.splitCovers || null,
         ],
       );
       if (claimKey && !row.rowCount) return false;
@@ -524,6 +541,8 @@ export async function handleManualPayment(input: {
   const target = await resolvePaymentTarget(pool, draft, actor);
   target.payerGuardianId = await payerNamed(pool, target.familyId, (body as ManualPaymentBody).payerGuardianId);
   const register = (body as ManualPaymentBody).register === true;
+  // At the register nobody is asked. The other parent's card waits, and the question is under Shares not paid yet.
+  if (!register && !draft.tuitionPaidOnce) target.splitCovers = await sharePaidFor(pool, draft, target, (body as ManualPaymentBody).splitCovers);
   const saleKey = register ? String((body as ManualPaymentBody).saleKey ?? '') : '';
   if (saleKey) {
     if (!claimKeyOk(saleKey)) throw new CrmError(400, 'bad_key', 'This sale has no sale number. Refresh the page and try again. Nothing was recorded.');

@@ -4216,7 +4216,7 @@
   // ---------------------------------------------------------------------------
   var MP_WALKIN = 'walkin';
   function mpForm(key) {
-    if (!ui.mpForms[key]) ui.mpForms[key] = { method: 'cash', amount: '', category: null, checkNo: '', note: '', once: '', paidOn: null, shownOn: '', locationId: null, dupes: null, status: null, payer: '', payers: null };
+    if (!ui.mpForms[key]) ui.mpForms[key] = { method: 'cash', amount: '', category: null, checkNo: '', note: '', once: '', paidOn: null, shownOn: '', locationId: null, dupes: null, status: null, payer: '', payers: null, covers: '', share: null };
     return ui.mpForms[key];
   }
   function mpSchools() {
@@ -4258,6 +4258,18 @@
       '<button type="button" class="big primary" data-act="mp-cancel" data-key="' + esc(key) + '">Don’t record it</button>' +
       '<button type="button" class="big" data-act="mp-confirm" data-key="' + esc(key) + '"' + (ui.mpBusy ? ' disabled' : '') + '>It’s a different payment, record it</button></div></div>';
   }
+  /** One of two parents paid more than their share. Only staff know which months it is for. */
+  function mpCoversHtml(key, form, payers) {
+    if (!form.share) return '';
+    var paid = payers.filter(function (row) { return row.guardianId === form.payer; })[0];
+    var name = paid ? String(paid.name).split(' ')[0] : 'Each parent';
+    var both = form.payer === 'both';
+    return '<fieldset class="mp-covers" role="group" aria-label="What does it pay for?"><legend>What does it pay for?</legend>' +
+      '<p class="meta">' + esc(both ? 'One of the halves is more than that parent’s share of one bill.' : name + '’s share of one bill is ' + uiLib.money(form.share.shareCents) + ', and the whole bill is ' + uiLib.money(form.share.billCents) + '.') + '</p>' +
+      [['both', 'The whole bill, for both parents. The other parent is not charged for it.'], ['own', both ? 'Only their own shares, this month and later.' : 'Only ' + name + '’s own share. The rest is for ' + name + '’s next months, or a brother or sister.']].map(function (row) {
+        return '<label class="sp-choice"><input type="radio" name="mp-covers" data-act="mp-field" data-key="' + esc(key) + '" data-field="covers" value="' + row[0] + '"' + (form.covers === row[0] ? ' checked' : '') + '><span>' + esc(row[1]) + '</span></label>';
+      }).join('') + '</fieldset>';
+  }
   function manualPaymentCard(who) {
     var key = who ? who.id : MP_WALKIN;
     var form = mpForm(key);
@@ -4295,7 +4307,7 @@
         .concat(payers.length === 2 ? [['both', 'Both, half each']] : [], [['unknown', 'I do not know']]).map(function (row) {
           return '<option value="' + esc(row[0]) + '"' + (form.payer === row[0] ? ' selected' : '') + '>' + esc(row[1]) + '</option>';
         }).join('') + '</select></label>' : '') +
-      '</div>' + (payers.length ? '<p class="meta">Two people pay for this family. For a tuition share, use Record a payment under Split payments, so it lands on the right bill.</p>' : '') +
+      '</div>' + mpCoversHtml(key, form, payers) + (payers.length ? '<p class="meta">Two people pay for this family. For a tuition share, use Record a payment under Split payments, so it lands on the right bill.</p>' : '') +
       '<label class="mp-note">' + (who ? 'Note' : 'Who paid, and what for') + '<input maxlength="300" value="' + esc(form.note) + '"' + attrs + 'note" placeholder="Optional"></label>' +
       mpDupesHtml(key, form) +
       (form.status ? '<p class="mp-status ' + form.status.tone + '" role="status">' + esc(form.status.text) + '</p>' : '') +
@@ -4339,6 +4351,7 @@
     if (who && mpTuition(category) && !form.once) { mpSay(key, 'bad', 'Choose what this tuition pays for: one month, or paid once.'); return; }
     var payers = who ? form.payers || payersOf(key) : [];
     if (payers.length && !form.payer) { mpSay(key, 'bad', 'Choose who paid.'); return; }
+    if (form.share && !form.covers) { mpSay(key, 'bad', 'Choose what it pays for: the whole bill, or one parent’s share.'); return; }
     if (walkin ? !(uiLib.dataMode() === 'live' && liveSignedIn()) : !payLive(key)) {
       mpSay(key, 'ok', 'Preview only. Nothing was recorded.');
       return;
@@ -4355,6 +4368,7 @@
     if (who && mpTuition(category)) payload.tuitionPaidOnce = form.once === 'once';
     if (confirmed) payload.confirmDuplicate = true;
     if (payers.length) payload.payerGuardianId = form.payer;
+    if (form.share) payload.splitCovers = form.covers;
     var halves = payers.length === 2 && form.payer === 'both';
     var secondCents = Math.floor(amountCents / 2);
     if (halves) {
@@ -4371,7 +4385,7 @@
         uiLib.api('/v1/pos/manual-payment', { method: 'POST', body: second }).then(function (other) {
           ui.mpBusy = false;
           var saved = other.ok && other.body && other.body.persisted;
-          ui.mpForms[key] = Object.assign(mpForm(key), saved ? { amount: '', checkNo: '', note: '', paidOn: null, payer: '' } : { amount: (secondCents / 100).toFixed(2), payer: payers[1].guardianId });
+          ui.mpForms[key] = Object.assign(mpForm(key), saved ? { amount: '', checkNo: '', note: '', paidOn: null, payer: '', covers: '', share: null } : { amount: (secondCents / 100).toFixed(2), payer: payers[1].guardianId });
           mpSay(key, saved ? 'ok' : 'bad', uiLib.money(amountCents - secondCents) + ' is recorded for ' + payers[0].name + '. ' + uiLib.money(secondCents) + ' for ' + payers[1].name +
             (saved ? ' is recorded too.' : other.offline ? ' may or may not be recorded. Check before you record it again.' : ' is not recorded. ' + ((other.body && other.body.error && other.body.error.message) || 'Try that one again.')));
           loadMemberDesk(who);
@@ -4387,13 +4401,17 @@
       } else if (res.ok && b && b.persisted) {
         // Keep the method, school, and category for the next one. The date goes back
         // to today so a past date is always a deliberate choice.
-        ui.mpForms[key] = Object.assign(mpForm(key), { amount: '', checkNo: '', note: '', once: '', paidOn: null, payer: '' });
+        ui.mpForms[key] = Object.assign(mpForm(key), { amount: '', checkNo: '', note: '', once: '', paidOn: null, payer: '', covers: '', share: null });
         mpSay(key, 'ok', uiLib.money(amountCents) + ' ' + method + ' recorded for ' + mpDate(paidOn) + '.' + (b.receiptEmail === 'sent' ? ' The receipt was emailed.' : b.receiptEmail === 'part_sent' ? ' One parent did not get the receipt email. The CRM tries again tomorrow morning.' : ['no_email', 'bounced', 'not_sent', 'not_asked'].indexOf(b.receiptEmail) >= 0 ? ' No receipt was emailed. To send one, open Billing, Transactions.' : ''));
         if (who) loadMemberDesk(who); // refetch so the payment shows in history
         pullBillingSummary();
       } else if (res.status === 409 && b && b.error && b.error.code === 'choose_payer') {
         form.payers = (b.error.details && b.error.details.choices) || [];
         mpSay(key, 'bad', 'Two people pay for this family. Choose who paid. Nothing was recorded.');
+      } else if (res.status === 409 && b && b.error && b.error.code === 'whole_or_share') {
+        form.share = b.error.details || {};
+        form.covers = '';
+        mpSay(key, 'bad', 'This is more than one parent’s share. Choose what it pays for. Nothing was recorded.');
       } else if (res.status === 409 && b && b.error && b.error.code === 'possible_duplicate') {
         form.dupes = b.duplicates || [];
         mpRender();
@@ -13638,10 +13656,13 @@
       // render, which would drop the cursor.
       mpEdit.dupes = null;
       mpEdit.status = null;
+      // What it pays for was asked about the amount and the person that were there.
+      var mpAsked = ['amount', 'payer', 'category', 'once'].indexOf(event.target.getAttribute('data-field')) >= 0;
+      if (mpAsked) { mpEdit.share = null; mpEdit.covers = ''; }
       // Tuition asks one more question.
       if (event.target.getAttribute('data-field') === 'category') { mpRender(); return; }
       var mpCard = event.target.closest('.mp-card');
-      if (mpCard) mpCard.querySelectorAll('.mp-dupes, .mp-status').forEach(function (el) { el.remove(); });
+      if (mpCard) mpCard.querySelectorAll('.mp-dupes, .mp-status' + (mpAsked ? ', .mp-covers' : '')).forEach(function (el) { el.remove(); });
       return;
     }
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'ct-field') { ui.contentForm[event.target.getAttribute('data-field')] = event.target.value; return; }

@@ -7,7 +7,7 @@ import { assertStaff, canSeeLocation } from './auth.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { normalizePromoCode, promoDiscountCents, requirePromo } from './shop-promos.ts';
 import { CrmError } from './errors.ts';
-import { payerOf, payersOf } from './payer-scope.ts';
+import { mayShowBought, payerOf, payersOf } from './payer-scope.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { applyStockCount, applyStockMove } from './pos-stock.ts';
 import { actorSchools, handleDesk, isDeskPath } from './pos-fulfillment.ts';
@@ -675,7 +675,7 @@ async function listOrders(pool: SqlPool, actor: Actor, search: URLSearchParams) 
   const scopes = actor.role === 'guardian' || actor.role === 'member' ? await payersOf(pool, actor, actor.familyIds) : null;
   const mine = (row: OrderRow) => {
     const scope = scopes?.get(String(row.family_id));
-    return !scope?.split || (row.payer_guardian_id ? row.payer_guardian_id === scope.selfId : !scope.separate);
+    return !scope || mayShowBought(scope, row.payer_guardian_id == null ? null : String(row.payer_guardian_id));
   };
   return {
     status: 200,

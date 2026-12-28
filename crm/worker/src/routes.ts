@@ -691,7 +691,7 @@ async function actorFrom(
 }
 
 /** Refusals of the staff split payment routes that say what to do next: whom to pick, or the first day that works. */
-const SHOWN_DETAILS = new Set(['choose_payer', 'too_early', 'whose_card', 'already_here', 'same_address', 'choose_address', 'payment_waiting']);
+const SHOWN_DETAILS = new Set(['choose_payer', 'too_early', 'whose_card', 'already_here', 'same_address', 'choose_address', 'payment_waiting', 'whole_or_share']);
 
 export async function dispatchCrm(input: {
   method: string;

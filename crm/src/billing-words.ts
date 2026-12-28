@@ -34,6 +34,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   partial_payment: 'The family paid part of what is due.',
   payment_month_unclear: 'The family made a payment that could be for this month or the one before.',
   paid_ahead: 'The family may have paid ahead.',
+  other_payer_paid_whole: 'The other parent paid about the whole bill. Say whether that was for the whole month. This parent is not charged until then.',
   gymdesk_unclear: 'GymDesk took a payment around this date. Check whether it was for this bill.',
   gymdesk_pending: 'GymDesk may still collect this, or already has. Look it up in GymDesk before you charge it here.',
   gymdesk_let_go: 'What GymDesk shows for this bill changed, and it does not hold the bill any more. Look in GymDesk for a new try before you charge it here.',
@@ -165,7 +166,7 @@ export const STOPS_A_RUN = new Set(['school_login_failed', 'too_many_declines', 
 
 /** A person can approve these. Everything else has to be fixed first. */
 export const CAN_APPROVE = new Set<string>([
-  'late', 'older_period', 'second_plan', 'unpaid_in_person', 'pays_in_person', 'partial_payment', 'payment_month_unclear', 'paid_ahead',
+  'late', 'older_period', 'second_plan', 'unpaid_in_person', 'pays_in_person', 'partial_payment', 'payment_month_unclear', 'paid_ahead', 'other_payer_paid_whole',
   'gymdesk_unclear', 'gymdesk_pending', 'gymdesk_let_go', 'gymdesk_gave_up', 'gymdesk_hold', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'other_school_payment', 'declined', 'charge_error', 'record_not_found', 'answered_not_charged', 'payment_refunded', 'retry_later', 'over_day_cap', 'split_unclear',
 ]);
 

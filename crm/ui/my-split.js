@@ -31,7 +31,7 @@
     if (share.collector === 'gymdesk') return 'Your share starts after the school moves billing to this system. The school will tell you the date.';
     // Before they agree, the words they agree to have the date.
     if (share.state === 'needs_method' || share.state === 'needs_agreement') return '';
-    if (share.checking) return 'The school is checking a payment you made. After that we can tell you the next charge date.';
+    if (share.checking) return 'The school is checking this bill. After that we can tell you the next charge date.';
     return share.state === 'ready' && share.nextOnKnown && share.nextOn ? 'Next charge: ' + day(share.nextOn) + '.' : 'The school will confirm your first charge date.';
   }
 

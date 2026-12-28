@@ -224,8 +224,8 @@ export async function nextDraft(db: Queryable, familyId: string, schoolId: strin
   });
 }
 
-/** A payment of theirs may be for this bill. Staff look at it before anything is charged. */
-export const PAID_ALREADY = new Set<PlanReason>(['partial_payment', 'payment_month_unclear', 'paid_ahead', 'gymdesk_unclear', 'other_school_payment']);
+/** A payment may be for this bill already, theirs or the other payer's. Staff look at it before anything is charged. */
+export const PAID_ALREADY = new Set<PlanReason>(['partial_payment', 'payment_month_unclear', 'paid_ahead', 'other_payer_paid_whole', 'gymdesk_unclear', 'other_school_payment']);
 
 /**
  * The next day this payer is charged for one bill, by the same plan as nextDraft. `checking`: a

@@ -208,6 +208,8 @@ export async function tellIfSpotCanceled(db: Queryable, due: DeskDue | null, pai
 export type DeskPayment = {
   locationId: string; paymentRef: string; paidOn: string; methodLabel: string; invoiceNumber: string;
   totalCents: number; refundedCents: number; returnedCents: number; disputedCents: number;
+  /** The parent who paid, when staff said which of two. */
+  payerGuardianId: string | null;
 };
 
 const keptCents = (row: DeskPayment) => row.totalCents - row.refundedCents - row.returnedCents - row.disputedCents;
@@ -219,7 +221,7 @@ export async function deskEventPayments(db: Queryable, registrationIds: string[]
   const rows = (await db.query(
     `select q.*, coalesce(b.refunded, 0)::int as refunded, coalesce(b.returned, 0)::int as returned, coalesce(b.disputed, 0)::int as disputed
        from (select p.ref_id, p.payment_ref, max(p.location_id) as location_id, max(p.paid_on)::text as paid_on, max(p.method_label) as method_label,
-                    max(p.invoice_number) as invoice_number, sum(p.total_cents)::int as total, max(p.recorded_at) as at
+                    max(p.invoice_number) as invoice_number, sum(p.total_cents)::int as total, max(p.recorded_at) as at, max(p.payer_guardian_id::text) as payer_id
                from manual_payments p
               where p.ref_id = any($1::text[]) and p.entry_type = 'payment' and p.status = 'paid'
               group by 1, 2) q
@@ -236,6 +238,7 @@ export async function deskEventPayments(db: Queryable, registrationIds: string[]
       locationId: String(row.location_id), paymentRef: String(row.payment_ref), paidOn: String(row.paid_on),
       methodLabel: String(row.method_label || ''), invoiceNumber: row.invoice_number ? String(row.invoice_number) : '', totalCents: Number(row.total) || 0,
       refundedCents: Number(row.refunded) || 0, returnedCents: Number(row.returned) || 0, disputedCents: Number(row.disputed) || 0,
+      payerGuardianId: row.payer_id == null ? null : String(row.payer_id),
     };
     const id = String(row.ref_id);
     const before = out.get(id);

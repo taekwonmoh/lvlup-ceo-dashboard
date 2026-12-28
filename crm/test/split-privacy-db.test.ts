@@ -16,6 +16,7 @@ const SECRET = {
   pat: { last: 'Quillfeather', email: 'pat.private@example.test', phone: '+16085550171', buys: 'Marigold bag', contact: 'Rosalind' },
   lee: { last: 'Thistlewood', email: 'lee.private@example.test', phone: '+16085550182', buys: 'Cobalt gloves', contact: 'Bartholomew' },
 };
+const CAMP_KEY = 'press-of-pay-for-camp';
 type Side = keyof typeof SECRET;
 type Scene = { kid: SplitKid; third: Payer; student: string; hidden: Record<Side, string[]>; ids: string[] };
 
@@ -41,6 +42,16 @@ async function scene(): Promise<Scene> {
     hidden[side].push(order, side === 'pat' ? '5177' : '6288');
     hidden[side].push(secret.last, secret.email, secret.phone, secret.buys, who.id, profile.id, who.profile, `"${profile.last4}"`, side === 'pat' ? '3111' : '4222', side === 'pat' ? '6085550191' : '6085550192', `${secret.contact.toLowerCase()}@example`);
   }
+  // Pat pays online for a camp. Lee may see that the student is going.
+  const camp = (await w.one(`insert into events (slug, name, brand, location_id, event_type, starts_on, capacity, price_cents, member_price_cents, published) values ('winter-camp-' || gen_random_uuid(), 'Winter Camp', 'lvlup', 'waunakee', 'camp', current_date + 20, 10, 7399, 7399, true) returning id::text as id`)).id;
+  const bought = (await w.one(`insert into event_orders (claim_key, event_id, location_id, merchant_location_id, family_id, payer_guardian_id, buyer_name, buyer_email, attendees, seats, form_data, quote, total_cents, invoice_number, method_label, last4, status)
+    values ($1, $2, 'waunakee', 'waunakee', $3, $4, 'Pat', $5, $6::jsonb, 1, '{}', $7::jsonb, 7399, 'evtprivate9', 'Visa ending 7071', '7071', 'paid') returning id::text as id`,
+    [`event:${CAMP_KEY}`, camp, kid.family, kid.pat.id, SECRET.pat.email, JSON.stringify([{ memberId: kid.member, name: 'Riley', listCents: 7399, discountCents: 0, feeCents: 0, totalCents: 7399 }]),
+      JSON.stringify({ eventName: 'Winter Camp', startsOn: null, startTime: null, tierName: null, promoLabel: null, subtotalCents: 7399, discountCents: 0, feeCents: 0, totalCents: 7399 })])).id;
+  await w.pool.query(`insert into event_registrations (event_id, member_id, family_id, status, order_id, amount_paid_cents, payment_status, registered_at) values ($1, $2, $3, 'registered', $4, 7399, 'paid', now())`, [camp, kid.member, kid.family, bought]);
+  await w.pool.query(`insert into manual_payments (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind, method, method_label, source, recorded_by, claim_key, invoice_number, payer_guardian_id)
+    values (gen_random_uuid(), 'waunakee', $1, $2, '2027-01-02', 7399, 'paid', 'events', 'card', 'Visa ending 7071', 'event', $3, $4, 'evtprivate9', $5)`, [kid.member, kid.family, SECRET.pat.email, `event:${CAMP_KEY}`, kid.pat.id]);
+  hidden.pat.push('evtprivate9', 'ending 7071', '"amountCents":7399', '"paidCents":7399');
   // January: Pat's share is paid by card, Lee's is declined.
   w.answers.set(kid.lee.profile, ['decline']);
   await w.run();
@@ -65,7 +76,7 @@ async function leaks(s: Scene, who: string, words: string[]): Promise<{ found: s
   const opened = new Set<string>();
   const marker = '00000000-0000-4000-8000-00000000000a';
   const more = ['families/:id/contacts', 'families/:id/statements', 'families/:id/timeline', 'families/:id/credits', 'families/:id/switcher', 'members/:id/timeline', 'members/:id/eligibility', 'members/:id/documents',
-    'messages/threads/:id', 'messages/threads/:id/messages'].map(path => '/v1/' + path.replace(':id', marker));
+    'messages/threads/:id', 'messages/threads/:id/messages', `family/event-checkout/${CAMP_KEY}`].map(path => '/v1/' + path.replace(':id', marker));
   for (const path of new Set([...everyPath(marker), ...more])) {
     if (path.startsWith('/v1/view-as')) continue;
     const query = `?memberId=${s.kid.member}&familyId=${s.kid.family}`;
@@ -102,7 +113,7 @@ test('no page shows one payer the other one, and a third parent or the student s
   }
   // The test looks at pages that hold these things: each payer does find their own.
   const own = await leaks(s, guardian(s.kid.pat.email, s), s.hidden.pat);
-  for (const page of ['/v1/me/billing', '/v1/me/payment-methods', '/v1/messages/threads', '/v1/families/:id/statements', '/v1/families/:id/timeline', '/v1/pro-shop/orders']) assert.ok(own.found.some(line => line.startsWith(page + ' ')), `${page}: ${own.found.join('; ')}`);
+  for (const page of ['/v1/me/billing', '/v1/me/payment-methods', '/v1/messages/threads', '/v1/families/:id/statements', '/v1/families/:id/timeline', '/v1/pro-shop/orders', '/v1/family/reservations', `/v1/family/event-checkout/${CAMP_KEY}`]) assert.ok(own.found.some(line => line.startsWith(page + ' ')), `${page}: ${own.found.join('; ')}`);
 });
 
 test('after one of them pays the whole bill again, cards, receipts, and an unpaid share are still private', { timeout: 300_000 }, async () => {

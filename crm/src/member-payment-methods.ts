@@ -25,7 +25,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { cardOnFileEnabled, type FlexiblePaymentsEnv } from './flexible-payments.ts';
 import { mergedAway } from './family-payment-history.ts';
-import { askTheSchool, payersOf } from './payer-scope.ts';
+import { askTheSchool, payersOf, walletOf } from './payer-scope.ts';
 import { schoolName } from './payment-followup.ts';
 import { cardIsExpired, type Queryable } from './payment-link.ts';
 import {
@@ -87,7 +87,7 @@ async function loadPlaces(pool: SqlPool, actor: Actor, familyIds: string[]): Pro
   const order = SCHOOL_LIST.map(school => String(school.id));
   const placeAt = (familyId: string, schoolId: string, students: string[]): Place => {
     const scope = scopes.get(familyId)!;
-    return { familyId: scope.familyId, schoolId, students, ...(scope.ownCards && scope.guardianId ? { payerId: scope.guardianId } : {}), closed: scope.separate && !scope.guardianId };
+    return { familyId: scope.familyId, schoolId, students, ...walletOf(scope) };
   };
   const attends = rows.map(row => placeAt(String(row.family_id), String(row.location_id), (row.students as string[]).map(String)));
   return [...attends, ...billed.filter(place => !attends.some(other => other.familyId === place.familyId && other.schoolId === place.schoolId)).map(place => placeAt(place.familyId, place.schoolId, place.students))]
