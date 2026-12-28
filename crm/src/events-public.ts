@@ -37,7 +37,7 @@ import { loadDiscounts, applyDiscounts, type Cart, type DiscountContext } from '
 import { readCustomFields, type CustomField } from './event-custom-fields.ts';
 import { findCardPayload } from './card-guard.ts';
 import { bookOnGoNinja, eventPrices, OFFER_CENTS_SQL, OPENS_SOON, priceNotSet, windowClosed } from './event-open.ts';
-import { bookedOnGoNinja, isPrivateBooking, membersOnlyRow } from './event-share.ts';
+import { goNinjaSelling, isPrivateBooking, membersOnlyRow, soldOnGoNinja } from './event-share.ts';
 import { textTheSchool } from './school-senders.ts';
 import { handlePublicCheckout, isPublicCheckoutPath, publicPaymentOn, type CheckoutDeps, type CheckoutEnv } from './event-checkout.ts';
 import { refuseEventOnHold } from './hold-gate.ts';
@@ -88,6 +88,8 @@ export type PublicEvent = {
   closesOn?: string | null;
   /** A private lesson or a birthday party. Its name is a family's, so this page never shows it. */
   privateBooking?: boolean;
+  /** The event's own picture, the one the members' homepage shows. */
+  photoUrl?: string | null;
 };
 
 export type Buyer = 'member' | 'guest';
@@ -119,7 +121,7 @@ function mapTier(row: Record<string, unknown>): PublicTier {
   };
 }
 
-function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEvent {
+function mapEvent(row: Record<string, unknown>, tiers: PublicTier[], onGoNinja: boolean): PublicEvent {
   const prices = eventPrices(row);
   return {
     id: String(row.id),
@@ -144,10 +146,11 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
     customFields: readCustomFields(row.custom_fields),
     membersOnly: membersOnlyRow(row),
     canceled: row.cancelled_at != null,
-    onGoNinja: bookedOnGoNinja(row),
+    onGoNinja,
     opensOn: row.registration_opens_on == null ? null : String(row.registration_opens_on),
     closesOn: row.registration_closes_on == null ? null : String(row.registration_closes_on),
     privateBooking: isPrivateBooking(row),
+    photoUrl: String(row.photo_url ?? '').trim() || null,
   };
 }
 
@@ -156,7 +159,7 @@ const EVENT_SELECT =
   `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on,
           start_time, end_time, description, capacity, registered,
           price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields, audience,
-          rank_advancement, cancelled_at, instructor_id,
+          rank_advancement, cancelled_at, instructor_id, photo_url,
           registration_opens_on::text as registration_opens_on, registration_closes_on::text as registration_closes_on, ${OFFER_CENTS_SQL}
    from events`;
 
@@ -171,7 +174,7 @@ async function loadEventWhere(db: Sql, column: 'slug' | 'id', value: string): Pr
      order by sort, name`,
     [row.id],
   );
-  return mapEvent(row, tierRows.rows.map(mapTier));
+  return mapEvent(row, tierRows.rows.map(mapTier), soldOnGoNinja(await goNinjaSelling(db, [row]), row));
 }
 
 /** Load a persisted event by its public slug, with its price tiers. Null when none. */
@@ -295,6 +298,7 @@ export function publicEventView(event: PublicEvent) {
     startTime: event.startTime,
     endTime: event.endTime,
     description: event.description,
+    photoUrl: event.photoUrl ?? null,
     capacity: event.capacity,
     registered: event.registered,
     // DISPLAY-only: the number/label honor spots_display; `full` is real capacity.
@@ -711,8 +715,8 @@ export function publicEventListEnabled(env: PublicListEnv | undefined): boolean 
   return env?.EVENTS_PUBLIC_LIST_ENABLED === '1';
 }
 
-function listedLink(row: Record<string, unknown>): { slug: string | null; publicUrl: string | null } {
-  const slug = row.slug && !bookedOnGoNinja(row) ? String(row.slug) : null;
+function listedLink(selling: Set<string>, row: Record<string, unknown>): { slug: string | null; publicUrl: string | null } {
+  const slug = row.slug && !soldOnGoNinja(selling, row) ? String(row.slug) : null;
   return { slug, publicUrl: slug && publicEventUrl(rowBrand(row.brand), slug) };
 }
 
@@ -732,10 +736,11 @@ export async function listMemberSiteEvents(pool: SqlPool, env: PublicListEnv | u
       where published = true and cancelled_at is null and hidden_from_students is not true
       order by starts_on nulls last, name`,
   );
-  // Go Ninja camps stay on the calendar without a link. A family's private booking is not on it at all.
+  // A date that goninja.net sells stays on the calendar without a link. A family's private booking is not on it at all.
+  const selling = await goNinjaSelling(pool, r.rows);
   const events = r.rows.filter(row => !isPrivateBooking(row)).map(row => ({
     id: String(row.id),
-    ...listedLink(row),
+    ...listedLink(selling, row),
     name: String(row.name ?? ''),
     brand: rowBrand(row.brand),
     locationId: row.location_id ? String(row.location_id) : null,

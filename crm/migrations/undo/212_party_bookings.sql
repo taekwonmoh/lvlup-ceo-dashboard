@@ -1,5 +1,5 @@
 -- Takes back 212_party_bookings.sql. Not run by migrate: this folder is only for undoing by hand.
--- Put the Worker from before 210 back first. Undo 212, then 211, then 210. It stops, and changes
+-- Put the Worker from before 210 back first. Undo 252, then 212, then 211, then 210. It stops, and changes
 -- nothing, once a party was booked or brought over, because undoing would lose how it was paid.
 
 begin;

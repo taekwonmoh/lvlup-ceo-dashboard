@@ -4,7 +4,9 @@
  */
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { eventPrices, windowClosed } from '../src/event-open.ts';
+import { loadPublicEvent, priceToJoin, tiersForBuyer } from '../src/events-public.ts';
 import { listCampWeeks } from '../src/camp-registration.ts';
 import { applyRegistrationsImport, loadContext, parseScheduleCsv, planRegistrations } from '../src/registrations-import.ts';
 import { call as rawCall, clearMoney, closeDesk, coach, desk, FAMILY, gateway, manager, MEMBER, openDesk, parent, pool, TODAY } from './money-desk.ts';
@@ -226,6 +228,60 @@ test('staff leave a price blank, take one out, or say it is free on purpose', as
   assert.equal((await pool.query('select member_price_cents from events where id = $1', [verona.id])).rows[0].member_price_cents, null);
 });
 
+test('a blank member price with a 0 for guests, saved in the staff form, does not let members in free', async () => {
+  for (const [name, audience] of [['Buddy Open', 'public'], ['Team Open', 'members']]) {
+    const form = { name, eventType: 'Tournament', locationId: 'waunakee', startsOn: inDays(30), audience, memberPriceCents: null, nonMemberPriceCents: 0 };
+    const made = (await ask(manager, 'POST', '/v1/events/admin', form)).body.event;
+    await ask(manager, 'PATCH', `/v1/events/admin/${made.id}`, { published: true });
+    for (const again of [false, true]) {
+      if (again) {
+        // It was free for everybody, and staff take the member price out.
+        await ask(manager, 'PATCH', `/v1/events/admin/${made.id}`, { free: true });
+        assert.equal((await ask(manager, 'PATCH', `/v1/events/admin/${made.id}`, form)).status, 200);
+      }
+      assert.deepEqual((await pool.query('select price_cents, member_price_cents, non_member_price_cents from events where id = $1', [made.id])).rows[0],
+        { price_cents: null, member_price_cents: null, non_member_price_cents: 0 });
+      const row = await staffRow(made);
+      assert.deepEqual([row.memberPriceCents, row.pays, row.noPrice], [null, { member: null, guest: 0 }, ['member']], 'the member box stays blank and the note says so');
+      assert.equal(code(await join(made)), 'price_not_set', name);
+      assert.deepEqual(await saved(made), NOTHING);
+    }
+  }
+  const paid = (await ask(manager, 'POST', '/v1/events/admin', { name: 'Paid Open', eventType: 'Tournament', locationId: 'waunakee', startsOn: inDays(30), memberPriceCents: null, nonMemberPriceCents: 6500 })).body.event;
+  assert.deepEqual([paid.priceCents, (await staffRow(paid)).pays], [6500, { member: 6500, guest: 6500 }], 'a real guest price still counts for both');
+});
+
+test('the price list for the owner says what the code does, also for price options', async () => {
+  const list = readFileSync(new URL('../../docs/crm/event-prices-check.sql', import.meta.url), 'utf8');
+  const prices = [null, 0, 5000];
+  const options: Array<Array<[number, boolean, boolean]>> = [
+    [], [[0, false, true]], [[3000, false, true]], [[0, false, true], [3000, false, true]], [[0, true, true]], [[3000, true, true]],
+    [[0, true, true], [4000, false, true]], [[3000, true, true], [0, false, true]], [[0, false, false]],
+  ];
+  const want = new Map<string, [string, string]>();
+  for (const general of prices) for (const member of prices) for (const guest of prices) for (const set of options) {
+    const event = await addEvent({ price_cents: general, member_price_cents: member, non_member_price_cents: guest });
+    for (const [amount, memberOnly, active] of set) await tier(event.id, amount, memberOnly, active);
+    const live = (await loadPublicEvent(pool as any, event.slug))!;
+    const says = (buyer: 'member' | 'guest') => {
+      const mine = tiersForBuyer(live, buyer).map(one => one.amountCents);
+      if (mine.length) return mine.every(one => !one) ? 'free. LOOK' : mine.some(one => !one) ? 'free option. LOOK' : 'price options';
+      const cents = priceToJoin(live, buyer);
+      return cents == null ? 'BLOCKED' : cents === 0 ? 'free. LOOK' : `$${(cents / 100).toFixed(2)}`;
+    };
+    if (!member || !guest || set.some(([amount, , active]) => active && !amount)) want.set(event.id, [says('member'), says('guest')]);
+  }
+  const rows = (await pool.query(list)).rows;
+  assert.deepEqual(Object.fromEntries(rows.map(row => [row.id, [row.opens_for_members, row.opens_for_guests]])), Object.fromEntries(want));
+
+  // The one that was missed: every price is set, and one option costs nothing.
+  const missed = await addEvent({ price_cents: 5000, member_price_cents: 5000, non_member_price_cents: 5000 });
+  await tier(missed.id, 0);
+  const found = (await pool.query(list)).rows.find(row => row.id === missed.id);
+  assert.deepEqual([found?.opens_for_members, found?.opens_for_guests], ['free. LOOK', 'free. LOOK']);
+  assert.equal((await book(missed)).status, 201, 'and it is really free');
+});
+
 test('moving somebody to an event with no price does not call it cheaper', async () => {
   const from = await addEvent({ member_price_cents: 5000, non_member_price_cents: 5000, registered: 1 });
   const to = await addEvent({ name: 'Summer Open' });
@@ -237,19 +293,24 @@ test('moving somebody to an event with no price does not call it cheaper', async
   assert.equal(moved.priceNote, 'No price is set for Summer Open. Nothing was charged or refunded. Staff check what is owed.');
 });
 
-test('the member app does not sell a Go Ninja date that goninja.net sells', async () => {
+test('the member app and the event link do not sell a Go Ninja date that goninja.net sells, and until then both do', async () => {
   const camp = await addEvent({ name: 'Summer Camp Week 1', event_type: 'camp', brand: 'goninja', location_id: 'goninjaW', all_schools: true, show_in_lvlup_member_portal: true, member_price_cents: 0, non_member_price_cents: 0 });
+  const linkOf = async () => (await shown(camp)).publicUrl;
+  const url = `https://lvlupma.com/events/${camp.slug}`;
   assert.equal((await join(camp)).body.registration.persisted, true, 'while goninja.net does not sell it, it works as before');
+  assert.deepEqual([(await book(camp)).status, await linkOf()], [201, url]);
   await pool.query('delete from event_registrations');
   await pool.query('update events set registered = 0');
   await pool.query(`insert into gn_settings (location_id, book_nights_on) values ('goninjaW', true) on conflict (location_id) do update set book_nights_on = true`);
-  assert.notEqual(code(await join(camp)), 'book_on_goninja', 'only nights are sold there');
+  assert.equal((await join(camp)).status, 200, 'only nights are sold there');
+  assert.deepEqual([(await ask('', 'GET', `/v1/public/events/${camp.slug}`)).status, await linkOf()], [200, url]);
   await pool.query('delete from event_registrations');
   await pool.query('update events set registered = 0');
   await pool.query(`insert into gn_settings (location_id, book_weeks_on) values ('goninjaW', true) on conflict (location_id) do update set book_weeks_on = true`);
   assert.equal(code(await join(camp)), 'book_on_goninja');
   assert.equal(code(await ask(parent, 'POST', '/v1/family/event-checkout/quote', { eventId: camp.id, memberIds: [MEMBER] })), 'book_on_goninja');
-  assert.equal((await shown(camp)).signupNote, 'Book this one on goninja.net');
+  assert.equal(code(await book(camp)), 'book_on_goninja');
+  assert.deepEqual([(await shown(camp)).signupNote, await linkOf()], ['Book this one on goninja.net', null]);
   assert.deepEqual(await saved(camp), NOTHING);
 });
 

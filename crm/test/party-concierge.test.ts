@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { signToken } from '../src/auth.ts';
 import { migrate } from '../src/migrate.ts';
+import { giveShortCodes } from '../src/party-short.ts';
+import { withTx } from '../src/query.ts';
 import { partyTitle } from '../src/party-concierge.ts';
 import { handleWorkerRequest, type CrmWorkerEnv } from '../worker/src/app.ts';
 import { bootstrapDatabase } from './bootstrap.ts';
@@ -190,6 +192,39 @@ test('the owner can resolve an uncertain send, and a bot cannot approve an LVLUP
   const stale = await api('POST', '/v1/bot/parties/' + uuid(6) + '/sending', { claimToken: token }, botToken);
   assert.equal(stale.status, 409);
   assert.equal(stale.json.error.code, 'awaiting_approval');
+});
+
+test('a party with its own short link needs no TinyURL, and the private link never reaches Kiki', async () => {
+  await addParty(uuid(7), { guest: '7'.repeat(32), hostCode: '8'.repeat(32) });
+  await withTx(pool, client => giveShortCodes(client, { id: uuid(7), hostName: 'Alex Sample', date: '2027-03-17', locationId: 'goninjaW' }));
+  const { host_short: hostShort } = (await pool.query(`select host_short from party_bookings where id = $1`, [uuid(7)])).rows[0];
+  const link = 'https://goninja.net/p/sample0317';
+  const claim = (await api('POST', '/v1/bot/parties/' + uuid(7) + '/claim', {}, botToken)).json;
+  const seen = [claim.party.guestLink, claim.party.shortUrl, claim.party.shortAlias, claim.party.suggestedAlias, claim.party.linkStyle];
+  assert.deepEqual(seen, [link, link, 'sample0317', 'sample0317', 'goninja.net']);
+  const save = (shortUrl: string, destination?: string) => api('POST', '/v1/bot/parties/' + uuid(7) + '/short-link', { claimToken: claim.claimToken, shortUrl, destination }, botToken);
+  for (const url of ['https://goninja.net/h/' + hostShort, 'https://tinyurl.com/' + hostShort, 'https://tinyurl.com/x?to=' + '8'.repeat(32), 'https://goninja.net/party-host']) {
+    assert.equal((await save(url)).json.error.code, 'host_link', url);
+  }
+  // Only the link of this party.
+  assert.equal((await save('https://goninja.net/p/other0317')).json.error.code, 'bad_link');
+  assert.equal((await save(link, 'https://goninja.net/p/other0317')).json.error.code, 'bad_link');
+  const mail = await api('GET', '/v1/bot/parties/' + uuid(7) + '/confirmation?claimToken=' + claim.claimToken, undefined, botToken);
+  assert.deepEqual([mail.status, mail.json.shortLink, String(mail.json.text).includes(link)], [200, link, true]);
+  const all = JSON.stringify([claim, mail.json, (await api('GET', '/v1/bot/parties/' + uuid(7), undefined, botToken)).json]);
+  for (const secret of [hostShort, '8'.repeat(32), '/h/']) assert.ok(!all.includes(secret), secret);
+  // Nothing was saved, and the email can go out. What was sent is written down.
+  assert.equal((await api('POST', '/v1/bot/parties/' + uuid(7) + '/sending', { claimToken: claim.claimToken }, botToken)).status, 200);
+  assert.equal((await pool.query(`select short_url from crm_party_concierge where booking_id = $1`, [uuid(7)])).rows[0].short_url, link);
+
+  // Kiki may still save its own short link, to the long address or the short one.
+  await addParty(uuid(8), { guest: '9'.repeat(32), hostCode: 'a'.repeat(32) });
+  await withTx(pool, client => giveShortCodes(client, { id: uuid(8), hostName: 'Alex Sample', date: '2027-03-18', locationId: 'goninjaW' }));
+  const { claimToken } = (await api('POST', '/v1/bot/parties/' + uuid(8) + '/claim', {}, botToken)).json;
+  const saved = await api('POST', '/v1/bot/parties/' + uuid(8) + '/short-link', {
+    claimToken, shortUrl: 'https://goninja.live/sample0318', destination: 'https://goninja.net/party-rsvp#' + '9'.repeat(32), alias: 'sample0318' }, botToken);
+  assert.deepEqual([saved.status, saved.json.party.shortUrl, saved.json.party.guestLink], [200, 'https://goninja.live/sample0318', 'https://goninja.net/p/sample0318']);
+  assert.equal((await pool.query(`select guest_short from party_bookings where id = $1`, [uuid(8)])).rows[0].guest_short, 'sample0318');
 });
 
 test('party concierge stays off until its switch is on', async () => {

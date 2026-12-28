@@ -81,8 +81,8 @@ import {
   type PublicTier,
 } from './events-public.ts';
 import { priceLabel, publicEventUrl } from './event-links.ts';
-import { eventPrices, goNinjaSelling, OFFER_CENTS_SQL, OPENS_SOON, refuseSoldOnGoNinja, soldOnGoNinja, windowClosed } from './event-open.ts';
-import { bookedOnGoNinja } from './event-share.ts';
+import { eventPrices, OFFER_CENTS_SQL, OPENS_SOON, refuseSoldOnGoNinja, windowClosed } from './event-open.ts';
+import { goNinjaSelling, soldOnGoNinja } from './event-share.ts';
 import { validateEventFormData, readCustomFields } from './event-custom-fields.ts';
 import {
   cancelFamilyRegistration, familyPayConfig, handleFamilyCheckout, joinEventWaitlist, readFamilyOrder, schoolsTakingPayment, takesPayment,
@@ -727,7 +727,9 @@ export async function registerFamilyForEvent(
   }
   const school = event.locationId || '';
   for (const member of members) {
-    const gate = await getRegistrationEligibility(pool, member.id, { locationId: school || undefined });
+    // Nothing is paid on this path: the event is free, or this is the waitlist. So no saved card is needed.
+    // Most families from another school have none at the school that hosts the event.
+    const gate = await getRegistrationEligibility(pool, member.id, { locationId: school || undefined, requirePaymentMethod: false });
     if (!gate.allowed) {
       throw new CrmError(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
     }
@@ -1477,7 +1479,7 @@ export async function listFamilyEvents(
       `select event_id, id, name, amount_cents from event_price_tiers where active = true and event_id = any($1::uuid[]) order by sort, name`,
       [visible.map(row => row.id)])).rows
     : [];
-  const selling = visible.some(bookedOnGoNinja) ? await goNinjaSelling(pool) : new Set<string>();
+  const selling = await goNinjaSelling(pool, visible);
   return {
     events: visible.map(row => {
       const options = tiers.filter(tier => tier.event_id === row.id).map(tier => ({ id: String(tier.id), name: String(tier.name || ''), amountCents: Number(tier.amount_cents) || 0 }));
@@ -1506,7 +1508,7 @@ export async function listFamilyEvents(
         blurb: description,
         description,
         photoUrl: row.photo_url == null || String(row.photo_url) === '' ? null : String(row.photo_url),
-        publicUrl: slug && !bookedOnGoNinja(row) ? publicEventUrl(brand, slug) : null,
+        publicUrl: slug && !soldOnGoNinja(selling, row) ? publicEventUrl(brand, slug) : null,
         capacity: row.capacity == null ? null : Number(row.capacity),
         registered: Number(row.registered || 0),
         // Null when no price is set. That is not free: signing up is refused until staff set one.
