@@ -285,12 +285,13 @@ test('the words of the message', () => {
   assert.equal(eventDates('2027-04-30', '2027-05-01'), 'April 30 and May 1, 2027');
   assert.equal(eventDates('2027-04-23', null), 'April 23, 2027');
   const facts = { name: 'LVLUP Invitational', startsOn: '2027-04-23', endsOn: '2027-04-24', chooseBy: '2027-04-09' };
-  const two = noticeWords(facts, { parent: 'Pat', students: ['Riley', 'Morgan'], own: false, reminder: false });
+  const two = noticeWords(facts, { students: ['Riley', 'Morgan'], reminder: false });
   assert.equal(two.subject, 'Choose your events for the LVLUP Invitational');
-  assert.match(two.body, /^Hi Pat,\n\nRiley and Morgan are already paid for the LVLUP Invitational on April 23 and 24, 2027\./);
-  assert.match(two.body, /Please choose the events each student will compete in by Friday, April 9:\nhttps:\/\/lvlupma\.com\/members/);
+  assert.match(two.body, /^Hi Riley and Morgan,\n\nYou are already paid for the LVLUP Invitational on April 23 and 24, 2027\./);
+  assert.match(two.body, /Please choose the events you will each compete in by Friday, April 9:\nhttps:\/\/lvlupma\.com\/members/);
   assert.doesNotMatch(two.body, /\b(tel|sms):|\d{3}-\d{4}/);
-  assert.match(noticeWords(facts, { parent: 'Lee', students: ['Lee'], own: true, reminder: true }).body, /^Hi Lee,\n\nYou are already paid/);
+  assert.match(noticeWords(facts, { students: ['Lee'], reminder: true }).body, /^Hi Lee,\n\nYou are already paid[^]*events you will compete in by Friday, April 9:/);
+  assert.doesNotMatch(two.body, /make it/);
 });
 
 test('the message: exactly those who have not chosen, one for each family, in the app and by email, and never twice', async () => {
@@ -304,7 +305,7 @@ test('the message: exactly those who have not chosen, one for each family, in th
   const seen = (await post('notice/check')).body;
   assert.deepEqual([seen.blockers, seen.counts, seen.families.length], [[], { families: 2, students: 3, emails: 2, reminders: 0 }, 2]);
   const mine = seen.families.find((one: any) => one.students.length === 2);
-  assert.match(mine.body, /Morgan and Riley are already paid/);
+  assert.match(mine.body, /^Hi Morgan and Riley,\n\nYou are already paid/);
   assert.deepEqual([gateway.emails.length, await count('messages')], [0, 0], 'looking sends nothing');
 
   const sendId = randomUUID();
@@ -482,7 +483,7 @@ test('an email that is left names only who still has to choose, and none goes to
   await pay({ [MEMBER]: { events: ['forms'] } }, { expectedTotalCents: 0 });
   assert.equal((await post('notice/send', { sendId, token: '', confirm: true })).body.emailed, 1);
   assert.equal(gateway.emails.length, 1);
-  assert.match(gateway.emails[0].text, /Morgan is already paid/);
+  assert.match(gateway.emails[0].text, /^Hi Morgan,\n\nYou are already paid/);
   assert.doesNotMatch(gateway.emails[0].text, /Riley/);
   await waitingEmails();
   await pay({ [SIBLING]: { events: ['forms'] } }, { expectedTotalCents: 0 }, [SIBLING]);
@@ -701,9 +702,9 @@ test('the message goes to the contacts of every student, and a contact of only o
     const text = (to: string) => gateway.emails.find(one => JSON.stringify(one.to).includes(to))!.text as string;
     assert.match(text('parent@example.test'), /Riley/);
     assert.match(text('parent@example.test'), /Morgan/);
-    assert.match(text('momtwo@example.test'), /Morgan is already paid/);
+    assert.match(text('momtwo@example.test'), /^Hi Morgan,\n\nYou are already paid/);
     assert.doesNotMatch(text('momtwo@example.test'), /Riley|Jordan/);
-    assert.match(text('dad@example.test'), /Riley is already paid/);
+    assert.match(text('dad@example.test'), /^Hi Riley,\n\nYou are already paid/);
     assert.doesNotMatch(text('dad@example.test'), /Morgan|Jordan/);
   } finally { await pool.query('delete from member_contacts where family_id = $1', [FAMILY]); }
 });

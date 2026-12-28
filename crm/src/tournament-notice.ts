@@ -56,25 +56,21 @@ export function eventDates(startsOn: string | null, endsOn: string | null): stri
 const andList = (names: string[]) => (names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`);
 const plain = (value: string) => value.replace(/[{}<>\r\n]/g, ' ').replace(/\s+/g, ' ').trim();
 
-/** The words of one message. `own` is an adult student with their own account. */
-export function noticeWords(event: Pick<EventFacts, 'name' | 'startsOn' | 'endsOn' | 'chooseBy'>, to: { parent: string; students: string[]; own: boolean; reminder: boolean }): { subject: string; body: string } {
+/** The words of one message. It speaks to the students by first name, whoever reads it: a parent or an adult student. */
+export function noticeWords(event: Pick<EventFacts, 'name' | 'startsOn' | 'endsOn' | 'chooseBy'>, to: { students: string[]; reminder: boolean }): { subject: string; body: string } {
   const name = plain(event.name);
   const the = /^(the|our)\b/i.test(name) ? name : `the ${name}`;
   const dates = eventDates(event.startsOn, event.endsOn);
   const by = lastDay(event.chooseBy, event.startsOn);
-  const who = to.own ? 'You' : andList(to.students.map(plain));
-  const are = to.own || to.students.length > 1 ? 'are' : 'is';
-  const they = to.own ? 'you' : to.students.length > 1 ? 'each student' : plain(to.students[0]);
   return {
     subject: `${to.reminder ? 'Reminder: choose' : 'Choose'} your events for ${the}`.slice(0, 200),
     body: [
-      to.parent ? `Hi ${plain(to.parent)},` : 'Hi,', '',
-      `${who} ${are} already paid for ${the}${dates ? ` on ${dates}` : ''}. It was part of your 2-tournament package, so there is nothing to pay for the events it covers.`, '',
-      `Please choose the events ${they} will compete in${by ? ` by ${dayWords(by)}` : ''}:`,
+      `Hi ${andList(to.students.map(plain))},`, '',
+      `You are already paid for ${the}${dates ? ` on ${dates}` : ''}. It was part of your 2-tournament package, so there is nothing to pay for the events it covers.`, '',
+      `Please choose the events you will ${to.students.length > 1 ? 'each ' : ''}compete in${by ? ` by ${dayWords(by)}` : ''}:`,
       MEMBERS_SITE, '',
       'Sign in, then press Choose events.', '',
       'If you add an event your package does not cover, you will see the price before you say yes.', '',
-      `Can't make it? Reply to this message and let us know.`, '',
       'Team LVLUP',
     ].join('\n'),
   };
@@ -93,14 +89,11 @@ const REACHED = `(o.email_status in ('sending', 'sent') or (o.email_status = 'no
  */
 async function audience(db: Sql, event: EventFacts, only?: { familyId: string; memberIds: string[]; reminder: boolean }): Promise<{ send: NoticeFamily[]; waiting: NoticeFamily[] }> {
   const rows = (await db.query(
-    `select m.id::text as id, m.family_id::text as family_id, m.location_id, m.birth_date::text as born, coalesce(nullif(btrim(m.preferred_name), ''), m.first_name) as first, m.first_name, m.last_name, m.status,
-            f.display_name as family, g.first_name as parent_first, g.last_name as parent_last, n.told, n.recent,
-            exists (select 1 from payment_splits s where s.family_id = m.family_id and (s.ends_on is null or s.after_end is null)) as two_payers
+    `select m.id::text as id, m.family_id::text as family_id, m.location_id, coalesce(nullif(btrim(m.preferred_name), ''), m.first_name) as first, m.first_name, m.last_name, m.status,
+            f.display_name as family, n.told, n.recent
        from tournament_prepaid p join event_registrations r on r.id = p.registration_id and r.status = 'registered'
        join members m on m.id = p.member_id left join families f on f.id = m.family_id
        left join tournament_entries t on t.registration_id = r.id
-       left join lateral (select gu.first_name, gu.last_name from guardian_families gf join guardians gu on gu.id = gf.guardian_id where gf.family_id = m.family_id
-                           order by case gf.role when 'payer' then 0 else 1 end, gu.created_at limit 1) g on true
        left join lateral (select to_char(max(x.at) filter (where x.reached) at time zone 'America/Chicago', 'YYYY-MM-DD') as told, max(x.at) > now() - make_interval(hours => ${QUIET_HOURS}) as recent
                             from (select greatest(o.created_at, case when o.email_status in ('sending', 'sent') then o.email_at end) as at, m.id = any(o.member_ids) and ${REACHED} as reached
                                     from tournament_notices o left join message_threads h on h.id = o.thread_id where o.event_id = p.event_id and o.family_id = m.family_id) x) n on true
@@ -110,12 +103,9 @@ async function audience(db: Sql, event: EventFacts, only?: { familyId: string; m
   for (const row of rows) families.set(String(row.family_id), [...(families.get(String(row.family_id)) ?? []), row]);
   const all = [...families].map(([familyId, own]) => {
     const one = own[0];
-    const same = (a: unknown, b: unknown) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
-    const adult = one.born && Number(chicagoToday().slice(0, 4)) - Number(String(one.born).slice(0, 4)) - (chicagoToday().slice(5) < String(one.born).slice(5) ? 1 : 0) >= 18;
-    const self = own.length === 1 && !!adult && (!one.parent_first || (same(one.parent_first, one.first_name) && same(one.parent_last, one.last_name)));
     const told = own.map(row => row.told).filter(Boolean).map(String).sort().pop() ?? null;
     const reminder = only ? only.reminder : !!told;
-    const text = noticeWords(event, { parent: String(self ? one.first : one.two_payers ? '' : one.parent_first || ''), students: own.map(row => String(row.first)), own: self, reminder });
+    const text = noticeWords(event, { students: own.map(row => String(row.first)), reminder });
     return {
       recent: !only && one.recent === true,
       item: {
@@ -178,7 +168,7 @@ async function emailsFor(db: Sql, actor: Actor, event: EventFacts, list: NoticeF
       if (part) { part.sendable.addresses.push(address); continue; }
       const whole = who.length === own.length;
       const students = who.map(index => one.students[index]);
-      const text = whole ? one : noticeWords(event, { parent: '', students: students.map(student => student.first), own: false, reminder: one.reminder });
+      const text = whole ? one : noticeWords(event, { students: students.map(student => student.first), reminder: one.reminder });
       parts.set(who.join(), { whole, students: students.map(student => student.name), sendable: { target: own[who[0]], addresses: [address], subject: text.subject, text: text.body } });
     }
     out.push({ parts: [...parts.values()], note: parts.size ? null : why[reasons.sort()[0] ?? ''] ?? 'No email' });
