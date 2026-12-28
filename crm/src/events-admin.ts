@@ -367,7 +367,7 @@ const INSERT_COLUMNS = [
   'start_time', 'end_time', 'description', 'brand', 'capacity', 'price_cents',
   'member_price_cents', 'non_member_price_cents', 'photo_url',
   'featured', 'hidden_from_students', 'spots_display', 'rank_advancement', 'tournament',
-  'custom_fields', 'all_schools', 'show_in_lvlup_member_portal', 'audience', 'slug',
+  'audience', 'custom_fields', 'all_schools', 'show_in_lvlup_member_portal', 'slug',
 ] as const;
 
 function writeParams(event: AdminEvent, slug: string): unknown[] {
@@ -376,7 +376,7 @@ function writeParams(event: AdminEvent, slug: string): unknown[] {
     event.startTime, event.endTime, event.description, event.brand, event.capacity, event.priceCents,
     event.memberPriceCents, event.nonMemberPriceCents, event.photoUrl,
     event.featured, event.hiddenFromStudents, event.spotsDisplay, event.rankAdvancement, event.tournament,
-    JSON.stringify(event.customFields), event.allSchools, event.lvlupPortal, event.audience, slug,
+    event.audience, JSON.stringify(event.customFields), event.allSchools, event.lvlupPortal, slug,
   ];
 }
 

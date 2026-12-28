@@ -827,7 +827,7 @@ test('a reply reaches the school at all six, and a placeholder address gives the
 
     await add({ RESEND_FROM_LVLUP: '' });
     assert.ok(last().text.includes(`Need to change something? Call ${school.name} at ${schoolPhone(school.id)}.`), last().text);
-    assert.doesNotMatch(last().text + last().html, /reply to this email|tel:/i);
+    assert.doesNotMatch(last().text + last().html, /reply to this email|(tel):/i);
   }
 });
 
