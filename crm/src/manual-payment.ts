@@ -33,6 +33,7 @@ import { findCardPayload, holdsCardNumber } from './card-guard.ts';
 import { assertNoCardCharge, cashKey, earlierCash, itemList, lockSaleNumber } from './earlier-charge.ts';
 import { claimKeyOk } from './gateway-claim.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { twoPayers } from './payer-scope.ts';
 import { chicagoToday } from './dates.ts';
 import { lockDue, lockTuition, resolveDue, type DeskDue } from './desk-due.ts';
 import { settleAfterDeskPayment } from './desk-settle.ts';
@@ -83,6 +84,8 @@ export type ManualPaymentBody = {
   register?: boolean;
   /** The register's number for this sale. The same number is never recorded twice. */
   saleKey?: string;
+  /** Which of two payers paid, where the family has split payments. 'unknown' when staff cannot say. */
+  payerGuardianId?: string;
   promoCode?: string;
   /** Register sales: the total on the screen, sales tax included. */
   expectedTotalCents?: number;
@@ -236,12 +239,28 @@ export function buildManualPaymentDraft(body: ManualPaymentBody, today: string =
   };
 }
 
-export type PaymentTarget = { locationId: string; familyId: string | null };
+export type PaymentTarget = { locationId: string; familyId: string | null; payerGuardianId?: string | null };
 
 /**
  * The school the money is credited to, and the member's household. The actor must
  * be able to see both the member's school and the school being credited.
  */
+/** The payer staff picked. Without a split there is one purse, so there is nothing to pick. */
+async function payerNamed(pool: SqlPool, familyId: string | null, asked: unknown): Promise<string | null> {
+  const id = String(asked || '').trim();
+  if (!familyId || id === 'unknown') return null;
+  if (!id) {
+    const choices = await twoPayers(pool, familyId);
+    if (choices.length) throw new CrmError(409, 'choose_payer', 'Two people pay for this family. Choose who paid. Nothing was recorded.', { choices });
+    return null;
+  }
+  if (!isUuid(id)) throw new CrmError(400, 'bad_payer', 'Choose who paid.');
+  const found = (await pool.query(
+    `select p.guardian_id::text as payer_id from payment_split_payers p join payment_splits s on s.id = p.split_id where s.family_id = $1 and p.guardian_id = $2 limit 1`, [familyId, id])).rows[0]?.payer_id;
+  if (!found) throw new CrmError(400, 'bad_payer', 'That person is not one of the two payers.');
+  return String(found);
+}
+
 export async function resolvePaymentTarget(pool: SqlPool, draft: ManualPaymentDraft, actor: Actor): Promise<PaymentTarget> {
   let locationId = draft.locationId;
   let familyId: string | null = null;
@@ -297,8 +316,8 @@ export async function persistManualPayment(
         `insert into manual_payments
            (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind,
             method, method_label, check_number, note, source, recorded_by,
-            tax_cents, description, ref_id, qty, line_no, claim_key, membership_id, period_on, tuition_paid_once, recorded_at)
-         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::uuid, $21::date, $22, clock_timestamp())
+            tax_cents, description, ref_id, qty, line_no, claim_key, membership_id, period_on, tuition_paid_once, payer_guardian_id, recorded_at)
+         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::uuid, $21::date, $22, $23::uuid, clock_timestamp())
          on conflict (claim_key, entry_type, line_no) where claim_key is not null do nothing`,
         [
           paymentRef,
@@ -323,6 +342,7 @@ export async function persistManualPayment(
           due?.membershipId ?? null,
           due?.periodOn ?? null,
           draft.tuitionPaidOnce,
+          target.payerGuardianId || null,
         ],
       );
       if (claimKey && !row.rowCount) return false;
@@ -502,6 +522,7 @@ export async function handleManualPayment(input: {
     };
   }
   const target = await resolvePaymentTarget(pool, draft, actor);
+  target.payerGuardianId = await payerNamed(pool, target.familyId, (body as ManualPaymentBody).payerGuardianId);
   const register = (body as ManualPaymentBody).register === true;
   const saleKey = register ? String((body as ManualPaymentBody).saleKey ?? '') : '';
   if (saleKey) {
@@ -524,7 +545,7 @@ export async function handleManualPayment(input: {
     // The same payment sent twice at once takes turns, so the second one sees the first.
     await client.query('select pg_advisory_xact_lock(hashtext($1))', [`manual:${target.familyId || draft.memberId || target.locationId}`]);
     duplicates = await findPossibleDuplicates(client, actor, {
-      ...draft, ...target, lines: sale.lines, priceCents: sale.priceCents, totalCents: sale.totalCents,
+      ...draft, ...target, payerGuardianId: target.payerGuardianId || null, lines: sale.lines, priceCents: sale.priceCents, totalCents: sale.totalCents,
     });
     if (duplicates.length) throw new CrmError(409, 'possible_duplicate', 'Nothing was recorded.');
   };

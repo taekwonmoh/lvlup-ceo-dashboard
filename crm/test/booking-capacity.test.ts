@@ -175,6 +175,7 @@ function makeMock(): Mock {
     if (q.includes('from recurring_billing_config')) return { rows: [{ enabled: false, dry_run: true }], rowCount: 1 };
     if (q.includes('from gymdesk_settings')) return empty;
     if (q.includes('/* class-access */') || q.includes("status = 'waitlist' and member_id is not null")) return empty; // classes are not limited here
+    if (/payment_splits|payer_payment_methods/.test(sql)) return { rows: [], rowCount: 0 }; // no split payments here
     throw new Error('unexpected SQL: ' + sql);
   };
 
@@ -278,7 +279,7 @@ test('a booking into an open session confirms (and never charges)', async () => 
   // The atomic guard: the session row is locked before seats are counted, and
   // nothing charges.
   assert.ok(mock.seenSql.some(s => /from class_sessions where id = \$1\s+for update/i.test(s)), 'the session row must be locked for update');
-  assert.ok(!mock.seenSql.some(s => !/registration-eligibility/i.test(s) && /charge|authorize|payment|insert into charges/i.test(s)));
+  assert.ok(!mock.seenSql.some(s => !/registration-eligibility|from payment_splits/i.test(s) && /charge|authorize|payment|insert into charges/i.test(s)));
 });
 
 // --- waiver enforcement gate ----------------------------------------------

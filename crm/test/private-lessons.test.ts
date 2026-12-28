@@ -164,6 +164,7 @@ function makeMock() {
       const event = events.get(String(params[0]));
       return event ? { rows: [{ ...event }], rowCount: 1 } : empty;
     }
+    if (/payment_splits|payer_payment_methods/.test(text)) return { rows: [], rowCount: 0 }; // no split payments here
     throw new Error('unexpected SQL: ' + text);
   };
 

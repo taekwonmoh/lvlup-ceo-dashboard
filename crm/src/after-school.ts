@@ -27,7 +27,8 @@ export async function afterSchoolStudents(db: Db, on: string, memberId: string |
             (select min(c.effective_on)::text from scheduled_cancellations c where c.membership_id = ms.id and c.status = 'scheduled') as cancel_on,
             (select jsonb_agg(jsonb_build_object('plan', s.plan_name, 'amount', s.amount_cents, 'discount', s.discount_bps, 'rate', s.rate_2027_cents, 'rateOn', s.rate_effective_on::text,
                        'crm', s.crm_next_bill_on::text, 'gymdesk', s.gymdesk_next_bill_on::text,
-                       'declined', exists (select 1 from recurring_billing_items i where i.schedule_id = s.id and i.live_claim and i.status = 'declined' and i.reason is distinct from 'payment_disputed'))
+                       'declined', exists (select 1 from recurring_billing_items i where i.schedule_id = s.id and i.live_claim and ((i.status = 'declined' and i.reason is distinct from 'payment_disputed')
+                         or (i.status = 'split' and exists (select 1 from recurring_billing_shares x where x.item_id = i.id and x.status = 'declined' and x.reason is distinct from 'payment_disputed')))))
                      order by (s.gymdesk_missing_at is null) desc, s.imported_at desc, s.id)
                from imported_billing_schedules s where s.membership_id = ms.id and s.location_id = ms.location_id and s.schedule_status in ('active', 'paused')) as lines,
             (select jsonb_agg(btrim(o.first_name) order by o.first_name, o.id) from membership_members x join members o on o.id = x.member_id

@@ -91,6 +91,12 @@ export function schoolName(locationId: string): string {
   return row ? row.name : locationId;
 }
 
+/** The name a parent knows: "LVLUP Martial Arts Waunakee", "Go Ninja Verona". */
+export const fullSchoolName = (locationId: string): string => {
+  const name = schoolName(locationId);
+  return brandForLocation(locationId) === 'goninja' || /lvlup/i.test(name) ? name : `LVLUP Martial Arts ${name}`;
+};
+
 export const cardUpdatePath = (token: string): string => `/crm/preview/card-update.html?t=${token}`;
 
 /**

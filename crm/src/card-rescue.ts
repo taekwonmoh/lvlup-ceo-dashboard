@@ -24,6 +24,7 @@ import { nextRun, prettyDay, schoolsCharging } from './billing-next-run.ts';
 import { billsWaiting, tryNextRun } from './billing-waiting.ts';
 import { CrmError } from './errors.ts';
 import { assertCanTakeCash } from './owner-rules.ts';
+import { LINK_ENDED, ownsCards, refuseFamilyCardLink } from './payer-scope.ts';
 import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { assertMayCloseDeclined, assertSwitch } from './staff-access.ts';
@@ -441,11 +442,12 @@ function visibleSchools(actor: Actor, school: string): string[] {
 }
 
 /** Whether the page behind the link can save a card: the same switches the family's own wallet needs. */
-const linkSavesCards = (env: CardRescueEnv): boolean => cardOnFileEnabled(env) && env.BILLING_CHARGES_ENABLED === '1'
+export const linkSavesCards = (env: CardRescueEnv): boolean => cardOnFileEnabled(env) && env.BILLING_CHARGES_ENABLED === '1'
   && ((env.AUTHORIZENET_MODE || 'sandbox') !== 'live' || env.AUTHORIZENET_LIVE === '1');
 
 async function mintLink(pool: Sql, env: CardRescueEnv, row: RescueCase, actorEmail?: string | null) {
   if (!linkSavesCards(env)) throw new CrmError(409, 'card_link_off', 'Families cannot save a card from this link yet. Add the card on the family\'s profile.');
+  await refuseFamilyCardLink(pool, await rescueFamily(pool, row));
   const nonceRow = (await pool.query(
     `select link_nonce, link_expires_at, link_used_at, status from declined_card_rescues where id = $1`,
     [row.id],
@@ -757,8 +759,12 @@ export async function handlePublicCardRescue(input: {
   const row = await loadByNonce(input.pool, parsed.nonce);
   const usable = !!row && !row.linkUsedAt && (row.status === 'open' || row.status === 'card_updated');
 
+  // Each card belongs to one parent now: it shows one parent's bill and card to whoever opens it, and saves a card nobody is charged on.
+  const ended = usable && await ownsCards(input.pool, await rescueFamily(input.pool, row!));
+
   if (input.method === 'GET' && input.parts.length === 4) {
     if (!usable || !row) return { status: 200, body: { valid: false as const, charged: false as const } };
+    if (ended) return { status: 200, body: { valid: false as const, expired: true as const, message: LINK_ENDED, charged: false as const } };
     const accept = linkSavesCards(input.env) && await rescueFamily(input.pool, row)
       ? await loadAcceptPublicConfig(input.pool, input.env, row.locationId, input.gatewayDeps) : null;
     const ready = accept?.clientKeyConfigured === true;
@@ -775,6 +781,7 @@ export async function handlePublicCardRescue(input: {
     };
   }
 
+  if (ended) throw new CrmError(409, 'link_ended', LINK_ENDED);
   if (input.method === 'POST' && input.parts[4] === 'open') {
     if (!usable || !row) throw new CrmError(409, 'link_unusable', 'This link has expired or was already used.');
     if (!row.linkOpenedAt) {

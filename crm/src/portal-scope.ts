@@ -78,7 +78,8 @@ export function familySelfServicePath(method: string, parts: string[]): boolean 
     || head === 'members'
     || head === 'journey'
     || head === 'referral'
-    || head === 'payment-methods';
+    || head === 'payment-methods'
+    || head === 'split';
 }
 
 /** Family routes act as the household. Staff CRM routes keep the staff actor. */

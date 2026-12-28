@@ -292,6 +292,7 @@ async function previewClassSeats(
   members: FamilyMember[],
   env?: FamilyBookingEnv | null,
   you: string | null = null,
+  actor?: Actor,
 ): Promise<ClassMemberOutcome[]> {
   const school = String(session.location_id);
   const ids = members.map(m => m.id);
@@ -349,6 +350,7 @@ async function previewClassSeats(
       continue;
     }
     const gate = await getRegistrationEligibility(db, member.id, {
+      actor,
       locationId: school,
       ...rules,
     });
@@ -433,7 +435,7 @@ export async function bookFamilyForClass(
 
   // Gate OFF — a read-only preview, no writes, no charge.
   if (!bookingEnabled(env ?? undefined)) {
-    const results = await previewClassSeats(pool, session, members, env, selfOf(actor));
+    const results = await previewClassSeats(pool, session, members, env, selfOf(actor), actor);
     await addWeeks(pool, sessionId, results);
     return summariseClass(session, results, { enabled: false, mode: 'preview', persisted: false });
   }
@@ -729,7 +731,7 @@ export async function registerFamilyForEvent(
   for (const member of members) {
     // Nothing is paid on this path: the event is free, or this is the waitlist. So no saved card is needed.
     // Most families from another school have none at the school that hosts the event.
-    const gate = await getRegistrationEligibility(pool, member.id, { locationId: school || undefined, requirePaymentMethod: false });
+    const gate = await getRegistrationEligibility(pool, member.id, { actor, locationId: school || undefined, requirePaymentMethod: false });
     if (!gate.allowed) {
       throw new CrmError(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
     }

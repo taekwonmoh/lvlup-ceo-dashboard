@@ -250,6 +250,7 @@
     if (waiting()) return false;
     cart = [];
     buyer = nobody();
+    cashPayers = null;
     memberQuery = '';
     promoCode = '';
     payMethod = '';
@@ -319,6 +320,8 @@
       if (el && el.getAttribute('data-act') === 'sign-out' && resetSale()) saleSchool = '';
     });
   }
+  /** A family with two payers: whose cash or check it is. Asked only when the server says there are two. */
+  var cashPayers = null; // { memberId, choices, picked }
 
   function cloneItems(rows) {
     return JSON.parse(JSON.stringify(rows));
@@ -1102,6 +1105,15 @@
     return 'Sales tax (' + Number((shopTax.rateMilli / 1000).toFixed(3)) + '%)';
   }
 
+  function cashPicker(ctx) {
+    var row = buyerRow(ctx);
+    if (!cashPayers || !row || cashPayers.memberId !== row.id || (payMethod !== 'cash' && payMethod !== 'check')) return '';
+    return '<p class="meta">Who paid?</p><div class="chips" role="group" aria-label="Who paid?">' + cashPayers.choices.concat([{ guardianId: 'unknown', name: 'I do not know' }]).map(function (person) {
+      var on = person.guardianId === cashPayers.picked;
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-payer" data-id="' + ctx.esc(person.guardianId) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + ctx.esc(person.name) + '</button>';
+    }).join('') + '</div>';
+  }
+
   function savedPicker(ctx) {
     var esc = ctx.esc;
     if (!ctx.live || payMethod !== 'card' || nothingDue || locked()) return '';
@@ -1119,6 +1131,7 @@
       var on = method.id === savedId;
       var exp = method.expMonth && method.expYear ? 'Expires ' + String(method.expMonth).padStart(2, '0') + '/' + String(method.expYear).slice(-2) : '';
       var detail = [gone ? 'Expired' : exp, method.isDefault ? 'Default' : ''].filter(Boolean).join(' · ');
+      if (method.owner) detail = [method.owner.name + '’s', detail].filter(Boolean).join(' · ');
       return '<button type="button" role="radio" class="pos-saved-row' + (on ? ' on' : '') + '" data-act="pos-saved" data-id="' + esc(method.id) + '" aria-checked="' + (on ? 'true' : 'false') + '"' + (gone ? ' disabled' : '') + '>' +
         '<strong>' + esc(method.label) + '</strong>' + (detail ? '<span class="meta">' + esc(detail) + '</span>' : '') + '</button>';
     }).join('') + '</div>' + (savedId ? '' : '<p class="note">Choose which one to charge.</p>');
@@ -1311,7 +1324,7 @@
         (sale.quote.discountCents ? '<div class="split"><span>Promo</span><strong>−' + esc(money(sale.quote.discountCents)) + '</strong></div>' : '') +
         (sale.tax ? '<div class="split"><span>' + esc(taxLabel()) + '</span><strong>' + esc(money(sale.tax)) + '</strong></div>' : '') +
         '<div class="pos-total"><span>Total</span><strong>' + esc(money(sale.total)) + '</strong></div>' +
-        payPicker(ctx) + savedPicker(ctx) + newCardHtml(ctx) + unclearCardHtml(ctx) + noteHtml(ctx) +
+        payPicker(ctx) + cashPicker(ctx) + savedPicker(ctx) + newCardHtml(ctx) + unclearCardHtml(ctx) + noteHtml(ctx) +
         payButton(ctx, 'pos-checkout', checkoutLabel(ctx, schoolId, sale.total));
     }
     return '<div class="pos-side' + (cartOpen ? ' open' : '') + '"><button type="button" class="pos-scrim" data-act="pos-cart-close" aria-label="Close the cart"></button>' +
@@ -1845,7 +1858,7 @@
       '<label>Category<select id="pos-misc-cat">' + cats + '</select></label></div>' +
       '<label>Note<input id="pos-misc-note" value="' + esc(draft.note || '') + '" placeholder="Optional" autocomplete="off"></label>' +
       (ctx.live ? '<label class="check"><input type="checkbox" id="pos-misc-tax"' + (draft.taxable ? ' checked' : '') + '> Add sales tax' + (taxReady(school) ? ' (' + Number((shopTax.rateMilli / 1000).toFixed(3)) + '%)' : '') + '. Use this for merchandise.</label>' : '') +
-      '<p class="meta">Sale for ' + esc(buyerLabel(ctx)) + '. Uses the same payment choice as the cart. ' + (ctx.live ? 'Not for tuition or an event sign-up. Take those from the member’s profile or the event’s roster, so they show as paid.' : 'This does not charge a card.') + '</p>' +
+      '<p class="meta">Sale for ' + esc(buyerLabel(ctx)) + '. Uses the same payment choice as the cart. ' + (ctx.live ? 'Not for tuition or an event sign-up. Take those from the member’s profile or the event’s roster, so they show as paid.' : 'This does not charge a card.') + '</p>' + cashPicker(ctx) +
       saveButton(ctx, school, draft.total, 'Save charge') + '</form>';
   }
 
@@ -2079,6 +2092,7 @@
 
   /** `paid` is what takePayment returned. A preview sale passes null. */
   function finishSale(ctx, lines, quote, locationId, paid, note, payer) {
+    cashPayers = null;
     receipt = {
       id: paid && paid.reference ? paid.reference : (ctx && ctx.live ? 'No charge' : 'POS-SAMPLE-' + String(Date.now()).slice(-4)),
       buyer: payer.name,
@@ -2386,6 +2400,7 @@
       confirmDuplicate: !retry,
     });
     if (member && isUuid(member.id)) payload.memberId = member.id;
+    if (member && cashPayers && cashPayers.memberId === member.id && cashPayers.picked) payload.payerGuardianId = cashPayers.picked;
     return ctx.api('/v1/pos/manual-payment', { method: 'POST', body: payload }).then(function (res) {
       var body = (res && res.body) || {};
       if (res && res.ok && body.persisted) {
@@ -2404,6 +2419,10 @@
       if (code === 'key_in_use') return stopSale(ctx, 'This sale changed after the first try, and that try was recorded for another buyer or school. Nothing was recorded this time. Check it under Sales before you start a new sale.', 'cash');
       if (code === 'charge_unconfirmed') return stopSale(ctx, errorText(res, ''), 'charge');
       if (signInProblem(res)) return stopSale(ctx, errorText(res, '') + ' The first try may still have been recorded.', saleUnsure);
+      if (code === 'choose_payer' && member) {
+        cashPayers = { memberId: member.id, choices: (body.error.details && body.error.details.choices) || [], picked: '' };
+        return stopSale(ctx, 'Two people pay for this family. Choose who paid, then finish the sale. Nothing was recorded.');
+      }
       saleKey = '';
       if (res.demo) return stopSale(ctx, 'Sign in to record a payment. Nothing was recorded.');
       if (res.ok) return stopSale(ctx, 'Recording cash and checks is turned off. Nothing was recorded.');
@@ -2883,9 +2902,9 @@
       return true;
     }
     if (act === 'pos-more') { shown += PAGE_SIZE; if (ctx && ctx.render) ctx.render(); return true; }
-    if (saleBusy && ['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-misc', 'pos-find', 'pos-new-sale'].indexOf(act) >= 0) return true;
+    if (saleBusy && ['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-payer', 'pos-misc', 'pos-find', 'pos-new-sale'].indexOf(act) >= 0) return true;
     // While a try has no answer the buyer, the way to pay, the school, and the items stay as they were sent.
-    if (locked() && ['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-saved-retry', 'pos-misc', 'pos-find', 'pos-sizes'].indexOf(act) >= 0) return true;
+    if (locked() && ['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-saved-retry', 'pos-payer', 'pos-misc', 'pos-find', 'pos-sizes'].indexOf(act) >= 0) return true;
     if (['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-misc'].indexOf(act) >= 0) dropTwin();
     // Another buyer or school is another sale. The payment the register was opened for is then not this one.
     if (due && ['pos-school', 'pos-guest', 'pos-member', 'pos-misc', 'pos-new-sale'].indexOf(act) >= 0) { due = null; miscDraft = null; miscOpen = act === 'pos-misc'; }
@@ -2898,6 +2917,7 @@
     if (act === 'pos-new-sale') { if (locked()) askOpen = true; saleUnsure = ''; resetSale(); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-resume') { askResume = false; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-saved') { savedId = el.getAttribute('data-id') || ''; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-payer') { if (cashPayers) cashPayers.picked = el.getAttribute('data-id') || ''; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-saved-retry') { clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-school') {
       var nextSchool = el.getAttribute('data-id') || '';

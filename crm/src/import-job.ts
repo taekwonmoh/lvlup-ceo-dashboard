@@ -386,6 +386,8 @@ export async function fillAutopayFromSavedProfiles(client: Db, locationId: strin
         and ms.status = 'active'
         and ms.manual_payment = false
         and ms.autopay_method is null
+        -- Two payers: whose card pays is their choice, not a load's.
+        and not exists (select 1 from payment_splits sp where sp.family_id = ms.family_id and (sp.ends_on is null or sp.after_end is null))
         and exists (
           select 1
             from payment_profiles pp
@@ -1017,7 +1019,7 @@ const crmBillsSchoolSql = (locationId: string) => `exists (
 
 /** The CRM took a payment for this schedule, so it bills this member even if the school's start date is moved later. */
 const crmChargedSql = (scheduleId: string) => `exists (
-  select 1 from recurring_billing_items i where i.schedule_id = ${scheduleId} and i.status = 'charged')`;
+  select 1 from recurring_billing_items i where i.schedule_id = ${scheduleId} and (i.status in ('charged', 'split') or i.reason = 'split_paid'))`;
 
 /** A person stopped this membership's billing here, and nothing of it is billed. GymDesk may still list the plan. */
 const stoppedHereSql = (membershipId: string) => `exists (
@@ -1110,9 +1112,10 @@ export async function importStaging(client: Db, input: {
              first_name = excluded.first_name,
              last_name = excluded.last_name,
              phone = coalesce(excluded.phone, guardians.phone),
-             secondary_email = coalesce(excluded.secondary_email, guardians.secondary_email),
-             email_2 = coalesce(excluded.email_2, guardians.email_2),
-             phone_2 = coalesce(excluded.phone_2, guardians.phone_2)
+             -- A second contact who is a payer of their own now is never put back.
+             secondary_email = case when guardians.second_contact_moved_to is null then coalesce(excluded.secondary_email, guardians.secondary_email) end,
+             email_2 = case when guardians.second_contact_moved_to is null then coalesce(excluded.email_2, guardians.email_2) end,
+             phone_2 = case when guardians.second_contact_moved_to is null then coalesce(excluded.phone_2, guardians.phone_2) end
            returning id`,
           [member.email, payer.first, payer.last, member.phone || null, member.email2 || null, member.email2 || null, member.phone2 || null],
         );

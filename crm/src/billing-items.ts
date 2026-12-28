@@ -7,6 +7,7 @@ import { moveEmptyMonths } from './billing-schedule.ts';
 import type { Queryable } from './payment-link.ts';
 import { importedPaidSql, TUITION_KINDS, WENT_THROUGH } from './payments-ledger.ts';
 import type { Sql } from './query.ts';
+import { reopenShares } from './split-shares.ts';
 
 /**
  * Let the next run try a declined bill again. False when the bill is not one that can be
@@ -188,6 +189,7 @@ async function reopenAt(db: Sql, itemId: string, owedCents: number, why: BackRea
  * a refund leaves the bill closed. Call it after the refund is saved. Answers how many are open again.
  */
 export async function reopenRefundedBills(db: Sql, input: { paymentRef: string; kinds: string[] }): Promise<number> {
+  const shared = await reopenRefundedShares(db, input);
   const rows = (await db.query(
     `update recurring_billing_items i
         set status = case when i.status in ('settled', 'charged') then 'skipped' else i.status end, needs_staff = true, retry_on = null, settled_with = k.parts,
@@ -205,7 +207,7 @@ export async function reopenRefundedBills(db: Sql, input: { paymentRef: string; 
                          else b.amount_cents + sum((x->>'cents')::int) filter (where x->>'ref' = $1::text) end::int as owed,
                     sum((x->>'cents')::int) filter (where x->>'ref' = $1::text) as used
                from recurring_billing_items b, jsonb_array_elements(b.settled_with) x group by b.id) k
-      where k.id = i.id and k.used > 0 and (i.status in ('charged', 'settled', 'declined', 'error') or (i.status = 'skipped' and i.needs_staff))
+      where k.id = i.id and k.used > 0 and not exists (select 1 from recurring_billing_shares x where x.item_id = i.id) and (i.status in ('charged', 'settled', 'declined', 'error') or (i.status = 'skipped' and i.needs_staff))
         and i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', $1::text))
         and (select coalesce(sum(p.amount_cents), 0) from manual_payments p
               where (p.payment_ref = $1::uuid or p.refund_of = $1::uuid) and p.status = 'paid' and p.kind = any($2::text[])) <= 0
@@ -227,7 +229,23 @@ export async function reopenRefundedBills(db: Sql, input: { paymentRef: string; 
       where i.id = $1`, [bill.itemId]);
   await saveOwedAgain(db, schedules);
   if (rows.length) await moveEmptyMonths(db, schedules, false);
-  return rows.length;
+  return rows.length + shared;
+}
+
+/** A bill two people share: only the share this payment was on is owed again, by the one who paid it. */
+async function reopenRefundedShares(db: Sql, input: { paymentRef: string; kinds: string[] }): Promise<number> {
+  const bills = (await db.query(
+    `select i.id::text as id from recurring_billing_items i
+      where i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', $1::text)) and i.status in ('split', 'settled', 'waived')
+        and exists (select 1 from recurring_billing_shares x where x.item_id = i.id)
+        and (select coalesce(sum(p.amount_cents), 0) from manual_payments p
+              where (p.payment_ref = $1::uuid or p.refund_of = $1::uuid) and p.status = 'paid' and p.kind = any($2::text[])) <= 0
+      order by i.id for update`,
+    [input.paymentRef, input.kinds],
+  )).rows;
+  let opened = 0;
+  for (const bill of bills) if (await reopenShares(db, String(bill.id), input.paymentRef, Infinity, 'payment_refunded') > 0) opened += 1;
+  return opened;
 }
 
 /**
@@ -240,8 +258,9 @@ export async function reopenSettledBills(db: Sql, input: { paymentRef: string; k
   const why = input.why || 'payment_returned';
   const part = JSON.stringify([{ source: 'ledger', ref: input.paymentRef }]);
   const bills = (await db.query(
-    `select id::text as id, schedule_id::text as schedule_id, status, needs_staff, reason, amount_cents, settled_with from recurring_billing_items
-      where settled_with @> $1::jsonb and status in ('charged', 'settled', 'waived', 'declined', 'error', 'skipped') order by bill_date desc, id for update`,
+    `select id::text as id, schedule_id::text as schedule_id, status, needs_staff, reason, amount_cents, settled_with,
+            exists (select 1 from recurring_billing_shares x where x.item_id = recurring_billing_items.id) as shared from recurring_billing_items
+      where settled_with @> $1::jsonb and status in ('charged', 'settled', 'waived', 'declined', 'error', 'skipped', 'split') order by bill_date desc, id for update`,
     [part],
   )).rows;
   if (!bills.length) return 0;
@@ -257,6 +276,12 @@ export async function reopenSettledBills(db: Sql, input: { paymentRef: string; k
   // The newest month first: the payment paid the older ones before it.
   for (const bill of bills) {
     if (short <= 0) break;
+    if (bill.shared) {
+      const owedAgain = await reopenShares(db, String(bill.id), input.paymentRef, short, why);
+      short -= owedAgain;
+      if (owedAgain) opened += 1;
+      continue;
+    }
     let owed = 0;
     // Kept on the bill, so a later return of the card payment knows this part was owed already.
     const byCard = bill.status === 'charged' || (bill.settled_with as SettledPart[]).some(row => row.backCents);
@@ -306,6 +331,8 @@ export async function reopenGivenUp(db: Sql, on: string): Promise<number> {
                                                                   and ${notCollected('p')} and lower(btrim(coalesce(p.status, ''))) is distinct from x->>'status') as gone
                    from jsonb_array_elements(b.settled_with) x) y
               where b.status = 'settled' and b.bill_date >= $1::date - 90 and b.settled_with @> '[{"source": "gymdesk"}]'
+                -- Two payers paid their own shares of it here. GymDesk's payment is not what closed it.
+                and not exists (select 1 from recurring_billing_shares s where s.item_id = b.id)
               group by b.id
              -- A payment that only doubled one the bill already had is not missed.
              having bool_or(y.gone) and coalesce(sum((y.x->>'cents')::int) filter (where not y.gone), 0) < b.amount_cents) k

@@ -50,6 +50,7 @@ function contactDb(opts: {
       const l = opts.lead ?? null;
       return { rows: l ? [l] : [], rowCount: l ? 1 : 0 };
     }
+    if (/payment_splits|payer_payment_methods/.test(t)) return { rows: [], rowCount: 0 }; // no split payments here
     throw new Error('unexpected query: ' + t.slice(0, 80));
   };
   return { query } as const;
@@ -154,6 +155,7 @@ function engineDb(opts: { guardian: GuardianRow; suppressed?: Set<string> }) {
       return { rows: [], rowCount: 0 };
     }
     if (t.startsWith('update automation_enrollments set context')) return { rows: [], rowCount: 0 };
+    if (/payment_splits|payer_payment_methods/.test(t)) return { rows: [], rowCount: 0 }; // no split payments here
     throw new Error('unexpected query: ' + t.slice(0, 80));
   };
   return { db: { query }, inserts };

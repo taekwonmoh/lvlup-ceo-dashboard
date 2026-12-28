@@ -80,6 +80,8 @@ import { handlePaymentReceipt, isPaymentReceiptPath } from '../../src/sale-recei
 import { assertStaffFamilyScope, canSeeStatements } from '../../src/family-scope.ts';
 import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
 import { handleFailedPayments, isFailedPaymentsPath } from '../../src/failed-payments.ts';
+import { handleMemberSplit, handleSplits, isMemberSplitPath, isPublicSplitSetupPath, isSplitPath } from '../../src/split-routes.ts';
+import { handlePublicSplitSetup } from '../../src/split-setup.ts';
 import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
 import { handleGymdeskHistory, isGymdeskHistoryPath } from '../../src/gymdesk-history-report.ts';
 import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
@@ -87,6 +89,7 @@ import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.t
 import { handlePaymentTasks, isPaymentTasksPath } from '../../src/payment-tasks.ts';
 import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-controls.ts';
 import { sqlClaimStore } from '../../src/gateway-claim.ts';
+import { ownCardExpired, ownCents, payerOf, payersOf, type PayerScope } from '../../src/payer-scope.ts';
 import type { Queryable } from '../../src/payment-link.ts';
 import { handleSchoolGates, isSchoolGatePath } from '../../src/charge-ledger.ts';
 import { memberBillingSummary, payBalance } from '../../src/member-billing.ts';
@@ -111,7 +114,7 @@ import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-h
 import { handleFirstClassPublic, handleFirstClassStaff, isFirstClassStaffPath, isPublicFirstClassPath } from '../../src/first-class-routes.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handleHoldCancelStaff, handlePublicHoldCancel, isHoldCancelStaffPath, isPublicHoldCancelPath } from '../../src/scheduled-cancel.ts';
-import { chicagoToday } from '../../src/dates.ts';
+import { asDay, chicagoToday } from '../../src/dates.ts';
 import { handlePlanCatalog, isPlanCatalogPath } from '../../src/plan-catalog.ts';
 import { handleAdminSettings, isAdminSettingsPath } from '../../src/admin-settings.ts';
 import { handleDiscounts, isDiscountPath } from '../../src/discounts.ts';
@@ -616,7 +619,7 @@ function isCode(err: unknown, code: string) {
   return !!err && typeof err === 'object' && (err as { code?: string }).code === code;
 }
 
-function memberView(row: Record<string, unknown>, actor: Actor) {
+function memberView(row: Record<string, unknown>, actor: Actor, scope?: PayerScope) {
   const base = {
     id: row.id,
     familyId: row.family_id,
@@ -645,6 +648,10 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
     cardExpired: money && row.card_expired === true,
     interval: row.interval || null,
   };
+  if (actor.role === 'guardian' && scope?.separate) {
+    const on = asDay(row.next_bill_on) || chicagoToday();
+    return { ...base, ...billing, amountCents: ownCents(scope, [String(row.id)], row.amount_cents == null ? null : Number(row.amount_cents), on), cardExpired: ownCardExpired(scope), yourShare: true };
+  }
   if (actor.role === 'guardian') return { ...base, ...billing };
   return {
     ...base,
@@ -682,6 +689,9 @@ async function actorFrom(
   if (!verifyFirebase) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   return verifyFirebase(token);
 }
+
+/** Refusals of the staff split payment routes that say what to do next: whom to pick, or the first day that works. */
+const SHOWN_DETAILS = new Set(['choose_payer', 'too_early', 'whose_card', 'already_here', 'same_address', 'choose_address', 'payment_waiting']);
 
 export async function dispatchCrm(input: {
   method: string;
@@ -740,7 +750,9 @@ export async function dispatchCrm(input: {
   };
   const fail = (err: unknown) => {
     if (err instanceof CrmError) {
-      return { status: err.status, body: { error: { code: err.code, message: clientMessage(err.message, secrets, redact) } } };
+      // Details can hold what the card network said, so only these are sent.
+      const details = err.details && SHOWN_DETAILS.has(err.code) ? { details: err.details } : {};
+      return { status: err.status, body: { error: { code: err.code, message: clientMessage(err.message, secrets, redact), ...details } } };
     }
     if (isCode(err, 'body_too_large')) {
       return { status: 413, body: { error: { code: 'body_too_large', message: 'Request body is too large.' } } };
@@ -1185,6 +1197,10 @@ export async function dispatchCrm(input: {
     // Family handoff page. The token is signed at the desk and carries no phone
     // or email. The page asks for those fields here, then complete reuses the
     // pipeline convert (still gated by MEMBERS_PIPELINE_WRITE_ENABLED).
+    // The private link a payer of a split gets. It shows their own share and nothing about the other payer.
+    if (isPublicSplitSetupPath(method, parts)) {
+      return await handlePublicSplitSetup({ parts, body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
+    }
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'enroll' && parts[3] === 'prefill' && parts.length === 4) {
       return await publicEnrollPrefill(pool, url.searchParams.get('t'), input.tokenSecret);
     }
@@ -1670,6 +1686,12 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
         env,
         deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
+      });
+    }
+    // Two payers on one student's tuition. Only a share's own "charge" can take money.
+    if (isSplitPath(method, parts)) {
+      return await handleSplits({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
       });
     }
     // Refunds, credits, and account adjustments. The ledger write always works.
@@ -2742,6 +2764,9 @@ export async function dispatchCrm(input: {
     }
     // A family places its own hold (family-holds). Off at each school until staff turn it on in
     // Settings. Moves the next payment; never charges. No family route cancels a membership.
+    if (isMemberSplitPath(method, parts)) {
+      return await handleMemberSplit({ method, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
+    }
     if (isFamilyHoldPath(method, parts)) {
       return await handleFamilyHolds({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
     }
@@ -2867,7 +2892,8 @@ export async function dispatchCrm(input: {
           }
         }
         const ranked = await attachPortalRanks(pool, rows);
-        return { status: 200, body: { members: ranked.map(r => memberView(r, familyActor)) } };
+        const scopes = await payersOf(pool as unknown as Queryable, familyActor, familyActor.familyIds);
+        return { status: 200, body: { members: ranked.map(r => memberView(r, familyActor, scopes.get(String(r.family_id)))) } };
       }
       assertStaff(actor);
       const scopedLocation = locationId && locationId !== 'all' ? locationId : '';
@@ -2889,13 +2915,15 @@ export async function dispatchCrm(input: {
         return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
       }
       const [ranked] = await attachPortalRanks(pool, [row]);
-      return { status: 200, body: memberView(ranked, actor) };
+      return { status: 200, body: memberView(ranked, actor, actor.role === 'guardian' ? await payerOf(pool as unknown as Queryable, actor, String(row.family_id)) : undefined) };
     }
 
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'families' && parts[2]) {
       await assertStaffFamilyScope(pool as unknown as Queryable, actor, parts[2]);
       const fam = await getFamily(pool, parts[2]);
       if (!fam) return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
+      const household = actor.role === 'guardian' || actor.role === 'member' ? await payerOf(pool as unknown as Queryable, actor, String(fam.id)) : null;
+      const guardians = household?.separate ? fam.guardians.filter((g: { id: string }) => g.id === household.guardianId) : fam.guardians;
       const members = actor.role === 'member'
         ? fam.members.filter((m: { id: string }) => m.id === actor.memberId)
         : fam.members;
@@ -2904,7 +2932,8 @@ export async function dispatchCrm(input: {
         body: {
           id: fam.id,
           displayName: fam.display_name,
-          guardians: fam.guardians.map((g: { id: string; email: string; role: string }) => ({
+          ...(household?.separate ? { otherGuardians: fam.guardians.length - guardians.length } : {}),
+          guardians: guardians.map((g: { id: string; email: string; role: string }) => ({
             id: g.id, email: g.email, role: g.role,
           })),
           members,

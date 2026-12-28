@@ -20,12 +20,17 @@
   function listHtml(esc, cards, drafts, readOnly) {
     if (!cards.length) return '<p class="quiet">No payment methods on file.</p>';
     // The GymDesk import marked every method Default. More than one mark means nobody has chosen.
-    var undecided = cards.filter(function (c) { return c.isDefault; }).length > 1;
+    // Two payers each have their own Default.
+    var marks = {};
+    cards.forEach(function (c) { var whose = c.owner ? c.owner.guardianId : ''; if (c.isDefault) marks[whose] = (marks[whose] || 0) + 1; });
+    var twice = function (c) { return marks[c.owner ? c.owner.guardianId : ''] > 1; };
+    var undecided = Object.keys(marks).some(function (whose) { return marks[whose] > 1; });
     return (undecided && !readOnly ? '<p class="note">More than one method is marked Default. Tap Make default on the one to charge.</p>' : '') +
       '<div class="wallet-list">' + cards.map(function (c) {
-        var isDefault = c.isDefault && !undecided;
+        var isDefault = c.isDefault && !twice(c);
         var exp = expiry(c);
         return '<div class="wallet-row"><div class="wallet-what"><strong>' + esc(c.label || 'Card on file') + '</strong>' +
+          (c.owner ? '<span class="badge">' + esc(c.owner.name) + '</span>' : '') +
           (exp ? (c.expired ? '<span class="badge bad">Expired ' + exp + '</span>' : '<span class="meta">Expires ' + exp + '</span>') : '') +
           (isDefault ? '<span class="badge ok">Default</span>' : '') +
           (c.shared ? '<span class="badge is-shared">Shared from another family</span>' : c.otherFamilies ? '<span class="badge is-shared">Shared with another family</span>' : '') +

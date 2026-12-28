@@ -16,11 +16,12 @@
  * All are written down in transactional_messages, so asking twice, or twice at once, sends once.
  */
 import { addDays } from './billing.ts';
-import { recurringInvoiceNumber, type PlanLine } from './billing-plan.ts';
+import { recurringInvoiceNumber, shareInvoiceNumber, type PlanLine } from './billing-plan.ts';
 import { asDay } from './dates.ts';
 import { recipientKey } from './outbound.ts';
 import { accountEmailDeps, applyPaymentFollowUp, type FollowUpDeps } from './payment-followup.ts';
 import { loadMoneyTaken } from './money-back.ts';
+import { isSeparate } from './payer-scope.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask, closePaymentTask, type PaymentTask } from './payment-tasks.ts';
 import { receiptParents } from './tuition-receipts.ts';
@@ -37,13 +38,15 @@ export type TuitionBill = {
   /** The day it was paid, or tried. */
   on: string;
   method: { type: string; brand: string | null; last4: string | null } | null;
+  /** One of two payers, when it is their share or their card. Nobody else in the family hears about it. */
+  payerGuardianId?: string | null;
   /** The school adds a card fee, and `amountCents` is without it: no card is picked yet. */
   beforeCardFee?: boolean;
 };
 
 export const billOf = (line: PlanLine, on: string): TuitionBill => ({
   locationId: line.locationId, familyId: line.familyId, memberId: line.memberId, membershipId: line.membershipId,
-  invoiceNumber: line.invoiceNumber, amountCents: line.totalCents, on, method: line.method,
+  invoiceNumber: line.invoiceNumber, amountCents: line.totalCents, on, method: line.method, payerGuardianId: line.share?.guardianId ?? line.payer?.guardianId ?? null,
 });
 
 /** "the Visa ending in 4242", "the bank account ending in 6789", or '' when the last four are not known. */
@@ -71,19 +74,21 @@ type Reach = { email: string; firstName: string; phone: string | null; bounced: 
 
 /** Who hears about a declined payment: the paying parent, then another parent, then an adult who pays for themselves. */
 async function noticePeople(db: Queryable, bill: TuitionBill): Promise<Reach[]> {
+  // Two people pay for this family and nobody knows whose bill it is. The desk is asked, and neither is written to.
+  if (!bill.payerGuardianId && await isSeparate(db, bill.familyId)) return [];
   const rows = (await db.query(
     `select p.email, p.first_name, p.phone,
             exists (select 1 from message_suppressions s where s.channel = 'email' and s.address = p.email and s.reason = 'bounced') as bounced
        from (select lower(btrim(e.email)) as email, g.first_name, g.phone, case when gf.role = 'payer' then 0 else 1 end as place, e.n, g.id
                from guardian_families gf join guardians g on g.id = gf.guardian_id
               cross join lateral (values (g.email, 1), (g.secondary_email, 2)) e(email, n)
-              where gf.family_id = $1::uuid
+              where gf.family_id = $1::uuid and ($3::uuid is null or g.id = $3::uuid)
              union all
              select lower(btrim(m.email)), m.first_name, null, 2, 1, m.id from members m
               where m.id = $2::uuid and not exists (select 1 from guardian_families gf where gf.family_id = $1::uuid)) p
       where p.email like '%_@_%' and p.email not like '%@placeholder.invalid'
       order by p.place, p.id, p.n`,
-    [bill.familyId, bill.memberId],
+    [bill.familyId, bill.memberId, bill.payerGuardianId ?? null],
   )).rows;
   return rows.map(row => ({
     email: String(row.email), firstName: String(row.first_name || '').trim(), phone: row.phone == null ? null : String(row.phone), bounced: row.bounced === true,
@@ -164,7 +169,7 @@ const REFUSED_DAYS = 3;
  * been tried for days, so the desk is told, and it is still tried.
  */
 export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bill: PaidBill, later = false, tooLong = false): Promise<string> {
-  const parents = await receiptParents(db, bill.familyId);
+  const parents = await receiptParents(db, bill.familyId, bill.payerGuardianId);
   if (!parents.length) return 'not_asked';
   const students = await studentNames(db, bill);
   const statuses: string[] = [];
@@ -212,17 +217,24 @@ export const LATE_MS = 60_000;
  */
 export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: string, later = false): Promise<void> {
   const rows = (await db.query(
-    `select i.id::text as id, i.location_id, i.membership_id::text as membership_id, i.schedule_id::text as schedule_id, i.bill_date::text as bill_date, p.*
-       from recurring_billing_items i
+    `select i.*, p.*
+       from (select i.id, null::uuid as share_id, null::smallint as slot, i.location_id, i.membership_id::text as membership_id, i.schedule_id::text as schedule_id, i.bill_date::text as bill_date,
+                    'recurring:' || i.schedule_id || ':' || to_char(i.bill_date, 'YYYY-MM-DD') as claim_key
+               from recurring_billing_items i where i.status = 'charged' and (i.notification_status is null or i.notification_status = 'failed')
+             union all
+             -- One payer's own share, paid by the run. Only that parent hears, and only if they asked for receipts.
+             select i.id, x.id, x.slot, i.location_id, i.membership_id::text, i.schedule_id::text, i.bill_date::text, x.claim_key
+               from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id
+              where x.status = 'paid' and x.gateway_transaction_id is not null and (x.notification_status is null or x.notification_status = 'failed')) i
        cross join lateral (
-         select min(p.family_id::text) as family_id, min(p.member_id::text) as member_id, min(p.paid_on)::text as paid_on,
+         select min(p.payer_guardian_id::text) as payer_id, min(p.family_id::text) as family_id, min(p.member_id::text) as member_id, min(p.paid_on)::text as paid_on,
                 min(p.method) as method, min(p.brand) as brand, min(p.last4) as last4, min(p.gateway_trans_id) as transaction_id,
                 sum(p.amount_cents)::int as cents, sum(p.fee_cents)::int as fee_cents, min(p.description) as description,
                 min(p.recorded_at) as recorded_at, to_char(min(p.recorded_at) at time zone 'America/Chicago', 'YYYY-MM-DD') as saved_on, min(p.payment_ref::text) as payment_ref, bool_or(p.receipt_status is not distinct from 'before') as before_receipts
            from manual_payments p
-          where p.claim_key = 'recurring:' || i.schedule_id || ':' || to_char(i.bill_date, 'YYYY-MM-DD') and p.entry_type = 'payment' and p.status = 'paid') p
-      where i.status = 'charged' and (i.notification_status is null or i.notification_status = 'failed') and p.recorded_at > now() - interval '30 days' and not p.before_receipts
-      order by i.id limit 200`,
+          where p.claim_key = i.claim_key and p.entry_type = 'payment' and p.status = 'paid') p
+      where p.recorded_at > now() - interval '30 days' and not p.before_receipts
+      order by i.id, i.slot limit 200`,
   )).rows;
   const taken = await loadMoneyTaken(db, rows.map(row => String(row.payment_ref)));
   const until = Date.now() + LATE_MS;
@@ -233,12 +245,13 @@ export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: st
     const since = [asDay(row.paid_on) || on, String(row.saved_on)].sort()[1];
     const status = givenBackCents > 0 && givenBackCents >= Number(row.cents) + Number(row.fee_cents) ? 'not_asked' : await sendTuitionReceipts(db, deps, {
       locationId: String(row.location_id), familyId: row.family_id as string | null, memberId: row.member_id as string | null, membershipId: row.membership_id as string | null,
-      invoiceNumber: recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)), amountCents: Number(row.cents) + Number(row.fee_cents), on: asDay(row.paid_on) || on,
+      payerGuardianId: row.payer_id as string | null,
+      invoiceNumber: row.share_id ? shareInvoiceNumber(String(row.schedule_id), String(row.bill_date), Number(row.slot) as 1 | 2) : recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)), amountCents: Number(row.cents) + Number(row.fee_cents), on: asDay(row.paid_on) || on,
       method: { type: String(row.method), brand: row.brand as string | null, last4: row.last4 as string | null },
       transactionId: row.transaction_id as string | null, feeCents: Number(row.fee_cents),
       items: [{ description: String(row.description || 'Tuition'), qty: 1, amountCents: Number(row.cents) }], givenBackCents,
     }, later, !later && addDays(since, REFUSED_DAYS) <= on);
-    if (status !== 'sending') await db.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [row.id, status]);
+    if (status !== 'sending') await db.query(`update ${row.share_id ? 'recurring_billing_shares' : 'recurring_billing_items'} set notification_status = $2 where id = $1`, [row.share_id || row.id, status]);
   }
 }
 
@@ -307,7 +320,7 @@ async function askToCall(db: Queryable, bill: TuitionBill & { returnedOn?: strin
     memberId: bill.memberId,
     invoiceNumber: bill.invoiceNumber,
     title: `A family ${status === 'unclear' ? 'may not know' : 'was not told'} their ${bill.expired ? 'saved card expired' : 'tuition payment failed'}`,
-    body: `${owed(bill)} ${bill.expired ? `due ${bill.on}. It was not charged, because ${card} has expired` : `on ${bill.returnedOn || bill.on}`}. ${WHY_NOT[status] || 'The email could not be sent.'} Please call them.`,
+    body: `${owed(bill)} ${bill.expired ? `due ${bill.on}. It was not charged, because ${card} has expired` : `on ${bill.returnedOn || bill.on}`}. ${status === 'no_email' && bill.payerGuardianId ? 'The parent who pays this has no email on file.' : WHY_NOT[status] || 'The email could not be sent.'} Please call them.`,
   }).catch(() => false);
 }
 
@@ -368,7 +381,7 @@ export async function askAboutExpiredCard(db: Queryable, bill: TuitionBill, late
 export async function sendLateDeclines(db: Queryable, deps: FollowUpDeps, now: Date, on: string, only: string[] | null = null): Promise<void> {
   const rows = (await db.query(
     `select i.id::text as id, i.location_id, i.membership_id::text as membership_id, i.schedule_id::text as schedule_id, i.bill_date::text as bill_date,
-            i.total_cents, i.attempt_count, i.retry_on::text as retry_on, to_char(i.attempted_at at time zone 'America/Chicago', 'YYYY-MM-DD') as tried_on,
+            i.total_cents, i.attempt_count, i.retry_on::text as retry_on, i.payer_guardian_id::text as payer_id, to_char(i.attempted_at at time zone 'America/Chicago', 'YYYY-MM-DD') as tried_on,
             ms.family_id::text as family_id, pp.method_type, pp.brand, pp.last4,
             (select m.id::text from membership_members mm join members m on m.id = mm.member_id
               where mm.membership_id = i.membership_id order by m.status::text in ('cancelled', 'inactive'), m.id limit 1) as member_id
@@ -389,7 +402,7 @@ export async function sendLateDeclines(db: Queryable, deps: FollowUpDeps, now: D
     const retryOn = asDay(row.retry_on);
     const bill: TuitionBill = {
       locationId: String(row.location_id), familyId: row.family_id as string | null, memberId: row.member_id as string | null, membershipId: row.membership_id as string | null,
-      invoiceNumber: recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)), amountCents: Number(row.total_cents), on: String(row.tried_on),
+      invoiceNumber: recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)), amountCents: Number(row.total_cents), on: String(row.tried_on), payerGuardianId: row.payer_id as string | null,
       method: row.method_type == null ? null : { type: String(row.method_type), brand: row.brand as string | null, last4: row.last4 as string | null },
     };
     let status = 'late';

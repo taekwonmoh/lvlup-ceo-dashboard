@@ -62,6 +62,8 @@ export type Transaction = {
   transactionId: string;
   note: string;
   recordedBy: string;
+  /** Which of two payers paid. */
+  payerName?: string;
   refundedCents: number;
   /** A refund with no clear answer yet. */
   waitingCents: number;
@@ -108,7 +110,8 @@ const ROWS = `
          sum(mp.amount_cents)::int as price_cents, case when bool_or(mp.needs_details) then null else sum(mp.tax_cents)::int end as tax_cents,
          sum(mp.fee_cents)::int as fee_cents, sum(mp.total_cents)::int as total_cents,
          coalesce(max(mp.invoice_number), '') as invoice, coalesce(max(mp.gateway_trans_id), '') as txn,
-         coalesce(max(mp.note), '') as note, max(mp.recorded_by) as recorded_by, 0 as imported_refund, 0 as credit_cents
+         coalesce(max(mp.note), '') as note, max(mp.recorded_by) as recorded_by, 0 as imported_refund, 0 as credit_cents,
+         max(mp.payer_guardian_id::text) as payer_id
     from manual_payments mp
    where mp.status = 'paid' and mp.location_id = any($1::text[]) and mp.paid_on between $2::date and $3::date
      and ($4::uuid is null or mp.member_id = $4::uuid)
@@ -120,7 +123,7 @@ const ROWS = `
          ip.method_label, ${importedPriceSql('ip')}, ip.tax_cents, coalesce(ip.fee_cents, 0),
          ${importedTotalSql('ip')},
          coalesce(ip.invoice_ref, ''), coalesce(ip.gateway_txn_ref, ''),
-         case when lower(ip.billed_to) <> lower(h.person_name) then 'Billed to ' || nullif(btrim(ip.billed_to), '') end, '', coalesce(ip.refunded_cents, 0), 0
+         case when lower(ip.billed_to) <> lower(h.person_name) then 'Billed to ' || nullif(btrim(ip.billed_to), '') end, '', coalesce(ip.refunded_cents, 0), 0, null
     from imported_payments ip
     -- Nobody in the CRM is attached, so the name is the one GymDesk's own file has.
     left join lateral (select nullif(btrim(max(r.person_name)), '') as person_name from gymdesk_history_rows r where ip.member_id is null and r.payment_id = ip.id) h on true
@@ -131,24 +134,25 @@ const ROWS = `
   select null, 'payment', 'gymdesk', lower(o.status), o.sold_on, coalesce(o.sold_at, o.imported_at), o.location_id, o.member_id::text, o.customer_name, ${orderItemsSql('o')}, 'retail',
          ${methodSql('o.method_label')}, o.method_label, ${importedPriceSql('o')}, o.tax_cents, coalesce(o.fee_cents, 0), o.total_cents,
          coalesce(nullif(o.invoice_ref, ''), o.order_number), o.gateway_txn_ref,
-         concat_ws(' · ', nullif(o.channel, ''), 'Code ' || nullif(o.discount_code, ''), case when lower(o.billed_to) <> lower(o.customer_name) then 'Billed to ' || nullif(o.billed_to, '') end), o.sold_by, coalesce(o.refunded_cents, 0), 0
+         concat_ws(' · ', nullif(o.channel, ''), 'Code ' || nullif(o.discount_code, ''), case when lower(o.billed_to) <> lower(o.customer_name) then 'Billed to ' || nullif(o.billed_to, '') end), o.sold_by, coalesce(o.refunded_cents, 0), 0, null
     from imported_shop_orders o
    where o.location_id = any($1::text[]) and o.sold_on between $2::date and $3::date
      and ($4::uuid is null or o.member_id = $4::uuid or (o.member_id is null and o.family_id = (select fm.family_id from members fm where fm.id = $4::uuid)))
      and lower(o.status) not in ${NOT_YET} and ${orderListedSql('o')}
   union all
-  select null, 'credit', 'crm', 'credit', c.used_on, c.at, c.location_id, c.member_id, '', c.description, c.kind, 'credit', 'Credit', 0, 0, 0, 0, '', '', coalesce(c.note, ''), c.actor_email, 0, c.credit_cents
+  select null, 'credit', 'crm', 'credit', c.used_on, c.at, c.location_id, c.member_id, '', c.description, c.kind, 'credit', 'Credit', 0, 0, 0, 0, '', '', coalesce(c.note, ''), c.actor_email, 0, c.credit_cents, null
     from (${CREDITS_USED}) c
    where c.location_id = any($1::text[]) and c.used_on between $2::date and $3::date and ($4::uuid is null or c.member_id = $4::uuid::text)`;
 
 const RETURNED = `(t.type not in ('payment', 'credit') or t.imported_refund > 0 or t.status in ('refunded', 'void', 'voided'))`;
 
 const FOUND = `
-  select t.*, coalesce(nullif(btrim(concat_ws(' ', m.first_name, m.last_name)), ''), t.billed_to) as member_name
-    from (${ROWS}) t left join members m on m.id::text = t.member_id
+  select t.*, coalesce(nullif(btrim(concat_ws(' ', m.first_name, m.last_name)), ''), t.billed_to) as member_name,
+         nullif(btrim(concat_ws(' ', payer.first_name, payer.last_name)), '') as payer_name
+    from (${ROWS}) t left join members m on m.id::text = t.member_id left join guardians payer on payer.id::text = t.payer_id
    where ($5::text is null or t.method = $5)
      and ($6::text is null or ($6 = 'payment' and t.type = 'payment') or ($6 = 'returned' and ${RETURNED}))
-     and ($7::text is null or concat_ws(' ', m.first_name, m.last_name, t.billed_to, t.description, t.method_label, t.invoice, t.txn, t.note)
+     and ($7::text is null or concat_ws(' ', m.first_name, m.last_name, t.billed_to, t.description, t.method_label, t.invoice, t.txn, t.note, payer.first_name, payer.last_name)
           ilike '%' || $7 || '%' or abs(t.total_cents) = $8::int or abs(t.price_cents) = $8::int)`;
 
 /** "$45", "45.50", or "1,040.00" is also looked for as an amount. */
@@ -237,6 +241,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
       transactionId: String(row.txn || ''),
       note: String(row.note || ''),
       recordedBy: String(row.recorded_by || ''),
+      ...(row.payer_name ? { payerName: String(row.payer_name) } : {}),
       refundedCents,
       waitingCents,
       waitingNote: waitingText(back),
@@ -281,10 +286,11 @@ const CSV_ROWS = 20000;
 
 function csv(rows: Transaction[]): string {
   const money = (cents: number | null) => (cents == null ? '' : (cents / 100).toFixed(2));
-  return toCsv(HEADER, rows.map(row => [
+  const payers = rows.some(row => row.payerName);
+  return toCsv(payers ? [...HEADER, 'Payer'] : HEADER, rows.map(row => [
     row.paidOn, locationLabel(row.locationId), TYPE_LABEL[row.type], plain(row.memberName), plain(row.description || row.kind),
     money(row.priceCents), money(row.taxCents), money(row.feeCents), money(row.amountCents), plain(row.method), plain(row.status.replace('_', ' ')),
-    plain(row.invoiceNumber), plain(row.transactionId), plain(row.recordedBy), plain(row.note), row.source === 'crm' ? 'CRM' : 'GymDesk', row.creditCents ? money(row.creditCents) : '',
+    plain(row.invoiceNumber), plain(row.transactionId), plain(row.recordedBy), plain(row.note), row.source === 'crm' ? 'CRM' : 'GymDesk', row.creditCents ? money(row.creditCents) : '', ...(payers ? [plain(row.payerName)] : []),
   ]));
 }
 

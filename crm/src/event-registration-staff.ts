@@ -51,7 +51,7 @@ import { canSeeStatements } from './family-scope.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { dayLabel } from './dates.ts';
-import { deliverOutbound, outboundIdempotencyKey, type OutboundEnv } from './outbound.ts';
+import { deliverOutbound, outboundIdempotencyKey, recipientKey, type OutboundEnv } from './outbound.ts';
 import { dbOutboundLog } from './outbound-log.ts';
 import { isSuppressed } from './message-suppressions.ts';
 import { resendSender } from './email-resend.ts';
@@ -871,7 +871,7 @@ async function writeMove(db: Sql, loaded: { reg: MoveRegRow; source: MoveEventRo
 
 const NOTICE_OFF: MoveNotice = { sent: false, status: 'disabled', reason: 'automation_off' };
 
-async function recipientEmail(db: Sql, plan: MovePlan): Promise<string | null> {
+async function recipientEmails(db: Sql, plan: MovePlan): Promise<string[]> {
   if (plan.familyId) {
     const found = await db.query(
       `select g.email
@@ -884,8 +884,11 @@ async function recipientEmail(db: Sql, plan: MovePlan): Promise<string | null> {
         limit 1`,
       [plan.familyId],
     );
-    const email = found.rows[0]?.email;
-    return email ? String(email).trim() : null;
+    const others = (await db.query(
+      `select distinct true as other_payer, g.email from payment_splits s join payment_split_payers p on p.split_id = s.id
+         join guardian_families gf on gf.family_id = s.family_id and gf.guardian_id = p.guardian_id join guardians g on g.id = p.guardian_id
+        where s.family_id = $1 and (s.ends_on is null or s.after_end is null)`, [plan.familyId])).rows.filter(row => row.other_payer === true);
+    return [...new Set([found.rows[0], ...others].map(row => String(row?.email || '').trim()).filter(Boolean))];
   }
   if (plan.leadId) {
     const found = await db.query(
@@ -893,25 +896,25 @@ async function recipientEmail(db: Sql, plan: MovePlan): Promise<string | null> {
       [plan.leadId],
     );
     const email = found.rows[0]?.email;
-    return email ? String(email).trim() : null;
+    return email ? [String(email).trim()] : [];
   }
-  return null;
+  return [];
 }
 
 async function queueMoveNotice(pool: SqlPool, env: EventRegistrationEnv | undefined, plan: MovePlan): Promise<MoveNotice> {
   if (env?.AUTOMATION_DELIVERY_ENABLED !== '1') return NOTICE_OFF;
   try {
-    const to = await recipientEmail(pool, plan);
+    const [to, ...others] = await recipientEmails(pool, plan);
     if (!to) return { sent: false, status: 'skipped', reason: 'no_recipient' };
     const locationId = [plan.toLocationId, plan.fromLocationId].find(id => id && schoolSender(id)) || '';
     if (!locationId) return { sent: false, status: 'skipped', reason: 'bad_location' };
     const key = String(env.RESEND_API_KEY || '').trim();
-    const delivered = await deliverOutbound(env, {
+    const send = (address: string, suffix = '') => deliverOutbound(env, {
       kind: 'registration_moved',
       channel: 'email',
       locationId,
-      to,
-      idempotencyKey: outboundIdempotencyKey('registration_moved', plan.registrationId, `${plan.fromEventId}-${plan.toEventId}`),
+      to: address,
+      idempotencyKey: outboundIdempotencyKey('registration_moved', plan.registrationId, `${plan.fromEventId}-${plan.toEventId}${suffix}`),
       memberId: plan.memberId,
       fields: {
         schoolName: schoolLabel(locationId),
@@ -923,6 +926,9 @@ async function queueMoveNotice(pool: SqlPool, env: EventRegistrationEnv | undefi
       log: dbOutboundLog(pool),
       checkSuppressed: (channel, address) => isSuppressed(pool, channel, address),
     });
+    const delivered = await send(to);
+    // The other payer, where two payers share the family.
+    for (const other of others) await send(other, `-${recipientKey(other)}`);
     return { sent: delivered.sent, status: delivered.status, reason: delivered.reason };
   } catch {
     return { sent: false, status: 'failed', reason: 'notice_failed' };

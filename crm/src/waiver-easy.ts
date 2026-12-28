@@ -14,6 +14,7 @@ import { canSeeLocation } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { brandForLocation } from './events.ts';
+import { payerOf } from './payer-scope.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { storeSignedRecords } from './waiver-routes.ts';
 import { isExampleText, loadWaiverText, type WaiverTemplate } from './waiver-text.ts';
@@ -198,7 +199,13 @@ function ageYears(birth: string | null, today: string): number | null {
   return age;
 }
 
-async function guardianOf(db: Sql, familyId: string): Promise<string> {
+/** Who signs. Where two parents each pay their own part, it is the one who is here, and never the other one. */
+async function guardianOf(db: Sql, familyId: string, actor: Actor): Promise<string> {
+  const mine = await payerOf(db, actor, familyId);
+  if (mine.split) {
+    const self = mine.selfId ? (await db.query(`select first_name, last_name from guardians where id = $1`, [mine.selfId])).rows[0] : null;
+    return self ? [self.first_name, self.last_name].filter(Boolean).join(' ') : '';
+  }
   const row = (await db.query(
     `select g.first_name, g.last_name from guardian_families gf join guardians g on g.id = gf.guardian_id
       where gf.family_id = $1 order by gf.role = 'payer' desc, g.first_name limit 1`,
@@ -222,7 +229,7 @@ export async function familyWaiverStatus(pool: SqlPool, actor: Actor) {
     const locationId = String(member.location_id);
     const template = await currentTemplate(pool, locationId, membershipCode(locationId));
     const signed = template ? await signedCurrent(pool, String(member.id), template) : true;
-    const guardianName = await guardianOf(pool, String(member.family_id));
+    const guardianName = await guardianOf(pool, String(member.family_id), actor);
     const minor = (ageYears(member.birth_date, chicagoToday()) ?? 0) < 18;
     students.push({
       memberId: String(member.id),
@@ -261,7 +268,7 @@ export async function signFamilyWaivers(pool: SqlPool, actor: Actor, body: Recor
       if (!template) throw new CrmError(409, 'example_text', 'The school’s waiver is not ready yet.');
       if (body.versionId && body.versionId !== template.versions.at(-1)!.id) throw new CrmError(409, 'text_changed', 'The waiver wording changed. Open it again before signing.');
       if (await signedCurrent(db, id, template)) continue;
-      const guardianName = (await guardianOf(db, String(member.family_id))) || String(body.signerName || '').trim();
+      const guardianName = (await guardianOf(db, String(member.family_id), actor)) || String(body.signerName || '').trim();
       if (guardianName.split(' ').filter(Boolean).length < 2) throw new CrmError(400, 'guardian_required', 'The parent or guardian name is missing from the family record.');
       const minor = (ageYears(member.birth_date, chicagoToday()) ?? 0) < 18;
       const participantName = `${member.first_name} ${member.last_name || ''}`.trim();

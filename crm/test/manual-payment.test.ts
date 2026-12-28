@@ -71,6 +71,7 @@ function fakePool(opts: { member?: { locationId: string; familyId: string | null
       return { rows: [{ location_id: m.locationId, family_id: m.familyId }], rowCount: 1 };
     }
     if (q.includes('pg_advisory_xact_lock')) return { rows: [], rowCount: 1 };
+    if (q.includes('from payment_splits')) return { rows: [], rowCount: 0 };
     if (q === 'begin' || q === 'commit' || q === 'rollback') { log.push(q); return { rows: [], rowCount: 0 }; }
     if (q.startsWith('insert into manual_payments')) {
       if (opts.failInsertAt === inserts.length) throw new Error('insert failed');

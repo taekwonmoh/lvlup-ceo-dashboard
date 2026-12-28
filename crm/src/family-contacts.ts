@@ -10,7 +10,8 @@
  *
  * Parents who live apart may not want their number shared, so a family login
  * sees contacts the studio added with the phone and email masked, and can change
- * only the ones the family added.
+ * only the ones the family added. Where two payers share the family, each sees and changes
+ * the details of the ones they added themselves, and nobody else's.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { toE164 } from './automation-run.ts';
@@ -18,13 +19,14 @@ import { isValidEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
 import { guardPagePickup } from './gn-kids.ts';
 import { familyHouseholdActor } from './parent-identity.ts';
+import { payerOf, payersOf, type PayerScope } from './payer-scope.ts';
 import { isUuid, type Sql } from './query.ts';
 
 /** Most contacts one family can add for itself. */
 export const FAMILY_CONTACT_MAX = 10;
 
 const COLUMNS = `id, family_id, member_id, kind, first_name, last_name, relationship, phone, email,
-  gets_texts, gets_emails, added_by`;
+  gets_texts, gets_emails, added_by, added_by_guardian_id`;
 const LINK_TEXT = /\d{3}[\s.)-]*\d{3}[\s.-]*\d{4}|https?:|@/i;
 
 export type FamilyContact = {
@@ -82,10 +84,13 @@ function maskEmail(email: string): string {
   return email.includes('@') ? email.slice(0, 1) + '•••@' + email.split('@')[1] : '';
 }
 
+const isTheirs = (row: Row, scope: PayerScope): boolean => !scope.separate || (!!row.added_by_guardian_id && row.added_by_guardian_id === scope.guardianId);
+
 /** What a family login may see. Studio-added and imported rows are masked and read-only. */
-function familyView(row: Row) {
+function familyView(row: Row, scope: PayerScope) {
   const contact = contactView(row);
-  const editable = contact.addedBy === 'family';
+  const editable = contact.addedBy === 'family' && isTheirs(row, scope);
+  if (scope.separate && !editable) return { ...contact, phone: '', email: '', editable };
   return {
     ...contact,
     phone: editable ? contact.phone : maskPhone(contact.phone),
@@ -165,18 +170,18 @@ async function audit(pool: Sql, actor: Actor, action: string, contactId: string)
   );
 }
 
-async function addContact(pool: Sql, actor: Actor, familyId: string, body: Row, by: 'staff' | 'family'): Promise<Row> {
+async function addContact(pool: Sql, actor: Actor, familyId: string, body: Row, by: 'staff' | 'family', guardianId: string | null = null): Promise<Row> {
   const v = readValues(body, BLANK);
   await assertChild(pool, familyId, v.memberId);
   const saved = (await pool.query(
     `insert into member_contacts
-       (family_id, member_id, kind, first_name, last_name, relationship, phone, email, gets_texts, gets_emails, added_by, sort_order)
-     select $1, $2, 'other', $3, $4, $5, $6, $7, $8, $9, $10,
+       (family_id, member_id, kind, first_name, last_name, relationship, phone, email, gets_texts, gets_emails, added_by, added_by_guardian_id, sort_order)
+     select $1, $2, 'other', $3, $4, $5, $6, $7, $8, $9, $10, $11,
             coalesce((select max(sort_order) + 1 from member_contacts where family_id = $1), 0)
       where $10 <> 'family'
          or (select count(*) from member_contacts where family_id = $1 and added_by = 'family') < ${FAMILY_CONTACT_MAX}
      returning ${COLUMNS}`,
-    [familyId, v.memberId, v.firstName, v.lastName, v.relationship || null, v.phone || null, v.email || null, v.getsTexts, v.getsEmails, by],
+    [familyId, v.memberId, v.firstName, v.lastName, v.relationship || null, v.phone || null, v.email || null, v.getsTexts, v.getsEmails, by, guardianId],
   )).rows[0] as Row | undefined;
   if (!saved) throw new CrmError(409, 'too_many_contacts', `A family can add up to ${FAMILY_CONTACT_MAX} contacts.`);
   await audit(pool, actor, 'family_contact_add', str(saved.id));
@@ -244,7 +249,8 @@ export async function handleFamilyContacts(input: Input): Promise<{ status: numb
   if (parts.length === 3 && method === 'GET') {
     const contacts: Row[] = [];
     for (const familyId of actor.familyIds) contacts.push(...await loadFamilyContacts(pool, familyId));
-    return { status: 200, body: { contacts: contacts.map(familyView) } };
+    const scopes = await payersOf(pool, actor, actor.familyIds);
+    return { status: 200, body: { contacts: contacts.map(row => familyView(row, scopes.get(str(row.family_id))!)) } };
   }
   if (method === 'POST') {
     let familyId = actor.familyIds[0];
@@ -254,13 +260,17 @@ export async function handleFamilyContacts(input: Input): Promise<{ status: numb
       if (!child || !actor.familyIds.includes(str(child.family_id))) throw new CrmError(400, 'bad_member', 'Pick a child from this family.');
       familyId = str(child.family_id);
     }
-    return { status: 201, body: { contact: familyView(await addContact(pool, actor, familyId, input.body, 'family')) } };
+    const scope = await payerOf(pool, actor, familyId);
+    if (scope.separate && !scope.guardianId) throw new CrmError(409, 'ask_front_desk', 'Please ask the front desk to add this contact.');
+    return { status: 201, body: { contact: familyView(await addContact(pool, actor, familyId, input.body, 'family', scope.guardianId), scope) } };
   }
   const row = await findContact(pool, actor.familyIds, parts[3]);
   if (row.added_by !== 'family') throw new CrmError(403, 'studio_contact', 'The studio added this contact. Ask the front desk to change it.');
+  const scope = await payerOf(pool, actor, str(row.family_id));
+  if (!isTheirs(row, scope)) throw new CrmError(403, 'not_yours', 'You did not add this contact. Ask the front desk to change it.');
   if (method === 'DELETE') {
     await removeContact(pool, actor, row);
     return { status: 200, body: { removed: str(row.id) } };
   }
-  return { status: 200, body: { contact: familyView(await editContact(pool, actor, row, input.body)) } };
+  return { status: 200, body: { contact: familyView(await editContact(pool, actor, row, input.body), scope) } };
 }

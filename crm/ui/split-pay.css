@@ -1,0 +1,39 @@
+/* Split payments: the profile section, its sheets, and the unpaid shares */
+body[data-app="staff"] .sp-card { display: grid; gap: 8px; margin-bottom: 10px; }
+body[data-app="staff"] .sp-card p, body[data-app="staff"] .sp-payer p { margin: 0; }
+body[data-app="staff"] .sp-card .split { flex-wrap: wrap; gap: 6px 12px; }
+body[data-app="staff"] .sp-payer { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+body[data-app="staff"] .sp-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+body[data-app="staff"] .sp-steps li { display: flex; gap: 8px; line-height: 1.4; }
+body[data-app="staff"] .sp-mark { flex: none; width: 1.1em; text-align: center; color: var(--green); font-weight: 700; }
+body[data-app="staff"] .sp-steps .open .sp-mark { color: var(--muted); }
+body[data-app="staff"] .sp-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+body[data-app="staff"] .sp-acts .big { width: auto; flex: 0 1 auto; margin: 0; min-height: 44px; }
+body[data-app="staff"] .sp-foot, body[data-app="staff"] .sp-sheet .sp-foot { margin-top: 8px; }
+body[data-app="staff"] .sp-stack { display: grid; }
+body[data-app="staff"] .sp-stack .big { width: 100%; }
+body[data-app="staff"] .sp-choice { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; font-weight: 500; }
+body[data-app="staff"] .sp-choice input { flex: none; width: 20px; height: 20px; min-height: 0; margin: 0; }
+body[data-app="staff"] .sp-new { display: grid; gap: 10px; }
+body[data-app="staff"] .sp-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+body[data-app="staff"] .sp-mail summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+body[data-app="staff"] .sp-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; border: 1px solid var(--line); border-radius: 12px; line-height: 1.5; }
+body[data-app="staff"] .sp-sent { color: var(--green); font-weight: 600; }
+/* Above the profile it was opened from. */
+body[data-app="staff"] .sp-sheet { z-index: 60; justify-content: center; }
+body[data-app="staff"] .sp-sheet .sheet-back { position: absolute; inset: 0; border: 0; background: transparent; }
+body[data-app="staff"] .sp-sheet .panel { position: relative; width: min(620px, 100%); }
+@media (min-width: 700px) {
+  body[data-app="staff"] .sp-sheet { align-items: center; }
+  body[data-app="staff"] .sp-sheet .panel { border-radius: 24px; padding: 24px; }
+}
+body[data-app="staff"] .sp-sheet .panel { display: grid; gap: 12px; align-content: start; }
+body[data-app="staff"] .sp-sheet .panel > * { margin: 0; min-width: 0; }
+body[data-app="staff"] .sp-sheet .panel > .meta:first-of-type { margin-bottom: -8px; }
+body[data-app="staff"] .sp-sheet h2 { font-size: 22px; }
+body[data-app="staff"] .sp-sheet fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+body[data-app="staff"] .sp-sheet legend { padding: 0; font-weight: 700; }
+body[data-app="staff"] .sp-acts .big, body[data-app="staff"] .sp-section > .big, body[data-app="staff"] .sp-section .card > .big { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  body[data-app="staff"] .sp-acts .big { flex: 1 1 100%; }
+}

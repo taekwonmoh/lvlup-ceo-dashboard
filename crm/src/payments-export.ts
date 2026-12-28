@@ -30,7 +30,7 @@ export async function paymentsCsv(pool: SqlPool, input: { from: string; to: stri
        select ip.paid_on, ip.location_id, 'payment' as type, coalesce(ip.kind, '') as kind, '' as item,
               ${importedPriceSql('ip')} as amount_cents, ip.tax_cents, coalesce(ip.fee_cents, 0) as fee_cents,
               coalesce(ip.method_label, '') as method, '' as invoice, coalesce(ip.gateway_txn_ref, '') as txn, 'GymDesk' as source,
-              ip.id::text as ref, 1 as line_no, 0 as credit_cents
+              ip.id::text as ref, 1 as line_no, 0 as credit_cents, '' as payer
          from imported_payments ip
         where ${importedPaidSql('ip')} and not ${importedInLedgerSql('ip')}
        union all
@@ -38,34 +38,37 @@ export async function paymentsCsv(pool: SqlPool, input: { from: string; to: stri
        select ip.paid_on, ip.location_id, 'refund', coalesce(ip.kind, ''), '',
               ${importedCentsSql('ip')} - ${importedPriceSql('ip')}, ${importedCentsSql('ip', 'tax_cents')} - ip.tax_cents,
               coalesce(${importedCentsSql('ip', 'fee_cents')} - ip.fee_cents, 0),
-              coalesce(ip.method_label, ''), '', coalesce(ip.gateway_txn_ref, ''), 'GymDesk', ip.id::text, 2, 0
+              coalesce(ip.method_label, ''), '', coalesce(ip.gateway_txn_ref, ''), 'GymDesk', ip.id::text, 2, 0, ''
          from imported_payments ip
         where ${importedPaidSql('ip')} and ip.refunded_cents > 0 and not ${importedInLedgerSql('ip')}
        union all
        select o.sold_on, o.location_id, 'payment', 'retail', ${orderItemsSql('o')}, ${importedPriceSql('o')}, o.tax_cents, coalesce(o.fee_cents, 0),
-              o.method_label, o.invoice_ref, o.gateway_txn_ref, 'GymDesk', o.id::text, 1, 0
+              o.method_label, o.invoice_ref, o.gateway_txn_ref, 'GymDesk', o.id::text, 1, 0, ''
          from imported_shop_orders o where ${importedPaidSql('o')} and ${orderListedSql('o')}
        union all
        select o.sold_on, o.location_id, 'refund', 'retail', ${orderItemsSql('o')},
               ${importedCentsSql('o')} - ${importedPriceSql('o')}, ${importedCentsSql('o', 'tax_cents')} - o.tax_cents, coalesce(${importedCentsSql('o', 'fee_cents')} - o.fee_cents, 0),
-              o.method_label, o.invoice_ref, o.gateway_txn_ref, 'GymDesk', o.id::text, 2, 0
+              o.method_label, o.invoice_ref, o.gateway_txn_ref, 'GymDesk', o.id::text, 2, 0, ''
          from imported_shop_orders o where ${importedPaidSql('o')} and o.refunded_cents > 0 and ${orderListedSql('o')}
        union all
        select mp.paid_on, mp.location_id, mp.entry_type, mp.kind, coalesce(mp.description, ''),
               mp.amount_cents, case when mp.needs_details then null else mp.tax_cents end, mp.fee_cents,
               mp.method_label, coalesce(mp.invoice_number, ''), coalesce(mp.gateway_trans_id, ''), 'CRM',
-              mp.payment_ref::text, mp.line_no, 0
+              mp.payment_ref::text, mp.line_no, 0,
+              coalesce((select btrim(concat_ws(' ', g.first_name, g.last_name)) from guardians g where g.id = mp.payer_guardian_id), '')
          from manual_payments mp
         where mp.status = 'paid'
        union all
-       select c.used_on, c.location_id, 'credit', c.kind, c.description, 0, 0, 0, '', '', '', 'CRM', c.id::text, 1, c.credit_cents
+       select c.used_on, c.location_id, 'credit', c.kind, c.description, 0, 0, 0, '', '', '', 'CRM', c.id::text, 1, c.credit_cents, ''
          from (${CREDITS_USED}) c
      ) p
      where p.paid_on >= $1::date and p.paid_on <= $2::date and p.location_id = any($3::text[])
      order by p.paid_on, p.location_id, p.ref, p.line_no`,
     [input.from, input.to, input.locations],
   );
-  return toCsv(HEADER, res.rows.map(row => [
+  // Only where two parents each pay a part is there a column for who paid.
+  const payers = res.rows.some(row => row.payer);
+  return toCsv(payers ? [...HEADER, 'Payer'] : HEADER, res.rows.map(row => [
     asDay(row.paid_on) || '',
     locationLabel(String(row.location_id)),
     String(row.type),
@@ -80,5 +83,6 @@ export async function paymentsCsv(pool: SqlPool, input: { from: string; to: stri
     plain(row.txn),
     String(row.source),
     Number(row.credit_cents) ? dollars(row.credit_cents) : '',
+    ...(payers ? [plain(row.payer)] : []),
   ]));
 }

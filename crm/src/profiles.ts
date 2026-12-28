@@ -10,6 +10,7 @@ import { findCardPayload } from './card-guard.ts';
 import { isLocationId } from './automations.ts';
 import { guardPagePickup } from './gn-kids.ts';
 import { assertNoPhoneText, joinName } from './names.ts';
+import { payerOf, type PayerScope } from './payer-scope.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { applyTaskTags, writeTag } from './tag-effects.ts';
 
@@ -220,6 +221,22 @@ export async function pinNote(db: Sql, actor: Actor | null, noteId: string, body
   }
 }
 
+const digits = (value: unknown) => String(value ?? '').replace(/\D/g, '').slice(-10);
+const lower = (value: unknown) => String(value ?? '').trim().toLowerCase();
+
+/** Two payers: is this contact really the other one, by name, address, or number? Their details are left out. Pickup rights are not. */
+async function otherPayers(db: Sql, scope: PayerScope): Promise<((row: Record<string, unknown>) => boolean) | null> {
+  if (!scope.separate) return null;
+  const people = (await db.query(
+    `select g.id::text as id, g.first_name, g.last_name, g.email, g.secondary_email, g.email_2, g.phone, g.phone_2
+       from guardians g where g.id in (select p.guardian_id from payment_split_payers p join payment_splits s on s.id = p.split_id where s.family_id = $1) and g.id is distinct from $2::uuid`,
+    [scope.familyId, scope.guardianId],
+  )).rows;
+  return row => people.some(person => (lower(row.first_name) && lower(row.first_name) === lower(person.first_name) && lower(row.last_name) === lower(person.last_name))
+    || (lower(row.email) && [person.email, person.secondary_email, person.email_2].map(lower).includes(lower(row.email)))
+    || (digits(row.phone) && [person.phone, person.phone_2].map(digits).includes(digits(row.phone))));
+}
+
 export async function listContacts(db: Sql, actor: Actor | null, familyId: string) {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertUuid(familyId);
@@ -240,15 +257,19 @@ export async function listContacts(db: Sql, actor: Actor | null, familyId: strin
     [familyId],
   );
   const rows = await db.query(
-    `select id, member_id, kind, label, first_name, last_name, phone, email, relationship, sort_order
+    `select id, member_id, kind, label, first_name, last_name, phone, email, relationship, sort_order, added_by_guardian_id::text as added_by_guardian_id
      from member_contacts where family_id = $1 order by sort_order, created_at, id`,
     [familyId],
   );
+  const scope = actor.role === 'guardian' || actor.role === 'member' ? await payerOf(db, actor, familyId) : null;
+  const other = scope ? await otherPayers(db, scope) : null;
+  // The same rule as /v1/family/contacts: with two payers, each sees the phone and email only of contacts they added.
+  const hides = scope?.separate ? (row: Record<string, unknown>) => !row.added_by_guardian_id || row.added_by_guardian_id !== scope.guardianId || !!other?.(row) : null;
   return {
     status: 200,
     body: {
       label: label.rows[0]?.contacts_label || 'Emergency contacts',
-      contacts: rows.rows.map(row => ({
+      contacts: rows.rows.map(row => (hides?.(row) ? { ...row, phone: null, email: null } : row)).map(row => ({
         id: row.id,
         memberId: row.member_id,
         kind: row.kind,

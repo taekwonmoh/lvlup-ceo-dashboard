@@ -983,17 +983,20 @@
     var liveBill = ui.billingLive && ui.billingLive.tiles
       ? '<div class="note">Sandbox billing summary. Collected ' + esc(uiLib.money(ui.billingLive.tiles.collected.cents)) + '. Nothing was charged.</div>'
       : '';
+    // Two people pay: this parent sees only their own share and their own cards.
+    var split = window.CrmMySplit ? window.CrmMySplit.html(holdCtx(who)) : '';
+    var separate = !!split && window.CrmMySplit.separate();
     return '<h1>Payments</h1>' + uiLib.liveNote(ui.liveNote) + liveBill + '<p class="lede">Preview only. Nothing is charged from this screen.</p>' +
-      balanceCard() +
-      '<div class="card" data-bonus-month="true"><div class="meta">Next draft</div><div class="price">' + esc(uiLib.money(0)) + '</div><div>' + esc(rules.prettyDate(data.nextDraftOn)) + ' · Referral bonus month</div>' +
+      balanceCard() + split +
+      (separate ? '' : '<div class="card" data-bonus-month="true"><div class="meta">Next draft</div><div class="price">' + esc(uiLib.money(0)) + '</div><div>' + esc(rules.prettyDate(data.nextDraftOn)) + ' · Referral bonus month</div>' +
       '<p class="meta">Sample tuition is waived for this draft. Pro Shop stays full price. Nothing was charged.</p></div>' +
       '<div class="card"><div class="meta">Following draft</div><div class="price">' + esc(uiLib.money(amount)) + '</div><div>' + esc(who.plan) + '</div>' +
-      '<p>Tuition credit ready: <strong>' + esc(uiLib.money(data.creditCents)) + '</strong></p></div>' +
-      cardOnFileCard() + form +
+      '<p>Tuition credit ready: <strong>' + esc(uiLib.money(data.creditCents)) + '</strong></p></div>') +
+      (separate ? '' : cardOnFileCard()) + form +
       historyList() +
-      '<h2>Receipts</h2>' + data.receipts.map(function (row) {
+      (separate ? '' : '<h2>Receipts</h2>' + data.receipts.map(function (row) {
         return '<div class="card split"><div><strong>' + esc(row.label) + '</strong><div class="meta">' + esc(rules.prettyDate(row.on)) + '</div></div><div>' + esc(uiLib.money(row.cents)) + '</div></div>';
-      }).join('');
+      }).join(''));
   }
 
   function upgrade(who) {
@@ -2217,6 +2220,7 @@ function hostPanel() {
     if (window.CrmWaivers && window.CrmWaivers.handle(act, el, waiverCtx())) return;
     if (window.CrmPulse && window.CrmPulse.handle(act, el, memberPulseCtx(who))) return;
     if (window.CrmMyHold && window.CrmMyHold.handle(act, el, holdCtx(who))) return;
+    if (window.CrmMySplit && window.CrmMySplit.handle(act, el, holdCtx(who))) return;
     if (uiLib.handleAuthAct(act, function (tone, text) {
       if (tone === 'ok' && (act === 'auth-code' || act === 'auth-token' || act === 'sign-out')) pullLive();
       toast(tone, text);
@@ -2885,6 +2889,7 @@ function hostPanel() {
 
   function pullLive() {
     if (window.CrmMyHold) window.CrmMyHold.load(holdCtx(person()));
+    if (window.CrmMySplit) window.CrmMySplit.load(holdCtx(person()));
     if (uiLib.dataMode() !== 'live') {
       ui.liveNote = '';
       ui.catalog = null;

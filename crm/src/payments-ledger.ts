@@ -66,6 +66,10 @@ export type GatewayPayment = {
   needsDetails?: boolean;
   /** The bill or event spot this pays for, when the register was opened from one. */
   due?: DeskDue | null;
+  /** The parent who paid, in a family with two payers. */
+  payerGuardianId?: string | null;
+  /** The share of a split bill this paid. */
+  billingShareId?: string | null;
 };
 
 export type RecordResult = {
@@ -79,6 +83,11 @@ export type RecordResult = {
 /** The claim key for one schedule and one billing date. The billing run and the sweep share it. */
 export function recurringClaimKey(scheduleId: string, billDate: string): string {
   return `recurring:${scheduleId}:${billDate}`;
+}
+
+/** The same for one payer's share of a split bill. */
+export function shareClaimKey(scheduleId: string, billDate: string, slot: 1 | 2): string {
+  return `${recurringClaimKey(scheduleId, billDate)}:${slot}`;
 }
 
 /** Split cents over weights so the parts always add up to the whole. */
@@ -299,17 +308,20 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
          (payment_ref, location_id, member_id, family_id, membership_id, paid_on, period_on, amount_cents, tax_cents,
           fee_cents, status, kind, description, ref_id, qty, line_no, method, method_label, note, source, recorded_by,
           claim_key, gateway_trans_id, invoice_number, merchant_location_id, customer_profile_id, payment_profile_id,
-          brand, last4, needs_details)
+          brand, last4, needs_details, payer_guardian_id, billing_share_id)
        select $1::uuid, $2, (select m.id from members m where m.id = $3::uuid),
               coalesce($4::uuid, (select m.family_id from members m where m.id = $3::uuid)), $5::uuid, $6::date, $7::date,
               l.amount_cents, l.tax_cents, l.fee_cents, 'paid', l.kind, l.description, l.ref_id, l.qty, l.line_no,
-              $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
+              $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
+              -- A card that belongs to one parent says who paid, also after their split has ended.
+              coalesce($23::uuid, (select o.guardian_id from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id
+                                    where pp.customer_profile_id = $17 and pp.payment_profile_id = $18 and o.family_id = coalesce($4::uuid, (select m.family_id from members m where m.id = $3::uuid)) limit 1)), $24::uuid
          from jsonb_to_recordset($22::jsonb) as l(line_no int, kind text, description text, ref_id text, qty int,
               amount_cents int, tax_cents int, fee_cents int)
         where not exists (select 1 from manual_payments p
                            where p.entry_type = 'payment' and $14::text is not null and p.gateway_trans_id = $14)
        on conflict do nothing
-       returning payment_ref)${counted.length ? `, ${saveCountedSql({ sales: '$23', paymentRef: '$1', membershipId: '$5', periodOn: '$7', kinds: '$24', actor: '$12', locationId: '$2', when: 'exists (select 1 from saved)' })}` : ''}
+       returning payment_ref)${counted.length ? `, ${saveCountedSql({ sales: '$25', paymentRef: '$1', membershipId: '$5', periodOn: '$7', kinds: '$26', actor: '$12', locationId: '$2', when: 'exists (select 1 from saved)' })}` : ''}
        select payment_ref from saved`,
       [
         crypto.randomUUID(), payment.locationId, member, family,
@@ -319,7 +331,7 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
         text(payment.note, 300), payment.source, String(payment.recordedBy || '').slice(0, 120),
         payment.claimKey, transactionId, text(payment.invoiceNumber, 40), text(payment.merchantLocationId, 60),
         text(payment.customerProfileId, 40), text(payment.paymentProfileId, 40), text(payment.brand, 40), last4,
-        payment.needsDetails === true, JSON.stringify(lines), ...(counted.length ? [JSON.stringify(counted), TUITION_KINDS] : []),
+        payment.needsDetails === true, JSON.stringify(lines), payment.payerGuardianId || null, payment.billingShareId || null, ...(counted.length ? [JSON.stringify(counted), TUITION_KINDS] : []),
       ],
     );
     if (saved.rowCount) {
@@ -372,6 +384,8 @@ export const CLAIM_COLUMNS = `c.idempotency_key, c.location_id, c.amount_cents, 
 export const DAILY_BILL_SELECT = `select i.id, i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.membership_id,
        i.amount_cents, i.credit_cents, i.fee_cents, i.gateway_transaction_id, i.attempt_count, i.method_label, ms.family_id,
        s.plan_name, pp.location_id as merchant_location_id, pp.customer_profile_id, pp.payment_profile_id, pp.brand, pp.last4,
+       -- Whose card it was sent to. A bill from before that was written down: whoever owns the card.
+       coalesce(i.payer_guardian_id, (select o.guardian_id from payer_payment_methods o where o.payment_profile_id = i.payment_profile_id and o.family_id = ms.family_id))::text as payer_guardian_id,
        (select mm.member_id from membership_members mm where mm.membership_id = i.membership_id order by mm.member_id limit 1) as member_id,
        to_char(coalesce(i.attempted_at, i.updated_at) at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on
   from recurring_billing_items i
@@ -398,6 +412,7 @@ export function paymentFromDailyBill(row: Record<string, any>): GatewayPayment {
     brand: row.brand == null ? null : String(row.brand),
     last4: row.last4 == null ? null : String(row.last4),
     source: 'recurring',
+    ...(row.payer_guardian_id ? { payerGuardianId: String(row.payer_guardian_id) } : {}),
     lines: [{
       // The same words and category the daily run saves.
       category: isGoNinjaAfterschool(String(row.location_id), planName) ? 'gn_after_school' : String(row.location_id).startsWith('goninja') ? 'gn_classes' : 'tuition',
@@ -405,6 +420,28 @@ export function paymentFromDailyBill(row: Record<string, any>): GatewayPayment {
       amountCents: Number(row.amount_cents),
       feeCents: Number(row.fee_cents) || 0,
     }],
+  };
+}
+
+/** SQL: one payer's share, in the shape paymentFromDailyBill reads. The amounts are what the card was charged. */
+export const SHARE_BILL_SELECT = `select x.id, x.item_id, x.slot, x.guardian_id, i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.membership_id,
+       x.total_cents - x.fee_cents as amount_cents, i.credit_cents, x.fee_cents, x.total_cents, x.gateway_transaction_id, x.attempt_count, x.method_label, x.status, x.reason, x.updated_at, ms.family_id,
+       s.plan_name, pp.location_id as merchant_location_id, pp.customer_profile_id, pp.payment_profile_id, pp.brand, pp.last4,
+       (select mm.member_id from membership_members mm where mm.membership_id = i.membership_id order by mm.member_id limit 1) as member_id,
+       to_char(coalesce(x.attempted_at, x.updated_at) at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on
+  from recurring_billing_shares x
+  join recurring_billing_items i on i.id = x.item_id
+  left join memberships ms on ms.id = i.membership_id
+  left join imported_billing_schedules s on s.id = i.schedule_id
+  left join payment_profiles pp on pp.id = x.payment_profile_id`;
+
+export function paymentFromShare(row: Record<string, any>): GatewayPayment {
+  const payment = paymentFromDailyBill(row);
+  return {
+    ...payment,
+    claimKey: shareClaimKey(String(row.schedule_id), String(row.bill_date), Number(row.slot) as 1 | 2),
+    payerGuardianId: String(row.guardian_id), billingShareId: String(row.id),
+    lines: payment.lines.map(line => ({ ...line, description: `${line.description} (split payment)` })),
   };
 }
 
@@ -440,9 +477,18 @@ export async function sweepUnrecordedPayments(db: Queryable): Promise<{ found: n
                                or p.gateway_trans_id = i.gateway_transaction_id))
       order by i.bill_date limit 500`,
   );
+  // A share is paid by card when nothing on the bill says how. closeStaleShares() puts the payment on the bill.
+  const shares = await db.query(
+    `${SHARE_BILL_SELECT}
+      where x.status = 'paid' and x.attempted_at is not null and x.total_cents > x.fee_cents and x.updated_at < now() - interval '2 minutes'
+        and coalesce((select sum((part->>'cents')::int) from jsonb_array_elements(i.settled_with) part where part->>'share' = x.id::text), 0) < x.paid_cents
+        and not exists (select 1 from manual_payments p where p.entry_type = 'payment' and (p.claim_key = x.claim_key or p.gateway_trans_id = x.gateway_transaction_id))
+      order by i.bill_date limit 500`,
+  );
   const missing: GatewayPayment[] = [
     ...claims.rows.map(paymentFromClaim),
     ...recurring.rows.map(paymentFromDailyBill),
+    ...shares.rows.map(paymentFromShare),
   ];
   let recorded = 0;
   for (const payment of missing) {

@@ -100,7 +100,7 @@ const NOT_REACHED = new Set<ReceiptStatus>(['not_sent', 'no_email', 'bounced']);
 async function toEach(db: Queryable, paid: PaidPayment, tuition: boolean, back: boolean, one: (email: string | null, who: string) => Promise<ReceiptStatus>): Promise<Told> {
   const payer = !tuition || back ? await buyerEmail(db, paid) : null;
   if (!tuition && !back) return { status: await one(payer, ''), missed: [] };
-  const asked = await receiptParents(db, paid.familyId);
+  const asked = await receiptParents(db, paid.familyId, paid.payerGuardianId);
   const same = (email: string) => email.trim().toLowerCase() === payer?.trim().toLowerCase();
   if (payer && !asked.some(parent => same(parent.email))) asked.unshift({ email: payer, firstName: '' });
   if (!asked.length && back) return { status: await one(null, ''), missed: [] };

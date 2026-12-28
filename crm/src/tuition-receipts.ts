@@ -13,6 +13,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { guardianFamilies } from './member-payment-methods.ts';
 import { paymentDeclineNoticesEnabled, receiptEmailsSending, type FollowUpEnv } from './payment-followup.ts';
+import { isSeparate } from './payer-scope.ts';
 import type { Queryable } from './payment-link.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 
@@ -35,17 +36,21 @@ export async function wantingReceipts(db: Queryable, emails: unknown[]): Promise
   return new Set(rows.map(row => String(row.email)));
 }
 
-/** The family's parents whose sign-in email wants tuition receipts. Usually nobody. */
-export async function receiptParents(db: Queryable, familyId: string | null): Promise<Array<{ email: string; firstName: string }>> {
-  if (!familyId) return [];
+/**
+ * The family's parents whose sign-in email wants tuition receipts. Usually nobody. `payerId` is the
+ * one of two payers whose money it was: then only that parent, whatever the other one chose. While
+ * two people pay for the family and nobody knows whose money it was, no parent is written to.
+ */
+export async function receiptParents(db: Queryable, familyId: string | null, payerId: string | null = null): Promise<Array<{ email: string; firstName: string }>> {
+  if (!familyId || (!payerId && await isSeparate(db, familyId))) return [];
   return (await db.query(
     `select c.email, coalesce(min(g.first_name), '') as first_name
        from tuition_receipt_choices c
        join guardians g on lower(btrim(g.email)) = c.email or lower(btrim(g.secondary_email)) = c.email
        join guardian_families gf on gf.guardian_id = g.id
-      where gf.family_id = $1 and c.wants and c.email not like '%@placeholder.invalid'
+      where gf.family_id = $1 and ($2::uuid is null or g.id = $2::uuid) and c.wants and c.email not like '%@placeholder.invalid'
       group by c.email order by c.email`,
-    [familyId],
+    [familyId, payerId],
   )).rows.map(row => ({ email: String(row.email), firstName: String(row.first_name) }));
 }
 

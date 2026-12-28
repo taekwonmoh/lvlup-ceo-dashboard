@@ -1,15 +1,39 @@
 /** Who a payment message goes to: the family's payer first, then any other parent. */
 import { isMadeUpEmail } from './email-send.ts';
 import { PARTY_EMAIL } from './party-words.ts';
+import { isSeparate } from './payer-scope.ts';
 import type { Queryable } from './payment-link.ts';
 import { walkInFromNote } from './walk-in.ts';
 
 /** An address somebody reads, or null. */
 const real = (email: unknown): string | null => (isMadeUpEmail(email) ? null : String(email ?? '').trim() || null);
 
-export async function loadPayer(db: Queryable, familyId: string | null): Promise<{ email: string | null; phone: string | null }> {
-  if (!familyId) return { email: null, phone: null };
+type Contact = { email: string | null; phone: string | null };
+const nobody: Contact = { email: null, phone: null };
+
+const contactOf = (row: Record<string, unknown> | undefined): Contact => ({
+  email: real(row?.email),
+  phone: row?.phone == null ? null : String(row.phone),
+});
+
+/**
+ * The one who paid, when anybody knows: `payerGuardianId`, else whoever is on the payment with this
+ * invoice number. That is also so after a split has ended, because each card stays its owner's.
+ * While two payers share the family nobody else is written to. `bill` is a bill that is not
+ * split, which goes to the payer staff chose for those.
+ */
+export async function loadPayer(db: Queryable, familyId: string | null, paid: { payerGuardianId?: string | null; invoiceNumber?: string | null; bill?: boolean } = {}): Promise<Contact> {
+  if (!familyId) return nobody;
   try {
+    const whoPaid = paid.payerGuardianId || (paid.invoiceNumber ? (await db.query(
+      `select payer_guardian_id::text as id from manual_payments where family_id = $1 and invoice_number = $2 and payer_guardian_id is not null limit 1`, [familyId, paid.invoiceNumber])).rows[0]?.id : null);
+    if (whoPaid || await isSeparate(db, familyId)) {
+      return contactOf((await db.query(
+        `select g.email, g.phone from guardians g where g.email not like '%@placeholder.invalid' and g.id = coalesce($2::uuid,
+           case when $3 then (select s.other_bills_guardian_id from payment_splits s where s.family_id = $1 and (s.ends_on is null or s.after_end is null) order by s.start_on desc, s.created_at desc limit 1) end)`,
+        [familyId, whoPaid || null, paid.bill === true],
+      )).rows[0]);
+    }
     const res = await db.query(
       `select g.email, g.phone
          from guardian_families gf
@@ -19,13 +43,9 @@ export async function loadPayer(db: Queryable, familyId: string | null): Promise
         limit 1`,
       [familyId],
     );
-    const row = res.rows[0];
-    return {
-      email: real(row?.email),
-      phone: row?.phone == null ? null : String(row.phone),
-    };
+    return contactOf(res.rows[0]);
   } catch {
-    return { email: null, phone: null };
+    return nobody;
   }
 }
 
@@ -33,7 +53,7 @@ export async function loadPayer(db: Queryable, familyId: string | null): Promise
  * Where the receipt of one payment goes: whoever paid online, the family's paying parent, an adult who
  * has no parent on file, or the email a walk-in gave at the register. Null when there is none.
  */
-export async function buyerEmail(db: Queryable, paid: { paymentRef: string; familyId: string | null; memberId: string | null }): Promise<string | null> {
+export async function buyerEmail(db: Queryable, paid: { paymentRef: string; familyId: string | null; memberId: string | null; payerGuardianId?: string | null }): Promise<string | null> {
   const online = (await db.query(
     `select coalesce(o.buyer_email, party.buyer_email, camp.buyer_email) as buyer_email, camp.id is not null as camp from manual_payments p
        left join event_orders o on o.claim_key = p.claim_key left join party_orders party on party.claim_key = p.claim_key left join gn_orders camp on camp.claim_key = p.claim_key
@@ -45,7 +65,7 @@ export async function buyerEmail(db: Queryable, paid: { paymentRef: string; fami
     const note = (await db.query(`select note from manual_payments where payment_ref = $1 and entry_type = 'payment' order by line_no limit 1`, [paid.paymentRef])).rows[0]?.note;
     return real(walkInFromNote(note)?.email);
   }
-  const payer = (await loadPayer(db, paid.familyId)).email;
+  const payer = (await loadPayer(db, paid.familyId, { payerGuardianId: paid.payerGuardianId })).email;
   if (payer || !paid.memberId) return payer;
   const adult = (await db.query(
     `select m.email from members m where m.id = $1 and not exists (select 1 from guardian_families gf where gf.family_id = m.family_id)`, [paid.memberId])).rows[0];

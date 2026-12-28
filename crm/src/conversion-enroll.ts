@@ -68,6 +68,7 @@ import { decideIntro, giveIntroCredit, type IntroAsk, type IntroResult } from '.
 import { insertConvertedMember, leadToMemberName, type ConvertibleLead } from './members-pipeline.ts';
 import { merchantAccountFor } from './billing.ts';
 import { assertMaySell, inGroups, ON_THE_LIST, TUITION_INTERVALS } from './plan-offers.ts';
+import { askTheSchool, isSeparate } from './payer-scope.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -545,6 +546,7 @@ export async function convertWithPlan(
     result = await withTx(pool, async (client: Sql) => {
       const { memberId, familyId, enrolledAt } = await insertConvertedMember(client, lead);
       if (enrolledAt) throw new CrmError(409, 'already_member', `This student already has a membership at ${enrolledAt}.`);
+      if (input.mode === 'self_serve' && await isSeparate(client, familyId)) throw askTheSchool();
       const ask: IntroAsk = {
         locationId: String(lead.location_id), planName: String(plan.name), program: String(plan.program || ''), amountCents: billingAmountCents, memberId, familyId, guardianEmail: String(lead.email || ''),
         child: { ...leadToMemberName(lead), birthDate: null }, leadId: String(lead.id), requestId: null, attended: current === 'trial_attended',

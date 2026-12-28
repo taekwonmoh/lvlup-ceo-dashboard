@@ -138,8 +138,8 @@ export function bootDesk(hash: string, first: Answer, width = 0, clock = '', sav
     /** An event of the document, or of the window as 'window popstate'. */
     fire(type: string, event: Record<string, unknown> = {}) { let on = true; for (const fn of (type.startsWith('window ') ? onWindow[type.slice(7)] : handlers[type]) || []) if (on) fn({ preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { on = false; }, ...event } as any); },
     async settle() { for (let i = 0; i < 400; i += 1) await new Promise((resolve) => setImmediate(resolve)); },
-    click(act: string, attrs: Record<string, string> = {}) {
-      const el = { getAttribute: (name: string) => (name === 'data-act' ? act : attrs[name] ?? null), closest: (_sel: string): unknown => null, classList: { contains: () => false } };
+    click(act: string, attrs: Record<string, string> = {}, checked?: boolean) {
+      const el = { checked, getAttribute: (name: string) => (name === 'data-act' ? act : attrs[name] ?? null), closest: (_sel: string): unknown => null, classList: { contains: () => false } };
       el.closest = (sel: string) => (sel === '[data-act]' ? el : null);
       for (const fn of handlers.click || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
     },

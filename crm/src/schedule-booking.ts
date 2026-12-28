@@ -22,7 +22,7 @@ import { sendConfirmation } from './first-class-messages.ts';
 import { isFirstClassSchool } from './first-class-titles.ts';
 import { parseHomeSchool, SCHOOL_LIST } from './school-scope.ts';
 import { fireDryRun, toE164 } from './automation-run.ts';
-import { memberNoticeContact, noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
+import { memberNoticeContacts, noticeDepsFor, occurrenceFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { isValidEmail } from './email-send.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
@@ -395,24 +395,16 @@ async function confirmNewBookings(
       sent += Number(told.email) + Number(told.text);
       continue;
     }
-    let email = '';
-    let phone = '';
-    let memberName = '';
-    let guardianName = '';
+    let contacts: Array<{ email: string; phone: string; memberName: string; guardianName: string; second: boolean }> = [];
     if (booking.memberId) {
-      const contact = await memberNoticeContact(pool, booking.memberId);
-      email = contact?.email || '';
-      phone = toE164(contact?.phone) || '';
-      memberName = contact?.memberName || '';
-      guardianName = contact?.guardianName || '';
+      contacts = (await memberNoticeContacts(pool, booking.memberId)).map(contact => ({ ...contact, phone: toE164(contact.phone) || '' }));
     } else if (booking.leadId) {
       const contact = await pool.query(`select email, phone, guardian_name, child_name from leads where id = $1`, [booking.leadId]);
       const row = contact.rows[0] as { email?: string; phone?: string; guardian_name?: string; child_name?: string } | undefined;
-      email = String(row?.email || '');
-      phone = toE164(row?.phone) || '';
-      memberName = String(row?.child_name || '');
-      guardianName = String(row?.guardian_name || '');
+      contacts = [{ email: String(row?.email || ''), phone: toE164(row?.phone) || '', memberName: String(row?.child_name || ''), guardianName: String(row?.guardian_name || ''), second: false }];
     }
+    for (const contact of contacts) {
+    const { email, phone, memberName, guardianName } = contact;
     const fields = {
       memberName,
       guardianName,
@@ -427,7 +419,7 @@ async function confirmNewBookings(
         locationId: created.school,
         to: email,
         entityId: booking.id,
-        occurrence: created.startsAt || booking.id,
+        occurrence: occurrenceFor(created.startsAt || booking.id, contact, email),
         memberId: booking.memberId,
         fields,
       }, deps);
@@ -440,11 +432,12 @@ async function confirmNewBookings(
         locationId: created.school,
         to: phone,
         entityId: booking.id,
-        occurrence: created.startsAt || booking.id,
+        occurrence: occurrenceFor(created.startsAt || booking.id, contact, phone),
         memberId: booking.memberId,
         fields,
       }, deps);
       if (notice.sent) sent += 1;
+    }
     }
   }
   return sent;

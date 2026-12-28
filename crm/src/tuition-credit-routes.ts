@@ -98,7 +98,7 @@ function paymentOf(line: PlanLine, student: Student): CreditPayment {
     scheduleId: line.scheduleId, dueOn: line.dueOn, billOn: line.billOn, planName: line.planName, memberNames: line.memberNames, locationId: line.locationId,
     mine: student.schedules.some(row => row.mine && row.id === line.scheduleId),
     priceCents: line.priceCents, oncePriceCents: line.kind === 'due' && before !== line.priceCents && !line.deskPaidCents ? before : null,
-    creditCents: line.creditCents, feeCents: line.feeCents, totalCents: line.totalCents, waiting: line.kind === 'retry',
+    creditCents: line.creditCents, feeCents: line.feeCents, totalCents: line.split ? line.tuitionCents + line.feeCents : line.totalCents, waiting: line.kind === 'retry',
     chargedHere: !takenElsewhere(line),
   };
 }
@@ -110,7 +110,7 @@ const owed = (line: PlanLine) => !NOT_OWED.has(line.reason || '');
 
 function upcoming(lines: PlanLine[], student: Student, actor: Actor): CreditPayment[] {
   const seen = new Map<string, number>();
-  return lines.filter(line => owed(line) && canSeeLocation(actor, line.locationId)).map(line => paymentOf(line, student))
+  return lines.filter(line => line.kind !== 'share' && owed(line) && canSeeLocation(actor, line.locationId)).map(line => paymentOf(line, student))
     .sort((a, b) => a.dueOn.localeCompare(b.dueOn) || Number(b.mine) - Number(a.mine))
     .filter(row => {
       seen.set(row.scheduleId, (seen.get(row.scheduleId) || 0) + 1);
@@ -144,7 +144,7 @@ export async function nextPaymentOf(db: Queryable, actor: Actor, memberId: strin
     /** In that amount: the card or bank fee, where the school passes it on. */
     feeCents: line.feeCents,
     bank: !byHand && line.method?.type === 'bank',
-    how: byHand ? 'desk' as const : line.method ? 'saved' as const : line.noMethod ? 'none' as const : 'unknown' as const,
+    how: line.split ? 'split' as const : String(line.noMethod || line.reason || '').startsWith('split_') ? 'unknown' as const : byHand ? 'desk' as const : line.method ? 'saved' as const : line.noMethod ? 'none' as const : 'unknown' as const,
     methodLabel: byHand ? '' : line.method?.label || '',
   };
 }

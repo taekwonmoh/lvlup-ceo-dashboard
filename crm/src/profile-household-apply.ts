@@ -29,6 +29,7 @@
 import { canSeeLocation, type Actor } from './auth.ts';
 import { platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
+import { isSeparate } from './payer-scope.ts';
 import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type HouseholdApplyEnv = { PROFILE_EDIT_ENABLED?: string };
@@ -88,6 +89,9 @@ async function moveMemberships(tx: Sql, input: { memberId: string } | { sourceFa
  * Apply a real household move/merge. Returns null for sample ids (caller previews via the
  * engine). Throws CrmError for a real request that fails validation or scope.
  */
+/** A share belongs to a payer of one family. Moving a student would leave bills with a payer from another. */
+const endSplitFirst = () => new CrmError(409, 'split_payments', 'This family has split payments. End the split first, then move the student.');
+
 export async function applyRealHouseholdOp(input: {
   pool: SqlPool; actor: Actor; env: HouseholdApplyEnv; op: string; body: Record<string, unknown>;
 }): Promise<HouseholdOutcome | null> {
@@ -111,6 +115,7 @@ export async function applyRealHouseholdOp(input: {
       if (!(await familyInScope(pool, actor, sourceFamilyId)) || !(await familyInScope(pool, actor, targetFamilyId))) {
         throw new CrmError(404, 'not_found', 'Not found.');
       }
+      if (await isSeparate(pool, sourceFamilyId) || await isSeparate(pool, targetFamilyId)) throw endSplitFirst();
       if (!flagOn) {
         return { ok: true, op, persisted: false, enabled: false, memberId, sourceFamilyId, targetFamilyId, movedMembers: 1 };
       }
@@ -145,6 +150,7 @@ export async function applyRealHouseholdOp(input: {
     if (!(await familyInScope(pool, actor, sourceId)) || !(await familyInScope(pool, actor, targetId))) {
       throw new CrmError(404, 'not_found', 'Not found.');
     }
+    if (await isSeparate(pool, sourceId) || await isSeparate(pool, targetId)) throw endSplitFirst();
     const memberCount = Number((await pool.query(`select count(*)::int as n from members where family_id = $1`, [sourceId])).rows[0]?.n) || 0;
     if (input.body.confirm !== true && input.body.confirm !== 'true') {
       throw new CrmError(400, 'needs_confirm', `Merge this household into the target? ${memberCount} member(s) move and the old household is archived. Nothing is deleted.`);

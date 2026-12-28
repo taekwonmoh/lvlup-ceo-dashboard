@@ -141,6 +141,7 @@ function makeMock() {
     if (q.includes('from recurring_billing_config')) return { rows: [{ enabled: false, dry_run: true }], rowCount: 1 };
     if (q.includes('from gymdesk_settings') || q.includes('from gn_settings')) return empty;
     if (q.includes('from event_registrations')) return empty;
+    if (/payment_splits|payer_payment_methods/.test(text)) return { rows: [], rowCount: 0 }; // no split payments here
     throw new Error('unexpected SQL: ' + text);
   };
 
@@ -363,6 +364,7 @@ test('staff events-admin create and update persist allSchools true and false', a
       if (sql.startsWith('select id, location_id, name, event_type')) {
         return { rows: [...events.values()], rowCount: events.size };
       }
+      if (/payment_splits|payer_payment_methods/.test(sql)) return { rows: [], rowCount: 0 }; // no split payments here
       throw new Error('unexpected SQL: ' + sql);
   };
   const pool = { query, connect: async () => ({ query, release() {} }) } as unknown as SqlPool;
