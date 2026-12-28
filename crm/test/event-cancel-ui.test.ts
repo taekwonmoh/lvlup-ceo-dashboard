@@ -69,6 +69,23 @@ test('the window shows who, what was paid and how, and sends one refund before i
   assert.doesNotMatch(page.text(), /Ana Alder/);
 });
 
+test('a tournament fee that is not refundable: the window says so, and the refund is the rest', async () => {
+  // $60 was paid at an ATA Regional. The $5 ATA sign-up fee stays, so $55 goes back.
+  const look = LOOK({ refund: { amountCents: 5500 }, feeStays: 'The $5 ATA sign-up fee is not refundable.' }, { amountCents: 6000, leftCents: 6000, paymentCents: 6000 });
+  const page = await desk({ look: [ok(look)], refund: [ok({ refunded: true, duplicate: false, type: 'refund', amountCents: 5500, methodLabel: 'Visa ending 1111', invoiceNumber: 'RF1' }, 201)] });
+  await page.cancel();
+  assert.match(page.box(), /Ana Alder paid \$60\.00 with Visa ending 1111/);
+  assert.match(page.box(), /The \$5 ATA sign-up fee is not refundable\. It stays at the school and is not in this refund\./);
+  assert.match(page.box(), /Take off and refund \$55\.00 Take off, keep the payment Keep on the roster/);
+  await page.tap('ec-refund', 'Take off and refund $55.00');
+  assert.deepEqual(page.order(), ['refund', 'off']);
+  assert.equal(page.posts(REFUND)[0].body.amountCents, 5500, 'never the $5');
+  // An event with no such fee says nothing about one.
+  const plain = await desk({});
+  await plain.cancel();
+  assert.doesNotMatch(plain.box(), /not refundable|stays at the school/);
+});
+
 test('keep the payment takes them off and moves no money; keep on the roster sends nothing', async () => {
   const page = await desk({ off: [ok({ enabled: true, persisted: true, paid: true, refunded: false, paidCents: 5150, paymentCents: 5150, leftCents: 5150, people: 1 })] });
   await page.cancel();

@@ -88,7 +88,8 @@ test('staff change a price, an event, who it is for, the fee, and the package, a
 
 test('the fee: none at the Invitational, one for each person at an ATA Regional, staff can still pick only with extra events, and a new fee starts as one for each person', async () => {
   const page = await desk({ say: sent => (sent.method === 'PUT' ? ok(setup({ saved: { active: true, version: 4, rules: sent.body.rules, partnerEventId: null } })) : undefined) });
-  const HINT = /The Invitational and the Intra-School are LVLUP tournaments and have no fee\. A Standard ATA Regional has one fee for each person, because the ATA sign-up site charges the school for each person\./;
+  const HINT = /The Invitational and the Intra-School are LVLUP tournaments and have no fee\. A Standard ATA Regional has one ATA sign-up fee for each person, because the ATA sign-up site charges the school for each person\. A promo code never lowers a fee\./;
+  const ATA_FEE = { name: 'ATA sign-up fee', cents: 500, who: ['adp', 'member', 'visiting'], when: 'always', per: 'sign_up', keep: true };
   await page.click('tn-rules');
   assert.match(page.text(), /Fee No fee/, 'the Invitational is an LVLUP tournament');
   await page.click('tn-fold', { 'data-key': 'fee' });
@@ -96,36 +97,61 @@ test('the fee: none at the Invitational, one for each person at an ATA Regional,
   assert.doesNotMatch(page.text(), /Once for each person means/);
   // The ready-made Regional set has the fee, for everybody the school signs up there.
   await page.tap('tn-preset', 'Standard ATA Regional');
-  assert.match(page.text(), /Processing fee, \$5, once for each person/, 'closed, the part says the rule');
+  assert.match(page.text(), /Fee ATA sign-up fee, \$5, once for each person\. Not refundable/, 'closed, the part says the rule');
+  assert.doesNotMatch(page.text(), /Processing fee/);
   await page.click('tn-fold', { 'data-key': 'fee' });
   assert.match(page.text(), HINT);
   assert.match(page.text(), /Once for each person means one fee in this tournament\. Adding or changing events later never adds it again\./);
   assert.match(page.html(), /<option value="always" selected>With the first event, whatever it is<\/option><option value="extras">Only with extra events<\/option>/);
   assert.match(page.html(), /<option value="sign_up" selected>Once for each person<\/option><option value="event">For each event<\/option>/);
   await page.click('tn-save');
-  assert.deepEqual(page.sent[0].body.rules.fee, { name: 'Processing fee', cents: 500, who: ['adp', 'member', 'visiting'], when: 'always', per: 'sign_up', keep: false });
+  assert.deepEqual(page.sent[0].body.rules.fee, ATA_FEE, 'the $5 is kept on a refund, by the owner\'s rule');
   // The older kind of fee is still one of the two choices, and it is sent as staff set it.
   await page.click('tn-rules');
   await page.click('tn-fold', { 'data-key': 'fee' });
   await page.set({ 'data-tn': 'fee.when' }, 'extras');
   await page.click('tn-save');
-  assert.deepEqual(page.sent.at(-1)!.body.rules.fee, { name: 'Processing fee', cents: 500, who: ['adp', 'member', 'visiting'], when: 'extras', per: 'sign_up', keep: false });
-  // Keeping the fee on a refund: the hint says what a second sign-up costs. It is not there while the box is off.
+  assert.deepEqual(page.sent.at(-1)!.body.rules.fee, { ...ATA_FEE, when: 'extras' });
+  // Keeping the fee on a refund: the hint says what a refund leaves and what a second sign-up costs. It is not there while the box is off.
   await page.click('tn-rules');
   await page.click('tn-fold', { 'data-key': 'fee' });
-  const KEPT = /With Keep the fee on, somebody who cancels and signs up again pays the fee again\. Give one of them back by hand\./;
+  const KEPT = /With Keep the fee on, a refund from the roster leaves the fee at the school\. Somebody who cancels and signs up again pays the fee again\. Give one of them back by hand in Billing, under Transactions\./;
+  assert.match(page.text(), KEPT, 'the ready-made Regional keeps the fee');
+  await page.set({ 'data-tn': 'fee.keep' }, false);
   assert.doesNotMatch(page.text(), KEPT);
   await page.set({ 'data-tn': 'fee.keep' }, true);
   assert.match(page.text(), KEPT);
-  await page.set({ 'data-tn': 'fee.keep' }, false);
-  assert.doesNotMatch(page.text(), KEPT);
   // Taken out and added again, a fee starts as one for each person, for everybody: a guest that staff sign up pays it too.
   await page.click('tn-rules');
   await page.click('tn-fold', { 'data-key': 'fee' });
   await page.set({ 'data-tn': 'fee' }, false);
   await page.set({ 'data-tn': 'fee' }, true);
   await page.click('tn-save');
-  assert.deepEqual(page.sent.at(-1)!.body.rules.fee, { name: 'Processing fee', cents: 500, who: ['adp', 'member', 'visiting'], when: 'always', per: 'sign_up', keep: false });
+  assert.deepEqual(page.sent.at(-1)!.body.rules.fee, ATA_FEE);
+});
+
+test('a tournament that families do not pay LVLUP for: Fee says there is none, and the saved fee is not shown as one', async () => {
+  const page = await desk({ say: sent => (sent.method === 'PUT' ? ok(setup({ saved: { active: true, version: 4, rules: sent.body.rules, partnerEventId: null } })) : undefined) });
+  const NONE = /Fee No fee\. Families do not pay LVLUP for this tournament/;
+  await page.click('tn-rules');
+  await page.tap('tn-preset', 'Standard ATA Regional');
+  assert.match(page.text(), /Fee ATA sign-up fee, \$5/);
+  assert.doesNotMatch(page.text(), NONE);
+  // Out of our region: families register on the ATA site.
+  await page.set({ 'data-tn': 'paidTo' }, 'ata');
+  assert.match(page.text(), NONE);
+  assert.doesNotMatch(page.text(), /Fee ATA sign-up fee, \$5/);
+  await page.click('tn-fold', { 'data-key': 'fee' });
+  assert.match(page.text(), /Families do not pay LVLUP for this tournament, so this fee is not added and nobody is shown it\./);
+  // Back to LVLUP: the fee is there again, as it was.
+  await page.set({ 'data-tn': 'paidTo' }, 'lvlup');
+  assert.doesNotMatch(page.text(), NONE);
+  await page.click('tn-save');
+  assert.deepEqual([page.sent[0].body.rules.paidTo, page.sent[0].body.rules.fee.name, page.sent[0].body.rules.fee.keep], ['lvlup', 'ATA sign-up fee', true]);
+  // An older tournament that is paid to the host, copied: the same.
+  await page.click('tn-rules');
+  await page.set({ 'data-tn': 'copy' }, SPRING);
+  assert.match(page.text(), NONE);
 });
 
 test('a fee that staff add to an Invitational by hand starts for everybody, visiting schools too', async () => {
@@ -134,7 +160,7 @@ test('a fee that staff add to an Invitational by hand starts for everybody, visi
   await page.click('tn-fold', { 'data-key': 'fee' });
   await page.set({ 'data-tn': 'fee' }, true);
   await page.click('tn-save');
-  assert.deepEqual(page.sent[0].body.rules.fee, { name: 'Processing fee', cents: 500, who: ['adp', 'member', 'visiting'], when: 'always', per: 'sign_up', keep: false });
+  assert.deepEqual(page.sent[0].body.rules.fee, { name: 'ATA sign-up fee', cents: 500, who: ['adp', 'member', 'visiting'], when: 'always', per: 'sign_up', keep: true });
 });
 
 test('the money and the copy of last time: a price that is not a price is sent as wrong, never as zero', async () => {

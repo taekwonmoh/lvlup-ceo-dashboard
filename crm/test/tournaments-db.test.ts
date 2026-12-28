@@ -138,7 +138,7 @@ test('a family signs up: the right group from the belt, the price from the event
   const entries = { [MEMBER]: { group: 'traditional', events: ['forms', 'sparring', 'combat'] }, [SIBLING]: { group: 'tigers_beginners', events: ['forms'] } };
   const seen = (await quote(event, entries, both)).body;
   assert.deepEqual(seen.quote.people.map((p: any) => [p.name, p.listCents, p.entry.lines.map((line: any) => [line.label, line.cents])]), [
-    ['Riley Sample', 8000, [['Traditional', 6000], ['Extra event: Combat Weapons', 2000]]], ['Morgan Sample', 4000, [['Tigers & Beginners', 4000]]]], 'LVLUP runs the Invitational: no processing fee, with an extra event or without');
+    ['Riley Sample', 8000, [['Traditional', 6000], ['Extra event: Combat Weapons', 2000]]], ['Morgan Sample', 4000, [['Tigers & Beginners', 4000]]]], 'LVLUP runs the Invitational: no fee, with an extra event or without');
   assert.deepEqual(blank.tournament.people.map((p: any) => p.fee), [null, null], 'and the form says nothing about a fee');
   assert.deepEqual([seen.quote.subtotalCents, seen.quote.feeCents, seen.quote.totalCents, seen.bankQuote.totalCents], [12000, 360, 12360, 12120]);
   assert.ok(!JSON.stringify(seen).includes('"rules"'), 'the saved rules never go to a page');
@@ -313,7 +313,7 @@ test('a visiting competitor on the public link: name, birth date, school, and be
   assert.deepEqual([view.payment.online, view.tournament.visitors, view.tournament.belts[0].key, view.nonMemberPriceCents], [true, true, 'tigers', 4000]);
   assert.deepEqual([(await visit(first, 'pay-quote', {})).body.quote, (await visit(first, 'pay-quote', {})).body.tournament], [null, null]);
   const shown = (await visit(first, 'pay-quote', { rank: 'red' })).body;
-  assert.deepEqual([shown.quote, shown.tournament.suggested, shown.tournament.extraCents, shown.tournament.fee], [null, 'traditional', 2000, null], 'a visiting school pays no processing fee at the Invitational');
+  assert.deepEqual([shown.quote, shown.tournament.suggested, shown.tournament.extraCents, shown.tournament.fee], [null, 'traditional', 2000, null], 'a visiting school pays no fee at the Invitational');
   const entry = { group: 'traditional', events: ['forms', 'creative_forms', 'creative_weapons'], who: 'adp' };
   const priced = (await visit(first, 'pay-quote', { rank: 'red', entry })).body.quote;
   assert.equal(priced.subtotalCents, 10000, 'never the Athlete Development price, and $60 and two extra events at $20 are all of it');
@@ -351,17 +351,31 @@ test('the host takes the money: the price is shown, nothing is charged, and the 
   await belt(MEMBER, 'white');
   const entries = { [MEMBER]: { group: 'base', events: ['forms', 'sparring', 'weapons', 'combat', 'creative_forms', 'creative_weapons', 'xtreme_forms', 'xtreme_weapons'] } };
   const seen = (await quote(event, entries)).body;
-  assert.deepEqual([seen.quote.totalCents, seen.quote.people[0].entry.totalCents, seen.tournament.people[0].payHost], [0, 18000, true], '$55, six extra events at $20, and the $5 fee of an ATA Regional');
+  assert.deepEqual([seen.quote.totalCents, seen.quote.people[0].entry.totalCents, seen.tournament.people[0].payHost], [0, 17500, true], '$55 and six extra events at $20: the $175 of the fee sheet');
+  // The owner, Dec 28, 2026: LVLUP collects the $5 only where LVLUP collects the sign-up. A family that pays the
+  // host is told the host's price. No fee from LVLUP is in it, on the form, in the price, or on the list of events.
+  assert.deepEqual([seen.tournament.people[0].fee, seen.quote.people[0].entry.keepCents, labels(seen.quote.people[0].entry).filter(([label]: [string]) => /fee/i.test(label))], [null, 0, []]);
+  assert.equal((await ask(parent, 'GET', '/v1/family/events')).body.events[0].memberPriceCents, 5500, 'from $55, not $60');
+  assert.equal(JSON.stringify((await quote(event, undefined)).body.tournament).includes('sign-up fee'), false);
   // The price they saw is checked too, because what is charged here is $0 before and after a change.
   await setRules(event, 'regional', { change: rules => { rules.paidTo = 'host'; rules.groups[2].oneCents = 9900; } });
-  const moved = await pay(event, entries, { expectedTotalCents: 0, expectedHostCents: 18000 });
-  assert.deepEqual([moved.body.error.code, moved.body.quote.people[0].entry.totalCents, (await roster(event)).people.length], ['total_changed', 22400, 0]);
-  assert.match(moved.body.error.message, /It is now \$224\.00, and you pay it to the host\. Nothing was booked\./);
+  const moved = await pay(event, entries, { expectedTotalCents: 0, expectedHostCents: 17500 });
+  assert.deepEqual([moved.body.error.code, moved.body.quote.people[0].entry.totalCents, (await roster(event)).people.length], ['total_changed', 21900, 0]);
+  assert.match(moved.body.error.message, /It is now \$219\.00, and you pay it to the host\. Nothing was booked\./);
   assert.equal((await pay(event, entries, { expectedTotalCents: 0 })).body.error.code, 'total_changed', 'a page that does not say what it showed');
   await setRules(event, 'regional', { change: rules => { rules.paidTo = 'host'; } });
-  assert.equal((await pay(event, entries, { expectedTotalCents: 0, expectedHostCents: 18000 })).body.status, 'paid');
+  assert.equal((await pay(event, entries, { expectedTotalCents: 0, expectedHostCents: 18000 })).body.error.code, 'total_changed', 'a page that still shows the price with the $5');
+  assert.equal((await pay(event, entries, { expectedTotalCents: 0, expectedHostCents: 17500 })).body.status, 'paid');
   const person = (await roster(event)).people[0];
-  assert.deepEqual([person.state, person.entry.totalCents, gateway.sent.length], ['host', 18000, 0]);
+  assert.deepEqual([person.state, person.entry.totalCents, gateway.sent.length], ['host', 17500, 0]);
+  const saved = (await pool.query(`select t.total_cents, t.keep_cents, t.paid_to, t.lines, t.rules->'fee'->>'name' as fee from tournament_entries t join event_registrations r on r.id = t.registration_id where r.event_id = $1`, [event.id])).rows[0];
+  assert.deepEqual([Number(saved.total_cents), Number(saved.keep_cents), saved.paid_to, saved.lines.length, saved.fee], [17500, 0, 'host', 7, 'ATA sign-up fee'], 'the saved rules still name the fee, and no line of the price is one');
+  // Staff sign somebody up there, and change the events later: the same price, and still no fee.
+  await belt(SIBLING, 'white');
+  const desk = (await ask(manager, 'POST', `/v1/events/${event.id}/tournament/quote`, { memberId: SIBLING, entry: { group: 'base', events: ['forms'] } })).body;
+  assert.deepEqual([desk.price.totalCents, desk.price.paidTo, desk.price.lines.map((line: any) => [line.label, line.cents])], [5500, 'host', [['Base entry', 5500]]]);
+  const fewer = (await change(event, person.id, { group: 'base', events: ['forms', 'combat'] })).body;
+  assert.deepEqual([fewer.after.totalCents, labels(fewer.after)], [7500, [['Base entry', 5500], ['Extra event: Combat Weapons', 2000]]]);
   assert.equal((await ask(manager, 'GET', `/v1/events/${event.id}/roster`)).body.attendees[0].unpaid, null);
 });
 
@@ -621,11 +635,12 @@ test('after a promo code a change never gives back more than was paid, and the c
   await promo('NINETY', 90);
   const card = await saveCard(FAMILY, 'waunakee', '01');
   const events = ['forms', 'combat', 'creative_forms', 'xtreme_forms'];
-  const res = await pay(event, { [MEMBER]: { group: 'traditional', events } }, { methodId: card, promoCode: 'NINETY', expectedTotalCents: 1287 });
+  // $120 of events and the $5 fee. The code takes 90% off the events and nothing off the fee: $12 and $5, and 3% for the card.
+  const res = await pay(event, { [MEMBER]: { group: 'traditional', events } }, { methodId: card, promoCode: 'NINETY', expectedTotalCents: 1751 });
   assert.equal(res.body.status, 'paid', JSON.stringify(res.body));
   const { id, paidCents } = await person(event);
-  assert.equal(paidCents, 1250);
-  // $125 became $65. A tenth of that was paid for, so a tenth goes back.
+  assert.equal(paidCents, 1700);
+  // $120 of events became $60. A tenth of that was paid for, so a tenth goes back. The fee stays.
   assert.equal((await change(event, id, { group: 'traditional', events: ['forms'] })).body.owedCents, -600);
   assert.equal((await change(event, id, { group: 'traditional', events })).body.owedCents, 600, 'and back again is even');
   assert.equal((await person(event)).owedCents, 0);
@@ -674,11 +689,13 @@ test('an event that was added to the rules later costs only itself: the rest kee
 });
 
 // ---------------------------------------------------------------------------
-// The processing fee, by the owner's rule of Dec 28, 2026. ATA's sign-up site charges the school for each person,
+// The ATA sign-up fee, by the owner's rule of Dec 28, 2026. ATA's sign-up site charges the school for each person,
 // and the school passes that on. Only an ATA Regional has it: one for each person, with the first event.
 // ---------------------------------------------------------------------------
 
-const ATA_FEE = { name: 'Processing fee', cents: 500, when: 'always', per: 'sign_up', keep: false };
+const ATA_FEE = { name: 'ATA sign-up fee', cents: 500, when: 'always', per: 'sign_up', keep: true };
+/** The line of the fee in a price, as a family reads it. */
+const FEE_LINE = 'ATA sign-up fee (not refundable)';
 const labels = (entry: any) => entry.lines.map((line: any) => [line.label, line.cents]);
 const regional = async (change?: (rules: TournamentRules) => void) => {
   await flip(true);
@@ -688,7 +705,7 @@ const regional = async (change?: (rules: TournamentRules) => void) => {
   return event;
 };
 
-test('an ATA Regional: one $5 processing fee for each person with the first event, also on Athlete Development, and never a second time', async () => {
+test('an ATA Regional: one $5 ATA sign-up fee for each person with the first event, also on Athlete Development, and never a second time', async () => {
   const event = await regional();
   await belt(MEMBER, 'camo_decided');
   await belt(SIBLING, 'yellow');
@@ -703,8 +720,8 @@ test('an ATA Regional: one $5 processing fee for each person with the first even
   const entries = { [MEMBER]: { group: 'base', events: ['forms'] }, [SIBLING]: { group: 'base', events: ['forms', 'sparring', 'weapons'] } };
   const seen = (await quote(event, entries, both)).body.quote;
   assert.deepEqual(seen.people.map((p: any) => [p.name, p.listCents, labels(p.entry)]), [
-    ['Riley Sample', 6000, [['Base entry', 5500], ['Processing fee', 500]]],
-    ['Morgan Sample', 8000, [['Base entry', 5500], ['Extra event: Traditional Weapons', 2000], ['Processing fee', 500]]]]);
+    ['Riley Sample', 6000, [['Base entry', 5500], [FEE_LINE, 500]]],
+    ['Morgan Sample', 8000, [['Base entry', 5500], ['Extra event: Traditional Weapons', 2000], [FEE_LINE, 500]]]]);
   assert.equal(seen.totalCents, 14000);
   assert.equal((await pay(event, entries, { methodId: card, expectedTotalCents: 14000 }, both)).body.status, 'paid');
 
@@ -712,46 +729,152 @@ test('an ATA Regional: one $5 processing fee for each person with the first even
   const riley = (await roster(event)).people.find((p: any) => p.name === 'Riley Sample');
   const edit = async (events: string[]) => (await change(event, riley.id, { group: 'base', events })).body;
   const more = await edit(['forms', 'combat']);
-  assert.deepEqual([more.owedCents, more.before.totalCents, more.after.totalCents, labels(more.after)], [2000, 6000, 8000, [['Base entry', 5500], ['Extra event: Combat Weapons', 2000], ['Processing fee', 500]]], '$20 for the event, and no second $5');
+  assert.deepEqual([more.owedCents, more.before.totalCents, more.after.totalCents, labels(more.after)], [2000, 6000, 8000, [['Base entry', 5500], ['Extra event: Combat Weapons', 2000], [FEE_LINE, 500]]], '$20 for the event, and no second $5');
   const swapped = await edit(['forms', 'creative_forms']);
-  assert.deepEqual([swapped.owedCents, swapped.after.totalCents, labels(swapped.after).filter(([label]: [string]) => label === 'Processing fee')], [0, 8000, [['Processing fee', 500]]]);
+  assert.deepEqual([swapped.owedCents, swapped.after.totalCents, labels(swapped.after).filter(([label]: [string]) => label === FEE_LINE)], [0, 8000, [[FEE_LINE, 500]]]);
   const two = await edit(['forms', 'creative_forms', 'combat']);
   assert.deepEqual([two.owedCents, two.after.totalCents], [2000, 10000]);
   const one = await edit(['forms']);
-  assert.deepEqual([one.after.totalCents, labels(one.after)], [6000, [['Base entry', 5500], ['Processing fee', 500]]]);
+  assert.deepEqual([one.after.totalCents, labels(one.after)], [6000, [['Base entry', 5500], [FEE_LINE, 500]]]);
   assert.equal((await roster(event)).people.find((p: any) => p.name === 'Riley Sample').owedCents, 0, 'back where it was: nothing is open');
 });
 
-test('an ATA Regional, canceled: the fee goes back with the rest, and stays when the tournament keeps it', async () => {
+test('an ATA Regional, canceled: the $5 is not given back, the family and staff are told so, and a refund from the roster leaves it', async () => {
   const event = await regional();
   await belt(MEMBER, 'red_decided');
   const card = await saveCard(FAMILY, 'waunakee', '01');
   const entries = { [MEMBER]: { group: 'base', events: ['forms', 'combat'] } };
   const mine = async () => (await ask(parent, 'GET', '/v1/family/reservations')).body.upcoming.events[0];
+  const look = async (id: string) => (await ask(manager, 'GET', `/v1/events/${event.id}/registrations/${id}/cancel`)).body;
+  const back = async () => Number((await pool.query(`select coalesce(-sum(total_cents), 0)::int as cents from manual_payments where entry_type <> 'payment'`)).rows[0].cents);
+  const payment = async () => (await pool.query(`select payment_ref, gateway_trans_id from manual_payments where entry_type = 'payment' order by recorded_at desc limit 1`)).rows[0];
+  const settle = async () => { const txn = gateway.transactions.get(String((await payment()).gateway_trans_id)); if (txn) { txn.status = 'settledSuccessfully'; txn.batchId = 'batch-1'; } };
+  const send = async (who: string, body: Record<string, unknown>) => ask(who, 'POST', `/v1/billing/payments/${(await payment()).payment_ref}/refund`, { confirm: true, reason: 'Cannot come', idempotencyKey: newKey(), ...body });
+
   assert.equal((await pay(event, entries, { methodId: card, expectedTotalCents: 8000 })).body.status, 'paid');
-  assert.deepEqual([(await mine()).tournament.totalCents, (await mine()).tournament.keepCents], [8000, 0]);
+  assert.deepEqual([(await mine()).tournament.totalCents, (await mine()).tournament.keepCents, (await mine()).tournament.keepName], [8000, 500, 'ATA sign-up fee'], 'the family is told which part stays, by its name');
+  // An extra event comes off: $20 can go back, and the fee stays on the sign-up.
+  const { id } = await person(event);
+  const less = (await change(event, id, { group: 'base', events: ['forms'] })).body;
+  assert.deepEqual([less.owedCents, less.after.totalCents, less.after.lines.at(-1)], [-2000, 6000, { label: FEE_LINE, cents: 500 }]);
+  assert.deepEqual([less.before.totalCents, labels(less.before).at(-1)], [8000, [FEE_LINE, 500]]);
+
+  // Staff open "Take off": the refund on the button is everything but the $5, and the window says why.
+  await allowRefunds();
+  await settle();
+  const seen = await look(id);
+  assert.deepEqual([seen.payment.leftCents, seen.refund, seen.feeStays], [8000, { amountCents: 7500 }, 'The $5 ATA sign-up fee is not refundable.']);
+  // The route decides again. A page that asks for all $80 for this sign-up is refused, and nothing moves.
+  const all = await send(owner, { amountCents: 8000, registrationId: id, eventId: event.id });
+  assert.deepEqual([all.status, all.body.error.code, all.body.error.message], [409, 'fee_stays', 'The $5 ATA sign-up fee is not refundable. Only $75.00 can go back here. Nothing was sent.']);
+  assert.equal(await back(), 0);
+  const most = await send(owner, { amountCents: 7500, registrationId: id, eventId: event.id });
+  assert.equal(most.status < 300, true, JSON.stringify(most.body));
+  assert.equal(await back(), 7500, '$75 went back and the $5 is still at the school');
+  const after = await look(id);
+  assert.deepEqual([after.payment.leftCents, after.refund, after.why], [500, null, 'The $5 ATA sign-up fee is not refundable. Nothing else is left to give back.']);
+  assert.equal((await send(owner, { amountCents: 500, registrationId: id, eventId: event.id })).body.error.code, 'fee_stays', 'not from the roster, not even the last $5');
+  // Taken off the roster: nothing is open about the money, so nobody is asked to refund the rest.
+  const off = await cancel(event, id);
+  assert.equal(off.status, 200);
+  assert.match(off.body.tournament.text, /^The \$5 ATA sign-up fee is not refundable\.$/);
+  assert.deepEqual((await pool.query(`select title, body from billing_staff_tasks where status = 'open'`)).rows, [], 'no note is left open about the $5');
+
+  // The family cancels by themselves: they read that the fee stays, and so does the note for staff.
+  await clearMoney();
+  await pool.query('delete from event_registrations');
+  await pool.query('update events set registered = 0');
+  await pool.query('update merchant_accounts set pass_through = false');
+  assert.equal((await pay(event, entries, { methodId: card, expectedTotalCents: 8000 })).body.status, 'paid');
+  const kept = await ask(parent, 'POST', `/v1/family/event-registrations/${(await mine()).id}/cancel`);
+  assert.match(kept.body.message, /The \$5 ATA sign-up fee is not refundable\. The school will be in touch about the money\./);
+  assert.doesNotMatch(kept.body.message, /processing fee/i);
+  const note = (await tasks())[0];
+  assert.match(note.body, /\$80\.00 was paid with Visa ending 1111\. Nothing was refunded\. Decide about the money and tell the family\. The \$5 ATA sign-up fee is not refundable\.$/);
+  // Staff give back the $75 in Billing. Their part is done, so the note closes by itself and never says to refund the rest.
+  await allowRefunds();
+  await settle();
+  assert.equal((await send(owner, { amountCents: 7500 })).status < 300, true);
+  assert.deepEqual((await pool.query(`select status from billing_staff_tasks where idempotency_key like 'event-cancel:%'`)).rows.map(row => row.status === 'open'), [false]);
+  // Known, and said to staff under Fee: a new sign-up after that is priced from the start, so the kept fee is
+  // asked a second time. Staff give one of them back by hand. Billing, under Transactions, still can: nothing there stops the $5.
+  const again = (await quote(event, { [MEMBER]: { group: 'base', events: ['forms'] } })).body.quote;
+  assert.deepEqual([again.totalCents, labels(again.people[0].entry)], [6000, [['Base entry', 5500], [FEE_LINE, 500]]]);
+  assert.equal((await send(owner, { amountCents: 500 })).status < 300, true, 'by hand, in Billing');
+  assert.equal(await back(), 8000);
+});
+
+test('an ATA Regional where staff turned off keeping the fee: all of it goes back, and nobody is told that a part stays', async () => {
+  const event = await regional(rules => { rules.fee!.keep = false; });
+  await belt(MEMBER, 'red_decided');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const entries = { [MEMBER]: { group: 'base', events: ['forms', 'combat'] } };
+  const mine = async () => (await ask(parent, 'GET', '/v1/family/reservations')).body.upcoming.events[0];
+  assert.equal((await pay(event, entries, { methodId: card, expectedTotalCents: 8000 })).body.status, 'paid');
+  assert.deepEqual([(await mine()).tournament.totalCents, (await mine()).tournament.keepCents, (await mine()).tournament.keepName], [8000, 0, null]);
+  const { id } = await person(event);
+  await allowRefunds();
+  const txn = gateway.transactions.get(String((await pool.query(`select gateway_trans_id from manual_payments where entry_type = 'payment'`)).rows[0].gateway_trans_id));
+  if (txn) { txn.status = 'settledSuccessfully'; txn.batchId = 'batch-1'; }
+  const seen = (await ask(manager, 'GET', `/v1/events/${event.id}/registrations/${id}/cancel`)).body;
+  assert.deepEqual([seen.refund, 'feeStays' in seen], [{ amountCents: 8000 }, false]);
   const off = await ask(parent, 'POST', `/v1/family/event-registrations/${(await mine()).id}/cancel`);
   assert.doesNotMatch(off.body.message, /not refundable/);
   await refund(8000);
   assert.equal(Number((await pool.query(`select -sum(total_cents)::int as cents from manual_payments where entry_type <> 'payment'`)).rows[0].cents), 8000, 'all $80 went back, the $5 with it');
+});
 
-  // The same tournament, set to keep the fee.
+test('a promo code never lowers the ATA sign-up fee: in percent, in dollars, and bigger than the events', async () => {
+  const event = await regional();
+  await belt(MEMBER, 'red_decided');
+  await belt(SIBLING, 'yellow');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  await promo('TEN', 10);
+  const dollars = (code: string, cents: number) => pool.query(`insert into discount_definitions (code, label, value_kind, value_amount_cents, applies_to, trigger) values ($1, $1, 'fixed', $2, 'any', 'code')`, [code, cents]);
+  await dollars('TWENTY', 2000);
+  await dollars('BIG', 50000);
+  const one = { [MEMBER]: { group: 'base', events: ['forms', 'combat'] } };
+  const priced = async (entries: unknown, promoCode: string, ids = [MEMBER]) => (await quote(event, entries, ids, { promoCode })).body.quote;
+  const line = (q: any) => q.people.map((p: any) => [p.listCents, p.discountCents, p.totalCents, p.fixedCents]);
+
+  // $75 of events and the $5 fee. 10% is $7.50 off the events. Before this rule it was $8, a part of it off the fee.
+  const ten = await priced(one, 'TEN');
+  assert.deepEqual([ten.subtotalCents, ten.discountCents, ten.totalCents, ten.promoError, line(ten)], [8000, 750, 7250, null, [[8000, 750, 7250, 500]]]);
+  assert.deepEqual(labels(ten.people[0].entry).at(-1), [FEE_LINE, 500], 'the fee line is the whole $5');
+  // $20 off: all of it comes off the events.
+  const twenty = await priced(one, 'TWENTY');
+  assert.deepEqual([twenty.discountCents, twenty.totalCents, line(twenty)], [2000, 6000, [[8000, 2000, 6000, 500]]]);
+  // A code worth more than the events: the events are free, and the $5 is still owed.
+  const big = await priced(one, 'BIG');
+  assert.deepEqual([big.discountCents, big.totalCents, big.promoError, line(big)], [7500, 500, null, [[8000, 7500, 500, 500]]]);
+  // Two children: one fee each stays whole. $20 is shared over the events of both, and never over a fee.
+  const two = { [MEMBER]: { group: 'base', events: ['forms', 'combat'] }, [SIBLING]: { group: 'base', events: ['forms'] } };
+  const both = await priced(two, 'BIG', [MEMBER, SIBLING]);
+  assert.deepEqual([both.subtotalCents, both.discountCents, both.totalCents, line(both)], [14000, 13000, 1000, [[8000, 7500, 500, 500], [6000, 5500, 500, 500]]]);
+  const share = await priced(two, 'TEN', [MEMBER, SIBLING]);
+  assert.deepEqual([share.discountCents, share.totalCents, line(share)], [1300, 12700, [[8000, 750, 7250, 500], [6000, 550, 5450, 500]]]);
+  // Without a code nothing about the price or what is saved changes.
+  const plain = (await quote(event, one)).body.quote;
+  assert.deepEqual([plain.totalCents, plain.discountCents, 'fixedCents' in plain.people[0]], [8000, 0, false]);
+
+  // Paid with the big code: the card is charged the $5. The roster says paid, and what stays on a refund is that $5.
+  const paid = await pay(event, one, { methodId: card, promoCode: 'BIG', expectedTotalCents: 500 });
+  assert.equal(paid.body.status, 'paid', JSON.stringify(paid.body));
+  assert.deepEqual((await lines()).map((row: any) => Number(row.amount_cents)), [500]);
+  const riley = await person(event);
+  assert.deepEqual([riley.state, riley.paidCents, riley.entry.totalCents, riley.owedCents], ['paid', 500, 8000, 0]);
+  // An event comes off: nothing of the $5 can go back. One is added: it costs its price.
+  assert.equal((await change(event, riley.id, { group: 'base', events: ['forms'] }, { preview: true })).body.owedCents, 0);
+  assert.equal((await change(event, riley.id, { group: 'base', events: ['forms', 'combat', 'creative_forms'] }, { preview: true })).body.owedCents, 2000);
+
+  // Paid with 10% off, then an event comes off: 90% of that event goes back, and the fee is not in the sum.
   await clearMoney();
-  await pool.query('delete from billing_staff_tasks');
   await pool.query('delete from event_registrations');
   await pool.query('update events set registered = 0');
-  assert.equal((await setRules(event, 'regional', { change: rules => { rules.fee!.keep = true; } })).status, 200);
-  assert.equal((await pay(event, entries, { methodId: card, expectedTotalCents: 8000 })).body.status, 'paid');
-  assert.deepEqual([(await mine()).tournament.totalCents, (await mine()).tournament.keepCents], [8000, 500]);
-  const { id } = await person(event);
-  const less = (await change(event, id, { group: 'base', events: ['forms'] })).body;
-  assert.deepEqual([less.owedCents, less.after.totalCents, less.after.lines.at(-1)], [-2000, 6000, { label: 'Processing fee (not refundable)', cents: 500 }]);
-  const kept = await ask(parent, 'POST', `/v1/family/event-registrations/${(await mine()).id}/cancel`);
-  assert.match(kept.body.message, /The \$5 processing fee is not refundable\./);
-  // Known, and said to staff under Fee: a new sign-up after that is priced from the start, so the kept fee is
-  // asked a second time. Staff give one of them back by hand. Nothing does that for them.
-  const again = (await quote(event, { [MEMBER]: { group: 'base', events: ['forms'] } })).body.quote;
-  assert.deepEqual([again.totalCents, labels(again.people[0].entry)], [6000, [['Base entry', 5500], ['Processing fee (not refundable)', 500]]]);
+  await pool.query('update merchant_accounts set pass_through = false');
+  assert.equal((await pay(event, one, { methodId: card, promoCode: 'TEN', expectedTotalCents: 7250 })).body.status, 'paid');
+  const again = await person(event);
+  assert.deepEqual([again.paidCents, (await change(event, again.id, { group: 'base', events: ['forms'] }, { preview: true })).body.owedCents], [7250, -1800]);
 });
 
 test('an ATA Regional: a guest from another school that staff sign up pays the $5 too', async () => {
@@ -759,15 +882,15 @@ test('an ATA Regional: a guest from another school that staff sign up pays the $
   const guest = { name: 'Casey Sample', email: 'kim@example.test', rank: 'red', school: 'Sample Martial Arts', birthDate: '2015-06-01' };
   const entry = { group: 'base', events: ['forms'] };
   const seen = (await ask(manager, 'POST', `/v1/events/${event.id}/tournament/quote`, { guest, entry, reason: 'Trains with us this month' })).body;
-  assert.deepEqual([seen.person.who, seen.price.totalCents, seen.price.lines.map((line: any) => [line.label, line.cents])], ['visiting', 6000, [['Base entry', 5500], ['Processing fee', 500]]]);
+  assert.deepEqual([seen.person.who, seen.price.totalCents, seen.price.lines.map((line: any) => [line.label, line.cents])], ['visiting', 6000, [['Base entry', 5500], [FEE_LINE, 500]]]);
   const added = await ask(manager, 'POST', `/v1/events/${event.id}/tournament/sign-up`, { guest, entry, reason: 'Trains with us this month' });
   assert.equal(added.status, 201);
   const row = (await pool.query(`select t.who, t.total_cents, t.lines from tournament_entries t join event_registrations r on r.id = t.registration_id where r.event_id = $1`, [event.id])).rows[0];
-  assert.deepEqual([row.who, Number(row.total_cents), row.lines.map((line: any) => [line.label, line.cents])], ['visiting', 6000, [['Base entry', 5500], ['Processing fee', 500]]]);
+  assert.deepEqual([row.who, Number(row.total_cents), row.lines.map((line: any) => [line.label, line.cents])], ['visiting', 6000, [['Base entry', 5500], [FEE_LINE, 500]]]);
   // One more event later is the event only. Still one fee.
   const { id } = await person(event);
   const more = (await change(event, id, { group: 'base', events: ['forms', 'combat'] }, { guest })).body;
-  assert.deepEqual([more.after.totalCents, labels(more.after).filter(([label]: [string]) => label === 'Processing fee')], [8000, [['Processing fee', 500]]]);
+  assert.deepEqual([more.after.totalCents, labels(more.after).filter(([label]: [string]) => label === FEE_LINE)], [8000, [[FEE_LINE, 500]]]);
 });
 
 test('an ATA Regional that already has people: a sign-up that was paid before gets no fee when staff pick its events', async () => {
@@ -786,7 +909,7 @@ test('an ATA Regional that already has people: a sign-up that was paid before ge
   const paidBefore = await pick(riley.id, ['forms', 'sparring']);
   assert.deepEqual([paidBefore.owedCents, paidBefore.after.totalCents, labels(paidBefore.after)], [0, 5500, [['Base entry', 5500]]], '$55 was paid before the fee. No $5 shows up, and nothing is owed');
   const notPaid = await pick(morgan.id, ['forms']);
-  assert.deepEqual([notPaid.after.totalCents, labels(notPaid.after)], [6000, [['Base entry', 5500], ['Processing fee', 500]]], 'nothing was paid yet: the price of today, with the fee');
+  assert.deepEqual([notPaid.after.totalCents, labels(notPaid.after)], [6000, [['Base entry', 5500], [FEE_LINE, 500]]], 'nothing was paid yet: the price of today, with the fee');
   // An extra event for Riley later is $20, and still no fee.
   const more = await pick(riley.id, ['forms', 'sparring', 'combat']);
   assert.deepEqual([more.owedCents, more.after.totalCents, labels(more.after)], [2000, 7500, [['Base entry', 5500], ['Extra event: Combat Weapons', 2000]]]);
@@ -809,7 +932,7 @@ test('a tournament whose fee changed after people signed up: nobody who signed u
   assert.deepEqual([more.owedCents, more.after.totalCents, labels(more.after)], [2000, 7500, [['Base entry', 5500], ['Extra event: Combat Weapons', 2000]]], '$20 for the event, and no $5 shows up later');
   assert.equal((await change(event, riley.id, { ...base, events: ['forms', 'sparring', 'combat', 'creative_forms'] })).body.after.totalCents, 9500, 'nor with the next change');
   const sibling = (await quote(event, { [SIBLING]: { group: 'base', events: ['forms'] } }, [SIBLING])).body.quote;
-  assert.deepEqual([sibling.subtotalCents, labels(sibling.people[0].entry)], [6000, [['Base entry', 5500], ['Processing fee', 500]]], 'a sibling who signs up now pays the fee with the first event');
+  assert.deepEqual([sibling.subtotalCents, labels(sibling.people[0].entry)], [6000, [['Base entry', 5500], [FEE_LINE, 500]]], 'a sibling who signs up now pays the fee with the first event');
 
   // An Invitational that had the fee next to extra events when Riley paid, with no extra event and so no fee.
   // Then it is the ready-made Invitational, with no fee at all.
@@ -841,7 +964,7 @@ test('a tournament whose fee changed after people signed up: nobody who signed u
   assert.deepEqual([same.owedCents, same.after.totalCents], [0, 8500], 'saved again as it is: nothing is owed and nothing goes back');
 });
 
-test('LVLUP runs it: no processing fee at an Intra-School tournament', async () => {
+test('LVLUP runs it: no fee at an Intra-School tournament', async () => {
   await flip(true);
   const event = await addEvent();
   await setRules(event, 'intra_school');

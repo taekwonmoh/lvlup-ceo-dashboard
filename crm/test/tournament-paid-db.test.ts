@@ -448,6 +448,24 @@ test('only the $5 fee goes back: the event stays paid', async () => {
   assert.deepEqual([now.boughtExtras, now.boughtCents, now.backCents, now.notPaidCents], [1, 2000, 500, 0]);
 });
 
+test('a promo code on an added event leaves the fee whole, and money that goes back is counted that way', async () => {
+  await addRiley();
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  // No other test here uses a code. The row stays, because the order points at it.
+  await pool.query(`insert into discount_definitions (code, label, value_kind, value_percent, applies_to, trigger) values ('HALF', 'HALF', 'percent', 50, 'any', 'code')`);
+  const entries = { [MEMBER]: { events: ['forms', 'combat'] } };
+  // $20 for the event and the $5 fee. Half off the event is $10. The fee is not made smaller.
+  const seen = (await ask(parent, 'POST', '/v1/family/event-checkout/quote', { eventId: event, memberIds: [MEMBER], entries, promoCode: 'HALF' })).body.quote;
+  assert.deepEqual([seen.subtotalCents, seen.discountCents, seen.totalCents, seen.people[0].fixedCents], [2500, 1000, 1500, 500]);
+  assert.equal((await pay(entries, { methodId: card, promoCode: 'HALF', expectedTotalCents: 1500 })).body.status, 'paid');
+  let now = (await person('Riley Sample')).prepaid;
+  assert.deepEqual([now.boughtExtras, now.boughtCents, now.backCents], [1, 1500, 0]);
+  // $5 goes back: that is the fee, as without a code. The event stays paid, because its $10 is still here.
+  assert.equal((await giveBack(500)).status, 201);
+  now = (await person('Riley Sample')).prepaid;
+  assert.deepEqual([now.boughtExtras, now.boughtCents, now.backCents, now.notPaidCents], [1, 1000, 500, 0]);
+});
+
 test('Athlete Development paid the price for one event: the list can say so, a second event is refused, and without it the roster says to look', async () => {
   await plan(MEMBER, 'adp');
   const line = (paidAs: string) => list(`Riley Sample,Waunakee,80,${paidAs},0,`);

@@ -430,4 +430,8 @@ test('one fee for each person: it is said for every group, also one with no extr
   // A name staff gave the fee keeps its capitals inside the sentence. Only a plain first word is made small.
   assert.match(await words({ ...once, name: 'ATA sign-up fee' }, []), /Each person pays one \$5\.00 ATA sign-up fee\. It is added once, with the first event\./);
   assert.match(await words({ ...once, name: 'Sign-up fee' }, []), /Each person pays one \$5\.00 sign-up fee\./);
+  // The fee of the ready-made ATA Regional, as the server sends it: its own name, and it is not given back.
+  const ata = await words({ name: 'ATA sign-up fee', cents: 500, when: 'always', per: 'sign_up', keep: true }, ['combat']);
+  assert.match(ata, /<p class="meta">Each person pays one \$5\.00 ATA sign-up fee\. It is added once, with the first event\. It is not refundable\.<\/p>/);
+  assert.doesNotMatch(ata, /[Pp]rocessing fee/, 'the page prints the name the tournament has, and no other');
 });

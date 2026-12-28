@@ -3,9 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CrmError } from '../src/errors.ts';
 import { agree, type Facts } from '../src/tournament-entries.ts';
-import { differenceAfter, keepPaidFee, noFeeAfterPaid, noLateFee, rulesForChange, type TournamentMoney } from '../src/tournament-money.ts';
+import { costOf, differenceAfter, keepPaidFee, noFeeAfterPaid, noLateFee, paidFor, rulesForChange, type TournamentMoney } from '../src/tournament-money.ts';
 import {
-  BELTS, cleanRules, fromCents, groupsFor, levelFor, LEVELS, presetRules, PRESETS, priceEntry, suggestGroup, type Level, type Preset, type TournamentRules, type Who,
+  BELTS, cleanRules, collectsHere, feeCents, feeInLines, feeInWords, feeStaysWords, fromCents, groupsFor, levelFor, LEVELS, presetRules, PRESETS, priceEntry, rulesView, suggestGroup,
+  type Level, type Preset, type TournamentRules, type Who,
 } from '../src/tournament-rules.ts';
 
 const SCHOOLS = ['waunakee', 'eastmad', 'verona', 'deforest'];
@@ -17,8 +18,9 @@ const EXTRAS = ['combat', 'creative_forms', 'creative_weapons', 'xtreme_forms', 
 /** The fee the Invitational had until Dec 28, 2026: only next to extra events. Staff can still give a tournament this kind of fee. */
 const OLD_FEE: NonNullable<TournamentRules['fee']> = { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'extras', per: 'sign_up', keep: false };
 const oldFee = (): TournamentRules => ({ ...presetRules('invitational'), fee: { ...OLD_FEE, who: [...OLD_FEE.who] } });
-/** The fee of an ATA Regional: what ATA's sign-up site charges the school for each person, passed on. */
-const ATA_FEE: NonNullable<TournamentRules['fee']> = { name: 'Processing fee', cents: 500, who: ['adp', 'member', 'visiting'], when: 'always', per: 'sign_up', keep: false };
+/** The fee of an ATA Regional: what ATA's sign-up site charges the school for each person, passed on. It is not given back. */
+const ATA_FEE: NonNullable<TournamentRules['fee']> = { name: 'ATA sign-up fee', cents: 500, who: ['adp', 'member', 'visiting'], when: 'always', per: 'sign_up', keep: true };
+const ATA_LINE = { label: 'ATA sign-up fee (not refundable)', cents: 500 };
 
 test('A. Intra-School: $30, $50, and $60, however many of the events are checked', () => {
   for (const level of ['tigers', 'beginner'] as const) {
@@ -189,7 +191,7 @@ test('8. staff can still give a tournament the older kind of fee: one $5 fee onl
 const facts = (who: Who, level: Level): Facts => ({ who, level, belt: null, beltName: null, unsure: false, goNinja: false });
 const signUp = (rules: TournamentRules, who: Who, level: Level, group: string, events: string[], pack = false) =>
   agree(rules, facts(who, level), { group, events, package: pack, jerseySize: pack ? 'Youth M' : null }, { partner: pack ? { id: 'p', name: 'Spring Invitational', startsOn: null } : null });
-const feeLines = (entry: { lines: Array<{ label: string; cents: number }> }) => entry.lines.filter(line => line.label.startsWith('Processing fee')).map(line => line.cents);
+const feeLines = (entry: { lines: Array<{ label: string; cents: number }> }) => entry.lines.filter(line => /^(Processing fee|ATA sign-up fee)/.test(line.label)).map(line => line.cents);
 const paidInFull = (cents: number): TournamentMoney => ({ listCents: cents, paidCents: cents, leftCents: cents, gymdesk: false, back: null });
 const NOTHING_EARLIER = { open: 0, collected: 0 };
 /** A change by staff, as the server prices it: the rules of the sign-up, with what the tournament added since. */
@@ -225,11 +227,11 @@ test('LVLUP runs it, so there is no fee: the Invitational and the Intra-School, 
 test('1 and 2. ATA Regional: the first sign-up has one $5 fee, with one event in the price or with extra events', () => {
   const rules = presetRules('regional');
   assert.deepEqual(rules.fee, ATA_FEE);
-  assert.deepEqual(cost(rules, 'member', 'beginner', 'base', ['forms']), { lines: [{ label: 'Base entry', cents: 5500 }, { label: 'Processing fee', cents: 500 }], totalCents: 6000, keepCents: 0 });
-  assert.deepEqual(cost(rules, 'member', 'advanced', 'base', ['sparring']).lines, [{ label: 'Base entry', cents: 5500 }, { label: 'Processing fee', cents: 500 }], 'whatever the one event is');
-  assert.deepEqual(cost(rules, 'member', 'tigers', 'tigers', ['forms']).lines, [{ label: 'Tigers', cents: 5500 }, { label: 'Processing fee', cents: 500 }]);
+  assert.deepEqual(cost(rules, 'member', 'beginner', 'base', ['forms']), { lines: [{ label: 'Base entry', cents: 5500 }, ATA_LINE], totalCents: 6000, keepCents: 500 });
+  assert.deepEqual(cost(rules, 'member', 'advanced', 'base', ['sparring']).lines, [{ label: 'Base entry', cents: 5500 }, ATA_LINE], 'whatever the one event is');
+  assert.deepEqual(cost(rules, 'member', 'tigers', 'tigers', ['forms']).lines, [{ label: 'Tigers', cents: 5500 }, ATA_LINE]);
   assert.deepEqual(cost(rules, 'adp', 'advanced', 'base', ['forms', 'weapons', 'combat']), {
-    lines: [{ label: 'Base entry', cents: 5500 }, { label: 'Extra event: Traditional Weapons', cents: 2000 }, { label: 'Extra event: Combat Weapons', cents: 2000 }, { label: 'Processing fee', cents: 500 }], totalCents: 10000, keepCents: 0,
+    lines: [{ label: 'Base entry', cents: 5500 }, { label: 'Extra event: Traditional Weapons', cents: 2000 }, { label: 'Extra event: Combat Weapons', cents: 2000 }, ATA_LINE], totalCents: 10000, keepCents: 500,
   }, 'two extra events, and still one fee. An Athlete Development student pays it too');
   for (const who of ['adp', 'member'] as const) {
     for (let n = 1; n <= 8; n += 1) assert.deepEqual(feeLines(cost(rules, who, 'advanced', 'base', rules.events.slice(0, n).map(event => event.key))), [500], `${who}, ${n} events`);
@@ -244,7 +246,7 @@ test('ATA Regional: a guest from another school that staff sign up pays the $5 t
   assert.equal(fromCents(rules, ['visiting']), null);
   // Staff can put anybody in any group. The school pays ATA for that person as well, so the fee is on the price.
   const guest = (events: string[]) => priceEntry(rules, { who: 'visiting', level: 'advanced' }, { group: 'base', events, package: false }, true);
-  assert.deepEqual(guest(['forms']), { lines: [{ label: 'Base entry', cents: 5500 }, { label: 'Processing fee', cents: 500 }], totalCents: 6000, keepCents: 0 });
+  assert.deepEqual(guest(['forms']), { lines: [{ label: 'Base entry', cents: 5500 }, ATA_LINE], totalCents: 6000, keepCents: 500 });
   assert.deepEqual(feeLines(guest(['forms', 'sparring', 'weapons', 'combat'])), [500], 'one fee, however many events');
   assert.equal(guest(['forms', 'sparring', 'weapons', 'combat']).totalCents, 5500 + 4000 + 500);
 });
@@ -266,18 +268,71 @@ test('3. ATA Regional: adding or swapping an event later never adds the fee a se
   assert.equal(differenceAfter(paidInFull(first.totalCents), first.totalCents, 8000, NOTHING_EARLIER), 2000, 'one extra event later, in a later payment: $20, and no second $5');
 });
 
-test('4. ATA Regional, a refund: the fee goes back with the rest, or stays when the tournament keeps it', () => {
-  const back = presetRules('regional');
-  const gone = signUp(back, 'member', 'advanced', 'base', ['forms', 'combat']);
-  assert.deepEqual([gone.totalCents, gone.keepCents], [8000, 0], 'canceled and refunded, all $80 can go back');
+test('4. ATA Regional, a refund: the $5 is not given back. It goes back only where staff turned that off for a tournament', () => {
+  // The owner's answer of Dec 28, 2026: the school has paid ATA by then, so the ready-made Regional keeps the fee.
   const kept = presetRules('regional');
-  kept.fee = { ...kept.fee!, keep: true };
+  assert.equal(kept.fee!.keep, true);
   const stays = signUp(kept, 'member', 'advanced', 'base', ['forms', 'combat']);
-  assert.deepEqual([stays.totalCents, stays.keepCents, feeLines(stays), stays.lines.at(-1)!.label], [8000, 500, [500], 'Processing fee (not refundable)'], 'the $5 is the part that is not given back');
+  assert.deepEqual([stays.totalCents, stays.keepCents, feeLines(stays), stays.lines.at(-1)!.label], [8000, 500, [500], 'ATA sign-up fee (not refundable)'], 'the $5 is the part that is not given back');
+  // A tournament where staff unchecked "Keep the fee when there is a refund".
+  const back = presetRules('regional');
+  back.fee = { ...back.fee!, keep: false };
+  const gone = signUp(back, 'member', 'advanced', 'base', ['forms', 'combat']);
+  assert.deepEqual([gone.totalCents, gone.keepCents, gone.lines.at(-1)], [8000, 0, { label: 'ATA sign-up fee', cents: 500 }], 'there, all $80 can go back');
   // An extra event comes off after it was paid: the $20 goes back, and the fee that is kept stays on the sign-up once.
   const less = keepPaidFee(changeTo(stays, kept, ['forms']), stays.keepCents);
   assert.deepEqual([less.totalCents, less.keepCents, feeLines(less)], [6000, 500, [500]]);
   assert.equal(differenceAfter(paidInFull(8000), 8000, less.totalCents, NOTHING_EARLIER), -2000);
+});
+
+test('a tournament the family does not pay LVLUP for has no fee from LVLUP: paid to the host, or out of our region', () => {
+  // The owner, Dec 28, 2026: LVLUP collects the $5 only where LVLUP collects the sign-up. A family that pays
+  // somewhere else is never told a price with LVLUP's fee in it.
+  const here = presetRules('regional');
+  assert.deepEqual([collectsHere(here), fromCents(here, ['member']), rulesView(here, here.groups, 'member', null).fee?.name], [true, 6000, 'ATA sign-up fee']);
+  for (const paidTo of ['host', 'ata'] as const) {
+    const away: TournamentRules = { ...presetRules('regional'), paidTo };
+    assert.equal(collectsHere(away), false, paidTo);
+    assert.notEqual(away.fee, null, 'the saved rules still carry the fee, and it is not used');
+    for (const who of ['adp', 'member'] as const) {
+      assert.deepEqual(cost(away, who, 'advanced', 'base', ['forms']), { lines: [{ label: 'Base entry', cents: 5500 }], totalCents: 5500, keepCents: 0 }, `${paidTo}, ${who}`);
+      assert.deepEqual(feeLines(cost(away, who, 'advanced', 'base', away.events.map(event => event.key))), [], `${paidTo}, ${who}, every event`);
+      assert.equal(rulesView(away, away.groups, who, null).fee, null, 'the page has no fee to talk about');
+    }
+    assert.equal(feeCents(away, 'visiting', 3, 4), 0);
+  }
+  assert.equal(fromCents({ ...presetRules('regional'), paidTo: 'host' }, ['member']), 5500, 'From $55, without the $5');
+  const host = signUp({ ...presetRules('regional'), paidTo: 'host' }, 'member', 'advanced', 'base', ['forms', 'weapons', 'combat', 'creative_forms', 'creative_weapons', 'xtreme_forms', 'xtreme_weapons']);
+  assert.deepEqual([host.paidTo, host.totalCents, host.keepCents, feeLines(host)], ['host', 17500, 0, []], 'the $175 of the fee sheet is what they are told to pay the host');
+  // A fee staff typed by hand, of any kind, is left out the same way.
+  const typed: TournamentRules = { ...oldFee(), paidTo: 'host' };
+  assert.deepEqual(feeLines(cost(typed, 'member', 'advanced', 'traditional', ['forms', 'combat'])), []);
+  // Back at LVLUP, the same saved fee counts again.
+  assert.deepEqual(feeLines(cost({ ...typed, paidTo: 'lvlup' }, 'member', 'advanced', 'traditional', ['forms', 'combat'])), [500]);
+});
+
+test('the fee is named as the tournament names it, and a promo code never counts against it', () => {
+  assert.deepEqual([feeInWords('Processing fee'), feeInWords('ATA sign-up fee'), feeInWords('Host fee'), feeInWords(''), feeInWords(null)], ['processing fee', 'ATA sign-up fee', 'host fee', 'fee', 'fee']);
+  assert.deepEqual([feeStaysWords(500, 'ATA sign-up fee'), feeStaysWords(500, 'Processing fee'), feeStaysWords(750, undefined)],
+    ['The $5 ATA sign-up fee is not refundable.', 'The $5 processing fee is not refundable.', 'The $7.50 fee is not refundable.']);
+  const regional = signUp(presetRules('regional'), 'member', 'advanced', 'base', ['forms', 'combat']);
+  assert.deepEqual([feeInLines(regional.rules, regional.lines), costOf(regional)], [500, { cents: 8000, feeCents: 500 }]);
+  const older = signUp(oldFee(), 'member', 'advanced', 'traditional', ['forms', 'combat']);
+  assert.deepEqual([feeInLines(older.rules, older.lines), feeInLines(presetRules('invitational'), older.lines)], [500, 0]);
+
+  // 10% off a Regional with one extra event: $7.50 off the $75 of events, and the whole $5.
+  const tenOff: TournamentMoney = { listCents: 8000, paidCents: 7250, leftCents: 7250, gymdesk: false, back: null, fixedCents: 500 };
+  assert.equal(paidFor(tenOff, 8000, 500), 7250);
+  assert.equal(paidFor(tenOff, 6000, 500), 5450, 'without the extra event: $49.50 for the entry and the $5');
+  assert.equal(paidFor(tenOff, 6000), 5450, 'the fee they paid is taken to be still in the price');
+  assert.equal(paidFor(tenOff, 10000, 500), 9250, 'an event that is added later costs its price');
+  assert.equal(differenceAfter(tenOff, { cents: 8000, feeCents: 500 }, { cents: 6000, feeCents: 500 }, NOTHING_EARLIER), -1800, '$18 can go back, never a part of the fee');
+  // A payment from before the rule has no fixedCents: the code took its share off everything, and that still adds up.
+  const before: TournamentMoney = { listCents: 8000, paidCents: 7200, leftCents: 7200, gymdesk: false, back: null };
+  assert.deepEqual([paidFor(before, 6000), paidFor(before, 6000, 500)], [5400, 5400]);
+  // A code bigger than the events: only the fee was paid.
+  const onlyFee: TournamentMoney = { listCents: 6000, paidCents: 500, leftCents: 500, gymdesk: false, back: null, fixedCents: 500 };
+  assert.deepEqual([paidFor(onlyFee, 6000, 500), paidFor(onlyFee, 8000, 500)], [500, 2500]);
 });
 
 test('5. ATA Regional, two children of one family: one fee each, and a child on Athlete Development pays it too', () => {
@@ -342,7 +397,7 @@ test('7. a 2-tournament package: none at a Regional, no fee at the Invitational,
   assert.equal(signUp(rules, 'visiting', 'beginner', 'tigers_beginners', ['forms'], true).totalCents, 8000);
   // Staff give a tournament with a package the fee for each person by hand: the package is one sign-up, so one fee.
   const byHand: TournamentRules = { ...presetRules('invitational'), fee: { ...ATA_FEE, who: ['member', 'visiting'] } };
-  assert.deepEqual(signUp(byHand, 'member', 'advanced', 'traditional', ['forms', 'combat'], true).lines.at(-1), { label: 'Processing fee', cents: 500 });
+  assert.deepEqual(signUp(byHand, 'member', 'advanced', 'traditional', ['forms', 'combat'], true).lines.at(-1), ATA_LINE);
   assert.equal(signUp(byHand, 'member', 'advanced', 'traditional', ['forms', 'combat'], true).totalCents, 16500);
   assert.equal(signUp(oldFee(), 'member', 'beginner', 'tigers_beginners', ['forms'], true).totalCents, 8000, 'a fee next to extra events: no extra event, no fee');
 });
