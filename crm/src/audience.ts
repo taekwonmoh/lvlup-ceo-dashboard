@@ -315,6 +315,9 @@ export function buildAudienceQuery(filter: AudienceFilter, asOf: string): BuiltQ
   const status = (filter.status ?? 'active').toLowerCase();
   if (status !== 'any') where.push(`m.status = ${push(status)}::member_status`);
 
+  // plans.program is a Postgres enum (program_code). The lateral below reads it as text, so it can be
+  // compared with the text[] parameter. Enum = text has no operator: Postgres refused the query (42883).
+  // Text also means a code the enum does not hold finds nobody instead of being an error.
   const programs = cleanList(filter.programs);
   if (programs.length) where.push(`prog.program = any(${push(programs)}::text[])`);
 
@@ -339,7 +342,7 @@ export function buildAudienceQuery(filter: AudienceFilter, asOf: string): BuiltQ
             rk.id as rank_id, rk.name as rank_name, rk.canonical_id as rank_canonical
        from members m
        left join lateral (
-         select p.program
+         select p.program::text as program
            from membership_members mm
            join memberships ms on ms.id = mm.membership_id
            join plans p on p.id = ms.plan_id

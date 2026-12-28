@@ -5,7 +5,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
-import { resolveRecipients, resolveRecipientsTogether } from '../src/audience.ts';
+import { resolveMemberIds, resolveRecipients, resolveRecipientsTogether } from '../src/audience.ts';
 import type { Actor } from '../src/auth.ts';
 import { migrate } from '../src/migrate.ts';
 import { suppress } from '../src/message-suppressions.ts';
@@ -20,7 +20,7 @@ const FIRST = ['Riley', 'Jordan', 'Casey', 'Avery', 'Quinn', 'Rowan', 'Sage', 'E
 
 let pool: pg.Pool;
 let rankName = '';
-const groups: { picked: string; rule: string } = { picked: '', rule: '' };
+const groups: { picked: string; rule: string; program: string } = { picked: '', rule: '', program: '' };
 const picked: { members: string[]; leads: string[] } = { members: [], leads: [] };
 
 const owner = { role: 'admin', platformRole: 'owner', email: 'staff@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: false } as unknown as Actor;
@@ -117,6 +117,7 @@ before(async () => {
   groups.picked = await one(`insert into member_groups (created_by, location_id, name, kind) values ('staff@example.test', 'verona', 'Picked', 'static')`);
   await pool.query(`insert into member_group_members (group_id, member_id) select $1, unnest($2::uuid[])`, [groups.picked, large.members.slice(10, 30)]);
   groups.rule = await one(`insert into member_groups (created_by, location_id, name, kind, rule_json) values ('staff@example.test', 'verona', 'Rule', 'rule', $1::jsonb)`, [JSON.stringify({ location: 'verona', ranks: [rankName], ageMin: 5 })]);
+  groups.program = await one(`insert into member_groups (created_by, location_id, name, kind, rule_json) values ('staff@example.test', 'verona', 'Program rule', 'rule', $1::jsonb)`, [JSON.stringify({ location: 'verona', programs: ['taekwondo'] })]);
 });
 
 after(async () => { await pool.end(); });
@@ -129,6 +130,7 @@ const audiences = (): Array<[string, Record<string, unknown>, Actor?]> => [
   ['one rank, with members and every kind of lead', { locationIds: ['verona'], includeMembers: true, ranks: [rankName], includeLeads: true, leadStatuses: ['new', 'enrolled'] }],
   ['a hand-built saved group', { locationIds: ['verona'], groupIds: [groups.picked] }],
   ['a saved group that is a rule', { locationIds: ['verona'], groupIds: [groups.rule] }],
+  ['a saved group that is a rule with a program', { locationIds: ['verona'], groupIds: [groups.program] }],
   ['people picked one by one', { locationIds: ['verona', 'deforest'], memberIds: picked.members, leadIds: picked.leads }],
   ['leads only', { locationIds: ['verona'], includeLeads: true }],
   ['a school lead at their own school', { locationIds: ['verona'], includeMembers: true, includeLeads: true }, veronaLead],
@@ -241,4 +243,52 @@ test('two parents saved at the same moment: the family gets the same address as 
   const plain = counted(pool);
   await planAudience(plain.db, owner, readAudience({ locationIds: ['verona'], includeMembers: true }, owner));
   assert.ok(asked.length - shared <= plain.asked(), `${asked.length} with ${shared} shared first places, ${plain.asked()} with none`);
+});
+
+test('a saved rule group with a program counts its members, whatever the program code', async () => {
+  // plans.program is a list of fixed words in the database (an enum), not plain text. Compared with
+  // plain text as it was, Postgres refused the whole question (42883) and the count never came.
+  const audience = readAudience({ locationIds: ['verona'], groupIds: [groups.program] }, owner);
+  const now = await planAudience(pool, owner, audience);
+  assert.deepEqual(now, await planAudienceOneByOne(pool, owner, audience));
+  const onPlan = (await pool.query(
+    `select m.id from members m
+      where m.location_id = 'verona' and m.status = 'active'
+        and exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id join plans p on p.id = ms.plan_id
+                     where mm.member_id = m.id and ms.status = 'active' and p.program = 'taekwondo')`,
+  )).rows.map(row => String(row.id)).sort();
+  assert.ok(onPlan.length >= 20, String(onPlan.length));
+  assert.deepEqual((await resolveMemberIds(pool, owner, { filter: { location: 'verona', programs: ['taekwondo'] } })).sort(), onPlan);
+  const people = [...now.ready, ...now.held];
+  assert.ok(now.ready.length >= 10, String(now.ready.length));
+  for (const person of people) assert.ok(onPlan.includes(String(person.memberId)), 'only students of that program');
+
+  // One made-up family at a school no other test counts: a student in each of two programs, and one in none.
+  const family = await one(`insert into families default values`);
+  const kid = async (first: string, program: string | null) => {
+    const member = await one(`insert into members (family_id, location_id, first_name, last_name, birth_date, status) values ($1, 'goninjaV', $2, 'Sample', '2016-05-01', 'active')`, [family, first]);
+    if (program) {
+      const plan = await one(`insert into plans (location_id, name, program, amount_cents, interval) values ('goninjaV', $1, $2::program_code, 100, 'monthly')`, [`Plan ${program}`, program]);
+      const membership = await one(`insert into memberships (family_id, location_id, plan_id, status, started_on, anchor_on) values ($1, 'goninjaV', $2, 'active', '2026-01-01', '2026-01-01')`, [family, plan]);
+      await pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membership, member]);
+    }
+    return member;
+  };
+  const ninja = await kid('Riley', 'goninja');
+  const tiger = await kid('Jordan', 'mini_tigers');
+  await kid('Casey', null);
+  const at = async (programs: string[]) => (await resolveMemberIds(pool, owner, { filter: { location: 'goninjaV', programs } })).sort();
+  const codes = (await pool.query(`select unnest(enum_range(null::program_code))::text as code`)).rows.map(row => String(row.code));
+  assert.deepEqual(codes, ['taekwondo', 'mini_tigers', 'tigers', 'leadership', 'goninja']);
+  for (const code of codes) {
+    assert.deepEqual(await at([code]), code === 'goninja' ? [ninja] : code === 'mini_tigers' ? [tiger] : [], code);
+  }
+  assert.deepEqual(await at(['goninja', 'mini_tigers']), [ninja, tiger].sort(), 'two programs: a student of either');
+  // A program the database does not know yet finds nobody. It is not an error.
+  assert.deepEqual(await at(['adp']), []);
+  assert.deepEqual(await at(['adp', 'goninja']), [ninja]);
+  // The words go in as a parameter, never as part of the question.
+  assert.deepEqual(await at([`goninja') or true --`]), []);
+  const lines = await resolveRecipients(pool, owner, { filter: { location: 'goninjaV', programs: ['mini_tigers'] } });
+  assert.deepEqual(lines.memberIds, [tiger]);
 });
