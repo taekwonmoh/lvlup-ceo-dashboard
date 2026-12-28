@@ -12,7 +12,9 @@
  *
  * A sale a family paid in the members app (its number starts `app:`) is finished the other way
  * round: nothing leaves the shelf at payment. Every item goes on Orders, held for the family when
- * the school has it, and the count goes down when staff press Picked up.
+ * the school has it, and the count goes down when staff press Picked up. While nobody knows if its
+ * card was charged it cannot be finished, so nothing reads "paid" before it is, and only somebody
+ * who may settle a charge can remove it, because removing it tells the family "not charged".
  */
 import { isAppSale } from './app-sale.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -20,6 +22,7 @@ import { readSide, sideSchools } from './brand-side.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload, holdsCardNumber } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
+import { maySettle } from './charges-to-check.ts';
 import { CARD_MAY_HAVE_PAID, cashKey } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
@@ -214,14 +217,35 @@ export async function loadSale(db: Sql, saleKey: string): Promise<SaleRow | null
   return ((await db.query(`select ${SALE_COLS} from pro_shop_sale_stock where sale_key = $1`, [saleKey])).rows[0] as SaleRow) || null;
 }
 
+/** Do the stock step of a paid sale if it never ran, inside the caller's transaction. True when this call did it. */
+export async function finishPaidSaleIn(client: Sql, saleKey: string, actorEmail: string | null): Promise<boolean> {
+  const sale = (await client.query(`select ${SALE_COLS} from pro_shop_sale_stock where sale_key = $1 for update`, [saleKey])).rows[0] as SaleRow | undefined;
+  if (!sale || sale.status !== 'open') return false;
+  await finishSale(client, actorEmail, sale);
+  return true;
+}
+
 /** Do the stock step of a paid sale if it never ran. True when this call did it. */
 export async function finishPaidSale(pool: SqlPool, saleKey: string, actorEmail: string | null): Promise<boolean> {
-  return withTx(pool, async client => {
-    const sale = (await client.query(`select ${SALE_COLS} from pro_shop_sale_stock where sale_key = $1 for update`, [saleKey])).rows[0] as SaleRow | undefined;
-    if (!sale || sale.status !== 'open') return false;
-    await finishSale(client, actorEmail, sale);
-    return true;
-  });
+  return withTx(pool, client => finishPaidSaleIn(client, saleKey, actorEmail));
+}
+
+/**
+ * An order a family paid in the app whose sale somebody took off the list, while the payment is in the
+ * ledger with money still on it. However that came about, the pieces are owed: the sale is open again
+ * so the daily job puts them on Orders. Nothing before SQL 272.
+ */
+async function reopenPaidAppSales(pool: SqlPool): Promise<void> {
+  if ((await pool.query(`select to_regclass('public.shop_app_orders') is not null as ready`)).rows[0]?.ready !== true) return;
+  const removed = (await pool.query(
+    `select s.sale_key from pro_shop_sale_stock s
+       join shop_app_orders o on o.sale_key = s.sale_key
+       join billing_gateway_claims c on c.idempotency_key = s.sale_key and c.status = 'approved'
+      where s.status = 'dropped' and exists (select 1 from manual_payments p where p.entry_type = 'payment' and p.claim_key = s.sale_key)
+      order by s.created_at limit 200`)).rows.map(row => String(row.sale_key));
+  const money = await appOrderMoney(pool, removed);
+  const owed = removed.filter(key => { const paid = money.get(key); return !!paid?.paymentRef && paid.leftCents > 0; });
+  if (owed.length) await pool.query(`update pro_shop_sale_stock set status = 'open', closed_at = null where sale_key = any($1::text[]) and status = 'dropped'`, [owed]);
 }
 
 /** Sales whose money all went back, or may have. One that was never paid, or still has money on it, is not in the answer. */
@@ -246,6 +270,9 @@ async function moneyGone(db: Sql, saleKeys: string[]): Promise<Map<string, 'retu
  * left on it. After a full refund the items may never have left, so a person decides.
  */
 export async function finishPaidSales(pool: SqlPool): Promise<{ found: number; finished: number }> {
+  await reopenPaidAppSales(pool).catch(err => {
+    console.error(JSON.stringify({ event: 'app_sale_not_reopened', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+  });
   const waiting = (await pool.query(
     `select s.sale_key, s.actor_email from pro_shop_sale_stock s
       where s.status = 'open' and s.created_at < now() - interval '1 hour'
@@ -305,6 +332,8 @@ async function listUnfinished(pool: SqlPool, actor: Actor, search?: URLSearchPar
       checkInvoice: row.claim_status && row.claim_status !== 'approved' ? String(row.invoice_number) : null,
       /** A family ordered and paid this in the members app. Only set when true. */
       ...(apps.has(String(row.sale_key)) ? { fromApp: true } : {}),
+      /** An app order nobody has an answer for, and this login may say "not charged" by removing it. Only set when true. */
+      ...(apps.has(String(row.sale_key)) && row.claim_status !== 'approved' && maySettle(actor) ? { canSettle: true } : {}),
     })),
   };
 }
@@ -337,14 +366,22 @@ export async function handleSaleStock(input: {
       if (action === 'finish' && Array.isArray(body.lines)) await openSale(client, actor, saleKey, body);
       const sale = await lockSale(client, actor, saleKey);
       if (sale.status === 'done') return { status: 200, body: { done: true, already: true, items: [], queued: [] } };
+      const app = (await appOrderMoney(client, [saleKey])).get(saleKey);
       if (action === 'drop') {
         // Taking it off the list would leave a paid order nobody hands over. One with no clear answer can go: that is "not charged".
-        const app = (await appOrderMoney(client, [saleKey])).get(saleKey);
         if (app?.paid && app.leftCents > 0) throw new CrmError(409, 'paid_in_app', 'This was paid in the app. Press Update stock, or refund it on Sales.');
+        // The family then reads "not charged" and can pay again, so it is said by whoever may settle a charge.
+        if (app && !app.paid && !maySettle(actor)) {
+          throw new CrmError(403, 'forbidden', 'Ask an owner or a manager to look this payment up under Billing, Charges to check. Nothing was changed.');
+        }
         await client.query(`update pro_shop_sale_stock set status = 'dropped', closed_at = now() where sale_key = $1`, [saleKey]);
         return { status: 200, body: { dropped: true } };
       }
       if (sale.status === 'dropped') throw new CrmError(409, 'sale_removed', 'This sale was removed from the list. Change the count in Inventory instead.');
+      // On Orders it would read "Paid in the app" and hold a piece, and the family could be told it is ready, for a charge nobody has seen.
+      if (app && !app.paid) {
+        throw new CrmError(409, 'charge_unclear', 'Nobody knows yet if this card was charged. Look it up under Billing, Charges to check first. Nothing was changed.');
+      }
       return { status: 200, body: { done: true, already: false, ...(await finishSale(client, actor.email || null, sale)) } };
     });
   } catch (err) {

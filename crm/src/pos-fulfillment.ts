@@ -88,8 +88,13 @@ export type DeskLine = {
    * The app order this line belongs to. `leftCents` is the money still on its payment: above 0, a
    * cancel has to say what happens to it. `lineNo` is this item's line of that payment, from 1.
    * `canRefund` is this login, so the page can ask the right way.
+   *
+   * Only once money went back on the payment: `lineLeftCents` is what the school still has for this
+   * piece after refunds by item (0: a cancel needs no answer), and `backCents` is money that went back
+   * by amount, for no named piece, and is not used for a canceled piece yet. A cancel may name that money
+   * when it covers the piece. `unpaid`: nobody knows yet if the card was charged. Only set when true.
    */
-  appOrder?: { number: number; leftCents: number; paymentRef: string | null; lineNo: number; canRefund: boolean };
+  appOrder?: { number: number; leftCents: number; paymentRef: string | null; lineNo: number; canRefund: boolean; lineLeftCents?: number; backCents?: number; unpaid?: boolean };
 };
 
 export type StockStep = {
@@ -130,8 +135,9 @@ export function deskStockStep(
   return { delta, stockAddedQty, stockRemovedQty };
 }
 
-/** Paid in the app and on the shelf: staff still have to set it aside for the family. */
-export const needsFulfilling = (line: Pick<DeskLine, 'fromApp' | 'status'>): boolean => line.fromApp === true && line.status === 'received';
+/** Paid in the app and on the shelf: staff still have to set it aside for the family. Never one whose card nobody has an answer for. */
+export const needsFulfilling = (line: Pick<DeskLine, 'fromApp' | 'status' | 'appOrder'>): boolean =>
+  line.fromApp === true && line.status === 'received' && line.appOrder?.unpaid !== true;
 
 /** `needs_fulfilling` is only in the answer when there is such a line, so a school with no app orders reads what it always did. */
 export function deskCounts(lines: DeskLine[]): Record<string, number> {
@@ -255,6 +261,13 @@ export type AppOrderMoney = {
   leftCents: number;
   /** Money that went back on it, or may have. */
   backCents: number;
+  /**
+   * What the school still has for each piece, by its place in the order from 0, after refunds by item.
+   * A piece the ledger does not name has all that is left on the payment.
+   */
+  lineLeft: (lineNo: number) => number;
+  /** Money that went back by amount, for no named piece, less what canceled pieces already used of it. */
+  looseCents: number;
 };
 
 /**
@@ -278,12 +291,59 @@ export async function appOrderMoney(db: Sql, saleKeys: string[]): Promise<Map<st
     [keys],
   )).rows;
   const back = await loadMoneyTaken(db, rows.flatMap(row => (row.payment_ref ? [String(row.payment_ref)] : [])));
+  const refunded = rows.flatMap(row => (row.payment_ref && (back.get(String(row.payment_ref))?.cents ?? 0) > 0 ? [String(row.payment_ref)] : []));
+  const pieces = await pieceMoney(db, refunded);
   for (const row of rows) {
     const paymentRef = row.payment_ref == null ? null : String(row.payment_ref);
     const backCents = paymentRef ? back.get(paymentRef)?.cents ?? 0 : 0;
     // Not in the ledger yet: what was sent to the card is on it for as long as nobody knows better.
     const leftCents = paymentRef ? Math.max(0, Number(row.cents) - backCents) : row.may_have_paid === true ? Number(row.claim_cents) || 0 : 0;
-    out.set(String(row.sale_key), { number: Number(row.order_no), paymentRef, paid: paymentRef != null || row.claim_status === 'approved', leftCents, backCents });
+    const own = paymentRef ? pieces.get(paymentRef) : undefined;
+    // Nothing left on the payment: nothing left on any piece. Otherwise the piece's own money, whatever went back for others.
+    const lineLeft = (lineNo: number) => (leftCents <= 0 ? 0 : own?.left.get(lineNo + 1) ?? leftCents);
+    out.set(String(row.sale_key), {
+      number: Number(row.order_no), paymentRef, paid: paymentRef != null || row.claim_status === 'approved', leftCents, backCents, lineLeft,
+      looseCents: own ? Math.max(0, own.loose - own.used) : 0,
+    });
+  }
+  return out;
+}
+
+/**
+ * For payments that had money go back: what is left on each paid line after refunds by item (the
+ * ledger counts lines from 1), the money that went back by amount, and how much of that canceled
+ * pieces already named. A refund by item is one made with Refund items (pro_shop_returns). Only
+ * refunds the ledger has count: one with no answer yet is nobody's money to name.
+ */
+async function pieceMoney(db: Sql, paymentRefs: string[]): Promise<Map<string, { left: Map<number, number>; loose: number; used: number }>> {
+  const out = new Map<string, { left: Map<number, number>; loose: number; used: number }>();
+  if (!paymentRefs.length) return out;
+  const rows = (await db.query(
+    `select p.payment_ref::text as payment_ref, p.claim_key, p.line_no, p.entry_type = 'payment' as paid, (p.amount_cents + p.tax_cents + p.fee_cents)::int as cents,
+            exists (select 1 from pro_shop_returns r where 'refund:' || r.return_key = p.claim_key) as by_item
+       from (select coalesce(m.refund_of, m.payment_ref) as payment_ref, m.claim_key, m.line_no, m.entry_type, m.amount_cents, m.tax_cents, m.fee_cents
+               from manual_payments m
+              where (m.payment_ref = any($1::uuid[]) and m.entry_type = 'payment') or (m.refund_of = any($1::uuid[]) and m.entry_type <> 'payment' and m.status = 'paid')) p`,
+    [paymentRefs],
+  )).rows;
+  const saleKeys = new Map<string, string>();
+  for (const row of rows) {
+    const ref = String(row.payment_ref);
+    if (!out.has(ref)) out.set(ref, { left: new Map(), loose: 0, used: 0 });
+    const at = out.get(ref)!;
+    const lineNo = Number(row.line_no);
+    if (row.paid === true) {
+      at.left.set(lineNo, (at.left.get(lineNo) ?? 0) + Number(row.cents));
+      saleKeys.set(String(row.claim_key), ref);
+    } else if (row.by_item === true) at.left.set(lineNo, (at.left.get(lineNo) ?? 0) + Number(row.cents));
+    else at.loose -= Number(row.cents);
+  }
+  for (const at of out.values()) for (const [lineNo, cents] of at.left) at.left.set(lineNo, Math.max(0, cents));
+  const named = saleKeys.size ? (await db.query(
+    `select sale_key, sum(cancel_used_cents)::int as cents from shop_app_order_lines where sale_key = any($1::text[]) group by sale_key`, [[...saleKeys.keys()]])).rows : [];
+  for (const row of named) {
+    const at = out.get(saleKeys.get(String(row.sale_key)) || '');
+    if (at) at.used = Number(row.cents) || 0;
   }
   return out;
 }
@@ -354,7 +414,16 @@ async function readLines(pool: Sql, schools: string[], actor: Actor): Promise<{ 
     lines: lines.map(line => {
       const app = apps.get(line.id);
       const paid = app && appMoney.get(app.saleKey);
-      if (app && paid) return { ...line, appOrder: { number: paid.number, leftCents: paid.leftCents, paymentRef: paid.paymentRef, lineNo: app.lineNo + 1, canRefund: mayRefund } };
+      if (app && paid) {
+        return {
+          ...line,
+          appOrder: {
+            number: paid.number, leftCents: paid.leftCents, paymentRef: paid.paymentRef, lineNo: app.lineNo + 1, canRefund: mayRefund,
+            ...(paid.backCents > 0 ? { lineLeftCents: paid.lineLeft(app.lineNo), backCents: paid.looseCents } : {}),
+            ...(paid.paid ? {} : { unpaid: true }),
+          },
+        };
+      }
       const order = customs.get(line.id);
       if (!order) return line;
       const back = money.get(order.id);
@@ -458,22 +527,34 @@ export type MoneyAnswer = {
 };
 
 /**
- * A paid app order is never canceled with the money left open. Each line that still has money on its
- * payment needs an answer: money went back on that payment, or an owner or a manager says there is no
- * refund and why. A refund by item cancels its own pieces (sale-returns.ts) and does not come through here.
+ * A paid app order is never canceled with the money left open. The question is asked for each piece:
+ * one whose own money went back by item needs no answer. Every other one needs one: an owner or a
+ * manager says there is no refund and why, or money went back by amount on that payment and it covers
+ * every piece that is being canceled with it. Money that went back for another piece is never an answer.
+ * A refund by item cancels its own pieces (sale-returns.ts) and does not come through here.
  */
-async function assertMoneyAnswered(client: Sql, actor: Actor, apps: Array<{ saleKey: string }>, said: MoneyAnswer, note: string): Promise<void> {
-  if (!apps.length) return;
+async function assertMoneyAnswered(client: Sql, actor: Actor, apps: Array<{ saleKey: string; lineNo: number }>, said: MoneyAnswer, note: string): Promise<Array<{ saleKey: string; lineNo: number; cents: number }>> {
+  if (!apps.length) return [];
   const money = await appOrderMoney(client, apps.map(app => app.saleKey));
-  const owing = apps.map(app => money.get(app.saleKey)).filter((paid): paid is AppOrderMoney => !!paid && paid.leftCents > 0);
-  if (!owing.length) return;
+  const owing = apps.flatMap(app => {
+    const paid = money.get(app.saleKey);
+    const cents = paid ? paid.lineLeft(app.lineNo) : 0;
+    return paid && cents > 0 ? [{ ...app, paid, cents }] : [];
+  });
+  if (!owing.length) return [];
   if (said.noRefund === true) {
     if (!canRefund(actor)) throw new CrmError(403, 'forbidden', 'Only an owner or a manager can cancel a paid order. Ask one of them.');
     if (!note) throw new CrmError(400, 'reason_required', 'Say why there is no refund.');
-    return;
+    return [];
   }
   const ref = String(said.afterRefund || '').toLowerCase();
-  if (ref && owing.every(paid => paid.paymentRef === ref && paid.backCents > 0)) return;
+  const asked = owing.reduce((sum, piece) => sum + piece.cents, 0);
+  // The money named is written on each piece, so it is never named for another one.
+  if (ref && owing.every(piece => piece.paid.paymentRef === ref) && asked <= owing[0].paid.looseCents) return owing.map(({ saleKey, lineNo, cents }) => ({ saleKey, lineNo, cents }));
+  // Some money did go back on this payment, and it is less than these pieces cost: say that, so nobody looks for a missing refund.
+  if (ref && owing.every(piece => piece.paid.paymentRef === ref) && owing[0].paid.looseCents > 0) {
+    throw new CrmError(409, 'refund_or_say_no', 'The money that went back does not cover this. Cancel it on Pro Shop, Orders, and say what happens to the rest. Nothing was changed.');
+  }
   throw new CrmError(409, 'refund_or_say_no', 'Choose what happens to the money first. Nothing was changed.');
 }
 
@@ -495,9 +576,9 @@ async function changeStatus(
     throw new CrmError(404, 'not_found', 'That order was not found. Refresh the page.');
   }
   const apps = new Map(rows.flatMap(row => { const app = appLineOf(row.request_key); return app ? [[row.id, app] as const] : []; }));
-  if (change.to === 'canceled') {
-    await assertMoneyAnswered(client, actor, lines.flatMap(line => (isDeskOpen(line.status) && apps.has(line.id) ? [apps.get(line.id)!] : [])), money, note);
-  }
+  const named = change.to === 'canceled'
+    ? await assertMoneyAnswered(client, actor, lines.flatMap(line => (isDeskOpen(line.status) && apps.has(line.id) ? [apps.get(line.id)!] : [])), money, note)
+    : [];
   const ready: Array<{ saleKey: string; lineNo: number }> = [];
   const books = await lockStock(client, lines.flatMap(line => (line.itemId ? [line.itemId] : [])));
   const at = new Date().toISOString();
@@ -552,6 +633,12 @@ async function changeStatus(
       [line.id, line.status, to, note || null, actor.email || null, at, change.undo],
     );
     moved += 1;
+    const app = apps.get(line.id);
+    // `named` is empty before SQL 272, and so is every order: the table is asked for only when it is there.
+    if (app && (to === 'canceled' || line.status === 'canceled') && (named.length || (await appOrderMoney(client, [app.saleKey])).has(app.saleKey))) {
+      const cents = to === 'canceled' ? named.find(piece => piece.saleKey === app.saleKey && piece.lineNo === app.lineNo)?.cents ?? 0 : 0;
+      await client.query(`update shop_app_order_lines set cancel_used_cents = $3 where sale_key = $1 and line_no = $2`, [app.saleKey, app.lineNo, cents]);
+    }
     if (to === 'ready_for_pickup' && apps.has(line.id)) ready.push(apps.get(line.id)!);
     out.push({ ...line, status: to, actor: actor.email || '', statusAt: at, stockAddedQty: step.stockAddedQty, stockRemovedQty: step.stockRemovedQty });
   }
@@ -655,7 +742,8 @@ export async function handleDesk(input: {
       ));
       // After the change is saved. The email never undoes it, and tellReady never throws.
       const told = ready.length ? await tellReady(pool, input.followUp, ready) : null;
-      return { status: 200, body: { ...changed, charges: false, ...(told ? { readyEmailed: told.emailed } : {}) } };
+      // readyNotSent: the family should have been emailed and was not. Only there when it happened.
+      return { status: 200, body: { ...changed, charges: false, ...(told ? { readyEmailed: told.emailed, ...(told.notSent ? { readyNotSent: told.notSent } : {}) } : {}) } };
     } catch (err) {
       if (missingTable(err)) throw notSetUp();
       throw err;

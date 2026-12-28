@@ -292,16 +292,26 @@ test('Sales to finish: an app order is tagged, a paid one has no Remove button, 
   const sale = { locationId: 'waunakee', buyerName: 'Sam Alder', method: 'card', lines: [{ name: 'Sparring Gloves', variant: 'M', qty: 1 }], startedAt: '2026-12-28T21:05:00Z', totalCents: 4220 };
   const page = boot({ open: [
     { ...sale, saleKey: 'app:0001abcdef0123456789', paid: true, checkInvoice: null, moneyBack: null, fromApp: true },
-    { ...sale, saleKey: 'app:0002abcdef0123456789', paid: false, checkInvoice: 'app0002abcdef012345', moneyBack: null, fromApp: true },
+    { ...sale, saleKey: 'app:0002abcdef0123456789', paid: false, checkInvoice: 'app0002abcdef012345', moneyBack: null, fromApp: true, canSettle: true },
+    { ...sale, saleKey: 'app:0004abcdef0123456789', paid: false, checkInvoice: 'app0004abcdef012345', moneyBack: null, fromApp: true },
     { ...sale, saleKey: 'app:0003abcdef0123456789', paid: true, checkInvoice: null, moneyBack: 'returned', fromApp: true },
     { ...sale, saleKey: 'pos-register-0001', buyerName: 'Avery Alder', paid: true, checkInvoice: null, moneyBack: null },
   ] });
   const html = await page.open('fulfillment');
   const part = (key: string) => html.split('<div class="pos-open-sale">').find(one => one.includes(`data-id="${key}"`)) || '';
-  assert.equal(count(html, /<span class="badge">Ordered in the app<\/span>/g), 3);
+  assert.equal(count(html, /<span class="badge">Ordered in the app<\/span>/g), 4);
   assert.match(part('app:0001abcdef0123456789'), /Update stock<\/button><p class="meta">This was paid in the app\. Press Update stock, or refund it on Sales\.<\/p>/);
   assert.doesNotMatch(part('app:0001abcdef0123456789'), /pos-sale-drop/);
   assert.match(part('app:0002abcdef0123456789'), /Look for app0002abcdef012345 in Authorize\.net first[\s\S]*data-act="pos-sale-drop"[^>]*>This sale did not happen</);
+  // Nobody knows if it was charged: it cannot go on Orders as paid, and only an owner or a manager is offered "it did not happen".
+  assert.match(part('app:0002abcdef0123456789'), /This card may or may not have been charged\. Look for app0002abcdef012345 in Authorize\.net first\. Then say what you found under Billing, Charges to check\. Do not hand anything over yet\./);
+  assert.doesNotMatch(part('app:0002abcdef0123456789'), /pos-sale-finish|press Update stock/);
+  const frontDesk = html.split('<div class="pos-open-sale">').find(one => one.includes('app0004abcdef012345')) || '';
+  assert.match(frontDesk, /Do not hand anything over yet\.<\/p><\/div><div class="event-actions"><p class="meta">Ask an owner or a manager to look this payment up\.<\/p><\/div>/);
+  assert.doesNotMatch(frontDesk, /pos-sale-finish|pos-sale-drop/);
+  page.tap('pos-sale-drop', { 'data-id': 'app:0002abcdef0123456789' });
+  assert.match(await page.settle(), /data-id="app:0002abcdef0123456789"[^>]*>Remove it\? The family is told it was not charged\.</);
+  assert.equal(page.posts.length, 0, 'the first press only asks');
   assert.match(part('app:0003abcdef0123456789'), /data-act="pos-sale-drop"[^>]*>Remove</, 'with all the money back there is nothing to hand over');
   assert.match(part('pos-register-0001'), /data-act="pos-sale-drop"[^>]*>Remove</);
   assert.doesNotMatch(part('pos-register-0001'), /Ordered in the app/);
@@ -330,4 +340,62 @@ test('at the register, a student with a paid app order is named before anything 
   await page.settle();
   assert.match(await page.settle(), /Sam has an order from the app/);
   assert.equal(asked().length, 3, 'picked again, asked again: an order handed over a minute ago is not still named');
+});
+
+test('the cancel question is asked for each piece: money that went back by amount can be named, a piece with its money back asks nothing', async () => {
+  // Order 1042: the gloves' money went back by amount, the bag's did not, and the belt was refunded by item.
+  const gloves = appLine(80, 1042, 0, { appOrder: { number: 1042, leftCents: 3165, paymentRef: PAYMENT, lineNo: 1, canRefund: false, lineLeftCents: 4220, backCents: 4220 } });
+  const bag = appLine(81, 1042, 1, { itemName: 'Gear Bag', appOrder: { number: 1042, leftCents: 3165, paymentRef: PAYMENT, lineNo: 2, canRefund: false, lineLeftCents: 9000, backCents: 4220 } });
+  const belt = appLine(82, 1042, 2, { itemName: 'Belt', appOrder: { number: 1042, leftCents: 3165, paymentRef: PAYMENT, lineNo: 3, canRefund: false, lineLeftCents: 0, backCents: 4220 } });
+  const page = boot({ lines: [gloves, bag, belt], status: body => ({ ok: true, status: 200, body: { lines: body.ids.map((id: string) => answered({ ...[gloves, bag, belt].find(one => one.id === id)!, status: 'canceled' })), moved: 1, short: [] } }) });
+  await page.open('fulfillment');
+
+  // The gloves: the front desk reads that the money is back, and one press cancels the pickup, naming that payment.
+  page.change('pos-desk-one', gloves.id, 'canceled');
+  let html = await page.settle();
+  assert.equal(page.sent().length, 0);
+  assert.match(rowOf(html, gloves.id), /What about the money\?<\/strong><\/p><p>\$42\.20 for this already went back to the family\.<\/p><div class="event-actions"><button type="button" class="big primary" data-act="pos-desk-moneyback"[^>]*>Cancel the pickup<\/button><button type="button" class="big" data-act="pos-desk-ask-close">Go back<\/button>/);
+  assert.doesNotMatch(rowOf(html, gloves.id), /pos-desk-refund|pos-desk-norefund|Ask one of them/);
+  page.tap('pos-desk-moneyback', { 'data-id': gloves.id });
+  await page.settle();
+  assert.deepEqual(page.sent(), [{ ids: [gloves.id], status: 'canceled', afterRefund: PAYMENT }]);
+  assert.equal(page.toasts.at(-1), 'Saved.');
+
+  // The bag: that money does not cover it, so the question is the usual one.
+  page.change('pos-desk-one', bag.id, 'canceled');
+  html = await page.settle();
+  assert.match(rowOf(html, bag.id), /Only an owner or a manager can cancel a paid order\. Ask one of them\./);
+  assert.doesNotMatch(rowOf(html, bag.id), /pos-desk-moneyback|already went back/);
+  page.tap('pos-desk-moneyback', { 'data-id': bag.id });
+  await page.settle();
+  assert.equal(page.sent().length, 1, 'a press that was never offered sends nothing');
+  page.tap('pos-desk-ask-close');
+
+  // The belt: its own money went back by item, so Canceled asks nothing.
+  page.change('pos-desk-one', belt.id, 'canceled');
+  await page.settle();
+  assert.deepEqual(page.sent().at(-1), { ids: [belt.id], status: 'canceled' });
+});
+
+test('an app order nobody knows was charged is not "Paid in the app": no chip, no quick buttons, and a plain warning', async () => {
+  const unsure = appLine(85, 1050, 0, { appOrder: { number: 1050, leftCents: 4220, paymentRef: null, lineNo: 1, canRefund: false, unpaid: true } });
+  const paid = appLine(86, 1051, 0, { buyerName: 'Ana Alder' });
+  const page = boot({ lines: [unsure, paid] });
+  const html = await page.open('fulfillment');
+  assert.match(html, />Needs fulfilling \(1\)</);
+  assert.match(rowOf(html, unsure.id), /<span class="badge">Payment being checked<\/span> Order 1050<\/div><div class="meta">Nobody knows yet if this card was charged\. Do not hand it over\. Look it up under Billing, Charges to check\.<\/div>/);
+  assert.doesNotMatch(rowOf(html, unsure.id), /Paid in the app<\/span>|pos-desk-step/);
+  assert.match(rowOf(html, paid.id), /<span class="badge">Paid in the app<\/span> Order 1051[\s\S]*pos-desk-step/);
+  page.tap('pos-desk-filter', { 'data-id': 'needs_fulfilling' });
+  const only = await page.settle();
+  assert.deepEqual([rowOf(only, unsure.id), rowOf(only, paid.id) !== ''], ['', true]);
+});
+
+test('Ready for pickup says so when the email to the family did not go out', async () => {
+  const one = appLine(88, 1060, 0);
+  const page = boot({ lines: [one], status: body => ({ ok: true, status: 200, body: { lines: [answered({ ...one, status: body.status })], moved: 1, short: [], readyEmailed: 0, readyNotSent: 1 } }) });
+  await page.open('fulfillment');
+  page.tap('pos-desk-step', { 'data-id': one.id, 'data-to': 'ready_for_pickup' });
+  await page.settle();
+  assert.equal(page.toasts.at(-1), 'Marked ready. The email did not go out. Tell the family.');
 });

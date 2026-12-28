@@ -645,14 +645,31 @@
     return status !== 'picked_up' && status !== 'canceled';
   }
 
-  /** Paid in the members app and on the shelf: staff still have to set it aside for the family. */
-  function needsFulfilling(line) {
-    return line.fromApp === true && line.status === 'received';
+  /** Nobody knows yet if the card of this app order was charged. It is not paid until somebody does. */
+  function notPaidYet(line) {
+    return line.fromApp === true && !!line.appOrder && line.appOrder.unpaid === true;
   }
 
-  /** An open order paid in the app with money still on its payment. A cancel has to say what happens to it. */
+  /** Paid in the members app and on the shelf: staff still have to set it aside for the family. */
+  function needsFulfilling(line) {
+    return line.fromApp === true && line.status === 'received' && !notPaidYet(line);
+  }
+
+  /** What the school still has for this one piece. The server sends it once money went back on the payment. */
+  function pieceLeft(line) {
+    var paid = line.appOrder || {};
+    return typeof paid.lineLeftCents === 'number' ? paid.lineLeftCents : paid.leftCents || 0;
+  }
+
+  /** Money that went back by amount on the payment covers this piece, so a cancel can name it. */
+  function moneyIsBack(line) {
+    var paid = line.appOrder || {};
+    return !!paid.paymentRef && pieceLeft(line) > 0 && (paid.backCents || 0) >= pieceLeft(line);
+  }
+
+  /** An open order paid in the app with this piece's money still at the school. A cancel has to say what happens to it. */
   function owesAnswer(line) {
-    return line.fromApp === true && deskOpen(line.status) && !!line.appOrder && line.appOrder.leftCents > 0;
+    return line.fromApp === true && deskOpen(line.status) && !!line.appOrder && line.appOrder.leftCents > 0 && pieceLeft(line) > 0;
   }
 
   function deskCounts(lines) {
@@ -1691,7 +1708,8 @@
 
   /**
    * Move the chosen lines to a status, or back one step. Says it is saved only after the server does.
-   * `money` is the answer to "what about the money" for an order paid in the app: { noRefund, note }.
+   * `money` is the answer to "what about the money" for an order paid in the app: { note } for no
+   * refund, or { afterRefund } with the payment whose money already went back.
    */
   function setDeskStatus(ctx, ids, status, money) {
     var paid = status === 'canceled' && !money ? ids.map(known).filter(owesAnswer) : [];
@@ -1714,7 +1732,8 @@
     if (deskBusy) return;
     deskBusy = true;
     var sent = status === 'undo' ? { ids: ids, undo: true } : { ids: ids, status: status };
-    if (money) { sent.noRefund = true; sent.note = money.note; }
+    if (money && money.afterRefund) sent.afterRefund = money.afterRefund;
+    else if (money) { sent.noRefund = true; sent.note = money.note; }
     ctx.api('/v1/pro-shop/desk/status', { method: 'POST', body: sent }).then(function (res) {
       deskBusy = false;
       var body = (res && res.ok && res.body) || {};
@@ -1728,13 +1747,14 @@
       if (body.moved) liveKey = '';
       // The server only counts emails when an order from the app just became ready.
       var first = status === 'undo' ? 'Undone.'
+        : status === 'ready_for_pickup' && body.readyNotSent > 0 ? 'Marked ready. The email did not go out. Tell the family.'
         : status === 'ready_for_pickup' && typeof body.readyEmailed === 'number' ? (body.readyEmailed > 0 ? 'Marked ready. We emailed the family.' : 'Marked ready.')
         : status === 'needs_ordering' && body.moved && before.some(function (line) { return line.fromApp && line.stockAddedQty > 0; }) ? 'Moved to Needs ordering. Count the shelf for this item.'
         : 'Saved.';
       var notes = [first];
       if (status === 'canceled' && body.lines.some(function (line) { return line.fromSale && !line.fromApp && !known(line.id).fromApp && !(known(line.id).moneyBack || {}).all; })) notes.push('This was sold at the register. Refund the family separately if they paid.');
       (body.short || []).forEach(function (row) { notes.push('The count for ' + row.itemName + ' was ' + row.qty + ' short. Count the shelf.'); });
-      toast(ctx, notes.length > 1 ? 'bad' : 'ok', notes.join(' '));
+      toast(ctx, notes.length > 1 || body.readyNotSent > 0 ? 'bad' : 'ok', notes.join(' '));
     });
   }
 
@@ -1916,13 +1936,18 @@
         var charged = sale.method === 'card' && sale.totalCents && !gone && !sale.checkInvoice;
         // The family paid in the app and the money is still there: it is handed over or refunded, never just removed.
         var keep = sale.fromApp === true && sale.paid === true && !sale.moneyBack;
+        // An app order nobody has an answer for. It goes on Orders only once somebody knows it was charged, and
+        // taking it off the list tells the family "not charged", so only an owner or a manager is offered that.
+        var unsure = sale.fromApp === true && sale.paid !== true;
         return '<div class="pos-open-sale"><div><strong>' + esc(sale.buyerName) + '</strong> · ' + esc(schoolName(sale.locationId)) + ' · ' + esc(showWhen(sale.startedAt)) +
           (sale.fromApp === true ? ' <span class="badge">Ordered in the app</span>' : '') +
           '<div class="meta">' + esc(lines) + '. ' + (sale.checkInvoice ? '' : esc(said)) + '</div>' +
-          (sale.checkInvoice ? '<p class="note">This card may or may not have been charged. Look for ' + esc(sale.checkInvoice) + ' in Authorize.net first. If it is there, press Update stock.</p>' : '') + '</div>' +
-          '<div class="event-actions">' + (unpaid ? '' : '<button type="button" class="big primary" data-act="pos-sale-finish" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>Update stock</button>') +
+          (unsure ? '<p class="note">This card may or may not have been charged.' + (sale.checkInvoice ? ' Look for ' + esc(sale.checkInvoice) + ' in Authorize.net first.' : '') + ' Then say what you found under Billing, Charges to check. Do not hand anything over yet.</p>'
+            : sale.checkInvoice ? '<p class="note">This card may or may not have been charged. Look for ' + esc(sale.checkInvoice) + ' in Authorize.net first. If it is there, press Update stock.</p>' : '') + '</div>' +
+          '<div class="event-actions">' + (unpaid || unsure ? '' : '<button type="button" class="big primary" data-act="pos-sale-finish" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>Update stock</button>') +
           (keep ? '<p class="meta">This was paid in the app. Press Update stock, or refund it on Sales.</p>'
-            : '<button type="button" class="big" data-act="pos-sale-drop" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>' + (dropKey === sale.saleKey ? (charged ? 'Remove it? The card stays charged.' : 'Remove without changing stock?') : unpaid || gone || charged ? 'Remove' : 'This sale did not happen') + '</button>') + '</div></div>';
+            : unsure && sale.canSettle !== true ? '<p class="meta">Ask an owner or a manager to look this payment up.</p>'
+            : '<button type="button" class="big" data-act="pos-sale-drop" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>' + (dropKey === sale.saleKey ? (unsure ? 'Remove it? The family is told it was not charged.' : charged ? 'Remove it? The card stays charged.' : 'Remove without changing stock?') : unpaid || gone || charged ? 'Remove' : 'This sale did not happen') + '</button>') + '</div></div>';
       }).join('') + '</section>';
   }
 
@@ -2029,7 +2054,7 @@
 
   /** The buttons staff use most on an order paid in the app, so nobody has to open the list of statuses. */
   function appStepsHtml(ctx, line) {
-    if (!ctx.live || !line.fromApp || (deskAsk && deskAsk.id === line.id)) return '';
+    if (!ctx.live || !line.fromApp || notPaidYet(line) || (deskAsk && deskAsk.id === line.id)) return '';
     var steps = line.status === 'received' ? [['ready_for_pickup', 'Ready for pickup', ' primary'], ['picked_up', 'Picked up', ''], ['needs_ordering', 'Needs ordering', '']]
       : line.status === 'ready_for_pickup' ? [['picked_up', 'Picked up', ' primary']] : [];
     if (!steps.length) return '';
@@ -2044,6 +2069,12 @@
     var esc = ctx.esc;
     var off = deskBusy ? ' disabled' : '';
     var back = '<button type="button" class="big" data-act="pos-desk-ask-close"' + off + '>Go back</button>';
+    // Money by amount already went back and covers this piece. Any desk login may take the pickup off. Nothing is refunded twice.
+    if (moneyIsBack(line)) {
+      return '<div class="sc-choices"><div class="note" role="group" aria-label="Cancel a paid order"><p><strong>This was paid in the app. What about the money?</strong></p>' +
+        '<p>' + esc(ctx.money(pieceLeft(line))) + ' for this already went back to the family.</p><div class="event-actions">' +
+        '<button type="button" class="big primary" data-act="pos-desk-moneyback" data-id="' + esc(line.id) + '"' + off + '>Cancel the pickup</button>' + back + '</div></div></div>';
+    }
     if (!(line.appOrder && line.appOrder.canRefund)) {
       return '<div class="sc-choices"><div class="note" role="group" aria-label="Cancel a paid order"><p><strong>This was paid in the app. What about the money?</strong></p>' +
         '<p>Only an owner or a manager can cancel a paid order. Ask one of them.</p><div class="event-actions">' + back + '</div></div></div>';
@@ -2130,7 +2161,8 @@
       var open = deskOpen(line.status);
       return '<div class="pos-desk-row"><label>' + (open ? '<input type="checkbox" aria-label="Select ' + esc(line.buyerName) + '" data-act="pos-desk-check" data-id="' + esc(line.id) + '"' + (deskSelected[line.id] ? ' checked' : '') + '>' : '') + '</label>' +
         '<span><strong>' + esc(line.buyerName) + '</strong><div class="meta">' + esc(line.itemName) + (line.variant ? ' · ' + esc(line.variant) : '') + ' × ' + line.qty + '</div>' +
-        (line.fromApp ? '<div class="meta"><span class="badge">Paid in the app</span>' + (line.appOrder ? ' Order ' + esc(line.appOrder.number) : '') + '</div>' : '') + '</span>' +
+        (line.fromApp ? '<div class="meta"><span class="badge">' + (notPaidYet(line) ? 'Payment being checked' : 'Paid in the app') + '</span>' + (line.appOrder ? ' Order ' + esc(line.appOrder.number) : '') + '</div>' +
+          (notPaidYet(line) && open ? '<div class="meta">Nobody knows yet if this card was charged. Do not hand it over. Look it up under Billing, Charges to check.</div>' : '') : '') + '</span>' +
         '<span>' + esc(schoolName(line.locationId)) + '</span>' +
         '<span>' + esc(showWhen(line.soldOn)) + '</span>' +
         '<span><select aria-label="Status" data-act="pos-desk-one" data-id="' + esc(line.id) + '"' + (open && !deskBusy ? '' : ' disabled') + '>' + options(DESK_STATUSES, line.status, esc) + '</select>' +
@@ -3228,6 +3260,13 @@
     if (act === 'pos-desk-step') { setDeskStatus(ctx, [el.getAttribute('data-id')], el.getAttribute('data-to')); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-desk-ask-close') { if (!deskBusy) deskAsk = null; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-desk-refund') { if (!deskBusy) refundAppLine(ctx, el.getAttribute('data-id')); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-desk-moneyback') {
+      var backId = el.getAttribute('data-id');
+      var backLine = known(backId);
+      if (!deskBusy && deskAsk && deskAsk.id === backId && moneyIsBack(backLine)) setDeskStatus(ctx, [backId], 'canceled', { afterRefund: backLine.appOrder.paymentRef });
+      if (ctx && ctx.render) ctx.render();
+      return true;
+    }
     if (act === 'pos-desk-norefund') {
       var askId = el.getAttribute('data-id');
       if (deskBusy || !deskAsk || deskAsk.id !== askId) return true;

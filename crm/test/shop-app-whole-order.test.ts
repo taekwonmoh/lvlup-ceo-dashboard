@@ -415,15 +415,19 @@ test('an answer that is lost: being checked everywhere, held on the shelf, and s
   const [open] = await unfinished();
   assert.deepEqual([open.saleKey, open.fromApp, open.paid, open.buyerName, /^app[a-z0-9]{1,16}$/.test(open.checkInvoice)], [saleKey, true, false, 'Riley Sample', true]);
 
-  // Staff finish the sale before anybody knows: the piece is on Orders, and the family still reads being checked and cannot pay again.
-  assert.equal((await saleStock(desk, saleKey, 'finish')).status, 200);
-  assert.deepEqual([(await byKey(parent, lost.key)).status, (await page(parent)).body.checking.length], [202, 1]);
+  // Nobody can put it on Orders before anybody knows: it would read "Paid in the app". The family still reads being checked and cannot pay again.
+  const early = await saleStock(desk, saleKey, 'finish');
+  assert.deepEqual([early.status, early.body.error.code, early.body.error.message],
+    [409, 'charge_unclear', 'Nobody knows yet if this card was charged. Look it up under Billing, Charges to check first. Nothing was changed.']);
+  assert.deepEqual([(await ordersPage()).lines.length, (await byKey(parent, lost.key)).status, (await page(parent)).body.checking.length], [0, 202, 1]);
   assert.equal((await pay(parent, { ...lost, key: newKey() })).body.error.code, 'still_checking');
   assert.equal(calls(), 1);
 
   // It did go through. Staff record it: the payment is saved once and the order is paid. No card is touched.
   const charged = await ask(manager, 'POST', '/v1/billing/charges-to-check/' + encodeURIComponent(saleKey), { outcome: 'charged', transactionId: '40061000099' });
   assert.deepEqual(charged.body, { settled: true, charged: true, recorded: true });
+  // Now it is known to be paid, and the desk can put it on Orders.
+  assert.equal((await saleStock(desk, saleKey, 'finish')).status, 200);
   assert.deepEqual([(await byKey(parent, lost.key)).body.status, (await page(parent)).body.orders[0].lines[0].statusText, await count('manual_payments'), calls()], ['paid', 'Paid. We are getting it ready.', 1, 1]);
   assert.deepEqual([(await ordersPage()).lines.map(line => [line.status, line.appOrder.leftCents]), await shelfQty(GLOVES), await freeAt(pool as any, GLOVES, 'waunakee')], [[['received', 4220]], 1, 0]);
   // The receipt is the morning job's, once.
@@ -454,9 +458,11 @@ test('a lost answer that staff find was not charged frees the piece, and one the
   assert.deepEqual([(await page(parent)).body.checking, await freeAt(pool as any, GLOVES, 'waunakee')], [[], 1]);
   assert.equal((await pay(parent, await press(parent, [[GLOVES]]))).body.status, 'paid');
 
-  // Staff took the other one off Sales to finish, which says "not charged". An unclear one can go.
+  // A manager took the other one off Sales to finish, which says "not charged". An unclear one can go, and the front desk cannot say so.
   const saleKey = `app:${removed.key}`;
-  assert.equal((await saleStock(desk, saleKey, 'drop')).status, 200);
+  assert.equal((await saleStock(desk, saleKey, 'drop')).status, 403);
+  assert.equal((await byKey(alder, removed.key)).status, 202);
+  assert.equal((await saleStock(manager, saleKey, 'drop')).status, 200);
   assert.deepEqual([(await byKey(alder, removed.key)).body.status, await freeAt(pool as any, BAG, 'waunakee')], ['declined', 3]);
   // Then somebody finds the charge. The sale is open again, the daily job puts it on Orders, and it cannot be removed any more.
   assert.equal((await ask(owner, 'POST', '/v1/billing/charges-to-check/' + encodeURIComponent(saleKey), { outcome: 'charged', transactionId: '40061000098' })).body.recorded, true);

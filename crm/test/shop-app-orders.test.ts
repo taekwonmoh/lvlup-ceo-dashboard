@@ -545,10 +545,10 @@ test('the same thing for the same student within a day is asked first, and one m
   const words = 'You already ordered this today: Sparring Gloves for Riley. It was charged once. Nothing new was charged. Order it again?';
   // The quote says it and still shows the Pay button: the question is asked on the page.
   const look = await quote(parent, [[GLOVES]]);
-  assert.deepEqual([look.body.payOnline, look.body.problem, look.body.repeat], [true, null, { code: 'already_ordered', message: words }]);
+  assert.deepEqual([look.body.payOnline, look.body.problem, look.body.repeat], [true, null, { code: 'already_ordered', message: words, itemIds: [GLOVES] }]);
   const body = await press(parent, [[GLOVES]]);
   const stop = await pay(parent, body);
-  assert.deepEqual([stop.status, stop.body.error], [409, { code: 'already_ordered', message: words }]);
+  assert.deepEqual([stop.status, stop.body.error, stop.body.itemIds, stop.body.charged], [409, { code: 'already_ordered', message: words }, [GLOVES], false]);
   assert.deepEqual([calls(), await count('shop_app_orders'), await count('billing_gateway_claims'), await sales()], [1, 1, 1, [{ sale_key: `app:${first.body.key}`, status: 'done' }]], 'the refusal left nothing behind');
   // The same key goes on once the parent said yes.
   const yes = await pay(parent, { ...body, confirmRepeat: true });

@@ -257,18 +257,24 @@ const PAGE = 'on the Payments page. Then come back.';
  * The one method an order is paid with: the family's default at the school, or this parent's own where two
  * parents pay separately. The quote and the payment both ask here, so the method shown is the method charged.
  * Exactly one saved method is that one. Of several, only the single one marked default. It is never the
- * first or the newest, and an expired default never falls through to another card.
+ * first or the newest. An expired default, or one that cannot be charged from here, never falls through
+ * to another card: the order stops and says why.
  */
 async function defaultMethodFor(pool: SqlPool, scope: PayerScope, familyId: string, school: string): Promise<Picked> {
   const stop = (code: string, message: string): Picked => ({ way: null, problem: { code, message } });
   const { payerId, closed } = walletOf(scope);
   if (closed) return stop('closed', 'This order cannot be paid from this sign-in. Please ask at the front desk.');
   const own = merchantAccountFor(school).merchantLocationId;
-  const saved = (await methodsFor(pool, { familyId, schoolId: school, payerId })).filter(method => /^\d+$/.test(method.paymentProfileId) && /^\d+$/.test(method.customerProfileId));
+  const chargeable = (method: { paymentProfileId: string; customerProfileId: string }) => /^\d+$/.test(method.paymentProfileId) && /^\d+$/.test(method.customerProfileId);
+  // The default mark is read over every saved method. A default that cannot be charged from here stops the order:
+  // leaving it out first would make the next card the default. With no mark anywhere, only the usable methods count.
+  const every = await methodsFor(pool, { familyId, schoolId: school, payerId });
+  const saved = every.filter(chargeable);
   if (saved.length) {
-    const marked = saved.filter(method => method.isDefault);
-    const chosen = saved.length === 1 ? saved[0] : marked.length === 1 ? marked[0] : null;
+    const marked = every.filter(method => method.isDefault);
+    const chosen = marked.length === 1 ? marked[0] : marked.length === 0 && saved.length === 1 ? saved[0] : null;
     if (!chosen) return stop('no_default', `You have more than one card and no default. Choose your default ${PAGE}`);
+    if (!chargeable(chosen)) return stop('card_unusable', `${chosen.label} cannot be used to pay in the app. Choose another default ${PAGE}`);
     if (chosen.expired) return stop('card_expired', `${chosen.label} has expired. Update it ${PAGE}`);
     return {
       problem: null,
@@ -319,17 +325,33 @@ const UNCLEAR = `(c.status = 'pending' or (c.status = 'declined' and c.staff_rea
  */
 const CHECKING = `(${UNCLEAR} and s.status is distinct from 'dropped')`;
 
-type Clash = { code: 'still_checking' | 'already_ordered' | 'ask_front_desk'; message: string } | null;
+type Clash = { code: 'still_checking' | 'already_ordered' | 'ask_front_desk'; message: string; /** already_ordered: the items of the bag it is about. */ itemIds?: string[] } | null;
+
+/**
+ * SQL: the parents of the order's family whose sign-in address placed order `o`, as an array of ids.
+ * For an order with no payer on it: when two parents pay separately later on, it is still that parent's.
+ */
+const PLACED_BY = `array(select g.id::text from guardian_families gf join guardians g on g.id = gf.guardian_id
+   where gf.family_id = o.family_id and o.created_by is not null and lower(o.created_by) in (lower(g.email), lower(g.secondary_email)))`;
+
+/**
+ * May this login read an order of its family, by who paid? With a payer on it: only that parent. With none:
+ * everybody in a family with one purse, and where two parents pay separately only the parent who placed it.
+ */
+const isOwn = (scope: PayerScope, payer: string | null, placedBy: unknown): boolean =>
+  (payer ? mayShowBought(scope, payer) : mayShowBought(scope, null) || (!!scope.selfId && Array.isArray(placedBy) && placedBy.includes(scope.selfId)));
 
 /**
  * Another app order for the same student and item that is in the way. One whose payment nobody knows about
  * yet, at any age, stops this one. One paid in the last 24 hours with money still on it asks first, and the
  * parent can say yes (`repeatOf` is then that order). The other parent's order is never told: no name, item,
- * amount or card, and a yes does not lift it.
+ * amount or card, and a yes does not lift it. The same for an order another household placed for this
+ * student before the student moved: it is not this family's to read.
  */
 async function sameOrder(db: Sql, scope: PayerScope, child: FamilyMember, itemIds: string[], saleKey: string): Promise<{ clash: Clash; repeatOf: string | null }> {
   const rows = (await db.query(
-    `select o.sale_key, o.payer_guardian_id::text as payer, l.item_name, l.variant, c.status = 'approved' as paid, ${CHECKING} as checking,
+    `select o.sale_key, o.payer_guardian_id::text as payer, o.family_id::text as family_id, ${PLACED_BY} as placed_by, l.item_id::text as item_id,
+            l.item_name, l.variant, c.status = 'approved' as paid, ${CHECKING} as checking,
             o.created_at > now() - interval '24 hours' as today, p.payment_ref::text as payment_ref, p.cents
        from shop_app_order_lines l
        join shop_app_orders o on o.sale_key = l.sale_key
@@ -346,7 +368,7 @@ async function sameOrder(db: Sql, scope: PayerScope, child: FamilyMember, itemId
   const taken = await loadMoneyTaken(db as unknown as Queryable, recent.flatMap(row => (row.payment_ref ? [String(row.payment_ref)] : [])));
   // Paid, and the school still has some of it. A payment that is not in the ledger yet has all of it.
   const paid = recent.filter(row => !row.payment_ref || Number(row.cents) - (taken.get(String(row.payment_ref))?.cents ?? 0) > 0);
-  const mine = (row: Record<string, any>) => mayShowBought(scope, row.payer == null ? null : String(row.payer));
+  const mine = (row: Record<string, any>) => row.family_id === child.familyId && isOwn(scope, row.payer == null ? null : String(row.payer), row.placed_by);
   const named = (found: Array<Record<string, any>>) => [...new Set(found.map(row => titled(String(row.item_name), String(row.variant || ''))))].join(', ');
   const own = checking.filter(mine);
   if (own.length) {
@@ -358,7 +380,10 @@ async function sameOrder(db: Sql, scope: PayerScope, child: FamilyMember, itemId
   if (!paid.length) return { repeatOf: null, clash: null };
   return {
     repeatOf: String(paid[0].sale_key),
-    clash: { code: 'already_ordered', message: `You already ordered this today: ${named(paid)} for ${child.firstName}. It was charged once. Nothing new was charged. Order it again?` },
+    clash: {
+      code: 'already_ordered', message: `You already ordered this today: ${named(paid)} for ${child.firstName}. It was charged once. Nothing new was charged. Order it again?`,
+      itemIds: [...new Set(paid.map(row => String(row.item_id)))],
+    },
   };
 }
 
@@ -427,14 +452,21 @@ async function quote(pool: SqlPool, env: AppOrderEnv, actor: Actor, body: Record
 // A saved order, and what a family reads about it
 // ---------------------------------------------------------------------------
 
-type SavedLine = { lineNo: number; itemId: string; name: string; variant: string; qty: number; unitCents: number; status: string; statusText: string };
+type SavedLine = {
+  lineNo: number; itemId: string; name: string; variant: string;
+  /** Pieces the family gets, or got. Fewer than `bought` once some were refunded and their pickup canceled. */
+  qty: number;
+  /** Pieces that were paid for. */
+  bought: number;
+  unitCents: number; status: string; statusText: string;
+};
 type Saved = {
-  saleKey: string; number: number; familyId: string | null; payer: string | null; memberId: string | null; firstName: string; school: string; linesHash: string;
+  saleKey: string; number: number; familyId: string | null; payer: string | null; placedBy: string[]; memberId: string | null; firstName: string; school: string; linesHash: string;
   subtotalCents: number; taxCents: number; taxRateMilli: number; totalCents: number; methodLabel: string; invoiceNumber: string; on: string;
   paymentRef: string | null; saleOpen: boolean; status: 'paid' | 'checking' | 'declined'; lines: SavedLine[];
 };
 
-const ORDER_COLS = `o.sale_key, o.order_no, o.family_id::text as family_id, o.payer_guardian_id::text as payer, o.member_id::text as member_id, m.first_name, o.location_id, o.lines_hash,
+const ORDER_COLS = `o.sale_key, o.order_no, o.family_id::text as family_id, o.payer_guardian_id::text as payer, ${PLACED_BY} as placed_by, o.member_id::text as member_id, m.first_name, o.location_id, o.lines_hash,
   o.subtotal_cents, o.tax_cents, o.tax_rate_milli, o.total_cents, c.status as claim_status, ${CHECKING} as checking, c.invoice_number, c.detail->>'methodLabel' as planned, s.status as sale_status,
   to_char(o.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as made_on,
   (select p.payment_ref::text from manual_payments p where p.claim_key = o.sale_key and p.entry_type = 'payment' order by p.line_no limit 1) as payment_ref,
@@ -466,6 +498,13 @@ async function loadOrders(db: Sql, rows: Array<Record<string, any>>): Promise<Sa
     `select l.sale_key, l.line_no, l.item_id::text as item_id, l.item_name, l.variant, l.qty, l.unit_cents, d.status as desk_status
        from shop_app_order_lines l left join pro_shop_desk_lines d on d.request_key = 'sale:' || l.sale_key || ':' || l.line_no
       where l.sale_key = any($1::text[]) order by l.sale_key, l.line_no`, [keys])).rows;
+  // Pieces refunded by item (Refund items), with what staff said about the pickup. The ledger's line number, from 1.
+  const pieces = (await db.query(
+    `select p.claim_key, (x.line->>'lineNo')::int as line_no, (x.line->>'qty')::int as qty, x.line->>'order' as pickup, coalesce((x.line->>'waiting')::int, (x.line->>'notGiven')::int, 0) as waiting
+       from pro_shop_returns r
+       join lateral (select m.claim_key from manual_payments m where m.payment_ref = r.payment_ref and m.entry_type = 'payment' and m.claim_key = any($1::text[]) limit 1) p on true
+       cross join lateral jsonb_array_elements(r.lines) x(line)
+      where r.kind = 'refund' and r.status = 'done'`, [keys])).rows;
   const ledger = (await db.query(
     `select claim_key, payment_ref::text as payment_ref, line_no, (amount_cents + tax_cents + fee_cents)::int as cents from manual_payments
       where claim_key = any($1::text[]) and entry_type = 'payment'`, [keys])).rows;
@@ -481,6 +520,7 @@ async function loadOrders(db: Sql, rows: Array<Record<string, any>>): Promise<Sa
     const allBack = !!paymentRef && paidInAll > 0 && (taken.get(paymentRef)?.cents ?? 0) >= paidInAll;
     return {
       saleKey, number: Number(row.order_no), familyId: row.family_id == null ? null : String(row.family_id), payer: row.payer == null ? null : String(row.payer),
+      placedBy: Array.isArray(row.placed_by) ? row.placed_by.map(String) : [],
       memberId: row.member_id == null ? null : String(row.member_id), firstName: String(row.first_name || ''), school, linesHash: String(row.lines_hash),
       subtotalCents: Number(row.subtotal_cents), taxCents: Number(row.tax_cents), taxRateMilli: Number(row.tax_rate_milli), totalCents: Number(row.total_cents),
       methodLabel: String(row.method_label || row.planned || ''), invoiceNumber: String(row.invoice_number), on: String(row.made_on), paymentRef,
@@ -494,9 +534,16 @@ async function loadOrders(db: Sql, rows: Array<Record<string, any>>): Promise<Sa
         const where = status !== 'paid' ? status
           : desk === 'canceled' ? (backCents > 0 || allBack ? 'canceled_refunded' : 'canceled')
             : allBack || (paidCents > 0 && backCents >= paidCents) ? 'refunded' : desk;
+        // Some of the pieces of this line were refunded and the rest were not: the family reads how many are left, and what happened to the others.
+        const qty = Number(line.qty);
+        const mine = pieces.filter(piece => piece.claim_key === saleKey && Number(piece.line_no) === lineNo + 1);
+        const off = Math.min(qty, mine.filter(piece => piece.pickup === 'cancel').reduce((sum, piece) => sum + Math.min(Number(piece.qty), Number(piece.waiting) || Number(piece.qty)), 0));
+        const back1 = Math.min(qty, mine.reduce((sum, piece) => sum + Number(piece.qty), 0));
+        const part = status === 'paid' && back1 > 0 && back1 < qty && where === desk;
+        const more = part ? [off ? `${off} canceled and refunded.` : '', back1 - off ? `${back1 - off} refunded.` : ''].filter(Boolean).join(' ') : '';
         return {
-          lineNo, itemId: String(line.item_id), name: String(line.item_name), variant: String(line.variant || ''), qty: Number(line.qty), unitCents: Number(line.unit_cents),
-          status: where, statusText: status === 'paid' ? lineWords(where, school) : '',
+          lineNo, itemId: String(line.item_id), name: String(line.item_name), variant: String(line.variant || ''), qty: part ? qty - off : qty, bought: qty, unitCents: Number(line.unit_cents),
+          status: where, statusText: status === 'paid' ? [lineWords(where, school), more].filter(Boolean).join(' ') : '',
         };
       }),
     };
@@ -513,14 +560,14 @@ async function readSaved(pool: Sql, saleKey: string): Promise<Saved | null> {
  * pays nothing, so it is told nothing about a payment or the card on it.
  */
 const isTheirs = async (pool: SqlPool, actor: Actor, saved: Saved): Promise<boolean> =>
-  actor.role === 'guardian' && !!saved.familyId && actor.familyIds.includes(saved.familyId) && mayShowBought(await payerOf(pool, actor, saved.familyId), saved.payer);
+  actor.role === 'guardian' && !!saved.familyId && actor.familyIds.includes(saved.familyId) && isOwn(await payerOf(pool, actor, saved.familyId), saved.payer, saved.placedBy);
 
 async function answered(pool: SqlPool, saved: Saved, more: { declined?: string; receipt?: ReceiptStatus } = {}): Promise<Answer> {
   const body: Record<string, unknown> = {
     status: saved.status, charged: saved.status === 'paid',
     order: {
       number: saved.number, firstName: saved.firstName, schoolId: saved.school, schoolName: schoolName(saved.school), orderedOn: saved.on,
-      lines: saved.lines.map(({ name, variant, qty, unitCents, status, statusText }) => ({ name, variant, qty, unitCents, lineCents: unitCents * qty, status, statusText })),
+      lines: saved.lines.map(({ name, variant, qty, bought, unitCents, status, statusText }) => ({ name, variant, qty, unitCents, lineCents: unitCents * bought, status, statusText })),
       subtotalCents: saved.subtotalCents, taxCents: saved.taxCents, taxRateMilli: saved.taxRateMilli, totalCents: saved.totalCents,
       methodLabel: saved.methodLabel, invoiceNumber: saved.invoiceNumber,
     },
@@ -574,7 +621,7 @@ function orderClaimStore(pool: SqlPool, order: {
       const ids = priced.lines.map(line => line.itemId);
       // Asked here, one at a time, for two phones and for two parents who press Pay together.
       const { clash, repeatOf } = await sameOrder(client, scope, child, ids, row.key);
-      if (clash && !(clash.code === 'already_ordered' && order.confirmRepeat)) throw refuse(409, clash.code, clash.message);
+      if (clash && !(clash.code === 'already_ordered' && order.confirmRepeat)) throw new CrmError(409, clash.code, clash.message, clash.itemIds ? { itemIds: clash.itemIds } : undefined);
       // The item rows are locked, so the piece that is free now is still free when it is held below.
       await lockStock(client, ids);
       const shelf = await shelfAt(client, school, ids);
@@ -605,6 +652,10 @@ function orderClaimStore(pool: SqlPool, order: {
 
 const soldOut = (line: Pick<Line, 'name' | 'variant'>, school: string) =>
   `${titled(line.name, line.variant)} just sold out at ${schoolName(school)}. We can order it. About 1 to 2 weeks. ${NOTHING} Press Pay again if that is OK.`;
+
+/** The same thing is there already. `itemIds` says which items of the bag, so the page can take out exactly those. */
+const clashed = (clash: NonNullable<Clash>): Answer =>
+  ({ status: 409, body: { error: { code: clash.code, message: clash.message }, ...(clash.itemIds ? { itemIds: clash.itemIds } : {}), charged: false } });
 
 /** Nothing is charged, and the page gets the facts as they are now. */
 const again = (seen: Review, code: string, message: string, problem: Problem | null = null): Answer =>
@@ -650,7 +701,7 @@ async function pay(pool: SqlPool, env: AppOrderEnv, deps: CheckoutDeps, actor: A
   // A first look at the same thing twice, so the family reads that and not a word about the shelf: the piece
   // that looks sold out may be the one their own payment holds. The look that counts is inside the claim.
   const before = await sameOrder(pool, seen.scope, child, priced.lines.map(line => line.itemId), saleKey);
-  if (before.clash && !(before.clash.code === 'already_ordered' && body.confirmRepeat === true)) throw refuse(409, before.clash.code, before.clash.message);
+  if (before.clash && !(before.clash.code === 'already_ordered' && body.confirmRepeat === true)) return clashed(before.clash);
   // Worse news is shown before anything is charged. Better news goes on.
   const gone = priced.lines.find(line => line.said === 'order' && read.get(line.itemId) !== 'order');
   if (gone) return again(seen, 'stock_changed', soldOut(gone, school));
@@ -682,6 +733,10 @@ async function pay(pool: SqlPool, env: AppOrderEnv, deps: CheckoutDeps, actor: A
       seen = await review(pool, actor, child, bag);
       return again(seen, 'stock_changed', err.message, seen.problem);
     }
+    // Another press got there first, between the first look and the claim. Nothing was claimed or charged.
+    if (err instanceof CrmError && err.code === 'already_ordered' && Array.isArray(err.details?.itemIds)) {
+      return clashed({ code: 'already_ordered', message: err.message, itemIds: err.details.itemIds as string[] });
+    }
     // A database problem after the card was sent. The claim says it is being checked.
     const saved = await readSaved(pool, saleKey).catch(() => null);
     if (saved) return answered(pool, saved);
@@ -709,7 +764,9 @@ async function readPage(pool: SqlPool, actor: Actor): Promise<Answer> {
   const open = await schoolsOn(pool, linked.map(member => member.locationId));
   const kids = linked.filter(member => open.has(member.locationId));
   // What is paid for stays here, also when the student left or the switch went off. A student's own login sees only the orders for them.
-  const theirs = [household.map(member => member.id), actor.role === 'guardian' ? actor.familyIds : []];
+  // An order belongs to the family that paid it. A student who moved to another household does not bring it along.
+  const families = new Set(actor.role === 'guardian' ? actor.familyIds : household.flatMap(member => (member.familyId ? [member.familyId] : [])));
+  const theirs = [actor.role === 'guardian' ? [] : household.map(member => member.id), actor.role === 'guardian' ? actor.familyIds : []];
   let found: Array<Record<string, any>> = [];
   try {
     found = (await pool.query(
@@ -722,8 +779,10 @@ async function readPage(pool: SqlPool, actor: Actor): Promise<Answer> {
   }
   const scopes = await payersOf(pool, actor, actor.familyIds);
   const own = (row: Record<string, any>) => {
+    if (row.family_id != null && !families.has(String(row.family_id))) return false;
     const scope = scopes.get(String(row.family_id));
-    return !scope || mayShowBought(scope, row.payer == null ? null : String(row.payer));
+    // A student's own login has no purse of its own, and reads what was ordered for them.
+    return scope ? isOwn(scope, row.payer == null ? null : String(row.payer), row.placed_by) : actor.role === 'member';
   };
   const saved = await loadOrders(pool, found.filter(own));
   const orders = saved.filter(order => order.status === 'paid').slice(0, 10);

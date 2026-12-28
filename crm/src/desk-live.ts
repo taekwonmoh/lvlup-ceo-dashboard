@@ -400,9 +400,11 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     // How many orders, never how much. An order with three pieces is one.
     showShop ? countWhere(
       pool,
-      `select count(distinct split_part(request_key, ':', 3))::int as n from pro_shop_desk_lines
+      `select count(distinct split_part(request_key, ':', 3))::int as n from pro_shop_desk_lines l
         where status = 'received' and starts_with(request_key, 'sale:app:')
-          and ($1::text[] is null or location_id = any ($1::text[]))`,
+          and ($1::text[] is null or location_id = any ($1::text[]))
+          -- Never one whose card nobody has an answer for.
+          and not exists (select 1 from billing_gateway_claims c where c.idempotency_key = 'app:' || split_part(l.request_key, ':', 3) and c.status <> 'approved')`,
       [scope],
     ) : 0,
   ]);

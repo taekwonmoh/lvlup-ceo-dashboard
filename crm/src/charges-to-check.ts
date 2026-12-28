@@ -114,7 +114,7 @@ function tuitionReason(status: string, reason: string): string {
   return reason;
 }
 
-function maySettle(actor: Actor): boolean {
+export function maySettle(actor: Actor): boolean {
   const role = platformRoleOf(actor);
   return role === 'owner' || role === 'school_lead';
 }
@@ -389,22 +389,52 @@ async function settleShare(db: Sql, actor: Actor, claimKey: string, body: Record
   return { settled: true, charged: true, recorded: true };
 }
 
+/** The history notes on an Orders line that was there before anybody knew if the card was charged. */
+export const APP_UNPAID_NOTES = { off: 'Not charged. Nothing to hand over.', back: 'Charged after all.' };
+
 /**
- * Staff looked up the charge of an order a family placed in the members app. The answer is written on
- * the order's shop sale, and nothing else: no stock moves here and no card is touched.
+ * The charge of an order a family placed in the members app has an answer: staff looked it up, or
+ * the bank said so. The answer is written on the order's shop sale. No card is touched.
  *
  * It did not go through: the sale is removed, so the pieces it held are free again and the family can
- * order them. It did: a sale somebody had removed from Sales to finish is open again, so the daily job
- * puts its pieces on Orders, and the morning job emails the receipt. False for any other charge.
+ * order them. A piece that was on Orders already is canceled there with a note, so nothing reads
+ * "Paid in the app" and nothing holds the shelf. It did: a sale somebody had removed from Sales to
+ * finish is open again, so its pieces go on Orders, and the morning job emails the receipt. A piece
+ * that was canceled as not charged is put back where it was. False for any other charge.
  */
 export async function settleAppOrder(db: Sql, key: string, answer: { charged: boolean }): Promise<boolean> {
   if (!isAppSale(key)) return false;
   // A database from before the app orders has no such order, whatever the number looks like.
   if ((await db.query(`select to_regclass('public.shop_app_orders') is not null as ready`)).rows[0]?.ready !== true) return false;
-  const mine = `sale_key = $1 and exists (select 1 from shop_app_orders o where o.sale_key = pro_shop_sale_stock.sale_key)`;
-  const changed = answer.charged
-    ? await db.query(`update pro_shop_sale_stock set status = 'open', closed_at = null where ${mine} and status = 'dropped'`, [key])
-    : await db.query(`update pro_shop_sale_stock set status = 'dropped', closed_at = now() where ${mine} and status = 'open'`, [key]);
+  if (!(await db.query(`select 1 from shop_app_orders where sale_key = $1`, [key])).rowCount) return false;
+  const lines = `l.request_key like 'sale:' || $1 || ':%'`;
+  if (answer.charged) {
+    const changed = await db.query(`update pro_shop_sale_stock set status = 'open', closed_at = null where sale_key = $1 and status = 'dropped'`, [key]);
+    // Only a piece whose last step was that cancel. One a person canceled afterwards for another reason stays canceled.
+    await db.query(
+      `with back as (
+         select l.id, last.from_status as was
+           from pro_shop_desk_lines l
+           join lateral (select e.from_status, e.to_status, e.note from pro_shop_desk_events e where e.line_id = l.id order by e.created_at desc limit 1) last on true
+          where ${lines} and l.status = 'canceled' and last.to_status = 'canceled' and last.note = $2
+          for update of l
+       ), moved as (
+         update pro_shop_desk_lines l set status = back.was, status_at = now() from back where l.id = back.id returning l.id, back.was
+       )
+       insert into pro_shop_desk_events (line_id, from_status, to_status, note, actor_email, created_at) select id, 'canceled', was, $3, null, clock_timestamp() from moved`,
+      [key, APP_UNPAID_NOTES.off, APP_UNPAID_NOTES.back]);
+    return (changed.rowCount ?? 0) > 0;
+  }
+  // A sale whose stock step already ran stays as it is. Only its pieces come off Orders, below.
+  const changed = await db.query(`update pro_shop_sale_stock set status = 'dropped', closed_at = now() where sale_key = $1 and status = 'open'`, [key]);
+  await db.query(
+    `with mine as (
+       select l.id, l.status from pro_shop_desk_lines l where ${lines} and l.status not in ('picked_up', 'canceled') for update
+     ), moved as (
+       update pro_shop_desk_lines l set status = 'canceled', status_at = now() from mine where l.id = mine.id
+     )
+     insert into pro_shop_desk_events (line_id, from_status, to_status, note, actor_email, created_at) select id, status, 'canceled', $2, null, clock_timestamp() from mine`,
+    [key, APP_UNPAID_NOTES.off]);
   return (changed.rowCount ?? 0) > 0;
 }
 

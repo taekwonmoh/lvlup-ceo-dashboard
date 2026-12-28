@@ -30,7 +30,7 @@ import { merchantEnvSuffix } from './authorize.ts';
 import { MERCHANT_ACCOUNTS } from './billing.ts';
 import { reopenReturnedBill } from './billing-items.ts';
 import { gatewayInvoiceNumber, recurringInvoiceNumber, shareInvoiceNumber } from './billing-plan.ts';
-import { saveShareCharged, saveTuitionCharged } from './charges-to-check.ts';
+import { saveShareCharged, saveTuitionCharged, settleAppOrder } from './charges-to-check.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { settleEventOrder } from './event-orders.ts';
@@ -42,6 +42,7 @@ import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, recordGatewayPayment, SHARE_BILL_SELECT } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
+import { finishPaidSaleIn } from './shop-sales.ts';
 import { reopenStoppedShare } from './split-shares.ts';
 
 /** Lower-cased header name Authorize.net signs the body with. */
@@ -279,12 +280,16 @@ async function settleCharge(client: Sql, event: ParsedWebhookEvent): Promise<boo
   const rows = (await client.query(
     `select ${CLAIM_COLUMNS} from billing_gateway_claims c
       where c.kind = 'charge' and c.invoice_number = $1 and c.amount_cents = $2
-        -- A party or camp payment has a number of its own for each try. So one that was saved as not charged, by a
-        -- person or by an answer, and is approved after all, is that payment and still needs its party or its spots.
-        and (c.status = 'pending' or c.staff_reason = 'unconfirmed' or (c.status = 'declined' and (c.idempotency_key like 'party:%' or c.idempotency_key like 'camp:%')))`,
+        -- A party or camp payment, and an order from the members app, has a number of its own for each try. So one that
+        -- was saved as not charged, by a person or by an answer, and is approved after all, is that payment and still
+        -- needs its party, its spots, or its place on Orders.
+        and (c.status = 'pending' or c.staff_reason = 'unconfirmed'
+          or (c.status = 'declined' and (c.idempotency_key like 'party:%' or c.idempotency_key like 'camp:%' or c.idempotency_key like 'app:%')))`,
     [invoiceNumber, amountCents])).rows;
   if (rows.length !== 1) return false;
-  if (!(await recordGatewayPayment(client, { ...paymentFromClaim(rows[0]), transactionId: event.transId })).recorded) throw new Error('charge notice was not saved');
+  const saidNo = (await client.query(`select c.status = 'declined' and c.staff_reason is distinct from 'unconfirmed' as no from billing_gateway_claims c where c.idempotency_key = $1`, [rows[0].idempotency_key])).rows[0]?.no === true;
+  const saved = await recordGatewayPayment(client, { ...paymentFromClaim(rows[0]), transactionId: event.transId });
+  if (!saved.recorded) throw new Error('charge notice was not saved');
   await client.query(
     `update billing_gateway_claims set status = 'approved', gateway_trans_id = $2, needs_staff = false, staff_reason = null, updated_at = now()
       where idempotency_key = $1`, [rows[0].idempotency_key, event.transId]);
@@ -292,7 +297,40 @@ async function settleCharge(client: Sql, event: ParsedWebhookEvent): Promise<boo
   await settleEventOrder(client, String(rows[0].idempotency_key), { charged: true, transactionId: event.transId });
   await settlePartyOrder(client, String(rows[0].idempotency_key), { charged: true, transactionId: event.transId });
   await settleCampOrder(client, String(rows[0].idempotency_key), { charged: true, transactionId: event.transId });
+  await landAppOrder(client, rows[0], { saidNo, paymentRef: saved.paymentRef ?? null });
   return true;
+}
+
+/**
+ * Paid in the members app: the pieces go on Orders in the same transaction, so a paid order is never on no
+ * staff list. A sale somebody removed from Sales to finish, or wrote down as not charged, told the family
+ * "not charged", and they may have paid again. That one also gets a note for a person. Nothing for any other charge.
+ */
+async function landAppOrder(client: Sql, claim: Record<string, unknown>, was: { saidNo: boolean; paymentRef: string | null }): Promise<void> {
+  const key = String(claim.idempotency_key);
+  if (!key.startsWith('app:')) return;
+  const sale = (await client.query(`select status, buyer_name, actor_email from pro_shop_sale_stock where sale_key = $1`, [key])).rows[0];
+  const toldNo = was.saidNo || sale?.status === 'dropped';
+  await settleAppOrder(client, key, { charged: true });
+  // A stock problem never stops the payment from being saved. The daily job tries again, and Sales to finish shows it meanwhile.
+  let onOrders = false;
+  await client.query('savepoint app_order_lands');
+  try {
+    await finishPaidSaleIn(client, key, sale?.actor_email == null ? null : String(sale.actor_email));
+    onOrders = true;
+    await client.query('release savepoint app_order_lands');
+  } catch (err) {
+    await client.query('rollback to savepoint app_order_lands');
+    console.error(JSON.stringify({ event: 'app_order_not_queued', saleKey: key, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+  }
+  if (!toldNo) return;
+  const memberId = (claim.detail as { memberId?: string | null } | null)?.memberId ?? null;
+  await addPaymentTask(client, {
+    key: `app-order-charged-after-all:${key}`, locationId: String(claim.location_id), memberId, paymentRef: was.paymentRef, invoiceNumber: text(claim.invoice_number),
+    title: 'An app order was charged after all',
+    body: `${text(sale?.buyer_name) || 'A family'} ordered in the app and paid ${dollars(Number(claim.amount_cents) || 0)}. It was written down as not charged, and the bank says it went through. `
+      + `${onOrders ? 'The order is on Pro Shop, Orders now.' : 'The order waits under Pro Shop, Sales to finish.'} Check whether the family paid for the same thing twice, and refund one if they did.`,
+  });
 }
 
 /** A daily tuition charge whose answer was lost, or that the run is still waiting for. */

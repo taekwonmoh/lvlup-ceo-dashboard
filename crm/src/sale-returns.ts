@@ -12,7 +12,8 @@
  * between is finished later under the same number and never sent or restocked twice.
  *
  * An exchange is for an item at the same price. No money moves, so any register login may
- * do it. A different price is a refund and a new sale.
+ * do it. A different price is a refund and a new sale. A piece of an app order is swapped
+ * only after it was picked up.
  *
  * An order a family paid in the members app (its sale number starts `app:`) waits on Orders
  * until it is picked up. A refund of a piece that still waits there has to say what happens
@@ -498,6 +499,13 @@ export async function exchangeItem(input: Request): Promise<{ exchanged: true; t
     const state = await loadSaleState(client, paid);
     const line = pick(state.held, body.from, body.qty);
     if (!state.leftCents) throw new CrmError(409, 'already_refunded', 'The money for this sale was already given back, so there is nothing to swap.');
+    // A register swap is for a piece the buyer holds. A piece of an app order that still waits on Orders would be
+    // canceled there, and the new one taken off the count with no pickup: paid for, and on no list.
+    if (isAppSale(state.sale?.sale_key)) {
+      const orderKey = state.held.find(piece => piece.id === line.from)?.orderKey;
+      const waits = orderKey && (await client.query(`select 1 from pro_shop_desk_lines where request_key = $1 and status not in ('picked_up', 'canceled')`, [orderKey])).rowCount;
+      if (waits) throw new CrmError(409, 'not_picked_up', 'This has not been picked up yet. Hand it over first, or refund it and cancel the pickup. Nothing was changed.');
+    }
     const items = (await client.query(
       `select id::text as id, name, price_cents, active, variants from pro_shop_items where id::text = any($1::text[])`, [[toItemId, line.itemId].filter(Boolean)])).rows;
     const item = items.find(row => row.id === toItemId.toLowerCase());

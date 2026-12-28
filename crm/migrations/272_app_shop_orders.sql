@@ -55,6 +55,9 @@ create table if not exists shop_app_order_lines (
   said text not null check (said in ('here', 'check', 'order')),
   -- Pieces held on the school's shelf for this line while the sale is open.
   hold_qty integer not null default 0 check (hold_qty >= 0 and hold_qty <= qty),
+  -- Money that went back by amount on the payment and was named when this piece was canceled.
+  -- The same money is never named for a second piece. 0 again when the cancel is undone.
+  cancel_used_cents integer not null default 0 check (cancel_used_cents >= 0),
   primary key (sale_key, line_no)
 );
 

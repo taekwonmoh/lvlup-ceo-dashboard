@@ -331,7 +331,14 @@ test('Sales to finish: a paid app order cannot be removed, one with no clear ans
   const refused = await call(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'drop', saleKey: paid.key });
   assert.deepEqual([refused.status, refused.body.error.code, refused.body.error.message], [409, 'paid_in_app', 'This was paid in the app. Press Update stock, or refund it on Sales.']);
   assert.equal((await pool.query(`select status from pro_shop_sale_stock where sale_key = $1`, [paid.key])).rows[0].status, 'open');
-  assert.equal((await call(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'drop', saleKey: unsure.key })).body.dropped, true, 'that is how staff say it was not charged');
+  // Removing it tells the family "not charged", so only somebody who may settle a charge can. Update stock waits for the answer too.
+  const notDesk = await call(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'drop', saleKey: unsure.key }).catch(err => ({ status: err.status, body: { error: { code: err.code, message: err.message } } }));
+  assert.deepEqual([notDesk.status, notDesk.body.error.message], [403, 'Ask an owner or a manager to look this payment up under Billing, Charges to check. Nothing was changed.']);
+  const notYet = await call(manager, 'POST', '/v1/pro-shop/sales/stock', { action: 'finish', saleKey: unsure.key }).catch(err => ({ status: err.status, body: { error: { code: err.code, message: err.message } } }));
+  assert.deepEqual([notYet.status, notYet.body.error.code], [409, 'charge_unclear']);
+  assert.deepEqual(['canSettle' in row(unsure.key), 'canSettle' in row(paid.key)], [false, false], 'the front desk is not offered Remove');
+  assert.equal(((await call(manager, 'GET', '/v1/pro-shop/sales/unfinished')).body.sales as Line[]).find(sale => sale.saleKey === unsure.key)!.canSettle, true);
+  assert.equal((await call(manager, 'POST', '/v1/pro-shop/sales/stock', { action: 'drop', saleKey: unsure.key })).body.dropped, true, 'that is how an owner or a manager says it was not charged');
   assert.equal((await call(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'drop', saleKey: 'pos-00000000-register-1' })).body.dropped, true);
 
   // Update stock on the paid one puts it on Orders, held, and moves no count.
