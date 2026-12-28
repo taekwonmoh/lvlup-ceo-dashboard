@@ -505,6 +505,7 @@
   }
   if (location.hash === '#radar' || location.hash === '#retention') ui.tab = 'radar';
   if (location.hash === '#family-requests') ui.tab = 'family-requests';
+  if (location.hash === '#families-to-group') ui.tab = 'family-groups';
   if (location.hash === '#billing' || location.hash === '#money' || location.hash === '#transactions' || location.hash === '#transactions-refund') {
     ui.tab = 'money';
     if (location.hash === '#transactions' || location.hash === '#transactions-refund') ui.moneyView = 'transactions';
@@ -543,6 +544,7 @@
     // Under People, after Members and Leads (the Leads button is drawn right after Members).
     ['radar', 'Retention Radar', 'star', 'Radar', 'people'],
     ['family-requests', 'Family requests', 'users', 'Requests', 'people'],
+    ['family-groups', 'Families to group', 'users', 'Families', 'people'],
     ['memberships', 'Memberships', 'card', 'Plans', 'people'],
     ['events', 'Events', 'calendar', 'Events', 'people'],
     ['private-lessons', 'Private Lessons', 'star', 'Lessons', 'people'],
@@ -596,12 +598,16 @@
     if (id === 'memberships') return ui.mayEnroll !== false;
     // Only while the switches for family accounts are on.
     if (id === 'family-requests') return !!window.CrmFamilyRequests && window.CrmFamilyRequests.on();
+    // Only while its switch is on, and only for an owner or a school lead.
+    if (id === 'family-groups') return !!window.CrmFamilyGroups && window.CrmFamilyGroups.on();
     return true;
   }
   function myTabs() { return TABS.filter(function (tab) { return tabAllowed(tab[0]); }); }
   /** A lead, operations, or an admin publishes events. */
   function canPublish() { return can('events') && ui.mayPublish !== false; }
   function noAccessHtml(id) {
+    // A saved link opens before the switch is known, and also when it is off. The page says which.
+    if (id === 'family-groups' && window.CrmFamilyGroups) return window.CrmFamilyGroups.page(familyGroupsCtx());
     if (id !== 'memberships' && ui.moneySchools && ui.moneySchools.length && !moneyAt(store.schoolScope || 'all')) {
       return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Payments at ' + esc(uiLib.school(store.schoolScope).name) + ' are not on your login. Pick ' + esc(ui.moneySchools.map(function (row) { return uiLib.school(row).name; }).join(' or ')) + ' at the top. An owner can change this in Settings, Staff access.</div>';
     }
@@ -743,6 +749,7 @@
       ['leads', 'Leads', 'star'],
       ['radar', 'Retention Radar', 'star'],
       ['family-requests', 'Family requests', 'users'],
+      ['family-groups', 'Families to group', 'users'],
       ['memberships', 'Memberships', 'card'],
       ['events', 'Events', 'calendar'],
       ['private-lessons', 'Private Lessons', 'star'],
@@ -762,7 +769,7 @@
     }).join('');
     if (!railIsExpanded()) return html;
     var extra = myTabs().filter(function (tab) {
-      return ['today', 'schedule', 'people', 'radar', 'family-requests', 'memberships', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
+      return ['today', 'schedule', 'people', 'radar', 'family-requests', 'family-groups', 'memberships', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
     }).map(function (tab) { return tabButton(tab, 'full') + (tab[0] === 'money' ? doingRailButton() : ''); }).join('');
     return html + '<p class="rail-label">More</p>' + extra + leadsRailButton() + clockLink('railbtn');
   }
@@ -1616,6 +1623,13 @@
     };
   }
 
+  function familyGroupsCtx() {
+    return {
+      esc: esc, live: liveDesk() && !!uiLib.token(), api: uiLib.api, render: render, toast: toast, school: store.schoolScope || 'all',
+      draw: function () { ui.holdScroll = true; render(); }, open: function (id) { openMember(id); },
+    };
+  }
+
   function radarCtx() {
     var live = uiLib.dataMode() === 'live' && !!uiLib.token();
     return {
@@ -1700,6 +1714,7 @@
     if (ui.tab === 'pulse' && window.CrmPulse) return window.CrmPulse.staffPage(pulseCtx());
     if (ui.tab === 'radar' && window.CrmRetentionRadar) return window.CrmRetentionRadar.page(radarCtx());
     if (ui.tab === 'family-requests' && window.CrmFamilyRequests) return window.CrmFamilyRequests.page(familyCtx());
+    if (ui.tab === 'family-groups' && window.CrmFamilyGroups) return window.CrmFamilyGroups.page(familyGroupsCtx());
     return today();
   }
 
@@ -1863,7 +1878,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'family-requests' || ui.tab === 'private-lessons';
+    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'family-requests' || ui.tab === 'family-groups' || ui.tab === 'private-lessons';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       '<span class="nav-ico">' + uiLib.icon('grid') + (center() ? countBadge(center().badge(ui)) : '') + '</span><span>More</span></button>';
@@ -1922,6 +1937,7 @@
       rows = rows.filter(function (row) { return pageReady('tab', row.tab) && row.hash !== '#legacy' && tabAllowed(row.tab) && (!row.floor || can('billing')); });
       rows.push({ kind: 'clock', title: 'Clock in or out', hint: 'Opens the staff time clock' });
     }
+    if (tabAllowed('family-groups')) rows.push({ kind: 'page', tab: 'family-groups', title: 'Families to group', hint: 'One family on separate accounts', words: 'household merge siblings duplicate', hash: '#families-to-group' });
     if (myTabs().some(function (tab) { return tab[0] === 'memberships'; })) rows.push({ kind: 'page', tab: 'memberships', title: 'Memberships', hint: 'Prices for sale, and who is on each', words: 'price plan tuition', hash: '#memberships' });
     if (partyMenu('railbtn')) rows.push({ kind: 'page', tab: 'today', title: 'Parties', hint: 'Go Ninja birthday parties and their times', words: 'party book', hash: '#parties' });
     if (seesDoing()) rows.push({ kind: 'page', tab: 'money', title: 'How we are doing', hint: 'Money and students, against last month and last year', words: 'revenue numbers compare month year joined left', hash: '#doing', money: 'doing' });
@@ -8918,6 +8934,7 @@
     if (ui.peopleView === 'ads') pullAds();
     if (window.CrmRetentionRadar && sideNow() !== 'goninja') window.CrmRetentionRadar.pull(radarCtx());
     if (window.CrmFamilyRequests && sideNow() !== 'goninja') window.CrmFamilyRequests.pull(familyCtx());
+    if (window.CrmFamilyGroups && sideNow() !== 'goninja') window.CrmFamilyGroups.pull(familyGroupsCtx(), ui.tab === 'family-groups');
   }
 
   function pullHq() {
@@ -11440,6 +11457,7 @@
     if (window.CrmPulse && window.CrmPulse.handle(act, el, pulseCtx())) return;
     if (window.CrmRetentionRadar && window.CrmRetentionRadar.handle(act, el, radarCtx())) return;
     if (window.CrmFamilyRequests && window.CrmFamilyRequests.handle(act, el, familyCtx())) return;
+    if (window.CrmFamilyGroups && window.CrmFamilyGroups.handle(act, el, familyGroupsCtx())) return;
     if (act === 'retry-today') { pullLiveToday(); return; }
     if (act === 'retry-events') { pullLiveEvents(); return; }
     if (act === 'retry-sessions') { ui.liveSessionsError = ''; ui.holdScroll = true; pullLiveSessions(); render(); return; }
@@ -12134,7 +12152,7 @@
       ui.quickId = '';
       ui.toast = null;
       var tabHash = {
-        today: '#today', radar: '#radar', 'family-requests': '#family-requests', people: '#members', schedule: '#schedule', events: '#events',
+        today: '#today', radar: '#radar', 'family-requests': '#family-requests', 'family-groups': '#families-to-group', people: '#members', schedule: '#schedule', events: '#events',
         'private-lessons': '#private-lessons',
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
         waivers: '#waivers', pulse: '#pulse', memberships: '#memberships',
@@ -12153,6 +12171,7 @@
       if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
       if (ui.tab === 'radar' && window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
       if (ui.tab === 'family-requests' && window.CrmFamilyRequests) window.CrmFamilyRequests.pull(familyCtx());
+      if (ui.tab === 'family-groups' && window.CrmFamilyGroups) window.CrmFamilyGroups.pull(familyGroupsCtx(), true);
       if (ui.tab === 'private-lessons') pullPrivateLessons();
       if (ui.tab === 'schedule') {
         var next = upcomingHere()[0];
@@ -13705,6 +13724,7 @@
     if (center()) center().poll(centerCtx());
     if (ui.tab === 'inbox') pullInbox();
     if (ui.tab === 'radar' && window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
+    if (ui.tab === 'family-groups' && window.CrmFamilyGroups) window.CrmFamilyGroups.pull(familyGroupsCtx(), true);
     if (ui.peopleView === 'pipeline') pullPipeline();
     if (ui.peopleView === 'ads') pullAds();
     if (ui.peopleView === 'social') pullSocial();
@@ -14393,6 +14413,7 @@
       return;
     }
     if (hash.indexOf('#members/') === 0) { ui.tab = 'people'; ui.peopleView = 'members'; ui.moreOpen = false; render(); return; }
+    if (hash === '#families-to-group') { ui.tab = 'family-groups'; ui.moreOpen = false; if (window.CrmFamilyGroups) window.CrmFamilyGroups.pull(familyGroupsCtx(), true); render(); return; }
     if (hash === '#radar' || hash === '#retention') {
       ui.tab = 'radar';
       ui.moreOpen = false;

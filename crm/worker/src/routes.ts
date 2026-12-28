@@ -175,6 +175,7 @@ import { isMembersListPath, membersList } from '../../src/members-list.ts';
 import { handleDeskLive, isDeskLivePath } from '../../src/desk-live.ts';
 import { isStaffMePath, staffMe } from '../../src/staff-me.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
+import { handleFamilyGroups, isFamilyGroupsPath } from '../../src/family-group-join.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
 import { handlePartyRsvp, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
@@ -1429,6 +1430,10 @@ export async function dispatchCrm(input: {
     // Whether a parent gets an email each time tuition is paid. Off until a parent asks. Sends nothing.
     if (isStaffReceiptsPath(method, parts)) {
       return await handleStaffReceipts({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool });
+    }
+    // People who look like one family on separate accounts. Staff look and decide. Off with family_groups.
+    if (isFamilyGroupsPath(method, parts)) {
+      return await handleFamilyGroups({ method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env: env as never });
     }
     // Extra phones and emails for a family, such as a parent in another home. Saves
     // contact details only, and grants no sign-in by itself. With family_logins on, `access` does.

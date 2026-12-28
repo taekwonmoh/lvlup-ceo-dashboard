@@ -48,6 +48,7 @@ Mike Moh wants to replace GymDesk with a CRM and member platform that the staff 
 | [BOT-ACCESS.md](BOT-ACCESS.md) | Scoped bot credentials, newsletters, participant email, and selected session copy. Switches stay off. |
 | [PARTY-CONCIERGE.md](PARTY-CONCIERGE.md) | How Kiki processes a newly paid birthday party. The switch stays off. |
 | [FAMILY-ACCOUNTS.md](FAMILY-ACCOUNTS.md) | Added sign-ins, message choices, the calendar link, and joining family accounts. Three switches, all off. |
+| [FAMILY-GROUPS.md](FAMILY-GROUPS.md) | The page that finds one family on separate accounts and groups them. The switch stays off. |
 | [FIRST-CLASS-FOLLOWUPS.md](FIRST-CLASS-FOLLOWUPS.md) | Follow-ups after a person reports a first-class outcome. The switch stays off. |
 | [NEWSLETTER-STUDIO.md](NEWSLETTER-STUDIO.md) | Visual newsletters with images in the body. The `newsletter_studio` switch starts off. |
 
