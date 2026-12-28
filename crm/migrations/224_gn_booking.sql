@@ -68,9 +68,10 @@ select v.location_id, v.kind, v.from_day::date, v.cents, v.after_school_cents fr
    and not exists (select 1 from gn_prices p where p.location_id = v.location_id and p.kind = v.kind and p.updated_by is not null)
 on conflict do nothing;
 
+-- The owner's early price of Dec 27, 2026: 10% through Feb 28, 2027, then the full price.
 insert into gn_price_steps (location_id, kind, until_day, percent_off)
 select v.location_id, 'summer_week', v.until_day::date, v.percent_off from (values
-    ('goninjaW', '2026-12-31', 10), ('goninjaW', '2027-02-28', 5), ('goninjaV', '2026-12-31', 10), ('goninjaV', '2027-02-28', 5)
+    ('goninjaW', '2027-02-28', 10), ('goninjaV', '2027-02-28', 10)
   ) v(location_id, until_day, percent_off)
  where exists (select 1 from locations l where l.id = v.location_id)
    and not exists (select 1 from gn_prices p where p.location_id = v.location_id and p.kind = 'summer_week' and p.updated_by is not null)

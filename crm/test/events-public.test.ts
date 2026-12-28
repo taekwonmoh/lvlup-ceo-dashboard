@@ -64,7 +64,7 @@ function makePool(seed: Seed = {}): { pool: SqlPool; forbidden: () => number } {
 const eventRow: Row = {
   id: '00000000-0000-4000-8000-000000000001',
   slug: 'summer-clinic-2027-06-14',
-  // Not a camp: at Go Ninja those are booked on goninja.net, and this page refuses them.
+  // Not a camp: for those this page looks up if goninja.net sells them.
   name: 'Summer Clinic',
   brand: 'goninja',
   location_id: 'goninjaW',
@@ -124,6 +124,8 @@ test('publicEventView shows spots-left, member/guest prices, and tiers', async (
   assert.equal(view.nonMemberPriceCents, 17900);
   assert.equal(view.tiers.length, 2);
   assert.equal(view.publicUrl, 'https://lvlupma.com/events/summer-clinic-2027-06-14');
+  assert.equal(view.photoUrl, null);
+  assert.equal(publicEventView({ ...event, photoUrl: 'https://example.test/camp.jpg' }).photoUrl, 'https://example.test/camp.jpg');
 });
 
 test('spots_display is display-only: the label changes, enforcement does not', async () => {

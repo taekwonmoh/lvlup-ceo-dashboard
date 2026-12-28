@@ -443,8 +443,9 @@ test('each school’s event is charged at that school’s own account', async ()
   assert.equal((await ask('', 'GET', `/v1/public/events/${everywhere.slug}`)).body.event.payment.online, false, 'a guest has no home school, so they call');
 });
 
-test('a Go Ninja camp and a private booking are never paid for on the event link, and an earlier payment can still be looked up', async () => {
+test('a Go Ninja camp that goninja.net sells and a private booking are never paid for on the event link, and an earlier payment can still be looked up', async () => {
   await turnOn('goninjaW', 'waunakee');
+  await pool.query(`insert into gn_settings (location_id, book_weeks_on) values ('goninjaW', true) on conflict (location_id) do update set book_weeks_on = true`);
   const cases: Array<[Record<string, unknown>, Record<string, unknown>, number, string]> = [
     [{ brand: 'goninja', location_id: 'goninjaW', name: 'Obstacle Race', event_type: 'other' }, { event_type: 'camp' }, 409, 'book_on_goninja'],
     [{ name: 'Open Gym', event_type: 'party' }, { name: 'Casey Birthday Party' }, 404, 'not_found'],
@@ -1188,4 +1189,45 @@ test('a canceled event takes no payment, and someone who paid before can still l
     await guestPay(event, { expectedTotalCents: 6695, email: 'new@example.test' }),
   ]) assert.deepEqual([res.status, res.body.error.code, res.body.error.message], [409, 'cancelled', 'This event was canceled.']);
   assert.equal(gateway.moneySent().length, 1);
+});
+
+test('a family from another school signs up for an open event with no card saved at the school that hosts it', async () => {
+  await turnOn('verona');
+  const home = await saveCard(FAMILY, 'waunakee', '01');
+  const plan = (await pool.query(`insert into plans (location_id, name, program, amount_cents, interval) values ('waunakee', 'Standard', 'taekwondo', 10000, 'monthly') returning id`)).rows[0].id;
+  const membership = (await pool.query(
+    `insert into memberships (family_id, location_id, plan_id, status, started_on, anchor_on, next_bill_on, autopay_method)
+     values ($1, 'waunakee', $2, 'active', '2026-01-15', '2026-01-15', '2027-01-15', 'card') returning id`, [FAMILY, plan])).rows[0].id;
+  try {
+    await pool.query('insert into membership_members (membership_id, member_id) values ($1, $2)', [membership, MEMBER]);
+    const camp = await addEvent({ location_id: 'verona', all_schools: true, capacity: 1 });
+    // The price shows. The card from the other school is not offered, because this school cannot charge it.
+    const shown = await quote(parent, camp);
+    assert.deepEqual([shown.status, shown.body.quote?.totalCents, shown.body.methods, shown.body.canSaveCard], [200, 5150, [], false], JSON.stringify(shown.body));
+    assert.equal((await pay(parent, camp, { methodId: home, expectedTotalCents: 5150 })).body.error.code, 'method_not_found');
+    assert.equal(gateway.moneySent().length, 0);
+    const paid = await pay(parent, camp, { opaqueData: token, expectedTotalCents: 5150 });
+    assert.equal(paid.body.status, 'paid', JSON.stringify(paid.body));
+    assert.deepEqual([gateway.moneySent().length, gateway.sent.at(-1)!.login, await registered(camp.id)], [1, 'login-verona', 1]);
+
+    // The waitlist and a free event need no card either.
+    await pool.query(`update event_registrations set member_id = $2 where event_id = $1`, [camp.id, SIBLING]);
+    const waiting = await signUp(camp, { waitlist: true });
+    assert.equal(waiting.body.registration?.waitlisted, 1, JSON.stringify(waiting.body));
+    const free = await addEvent({ ...FREE, location_id: 'verona', all_schools: true });
+    const signed = await signUp(free);
+    assert.equal(signed.body.registration?.registered, 1, JSON.stringify(signed.body));
+
+    // Money that is owed still stops all of them.
+    await pool.query(`insert into imported_account_balances (family_id, location_id, gymdesk_account_key, balance_cents, owed_cents, as_of) values ($1, 'waunakee', 'sample', -2500, 2500, '2026-01-01')`, [FAMILY]);
+    const another = await addEvent({ location_id: 'verona', all_schools: true });
+    for (const res of [await quote(parent, another), await pay(parent, another, { opaqueData: token, expectedTotalCents: 5150 }), await signUp(await addEvent({ ...FREE, location_id: 'verona', all_schools: true }))]) {
+      assert.deepEqual([res.status, res.body.error?.code, res.body.error?.message], [409, 'past_due', 'Your account has a past-due balance']);
+    }
+    assert.equal(gateway.moneySent().length, 1);
+  } finally {
+    await pool.query('delete from imported_account_balances where family_id = $1', [FAMILY]);
+    await pool.query('delete from membership_members where membership_id = $1', [membership]);
+    await pool.query('delete from memberships where id = $1', [membership]);
+  }
 });

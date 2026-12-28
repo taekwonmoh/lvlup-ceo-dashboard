@@ -4,10 +4,9 @@
  * One answer for the public page, the member app, paying online, and the lists, so none of them
  * can turn a blank price into a free event. Staff at the desk can always add somebody by hand.
  */
-import { normalizeEventType } from './cross-brand-events.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { bookedOnGoNinja } from './event-share.ts';
+import { goNinjaSelling, soldOnGoNinja, type CampRow } from './event-share.ts';
 import type { Sql } from './query.ts';
 
 export const OPENS_SOON = 'Sign-up opens soon';
@@ -57,32 +56,9 @@ export function windowClosed(window: SignupWindow, today = chicagoToday()): CrmE
   return null;
 }
 
-type CampRow = { location_id?: unknown; event_type?: unknown; name?: unknown };
-
-const sellKey = (locationId: unknown, kind: 'weeks' | 'days' | 'nights') => `${String(locationId)}:${kind}`;
-function campKind(row: CampRow): 'weeks' | 'days' | 'nights' {
-  const name = String(row.name || '');
-  if (/no[\s-]*school/i.test(name)) return 'days';
-  return normalizeEventType(String(row.event_type || '')) === 'pno' || /night|\bpno\b/i.test(name) ? 'nights' : 'weeks';
-}
-
-/** Which programs goninja.net sells now, at which location. */
-export async function goNinjaSelling(db: Sql): Promise<Set<string>> {
-  const rows = (await db.query(`select location_id, book_weeks_on, book_days_on, book_nights_on from gn_settings`)).rows;
-  return new Set(rows.flatMap(row => (['weeks', 'days', 'nights'] as const).filter(kind => row[`book_${kind}_on`] === true).map(kind => sellKey(row.location_id, kind))));
-}
-
-/**
- * A Go Ninja camp, no-school day, or Parent Night Out that goninja.net sells has its spots counted
- * there. The member app must not sell the same spots a second time. While that booking is off at the
- * location, the event works as it did before.
- */
-export const soldOnGoNinja = (selling: Set<string>, row: CampRow): boolean =>
-  bookedOnGoNinja(row) && selling.has(sellKey(row.location_id, campKind(row)));
-
 export const bookOnGoNinja = () => new CrmError(409, 'book_on_goninja', 'This one is booked on goninja.net. Nothing was booked here.');
 
-/** The same, looked up for one event. Nothing is read for any other kind of event. */
+/** Refuse an event that goninja.net sells now. Nothing is read for any other kind of event. */
 export async function refuseSoldOnGoNinja(db: Sql, row: CampRow): Promise<void> {
-  if (bookedOnGoNinja(row) && soldOnGoNinja(await goNinjaSelling(db), row)) throw bookOnGoNinja();
+  if (soldOnGoNinja(await goNinjaSelling(db, [row]), row)) throw bookOnGoNinja();
 }

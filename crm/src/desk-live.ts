@@ -35,7 +35,7 @@ import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
 import { canEnroll, canSeeFamilyHolds, platformRoleOf } from './scope.ts';
-import { staffLink } from './event-share.ts';
+import { goNinjaSelling, staffLink } from './event-share.ts';
 import { BILLED_FIRST } from './store.ts';
 import { listTransactions } from './transactions.ts';
 
@@ -758,6 +758,7 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
     if (!missingSchema(err)) throw err;
     rows = await safeQuery(pool, `select ${eventSelect} ${eventWhere}`, [scope, side]);
   }
+  const selling = await goNinjaSelling(pool, rows);
   const events = rows
     .filter(row => {
       if (!scope) return true;
@@ -788,7 +789,7 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
       rankAdvancement: row.rank_advancement === true,
       tournament: row.tournament === true,
       slug: row.slug ? String(row.slug) : '',
-      ...staffLink(row),
+      ...staffLink(selling, row),
       audience: row.audience === 'members' ? 'members' : 'public',
       published: row.published === true,
       showInLvlupMemberPortal: row.show_in_lvlup_member_portal === true,

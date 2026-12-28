@@ -10,7 +10,7 @@ import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 const FILES = ['221_gn_sessions.sql', '222_gn_kids_and_spots.sql', '223_gn_visits.sql', '224_gn_booking.sql', '225_gn_book_email.sql'];
 const TABLES = ['gn_book_stops', 'gn_credits', 'gn_kids', 'gn_order_items', 'gn_order_kids', 'gn_orders', 'gn_price_steps', 'gn_prices', 'gn_session_days', 'gn_sessions', 'gn_settings', 'gn_spots', 'gn_visits'];
 /** The owner's prices are there from the start. Everything else is empty. */
-const FULL: Record<string, number> = { gn_prices: 7, gn_price_steps: 4 };
+const FULL: Record<string, number> = { gn_prices: 7, gn_price_steps: 2 };
 const sql = (name: string) => readFileSync(new URL('../migrations/' + name, import.meta.url), 'utf8');
 let pool: pg.Pool;
 

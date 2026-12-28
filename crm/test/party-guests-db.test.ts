@@ -13,7 +13,7 @@ async function party(over: Record<string, unknown> = {}, days = 30): Promise<Par
   const slotId = await addSlot(days);
   const key = newKey();
   const { confirmation } = (await pay(slotId, { key, ...over })).body;
-  const codeOf = (link: string) => link.match(/[0-9a-f]{32}/)![0];
+  const codeOf = (link: string) => link.match(/\/[ph]\/([a-z0-9]+)$/)![1];
   return { id: (await orderRow(key)).booking_id, slotId, guest: codeOf(confirmation.guestLink), host: codeOf(confirmation.hostLink) };
 }
 const kid = (first: string, age = 7) => ({ first, last: 'Guest', age });
@@ -102,6 +102,20 @@ test('a wrong code is not found, and many of them are refused', async () => {
   assert.deepEqual(code(await ask('', 'GET', `${BASE}/host/${one.guest}`)), [404, 'not_found']);
   // The pages keep working while booking is off.
   assert.equal((await ask('', 'GET', `${BASE}/party/${one.guest}`, undefined, { PARTY_BOOKING_ENABLED: '0', BILLING_CHARGES_ENABLED: '0' })).status, 200);
+});
+
+test('a GymDesk party that only has the whole name of the child: first name on both pages and for staff, and the last name is kept', async () => {
+  const one = await party();
+  const version = await waiverOn();
+  for (const [first, whole, says] of [[null, 'Riley Sample', ['Riley', 'Sample']], ['', ' Riley  van  Sample ', ['Riley', 'van Sample']], [null, 'Riley', ['Riley', '']], [null, '', ['', '']]] as const) {
+    await pool.query(`update party_bookings set child_first = $1, child_last = '', child_name = $2`, [first, whole]);
+    const { id } = (await pool.query('select id from party_bookings')).rows[0];
+    const staff = (await ask(owner, 'GET', `/v1/parties/bookings/${id}`)).body.child;
+    assert.deepEqual([(await see(one)).body.childFirst, (await seeHost(one)).body.childFirst, [staff.first, staff.last]], [says[0], says[0], says], whole);
+  }
+  await pool.query(`update party_bookings set child_first = null, child_name = 'Riley Sample'`);
+  assert.equal((await ask('', 'POST', `${BASE}/host/${one.host}/waiver`, { agreed: true, signerName: 'Jordan Sample', version })).status, 200);
+  assert.deepEqual((await pool.query('select child_first, child_last from party_rsvps where is_birthday_child')).rows, [{ child_first: 'Riley', child_last: 'Sample' }]);
 });
 
 test('a waiver is signed only with the words that are on the page now', async () => {
@@ -474,10 +488,10 @@ test('a note next to a child with another name says whose note it is, until the 
   assert.doesNotMatch(JSON.stringify([(await see(one)).body, (await seeHost(one)).body]), /EpiPen|eggs|Written for/);
 });
 
-test('a renamed party title shows on the guest page and the host page', async () => {
+test('a renamed party title shows on the host page, and the guest page keeps to first names', async () => {
   const one = await party();
-  await pool.query(`update party_bookings set party_title = $2 where id = $1`, [one.id, "Riley Sample's Birthday Party"]);
-  assert.equal((await see(one)).body.title, "Riley Sample's Birthday Party");
-  assert.equal((await seeHost(one)).body.title, "Riley Sample's Birthday Party");
+  await pool.query(`update party_bookings set party_title = $2 where id = $1`, [one.id, "Riley Sample's Big Birthday Party"]);
+  assert.equal((await see(one)).body.title, "Riley's Birthday Party");
+  assert.equal((await seeHost(one)).body.title, "Riley Sample's Big Birthday Party");
   assert.equal((await see(one)).body.brand, 'goninja');
 });

@@ -404,7 +404,8 @@ async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event:
   if (!families.includes(own[0])) throw refuse(404, 'not_found', 'Not found.');
   for (const member of members) {
     assertMemberCanRegisterEvent(member, rules);
-    const gate = await getRegistrationEligibility(pool, member.id, { locationId: school! });
+    // They pay on this screen, so no card has to be saved first. Most families from another school have none at the school that hosts it.
+    const gate = await getRegistrationEligibility(pool, member.id, { locationId: school!, requirePaymentMethod: false });
     if (!gate.allowed) throw refuse(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
     await refuseEventOnHold(pool, { id: member.id, name: `${member.firstName} ${member.lastName}`.trim() }, { type: event.eventType, firstDay: rules.day, lesson, locationId: event.locationId });
   }

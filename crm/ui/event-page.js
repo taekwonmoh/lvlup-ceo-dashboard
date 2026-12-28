@@ -110,6 +110,7 @@
       date: ev.startsOn || '', endDate: ev.endsOn || ev.startsOn || '', time: ev.startTime || '', endTime: ev.endTime || '',
       // The school decides the look, not the brand column: some Go Ninja events were saved as LVLUP.
       locationId: ev.locationId, brand: ev.locationId ? (String(ev.locationId).indexOf('goninja') === 0 ? 'goninja' : 'lvlup') : ev.brand, blurb: ev.description || '',
+      photo: /^https:\/\/[^\s"'<>]+$/.test(ev.photoUrl || '') ? ev.photoUrl : '',
       memberPriceCents: Number(ev.memberPriceCents) || 0, nonMemberPriceCents: Number(ev.nonMemberPriceCents) || 0,
       // No price is not a free event. The server refuses a sign-up, so there is no button either.
       priceSet: ev.priceSet !== false,
@@ -286,7 +287,8 @@
               ? '<button type="button" class="text" data-act="as-guest">Continue as guest instead</button>'
               : '<button type="button" class="text" data-act="as-member">Sign in as a member for member pricing</button>') +
           '</div>'));
-    return rules.eventBannerMedia(m, esc, function (id) { return place(id).name || id; }) +
+    var banner = rules.eventBannerMedia(m, esc, function (id) { return place(id).name || id; });
+    return (m.photo ? '<div class="own-photo">' + banner + '</div>' : banner) +
       '<div class="event-body"><p class="kicker">' + esc(m.type) + '</p><h1>' + esc(m.title) + '</h1>' +
       '<p class="when">' + esc(when(m)) + '</p>' +
       '<p class="where">' + esc(schoolName(m.locationId)) + '</p>' +
