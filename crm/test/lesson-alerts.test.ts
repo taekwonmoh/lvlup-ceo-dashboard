@@ -11,6 +11,7 @@ import { noticeDepsFor } from '../src/member-notices.ts';
 import { migrate } from '../src/migrate.ts';
 import type { OutboundEnv } from '../src/outbound.ts';
 import { suppress, unsuppress } from '../src/message-suppressions.ts';
+import { stopNewsletters } from '../src/newsletter-optouts.ts';
 import { statementsFor, type RegistrationDiff, type RegistrationPlan } from '../src/registrations-import.ts';
 import { handleWorkerRequest } from '../worker/src/app.ts';
 import { bootstrapDatabase } from './bootstrap.ts';
@@ -112,7 +113,7 @@ before(async () => {
 after(async () => { await pool?.end(); });
 beforeEach(async () => {
   sent = []; trouble = [];
-  for (const table of ['lesson_alert_outbox', 'lesson_alert_state', 'instructor_alert_contacts', 'outbound_message_log', 'inbound_messages', 'message_suppressions', 'event_registrations', 'events', 'audit_log']) await pool.query(`delete from ${table}`);
+  for (const table of ['lesson_alert_outbox', 'lesson_alert_state', 'instructor_alert_contacts', 'outbound_message_log', 'inbound_messages', 'message_suppressions', 'newsletter_optouts', 'event_registrations', 'events', 'audit_log']) await pool.query(`delete from ${table}`);
   await pool.query(`update crm_feature_flags set enabled = false where key = 'lesson_alerts'; update lesson_alert_settings set baseline_at = null`);
   await contact('sam'); await contact('toni');
 });
@@ -388,6 +389,21 @@ test('STOP is respected and shown, and START brings it back', async () => {
   await cancel(event, reg);
   assert.equal(texts(await settle(at('10:15'))).length, 1);
   assert.equal((await view()).textsStopped, false);
+});
+
+test('an instructor who stopped newsletters still gets these emails, a mailbox that bounced does not, and the page says the same', async () => {
+  const event = await slot();
+  await turnOn();
+  const view = async () => ok(await api('GET', '/v1/private-lessons/alerts')).body.instructors.find((one: any) => one.id === id.sam);
+  await suppress(pool, 'email', 'sam@staff.example.test', 'email_unsubscribe');
+  await stopNewsletters(pool, 'sam@staff.example.test', 'link');
+  const reg = await add(event);
+  assert.deepEqual((await settle(at('10:05'))).map(one => one.channel).sort(), ['email', 'sms']);
+  assert.deepEqual([(await view()).reachedBy, (await view()).problems], [['email', 'text'], []]);
+  await suppress(pool, 'email', 'sam@staff.example.test', 'bounced');
+  await cancel(event, reg);
+  assert.deepEqual((await settle(at('10:15'))).map(one => one.channel), ['sms']);
+  assert.deepEqual([(await view()).reachedBy, (await view()).problems], [['text'], ['The email address on the staff login does not work.']]);
 });
 
 test('two runs at once, a crash in the middle, and a lost answer never send twice', async () => {

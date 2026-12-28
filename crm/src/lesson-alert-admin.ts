@@ -85,7 +85,8 @@ export async function lessonAlertsView(db: Sql, actor: Actor, env: OutboundEnv |
   const rows = (await db.query(
     `select i.id::text as id, i.location_ids, i.staff_user_id::text as staff_user_id, s.email, s.name as login_name, s.active, c.mobile, c.by_email, c.by_text,
             exists (select 1 from message_suppressions x where x.channel = 'sms' and x.address = c.mobile) as text_stop,
-            (select x.reason from message_suppressions x where x.channel = 'email' and x.address = lower(btrim(s.email))) as email_stop,
+            -- Only a mailbox that bounced stops these, the same as stopsOwnMessage(): stopping newsletters does not.
+            exists (select 1 from message_suppressions x where x.channel = 'email' and x.address = lower(btrim(s.email)) and x.reason = 'bounced') as email_stop,
             o.kind, o.channel, o.status, coalesce(o.done_at, o.created_at) as at
        from private_lesson_instructors i
        left join instructor_alert_contacts c on c.instructor_id = i.id
@@ -102,8 +103,7 @@ export async function lessonAlertsView(db: Sql, actor: Actor, env: OutboundEnv |
     const problems = [
       mail && !row.email ? 'There is no staff login, so no email goes out.' : '',
       mail && row.email && !row.active ? 'The staff login is turned off, so no email goes out.' : '',
-      mail && row.active && (row.email_stop === 'bounced' || !isValidEmail(row.email) || isMadeUpEmail(row.email)) ? 'The email address on the staff login does not work.' : '',
-      mail && row.active && row.email_stop && row.email_stop !== 'bounced' ? 'They unsubscribed from our emails, so no email goes out.' : '',
+      mail && row.active && (row.email_stop || !isValidEmail(row.email) || isMadeUpEmail(row.email)) ? 'The email address on the staff login does not work.' : '',
       text && row.text_stop ? `They texted STOP, so no text goes out. To get texts again, they text START to ${start}.` : '',
     ].filter(Boolean);
     return {

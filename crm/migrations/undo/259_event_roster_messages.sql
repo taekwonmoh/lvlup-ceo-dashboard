@@ -37,3 +37,5 @@ begin
   execute 'alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check';
   execute 'alter table crm_feature_flags add ' || 'constraint crm_feature_flags_key_check check (key in (' || quoted || '))';
 end $$;
+
+delete from schema_migrations where name = '259_event_roster_messages.sql';

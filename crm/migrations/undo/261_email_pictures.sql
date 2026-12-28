@@ -48,4 +48,5 @@ begin
   );
 end $$;
 
+delete from schema_migrations where name = '261_email_pictures.sql';
 commit;
