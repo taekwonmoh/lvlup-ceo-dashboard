@@ -736,6 +736,48 @@ test('a bill with a GymDesk payment is not moved, a paid one goes back with the 
   assert.deepEqual(page.sent.map(sent => sent.body.gymdeskSeen), [[{ ref: 'gd-9', status: 'paid' }]]);
 });
 
+test('a GymDesk payment that closed a bill is shown, and an owner can say it was for something else, before the run, after it, and on a question', async () => {
+  const words = 'That payment was for something else';
+  const settled = line({ scheduleId: 's4', memberNames: 'Rowan Sample', action: 'settle', reason: 'gymdesk_payment', reasonText: 'GymDesk already collected this.', gymdeskTook: { cents: 25500, on: '2026-12-23', words: '<i>Down payment</i>' } });
+  const asked = line({ scheduleId: 's5', dueOn: '2027-01-01', action: 'decide', reason: 'gymdesk_unclear', reasonText: 'GymDesk took $255.00.', gymdeskShows: null, canMove: false, gymdeskPaid: [{ ref: 'gd-1', cents: 25500, on: '2026-12-23' }, { ref: 'gd-2', cents: 4000, on: '2026-12-24' }] });
+  const run = { id: 'r1', runDate: NEXT, mode: 'live', triggeredBy: 'cron', chargedCount: 0, chargedCents: 0, finishedAt: '2027-01-05T12:05:00Z' };
+  const closed = { ...line({ scheduleId: 's6', memberNames: 'Sage Sample' }), action: undefined, status: 'settled', reason: 'gymdesk_payment', reasonText: 'GymDesk already collected this.' };
+  const replies = (canAct: boolean) => all({
+    [B + 'config']: config({ canAct }), [B + 'preview']: preview({ lines: [settled] }), [B + 'attention']: { chargingOn: false, items: [], waiting: [asked] }, [B + 'runs']: { runs: [run], stopped: [] }, [B + 'runs/r1']: { ...run, lines: [closed] },
+    ...Object.fromEntries(['s4', 's5', 's6'].map(id => ['POST ' + B + `schedules/${id}/decide`, { status: 'not_tuition', reopened: id === 's6', others: id === 's6' ? [{ memberNames: '<b>Rowan</b> Sample', dueOn: '2026-12-29' }] : [], charged: false }])),
+  });
+  const page = desk('#billing-run', replies(true));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'skip:GymDesk already collected this.' });
+  assert.match(page.text(), /Rowan Sample .* GymDesk took \$255\.00 for Wed, Dec 23, &lt;i&gt;Down payment&lt;\/i&gt; That payment was for something else/);
+  page.click('br-ask', { 'data-kind': 'not_tuition', 'data-id': 's4', 'data-due': NEXT });
+  assert.match(page.text(), /Was it for something else\?.*Rowan Sample.*The tuition is still owed\..*Nothing is charged now\./);
+  assert.match(page.text(), /A bill that is still on its normal day is charged by the next morning run, if the family has a saved card or bank account\. Any other bill stays under Needs attention until an owner answers it\. A bill this payment closed already comes back there too, also one of a brother or sister\./);
+  page.click('br-go');
+  await page.settle();
+  // Two payments: which one is asked.
+  page.click('br-ask', { 'data-kind': 'not_tuition', 'data-id': 's5', 'data-due': '2027-01-01' });
+  page.click('br-go');
+  assert.match(page.text(), /Pick the payment that was for something else\./);
+  page.click('br-close');
+  page.click('br-fold', { 'data-id': 'runs' });
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'run:r1' });
+  await page.settle();
+  assert.match(page.text(), /Sage Sample .*That payment was for something else/);
+  page.click('br-ask', { 'data-kind': 'not_tuition', 'data-id': 's6', 'data-due': NEXT });
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.html(), /Saved\. The bill is open again, under Needs attention\. Also open again, under Needs attention: &lt;b&gt;Rowan&lt;\/b&gt; Sample, due Tue, Dec 29\. Nothing was charged\./);
+  assert.deepEqual(page.sent.map(sent => [sent.path, sent.body]), ['s4', 's6'].map(id => [B + `schedules/${id}/decide`, { action: 'not_tuition', dueOn: NEXT }]));
+
+  const lead = desk('#billing-run', replies(false), MANAGER);
+  await lead.settle();
+  lead.click('br-fold', { 'data-id': 'skip:GymDesk already collected this.' });
+  assert.match(lead.text(), /GymDesk took \$255\.00/);
+  assert.doesNotMatch(lead.text(), new RegExp(words));
+});
+
 test('two open GymDesk payments: the page says which ones it showed, and asks which one went through', async () => {
   const rows = [{ ref: 'gd-1', status: 'pending', cents: 10000, on: '2027-01-01' }, { ref: 'gd-2', status: 'overdue', cents: 10000, on: '2027-01-02' }];
   const row = line({ action: 'decide', reason: 'gymdesk_pending', reasonText: 'GymDesk shows payments of ...', gymdeskShows: { ...rows[0], rows }, blockedBy: null,

@@ -12,9 +12,14 @@ import type { Sql } from './query.ts';
 import type { Queryable } from './payment-link.ts';
 import { importedCentsSql, importedCoversSql, importedInLedgerSql, importedPriceSql } from './payments-ledger.ts';
 
-/** SQL: a GymDesk payment that is for tuition, as far as its category says. */
+/** The activity log's name for a GymDesk payment a person said was not tuition. */
+export const NOT_TUITION = 'gymdesk_payment_not_tuition';
+/** SQL: a person said this GymDesk payment was for something else. */
+export const saidNotTuitionSql = (alias: string) => `exists (select 1 from audit_log nt where nt.entity_type = 'gymdesk_payment' and nt.entity_id = ${alias}.id and nt.action = '${NOT_TUITION}')`;
+
+/** SQL: a GymDesk payment that is for tuition, as far as its category says, and nobody said otherwise. */
 export const gymdeskTuitionSql = (alias: string) =>
-  `coalesce(${alias}.payment_class, ${alias}.kind) !~* '(retail|merch|product|shop|point of sale|event|camp|party|testing|tournament)'`;
+  `(coalesce(${alias}.payment_class, ${alias}.kind) !~* '(retail|merch|product|shop|point of sale|event|camp|party|testing|tournament)' and not ${saidNotTuitionSql(alias)})`;
 
 /** How far from a bill date a payment can be and still clearly be for it. */
 export function matchDays(cadence: string | null): number {
