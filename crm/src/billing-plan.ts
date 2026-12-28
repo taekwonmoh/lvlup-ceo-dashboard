@@ -940,6 +940,21 @@ export async function methodStillChosen(db: Queryable, line: PlanLine, on: strin
   return !line.payer && familys;
 }
 
+/**
+ * Whether a bill of family `from` would be charged to the same saved method after it moved to family
+ * `to`. Asked before two households become one (family-money.ts). Anything unclear is a no, and so is
+ * a Go Ninja bill on a card saved at LVLUP: which one it takes depends on the whole household.
+ */
+export async function sameMethodAfterMove(db: Queryable, bill: { from: string; to: string; locationId: string; merchantId: string; autopay: PayMethod | null }, on: string): Promise<boolean> {
+  const all = await loadProfiles(db, [bill.from, bill.to]);
+  const rule = await loadCardRule(db, [bill.from, bill.to], await ruleIsOn(db));
+  const pick = (familyId: string) => pickFamilyMethod(all.get(familyId) || [], { familyId, account: bill.merchantId, on, autopay: bill.autopay, rule });
+  const [before, after] = [pick(bill.from), pick(bill.to)];
+  if (!before.profile || !after.profile || before.borrowed || after.borrowed || before.profile.id !== after.profile.id) return false;
+  // A shared card is shared for each school by itself.
+  return !after.profile.shared || (await db.query(`select 1 from payment_profile_links where profile_id = $1 and family_id = $2 and location_id = $3 and merchant_location_id = $4`, [after.profile.id, bill.to, bill.locationId, bill.merchantId])).rows.length > 0;
+}
+
 /** The method the bill would go to without a split: the family's own at this school, or one at LVLUP by the rule in goninja-card.ts. */
 async function isFamilyMethod(db: Queryable, profiles: SavedProfile[], { familyId, method, merchantLocationId, tried }: PlanLine, on: string): Promise<boolean> {
   if (!familyId || !method) return false;

@@ -244,7 +244,7 @@
       '<p>' + shown(esc, msg.pictured || text, msg.id) + '</p><span class="meta">' + (ours ? 'Sent ' : 'Received ') + esc(ctx.when(msg.at)) + (note ? ' · <span class="mc-bad">' + esc(note) + '</span>' : '') + '</span></div>';
   }
 
-  var STOPPED = { link: 'They used the link in a newsletter.', spam: 'They marked one of our emails as spam.', reply: 'They wrote to us to stop.', staff: 'Staff turned them off.', form: 'They said no on a form.' };
+  var STOPPED = { link: 'They used the link in a newsletter.', spam: 'They marked one of our emails as spam.', reply: 'They wrote to us to stop.', staff: 'Staff turned them off.', form: 'They said no on a form.', self: 'They turned them off in their own sign-in. Only they can turn them on.' };
   /** Whether newsletters go to this email, with the button that changes it. */
   function newsHtml(ctx, who) {
     var news = who.newsletters, st = state(ctx.ui);

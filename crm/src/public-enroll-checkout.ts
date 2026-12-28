@@ -47,6 +47,7 @@ import { saveLedger } from './daily-recurring-billing.ts';
 import { randomUUID } from 'node:crypto';
 import { storeSignedRecords } from './waiver-routes.ts';
 import { sha256Hex } from './waiver-record.ts';
+import { parentFamilies, PARENT_ONLY } from './member-payment-methods.ts';
 import { lookupParentByEmail } from './parent-identity.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
@@ -462,7 +463,7 @@ async function familyForEmail(db: Sql, email: string): Promise<{ familyId: strin
  * The family of whoever is signed in. `other` is true when the email typed in belongs to a different
  * family. Nothing is thrown for that: the caller gives the same answer as for any family it cannot use.
  */
-async function signedInFamily(pool: SqlPool, verifySession: (() => Promise<Actor>) | undefined, email: string): Promise<{ familyId: string | null; other: boolean }> {
+async function signedInFamily(pool: SqlPool, verifySession: (() => Promise<Actor>) | undefined, email: string): Promise<{ familyId: string | null; other: boolean; actor?: Actor }> {
   if (!verifySession) return { familyId: null, other: false };
   const actor = await verifySession();
   if (actor.role !== 'guardian' && actor.role !== 'member') return { familyId: null, other: false };
@@ -471,9 +472,18 @@ async function signedInFamily(pool: SqlPool, verifySession: (() => Promise<Actor
   if (!familyId) return { familyId: null, other: false };
   const found = await familyForEmail(pool as unknown as Sql, email);
   if (found && found.familyId !== familyId) return { familyId: null, other: true };
-  return { familyId, other: false };
+  return { familyId, other: false, actor };
 }
 
+/**
+ * Enrolling here keeps a card and starts tuition, and that is for a parent. Somebody who was only given a
+ * sign-in, or a student whose parent is on the account, does not. An adult who trains on an account with
+ * no parent on it pays for themself.
+ */
+async function mayStartTuition(pool: SqlPool, actor: Actor, familyId: string): Promise<boolean> {
+  return (await parentFamilies(pool, actor)).includes(familyId)
+    || !(await pool.query(`select 1 from guardian_families where family_id = $1 limit 1`, [familyId])).rows[0];
+}
 /** Published membership waiver for this school. */
 export async function loadMembershipWaiver(db: Sql, school: string): Promise<WaiverTemplate> {
   const templates = await loadWaiverText(db, school);
@@ -717,6 +727,9 @@ export async function handlePublicEnrollCheckout(input: {
   const signed = await signedInFamily(pool, input.verifySession, email);
   if (signed.other) throw notOnline();
   const familyId = signed.familyId;
+  if (familyId && signed.actor && !await mayStartTuition(pool, signed.actor, familyId)) {
+    throw new CrmError(403, 'parent_only', `${PARENT_ONLY} Ask them to enroll online, or call the front desk. Nothing was charged.`);
+  }
   const existing = await familyForEmail(pool as unknown as Sql, email);
   if (existing && existing.familyId !== familyId) throw notOnline();
   await assertStudentCanEnroll(pool, school, email, childName, familyId);
@@ -1104,26 +1117,27 @@ async function afterSaved(pool: SqlPool, followUp: FollowUpDeps | undefined, pai
 async function assertStudentCanEnroll(pool: SqlPool, school: string, email: string, childName: string, familyId: string | null): Promise<void> {
   const open = (await pool.query(
     `select status from public_enroll_checkouts
-      where location_id = $1 and lower(email) = $2 and lower(child_name) = lower($3)
+      where location_id = $1 and lower(child_name) = lower($3)
+        and (lower(email) = $2 or ($4::text is not null and request->>'familyId' = $4))
         and status in ('pending', 'unclear', 'reconcile')
       limit 1`,
-    [school, email, childName],
+    [school, email, childName, familyId],
   )).rows[0];
   if (open) throw notOnline();
   const first = childName.trim().split(/\s+/)[0] || '';
+  // Somebody signed in is asked about by their family, whatever email they typed: it may be nobody's yet. In that
+  // family a membership at any of our schools counts, because saveStudent would refuse it after the payment.
   const member = (await pool.query(
     `select 1 from members m
       join membership_members mm on mm.member_id = m.id
       join memberships ms on ms.id = mm.membership_id
-      join guardian_families gf on gf.family_id = m.family_id
-      join guardians g on g.id = gf.guardian_id
      where lower(m.first_name) = lower($1)
-       and ms.location_id = $2
        and ms.status::text in ('active', 'hold', 'pending_cancel', 'past_due')
-       and (lower(g.email) = $3 or lower(g.email_2) = $3 or lower(g.secondary_email) = $3)
-       and ($4::text is null or m.family_id::text = $4)
+       and case when $4::text is not null then m.family_id::text = $4 and (ms.location_id = $2 or m.location_id = any($5::text[]))
+         else ms.location_id = $2 and exists (select 1 from guardian_families gf join guardians g on g.id = gf.guardian_id
+                where gf.family_id = m.family_id and $3 in (lower(g.email), lower(g.email_2), lower(g.secondary_email))) end
      limit 1`,
-    [first, school, email, familyId],
+    [first, school, email, familyId, [...ONLINE_SCHOOLS]],
   )).rows[0];
   if (member) throw notOnline();
 }

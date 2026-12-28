@@ -1684,6 +1684,16 @@ export async function importHouseholdsAndContacts(client: Db, input: {
   // so a guardian that recurs (several students, a shared inbox) is one row.
   const guardianByKey = new Map<string, string>();
 
+  // A parent whose household was joined into another one was taken off on purpose, and so were the old
+  // parents of an adult who left (family-links.ts). GymDesk still lists them on the student, and loading
+  // it again must not open the new household to them.
+  const offTheFamily = new Set<string>();
+  if ((await client.query(`select to_regclass('family_link_requests') is not null as known`)).rows[0]?.known === true) {
+    for (const row of (await client.query(
+      `select coalesce(r.detached->>'familyId', r.family_id::text) as family_id, p->>'guardianId' as guardian_id from family_link_requests r, jsonb_array_elements(r.detached->'parents') p where r.state = 'joined' and (r.kind = 'join' or r.detached ? 'familyId')`,
+    )).rows) offTheFamily.add(`${row.family_id}:${row.guardian_id}`);
+  }
+
   for (const g of input.guardians) {
     const name = `${g.firstName} ${g.lastName}`.trim();
     // Which families does this guardian belong to? One guardian can cover
@@ -1736,6 +1746,7 @@ export async function importHouseholdsAndContacts(client: Db, input: {
     // A primary guardian is the family payer; everyone else is a contact.
     const role = g.isPrimary ? 'payer' : 'contact';
     for (const familyId of familyIds) {
+      if (offTheFamily.has(`${familyId}:${guardianId}`)) continue;
       const linked = await client.query(
         `insert into guardian_families (family_id, guardian_id, role)
          values ($1, $2, $3) on conflict do nothing returning family_id`,

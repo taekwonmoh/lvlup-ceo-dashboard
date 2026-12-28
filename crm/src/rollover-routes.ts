@@ -6,8 +6,10 @@ import { REVIEW_URL } from './review-link.ts';
 import { randomBytes } from 'node:crypto';
 import { moneyReadSchools, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { assertFamilyMoney } from './family-reach.ts';
 import { assertStatementAccess } from './family-scope.ts';
 import { asDay, chicagoToday } from './dates.ts';
+import type { SqlPool } from './query.ts';
 import { platformRoleOf, type PlatformRole } from './scope.ts';
 import { isLocationId, matchingWorkflows, planEnrollment, type AutomationWorkflow, type LocationAutomationSettings } from './automations.ts';
 import { netTuitionCents } from './shadow-billing.ts';
@@ -992,6 +994,7 @@ export async function handleRolloverRoutes(input: {
 
     if (method === 'GET') {
       assertStatementAccess(actor);
+      if (role === 'family') await assertFamilyMoney(pool as unknown as SqlPool, actor, familyId);
       // Two payers: a credit comes off the whole bill, so neither one is shown it.
       if (role === 'family' && (await payerOf(pool, actor, familyId)).separate) {
         return { status: 200, body: { familyId, balanceCents: null, credits: [], askSchool: true, charged: false } };
@@ -1089,6 +1092,7 @@ export async function handleRolloverRoutes(input: {
     if (role === 'family') {
       if (!actor.familyIds.includes(row.family_id)) throw new CrmError(404, 'not_found', 'Not found.');
       if (method !== 'GET') throw new CrmError(403, 'forbidden', 'Staff only.');
+      await assertFamilyMoney(pool as unknown as SqlPool, actor, String(row.family_id));
     } else {
       assertStaffSchool(actor, role, row.location_id);
     }

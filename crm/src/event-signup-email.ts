@@ -26,6 +26,7 @@ import { spotChargeOpen } from './desk-due.ts';
 import { normalizeEventType } from './cross-brand-events.ts';
 import { isMadeUpEmail } from './email-send.ts';
 import type { EventOrder } from './event-orders.ts';
+import { addedPersonName } from './family-logins.ts';
 import { buyerEmail, loadPayer } from './family-payer.ts';
 import { FIRST_CLASS_PLACES } from './first-class.ts';
 import { isFirstClassSchool } from './first-class-titles.ts';
@@ -305,8 +306,8 @@ async function readersOf(db: Queryable, note: Waiting): Promise<Readers> {
   const [first] = note.people;
   if (note.email) {
     const found = await withSecond(db, note.email);
-    // An adult student who signed up alone, or somebody with no login.
-    return { ...found, name: found.name || firstWord(first.lead_parent) || (first.member_id && note.people.length === 1 ? firstWord(first.first) : '') };
+    // An adult a parent added. Then an adult student who signed up alone, or somebody with no login.
+    return { ...found, name: found.name || firstWord(await addedPersonName(db as unknown as Sql, first.family_id, note.email)) || firstWord(first.lead_parent) || (first.member_id && note.people.length === 1 ? firstWord(first.first) : '') };
   }
   const emails = await familyEmails(db, first);
   return { emails, name: (await withSecond(db, emails[0] || null)).name };

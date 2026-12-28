@@ -19,6 +19,9 @@ export const FEATURE_KEYS = [
   'email_pictures',
   'event_roster_messages',
   'split_payments',
+  'family_logins',
+  'message_choices',
+  'family_links',
 ] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];

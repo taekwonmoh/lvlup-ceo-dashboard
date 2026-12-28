@@ -485,7 +485,7 @@ function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; 
     if (/from plans p/i.test(sql)) return { rows: [PLAN], rowCount: 1 };
     if (/from intro_credit_settings/i.test(sql)) return { rows: [], rowCount: 0 };
     if (/from guardians/i.test(sql)) {
-      if (opts.trialFamily) return { rows: [{ family_id: 'trial-family', paying: 0, trials: 1 }], rowCount: 1 };
+      if (opts.trialFamily) return { rows: [{ id: 'trial-family', family_id: 'trial-family', paying: 0, trials: 1 }], rowCount: 1 };
       if (opts.zeroMembershipFamily) return { rows: [{ family_id: 'booking-family', paying: 0, trials: 0 }], rowCount: 1 };
       return { rows: opts.familyEmail ? [{ family_id: 'existing-family', paying: 1, trials: 0, memberships: 1 }] : [], rowCount: opts.familyEmail ? 1 : 0 };
     }

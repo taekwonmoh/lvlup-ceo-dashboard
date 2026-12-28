@@ -27,13 +27,13 @@ const ID = '[A-Za-z0-9-]{1,80}';
 /** Every page of the members site that only reads. Add a route here only if its GET writes nothing. */
 export const VIEW_READS = [
   '/v1/health', '/v1/shop/catalog', '/v1/pro-shop/items',
-  '/v1/me', '/v1/me/billing', '/v1/me/payment-methods', '/v1/me/referral', '/v1/me/holds', '/v1/me/receipts', '/v1/me/split',
+  '/v1/me', '/v1/me/billing', '/v1/me/payment-methods', '/v1/me/referral', '/v1/me/holds', '/v1/me/receipts', '/v1/me/messages', '/v1/me/split',
   '/v1/me/photos', '/v1/me/photos/file', '/v1/me/photo-consent',
   `/v1/me/members/${ID}/avatar`, `/v1/me/members/${ID}/journey`,
   '/v1/members', `/v1/members/${ID}`, `/v1/members/${ID}/rank`, `/v1/members/${ID}/resources`, `/v1/members/${ID}/black-belt`,
   `/v1/families/${ID}`,
   '/v1/family/schedule', `/v1/family/schedule/${ID}/roster`, '/v1/family/reservations',
-  '/v1/family/events', `/v1/family/events/${ID}/roster`, '/v1/family/private-lessons', '/v1/family/contacts',
+  '/v1/family/events', `/v1/family/events/${ID}/roster`, '/v1/family/private-lessons', '/v1/family/contacts', '/v1/family/links',
   '/v1/referrals/invites', '/v1/events', '/v1/classes', '/v1/rank-progress',
 ];
 const READS = VIEW_READS.map(path => new RegExp(`^${path}$`));

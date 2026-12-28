@@ -6,7 +6,11 @@
  *
  * A contact can cover the whole family or one child. "Gets texts" and "gets
  * emails" decide whether staff messages include it. Billing notices still go to
- * the paying parent only, and a contact never grants a sign-in.
+ * the paying parent only. A contact is not a sign-in. Giving one is a separate choice
+ * on the same person, behind its own switch: see family-logins.ts, which adds
+ *   PUT /v1/family/contacts/:contactId/access
+ *   PUT /v1/desk/members/:id/contacts/:contactId/access
+ * and `access` on each contact while the switch is on.
  *
  * Parents who live apart may not want their number shared, so a family login
  * sees contacts the studio added with the phone and email masked, and can change
@@ -17,11 +21,13 @@
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { toE164 } from './automation-run.ts';
 import { isValidEmail } from './email-send.ts';
+import { ANOTHER_PARENT, contactRule, isTheirs } from './contact-rule.ts';
 import { CrmError } from './errors.ts';
+import { accessChanges, accessOfContacts, accessRules, familyLoginsOn, guardContactChange, setAccess, type AccessView } from './family-logins.ts';
 import { guardPagePickup } from './gn-kids.ts';
 import { familyHouseholdActor } from './parent-identity.ts';
 import { payerOf, payersOf, type PayerScope } from './payer-scope.ts';
-import { isUuid, type Sql } from './query.ts';
+import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 
 /** Most contacts one family can add for itself. */
 export const FAMILY_CONTACT_MAX = 10;
@@ -49,13 +55,15 @@ type Values = Omit<FamilyContact, 'id' | 'addedBy' | 'kind'>;
 
 export function isStaffContactPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'desk' || parts[2] !== 'members' || parts[4] !== 'contacts') return false;
-  return (parts.length === 5 && method === 'POST') || (parts.length === 6 && (method === 'PATCH' || method === 'DELETE'));
+  return (parts.length === 5 && method === 'POST') || (parts.length === 6 && (method === 'PATCH' || method === 'DELETE'))
+    || (parts.length === 7 && parts[6] === 'access' && method === 'PUT');
 }
 
 export function isFamilyContactPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'family' || parts[2] !== 'contacts') return false;
   return (parts.length === 3 && (method === 'GET' || method === 'POST'))
-    || (parts.length === 4 && (method === 'PATCH' || method === 'DELETE'));
+    || (parts.length === 4 && (method === 'PATCH' || method === 'DELETE'))
+    || (parts.length === 5 && parts[4] === 'access' && method === 'PUT');
 }
 
 const str = (value: unknown) => String(value ?? '').trim();
@@ -76,44 +84,13 @@ export function contactView(row: Row): FamilyContact {
   };
 }
 
-function maskPhone(phone: string): string {
+export function maskPhone(phone: string): string {
   const digits = phone.replace(/\D/g, '');
   return digits ? 'ends in ' + digits.slice(-2) : '';
 }
 
-function maskEmail(email: string): string {
+export function maskEmail(email: string): string {
   return email.includes('@') ? email.slice(0, 1) + '•••@' + email.split('@')[1] : '';
-}
-
-/** One nobody's name is on may hold the other parent's number, so with two payers, now or before, it is nobody's. */
-const isTheirs = (row: Row, scope: PayerScope): boolean => !scope.split || (!!row.added_by_guardian_id && row.added_by_guardian_id === scope.selfId);
-
-/** What one of two payers reads in place of the other one's name. */
-export const ANOTHER_PARENT = 'Another parent';
-const digits = (value: unknown) => str(value).replace(/\D/g, '').slice(-10);
-const lower = (value: unknown) => str(value).toLowerCase();
-
-/**
- * How much of a contact one parent may read where two payers share the family, or did. The same on
- * every page. all: they added it. name: somebody else did. nothing: it is really the other payer, by
- * name, address, or number.
- */
-export async function contactRule(db: Sql, scope: PayerScope): Promise<(row: Row) => 'all' | 'name' | 'nothing'> {
-  if (!scope.split) return () => 'all';
-  const people = (await db.query(
-    `select g.id::text as id, g.first_name, g.last_name, g.email, g.secondary_email, g.email_2, g.phone, g.phone_2
-       from guardians g where g.id in (select p.guardian_id from payment_split_payers p join payment_splits s on s.id = p.split_id where s.family_id = $1) or g.id = $2::uuid`,
-    [scope.familyId, scope.selfId],
-  )).rows as Row[];
-  const named = (row: Row, person: Row) => !!lower(row.first_name) && lower(row.first_name) === lower(person.first_name) && lower(row.last_name) === lower(person.last_name);
-  const [others, self] = [people.filter(person => person.id !== scope.selfId), people.find(person => person.id === scope.selfId)];
-  return row => {
-    if (isTheirs(row, scope)) return 'all';
-    if (!(self && named(row, self)) && others.some(person => named(row, person)
-      || (!!lower(row.email) && [person.email, person.secondary_email, person.email_2].map(lower).includes(lower(row.email)))
-      || (!!digits(row.phone) && [person.phone, person.phone_2].map(digits).includes(digits(row.phone))))) return 'nothing';
-    return 'name';
-  };
 }
 
 /** What a family login may see. Studio-added and imported rows are masked and read-only. */
@@ -251,6 +228,46 @@ async function removeContact(pool: Sql, actor: Actor, row: Row): Promise<void> {
   await audit(pool, actor, 'family_contact_remove', str(row.id));
 }
 
+const accessBody = (body: Row): Row | null => (body.access && typeof body.access === 'object' && !Array.isArray(body.access) ? body.access as Row : null);
+
+/** Adds a contact, and with the switch on also what they may do. Both or neither. */
+async function addWithAccess(pool: Sql, actor: Actor, familyId: string, body: Row, by: 'staff' | 'family', guardianId: string | null = null): Promise<{ row: Row; access?: AccessView | null }> {
+  const asked = accessBody(body);
+  if (!asked || !await familyLoginsOn(pool)) return { row: await addContact(pool, actor, familyId, body, by, guardianId) };
+  return withTx(pool as SqlPool, async tx => {
+    const row = await addContact(tx, actor, familyId, body, by, guardianId);
+    return { row, access: await setAccess(tx, { actor, by, contact: row, body: asked }) };
+  });
+}
+
+/** Taking a contact away takes the sign-in with it, so it follows the same rule and tells the paying parent. */
+async function removeWithAccess(pool: Sql, actor: Actor, row: Row, by: 'staff' | 'family'): Promise<void> {
+  if (!await familyLoginsOn(pool)) return removeContact(pool, actor, row);
+  await withTx(pool as SqlPool, async tx => {
+    await setAccess(tx, { actor, by, contact: row, body: { signIn: false, newsletters: false } });
+    await removeContact(tx, actor, row);
+  });
+}
+
+/** One contact's answer. The key is left out while the switch is off. */
+async function withAccess(pool: Sql, contact: Record<string, unknown>, staff: boolean): Promise<Record<string, unknown>> {
+  if (!await familyLoginsOn(pool)) return contact;
+  return { ...contact, access: (await accessOfContacts(pool, [str(contact.id)], staff)).get(str(contact.id)) ?? null };
+}
+
+/** Each family record this login is on, with its students and what may be done there. The first one is the one it always was. */
+async function familyRecords(pool: Sql, actor: Actor) {
+  const records = [];
+  for (const familyId of actor.familyIds) {
+    const students = (await pool.query(`select id::text as id, coalesce(nullif(btrim(preferred_name), ''), first_name) as name from members where family_id = $1 order by first_name, id`, [familyId])).rows;
+    if (familyId !== actor.familyIds[0] && !students.length) continue;
+    records.push({ familyId, students: students.map(row => ({ id: str(row.id), name: str(row.name) })), ...await accessRules(pool, actor, familyId) });
+  }
+  return records;
+}
+
+const notThere = () => new CrmError(404, 'not_found', 'Not found.');
+
 type Input = { method: string; parts: string[]; actor: Actor | null; body: Row; pool: Sql };
 
 export async function handleStaffContacts(input: Input): Promise<{ status: number; body: unknown }> {
@@ -262,14 +279,21 @@ export async function handleStaffContacts(input: Input): Promise<{ status: numbe
   if (!member || !canSeeLocation(actor, str(member.location_id))) throw new CrmError(404, 'not_found', 'Not found.');
   const familyId = str(member.family_id);
   if (method === 'POST') {
-    return { status: 201, body: { contact: contactView(await addContact(pool, actor, familyId, input.body, 'staff')) } };
+    const { row } = await addWithAccess(pool, actor, familyId, input.body, 'staff');
+    return { status: 201, body: { contact: await withAccess(pool, contactView(row), true) } };
   }
+  if (parts.length === 7 && !await familyLoginsOn(pool)) throw notThere();
   const row = await findContact(pool, [familyId], parts[5]);
+  if (parts.length === 7) {
+    await withTx(pool as SqlPool, tx => setAccess(tx, { actor, by: 'staff', contact: row, body: input.body }));
+    return { status: 200, body: { contact: await withAccess(pool, contactView(row), true) } };
+  }
   if (method === 'DELETE') {
-    await removeContact(pool, actor, row);
+    await removeWithAccess(pool, actor, row, 'staff');
     return { status: 200, body: { removed: str(row.id) } };
   }
-  return { status: 200, body: { contact: contactView(await editContact(pool, actor, row, input.body)) } };
+  await guardContactChange(pool, { actor, by: 'staff', contact: row, body: input.body });
+  return { status: 200, body: { contact: await withAccess(pool, contactView(await editContact(pool, actor, row, input.body)), true) } };
 }
 
 export async function handleFamilyContacts(input: Input): Promise<{ status: number; body: unknown }> {
@@ -279,16 +303,37 @@ export async function handleFamilyContacts(input: Input): Promise<{ status: numb
   // A student's own login does not manage the family's contacts.
   if (!actor || actor.role !== 'guardian') throw new CrmError(403, 'forbidden', 'Sign in with the parent account to manage contacts.');
   if (parts.length === 3 && method === 'GET') {
-    const contacts: unknown[] = [];
+    const rows: Row[] = [];
+    const contacts: Record<string, unknown>[] = [];
+    const theirs = new Set<string>();
     const scopes = await payersOf(pool, actor, actor.familyIds);
     for (const familyId of actor.familyIds) {
-      const rule = await contactRule(pool, scopes.get(familyId)!);
-      for (const row of await loadFamilyContacts(pool, familyId)) contacts.push(await familyView(pool, row, scopes.get(familyId)!, rule));
+      const scope = scopes.get(familyId)!;
+      const rule = await contactRule(pool, scope);
+      for (const row of await loadFamilyContacts(pool, familyId)) {
+        rows.push(row);
+        if (isTheirs(row, scope)) theirs.add(str(row.id));
+        contacts.push(await familyView(pool, row, scope, rule));
+      }
     }
-    return { status: 200, body: { contacts } };
+    if (!await familyLoginsOn(pool)) return { status: 200, body: { contacts } };
+    // Two payers: what a person the other one added may do is not for this one.
+    const access = await accessOfContacts(pool, [...theirs]);
+    const records = await familyRecords(pool, actor);
+    return {
+      status: 200,
+      body: {
+        contacts: contacts.map((contact, i) => ({ ...contact, access: access.get(str(contact.id)) ?? null, familyId: str(rows[i].family_id) })),
+        rules: actor.familyIds[0] ? await accessRules(pool, actor, actor.familyIds[0]) : null,
+        // A parent can have children on two records. A person who was added sees one of them, so the page says which.
+        ...(records.length > 1 ? { accounts: records } : {}),
+        changes: await accessChanges(pool, records.filter(record => record.canLetManage).map(record => record.familyId), actor.email),
+      },
+    };
   }
   if (method === 'POST') {
-    let familyId = actor.familyIds[0];
+    // With children on two records, the page names the one it means.
+    let familyId = actor.familyIds.includes(str(input.body.familyId)) ? str(input.body.familyId) : actor.familyIds[0];
     const childId = str(input.body.memberId).toLowerCase();
     if (isUuid(childId)) {
       const child = (await pool.query(`select family_id from members where id = $1`, [childId])).rows[0] as Row | undefined;
@@ -297,15 +342,22 @@ export async function handleFamilyContacts(input: Input): Promise<{ status: numb
     }
     const scope = await payerOf(pool, actor, familyId);
     if (scope.separate && !scope.guardianId) throw new CrmError(409, 'ask_front_desk', 'Please ask the front desk to add this contact.');
-    return { status: 201, body: { contact: await familyView(pool, await addContact(pool, actor, familyId, input.body, 'family', scope.guardianId), scope) } };
+    const added = await addWithAccess(pool, actor, familyId, input.body, 'family', scope.guardianId);
+    return { status: 201, body: { contact: await withAccess(pool, await familyView(pool, added.row, scope), false) } };
   }
+  if (parts.length === 5 && !await familyLoginsOn(pool)) throw notThere();
   const row = await findContact(pool, actor.familyIds, parts[3]);
   if (row.added_by !== 'family') throw new CrmError(403, 'studio_contact', 'The studio added this contact. Ask the front desk to change it.');
   const scope = await payerOf(pool, actor, str(row.family_id));
   if (!isTheirs(row, scope)) throw new CrmError(403, 'not_yours', 'You did not add this contact. Ask the front desk to change it.');
+  if (parts.length === 5) {
+    await withTx(pool as SqlPool, tx => setAccess(tx, { actor, by: 'family', contact: row, body: input.body }));
+    return { status: 200, body: { contact: await withAccess(pool, await familyView(pool, row, scope), false) } };
+  }
   if (method === 'DELETE') {
-    await removeContact(pool, actor, row);
+    await removeWithAccess(pool, actor, row, 'family');
     return { status: 200, body: { removed: str(row.id) } };
   }
-  return { status: 200, body: { contact: await familyView(pool, await editContact(pool, actor, row, input.body), scope) } };
+  await guardContactChange(pool, { actor, by: 'family', contact: row, body: input.body });
+  return { status: 200, body: { contact: await withAccess(pool, await familyView(pool, await editContact(pool, actor, row, input.body), scope), false) } };
 }

@@ -3,10 +3,15 @@
  * "stop", or staff at the desk. It is about one address, and it stops newsletters and other marketing
  * to it and nothing else. Receipts, tuition notices, class changes, and what staff write to one family
  * still go out. The list that stops everything is message_suppressions.
+ *
+ * Somebody can also turn newsletters off in their own sign-in (message-choices.ts). That "no" counts here
+ * the same way, but only they can take it back: staff cannot.
  */
 import { normalizeSuppressionAddress, type Queryable } from './message-suppressions.ts';
 
 export type NewsletterStop = 'link' | 'spam' | 'reply' | 'staff';
+/** 'form': on a form, for each email of that parent. 'self': in their own sign-in. */
+export type NewsletterStoppedBy = NewsletterStop | 'form' | 'self';
 
 export async function stopNewsletters(db: Queryable, address: unknown, reason: NewsletterStop): Promise<void> {
   const email = normalizeSuppressionAddress('email', address);
@@ -24,12 +29,15 @@ export async function stopNewsletters(db: Queryable, address: unknown, reason: N
 }
 
 /**
- * Staff put somebody back who asked for it. A "no" on a form is taken back too, when this is that parent's
- * main email. It counts for all their addresses, so from another one of them it is false and nothing changes.
+ * Staff put somebody back who asked for it, or they turned newsletters on themselves ('self'). A "no" on a
+ * form is taken back too, when this is that parent's main email. It counts for all their addresses, so from
+ * another one of them it is false and nothing changes. The same for staff when the person said no in their
+ * own sign-in.
  */
-export async function resumeNewsletters(db: Queryable, address: unknown): Promise<boolean> {
+export async function resumeNewsletters(db: Queryable, address: unknown, by: 'staff' | 'self' = 'staff'): Promise<boolean> {
   const email = normalizeSuppressionAddress('email', address);
   if (!email) return false;
+  if (by === 'staff' && await turnedOff(db, email)) return false;
   if ((await db.query(`select 1 where exists (${REVOKED.replaceAll('w.email', '$1')} and lower(btrim(g.email)) <> $1)`, [email])).rows.length) return false;
   try {
     await db.query(`delete from newsletter_optouts where email = $1`, [email]);
@@ -45,21 +53,31 @@ export async function resumeNewsletters(db: Queryable, address: unknown): Promis
 /** The Worker can be newer than the database for a short time. Then this list is not there yet, and a "no" is kept on the parent. */
 const noTableYet = (err: unknown) => (err as { code?: string } | null)?.code === '42P01';
 
-/** 'link', 'spam', 'reply', 'staff', or null when this address did not say no. */
+/** The person turned newsletters off in their own sign-in. A database from before migration 253 has no such choice. */
+async function turnedOff(db: Queryable, email: string): Promise<boolean> {
+  return (await choicesKnown(db)) && !!(await db.query(`select 1 ${CHOSE_NO.replaceAll('w.email', '$1')}`, [email])).rows[0];
+}
+const choicesKnown = async (db: Queryable): Promise<boolean> => (await db.query(`select to_regclass('message_choices') is not null as known`)).rows[0]?.known === true;
+const CHOSE_NO = `from message_choices c where c.email = w.email and c.newsletters = false`;
+
+/** 'link', 'spam', 'reply', 'staff', 'self', or null when this address did not say no. */
 export async function newslettersStopped(db: Queryable, address: unknown): Promise<string | null> {
+  const email = normalizeSuppressionAddress('email', address);
+  if (!email) return null;
   try {
-    const row = (await db.query(`select reason from newsletter_optouts where email = $1`, [normalizeSuppressionAddress('email', address)])).rows[0];
-    return row ? String(row.reason) : null;
+    const row = (await db.query(`select reason from newsletter_optouts where email = $1`, [email])).rows[0];
+    if (row) return String(row.reason);
   } catch (err) {
-    if (noTableYet(err)) return null;
-    throw err;
+    if (!noTableYet(err)) throw err;
   }
+  return await turnedOff(db, email) ? 'self' : null;
 }
 
 /** For the conversation page: whether newsletters go to this address, and who stopped them. Null before migration 261. */
-export async function newsletterState(db: Queryable, address: unknown): Promise<{ stopped: boolean; by: NewsletterStop | 'form' | null } | null> {
+export async function newsletterState(db: Queryable, address: unknown): Promise<{ stopped: boolean; by: NewsletterStoppedBy | null } | null> {
   const email = normalizeSuppressionAddress('email', address);
   if (!email) return null;
+  if (await turnedOff(db, email)) return { stopped: true, by: 'self' };
   try {
     const row = (await db.query(
       `select (select reason from newsletter_optouts where email = $1) as reason,
@@ -80,10 +98,12 @@ const REVOKED = `select 1 from guardians g join notification_preferences p on p.
 export async function newslettersBlocked(db: Queryable, addresses: unknown[]): Promise<Set<string>> {
   const emails = [...new Set(addresses.map(one => normalizeSuppressionAddress('email', one)).filter((one): one is string => !!one))];
   if (!emails.length) return new Set();
+  const chosen = await choicesKnown(db) ? `or exists (select 1 ${CHOSE_NO})` : '';
   const ask = async (list: string) => new Set((await db.query(
     `select w.email from unnest($1::text[]) as w(email)
       where exists (select 1 from message_suppressions s where s.channel = 'email' and s.address = w.email)
          ${list}
+         ${chosen}
          or exists (${REVOKED})`, [emails])).rows.map(row => String(row.email)));
   try {
     return await ask('or exists (select 1 from newsletter_optouts o where o.email = w.email)');

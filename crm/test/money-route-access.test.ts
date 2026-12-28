@@ -59,6 +59,7 @@ before(async () => {
   pool = new pg.Pool({ connectionString: 'postgres://crm:crm@127.0.0.1:5432/' + DB });
   await migrate(pool);
   await pool.query('insert into families (id) values ($1), ($2), ($3), ($4)', [HOME, AWAY, MIXED, EMPTY]);
+  await pool.query(`with g as (insert into guardians (email, first_name, last_name) values ($1, 'Pat', 'Alder') returning id) insert into guardian_families (family_id, guardian_id, role) select $2, id, 'payer' from g`, [parent.email, HOME]);
   await pool.query(
     `insert into members (id, family_id, location_id, first_name, last_name, status) values
        ($1, $2, 'waunakee', 'Riley', 'Sample', 'active'), ($3, $4, 'verona', 'Avery', 'Other', 'active'),

@@ -296,7 +296,8 @@ test('choosing a Go Ninja location leaves the text to the LVLUP number waiting o
 
 test('a family login is not asked about sides', async () => {
   const id = (await pool.query(`select id from families where display_name = 'Rivers family'`)).rows[0].id;
-  const parent: Actor = { ...base, role: 'guardian', email: 'parent@example.test', locationIds: [], familyIds: [id] };
+  const email = (await pool.query(`select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1`, [id])).rows[0].email;
+  const parent: Actor = { ...base, role: 'guardian', email, locationIds: [], familyIds: [id] };
   assert.deepEqual(await call('messages/unread?side=goninja', parent), { count: 0, side: 'family' });
   assert.equal((await call('messages/threads?side=lvlup', parent)).threads.length, 1);
   await assert.rejects(call('messages/conversations?side=goninja', parent), refused(404, 'not_found'));

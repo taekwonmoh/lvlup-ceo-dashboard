@@ -75,7 +75,7 @@
       '<button type="button" class="chip" data-act="info-copy" data-to="' + esc(value) + '">Copy</button></span></div>';
   }
 
-  function formHtml(esc, st, kids) {
+  function formHtml(esc, st, kids, canSignIn) {
     var f = st.form;
     function field(key, label, attrs) {
       return '<label>' + label + '<input id="ci-' + key + '" data-info="' + key + '" value="' + esc(f[key]) + '" ' + attrs + '></label>';
@@ -91,14 +91,32 @@
         return '<option value="' + esc(kid.id) + '"' + (f['for'] === kid.id ? ' selected' : '') + '>' + esc(kid.firstName + ' ' + kid.lastName) + ' only</option>';
       }).join('') + '</select></label>' +
       check('texts', 'Send this person the texts we write to the family') + check('emails', 'Send this person the emails we write to the family') +
-      '<p class="meta">Billing messages still go only to the paying parent. This does not create a login.</p>' +
+      '<p class="meta">Billing messages still go only to the paying parent. This does not create a login.' + (canSignIn ? ' You can give them one after you save.' : '') + '</p>' +
       (st.error ? '<p class="info-error" role="alert">' + esc(st.error) + '</p>' : '') +
       '<div class="info-form-acts"><button type="button" class="big primary" data-act="info-contact-save"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Saving…' : 'Save contact') + '</button>' +
       '<button type="button" class="big" data-act="info-contact-cancel">Cancel</button></div></div>';
   }
 
+  /** What an added person may do. Drawn only while the server sends it, so with the switch off nothing here is new. */
+  function accessHtml(esc, pack, c, st) {
+    if (!pack.familyAccounts || !pack.familyAccounts.logins) return '';
+    var a = c.access || { signIn: false, newsletters: false, manage: false, state: 'off', newslettersState: 'off' };
+    var lead = pack.familyAccounts.canChange;
+    if (c.kind && c.kind !== 'other') return '';
+    if (!c.email) return '<p class="meta">Add an email to give this person a sign-in or newsletters.</p>';
+    function row(key, label, words, locked) {
+      return '<div class="info-reach info-access"><span><strong>' + label + '</strong><span class="meta">' + esc(words) + '</span></span>' + (locked ? '' : '<span class="info-reach-acts"><button type="button" class="chip' + (a[key] ? ' on' : '') + '" data-act="info-access" data-id="' + esc(c.id) + '" data-key="' + key + '" aria-pressed="' + (a[key] ? 'true' : 'false') + '"' + (st.busy ? ' disabled' : '') + '>' + (a[key] ? 'Turn off' : 'Turn on') + '</button></span>') + '</div>';
+    }
+    var signIn = !a.signIn ? 'Off. Turned on, they see every student, book classes, and can pay with the saved cards. They cannot add, change, or remove a card.'
+      : a.needsStaff ? 'Not yet. Somebody else already uses this email. See Family requests.' : a.state === 'on' ? 'On. They have signed in.' : 'On. Waiting for their first sign-in.';
+    var news = a.saidNo ? 'They said no. Only they can turn this on.' : { off: 'Off.', waiting: 'Waiting for their yes. We email them a link.', on: 'On.', stopped: 'Stopped. They unsubscribed.' }[a.newslettersState] || 'Off.';
+    return row('signIn', 'Can sign in to this family account', signIn, !lead) + row('newsletters', 'Gets newsletters and school emails', news, false) +
+      (a.signIn && !a.needsStaff ? row('manage', 'Can add and remove other people', a.manage ? 'On.' : 'Off.', !lead) : '');
+  }
+
   function peopleHtml(esc, pack, st, ui) {
     var kids = (pack.family && pack.family.members) || [];
+    var logins = !!(pack.familyAccounts && pack.familyAccounts.logins && pack.familyAccounts.canChange);
     var parents = ((pack.family && pack.family.guardians) || []).map(function (g) {
       var name = (g.firstName + ' ' + g.lastName).trim() || 'Parent';
       var phones = g.phones || [];
@@ -119,19 +137,20 @@
         (editor && g.id ? '<div class="info-row-acts"><button type="button" class="textbtn" data-act="me-parent" data-id="' + esc(g.id) + '">Edit</button></div>' : '') + '</div>';
     }).join('');
     var contacts = (pack.contacts || []).map(function (c) {
-      if (st.form && st.form.id === c.id) return formHtml(esc, st, kids);
+      if (st.form && st.form.id === c.id) return formHtml(esc, st, kids, logins);
       var name = (c.firstName + ' ' + c.lastName).trim();
       var kid = c.memberId ? kids.filter(function (row) { return row.id === c.memberId; })[0] : null;
       var about = [c.relationship || title(c.kind === 'other' ? 'contact' : c.kind + ' contact'), kid ? 'for ' + kid.firstName + ' only' : '', c.addedBy === 'family' ? 'added by the family' : ''].filter(Boolean).join(' · ');
       return '<div class="card info-person"><div class="info-person-head"><strong>' + esc(name) + '</strong><span class="meta">' + esc(about) + '</span></div>' +
         (c.phone ? reachHtml(esc, c.phone, name, c.getsTexts ? 'Gets our texts' : 'Not on our texts') : '') +
-        (c.email ? reachHtml(esc, c.email, name, c.getsEmails ? 'Gets our emails' : 'Not on our emails') : '') +
+        (c.email ? reachHtml(esc, c.email, name, c.getsEmails ? 'Gets our emails' : 'Not on our emails') : '') + accessHtml(esc, pack, c, st) +
         (st.removing === c.id
           ? '<div class="info-remove"><span>Remove ' + esc(name) + '?</span><button type="button" class="textbtn bad" data-act="info-contact-remove-yes" data-id="' + esc(c.id) + '">Remove</button><button type="button" class="textbtn" data-act="info-contact-remove-no">Keep</button></div>'
           : '<div class="info-row-acts"><button type="button" class="textbtn" data-act="info-contact-edit" data-id="' + esc(c.id) + '">Edit</button><button type="button" class="textbtn" data-act="info-contact-remove" data-id="' + esc(c.id) + '">Remove</button></div>') + '</div>';
     }).join('');
     return '<h2 id="part-family">Parents and contacts</h2>' + (parents || '<p class="quiet">No parent on file.</p>') + contacts +
-      (st.form && !st.form.id ? formHtml(esc, st, kids) : '<button type="button" class="big" data-act="info-contact-new">Add another phone or email</button>');
+      (st.form && !st.form.id ? formHtml(esc, st, kids, logins) : '<button type="button" class="big" data-act="info-contact-new">Add another phone or email</button>') +
+      (root.CrmFamilyRequests ? root.CrmFamilyRequests.joinHtml(esc, pack) : '');
   }
 
   /** Empty until the API sends profile details, so an older API keeps the older layout. */
@@ -186,7 +205,7 @@
         if (!res.ok) {
           var error = res.body && res.body.error;
           st.error = res.offline ? 'The CRM did not answer. Nothing was saved.' : ((error && error.message) || 'That did not save.');
-          if (options.method === 'DELETE' || act === 'info-receipts') { st.removing = ''; ui.holdScroll = true; ctx.toast('bad', st.error); st.error = ''; return; }
+          if (options.method === 'DELETE' || act === 'info-receipts' || act === 'info-access') { st.removing = ''; ui.holdScroll = true; ctx.toast('bad', st.error); st.error = ''; return; }
           draw();
           return;
         }
@@ -215,6 +234,19 @@
         choice.on = body.on === true;
         ui.holdScroll = true;
         ctx.toast('ok', 'Tuition receipts are ' + (choice.on ? 'on' : 'off') + ' for ' + choice.email + '.');
+      });
+      return true;
+    }
+    if (act === 'info-access') {
+      var person = (pack.contacts || []).filter(function (c) { return c.id === contactId; })[0];
+      var key = el.getAttribute('data-key');
+      if (!person || ['signIn', 'newsletters', 'manage'].indexOf(key) < 0) return true;
+      var change = {};
+      change[key] = !(person.access && person.access[key]);
+      save(base + '/' + encodeURIComponent(contactId) + '/access', { method: 'PUT', body: change }, function (body) {
+        person.access = body.contact.access;
+        ui.holdScroll = true;
+        ctx.toast('ok', person.access && person.access.needsStaff ? 'Saved, but somebody else already uses that email. Check it on the Family requests page.' : 'Saved. The paying parent gets an email about it.');
       });
       return true;
     }

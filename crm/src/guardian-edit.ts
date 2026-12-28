@@ -11,6 +11,7 @@ import { toE164 } from './automation-run.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isValidEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
+import { isLoginElsewhere } from './family-logins.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { platformRoleOf } from './scope.ts';
 import { moveReceiptChoice } from './tuition-receipts.ts';
@@ -118,6 +119,10 @@ export async function handleGuardianEdit(input: {
         [guardianId, logins],
       );
       if (taken.rowCount) throw new CrmError(409, 'email_in_use', 'Another parent already uses that email.');
+      // One given a sign-in on another family. On this parent it would open both.
+      for (const email of logins) {
+        if (await isLoginElsewhere(tx, email!, str(member.family_id))) throw new CrmError(409, 'email_in_use', 'Somebody on another family account already signs in with that email.');
+      }
     }
     const sets = changed.map((row, i) => `${COLUMN[row.field]} = $${i + 2}`).join(', ');
     const saved = (await tx.query(

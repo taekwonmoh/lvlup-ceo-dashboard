@@ -721,7 +721,8 @@ export async function handleSchoolSettings(ctx: {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   const locationId = parts[2];
   if (!isLocationId(locationId)) throw new CrmError(404, 'not_found', 'Unknown school.');
-  if (method !== 'GET' && findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Settings cannot hold card details.');
+  // The version is our own hash and is never saved. By chance it can be all digits, which looks like a card number.
+  if (method !== 'GET' && findCardPayload({ ...body, version: null })) throw new CrmError(400, 'card_not_allowed', 'Settings cannot hold card details.');
   if (method === 'GET') return parts[3] ? readHistory(pool, actor, locationId) : readSettings(pool, actor, env, locationId);
   if (method === 'POST' && parts[3] === 'placements') return savePlacement(pool, actor, locationId, () => listPlans(pool, locationId), body);
   if (method === 'POST') return createPlan(pool, actor, locationId, body);

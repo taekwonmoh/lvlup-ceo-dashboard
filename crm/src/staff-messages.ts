@@ -34,6 +34,7 @@ import { CrmError } from './errors.ts';
 import { renderStaffMessage, type MergePerson } from './message-merge.ts';
 import { isSuppressed, normalizeSuppressionAddress } from './message-suppressions.ts';
 import { noticeDeps } from './member-notices.ts';
+import { newsletterNos } from './message-choices.ts';
 import {
   deliverOutbound,
   emailChannelEnabled,
@@ -281,7 +282,11 @@ export type Sendable = {
   unsubscribeUrl?: string;
 };
 
-/** Split recipients into who can receive this message and who is held, with the reason. */
+/**
+ * Split recipients into who can receive this message and who is held, with the reason. `group` is an email
+ * to more than one family, or a newsletter. An address that turned newsletters off is left out of those,
+ * and still gets an email written to that one family.
+ */
 export async function planRecipients(
   pool: Sql,
   channel: Channel,
@@ -290,9 +295,13 @@ export async function planRecipients(
   targets: Target[],
   to: Set<string> | null = null,
   newsletter = false,
+  group = false,
 ): Promise<{ ready: Sendable[]; held: Held[]; blocked: Set<string> }> {
   // A newsletter also leaves out who said no to newsletters. The review counts the same people as the send.
   const blocked = newsletter ? await newslettersBlocked(pool, targets.flatMap(target => target.options.map(option => option.address))) : await suppressedSet(pool, channel, targets);
+  if (group && !newsletter && channel === 'email') {
+    for (const email of await newsletterNos(pool, targets.flatMap(target => target.options.map(option => option.address)))) blocked.add(email);
+  }
   const seen = new Set<string>();
   const ready: Sendable[] = [];
   const held: Held[] = [];
@@ -402,7 +411,7 @@ export async function handleStaffMessages(input: Input): Promise<{ status: numbe
   const ids = readMemberIds(input.body.memberIds, confirmed ? SEND_BATCH : PREVIEW_MAX);
   if (confirmed) assertCanDeliver(env, channel, now);
   const targets = await loadTargets(input.pool, input.actor, ids, channel);
-  const { ready, held, blocked } = await planRecipients(input.pool, channel, subject, body, targets, readTo(input.body.to), input.newsletter);
+  const { ready, held, blocked } = await planRecipients(input.pool, channel, subject, body, targets, readTo(input.body.to), input.newsletter, ids.length > 1);
 
   if (!confirmed) {
     const first = ready[0];

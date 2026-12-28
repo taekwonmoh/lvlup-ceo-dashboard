@@ -23,6 +23,7 @@ import {
 } from './newsletter-render.ts';
 import { imageIdsInHtml, newsletterPlainText } from './newsletter-sanitize.ts';
 import { noticeDepsFor } from './member-notices.ts';
+import { stillAnAddedAdult } from './message-choices.ts';
 import {
   deliverOutbound,
   emailChannelEnabled,
@@ -222,6 +223,9 @@ async function previewImageMap(pool: Sql, ids: string[]): Promise<Record<string,
   return map;
 }
 
+/** The note on a waiting row whose address is only here because a family added that person. */
+const ADDED_ADULT = 'added_adult';
+
 async function deliverRecipient(
   input: Input,
   sendRow: Record<string, unknown>,
@@ -238,6 +242,11 @@ async function deliverRecipient(
   // The list was made when somebody pressed Send. Whoever said no since then does not get it.
   if (await marketingBlocked(input.pool, email)) {
     await input.pool.query(`update newsletter_studio_recipients set status = 'held', reason = 'opted_out' where id = $1`, [recipient.id]);
+    return;
+  }
+  // On the list only because a family added them. They may have been removed since.
+  if (recipient.reason === ADDED_ADULT && !await stillAnAddedAdult(input.pool, String(recipient.member_id || ''), email)) {
+    await input.pool.query(`update newsletter_studio_recipients set status = 'held', reason = 'removed' where id = $1`, [recipient.id]);
     return;
   }
   const unsubscribeUrl = newsletterUnsubscribeUrl(input.env, email);
@@ -303,6 +312,15 @@ async function deliverRecipient(
     `update newsletter_studio_recipients set status = $2, reason = $3 where id = $1`,
     [recipient.id, held ? 'held' : unclear ? 'uncertain' : 'failed', result.reason || result.status],
   );
+}
+
+/** Nobody on file with this address, so a family added it. The first note is gone after a try that went wrong. */
+async function onlyAdded(pool: Sql, email: string): Promise<boolean> {
+  return !(await pool.query(
+    `select 1 from guardians where $1 in (lower(btrim(email)), lower(btrim(secondary_email)), lower(btrim(email_2)))
+     union all select 1 from members where lower(btrim(email)) = $1
+     union all select 1 from leads where $1 in (lower(btrim(email)), lower(btrim(secondary_email))) limit 1`, [email.toLowerCase()],
+  )).rows[0];
 }
 
 async function refreshCounts(pool: Sql, sendRowId: string): Promise<void> {
@@ -431,10 +449,10 @@ async function queueSend(
   for (const person of plan.ready) {
     await input.pool.query(
       `insert into newsletter_studio_recipients
-         (send_row_id, email, member_id, lead_id, location_id, first_name, last_name, family_last, status)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')
+         (send_row_id, email, member_id, lead_id, location_id, first_name, last_name, family_last, status, reason)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9)
        on conflict (send_row_id, email) do nothing`,
-      [send.id, person.email, person.memberId, person.leadId, person.locationId, person.first, person.last, person.familyLast],
+      [send.id, person.email, person.memberId, person.leadId, person.locationId, person.first, person.last, person.familyLast, person.added ? ADDED_ADULT : null],
     );
   }
   for (const person of plan.held) {
@@ -780,7 +798,7 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
       }
       // Retry only when the log shows the provider never accepted the message.
       if (log && ['failed', 'disabled', 'dropped'].includes(String(log.status)) && !log.provider_message_id) {
-        await input.pool.query(`update newsletter_studio_recipients set status = 'pending', reason = null where id = $1`, [row.id]);
+        await input.pool.query(`update newsletter_studio_recipients set status = 'pending', reason = $2 where id = $1`, [row.id, await onlyAdded(input.pool, String(row.email)) ? ADDED_ADULT : null]);
         retried += 1;
       }
     }

@@ -343,6 +343,7 @@ async function setNewsletters(input: Input, actor: Actor, id: string) {
   if (anchor.channel !== 'email') throw new CrmError(400, 'bad_channel', 'Newsletters go out by email only.');
   if (typeof input.body.on !== 'boolean') throw new CrmError(400, 'bad_choice', 'Say if newsletters are on or off.');
   if (!input.body.on) await stopNewsletters(pool, anchor.address, 'staff');
+  else if ((await newsletterState(pool, anchor.address))?.by === 'self') throw new CrmError(409, 'said_no_themselves', 'They turned newsletters off in their own sign-in. Only they can turn them on there.');
   else if (!await resumeNewsletters(pool, anchor.address)) throw new CrmError(409, 'said_no_on_form', 'This parent said no on a form, for all their emails. Turn newsletters on from the conversation with their main email.');
   await audit(pool, actor, input.body.on ? 'newsletters_on' : 'newsletters_off', 'conversation', id.replace(/^\w+_/, ''));
   return { status: 200, body: { newsletters: await newsletterState(pool, anchor.address) } };

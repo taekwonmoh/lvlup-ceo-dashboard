@@ -48,7 +48,8 @@ import { MAX_CHILDREN, basePriceCents, cleanEmail, cleanName, closedOnThisPage, 
 import { sqlClaimStore, type ClaimStore } from './gateway-claim.ts';
 import { refuseEventOnHold } from './hold-gate.ts';
 import { assertMemberCanRegisterEvent } from './home-school.ts';
-import { assertFamilyRate, guardianFamilies } from './member-payment-methods.ts';
+import { addedPersonName } from './family-logins.ts';
+import { assertFamilyRate, guardianFamilies, parentFamilies } from './member-payment-methods.ts';
 import { schoolName, type FollowUpDeps } from './payment-followup.ts';
 import { boughtBy, mayShowBought, payerOf, walletOf } from './payer-scope.ts';
 import { methodsFor } from './payment-method-service.ts';
@@ -469,8 +470,8 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
       body: {
         quote: quoteView(card), bankQuote: quoteView(bank),
         schoolId: order.school, schoolName: schoolName(order.school), familyId: order.familyId,
-        // A card can be saved for later only at a school the family goes to.
-        canSaveCard: !closed && input.members.some(member => member.locationId === order.school),
+        // A card can be saved for later only at a school the family goes to, and only by a parent.
+        canSaveCard: !closed && input.members.some(member => member.locationId === order.school) && (await parentFamilies(pool, actor)).includes(order.familyId!),
         methods: [
           ...methods.map(({ id, label, methodType, isDefault, expired }) => ({ id, label, methodType, isDefault, expired })),
           ...(lvlup ? [{ id: lvlup.profile.id, label: lvlup.label, methodType: lvlup.type, isDefault: !methods.some(method => method.isDefault), expired: false }] : []),
@@ -506,7 +507,7 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
   const named = (await pool.query(
     `select btrim(concat_ws(' ', first_name, last_name)) as name from guardians where lower(email) = lower($1) limit 1`, [actor.email])).rows[0];
   return chargeOrder(pool, env, deps, order, pay, {
-    claimKey, expectedTotalCents: body.expectedTotalCents, formData, buyerName: String(named?.name || '') || null, buyerPhone: null, recordedBy: actor.email, payerGuardianId: boughtBy(scope),
+    claimKey, expectedTotalCents: body.expectedTotalCents, formData, buyerName: String(named?.name || '') || await addedPersonName(pool, order.familyId, actor.email) || null, buyerPhone: null, recordedBy: actor.email, payerGuardianId: boughtBy(scope),
   });
 }
 

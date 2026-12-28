@@ -25,6 +25,8 @@ import { isFirstClassSchool } from './first-class-titles.ts';
 import { schoolsTakingPayment, type CheckoutEnv } from './event-checkout.ts';
 import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
+import { accessOfContacts, isLead } from './family-logins.ts';
+import { featureMap } from './feature-flags.ts';
 import { wantingReceipts } from './tuition-receipts.ts';
 import { familyHoldsNowSql } from './family-hold-now.ts';
 import { canSeeStatements } from './family-scope.ts';
@@ -32,7 +34,7 @@ import { attachPortalRanks } from './member-portal-rank.ts';
 import { profileTop } from './profile-alerts.ts';
 import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
-import type { SqlPool } from './query.ts';
+import type { Sql, SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
 import { canEnroll, canSeeFamilyHolds, platformRoleOf } from './scope.ts';
 import { goNinjaSelling, staffLink } from './event-share.ts';
@@ -1007,6 +1009,8 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
     : [];
   const wanting = await wantingReceipts(pool, guardians.flatMap(row => [row.email, row.secondary_email]));
   const contacts = familyId ? await loadFamilyContacts(pool, familyId, memberId) : [];
+  const switches = await featureMap(pool as unknown as Sql);
+  const access = switches.family_logins ? await accessOfContacts(pool as unknown as Sql, contacts.map(row => String(row.id)), true) : null;
   const facts = (await safeQuery(
     pool,
     `select (select min(ms.started_on)::text from membership_members mm join memberships ms on ms.id = mm.membership_id
@@ -1110,7 +1114,8 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       },
       profile: profileView(person, facts, ranked),
       top: await profileTop(pool, actor, env as RecurringBillingEnv, { person, lastClassOn: String(facts.last_class_on || ''), money }),
-      contacts: contacts.map(contactView),
+      contacts: contacts.map(row => (access ? { ...contactView(row), access: access.get(String(row.id)) ?? null } : contactView(row))),
+      ...(access || switches.family_links ? { familyAccounts: { logins: !!access, links: switches.family_links, canChange: isLead(actor) } } : {}),
       charges: false,
       sample: false,
     },
