@@ -26,7 +26,12 @@ const deps = () => ({
 
 const TODAY = chicagoToday();
 const noon = (day: string) => new Date(`${day}T18:30:00Z`);
-const run = (day = TODAY, env: Record<string, string> = ENV) => runMemberAutomations(kit.pool as never, env as never, noon(day), deps());
+/** One run at noon of that day. The log is written with the real clock, so it is moved to that day too. */
+async function run(day = TODAY, env: Record<string, string> = ENV) {
+  const out = await runMemberAutomations(kit.pool as never, env as never, noon(day), deps());
+  await kit.pool.query(`update outbound_message_log set created_at = $1 where created_at <> date_trunc('minute', created_at)`, [noon(day).toISOString()]);
+  return out;
+}
 const subjects = () => mail.map(row => row.subject);
 
 before(async () => { kit = await firstClassKit('crm_member_automations'); });
@@ -199,7 +204,7 @@ test('one family, one message a day: also after a first-class follow-up, and two
   await on();
   const mia = await student({ first: 'Mia' });
   await student({ first: 'Leo', family: mia.familyId, age: 6.5 });
-  await kit.pool.query(`insert into outbound_message_log (kind, channel, location_id, status, idempotency_key, payload, preview) select 'automation', 'email', 'verona', 'sent', 'x', jsonb_build_object('to', g.email), '' from guardians g join guardian_families f on f.guardian_id = g.id where f.family_id = $1`, [mia.familyId]);
+  await kit.pool.query(`insert into outbound_message_log (kind, channel, location_id, status, idempotency_key, payload, preview, created_at) select 'automation', 'email', 'verona', 'sent', 'x', jsonb_build_object('to', g.email), '', $2 from guardians g join guardian_families f on f.guardian_id = g.id where f.family_id = $1`, [mia.familyId, noon(TODAY).toISOString()]);
   await run();
   assert.equal(mail.length, 0);
   await kit.pool.query(`delete from outbound_message_log`);
@@ -221,8 +226,7 @@ test('a reply stops the family and tells the lead. Keep going starts it again', 
   const mia = await student({ ago: 2, email: 'dana@example.test' });
   await run();
   assert.equal(mail.length, 1);
-  const say = (body: string, keyword: string | null = null) => recordInbound(kit.pool as never, { channel: 'email', from: 'Dana@example.test', body, providerMessageId: `p${Math.random()}`, keyword } as never, { locationId: 'verona', memberId: null, name: null, relation: null } as never);
-  try { await say('Can we move class?'); } catch { await kit.pool.query(`insert into inbound_messages (channel, from_address, body, location_id) values ('email', 'dana@example.test', 'Can we move class?', 'verona')`); }
+  await recordInbound(kit.pool as never, { channel: 'email', from: 'Dana@example.test', body: 'Can we move class?', providerMessageId: 'p1', keyword: null });
   await run(addDays(TODAY, 2)); await run(addDays(TODAY, 3));
   assert.equal(mail.length, 1);
   const lead = kit.login('school_lead', ['verona']);

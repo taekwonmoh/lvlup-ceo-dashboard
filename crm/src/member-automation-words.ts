@@ -237,7 +237,7 @@ function gear2(p: Reader): Mail {
   return { subject: p.adult ? 'Have you been sized for sparring gear?' : `Has ${p.name} been sized for sparring gear?`, blocks: [hey(p), 'A quick reminder: stop by the front desk at the next class to get sized. It takes a few minutes.', `If classes start before the gear is here, that's fine. Instructors change the drills until ${p.adult ? 'you have' : `${p.name} ${verb(p, 'has', 'have')}`} it.`, ...gearLink(p), HAVE_GEAR] };
 }
 function gear3(p: Reader): Mail {
-  return { subject: 'Last reminder: sparring gear', blocks: [hey(p), `This is our last note about gear. With it, ${p.adult ? 'you' : p.name} can join every drill.`, ...gearLink(p), 'Not sure about the size, or the timing? Reply, and we help.', HAVE_GEAR] };
+  return { subject: 'Last reminder: sparring gear', blocks: [hey(p), `This is our last note about gear. With it, ${p.adult ? 'you' : p.name} can join every drill.`, ...gearLink(p), 'Not sure about the size, or the timing? Reply, and we help.'] };
 }
 
 // --- upgrades -----------------------------------------------------------------------------
@@ -258,9 +258,9 @@ function legacy(p: Reader): Mail {
 export const percentLess = (four: number, times: number, price: number) => Math.round((1 - price / (four * times)) * 100);
 function plan(p: Reader): Mail {
   const at = p.prices || { four: 0, six: 0, year: 0 };
-  return { subject: 'Same classes, a lower price', blocks: [hey(p), `${p.adult ? 'You have' : `${p.name} ${verb(p, 'has', 'have')}`} made training a habit. If ${p.adult ? "you're" : "they're"} staying, you can pay less for the same classes at ${place(p)}:`, { list: [
+  return { subject: 'Same classes, a lower price', blocks: [hey(p), `${p.adult ? 'You have' : `${p.name} ${verb(p, 'has', 'have')}`} made training a habit. If ${p.adult ? 'you' : 'they'} plan to keep going, you can pay less for the same classes at ${place(p)}:`, { list: [
     `Every 4 weeks: ${dollars(at.four)}. No long plan.`, `6 months, paid once: ${dollars(at.six)}. That is ${percentLess(at.four, 6.5, at.six)}% less.`, `1 year, paid once: ${dollars(at.year)}. That is ${percentLess(at.four, 13, at.year)}% less.`,
-  ] }, 'These are our regular prices today. If you have a family discount, your price can be different. We tell you the exact amount before anything is charged.', 'Want to switch? Just reply. If you like it the way it is, you do not have to do anything.'] };
+  ] }, `These are our regular prices today${p.many ? ', for each student' : ''}. If you have a family discount, your price can be different. We tell you the exact amount before anything is charged.`, 'Want to switch? Just reply. If you like it the way it is, you do not have to do anything.'] };
 }
 
 // --- the list -----------------------------------------------------------------------------

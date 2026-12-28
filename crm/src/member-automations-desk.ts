@@ -209,7 +209,7 @@ async function pause(db: Sql, actor: Actor, familyId: string, on: boolean): Prom
 
 /** What the buttons of a task are, besides Done. */
 const BUTTONS: Record<string, Array<[string, string]>> = {
-  gear: [['has_gear', 'Has gear']], tiger_leaders: [['skip', 'Not yet']], adp: [['skip', 'Not yet']], legacy: [['send', 'Send it'], ['skip', 'Not now']], replied: [['keep_going', 'Keep going']],
+  gear: [['has_gear', 'Has gear']], tiger_leaders: [['skip', 'Not yet']], adp: [['skip', 'Not yet']], legacy: [['send', 'Send it'], ['skip', 'Not now']], replied: [['keep_going', 'Keep going'], ['has_gear', 'Has gear, keep going']],
 };
 
 async function listTasks(pool: Sql, actor: Actor | null, locationId: string | null): Promise<Row> {
@@ -237,7 +237,7 @@ async function closeTask(pool: SqlPool, actor: Actor | null, id: string, action:
     if (action === 'skip') await mark(db, actor, 'skip', row.member_id, TASK_MESSAGE[row.kind]);
     if (action === 'send') await mark(db, actor, 'yes', row.member_id, TASK_MESSAGE[row.kind]);
     if (action === 'has_gear') await mark(db, actor, 'has_gear', row.member_id, null);
-    if (action === 'keep_going') await pause(db, actor, row.family_id, false);
+    if (row.kind === 'replied' && action !== 'done') await pause(db, actor, row.family_id, false);
     await db.query(`update member_automation_tasks set status = 'done', closed_at = now(), closed_by = $2 where id = $1 and status = 'open'`, [id, actor.email || null]);
     await audit(db, actor, `automation_task_${action}`, row.member_id, row.location_id);
   });

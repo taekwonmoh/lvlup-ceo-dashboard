@@ -1,0 +1,51 @@
+# Automatic messages for members
+
+Messages and staff tasks from the first day of a membership to about day 90, class milestones, sparring gear, and upgrades. LVLUP schools only. Go Ninja children never get one. Everything starts off.
+
+## Where things are
+
+| File | What |
+|---|---|
+| `crm/src/member-automation-words.ts` | Every word a family reads, the days, and the email page. No database. |
+| `crm/src/member-automations.ts` | Who is due for what, the sender, staff tasks, and what a reply does. |
+| `crm/src/member-automations-desk.ts` | Settings, the 14-day list, pause, "has gear", and the tasks on Today. |
+| `crm/src/member-answers.ts` | The page behind "How is it going?". |
+| `crm/ui/member-automations.js` | Settings, Automations, and the tasks on Today. |
+| `crm/migrations/265_member_automations.sql` | One switch name and four tables. |
+
+It sends the way the first-class follow-ups do: the 5-minute timer, one saved row for each message, and `sendMemberNotice`. The automation catalog only makes dry runs, so it is not used. No new timer and no new Worker setting.
+
+## Before a message goes, all of this is true
+
+1. The main switch `member_automations` is on, this school is on, and its group is on.
+2. The owner read these exact words. When any word or day of a group changes in the code, that group stops until the owner reads it again. The old start day stays.
+3. The owner checked that GymDesk's own messages are off at this school.
+4. The student joined, or earned the belt, after the latest of the three switches. Somebody who was a member before is not new.
+5. It is between 10 AM and 7 PM Central.
+6. `AUTOMATION_DELIVERY_ENABLED` and email sending are on, and the CRM is live.
+7. The school has an address, an email address to send from (`RESEND_FROM_<SCHOOL>`, `RESEND_FROM_LVLUP`, or `RESEND_FROM`), and replies reach somebody.
+8. The membership is active: no trial, hold, cancellation, or past due payment in the family.
+9. Nobody in the family unsubscribed, said STOP, or wrote back since the first message, and staff did not pause the family.
+10. The family got no other automatic message today, from here or from the first-class follow-ups.
+11. A check-in is at least 7 days after the last one for that child.
+
+The family is read again right before each send. A message that is too late is left out for good, never saved up.
+
+## Good to know
+
+- Email first. Only "Book the next class" and the quiet "Week 1" can be a text, and only with a yes to texts on record.
+- Brothers and sisters who are due the same words on the same day share one email. Otherwise the second waits for another day.
+- The voice comes from the membership, then the age, then the belt. When nothing says it, the student is listed as "Program not known" and gets nothing.
+- The plan message uses this school's own prices for the student's kind of membership on that day. When one of the three prices is missing, there are two of one kind, or the longer plan is not lower, nothing goes and the lead gets a task.
+- Belts count when staff or testing gave them. A belt from the GymDesk refresh counts only when a lower belt is on record. A belt from the first import never counts.
+- Gear reminders stop when the student has "has gear", or bought a gear set in the Pro Shop, at the register, or in GymDesk.
+- A message the email company refused is not tried again, because it may have taken it. The lead gets a task.
+- A reply pauses the family. "Keep going" on Today starts it again.
+- Opening an answer link records nothing, because mail programs open links. The family presses Send. "Not so good" is on Today at once.
+- Tasks are for the owner, ops, and the lead of that school. They name no staff.
+
+## To change something
+
+- Words or days: `member-automation-words.ts`. The owner has to read that group again.
+- A new message: add a line to `MESSAGES`, and a rule in `allowed()` if not everybody gets it.
+- Tests: `test/member-automations.test.ts` and `test/member-automations-ui.test.ts`.
