@@ -2,7 +2,7 @@
  * Email or text the people on an event's roster, from the roster.
  *
  *   GET  /v1/events/:id/messages            who is on the roster, and what was sent for this event
- *   POST /v1/events/:id/messages            { channel, subject?, body, sendId, registrationIds, audience?, to?, confirm? }
+ *   POST /v1/events/:id/messages            { channel, subject?, body, sendId, registrationIds, audience?, to?: [{ ids, keys }], confirm? }
  *   GET and POST /v1/testing-events/:id/messages   the same for a belt test, which has its own roster
  *
  * Off until `event_roster_messages` is on in crm_feature_flags (migration 259). Then the roster itself says
@@ -12,13 +12,16 @@
  * the senders, and the outbound log all come from staff-messages.ts and outbound.ts. What is new here:
  *
  * - One message for each phone or email, naming every child on the list it speaks for. Children of one family, and
- *   a guest who gave the same contact, are one family.
+ *   a guest who gave the same contact, are one family. A contact that is off for a family is used for it only when
+ *   staff tick it on that family's own row. Ticked on two rows, it gets one message that names both.
+ * - Going, waitlist, not paid and no waiver are looked up again each time, so somebody who paid since is left out.
  * - Without confirm it is a preview: nothing is sent and nothing is stored. With confirm, at most SEND_BATCH families.
  * - event_message_sends holds each address before the message goes out, so two presses at once cannot both send.
- *   The same words for the same event within 12 hours are the same message, also from another device. When nobody can
- *   tell whether it went out, it is written down as unclear and never sent again.
+ *   The same words for the same event within 12 hours are the same message, also from another device. An address gets
+ *   it again only about a child it was not told about. When nobody can tell whether it went out, it is written down as
+ *   unclear and never sent again.
  * - Staff who may open the event may write to everybody on it. The contact of a family at a school they cannot open
- *   is shown only in part, and `to` names addresses by key, never by the address itself.
+ *   is shown only in part, and `to` names addresses by key, family by family, never by the address itself.
  *
  * These are service messages about something the family signed up for. A stopped number or address is still left out.
  *
@@ -51,7 +54,6 @@ import { loadWaiverSettings, waiverStatusBlocks } from './waiver-enforcement.ts'
 const ROSTER_MAX = 1000;
 /** How long the same words for the same event count as the same message. */
 const SAME_MESSAGE = '12 hours';
-const AUDIENCES = ['all', 'going', 'waitlist', 'unpaid', 'no_waiver', 'picked'];
 
 type Kind = 'events' | 'testing-events';
 type Event = { kind: Kind; id: string; name: string; when: string | null; locationId: string | null; brand: string | null };
@@ -63,11 +65,20 @@ type Person = {
   guest?: string;
 };
 type HeldReason = 'no_contact' | 'opted_out' | 'missing_name' | 'other_school' | 'already_got' | 'unclear';
-type Line = Destination & { key: string; people: Reach[]; optedOut: boolean; got: 'sent' | 'unclear' | null };
-type Reach = { person: Person; merge: MergePerson; familyId: string | null; options: Destination[] };
+/** `people` are the children this address hears about now. `before` are the ones it was already told about. */
+type Line = Destination & { key: string; people: Reach[]; before: Reach[]; optedOut: boolean; got: 'sent' | 'unclear' | null };
+/** `family` stands for the family in what is stored, so a child who signs up later still counts as the same one. */
+type Reach = { person: Person; merge: MergePerson; familyId: string | null; family: string; options: Destination[] };
 type Family = { reach: Reach[]; lines: Line[] };
-type Outgoing = { line: Line; locationId: string; member: string | null; names: string; subject: string; text: string };
+type Worded = { names: string; subject: string; text: string };
+type Outgoing = Worded & { key: string; address: string; contact: string; people: Reach[]; locationId: string; member: string | null };
 type Ready = { family: Family; send: Outgoing[] };
+
+/** Who is on each list. `all` is everybody on the roster, and `picked` is names staff ticked by hand. */
+const LISTS: Record<string, (person: Person) => boolean> = {
+  all: () => true, going: person => person.status !== 'waitlisted', waitlist: person => person.status === 'waitlisted',
+  unpaid: person => person.unpaid, no_waiver: person => person.noWaiver, picked: () => true,
+};
 
 export function isEventMessagesPath(method: string, parts: string[]): boolean {
   return (method === 'GET' || method === 'POST') && parts[0] === 'v1' && (parts[1] === 'events' || parts[1] === 'testing-events')
@@ -174,13 +185,13 @@ async function reachOf(db: Sql, people: Person[], channel: Channel): Promise<Rea
     const row = member || (person.leadId ? leads.get(person.leadId) : carts.get(person.id)) || {};
     const target = toTarget(row, channel);
     const options = target.options.filter(option => channel === 'sms' || !isMadeUpEmail(option.address));
-    if (member) return { person, merge: target.person, familyId: row.family_id == null ? null : String(row.family_id), options };
+    if (member) return { person, merge: target.person, familyId: row.family_id == null ? null : String(row.family_id), family: person.id, options };
     // Anybody can type a name on the public page, so a web address in it is taken apart.
     const words = String(person.guest || '').split(' ').filter(Boolean);
     const parent = plainName([row.payer_first, row.payer_last].filter(Boolean).join(' ')).split(' ').filter(Boolean);
     const last = words.length > 1 ? words[words.length - 1] : '';
     return {
-      person: { ...person, home: row.location_id == null ? null : String(row.location_id) }, familyId: null, options: options.map(option => ({ ...option, name: plainName(option.name), relation: option.relation === 'Second email' ? option.relation : 'Guest' })),
+      person: { ...person, home: row.location_id == null ? null : String(row.location_id) }, familyId: null, family: person.id, options: options.map(option => ({ ...option, name: plainName(option.name), relation: option.relation === 'Second email' ? option.relation : 'Guest' })),
       merge: { first: words[0] || '', last, familyLast: (parent.length > 1 ? parent[parent.length - 1] : '') || last, name: person.name },
     };
   });
@@ -206,15 +217,21 @@ function familiesOf(reach: Reach[]): Family[] {
   const order = new Map(reach.map((one, index) => [one, index]));
   for (const family of families) {
     family.reach.sort((a, b) => order.get(a)! - order.get(b)!);
-    const lines = new Map<string, Line>();
+    const ref = family.reach.find(one => one.familyId)?.familyId || family.reach[0].person.id;
+    const lines = new Map<string, { one: Reach; option: Destination }[]>();
     for (const one of family.reach) {
+      one.family = ref;
       for (const option of one.options) {
         const at = option.address.toLowerCase();
-        const line = lines.get(at);
-        if (line) { line.people.push(one); line.on = line.on || option.on; } else lines.set(at, { ...option, key: recipientKey(option.address), people: [one], optedOut: false, got: null });
+        lines.set(at, [...lines.get(at) || [], { one, option }]);
       }
     }
-    family.lines = [...lines.values()];
+    family.lines = [...lines.values()].map(all => {
+      // Off for one child and on for another: it speaks only for the ones it is on for.
+      const on = all.filter(hit => hit.option.on);
+      const use = on.length ? on : all;
+      return { ...use[0].option, key: recipientKey(use[0].option.address), people: use.map(hit => hit.one), before: [], optedOut: false, got: null };
+    });
   }
   return [...families];
 }
@@ -250,29 +267,44 @@ function schoolFor(env: object, actor: Actor, event: Event, channel: Channel, pe
 }
 
 type Words = { channel: Channel; subject: string; body: string };
+/** The addresses staff left ticked for each family, by any of its sign-ups. */
+type Ticks = Map<string, Set<string>>;
 
-function planFamilies(env: object, actor: Actor, event: Event, words: Words, families: Family[], to: Set<string> | null) {
+/** The words for these children. Null when a name tag has no name to use. */
+function worded(words: Words, people: Reach[]): Worded | null {
+  const names = together(people);
+  const subject = renderStaffMessage(words.subject, names);
+  const text = renderStaffMessage(words.body, names);
+  return subject.ok && text.ok ? { names: namesOf(people), subject: subject.text, text: text.text } : null;
+}
+
+function planFamilies(env: object, actor: Actor, event: Event, words: Words, families: Family[], ticks: Ticks | null) {
   const ready: Ready[] = [];
   const held: { id: string; name: string; reason: HeldReason }[] = [];
+  const hold = (family: Family, reason: HeldReason) => { held.push({ id: family.reach[0].person.id, name: namesOf(family.reach), reason }); };
+  const open: { family: Family; fresh: Line[] }[] = [];
   for (const family of families) {
-    const hold = (reason: HeldReason) => held.push({ id: family.reach[0].person.id, name: namesOf(family.reach), reason });
-    const chosen = family.lines.filter(line => (to ? to.has(line.key) : line.on));
-    if (!chosen.length) { hold('no_contact'); continue; }
+    const chosen = family.lines.filter(line => (ticks ? family.reach.some(one => ticks.get(one.person.id)?.has(line.key)) : line.on));
     const allowed = chosen.filter(line => !line.optedOut);
-    if (!allowed.length) { hold('opted_out'); continue; }
     const fresh = allowed.filter(line => !line.got);
-    if (!fresh.length) { hold(allowed.some(line => line.got === 'sent') ? 'already_got' : 'unclear'); continue; }
-    const send: Outgoing[] = [];
-    let reason: HeldReason = 'missing_name';
-    for (const line of fresh) {
-      const from = schoolFor(env, actor, event, words.channel, line.people);
-      if (!from) { reason = 'other_school'; continue; }
-      const names = together(line.people);
-      const subject = renderStaffMessage(words.subject, names);
-      const text = renderStaffMessage(words.body, names);
-      if (subject.ok && text.ok) send.push({ line, ...from, names: namesOf(line.people), subject: subject.text, text: text.text });
-    }
-    if (send.length) ready.push({ family, send }); else hold(reason);
+    if (!chosen.length) hold(family, 'no_contact');
+    else if (!allowed.length) hold(family, 'opted_out');
+    else if (!fresh.length) hold(family, allowed.some(line => line.got === 'sent') ? 'already_got' : 'unclear');
+    else open.push({ family, fresh });
+  }
+  // One address ticked for two families gets one message for the children of both.
+  const out = new Map<string, Outgoing | HeldReason>();
+  for (const line of open.flatMap(row => row.fresh)) {
+    if (out.has(line.key)) continue;
+    const people = [...new Set(open.flatMap(row => row.fresh).filter(other => other.key === line.key).flatMap(other => other.people))];
+    const from = schoolFor(env, actor, event, words.channel, people);
+    const said = worded(words, people);
+    out.set(line.key, !from ? 'other_school' : !said ? 'missing_name' : { key: line.key, address: line.address, contact: line.name, people, ...from, ...said });
+  }
+  for (const { family, fresh } of open) {
+    const all = fresh.map(line => out.get(line.key)!);
+    const send = all.filter((item): item is Outgoing => typeof item !== 'string');
+    if (send.length) ready.push({ family, send }); else hold(family, all.includes('other_school') ? 'other_school' : 'missing_name');
   }
   return { ready, held };
 }
@@ -327,30 +359,70 @@ async function openMessage(pool: SqlPool, actor: Actor, event: Event, words: Wor
   });
 }
 
-async function whoGotIt(db: Sql, messageId: string | null): Promise<Map<string, 'sent' | 'unclear'>> {
-  if (!messageId) return new Map();
-  return new Map((await db.query(`select address_key, status from event_message_sends where message_id = $1 and status <> 'failed'`, [messageId]))
-    .rows.map(row => [String(row.address_key), row.status === 'sent' ? 'sent' : 'unclear']));
+/** What each address was already told, by the sign-ups the message was about. */
+type Heard = Map<string, Map<string, 'sent' | 'unclear'>>;
+
+async function whoGotIt(db: Sql, messageId: string | null, key: string | null = null): Promise<Heard> {
+  const heard: Heard = new Map();
+  if (!messageId) return heard;
+  const rows = (await db.query(
+    `select address_key, people::text[] as people, status from event_message_sends
+      where message_id = $1 and status <> 'failed' and ($2::text is null or address_key = $2) order by status = 'sent'`, [messageId, key])).rows;
+  for (const row of rows) {
+    const about = heard.get(String(row.address_key)) || new Map();
+    for (const id of row.people as string[]) about.set(id, row.status === 'sent' ? 'sent' : 'unclear');
+    heard.set(String(row.address_key), about);
+  }
+  return heard;
+}
+
+/** Of these children, the ones it still has to hear about. When there are none, whether it surely heard. */
+function stillToTell(about: Map<string, 'sent' | 'unclear'> | undefined, people: Reach[]): { left: Reach[]; before: Reach[]; got: 'sent' | 'unclear' | null } {
+  const left = people.filter(one => !about?.has(one.person.id));
+  const before = people.filter(one => about?.has(one.person.id));
+  return { left, before, got: left.length ? null : before.every(one => about?.get(one.person.id) === 'sent') ? 'sent' : 'unclear' };
 }
 
 type Told = 'sent' | 'already' | 'unclear' | 'failed';
 
+/**
+ * Hold the address for these children. Two at once wait for each other here, and the second finds them held. One that
+ * failed is taken up again as the same row, so a provider that did take it can still refuse the copy.
+ */
+async function holdAddress(pool: SqlPool, messageId: string, item: Outgoing) {
+  return withTx(pool, async client => {
+    await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`event-message:${messageId}:${item.key}`]);
+    const { left, got } = stillToTell((await whoGotIt(client, messageId, item.key)).get(item.key), item.people);
+    if (!left.length) return { id: '', left, got };
+    const about = left.map(one => one.person.id).sort();
+    const again = await client.query(
+      `update event_message_sends set status = 'sending', reason = null, at = now()
+        where message_id = $1 and address_key = $2 and status = 'failed' and people = $3::uuid[] returning id::text as id`, [messageId, item.key, about]);
+    const row = again.rows[0] || (await client.query(
+      `insert into event_message_sends (message_id, address_key, people, families, names, contact) values ($1, $2, $3::uuid[], $4::uuid[], $5, $6) returning id::text as id`,
+      [messageId, item.key, about, once(left.map(one => one.family)), namesOf(left).slice(0, 400), item.contact.slice(0, 120) || null])).rows[0];
+    return { id: String(row.id), left, got };
+  });
+}
+
 /** Hold the address, send, and write down what happened. Only the one that got hold of it sends. */
-async function sendOne(pool: SqlPool, env: EventRegistrationEnv, deps: OutboundDeps, channel: Channel, messageId: string, familyRef: string, item: Outgoing, now: Date): Promise<{ told: Told; reason: string | null }> {
-  const held = (await pool.query(
-    `insert into event_message_sends as s (message_id, address_key, family_ref, names, contact) values ($1, $2, $3, $4, $5)
-     on conflict (message_id, address_key) do update set status = 'sending', reason = null, at = now(), names = excluded.names where s.status = 'failed'
-     returning 1`, [messageId, item.line.key, familyRef, item.names.slice(0, 400), item.line.name.slice(0, 120) || null])).rows.length > 0;
-  if (!held) return { told: (await whoGotIt(pool, messageId)).get(item.line.key) === 'sent' ? 'already' : 'unclear', reason: null };
-  const result = await deliverOutbound(env, {
-    kind: 'broadcast', channel, locationId: item.locationId, to: item.line.address,
-    idempotencyKey: outboundIdempotencyKey(STAFF_MESSAGE_KEY, item.line.key, messageId),
-    memberId: item.member, fields: {}, renderedOverride: { subject: item.subject, text: item.text, textBody: item.text },
-    recordText: true, sendOnce: true, now,
-  }, deps);
-  const told: Told = result.sent || (result.status === 'duplicate' && result.reason === 'sent') ? 'sent' : result.problem === 'unclear' ? 'unclear' : 'failed';
-  const reason = told === 'sent' ? null : result.reason || result.status;
-  await pool.query(`update event_message_sends set status = $3, reason = $4, at = now() where message_id = $1 and address_key = $2`, [messageId, item.line.key, told, reason]);
+async function sendOne(pool: SqlPool, env: EventRegistrationEnv, deps: OutboundDeps, words: Words, messageId: string, item: Outgoing, now: Date): Promise<{ told: Told; reason: string | null }> {
+  const { id, left, got } = await holdAddress(pool, messageId, item);
+  if (!id) return { told: got === 'sent' ? 'already' : 'unclear', reason: null };
+  const said = left.length === item.people.length ? item : worded(words, left);
+  let told: Told = 'failed';
+  let reason: string | null = 'missing_name';
+  if (said) {
+    const result = await deliverOutbound(env, {
+      kind: 'broadcast', channel: words.channel, locationId: item.locationId, to: item.address,
+      idempotencyKey: outboundIdempotencyKey(STAFF_MESSAGE_KEY, item.key, id),
+      memberId: item.member, fields: {}, renderedOverride: { subject: said.subject, text: said.text, textBody: said.text },
+      recordText: true, sendOnce: true, now,
+    }, deps);
+    told = result.sent || (result.status === 'duplicate' && result.reason === 'sent') ? 'sent' : result.problem === 'unclear' ? 'unclear' : 'failed';
+    reason = told === 'sent' ? null : result.reason || result.status;
+  }
+  await pool.query(`update event_message_sends set status = $2, reason = $3, at = now() where id = $1`, [id, told, reason]);
   return { told, reason };
 }
 
@@ -362,17 +434,17 @@ async function history(db: Sql, actor: Actor, event: Event) {
   if (!messages.length) return [];
   // The last try of each address in the log opens that family's conversation.
   const sends = (await db.query(
-    `select s.message_id::text as message_id, s.names, s.contact, s.family_ref::text as family_ref, s.status, s.reason, s.at, o.id::text as log_id, o.location_id
+    `select s.message_id::text as message_id, s.names, s.contact, s.families::text[] as families, s.status, s.reason, s.at, o.id::text as log_id, o.location_id
        from event_message_sends s join event_messages m on m.id = s.message_id
        left join lateral (select l.id, l.location_id from outbound_message_log l where l.kind = 'broadcast' and l.channel = m.channel
-          and l.idempotency_key = '${STAFF_MESSAGE_KEY}:' || s.address_key || ':' || s.message_id and l.status = 'sent' limit 1) o on true
+          and l.idempotency_key = '${STAFF_MESSAGE_KEY}:' || s.address_key || ':' || s.id and l.status = 'sent' limit 1) o on true
       where s.message_id = any($1::uuid[]) order by s.names, s.at`, [messages.map(row => row.id)])).rows;
   return messages.map(row => {
     const mine = sends.filter(send => send.message_id === row.id);
     return {
       id: String(row.id), channel: String(row.channel), audience: String(row.audience), by: String(row.sent_by), at: new Date(row.created_at as string).toISOString(),
       subject: row.subject == null ? null : textShown(actor, event.locationId, String(row.subject)), text: textShown(actor, event.locationId, String(row.body)),
-      families: new Set(mine.filter(send => send.status === 'sent').map(send => send.family_ref)).size,
+      families: new Set(mine.filter(send => send.status === 'sent').flatMap(send => send.families as string[])).size,
       sends: mine.map(send => ({
         names: String(send.names), contact: send.contact == null ? null : String(send.contact), status: send.status === 'sending' ? 'unclear' : String(send.status), reason: send.reason == null ? null : String(send.reason),
         conversationId: send.log_id && canSeeLocation(actor, String(send.location_id)) ? `out_${send.log_id}` : null,
@@ -396,6 +468,17 @@ function readIds(value: unknown): string[] {
   return ids.map(id => assertUuid(id));
 }
 
+/** `[{ ids, keys }]`, one for each family, so a tick on one family's row never counts for another. */
+function readTicks(value: unknown): Ticks | null {
+  if (value == null) return null;
+  const ticks: Ticks = new Map();
+  for (const row of Array.isArray(value) ? value : [null]) {
+    if (!row || !Array.isArray(row.ids) || !Array.isArray(row.keys)) throw new CrmError(400, 'bad_to', 'Send the destinations of each family.');
+    for (const id of row.ids) ticks.set(String(id).toLowerCase(), new Set([...ticks.get(String(id).toLowerCase()) || [], ...row.keys.map(String)]));
+  }
+  return ticks;
+}
+
 export async function handleEventMessages(input: {
   method: string; parts: string[]; actor: Actor | null; body: Record<string, unknown>; env: EventRegistrationEnv; pool: SqlPool;
   /** Tests pass fake senders. Production builds them from the Worker secrets. */
@@ -408,7 +491,8 @@ export async function handleEventMessages(input: {
   assertStaff(actor);
   if (!await featureOn(pool, 'event_roster_messages')) throw new CrmError(404, 'not_found', 'Not found.');
   const kind = input.parts[1] as Kind;
-  const { event, people } = await loadEvent(pool, actor, env, kind, assertUuid(input.parts[2]), input.method === 'GET');
+  const audience = Object.hasOwn(LISTS, String(input.body.audience)) ? String(input.body.audience) : 'picked';
+  const { event, people } = await loadEvent(pool, actor, env, kind, assertUuid(input.parts[2]), input.method === 'GET' || audience === 'no_waiver');
 
   if (input.method === 'GET') {
     return {
@@ -425,42 +509,46 @@ export async function handleEventMessages(input: {
   const words: Words = { channel, subject: readSubject(input.body.subject, channel), body: readBody(input.body.body, channel) };
   const sendId = readSendId(input.body.sendId);
   const wanted = new Set(readIds(input.body.registrationIds));
-  const audience = AUDIENCES.includes(String(input.body.audience)) ? String(input.body.audience) : 'picked';
-  if (input.body.to != null && !Array.isArray(input.body.to)) throw new CrmError(400, 'bad_to', 'Send the destinations as a list.');
-  const to = Array.isArray(input.body.to) ? new Set(input.body.to.map(key => String(key))) : null;
+  const ticks = readTicks(input.body.to);
   const confirmed = input.body.confirm === true;
   if (confirmed) assertCanDeliver(env, channel, now);
 
-  // Somebody taken off the roster since the page opened gets nothing.
-  const picked = people.filter(person => wanted.has(person.id));
+  // Somebody taken off the roster since the page opened gets nothing. Nor does somebody who paid, signed, or got a
+  // spot, when that is the list the message is for.
+  const here = people.filter(person => wanted.has(person.id));
+  const picked = here.filter(LISTS[audience]);
+  const removed = wanted.size - here.length, moved = here.length - picked.length;
   const families = familiesOf(await reachOf(pool, picked, channel));
   const lines = families.flatMap(family => family.lines);
   const blocked = await suppressedSet(pool, channel, [{ options: lines }]);
-  const got = await whoGotIt(pool, await findMessage(pool, event, words, sendId));
+  const heard = await whoGotIt(pool, await findMessage(pool, event, words, sendId));
   for (const line of lines) {
     line.optedOut = blocked.has(normalizeSuppressionAddress(channel, line.address) || '');
-    line.got = got.get(line.key) ?? null;
+    const { left, before, got } = stillToTell(heard.get(line.key), line.people);
+    line.got = got;
+    // A child who signed up since: only that one is new to this address.
+    if (left.length && before.length) { line.people = left; line.before = before; }
   }
-  const { ready, held } = planFamilies(env, actor, event, words, families, to);
+  const { ready, held } = planFamilies(env, actor, event, words, families, ticks);
 
   if (!confirmed) {
     const mayRead = (reach: Reach) => (reach.person.memberId ? canSeeLocation(actor, String(reach.person.home)) : canEnroll(platformRoleOf(actor)));
     const all = ready.flatMap(row => row.send);
-    const one = (ready.find(row => row.family.reach.length === 1)?.send ?? all).find(item => item.line.people.length === 1);
-    const several = all.find(item => item.line.people.length > 1);
+    const one = (ready.find(row => row.family.reach.length === 1)?.send ?? all).find(item => item.people.length === 1);
+    const several = all.find(item => item.people.length > 1);
     const longest = all.reduce((most, item) => (item.text.length > most.length ? item.text : most), '');
     const elsewhere = channel === 'sms' ? all.filter(item => event.locationId && item.locationId !== event.locationId) : [];
     return {
       status: 200,
       body: {
-        channel, sendId, held, removed: wanted.size - picked.length, batchSize: SEND_BATCH,
+        channel, sendId, held, removed, moved, batchSize: SEND_BATCH,
         recipients: ready.map(({ family, send }) => ({
           id: family.reach[0].person.id, ids: family.reach.map(row => row.person.id), name: namesOf(family.reach),
           waiting: family.reach.every(row => row.person.status === 'waitlisted'),
           to: family.lines.map(line => ({
             key: line.key, address: line.people.some(mayRead) ? line.address : hidden(line.address), name: line.name, relation: line.relation,
-            on: send.some(item => item.line === line), optedOut: line.optedOut, got: line.got,
-            people: line.people.length < family.reach.length ? namesOf(line.people) : null,
+            on: send.some(item => item.key === line.key), optedOut: line.optedOut, got: line.got,
+            people: line.people.length < family.reach.length ? namesOf(line.people) : null, before: line.before.length ? namesOf(line.before) : null,
           })),
         })),
         samples: [several, one].flatMap(item => (item ? [{ name: item.names, subject: item.subject, text: item.text }] : [])),
@@ -477,9 +565,10 @@ export async function handleEventMessages(input: {
   if (ready.length) {
     const deps = depsFor(pool, env, input.deps);
     const messageId = await openMessage(pool, actor, event, words, sendId, audience);
+    const done = new Map<Outgoing, { told: Told; reason: string | null }>();
     for (const { family, send } of ready) {
-      const told: { told: Told; reason: string | null }[] = [];
-      for (const item of send) told.push(await sendOne(pool, env, deps, channel, messageId, family.reach[0].person.id, item, now));
+      for (const item of send) if (!done.has(item)) done.set(item, await sendOne(pool, env, deps, words, messageId, item, now));
+      const told = send.map(item => done.get(item)!);
       const has = (what: Told) => told.some(row => row.told === what);
       results.push({
         id: family.reach[0].person.id, ids: family.reach.map(row => row.person.id),
@@ -488,5 +577,5 @@ export async function handleEventMessages(input: {
       });
     }
   }
-  return { status: 200, body: { channel, sendId, results, sent: results.some(row => row.status === 'sent') } };
+  return { status: 200, body: { channel, sendId, results, removed, moved, sent: results.some(row => row.status === 'sent') } };
 }

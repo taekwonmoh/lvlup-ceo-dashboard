@@ -25,6 +25,7 @@
     if (group === 'no_waiver') return person.noWaiver;
     return true;
   }
+  function groupLabel(st) { return (GROUPS.filter(function (group) { return group[0] === st.group; })[0] || ['', ''])[1]; }
   function picked(st) { return ((st.page && st.page.people) || []).filter(function (row) { return st.on[row.id]; }); }
   function pick(st, group) {
     st.group = group;
@@ -142,10 +143,20 @@
     }).join('');
   }
 
+  /** The other families this same phone or email is ticked for. */
+  function shares(rows, row, key) {
+    return rows.filter(function (other) { return other !== row && other.to.some(function (d) { return d.on && d.key === key; }); });
+  }
+  function alsoFor(st, row, d) {
+    var names = shares(st.plan.recipients, row, d.key).map(function (other) { return other.name; });
+    return names.length ? 'one message, also for ' + names.join(', ') : '';
+  }
+
   function toHtml(ctx, st, row) {
     var esc = ctx.esc;
     return '<li><strong>' + esc(row.name) + '</strong>' + (row.waiting ? ' <span class="meta em-inline">Waitlist</span>' : '') + row.to.map(function (d) {
-      var note = [d.name, d.relation, d.people ? 'only for ' + d.people : '', d.optedOut ? 'asked us to stop' : '', d.got ? (d.got === 'sent' ? 'already got it' : 'may already have it') : ''].filter(Boolean).join(' · ');
+      var note = [d.name, d.relation, d.people ? 'only for ' + d.people : '', d.optedOut ? 'asked us to stop' : '', d.got ? (d.got === 'sent' ? 'already got it' : 'may already have it') : '',
+        d.before ? 'already got it for ' + d.before : '', d.on ? alsoFor(st, row, d) : ''].filter(Boolean).join(' · ');
       return '<button type="button" class="msg-to" role="checkbox" aria-checked="' + !!d.on + '" data-act="em-to" data-id="' + esc(row.id) + '" data-to="' + esc(d.key) + '"' + (st.busy || d.optedOut || d.got ? ' disabled' : '') + '>' +
         '<span class="box" aria-hidden="true"></span><span><span class="msg-to-address">' + esc(SEND().show(d.address)) + '</span><span class="meta">' + esc(note) + '</span></span></button>';
     }).join('') + '</li>';
@@ -174,6 +185,7 @@
     var notes = [
       plan.size ? 'Up to ' + plan.size.characters + ' characters, ' + plural(plan.size.parts, 'text', 'texts') + ' for each phone.' : '',
       plan.removed ? plural(plan.removed, 'person is', 'people are') + ' no longer on the roster.' : '',
+      plan.moved ? plural(plan.moved, 'person is', 'people are') + ' no longer on the list “' + groupLabel(st) + '”.' : '',
       (plan.replyElsewhere || []).length ? 'Some families go to ' + plan.replyElsewhere.join(', ') + '. Their replies go to that school’s inbox.' : '',
     ].filter(Boolean).map(function (line) { return '<p class="meta">' + esc(line) + '</p>'; }).join('');
     return '<section class="em-check"><h3>The message</h3>' + samplesHtml(ctx, st) + notes + heldHtml(ctx, st) + '</section>' +
@@ -245,17 +257,34 @@
     if (panel) panel.scrollTop = 0;
   }
 
+  /** Families that share a ticked phone or email go out together, so it gets one message for all of them. */
+  function nextBatch(left, size) {
+    var batch = [];
+    left.forEach(function (first) {
+      if (batch.indexOf(first) >= 0) return;
+      var group = [];
+      (function add(row) {
+        if (group.indexOf(row) >= 0) return;
+        group.push(row);
+        row.to.forEach(function (d) { if (d.on) shares(left, row, d.key).forEach(add); });
+      })(first);
+      if (!batch.length || batch.length + group.length <= size) batch = batch.concat(group);
+    });
+    return batch.slice(0, size);
+  }
+
   function send(ctx, st) {
     if (st.busy) return;
     var left = going(st);
-    var out = { sent: 0, failed: 0, unclear: 0 };
+    var out = { sent: 0, failed: 0, unclear: 0, gone: 0 };
     st.busy = true; st.done = 0; st.error = '';
     draw(ctx);
     function finish(problem) {
       st.busy = false;
       load(ctx, st.kind, st.id);
       var verb = st.channel === 'sms' ? 'Texted ' : 'Emailed ';
-      var said = verb + families(out.sent) + '.' + (out.unclear ? ' ' + families(out.unclear) + ' may have it, but nobody can tell. Look at Messages sent on this event.' : '');
+      var said = verb + families(out.sent) + '.' + (out.unclear ? ' ' + families(out.unclear) + ' may have it, but nobody can tell. Look at Messages sent on this event.' : '') +
+        (out.gone ? ' ' + plural(out.gone, 'person', 'people') + ' came off this list before it went out, so they did not get it.' : '');
       if (problem || out.failed) {
         st.plan = null;
         st.error = said + (out.failed ? ' It did not go out to ' + families(out.failed) + '.' : '') + (problem ? ' Stopped with ' + left.length + ' left. ' + problem : '') + ' Review and send again to finish. Nobody gets it twice.';
@@ -268,9 +297,13 @@
     }
     function next() {
       if (!left.length) return finish('');
-      var batch = left.slice(0, st.plan.batchSize || 20);
-      var ids = [], to = [];
-      batch.forEach(function (row) { ids = ids.concat(row.ids); row.to.forEach(function (d) { if (d.on) to.push(d.key); }); });
+      var batch = nextBatch(left, st.plan.batchSize || 20);
+      var ids = [];
+      // Each family with its own ticks. A phone that is off for one family can be on for another.
+      var to = batch.map(function (row) {
+        ids = ids.concat(row.ids);
+        return { ids: row.ids, keys: row.to.filter(function (d) { return d.on; }).map(function (d) { return d.key; }) };
+      });
       return ctx.api(url(st), { method: 'POST', body: payload(st, ids, { to: to, confirm: true }) }).then(function (res) {
         if (!res.ok || !res.body || !Array.isArray(res.body.results)) return finish(SEND().errorText(res));
         res.body.results.forEach(function (row) {
@@ -278,7 +311,8 @@
           else if (row.status === 'unclear') out.unclear += 1;
           else out.failed += 1;
         });
-        left = left.slice(batch.length);
+        out.gone += (res.body.removed || 0) + (res.body.moved || 0);
+        left = left.filter(function (row) { return batch.indexOf(row) < 0; });
         st.done += batch.length;
         draw(ctx);
         return next();

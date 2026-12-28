@@ -80,10 +80,59 @@ test('Send goes out in batches with one id, only to what is ticked, and a double
   await at.click('em-to', { 'data-id': id(1), 'data-to': 'k2' });
   await Promise.all([at.click('em-send'), at.click('em-send')]);
   const sends = at.sent.filter(row => row.body.confirm);
-  assert.deepEqual(sends.map(row => [row.body.registrationIds, row.body.to]), [[[id(1), id(2)], ['k1']], [[id(4)], ['k3']]]);
+  assert.deepEqual(sends.map(row => [row.body.registrationIds, row.body.to]), [
+    [[id(1), id(2)], [{ ids: [id(1), id(2)], keys: ['k1'] }]], [[id(4)], [{ ids: [id(4)], keys: ['k3'] }]]]);
   assert.equal(new Set(at.sent.map(row => row.body.sendId)).size, 1);
   assert.match(at.text(), /Texted 2 families\./);
   assert.doesNotMatch(at.html(), /em-sheet/);
+});
+
+test('a phone off for one family and on for another keeps each tick on its own family', async () => {
+  const jo = (on: boolean, relation: string) => ({ key: 'jo', address: '+16085550111', name: 'Jo Zelk', relation, on });
+  const recipients = [
+    { id: id(1), ids: [id(1)], name: 'Abe Aspen', to: [{ key: 'pat', address: '+16085550112', name: 'Pat Aspen', relation: 'Mom', on: true }, jo(false, 'Aunt')] },
+    { id: id(3), ids: [id(3)], name: 'Cam Cedar', to: [{ key: 'lee', address: '+16085550113', name: 'Lee Cedar', relation: 'Dad', on: true }] },
+    { id: id(2), ids: [id(2)], name: 'Zoe Zelk', to: [jo(true, 'Mom')] }];
+  const open = async () => {
+    const at = await desk(sent => (sent.path !== PATH || sent.method !== 'POST' ? undefined
+      : sent.body.confirm ? ok({ sent: true, results: sent.body.to.map((row: { ids: string[] }) => ({ id: row.ids[0], ids: row.ids, status: 'sent', reason: null })) })
+      : plan({ recipients: structuredClone(recipients), batchSize: 2, held: [] })));
+    await write(at);
+    await at.click('em-review');
+    return at;
+  };
+  const sends = (at: Awaited<ReturnType<typeof desk>>) => at.sent.filter(row => row.body.confirm).map(row => row.body.to);
+  const at = await open();
+  await at.click('em-send');
+  assert.deepEqual(sends(at), [[{ ids: [id(1)], keys: ['pat'] }, { ids: [id(3)], keys: ['lee'] }], [{ ids: [id(2)], keys: ['jo'] }]]);
+  assert.match(at.text(), /Texted 3 families\./);
+  // Ticked for both: the page says it is one message, and both families go in the same call.
+  const both = await open();
+  assert.doesNotMatch(both.text(), /one message, also for/);
+  await both.click('em-to', { 'data-id': id(1), 'data-to': 'jo' });
+  assert.match(both.text(), /Aunt · one message, also for Zoe Zelk.*Mom · one message, also for Abe Aspen/);
+  await both.click('em-send');
+  assert.deepEqual(sends(both), [[{ ids: [id(1)], keys: ['pat', 'jo'] }, { ids: [id(2)], keys: ['jo'] }], [{ ids: [id(3)], keys: ['lee'] }]]);
+});
+
+test('somebody who paid since is counted out, in the review and after sending', async () => {
+  const at = await desk(sent => (sent.path !== PATH || sent.method !== 'POST' ? undefined
+    : sent.body.confirm ? ok({ sent: true, moved: sent.body.registrationIds.includes(id(4)) ? 1 : 0, removed: 0, results: sent.body.registrationIds.includes(id(4)) ? [] : [{ id: 'x', ids: [], status: 'sent', reason: null }] }) : plan({ moved: 2 })));
+  await write(at);
+  await at.click('em-group', { 'data-id': 'unpaid' });
+  await at.click('em-review');
+  assert.match(at.text(), /2 people are no longer on the list “Not paid”\./);
+  await at.click('em-send');
+  assert.match(at.text(), /Texted 1 family\. 1 person came off this list before it went out, so they did not get it\./);
+});
+
+test('the review says when a phone already heard about another child', async () => {
+  const at = await desk(sent => (sent.path === PATH && sent.method === 'POST' ? plan({ recipients: [{ id: id(1), ids: [id(1), id(2)], name: 'Ava Alder and Ben Alder',
+    to: [{ key: 'k1', address: '+16085550101', name: 'Pat Alder', relation: 'Mom', on: true, people: 'Ben Alder', before: 'Ava Alder' }] }] }) : undefined));
+  await write(at);
+  await at.click('em-review');
+  assert.match(at.text(), /Pat Alder · Mom · only for Ben Alder · already got it for Ava Alder/);
+  assert.match(at.html(), /aria-checked="true" data-act="em-to"[^>]*data-to="k1">/);
 });
 
 test('when the CRM stops halfway it says how many are left, keeps the words, and uses the same id again', async () => {

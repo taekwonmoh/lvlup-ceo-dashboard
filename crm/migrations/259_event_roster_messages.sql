@@ -53,21 +53,25 @@ create table if not exists event_messages (
 create index if not exists event_messages_event_idx on event_messages (event_id, created_at desc) where event_id is not null;
 create index if not exists event_messages_testing_event_idx on event_messages (testing_event_id, created_at desc) where testing_event_id is not null;
 
--- One row for each phone or email. It is written before the message goes out, so a second press, a retry,
--- or a second device finds it and does not send again. The address itself is not kept here.
+-- One row for each phone or email and the children it was told about. It is written before the message goes out,
+-- so a second press, a retry, or a second device finds it and does not send again. When another child of the family
+-- signs up later, the same address gets one more row, about that child only. The address itself is not kept here.
 create table if not exists event_message_sends (
+  id uuid primary key default gen_random_uuid(),
   message_id uuid not null references event_messages (id) on delete cascade,
   address_key text not null,
-  -- The sign-up that stands for the family, so two parents count as one family.
-  family_ref uuid not null,
+  -- The sign-ups it was about, sorted.
+  people uuid[] not null check (cardinality(people) > 0),
+  -- What stands for each family in it, so two parents count as one family.
+  families uuid[] not null,
   -- The children it named, and whose phone or email it is.
   names text not null,
   contact text,
   status text not null default 'sending' check (status in ('sending', 'sent', 'failed', 'unclear')),
   reason text,
-  at timestamptz not null default now(),
-  primary key (message_id, address_key)
+  at timestamptz not null default now()
 );
+create index if not exists event_message_sends_address_idx on event_message_sends (message_id, address_key);
 
 comment on table event_messages is 'Messages staff sent from an event roster. Service role only.';
 comment on column event_message_sends.status is

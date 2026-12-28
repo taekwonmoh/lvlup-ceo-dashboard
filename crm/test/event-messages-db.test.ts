@@ -13,7 +13,7 @@ import type { EmailMessage } from '../src/email-send.ts';
 import { CrmError } from '../src/errors.ts';
 import { handleEventMessages, isEventMessagesPath, smsParts } from '../src/event-messages.ts';
 import { handleEventRegistration } from '../src/event-registration-staff.ts';
-import { matchSender } from '../src/inbound-match.ts';
+import { matchSender, recordInbound, schoolsOfBrand } from '../src/inbound-match.ts';
 import { suppress } from '../src/message-suppressions.ts';
 import { migrate } from '../src/migrate.ts';
 import type { Sql, SqlPool } from '../src/query.ts';
@@ -29,7 +29,7 @@ const LIVE = {
   RESEND_FROM: 'LVLUP <hello@example.test>',
   TWILIO_MESSAGING_SERVICE_LVLUP: 'MGlvlup', TWILIO_MESSAGING_SERVICE_GONINJA: 'MGninja',
 } as Record<string, string>;
-const MOM = '+16085550101', DAD = '+16085550102', ELM = '+16085550103', BIRCH = '+16085550104';
+const MOM = '+16085550101', DAD = '+16085550102', ELM = '+16085550103', BIRCH = '+16085550104', JO = '+16085550111', ABE = '+16085550112';
 
 let pool: pg.Pool;
 let camp = '', belt = '';
@@ -174,12 +174,13 @@ test('only the ones staff tick, and only the addresses they leave on', async () 
   const draft = { channel: 'sms', body: 'Doors open at 8.', registrationIds: [reg.Ava, reg.Ben], sendId: randomUUID() };
   const plan = await call(draft);
   const mom = plan.recipients[0].to.find((row: any) => row.address === MOM);
-  await call({ ...draft, to: [mom.key], confirm: true }, { s });
+  await call({ ...draft, to: [{ ids: [reg.Ava, reg.Ben], keys: [mom.key] }], confirm: true }, { s });
   assert.deepEqual(s.texts.map(row => row.to), [MOM]);
   // An address that is on file for nobody here is never used.
-  const none = await call({ ...draft, body: 'Another one.', to: ['+16085550999'], confirm: true }, { s });
+  const none = await call({ ...draft, body: 'Another one.', to: [{ ids: [reg.Ava], keys: ['+16085550999'] }], confirm: true }, { s });
   assert.deepEqual([none.sent, s.texts.length], [false, 1]);
   await assert.rejects(call({ ...draft, registrationIds: [] }), refused('empty_audience'));
+  await assert.rejects(call({ ...draft, to: [mom.key] }), refused('bad_to'), 'a list for everybody at once says nothing about whose tick it is');
   const gone = await call({ ...draft, registrationIds: [reg.Eli, randomUUID()] });
   assert.deepEqual([gone.recipients.length, gone.removed], [1, 1]);
 });
@@ -287,6 +288,173 @@ test('a Go Ninja event texts from the Go Ninja number', async () => {
   await call({ channel: 'sms', body: 'Bring socks.', registrationIds: [id], confirm: true }, { path: `v1/events/${gn}/messages`, s, actor: who('staff', ['goninjaW']) });
   assert.deepEqual(s.texts.map(row => [row.to, row.messagingServiceSid]), [[ELM, 'MGninja']]);
   assert.equal((await pool.query(`select location_id from outbound_message_log`)).rows[0].location_id, 'goninjaW');
+});
+
+/** Its own event, so the sign-ups of the camp stay as they are. */
+async function ownEvent(name: string, rows: [string, string?][], school = 'waunakee', brand = 'lvlup') {
+  const before = { ...reg };
+  const id = await newEvent(name, school, brand);
+  for (const [first, status] of rows) await signUp(id, first, status);
+  const ids = Object.fromEntries(rows.map(([first]) => [first, reg[first]]));
+  Object.assign(reg, before);
+  return { id, ids, path: `v1/events/${id}/messages` };
+}
+
+test('a phone that is off for one family and on for another hears only about its own child', async () => {
+  // Jo Zelk is Zoe's parent, and Abe's aunt with messages turned off.
+  const aspen = await family('Aspen', { phone: ABE, email: 'aspen@example.test' }, [['Abe', 'waunakee']]);
+  await pool.query(
+    `insert into member_contacts (family_id, kind, first_name, last_name, relationship, phone, email, gets_texts, gets_emails)
+     values ($1, 'other', 'Jo', 'Zelk', 'Aunt', $2, 'zelk@example.test', false, false)`, [aspen, JO]);
+  await family('Zelk', { phone: JO, email: 'zelk@example.test' }, [['Zoe', 'waunakee']]);
+  const { ids, path } = await ownEvent('Aunt Clinic', [['Abe'], ['Zoe']]);
+  const pressSend = async (words: Record<string, unknown>, tick: string[] = []) => {
+    const s = senders();
+    const draft = { ...words, registrationIds: Object.values(ids), sendId: randomUUID() };
+    const plan = await call(draft, { path });
+    // What the page sends back: each family with its own ticks.
+    const to = plan.recipients.map((row: any) => ({ ids: row.ids, keys: row.to.filter((d: any) => d.on || tick.includes(row.name)).map((d: any) => d.key) }));
+    return { s, plan, done: await call({ ...draft, to, confirm: true }, { path, s }) };
+  };
+  const text = await pressSend({ channel: 'sms', body: '{first} is on the list.' });
+  assert.deepEqual(text.plan.recipients.map((row: any) => [row.name, row.to.map((d: any) => [d.address, d.on])]), [['Abe Aspen', [[ABE, true], [JO, false]]], ['Zoe Zelk', [[JO, true]]]]);
+  assert.deepEqual(text.s.texts.map(row => [row.to, row.body]), [[ABE, 'Abe is on the list.'], [JO, 'Zoe is on the list.']]);
+  assert.deepEqual(text.done.results.map((row: any) => row.status), ['sent', 'sent']);
+  const mail = await pressSend({ channel: 'email', subject: 'Clinic', body: '{first} still owes money for this clinic.' });
+  assert.deepEqual(mail.s.emails.map(row => [row.to, String(row.text).split(' ')[0]]), [['aspen@example.test', 'Abe'], ['zelk@example.test', 'Zoe']]);
+  const [, first] = (await call(null, { path })).messages;
+  assert.deepEqual([first.families, first.sends.map((row: any) => [row.names, row.contact])], [2, [['Abe Aspen', 'Pat Aspen'], ['Zoe Zelk', 'Pat Zelk']]]);
+
+  // Staff tick Jo for Abe too: one message, and it says both names.
+  const both = await pressSend({ channel: 'sms', body: '{first} can come at 9.' }, ['Abe Aspen']);
+  assert.deepEqual(both.s.texts.map(row => [row.to, row.body]), [[ABE, 'Abe can come at 9.'], [JO, 'Abe and Zoe can come at 9.']]);
+  assert.deepEqual(both.done.results.map((row: any) => row.status), ['sent', 'sent']);
+  assert.equal((await call(null, { path })).messages[0].families, 2);
+  // Sent one family at a time, the second one is still told about its own child.
+  const s = senders();
+  const draft = { channel: 'sms', body: '{first} can leave at 11.', sendId: randomUUID(), confirm: true };
+  const jo = both.plan.recipients[1].to[0].key;
+  await call({ ...draft, registrationIds: [ids.Abe], to: [{ ids: [ids.Abe], keys: [jo] }] }, { path, s });
+  const zoe = await call({ ...draft, registrationIds: [ids.Zoe], to: [{ ids: [ids.Zoe], keys: [jo] }] }, { path, s });
+  assert.equal(zoe.results[0].status, 'sent');
+  assert.deepEqual(s.texts.map(row => row.body), ['Abe can leave at 11.', 'Zoe can leave at 11.']);
+});
+
+test('off for one child and on for the other of the same family: only the one it is on for', async () => {
+  const oak = await family('Oak', { phone: '+16085550121', email: 'oak@example.test' }, [['Ona', 'waunakee'], ['Ori', 'waunakee']]);
+  for (const [first, on] of [['Ona', false], ['Ori', true]] as const) {
+    await pool.query(
+      `insert into member_contacts (family_id, member_id, kind, first_name, last_name, relationship, phone, gets_texts, gets_emails)
+       values ($1, $2, 'other', 'Lou', 'Oak', 'Grandparent', '+16085550122', $3, false)`, [oak, kid[first], on]);
+  }
+  const { ids, path } = await ownEvent('Oak Clinic', [['Ona'], ['Ori']]);
+  const s = senders();
+  await call({ channel: 'sms', body: '{first} is on the list.', registrationIds: Object.values(ids), confirm: true }, { path, s });
+  assert.deepEqual(s.texts.map(row => row.body), ['Ona and Ori is on the list.', 'Ori is on the list.']);
+});
+
+test('somebody who paid, signed, or got a spot since the review does not get that message', async () => {
+  const { id, ids, path } = await ownEvent('Late Camp', [['Ava'], ['Eli', 'waitlisted'], ['Bo']]);
+  const s = senders();
+  const press = async (audience: string, first: string, change: string) => {
+    const draft = { channel: 'sms', body: `About ${audience}.`, registrationIds: [ids[first], ids.Bo], audience, sendId: randomUUID() };
+    const plan = await call(draft, { path });
+    await pool.query(change, [ids[first]]);
+    const done = await call({ ...draft, confirm: true }, { path, s });
+    return [plan.recipients.some((row: any) => row.ids.includes(ids[first])), done.results.some((row: any) => row.ids.includes(ids[first])), plan.moved, done.moved];
+  };
+  assert.deepEqual(await press('unpaid', 'Ava', `update event_registrations set payment_status = 'paid', amount_paid_cents = 6000 where id = $1`), [true, false, 0, 1]);
+  assert.deepEqual(await press('waitlist', 'Eli', `update event_registrations set status = 'registered' where id = $1`), [true, false, 1, 2]);
+  assert.deepEqual(await press('going', 'Eli', `update event_registrations set status = 'waitlisted' where id = $1`), [true, false, 0, 1]);
+  assert.deepEqual(s.texts.map(row => [row.to, row.body]), [[BIRCH, 'About unpaid.'], [BIRCH, 'About going.']]);
+
+  const kit = (await pool.query(`insert into event_registrations (event_id, lead_id, status) select $1, lead_id, 'registered' from event_registrations where id = $2 returning id, lead_id`, [id, reg.Kit])).rows[0];
+  await pool.query(`delete from lead_waivers where lead_id = $1`, [kit.lead_id]);
+  const waiver = { channel: 'sms', body: 'Please sign.', registrationIds: [kit.id], audience: 'no_waiver', sendId: randomUUID() };
+  assert.equal((await call(waiver, { path })).recipients.length, 1);
+  await pool.query(`insert into lead_waivers (lead_id, waiver_version, signer_name, signature_data) values ($1, '1', 'Rae Sample', 'signed')`, [kit.lead_id]);
+  assert.deepEqual([(await call({ ...waiver, confirm: true }, { path, s })).moved, s.texts.length], [1, 2]);
+  // Names picked by hand are left alone.
+  const byHand = await call({ channel: 'sms', body: 'See you.', registrationIds: [ids.Ava, ids.Eli], audience: 'picked', confirm: true }, { path, s });
+  assert.deepEqual([byHand.moved, byHand.results.length], [0, 2]);
+});
+
+test('a child who signs up later: the same words reach the parent about that child, once', async () => {
+  const { id, ids, path } = await ownEvent('Second Child', [['Ava']]);
+  const s = senders();
+  const words = { channel: 'email', subject: 'Camp', body: '{first} has a spot. Please arrive at 8.', confirm: true };
+  await call({ ...words, registrationIds: [ids.Ava] }, { path, s });
+  assert.deepEqual(s.emails.splice(0).map(row => row.to).sort(), ['mom@example.test', 'work@example.test']);
+  const own = { ...reg };
+  await signUp(id, 'Ben');
+  const ben = reg.Ben;
+  Object.assign(reg, own);
+  const plan = await call({ ...words, confirm: false, registrationIds: [ids.Ava, ben] }, { path });
+  assert.deepEqual(plan.recipients[0].to.map((row: any) => [row.address, row.on, row.got, row.people, row.before]), [
+    ['mom@example.test', true, null, 'Ben Alder', 'Ava Alder'], ['work@example.test', true, null, 'Ben Alder', 'Ava Alder'], ['dad@example.test', true, null, 'Ben Alder', null]]);
+  // Two devices press at once, one for Ben alone and one for both.
+  await Promise.all([[ben], [ids.Ava, ben]].map(registrationIds => call({ ...words, registrationIds }, { path, s })));
+  assert.deepEqual(s.emails.map(row => [row.to, String(row.text).split('.')[0]]).sort(), [['dad@example.test', 'Ben has a spot'], ['mom@example.test', 'Ben has a spot'], ['work@example.test', 'Ben has a spot']]);
+  const again = await call({ ...words, registrationIds: [ids.Ava, ben] }, { path, s });
+  assert.deepEqual([again.results.map((row: any) => row.status), s.emails.length], [['already_sent'], 3]);
+  const [message] = (await call(null, { path })).messages;
+  assert.deepEqual([message.families, message.sends.length], [1, 5]);
+  assert.ok(message.sends.every((row: any) => row.conversationId));
+});
+
+test('one that failed is tried again as the same message, and is listed once', async () => {
+  const { ids, path } = await ownEvent('Second Try', [['Eli']]);
+  const draft = { channel: 'sms', body: '{first} has a spot.', registrationIds: [ids.Eli], confirm: true };
+  const keys: string[] = [];
+  const no = senders({ to: ELM, error: new CrmError(502, 'sms_provider_error', 'No.', { providerStatus: 400 }) });
+  await call(draft, { path, s: no });
+  const s = senders();
+  await call(draft, { path, s });
+  for (const row of (await pool.query(`select idempotency_key as key from outbound_message_log`)).rows) keys.push(row.key);
+  assert.deepEqual([keys.length, new Set(keys).size, s.texts.length], [2, 1, 1], 'the second try is the same message to the text service');
+  assert.deepEqual((await call(null, { path })).messages[0].sends.map((row: any) => row.status), ['sent']);
+});
+
+test('the answer to a text from the other brand goes to the school of the event', async () => {
+  const chats = async (actor: Actor) => ((await handleConversations({
+    method: 'GET', parts: ['v1', 'messages', 'conversations'], search: new URLSearchParams(), actor, body: {}, env: LIVE, pool: pool as unknown as Sql, deps: senders().deps, now: DAY,
+  })).body as any).conversations.map((row: any) => row.preview);
+  const answer = (from: string, brand: 'lvlup' | 'goninja', body: string) => recordInbound(pool as never, { channel: 'sms', from, body, providerMessageId: 'SM' + randomUUID(), schools: schoolsOfBrand(brand) });
+  await pool.query(`delete from inbound_messages`);
+  // A LVLUP family on a Go Ninja event.
+  const night = await ownEvent('Ninja Late', [['Eli']], 'goninjaW', 'goninja');
+  const ninja = who('staff', ['goninjaW']);
+  const draft = { channel: 'sms', body: 'Can Eli stay until 9?', registrationIds: [night.ids.Eli], sendId: randomUUID() };
+  assert.deepEqual((await call(draft, { path: night.path, actor: ninja })).replyElsewhere, []);
+  await call({ ...draft, confirm: true }, { path: night.path, actor: ninja });
+  await answer(ELM, 'goninja', 'Yes, until 9.');
+  assert.deepEqual([await chats(ninja), await chats(who('staff', ['waunakee'])), await chats(who('staff', ['goninjaV']))], [['Yes, until 9.'], [], []]);
+  const open = (await call(null, { path: night.path, actor: ninja })).messages[0].sends[0].conversationId;
+  const read = await handleConversations({
+    method: 'GET', parts: ['v1', 'messages', 'conversations', open], search: new URLSearchParams(), actor: ninja, body: {}, env: LIVE, pool: pool as unknown as Sql, deps: senders().deps, now: DAY,
+  });
+  assert.deepEqual((read.body as any).messages.map((row: any) => row.body), ['Can Eli stay until 9?', 'Yes, until 9.']);
+  // The same parent, to the LVLUP number: their own school, as always.
+  await answer(ELM, 'lvlup', 'Is class on today?');
+  assert.deepEqual(await chats(who('staff', ['waunakee'])), ['Is class on today?']);
+
+  // A Go Ninja family on a LVLUP event.
+  await family('Gum', { phone: '+16085550131', email: 'gum@example.test' }, [['Gia', 'goninjaV']]);
+  const clinic = await ownEvent('Verona Clinic', [['Gia']], 'verona');
+  await call({ channel: 'sms', body: 'Bring a mouthguard.', registrationIds: [clinic.ids.Gia], confirm: true }, { path: clinic.path, actor: who('staff', ['verona']) });
+  await answer('+16085550131', 'lvlup', 'Will do.');
+  assert.deepEqual(await chats(who('staff', ['verona'])), ['Will do.']);
+
+  // One child at each brand, and the text was about the LVLUP one.
+  await family('Yew', { phone: '+16085550132', email: 'yew@example.test' }, [['Yan', 'waunakee'], ['Yul', 'goninjaV']]);
+  const party = await ownEvent('Ninja Mix', [['Yan']], 'goninjaW', 'goninja');
+  await call({ channel: 'sms', body: 'Can Yan stay?', registrationIds: [party.ids.Yan], confirm: true }, { path: party.path, actor: ninja });
+  await answer('+16085550132', 'goninja', 'Sure.');
+  assert.equal((await matchSender(pool as never, 'sms', '+16085550132', schoolsOfBrand('goninja'))).memberId, kid.Yan);
+  assert.ok((await chats(ninja)).includes('Sure.'));
+  // Weeks later the parent writes about the child who trains there.
+  await pool.query(`update outbound_message_log set created_at = now() - interval '20 days' where payload->>'to' = '+16085550132'`);
+  assert.equal((await matchSender(pool as never, 'sms', '+16085550132', schoolsOfBrand('goninja'))).locationId, 'goninjaV');
 });
 
 test('a belt test has the same, from its own roster', async () => {
