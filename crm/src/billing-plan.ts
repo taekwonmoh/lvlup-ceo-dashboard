@@ -16,7 +16,7 @@ import { schoolBlockReason, schoolChargeAllowed, type SchoolGate } from './charg
 import { chargesOnOwnLogin } from './own-login.ts';
 import { asDay } from './dates.ts';
 import { parseRetryDays } from './dunning-config.ts';
-import { gymdeskTuitionSql, matchDays, paidTwice } from './billing-gymdesk-check.ts';
+import { CHARGED_BY_STAFF, gymdeskForSql, gymdeskTuitionSql, matchDays, paidTwice } from './billing-gymdesk-check.ts';
 import { gymdeskLoadedSql } from './gymdesk-loaded.ts';
 import { inclusiveDays, LONG_CYCLES } from './hold-proration.ts';
 import { classifyPaymentMethod } from './import-job.ts';
@@ -697,20 +697,6 @@ type Payment = {
   prices: Array<{ scheduleId: string; cents: number }>;
 };
 
-const FIRST_PART = /\bdown[\s_-]*pay|\bdeposits?\b/i;
-const SOLD = /\b(upgrades?|bookings?|events?|camps?|part(y|ies)|birthdays?|tournaments?|testing|belt tests?|test fees?|seminars?|clinics?|uniforms?|gear|merch(andise)?|pro ?shop|t-?shirts?|weapons?|private lessons?|(registration|sign[ -]?up|enroll?ment) fees?)\b/i;
-
-/**
- * What a GymDesk payment is for, by its category and its words. "Other" can be a month taken at the
- * desk, so it says nothing by itself. A plan can have any name, so the student's own plan is never
- * something else, and neither are the words of a recurring payment, unless it is a down payment.
- */
-function whatFor(category: string, words: string, ownPlan: boolean): Payment['what'] {
-  if (/booking/i.test(category) || FIRST_PART.test(category) || (!ownPlan && (FIRST_PART.test(words) || /^\s*booking\b/i.test(words)))) return 'other';
-  if (/recurring|member|tuition|subscription/i.test(category)) return 'tuition';
-  return !ownPlan && SOLD.test(words) ? 'other' : 'unsaid';
-}
-
 const pricesOf = (value: unknown): Payment['prices'] => (Array.isArray(value) ? value : []).map(row => ({ scheduleId: String(row.id), cents: int(row.cents) }));
 
 
@@ -743,9 +729,7 @@ async function loadPayments(db: Queryable, input: { rows: ScheduleRow[]; familie
             (select jsonb_agg(jsonb_build_object('id', s.id, 'cents', c.cents))
                from imported_billing_schedules s, lateral (values (s.amount_cents), (s.rate_2027_cents)) c(cents)
               where s.location_id = p.location_id and s.gymdesk_member_id = p.gymdesk_member_id and s.schedule_status = 'active' and c.cents is not null) as prices,
-            coalesce(nullif(btrim(p.payment_class), ''), p.kind, '') as category, btrim(coalesce(p.description, '')) as words,
-            exists (select 1 from imported_billing_schedules s where s.location_id = p.location_id and s.gymdesk_member_id = p.gymdesk_member_id
-                      and lower(btrim(s.plan_name)) = lower(btrim(p.description))) as own_plan
+            ${gymdeskForSql('p')} as what, btrim(coalesce(p.description, '')) as words
        from imported_payments p left join members m on m.id = p.member_id
       where ${importedCoversSql('p')}
         and ${gymdeskTuitionSql('p')}
@@ -760,7 +744,7 @@ async function loadPayments(db: Queryable, input: { rows: ScheduleRow[]; familie
       source: 'gymdesk', ref: String(row.ref), familyId: text(row.family_id), locationId: String(row.location_id),
       gymdeskMemberId: text(row.gymdesk_member_id), studentId: text(row.student_id), on: String(row.on_day), periodOn: null, cents,
       ...(used.has(`gymdesk:${row.ref}`) ? { left: 0, rest: Math.max(0, cents - used.get(`gymdesk:${row.ref}`)!) } : { left: cents }), membershipId: null, memberId: null, payerId: null, prices: pricesOf(row.prices),
-      what: whatFor(String(row.category), String(row.words), row.own_plan === true), ...(row.words ? { words: String(row.words).slice(0, 60) } : {}),
+      what: row.what as Payment['what'], ...(row.words ? { words: String(row.words).slice(0, 60) } : {}),
     };
   });
   const ledger: Array<Record<string, any>> = (await db.query(
@@ -1948,6 +1932,8 @@ const isExactly = (cents: number, price: number, bills = 1) => [0, DEFAULT_PROCE
 const gymdeskPrices = ({ line, row, item }: Draft): number[] =>
   [...new Set([line.tuitionCents + line.creditCents, ...(item ? [] : [line.priceCents, applyImportedDiscount(row.amountCents, row.discountBps)])])].filter(cents => cents > 0);
 
+const isItsPrice = (payment: Payment, draft: Draft) => [draft.line.tuitionCents, ...gymdeskPrices(draft)].some(price => isExactly(payment.cents, price));
+
 /** The price of each of these bills, when the payment is exactly all of them together. Null when it is not. */
 function exactlyTogether(cents: number, family: Draft[]): number[] | null {
   const add = (index: number, prices: number[]): number[] | null => {
@@ -2010,7 +1996,8 @@ type FamilyPayment = Pick<Payment, 'cents' | 'on' | 'familyId' | 'locationId' | 
  * The plans one GymDesk payment may be for together, by schedule, also the ones that are not due yet:
  * brothers and sisters can have different billing days. Every plan counts at its old and its 2027 price.
  * Plans that add up to the payment to the cent are the answer. When none do, the ones close to it that
- * have the named child among them are, but not with a plan that was paid some other way (`apart`).
+ * have the named child among them are, but not with a plan that was paid some other way (`apart`),
+ * and not for a gala, a booking, or a down payment: its price is near many sums.
  * Empty for the regular payment of the child it names.
  */
 function sharedBy(payment: FamilyPayment, plans: FamilyPlan[], apart: Set<string>): Set<string> {
@@ -2025,7 +2012,7 @@ function sharedBy(payment: FamilyPayment, plans: FamilyPlan[], apart: Set<string
   const own = payment.what === 'other' ? [] : exact.filter(set => set.plans.every(isNamed));
   if (own.some(set => set.plans.length === 1)) return new Set();
   const several = (own.length ? own : exact).filter(set => set.plans.length > 1);
-  const found = several.length ? several : sets.filter(set => set.plans.length > 1 && near(payment.cents, set.cents) && set.plans.some(isNamed)
+  const found = several.length || payment.what === 'other' ? several : sets.filter(set => set.plans.length > 1 && near(payment.cents, set.cents) && set.plans.some(isNamed)
     // More than the child it names is billed, or it is for that child alone.
     && set.plans.filter(isNamed).every(plan => Math.min(...plan.prices) < payment.cents) && !set.plans.every(isNamed) && !set.plans.some(plan => apart.has(plan.id)));
   return new Set(found.flatMap(set => set.plans.map(plan => plan.id)));
@@ -2048,13 +2035,14 @@ function billsAround(plan: FamilyPlan, on: string): boolean {
 
 /**
  * Can a payment for several plans be for this bill? Near its date, as any payment. Or a while before
- * it, when it was near another child's bill and not near this child's bill before.
+ * it, when it was near another child's bill and not near this child's bill before, unless it is
+ * plainly for something else.
  */
 function sharedInTime(payment: FamilyPayment, { row, line }: Draft, shared: Set<string>, plans: FamilyPlan[]): boolean {
   const days = matchDays(row.cadence);
   if (daysOff(payment.on, line) <= days) return true;
   const ahead = daysApart(payment.on, line.dueOn);
-  return !!row.cadence && ahead > 0 && ahead <= days * 2 && Math.abs(daysApart(payment.on, previousBillDate(line.dueOn, row.cadence, row.anchorDay))) > days
+  return payment.what !== 'other' && !!row.cadence && ahead > 0 && ahead <= days * 2 && Math.abs(daysApart(payment.on, previousBillDate(line.dueOn, row.cadence, row.anchorDay))) > days
     && plans.some(plan => plan.id !== row.id && shared.has(plan.id) && billsAround(plan, payment.on));
 }
 
@@ -2087,8 +2075,7 @@ function matchGymdesk(drafts: Draft[], payments: Payment[], lots: TuitionLot[], 
     draft.open = false;
     payment.left = 0;
   };
-  const isTuition = (payment: Payment, draft: Draft) => payment.what === 'tuition'
-    || (payment.what === 'unsaid' && [draft.line.tuitionCents, ...gymdeskPrices(draft)].some(price => isExactly(payment.cents, price)));
+  const isTuition = (payment: Payment, draft: Draft) => payment.what === 'tuition' || (payment.what === 'unsaid' && isItsPrice(payment, draft));
   for (const draft of open) {
     if (!draft.row.gymdeskMemberId || draft.row.source === 'crm') continue;
     const close = payments
@@ -2138,6 +2125,19 @@ function matchGymdesk(drafts: Draft[], payments: Payment[], lots: TuitionLot[], 
 
 /** Is the payment inside the time a payment for this bill would come in? */
 const nearDate = (payment: Payment, draft: Draft) => Math.abs(daysApart(payment.on, draft.line.dueOn)) <= matchDays(draft.row.cadence);
+
+const MONTH_WORDS = ['jan(uary)?', 'feb(ruary)?', 'mar(ch)?', 'apr(il)?', 'may', 'june?', 'july?', 'aug(ust)?', 'sept?(ember)?', 'oct(ober)?', 'nov(ember)?', 'dec(ember)?'];
+
+/** Paid too early to be near this bill, but it is the price to the cent and its words name the month. Not when it is near the bill before, and that is in this month too. */
+function namesItsMonth(payment: Payment, draft: Draft): boolean {
+  const { row, line } = draft;
+  const days = matchDays(row.cadence);
+  const ahead = daysApart(payment.on, line.dueOn);
+  if (payment.what === 'other' || !row.cadence || ahead <= 0 || ahead > days * 2 || !isItsPrice(payment, draft)) return false;
+  const before = previousBillDate(line.dueOn, row.cadence, row.anchorDay);
+  return new RegExp(`\\b${MONTH_WORDS[Number(line.dueOn.slice(5, 7)) - 1]}\\b`, 'i').test(payment.words || '')
+    && !(before.slice(0, 7) === line.dueOn.slice(0, 7) && Math.abs(daysApart(payment.on, before)) <= days);
+}
 
 /** The days a GymDesk payment for this bill can be near: its own, and the ones staff or a hold moved it from. */
 const billDays = (line: PlanLine): string[] => [line.dueOn, ...line.movedFrom];
@@ -2221,7 +2221,8 @@ function coversMore(payment: Payment): boolean {
 /**
  * A GymDesk payment for this student or family near the bill date, for an amount that fits
  * nothing: a part month, a changed discount, or a price changed here first. Or one near the day
- * the bill was moved from, or taken at the school the student was at before. It may well be
+ * the bill was moved from, taken at the school the student was at before, or paid some days too
+ * early with this month's name on it. It may well be
  * for this bill, so a person looks before the card is charged. A bill that waits for something
  * else too keeps that reason, and says both. `doubts`: what matchGymdesk would not close by itself.
  */
@@ -2236,7 +2237,7 @@ function holdUnclearGymdesk(drafts: Draft[], payments: Payment[], held: Map<Draf
       if (spare(payment) > 0 && doubts.get(draft)?.has(payment)) return true;
       const mine = payment.gymdeskMemberId === row.gymdeskMemberId || oldSchool(payment);
       if (!(spare(payment) > 0) || (payment.locationId !== row.locationId && !oldSchool(payment)) || !(mine || payment.familyId === row.familyId)) return false;
-      if (daysOff(payment.on, line) > matchDays(row.cadence) || payment.cents * 10 < line.tuitionCents) return false;
+      if ((daysOff(payment.on, line) > matchDays(row.cadence) && !(mine && namesItsMonth(payment, draft))) || payment.cents * 10 < line.tuitionCents) return false;
       // The regular payment for another line or a brother or sister.
       if (payment.prices.some(price => price.scheduleId !== row.id && near(payment.cents, price.cents))) return false;
       return mine || !payment.prices.length || coversMore(payment);
@@ -2249,14 +2250,12 @@ function holdUnclearGymdesk(drafts: Draft[], payments: Payment[], held: Map<Draf
   }
 }
 
-/** The activity log's name for a bill a person charged. */
-export const CHARGED_BY_STAFF = 'bill_charged_by_staff';
-
 /** A payment GymDesk's list has for a student that is not paid, and is not surely over. */
 type Pending = {
   ref: string; gymdeskMemberId: string; studentId: string | null; familyId: string | null; locationId: string; on: string; cents: number; status: string; answered: string[];
   /** What bills closed with this payment used of it. */
   used: number;
+  what: Payment['what'];
   /** Bills a person charged here instead, by schedule, and what each cost. One that was closed with this payment after all is in `used`, and not here too. */
   chargedHere: Map<string, number>;
   byHand: boolean; description: string; plans: Array<{ id: string; name: string; cents: number }>;
@@ -2275,7 +2274,7 @@ async function loadPending(db: Queryable, input: { gymdeskIds: string[]; familie
             (select coalesce(sum((x->>'cents')::int), 0) from recurring_billing_items u, jsonb_array_elements(u.settled_with) x
               where u.settled_with @> jsonb_build_array(jsonb_build_object('source', 'gymdesk', 'ref', p.gymdesk_ref)) and x->>'source' = 'gymdesk' and x->>'ref' = p.gymdesk_ref) as used,
             (select array_agg(u.schedule_id::text) from recurring_billing_items u where u.settled_with @> jsonb_build_array(jsonb_build_object('source', 'gymdesk', 'ref', p.gymdesk_ref))) as closed_with,
-            lower(btrim(coalesce(p.status, ''))) as status, lower(coalesce(p.description, '')) as description,
+            lower(btrim(coalesce(p.status, ''))) as status, lower(coalesce(p.description, '')) as description, ${gymdeskForSql('p')} as what,
             p.method_label ~* '(cash|che(ck|que)|manual|in person)' as by_hand,
             (select jsonb_agg(jsonb_build_object('id', s.id, 'name', s.plan_name, 'cents', c.cents))
                from imported_billing_schedules s, lateral (values (s.amount_cents), (s.rate_2027_cents)) c(cents)
@@ -2301,7 +2300,7 @@ async function loadPending(db: Queryable, input: { gymdeskIds: string[]; familie
   return rows.map((row): Pending => ({
     ref: String(row.ref), gymdeskMemberId: String(row.gymdesk_member_id), studentId: text(row.student_id), familyId: text(row.family_id), locationId: String(row.location_id), on: String(row.on_day), cents: int(row.cents), status: String(row.status),
     answered: answered.filter(one => one.ref === row.ref && one.status === row.status).map(one => String(one.schedule)),
-    used: int(row.used), chargedHere: new Map(answered.filter(one => one.ref === row.ref && !((row.closed_with as string[] | null) || []).includes(String(one.schedule))).map(one => [String(one.schedule), int(one.cents)])), byHand: row.by_hand === true, description: String(row.description),
+    used: int(row.used), what: row.what as Payment['what'], chargedHere: new Map(answered.filter(one => one.ref === row.ref && !((row.closed_with as string[] | null) || []).includes(String(one.schedule))).map(one => [String(one.schedule), int(one.cents)])), byHand: row.by_hand === true, description: String(row.description),
     plans: (Array.isArray(row.plans) ? row.plans : []).map((plan: any) => ({ id: String(plan.id), name: String(plan.name || '').trim().toLowerCase(), cents: int(plan.cents) })),
   }));
 }

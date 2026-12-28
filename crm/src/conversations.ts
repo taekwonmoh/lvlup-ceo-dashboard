@@ -107,7 +107,9 @@ function view(row: Record<string, unknown>, allowed: string[] | null) {
     memberId: opens ? text(row.member_id) : null,
     student: opens ? text(row.student) : null,
     locationId: text(row.location_id),
-    optedOut: row.opted_out === true,
+    optedOut: row.stopped != null,
+    /** Held back because the address does not work. Nobody asked for that. */
+    ...(row.stopped === 'bounced' ? { bounced: true } : {}),
   };
 }
 
@@ -135,7 +137,7 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
         order by i.channel, lower(i.from_address), i.location_id, i.received_at desc, i.id
      )
      select l.*, ${STUDENT} as student, m.location_id as student_school, o.body as out_body, o.created_at as out_at,
-            exists (select 1 from message_suppressions s where s.channel = l.channel and s.address = l.address) as opted_out
+            (select s.reason from message_suppressions s where s.channel = l.channel and s.address = l.address) as stopped
        from latest l
        left join members m on m.id = l.member_id
        left join lateral (
@@ -174,7 +176,7 @@ async function describe(pool: Sql, anchor: Anchor) {
   const row = (await pool.query(
     `select $1::text as channel, $2::text as address, $3::text as location_id, p.member_id, p.contact_name, p.contact_relation,
             ${STUDENT} as student, m.location_id as student_school,
-            exists (select 1 from message_suppressions s where s.channel = $1 and s.address = $2) as opted_out
+            (select s.reason from message_suppressions s where s.channel = $1 and s.address = $2) as stopped
        from (select 1) one
        left join lateral (
          select member_id, contact_name, contact_relation from (
@@ -250,6 +252,7 @@ async function reply(input: Input, actor: Actor, id: string) {
   // The reply is kept with the student it is about, at whatever school that is. A name tag
   // fills in only for a student this login can open.
   const who = await describe(pool, { ...anchor, allowed: null });
+  if (who.bounced) throw new CrmError(409, 'bounced', 'This email address does not work. Ask the family for a new one.');
   if (who.optedOut) throw new CrmError(409, 'opted_out', HELD_MESSAGE.opted_out);
 
   const person = who.memberId ? (await pool.query(

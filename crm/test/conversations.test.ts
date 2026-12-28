@@ -608,6 +608,25 @@ test('an email is filed under the same student as before, whoever the last one w
   }
 });
 
+test('an address that bounced is said as that, and not as somebody who asked us to stop', async () => {
+  await family('Hart', { phone: phone(), email: 'hart@example.test' }, [['Hal', 'waunakee']]);
+  await mail({ from: 'Pat Hart <hart@example.test>' });
+  const [row] = await find('hart@example.test');
+  const s = senders();
+  const send = () => api('POST', `/${row.id}/reply`, { body: { body: 'Hello', sendId: randomUUID() }, s });
+  const seen = async () => { const who = (await api('GET', '/' + row.id)).conversation; return [who.optedOut, who.bounced]; };
+  assert.deepEqual(await seen(), [false, undefined]);
+  await suppress(pool, 'email', 'hart@example.test', 'email_unsubscribe');
+  assert.deepEqual(await seen(), [true, undefined]);
+  await assert.rejects(send(), { code: 'opted_out', message: 'This family opted out of that channel.' });
+  await suppress(pool, 'email', 'hart@example.test', 'bounced');
+  assert.deepEqual(await seen(), [true, true]);
+  const [listed] = await find('hart@example.test');
+  assert.deepEqual([listed.optedOut, listed.bounced], [true, true]);
+  await assert.rejects(send(), { code: 'bounced', message: 'This email address does not work. Ask the family for a new one.' });
+  assert.equal(s.emails.length, 0);
+});
+
 test('quoted history and HTML are reduced to what the person wrote', async () => {
   await mail({ from: 'new@example.test', text: null, html: '<style>p{}</style><p>Hi &amp; hello</p><p>Second line</p>', to: 'verona@reply.example.test' });
   const [row] = await find('new@example.test');
