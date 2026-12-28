@@ -8,8 +8,9 @@
 
   function state(ui) {
     if (!ui.center) {
+      // Messages opens on what came in. In and out is one press away.
       ui.center = {
-        unread: 0, channel: '', dir: '', log: null, logError: '', more: null, moreBusy: false,
+        unread: 0, channel: '', dir: 'received', log: null, logError: '', more: null, moreBusy: false,
         list: null, listError: '', open: null, busy: false, school: '', logKey: '', listKey: '',
       };
     }
@@ -185,13 +186,13 @@
 
   function logHtml(ctx) {
     var st = state(ctx.ui);
-    var filtered = st.channel || st.dir || (ctx.scope && ctx.scope !== 'all');
+    var filtered = st.channel || st.dir === 'sent' || (ctx.scope && ctx.scope !== 'all');
     var body;
     // The page can land here by itself, from an old link or a login that may not write. Then nobody asked yet.
     if (!st.log && !st.logError && !st.logKey) pullLog(ctx);
     if (st.logError && !st.log) body = errorCard(ctx, st.logError);
     else if (!st.log) body = '<p class="quiet">Loading messages.</p>';
-    else if (!st.log.length) body = '<div class="card"><p class="meta">' + (filtered ? 'No messages match these filters.' : 'No messages yet. Texts and emails show here as they go out and come in.') + '</p></div>';
+    else if (!st.log.length) body = '<div class="card"><p class="meta">' + (filtered ? 'No messages match these filters.' : (st.dir ? 'Nothing has come in yet.' : 'No messages yet. Texts and emails show here as they go out and come in.')) + '</p></div>';
     else {
       body = '<div class="mc-list">' + st.log.map(function (it) { return logRow(ctx, it); }).join('') + '</div>' +
         (st.logError ? '<p class="compose-warn">' + ctx.esc(st.logError) + '</p>' : '') +

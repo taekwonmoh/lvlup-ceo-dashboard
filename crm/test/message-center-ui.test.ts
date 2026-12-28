@@ -32,6 +32,33 @@ function api(opts: { who?: object; text?: string; school?: object; history?: Rep
   return { answer, posts, replies: () => posts.filter(row => row.path.endsWith('/reply')) };
 }
 
+test('Messages opens on what came in, and In and out is one press away', async () => {
+  const asked: (string | null)[] = [];
+  const net = api();
+  const desk = bootDesk('#messages-history', (path, body, method, query) => {
+    if (path !== '/v1/messages/history') return net.answer(path, body);
+    const direction = query?.get('direction') ?? null;
+    asked.push(direction);
+    return ok({ items: direction ? ROWS.filter(row => row.direction === direction) : ROWS, nextBefore: null });
+  });
+  await desk.settle();
+  assert.deepEqual([...new Set(asked)], ['received']);
+  assert.match(desk.html(), /data-act="mc-dir" data-val="received" aria-pressed="true"/);
+  assert.ok(desk.html().includes('Dana Alder'));
+  assert.ok(!desk.html().includes('pat@example.test'));
+  desk.click('mc-dir', { 'data-val': '' });
+  await desk.settle();
+  assert.equal(asked.at(-1), null);
+  assert.ok(desk.html().includes('pat@example.test'));
+});
+
+test('an empty inbox says nothing has come in, not that a filter hid it', async () => {
+  const desk = bootDesk('#messages-history', api({ history: ok({ items: [], nextBefore: null }) }).answer);
+  await desk.settle();
+  assert.match(desk.html(), /Nothing has come in yet\./);
+  assert.ok(!desk.html().includes('No messages match these filters.'));
+});
+
 test('All messages lists both directions with the person, address, school, and status', async () => {
   const desk = bootDesk('#messages-history', api().answer);
   await desk.settle();
