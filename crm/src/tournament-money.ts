@@ -365,14 +365,26 @@ export async function tournamentRefundLines(db: Sql, paid: { paymentRef: string;
 // ---------------------------------------------------------------------------
 
 /**
- * The fee is one for each person and comes with the first event they sign up for. Somebody who signed up while it
- * was only next to extra events, and has none, is not asked for one by a later change. A fee they already have
- * stays as they agreed to it. A tournament that still adds the fee next to extra events works as before.
+ * Somebody who signed up while the fee was only next to extra events, and has none, is not asked for one by a
+ * later change, once the tournament has no fee or has the one for each person. A fee they already have stays as
+ * they agreed to it. A tournament that still adds the fee next to extra events works as before.
+ *
+ * Nothing is needed for the other way round. Somebody who signed up while the tournament had no fee keeps their
+ * own rules, and rulesForChange() never gives them the fee that comes with the first event.
  */
 export function noLateFee(rules: TournamentRules, today: TournamentRules, before: Pick<AgreedEntry, 'lines'>): TournamentRules {
   if (rules.fee?.when !== 'extras' || today.fee?.when === 'extras') return rules;
   const { name } = rules.fee;
   return before.lines.some(line => line.cents > 0 && line.label.startsWith(name)) ? rules : { ...rules, fee: null };
+}
+
+/**
+ * A sign-up that was paid for before it had events, in the old system or at the price the event had then, was
+ * made before the fee. Picking its events is not a first sign-up, so the fee that is one for each person is not
+ * added, and nobody who paid is shown a balance for it. Every other kind of fee works as before.
+ */
+export function noFeeAfterPaid(today: TournamentRules): TournamentRules {
+  return today.fee?.when === 'always' && today.fee.per === 'sign_up' ? { ...today, fee: null } : today;
 }
 
 /**

@@ -40,7 +40,7 @@ import {
   agree, beltLabel, beltOf, BELT_CHOICES, ROSTER_BELTS, choiceOf, dueHere, ENTRY_COLUMNS, entryFrom, entryView, lockEntries, personView, saveEntry, seatSecondDate, slimEntry, studentFacts, visitorFacts,
   type AgreedEntry, type Facts, type Partner,
 } from './tournament-entries.ts';
-import { differenceAfter, keepPaidFee, loadDifferences, noLateFee, NO_REFUND, openNow, packageHeld, rulesForChange, tournamentMoney, type TournamentMoney } from './tournament-money.ts';
+import { differenceAfter, keepPaidFee, loadDifferences, noFeeAfterPaid, noLateFee, NO_REFUND, openNow, packageHeld, rulesForChange, tournamentMoney, type TournamentMoney } from './tournament-money.ts';
 import { noticeOn, previewNotice, sendNotice } from './tournament-notice.ts';
 import { agreePaid, checkList, guestNames, isActive, LIST_COLUMNS, lastDay, loadPrepaid, oneName, paidAsChoices, paidForOne, paidListOn, paidView, readList, sameName, saveList, saveOne, savePicks, takeOff, type Prepaid } from './tournament-paid.ts';
 import type { OutboundDeps, OutboundEnv } from './outbound.ts';
@@ -315,10 +315,13 @@ async function change(input: Input, actor: Actor, event: EventRow): Promise<Answ
     const choice = { ...choiceOf(body.entry), package: before?.package ?? false };
     if (choice.package && !choice.jerseySize) choice.jerseySize = before!.jerseySize;
     const more = { partner: today.partner ?? (before?.package ? { id: '', name: '', startsOn: null } : null), staff: { reason }, visitingSchool: guest?.school || before?.visitingSchool, birthDate: guest?.birthDate || before?.birthDate };
-    let after = agree(before ? noLateFee(rulesForChange(before.rules, today.rules, choice), today.rules, before) : today.rules, who, choice, more);
     const money = (await tournamentMoney(client, [paying])).get(paying);
     // Money that went back in full counts as not paid.
     const paid = money && (money.leftCents > 0 || !money.paidCents) ? money : null;
+    // The first events of a sign-up that was already paid for, or that came from the old system: no fee for each
+    // person shows up after it.
+    const first = paid || spot.source != null ? noFeeAfterPaid(today.rules) : today.rules;
+    let after = agree(before ? noLateFee(rulesForChange(before.rules, today.rules, choice), today.rules, before) : first, who, choice, more);
     const earlier = (await loadDifferences(client, [paying]))(paying);
     const open = openNow(earlier, money, before && dueHere(before));
     // The fee they paid. One that came with a change nobody took the money for yet is not in it.

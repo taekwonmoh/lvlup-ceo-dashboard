@@ -7,10 +7,13 @@
  * The rules of one tournament are saved as data (tournament_rules, migration 267). The three sets at the
  * bottom are the owner's fee sheet and his answers of Dec 26, 2026. Staff start from one and can change anything in it.
  *
- * The processing fee, by the owner's rule of Dec 28, 2026: one for each person in a tournament, with the first
- * event they sign up for, whatever that event is. It is a line of the price of the sign-up, so more events,
- * other events, or a later payment never add a second one. That is `when: 'always', per: 'sign_up'`. A
- * tournament can still be set to the older rule, only next to extra events: `when: 'extras'`.
+ * The processing fee, by the owner's rule of Dec 28, 2026. ATA's sign-up site charges the school $5 for each
+ * person, and the school passes that on. So only an ATA tournament that LVLUP does not run has it: the Standard
+ * ATA Regional set. LVLUP's own tournaments, the Invitational and the Intra-School, have no fee at all.
+ * It is one for each person in a tournament, with the first event they sign up for, whatever that event is. It
+ * is a line of the price of the sign-up, so more events, other events, or a later payment never add a second
+ * one. That is `when: 'always', per: 'sign_up'`. Staff can still give a tournament the older kind of fee, only
+ * next to extra events: `when: 'extras'`.
  *
  *   who     adp: on an Athlete Development plan (Legacy counts too). member: any other LVLUP student.
  *           visiting: another school. Read by the server, never sent by a page.
@@ -69,8 +72,9 @@ export type TournamentRules = {
   groups: TournamentGroup[];
   extraPrices: Record<Who, ExtraPrice>;
   /**
-   * A processing fee. `when`: 'always' is with the first event of a sign-up, whatever it is. 'extras' is only next to
-   * extra events. `per`: once for each person, or once for each event. `keep`: it stays when the rest is given back.
+   * A processing fee, or null for none. `when`: 'always' is with the first event of a sign-up, whatever it is.
+   * 'extras' is only next to extra events. `per`: once for each person, or once for each event. `keep`: it stays
+   * when the rest is given back.
    */
   fee: { name: string; cents: number; who: Who[]; when: 'extras' | 'always'; per: 'sign_up' | 'event'; keep: boolean } | null;
   package: { name: string; jersey: boolean; sizes: string[] } | null;
@@ -314,7 +318,7 @@ const EVENTS: TournamentEvent[] = [
   { key: 'combat', name: 'Combat Weapons' }, { key: 'creative_forms', name: 'Creative Forms' }, { key: 'creative_weapons', name: 'Creative Weapons' },
   { key: 'xtreme_forms', name: 'Xtreme Forms' }, { key: 'xtreme_weapons', name: 'Xtreme Weapons' },
 ];
-// Creative and Xtreme are two events each. Only then do the Regionals reach the $175 on the sheet.
+// Creative and Xtreme are two events each. Only then do the Regionals reach the $175 on the sheet, before the $5 fee.
 const CREATIVE = ['creative_forms', 'creative_weapons', 'xtreme_forms', 'xtreme_weapons'];
 const SPECIAL = ['combat', ...CREATIVE];
 const LEVEL_OF: TournamentRules['levelOf'] = {
@@ -344,6 +348,7 @@ const SHEET: Record<Preset, TournamentRules> = {
       group({ key: 'adp_tigers', name: 'Athlete Development Tigers', who: ['adp'], levels: ['tigers'], included: ALL.filter(key => key !== 'sparring'), extras: [], oneCents: 6000, oneEvent: lone(3000, null) }),
     ],
     extraPrices: { adp: flat(0), member: flat(0), visiting: flat(0) },
+    // LVLUP runs it: no fee.
     fee: null, package: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,
   },
   invitational: {
@@ -354,8 +359,8 @@ const SHEET: Record<Preset, TournamentRules> = {
       group({ key: 'traditional', name: 'Traditional', who: EVERYBODY, levels: ['intermediate', 'advanced'], included: TRADITIONAL, extras: SPECIAL, oneCents: 6000, packageCents: 12000, oneEvent: lone(4000, 8000) }),
     ],
     extraPrices: { adp: flat(1500), member: flat(2000), visiting: flat(2000) },
-    // One for each person, with the first event they sign up for, and it goes back with a refund.
-    fee: { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'always', per: 'sign_up', keep: false },
+    // LVLUP runs it, so nothing is paid to ATA's sign-up site and there is no fee. Not for visitors either.
+    fee: null,
     package: { name: '2-Invitational Package', jersey: true, sizes: JERSEY_SIZES },
     levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: true, visitorSchool: null,
   },
@@ -367,7 +372,10 @@ const SHEET: Record<Preset, TournamentRules> = {
       group({ key: 'base', name: 'Base entry', who: ['adp', 'member'], levels: ['beginner', 'intermediate', 'advanced'], included: ['forms', 'sparring'], extras: ['weapons', ...SPECIAL], oneCents: 5500 }),
     ],
     extraPrices: { adp: flat(2000), member: flat(2000), visiting: flat(2000) },
-    fee: null, package: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,
+    // What ATA's sign-up site charges the school for each person, passed on. Everybody who can sign up here pays
+    // it: one for each person, with the first event they sign up for. It goes back with a refund.
+    fee: { name: 'Processing fee', cents: 500, who: ['adp', 'member'], when: 'always', per: 'sign_up', keep: false },
+    package: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,
   },
 };
 
