@@ -87,7 +87,7 @@ function chooseAction(paid: PaidPayment, details: TransactionDetails, amountCent
 }
 
 const LOOK_AGAIN_MS = 1_500;
-/** How long one look may take. A second look never makes the whole wait longer than that. */
+/** How long looking may take in all. A second look only gets the time that is left. */
 const LOOK_MS = 30_000;
 
 /** Authorize.net did not answer, answered with a fault of its own, or does not have the payment in its reports yet. */
@@ -107,9 +107,9 @@ async function readStatus(env: ReportEnv, input: { merchantLocationId: string; t
     return await fetchTransactionDetails(env, input, deps).catch(async err => {
       if (!mayPass(err) || Date.now() - asked > LOOK_MS / 3) throw err;
       await new Promise(resolve => setTimeout(resolve, LOOK_AGAIN_MS));
-      const details = await fetchTransactionDetails(env, input, deps);
-      if (Date.now() - asked > LOOK_MS) throw err;
-      return details;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const tooLate = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(err), LOOK_MS - (Date.now() - asked)); });
+      return await Promise.race([fetchTransactionDetails(env, input, deps), tooLate]).finally(() => clearTimeout(timer));
     });
   } catch (err) {
     if (err instanceof CrmError && err.code === 'reports_not_allowed') throw new CrmError(409, err.code, `${err.message} Nothing was sent and no money moved.`);
@@ -255,6 +255,8 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
   if (!(await cardRefundsOn(pool, env))) throw new CrmError(403, 'refunds_off', `${await cardRefundsOffText(pool)} Nothing was sent.`);
   if (!paid.transactionId) throw new CrmError(409, 'no_transaction', 'This payment has no Authorize.net transaction ID, so it must be refunded there. Nothing was sent.');
   const merchantLocationId = paid.merchantLocationId || merchantAccountFor(paid.locationId).merchantLocationId;
+  // Looking the payment up can take a while. What was back before it started is compared under the lock.
+  const backAtFirst = (await loadMoneyTaken(pool, [paid.paymentRef])).get(paid.paymentRef)?.cents ?? 0;
   // One that went through and was not saved yet is not in the way.
   await sweepUnrecordedRefunds(pool, paid.paymentRef);
   const details = await readStatus(env, { merchantLocationId, transactionId: paid.transactionId }, deps);
@@ -269,7 +271,13 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
 
   const invoiceNumber = `ref${claimKey.replace(/[^A-Za-z0-9]/g, '').slice(-17)}`;
   const held = await withTx(pool, async client => {
+    await lockPayment(client, paid.paymentRef);
+    // This very request, pressed again, got here first. It is not another refund.
+    if ((await client.query(`select 1 from billing_gateway_claims where idempotency_key = $1`, [claimKey])).rows.length) return null;
     const { left, lines } = await reserve(client);
+    const since = paid.totalCents - left - backAtFirst;
+    // It may be the same money, asked for twice by somebody who got no answer.
+    if (since > 0) throw new CrmError(409, 'payment_changed', `${dollars(since)} of this payment was given back a moment ago, so nothing was sent this time. Look at the payment history before you refund more.`);
     // The status was read before the lock. A void takes everything, so nothing may be back already.
     if (kind === 'void' && left !== paid.totalCents) throw new CrmError(409, 'not_settled', 'Part of this payment was already given back. Nothing was sent.');
     const detail: RefundDetail = { refundOf: paid.paymentRef, lines, reason, actorEmail, memberId: paid.memberId, methodLabel: paid.methodLabel };

@@ -34,7 +34,7 @@ function boot(file: string, name: string, answer: (path: string, options: any) =
   const press = async (act: string, attrs: Record<string, string> = {}) => { root[name].handle(act, { getAttribute: (key: string) => attrs[key] ?? null }, ctx); await settle(); };
   const show = async (fn: string, ...args: unknown[]) => { root[name][fn](ctx, ...args); await settle(); return String(root[name][fn](ctx, ...args)); };
   const refund = (about: object): Promise<string> => root[name].openRefund(ctx, about);
-  return { show, press, calls, toasts, fields, changed, refund };
+  return { show, press, calls, toasts, fields, changed, refund, root };
 }
 
 const ok = (body: unknown) => ({ ok: true, status: 200, body });
@@ -49,6 +49,8 @@ const openRefund = async (page: ReturnType<typeof desk>, amount = '5', reason = 
 };
 const lists = (page: ReturnType<typeof desk>) => page.calls.filter(call => call.path.startsWith('/v1/billing/transactions?'));
 const posts = (page: ReturnType<typeof desk>) => page.calls.filter(call => call.method === 'POST');
+/** Long enough to have read what the window just said. */
+const read1 = () => { clock += 1000; };
 
 test('a walk-in is named once, with the email they gave', async () => {
   const html = await desk(() => null, { ...ROW, memberId: null, memberName: 'Race Sample (walk-in)', note: 'Walk-in: Race Sample (race@example.test). Promo TEN' }).show('page');
@@ -240,6 +242,7 @@ test('after a drop, a clear no about that number starts a new one', async () => 
   await page.press('tx-refund-send');
   await page.press('tx-refund-send');
   assert.match(await page.show('dialog'), /Nothing was refunded\.[\s\S]*did not go through[\s\S]*Try again/);
+  read1();
   await page.press('tx-refund-send');
   const keys = posts(page).map(call => call.body.idempotencyKey);
   assert.equal(keys[0], keys[1]);
@@ -273,6 +276,7 @@ test('a refusal has a screen of its own with the reason, takes the focus, and tr
   assert.doesNotMatch(html, /id="tx-refund-amount"|Refund now|Give back \$/);
   assert.equal(box.focused, 1);
   assert.equal(posts(page).length, 1, 'nothing is sent again by itself');
+  read1();
   await page.press('tx-refund-send');
   assert.match(await page.show('dialog'), /class="tx-said ok"[\s\S]*\$5\.00 was refunded/);
   const [first, second] = posts(page);
@@ -287,7 +291,6 @@ test('every refusal that is not about the amount has its own screen, and says wh
   const cases: Array<[any, RegExp]> = [
     [no(401, 'unauthorized', 'Sign in required.'), /Sign in required\.<\/p><p>You are signed out\. Reload the page and sign in/],
     [no(403, 'refunds_off', 'Card refunds are turned off.'), /Card refunds are turned off\.<\/p><\/div>/],
-    [no(409, 'refund_waiting', 'A refund of $5.00 has no clear answer yet.'), /no clear answer yet/],
     [no(409, 'amount_differs', 'Authorize.net has a different amount for this payment.'), /different amount/],
     [no(409, 'reports_not_allowed', 'An administrator can turn it on.'), /turn it on/],
     [no(402, 'refund_refused', 'Authorize.net did not accept the refund.'), /did not accept the refund\.<\/p><p>Look the payment up in Authorize\.net/],
@@ -308,6 +311,89 @@ test('every refusal that is not about the amount has its own screen, and says wh
   }
 });
 
+test('an earlier refund that is not finished has its own screen with Close only, and everything is read again', async () => {
+  for (const [code, title, message] of [
+    ['refund_waiting', 'An earlier refund is not finished.', 'A refund of $5.00 has no clear answer yet. Nothing was sent.'],
+    ['refund_waiting', 'An earlier refund is not finished.', 'Authorize.net is holding a refund of $5.00 for review. Nothing was sent.'],
+    ['payment_changed', 'This payment just changed.', '$5.00 of this payment was given back a moment ago. Nothing was sent this time.'],
+  ]) {
+    const page = desk(() => no(409, code, message));
+    let checks = 0;
+    page.root.CrmPaymentChecks = { readAgain() { checks += 1; } };
+    await openRefund(page);
+    const before = lists(page).length;
+    await page.press('tx-refund-send');
+    const html = await page.show('dialog');
+    assert.ok(html.includes(`<div class="tx-said warn" id="tx-refund-said" role="alert" tabindex="-1"><strong>${title}</strong><p>${message}</p></div>`), html);
+    assert.match(html, /data-act="tx-refund-close">Close</);
+    assert.doesNotMatch(html, /Nothing was refunded|Try again|tx-refund-(send|back|review|reload)/);
+    await page.press('tx-refund-send');
+    assert.equal(posts(page).length, 1);
+    await page.show('page');
+    assert.deepEqual([checks, page.changed.length, lists(page).length - before], [1, 1, 1]);
+  }
+});
+
+test('after a drop, another refund that landed first ends this one', async () => {
+  const answers: any[] = [{ ok: false, status: 0, offline: true, body: null }, no(409, 'payment_changed', '$5.00 of this payment was given back a moment ago.')];
+  const page = desk(() => answers.shift());
+  await openRefund(page);
+  await page.press('tx-refund-send');
+  await page.press('tx-refund-send');
+  assert.match(await page.show('dialog'), /This payment just changed\.[\s\S]*given back a moment ago/);
+  assert.doesNotMatch(await page.show('dialog'), /tx-refund-send|Press the button again/);
+  await page.press('tx-refund-close');
+  await page.show('page');
+  await page.press('tx-refund', { 'data-where': 'list', 'data-index': '0', 'data-ref': ROW.paymentRef });
+  assert.match(await page.show('dialog'), /id="tx-refund-amount"/);
+});
+
+test('a refund closed with no answer opens again as the same request until the server settles it', async () => {
+  const lost = { ok: false, status: 0, offline: true, body: null };
+  const answers: any[] = [lost, no(403, 'refunds_off', 'Off.'), no(502, 'refund_unconfirmed', 'This refund is already being sent.'), yes({ duplicate: true })];
+  const page = desk(() => answers.shift());
+  const again = () => page.press('tx-refund', { 'data-where': 'list', 'data-index': '0', 'data-ref': ROW.paymentRef });
+  await openRefund(page);
+  page.fields['tx-refund-amount'] = { value: '21.10' };
+  await page.press('tx-refund-send');
+  for (const from of ['the list', 'another page', 'the list']) {
+    await page.press('tx-refund-close');
+    assert.equal(await page.show('dialog'), '');
+    await page.show('page');
+    if (from === 'the list') await again();
+    else assert.equal(await page.refund({ paymentRef: ROW.paymentRef, invoiceNumber: 'pos1', locationId: 'waunakee', amountCents: 2110, reason: 'Party canceled' }), '');
+    const html = await page.show('dialog');
+    assert.match(html, /We do not know yet if it went through\.[\s\S]*It will not refund twice\.[\s\S]*Give back \$5\.00 to Visa ending 1111\?[\s\S]*Wrong size/, from);
+    assert.doesNotMatch(html, /id="tx-refund-amount"|tx-refund-(back|review)/);
+    await page.press('tx-refund-send');
+  }
+  // The first refund landed, and this is its answer.
+  assert.match(await page.show('dialog'), /\$5\.00 was refunded/);
+  assert.equal(posts(page).length, 4);
+  assert.deepEqual([...new Set(posts(page).map(call => [call.body.idempotencyKey, call.body.amountCents, call.body.reason].join()))].length, 1);
+  // It is settled, so the next one is a new refund.
+  await page.press('tx-refund-close');
+  await page.show('page');
+  await again();
+  assert.match(await page.show('dialog'), /id="tx-refund-amount"/);
+});
+
+test('a refund closed with no answer does not hold another payment, or one the server said a clear no to', async () => {
+  const other = { ...ROW, paymentRef: '22222222-2222-4222-8222-222222222222' };
+  const answers: any[] = [{ ok: false, status: 0, offline: true, body: null }, no(409, 'refund_refused', 'That refund did not go through.')];
+  const page = boot('transactions-desk.js', 'CrmTransactions', (_path, options) => options.method === 'POST' ? answers.shift() : listed([ROW, other]));
+  const openRow = async (index: number) => { await page.show('page'); await page.press('tx-refund', { 'data-where': 'list', 'data-index': String(index), 'data-ref': [ROW, other][index].paymentRef }); return page.show('dialog'); };
+  await openRefund(page);
+  await page.press('tx-refund-send');
+  await page.press('tx-refund-close');
+  assert.match(await openRow(1), /id="tx-refund-amount"/);
+  await page.press('tx-refund-close');
+  assert.match(await openRow(0), /We do not know yet/);
+  await page.press('tx-refund-send');
+  await page.press('tx-refund-close');
+  assert.match(await openRow(0), /id="tx-refund-amount"/);
+});
+
 test('an amount the server refuses goes back to the amount box with the message beside it', async () => {
   for (const [code, message] of [['refund_exceeds_original', 'Only $3.00 of this payment is left to give back.'], ['not_settled', 'You can give back the whole amount now, or part of it tomorrow.'], ['bad_amount', 'Enter an amount to give back.']]) {
     const page = desk(() => no(409, code, message));
@@ -321,6 +407,10 @@ test('an amount the server refuses goes back to the amount box with the message 
     assert.equal(/Up to \$21\.10/.test(html), code !== 'refund_exceeds_original');
     assert.equal(box.focused, 1);
     box.value = '3';
+    // The second half of a double press does not take the message away.
+    await page.press('tx-refund-review');
+    assert.ok((await page.show('dialog')).includes(message));
+    read1();
     await page.press('tx-refund-review');
     await page.press('tx-refund-send');
     const [first, second] = posts(page);
@@ -334,6 +424,7 @@ test('a reason the server refuses can be changed', async () => {
   await openRefund(page);
   await page.press('tx-refund-send');
   assert.match(await page.show('dialog'), /Nothing was refunded[\s\S]*Change the reason/);
+  read1();
   await page.press('tx-refund-back');
   assert.match(await page.show('dialog'), /id="tx-refund-reason"[^>]*aria-invalid="true"[^>]*><\/label><p class="tx-said bad"[^>]*>Leave card numbers out/);
 });
@@ -382,6 +473,11 @@ test('pressing twice sends one request', async () => {
   assert.equal(posts(page).length, 1);
   answer(no(409, 'status_unknown', 'No.'));
   await page.show('dialog');
+  // A press that was already on its way when the answer came.
+  await page.press('tx-refund-send');
+  assert.equal(posts(page).length, 1);
+  assert.match(await page.show('dialog'), /Nothing was refunded/);
+  read1();
   await page.press('tx-refund-send');
   await page.press('tx-refund-send');
   assert.equal(posts(page).length, 2);

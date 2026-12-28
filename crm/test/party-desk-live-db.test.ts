@@ -136,12 +136,68 @@ test('all of a booked party paid back from the payment history leaves the party,
   assert.match(refused, /Nothing was refunded\.<\/strong><p>Authorize\.net could not look this payment up/);
   assert.equal(gateway.moneySent().length, 1, 'only the payment');
   gateway.reports = 'on';
+  // A press this soon after a refusal is the other half of a double press.
+  await new Promise(resolve => setTimeout(resolve, 800));
   assert.match(await boss.press('tx-refund-send'), /\$307\.67 charge was canceled[\s\S]*The party is still on the calendar\. Cancel it in Parties to open the time again\./);
   assert.equal(gateway.moneySent().length, 2);
   assert.deepEqual([(await parties())[0].status, (await slotRow(slot)).status], ['booked', 'closed'], 'nothing canceled the party');
   // Once somebody cancels it, a payment is no longer for a booked party.
   await pool.query(`update party_bookings set status = 'canceled'`);
   assert.equal((await row()).partyBooked, false);
+});
+
+test('a part refund whose answer was lost is asked about again, and goes back once', async () => {
+  const slot = await addSlot(33);
+  await pay(slot);
+  await allowRefunds();
+  for (const txn of gateway.transactions.values()) txn.status = 'settledSuccessfully';
+  const paid = (await ask(owner, 'GET', '/v1/billing/transactions?locationId=goninjaW')).body.transactions.find((item: any) => item.type === 'payment');
+  const about = { paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber, locationId: 'goninjaW', amountCents: 500, reason: 'Family asked' };
+  const before = gateway.moneySent().length;
+  // Authorize.net is slow, and the connection to the page drops while it works.
+  const real = globalThis.fetch;
+  let go!: () => void; let used = false;
+  const gate = new Promise<void>(resolve => { go = resolve; });
+  globalThis.fetch = (async (url: any, init: any) => {
+    const reply = await real(url, init);
+    if (!used && String(init?.body).includes('getTransactionDetailsRequest')) { used = true; await gate; }
+    return reply;
+  }) as typeof fetch;
+  try {
+    const boss = open(owner);
+    const api = boss.ctx.api;
+    let first: Promise<any> = Promise.resolve();
+    boss.ctx.api = async (path: string, options: any = {}) => {
+      if (options.method !== 'POST') return api(path, options);
+      first = ask(owner, 'POST', path, JSON.parse(JSON.stringify(options.body)));
+      return { ok: false, status: 0, offline: true, body: null };
+    };
+    await boss.tx.openRefund(boss.ctx, about);
+    await boss.press('tx-refund-review');
+    assert.match(await boss.press('tx-refund-send'), /We do not know yet if it went through/);
+    boss.ctx.api = api;
+    await boss.press('tx-refund-close');
+    assert.equal(await boss.tx.openRefund(boss.ctx, about), '');
+    assert.match(boss.html(), /We do not know yet if it went through\.[\s\S]*Give back \$5\.00/);
+    assert.match(await boss.press('tx-refund-send'), /\$5\.00 was refunded/);
+    go();
+    assert.deepEqual([(await first).status, (await first).body.error.code], [502, 'refund_unconfirmed']);
+  } finally { globalThis.fetch = real; }
+  assert.equal(gateway.moneySent().length - before, 1);
+  // A page that never knew about a refund with no answer.
+  gateway.answer = 'drop';
+  const other = open(owner);
+  await other.tx.openRefund(other.ctx, about);
+  await other.press('tx-refund-review');
+  const late = open(owner);
+  await late.tx.openRefund(late.ctx, about);
+  await late.press('tx-refund-review');
+  await other.press('tx-refund-send');
+  gateway.answer = 'approve';
+  const said = await late.press('tx-refund-send');
+  assert.match(said, /An earlier refund is not finished\.<\/strong><p>A refund of \$5\.00 has no clear answer yet/);
+  assert.doesNotMatch(said, /Nothing was refunded|Try again|tx-refund-send/);
+  assert.equal(gateway.moneySent().length - before, 2, 'the one with no answer, and nothing from the other page');
 });
 
 test('a part refund before settlement is refused in the server words and stays owed', async () => {

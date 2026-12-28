@@ -12,6 +12,7 @@
   var list = null; // { key, at, state: 'loading' | 'ready' | 'error', busy, body, message }
   var pageShown = false;
   var refund = null; // { row, key, step: 'edit' | 'confirm' | 'refused' | 'done' | 'unclear', amount, reason, message, code, busy }
+  var unanswered = {}; // refunds that were sent and not settled, by payment. Closing the window does not forget one.
   var mail = null; // { ref, about, key, email, message, busy, done }
   var controls = null; // { key, state, body, message }
   var savingControls = false;
@@ -398,10 +399,27 @@
       var row = res.body.transactions.filter(function (item) { return item.paymentRef === about.paymentRef && item.type === 'payment'; })[0];
       if (!row) return 'This payment was not found in the payment history. Look for it in Billing, under Transactions.';
       if (!row.canRefund) return row.waitingCents ? 'A refund of this payment has no clear answer yet. It is in Billing, under Charges to check.' : 'This payment cannot be refunded here. Look at it in Billing, under Transactions.';
-      refund = { row: row, key: newKey(), step: 'edit', amount: dollars(Math.min(about.amountCents, row.refundableCents)), reason: about.reason || '', message: '', busy: false };
-      ctx.render();
+      openWindow(ctx, row, Math.min(about.amountCents, row.refundableCents), about.reason || '');
       return '';
     });
+  }
+
+  /** A new refund, or the last one of this payment again when nobody knows what became of it. */
+  function openWindow(ctx, row, cents, reason) {
+    refund = unanswered[row.paymentRef];
+    if (!refund) {
+      refund = { row: row, key: newKey(), step: 'edit', amount: dollars(cents), reason: reason, message: '', busy: false };
+      ctx.render();
+      return;
+    }
+    refund.row = row;
+    if (!refund.busy) {
+      refund.step = 'confirm';
+      refund.unsure = true;
+      refund.message = 'The last refund of this payment never got a clear answer. Press the button to find out. If it did not go through, it is sent now. It will not refund twice.';
+    }
+    ctx.render();
+    showSaid();
   }
 
   /** What to do next, where the server's own words do not say it. */
@@ -410,6 +428,13 @@
     unauthorized: 'You are signed out. Reload the page and sign in, then open this payment again.',
     refund_refused: 'Look the payment up in Authorize.net before you try again.',
     '': 'Wait a minute, then try again.',
+  };
+
+  /** What it says at the top when the answer is about the payment, not about this refund. */
+  var ENDS = {
+    already_voided: 'There is nothing to refund.',
+    refund_waiting: 'An earlier refund is not finished.',
+    payment_changed: 'This payment just changed.',
   };
 
   /** The answer to a refund, in a box nobody can miss. It takes the focus once, so it is read out and is in view on a phone. */
@@ -462,7 +487,7 @@
     } else {
       var party = refund.partyLeft ? 'The party is still on the calendar. Cancel it in Parties to open the time again.' : '';
       body = (refund.step === 'done' ? saidHtml(ctx, 'ok', '', refund.message, party)
-        : saidHtml(ctx, 'warn', refund.code === 'already_voided' ? 'There is nothing to refund.' : 'This refund is not finished.', refund.message, party)) +
+        : saidHtml(ctx, 'warn', ENDS[refund.code] || 'This refund is not finished.', refund.message, party)) +
         '<div class="pipe-actions">' + (refund.partyLeft ? '<button type="button" class="big primary" data-act="party-list">Open Parties</button>' : '') + close + '</div>';
     }
     return '<div class="sheet"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
@@ -509,6 +534,7 @@
     mine.busy = true;
     mine.message = '';
     mine.step = 'confirm';
+    unanswered[mine.row.paymentRef] = mine;
     ctx.render();
     ctx.api('/v1/billing/payments/' + encodeURIComponent(mine.row.paymentRef) + '/refund', {
       method: 'POST', body: { amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key },
@@ -517,6 +543,7 @@
       var body = (res && res.body) || {};
       var code = body.error && body.error.code;
       var refused = res && res.status >= 400 && res.status < 500;
+      var settled = true;
       mine.code = code || '';
       if (res && res.ok && body.refunded === true) {
         mine.step = 'done';
@@ -527,6 +554,11 @@
         mine.step = 'unclear';
         mine.message = body.error.message;
         mine.partyLeft = mine.row.partyBooked === true;
+      } else if (code === 'payment_changed' || (code === 'refund_waiting' && !mine.unsure)) {
+        // Nothing was sent now, but other money went back or may have, so this is not a plain no.
+        // After payment_changed no earlier try of this request can go out either: the server compares each one the same way.
+        mine.step = 'unclear';
+        mine.message = body.error.message;
       } else if (refused && (!mine.unsure || code === 'refund_refused' || code === 'request_reused')) {
         // A clear no. The next try is a new request.
         mine.unsure = false;
@@ -535,10 +567,13 @@
         mine.message = messageOf(res, 'The CRM did not say why.');
         mine.reasonWrong = code === 'card_not_allowed';
         mine.reload = body.reload === true;
+        mine.saidAt = Date.now();
       } else if (res && res.status === 502 && code === 'refund_unconfirmed') {
+        settled = false;
         mine.step = 'unclear';
         mine.message = body.error.message;
       } else {
+        settled = false;
         // The same request number is sent again, so pressing the button twice cannot refund twice.
         mine.unsure = true;
         // Being signed out, or refused for another reason, says nothing about the first try.
@@ -546,6 +581,7 @@
           ? messageOf(res, 'That did not work.') + ' The first try may still have gone through. Press the button again to find out. It will not refund twice.'
           : 'The connection dropped, so it may or may not have gone through. Press the button again to find out. It will not refund twice.';
       }
+      if (settled) delete unanswered[mine.row.paymentRef];
       if (mine.step !== 'edit' && mine.step !== 'refused') {
         readAgain();
         if (mine.step === 'unclear' && root.CrmPaymentChecks) root.CrmPaymentChecks.readAgain();
@@ -683,8 +719,7 @@
       var rows = el.getAttribute('data-where') === 'member' ? memberRows : (list && list.body && list.body.transactions) || [];
       var row = rows[Number(el.getAttribute('data-index'))];
       if (!row || row.paymentRef !== el.getAttribute('data-ref')) return true;
-      refund = { row: row, key: newKey(), step: 'edit', amount: dollars(row.refundableCents), reason: '', message: '', busy: false };
-      ctx.render();
+      openWindow(ctx, row, row.refundableCents, '');
       return true;
     }
     if (act === 'tx-receipt') {
@@ -695,6 +730,8 @@
     if (mail && act === 'tx-receipt-send') { sendReceipt(ctx); return true; }
     if (mail && act === 'tx-receipt-close') { if (!mail.busy) { mail = null; ctx.render(); } return true; }
     if (!refund) return false;
+    // The other half of a double press on Refund now. Its new button is in the same place, and nobody has read the answer yet.
+    if (/^tx-refund-(send|back|review|reload)$/.test(act) && Date.now() - (refund.saidAt || 0) < 700) return true;
     if (act === 'tx-refund-review') { review(ctx); return true; }
     if (act === 'tx-refund-back') { if (!refund.busy) { var kept = refund.step === 'refused'; refund.step = 'edit'; refund.code = ''; if (!kept) refund.message = ''; ctx.render(); if (kept) showSaid(); } return true; }
     if (act === 'tx-refund-send') { send(ctx); return true; }

@@ -255,19 +255,20 @@ test('a slow look is not asked again, and a second look that takes too long is t
   try {
     const slow = await badMoment(1, () => { late += 11_000; return new Response('', { status: 504 }); }, () => refund(owner, sale.ref, 2110));
     assert.deepEqual([slow.status, looks()], [409, 1]);
-    // The first answers fast with a fault. The second is right, and too late to send anything on.
+    // The first answers fast with a fault. The second gets the time that is left, and is slower than that.
     const fake = globalThis.fetch;
     let asked = 0;
     globalThis.fetch = (async (url: any, init: any) => {
       const reply = await fake(url, init);
       if (!String(init?.body).includes('getTransactionDetailsRequest')) return reply;
       asked += 1;
-      if (asked === 1) return new Response('', { status: 502 });
-      late += 31_000;
-      return reply;
+      if (asked === 1) { late += 9_000; setTimeout(() => { late += 19_000; }, 200); return new Response('', { status: 502 }); }
+      return new Promise(done => { setTimeout(() => done(reply), 8_000).unref(); });
     }) as typeof fetch;
+    const started = real();
     try { assert.equal((await refund(owner, sale.ref, 2110)).status, 409); } finally { globalThis.fetch = fake; }
     assert.equal(asked, 2);
+    assert.ok(real() - started < 5_000, 'half a second was left, not another 30');
   } finally { Date.now = real; }
   await nothingHappened(sale.ref);
 });
@@ -300,6 +301,61 @@ test('no mix of presses during a bad moment sends two refunds', async () => {
     // Only a clear no leaves the payment free for a new number.
     assert.equal((await refund(owner, sale.ref, 2110)).status, answer === 'decline' ? 201 : 409, answer);
   }
+});
+
+/** Holds the next look at a payment until the test lets it go. Then it fails, or it was only slow. */
+function heldLook(fails: boolean) {
+  const real = globalThis.fetch;
+  let arrived!: () => void; let go!: () => void; let used = false;
+  const reached = new Promise<void>(resolve => { arrived = resolve; });
+  const gate = new Promise<void>(resolve => { go = resolve; });
+  globalThis.fetch = (async (url: any, init: any) => {
+    const reply = await real(url, init);
+    if (used || !String(init?.body).includes('getTransactionDetailsRequest')) return reply;
+    used = true; arrived(); await gate;
+    return fails ? new Response('', { status: 502 }) : reply;
+  }) as typeof fetch;
+  return { reached, go, done: () => { globalThis.fetch = real; } };
+}
+
+test('a refund that was still looking when another one went through sends nothing', async () => {
+  await allowRefunds();
+  // The look fails and is asked again, or it is only slow. Both leave time for a second refund.
+  for (const fails of [true, false]) {
+    const sale = await paidByCard();
+    const sent = gateway.moneySent().length;
+    const look = heldLook(fails);
+    try {
+      const first = refund(owner, sale.ref, 500);
+      await look.reached;
+      const second = await refund(owner, sale.ref, 500);
+      look.go();
+      const late = await first;
+      assert.deepEqual([second.status, late.status, late.body.error?.code], [201, 409, 'payment_changed'], `fails: ${fails}`);
+      assert.match(late.body.error.message, /^\$5\.00 of this payment was given back a moment ago/);
+    } finally { look.done(); }
+    assert.equal(gateway.moneySent().length - sent, 1);
+    assert.equal((await returned(sale.ref)).length, 1);
+    // Somebody who looked, and wants to give back more, still can.
+    assert.equal((await refund(owner, sale.ref, 500)).status, 201);
+  }
+});
+
+test('the same request sent twice is never told that another refund got in its way', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const key = newKey();
+  const look = heldLook(true);
+  try {
+    const first = refund(owner, sale.ref, 500, { idempotencyKey: key });
+    await look.reached;
+    assert.equal((await refund(owner, sale.ref, 500, { idempotencyKey: key })).status, 201);
+    look.go();
+    const late = await first;
+    assert.deepEqual([late.status, late.body.error.code], [502, 'refund_unconfirmed']);
+  } finally { look.done(); }
+  assert.equal((await refund(owner, sale.ref, 500, { idempotencyKey: key })).body.duplicate, true);
+  assert.equal(gateway.moneySent().length, 1);
 });
 
 test('a refused refund writes one line with the code and the school, and nothing about a person', async () => {
@@ -497,7 +553,7 @@ test('two refunds at the same moment cannot give back more than was paid', async
 });
 
 /** Holds the first query that matches until the test lets it go, after its answer is already read. */
-function pausing(match: RegExp) {
+function pausing(match: RegExp, lockedOnly = false) {
   let arrived!: () => void; let go!: () => void; let used = false;
   const reached = new Promise<void>(resolve => { arrived = resolve; });
   const gate = new Promise<void>(resolve => { go = resolve; });
@@ -507,7 +563,7 @@ function pausing(match: RegExp) {
     return answer;
   };
   const paused = {
-    query: wrap(pool),
+    query: lockedOnly ? (text: any, params?: any) => pool.query(text, params) : wrap(pool),
     connect: async () => { const client = await pool.connect(); return { query: wrap(client), release: () => client.release() }; },
   };
   return { paused, reached, go };
@@ -522,7 +578,7 @@ test('a refund saved while another is counting what is left is never missed', as
     const slowSave = pausing(/set status = 'approved', gateway_trans_id = \$2, updated_at/);
     const first = refund(owner, sale.ref, 1500, {}, { pool: slowSave.paused });
     await slowSave.reached;
-    const slowCount = pausing(match);
+    const slowCount = pausing(match, true);
     const second = refund(owner, sale.ref, 1500, {}, { pool: slowCount.paused });
     await slowCount.reached;
     slowSave.go();
