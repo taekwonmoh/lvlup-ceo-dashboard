@@ -29,6 +29,15 @@ test('SQL 253 runs twice, keeps every flag name, and starts with all three switc
   for (const key of FEATURE_KEYS) assert.ok(names.includes(`'${key}'`), key);
 });
 
+test('running the older switch files again after 253 loses no name and turns nothing on or off', async () => {
+  const flags = async () => (await kit.pool.query(`select key, enabled from crm_feature_flags order by key`)).rows;
+  const before = await flags();
+  for (const file of ['242_bot_feature_flags', '243_first_class_followups', '250_newsletter_studio']) await kit.pool.query(read(`migrations/${file}.sql`));
+  const names = await check();
+  for (const key of FEATURE_KEYS) assert.ok(names.includes(`'${key}'`), key);
+  assert.deepEqual(await flags(), before);
+});
+
 test('the undo stops while a switch is on, then takes away only its own', async () => {
   await assert.rejects(kit.pool.query(UNDO));
   await kit.pool.query('rollback');
