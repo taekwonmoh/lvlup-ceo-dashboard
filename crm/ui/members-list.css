@@ -56,6 +56,10 @@ body[data-app="staff"] .ml-table .ml-c-pick { width: 44px; padding: 0; text-alig
 .ml-mark.bad { border-color: transparent; background: var(--bad-soft); color: var(--bad); }
 .ml-line, .ml-email { display: none !important; }
 .ml-more { display: block; margin: 12px auto; }
+.ml-also { margin: 16px 0; }
+.ml-also h3 { margin: 0 0 4px; font-size: 15px; }
+.ml-found { display: block; width: 100%; min-height: 52px; padding: 8px 7px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+.ml-found .meta { display: block; }
 
 /* Over the bottom of the screen while somebody is chosen, so it is there wherever the list is. */
 .ml-bar { position: sticky; bottom: 16px; z-index: 5; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; width: fit-content; max-width: 100%; margin: 14px auto 0; padding: 8px 14px 8px 18px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: var(--shadow-lg); box-sizing: border-box; }

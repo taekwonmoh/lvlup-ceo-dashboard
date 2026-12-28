@@ -96,9 +96,12 @@ test('search requires two characters, stays inside granted schools, and returns 
   assert.equal('email' in hit, false);
   assert.match(calls[0].sql, /m\.location_id = any\(\$1::text\[\]\)/);
   assert.deepEqual(calls[0].params[0], ['waunakee']);
-  assert.equal(calls[0].params[1], '%ri\\%%');
-  assert.equal(calls[0].params[2], null); // not a phone number, so phones are not searched
-  assert.equal(calls[0].params[3], 10);
+  assert.deepEqual(calls[0].params[1], ['%ri%'], 'a sign is not a letter of a name');
+  assert.equal(calls[0].params[2], '% ri%');
+  assert.equal(calls[0].params[3], null); // not a phone number, so phones are not searched
+  assert.equal(calls[0].params[4], 'ri\\%%'); // an email address that starts like this
+  assert.equal(calls[0].params[6], 26, 'at most 25, and one more to know whether somebody is left out');
+  assert.equal(res.body.more, false);
   assert.equal(/phone|email|birth_date|gymdesk/i.test(calls[0].sql.split(/\bfrom members\b/)[0]), false);
 
   const empty = await searchMembersForDesk(pool, staff({ locationIds: [] }), { q: 'riley' });

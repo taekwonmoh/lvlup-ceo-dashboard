@@ -102,6 +102,13 @@ export function nameWords(name: unknown): string[] {
   return turned.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’‘`.]/g, '').replace(/[øłđðıæœßþ]/g, letter => LETTERS[letter])
     .split(/[^\p{L}\p{N}]+/u).filter(word => word && !/^(jr|sr|ii|iii|mr|mrs|ms|dr)$/.test(word));
 }
+/**
+ * SQL for the letters of a name as nameWords has them, with one space between words, to look for typed words in.
+ * gn_name says whether two names are one. It is a function with its own settings, too slow for every student at once.
+ * `expr` is our own SQL, never something typed.
+ */
+export const nameLettersSql = (expr: string): string =>
+  `regexp_replace(translate(replace(replace(replace(replace(regexp_replace(lower(normalize(${expr}, NFKD)), '[\\u0300-\\u036f''’‘\`.]', '', 'g'), 'æ', 'ae'), 'œ', 'oe'), 'ß', 'ss'), 'þ', 'th'), 'øłđðı', 'olddi'), '[\\x01-\\x2f\\x3a-\\x60\\x7b-\\xbf\\u2000-\\u206f]+', ' ', 'g')`;
 /** One name, also when a space is in another place: O'Brien and O Brien, Van Dyke and Vandyke. */
 export const sameName = (a: unknown, b: unknown): boolean => { const x = nameWords(a).join(''); return x !== '' && x === nameWords(b).join(''); };
 

@@ -21,7 +21,7 @@ file starts its acts with its own letters.
 | `changed(memberId)` | Optional. A check-in, an undo, a "Did not come" or a canceled booking was saved. |
 
 `cls` is a row of `/v1/schedule/sessions` (`id, locationId, title, date, time, dur, booked, waitlisted, capacity, instructor, status`, and today `checkedIn`).
-`ctx`: `ui, esc, api, render, rules, school(id), today, now ("16:25"), where ('sheet' | 'side' | 'below' | 'today'), can(key), checkIn, toast, openMember(id), openLead(lead), compose, isOpen(sessionId)`.
+`ctx`: `ui, esc, api, render, rules, school(id), today, now ("16:25"), where ('sheet' | 'side' | 'below' | 'today'), can(key), checkIn, toast, openMember(id), openLead(lead), compose, isOpen(sessionId), manySchools (more than one school to search), side ('' | 'lvlup' | 'goninja')`.
 Use `CrmCheckIn.buttonHtml(esc, who, { sessionId })` for the button. The result and Undo show in a bar over the bottom of the screen (`CrmCheckIn.barHtml`, drawn once by `staff.js`), so a list must not show it again. A row keeps the same height before, during and after a check-in, or the next tap lands on the wrong student. The file loads and refreshes its own list, and stops when `ctx.isOpen(id)` is false or the page is hidden. On Today a person can move between two classes that start together, so keep one list for each class id. A search box with an id and `data-caret` keeps the cursor when the page is drawn again.
 
 The list comes from `/v1/desk/class-list/:id`. A server from before it answers 404, and the page then asks for `/v1/schedule/sessions/:id/roster`: names and check-ins as before, with no marks, no walk-in and no "Check in the rest".
@@ -37,7 +37,7 @@ The list comes from `/v1/desk/class-list/:id`. A server from before it answers 4
 | `clearLoadError()` | A new sign-in, so a list that was refused may be asked for again. |
 | `off` | True after the server said it has no such list. `staff.js` then draws the search box, the filters and the rows it had before. |
 
-`ctx`: as above, plus `scope ('all' or a school id), seesMoney, money(cents), view, setView(view), beside`.
+`ctx`: as above, plus `scope ('all' or a school id), seesMoney, money(cents), view, setView(view), beside, manySchools, search(words, everySchool, drawn) (what the server knows now: { state, hits, more }; drawn() is called when the answer is in), searchAgain()`.
 `view` is what follows `#members/` in the address. `setView` changes it without a new step for Back, so Back from a student returns to the same view. `ready` is false until the server has said which schools this login has, so nothing is loaded twice. Whose card has a problem and each next payment come from `?cards=1`, a moment after the list. Until then the page says so. The view is the list, the program and the belt, like `away~Taekwondo~Orange`. `beside` is true on an iPad held sideways with a student open next to the list: use two-line rows. A row opens a student with `data-act="open"` and `data-id`.
 
 ## window.CrmOwnerNumbers (owner-numbers.js), acts `on-`

@@ -4205,7 +4205,7 @@ body[data-app="staff"] .cmd-panel {
   background: #fff;
   box-shadow: var(--shadow-lg);
 }
-body[data-app="staff"] .cmd-list { display: grid; gap: 4px; margin-top: 8px; max-height: min(62vh, 640px); overflow: auto; }
+body[data-app="staff"] .cmd-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin-top: 8px; max-height: min(62vh, 640px); overflow: auto; }
 body[data-app="staff"] .cmd-hit {
   display: flex;
   flex-direction: column;
