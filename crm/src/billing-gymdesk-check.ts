@@ -24,6 +24,29 @@ export const saidNotTuitionSql = (alias: string) => `exists (select 1 from audit
 export const gymdeskTuitionSql = (alias: string) =>
   `(coalesce(${alias}.payment_class, ${alias}.kind) !~* '(retail|merch|product|shop|point of sale|event|camp|party|testing|tournament)' and not ${saidNotTuitionSql(alias)})`;
 
+const FIRST_PART = String.raw`\ydown[\s_-]*pay|\ydeposits?\y`;
+const FEE = String.raw`\y(registration|sign[ -]?up|enroll?ment|upgrade) fees?\y`;
+const SOLD = String.raw`\y(upgrades?|bookings?|events?|camps?|part(y|ies)|birthdays?|tournaments?|testing|belt tests?|test fees?|seminars?|clinics?|uniforms?|gear|merch(andise)?|pro ?shop|t-?shirts?|weapons?|private lessons?)\y|${FEE}`;
+
+/**
+ * SQL, what a GymDesk payment is for by its category and its words: 'tuition', plainly something
+ * 'other', or 'unsaid'. "Other" as a category can be a month taken at the desk, so it says nothing by
+ * itself. A plan can have any name, so the student's own plan is never something else. A recurring
+ * payment can have an old plan's name, so only a down payment or a fee is something else there.
+ */
+export const gymdeskForSql = (alias: string) => `(select case
+    when f.category ~* 'booking' or f.category ~* '${FIRST_PART}' or (not f.own_plan and (f.words ~* '${FIRST_PART}' or f.words ~* '^\\s*booking\\y' or f.words ~* '${FEE}')) then 'other'
+    when f.category ~* 'recurring' then 'tuition'
+    when not f.own_plan and f.words ~* '\\yupgrades?\\y' then 'other'
+    when f.category ~* '(member|tuition|subscription)' then 'tuition'
+    when not f.own_plan and f.words ~* '${SOLD}' then 'other' else 'unsaid' end
+  from (select coalesce(nullif(btrim(${alias}.payment_class), ''), ${alias}.kind, '') as category, coalesce(${alias}.description, '') as words,
+               exists (select 1 from imported_billing_schedules fs where fs.location_id = ${alias}.location_id and fs.gymdesk_member_id = ${alias}.gymdesk_member_id
+                         and lower(btrim(fs.plan_name)) = lower(btrim(${alias}.description))) as own_plan) f)`;
+
+/** The activity log's name for a bill a person charged. `gymdeskSeen` in it: the paid GymDesk payments the page showed them. */
+export const CHARGED_BY_STAFF = 'bill_charged_by_staff';
+
 /** How far from a bill date a payment can be and still clearly be for it. */
 export function matchDays(cadence: string | null): number {
   return cadence === 'weekly' ? 3 : cadence === 'every_2_weeks' ? 6 : 10;
@@ -45,7 +68,9 @@ const NEAR = `case s.billing_cadence when 'weekly' then ${matchDays('weekly')} w
  * of a bill a credit covered. A bill staff moved is compared with the day it was moved from too, and
  * one of a student who changed schools with what GymDesk took at the school before. A student who was
  * canceled and enrolled again has a new plan GymDesk does not know, so what it took for the old plan is
- * found by the student. $1: schools.
+ * found by the student. A booking or a uniform is no second tuition payment. One GymDesk does not call
+ * tuition has its answer when the person who charged this bill was shown it. One it does call tuition
+ * still counts then, because GymDesk may be billing this student. $1: schools.
  *
  * seen_on is the first day the row is worth showing, and last_on the day it starts to age.
  */
@@ -82,7 +107,9 @@ export const PAID_TWICE_SQL = `
          and ip.paid_on between least(i.bill_date, moved.first_day) - 45 and i.bill_date + 45
          and (abs(coalesce(ip.scheduled_on, ip.paid_on) - i.bill_date) <= ${NEAR}
               or exists (select 1 from unnest(moved.days) d where abs(coalesce(ip.scheduled_on, ip.paid_on) - d) <= ${NEAR}))
-         and ${gymdeskTuitionSql('ip')} and ${importedCentsSql('ip')} * 10 >= i.amount_cents + i.credit_cents
+         and ${gymdeskTuitionSql('ip')} and ${gymdeskForSql('ip')} <> 'other' and ${importedCentsSql('ip')} * 10 >= i.amount_cents + i.credit_cents
+         and (${gymdeskForSql('ip')} = 'tuition' or not exists (select 1 from audit_log ch where ch.entity_type = 'billing_schedule' and ch.entity_id = i.schedule_id and ch.action = '${CHARGED_BY_STAFF}'
+                          and ch.detail->>'dueOn' = i.bill_date::text and ch.detail->'gymdeskSeen' @> jsonb_build_array(ip.gymdesk_ref)))
          and not ${importedInLedgerSql('ip')}
          and (i.status = 'charged' or i.reason = 'account_credit' or ip.method_label !~* '(cash|che(ck|que)|manual|in person)')
          and not exists (select 1 from recurring_billing_items u
@@ -121,7 +148,7 @@ export const PAID_TWICE_SQL = `
        and h.status::text in ('approved', 'active', 'ended') and not (h.status::text = 'ended' and h.end_on is null)
        and ((at.on_day >= a.billing_start_on and at.on_day >= h.start_on and at.on_day <= coalesce(d.end_on, 'infinity'::date))
          or (h.skipped_from >= a.billing_start_on and abs(at.on_day - h.skipped_from) <= at.near))
-       and ${gymdeskTuitionSql('ip')} and ${importedCentsSql('ip')} * 10 >= s.amount_cents
+       and ${gymdeskTuitionSql('ip')} and ${gymdeskForSql('ip')} <> 'other' and ${importedCentsSql('ip')} * 10 >= s.amount_cents
        and not ${importedInLedgerSql('ip')}
        and not exists (select 1 from recurring_billing_items u
                         where u.settled_with @> jsonb_build_array(jsonb_build_object('source', 'gymdesk', 'ref', ip.gymdesk_ref)))
