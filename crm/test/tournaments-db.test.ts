@@ -748,6 +748,26 @@ test('an ATA Regional, canceled: the fee goes back with the rest, and stays when
   assert.deepEqual([less.owedCents, less.after.totalCents, less.after.lines.at(-1)], [-2000, 6000, { label: 'Processing fee (not refundable)', cents: 500 }]);
   const kept = await ask(parent, 'POST', `/v1/family/event-registrations/${(await mine()).id}/cancel`);
   assert.match(kept.body.message, /The \$5 processing fee is not refundable\./);
+  // Known, and said to staff under Fee: a new sign-up after that is priced from the start, so the kept fee is
+  // asked a second time. Staff give one of them back by hand. Nothing does that for them.
+  const again = (await quote(event, { [MEMBER]: { group: 'base', events: ['forms'] } })).body.quote;
+  assert.deepEqual([again.totalCents, labels(again.people[0].entry)], [6000, [['Base entry', 5500], ['Processing fee (not refundable)', 500]]]);
+});
+
+test('an ATA Regional: a guest from another school that staff sign up pays the $5 too', async () => {
+  const event = await regional();
+  const guest = { name: 'Casey Sample', email: 'kim@example.test', rank: 'red', school: 'Sample Martial Arts', birthDate: '2015-06-01' };
+  const entry = { group: 'base', events: ['forms'] };
+  const seen = (await ask(manager, 'POST', `/v1/events/${event.id}/tournament/quote`, { guest, entry, reason: 'Trains with us this month' })).body;
+  assert.deepEqual([seen.person.who, seen.price.totalCents, seen.price.lines.map((line: any) => [line.label, line.cents])], ['visiting', 6000, [['Base entry', 5500], ['Processing fee', 500]]]);
+  const added = await ask(manager, 'POST', `/v1/events/${event.id}/tournament/sign-up`, { guest, entry, reason: 'Trains with us this month' });
+  assert.equal(added.status, 201);
+  const row = (await pool.query(`select t.who, t.total_cents, t.lines from tournament_entries t join event_registrations r on r.id = t.registration_id where r.event_id = $1`, [event.id])).rows[0];
+  assert.deepEqual([row.who, Number(row.total_cents), row.lines.map((line: any) => [line.label, line.cents])], ['visiting', 6000, [['Base entry', 5500], ['Processing fee', 500]]]);
+  // One more event later is the event only. Still one fee.
+  const { id } = await person(event);
+  const more = (await change(event, id, { group: 'base', events: ['forms', 'combat'] }, { guest })).body;
+  assert.deepEqual([more.after.totalCents, labels(more.after).filter(([label]: [string]) => label === 'Processing fee')], [8000, [['Processing fee', 500]]]);
 });
 
 test('an ATA Regional that already has people: a sign-up that was paid before gets no fee when staff pick its events', async () => {

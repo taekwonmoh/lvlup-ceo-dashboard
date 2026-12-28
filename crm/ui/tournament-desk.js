@@ -223,7 +223,9 @@
       box('fee.keep', fee.keep, 'Keep the fee when there is a refund') : ''),
     // The fee is what the ATA sign-up site charges the school for each person, passed on. LVLUP tournaments have none.
     'The Invitational and the Intra-School are LVLUP tournaments and have no fee. A Standard ATA Regional has one fee for each person, because the ATA sign-up site charges the school for each person.' +
-      (fee ? ' Once for each person means one fee in this tournament. Adding or changing events later never adds it again.' : ''));
+      (fee ? ' Once for each person means one fee in this tournament. Adding or changing events later never adds it again.' : '') +
+      // A new sign-up is priced from the start, so a kept fee would be paid a second time.
+      (fee && fee.keep ? ' With Keep the fee on, somebody who cancels and signs up again pays the fee again. Give one of them back by hand.' : ''));
 
     var pack = draft.package;
     var other = pack && setup.partners.filter(function (one) { return one.id === at.partner; })[0];
@@ -267,13 +269,14 @@
     at.dirty = true;
     if (path === 'active') { at.active = on; return false; }
     if (path === 'partner') { at.partner = value; return false; }
-    // A new fee starts as the one for each person, for everybody who can sign up in this tournament.
+    // A new fee starts as the one for each person, for everybody. Staff can sign up a guest in any tournament,
+    // and the school pays the ATA sign-up site for a guest too.
     if (path === 'fee') {
-      var kinds = Object.keys(at.setup.words.who);
-      var can = kinds.filter(function (who) { return draft.groups.some(function (group) { return group.who.indexOf(who) >= 0; }); });
-      draft.fee = on ? { name: 'Processing fee', cents: 500, who: can.length ? can : kinds, when: 'always', per: 'sign_up', keep: false } : null;
+      draft.fee = on ? { name: 'Processing fee', cents: 500, who: Object.keys(at.setup.words.who), when: 'always', per: 'sign_up', keep: false } : null;
       return true;
     }
+    // Drawn again, because the hint under Fee says what keeping the fee means for a second sign-up.
+    if (path === 'fee.keep') { draft.fee.keep = on; return true; }
     if (path === 'package') {
       draft.package = on ? { name: '2-tournament package', jersey: true, sizes: at.setup.words.jerseySizes.slice() } : null;
       return true;

@@ -18,7 +18,7 @@ const EXTRAS = ['combat', 'creative_forms', 'creative_weapons', 'xtreme_forms', 
 const OLD_FEE: NonNullable<TournamentRules['fee']> = { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'extras', per: 'sign_up', keep: false };
 const oldFee = (): TournamentRules => ({ ...presetRules('invitational'), fee: { ...OLD_FEE, who: [...OLD_FEE.who] } });
 /** The fee of an ATA Regional: what ATA's sign-up site charges the school for each person, passed on. */
-const ATA_FEE: NonNullable<TournamentRules['fee']> = { name: 'Processing fee', cents: 500, who: ['adp', 'member'], when: 'always', per: 'sign_up', keep: false };
+const ATA_FEE: NonNullable<TournamentRules['fee']> = { name: 'Processing fee', cents: 500, who: ['adp', 'member', 'visiting'], when: 'always', per: 'sign_up', keep: false };
 
 test('A. Intra-School: $30, $50, and $60, however many of the events are checked', () => {
   for (const level of ['tigers', 'beginner'] as const) {
@@ -234,6 +234,19 @@ test('1 and 2. ATA Regional: the first sign-up has one $5 fee, with one event in
   for (const who of ['adp', 'member'] as const) {
     for (let n = 1; n <= 8; n += 1) assert.deepEqual(feeLines(cost(rules, who, 'advanced', 'base', rules.events.slice(0, n).map(event => event.key))), [500], `${who}, ${n} events`);
   }
+});
+
+test('ATA Regional: a guest from another school that staff sign up pays the $5 too, and no family of another school can sign up there', () => {
+  const rules = presetRules('regional');
+  // No group of a Regional is for visiting schools, so a visitor has no group and no price on a page.
+  assert.deepEqual(groupsFor(rules, { who: 'visiting', level: 'advanced' }), []);
+  assert.equal(code(() => cost(rules, 'visiting', 'advanced', 'base', ['forms'])), 'wrong_group');
+  assert.equal(fromCents(rules, ['visiting']), null);
+  // Staff can put anybody in any group. The school pays ATA for that person as well, so the fee is on the price.
+  const guest = (events: string[]) => priceEntry(rules, { who: 'visiting', level: 'advanced' }, { group: 'base', events, package: false }, true);
+  assert.deepEqual(guest(['forms']), { lines: [{ label: 'Base entry', cents: 5500 }, { label: 'Processing fee', cents: 500 }], totalCents: 6000, keepCents: 0 });
+  assert.deepEqual(feeLines(guest(['forms', 'sparring', 'weapons', 'combat'])), [500], 'one fee, however many events');
+  assert.equal(guest(['forms', 'sparring', 'weapons', 'combat']).totalCents, 5500 + 4000 + 500);
 });
 
 test('3. ATA Regional: adding or swapping an event later never adds the fee a second time', () => {

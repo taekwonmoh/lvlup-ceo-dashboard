@@ -372,9 +372,10 @@ const SHEET: Record<Preset, TournamentRules> = {
       group({ key: 'base', name: 'Base entry', who: ['adp', 'member'], levels: ['beginner', 'intermediate', 'advanced'], included: ['forms', 'sparring'], extras: ['weapons', ...SPECIAL], oneCents: 5500 }),
     ],
     extraPrices: { adp: flat(2000), member: flat(2000), visiting: flat(2000) },
-    // What ATA's sign-up site charges the school for each person, passed on. Everybody who can sign up here pays
-    // it: one for each person, with the first event they sign up for. It goes back with a refund.
-    fee: { name: 'Processing fee', cents: 500, who: ['adp', 'member'], when: 'always', per: 'sign_up', keep: false },
+    // What ATA's sign-up site charges the school for each person, passed on. Everybody the school signs up pays
+    // it: one for each person, with the first event they sign up for. It goes back with a refund. No group here
+    // is for visiting schools, but staff can sign up a guest with a reason, and the school pays ATA for a guest too.
+    fee: { name: 'Processing fee', cents: 500, who: EVERYBODY, when: 'always', per: 'sign_up', keep: false },
     package: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,
   },
 };

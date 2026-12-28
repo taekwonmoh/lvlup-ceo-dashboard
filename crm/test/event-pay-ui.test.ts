@@ -427,4 +427,7 @@ test('one fee for each person: it is said for every group, also one with no extr
   // A tournament that staff left on the older rule says what it said before.
   assert.match(await words({ ...once, when: 'extras' }, ['combat']), /<p class="meta">With one or more extra events there is also one \$5\.00 processing fee\.<\/p>/);
   assert.doesNotMatch(await words({ ...once, when: 'extras' }, []), /processing fee/);
+  // A name staff gave the fee keeps its capitals inside the sentence. Only a plain first word is made small.
+  assert.match(await words({ ...once, name: 'ATA sign-up fee' }, []), /Each person pays one \$5\.00 ATA sign-up fee\. It is added once, with the first event\./);
+  assert.match(await words({ ...once, name: 'Sign-up fee' }, []), /Each person pays one \$5\.00 sign-up fee\./);
 });
