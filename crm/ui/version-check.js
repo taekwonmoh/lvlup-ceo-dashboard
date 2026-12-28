@@ -113,7 +113,8 @@
   }
 
   function refused() {
-    return { ok: false, status: 409, offline: false, demo: false, body: { error: { code: 'old_page', message: justSent()
+    // reload: the page may offer it, because no payment here still needs its number.
+    return { ok: false, status: 409, offline: false, demo: false, body: { reload: !unclear(), error: { code: 'old_page', message: justSent()
       ? 'There is a new version of the CRM, but another payment on this page has no answer yet. If it is still open, press its button again first. Then reload the page. Nothing was sent now.'
       : 'There is a new version of the CRM. Reload the page, then try again. Nothing was sent.' } } };
   }

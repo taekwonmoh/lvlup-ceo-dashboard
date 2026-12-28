@@ -195,6 +195,188 @@ test('when the payment cannot be looked up, the answer is a clear no with the re
   assert.equal((await refund(owner, sale.ref, 2110)).status, 201);
 });
 
+const looks = () => gateway.sent.filter(call => call.name === 'getTransactionDetailsRequest').length;
+/** Authorize.net has a bad moment: the first `times` looks get this answer, and nothing else does. */
+async function badMoment<T>(times: number, answer: () => Response | Promise<Response>, run: () => Promise<T>): Promise<T> {
+  const real = globalThis.fetch;
+  let left = times;
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (String(init?.body).includes('getTransactionDetailsRequest') && left > 0) { left -= 1; await real(url, init); return answer(); }
+    return real(url, init);
+  }) as typeof fetch;
+  try { return await run(); } finally { globalThis.fetch = real; }
+}
+const fault = (code: string) => () => new Response(JSON.stringify({ messages: { resultCode: 'Error', message: [{ code, text: 'An error occurred during processing.' }] } }));
+/** What was written to the log while this ran. */
+async function logged<T>(run: () => Promise<T>): Promise<{ answer: T; lines: any[] }> {
+  const real = console.error;
+  const lines: any[] = [];
+  console.error = (text: unknown) => { try { lines.push(JSON.parse(String(text))); } catch { /* not one of ours */ } };
+  try { return { answer: await run(), lines }; } finally { console.error = real; }
+}
+
+test('a look at the payment that fails once is asked again, and the refund is sent once', async () => {
+  await allowRefunds();
+  const moments: Array<() => Response | Promise<Response>> = [
+    () => { throw new TypeError('connection reset'); }, () => new Response('Bad gateway', { status: 502 }), () => new Response('<html>'), fault('E00001'), fault('E00040'), fault('E00053'),
+  ];
+  for (const moment of moments) {
+    const sale = await paidByCard({ status: 'capturedPendingSettlement' });
+    const [before, sent] = [looks(), gateway.moneySent().length];
+    const done = await badMoment(1, moment, () => refund(owner, sale.ref, 2110));
+    assert.deepEqual([done.status, done.body.type, looks() - before, gateway.moneySent().length - sent], [201, 'void', 2, 1], JSON.stringify(done.body));
+    assert.equal((await returned(sale.ref)).length, 1);
+  }
+});
+
+test('a look that fails twice is a clear no, and a no that will not pass is not asked again', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const twice = await badMoment(2, fault('E00001'), () => refund(owner, sale.ref, 2110));
+  assert.deepEqual([twice.status, twice.body.error.code, looks()], [409, 'status_unknown', 2]);
+  await nothingHappened(sale.ref);
+  for (const code of ['E00007', 'E00011']) {
+    const before = looks();
+    assert.equal((await badMoment(1, fault(code), () => refund(owner, sale.ref, 2110))).status, 409, code);
+    assert.equal(looks() - before, 1, code);
+  }
+  await nothingHappened(sale.ref);
+  // The next press is a new request, and it is the only one that moves money.
+  assert.equal((await refund(owner, sale.ref, 2110)).status, 201);
+  assert.equal(gateway.moneySent().length, 1);
+});
+
+test('a slow look is not asked again, and a second look that takes too long is thrown away', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const real = Date.now;
+  let late = 0;
+  Date.now = () => real() + late;
+  try {
+    const slow = await badMoment(1, () => { late += 11_000; return new Response('', { status: 504 }); }, () => refund(owner, sale.ref, 2110));
+    assert.deepEqual([slow.status, looks()], [409, 1]);
+    // The first answers fast with a fault. The second gets the time that is left, and is slower than that.
+    const fake = globalThis.fetch;
+    let asked = 0;
+    globalThis.fetch = (async (url: any, init: any) => {
+      const reply = await fake(url, init);
+      if (!String(init?.body).includes('getTransactionDetailsRequest')) return reply;
+      asked += 1;
+      if (asked === 1) { late += 9_000; setTimeout(() => { late += 19_000; }, 200); return new Response('', { status: 502 }); }
+      return new Promise(done => { setTimeout(() => done(reply), 8_000).unref(); });
+    }) as typeof fetch;
+    const started = real();
+    try { assert.equal((await refund(owner, sale.ref, 2110)).status, 409); } finally { globalThis.fetch = fake; }
+    assert.equal(asked, 2);
+    assert.ok(real() - started < 5_000, 'half a second was left, not another 30');
+  } finally { Date.now = real; }
+  await nothingHappened(sale.ref);
+});
+
+test('no mix of presses during a bad moment sends two refunds', async () => {
+  await allowRefunds();
+  const same = await paidByCard({ status: 'capturedPendingSettlement' });
+  const key = newKey();
+  // The same number twice at once: a dropped connection, then the button again.
+  const two = await badMoment(2, fault('E00001'), () => Promise.allSettled([refund(owner, same.ref, 2110, { idempotencyKey: key }), refund(owner, same.ref, 2110, { idempotencyKey: key })]));
+  assert.equal(gateway.moneySent().length, 1, JSON.stringify(two));
+  assert.equal((await returned(same.ref)).length, 1);
+  assert.equal((await refund(owner, same.ref, 2110, { idempotencyKey: key })).body.duplicate, true);
+  // Two windows, each with its own number.
+  for (const status of ['capturedPendingSettlement', 'settledSuccessfully']) {
+    const sale = await paidByCard({ status });
+    const sent = gateway.moneySent().length;
+    await badMoment(2, fault('E00001'), () => Promise.allSettled([refund(owner, sale.ref, 2110), refund(manager, sale.ref, 2110), refund(owner, sale.ref, 2110)]));
+    assert.equal(gateway.moneySent().length - sent, 1, status);
+    assert.equal((await returned(sale.ref)).length, 1);
+  }
+  // The refund itself is never sent again, whatever comes back.
+  for (const answer of ['drop', 'empty', 'duplicate', 'decline', 'hold'] as const) {
+    const sale = await paidByCard();
+    const sent = gateway.moneySent().length;
+    gateway.answer = answer;
+    assert.ok((await refund(owner, sale.ref, 2110)).status >= 400, answer);
+    gateway.answer = 'approve';
+    assert.equal(gateway.moneySent().length - sent, 1, answer);
+    // Only a clear no leaves the payment free for a new number.
+    assert.equal((await refund(owner, sale.ref, 2110)).status, answer === 'decline' ? 201 : 409, answer);
+  }
+});
+
+/** Holds the next look at a payment until the test lets it go. Then it fails, or it was only slow. */
+function heldLook(fails: boolean) {
+  const real = globalThis.fetch;
+  let arrived!: () => void; let go!: () => void; let used = false;
+  const reached = new Promise<void>(resolve => { arrived = resolve; });
+  const gate = new Promise<void>(resolve => { go = resolve; });
+  globalThis.fetch = (async (url: any, init: any) => {
+    const reply = await real(url, init);
+    if (used || !String(init?.body).includes('getTransactionDetailsRequest')) return reply;
+    used = true; arrived(); await gate;
+    return fails ? new Response('', { status: 502 }) : reply;
+  }) as typeof fetch;
+  return { reached, go, done: () => { globalThis.fetch = real; } };
+}
+
+test('a refund that was still looking when another one went through sends nothing', async () => {
+  await allowRefunds();
+  // The look fails and is asked again, or it is only slow. Both leave time for a second refund.
+  for (const fails of [true, false]) {
+    const sale = await paidByCard();
+    const sent = gateway.moneySent().length;
+    const look = heldLook(fails);
+    try {
+      const first = refund(owner, sale.ref, 500);
+      await look.reached;
+      const second = await refund(owner, sale.ref, 500);
+      look.go();
+      const late = await first;
+      assert.deepEqual([second.status, late.status, late.body.error?.code], [201, 409, 'payment_changed'], `fails: ${fails}`);
+      assert.match(late.body.error.message, /^\$5\.00 of this payment was given back a moment ago/);
+    } finally { look.done(); }
+    assert.equal(gateway.moneySent().length - sent, 1);
+    assert.equal((await returned(sale.ref)).length, 1);
+    // Somebody who looked, and wants to give back more, still can.
+    assert.equal((await refund(owner, sale.ref, 500)).status, 201);
+  }
+});
+
+test('the same request sent twice is never told that another refund got in its way', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const key = newKey();
+  const look = heldLook(true);
+  try {
+    const first = refund(owner, sale.ref, 500, { idempotencyKey: key });
+    await look.reached;
+    assert.equal((await refund(owner, sale.ref, 500, { idempotencyKey: key })).status, 201);
+    look.go();
+    const late = await first;
+    assert.deepEqual([late.status, late.body.error.code], [502, 'refund_unconfirmed']);
+  } finally { look.done(); }
+  assert.equal((await refund(owner, sale.ref, 500, { idempotencyKey: key })).body.duplicate, true);
+  assert.equal(gateway.moneySent().length, 1);
+});
+
+test('a refused refund writes one line with the code and the school, and nothing about a person', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  gateway.reports = 'off';
+  const off = await logged(() => refund(owner, sale.ref, 2110, { reason: 'Riley was sick' }));
+  assert.deepEqual(off.lines, [{ event: 'refund_refused', code: 'reports_not_allowed', status: 409, gateway: null, school: 'waunakee' }]);
+  gateway.reports = 'on';
+  const gone = await logged(() => badMoment(2, fault('E00040'), () => refund(owner, sale.ref, 2110)));
+  assert.deepEqual(gone.lines, [{ event: 'refund_refused', code: 'status_unknown', status: 409, gateway: 'E00040', school: 'waunakee' }]);
+  gateway.answer = 'drop';
+  const lost = await logged(() => refund(owner, sale.ref, 2110));
+  assert.deepEqual(lost.lines, [{ event: 'refund_not_confirmed', code: 'refund_unconfirmed', status: 502, gateway: null, school: 'waunakee' }]);
+  // Refused before the payment is known, and a refund that went through.
+  assert.deepEqual((await logged(() => refund(desk, sale.ref, 2110))).lines, [{ event: 'refund_refused', code: 'forbidden', status: 403, gateway: null, school: null }]);
+  gateway.answer = 'approve';
+  const other = await paidByCard();
+  assert.deepEqual((await logged(() => refund(owner, other.ref, 2110))).lines, []);
+});
+
 test('the refund uses the Authorize.net account that took the money', async () => {
   await allowRefunds();
   const verona = await paidByCard({ locationId: 'verona', merchantLocationId: 'verona', memberId: VERONA_MEMBER, familyId: VERONA_FAMILY });
@@ -386,7 +568,7 @@ test('a window that was open while somebody else gave money back sends nothing, 
 });
 
 /** Holds the first query that matches until the test lets it go, after its answer is already read. */
-function pausing(match: RegExp) {
+function pausing(match: RegExp, lockedOnly = false) {
   let arrived!: () => void; let go!: () => void; let used = false;
   const reached = new Promise<void>(resolve => { arrived = resolve; });
   const gate = new Promise<void>(resolve => { go = resolve; });
@@ -396,7 +578,7 @@ function pausing(match: RegExp) {
     return answer;
   };
   const paused = {
-    query: wrap(pool),
+    query: lockedOnly ? (text: any, params?: any) => pool.query(text, params) : wrap(pool),
     connect: async () => { const client = await pool.connect(); return { query: wrap(client), release: () => client.release() }; },
   };
   return { paused, reached, go };
@@ -411,7 +593,7 @@ test('a refund saved while another is counting what is left is never missed', as
     const slowSave = pausing(/set status = 'approved', gateway_trans_id = \$2, updated_at/);
     const first = refund(owner, sale.ref, 1500, {}, { pool: slowSave.paused });
     await slowSave.reached;
-    const slowCount = pausing(match);
+    const slowCount = pausing(match, true);
     const second = refund(owner, sale.ref, 1500, {}, { pool: slowCount.paused });
     await slowCount.reached;
     slowSave.go();

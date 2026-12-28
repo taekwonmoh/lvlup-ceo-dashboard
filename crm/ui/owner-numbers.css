@@ -144,6 +144,16 @@ body[data-app="staff"] .tx-live .split { flex-wrap: nowrap; align-items: baselin
 body[data-app="staff"] .tx-live .split > :first-child { min-width: 0; overflow-wrap: anywhere; }
 body[data-app="staff"] .tx-live .split > .tabular { flex: none; }
 body[data-app="staff"] .tx-place { margin: 0 0 8px; }
+/* What became of a refund. */
+body[data-app="staff"] .tx-said { margin: 12px 0; padding: 14px 16px; border: 1px solid var(--line-2); border-left-width: 5px; border-radius: 12px; background: var(--surface-2); color: var(--fg); font-size: 16px; line-height: 1.4; font-weight: 500; overflow-wrap: anywhere; }
+body[data-app="staff"] .tx-said strong { display: block; font-size: 20px; line-height: 1.25; }
+body[data-app="staff"] .tx-said p { margin: 6px 0 0; }
+body[data-app="staff"] .tx-said p:first-child { margin-top: 0; }
+body[data-app="staff"] .tx-said.bad { border-color: var(--bad); background: var(--bad-soft); }
+body[data-app="staff"] .tx-said.bad strong, body[data-app="staff"] p.tx-said.bad { color: var(--bad); }
+body[data-app="staff"] .tx-said.warn { border-color: var(--warn); background: var(--warn-bg); }
+body[data-app="staff"] .tx-said.ok { border-color: var(--ok); }
+body[data-app="staff"] div.tx-said:focus { outline: none; }
 
 /* The sales tax report's lines. */
 @media (min-width: 640px) { body[data-app="staff"] .tax-report-actions { display: flex; gap: 8px; } body[data-app="staff"] .tax-report-actions .big { width: auto; } }

@@ -55,7 +55,7 @@ function boot() {
     context.CrmVersion.guard(path, { method: 'POST', body }, async () => { sent.push(path); return reply; });
   /** Let the timers of this length go off. */
   const ring = (after: number) => { for (const row of once.splice(0)) if (row.after === after) row.run(); else once.push(row); };
-  return { state, bars, timers, listeners, ring, press, sent, money, version: context.CrmVersion, settle: async () => { for (let i = 0; i < 20; i += 1) await new Promise(done => setImmediate(done)); } };
+  return { context, state, bars, timers, listeners, ring, press, sent, money, version: context.CrmVersion, settle: async () => { for (let i = 0; i < 20; i += 1) await new Promise(done => setImmediate(done)); } };
 }
 const publish = (page: ReturnType<typeof boot>, at = OPENED + HOUR) => { page.state.served = html.replace(/\?v=[^"]+/, '?v=20990101-next'); page.state.publishedAt = at; };
 
@@ -113,6 +113,40 @@ test('a money button in an old page asks for the reload and sends nothing', asyn
   const answer = await page.money();
   assert.deepEqual([answer.ok, answer.status, answer.body.error.code, page.sent.length, page.bars.length], [false, 409, 'old_page', 0, 1]);
   assert.match(answer.body.error.message, /Reload the page, then try again\. Nothing was sent\./);
+  assert.equal(answer.body.reload, true);
+});
+
+test('a double press on Refund now in an old page leaves the refusal up to be read, and only a later press reloads', async () => {
+  const page = boot();
+  publish(page);
+  await page.version.check();
+  Object.assign(page.context, { crypto: globalThis.crypto, URLSearchParams });
+  page.context.document.getElementById = (id: string) => (id === 'new-version' ? page.bars[0] || null : null);
+  vm.runInContext(readFileSync(new URL('../ui/transactions-desk.js', import.meta.url), 'utf8'), page.context);
+  const row = { paymentRef: 'p1', type: 'payment', status: 'paid', paidOn: '2027-01-02', method: 'Visa ending 1111', amountCents: 2110, refundableCents: 2110, canRefund: true };
+  const sent: string[] = [];
+  const ctx: any = {
+    live: true, token: () => 'token-1', render() {}, esc: String, money: (cents: number) => '$' + (cents / 100).toFixed(2),
+    api: (path: string, options: any = {}) => page.version.guard(path, options, async () => { if (options.method === 'POST') sent.push(path); return { ok: true, status: 200, body: { transactions: [row] } }; }),
+  };
+  const desk = page.context.CrmTransactions;
+  assert.equal(await desk.openRefund(ctx, { paymentRef: 'p1', amountCents: 2110, reason: 'Wrong size' }), '');
+  /** The main button is always in the same place. */
+  const main = async () => {
+    const act = /class="big primary" data-act="([^"]+)"/.exec(desk.dialog(ctx))![1];
+    desk.handle(act, { getAttribute: () => null }, ctx);
+    await page.settle();
+    return act;
+  };
+  assert.equal(await main(), 'tx-refund-review');
+  assert.equal(await main(), 'tx-refund-send');
+  page.state.now += 250;
+  assert.equal(await main(), 'tx-refund-reload');
+  assert.deepEqual([page.state.reloads, sent.length], [0, 0]);
+  assert.match(desk.dialog(ctx), /Nothing was refunded\.[\s\S]*new version of the CRM/);
+  page.state.now += 1000;
+  await main();
+  assert.deepEqual([page.state.reloads, sent.length], [1, 0]);
 });
 
 test('a charge with no answer can still be asked about in the old page, with the same key only', async () => {
@@ -156,7 +190,9 @@ test('the reload is not offered while a payment is on its way or has no answer',
   await first;
   page.listeners.visibilitychange();
   assert.equal(page.bars.length, 0, 'no answer');
-  assert.match((await page.money({ ok: true, status: 200 }, { idempotencyKey: 'k2' })).body.error.message, /another payment on this page has no answer yet.*press its button again first/);
+  const held = await page.money({ ok: true, status: 200 }, { idempotencyKey: 'k2' });
+  assert.match(held.body.error.message, /another payment on this page has no answer yet.*press its button again first/);
+  assert.equal(held.body.reload, false, 'a reload would lose that number');
   assert.equal(page.bars.length, 0);
   assert.equal((await page.money()).status, 200);
   assert.equal(page.bars.length, 1, 'answered, so it is offered');
