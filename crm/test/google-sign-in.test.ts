@@ -89,11 +89,14 @@ test('Google sign-in stays off on the main staff page and index.html', () => {
   const clock = boot('https://staff.lvlupma.com/index.html#clock');
   assert.equal(clock.CrmGoogleSignIn.enabled(), false);
 
-  const html = readFileSync(join(root, '../../index.html'), 'utf8');
-  assert.match(html, /window\.STAFF_CRM_FRONT_DOOR = false/);
+  const door = readFileSync(join(root, '../../index.html'), 'utf8');
+  assert.match(door, /staff-front-door\.js/);
+  assert.equal(door.includes('google-sign-in.js'), false);
+  const html = readFileSync(join(root, '../../classic.html'), 'utf8');
   assert.match(html, /const EVENTS_CRM_WRITER = false/);
   assert.equal(html.includes('google-sign-in.js'), false);
   assert.equal(html.includes('CRM_GOOGLE_SIGNIN_ENABLED = true'), false);
+  assert.equal(html.includes('STAFF_CRM_FRONT_DOOR'), false);
   assert.equal(readFileSync(join(root, '../preview/staff.html'), 'utf8').includes('google-sign-in.js'), true);
 });
 
@@ -183,6 +186,6 @@ test('the realtime database: its script loads once, from the place the other scr
   assert.deepEqual(loaded, ['app', 'auth', 'database'].map(name => `https://www.gstatic.com/firebasejs/10.12.0/firebase-${name}-compat.js`));
   assert.equal(page.firebase.apps.length, 1);
   // The classic dashboard on the same address loads the same version.
-  assert.ok(readFileSync(join(root, '../../index.html'), 'utf8').includes(loaded[2]));
+  assert.ok(readFileSync(join(root, '../../classic.html'), 'utf8').includes(loaded[2]));
   await assert.rejects((preview('') as any).CrmGoogleSignIn.database(), /off/);
 });
