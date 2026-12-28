@@ -53,7 +53,7 @@ import { assertHoldLimits } from './school-settings-read.ts';
 import { sendConfirmation } from './first-class-messages.ts';
 import { isFirstClassSchool } from './first-class-titles.ts';
 import { partyMoved } from './party-book.ts';
-import { payerOf } from './payer-scope.ts';
+import { mayShowBought, payerOf } from './payer-scope.ts';
 import { assertUuid, type Sql, type SqlPool } from './query.ts';
 
 export type Db = {
@@ -980,17 +980,17 @@ export async function handlePlatform(input: {
 }
 
 /**
- * What a family login may read of its timeline. Where two payers share the family it is only
- * what the student did, and this parent's own messages: no money, no automatic messages, and
+ * What a family login may read of its timeline. Where two payers share the family, or did, it is
+ * only what the student did, and this parent's own messages: no money, no automatic messages, and
  * no reason for a hold.
  */
 async function timelineFor(pool: PoolLike, actor: Actor, role: string, familyId: string, rows: Array<Record<string, any>>): Promise<Array<Record<string, any>>> {
   const shown = rows.map(({ guardian_id: _whose, ...row }) => row);
   if (role !== 'family') return shown;
   const scope = await payerOf(pool, actor, familyId);
-  if (!scope.separate) return shown;
+  if (!scope.split) return shown;
   return shown.map((row, i) => ({ row, whose: rows[i].guardian_id }))
-    .filter(({ row, whose }) => ['attendance', 'rank', 'hold'].includes(row.kind) || (row.kind === 'message' && !!whose && whose === scope.guardianId))
+    .filter(({ row, whose }) => ['attendance', 'rank', 'hold'].includes(row.kind) || (row.kind === 'message' && mayShowBought(scope, whose)))
     .map(({ row }) => (row.kind === 'hold' ? { ...row, label: 'Hold' } : row));
 }
 

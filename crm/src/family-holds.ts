@@ -709,7 +709,7 @@ function takeBackWords(hold: SavedHold): string {
   return `If the school has already paused your payments, it has to start them again and will confirm the dates with you. ${NOT_BOOKED_AGAIN}`;
 }
 
-function familyView(hold: SavedHold, email: string, visible: Set<string>, mayPlace: boolean, separate = false) {
+function familyView(hold: SavedHold, email: string, visible: Set<string>, mayPlace: boolean, twoPayers = false) {
   return {
     id: hold.id as string | null,
     students: hold.students.filter(row => visible.has(row.memberId)).map(row => ({ memberId: row.memberId, firstName: row.firstName })),
@@ -718,8 +718,8 @@ function familyView(hold: SavedHold, email: string, visible: Set<string>, mayPla
     returnOn: hold.endOn && addDays(hold.endOn, 1),
     state: hold.state,
     placedBy: hold.placedByEmail.toLowerCase() === email.toLowerCase() ? 'you' as const : 'family' as const,
-    // Two payers: the other parent sees that there is a hold, not who placed it.
-    placedByName: separate && hold.placedByEmail.toLowerCase() !== email.toLowerCase() ? null : hold.placedByName,
+    // Two payers, now or before: the other parent sees that there is a hold, not who placed it.
+    placedByName: twoPayers && hold.placedByEmail.toLowerCase() !== email.toLowerCase() ? null : hold.placedByName,
     canWithdraw: mayPlace && hold.state === 'upcoming',
     /** What to say before the family takes it back. */
     takeBack: mayPlace && hold.state === 'upcoming' ? takeBackWords(hold) : null,
@@ -746,7 +746,7 @@ async function familyPage(pool: SqlPool, env: Env, actor: Actor, reach: Reach, t
     const hidden = !!actor.viewAs && group.students.some(row => !visible.has(row.id));
     const why = hidden ? { code: 'view_partial', message: 'This membership is shared with a student who is not shown here.' } : whyNot(student, group, rules, reach);
     const earliest = why ? null : earliestStart(group, rules, today);
-    const holds = own.filter(hold => hold.state !== 'withdrawn' && hold.students.some(row => row.memberId === student.id)).map(hold => familyView(hold, actor.email, visible, !reach.noBirthDate, scopes.get(hold.familyId)?.separate));
+    const holds = own.filter(hold => hold.state !== 'withdrawn' && hold.students.some(row => row.memberId === student.id)).map(hold => familyView(hold, actor.email, visible, !reach.noBirthDate, !!scopes.get(hold.familyId)?.split));
     // A hold the school set up is shown too, without a way to change it.
     const bySchool = (group.spans.get(student.id) || []).filter(span => !span.hold).map(span => ({
       id: null, students: [{ memberId: student.id, firstName: student.firstName }], startOn: span.startOn, lastDay: span.endOn, returnOn: span.endOn && addDays(span.endOn, 1),

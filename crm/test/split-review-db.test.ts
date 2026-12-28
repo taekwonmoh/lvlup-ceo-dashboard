@@ -187,6 +187,77 @@ test('the payment form asks what it is for when one parent pays more than their 
   assert.equal((await pay(whole, 20900)).status, 201);
 });
 
+/** January: Pat's half went through on the card, and Lee's was declined twice. */
+async function leeDeclined(cadence?: 'every_2_weeks'): Promise<SplitKid> {
+  await w.reset();
+  const kid = await splitKid(w, cadence ? { cadence } as any : {});
+  w.answers.set(kid.lee.profile, ['decline']);
+  await w.run();
+  assert.deepEqual((await sharesOf(w, kid, '2027-01-01')).map((row: any) => row.status), ['paid', 'declined']);
+  w.answers.delete(kid.lee.profile);
+  w.charges.length = 0;
+  return kid;
+}
+
+test('one parent brings the other parent’s declined half in cash: the form asks before it is saved', async () => {
+  const pay = (kid: Kid, more: Record<string, unknown> = {}) => w.call(w.login(), 'POST', '/v1/pos/manual-payment', {
+    memberId: kid.member, method: 'cash', paidOn: '2027-01-02', lineItems: [{ category: 'tuition', description: 'Tuition', amountCents: 10450 }], ...more,
+  }, { MANUAL_PAYMENTS_ENABLED: '1' }).catch((err: any) => ({ status: err.status, body: { error: { code: err.code, message: err.message, details: err.details } } as any }));
+  const asked = async (kid: SplitKid, payer: Payer) => (await pay(kid, { paidOn: undefined, payerGuardianId: payer.id }));
+  const day = () => w.pool.query(`update manual_payments set paid_on = '2027-01-02' where method = 'cash'`);
+
+  let kid = await leeDeclined();
+  const question = await asked(kid, kid.pat);
+  assert.deepEqual([question.status, question.body.error.code, question.body.error.details], [409, 'whole_or_share', { otherShare: { dueOn: '2027-01-01', leftCents: 10450 } }]);
+  assert.match(question.body.error.message, /Is this for the other parent’s share\?/);
+  assert.equal((await w.rows(`select 1 from manual_payments where method = 'cash'`)).length, 0, 'nothing is saved before the answer');
+  assert.equal((await asked(kid, kid.lee)).status, 201, 'Lee brings Lee’s own share, so nobody asks');
+
+  // Yes: it goes on Lee's share, Lee's card is left alone, and February is a normal month.
+  kid = await leeDeclined();
+  const yes = await pay(kid, { paidOn: undefined, payerGuardianId: kid.pat.id, splitCovers: 'both' });
+  assert.equal(yes.status, 201, JSON.stringify(yes.body));
+  assert.deepEqual((await sharesOf(w, kid, '2027-01-01')).map((row: any) => [row.status, row.paid_cents]), [['paid', 10450], ['paid', 10450]]);
+  assert.equal((await w.item(kid, '2027-01-01')).status, 'settled');
+  assert.equal((await w.one(`select payer_guardian_id::text as id from manual_payments where method = 'cash'`)).id, kid.pat.id, 'it stays Pat’s payment');
+  await day();
+  for (const on of ['2027-01-04', '2027-01-08']) await w.at(on).run();
+  assert.deepEqual(on.charged(), []);
+  await w.at('2027-02-01').run();
+  assert.deepEqual(on.charged(), [[kid.pat.profile, 10450], [kid.lee.profile, 10450]]);
+
+  // No: Lee still pays Lee's own, and Pat's cash is Pat's February.
+  kid = await leeDeclined();
+  assert.equal((await pay(kid, { paidOn: undefined, payerGuardianId: kid.pat.id, splitCovers: 'own' })).status, 201);
+  await day();
+  await w.at('2027-01-04').run();
+  assert.deepEqual(on.charged(), [[kid.lee.profile, 10450]]);
+
+});
+
+test('the other parent’s declined half brought where nobody is asked: that card waits every morning until staff answer', async () => {
+  for (const cadence of [undefined, 'every_2_weeks'] as const) {
+    const kid = await leeDeclined(cadence);
+    const cash = await w.deskPaid(kid.family, '2027-01-02', 10450, { memberId: kid.member, payerGuardianId: kid.pat.id });
+    for (const on of ['2027-01-04', '2027-01-08']) await w.at(on).run();
+    assert.deepEqual(on.charged(), [], cadence);
+    const lee = (await sharesOf(w, kid, '2027-01-01'))[1];
+    const share = await unpaid(lee.id);
+    assert.deepEqual([share.chargeNow, share.waiting.payments.length, share.waiting.payments[0].otherPayer], [null, 1, true]);
+    assert.match(share.waiting.payments[0].text, /^Pat Sample paid \$104\.50 .* None of it is used yet\. Is it for this share, or only for Pat Sample's own shares, this month and later\?$/);
+    await assert.rejects(on.staff('POST', `shares/${lee.id}/charge`, { expectedCents: 10450 }), { code: 'payment_waiting' });
+    await on.staff('POST', 'splits/place-payment', { paymentRef: cash.paymentRef, shareId: lee.id });
+    assert.deepEqual((await sharesOf(w, kid, '2027-01-01')).map((row: any) => row.status), ['paid', 'paid']);
+  }
+
+  // Nobody answered before February: no card is charged for Lee's January.
+  const kid = await leeDeclined();
+  await w.deskPaid(kid.family, '2027-01-02', 10450, { memberId: kid.member, payerGuardianId: kid.pat.id });
+  for (const on of ['2027-01-04', '2027-01-08', '2027-02-01', '2027-02-02']) await w.at(on).run();
+  assert.equal((await sharesOf(w, kid, '2027-01-01'))[1].status, 'declined');
+  assert.equal(on.charged().filter(([profile]) => profile === kid.lee.profile).length, 1, 'only Lee’s own February');
+});
+
 test('a share a person already paid for is not offered to be charged until staff answer', async () => {
   await w.reset();
   const kid = await splitKid(w, { hand: [2] });

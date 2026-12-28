@@ -10,8 +10,9 @@
  *
  * Parents who live apart may not want their number shared, so a family login
  * sees contacts the studio added with the phone and email masked, and can change
- * only the ones the family added. Where two payers share the family, each sees and changes
- * the details of the ones they added themselves, and nobody else's.
+ * only the ones the family added. Where two payers share the family, or did, each sees and
+ * changes the details of the ones they added themselves, and nobody else's. A contact that is
+ * really the other payer is only called "Another parent" there. Staff always see the name.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { toE164 } from './automation-run.ts';
@@ -84,13 +85,44 @@ function maskEmail(email: string): string {
   return email.includes('@') ? email.slice(0, 1) + '•••@' + email.split('@')[1] : '';
 }
 
-const isTheirs = (row: Row, scope: PayerScope): boolean => !scope.separate || (!!row.added_by_guardian_id && row.added_by_guardian_id === scope.guardianId);
+/** One nobody's name is on may hold the other parent's number, so with two payers, now or before, it is nobody's. */
+const isTheirs = (row: Row, scope: PayerScope): boolean => !scope.split || (!!row.added_by_guardian_id && row.added_by_guardian_id === scope.selfId);
+
+/** What one of two payers reads in place of the other one's name. */
+export const ANOTHER_PARENT = 'Another parent';
+const digits = (value: unknown) => str(value).replace(/\D/g, '').slice(-10);
+const lower = (value: unknown) => str(value).toLowerCase();
+
+/**
+ * How much of a contact one parent may read where two payers share the family, or did. The same on
+ * every page. all: they added it. name: somebody else did. nothing: it is really the other payer, by
+ * name, address, or number.
+ */
+export async function contactRule(db: Sql, scope: PayerScope): Promise<(row: Row) => 'all' | 'name' | 'nothing'> {
+  if (!scope.split) return () => 'all';
+  const people = (await db.query(
+    `select g.id::text as id, g.first_name, g.last_name, g.email, g.secondary_email, g.email_2, g.phone, g.phone_2
+       from guardians g where g.id in (select p.guardian_id from payment_split_payers p join payment_splits s on s.id = p.split_id where s.family_id = $1) or g.id = $2::uuid`,
+    [scope.familyId, scope.selfId],
+  )).rows as Row[];
+  const named = (row: Row, person: Row) => !!lower(row.first_name) && lower(row.first_name) === lower(person.first_name) && lower(row.last_name) === lower(person.last_name);
+  const [others, self] = [people.filter(person => person.id !== scope.selfId), people.find(person => person.id === scope.selfId)];
+  return row => {
+    if (isTheirs(row, scope)) return 'all';
+    if (!(self && named(row, self)) && others.some(person => named(row, person)
+      || (!!lower(row.email) && [person.email, person.secondary_email, person.email_2].map(lower).includes(lower(row.email)))
+      || (!!digits(row.phone) && [person.phone, person.phone_2].map(digits).includes(digits(row.phone))))) return 'nothing';
+    return 'name';
+  };
+}
 
 /** What a family login may see. Studio-added and imported rows are masked and read-only. */
-function familyView(row: Row, scope: PayerScope) {
+async function familyView(db: Sql, row: Row, scope: PayerScope, rule?: Awaited<ReturnType<typeof contactRule>>) {
   const contact = contactView(row);
-  const editable = contact.addedBy === 'family' && isTheirs(row, scope);
-  if (scope.separate && !editable) return { ...contact, phone: '', email: '', editable };
+  const may = (rule || await contactRule(db, scope))(row);
+  if (may === 'nothing') return { ...contact, firstName: ANOTHER_PARENT, lastName: '', relationship: '', phone: '', email: '', editable: false };
+  if (may === 'name') return { ...contact, phone: '', email: '', editable: false };
+  const editable = contact.addedBy === 'family';
   return {
     ...contact,
     phone: editable ? contact.phone : maskPhone(contact.phone),
@@ -247,10 +279,13 @@ export async function handleFamilyContacts(input: Input): Promise<{ status: numb
   // A student's own login does not manage the family's contacts.
   if (!actor || actor.role !== 'guardian') throw new CrmError(403, 'forbidden', 'Sign in with the parent account to manage contacts.');
   if (parts.length === 3 && method === 'GET') {
-    const contacts: Row[] = [];
-    for (const familyId of actor.familyIds) contacts.push(...await loadFamilyContacts(pool, familyId));
+    const contacts: unknown[] = [];
     const scopes = await payersOf(pool, actor, actor.familyIds);
-    return { status: 200, body: { contacts: contacts.map(row => familyView(row, scopes.get(str(row.family_id))!)) } };
+    for (const familyId of actor.familyIds) {
+      const rule = await contactRule(pool, scopes.get(familyId)!);
+      for (const row of await loadFamilyContacts(pool, familyId)) contacts.push(await familyView(pool, row, scopes.get(familyId)!, rule));
+    }
+    return { status: 200, body: { contacts } };
   }
   if (method === 'POST') {
     let familyId = actor.familyIds[0];
@@ -262,7 +297,7 @@ export async function handleFamilyContacts(input: Input): Promise<{ status: numb
     }
     const scope = await payerOf(pool, actor, familyId);
     if (scope.separate && !scope.guardianId) throw new CrmError(409, 'ask_front_desk', 'Please ask the front desk to add this contact.');
-    return { status: 201, body: { contact: familyView(await addContact(pool, actor, familyId, input.body, 'family', scope.guardianId), scope) } };
+    return { status: 201, body: { contact: await familyView(pool, await addContact(pool, actor, familyId, input.body, 'family', scope.guardianId), scope) } };
   }
   const row = await findContact(pool, actor.familyIds, parts[3]);
   if (row.added_by !== 'family') throw new CrmError(403, 'studio_contact', 'The studio added this contact. Ask the front desk to change it.');
@@ -272,5 +307,5 @@ export async function handleFamilyContacts(input: Input): Promise<{ status: numb
     await removeContact(pool, actor, row);
     return { status: 200, body: { removed: str(row.id) } };
   }
-  return { status: 200, body: { contact: familyView(await editContact(pool, actor, row, input.body), scope) } };
+  return { status: 200, body: { contact: await familyView(pool, await editContact(pool, actor, row, input.body), scope) } };
 }

@@ -427,6 +427,37 @@ test('when one parent paid about the whole bill, staff answer that before the ot
   assert.deepEqual(w.charges, []);
 });
 
+test('the payment form asks if cash is for the other parent’s share, when this parent’s own is paid', async () => {
+  const kid = await splitKid(w, { name: 'Finn', dueOn: today, startOn: plus(-5) });
+  await w.pool.query(`update split_agreements set first_charge_on = $2::date where split_id = $1`, [kid.split, plus(-5)]);
+  w.answers.set(kid.lee.profile, ['decline']);
+  await w.at(today).run();
+  const shares = () => w.rows(`select status, paid_cents from recurring_billing_shares order by slot`);
+  assert.deepEqual((await shares()).map(row => row.status), ['paid', 'declined']);
+  const charged = w.charges.length;
+  const page = await desk();
+  await page.open(kid.member);
+  const put = (name: string, value: string) => { try { page.type('mp-field', { 'data-key': kid.member, 'data-field': name }, value); } catch { /* the harness has no card to clean up */ } };
+  const fill = (rows: ReadonlyArray<readonly [string, string]>) => rows.forEach(([name, value]) => put(name, value));
+  fill([['category', 'tuition'], ['once', 'month'], ['amount', '209'], ['payer', 'both']]);
+  await page.tap('mp-record', { 'data-key': kid.member });
+  assert.match(page.text(), /One parent already paid their share of the .* bill\. Record one payment for each parent\. Nothing was recorded\./);
+  fill([['amount', '104.50'], ['payer', kid.pat.id]]);
+  await page.tap('mp-record', { 'data-key': kid.member });
+  assert.match(page.text(), /Is this for the other parent’s share\? Pat’s share of the .* bill is paid\. The other parent still owes \$104\.50\. Yes\. Put it on the other parent’s share\. Their card is not charged for what it pays\. No, it is only for Pat’s own next months\./);
+  await page.tap('mp-record', { 'data-key': kid.member });
+  assert.match(page.text(), /Say if this is for the other parent’s share\./);
+  assert.equal((await w.rows(`select 1 from manual_payments where method = 'cash'`)).length, 0);
+  put('covers', 'both');
+  await page.tap('mp-record', { 'data-key': kid.member });
+  // Pat's card paid the same amount today, so staff are also asked if it is that one.
+  assert.match(page.text(), /It’s a different payment, record it/);
+  await page.tap('mp-confirm', { 'data-key': kid.member });
+  assert.deepEqual((await shares()).map(row => [row.status, row.paid_cents]), [['paid', 10450], ['paid', 10450]]);
+  assert.equal(w.charges.length, charged, 'no card was charged for it');
+  assert.doesNotMatch(page.text(), /Is this for the other parent’s share/);
+});
+
 test('saved methods and transactions name the payer, and a new card needs an owner', async () => {
   const kid = await halfPaid();
   const list = (await api(w.login(), 'GET', `/v1/payment-methods?memberId=${kid.member}`)).body as any;

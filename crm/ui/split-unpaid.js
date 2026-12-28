@@ -81,7 +81,7 @@
       '<p>' + esc(whoPaid(ctx, share)) + '</p>' + (share.reasonText ? '<p class="meta">' + esc(share.reasonText + (share.retryOn && share.mode === 'auto' ? ' It is tried again on ' + day(share.retryOn) + '.' : '')) + '</p>' : '') +
       (share.checkKey ? '<p class="note">Invoice ' + esc(share.invoiceNumber) + '. Somebody has to answer this under Charges to check. Do not take this payment again before that.</p>' : '') +
       (wait ? '<div class="note sp-new">' + wait.payments.map(function (row, index) {
-        return '<p>' + esc(row.text) + '</p>' + (can.readOnly || !can.recordByHand ? '' : btn(ctx, 'su-place', row.otherPayer ? 'It paid the whole bill. Put it on this share too' : 'Yes. Put it on this bill', share.id).replace('data-act=', 'data-nth="' + index + '" data-act='));
+        return '<p>' + esc(row.text) + '</p>' + (can.readOnly || !can.recordByHand ? '' : btn(ctx, 'su-place', row.otherPayer ? (row.allLeft ? 'It is for this share. Put it here' : 'It paid the whole bill. Put it on this share too') : 'Yes. Put it on this bill', share.id).replace('data-act=', 'data-nth="' + index + '" data-act='));
       }).join('') + '</div>' : '') +
       (share.note ? '<p class="meta">' + esc(share.note) + '</p>' : '') + (acts ? '<div class="sp-acts">' + acts + '</div>' : '') + '</div>';
   }

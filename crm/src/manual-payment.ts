@@ -44,6 +44,7 @@ import { saveCountedSql, TUITION_KINDS } from './payments-ledger.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertAgreedTotal, priceSale, type PricedSale } from './sale-pricing.ts';
 import { emailSaleReceipt, savedReceipt } from './sale-receipt.ts';
+import { otherOpenShares, placePayment } from './split-shares.ts';
 import { findPossibleDuplicates, type PossibleDuplicate } from './manual-payment-duplicates.ts';
 import { posCategoryOk, posCategoryLabel, type PosCategoryId } from './pos-charge.ts';
 
@@ -267,14 +268,28 @@ async function payerNamed(pool: SqlPool, familyId: string | null, asked: unknown
 /**
  * One of two payers paid more than their share of a month. Only staff know if that was the whole
  * month for both parents, or this parent's own next months, so they say it before it is saved.
+ * The same when their own share of a bill is paid and the other parent's is not: then any amount asks.
  */
 async function sharePaidFor(pool: SqlPool, draft: ManualPaymentDraft, target: PaymentTarget, asked: unknown): Promise<'own' | 'both' | null> {
   const cents = draft.lines.filter(line => TUITION_KINDS.includes(line.category)).reduce((sum, line) => sum + line.lineTotalCents, 0);
   if (!target.payerGuardianId || !target.familyId || !draft.memberId || !cents) return null;
   if (asked === 'own' || asked === 'both') return asked;
+  const [open] = await otherOpenShares(pool as unknown as Queryable, { familyId: target.familyId, memberId: draft.memberId, guardianId: target.payerGuardianId });
+  if (open) throw new CrmError(409, 'whole_or_share', 'This parent already paid their share, and the other parent’s share is still open. Is this for the other parent’s share? Nothing was recorded.', { otherShare: { dueOn: open.dueOn, leftCents: open.leftCents } });
   const next = await nextShareOf(pool as unknown as Queryable, { familyId: target.familyId, memberId: draft.memberId, guardianId: target.payerGuardianId, today: chicagoToday() });
   if (!next || cents <= next.shareCents || (cents === next.ownCents && cents !== next.billCents)) return null;
   throw new CrmError(409, 'whole_or_share', 'This is more than this parent’s share of one bill. Say what it pays for. Nothing was recorded.', next);
+}
+
+/** Staff said it is for the other parent too, so it goes on the share that is still open, and nobody asks a second time. What fails here waits under Shares not paid yet. */
+async function putOnOtherShare(pool: SqlPool, target: PaymentTarget, memberId: string, paymentRef: string, by: string): Promise<void> {
+  try {
+    for (const share of await otherOpenShares(pool as unknown as Queryable, { familyId: target.familyId!, memberId, guardianId: target.payerGuardianId! })) {
+      await withTx(pool, client => placePayment(client, share.id, { paymentRef, by, forBoth: true }));
+    }
+  } catch (err) {
+    if (!(err instanceof CrmError && err.code === 'payment_used')) console.error(JSON.stringify({ event: 'other_share_not_placed', paymentRef, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+  }
 }
 
 export async function resolvePaymentTarget(pool: SqlPool, draft: ManualPaymentDraft, actor: Actor): Promise<PaymentTarget> {
@@ -592,6 +607,7 @@ export async function handleManualPayment(input: {
     if (earlier) return earlier;
     throw new CrmError(409, 'key_in_use', 'That sale number was used for another sale. Refresh the page and start again.');
   }
+  if (target.splitCovers === 'both' && target.payerGuardianId && draft.memberId) await putOnOtherShare(pool, target, draft.memberId, result.paymentRef, actor.email);
   await settleAfterDeskPayment(pool, { familyId: target.familyId, memberId: draft.memberId, kinds: sale.lines.map(line => line.category) });
   const receiptEmail = await emailSaleReceipt(pool, input.followUp, result.paymentRef);
   return {

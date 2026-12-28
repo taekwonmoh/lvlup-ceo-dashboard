@@ -4264,6 +4264,15 @@
     var paid = payers.filter(function (row) { return row.guardianId === form.payer; })[0];
     var name = paid ? String(paid.name).split(' ')[0] : 'Each parent';
     var both = form.payer === 'both';
+    // Their own share is paid already, and the other parent's is not.
+    var open = form.share.otherShare;
+    if (open) {
+      return '<fieldset class="mp-covers" role="group" aria-label="Is this for the other parent’s share?"><legend>Is this for the other parent’s share?</legend>' +
+        '<p class="meta">' + esc(name + '’s share of the ' + mpDate(open.dueOn) + ' bill is paid. The other parent still owes ' + uiLib.money(open.leftCents) + '.') + '</p>' +
+        [['both', 'Yes. Put it on the other parent’s share. Their card is not charged for what it pays.'], ['own', 'No, it is only for ' + name + '’s own next months. The other parent still pays their share.']].map(function (row) {
+          return '<label class="sp-choice"><input type="radio" name="mp-covers" data-act="mp-field" data-key="' + esc(key) + '" data-field="covers" value="' + row[0] + '"' + (form.covers === row[0] ? ' checked' : '') + '><span>' + esc(row[1]) + '</span></label>';
+        }).join('') + '</fieldset>';
+    }
     return '<fieldset class="mp-covers" role="group" aria-label="What does it pay for?"><legend>What does it pay for?</legend>' +
       '<p class="meta">' + esc(both ? 'One of the halves is more than that parent’s share of one bill.' : name + '’s share of one bill is ' + uiLib.money(form.share.shareCents) + ', and the whole bill is ' + uiLib.money(form.share.billCents) + '.') + '</p>' +
       [['both', 'The whole bill, for both parents. The other parent is not charged for it.'], ['own', both ? 'Only their own shares, this month and later.' : 'Only ' + name + '’s own share. The rest is for ' + name + '’s next months, or a brother or sister.']].map(function (row) {
@@ -4351,7 +4360,7 @@
     if (who && mpTuition(category) && !form.once) { mpSay(key, 'bad', 'Choose what this tuition pays for: one month, or paid once.'); return; }
     var payers = who ? form.payers || payersOf(key) : [];
     if (payers.length && !form.payer) { mpSay(key, 'bad', 'Choose who paid.'); return; }
-    if (form.share && !form.covers) { mpSay(key, 'bad', 'Choose what it pays for: the whole bill, or one parent’s share.'); return; }
+    if (form.share && !form.covers) { mpSay(key, 'bad', form.share.otherShare ? 'Say if this is for the other parent’s share.' : 'Choose what it pays for: the whole bill, or one parent’s share.'); return; }
     if (walkin ? !(uiLib.dataMode() === 'live' && liveSignedIn()) : !payLive(key)) {
       mpSay(key, 'ok', 'Preview only. Nothing was recorded.');
       return;
@@ -4408,10 +4417,13 @@
       } else if (res.status === 409 && b && b.error && b.error.code === 'choose_payer') {
         form.payers = (b.error.details && b.error.details.choices) || [];
         mpSay(key, 'bad', 'Two people pay for this family. Choose who paid. Nothing was recorded.');
+      } else if (res.status === 409 && b && b.error && b.error.code === 'whole_or_share' && halves && b.error.details && b.error.details.otherShare) {
+        // One of them has paid already, so a half from each would not be right for either.
+        mpSay(key, 'bad', 'One parent already paid their share of the ' + mpDate(b.error.details.otherShare.dueOn) + ' bill. Record one payment for each parent. Nothing was recorded.');
       } else if (res.status === 409 && b && b.error && b.error.code === 'whole_or_share') {
         form.share = b.error.details || {};
         form.covers = '';
-        mpSay(key, 'bad', 'This is more than one parent’s share. Choose what it pays for. Nothing was recorded.');
+        mpSay(key, 'bad', form.share.otherShare ? 'The other parent’s share is not paid yet. Say if this is for that share. Nothing was recorded.' : 'This is more than one parent’s share. Choose what it pays for. Nothing was recorded.');
       } else if (res.status === 409 && b && b.error && b.error.code === 'possible_duplicate') {
         form.dupes = b.duplicates || [];
         mpRender();

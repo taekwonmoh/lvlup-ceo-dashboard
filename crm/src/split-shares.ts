@@ -510,6 +510,18 @@ export async function placePayment(client: Sql, shareId: string, input: { paymen
   return cents;
 }
 
+/** Shares of this student's open bills that the other payer still owes, where this payer's own share is paid. Oldest first. */
+export async function otherOpenShares(db: Queryable, input: { familyId: string; memberId: string; guardianId: string }): Promise<Array<{ id: string; dueOn: string; leftCents: number }>> {
+  return (await db.query(
+    `select x.id::text as id, i.bill_date::text as due_on, x.amount_cents - x.paid_cents as left_cents
+       from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id join memberships ms on ms.id = i.membership_id
+       join recurring_billing_shares own on own.item_id = x.item_id and own.guardian_id = $3 and own.status = 'paid'
+      where ms.family_id = $1 and i.status = 'split' and x.guardian_id <> $3 and x.status in ('due', 'declined', 'error') and x.amount_cents > x.paid_cents
+        and exists (select 1 from membership_members mm where mm.membership_id = i.membership_id and mm.member_id = $2)
+      order by i.bill_date, i.id`, [input.familyId, input.memberId, input.guardianId])).rows
+    .map(row => ({ id: String(row.id), dueOn: String(row.due_on), leftCents: Number(row.left_cents) }));
+}
+
 /** Nobody owes the rest of this share. */
 export async function waiveShare(client: Sql, shareId: string, input: { by: string; note: string }): Promise<void> {
   const share = await lockShare(client, shareId);

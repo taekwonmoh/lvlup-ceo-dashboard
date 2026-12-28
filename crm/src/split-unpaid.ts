@@ -70,6 +70,8 @@ export type WaitingPayment = {
   ref: string; on: string; cents: number; how: string; payerName: string | null; text: string;
   /** The other payer made it, and may have paid this share too. */
   otherPayer: boolean;
+  /** None of it is used yet, so the other payer's own share of this bill was paid another way. */
+  allLeft: boolean;
 };
 export type UnpaidShare = ShareView & { chargeNow: ChargeOffer | null; canQueue: boolean; waiting: { reasonText: string; payments: WaitingPayment[]; ifNot: ChargeOffer | null } | null };
 
@@ -89,8 +91,9 @@ async function waitingFor(db: Queryable, share: ShareView, line: PlanLine | unde
     const payerName = String(row?.payer_name || '').trim() || null;
     const otherPayer = !!row?.payer_id && row.payer_id !== share.guardianId;
     const paid = (cents: number) => `${payerName || 'Somebody in this family'} paid ${dollars(cents)}${how ? ` ${how.toLowerCase().startsWith('in ') ? how : how.toLowerCase()}` : ''} on ${prettyDay(payment.on)}.`;
-    const text = otherPayer ? `${paid(Number(row.cents))} ${dollars(payment.cents)} of it is not used yet. Did it pay the whole bill, or only ${payerName}'s own share, this month and later?` : `${paid(payment.cents)} Is it for this bill?`;
-    return { ref: payment.ref, on: payment.on, cents: payment.cents, how, payerName, otherPayer, text };
+    const allLeft = Number(row?.cents) === payment.cents;
+    const text = otherPayer && allLeft ? `${paid(payment.cents)} None of it is used yet. Is it for this share, or only for ${payerName}'s own shares, this month and later?` : otherPayer ? `${paid(Number(row.cents))} ${dollars(payment.cents)} of it is not used yet. Did it pay the whole bill, or only ${payerName}'s own share, this month and later?` : `${paid(payment.cents)} Is it for this bill?`;
+    return { ref: payment.ref, on: payment.on, cents: payment.cents, how, payerName, otherPayer, allLeft, text };
   });
 }
 

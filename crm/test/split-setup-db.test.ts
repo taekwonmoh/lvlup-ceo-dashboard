@@ -308,6 +308,8 @@ test('the portal tick: a payer agrees to their own share, and never sees the oth
     [[['Avery'], 20900, 12540, 60, 'each month', '2027-01-01', true, 'needs_method']]);
   assert.doesNotMatch(JSON.stringify(page), new RegExp(`Lee|${lee.id}|${lee.email}`));
   const share = page.shares[0];
+  assert.equal(share.otherShare, true, 'that there is another share');
+  assert.doesNotMatch(JSON.stringify(page), /8360|83\.60|otherShareCents/, 'and never how much it is');
   await assert.rejects(portal(pat, kid, { id: share.id, agreeKey: share.agreeKey, agree: true }), { code: 'needs_method' });
   await assert.rejects(portal(lee, kid, { id: share.id, agreeKey: share.agreeKey, agree: true }), { code: 'terms_changed' });
   await payerCard(w, kid.family, pat);

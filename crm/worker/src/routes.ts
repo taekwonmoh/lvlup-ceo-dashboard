@@ -2923,7 +2923,8 @@ export async function dispatchCrm(input: {
       const fam = await getFamily(pool, parts[2]);
       if (!fam) return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
       const household = actor.role === 'guardian' || actor.role === 'member' ? await payerOf(pool as unknown as Queryable, actor, String(fam.id)) : null;
-      const guardians = household?.separate ? fam.guardians.filter((g: { id: string }) => g.id === household.guardianId) : fam.guardians;
+      // Also after a split has ended: one parent never reads the other one's address.
+      const guardians = household?.split ? fam.guardians.filter((g: { id: string }) => g.id === household.selfId) : fam.guardians;
       const members = actor.role === 'member'
         ? fam.members.filter((m: { id: string }) => m.id === actor.memberId)
         : fam.members;
@@ -2932,7 +2933,7 @@ export async function dispatchCrm(input: {
         body: {
           id: fam.id,
           displayName: fam.display_name,
-          ...(household?.separate ? { otherGuardians: fam.guardians.length - guardians.length } : {}),
+          ...(household?.split ? { otherGuardians: fam.guardians.length - guardians.length } : {}),
           guardians: guardians.map((g: { id: string; email: string; role: string }) => ({
             id: g.id, email: g.email, role: g.role,
           })),

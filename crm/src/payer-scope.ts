@@ -88,7 +88,12 @@ export const mayShow = (scope: PayerScope, payerGuardianId: string | null | unde
 /** Who a payment this person makes for themselves belongs to, like an event. Null in a family that never had a split. */
 export const boughtBy = (scope: PayerScope): string | null => (scope.split ? scope.selfId : null);
 
-/** May this login see a payment somebody made that way? A parent who is not a payer still sees their own. */
+/**
+ * May this login see something that belongs to one person: a payment made that way, or a
+ * message? The same while the split is on and after it has ended: only whose it is. What
+ * nobody's name is on is shown to neither while two payers share the family. A parent who is not
+ * a payer still sees their own.
+ */
 export const mayShowBought = (scope: PayerScope, payerGuardianId: string | null | undefined): boolean =>
   !scope.split || (payerGuardianId ? payerGuardianId === scope.selfId : !scope.separate);
 

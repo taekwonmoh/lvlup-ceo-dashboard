@@ -9,7 +9,7 @@ import { readSide, SIDE_LOCATIONS, type Side } from './brand-side.ts';
 import { sideView, unfiledOnSide } from './conversations.ts';
 import { familyMarketingOptIn } from './automation-run.ts';
 import { REVIEW_URL, saveReviewLink } from './review-link.ts';
-import { isSeparate, payerOf, payersOf } from './payer-scope.ts';
+import { isSeparate, mayShowBought, payerOf, payersOf } from './payer-scope.ts';
 import { threadDestinations } from './staff-messages.ts';
 import { recordAutomationTag } from './tag-effects.ts';
 import {
@@ -393,8 +393,7 @@ async function ownThreads(pool: Db, actor: Actor): Promise<(thread: Record<strin
   const scopes = await payersOf(pool, actor, actor.familyIds);
   return thread => {
     const scope = scopes.get(String(thread.family_id));
-    if (!scope?.split) return true;
-    return thread.guardian_id ? thread.guardian_id === scope.selfId : !scope.separate;
+    return !scope || mayShowBought(scope, thread.guardian_id);
   };
 }
 

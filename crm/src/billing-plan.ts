@@ -996,8 +996,8 @@ const owedOn = ({ part, line }: Draft) => (part ? part.owedCents : line.tuitionC
 type OpenShare = {
   id: string; itemId: string; splitId: string; slot: Slot; scheduleId: string; locationId: string; dueOn: string; status: string; reason: string | null;
   amountCents: number; paidCents: number; attempts: number; retryOn: string | null; needsStaff: boolean; profileId: string | null;
-  /** The whole bill, and what each payment already put on it. */
-  billCents: number; settledWith: SettledPart[];
+  /** The whole bill, what each payment already put on it, and what the other payer's share has paid so far, also by card. */
+  billCents: number; settledWith: Array<SettledPart & { share?: string }>; otherPaidCents: number;
 };
 
 type OpenItem = {
@@ -1175,7 +1175,8 @@ export async function planBillingRun(db: Queryable, input: {
   const openShares = (await db.query(
     `select x.id::text as id, x.item_id::text as item_id, x.split_id::text as split_id, x.slot, i.schedule_id::text as schedule_id, i.location_id, i.bill_date::text as due_on,
             x.status, x.reason, x.amount_cents, x.paid_cents, x.attempt_count, x.retry_on::text as retry_on, x.needs_staff, x.payment_profile_id::text as profile_id,
-            i.settled_with, (select sum(o.amount_cents)::int from recurring_billing_shares o where o.item_id = i.id) as bill_cents
+            i.settled_with, (select sum(o.amount_cents)::int from recurring_billing_shares o where o.item_id = i.id) as bill_cents,
+            (select sum(o.paid_cents)::int from recurring_billing_shares o where o.item_id = i.id and o.id <> x.id) as other_paid_cents
        from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id
       where i.location_id = any($1::text[]) and ($2::uuid[] is null or i.schedule_id = any($2::uuid[]))
         and i.status = 'split' and (x.mode = 'auto' or x.id = $4::uuid) and x.status in ('due', 'declined', 'error') and i.bill_date >= $3::date - 90
@@ -1185,7 +1186,7 @@ export async function planBillingRun(db: Queryable, input: {
     id: String(row.id), itemId: String(row.item_id), splitId: String(row.split_id), slot: int(row.slot) as Slot, scheduleId: String(row.schedule_id), locationId: String(row.location_id),
     dueOn: String(row.due_on), status: String(row.status), reason: text(row.reason), amountCents: int(row.amount_cents), paidCents: int(row.paid_cents),
     attempts: int(row.attempt_count), retryOn: asDay(row.retry_on), needsStaff: row.needs_staff === true, profileId: text(row.profile_id),
-    billCents: int(row.bill_cents), settledWith: Array.isArray(row.settled_with) ? row.settled_with as SettledPart[] : [],
+    billCents: int(row.bill_cents), settledWith: Array.isArray(row.settled_with) ? row.settled_with as SettledPart[] : [], otherPaidCents: int(row.other_paid_cents),
   }));
   const rows = (await db.query(
     `${SCHEDULE_SQL}
@@ -1797,9 +1798,9 @@ function holdSharesPaidElsewhere(
     // This payer paid too much for another child, or for an earlier month.
     const ahead = left.filter(payment => payment.payerId && !maybe.includes(payment)
       && (theirs(payment) ? paidAhead(payment, line.tuitionCents) : coversMore(payment) && isFor(payment, draft, payments.gymdesk) !== 'no'));
-    // The other payer paid about the whole bill. This card waits until a person says if that was for both.
+    // The other payer paid about the whole bill, their own share by card or at the desk. This card waits until a person says if that was for both.
     const others = payments.ledger.filter(payment => payment.payerId && payment.payerId !== line.share!.guardianId && maybeForBoth(payment, draft, payments.gymdesk) > 0);
-    const used = draft.share.settledWith.filter(part => part.source === 'ledger' && others.some(payment => payment.ref === part.ref)).reduce((sum, part) => sum + part.cents, 0);
+    const used = draft.share.otherPaidCents + draft.share.settledWith.filter(part => part.share === draft.share.id && part.source === 'ledger' && others.some(payment => payment.ref === part.ref)).reduce((sum, part) => sum + part.cents, 0);
     const both = paidForBoth(others.reduce((sum, payment) => sum + maybeForBoth(payment, draft, payments.gymdesk), 0), used, draft.share.billCents, line.tuitionCents) ? others : [];
     if (!maybe.length && !ahead.length && !both.length) continue;
     held.set(draft, !maybe.length && !ahead.length ? 'other_payer_paid_whole' : !maybe.length ? 'paid_ahead' : maybe.some(payment => isFor(payment, draft, payments.gymdesk) === 'yes') ? 'partial_payment' : 'payment_month_unclear');

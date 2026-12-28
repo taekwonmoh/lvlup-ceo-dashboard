@@ -386,6 +386,22 @@ export function isFamilyWaiverPath(method: string, parts: string[]): boolean {
   return false;
 }
 
+const sameName = (a: unknown, b: unknown) => String(a ?? '').trim().replace(/\s+/g, ' ').toLowerCase() === String(b ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+/**
+ * A signed copy for one login. Where two people pay, or did, the name, the text, and the signature are
+ * only for whoever signed: the parent with that name, or an adult student. Everybody else reads that it
+ * is signed, and on which day.
+ */
+async function signedFor(db: Sql, actor: Actor, row: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const scope = await payerOf(db, actor, String(row.family_id));
+  if (!scope.split) return row;
+  const adult = actor.role === 'member' && row.minor === false && actor.memberId === String(row.participant_id);
+  const me = scope.selfId ? await guardianOf(db, String(row.family_id), actor) : '';
+  if (adult || (me && sameName(me, row.typed_name))) return row;
+  return { id: row.id, participant_id: row.participant_id, participant_name: row.participant_name, signed_on: chicagoToday(new Date(row.signed_at as string)) };
+}
+
 export async function handleFamilyWaivers(input: {
   method: string; parts: string[]; actor: Actor; body: Record<string, unknown>; pool: SqlPool; clientIp?: string; userAgent?: string;
 }) {
@@ -396,13 +412,14 @@ export async function handleFamilyWaivers(input: {
     }
     const id = input.parts[4];
     const row = (await input.pool.query(
-      `select r.id, r.participant_id, r.participant_name, r.typed_name, r.signed_text, r.signed_at, r.version_id, r.signature_method, r.signer_initials, r.drawn_signature, r.photo_opt_out, m.family_id
+      `select r.id, r.participant_id, r.participant_name, r.typed_name, r.signed_text, r.signed_at, r.version_id, r.signature_method, r.signer_initials, r.drawn_signature, r.photo_opt_out, r.minor, m.family_id
          from waiver_signed_records r join members m on m.id::text = r.participant_id
         where r.id = $1`,
       [id],
     )).rows[0];
     if (!row || !input.actor.familyIds.includes(String(row.family_id))) throw new CrmError(404, 'not_found', 'Not found.');
-    return { status: 200, body: { signature: row, persisted: true } };
+    const { minor: _minor, ...signature } = await signedFor(input.pool, input.actor, row);
+    return { status: 200, body: { signature, persisted: true } };
   } catch (err) {
     rethrowDb(err);
   }

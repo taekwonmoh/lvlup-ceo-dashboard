@@ -27,6 +27,7 @@ async function scene(): Promise<Scene> {
   const ids = [kid.member, kid.family, kid.membership, kid.schedule];
   for (const side of ['pat', 'lee'] as const) {
     const [who, secret] = [kid[side], SECRET[side]];
+    if (side === 'pat') await w.pool.query(`insert into member_contacts (family_id, member_id, kind, first_name, last_name, phone) values ($1, $2, 'emergency', 'Neighbor', 'Sample', '+16085550160')`, [kid.family, kid.member]);
     await w.pool.query('update guardians set last_name = $2, email = $3, phone = $4 where id = $1', [who.id, secret.last, secret.email, secret.phone]);
     who.email = secret.email;
     await w.deskPaid(kid.family, '2026-12-20', side === 'pat' ? 3111 : 4222, { payerGuardianId: who.id, lines: [{ category: 'retail', description: secret.buys, amountCents: side === 'pat' ? 3111 : 4222 }] });
@@ -39,6 +40,24 @@ async function scene(): Promise<Scene> {
     const order = (await w.one(`insert into pro_shop_orders (family_id, member_id, location_id, fulfillment_method, pickup_location_id, fulfillment_status, subtotal_cents, total_cents, payer_guardian_id)
       values ($1, $2, 'waunakee', 'studio_pickup', 'waunakee', 'ordered', $3, $3, $4) returning id::text as id`, [kid.family, kid.member, side === 'pat' ? 5177 : 6288, who.id])).id;
     ids.push(contact, thread, profile.id, who.id, order);
+    // The studio's own copy of this parent, on the pickup list.
+    await w.pool.query(`insert into member_contacts (family_id, member_id, kind, first_name, last_name, phone, relationship, label) values ($1, $2, 'pickup', $3, $4, $5, $6, $6)`,
+      [kid.family, kid.member, side === 'pat' ? 'Pat' : 'Lee', secret.last, secret.phone, `Parent called ${secret.last}`]);
+    // A waiver this parent signed, and a hold they asked for.
+    const waiver = `signed-by-${side}-${kid.member}`;
+    await w.pool.query(`insert into waiver_template_versions (id, template_code, version_number, body, sections, published) values ('privacy-v9', 'lvlup_membership', 9, 'Made up words.', '[]'::jsonb, true) on conflict do nothing`);
+    await w.pool.query(
+      `insert into waiver_signed_records (id, template_code, version_id, version_number, signed_text, participant_id, participant_name, minor, typed_name, guardian_name, relationship, drawn_signature, signed_at,
+         ip_address, user_agent, document_hash, record_hash, consent_text, consent_accepted, pdf_sha256, pdf_bytes, signer_group_id, subject_kind, subject_id)
+       values ($1, 'lvlup_membership', 'privacy-v9', 9, $2, $3, 'Riley Sample', true, $4, $4, 'Parent', $5, '2026-12-19T18:00:00Z', '127.0.0.1', 'test', repeat('a', 64), repeat('b', 64), 'I agree to sign.', true, repeat('c', 64),
+         decode(repeat('00', 100), 'hex'), $1, 'member', $3)`,
+      [waiver, `Signed by ${side === 'pat' ? 'Pat' : 'Lee'} ${secret.last} for Riley.`, kid.member, `${side === 'pat' ? 'Pat' : 'Lee'} ${secret.last}`, `drawn:${side === 'pat' ? '4141 4242' : '5151 5252'}`]);
+    ids.push(waiver);
+    hidden[side].push(side === 'pat' ? '4141 4242' : '5151 5252');
+    const hold = (await w.one(`insert into family_holds (family_id, location_id, member_id, start_on, end_on, placed_by_email, placed_by_name) values ($1, 'waunakee', $2, $3::date, $3::date + 40, $4, $5) returning id::text as id`,
+      [kid.family, kid.member, side === 'pat' ? '2027-08-01' : '2027-10-01', secret.email, `${side === 'pat' ? 'Pat' : 'Lee'} ${secret.last}`])).id;
+    await w.pool.query(`insert into family_hold_students (family_hold_id, member_id, hold_year) values ($1, $2, $3)`, [hold, kid.member, side === 'pat' ? 2027 : 2028]);
+    await w.pool.query(`insert into holds (membership_id, start_on, end_on, reason, status, family_hold_id) values ($1, $2::date, $2::date + 40, 'travel', 'approved', $3)`, [kid.membership, side === 'pat' ? '2027-08-01' : '2027-10-01', hold]);
     hidden[side].push(order, side === 'pat' ? '5177' : '6288');
     hidden[side].push(secret.last, secret.email, secret.phone, secret.buys, who.id, profile.id, who.profile, `"${profile.last4}"`, side === 'pat' ? '3111' : '4222', side === 'pat' ? '6085550191' : '6085550192', `${secret.contact.toLowerCase()}@example`);
   }
@@ -76,7 +95,7 @@ async function leaks(s: Scene, who: string, words: string[]): Promise<{ found: s
   const opened = new Set<string>();
   const marker = '00000000-0000-4000-8000-00000000000a';
   const more = ['families/:id/contacts', 'families/:id/statements', 'families/:id/timeline', 'families/:id/credits', 'families/:id/switcher', 'members/:id/timeline', 'members/:id/eligibility', 'members/:id/documents',
-    'messages/threads/:id', 'messages/threads/:id/messages', `family/event-checkout/${CAMP_KEY}`].map(path => '/v1/' + path.replace(':id', marker));
+    'messages/threads/:id', 'messages/threads/:id/messages', 'family/waivers/signed/:id', `family/event-checkout/${CAMP_KEY}`].map(path => '/v1/' + path.replace(':id', marker));
   for (const path of new Set([...everyPath(marker), ...more])) {
     if (path.startsWith('/v1/view-as')) continue;
     const query = `?memberId=${s.kid.member}&familyId=${s.kid.family}`;
@@ -125,9 +144,47 @@ test('after one of them pays the whole bill again, cards, receipts, and an unpai
   await calls.staff('POST', `splits/${s.kid.split}/end`);
   await calls.choose(s.kid.split, { guardianId: s.kid.pat.id, profileId: card.id, agreed: true, agreedOn: '2027-01-01' });
   const pats = [card.id, `"${card.last4}"`, `ending ${card.last4}`, s.kid.pat.profile, shares[0].id, ...receipts];
-  for (const [name, email, words] of [['Lee', s.kid.lee.email, pats], ['Pat', s.kid.pat.email, [shares[1].id, s.kid.lee.profile]], ['a third parent', s.third.email, [...pats, shares[1].id]]] as const) {
-    assert.deepEqual((await leaks(s, guardian(email, s), [...words])).found, [], name);
+  // One rule on every page: the other parent's name, address, number, contacts, messages, hold, and waiver stay theirs, for whoever pays now too.
+  for (const [name, email, words] of [['Lee', s.kid.lee.email, [...pats, ...s.hidden.pat]], ['Pat', s.kid.pat.email, [shares[1].id, s.kid.lee.profile, ...s.hidden.lee]], ['a third parent', s.third.email, [...pats, shares[1].id, ...s.hidden.pat, ...s.hidden.lee]]] as const) {
+    const { found, opened } = await leaks(s, guardian(email, s), [...words]);
+    assert.deepEqual(found, [], name);
+    for (const page of ['/v1/family/contacts', '/v1/families/:id', '/v1/families/:id/contacts', '/v1/families/:id/timeline', '/v1/me/holds', '/v1/family/waivers/signed/:id']) assert.ok(opened.has(page), `${name} opened ${page}`);
   }
+  // Each of them still finds what is theirs.
+  const own = await leaks(s, guardian(s.kid.lee.email, s), s.hidden.lee);
+  for (const page of ['/v1/family/contacts', '/v1/families/:id', '/v1/families/:id/timeline', '/v1/me/holds', '/v1/family/waivers/signed/:id']) assert.ok(own.found.some(line => line.startsWith(page + ' ')), `${page}: ${own.found.join('; ')}`);
+});
+
+test('a contact that is really the other parent has no name, and a signed waiver says only that it is signed, during the split and after it', async () => {
+  const s = await scene();
+  const calls = splitCalls(w);
+  const card = await w.one(`select pp.id::text as id from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id where o.guardian_id = $1`, [s.kid.pat.id]);
+  const get = async (who: string, path: string) => (await w.call(who, 'GET', path, undefined, env)).body;
+  for (const when of ['during', 'after']) {
+    if (when === 'after') {
+      await calls.staff('POST', `splits/${s.kid.split}/end`);
+      await calls.choose(s.kid.split, { guardianId: s.kid.pat.id, profileId: card.id, agreed: true, agreedOn: '2027-01-01' });
+    }
+    for (const [side, other] of [['pat', 'lee'], ['lee', 'pat']] as const) {
+      const who = guardian(s.kid[side].email, s);
+      for (const path of ['/v1/family/contacts', `/v1/families/${s.kid.family}/contacts`]) {
+        const rows = (await get(who, path)).contacts;
+        assert.equal(rows.length, 5, `${when} ${side} ${path}`);
+        const hidden = rows.filter((row: any) => row.firstName === 'Another parent');
+        assert.deepEqual(hidden.map((row: any) => [row.lastName || '', row.relationship || '', row.phone || '', row.email || '']), [['', '', '', '']], `${when} ${side} ${path}`);
+        assert.ok(rows.some((row: any) => row.lastName === SECRET[side].last), 'their own is there');
+        assert.ok(!JSON.stringify(rows).includes('5550160') && !JSON.stringify(rows).includes('0160'), 'a number nobody’s name is on is shown to neither');
+        assert.ok(rows.some((row: any) => row.firstName === SECRET[other].contact), 'the name of somebody else the other parent added stays');
+      }
+      const theirs = (await get(who, `/v1/family/waivers/signed/signed-by-${other}-${s.kid.member}`)).signature;
+      assert.deepEqual(theirs, { id: `signed-by-${other}-${s.kid.member}`, participant_id: s.kid.member, participant_name: 'Riley Sample', signed_on: '2026-12-19' }, `${when} ${side}`);
+      const own = (await get(who, `/v1/family/waivers/signed/signed-by-${side}-${s.kid.member}`)).signature;
+      assert.deepEqual([own.typed_name.split(' ')[1], own.drawn_signature.slice(0, 6), own.minor], [SECRET[side].last, 'drawn:', undefined]);
+    }
+  }
+  // Staff see every name.
+  const staff = JSON.stringify(await get(w.login(), `/v1/families/${s.kid.family}/contacts`));
+  for (const side of ['pat', 'lee'] as const) assert.ok(staff.includes(SECRET[side].last));
 });
 
 test('a payer cannot change or use what is the other one’s', async () => {

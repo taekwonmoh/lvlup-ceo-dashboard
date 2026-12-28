@@ -580,7 +580,9 @@ export async function memberSplit(pool: SqlPool, env: SplitEnv, actor: Actor, no
       const percent = plan.terms.shareKind === 'percent' ? (plan.payer.slot === 1 ? plan.terms.firstPercent! : 100 - plan.terms.firstPercent!) : null;
       const offer = state === 'needs_method' || state === 'needs_agreement';
       return {
-        id, students: tuition.firstNames, schoolId: tuition.locationId, planLabel: tuition.planName, priceCents: bill.priceCents, yourShareCents: bill.shareCents, otherShareCents: bill.otherCents,
+        id, students: tuition.firstNames, schoolId: tuition.locationId, planLabel: tuition.planName, priceCents: bill.priceCents, yourShareCents: bill.shareCents,
+        // Only that somebody else pays a share too. What the other parent pays is theirs.
+        otherShare: bill.otherCents > 0,
         ...(bill.whole ? { whole: true } : {}), ...(bill.until ? { until: bill.until } : {}),
         yourPercent: bill.whole ? null : percent, every: everyWords(tuition.cadence), changes: bill.changes.map(change => ({ on: change.on, priceCents: change.priceCents, yourShareCents: change.shareCents })),
         nextOn: next.get(id)?.on || bill.on, nextOnKnown: crm && !tuition.onHold && state !== 'needs_date' && bill.on >= today && (!next.get(id) || !!next.get(id)!.on), checking: next.get(id)?.checking === true, collector: crm ? 'crm' : 'gymdesk', onHold: tuition.onHold,
