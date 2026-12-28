@@ -3,6 +3,7 @@
  * come from CRM PROD tables. Missing history is 0, never a sample figure.
  * Read-only. Nothing here charges, sends, or writes.
  */
+import { eventPrices, OFFER_CENTS_SQL } from './event-open.ts';
 import { ATTENDANCE_VISITS, ORDINARY_CLASS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, forMoney, moneyPart, moneyReaches, statusShown, type Actor } from './auth.ts';
 import { canMarkCame } from './auto-checkin.ts';
@@ -718,6 +719,22 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
   };
 }
 
+/**
+ * The prices somebody entered, blank where nobody did, and what each group really pays. `noPrice` is
+ * who cannot sign up yet. A price option for them counts as a price.
+ */
+function staffPrices(row: Record<string, unknown>) {
+  const entered = (value: unknown) => (value == null ? null : num(value));
+  const pays = eventPrices(row);
+  const tiers = (Array.isArray(row.tiers) ? row.tiers : []) as Array<{ memberOnly?: boolean }>;
+  return {
+    memberPriceCents: entered(row.member_price_cents ?? row.price_cents),
+    nonMemberPriceCents: entered(row.non_member_price_cents ?? row.price_cents),
+    pays,
+    noPrice: [...(pays.member == null && !tiers.length ? ['member'] : []), ...(pays.guest == null && !tiers.some(tier => tier.memberOnly !== true) ? ['guest'] : [])],
+  };
+}
+
 export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URLSearchParams, env?: CheckoutEnv): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
@@ -726,7 +743,7 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
   const eventSelect = `id, location_id, name, event_type, starts_on, ends_on, start_time, end_time,
             description, brand, capacity, price_cents, member_price_cents, non_member_price_cents,
             photo_url, featured, hidden_from_students, spots_display, rank_advancement, tournament,
-            slug, published, registered, all_schools, show_in_lvlup_member_portal, audience, cancelled_at,
+            slug, published, registered, all_schools, show_in_lvlup_member_portal, audience, cancelled_at, ${OFFER_CENTS_SQL},
             (select json_agg(json_build_object('id', t.id, 'name', t.name, 'amountCents', t.amount_cents, 'memberOnly', t.member_only, 'capacity', t.capacity) order by t.sort, t.name)
                from event_price_tiers t where t.event_id = events.id and t.active) as tiers`;
   const eventWhere = `from events
@@ -763,8 +780,7 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
       blurb: row.description ? String(row.description) : '',
       capacity: row.capacity == null ? null : num(row.capacity),
       registered: num(row.registered),
-      memberPriceCents: num(row.member_price_cents ?? row.price_cents),
-      nonMemberPriceCents: num(row.non_member_price_cents ?? row.price_cents),
+      ...staffPrices(row),
       photo: row.photo_url ? String(row.photo_url) : '',
       photoUrl: row.photo_url ? String(row.photo_url) : '',
       featured: row.featured === true,

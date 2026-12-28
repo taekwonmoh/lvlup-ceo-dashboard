@@ -1,5 +1,6 @@
 /** The link staff copy for an event is the server's, or there is none. */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { EVENT, full, ok } from './live-desk-fixtures.ts';
 import { openDesk } from './live-desk-harness.ts';
@@ -64,4 +65,62 @@ test('the editor has a Members only box that shows what is saved and is sent wit
     await page.click('event-save');
     assert.equal(page.sent.at(-1)!.body.audience, audience);
   }
+});
+
+const BLANK = { memberPriceCents: null, nonMemberPriceCents: null, pays: { member: null, guest: null }, noPrice: ['member', 'guest'] };
+test('an event with no price says so on the list and on its page, and is made free with one button and one question', async () => {
+  for (const focus of [false, true]) {
+    const page = await desk(BLANK, focus);
+    assert.match(page.text(), /No price set\. Families cannot sign up yet\./);
+    assert.doesNotMatch(page.text(), /Free online/);
+    const asked: string[] = [];
+    let answer = false;
+    (page.context as any).confirm = (words: string) => { asked.push(words); return answer; };
+    await page.tap('event-free', 'Make it free');
+    assert.deepEqual([asked, page.sent.length], [['Make Winter Clinic free? Families can then sign up and pay nothing.'], 0]);
+    answer = true;
+    await page.tap('event-free', 'Make it free');
+    assert.deepEqual([page.sent.at(-1)!.method, page.sent.at(-1)!.path, page.sent.at(-1)!.body], ['PATCH', '/v1/events/admin/' + EVENT, { free: true }]);
+  }
+});
+
+test('one blank price says who pays what, or who cannot sign up, and a set price says nothing', async () => {
+  assert.match((await desk({ nonMemberPriceCents: null, pays: { member: 5000, guest: 5000 }, noPrice: [] })).text(), /No guest price set\. Guests pay \$50\.00\./);
+  assert.match((await desk({ memberPriceCents: 0, nonMemberPriceCents: null, pays: { member: 0, guest: null }, noPrice: ['guest'] })).text(), /No guest price set\. Guests cannot sign up yet\./);
+  assert.doesNotMatch((await desk({ memberPriceCents: 0, nonMemberPriceCents: null, pays: { member: 0, guest: null }, noPrice: ['guest'], membersOnly: true, audience: 'members' })).text(), /price set/i);
+  for (const cents of [0, 5000]) assert.doesNotMatch((await desk({ memberPriceCents: cents, nonMemberPriceCents: cents, pays: { member: cents, guest: cents }, noPrice: [] })).text(), /No (guest |member )?price set/);
+  assert.doesNotMatch((await desk({ ...BLANK, date: '2026-01-20', endDate: '2026-01-20' }, false)).html(), /data-act="event-free"/);
+});
+
+test('the editor shows a blank price as blank, warns, and saves it as blank, not as 0', async () => {
+  const page = await desk(BLANK);
+  await page.click('event-edit', { 'data-id': EVENT });
+  assert.match(page.html(), /id="event-member-price" inputmode="decimal" placeholder="Not set" value=""/);
+  assert.match(page.html(), /id="event-price-note"[^>]*>.*No price set\. Families cannot sign up yet\..*data-act="event-price-free"/);
+  const doc = page.context.document as any;
+  const find = doc.querySelector;
+  Object.assign(page.fields, { 'event-name': 'Winter Clinic', 'event-date': '2027-01-20', 'event-type': 'clinic', 'event-location': 'waunakee' });
+  for (const [typed, want] of [['', null], ['0', 0], ['0.00', 0], ['45', 4500], ['$1,045.50', 104550]] as const) {
+    doc.querySelector = (selector: string) => (selector === '.event-editor' ? {} : find(selector));
+    Object.assign(page.fields, { 'event-member-price': typed, 'event-guest-price': typed });
+    await page.click('event-save');
+    const body = page.sent.at(-1)!.body;
+    assert.deepEqual([body.memberPriceCents, body.nonMemberPriceCents], [want, want], typed);
+    await page.click('event-edit', { 'data-id': EVENT });
+  }
+});
+
+test('the member app shows why there is no sign-up instead of a price and a button, and a spot already held stays', () => {
+  const file = readFileSync(new globalThis.URL('../ui/member.js', import.meta.url), 'utf8');
+  const part = file.slice(file.indexOf('  function eventPriceLabel('), file.indexOf('  function eventSignup(who, event) {'));
+  const start = file.indexOf('  function eventSignup(who, event) {');
+  const signup = file.slice(start, file.indexOf('\n  }\n', start) + 5);
+  const kids = [{ id: 'k1', first: 'Riley' }];
+  const make = new Function('rules', 'store', 'esc', 'studentsForEvent', 'eventSignedFor', 'whoIsComingEvent', 'eventWaiverPrompt', part + signup + 'return { label: eventPriceLabel, signup: eventSignup };');
+  const app = (held: boolean) => make({ priceLabel: (cents: number) => '$' + cents / 100 }, { eventSignups: held ? [{ eventId: 'e', personId: 'k1' }] : [], personId: 'k1' }, String, () => kids, () => held, () => '', () => '');
+  const shut = { id: 'e', memberPriceCents: 0, signupNote: 'Sign-up opens soon' };
+  assert.equal(app(false).label(shut), 'Sign-up opens soon');
+  assert.equal(app(false).signup(kids[0], shut), '<div class="note">Sign-up opens soon</div>');
+  assert.match(app(true).signup(kids[0], shut), /Riley is signed up\./);
+  assert.equal(app(false).label({ ...shut, signupNote: '' }), 'Included');
 });

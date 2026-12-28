@@ -19,6 +19,7 @@
  * Member vs guest pricing:
  *   - Member path → `events.member_price_cents` (or a non-member-only tier).
  *   - Guest path  → `events.non_member_price_cents` (member-only tiers are hidden).
+ *   - A missing price is not free. It refuses sign-up until staff set one (`event-open.ts`).
  *
  * It does not fork the event model or the discount engine: it reuses
  * `event-links.ts` (slug/url/priceLabel) and `discounts.ts`
@@ -35,6 +36,7 @@ import { priceLabel, publicEventUrl, chicagoToday, eventBookingEnabled } from '.
 import { loadDiscounts, applyDiscounts, type Cart, type DiscountContext } from './discounts.ts';
 import { readCustomFields, type CustomField } from './event-custom-fields.ts';
 import { findCardPayload } from './card-guard.ts';
+import { bookOnGoNinja, eventPrices, OFFER_CENTS_SQL, OPENS_SOON, priceNotSet, windowClosed } from './event-open.ts';
 import { bookedOnGoNinja, isPrivateBooking, membersOnlyRow } from './event-share.ts';
 import { textTheSchool } from './school-senders.ts';
 import { handlePublicCheckout, isPublicCheckoutPath, publicPaymentOn, type CheckoutDeps, type CheckoutEnv } from './event-checkout.ts';
@@ -67,8 +69,9 @@ export type PublicEvent = {
   description: string | null;
   capacity: number | null;
   registered: number;
-  memberPriceCents: number;
-  nonMemberPriceCents: number;
+  /** Null when no price is set. That is not free: families cannot sign up yet. See event-open.ts. */
+  memberPriceCents: number | null;
+  nonMemberPriceCents: number | null;
   published: boolean;
   tiers: PublicTier[];
   /** Cosmetic availability DISPLAY mode. Never affects enforcement. */
@@ -80,6 +83,9 @@ export type PublicEvent = {
   canceled?: boolean;
   /** Booked on goninja.net, which counts the seats. Never here. */
   onGoNinja?: boolean;
+  /** The first and last day families can sign up. Blank is no limit. */
+  opensOn?: string | null;
+  closesOn?: string | null;
   /** A private lesson or a birthday party. Its name is a family's, so this page never shows it. */
   privateBooking?: boolean;
 };
@@ -114,6 +120,7 @@ function mapTier(row: Record<string, unknown>): PublicTier {
 }
 
 function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEvent {
+  const prices = eventPrices(row);
   return {
     id: String(row.id),
     slug: String(row.slug ?? ''),
@@ -128,8 +135,8 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
     description: row.description == null ? null : String(row.description),
     capacity: nullableInt(row.capacity),
     registered: intOr(row.registered, 0),
-    memberPriceCents: intOr(row.member_price_cents ?? row.price_cents, 0),
-    nonMemberPriceCents: intOr(row.non_member_price_cents ?? row.price_cents, 0),
+    memberPriceCents: prices.member,
+    nonMemberPriceCents: prices.guest,
     published: row.published === true,
     tiers: tiers.slice().sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
     spotsDisplay: (['precise', 'half', 'limited', 'none'].includes(String(row.spots_display))
@@ -138,6 +145,8 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
     membersOnly: membersOnlyRow(row),
     canceled: row.cancelled_at != null,
     onGoNinja: bookedOnGoNinja(row),
+    opensOn: row.registration_opens_on == null ? null : String(row.registration_opens_on),
+    closesOn: row.registration_closes_on == null ? null : String(row.registration_closes_on),
     privateBooking: isPrivateBooking(row),
   };
 }
@@ -147,7 +156,8 @@ const EVENT_SELECT =
   `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on,
           start_time, end_time, description, capacity, registered,
           price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields, audience,
-          rank_advancement, cancelled_at, instructor_id
+          rank_advancement, cancelled_at, instructor_id,
+          registration_opens_on::text as registration_opens_on, registration_closes_on::text as registration_closes_on, ${OFFER_CENTS_SQL}
    from events`;
 
 /** Shared loader: one event row by a unique column, plus its active price tiers. */
@@ -187,8 +197,8 @@ export function tiersForBuyer(event: PublicEvent, buyer: Buyer): PublicTier[] {
   return event.tiers.filter(t => buyer === 'member' || !t.memberOnly);
 }
 
-/** The base (pre-discount) price in cents for a buyer and an optional tier id. */
-export function basePriceCents(event: PublicEvent, buyer: Buyer, tierId?: string | null): number {
+/** The base (pre-discount) price in cents for a buyer and an optional tier id. Null when no price is set. */
+export function basePriceCents(event: PublicEvent, buyer: Buyer, tierId?: string | null): number | null {
   if (tierId) {
     const tier = event.tiers.find(t => t.id === tierId);
     if (!tier) throw new CrmError(400, 'bad_tier', 'That price tier is not on this event.');
@@ -202,15 +212,30 @@ export function basePriceCents(event: PublicEvent, buyer: Buyer, tierId?: string
 
 /**
  * What it costs one person to come. When options exist and none was named, the highest one,
- * so an event priced only in its options is never joined for free.
+ * so an event priced only in its options is never joined for free. Null when no price is set:
+ * an option only members see is no price for a guest, unless it costs something.
  */
-export function priceToJoin(event: PublicEvent, buyer: Buyer, tierId?: string | null): number {
+export function priceToJoin(event: PublicEvent, buyer: Buyer, tierId?: string | null): number | null {
   if (tierId) return basePriceCents(event, buyer, tierId);
   const base = basePriceCents(event, buyer);
+  const highest = (tiers: PublicTier[]) => Math.max(...tiers.map(tier => tier.amountCents));
   const mine = tiersForBuyer(event, buyer);
-  const options = mine.length || base > 0 ? mine : event.tiers;
-  return options.length ? Math.max(...options.map(tier => tier.amountCents)) : base;
+  if (mine.length) return highest(mine);
+  if (base) return base;
+  return event.tiers.length && highest(event.tiers) > 0 ? highest(event.tiers) : base;
 }
+
+/** The price to sign up, or a refusal when the event has none yet or is outside its sign-up days. */
+export function openPrice(event: PublicEvent, buyer: Buyer, tierId?: string | null, nothing?: string): number {
+  const cents = priceToJoin(event, buyer, tierId);
+  if (cents == null) throw priceNotSet(nothing);
+  const closed = windowClosed(event);
+  if (closed) throw closed;
+  return cents;
+}
+
+/** What a page or a list says for a price. A missing one is never "Free" or "Included". */
+export const priceWords = (cents: number | null): string => (cents == null ? OPENS_SOON : priceLabel(cents));
 
 /** The price options this buyer can pick now, for a page that may be showing old ones. */
 export function priceOptions(event: PublicEvent, buyer: Buyer): Array<{ id: string; name: string; amountCents: number }> {
@@ -279,8 +304,12 @@ export function publicEventView(event: PublicEvent) {
     full: isFull(event),
     memberPriceCents: event.memberPriceCents,
     nonMemberPriceCents: event.nonMemberPriceCents,
-    memberPriceLabel: priceLabel(event.memberPriceCents),
-    nonMemberPriceLabel: priceLabel(event.nonMemberPriceCents),
+    memberPriceLabel: priceWords(event.memberPriceCents ?? priceToJoin(event, 'member')),
+    nonMemberPriceLabel: priceWords(event.nonMemberPriceCents ?? priceToJoin(event, 'guest')),
+    /** False while no price is set, so the page says "Sign-up opens soon" and has no way to sign up. */
+    priceSet: priceToJoin(event, event.membersOnly ? 'member' : 'guest') != null,
+    registrationOpensOn: event.opensOn ?? null,
+    registrationClosesOn: event.closesOn ?? null,
     tiers: event.tiers.map(t => ({
       id: t.id,
       name: t.name,
@@ -318,7 +347,9 @@ export async function quotePublicBooking(
   input: { buyer: Buyer; tierId?: string | null; code?: unknown; on?: string },
 ): Promise<QuoteResult> {
   const buyer = input.buyer === 'member' ? 'member' : 'guest';
-  const subtotal = basePriceCents(event, buyer, input.tierId);
+  // Named no option yet: the highest one, the same as when they sign up.
+  const subtotal = basePriceCents(event, buyer, input.tierId) ?? priceToJoin(event, buyer);
+  if (subtotal == null) throw priceNotSet();
   const code = String(input.code || '').trim() || null;
   const on = /^\d{4}-\d{2}-\d{2}$/.test(String(input.on || '')) ? String(input.on) : chicagoToday();
 
@@ -472,7 +503,7 @@ export function canceledEvent(): CrmError {
 export function closedOnThisPage(event: PublicEvent): CrmError | null {
   if (event.privateBooking) return new CrmError(404, 'not_found', 'Event not found.');
   if (event.canceled) return canceledEvent();
-  return event.onGoNinja ? new CrmError(409, 'book_on_goninja', 'This one is booked on goninja.net. Nothing was booked here.') : null;
+  return event.onGoNinja ? bookOnGoNinja() : null;
 }
 
 export function membersOnlyEvent(): CrmError {
@@ -631,8 +662,8 @@ export async function handleEventsPublic(input: {
     if (findCardPayload(body)) {
       throw new CrmError(400, 'card_not_accepted', 'Card numbers are not accepted here. Payment is a preview and never charges.');
     }
+    if (event.membersOnly && !await signedInFor(pool, actor, memberId || (body.memberId ? String(body.memberId) : null))) throw membersOnlyEvent();
     const preview = await previewPublicBooking(pool, event, body, { memberId, on });
-    if (event.membersOnly && !await signedInFor(pool, actor, preview.memberId)) throw membersOnlyEvent();
     if (preview.buyer === 'member' && preview.memberId) {
       const home = await pool.query(`select location_id, btrim(concat_ws(' ', first_name, last_name)) as name from members where id = $1`, [preview.memberId]);
       const school = event.locationId || String(home.rows[0]?.location_id || '');
@@ -649,11 +680,11 @@ export async function handleEventsPublic(input: {
       await refuseEventOnHold(pool, { id: preview.memberId, name: String(home.rows[0]?.name || 'This member') }, { type: event.eventType, firstDay: row.day, lesson: isPrivateLessonRow(row), locationId: event.locationId });
     }
     const children = preview.buyer === 'guest' ? guestChildren(body) : [];
+    // The list price decides, not a promo code: a code's limit is only counted when paying online.
+    const listCents = openPrice(event, preview.buyer, preview.tierId);
     if (!eventBookingEnabled(env)) {
       return { status: 200, body: { booking: preview, persisted: false, charges: false } };
     }
-    // The list price decides, not a promo code: a code's limit is only counted when paying online.
-    const listCents = priceToJoin(event, preview.buyer, preview.tierId);
     const takesPayment = await publicPaymentOn(pool, env, event);
     const limited = event.tiers.find(tier => tier.id === preview.tierId)?.capacity != null;
     // A full event: a place in line, and nothing is charged.

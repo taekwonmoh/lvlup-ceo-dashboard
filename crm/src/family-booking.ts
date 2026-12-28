@@ -32,7 +32,7 @@
  * result carries `charged: false`.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
-import { chicagoToday } from './dates.ts';
+import { chicagoToday, dayLabel } from './dates.ts';
 import { deskEventPayments } from './desk-due.ts';
 import type { Queryable } from './payment-link.ts';
 import {
@@ -72,6 +72,7 @@ import {
 } from './event-registration-staff.ts';
 import {
   basePriceCents,
+  openPrice,
   priceToJoin,
   spotsLeft,
   isFull,
@@ -80,6 +81,7 @@ import {
   type PublicTier,
 } from './events-public.ts';
 import { priceLabel, publicEventUrl } from './event-links.ts';
+import { eventPrices, goNinjaSelling, OFFER_CENTS_SQL, OPENS_SOON, refuseSoldOnGoNinja, soldOnGoNinja, windowClosed } from './event-open.ts';
 import { bookedOnGoNinja } from './event-share.ts';
 import { validateEventFormData, readCustomFields } from './event-custom-fields.ts';
 import {
@@ -556,6 +558,8 @@ type EventRow = {
   price_cents?: number | null;
   member_price_cents: number | null;
   non_member_price_cents: number | null;
+  registration_opens_on?: string | null;
+  registration_closes_on?: string | null;
   published: boolean | null;
   spots_display: string | null;
   all_schools?: boolean | null;
@@ -596,7 +600,8 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
     `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on,
             start_time, end_time, description, capacity, registered,
             price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields,
-            all_schools, show_in_lvlup_member_portal
+            all_schools, show_in_lvlup_member_portal,
+            registration_opens_on::text as registration_opens_on, registration_closes_on::text as registration_closes_on, ${OFFER_CENTS_SQL}
      from events where id = $1 limit 1`,
     [id],
   );
@@ -616,6 +621,7 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
     capacity: nullableInt(t.capacity),
     sort: intOr(t.sort, 0),
   }));
+  const prices = eventPrices(row as Record<string, unknown>);
   return {
     id: String(row.id),
     slug: String(row.slug ?? ''),
@@ -630,8 +636,10 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
     description: row.description == null ? null : String(row.description),
     capacity: nullableInt(row.capacity),
     registered: intOr(row.registered, 0),
-    memberPriceCents: intOr(row.member_price_cents ?? row.price_cents, 0),
-    nonMemberPriceCents: intOr(row.non_member_price_cents ?? row.price_cents, 0),
+    memberPriceCents: prices.member,
+    nonMemberPriceCents: prices.guest,
+    opensOn: row.registration_opens_on ?? null,
+    closesOn: row.registration_closes_on ?? null,
     published: row.published === true,
     tiers: tiers.slice().sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
     spotsDisplay: (['precise', 'half', 'limited', 'none'].includes(String(row.spots_display))
@@ -693,9 +701,16 @@ export async function registerFamilyForEvent(
     if (!allowed) throw new CrmError(400, 'bad_tier', 'That price tier is not on this event.');
   }
   const lessonPrice = privateLesson && !tierId ? intOrNull(vis.lesson_price_cents) : null;
+  if (!privateLesson) {
+    await refuseSoldOnGoNinja(pool, { location_id: vis.location_id, event_type: event.eventType, name: slotName });
+    openPrice(event, 'member', tierId);
+  } else if (lessonPrice == null && priceToJoin(event, 'member', tierId) == null) {
+    throw new CrmError(409, 'price_not_set', 'The price of this lesson is not set. Call the school to book it. Nothing was booked.');
+  }
   // A page that named no price option is held to the highest one. An option with its own limit is
   // only counted when it goes through the payment path, even when it is free.
-  const priceCents = lessonPrice ?? (familyEventWriteEnabled(env) ? priceToJoin(event, 'member', tierId) : basePriceCents(event, 'member', tierId));
+  const listPrice = familyEventWriteEnabled(env) ? priceToJoin(event, 'member', tierId) : basePriceCents(event, 'member', tierId) ?? priceToJoin(event, 'member', tierId);
+  const priceCents = lessonPrice ?? listPrice ?? 0;
   const label = priceLabel(priceCents);
   const limited = event.tiers.find(tier => tier.id === tierId)?.capacity != null;
   // No payment is taken here, so a fee means nothing can be saved. Say so before anything else.
@@ -1440,7 +1455,8 @@ export async function listFamilyEvents(
             start_time, end_time, description, capacity, registered,
             price_cents, member_price_cents, non_member_price_cents, published,
             all_schools, show_in_lvlup_member_portal, photo_url,
-            hidden_from_students, cancelled_at, featured
+            hidden_from_students, cancelled_at, featured,
+            registration_opens_on::text as registration_opens_on, registration_closes_on::text as registration_closes_on, ${OFFER_CENTS_SQL}
        from events
       where published = true
         and hidden_from_students is not true
@@ -1461,10 +1477,14 @@ export async function listFamilyEvents(
       `select event_id, id, name, amount_cents from event_price_tiers where active = true and event_id = any($1::uuid[]) order by sort, name`,
       [visible.map(row => row.id)])).rows
     : [];
+  const selling = visible.some(bookedOnGoNinja) ? await goNinjaSelling(pool) : new Set<string>();
   return {
     events: visible.map(row => {
       const options = tiers.filter(tier => tier.event_id === row.id).map(tier => ({ id: String(tier.id), name: String(tier.name || ''), amountCents: Number(tier.amount_cents) || 0 }));
-      const costs = options.length ? options.some(option => option.amountCents > 0) : Number(row.member_price_cents ?? row.price_cents ?? 0) > 0;
+      const prices = eventPrices(row);
+      const costs = options.length ? options.some(option => option.amountCents > 0) : (prices.member ?? 0) > 0;
+      const priceSet = options.length > 0 || prices.member != null;
+      const closed = priceSet ? windowClosed({ opensOn: row.registration_opens_on, closesOn: row.registration_closes_on }, today) : null;
       const brand = row.brand === 'goninja' ? 'goninja' as const : 'lvlup' as const;
       const slug = row.slug == null ? null : String(row.slug);
       const description = row.description == null ? '' : String(row.description);
@@ -1489,12 +1509,16 @@ export async function listFamilyEvents(
         publicUrl: slug && !bookedOnGoNinja(row) ? publicEventUrl(brand, slug) : null,
         capacity: row.capacity == null ? null : Number(row.capacity),
         registered: Number(row.registered || 0),
-        memberPriceCents: Number(row.member_price_cents ?? row.price_cents ?? 0),
-        nonMemberPriceCents: Number(row.non_member_price_cents ?? row.price_cents ?? 0),
+        // Null when no price is set. That is not free: signing up is refused until staff set one.
+        memberPriceCents: prices.member,
+        nonMemberPriceCents: prices.guest,
+        /** Null when families can sign up. Otherwise what to show in place of the button. */
+        signupNote: soldOnGoNinja(selling, row) ? 'Book this one on goninja.net' : !priceSet ? OPENS_SOON
+          : closed?.code === 'registration_not_open' ? `Registration opens ${dayLabel(row.registration_opens_on)}` : closed ? 'Registration is closed' : null,
         featured: row.featured === true,
         // It costs money and the school takes payment here. The price is read again before anything
         // is charged. A free event is signed up for the usual way.
-        payOnline: costs && online.has(row.location_id == null ? members[0]?.locationId ?? '' : String(row.location_id)),
+        payOnline: costs && !soldOnGoNinja(selling, row) && online.has(row.location_id == null ? members[0]?.locationId ?? '' : String(row.location_id)),
         tiers: options,
       };
     }),

@@ -162,3 +162,29 @@ test('several children on a free event are sent together, and the page says what
   await one.press('guest-next');
   assert.deepEqual([one.sent.at(-1).child, 'children' in one.sent.at(-1)], ['Casey Sample', false]);
 });
+
+test('with no price the page says sign-up opens soon, never Free, and has no button', async () => {
+  const blank = { memberPriceCents: null, nonMemberPriceCents: null, priceSet: false, payment: { online: false } };
+  const p = await page(blank);
+  assert.equal(/class="price">([^<]*)</.exec(p.html())?.[1], 'Sign-up opens soon');
+  assert.doesNotMatch(p.text(), /\bFree\b|\$0/);
+  assert.doesNotMatch(p.html(), /data-act="(book|pay-live)"/);
+  assert.equal(await priceOf({ memberPriceCents: 0, nonMemberPriceCents: 0, priceSet: true, payment: { online: false } }), 'Free');
+});
+
+test('when the price is taken out while somebody signs up, they are told and nothing is said to be booked', async () => {
+  const p = await page(FREE, () => ({ error: { code: 'price_not_set', message: 'Sign-up is not open yet. The price is not set. Nothing was booked.' } }));
+  await p.press('book');
+  p.change({ memberPriceCents: null, nonMemberPriceCents: null, priceSet: false });
+  await p.press('guest-next');
+  assert.match(p.text(), /Sign-up opens soon/);
+  assert.doesNotMatch(p.text(), /registered/i);
+});
+
+test('sign-up days are kept on the page', async () => {
+  for (const [days, words] of [[{ registrationOpensOn: '2999-01-01' }, /open/i], [{ registrationClosesOn: '2020-01-01' }, /closed/i]] as const) {
+    const p = await page({ ...FREE, ...days });
+    assert.match(p.text(), words);
+    assert.doesNotMatch(p.html(), /data-act="book"(?![^>]*disabled)/);
+  }
+});

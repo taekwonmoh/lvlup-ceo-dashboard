@@ -9,6 +9,7 @@
  * The connected database must be the project ref passed in. Production refs
  * are refused unless allowProduction is set.
  */
+import { eventPrices, type EventPrices } from './event-open.ts';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import path from 'node:path';
@@ -372,6 +373,8 @@ export type ScheduleRow = {
   priceCents: number;
   memberPriceCents: number;
   nonMemberPriceCents: number;
+  /** What the export really says for an event. Null when it has no price, which is not free. */
+  entered?: { price: number | null } & EventPrices;
   cancelled: boolean;
   program: string;
   capacityDefaulted: boolean;
@@ -399,11 +402,11 @@ export function parseScheduleCsv(text: string, locationId: string): ScheduleRow[
     const capacity = capacityDefaulted ? 20 : Math.min(capacityRaw, 500);
     const waitRaw = Number(col(raw, table.header, ['waitlist_capacity', 'waitlist capacity']));
     const waitlistCapacity = Number.isInteger(waitRaw) && waitRaw >= 0 ? Math.min(waitRaw, 500) : 0;
-    const columnPrice = parseMoneyCents(col(raw, table.header, ['price', 'price_cents', 'cost'])) ?? 0;
+    const columnPrice = parseMoneyCents(col(raw, table.header, ['price', 'price_cents', 'cost']));
     const tabs = parsePricingSettings(col(raw, table.header, ['pricing_settings', 'pricing settings']));
     const memberColumn = parseMoneyCents(col(raw, table.header, ['member_price', 'member price']));
     const nonMemberColumn = parseMoneyCents(col(raw, table.header, ['non_member_price', 'non member price', 'non-member price']));
-    const price = Math.max(0, columnPrice);
+    const price = Math.max(0, columnPrice ?? 0);
     const memberPrice = tabs.memberPriceCents != null ? tabs.memberPriceCents : memberColumn == null ? price : Math.max(0, memberColumn);
     const nonMember = tabs.nonMemberPriceCents != null ? tabs.nonMemberPriceCents : nonMemberColumn == null ? price : Math.max(0, nonMemberColumn);
     const feeRaw = col(raw, table.header, ['fee_mode', 'fee mode', 'cost_apply', 'cost apply']);
@@ -424,6 +427,10 @@ export function parseScheduleCsv(text: string, locationId: string): ScheduleRow[
       priceCents: price,
       memberPriceCents: memberPrice,
       nonMemberPriceCents: nonMember,
+      entered: {
+        price: columnPrice == null ? null : price,
+        ...eventPrices({ price_cents: columnPrice, member_price_cents: tabs.memberPriceCents ?? memberColumn, non_member_price_cents: tabs.nonMemberPriceCents ?? nonMemberColumn }),
+      },
       cancelled: flag(col(raw, table.header, ['cancelled', 'canceled'])),
       program: programOf(col(raw, table.header, ['program']), locationId, name),
       capacityDefaulted,
@@ -1219,9 +1226,10 @@ export type EventWrite = {
   startTime: string;
   endTime: string;
   capacity: number;
-  priceCents: number;
-  memberPriceCents: number;
-  nonMemberPriceCents: number;
+  /** Null when GymDesk has no price for it. Families cannot sign up until staff set one. */
+  priceCents: number | null;
+  memberPriceCents: number | null;
+  nonMemberPriceCents: number | null;
   brand: string;
   registered: number;
   waitlistCount: number;
@@ -1712,9 +1720,9 @@ export function planRegistrations(input: {
           startTime: row.start,
           endTime: row.end,
           capacity: row.capacity,
-          priceCents: row.priceCents,
-          memberPriceCents: row.memberPriceCents,
-          nonMemberPriceCents: row.nonMemberPriceCents,
+          priceCents: row.entered ? row.entered.price : row.priceCents,
+          memberPriceCents: row.entered ? row.entered.member : row.memberPriceCents,
+          nonMemberPriceCents: row.entered ? row.entered.guest : row.nonMemberPriceCents,
           brand: brandOf(school.locationId),
           registered: 0,
           waitlistCount: 0,
@@ -2590,10 +2598,22 @@ export function planRegistrations(input: {
   };
 }
 
+type EventWritePrices = Pick<EventWrite, 'priceCents' | 'memberPriceCents' | 'nonMemberPriceCents'>;
+
+/** A price staff typed here stays when GymDesk has none. */
+function keepPrices(row: EventWrite, saved: EventWritePrices | undefined): EventWrite {
+  if (!saved || (row.priceCents != null && row.memberPriceCents != null && row.nonMemberPriceCents != null)) return row;
+  const kept = {
+    ...row, priceCents: row.priceCents ?? saved.priceCents,
+    memberPriceCents: row.memberPriceCents ?? saved.memberPriceCents, nonMemberPriceCents: row.nonMemberPriceCents ?? saved.nonMemberPriceCents,
+  };
+  return { ...kept, signature: eventSig(kept) };
+}
+
 export type ExistingSnapshot = {
   templates: Map<string, { id: string; signature: string }>;
   sessions: Map<string, { id: string; signature: string }>;
-  events: Map<string, { id: string; signature: string }>;
+  events: Map<string, { id: string; signature: string; prices?: EventWritePrices }>;
   offers: Map<string, { id: string; signature: string }>;
   leads: Map<string, { id: string; signature: string }>;
   bookings: Map<string, { id: string; signature: string }>;
@@ -2666,7 +2686,7 @@ export function diffAgainstExisting(plan: RegistrationPlan, existing: ExistingSn
   const parts = {
     templates: diffRows(plan.templates, existing.templates, row => row.key),
     sessions: diffRows(plan.sessions, existing.sessions, row => row.key),
-    events: diffRows(plan.events, existing.events, row => row.key),
+    events: diffRows(plan.events.map(row => keepPrices(row, existing.events.get(row.key)?.prices)), existing.events, row => row.key),
     offers: diffRows(plan.offers, existing.offers, row => row.key),
     leads,
     bookings: diffRows(plan.bookings, existing.bookings, row => row.ref),
@@ -2898,8 +2918,8 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
     if (row.adoptedId) {
       out.push({
         sql: `update events set name = $2, event_type = $3, starts_on = $4::date, ends_on = $4::date,
-          start_time = $5, end_time = $6, capacity = $7, price_cents = $8, member_price_cents = $9,
-          non_member_price_cents = $10, brand = $11, registered = $12, waitlist_count = $13,
+          start_time = $5, end_time = $6, capacity = $7, price_cents = coalesce($8, price_cents), member_price_cents = coalesce($9, member_price_cents),
+          non_member_price_cents = coalesce($10, non_member_price_cents), brand = $11, registered = $12, waitlist_count = $13,
           rank_advancement = $14, tournament = $15, gymdesk_session_ref = $16, import_batch = $17
           where id = $1::uuid and published = false and gymdesk_session_ref is null`,
         params: [row.adoptedId, row.name, row.eventType, row.startsOn, row.startTime, row.endTime, row.capacity, row.priceCents, row.memberPriceCents, row.nonMemberPriceCents, row.brand, row.registered, row.waitlistCount, row.rankAdvancement, row.tournament, row.sessionRef, batch],
@@ -2922,8 +2942,9 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
       on conflict (location_id, gymdesk_session_ref, starts_on, start_time) where gymdesk_session_ref is not null
       do update set name = excluded.name, event_type = excluded.event_type, starts_on = excluded.starts_on,
         ends_on = excluded.ends_on, start_time = excluded.start_time, end_time = excluded.end_time,
-        capacity = excluded.capacity, price_cents = excluded.price_cents, member_price_cents = excluded.member_price_cents,
-        non_member_price_cents = excluded.non_member_price_cents, brand = excluded.brand, registered = excluded.registered,
+        capacity = excluded.capacity, price_cents = coalesce(excluded.price_cents, events.price_cents),
+        member_price_cents = coalesce(excluded.member_price_cents, events.member_price_cents),
+        non_member_price_cents = coalesce(excluded.non_member_price_cents, events.non_member_price_cents), brand = excluded.brand, registered = excluded.registered,
         waitlist_count = excluded.waitlist_count, rank_advancement = excluded.rank_advancement, tournament = excluded.tournament,
         show_in_lvlup_member_portal = excluded.show_in_lvlup_member_portal, visible_to_brands = excluded.visible_to_brands,
         cancelled_at = excluded.cancelled_at, import_batch = excluded.import_batch`,
@@ -3242,8 +3263,7 @@ export async function loadSnapshot(pool: Sql, plan: RegistrationPlan): Promise<E
       `select id::text as id, location_id, gymdesk_session_ref, name, event_type,
         to_char(starts_on, 'YYYY-MM-DD') as starts_on, coalesce(start_time, '') as start_time,
         coalesce(end_time, '') as end_time, coalesce(capacity, 0) as capacity,
-        coalesce(price_cents, 0) as price_cents, coalesce(member_price_cents, 0) as member_price_cents,
-        coalesce(non_member_price_cents, 0) as non_member_price_cents, coalesce(brand, '') as brand,
+        price_cents, member_price_cents, non_member_price_cents, coalesce(brand, '') as brand,
         registered, waitlist_count, rank_advancement, tournament, show_in_lvlup_member_portal,
         visible_to_brands, cancelled_at
       from events where gymdesk_session_ref = any($1::text[])`,
@@ -3257,9 +3277,9 @@ export async function loadSnapshot(pool: Sql, plan: RegistrationPlan): Promise<E
         startTime: clockText(row.start_time),
         endTime: clockText(row.end_time),
         capacity: num(row.capacity),
-        priceCents: num(row.price_cents),
-        memberPriceCents: num(row.member_price_cents),
-        nonMemberPriceCents: num(row.non_member_price_cents),
+        priceCents: row.price_cents == null ? null : num(row.price_cents),
+        memberPriceCents: row.member_price_cents == null ? null : num(row.member_price_cents),
+        nonMemberPriceCents: row.non_member_price_cents == null ? null : num(row.non_member_price_cents),
         brand: text(row.brand),
         registered: num(row.registered),
         waitlistCount: num(row.waitlist_count),
@@ -3269,7 +3289,7 @@ export async function loadSnapshot(pool: Sql, plan: RegistrationPlan): Promise<E
         brands: Array.isArray(row.visible_to_brands) ? row.visible_to_brands.map(String) : [],
         cancelled: row.cancelled_at != null,
       };
-      snap.events.set(occurrenceKey(text(row.location_id), text(row.gymdesk_session_ref), text(row.starts_on), clockText(row.start_time)), { id: text(row.id), signature: eventSig(shaped) });
+      snap.events.set(occurrenceKey(text(row.location_id), text(row.gymdesk_session_ref), text(row.starts_on), clockText(row.start_time)), { id: text(row.id), signature: eventSig(shaped), prices: shaped });
     }
     const offerRows = await pool.query(
       `select e.location_id, e.gymdesk_session_ref, o.id::text as id, o.title,

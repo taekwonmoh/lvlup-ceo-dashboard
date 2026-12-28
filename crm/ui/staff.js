@@ -4902,7 +4902,7 @@
     });
     // The practice defaults (16 spots, free belt tests, always published) must not stand in for the saved event.
     // Its link is the server's too. A link made up here would not open.
-    if (liveEventsOn()) ['published', 'capacity', 'memberPriceCents', 'nonMemberPriceCents', 'slug', 'publicUrl', 'bookOnGoNinja', 'membersOnly'].forEach(function (key) { decorated[key] = raw[key]; });
+    if (liveEventsOn()) ['published', 'capacity', 'memberPriceCents', 'nonMemberPriceCents', 'slug', 'publicUrl', 'bookOnGoNinja', 'membersOnly', 'pays', 'noPrice'].forEach(function (key) { decorated[key] = raw[key]; });
     return decorated;
   }
 
@@ -5006,8 +5006,8 @@
       ui.eventAllSchools = row.allSchools === true || row.all_schools === true || !row.locationId;
       ui.eventSlug = row.slug || '';
       ui.eventCapacity = row.capacity || (liveEventsOn() ? '' : 16);
-      ui.eventMemberPrice = ((Number(row.memberPriceCents) || 0) / 100).toFixed(2);
-      ui.eventGuestPrice = ((Number(row.nonMemberPriceCents) || 0) / 100).toFixed(2);
+      ui.eventMemberPrice = priceBox(row.memberPriceCents);
+      ui.eventGuestPrice = priceBox(row.nonMemberPriceCents);
       ui.eventAudience = row.audience === 'members' ? 'members' : 'public';
       ui.eventPrograms = (row.eligiblePrograms || []).slice();
       ui.eventOpens = row.registrationOpensOn || row.date;
@@ -5037,8 +5037,9 @@
       ui.eventAllSchools = false;
       ui.eventSlug = '';
       ui.eventCapacity = liveEventsOn() ? '' : 16;
-      ui.eventMemberPrice = '0.00';
-      ui.eventGuestPrice = '0.00';
+      // Blank until somebody types a price. A price nobody typed must not be saved as free.
+      ui.eventMemberPrice = liveEventsOn() ? '' : '0.00';
+      ui.eventGuestPrice = liveEventsOn() ? '' : '0.00';
       ui.eventAudience = 'public';
       ui.eventPrograms = [];
       ui.eventOpens = store.today;
@@ -5087,8 +5088,8 @@
     ui.eventAudience = (document.getElementById('event-audience') || {}).value || ui.eventAudience;
     var membersEl = document.getElementById('event-members');
     if (membersEl) ui.eventAudience = membersEl.checked ? 'members' : 'public';
-    ui.eventMemberPrice = (document.getElementById('event-member-price') || {}).value || ui.eventMemberPrice;
-    ui.eventGuestPrice = (document.getElementById('event-guest-price') || {}).value || ui.eventGuestPrice;
+    ui.eventMemberPrice = (document.getElementById('event-member-price') || { value: ui.eventMemberPrice }).value;
+    ui.eventGuestPrice = (document.getElementById('event-guest-price') || { value: ui.eventGuestPrice }).value;
     ui.eventOpens = (document.getElementById('event-opens') || {}).value || ui.eventOpens;
     ui.eventCloses = (document.getElementById('event-closes') || {}).value || ui.eventCloses;
     ui.eventPromo = (document.getElementById('event-promo') || {}).value || '';
@@ -5179,6 +5180,11 @@
       '</div></form>';
   }
 
+  /** "No price set", with a way to say it is free, on an event that is not over. */
+  function priceNoteFor(row) {
+    return liveEventsOn() && (row.endDate || row.date) >= store.today ? window.CrmEventsLive.priceNote(row, esc, can('events')) : '';
+  }
+
   function eventCard(row) {
     var placeName = row.locationId ? (uiLib.school(row.locationId).name || row.locationId) : 'All schools';
     var place = uiLib.school(row.locationId);
@@ -5211,12 +5217,17 @@
       '<div>' + esc(when) + '</div>' +
       '<div class="meta">' + esc(placeName) + (place.city ? ' · ' + place.city : '') + '</div>' +
       '<p>' + esc(row.blurb || '') + '</p>' +
-      (window.CrmEventsLive.link(row).url ? '<p class="meta share-link">' + esc(row.publicUrl) + '</p>' : '') + window.CrmEventsLive.linkNote(row, esc) +
+      (window.CrmEventsLive.link(row).url ? '<p class="meta share-link">' + esc(row.publicUrl) + '</p>' : '') + priceNoteFor(row) + window.CrmEventsLive.linkNote(row, esc) +
       (rankLines ? '<div class="stack">' + rankLines + '</div>' : '') +
       '<div class="event-actions"><button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' +
       window.CrmEventsLive.copyButton(row, esc) +
       '<button type="button" class="big" data-act="event-jump" data-id="' + esc(row.id) + '">Event details</button></div></article>';
   }
+
+  /** What the price box shows. Blank when nobody set a price, because 0.00 is free. */
+  function priceBox(cents) { return cents == null ? '' : ((Number(cents) || 0) / 100).toFixed(2); }
+  /** Null for a blank box, so it is saved as "no price" and not as free. */
+  function priceOrBlank(value) { return /\d/.test(String(value || '')) ? dollarsToCents(value) : null; }
 
   function dollarsToCents(value) {
     var n = Number(String(value || '').replace(/[^0-9.]/g, ''));
@@ -5230,7 +5241,7 @@
     var rows = (ui.eventTiers || []).map(function (t, i) {
       return '<div class="tier-row" data-tier-row="' + i + '" data-tier-id="' + esc(t.id || '') + '">' +
         '<input class="tier-name" placeholder="Early bird" value="' + esc(t.name || '') + '">' +
-        '<input class="tier-price" inputmode="decimal" placeholder="0.00" value="' + esc(t.price || '') + '">' +
+        '<input class="tier-price" inputmode="decimal" placeholder="Price" value="' + esc(t.price || '') + '">' +
         '<input class="tier-cap" inputmode="numeric" placeholder="cap" value="' + esc(t.cap || '') + '">' +
         '<label class="checkline tier-member"><input type="checkbox" class="tier-member-only"' + (t.memberOnly ? ' checked' : '') + '>Members</label>' +
         '<button type="button" class="textbtn tier-remove" data-act="event-tier-remove" data-i="' + i + '" aria-label="Remove tier">✕</button>' +
@@ -5266,7 +5277,7 @@
         // The saved option this row edits, so its limit keeps counting the people who already paid for it.
         id: t.id || undefined,
         name: String(t.name).trim(),
-        amountCents: dollarsToCents(t.price),
+        amountCents: priceOrBlank(t.price),
         memberOnly: t.memberOnly === true,
         capacity: cap === '' ? null : Math.max(0, Number(cap) || 0),
         sort: i,
@@ -5290,12 +5301,42 @@
     return 'When there is a fee, families are told to call the school to sign up and pay.';
   }
 
+  /** What the two price boxes mean as they are typed. A price option counts as a price. */
+  function editorPriceNote() {
+    return window.CrmEventsLive.typedPriceNote({
+      memberPriceCents: priceOrBlank(ui.eventMemberPrice), nonMemberPriceCents: priceOrBlank(ui.eventGuestPrice), membersOnly: ui.eventAudience === 'members',
+      tiers: tiersForSave().filter(function (tier) { return tier.amountCents != null; }),
+    }, esc);
+  }
+
+  function paintPriceNote() {
+    var note = document.getElementById('event-price-note');
+    if (!note) return;
+    ui.eventMemberPrice = document.getElementById('event-member-price').value;
+    ui.eventGuestPrice = document.getElementById('event-guest-price').value;
+    ui.eventAudience = document.getElementById('event-members').checked ? 'members' : 'public';
+    syncTiersFromDom();
+    var words = editorPriceNote();
+    if (note.innerHTML !== words) note.innerHTML = words;
+  }
+
+  /** "Make it free" in the form fills only the blank boxes. Nothing is saved until Save. */
+  function fillFreePrices() {
+    ['event-member-price', 'event-guest-price'].forEach(function (id) {
+      var box = document.getElementById(id);
+      if (box && priceOrBlank(box.value) == null) box.value = '0.00';
+    });
+    ui.eventTyped = true;
+    paintPriceNote();
+  }
+
   function eventBookingFields() {
     if (liveEventsOn()) {
       return '<label>Number of spots<input id="event-capacity" inputmode="numeric" value="' + esc(ui.eventCapacity) + '" placeholder="No limit"></label>' +
-        '<div class="event-grid"><label>Member price<input id="event-member-price" inputmode="decimal" value="' + esc(ui.eventMemberPrice) + '"></label>' +
-        '<label>Guest price<input id="event-guest-price" inputmode="decimal" value="' + esc(ui.eventGuestPrice) + '"></label></div>' +
-        '<p class="meta" id="event-fee-note">0 is free. ' + esc(eventFeeNote()) + '</p>' + window.CrmEventsLive.membersBox(ui.eventAudience === 'members') +
+        '<div class="event-grid"><label>Member price<input id="event-member-price" inputmode="decimal" placeholder="Not set" value="' + esc(ui.eventMemberPrice) + '"></label>' +
+        '<label>Guest price<input id="event-guest-price" inputmode="decimal" placeholder="Not set" value="' + esc(ui.eventGuestPrice) + '"></label></div>' +
+        '<div id="event-price-note" role="status">' + editorPriceNote() + '</div>' +
+        '<p class="meta" id="event-fee-note">0 is free. Blank is not. ' + esc(eventFeeNote()) + '</p>' + window.CrmEventsLive.membersBox(ui.eventAudience === 'members') +
         '<label>Description<textarea id="event-blurb">' + esc(ui.eventBlurb) + '</textarea></label>';
     }
     var programs = rules.eventPrograms.map(function (id) {
@@ -5356,7 +5397,7 @@
 
   function mapLiveRosterAttendee(row, eventRow) {
     var kind = rosterKindOf(row && row.kind);
-    var price = kind === 'guest' ? (Number(eventRow && eventRow.nonMemberPriceCents) || 0) : (Number(eventRow && eventRow.memberPriceCents) || 0);
+    var price = kind === 'guest' ? (listPriceFor(eventRow || {}, 'guest') || 0) : (listPriceFor(eventRow || {}, 'member') || 0);
     return {
       rid: String((row && (row.id || row.rid)) || ''),
       kind: kind,
@@ -5444,7 +5485,7 @@
   /** An event with price options costs what they cost, whatever its own price says. */
   function rosterPrice(row) {
     var prices = (row.tiers || []).map(function (tier) { return Number(tier.amountCents) || 0; }).sort(function (a, b) { return a - b; });
-    if (!prices.length) return rules.priceLabel(row.nonMemberPriceCents);
+    if (!prices.length) return window.CrmEventsLive.rosterPrice(row) || rules.priceLabel(row.nonMemberPriceCents);
     var low = prices[0], high = prices[prices.length - 1];
     return low === high ? rules.priceLabel(low) : low ? rules.priceLabel(low) + ' to ' + rules.priceLabel(high) : 'Up to ' + rules.priceLabel(high);
   }
@@ -5478,8 +5519,8 @@
       registered: active,
       full: row.full === true || full,
       spotsLeft: row.spotsLeft != null ? row.spotsLeft : (cap ? Math.max(0, cap - active) : null),
-      memberPriceCents: Number(row.memberPriceCents) || 0,
-      nonMemberPriceCents: Number(row.nonMemberPriceCents) || 0,
+      memberPriceCents: listPriceFor(row, 'member'),
+      nonMemberPriceCents: listPriceFor(row, 'guest'),
     };
   }
 
@@ -5514,11 +5555,14 @@
     return target.title + ' · ' + when + ' · ' + place + ' · ' + room + home;
   }
 
+  /** Null when no price is set, which is not $0. */
   function listPriceFor(target, kind) {
-    return kind === 'guest' ? (Number(target.nonMemberPriceCents) || 0) : (Number(target.memberPriceCents) || 0);
+    var cents = target.pays ? target.pays[kind] : kind === 'guest' ? target.nonMemberPriceCents : target.memberPriceCents;
+    return cents == null ? null : Number(cents) || 0;
   }
 
   function priceDeltaText(delta) {
+    if (delta == null) return 'One of these events has no price set. Nothing is charged or refunded. Check what is owed.';
     if (!delta) return 'The list price stays the same. Nothing is charged or refunded.';
     var abs = uiLib.money(Math.abs(delta));
     if (delta > 0) return 'The new event lists ' + abs + ' more. Nothing is charged. The difference is saved on the registration for staff to collect.';
@@ -5539,7 +5583,8 @@
       return '<option value="' + esc(t.id) + '"' + (t.id === selected ? ' selected' : '') + '>' + esc(moveTargetLabel(t, row.locationId || '')) + '</option>';
     }).join('');
     var sourcePrice = listPriceFor(row, attendee.kind);
-    var delta = target ? listPriceFor(target, attendee.kind) - sourcePrice : 0;
+    var targetPrice = target ? listPriceFor(target, attendee.kind) : 0;
+    var delta = target ? (targetPrice == null || sourcePrice == null ? null : targetPrice - sourcePrice) : 0;
     var price = target ? '<p class="meta">' + esc(priceDeltaText(delta)) + '</p>' : '';
     var warn = target && target.full
       ? '<p class="roster-move-warn" role="alert">This event is full. Transfer anyway only if staff should seat them over capacity. Nothing is charged or refunded.</p>'
@@ -5636,8 +5681,8 @@
     var taken = live && ui.eventRosterLive && ui.eventRosterLive[row.id] ? ui.eventRosterLive[row.id].taken : 0;
     var left = cap ? Math.max(0, cap - Math.max(active.length + held, taken)) : null;
     var full = cap && left === 0;
-    var memberCents = Number(row.memberPriceCents) || 0;
-    var guestCents = Number(row.nonMemberPriceCents) || 0;
+    var memberCents = listPriceFor(row, 'member') || 0;
+    var guestCents = listPriceFor(row, 'guest') || 0;
     // Two people on one payment are one invoice.
     var tookBack = Object.keys(active.concat(waits).reduce(function (seen, a) {
       if (takenBack(a.payment)) seen[a.payment.invoiceNumber || a.rid] = true;
@@ -5820,7 +5865,7 @@
       if (/@/.test(name) || /\d{3}[-.\s]?\d{3}/.test(name)) { toast('bad', 'Leave phone numbers and email addresses out of the name.'); return; }
       var email = ((document.getElementById('roster-guest-email') || {}).value || '').trim();
       var age = ((document.getElementById('roster-guest-age') || {}).value || '').trim();
-      attendee = { rid: 'r' + Date.now() + Math.floor(Math.random() * 1000), kind: 'guest', name: name, memberId: null, status: status, priceCents: Number(row.nonMemberPriceCents) || 0 };
+      attendee = { rid: 'r' + Date.now() + Math.floor(Math.random() * 1000), kind: 'guest', name: name, memberId: null, status: status, priceCents: listPriceFor(row, 'guest') || 0 };
       body = { guest: { name: name, email: email || undefined, age: age || undefined }, waitlist: status === 'waitlisted' };
     } else {
       var sel = document.getElementById('roster-member');
@@ -5833,7 +5878,7 @@
         toast('bad', mname + ' is already on this roster.');
         return;
       }
-      attendee = { rid: 'r' + Date.now() + Math.floor(Math.random() * 1000), kind: 'member', name: mname, memberId: mid, status: status, priceCents: Number(row.memberPriceCents) || 0 };
+      attendee = { rid: 'r' + Date.now() + Math.floor(Math.random() * 1000), kind: 'member', name: mname, memberId: mid, status: status, priceCents: listPriceFor(row, 'member') || 0 };
       body = { memberId: mid, waitlist: status === 'waitlisted' };
     }
     var paid = attendee.priceCents > 0;
@@ -6022,7 +6067,7 @@
       '<p>' + esc(rules.prettyDate(row.date) + (row.endDate && row.endDate !== row.date ? ' – ' + rules.prettyDate(row.endDate) : '') + ' · ' + rules.prettyTime(row.time)) + '</p>' +
       '<p class="meta">' + esc(place.name) + ' · ' + esc(rosterPrice(row)) + '</p>' +
       (liveEventsOn() && !row.published && !canPublish() ? '<p class="quiet">This is a draft. A school lead or an admin publishes it.</p>' : '') +
-      (url ? '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' : '') + window.CrmEventsLive.linkNote(row, esc) + window.CrmEventsLive.copyButton(row, esc, true) +
+      priceNoteFor(row) + (url ? '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' : '') + window.CrmEventsLive.linkNote(row, esc) + window.CrmEventsLive.copyButton(row, esc, true) +
       (qr ? '<div class="event-qr">' + qr + '</div>' : '') +
       '<h3>Registrations</h3>' + eventRoster(row) +
       (liveEventsOn() && rosterLoadState(row.id).status === 'ready' ? window.CrmEventsLive.resultsHtml(row, rosterAttendeesFor(row), eventLiveCtx()) : '') +
@@ -6115,8 +6160,8 @@
     var capText = cap
       ? (full ? 'Full' + (wait ? ' · ' + wait + ' waitlisted' : '') : Math.max(0, cap - reg) + ' spots left')
       : 'No cap set';
-    var memberCents = Number(row.memberPriceCents) || 0;
-    var guestCents = Number(row.nonMemberPriceCents) || 0;
+    var memberCents = listPriceFor(row, 'member') || 0;
+    var guestCents = listPriceFor(row, 'guest') || 0;
     var priceBits = [];
     if (memberCents) priceBits.push('Members ' + uiLib.money(memberCents));
     if (guestCents) priceBits.push('Guests ' + uiLib.money(guestCents));
@@ -6143,7 +6188,7 @@
       '<div class="event-actions"><button type="button" class="big primary" data-act="event-jump" data-id="' + esc(row.id) + '">Manage &amp; roster</button>' +
       (liveEventsOn() && canPublish() ? window.CrmEventsLive.publishButton(row, store.today, esc) : '') +
       (can('events') ? '<button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' : '') +
-      window.CrmEventsLive.copyButton(row, esc) + '</div>' + window.CrmEventsLive.linkNote(row, esc) + '</article>';
+      window.CrmEventsLive.copyButton(row, esc) + '</div>' + priceNoteFor(row) + window.CrmEventsLive.linkNote(row, esc) + '</article>';
   }
 
   function samplePrivateLessonInstructors() {
@@ -12160,7 +12205,8 @@
     if (act === 'bb-checklist-save') { saveBlackBeltChecklist(el.getAttribute('data-id')); return; }
     if (liveEventsOn() && window.CrmEventsLive.handle(act, el, eventLiveCtx())) return;
     if (act === 'event-delete') { deleteEvent(el.getAttribute('data-id')); return; }
-    if (act === 'event-tier-add') { syncTiersFromDom(); ui.eventTiers = (ui.eventTiers || []).concat([{ name: '', price: '0.00', cap: '', memberOnly: false }]); render(); return; }
+    if (act === 'event-price-free') { fillFreePrices(); return; }
+    if (act === 'event-tier-add') { syncTiersFromDom(); ui.eventTiers = (ui.eventTiers || []).concat([{ name: '', price: '', cap: '', memberOnly: false }]); render(); return; }
     if (act === 'event-tier-remove') { syncTiersFromDom(); ui.eventTiers.splice(Number(el.getAttribute('data-i')) || 0, 1); render(); return; }
     if (act === 'template') {
       var template = previewRows('templates').filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
@@ -12644,8 +12690,8 @@
         featured: featured, hiddenFromStudents: hidden, allSchools: row.allSchools === true, showInLvlupMemberPortal: row.showInLvlupMemberPortal,
         rankAdvancement: rankAdvancement, tournament: tournament, spotsDisplay: spots, photoUrl: photoUrl || null, audience: ui.eventAudience,
         capacity: Math.round(Number((document.getElementById('event-capacity') || {}).value)) || null,
-        memberPriceCents: dollarsToCents((document.getElementById('event-member-price') || {}).value),
-        nonMemberPriceCents: dollarsToCents((document.getElementById('event-guest-price') || {}).value),
+        memberPriceCents: priceOrBlank((document.getElementById('event-member-price') || {}).value),
+        nonMemberPriceCents: priceOrBlank((document.getElementById('event-guest-price') || {}).value),
         tiers: tiers,
       }, prior ? prior.id : '', eventLiveCtx());
       return;
@@ -13624,7 +13670,7 @@
     if (event.target.id === 'msg-body') ui.msgBody = event.target.value;
     if (event.target.id === 'msg-subject') ui.msgSubject = event.target.value;
     if (event.target.id === 'event-name') ui.eventName = event.target.value;
-    if (inEventForm(event.target)) ui.eventTyped = true;
+    if (inEventForm(event.target)) { ui.eventTyped = true; paintPriceNote(); }
     if (event.target.id === 'desk-initials') deskState().initials = event.target.value;
     if (event.target.id === 'one-title') ui.oneTitle = event.target.value;
     if (event.target.id === 'log-desc') ui.logDesc = event.target.value;
@@ -13719,7 +13765,7 @@
     }));
   }
   document.getElementById('app').addEventListener('change', function (event) {
-    if (inEventForm(event.target)) ui.eventTyped = true;
+    if (inEventForm(event.target)) { ui.eventTyped = true; paintPriceNote(); }
     if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
     if (window.CrmFirstClass && window.CrmFirstClass.onInput(event.target, firstCtx())) return;
     if (event.target.id === 'life-loc') { ui.transferDraft = readTransfer(); ui.transferDraft.planId = ''; ui.holdScroll = true; render(); return; }

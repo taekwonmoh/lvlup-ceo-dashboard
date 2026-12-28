@@ -111,9 +111,11 @@
       // The school decides the look, not the brand column: some Go Ninja events were saved as LVLUP.
       locationId: ev.locationId, brand: ev.locationId ? (String(ev.locationId).indexOf('goninja') === 0 ? 'goninja' : 'lvlup') : ev.brand, blurb: ev.description || '',
       memberPriceCents: Number(ev.memberPriceCents) || 0, nonMemberPriceCents: Number(ev.nonMemberPriceCents) || 0,
+      // No price is not a free event. The server refuses a sign-up, so there is no button either.
+      priceSet: ev.priceSet !== false,
       capacity: ev.capacity, registered: ev.registered,
       audience: ev.audience === 'members' ? 'members' : 'public', waiverRequired: false,
-      registrationOpensOn: '2000-01-01', registrationClosesOn: '2999-12-31',
+      registrationOpensOn: ev.registrationOpensOn || '2000-01-01', registrationClosesOn: ev.registrationClosesOn || '2999-12-31',
       promoCode: '', eligiblePrograms: [],
       spotsDisplay: ev.spotsDisplay || 'precise',
       tiers: (ev.tiers || []).map(function (t) { return { id: t.id, name: t.name, amountCents: t.amountCents, memberOnly: t.memberOnly === true }; }),
@@ -192,6 +194,7 @@
   }
 
   function priceLine(m) {
+    if (m.live && !m.priceSet) return 'Sign-up opens soon';
     var options = m.live ? pageOptions(m) : [];
     if (options.length) {
       var prices = options.map(function (t) { return Number(t.amountCents) || 0; });
@@ -269,7 +272,8 @@
     var blocked = !eligible(m);
     var label = full ? 'Join the waitlist' : (isMember() ? 'Book as member' : 'Book');
     var fee = m.live && !m.payOnline && costs(m);
-    var action = m.payOnline ? '<button type="button" class="big primary" data-act="' + (full ? 'book' : 'pay-live') + '"' + (closed ? ' disabled' : '') + '>' + (full ? 'Join the waitlist' : 'Sign up and pay') + '</button>' +
+    var action = m.live && !m.priceSet ? '<p class="note">The price is not set yet, so nobody can sign up here today. Check back soon, or ' + textSchool(m) + '.</p>'
+      : m.payOnline ? '<button type="button" class="big primary" data-act="' + (full ? 'book' : 'pay-live') + '"' + (closed ? ' disabled' : '') + '>' + (full ? 'Join the waitlist' : 'Sign up and pay') + '</button>' +
         '<p class="quiet">' + (full ? 'The waitlist is free. Nothing is charged. ' : '') + 'Members sign up in the member app.</p>'
       : m.live && membersOnly ? '<p class="note">This event is for members. Sign up in the member app.</p>'
       : fee ? '<p class="note">To sign up and pay for this event, ' + textSchool(m) + '.</p>'
@@ -513,6 +517,8 @@
       // Things changed since this page was opened: a spot opened, or it has to be paid for here now.
       if (code === 'spots_open' || code === 'pay_online') { reopen(message); return; }
       if (code === 'cancelled') { load(); return; }
+      // The page as it is now says why, and has no button.
+      if (code === 'price_not_set' || code === 'registration_not_open' || code === 'registration_closed') { ui.step = 'detail'; load(); return; }
       ui.step = 'form';
       ui.error = message || 'That could not be saved. Nothing was booked. Try again, or ' + textSchool(m) + '.';
       render();

@@ -17,6 +17,7 @@
  * cross-brand-events; brandForLocation, EventKind from events.ts). Imported rows
  * (events-import.ts) and these staff-created rows share the same table and columns.
  */
+import { eventPrices, OFFER_CENTS_SQL } from './event-open.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -243,7 +244,9 @@ export function normalizeTiers(value: unknown): AdminTier[] {
     if (/@/.test(name) || /\d{3}[-.\s]?\d{3}[-.\s]?\d{4}/.test(name)) {
       throw new CrmError(400, 'bad_tier_name', 'Leave contact details off a tier name.');
     }
-    const amount = Number(t.amountCents ?? t.amount_cents);
+    const typed = t.amountCents ?? t.amount_cents;
+    if (typed == null || str(typed).trim() === '') throw new CrmError(400, 'bad_tier_amount', `Add a price for "${name}". Enter 0 if it is free.`);
+    const amount = Number(typed);
     if (!Number.isFinite(amount) || amount < 0) throw new CrmError(400, 'bad_tier_amount', 'A tier price must be 0 or more.');
     const cap = t.capacity == null || t.capacity === '' ? null : nonNegInt(t.capacity);
     return {
@@ -458,6 +461,27 @@ async function setPublished(pool: SqlPool, actor: Actor, id: string, published: 
   });
 }
 
+/** Staff say a blank price is free on purpose. Only what is blank is filled in: a price somebody set stays. */
+async function setFree(pool: SqlPool, actor: Actor, id: string) {
+  return withTx(pool, async client => {
+    const event = await storedEvent(client, id);
+    assertEventSchool(actor, event.locationId);
+    const have = (await client.query(
+      `select price_cents, member_price_cents, non_member_price_cents,
+              exists (select 1 from event_price_tiers where event_id = events.id and active) as options, ${OFFER_CENTS_SQL}
+         from events where id = $1`, [id])).rows[0];
+    const prices = eventPrices(have);
+    if (have.options || prices.member || prices.guest) throw new CrmError(409, 'has_price', 'This event has a price now. Open it and look at the prices. Nothing was changed.');
+    await client.query(
+      `update events set price_cents = coalesce(price_cents, 0), member_price_cents = coalesce(member_price_cents, 0), non_member_price_cents = coalesce(non_member_price_cents, 0) where id = $1`, [id]);
+    if (prices.member == null || prices.guest == null) {
+      await client.query(
+        `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) values ($1, 'event_marked_free', 'event', $2, $3)`, [actor.email, id, event.locationId]);
+    }
+    return { status: 200, body: { id, free: true, persisted: true, charges: false } };
+  });
+}
+
 function adminEventListRow(row: Record<string, unknown>) {
   const allSchools = row.all_schools === true || row.location_id == null;
   // A date column arrives as a Date. The screens compare and print plain days.
@@ -609,6 +633,9 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
     if (form.published !== undefined && form.name === undefined && form.title === undefined) {
       if (!enabled) return { status: 200, body: { id, persisted: false, charges: false } };
       return setPublished(pool, actor, id, form.published);
+    }
+    if (input.body.free === true && form.name === undefined && form.title === undefined) {
+      return enabled ? setFree(pool, actor, id) : { status: 200, body: { id, persisted: false, charges: false } };
     }
     const event = normalizeAdminEvent(form);
     if (!enabled) {

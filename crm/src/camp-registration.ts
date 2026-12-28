@@ -40,6 +40,7 @@ import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts'
 import { withTx, type SqlPool, type Sql } from './query.ts';
 import { icsVevent, schoolLabel, priceLabel, chicagoToday } from './event-links.ts';
 import { isGoNinjaLocation } from './cross-brand-events.ts';
+import { eventPrices } from './event-open.ts';
 import { findCardPayload } from './card-guard.ts';
 import {
   sendReceipt,
@@ -274,15 +275,18 @@ type EventWeekRow = {
   capacity: number | null;
   registered: number | null;
   price_cents: number | null;
+  member_price_cents?: number | null;
   non_member_price_cents: number | null;
 };
+
+const guestPrice = (row: EventWeekRow) => eventPrices(row).guest;
 
 function weekFromRow(row: EventWeekRow): CampWeek {
   const locationId = String(row.location_id || '');
   const capacity = row.capacity == null ? null : Number(row.capacity);
   const registered = Math.max(0, Number(row.registered ?? 0));
   const remaining = capacity == null ? null : Math.max(0, capacity - registered);
-  const priceCents = Math.max(0, Number(row.non_member_price_cents ?? row.price_cents ?? 0));
+  const priceCents = guestPrice(row) ?? 0;
   return {
     eventId: String(row.id),
     locationId,
@@ -313,7 +317,7 @@ export async function listCampWeeks(
   const asOf = String(opts.asOf);
   const result = await pool.query(
     `select id, location_id, name, starts_on, ends_on, capacity, registered,
-            price_cents, non_member_price_cents
+            price_cents, member_price_cents, non_member_price_cents
      from events
      where brand = $1 and event_type = 'camp' and published = true
        and coalesce(ends_on, starts_on) >= $2
@@ -321,6 +325,8 @@ export async function listCampWeeks(
     [brand, asOf],
   );
   return (result.rows as EventWeekRow[])
+    // A week with no price is not free. It is not offered until staff set one.
+    .filter(row => guestPrice(row) != null)
     .map(weekFromRow)
     // A Go Ninja camp lives only at a Go Ninja school; never surface anything else.
     .filter(week => isGoNinjaLocation(week.locationId));

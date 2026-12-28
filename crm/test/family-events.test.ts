@@ -78,7 +78,7 @@ function makeMock() {
       const rows = sortFamilyEventRows([...events.values()], q);
       return { rows, rowCount: rows.length };
     }
-    if (q.includes('from event_price_tiers')) return empty;
+    if (q.includes('from event_price_tiers') || q.includes('from gn_settings')) return empty;
     throw new Error('unexpected SQL: ' + text);
   };
 

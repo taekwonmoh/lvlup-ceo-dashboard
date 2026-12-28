@@ -14,7 +14,7 @@
   function send(ctx, path, options, fallback, done) {
     if (busy) return;
     busy = true;
-    document.querySelectorAll('[data-act="event-save"], [data-act="event-delete"], [data-act="event-publish"], [data-act="event-results-save"]').forEach(function (el) { el.disabled = true; });
+    document.querySelectorAll('[data-act="event-save"], [data-act="event-delete"], [data-act="event-publish"], [data-act="event-free"], [data-act="event-results-save"]').forEach(function (el) { el.disabled = true; });
     ctx.api(path, options).then(function (res) {
       busy = false;
       if (res.ok && res.body && res.body.persisted === true) { done(res.body); return; }
@@ -50,6 +50,67 @@
     });
   }
 
+  function dollars(cents) { return '$' + (Number(cents) / 100).toFixed(2); }
+
+  /** Who cannot sign up because nobody set a price, as the server says it. */
+  function noPrice(row) {
+    var who = row.noPrice || [];
+    return row.membersOnly || row.audience === 'members' ? who.filter(function (one) { return one === 'member'; }) : who;
+  }
+
+  /** The words about a blank price. '' when there is nothing to say. */
+  function priceWords(row) {
+    var who = noPrice(row);
+    var members = row.membersOnly || row.audience === 'members';
+    if (who.length === 2 || (who.length && members)) return 'No price set. Families cannot sign up yet.';
+    if (who[0] === 'guest') return 'No guest price set. Guests cannot sign up yet.';
+    if (who[0] === 'member') return 'No member price set. Members cannot sign up yet.';
+    var tiers = row.tiers || [];
+    var pays = row.pays || {};
+    if (!tiers.length && row.nonMemberPriceCents == null && pays.guest > 0 && !members) return 'No guest price set. Guests pay ' + dollars(pays.guest) + '.';
+    if (!tiers.length && row.memberPriceCents == null && pays.member > 0) return 'No member price set. Members pay ' + dollars(pays.member) + '.';
+    return '';
+  }
+
+  function priceNote(row, esc, mayEdit) {
+    var words = priceWords(row);
+    if (!words) return '';
+    var shut = noPrice(row).length > 0;
+    return '<div class="price-note"><p class="' + (shut ? 'roster-error' : 'meta') + '">' + esc(words) + '</p>' +
+      (shut && mayEdit ? '<button type="button" class="big" data-act="event-free" data-id="' + esc(row.id) + '">Make it free</button>' : '') + '</div>';
+  }
+
+  /** The same words while the price boxes are being typed in. The server uses the same rule, in event-open.ts. */
+  function typedPriceNote(form, esc) {
+    var member = form.memberPriceCents;
+    var guest = form.nonMemberPriceCents;
+    var pays = { member: member != null ? member : guest > 0 ? guest : null, guest: guest != null ? guest : member > 0 ? member : null };
+    var row = {
+      memberPriceCents: member, nonMemberPriceCents: guest, tiers: form.tiers, audience: form.membersOnly ? 'members' : 'public', pays: pays,
+      noPrice: [].concat(pays.member == null && !form.tiers.length ? ['member'] : [], pays.guest == null && !form.tiers.some(function (tier) { return !tier.memberOnly; }) ? ['guest'] : []),
+    };
+    var words = priceWords(row);
+    if (!words) return '';
+    return '<p class="' + (noPrice(row).length ? 'roster-error' : 'meta') + '">' + esc(words) + '</p>' +
+      (noPrice(row).length ? '<button type="button" class="big" data-act="event-price-free">Make it free</button>' : '');
+  }
+
+  /** The price line of an event that has no price options. '' leaves it to the page. */
+  function rosterPrice(row) {
+    if (!row.pays) return '';
+    var cents = row.membersOnly || row.audience === 'members' ? row.pays.member : row.pays.guest;
+    return cents == null ? 'No price set' : cents === 0 ? 'Free' : dollars(cents);
+  }
+
+  function makeFree(id, ctx) {
+    var row = ctx.event(id);
+    if (!root.confirm('Make ' + ((row && row.title) || 'this event') + ' free? Families can then sign up and pay nothing.')) return;
+    send(ctx, '/v1/events/admin/' + encodeURIComponent(id), { method: 'PATCH', body: { free: true } }, 'That was not saved. Try again.', function () {
+      ctx.toast('ok', 'This event is free now.');
+      ctx.reload();
+    });
+  }
+
   /**
    * The link staff share, as the server gave it. Nothing here makes one up: a made-up link does not open.
    * note is what to say with it, or instead of it. Practice rows have their own sample link.
@@ -58,10 +119,12 @@
     if (row.bookOnGoNinja) return { url: '', note: 'Families book this one on goninja.net.' };
     if (!row.publicUrl) return { url: '', note: 'No link yet. Publish this event to get one.' };
     var guests = (row.tiers || []).filter(function (tier) { return !tier.memberOnly; }).map(function (tier) { return Number(tier.amountCents) || 0; });
-    var free = guests.length ? guests.every(function (cents) { return !cents; }) : !Number(row.nonMemberPriceCents);
+    var shut = noPrice(row).indexOf('guest') >= 0;
+    var cents = row.pays ? row.pays.guest : row.nonMemberPriceCents;
+    var free = guests.length ? guests.every(function (one) { return !one; }) : cents != null && !Number(cents);
     return {
       url: row.publicUrl,
-      note: row.membersOnly || row.audience === 'members' ? 'Members only. Guests are told to sign in to the member app.' : free ? 'Free online: anyone with this link can sign up.' : '',
+      note: row.membersOnly || row.audience === 'members' ? 'Members only. Guests are told to sign in to the member app.' : shut ? 'Nobody can sign up with this link until a price is set.' : free ? 'Free online: anyone with this link can sign up.' : '',
     };
   }
   function linkNote(row, esc) { var note = link(row).note; return note ? '<p class="meta link-note">' + esc(note) + '</p>' : ''; }
@@ -156,12 +219,13 @@
 
   function handle(act, el, ctx) {
     var id = el.getAttribute('data-id');
-    if (act === 'event-publish') publish(id, el.getAttribute('data-on') === '1', ctx);
+    if (act === 'event-free') makeFree(id, ctx);
+    else if (act === 'event-publish') publish(id, el.getAttribute('data-on') === '1', ctx);
     else if (act === 'event-results-save') saveResults(id, ctx);
     else if (act === 'event-results-retry') { loadResults(id, ctx); ctx.render(); }
     else return false;
     return true;
   }
 
-  root.CrmEventsLive = { save: save, remove: remove, badge: badge, link: link, linkNote: linkNote, copyButton: copyButton, membersBox: membersBox, publishButton: publishButton, toggles: toggles, resultsHtml: resultsHtml, handle: handle };
+  root.CrmEventsLive = { priceNote: priceNote, typedPriceNote: typedPriceNote, rosterPrice: rosterPrice, save: save, remove: remove, badge: badge, link: link, linkNote: linkNote, copyButton: copyButton, membersBox: membersBox, publishButton: publishButton, toggles: toggles, resultsHtml: resultsHtml, handle: handle };
 })(window);

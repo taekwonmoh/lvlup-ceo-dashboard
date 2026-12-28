@@ -42,7 +42,8 @@ import {
 } from './event-orders.ts';
 import { lockEventForSignup } from './event-seats.ts';
 import { hasOwnMerchantLogin, merchantCredentials } from './authorize.ts';
-import { MAX_CHILDREN, basePriceCents, cleanEmail, cleanName, closedOnThisPage, guestChildren, membersOnlyEvent, priceOptions, tiersForBuyer, type Buyer, type PublicEvent } from './events-public.ts';
+import { priceNotSet, refuseSoldOnGoNinja } from './event-open.ts';
+import { MAX_CHILDREN, basePriceCents, cleanEmail, cleanName, closedOnThisPage, guestChildren, membersOnlyEvent, openPrice, priceOptions, tiersForBuyer, type Buyer, type PublicEvent } from './events-public.ts';
 import { sqlClaimStore, type ClaimStore } from './gateway-claim.ts';
 import { refuseEventOnHold } from './hold-gate.ts';
 import { assertMemberCanRegisterEvent } from './home-school.ts';
@@ -109,7 +110,7 @@ export async function schoolsTakingPayment(db: Sql, env: CheckoutEnv | undefined
 export async function publicPaymentOn(db: Sql, env: CheckoutEnv | undefined, event: PublicEvent): Promise<boolean> {
   const options = tiersForBuyer(event, 'guest');
   const prices = options.length ? options.map(tier => tier.amountCents) : [event.nonMemberPriceCents];
-  if (event.membersOnly || closedOnThisPage(event) || !prices.some(price => price > 0) || !eventBookingEnabled(env)) return false;
+  if (event.membersOnly || closedOnThisPage(event) || !prices.some(price => price != null && price > 0) || !eventBookingEnabled(env)) return false;
   return takesPayment(db, env, event.locationId);
 }
 
@@ -171,6 +172,7 @@ async function withOptions(event: PublicEvent, buyer: Buyer, run: () => Promise<
 async function quoteFor(db: Sql, order: Order, method: PayMethod): Promise<Quote> {
   const { event, school, people } = order;
   const each = basePriceCents(event, order.buyer, order.tierId);
+  if (each == null) throw priceNotSet(NOTHING);
   const subtotalCents = each * people.length;
   const code = normalizeCode(order.code);
   let off = people.map(() => 0);
@@ -385,6 +387,10 @@ type FamilyPeople = Array<{ id: string; familyId: string | null; firstName: stri
 async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event: PublicEvent, members: FamilyPeople, body: Record<string, unknown>): Promise<Order> {
   const rules = await eventRules(pool, event.id);
   const lesson = isPrivateLessonRow(rules as { instructor_id: unknown; name: unknown });
+  if (!lesson) {
+    await refuseSoldOnGoNinja(pool, { location_id: event.locationId, event_type: event.eventType, name: event.name });
+    openPrice(event, 'member', null, `${NOTHING} Nothing was booked.`);
+  }
   const school = payingSchool(event, members.map(member => member.locationId));
   if (lesson || env.EVENT_REGISTRATION_ENABLED !== '1' || !(await takesPayment(pool, env, school))) throw callSchool();
   const families = await guardianFamilies(pool, actor).catch(err => {
@@ -661,6 +667,7 @@ async function publicCheckout(input: PublicCheckout): Promise<Answer> {
   const closed = closedOnThisPage(event);
   if (closed) throw closed;
   if (event.membersOnly) throw membersOnlyEvent();
+  openPrice(event, 'guest', null, `${NOTHING} Nothing was booked.`);
   if (!(await publicPaymentOn(pool, env, event))) throw callSchool(`To sign up and pay for this event, ${textTheSchool(event.locationId)}.`);
   const school = event.locationId!;
   const order: Order = {

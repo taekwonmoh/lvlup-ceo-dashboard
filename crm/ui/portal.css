@@ -4617,6 +4617,9 @@ body[data-app="staff"] .ci-who { display: flex; flex-direction: column; justify-
   body[data-app="staff"].has-new-version .desk-title ~ .desk .week-day h3 { top: 168px; }
 }
 
+.price-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.price-note p { margin: 0; }
+
 /* ---- the side menu ----
    The look of the families' sidebar: near black, with a glow in the top left corner.
    LVLUP and Both are blue, and so is a page with no side at all. For Go Ninja, side.css changes the --rail colors and nothing else.
