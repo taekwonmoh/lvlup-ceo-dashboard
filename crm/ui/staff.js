@@ -112,6 +112,8 @@
     privateLessonDuration: '30',
     privateLessonSort: '100',
     privateLessonActive: true,
+    lessonAlerts: null,
+    lessonAlertForm: null,
     partyScreen: '',
     partyLeads: '',
     portalTouched: false,
@@ -848,6 +850,7 @@
     // The same student, class or event stays where it was read to. The payment sheet starts each step at its top.
     var panelOf = { '.drawer .panel': ui.drawer, '.roster-sheet .panel': ui.classOpen, '.event-sheet .panel': ui.eventFocus,
       '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' '),
+      '.tx-refund .panel': window.CrmTransactions && window.CrmTransactions.at ? window.CrmTransactions.at() : '',
       '.cmd-list': 'find ' + (ui.cmdQuery || ''), '.roster-hits': ui.rosterFind && ui.rosterFind.hits };
     var keepPanels = Object.keys(panelOf).concat(ui.holdScroll ? ['.mp-sheet .panel'] : []).map(function (sel) {
       var panel = panelOf[sel] === (ui.panelOf || {})[sel] ? document.querySelector(sel) : null;
@@ -882,10 +885,10 @@
       '</nav>' + composeFab() + moreSheet() + connectSheet() +
       // From the back to the front: the class list or event, the student opened from it, then payments and messages.
       classRosterSheet() + eventDetailSheet() + drawer() + checkInBar() + walkinPaymentSheet() + qboDrawer() +
-      (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') +
+      (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') + (window.CrmEventCancel ? window.CrmEventCancel.dialog(eventCancelCtx()) : '') +
       (window.CrmBillingRun ? window.CrmBillingRun.dialog(moneyCtx()) : '') +
       (partyDesk() ? partyDesk().dialog(partyCtx()) : '') + gnDialogs() +
-      composeSheet() +
+      (window.CrmEventMessages ? window.CrmEventMessages.sheetHtml(eventMessagesCtx()) : '') + composeSheet() +
       (window.CrmMessageCompose ? window.CrmMessageCompose.pickerHtml(composeLinkState()) : '') +
       cmdPalette() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
@@ -921,6 +924,9 @@
     if (window.CrmMessageCompose) {
       window.CrmMessageCompose.trackFocus(['msg-body', 'msg-subject', 'staff-draft', 'review-message']);
     }
+    if (window.CrmEventMessages) window.CrmEventMessages.drawn(ui);
+    // Last: it lays its box over the message boxes that are on the page now.
+    if (window.CrmEmailPictures) window.CrmEmailPictures.mount();
     if (ui.tab === 'inbox' && ui.inboxView === 'newsletters' && window.CrmNewsletterStudio) {
       window.CrmNewsletterStudio.bind({ live: true, api: uiLib.api, render: render, toast: toast, schools: previewSchools() });
     }
@@ -1427,13 +1433,19 @@
       mayBill: can('billing', personSchool()),
       mayTake: can('pos', personSchool()),
       memberChanged: function (id) { if (ui.drawer === id) loadMemberDesk(findPerson(id)); },
+      // The refund window canceled a booking, and another page may still show it.
+      bookingChanged: function (booking, answer) {
+        if (booking.kind === 'event' && ui.eventFocus === booking.eventId) loadLiveEventRoster(booking.eventId);
+        if (booking.kind === 'party' && partyDesk()) partyDesk().changed();
+        if (booking.kind === 'camp' && window.CrmCampsDesk && answer && answer.session) { window.CrmCampsDesk.put(answer.session); window.CrmCampsDesk.dropRow(answer.session.id, booking.id); }
+      },
     });
   }
 
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, children, contacts, or forms of the one before. */
-  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchool'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
+  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) clearParties();
@@ -1474,7 +1486,7 @@
   function sideMoved(quiet) {
     if (sideNow() !== sideWas) {
       // Written to families of the other side: the text and the people are gone, so it is never sent from here.
-      ui.basket = []; ui.msgBody = ''; ui.msgSubject = ''; ui.msgOnly = null; ui.msgReview = null; ui.msgSendKey = ''; ui.composeOpen = false; ui.composeLinkOpen = false; ui.audPreview = null; ui.reviewPreview = null;
+      ui.basket = []; newMessage(); ui.msgOnly = null; ui.msgReview = null; ui.msgSendKey = ''; ui.eventMsg = null; ui.composeOpen = false; ui.composeLinkOpen = false; ui.audPreview = null; ui.reviewPreview = null;
       if (ui.filter === 'hold') ui.filter = 'all';
       ui.pipelineEventId = ''; // an event of the other side would hide everybody, and its box is not on this side
       ui.audRank = 'all'; ui.audProgram = 'all';
@@ -1507,7 +1519,7 @@
   function gnCtx() {
     var side = window.CrmSide;
     return Object.assign(moneyCtx(), {
-      ui: ui, side: side, scope: side.scope(), locations: side.here(), today: store.today, openMember: openMember, parties: partyCtx(), unread: center() ? center().badge(ui) : 0,
+      ui: ui, side: side, scope: side.scope(), locations: side.here(), today: store.today, openMember: openMember, parties: partyCtx(), web: webCtx(), unread: center() ? center().badge(ui) : 0,
       mayEnroll: ui.mayEnroll !== false, moved: sideMoved, nameOf: function (id) { var who = findPerson(id); return who ? memberNameParts(who).name : ''; }, kinds: ui.tab === 'nights' ? ['parent_night_out'] : ['summer_week', 'no_school_day'],
       go: function (hash) {
         if (hash === '#parties' && partyDesk()) { ui.tab = 'today'; ui.partyScreen = 'list'; openPartyBoard(); render(); return; }
@@ -2568,7 +2580,7 @@
       leads: pipelineCounts().leads,
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
-      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
+      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : ''), firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
       clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), mayCash: mayCash(), canBill: can('billing'), canEnroll: !ui.actorCoach,
       numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
       ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
@@ -2642,6 +2654,12 @@
         if (ui.peopleView === 'pipeline') pullPipeline();
       },
     };
+  }
+
+  /** What families wrote on the websites (ui/web-asks.js). Not asked for an instructor, so it waits until /v1/me has said who signed in. */
+  function webCtx() {
+    var place = sideNow() === 'goninja' ? window.CrmSide.scope() : store.schoolScope || 'all';
+    return { esc: esc, api: uiLib.api, money: uiLib.money, school: uiLib.school, scope: place, query: sideQuery(), ninja: sideNow() !== 'lvlup', inView: sideNow() === 'goninja' ? window.CrmSide.holds : inView, off: !liveSignedIn() || !ui.accountAnswered || !!ui.actorCoach, render: function () { ui.holdScroll = true; render(); } };
   }
 
   function liveClassesToday() {
@@ -5458,7 +5476,7 @@
         store.eventRoster[eventId] = source.map(function (item) { return mapLiveRosterAttendee(item, row); });
         // The event rows are built again on every draw, so what came with the roster is kept here.
         ui.eventRosterLive = ui.eventRosterLive || {};
-        ui.eventRosterLive[eventId] = { checking: Array.isArray(body.checking) ? body.checking : [], taken: Number(body.registered) || 0 };
+        ui.eventRosterLive[eventId] = { checking: Array.isArray(body.checking) ? body.checking : [], taken: Number(body.registered) || 0, canMessage: body.canMessage === true };
         if (body.registered != null) row.registered = Number(body.registered) || 0;
         if (body.capacity != null) row.capacity = body.capacity;
         setRosterLoadState(eventId, 'ready', '');
@@ -5715,7 +5733,7 @@
         ? '<button type="button" class="textbtn roster-move-btn" data-act="roster-move" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Move</button>'
         : '';
       var remove = a.status !== 'cancelled'
-        ? '<button type="button" class="textbtn roster-x" data-act="roster-cancel" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Cancel</button>'
+        ? '<button type="button" class="textbtn roster-x" data-act="roster-cancel" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '"' + (window.CrmEventCancel && window.CrmEventCancel.asking() ? ' disabled' : '') + '>' + (window.CrmEventCancel && window.CrmEventCancel.asking() === a.rid ? 'Wait…' : 'Cancel') + '</button>'
         : '';
       var owes = a.unpaid && a.status === 'registered';
       if (owes) meta += '<span class="meta roster-flag">Not paid' + (a.unpaid.amountCents ? ', ' + uiLib.money(a.unpaid.amountCents) : '') + '</span>';
@@ -5761,10 +5779,19 @@
     }
 
     return summary +
+      (live && window.CrmEventMessages ? window.CrmEventMessages.barHtml(eventMessagesCtx(), liveDesk() && !!(ui.eventRosterLive && ui.eventRosterLive[row.id] || {}).canMessage, 'events', row.id, active.length + waits.length) : '') +
       transferDialog(row) +
       (activeItems ? '<ul class="roster-list">' + activeItems + '</ul>' : '<p class="quiet">No one on the roster yet.</p>') +
       cancelledBlock +
       form;
+  }
+
+  /** Email and Text on a roster (event-messages.js). The server says when it is on. */
+  function eventMessagesCtx() {
+    return {
+      ui: ui, esc: esc, api: uiLib.api, render: render, toast: toast, can: can, when: histWhen, templates: previewRows('templates'), tools: composeToolsHtml,
+      openChat: center() ? function (el) { if (!mayLeaveEvent()) return; closeEvent(); openMessagesHub('family'); center().handle('mc-open', el, centerCtx()); } : null,
+    };
   }
 
   /** The student box on an event. It asks the server, so a school with 400 students has all 400. */
@@ -6010,44 +6037,20 @@
     finish(false);
   }
 
+  function eventCancelCtx() {
+    return Object.assign(moneyCtx(), { rosterChanged: loadLiveEventRoster, wentBack: wentBackParts, eventOpen: function (id) { return ui.eventFocus === id; } });
+  }
+
   function cancelAttendee(eventId, rid) {
     store.eventRoster = store.eventRoster || {};
     var list = store.eventRoster[eventId] || [];
     var a = list.filter(function (x) { return x.rid === rid; })[0];
     if (!a) { render(); return; }
     var note = 'Removed from the roster. Nothing was charged.';
-    if (isLiveUuid(eventId) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(rid))) {
-      uiLib.api('/v1/events/' + encodeURIComponent(eventId) + '/registrations/' + encodeURIComponent(rid) + '/cancel', { method: 'POST', body: {} }).then(function (res) {
-        var body = res.body || {};
-        if (res.offline) toast('bad', 'The CRM did not answer. Check the roster to see if they were removed.');
-        else if (!res.ok) toast('bad', (body.error && body.error.message) || 'That was not saved. They are still on the roster. Try again.');
-        else if (!body.persisted) toast('bad', 'They were not removed. Event sign-ups are turned off in the CRM.');
-        else toast('ok', 'Removed from the roster.' + cancelledMoney(body));
-        loadLiveEventRoster(eventId);
-      });
-      return;
-    }
+    if (isLiveUuid(eventId) && rosterLiveUuid(rid)) { window.CrmEventCancel.open(eventCancelCtx(), { eventId: eventId, rid: rid, name: a.name }); return; }
     a.status = 'cancelled';
     save();
     toast('ok', note);
-  }
-
-  /** What happened to the money, from the CRM's own numbers. A refund is made on the whole payment. */
-  function cancelledMoney(body) {
-    if (!body.paid) return '';
-    if (body.refunded) return ' Their payment was already refunded.';
-    if (body.wentBack) {
-      return body.paymentCents
-        ? ' ' + wentBackParts(body).join(' and ') + '. There is nothing to refund.'
-        : ' Their payment had already gone back, so there is nothing to refund. Someone who handles billing has a task about it.';
-    }
-    if (!body.leftCents) return ' They paid online, and it was not refunded. Someone who handles billing has a task about it.';
-    var shared = body.people > 1 ? ' for ' + body.people + ' people' : '';
-    var back = [[body.refundedCents, 'refunded'], [body.returnedCents, 'returned by the bank'], [body.disputedCents, 'taken back in a card dispute']]
-      .filter(function (row) { return row[0]; });
-    return (back.length
-      ? back.map(function (row) { return ' ' + uiLib.money(row[0]) + ' of the ' + uiLib.money(body.paymentCents) + ' payment' + shared + ' was ' + row[1] + '.'; }).join('')
-      : ' ' + uiLib.money(body.paidCents) + ' was paid and has not been refunded.') + ' To give money back, open Transactions and refund the payment.';
   }
 
   function eventDetailSheet() {
@@ -6256,6 +6259,110 @@
         render();
       } else failed(res);
     });
+    // Mobile numbers are in here. A login that may not see them gets a no, and the page shows nothing about it.
+    uiLib.api('/v1/private-lessons/alerts').then(function (res) {
+      ui.lessonAlerts = res.ok && res.body && res.body.instructors ? res.body : null;
+      if (!ui.lessonAlerts) return;
+      if (ui.privateLessonEditor && document.getElementById('pl-name')) readPrivateLessonForm();
+      if (ui.privateLessonEditor && !ui.lessonAlertForm) openLessonAlertForm();
+      render();
+    });
+  }
+
+  function lessonAlertFor(id) {
+    return ((ui.lessonAlerts && ui.lessonAlerts.instructors) || []).filter(function (row) { return row.id === id; })[0] || null;
+  }
+
+  /** Null hides it: an instructor at a school that is not on this login. */
+  function openLessonAlertForm() {
+    var row = ui.privateLessonEditor === 'new' ? {} : lessonAlertFor(ui.privateLessonEditor);
+    ui.lessonAlertForm = ui.lessonAlerts && row ? { byEmail: row.byEmail === true, byText: row.byText === true, staffUserId: row.staffUserId || '', mobile: phoneShown(row.mobile) } : null;
+    ui.lessonAlertWas = JSON.stringify(ui.lessonAlertForm);
+  }
+
+  function phoneShown(value) {
+    var digits = String(value || '').replace(/\D/g, '').slice(-10);
+    return digits.length === 10 ? '(' + digits.slice(0, 3) + ') ' + digits.slice(3, 6) + '-' + digits.slice(6) : '';
+  }
+
+  function lessonAlertFields() {
+    var form = ui.lessonAlertForm;
+    if (!form) return '';
+    var row = lessonAlertFor(ui.privateLessonEditor) || {};
+    var known = false;
+    var options = ui.lessonAlerts.logins.map(function (one) {
+      if (one.id === form.staffUserId) known = true;
+      return '<option value="' + esc(one.id) + '"' + (one.id === form.staffUserId ? ' selected' : '') + '>' + esc(one.name === one.email ? one.email : one.name + ', ' + one.email) + '</option>';
+    }).join('');
+    if (form.staffUserId && !known) options += '<option value="' + esc(form.staffUserId) + '" selected>' + esc(row.loginEmail || 'Another login') + '</option>';
+    return '<fieldset class="pl-alerts"><legend>Tell this instructor by</legend>' +
+      '<div class="pl-ways"><label class="pl-check"><input id="pl-by-email" type="checkbox" data-act="pl-way"' + (form.byEmail ? ' checked' : '') + '> Email</label>' +
+      '<label class="pl-check"><input id="pl-by-text" type="checkbox" data-act="pl-way"' + (form.byText ? ' checked' : '') + '> Text</label></div>' +
+      (form.byEmail || form.byText ? '' : '<p class="pl-warn">Not set. Nobody will be told.</p>') +
+      '<label>Staff login, for the email<select id="pl-login"><option value="">Choose a login</option>' + options + '</select></label>' +
+      '<label>Mobile number, for the text<input id="pl-mobile" type="tel" inputmode="tel" maxlength="24" autocomplete="off" placeholder="10 digits, with the area code" value="' + esc(form.mobile) + '"></label>' +
+      (row.problems || []).map(function (text) { return '<p class="pl-warn">' + esc(text) + '</p>'; }).join('') +
+      '<p class="meta">They hear about new, moved, and canceled lessons, and get a reminder the evening before. No texts from 9 PM to 8 AM. Families never see this number or email.' +
+      (ui.lessonAlerts.on ? '' : ' These messages are off now.') + (row.last ? '<br>Last message: ' + esc(row.last) + '.' : '') + '</p></fieldset>';
+  }
+
+  function readLessonAlertForm() {
+    if (!ui.lessonAlertForm || !document.getElementById('pl-by-email')) return;
+    ui.lessonAlertForm = {
+      byEmail: !!document.getElementById('pl-by-email').checked, byText: !!document.getElementById('pl-by-text').checked,
+      staffUserId: document.getElementById('pl-login').value || '', mobile: String(document.getElementById('pl-mobile').value || '').trim()
+    };
+  }
+
+  /** Said before anything is saved, so half of the window is never saved. */
+  function lessonAlertProblem() {
+    var form = ui.lessonAlertForm;
+    if (!form) return '';
+    var digits = form.mobile.replace(/\D/g, '');
+    if (form.mobile && !/^1?[2-9]\d{9}$/.test(digits)) return 'Enter a US mobile number with 10 digits.';
+    if (form.byText && !form.mobile) return 'Add a mobile number to send texts.';
+    return form.byEmail && !form.staffUserId ? 'Choose the staff login to send emails.' : '';
+  }
+
+  /** What an instructor card says about it. */
+  function lessonAlertLine(row) {
+    var mine = lessonAlertFor(row.id);
+    if (!mine) return '';
+    var by = mine.reachedBy || [];
+    if (by.length && !mine.problems.length) return '<div class="meta">Told by ' + esc(by.join(' and ')) + '</div>';
+    return '<div class="pl-warn">' + esc(by.length ? 'Told by ' + by.join(' and ') + ' only. ' + mine.problems[0] : mine.problems[0] || 'Not set. Nobody will be told.') + '</div>';
+  }
+
+  function lessonAlertBar() {
+    var all = ui.lessonAlerts;
+    if (!all) return '';
+    var missing = all.instructors.filter(function (row) { return row.bookedLessons && !(row.reachedBy || []).length; }).map(function (row) {
+      return (privateLessonInstructors().filter(function (one) { return one.id === row.id; })[0] || {}).displayName;
+    }).filter(Boolean);
+    var notes = [
+      missing.length ? missing.join(', ') + (missing.length === 1 ? ' has booked lessons but is not set. Nobody will be told.' : ' have booked lessons but are not set. Nobody will be told.') : '',
+      all.noInstructor ? (all.noInstructor === 1 ? 'One booked lesson has' : all.noInstructor + ' booked lessons have') + ' no instructor the CRM knows, so nobody is told about ' + (all.noInstructor === 1 ? 'it.' : 'them.') : '',
+      all.on && !all.emailOn ? 'Email is off in the CRM, so no email goes out.' : '',
+      all.on && !all.textOn ? 'Texting is off in the CRM, so no text goes out.' : ''
+    ].filter(Boolean);
+    return '<section class="pl-bar"><div><strong>Messages to instructors: ' + (all.on ? 'on' : 'off') + '</strong>' +
+      '<p class="meta">' + (all.on ? 'Each instructor is told about new, moved, and canceled lessons, and gets a reminder the evening before.' : 'Nobody is told about new, moved, or canceled lessons.' + (all.canSwitch ? '' : ' An owner can turn this on.')) + '</p>' +
+      notes.map(function (text) { return '<p class="pl-warn">' + esc(text) + '</p>'; }).join('') + '</div>' +
+      (all.canSwitch ? '<button type="button" class="big" data-act="pl-alerts-switch"' + (ui.lessonAlertBusy ? ' disabled' : '') + '>' + (all.on ? 'Turn off' : 'Turn on') + '</button>' : '') + '</section>';
+  }
+
+  function switchLessonAlerts() {
+    var on = !(ui.lessonAlerts && ui.lessonAlerts.on);
+    if (ui.lessonAlertBusy || !window.confirm(on
+      ? 'Turn on messages to instructors? They hear about every change from now on. Nothing is sent about lessons that are already booked, except the reminder the evening before.'
+      : 'Turn off messages to instructors? Messages that are waiting will not go out.')) return;
+    ui.lessonAlertBusy = true;
+    render();
+    uiLib.api('/v1/private-lessons/alerts', { method: 'PUT', body: { on: on } }).then(function (res) {
+      ui.lessonAlertBusy = false;
+      if (res.ok && res.body) { ui.lessonAlerts = res.body; toast('ok', on ? 'Messages to instructors are on.' : 'Messages to instructors are off.'); }
+      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'That did not save. Try again.');
+    });
   }
 
   function openPrivateLessonEditor(id) {
@@ -6270,6 +6377,7 @@
     ui.privateLessonDuration = row && row.defaultDurationMin ? String(row.defaultDurationMin) : '30';
     ui.privateLessonSort = row && row.sortOrder != null ? String(row.sortOrder) : '100';
     ui.privateLessonActive = !row || row.active !== false;
+    openLessonAlertForm();
   }
 
   function privateLessonEditor() {
@@ -6290,7 +6398,7 @@
       '<label>Rate ($)<input id="pl-price" inputmode="decimal" value="' + esc(ui.privateLessonPrice) + '"></label>' +
       '<label>Duration (minutes)<input id="pl-duration" inputmode="numeric" value="' + esc(ui.privateLessonDuration) + '"></label>' +
       '<label>Sort order<input id="pl-sort" inputmode="numeric" value="' + esc(ui.privateLessonSort) + '"></label>' +
-      '<label class="pl-check"><input id="pl-active" type="checkbox"' + (ui.privateLessonActive ? ' checked' : '') + '> Active</label>' +
+      '<label class="pl-check"><input id="pl-active" type="checkbox"' + (ui.privateLessonActive ? ' checked' : '') + '> Active</label>' + lessonAlertFields() +
       '<div class="event-actions"><button type="button" class="big primary" data-act="pl-save">Save instructor</button>' +
       '<button type="button" class="big" data-act="pl-cancel">Cancel</button></div></div></div>';
   }
@@ -6310,11 +6418,13 @@
       if (boxes[i].checked) locs.push(boxes[i].getAttribute('data-pl-loc'));
     }
     ui.privateLessonLocations = locs;
+    readLessonAlertForm();
   }
 
   function savePrivateLessonInstructor() {
     readPrivateLessonForm();
     if (!ui.privateLessonName) { toast('bad', 'Add an instructor name.'); return; }
+    if (lessonAlertProblem()) { toast('bad', lessonAlertProblem()); return; }
     var price = ui.privateLessonPrice === '' ? null : Math.round(Number(ui.privateLessonPrice) * 100);
     var body = {
       displayName: ui.privateLessonName,
@@ -6337,9 +6447,18 @@
     var path = creating ? '/v1/private-lessons/instructors' : ('/v1/private-lessons/instructors/' + encodeURIComponent(ui.privateLessonEditor));
     uiLib.api(path, { method: creating ? 'POST' : 'PATCH', body: body }).then(function (res) {
       if (res.ok) {
-        ui.privateLessonEditor = '';
-        toast('ok', creating ? 'Instructor added.' : 'Instructor saved.');
-        pullPrivateLessons();
+        var done = function () {
+          ui.privateLessonEditor = '';
+          toast('ok', creating ? 'Instructor added.' : 'Instructor saved.');
+          pullPrivateLessons();
+        };
+        if (!ui.lessonAlertForm || JSON.stringify(ui.lessonAlertForm) === ui.lessonAlertWas) { done(); return; }
+        // Saved now, so another try changes this one and does not add a second.
+        ui.privateLessonEditor = res.body.instructor.id;
+        uiLib.api('/v1/private-lessons/instructors/' + encodeURIComponent(res.body.instructor.id) + '/alerts', { method: 'PUT', body: ui.lessonAlertForm }).then(function (saved) {
+          if (saved.ok) { done(); return; }
+          toast('bad', 'The instructor was saved, but not how to tell them. ' + ((saved.body && saved.body.error && saved.body.error.message) || 'Try again.'));
+        });
       } else {
         toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not save that instructor.');
       }
@@ -6358,7 +6477,7 @@
       (row.title ? '<div class="meta">' + esc(row.title) + '</div>' : '') +
       '<div class="meta">' + esc(studioNames(row.locationIds)) + '</div>' +
       '<div class="meta">' + esc(moneyLabel(row.defaultPriceCents)) + ' · ' + esc(String(row.defaultDurationMin || 30)) + ' min</div>' +
-      '<div class="meta">' + esc(String(row.upcomingSlotCount || 0)) + ' upcoming slot' + ((row.upcomingSlotCount || 0) === 1 ? '' : 's') + '</div>' +
+      '<div class="meta">' + esc(String(row.upcomingSlotCount || 0)) + ' upcoming slot' + ((row.upcomingSlotCount || 0) === 1 ? '' : 's') + '</div>' + lessonAlertLine(row) +
       '<button type="button" class="big" data-act="pl-edit" data-id="' + esc(row.id) + '">Edit</button></div></article>';
   }
 
@@ -6398,7 +6517,7 @@
       '<p class="lede">' + esc(where) + '. Instructors and upcoming lesson slots. These stay off the Events list.</p></div>' +
       '<button type="button" class="big primary sched-add" data-act="pl-new">+ Add instructor</button></div>' +
       (liveDesk() ? '' : uiLib.liveNote(ui.liveNote)) +
-      (loadError ? deskLoadErrorHtml(loadError, 'retry-private-lessons') : '') +
+      (loadError ? deskLoadErrorHtml(loadError, 'retry-private-lessons') : '') + lessonAlertBar() +
       '<div class="pl-grid">' + (instructors.length ? instructors.map(privateLessonCard).join('') : loadError ? '' : '<p class="quiet">No instructors yet. Add the first private-lesson instructor.</p>') + '</div>' +
       '<h2 class="ev-sec">Upcoming slots <span class="ev-sec-n">' + slots.length + '</span></h2>' +
       '<div class="chips" aria-label="Instructor filter">' + chips + '</div>' +
@@ -7599,7 +7718,7 @@
   function openBtEvent(id) {
     if (!btLive()) { ui.btOpen = BT_SAMPLE_EVENT; render(); return; }
     uiLib.api('/v1/testing-events/' + encodeURIComponent(id)).then(function (res) {
-      if (res.ok && res.body && res.body.event) { ui.btOpen = { event: res.body.event, roster: res.body.roster || [] }; render(); }
+      if (res.ok && res.body && res.body.event) { ui.btOpen = { event: res.body.event, roster: res.body.roster || [], canMessage: res.body.canMessage === true }; render(); }
       else toast('bad', 'That testing event did not open. Try again.');
     });
   }
@@ -7772,7 +7891,7 @@
         '<h1>' + esc(ev.name) + '</h1><p class="lede">' + esc(rules.prettyDate(ev.testOn)) + ' · ' + esc(uiLib.school(ev.locationId).name) + (ev.priceCents ? ' · ' + esc(uiLib.money(ev.priceCents)) : '') + '</p>' +
         '<button type="button" class="big primary" data-act="bt-sheet">Open score sheet</button>' +
         '<h2>Belt order</h2>' + (orderHtml || '<p class="quiet">No ranks assigned yet.</p>') +
-        '<h2>Roster</h2>' + rows +
+        '<h2>Roster</h2>' + (window.CrmEventMessages ? window.CrmEventMessages.barHtml(eventMessagesCtx(), btLive() && liveDesk() && ui.btOpen.canMessage, 'testing-events', ev.id, roster.length) : '') + rows +
         '<p class="meta">' + (btLive() ? 'Promote changes the student’s belt right away. Leave Next rank blank to use the next belt.' : 'Sample event. Connect live data to manage a real test.') + '</p>';
     }
     var events = btLive() ? (ui.btEvents || []) : [BT_SAMPLE_EVENT.event];
@@ -8138,7 +8257,9 @@
 
   function openThread(id) {
     ui.draft = '';
-    ui.thread = { id: id, messages: null, error: '' };
+    if (ui.epHeld) delete ui.epHeld.draft;
+    ui.msgDraft = (ui.msgDraft || 0) + 1;
+    ui.thread = { id: id, messages: null, error: '', draft: 'thread-' + ui.msgDraft };
     render();
     uiLib.api('/v1/messages/threads/' + encodeURIComponent(id)).then(function (res) {
       if (!ui.thread || ui.thread.id !== id) return;
@@ -8175,13 +8296,30 @@
     }).join('') + '</div>';
   }
 
+  /** Message words, with the pictures of an email in them. `message` is the sent message they belong to. */
+  function wordsHtml(text, message) { return window.CrmEmailPictures ? window.CrmEmailPictures.html(text, message) : esc(text); }
+  /** The words for the chosen channel. A text has no pictures, so they wait until Email is chosen again. */
+  function wordsFor(key, isText) { return window.CrmEmailPictures ? window.CrmEmailPictures.forChannel(ui, key, isText) : ui[key] || ''; }
+  function leftOutHtml(key) { return window.CrmEmailPictures ? window.CrmEmailPictures.leftOut(ui, key) : ''; }
+  /** The message being written is gone. A picture of it that is still on its way, or that waits for Email, does not come into the next one. */
+  function newMessage() {
+    ui.msgBody = ''; ui.msgSubject = '';
+    ui.msgDraft = (ui.msgDraft || 0) + 1;
+    if (ui.epHeld) delete ui.epHeld.msgBody;
+  }
+  function pictureWait() {
+    var wait = !!window.CrmEmailPictures && window.CrmEmailPictures.busy();
+    if (wait) toast('bad', window.CrmEmailPictures.WAIT);
+    return wait;
+  }
+
   function liveThreadHtml() {
     var row = liveThreadRow() || {};
     var head = '<button type="button" class="textbtn" data-act="thread-close">‹ All conversations</button><h2>' + esc(row.family_name || 'Family') + '</h2><p class="meta">' + esc(row.subject || '') + '</p>';
     if (ui.thread.error) return head + '<p class="compose-warn">' + esc(ui.thread.error) + '</p>';
     if (!ui.thread.messages) return head + '<p class="quiet">Loading…</p>';
     var list = ui.thread.messages.map(function (msg) {
-      return '<div class="card"><strong>' + (msg.sender_type === 'family' ? 'Family' : 'Studio') + '</strong><p>' + esc(msg.body) + '</p><div class="meta">' + esc(histWhen(msg.created_at)) + '</div></div>';
+      return '<div class="card"><strong>' + (msg.sender_type === 'family' ? 'Family' : 'Studio') + '</strong><p>' + (msg.pictured ? wordsHtml(msg.pictured, 'msg_' + msg.id) : esc(msg.body)) + '</p><div class="meta">' + esc(histWhen(msg.created_at)) + '</div></div>';
     }).join('');
     if (row.status && row.status !== 'open') return head + list + '<p class="meta">This conversation is archived.</p>';
     var channel = ui.replyChannel === 'email' ? 'email' : 'sms';
@@ -8191,7 +8329,7 @@
     }
     return head + list +
       '<div class="family-compose"><div class="chips" role="group" aria-label="Send the reply by">' + chip('sms', 'Text (SMS)') + chip('email', 'Email') + '</div>' +
-      '<label>Reply<textarea id="staff-draft" maxlength="' + (channel === 'sms' ? 480 : 4000) + '">' + esc(ui.draft) + '</textarea></label>' +
+      '<label>Reply<textarea id="staff-draft"' + (channel === 'sms' ? '' : ' data-pictures="' + esc(ui.thread.draft) + '"') + ' maxlength="' + (channel === 'sms' ? 480 : 4000) + '">' + esc(wordsFor('draft', channel === 'sms')) + '</textarea></label>' + leftOutHtml('draft') +
       composeToolsHtml('staff-draft', true) +
       '<button type="button" class="big primary" data-act="reply"' + (!on || ui.replyBusy ? ' disabled' : '') + '>' +
       (ui.replyBusy ? 'Sending…' : (channel === 'sms' ? 'Text this reply' : 'Email this reply')) + '</button>' +
@@ -8212,6 +8350,7 @@
     if (draft) ui.draft = draft.value;
     var text = (ui.draft || '').trim();
     if (!text) { toast('bad', 'Write a reply first.'); return; }
+    if (pictureWait()) return;
     if (!canSendLive(channel)) { toast('bad', 'That channel is not available on the live CRM yet. Nothing was sent.'); return; }
     var id = ui.thread.id;
     var key = JSON.stringify([id, channel, text]);
@@ -9301,7 +9440,7 @@
         (row.familyHold ? ' · placed online by the family' : '') + (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
         (row.cancelReason ? ' · ' + row.cancelReason : '');
     return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-id="' + esc(row.id) + '"><div class="split"><strong>' + esc(row.name) + '</strong>' + badge + '</div>' +
-      '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' +
+      '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' + (row.asks && window.CrmWebAsks ? window.CrmWebAsks.leadHtml(webCtx(), row) : '') +
       (liveDesk() && ui.pipeStep && ui.pipeStep.id === row.id ? window.CrmPipeStep.html(esc, ui, row.id, store.today) : '<div class="pipe-actions">' + pipeActions(row) + '</div>') + '</article>';
   }
 
@@ -9331,7 +9470,9 @@
       pipeSourceFilter() +
       pipeEventFilter() +
       (liveDesk() && window.CrmFamilyHolds && !ui.actorCoach ? window.CrmFamilyHolds.listHtml(moneyCtx(), bucket) : '') +
-      '<div class="stack pipe-list">' + body + '</div>';
+      '<div class="stack pipe-list">' + body + '</div>' +
+      // The Ads page is not on the Go Ninja side, so its table is here.
+      (sideNow() === 'goninja' && window.CrmWebAsks ? window.CrmWebAsks.sourcesHtml(webCtx()) : '');
   }
 
   function sourceMatches(row) {
@@ -9340,7 +9481,7 @@
     var source = String(row.source || '');
     if (filter === 'meta') return source === 'meta_ad' || source === 'facebook' || source === 'meta';
     if (filter === 'google') return source === 'google_ad' || source === 'google' || source === 'google_ads';
-    if (filter === 'website') return source === 'lvlupma.com' || source === 'website' || source.indexOf('form:') === 0 || source.indexOf('web') === 0;
+    if (filter === 'website') return source === 'lvlupma.com' || source === 'website' || source.indexOf('form:') === 0 || source.indexOf('web') === 0 || ['goninja.net', 'chat', 'free-guide', 'booking-backup'].indexOf(source) >= 0;
     return source === filter;
   }
 
@@ -9413,7 +9554,7 @@
       : '';
     return hqBackNav('ads') +
       '<h1>Ads</h1><p class="lede">Leads, trials booked, showed, and enrolled, by source and campaign.' + (liveDesk() ? '' : ' Sample figures until the live report loads.') + '</p>' +
-      '<div class="funnel-table-wrap">' + body + '</div>' + settings;
+      '<div class="funnel-table-wrap">' + body + '</div>' + (window.CrmWebAsks ? window.CrmWebAsks.sourcesHtml(webCtx()) : '') + settings;
   }
 
   // Event-registration segment control: pick an event, then show only students who
@@ -9719,7 +9860,7 @@
     var emptyRecipients = '<p class="quiet">No recipients yet. ' + (sideNow() === 'goninja' ? 'Search for a child, or add a location, program or age filter.' : 'Search for a student, or add a school, program, rank, or age filter.') + '</p>';
     var recipientChips = n ? '<div class="basket-chips">' + basketList + '</div>' : emptyRecipients;
 
-    var body = ui.msgBody || '';
+    var body = wordsFor('msgBody', isText);
     var templates = '<div class="chips compose-templates">' + previewRows('templates').map(function (row) {
       return '<button type="button" class="chip" data-act="compose-template" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button>';
     }).join('') + '</div>';
@@ -9727,10 +9868,10 @@
     var mergeLib = window.CrmMessageMerge;
     var countLine = mergeLib ? mergeLib.smsCountLabel(body, sample) : (body.length + '/480 characters');
     var composer = isText
-      ? '<label class="msg-field">Message<textarea id="msg-body" rows="4" maxlength="480" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' +
+      ? '<label class="msg-field">Message<textarea id="msg-body" rows="4" maxlength="480" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' + leftOutHtml('msgBody') +
         '<p class="meta" id="msg-count">' + esc(countLine) + '</p>'
       : '<label class="msg-field">Subject<input id="msg-subject" value="' + esc(ui.msgSubject || '') + '" placeholder="Subject line"></label>' +
-        '<label class="msg-field">Message<textarea id="msg-body" rows="6" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' +
+        '<label class="msg-field">Message<textarea id="msg-body" data-pictures="new-' + (ui.msgDraft || 0) + '" rows="6" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' +
         '<p class="meta">Tap a name tag to drop it in. Each recipient gets their own names.</p>';
     var sendBtn = '<button type="button" class="big primary" data-act="msg-send">Preview ' + (isText ? 'text' : 'email') + ' to ' + n + ' recipient' + (n === 1 ? '' : 's') + '</button>';
 
@@ -9843,7 +9984,7 @@
     var previewSubject = subject && subject.ok ? subject.text : (ui.msgSubject || '');
     return '<div class="compose-preview" id="msg-preview"><strong>' + (liveDesk() ? 'How it reads' + (sample.name ? ' to ' + esc(sample.name) : '') : 'Preview · ' + esc(sample.name || 'sample recipient')) + '</strong>' +
       (isText ? '' : '<p class="meta">Subject: ' + esc(previewSubject || '—') + '</p>') +
-      '<p>' + esc(previewBody || 'Write a message to see how it reads.') + '</p></div>' +
+      '<p>' + wordsHtml(previewBody || 'Write a message to see how it reads.') + '</p></div>' +
       (warn ? '<p class="compose-warn" id="msg-missing">' + esc(warn) + '</p>' : '');
   }
 
@@ -11061,7 +11202,7 @@
       var keep = {};
       out.failedIds.concat(out.leftIds).forEach(function (id) { keep[id] = true; });
       ui.basket = ui.basket.filter(function (b) { return keep[b.memberId]; });
-      if (!ui.basket.length) { ui.msgBody = ''; ui.msgSubject = ''; ui.msgSendKey = ''; }
+      if (!ui.basket.length) { newMessage(); ui.msgSendKey = ''; }
       ui.holdScroll = true;
       toast(ui.basket.length ? 'bad' : 'ok', window.CrmMessageSend.resultText(out, review.draft.channel));
     });
@@ -11076,6 +11217,7 @@
     var body = (ui.msgBody || '').trim();
     if (!n) { toast('bad', 'Add at least one recipient first.'); return; }
     if (!body) { toast('bad', 'Write a message first.'); return; }
+    if (pictureWait()) return;
     if (!isText && !(ui.msgSubject || '').trim()) { toast('bad', 'Add a subject first.'); return; }
     if (canSendLive(isText ? 'sms' : 'email')) { reviewLiveMessage(); return; }
     var verb = isText ? 'text' : 'email';
@@ -11108,6 +11250,7 @@
       if (field.id === 'msg-subject') ui.msgSubject = field.value;
       if (field.id === 'staff-draft') ui.draft = field.value;
       if (field.id === 'review-message') ui.reviewMessage = field.value;
+      if (window.CrmEventMessages) window.CrmEventMessages.keep(field);
       ui.composeFocusId = field.id;
       try { ui.composeCursor = field.selectionStart; } catch (err) { ui.composeCursor = field.value.length; }
     } else if (fallbackId === 'msg-body' || !fallbackId) {
@@ -11197,6 +11340,7 @@
     if (/^sd-/.test(act) && window.CrmSide && window.CrmSide.handle(act, el, sideCtx())) return;
     if (/^(gh|ak|cd|gk|gb|gc)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
     if (liveDesk() && window.CrmClassList && window.CrmClassList.handle(act, el, classListCtx())) return;
+    if (window.CrmEventMessages && window.CrmEventMessages.handle(act, el, eventMessagesCtx())) return;
     if (membersList() && membersList().handle(act, el, membersListCtx())) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.handle(act, el, {
       ui: ui, api: uiLib.api, render: render, toast: toast,
@@ -11584,6 +11728,7 @@
       var channel = (ui.audChannel === 'email' || (document.getElementById('msg-subject'))) ? (ui.audChannel === 'sms' ? 'sms' : 'email') : 'sms';
       if (document.getElementById('review-message') && !document.getElementById('msg-body')) channel = (ui.reviewChannel === 'sms') ? 'sms' : 'email';
       if (document.getElementById('staff-draft') && !document.getElementById('msg-body')) channel = 'sms';
+      if (document.getElementById('em-body')) channel = document.getElementById('em-subject') ? 'email' : 'sms';
       var linkText = window.CrmMessageMerge
         ? window.CrmMessageMerge.insertLinkText({ name: el.getAttribute('data-name') || 'Sign up', url: el.getAttribute('data-url') || '' }, channel)
         : (el.getAttribute('data-url') || '');
@@ -11614,7 +11759,7 @@
     }
     if (act === 'roster-bulk') { rosterBulk(el.getAttribute('data-action')); return; }
     if (act === 'aud-basket') { audBasketToggle(el.getAttribute('data-id'), el.getAttribute('data-name')); return; }
-    if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; ui.reviewPreview = null; ui.msgBody = ''; ui.msgSubject = ''; render(); return; }
+    if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; ui.reviewPreview = null; newMessage(); render(); return; }
     if (act === 'msg-send') { messageSend(); return; }
     if (act === 'msg-send-confirm') { confirmLiveMessage(); return; }
     if (act === 'msg-to' || act === 'msg-to-list') {
@@ -11842,6 +11987,7 @@
     if (window.CrmPaymentChecks && window.CrmPaymentChecks.handle(act, el, floorCtx())) return;
     if (act === 'tx-refund-close' && gnFiles().length && window.CrmGnBooking) window.CrmGnBooking.refundClosed();
     if (window.CrmTransactions && window.CrmTransactions.handle(act, el, moneyCtx())) return;
+    if (window.CrmEventCancel && window.CrmEventCancel.handle(act, el, eventCancelCtx())) return;
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmOwnerNumbers && window.CrmOwnerNumbers.handle(act, el, moneyCtx())) return;
     if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
@@ -12123,6 +12269,7 @@
     }
     if (act === 'open' || act === 'open-member') { openMember(el.getAttribute('data-id'), el); return; }
     if (window.CrmFirstClass && window.CrmFirstClass.handle(act, el, firstCtx())) return;
+    if (window.CrmWebAsks && window.CrmWebAsks.handle(act, el, webCtx())) return;
     if (window.CrmClassBook && window.CrmClassBook.handle(act, el, classBookCtx())) return;
     if (ui.drawer && window.CrmMemberTop) {
       var topWho = findPerson(ui.drawer);
@@ -12180,6 +12327,8 @@
     if (act === 'pl-cancel') { ui.privateLessonEditor = ''; render(); return; }
     if (act === 'pl-filter') { ui.privateLessonFilter = el.getAttribute('data-filter') || 'all'; render(); return; }
     if (act === 'pl-save') { savePrivateLessonInstructor(); return; }
+    if (act === 'pl-way') { readPrivateLessonForm(); render(); return; }
+    if (act === 'pl-alerts-switch') { switchLessonAlerts(); return; }
     if (act === 'event-new') { ui.tab = 'events'; ui.eventFocus = ''; openEventEditor('new'); return; }
     if (act === 'event-edit') { ui.tab = 'events'; openEventEditor(el.getAttribute('data-id')); return; }
     if (act === 'event-cancel') { ui.eventEditor = ''; ui.eventFocus = ''; render(); return; }
@@ -13536,6 +13685,7 @@
     if (window.CrmMemberEdit && window.CrmMemberEdit.onInput(event.target, ui)) return;
     if (window.CrmClassBook && window.CrmClassBook.onInput(event.target, ui)) return;
     if (window.CrmPipeStep && window.CrmPipeStep.onInput(event.target, ui)) return;
+    if (window.CrmEventMessages && window.CrmEventMessages.onInput(event.target, eventMessagesCtx())) return;
     if (event.target.id === 'roster-q') { rosterFind(event.target.getAttribute('data-event')).q = event.target.value; pullRosterFind(); return; }
     if (event.target.id === 'pm-card-exp') { typeExpiry(event.target); return; }
     if (window.CrmCheckIn && window.CrmCheckIn.onInput(event.target, checkInCtx())) return;
@@ -13719,7 +13869,7 @@
         var sampleNow = composeSamplePerson();
         var renderedNow = window.CrmMessageMerge.renderStaffMessage(ui.msgBody, sampleNow);
         var p = previewEl.querySelector('p:last-child');
-        if (p) p.textContent = renderedNow.ok ? renderedNow.text : ui.msgBody;
+        if (p) p.innerHTML = wordsHtml(renderedNow.ok ? renderedNow.text : ui.msgBody);
       }
     }
     if (event.target.id === 'compose-link-query') {
@@ -14043,6 +14193,11 @@
       render();
       return;
     }
+    if (ui.eventMsg && ui.eventMsg.open && !ui.composeOpen && key === 'Escape') {
+      event.preventDefault();
+      window.CrmEventMessages.handle('em-close', event.target, eventMessagesCtx());
+      return;
+    }
     if (ui.composeOpen && key === 'Escape') {
       event.preventDefault();
       closeQuickCompose();
@@ -14260,6 +14415,7 @@
   // A family can book, move, or cancel while Today is open. Nothing is redrawn unless it changed.
   setInterval(function () {
     if (window.CrmFirstClass && liveSignedIn() && ui.tab === 'today' && sideNow() !== 'goninja' && !document.hidden) window.CrmFirstClass.poll(firstCtx());
+    if (window.CrmWebAsks && ui.tab === 'today' && !document.hidden) window.CrmWebAsks.poll(webCtx());
   }, 90000);
   var bootSignedIn = liveSignedIn();
   if (uiLib.dataMode() === 'live') pullLive();

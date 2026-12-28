@@ -124,21 +124,6 @@
     });
   }
 
-  function apiRaw(path, blob, type) {
-    var ui = root.CrmUi;
-    var headers = { 'content-type': type || 'image/png' };
-    var bearer = ui && (ui.firebaseIdToken && ui.firebaseIdToken() || ui.token && ui.token());
-    if (bearer) headers.authorization = 'Bearer ' + bearer;
-    var base = ui && ui.liveApi ? ui.liveApi() : '';
-    return fetch(base + path, { method: 'PUT', headers: headers, body: blob }).then(function (res) {
-      return res.text().then(function (text) {
-        var body = null;
-        try { body = text ? JSON.parse(text) : null; } catch (err) { body = null; }
-        return { ok: res.ok, status: res.status, body: body };
-      });
-    });
-  }
-
   function hydrateImages() {
     var editor = root.document.getElementById('nl-editor');
     if (!editor) return;
@@ -146,13 +131,8 @@
       var id = img.getAttribute('data-nl-image') || (img.getAttribute('src') || '').split('/').pop();
       if (!id) return;
       img.setAttribute('data-nl-image', id);
-      var ui = root.CrmUi;
-      var headers = {};
-      var bearer = ui && (ui.firebaseIdToken && ui.firebaseIdToken() || ui.token && ui.token());
-      if (bearer) headers.authorization = 'Bearer ' + bearer;
-      var base = ui && ui.liveApi ? ui.liveApi() : '';
-      fetch(base + '/v1/newsletters/images/' + id, { headers: headers }).then(function (res) { return res.ok ? res.blob() : null; }).then(function (blob) {
-        if (blob) img.src = URL.createObjectURL(blob);
+      root.CrmEmailPictures.get('/v1/newsletters/images/' + id).then(function (url) {
+        if (url) img.src = url;
       });
     });
   }
@@ -189,37 +169,9 @@
     root.document.execCommand('insertHTML', false, html);
   }
 
-  function prepareUpload(file) {
-    var type = file.type || '';
-    if ((type === 'image/png' || type === 'image/webp') && file.size <= 2 * 1024 * 1024) {
-      return Promise.resolve({ blob: file, type: type });
-    }
-    return new Promise(function (resolve, reject) {
-      var img = new Image();
-      var url = URL.createObjectURL(file);
-      img.onload = function () {
-        var edge = Math.max(img.width, img.height);
-        var scale = edge > 1600 ? 1600 / edge : 1;
-        var canvas = root.document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        var ctx2 = canvas.getContext('2d');
-        ctx2.drawImage(img, 0, 0, canvas.width, canvas.height);
-        var keepPng = type === 'image/png' || type === 'image/webp' || type === 'image/gif';
-        canvas.toBlob(function (blob) {
-          URL.revokeObjectURL(url);
-          if (!blob) reject(new Error('bad'));
-          else resolve({ blob: blob, type: keepPng ? 'image/png' : 'image/jpeg' });
-        }, keepPng ? 'image/png' : 'image/jpeg', 0.86);
-      };
-      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('bad')); };
-      img.src = url;
-    });
-  }
-
   function upload(ctx, file) {
-    return prepareUpload(file).then(function (ready) {
-      return apiRaw('/v1/newsletters/images', ready.blob, ready.type);
+    return root.CrmEmailPictures.prepare(file, 1600).then(function (blob) {
+      return root.CrmEmailPictures.put('/v1/newsletters/images', blob);
     }).then(function (res) {
       if (!res.ok) throw new Error((res.body && res.body.error && res.body.error.message) || 'Upload failed.');
       insertHtml('<img src="' + res.body.url + '" alt="" width="480" align="center" data-nl-image="' + res.body.id + '">');

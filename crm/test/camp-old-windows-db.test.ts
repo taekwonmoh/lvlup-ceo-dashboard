@@ -39,8 +39,10 @@ test('the window said all the money goes back, and the 24 hours passed while it 
 });
 
 test('a window that said a free credit, opened before the date was moved further away, takes nothing off', async () => {
-  const id = await night(20);
+  // Paid while it was days away: between midnight and 4 AM, 20 hours from now is still today, and nobody can book today on the website.
+  const id = await night(200);
   await pay({ children: [kid([id])] });
+  await later(id, 20);
   const row = await rowOf(id);
   await later(id, 300);
   assert.deepEqual([code(await remove(row, { saw: said(row) })), await taken(id)], [[409, 'changed'], 1]);

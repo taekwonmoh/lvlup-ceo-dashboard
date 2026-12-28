@@ -84,7 +84,7 @@ function previewOrigin(origin: string) {
 
 /** Go Ninja's website is only files, so its pages call the party and camp paths straight from the browser. Nothing else opens to it. */
 const GO_NINJA_SITE = new Set(['https://goninja.net', 'https://www.goninja.net']);
-const GO_NINJA_PATHS = ['/v1/public/party-booking/', '/v1/public/camp-booking/'];
+const GO_NINJA_PATHS = ['/v1/public/party-booking/', '/v1/public/camp-booking/', '/v1/public/go-ninja/'];
 
 function corsHeaders(request: Request): Record<string, string> {
   const origin = request.headers.get('origin') || '';
@@ -271,6 +271,7 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
     const photoUpload = request.method === 'PUT' && (
       /^\/v1\/me\/photos\/uploads\/[0-9a-f-]{36}$/i.test(url.pathname)
       || url.pathname === '/v1/newsletters/images'
+      || url.pathname === '/v1/messages/pictures'
     );
     let rawBytes: Uint8Array | null = null;
     let cached: string | null = null;

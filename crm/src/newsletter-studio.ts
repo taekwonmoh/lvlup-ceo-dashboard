@@ -7,13 +7,13 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { auditBot } from './bot-auth.ts';
+import { asInline, savePicture } from './email-pictures.ts';
 import { CrmError } from './errors.ts';
 import { isValidEmail } from './email-send.ts';
 import { newsletterStudioOn } from './newsletter-flag.ts';
-import { audienceOptions, BUILTIN_AUDIENCES, planAudience, readAudience, SCHOOL_NAMES, type NewsletterAudience } from './newsletter-audience.ts';
+import { audienceOptions, BUILTIN_AUDIENCES, marketingBlocked, planAudience, readAudience, SCHOOL_NAMES, type NewsletterAudience } from './newsletter-audience.ts';
 import {
   brandLogoAttachment,
-  cidForImage,
   deliveredParts,
   prepareBody,
   starterTemplate,
@@ -32,14 +32,12 @@ import {
   type OutboundDeps,
   type OutboundEnv,
 } from './outbound.ts';
-import { processImage, normalizeMime } from './photo-bytes.ts';
 import { isUuid, type Sql, type SqlPool } from './query.ts';
-import { unsubscribeSecret, unsubscribeToken } from './unsubscribe.ts';
+import { newsletterUnsubscribeUrl } from './unsubscribe.ts';
 
 export const NEWSLETTER_BATCH = 40;
 const NEWSLETTER_TICK_MS = 25_000;
 const NEWSLETTER_SEND_MS = 12_000;
-export const NEWSLETTER_IMAGE_MAX = 2 * 1024 * 1024;
 
 type Input = {
   method: string;
@@ -50,7 +48,7 @@ type Input = {
   body: Record<string, unknown>;
   rawBody?: Uint8Array;
   contentType?: string;
-  env: OutboundEnv & { CRM_TOKEN_SECRET?: string; CRM_PUBLIC_BASE_URL?: string };
+  env: OutboundEnv & { CRM_TOKEN_SECRET?: string; AUTHORIZENET_MODE?: string };
   pool: SqlPool;
   deps?: OutboundDeps;
   now?: Date;
@@ -199,27 +197,14 @@ function readSubject(value: unknown): string {
 
 async function loadImages(pool: Sql, ids: string[]): Promise<InlineImage[]> {
   if (!ids.length) return [];
-  const rows = (await pool.query(
-    `select id, content_type, bytes from newsletter_studio_images where id = any($1::uuid[])`,
+  return (await pool.query(
+    `select id, content_type, bytes from newsletter_studio_images where id = any($1::uuid[]) and not in_message`,
     [ids],
-  )).rows;
-  return rows.map(row => ({
-    cid: cidForImage(String(row.id)),
-    filename: `${String(row.id)}.${String(row.content_type).split('/')[1]}`,
-    contentType: String(row.content_type),
-    contentBase64: Buffer.from(row.bytes).toString('base64'),
-  }));
-}
-
-function unsubUrl(env: Input['env'], email: string): string | undefined {
-  const base = String(env.CRM_PUBLIC_BASE_URL || '').replace(/\/$/, '');
-  const token = unsubscribeToken(unsubscribeSecret(env), email, 'all');
-  if (!/^https:\/\//.test(base) || !token) return undefined;
-  return `${base}/v1/unsubscribe?t=${encodeURIComponent(token)}`;
+  )).rows.map(asInline);
 }
 
 function requireUnsubscribe(env: Input['env'], email: string): string {
-  const url = unsubUrl(env, email);
+  const url = newsletterUnsubscribeUrl(env, email);
   if (!url) throw new CrmError(409, 'unsubscribe_required', 'A newsletter cannot be sent without a working unsubscribe link.');
   return url;
 }
@@ -227,7 +212,7 @@ function requireUnsubscribe(env: Input['env'], email: string): string {
 async function previewImageMap(pool: Sql, ids: string[]): Promise<Record<string, string>> {
   if (!ids.length) return {};
   const rows = (await pool.query(
-    `select id, content_type, bytes from newsletter_studio_images where id = any($1::uuid[])`,
+    `select id, content_type, bytes from newsletter_studio_images where id = any($1::uuid[]) and not in_message`,
     [ids],
   )).rows;
   const map: Record<string, string> = {};
@@ -250,7 +235,12 @@ async function deliverRecipient(
     familyLast: String(recipient.family_last || ''),
     name: [recipient.first_name, recipient.last_name].filter(Boolean).join(' ') || 'Student',
   };
-  const unsubscribeUrl = unsubUrl(input.env, email);
+  // The list was made when somebody pressed Send. Whoever said no since then does not get it.
+  if (await marketingBlocked(input.pool, email)) {
+    await input.pool.query(`update newsletter_studio_recipients set status = 'held', reason = 'opted_out' where id = $1`, [recipient.id]);
+    return;
+  }
+  const unsubscribeUrl = newsletterUnsubscribeUrl(input.env, email);
   const parts = unsubscribeUrl ? deliveredParts({
     brand: brandOf(draft.brand),
     html: String(draft.html || sendRow.html || ''),
@@ -286,6 +276,7 @@ async function deliverRecipient(
     },
     marketing: true,
     marketingOptIn: true,
+    unsubscribeUrl,
     recordText: true,
     sendOnce: true,
     now: input.now,
@@ -575,29 +566,14 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
   }
 
   if (isNewsletterImageUpload(input.method, input.parts)) {
-    const mime = normalizeMime(String(input.contentType || ''));
-    if (!mime || mime === 'image/heic' || mime === 'image/heif') {
-      throw new CrmError(400, 'bad_type', 'Use a JPEG, PNG, or WebP image.');
-    }
-    const bytes = Buffer.from(input.rawBody || []);
-    if (!bytes.length || bytes.length > NEWSLETTER_IMAGE_MAX) {
-      throw new CrmError(400, 'too_large', 'Keep the image under 2 MB.');
-    }
-    const processed = processImage(bytes, mime);
-    if (!processed.ok) throw new CrmError(400, processed.code, processed.message);
-    if (processed.bytes.length > NEWSLETTER_IMAGE_MAX) throw new CrmError(400, 'too_large', 'Keep the image under 2 MB.');
-    const row = (await input.pool.query(
-      `insert into newsletter_studio_images (created_by, content_type, bytes, byte_size, width, height)
-       values ($1, $2, $3, $4, $5, $6) returning id, content_type, width, height, byte_size`,
-      [actor.email, processed.contentType, processed.bytes, processed.bytes.length, processed.width, processed.height],
-    )).rows[0];
+    const row = await savePicture(input.pool, actor.email, input.contentType, input.rawBody, false);
     return { status: 200, body: { id: row.id, url: `/v1/newsletters/images/${row.id}`, width: row.width, height: row.height } };
   }
 
   if (input.method === 'GET' && input.parts[2] === 'images' && input.parts.length === 4) {
     if (!isUuid(input.parts[3])) throw new CrmError(404, 'not_found', 'Not found.');
     const row = (await input.pool.query(
-      `select content_type, bytes from newsletter_studio_images where id = $1`,
+      `select content_type, bytes from newsletter_studio_images where id = $1 and not in_message`,
       [input.parts[3]],
     )).rows[0];
     if (!row) throw new CrmError(404, 'not_found', 'Not found.');
@@ -665,10 +641,11 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
     const sample = plan.ready[0];
     const html = readHtml(input.body.html || draft.html);
     const previewImages = await previewImageMap(input.pool, imageIdsInHtml(html));
-    // A bot gets counts and its own words back. No family's name, email, record id, or
-    // unsubscribe link: the preview is filled with a made-up person.
+    // A bot gets counts and its own words back. No family's name, email, or record id: the
+    // preview is filled with a made-up person.
     const shown = bot ? (sample ? { ...BOT_PREVIEW_PERSON, locationId: sample.locationId } : null) : sample;
-    const previewUnsub = unsubUrl(input.env, bot ? actor.email : sample?.email || actor.email) || '';
+    // Not the family's real link: that one works, and somebody looking at the preview could press it.
+    const previewUnsub = '#';
     const previewBody = shown
       ? (deliveredParts({
         brand: brandOf(draft.brand), html, person: shown, locationId: shown.locationId,
@@ -730,6 +707,7 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
       renderedOverride: { subject: `[Test] ${String(draft.subject || 'Newsletter')}`, text: parts.text, textBody: parts.text, html: parts.html, attachments: images },
       marketing: true,
       marketingOptIn: true,
+      unsubscribeUrl,
       sendOnce: true,
       now: input.now,
     }, input.deps || noticeDepsFor(input.pool, input.env));
@@ -851,11 +829,11 @@ export async function recordNewsletterProviderEvent(pool: Sql, type: string, dat
     );
     return (updated.rowCount || 0) > 0;
   }
-  if (type === 'email.complained' || type === 'email.bounced') {
+  if (type === 'email.complained' || type === 'email.bounced' || type === 'email.suppressed') {
     await pool.query(
       `update newsletter_studio_recipients set status = case when status = 'sent' then status else status end, reason = $2
         where provider_message_id = $1`,
-      [id, type === 'email.complained' ? 'complained' : 'bounced'],
+      [id, type.slice('email.'.length)],
     );
     return true;
   }

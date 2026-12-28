@@ -59,6 +59,10 @@ export function pngChunk(type: string, data: Buffer): Buffer {
   return out;
 }
 
+/** The notes in a JPEG that say how to show it: its shape, its colour profile, and how its colours are stored. */
+const JPEG_KEEP: Record<number, string> = { 0xe0: 'JFIF\0', 0xe2: 'ICC_PROFILE\0', 0xee: 'Adobe' };
+
+/** One picture and nothing after it. A phone can hide a second picture behind the first, with the place in it. */
 function stripJpeg(input: Buffer): Buffer {
   if (input.length < 4 || input[0] !== 0xff || input[1] !== 0xd8) throw new Error('not_jpeg');
   const parts: Buffer[] = [input.subarray(0, 2)];
@@ -81,12 +85,18 @@ function stripJpeg(input: Buffer): Buffer {
     const len = input.readUInt16BE(i);
     if (len < 2 || i + len > input.length) throw new Error('not_jpeg');
     if (marker === 0xda) {
-      parts.push(Buffer.from([0xff, marker]));
-      parts.push(input.subarray(i));
-      break;
+      // The picture itself runs to the next marker that is not part of it. More of the picture can follow.
+      let end = i + len;
+      while (end + 1 < input.length && !(input[end] === 0xff && input[end + 1] !== 0 && input[end + 1] !== 0xff && !(input[end + 1] >= 0xd0 && input[end + 1] <= 0xd7))) end += 1;
+      if (end + 1 >= input.length) end = input.length;
+      parts.push(Buffer.from([0xff, marker]), input.subarray(i, end));
+      i = end;
+      continue;
     }
-    const drop = marker === 0xe1 || marker === 0xfe;
-    if (!drop) {
+    // Notes go: where and when it was taken, the camera, captions, comments. Only what the picture needs to look right stays.
+    const note = (marker >= 0xe0 && marker <= 0xef) || marker === 0xfe;
+    const name = JPEG_KEEP[marker];
+    if (!note || (name && input.toString('latin1', i + 2, i + len).startsWith(name))) {
       parts.push(Buffer.from([0xff, marker]));
       parts.push(input.subarray(i, i + len));
     }

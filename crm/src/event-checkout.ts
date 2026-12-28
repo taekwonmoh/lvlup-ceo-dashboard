@@ -27,13 +27,14 @@ import { merchantAccountFor } from './billing.ts';
 import { chargeStoredProfile, type CollectEnv, type CollectResult } from './billing-collect.ts';
 import { priceCharge, type PayMethod } from './billing-rules.ts';
 import { findCardPayload } from './card-guard.ts';
-import { assertSchoolNotPaused } from './charge-ledger.ts';
+import { borrowedMethod, savedAtLabel } from './goninja-card.ts';
 import { chicagoToday } from './dates.ts';
 import { deskEventPayments } from './desk-due.ts';
 import type { Queryable } from './payment-link.ts';
 import { applyDiscounts, loadDiscounts, normalizeCode } from './discounts.ts';
 import { CrmError } from './errors.ts';
 import { emailSignup, noteSignup, onlyTyped, orderSignupEmail, type SignupEmail } from './event-signup-email.ts';
+import { closeStillOnRoster } from './event-money-notes.ts';
 import { validateEventFormData } from './event-custom-fields.ts';
 import { eventBookingEnabled } from './event-links.ts';
 import {
@@ -52,7 +53,8 @@ import { schoolName, type FollowUpDeps } from './payment-followup.ts';
 import { familyMethods } from './payment-method-service.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { recordGatewayPayment, splitCents, type GatewayPayment } from './payments-ledger.ts';
-import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
+import { lockPayment } from './money-back.ts';
+import { assertCanCharge, loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { isPrivateLessonRow, timeOf } from './private-lessons.ts';
 import { assertCaptcha, assertRateLimit, type PublicGuardEnv } from './public-guard.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
@@ -231,6 +233,8 @@ type PayWith = {
   label: string | null;
   brand: string | null;
   last4: string | null;
+  /** Set when it is saved at an LVLUP school and pays Go Ninja. Without it the school's own account is charged. */
+  account?: string;
   customerProfileId?: string;
   paymentProfileId?: string;
   opaqueData?: { dataDescriptor: string; dataValue: string };
@@ -306,7 +310,8 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
   claimKey: string; expectedTotalCents: unknown; formData: Record<string, string>;
   buyerName: string | null; buyerPhone: string | null; recordedBy: string;
 }): Promise<Answer> {
-  const { event, school, merchant } = order;
+  const { event, school } = order;
+  const merchant = pay?.account || order.merchant;
   const method = pay?.method ?? 'card';
   const quote = await quoteFor(pool, order, method);
   if (quote.promoError) return { status: 409, body: { error: { code: 'promo_invalid', message: `${quote.promoError} ${NOTHING} Take it out and try again.` }, quote: quoteView(quote) } };
@@ -330,7 +335,7 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
     return orderAnswered(pool, deps, saved, note ? await emailSignup(pool, deps.followUp, note) : null);
   }
   if (!pay) throw refuse(400, 'method_required', `Choose how to pay. ${NOTHING}`);
-  await assertSchoolNotPaused(pool, merchant);
+  await assertCanCharge(pool, env, { merchantLocationId: merchant, schoolAccount: order.merchant });
   const on = chicagoToday();
   const label = pay.label || 'Your card';
   const payment: GatewayPayment = {
@@ -349,7 +354,7 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
     result = await chargeStoredProfile({ ...env, PAYMENT_DUNNING_ENABLED: '0', BILLING_DECLINE_RETRY_DELAY: '' }, {
       idempotencyKey: draft.claimKey, customerProfileId: pay.customerProfileId, paymentProfileId: pay.paymentProfileId, opaqueData: pay.opaqueData,
       listCents: quote.subtotalCents - quote.discountCents, invoiceNumber, locationId: school, merchantLocationId: merchant, method,
-      fee: await loadMerchantFee(pool, merchant), runOn: on, detail: payment,
+      fee: await loadMerchantFee(pool, order.merchant), runOn: on, detail: payment,
     }, { store: seatClaimStore(pool, draft), fetch: deps.fetch });
   } catch (err) {
     // A database problem after the card was sent. The order says it is being checked.
@@ -435,6 +440,8 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
   const order = await familyOrder(pool, env, actor, event, input.members, body);
   const left = await withTx(pool, client => lockEventForSignup(client, event.id));
   const methods = (await familyMethods(pool, order.familyId!, order.school)).filter(method => /^\d+$/.test(method.paymentProfileId));
+  const other = await borrowedMethod(pool, order.familyId, order.merchant, chicagoToday());
+  const lvlup = other && other !== 'choose' && other.profile ? { ...other, profile: other.profile, label: savedAtLabel(savedMethodLabel(other.profile.brand, other.profile.last4, other.type), other.account) } : null;
 
   if (input.action === 'quote') {
     const [card, bank] = [await quoteFor(pool, order, 'card'), await quoteFor(pool, order, 'bank')];
@@ -451,7 +458,10 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
         schoolId: order.school, schoolName: schoolName(order.school), familyId: order.familyId,
         // A card can be saved for later only at a school the family goes to.
         canSaveCard: input.members.some(member => member.locationId === order.school),
-        methods: methods.map(({ id, label, methodType, isDefault, expired }) => ({ id, label, methodType, isDefault, expired })),
+        methods: [
+          ...methods.map(({ id, label, methodType, isDefault, expired }) => ({ id, label, methodType, isDefault, expired })),
+          ...(lvlup ? [{ id: lvlup.profile.id, label: lvlup.label, methodType: lvlup.type, isDefault: !methods.some(method => method.isDefault), expired: false }] : []),
+        ],
         fields: event.customFields,
         tiers: priceOptions(event, 'member'),
         spotsLeft: Number.isFinite(left) ? left : null, full: left < 1,
@@ -463,7 +473,12 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
 
   const formData = validateEventFormData(event.customFields, body.formData);
   let pay: PayWith | null = null;
-  if (body.methodId) {
+  if (lvlup && body.methodId === lvlup.profile.id) {
+    pay = {
+      method: lvlup.type, label: lvlup.label, brand: lvlup.profile.brand, last4: lvlup.profile.last4, account: lvlup.account,
+      customerProfileId: lvlup.profile.customerProfileId, paymentProfileId: lvlup.profile.paymentProfileId,
+    };
+  } else if (body.methodId) {
     const saved = methods.find(method => method.id === String(body.methodId));
     if (!saved) throw refuse(404, 'method_not_found', `That way to pay is not saved for ${schoolName(order.school)}. ${NOTHING} Choose another one.`);
     if (saved.expired) throw refuse(409, 'card_expired', `${saved.label} has expired. ${NOTHING} Choose another card.`);
@@ -537,6 +552,11 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
     // The event first, then the sign-up: the same order every other writer takes.
     const event = (await client.query(
       `select name, location_id, coalesce(starts_on, ends_on)::text as day, instructor_id from events where id = $1 for update`, [found.event_id])).rows[0];
+    // A refund that staff are sending is saved before or after this, never in between, so their note is never wrong.
+    for (const paid of (await client.query(
+      `select distinct p.payment_ref from manual_payments p
+        where p.entry_type = 'payment' and (p.ref_id = $1::text or p.claim_key = (select o.claim_key from event_orders o join event_registrations r on r.order_id = o.id where r.id = $1::uuid))
+        order by 1`, [id])).rows) await lockPayment(client, String(paid.payment_ref));
     const row = (await client.query(
       `select r.status, r.source, r.member_id, r.order_id, r.payment_status, r.amount_paid_cents, m.location_id as home, btrim(concat_ws(' ', m.first_name, m.last_name)) as name,
               o.method_label, o.invoice_number, o.total_cents, o.seats, ${ORDER_MONEY_BACK}, (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1) as payment_ref
@@ -547,6 +567,7 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
     if (event.day && String(event.day) <= chicagoToday()) throw refuse(409, 'too_late', 'It is too late to cancel this online. Call the school. Nothing was changed.');
     await client.query(`update event_registrations set status = 'cancelled' where id = $1`, [id]);
     if (row.status === 'registered') await client.query(`update events set registered = greatest(coalesce(registered, 0) - 1, 0) where id = $1`, [found.event_id]);
+    await closeStillOnRoster(client as unknown as Queryable, id);
     // Taken at the register from the roster, when it was not paid online.
     const desk = row.order_id ? undefined : (await deskEventPayments(client as unknown as Queryable, [id])).get(id);
     const spot = desk ? spotMoney(desk.totalCents, { total: desk.totalCents, refunded: desk.refundedCents, returned: desk.returnedCents, disputed: desk.disputedCents, seats: 1 })

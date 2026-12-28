@@ -43,6 +43,7 @@ import { keepMemberships, scheduleMemberCancel } from './scheduled-cancel.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
 import { copyLeadWaivers, matchHousehold, nameParts, saveStudent } from './enroll-household.ts';
+import { requestsOfLeads, type RequestView } from './web-leads.ts';
 import { classOfLeads, moveBookedClass, worksTheDesk, type LeadClass } from './first-class-desk.ts';
 import { isFirstClassSchool } from './first-class-titles.ts';
 import { dropIntroCredit } from './intro-credit.ts';
@@ -149,6 +150,8 @@ function dateText(value: string | Date | null): string | null {
   return value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
 }
 
+const WEB_BADGES: Record<string, string> = { chat: 'Website chat', 'free-guide': 'Parent guide', 'booking-backup': 'Website form', 'party guest': 'Party guest' };
+
 /** A lead carries the website origin badge the mock shows on the Leads tab. */
 function sourceBadge(source: string | null): string {
   const raw = String(source || '').trim().toLowerCase();
@@ -159,7 +162,7 @@ function sourceBadge(source: string | null): string {
   if (raw === 'lvlupma.com' || raw === 'website' || raw.startsWith('form:') || raw.startsWith('web')) {
     return 'lvlupma.com';
   }
-  return source as string;
+  return Object.hasOwn(WEB_BADGES, raw) ? WEB_BADGES[raw] : source as string;
 }
 
 function leadDisplayName(row: LeadRow): string {
@@ -171,7 +174,7 @@ function leadDisplayName(row: LeadRow): string {
 }
 
 /** `contact` is false for a coach, who gets no parent's email here, as on Today. */
-function leadView(row: LeadRow, firstClass: LeadClass | null, contact: boolean) {
+function leadView(row: LeadRow, firstClass: LeadClass | null, contact: boolean, asks: RequestView[] = []) {
   return {
     kind: 'lead' as const,
     id: String(row.id),
@@ -186,6 +189,8 @@ function leadView(row: LeadRow, firstClass: LeadClass | null, contact: boolean) 
     trialOn: dateText(row.trial_on),
     firstClass,
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+    // What the family wrote on a website. Only when there is something.
+    ...(asks.length ? { asks } : {}),
   };
 }
 
@@ -338,7 +343,7 @@ export async function listPipeline(
       const groups: Record<string, string[]> = {
         meta: ['meta_ad', 'facebook', 'meta'],
         google: ['google_ad', 'google', 'google_ads'],
-        website: ['lvlupma.com', 'website', 'website_form'],
+        website: ['lvlupma.com', 'website', 'website_form', 'goninja.net', 'chat', 'free-guide', 'booking-backup'],
       };
       const group = groups[sourceKey];
       if (!group) throw new CrmError(400, 'bad_source', 'Unknown lead source filter.');
@@ -361,7 +366,8 @@ export async function listPipeline(
     );
     const found = r.rows as LeadRow[];
     const classes = await classOfLeads(pool, found.filter(row => isFirstClassSchool(row.location_id)).map(row => String(row.id)));
-    rows = found.map(row => leadView(row, classes.get(String(row.id)) || null, contact));
+    const asks = contact ? await requestsOfLeads(pool, found.map(row => String(row.id))) : new Map<string, RequestView[]>();
+    rows = found.map(row => leadView(row, classes.get(String(row.id)) || null, contact, asks.get(String(row.id))));
   } else {
     const memberStatus = MEMBER_STATUS_OF[bucket];
     const params: unknown[] = [scope, memberStatus, like, chicagoToday()];

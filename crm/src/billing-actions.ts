@@ -9,6 +9,8 @@
  *   POST  /v1/admin/billing/schedules/:id/decide      answer for a bill that has not been tried yet
  *   POST  /v1/admin/billing/schedules/:id/price       the member's tuition from the next bill on (billing-price.ts)
  *   GET, PATCH /v1/admin/billing/config               the on switch, start dates, and limits (billing-settings.ts)
+ *   GET   /v1/admin/billing/goninja-card              the Go Ninja card rule and who it touches (goninja-card-desk.ts)
+ *   GET, POST /v1/admin/billing/goninja-card/choice   which LVLUP method a Go Ninja family uses
  *   GET   /v1/admin/billing/first-run                 what turning a school on would charge
  *
  * Reading, and changing one member's price, needs revenue access and covers the login's own
@@ -19,11 +21,11 @@ import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays } from './billing.ts';
 import { paidCents, partKept, paymentsUsed, planFamily, withCredit } from './billing-family.ts';
-import { markPaidTwiceSeen, paidTwice } from './billing-gymdesk-check.ts';
-import { answerBill, closeBill } from './billing-items.ts';
+import { CHARGED_BY_STAFF, markPaidTwiceSeen, NOT_TUITION, paidTwice, saidNotTuitionSql, TUITION_AFTER_ALL } from './billing-gymdesk-check.ts';
+import { answerBill, closeBill, reopenGivenUp } from './billing-items.ts';
 import { liveGatesOpen, nextRun } from './billing-next-run.ts';
 import {
-  BILL_MOVED, CHARGED_BY_STAFF, daysMovedFrom, dueDateOf, gymdeskNear, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, OTHER_PLANS_SQL, planBillingRun, recurringInvoiceNumber, replacesSql,
+  BILL_MOVED, daysMovedFrom, dueDateOf, gymdeskNear, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, OTHER_PLANS_SQL, planBillingRun, recurringInvoiceNumber, replacesSql,
   type OtherPlan, type PlanLine,
 } from './billing-plan.ts';
 import { billingPreflight } from './billing-preflight.ts';
@@ -41,6 +43,7 @@ import {
 import { asDay, chicagoToday } from './dates.ts';
 import { settleAfterPriceChange } from './desk-settle.ts';
 import { CrmError } from './errors.ts';
+import { cardChoices, cardRulePreview, chooseCard } from './goninja-card-desk.ts';
 import { leaveCanceled } from './gymdesk-canceled.ts';
 import { newestTriedSql } from './gymdesk-loaded.ts';
 import { dueMembershipChanges } from './membership-finish.ts';
@@ -165,9 +168,10 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   const line = plan.lines.find(row => (input.itemId ? row.itemId === input.itemId : row.kind === 'due' && row.scheduleId === input.scheduleId && row.dueOn === input.dueOn && (row.action === 'charge' || row.action === 'no_method' || CAN_APPROVE.has(row.reason || ''))));
   if (!line) throw new CrmError(409, 'not_chargeable', 'This bill cannot be charged now. Nothing was charged.');
   if (line.blockedBy) throw new CrmError(409, line.blockedBy, `${REASON_TEXT[line.blockedBy]} Nothing was charged.`);
-  if (line.noMethod === 'no_default_method' && line.reason !== 'account_credit' && line.action !== 'settle') throw new CrmError(409, 'no_default_method', `${REASON_TEXT.no_default_method} Nothing was charged.`);
+  if ((line.noMethod === 'no_default_method' || line.noMethod === 'choose_lvlup_card') && line.reason !== 'account_credit' && line.action !== 'settle') throw new CrmError(409, line.noMethod, `${REASON_TEXT[line.noMethod]} Nothing was charged.`);
   if (line.reason === 'account_credit') throw new CrmError(409, 'covered_by_credit', 'A credit covers this whole bill, so there is nothing to charge. The next morning run closes it.');
   if (line.action === 'settle') throw new CrmError(409, 'already_paid', 'A payment for this bill was already found. Nothing was charged.');
+  if (line.beforeStart) throw new CrmError(409, 'not_chargeable', `${REASON_TEXT.before_start} Nothing was charged.`);
   if (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || '')) throw new CrmError(409, 'not_chargeable', `${lineReason(line)} Nothing was charged.`);
   // The page may have been loaded before GymDesk's payment was. Whatever else the bill waits for, nobody charges past a payment they were not shown.
   if (!sawGymdesk(line, input.body.gymdeskSeen)) throw new CrmError(409, 'gymdesk_pending', `${lineReason(line)} Nothing was charged.`);
@@ -178,13 +182,20 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   if (Number(input.body.expectedCents) !== line.totalCents) {
     throw new CrmError(409, 'preview_changed', 'The amount changed since you looked. Nothing was charged.', { totalCents: line.totalCents });
   }
+  // The person said yes to one card. A page from before this does not send it, which is fine for the school's own.
+  const seen = input.body.expectedMethod;
+  if (seen == null ? line.method.merchantLocationId !== line.merchantLocationId : seen !== line.method.label) {
+    throw new CrmError(409, 'method_changed', `This would now be charged to ${line.method.label}. Load the page again and check it. Nothing was charged.`);
+  }
   const runId = await startRun(pool, { on, mode: 'live', triggeredBy: 'manual', actorEmail: actor.email, locationIds: [input.locationId] });
-  const result = await chargeLine({ pool, env, deps, runId, on, now, config }, { ...line, action: 'charge', reason: null });
+  const result = await chargeLine({ pool, env, deps, runId, on, now, config }, { ...line, action: 'charge', reason: null }, { pastLimit: true });
   await finishRun(pool, runId, [result], []);
   if (result.status === 'charged' || result.status === 'unconfirmed') await sawPaidTwice(pool, line, on);
   await audit(pool, actor, CHARGED_BY_STAFF, { type: 'billing_schedule', id: line.scheduleId, locationId: line.locationId }, {
     // What GymDesk showed when the person said to charge it here, so another try of a declined card does not ask again.
     gymdesk: line.gymdeskShows?.rows.map(({ ref, status }) => ({ ref, status, cents: line.tuitionCents + line.creditCents })),
+    // The paid ones they charged past. One GymDesk does not call tuition does not hold the next bill then.
+    gymdeskSeen: line.gymdeskPaid.length ? line.gymdeskPaid.map(({ ref }) => ref) : undefined,
     dueOn: line.dueOn, totalCents: line.totalCents, creditCents: line.creditCents || undefined, why: line.reason, status: result.status,
   });
   return {
@@ -222,6 +233,8 @@ async function resolveItem(pool: SqlPool, env: RecurringBillingEnv, deps: DailyR
       tuitionCents: item.tuitionCents, creditCents: item.creditCents, feeCents: item.feeCents, totalCents: item.totalCents, invoiceNumber: recurringInvoiceNumber(item.scheduleId, item.dueOn),
       method: {
         profileId: String(row.payment_profile_id || ''), customerProfileId: String(card?.customer_profile_id || ''), paymentProfileId: String(card?.payment_profile_id || ''),
+        // The account it was sent to, never guessed from the school.
+        merchantLocationId: String(row.account || merchantAccountId(item.locationId, null)),
         type: card?.method_type === 'bank' ? 'bank' : 'card', label: item.methodLabel, brand: card?.brand ?? null, last4: card?.last4 ?? null, expires: null, isDefault: false,
       },
     } as PlanLine;
@@ -270,6 +283,58 @@ async function approveSecondPlans(client: Sql, scheduleId: string, actor: Actor,
   return found;
 }
 
+/**
+ * A person says a GymDesk payment was for something else than tuition: a down payment, a booking, a
+ * uniform. It never counts for any bill again. A bill that is not closed yet is like any other from
+ * now on. Every one it closed already is open again and waits for a person, and the answer names the
+ * others. Nothing is charged here.
+ * `payment` is only needed when a bill shows more than one.
+ */
+async function notForTuition(pool: SqlPool, actor: Actor, input: { scheduleId: string; dueOn: string; payment: unknown; note: string; today: string }) {
+  const line = (await planFamily(pool, { scheduleId: input.scheduleId, on: input.today > input.dueOn ? input.today : input.dueOn })).lines.find(row => row.scheduleId === input.scheduleId && row.dueOn === input.dueOn);
+  const closed = (await pool.query(
+    `select x->>'ref' as ref from recurring_billing_items i, jsonb_array_elements(i.settled_with) x where i.schedule_id = $1 and i.bill_date = $2::date and i.status = 'settled' and x->>'source' = 'gymdesk'`,
+    [input.scheduleId, input.dueOn],
+  )).rows.map(row => String(row.ref));
+  const refs = [...new Set([...closed, ...(line?.settledWith || []).filter(part => part.source === 'gymdesk').map(part => part.ref), ...(line?.gymdeskPaid || []).map(paid => paid.ref)])]
+    .filter(ref => input.payment === undefined || input.payment === `gymdesk:${ref}`);
+  if (!refs.length) throw new CrmError(409, 'no_gymdesk_payment', 'No GymDesk payment is used for this bill any more. Nothing was changed. Load it again.');
+  if (refs.length > 1) throw new CrmError(400, 'pick_payment', 'Pick which GymDesk payment was for something else.');
+  return withTx(pool, async client => {
+    const paid = (await client.query(`select id::text as id, location_id from imported_payments where gymdesk_ref = $1 for update`, [refs[0]])).rows[0];
+    if (!paid) throw new CrmError(409, 'no_gymdesk_payment', 'That GymDesk payment is not here any more. Nothing was changed. Load it again.');
+    await audit(client, actor, NOT_TUITION, { type: 'gymdesk_payment', id: String(paid.id), locationId: String(paid.location_id) }, { ref: refs[0], scheduleId: input.scheduleId, dueOn: input.dueOn, note: input.note || undefined });
+    const opened = await reopenGivenUp(client, input.today, refs[0]);
+    const stuck = (await client.query(
+      `select 1 from recurring_billing_items where schedule_id = $1 and bill_date = $2::date and status = 'settled' and settled_with @> $3::jsonb`, [input.scheduleId, input.dueOn, JSON.stringify([{ source: 'gymdesk', ref: refs[0] }])],
+    )).rowCount;
+    if (stuck) throw new CrmError(409, 'paid_too', 'Another payment covers this bill too, so it is still paid. Nothing was changed.');
+    // An older bill that waited only because of this payment is a plain older bill now. If another payment is in doubt, the page still says so.
+    await client.query(
+      `update recurring_billing_items i set reason = 'older_period', updated_at = now() from memberships ms, memberships mine, imported_billing_schedules s
+        where s.id = $1 and mine.id = s.membership_id and ms.family_id = mine.family_id and i.membership_id = ms.id and i.status = 'skipped' and i.needs_staff and i.reason = 'gymdesk_unclear'`, [input.scheduleId],
+    );
+    const isThis = (bill: { scheduleId: string; dueOn: string }) => bill.scheduleId === input.scheduleId && bill.dueOn === input.dueOn;
+    return { status: 'not_tuition', reopened: opened.some(isThis), others: opened.filter(bill => !isThis(bill)).map(({ memberNames, dueOn }) => ({ memberNames, dueOn })), charged: false };
+  });
+}
+
+/** The answer above was a mistake. The payment counts for tuition again, like one nobody said anything about. */
+async function forTuitionAfterAll(pool: SqlPool, actor: Actor, input: { scheduleId: string; dueOn: string; payment: unknown; note: string }) {
+  const ref = String(input.payment || '').replace(/^gymdesk:/, '');
+  return withTx(pool, async client => {
+    // Only a payment that was answered on this very bill, so nobody reaches another school's payment.
+    const paid = (await client.query(
+      `select p.id::text as id, p.location_id from imported_payments p where p.gymdesk_ref = $1 and ${saidNotTuitionSql('p')}
+          and exists (select 1 from audit_log a where a.entity_type = 'gymdesk_payment' and a.entity_id = p.id and a.action = '${NOT_TUITION}' and a.detail->>'scheduleId' = $2 and a.detail->>'dueOn' = $3) for update`,
+      [ref, input.scheduleId, input.dueOn],
+    )).rows[0];
+    if (!paid) throw new CrmError(409, 'nothing_to_answer', 'Nobody says this payment was for something else any more. Nothing was changed. Load it again.');
+    await audit(client, actor, TUITION_AFTER_ALL, { type: 'gymdesk_payment', id: String(paid.id), locationId: String(paid.location_id) }, { ref, scheduleId: input.scheduleId, dueOn: input.dueOn, note: input.note || undefined });
+    return { status: 'tuition_after_all', charged: false };
+  });
+}
+
 async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRunDeps, actor: Actor, id: string, body: Record<string, unknown>) {
   const today = chicagoToday(deps.now || new Date());
   const schedule = (await pool.query(
@@ -280,6 +345,11 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
   const locationId = String(schedule.location_id);
   const action = String(body.action || '');
   const note = cleanNote(body.note);
+  if (action === 'not_tuition') {
+    if (!DAY.test(String(body.dueOn || ''))) throw new CrmError(400, 'bad_date', 'Say which bill.');
+    return notForTuition(pool, actor, { scheduleId: schedule.id, dueOn: String(body.dueOn), payment: body.payment, note, today });
+  }
+  if (action === 'tuition_after_all') return forTuitionAfterAll(pool, actor, { scheduleId: schedule.id, dueOn: String(body.dueOn || ''), payment: body.payment, note });
   // Only the oldest open bill of a schedule can be answered. The page says which one it showed.
   const dueOn = dueDateOf(schedule);
   if (body.dueOn !== undefined && body.dueOn !== dueOn) throw new CrmError(409, 'other_bill', 'That is not this member\'s oldest open bill any more. Nothing was changed. Load it again.');
@@ -406,6 +476,7 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
 
 export function isBillingActionPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'admin' || parts[2] !== 'billing') return false;
+  if (parts[3] === 'goninja-card') return (parts.length === 4 && method === 'GET') || (parts.length === 5 && parts[4] === 'choice' && (method === 'GET' || method === 'POST'));
   if (parts.length === 4) {
     return (method === 'GET' && ['preview', 'attention', 'preflight', 'config', 'first-run', 'membership-changes'].includes(parts[3])) || (method === 'PATCH' && parts[3] === 'config') || (method === 'POST' && parts[3] === 'card-check');
   }
@@ -435,6 +506,12 @@ export async function handleBillingActions(ctx: {
     if (parts[3] === 'config' && ctx.method === 'GET') return { status: 200, body: await billingConfigView(pool, env, actor, now) };
     if (parts[3] === 'membership-changes') return { status: 200, body: { changes: (await dueMembershipChanges(pool, today)).filter(row => canSeeLocation(actor, row.locationId)) } };
     if (parts[3] === 'first-run') return { status: 200, body: await firstRunPreview(pool, env, actor, ctx.search, now) };
+    if (parts[3] === 'goninja-card' && parts.length === 4) {
+      // It names families and money of every school.
+      if (!LOCATION_IDS.every(id => canSeeLocation(actor, id))) throw new CrmError(403, 'forbidden', 'Only an owner of every school can look at this.');
+      return { status: 200, body: await cardRulePreview(pool, env, now) };
+    }
+    if (parts[3] === 'goninja-card' && ctx.method === 'GET') return { status: 200, body: await cardChoices(pool, actor, ctx.search.get('scheduleId'), now) };
     if (parts[3] === 'preflight') {
       return { status: 200, body: { checks: await billingPreflight(pool, { locationIds: schoolsFor(actor, ctx.search.get('location')), today }) } };
     }
@@ -445,6 +522,7 @@ export async function handleBillingActions(ctx: {
       return { status: 200, body: changed };
     }
     assertOwner(actor);
+    if (parts[3] === 'goninja-card') return { status: 200, body: await chooseCard(pool, actor, body, now) };
     if (parts[3] === 'config') return { status: 200, body: await patchBillingConfig(pool, env, actor, body, now) };
     if (parts[3] === 'card-check') return { status: 200, body: await checkSavedMethods(pool, env, actor, body, { today, fetch: deps.fetch }) };
     if (parts[3] === 'schedules') return { status: 200, body: await decideSchedule(pool, env, deps, actor, parts[4], body) };

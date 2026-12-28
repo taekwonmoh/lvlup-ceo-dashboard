@@ -230,7 +230,7 @@ test('a bill is charged, closed, and answered with exactly what the person saw',
   assert.match(page.text(), /Charge \$103\.00 to Visa ending 2222\?/);
   page.click('br-go');
   await page.settle();
-  assert.deepEqual(page.sent.pop(), { path: B + 'items/i1/retry', body: { action: 'charge_now', confirm: true, expectedCents: 10300 } });
+  assert.deepEqual(page.sent.pop(), { path: B + 'items/i1/retry', body: { action: 'charge_now', confirm: true, expectedCents: 10300, expectedMethod: 'Visa ending 2222' } });
   assert.match(page.text(), /The payment was declined\. Nothing was charged/);
   page.click('br-close');
 
@@ -716,7 +716,7 @@ test('a bill GymDesk may still collect has two answers, and each says what it is
   await page.settle();
   assert.deepEqual(page.sent.map(sent => sent.body), [
     { action: 'paid', dueOn: '2027-01-02', note: 'GymDesk collected it', payment: 'gymdesk:gd-77' },
-    { action: 'charge_now', confirm: true, expectedCents: 10300, gymdeskSeen: [{ ref: 'gd-77', status: 'pending' }], dueOn: '2027-01-02' },
+    { action: 'charge_now', confirm: true, expectedCents: 10300, expectedMethod: 'Visa ending 1111', gymdeskSeen: [{ ref: 'gd-77', status: 'pending' }], dueOn: '2027-01-02' },
     { action: 'paid_elsewhere', note: 'GymDesk collected it', payment: 'gymdesk:gd-77' },
   ]);
 });
@@ -734,6 +734,99 @@ test('a bill with a GymDesk payment is not moved, a paid one goes back with the 
   page.click('br-go');
   await page.settle();
   assert.deepEqual(page.sent.map(sent => sent.body.gymdeskSeen), [[{ ref: 'gd-9', status: 'paid' }]]);
+});
+
+test('a GymDesk payment that closed a bill is shown, and an owner can say it was for something else, before the run, after it, and on a question', async () => {
+  const words = 'That payment was for something else';
+  const settled = line({ scheduleId: 's4', memberNames: 'Rowan Sample', action: 'settle', reason: 'gymdesk_payment', reasonText: 'GymDesk already collected this.', gymdeskTook: { cents: 25500, on: '2026-12-23', words: '<i>Down payment</i>' } });
+  const asked = line({ scheduleId: 's5', dueOn: '2027-01-01', action: 'decide', reason: 'gymdesk_unclear', reasonText: 'GymDesk took $255.00.', gymdeskShows: null, canMove: false, gymdeskPaid: [{ ref: 'gd-1', cents: 25500, on: '2026-12-23' }, { ref: 'gd-2', cents: 4000, on: '2026-12-24' }] });
+  const run = { id: 'r1', runDate: NEXT, mode: 'live', triggeredBy: 'cron', chargedCount: 0, chargedCents: 0, finishedAt: '2027-01-05T12:05:00Z' };
+  const closed = { ...line({ scheduleId: 's6', memberNames: 'Sage Sample' }), action: undefined, status: 'settled', reason: 'gymdesk_payment', reasonText: 'GymDesk already collected this.' };
+  const replies = (canAct: boolean) => all({
+    [B + 'config']: config({ canAct }), [B + 'preview']: preview({ lines: [settled] }), [B + 'attention']: { chargingOn: false, items: [], waiting: [asked] }, [B + 'runs']: { runs: [run], stopped: [] }, [B + 'runs/r1']: { ...run, lines: [closed] },
+    ...Object.fromEntries(['s4', 's5', 's6'].map(id => ['POST ' + B + `schedules/${id}/decide`, { status: 'not_tuition', reopened: id === 's6', others: id === 's6' ? [{ memberNames: '<b>Rowan</b> Sample', dueOn: '2026-12-29' }] : [], charged: false }])),
+  });
+  const page = desk('#billing-run', replies(true));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'skip:GymDesk already collected this.' });
+  assert.match(page.text(), /Rowan Sample .* GymDesk took \$255\.00 for Wed, Dec 23, &lt;i&gt;Down payment&lt;\/i&gt; That payment was for something else/);
+  page.click('br-ask', { 'data-kind': 'not_tuition', 'data-id': 's4', 'data-due': NEXT });
+  assert.match(page.text(), /Was it for something else\?.*Rowan Sample.*The tuition is still owed\..*Nothing is charged now\./);
+  assert.match(page.text(), /A bill that is still on its normal day is charged by the next morning run, if the family has a saved card or bank account\. Any other bill stays under Needs attention until an owner answers it\. A bill this payment closed already comes back there too, also one of a brother or sister\./);
+  page.click('br-go');
+  await page.settle();
+  // Two payments: which one is asked.
+  page.click('br-ask', { 'data-kind': 'not_tuition', 'data-id': 's5', 'data-due': '2027-01-01' });
+  page.click('br-go');
+  assert.match(page.text(), /Pick the payment that was for something else\./);
+  page.click('br-close');
+  page.click('br-fold', { 'data-id': 'runs' });
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'run:r1' });
+  await page.settle();
+  assert.match(page.text(), /Sage Sample .*That payment was for something else/);
+  page.click('br-ask', { 'data-kind': 'not_tuition', 'data-id': 's6', 'data-due': NEXT });
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.html(), /Saved\. The bill is open again, under Needs attention\. Also open again, under Needs attention: &lt;b&gt;Rowan&lt;\/b&gt; Sample, due Tue, Dec 29\. Nothing was charged\./);
+  assert.deepEqual(page.sent.map(sent => [sent.path, sent.body]), ['s4', 's6'].map(id => [B + `schedules/${id}/decide`, { action: 'not_tuition', dueOn: NEXT }]));
+
+  const lead = desk('#billing-run', replies(false), MANAGER);
+  await lead.settle();
+  lead.click('br-fold', { 'data-id': 'skip:GymDesk already collected this.' });
+  assert.match(lead.text(), /GymDesk took \$255\.00/);
+  assert.doesNotMatch(lead.text(), new RegExp(words));
+});
+
+test('a bill due later with a question about a GymDesk payment: an owner answers it on the day\'s list, before the run', async () => {
+  const asked = line({ scheduleId: 's8', memberNames: 'Robin Sample', dueOn: NEXT, action: 'decide', reason: 'gymdesk_unclear', reasonText: 'GymDesk took $255.00 for Dec 23 (Down payment).', gymdeskPaid: [{ ref: 'gd-8', cents: 25500, on: '2026-12-23', words: 'Down payment' }] });
+  const other = line({ scheduleId: 's9', memberNames: 'Sky Sample', dueOn: NEXT, action: 'decide', reason: 'late', reasonText: 'It is late.', gymdeskPaid: [] });
+  const replies = (canAct: boolean) => all({
+    [B + 'config']: config({ canAct }), [B + 'preview']: preview({ lines: [asked, other], totals: { ...preview().totals, decisionCount: 2 } }), [B + 'attention']: { chargingOn: true, items: [], waiting: [] },
+    ['POST ' + B + 'schedules/s8/decide']: { status: 'not_tuition', reopened: false, others: [], charged: false },
+  });
+  const button = /data-kind="not_tuition" data-id="([^"]+)"/g;
+  const page = desk('#billing-run', replies(true));
+  await page.settle();
+  for (const why of [asked.reasonText, other.reasonText]) page.click('br-fold', { 'data-id': 'decide:' + why });
+  assert.match(page.text(), /Robin Sample .*That payment was for something else.*Sky Sample/);
+  assert.deepEqual([...page.html().matchAll(button)].map(found => found[1]), ['s8']);
+  page.click('br-ask', { 'data-kind': 'not_tuition', 'data-id': 's8', 'data-due': NEXT });
+  assert.match(page.text(), /Was it for something else\?.*Robin Sample/);
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.text(), /Saved\. The tuition is still owed\. Nothing was charged\./);
+  assert.deepEqual(page.sent.map(sent => [sent.path, sent.body]), [[B + 'schedules/s8/decide', { action: 'not_tuition', dueOn: NEXT }]]);
+
+  const lead = desk('#billing-run', replies(false), MANAGER);
+  await lead.settle();
+  lead.click('br-fold', { 'data-id': 'decide:' + asked.reasonText });
+  assert.match(lead.text(), /Robin Sample/);
+  assert.equal([...lead.html().matchAll(button)].length, 0);
+});
+
+test('GymDesk payments somebody said were for something else stay on the page, and an owner can take that back', async () => {
+  const other = { scheduleId: 's7', dueOn: '2027-01-01', locationId: 'waunakee', memberNames: '<b>Quinn</b> Sample', ref: 'gd-7', cents: 9800, on: '2026-12-25', words: '<i>Front desk</i>', by: 'owner@example.test', saidOn: '2026-12-28', note: 'Uniform' };
+  const replies = (canAct: boolean) => all({
+    [B + 'config']: config({ canAct }), [B + 'attention']: { chargingOn: false, items: [], waiting: [], notTuition: [other] }, ['POST ' + B + 'schedules/s7/decide']: { status: 'tuition_after_all', charged: false },
+  });
+  const page = desk('#billing-run', replies(true));
+  await page.settle();
+  assert.match(page.text(), /GymDesk payments that were for something else \(1\)/);
+  page.click('br-fold', { 'data-id': 'not-tuition' });
+  assert.match(page.html(), /&lt;b&gt;Quinn&lt;\/b&gt; Sample/);
+  assert.match(page.text(), /GymDesk took \$98\.00 for Fri, Dec 25, &lt;i&gt;Front desk&lt;\/i&gt; · said by owner@example\.test on Mon, Dec 28, Uniform It was for tuition/);
+  page.click('br-ask', { 'data-kind': 'tuition_after_all', 'data-id': 'gd-7' });
+  assert.match(page.text(), /Was it for tuition after all\?.*GymDesk took \$98\.00 for Fri, Dec 25\. It counts for tuition again.*Nothing is charged or given back now\./);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(sent => [sent.path, sent.body]), [[B + 'schedules/s7/decide', { action: 'tuition_after_all', dueOn: '2027-01-01', payment: 'gymdesk:gd-7' }]]);
+
+  const lead = desk('#billing-run', replies(false), MANAGER);
+  await lead.settle();
+  lead.click('br-fold', { 'data-id': 'not-tuition' });
+  assert.match(lead.text(), /GymDesk took \$98\.00/);
+  assert.doesNotMatch(lead.text(), /It was for tuition/);
 });
 
 test('two open GymDesk payments: the page says which ones it showed, and asks which one went through', async () => {
@@ -968,4 +1061,142 @@ test('families who pay by cash or check are named that, not as work for the desk
     assert.match(page.text(), /Pays by cash or check \(1\)/);
     assert.doesNotMatch(page.text(), /Collect at the desk/);
   }
+});
+
+test('Go Ninja on LVLUP cards: the owner sees the families and the money first, and turns on exactly that', async () => {
+  const label = 'Visa ending 1234, saved at LVLUP Waunakee';
+  const look = {
+    on: false, from: '2027-01-04', through: '2027-02-13', familyCount: 1, totalCents: 23800, chooseCount: 1,
+    families: [
+      { familyId: 'f1', memberId: 'm1', memberNames: '<b>Avery</b>', locationId: 'goninjaW', account: 'waunakee', accountName: 'LVLUP Waunakee', methodLabel: label, dueCents: 23800, count: 2, firstOn: NEXT, choices: 1, scheduleId: 's8' },
+      { familyId: 'f2', memberId: 'm2', memberNames: 'Blair Sample', locationId: 'goninjaW', account: null, accountName: null, methodLabel: null, dueCents: 11900, count: 1, firstOn: NEXT, choices: 2, scheduleId: 's9' },
+    ],
+    accounts: [{ account: 'waunakee', name: 'LVLUP Waunakee', familyCount: 1, totalCents: 23800, dayCapCents: 100, paused: true }], schools: [{ locationId: 'goninjaW', dayCapCents: 100, billingOn: true }],
+  };
+  const page = desk('#billing-run', all({ [B + 'goninja-card']: look, ['POST ' + B + 'config']: refused('preview_changed', 'The list changed since you looked.') }));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'settings' });
+  assert.match(page.text(), /Go Ninja can use a card saved at LVLUP Off/);
+  assert.equal(page.count(B + 'goninja-card'), 0);
+  page.click('br-ask', { 'data-kind': 'ninja_card' });
+  await page.settle();
+  assert.match(page.text(), /1 family, \$238\.00 due by/);
+  assert.match(page.text(), /\$238\.00 goes to the account of LVLUP Waunakee\. Payments are paused there/);
+  assert.match(page.text(), /daily limit of both schools: .*\$1\.00/);
+  assert.match(page.text(), /an LVLUP family’s own payment can wait until the next morning/);
+  assert.match(page.text(), /For 1 family you have to choose which LVLUP card pays/);
+  assert.ok(page.text().includes(label));
+  assert.match(page.html(), /&lt;b&gt;Avery/);
+  assert.equal(page.sent.length, 0);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(row => row.body), [{ goninjaUsesLvlupCard: true, confirm: true, expectedFamilies: 1, expectedCents: 23800 }]);
+  assert.match(page.text(), /The list changed since you looked/);
+  assert.equal(page.count(B + 'goninja-card'), 2, 'the new list is shown');
+});
+
+test('from the owner\'s list a card is chosen or changed before the bill is due, and the list comes back', async () => {
+  const label = 'Visa ending 1234, saved at LVLUP East Madison';
+  const family = { familyId: 'f1', memberId: 'm1', locationId: 'goninjaW', dueCents: 11900, count: 1, firstOn: NEXT };
+  const look = {
+    on: true, from: '2027-01-04', through: '2027-02-13', familyCount: 1, totalCents: 11900, chooseCount: 1, accounts: [], schools: [],
+    families: [
+      { ...family, memberNames: 'Avery Sample', account: 'eastmad', accountName: 'LVLUP East Madison', methodLabel: label, choices: 2, scheduleId: 's8' },
+      { ...family, memberNames: 'Blair Sample', account: null, accountName: null, methodLabel: null, choices: 2, scheduleId: 's9' },
+      { ...family, memberNames: 'Casey Sample', account: 'waunakee', accountName: 'LVLUP Waunakee', methodLabel: 'Visa ending 9999, saved at LVLUP Waunakee', choices: 1, scheduleId: 's10' },
+    ],
+  };
+  const page = desk('#billing-run', all({
+    [B + 'goninja-card']: look,
+    [B + 'goninja-card/choice']: { chosenId: 'p1', methods: [{ id: 'p1', label }, { id: 'p2', label: 'Visa ending 2222, saved at LVLUP DeForest' }] },
+    ['POST ' + B + 'goninja-card/choice']: { chosen: true },
+  }));
+  await page.settle();
+  page.click('br-ask', { 'data-kind': 'ninja_card' });
+  await page.settle();
+  assert.match(page.html(), /data-id="s8">Change</);
+  assert.match(page.html(), /data-id="s9">Choose</);
+  assert.doesNotMatch(page.html(), /data-id="s10"/);
+  page.click('br-ask', { 'data-kind': 'lvlup_card', 'data-list': '1', 'data-id': 's8' });
+  await page.settle();
+  assert.match(page.text(), /Avery Sample/);
+  assert.match(page.html(), /data-id="p1" checked/);
+  page.click('br-lvlup', { 'data-id': 'p2' });
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent, [{ path: B + 'goninja-card/choice', body: { scheduleId: 's8', profileId: 'p2' } }]);
+  assert.match(page.text(), /Casey Sample/, 'the list is back');
+});
+
+test('pausing an LVLUP school says that Go Ninja payments on its cards stop too, and how many', async () => {
+  const on = config({ config: { ...config().config, goninjaUsesLvlupCard: true } });
+  on.schools.push({ locationId: 'goninjaW', on: true, paused: false, startOn: NEXT, dayCapCents: null } as any);
+  const family = { memberNames: 'Avery Sample', locationId: 'goninjaW', accountName: 'x', methodLabel: 'x', firstOn: NEXT, choices: 1 };
+  const look = {
+    on: true, from: '2027-01-04', through: '2027-02-13', familyCount: 3, totalCents: 1, chooseCount: 0, accounts: [], schools: [],
+    families: [
+      { ...family, familyId: 'f1', account: 'waunakee', dueCents: 51600, count: 4, scheduleId: 'a' }, { ...family, familyId: 'f2', account: 'waunakee', dueCents: 12900, count: 1, scheduleId: 'b' },
+      { ...family, familyId: 'f3', account: 'eastmad', dueCents: 99900, count: 9, scheduleId: 'c' },
+    ],
+  };
+  const open = async (view: unknown, id: string, answer: unknown = look, kind = 'pause') => {
+    const page = desk('#billing-run', all({ [B + 'config']: view, [B + 'goninja-card']: answer }));
+    await page.settle();
+    page.click('br-fold', { 'data-id': 'settings' });
+    page.click('br-ask', { 'data-kind': kind, 'data-id': id });
+    const first = page.text();
+    await page.settle();
+    return { page, first };
+  };
+  const { page, first } = await open(on, 'waunakee');
+  assert.match(first, /Go Ninja payments on cards saved here stop too\. Counting them\./);
+  assert.match(page.html(), /data-act="br-go"/);
+  assert.match(page.text(), /That is 5 payments of 2 families, \$645\.00, due by Sat, Feb 13\. On the day one is due it is listed under Needs attention/);
+  // The count is only a help. Without it the pause still works.
+  const broken = (await open(on, 'waunakee', refused('oops', 'No.', 500))).page;
+  assert.match(broken.text(), /stop too\. How many could not be read/);
+  assert.match(broken.html(), /data-act="br-go"/);
+  assert.match((await open(on, 'verona')).page.text(), /No Go Ninja payment due by Sat, Feb 13 uses a card saved here/);
+  // Not for a Go Ninja school, and not while the rule is off.
+  for (const [view, id] of [[on, 'goninjaW'], [config(), 'waunakee']] as const) {
+    const { page: other } = await open(view, id);
+    assert.doesNotMatch(other.text(), /Go Ninja payments? (on|due)/);
+    assert.equal(other.count(B + 'goninja-card'), 0);
+  }
+  const paused = { ...on, schools: [{ ...on.schools[0], paused: true }] };
+  assert.match((await open(paused, 'waunakee', look, 'unpause')).page.text(), /Go Ninja payments on cards saved here start again too\. One that waited too long is not charged by itself/);
+});
+
+test('the one card left after the chosen one stopped working has to be chosen too, so there is a button for it', async () => {
+  const look = {
+    on: true, from: '2027-01-04', through: '2027-02-13', familyCount: 0, totalCents: 0, chooseCount: 1, accounts: [], schools: [],
+    families: [{ familyId: 'f1', memberId: 'm1', memberNames: 'Avery Sample', locationId: 'goninjaW', account: null, accountName: null, methodLabel: null, dueCents: 12900, count: 1, firstOn: NEXT, choices: 1, scheduleId: 's8' }],
+  };
+  const page = desk('#billing-run', all({ [B + 'goninja-card']: look, [B + 'goninja-card/choice']: { chosenId: null, methods: [{ id: 'p1', label: 'Visa ending 1111, saved at LVLUP Waunakee' }] } }));
+  await page.settle();
+  page.click('br-ask', { 'data-kind': 'ninja_card' });
+  await page.settle();
+  assert.match(page.html(), /data-id="s8">Choose</);
+  page.click('br-ask', { 'data-kind': 'lvlup_card', 'data-list': '1', 'data-id': 's8' });
+  await page.settle();
+  assert.match(page.text(), /No other LVLUP school is charged/);
+});
+
+test('a family with cards at two LVLUP schools: staff choose one, and nothing is charged', async () => {
+  const stuck = line({ scheduleId: 's7', memberNames: 'Harper Sample', locationId: 'goninjaW', action: 'no_method', reason: 'choose_lvlup_card', noMethod: 'choose_lvlup_card', reasonText: 'Choose which one.', method: null, chargeNow: null, blockedBy: null });
+  const page = desk('#billing-run', all({
+    [B + 'attention']: { chargingOn: true, items: [], waiting: [stuck] },
+    [B + 'goninja-card/choice']: { chosenId: null, methods: [{ id: 'p1', label: 'Visa ending 1111, saved at LVLUP East Madison' }, { id: 'p2', label: 'Visa ending 2222, saved at LVLUP DeForest' }] },
+    ['POST ' + B + 'goninja-card/choice']: { chosen: true },
+  }));
+  await page.settle();
+  assert.match(page.html(), /Choose which to charge/);
+  page.click('br-ask', { 'data-kind': 'lvlup_card', 'data-id': 's7', 'data-due': NEXT, 'data-tried': '' });
+  await page.settle();
+  assert.match(page.text(), /Visa ending 2222, saved at LVLUP DeForest/);
+  assert.doesNotMatch(page.html(), /data-act="br-go"/);
+  page.click('br-lvlup', { 'data-id': 'p2' });
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent, [{ path: B + 'goninja-card/choice', body: { scheduleId: 's7', profileId: 'p2' } }]);
 });

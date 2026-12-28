@@ -50,6 +50,8 @@ export type RenderHold = {
   missing: StaffMergeKey[];
 };
 
+/** A picture in an email, see email-pictures.ts. */
+const PICTURE_RE = /(\[picture:[0-9a-f-]{36}:\d{2,3}:)([^[\]\n]{0,120})\]/gi;
 const TAG_RE = /\{\{?\s*(first_name|family_last_name|family_last|member_last|last_name|first|last)\s*\}?\}/gi;
 
 const ALIAS: Record<string, StaffMergeKey> = {
@@ -107,11 +109,14 @@ export function missingMergeFields(template: string, person: MergePerson | null 
 export function renderStaffMessage(template: string, person: MergePerson | null | undefined): RenderOk | RenderHold {
   const values = mergeValues(person);
   const missing = missingMergeFields(template, person);
-  const text = String(template || '').replace(TAG_RE, (_all, raw: string) => {
+  const fill = (words: string) => words.replace(TAG_RE, (_all, raw: string) => {
     const key = ALIAS[String(raw || '').toLowerCase()];
     if (!key) return '';
     return values[key] || '';
   });
+  // A picture's description stays short and whole after a name goes in. Otherwise the family gets the code and no picture.
+  const text = fill(String(template || '').replace(PICTURE_RE, (_all, start: string, about: string) =>
+    start + fill(about).replace(/\[/g, '(').replace(/\]/g, ')').replace(/\s+/g, ' ').slice(0, 120).replace(/[\uD800-\uDBFF]$/, '') + ']'));
   if (missing.length) return { ok: false, text, missing };
   return { ok: true, text, missing };
 }

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { firstClassKit, SECRET, type Kit } from './first-class-kit.ts';
 import { afterClassEmail, APPROVED_WORDS, confirmEmail, confirmText, messageSamples, MESSAGE_KEYS, runFirstClassMessages, sendChange, sendConfirmation, type Person } from '../src/first-class-messages.ts';
 import { noticeDepsFor } from '../src/member-notices.ts';
+import { handleUnsubscribe, unsubscribeToken, verifyUnsubscribeToken } from '../src/unsubscribe.ts';
 
 /** What the owner really approved. The tests of how sending works approve everything for a moment. */
 const REAL = [...APPROVED_WORDS];
@@ -241,6 +242,39 @@ test('after class and did not come follow the mark, wait for automation sending,
   await runFirstClassMessages(kit.pool, ENV, await noon(4, '10:15'), deps());
   assert.equal(mail.length, 2);
   assert.match(mail[1].subject, /We missed Ava/);
+});
+
+test('a stop, also an old link that stops everything, holds back follow-ups and never the confirmation or the reminder', async () => {
+  await turn(all);
+  const press = (token: string) => handleUnsubscribe({ method: 'POST', parts: ['v1', 'unsubscribe'], token, env: ENV, pool: kit.pool as never });
+  const attended = async (id: string, at: Date) => {
+    const { lead_id, session_id } = await kit.one(`select lead_id, session_id from bookings where id = $1`, [id]);
+    await kit.pool.query(`insert into attendance (session_id, lead_id, location_id, attended_on, status, source) values ($1, $2, 'verona', $3, 'present', 'staff')`, [session_id, lead_id, at]);
+  };
+  const env = { ...ENV, CRM_PUBLIC_BASE_URL: 'https://example.test' };
+  let link = '';
+  for (const stop of ['', 'all', 'the link in the follow-up']) {
+    await kit.wipe();
+    await kit.pool.query(`truncate outbound_message_log`);
+    mail = [];
+    if (stop) await press(stop === 'all' ? unsubscribeToken(SECRET, 'dana@example.test', 'all')! : link);
+    const id = await booked(await noon(3));
+    assert.equal((await sendConfirmation(kit.pool, env, [id], await noon(0), deps())).email, true, `confirmation after: ${stop}`);
+    await runFirstClassMessages(kit.pool, env, await noon(2, '10:15'), deps());
+    assert.equal(mail.length, 2, `reminder after: ${stop}`);
+    await attended(id, await noon(3));
+    await runFirstClassMessages(kit.pool, env, await noon(3, '14:00'), deps());
+    assert.equal(mail.length, stop ? 2 : 3, `follow-up after: ${stop}`);
+    if (!stop) {
+      link = decodeURIComponent(/unsubscribe\?t=(\S+)/.exec(mail[2].text)![1]);
+      assert.equal(verifyUnsubscribeToken(SECRET, link)?.scope, 'marketing');
+    }
+    await kit.pool.query(`truncate message_suppressions, newsletter_optouts`);
+  }
+  await kit.pool.query(`insert into message_suppressions (channel, address, reason) values ('email', 'dana@example.test', 'bounced')`);
+  await kit.wipe();
+  assert.equal((await sendConfirmation(kit.pool, env, [await booked(await noon(3))], await noon(0), deps())).email, false, 'a mailbox that does not exist');
+  await kit.pool.query(`truncate message_suppressions`);
 });
 
 test('somebody who could not finish is asked once, at the email they typed', async () => {

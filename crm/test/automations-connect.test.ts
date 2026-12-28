@@ -66,6 +66,7 @@ type MockOpts = {
   contact?: { email: string | null; phone: string | null } | null;
   lead?: { email: string | null; phone: string | null } | null;
   alreadySent?: Set<string>; // step ids already delivered for the enrollment
+  noNewsletters?: boolean; // the address said no to newsletters
   suppressed?: Set<string>; // normalized addresses/numbers hard-suppressed in the store
 };
 
@@ -105,6 +106,7 @@ function mockDb(opts: MockOpts & { waitDays?: number } = {}) {
       const c = opts.contact === undefined ? { email: 'payer@example.test', phone: '+16085551234' } : opts.contact;
       return { rows: c ? [c] : [], rowCount: c ? 1 : 0 };
     }
+    if (t.includes('from newsletter_optouts')) return { rows: opts.noNewsletters ? [{ reason: 'link' }] : [], rowCount: opts.noNewsletters ? 1 : 0 };
     if (t.includes('from message_suppressions')) {
       // The choke points consult the unified hard-suppression store before every
       // send (com-consent). Default: nobody is suppressed in these fixtures.
@@ -321,6 +323,15 @@ test('marketing journey WITH opt-in delivers and passes the marketing flag throu
   assert.equal(res.sent, true);
   assert.equal(email.calls.length, 1);
   assert.equal(sms.calls.length, 1);
+});
+
+test('an address that said no to newsletters gets no marketing email, and still gets the rest', async () => {
+  for (const [marketing, calls] of [[true, 0], [false, 1]] as const) {
+    const email = recordingEmail();
+    const a = mockDb({ workflow: { ...WORKFLOW, marketing }, noNewsletters: true });
+    await fireAutomation(a.db, { ...INPUT, marketingOptIn: true }, { env: ON_ENV, emailSender: email.sender, smsSender: recordingSms().sender });
+    assert.equal(email.calls.length, calls);
+  }
 });
 
 test('idempotency: a step already sent for the enrollment is not re-sent', async () => {

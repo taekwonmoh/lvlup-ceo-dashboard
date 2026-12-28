@@ -14,6 +14,8 @@ const school = { locationId: 'waunakee' };
 export const WRITES: WriteRoute[] = [
   ['owner', 'PATCH', '/v1/first-classes/settings/waunakee', { version: 0, booking: true }],
   ['desk', 'POST', '/v1/first-classes/gymdesk/save', school],
+  ['owner', 'PUT', '/v1/private-lessons/alerts', { on: false }],
+  ['manager', 'PUT', `/v1/private-lessons/instructors/${ID}/alerts`, { byEmail: false, byText: false, mobile: '' }],
   ['desk', 'POST', '/v1/pos/charge', school],
   ['owner', 'POST', '/v1/pos/manual-payment', school],
   ['manager', 'POST', '/v1/billing/charges', school],

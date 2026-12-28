@@ -24,6 +24,7 @@ import { rethrowDb, assertUuid, withTx, type Sql, type SqlPool } from './query.t
 import { promoteMember, testingBelt, undoPromotion, type AwardResult } from './promote.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
+import { featureOn } from './feature-flags.ts';
 import { platformRoleOf } from './scope.ts';
 import { countClassCredits } from './class-credit.ts';
 import { testingRegistrationGate } from './eligibility.ts';
@@ -116,7 +117,7 @@ async function loadEvent(pool: Sql, id: string): Promise<EventRow | null> {
     return ((await pool.query(`select id, name, held_on, location_id, price_cents, status from testing_events where id = $1`, [id])).rows[0] as EventRow) || null;
   } catch (err) { rethrowDb(err); return null; }
 }
-async function requireEventInScope(pool: Sql, actor: Actor, id: string): Promise<EventRow> {
+export async function requireEventInScope(pool: Sql, actor: Actor, id: string): Promise<EventRow> {
   const ev = await loadEvent(pool, id);
   if (!ev) throw new CrmError(404, 'not_found', 'No such testing event.');
   if (!canSeeLocation(actor, ev.location_id)) throw new CrmError(404, 'not_found', 'Not found.');
@@ -127,7 +128,7 @@ function publicEvent(e: EventRow) {
   return { id: e.id, name: e.name, testOn: e.held_on, locationId: e.location_id, priceCents: Number(e.price_cents) || 0, status: e.status };
 }
 
-async function loadRoster(pool: Sql, eventId: string): Promise<Array<Record<string, unknown>>> {
+export async function loadRoster(pool: Sql, eventId: string): Promise<Array<Record<string, unknown>>> {
   try {
     const rows = (await pool.query(
       `select r.id, r.member_id, r.next_rank, r.score, r.paid, r.nominated, r.promoted, r.status,
@@ -228,7 +229,8 @@ export async function handleTestingEvents(input: {
     const ev = await requireEventInScope(pool, actor, assertUuid(parts[2]));
     const asOf = dayOf(ev.held_on) || '';
     const roster = (await loadRoster(pool, ev.id)).map(row => publicReg(row, asOf));
-    return { status: 200, body: { event: publicEvent(ev), roster, enabled, charged: false as const } };
+    const canMessage = await featureOn(pool, 'event_roster_messages');
+    return { status: 200, body: { event: publicEvent(ev), roster, enabled, charged: false as const, ...(canMessage ? { canMessage } : {}) } };
   }
 
   // GET /v1/testing-events/:id/belt-order

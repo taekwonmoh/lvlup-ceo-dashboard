@@ -1,0 +1,37 @@
+/* Pictures inside the emails staff write (email-pictures.js). White, with blue only on what is chosen. */
+textarea[data-ep-on] { display: none !important; }
+.ep { margin: 4px 0 10px; }
+.ep-box {
+  min-height: 168px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card, #fff); color: var(--fg);
+  font: inherit; font-size: 16px; font-weight: 400; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; -webkit-user-select: text; user-select: text;
+}
+.ep-box:focus { outline: 2px solid var(--accent, #0058f8); outline-offset: -1px; }
+.ep-box.ep-empty::before { content: attr(data-hint); color: var(--muted); float: left; height: 0; pointer-events: none; }
+.ep.over .ep-box { border: 1px dashed var(--accent, #0058f8); }
+.ep-pic { display: inline-block; max-width: 100%; margin: 4px 0; border-radius: 8px; vertical-align: bottom; line-height: 0; cursor: pointer; }
+.ep-pic img { width: 100%; min-height: 40px; border-radius: 8px; background: var(--surface-2, #f3f4f6); }
+.ep-pic.on, .ep-pic:focus-visible { outline: 3px solid var(--accent, #0058f8); outline-offset: 1px; }
+.ep-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; }
+.ep-add { position: relative; display: inline-flex; margin: 0; cursor: pointer; }
+.ep-add input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.ep-add span { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card, #fff); color: var(--fg); font-size: 15px; font-weight: 600; }
+.ep-add input:focus-visible + span { outline: 2px solid var(--accent, #0058f8); }
+.ep-note { font-size: 14px; color: var(--muted); }
+.ep-note.bad { color: var(--warn-ink); }
+.ep-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-top: 8px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card, #fff); }
+.ep-bar[hidden] { display: none; }
+/* The room decides, not the screen: an event's message column is narrow on an iPad too. */
+.ep-bar label { flex: 99 1 260px; min-width: 0; margin: 0; }
+.ep-bar input { width: 100%; }
+.ep-sizes { display: flex; flex: 1 1 280px; gap: 8px; }
+.ep-sizes .chip { flex: 1; min-height: 44px; }
+.ep-ends { display: flex; flex: 1 0 100%; justify-content: space-between; gap: 12px; }
+.ep-ends .textbtn { min-height: 44px; }
+.ep-shown { display: inline-block; max-width: 100%; height: auto; border-radius: 8px; background: var(--surface-2, #f3f4f6); vertical-align: bottom; }
+.ep-shown.ep-gone { min-height: 0; }
+.ep-shown:not([src]) { min-height: 60px; }
+.compose-preview p:last-child:has(.ep-shown), .card p:has(> .ep-shown) { white-space: pre-wrap; }
+.mc-row-text .ep-shown { width: auto; max-width: 96px; max-height: 64px; margin: 2px 4px 2px 0; }
+@media (min-width: 700px) {
+  .ep-box { min-height: 200px; }
+}

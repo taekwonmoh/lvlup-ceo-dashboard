@@ -28,6 +28,7 @@
 import { SCHOOL_LIST } from './school-scope.ts';
 import { resendSender } from './email-resend.ts';
 import { twilioSender } from './sms-twilio.ts';
+import { stopsOwnMessage } from './message-suppressions.ts';
 import type { Queryable } from './payment-link.ts';
 import {
   dbTransactionalStore,
@@ -152,6 +153,8 @@ export type PaymentEvent = {
   givenBackCents?: number;
   /** A sign-up for an event. `amountCents` is 0 when nothing was paid. */
   signup?: SignupWords;
+  /** The name on the family's bank statement when it is not this school's. */
+  statementName?: string | null;
 };
 
 export type ActivityEntry = {
@@ -199,11 +202,7 @@ export function accountEmailDeps(deps: FollowUpDeps, db: Queryable): FollowUpDep
   return {
     ...deps,
     store: deps.store || dbTransactionalStore(db),
-    checkSuppressed: async (channel, address) => {
-      const row = (await db.query(`select reason from message_suppressions where channel = $1 and address = $2`,
-        [channel, channel === 'email' ? address.trim().toLowerCase() : address])).rows[0];
-      return !!row && (channel === 'sms' || row.reason === 'bounced');
-    },
+    checkSuppressed: (channel, address) => stopsOwnMessage(db, channel, address),
   };
 }
 
@@ -313,6 +312,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
           feeCents: event.feeCents,
           paidBy: event.paidBy,
           givenBackCents: event.givenBackCents,
+          statementName: event.statementName,
           ...(event.tuition ? { tuition: event.tuition, membersUrl: memberCardUpdateUrl(env) } : {}),
           ...(event.signup ? { signup: { ...event.signup, canReply: replyReachesSchool(env, event.locationId) } } : {}),
         },

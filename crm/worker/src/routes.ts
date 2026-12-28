@@ -61,7 +61,9 @@ import { handleFamilyWaivers, isFamilyWaiverPath } from '../../src/waiver-easy.t
 import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublicShopPath, isShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
+import { handleEmailPictures, isEmailPicturePath, isPictureUpload } from '../../src/email-picture-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
+import { handleEventMessages, isEventMessagesPath } from '../../src/event-messages.ts';
 import { handleNewsletters, isNewsletterImageUpload, isNewsletterPath as isNewsletterStudioPath } from '../../src/newsletter-studio.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
 import { handleGuardianEdit, isGuardianEditPath } from '../../src/guardian-edit.ts';
@@ -81,6 +83,7 @@ import { assertStaffFamilyScope, canSeeStatements } from '../../src/family-scope
 import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
 import { handleFailedPayments, isFailedPaymentsPath } from '../../src/failed-payments.ts';
 import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
+import { handleRefundBookings, isRefundBookingsPath } from '../../src/refund-bookings.ts';
 import { handleGymdeskHistory, isGymdeskHistoryPath } from '../../src/gymdesk-history-report.ts';
 import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
 import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
@@ -109,6 +112,9 @@ import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conver
 import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
 import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-household.ts';
 import { handleFirstClassPublic, handleFirstClassStaff, isFirstClassStaffPath, isPublicFirstClassPath } from '../../src/first-class-routes.ts';
+import { handleGnAsk, isGnAskPath } from '../../src/gn-ask.ts';
+import { handleWebName, isWebNamePath } from '../../src/web-names.ts';
+import { handleWebRequests, isWebRequestPath } from '../../src/web-requests.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handleHoldCancelStaff, handlePublicHoldCancel, isHoldCancelStaffPath, isPublicHoldCancelPath } from '../../src/scheduled-cancel.ts';
 import { chicagoToday } from '../../src/dates.ts';
@@ -153,6 +159,7 @@ import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
 import { handleEventsImport, isEventsImportPath } from '../../src/events-import.ts';
 import { handleEventsAdmin, isEventsAdminPath } from '../../src/events-admin.ts';
+import { handleLessonAlerts, isLessonAlertPath } from '../../src/lesson-alert-admin.ts';
 import { handlePrivateLessonsAdmin, isPrivateLessonsAdminPath } from '../../src/private-lessons-admin.ts';
 import { handleEventRegistration, isEventRegistrationPath } from '../../src/event-registration-staff.ts';
 import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
@@ -926,13 +933,14 @@ export async function dispatchCrm(input: {
       if (cb) return cb;
     }
     // Email one-click unsubscribe: public, token-verified (no auth, no open action
-    // on an unsigned request). The token rides in the `t` query param on both the
-    // human GET and the RFC-8058 one-click POST.
+    // on an unsigned request). The token rides in the `t` query param on the
+    // page a person opens (GET, which changes nothing), its button, and the RFC-8058 one-click POST.
     if (isUnsubscribePath(method, parts)) {
       const unsub = await handleUnsubscribe({
         method,
         parts,
         token: url.searchParams.get('t'),
+        page: url.searchParams.get('page') === '1',
         env,
         pool: pool as unknown as SqlPool,
       });
@@ -1206,6 +1214,8 @@ export async function dispatchCrm(input: {
     }
     // Free first classes, called by lvlupma.com. The school's own switch decides, and no answer
     // names a family or a child.
+    if (isGnAskPath(parts)) return await handleGnAsk({ method, parts, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env, origin: input.origin, clientIp: input.clientIp });
+    if (isWebNamePath(parts)) return await handleWebName({ method, parts, body: readJson, pool: pool as unknown as SqlPool, env, authorization: input.authorization });
     if (isPublicFirstClassPath(parts)) {
       return await handleFirstClassPublic({
         method, parts, search: url.searchParams, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
@@ -1330,6 +1340,18 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
       });
     }
+    // Pictures inside the emails staff write.
+    if (isEmailPicturePath(method, parts)) {
+      return await handleEmailPictures({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        rawBody: isPictureUpload(method, parts) ? await input.readRawBody?.() : undefined,
+        contentType: input.contentType,
+        pool: pool as unknown as SqlPool,
+      });
+    }
     // Staff-written email and SMS. Checked before the platform messages routes.
     if (isStaffMessagePath(method, parts)) {
       return await handleStaffMessages({
@@ -1339,6 +1361,12 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         pool: pool as unknown as SqlPool,
+      });
+    }
+    // Email or text the people on an event's roster. Off until event_roster_messages is on.
+    if (isEventMessagesPath(method, parts)) {
+      return await handleEventMessages({
+        method, parts, actor, body: method === 'GET' ? {} : await readJson(), env, pool: pool as unknown as SqlPool,
       });
     }
     // Two-way texts and emails, one conversation per phone or email.
@@ -1538,6 +1566,17 @@ export async function dispatchCrm(input: {
         env,
       });
     }
+    // Who is told about a private lesson, and how. Owners and managers only: it has mobile numbers.
+    if (isLessonAlertPath(parts)) {
+      return await handleLessonAlerts({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
     if (isPrivateLessonsAdminPath(parts)) {
       return await handlePrivateLessonsAdmin({
         method,
@@ -1709,6 +1748,10 @@ export async function dispatchCrm(input: {
         env,
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
+    }
+    // What the payment is booked for, so the refund window can ask what happens to it. Only reads.
+    if (isRefundBookingsPath(method, parts)) {
+      return await handleRefundBookings({ paymentRef: parts[3], actor, db: pool as unknown as Queryable, env });
     }
     if (isTransactionsPath(method, parts)) {
       return await handleTransactions({ actor, search: url.searchParams, db: pool as unknown as Queryable, env });
@@ -2299,6 +2342,7 @@ export async function dispatchCrm(input: {
     // before the generic /v1/members routes and alongside the pipeline routes
     // (convert-with-plan is not a pipeline action, so the two never collide).
     // The desk's enrollment form, and website signups waiting for staff.
+    if (isWebRequestPath(parts)) return await handleWebRequests({ method, parts, search: url.searchParams, actor, pool: pool as unknown as SqlPool });
     if (isFirstClassStaffPath(parts)) {
       return await handleFirstClassStaff({
         method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,

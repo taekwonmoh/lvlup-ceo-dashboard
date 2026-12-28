@@ -6,8 +6,8 @@
  * inbound SMS STOP (`sms-inbound.ts`) or an email one-click unsubscribe
  * (`unsubscribe.ts`), and it is consulted by the outbound choke points
  * (`email-send.ts` / `sms-send.ts`) so a STOP / unsubscribe is honored on EVERY
- * path. One exception: the emails about a family's own automatic tuition
- * (`tuition-notices.ts`) are held back only for an address that bounced.
+ * path. One exception: emails about a family's own payments, bookings, and classes
+ * are held back only for an address that bounced (`stopsOwnMessage`).
  *
  * How it relates to the softer marketing opt-out (`notification_preferences`):
  *
@@ -85,6 +85,17 @@ export async function isSuppressed(
     [channel, normalized],
   );
   return (rowCount ?? 0) > 0;
+}
+
+/**
+ * For a message about a family's own payment, booking, or class. An unsubscribe is about
+ * marketing and does not stop these. An address that bounced does, and so does a STOP for a text.
+ */
+export async function stopsOwnMessage(db: Queryable, channel: SuppressionChannel, address: string): Promise<boolean> {
+  const normalized = normalizeSuppressionAddress(channel, address);
+  if (!normalized) return false;
+  const row = (await db.query(`select reason from message_suppressions where channel = $1 and address = $2`, [channel, normalized])).rows[0];
+  return !!row && (channel === 'sms' || row.reason === 'bounced');
 }
 
 /**

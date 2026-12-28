@@ -11,7 +11,6 @@ import { assertStaff, type Actor } from './auth.ts';
 import { chargeStoredProfile, type CollectEnv } from './billing-collect.ts';
 import { priceCharge } from './billing-rules.ts';
 import { findCardPayload } from './card-guard.ts';
-import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { chicagoToday } from './dates.ts';
 import { askAboutTwin, earlierCharge } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
@@ -20,7 +19,7 @@ import { followUpCollectResult, type FollowUpDeps } from './payment-followup.ts'
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, spreadTaxAndFee, type GatewayPayment } from './payments-ledger.ts';
 import { posCategoryLabel, posCategoryOk } from './pos-charge.ts';
-import { loadMerchantFee, resolveSavedMethod } from './pos-method.ts';
+import { assertCanCharge, loadMerchantFee, resolveSavedMethod } from './pos-method.ts';
 import { assertAgreedTotal } from './sale-pricing.ts';
 import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
 import { platformRoleOf } from './scope.ts';
@@ -76,12 +75,12 @@ export async function handleOneOffCharge(input: {
   const saved = await resolveSavedMethod(db, actor, {
     memberId, locationId, paymentMethodId: String(body.paymentMethodId || ''), on,
   });
-  const fee = await loadMerchantFee(db, saved.merchantLocationId);
+  const fee = await loadMerchantFee(db, saved.schoolAccount);
   const priced = await priceCharge({ listCents: amountCents, method: saved.method, locationId, fee });
   if (!charging) {
     return { status: 200, body: { enabled: false, charged: false, methodLabel: saved.label, priced } };
   }
-  await assertSchoolNotPaused(db, saved.merchantLocationId);
+  await assertCanCharge(db, input.env, saved);
   assertAgreedTotal(body.expectedTotalCents, priced.totalCents, 'Nothing was charged.');
   const twin = await askAboutTwin(db, {
     // A plan payment is closed once it is paid, so two of the same size in a row are two payments.

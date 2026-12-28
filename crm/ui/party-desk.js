@@ -127,7 +127,7 @@
     var booked = [];
     var look = 0;
     rows.forEach(function (row, index) {
-      look += attentionCount(row.body);
+      look += attentionCount(row.body) + (row.body.notFinished || []).length;
       row.body.times.forEach(function (time) { if (time.state === 'booked') booked.push(Object.assign({ locationId: ids[index] }, time)); });
     });
     booked.sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
@@ -156,6 +156,29 @@
       }).join('') +
       (a.needsCheck || []).map(function (row) { return line('Check this party: ' + row.childName, [dayText(row.date) + ', ' + clock(row.time), row.reason], button(ctx, 'pd-party', 'Open the party', { 'data-id': row.id })); }).join('') +
       (a.refundsOwed || []).map(function (row) { return line('Still to give back: ' + ctx.money(row.refundCents), [row.childName, 'Canceled party, ' + dayText(row.date)], button(ctx, 'pd-party', 'Open the party', { 'data-id': row.id })); }).join('') + '</section>';
+  }
+
+  /** Pressed Pay on goninja.net and did not get the party. Only while its switch is on. Nobody was sent anything. */
+  var WHY = { declined: 'The card was declined', time_taken: 'Somebody else had just taken the time', other: 'The payment did not go through' };
+  function notFinishedHtml(ctx, body) {
+    var rows = body.notFinished || [];
+    if (!rows.length) return '';
+    return '<section class="card pd-attn pd-unfinished"><h2>Not finished</h2><p class="meta">These families pressed Pay on goninja.net and do not have a party. Nothing was sent to them. Call and offer to book it.</p>' + rows.map(function (row) {
+      var bad = S.called && S.called.id === row.id ? S.called : {};
+      return '<div class="pd-need"><strong>Call ' + ctx.esc(row.name) + '</strong><div class="meta">' + ctx.esc([row.wanted ? 'Wanted ' + dayText(row.wanted.date) + ', ' + clock(row.wanted.time) : '', WHY[row.why] || WHY.other, row.tries > 1 ? row.tries + ' tries' : '', stamp(row.triedAt)].filter(Boolean).join(' · ')) + '</div>' +
+        contacts(ctx, { hostPhone: row.phone, hostEmail: row.email }) + alertHtml(ctx, bad.error) + '<div class="fc-acts">' + button(ctx, 'pd-called', bad.busy ? 'Saving' : 'Called', { 'data-id': row.id, disabled: !!bad.busy, 'aria-label': 'Called ' + row.name }) + '</div></div>';
+    }).join('') + '</section>';
+  }
+  function called(ctx, id) {
+    if (S.called && S.called.busy) return;
+    var now = S.called = { id: id, busy: true, error: '' };
+    ctx.render();
+    ctx.api('/v1/parties/unfinished/' + encodeURIComponent(id) + '/called', { method: 'POST', body: {} }).then(function (res) {
+      if (S.called !== now) return;
+      S.called = res && res.ok ? null : { id: id, busy: false, error: silent(res) ? 'The CRM did not answer. We do not know if this was saved. Press Called again.' : said(res, 'This was not saved.') };
+      if (res && res.ok) { stale(); flash('Taken off the list.'); }
+      ctx.render();
+    });
   }
 
   function tile(ctx, row, may) {
@@ -230,7 +253,7 @@
       (row.body && row.body.may.times ? button(ctx, 'pd-add', 'Add times', null, 'chip pd-add') : '') + '</div>';
     if (row.state === 'error') return html + nav + failedHtml(ctx, row, 'The party board');
     if (!row.body) return html + nav + '<p class="quiet" role="status">Loading party times.</p>';
-    return html + attentionHtml(ctx, row.body) + nav + calendarHtml(ctx, row.body) + switchHtml(ctx, row.body.may);
+    return html + attentionHtml(ctx, row.body) + notFinishedHtml(ctx, row.body) + nav + calendarHtml(ctx, row.body) + switchHtml(ctx, row.body.may);
   }
 
   /* ---- One party ---- */
@@ -856,6 +879,7 @@
     if (act === 'pd-retry') { Object.keys(S.cache).forEach(function (key) { if (S.cache[key].state === 'error' || S.cache[key].state === 'old') forget(key); }); ctx.render(); return true; }
     if (act === 'pd-loc') { S.loc = at('data-id'); S.waiver = null; S.note = null; ctx.render(); return true; }
     if (act === 'pd-month') { var n = Number(at('data-n')); S.month = n ? shift(S.month, n) : monthOf(today()); S.note = null; ctx.render(); return true; }
+    if (act === 'pd-called') { called(ctx, at('data-id')); return true; }
     if (act === 'pd-panel') { S.panel = !S.panel; ctx.render(); return true; }
     if (act === 'pd-resume') { resume(ctx); ctx.render(); return true; }
     if (act === 'pd-board') { go(ctx, 'board'); return true; }
@@ -1027,6 +1051,8 @@
   root.CrmPartyDesk = {
     page: page, card: card, dialog: dialog, handle: handle, onInput: onInput, keep: keep, restore: restore, open: open, reset: reset,
     pending: function () { return !!pending(); },
+    /** The refund window canceled a party, so what this page has is read again. */
+    changed: stale,
     /** Does this login have a Go Ninja location? The menu asks before it shows Parties. */
     mine: function (ctx) { return (mine(ctx) || []).length > 0; },
   };

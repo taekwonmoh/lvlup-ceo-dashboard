@@ -94,6 +94,20 @@ test('opening a message shows the conversation, marks it read, and replies once 
   assert.match(desk.html(), /Text sent to \(555\) 555-0107\./);
 });
 
+test('an instructor whose number this login may not see is answered by name', async () => {
+  const net = api({ who: { name: 'Sam Coachman', relation: 'Instructor', memberId: null, student: null, address: 'the number ending in 11' } });
+  const desk = bootDesk('#inbox', net.answer);
+  await desk.settle();
+  desk.click('mc-open', { 'data-id': IN });
+  await desk.settle();
+  assert.match(desk.html(), /<h2>Sam Coachman<\/h2><p class="meta">the number ending in 11 · /);
+  assert.match(desk.html(), /Goes right away to the number ending in 11 only\./);
+  desk.fields['staff-draft'] = 'Thank you.';
+  desk.click('mc-send');
+  await desk.settle();
+  assert.match(desk.html(), /Text sent to the number ending in 11\./);
+});
+
 test('a lost answer keeps the draft and retries with the same id', async () => {
   const net = api({ reply: () => ({ status: 502, body: { error: { message: 'The reply did not send.' } } }) });
   const desk = bootDesk('#inbox', net.answer);
@@ -131,6 +145,18 @@ test('an opted-out phone has no reply box, and an unmatched sender asks for a sc
   }
 });
 
+test('an email that bounced asks for a new address, and an unsubscribed one still says so', async () => {
+  for (const [bounced, words, wrong] of [[true, 'This email address does not work. Ask the family for a new one.', 'unsubscribed'], [undefined, 'This email unsubscribed, so we cannot email it.', 'does not work']] as const) {
+    const desk = bootDesk('#inbox', api({ who: { channel: 'email', address: 'dana@example.test', optedOut: true, bounced } }).answer);
+    await desk.settle();
+    desk.click('mc-open', { 'data-id': IN });
+    await desk.settle();
+    assert.ok(desk.html().includes(words));
+    assert.ok(!desk.html().includes(wrong));
+    assert.ok(!desk.html().includes('data-act="mc-send"'));
+  }
+});
+
 test('a text with no school explains the number it was sent to, when it says one', async () => {
   const who = { locationId: null, name: null, student: null, memberId: null };
   for (const [text, hint] of [['When is open gym?\n\n[Sent to the Go Ninja number.]', true], ['When is open gym?', false]] as const) {
@@ -159,4 +185,33 @@ test('picking a school says when texts to the other number still need one, and a
     assert.equal(desk.html().includes('What they sent to our other number still needs a school.'), waiting === 1);
     assert.ok(!/<option value="waunakee" selected>[^<]*<\/option>(?=[^]*Save school)/.test(desk.html().split('id="mc-assign"')[1]));
   }
+});
+
+test('an email conversation says when newsletters stopped, and staff can undo it', async () => {
+  const who = { channel: 'email', address: 'pat@example.test', name: 'Pat Alder', newsletters: { stopped: true, by: 'reply' } };
+  const net = api({ who });
+  const desk = bootDesk('#inbox', (path: string, body?: any) => path.endsWith('/newsletters') ? (net.answer(path, body), ok({ newsletters: { stopped: !body.on, by: body.on ? null : 'staff' } })) : net.answer(path, body));
+  await desk.settle();
+  desk.click('mc-open', { 'data-id': IN });
+  await desk.settle();
+  assert.match(desk.html(), /<strong>Newsletters stopped\.<\/strong> They wrote to us to stop\. Other emails still go out\./);
+  assert.match(desk.html(), /data-act="mc-send"/, 'an email to them still goes out');
+  desk.click('mc-news-ask');
+  assert.match(desk.html(), /Did the family ask for newsletters again\?/);
+  desk.click('mc-news-on');
+  await desk.settle();
+  assert.match(desk.html(), /Newsletters are on<\/p>/);
+  desk.click('mc-news-off');
+  await desk.settle();
+  assert.match(desk.html(), /Newsletters stopped\.<\/strong> Staff turned them off\./);
+  assert.deepEqual(net.posts.filter(row => row.path.endsWith('/newsletters')).map(row => row.body), [{ on: true }, { on: false }]);
+});
+
+test('an email our mail service held says so in the conversation and in the history', async () => {
+  const history = ok({ items: [{ ...ROWS[1], status: 'held' }], nextBefore: null });
+  const desk = bootDesk('#messages-history', api({ history }).answer);
+  await desk.settle();
+  desk.click('mc-dir', { 'data-val': 'sent' });
+  await desk.settle();
+  assert.match(desk.html(), /Not delivered\. Held by our mail service\./);
 });

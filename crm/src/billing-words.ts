@@ -1,5 +1,6 @@
 /** Plain words for what daily billing did with a bill, and which bills a person can approve. */
 import { prettyDay } from './billing-next-run.ts';
+import { accountName } from './goninja-card.ts';
 import { gymdeskNear, type GymdeskPaid, type PlanLine, type PlanReason, type SchoolBlock } from './billing-plan.ts';
 
 /** Why a bill is where it is, for the front desk. */
@@ -51,6 +52,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   no_saved_method: 'No saved payment method.',
   card_expired: 'The saved card has expired.',
   no_default_method: 'This family has more than one saved payment method and no single default. Open the profile and choose the one to charge. Nothing is charged until then.',
+  choose_lvlup_card: 'This Go Ninja family has saved payment methods at LVLUP, and the CRM cannot tell which one to use. Staff must choose. Nothing is charged until then.',
   gymdesk_payment: 'GymDesk already collected this.',
   crm_payment: 'Already paid here.',
   account_credit: 'Covered by a credit. Nothing is charged.',
@@ -61,6 +63,8 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   no_start_date: 'This school has no billing start date.',
   not_started: 'Billing has not started at this school yet.',
   no_own_login: 'The CRM does not have this school\'s own Authorize.net login and key, so nobody here is charged. It never uses a shared login or another school\'s.',
+  lvlup_account_paused: 'This would be charged to a method saved at an LVLUP school, and payments are paused for that school.',
+  lvlup_account_not_ready: 'This would be charged to a method saved at an LVLUP school, and that school\'s card account is not ready for real charges.',
   gymdesk_payments_old: 'Nobody here is charged yet. It is not certain that every GymDesk payment from before the start date is in the CRM. Make a new GymDesk export on the start date or later, and load it with all payments. If this stays, look in GymDesk for a payment from before the start date that is still scheduled.',
   fee_unavailable: 'This school\'s card fee could not be read, so nobody is charged.',
 };
@@ -88,7 +92,7 @@ const STILL_COMING = new Set(['pending', 'processing', 'held', 'on hold']);
 /** What GymDesk did take that may be for this bill, each with its amount and day. */
 function paidText(line: PlanLine): string {
   const told = (rows: GymdeskPaid[], why: string) => (!rows.length ? ''
-    : `GymDesk took ${rows.map(({ cents, on }) => `${dollars(cents)} for ${prettyDay(on)}`).join(' and ')}${why}. Check whether ${rows.length > 1 ? 'they were' : 'it was'} for this bill.`);
+    : `GymDesk took ${rows.map(({ cents, on, words }) => `${dollars(cents)} for ${prettyDay(on)}${words ? ` (${words})` : ''}`).join(' and ')}${why}. Check whether ${rows.length > 1 ? 'they were' : 'it was'} for this bill.`);
   const rows = line.gymdeskPaid;
   const here = rows.filter(row => !row.otherSchool && !row.oldDay);
   // With or without the credit, and with what the desk has of it already.
@@ -106,7 +110,8 @@ function paidText(line: PlanLine): string {
 export function lineReason(line: PlanLine): string {
   const paid = paidText(line);
   // The payments themselves say it better.
-  const said = (reason: PlanReason | null) => (reason === 'gymdesk_unclear' && paid ? '' : reasonText(reason));
+  const said = (reason: PlanReason | null) => (reason === 'gymdesk_unclear' && paid ? ''
+    : reason === 'over_day_cap' && line.overAt ? `${accountName(line.overAt)} reached its limit for the day, and this would be charged there.` : reasonText(reason));
   return [waitsFor(line, said), paid].filter(Boolean).join(' ');
 }
 
@@ -125,6 +130,21 @@ function waitsFor(line: PlanLine, said: (reason: PlanReason | null) => string): 
   ].filter(Boolean).join(' ');
 }
 
+/** Only the LVLUP account that would carry a Go Ninja bill is in the way. The Go Ninja school itself bills as usual. */
+export const LVLUP_ACCOUNT_OFF = new Set<string | null>(['lvlup_account_paused', 'lvlup_account_not_ready']);
+
+/** Why a Go Ninja bill that is due stays where it is, and what happens after. Null when no LVLUP account is in the way. */
+export function carrierWaits(line: PlanLine | undefined, maxDaysLate: number): string | null {
+  if (!line?.method || !LVLUP_ACCOUNT_OFF.has(line.blockedBy)) return null;
+  const name = accountName(line.method.merchantLocationId);
+  const why = line.blockedBy === 'lvlup_account_paused'
+    ? `Payments are paused at ${name}, and this bill is charged to a payment method saved there. Nothing is charged until payments start again at ${name}.`
+    : `This bill is charged to a payment method saved at ${name}, and the card account there is not ready for real charges. Nothing is charged until that is fixed.`;
+  // Anything but a plain charge waits for a person as well, and has its own words for that.
+  return line.action !== 'charge' ? why
+    : `${why} Then the next morning run charges it, unless it is more than ${maxDaysLate} ${maxDaysLate === 1 ? 'day' : 'days'} late or the next bill is due by then. If so, charge it here.`;
+}
+
 /** A saved run can also hold these, and the card network's own words, which are shown as they are. */
 const RUN_TEXT: Record<string, string> = {
   not_saved: 'This bill could not be saved. Nothing was charged for it.',
@@ -134,6 +154,7 @@ const RUN_TEXT: Record<string, string> = {
   gateway_not_answering: 'Authorize.net stopped answering for this school, so the run stopped there.',
   out_of_time: 'The run ran out of time.',
   turned_off: 'Automatic billing was turned off during this run, so the rest were not charged.',
+  lvlup_account_stopped: 'The LVLUP card account that carries some Go Ninja payments was paused or stopped during this run, so those payments were not charged.',
   school_turned_off: 'A school was turned off during this run, so the rest of its bills were not charged.',
   credit_changed: 'A credit was added, used, or canceled while the run was working on this bill. The next run looks at it again.',
   price_changed: 'The price changed while the run was working on this bill. The next run looks at it again.',
@@ -146,7 +167,7 @@ export const TURNED_OFF = new Set(['turned_off', 'school_turned_off']);
 export const runText = (code: string | null): string | null => (code ? RUN_TEXT[code] || reasonText(code) : null);
 
 /** What a run writes down when it leaves bills it was going to charge. */
-export const STOPS_A_RUN = new Set(['school_login_failed', 'too_many_declines', 'records_not_found', 'gateway_not_answering', 'out_of_time', 'turned_off', 'school_turned_off', 'not_finished']);
+export const STOPS_A_RUN = new Set(['school_login_failed', 'too_many_declines', 'records_not_found', 'gateway_not_answering', 'out_of_time', 'turned_off', 'school_turned_off', 'lvlup_account_stopped', 'not_finished']);
 
 /** A person can approve these. Everything else has to be fixed first. */
 export const CAN_APPROVE = new Set<string>([
@@ -161,13 +182,13 @@ export type ChargeOffer = { totalCents: number; tuitionCents: number; creditCent
 
 /** What a person would charge by saying yes to this bill now. Null when it cannot be charged. */
 export function chargeOffer(line: PlanLine | undefined): ChargeOffer | null {
-  if (!line || line.blockedBy || !line.method || partPaidSince(line) || (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || ''))) return null;
+  if (!line || line.blockedBy || line.beforeStart || !line.method || partPaidSince(line) || (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || ''))) return null;
   return { totalCents: line.totalCents, tuitionCents: line.tuitionCents, creditCents: line.creditCents, feeCents: line.feeCents, methodLabel: line.method.label };
 }
 
 /** A bill as the screen gets it. No card network ids, and not which credits pay it. */
 export function lineView(line: PlanLine) {
-  const { method, besides: _besides, movedFrom: _days, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, countedSales: _counted, deskSeenCents: _kept, costsAgain: _again, deskPaidCents, ...rest } = line;
+  const { method, besides: _besides, movedFrom: _days, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, countedSales: _counted, deskSeenCents: _kept, costsAgain: _again, beforeStart: _before, deskPaidCents, ...rest } = line;
   return {
     ...rest,
     paidCents: line.kind === 'due' ? deskPaidCents : 0,

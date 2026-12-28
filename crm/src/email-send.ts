@@ -26,7 +26,7 @@
 import { CrmError } from './errors.ts';
 import { marketingSuppressed } from './automations.ts';
 import { applyTestPrefix, deliveryAllowed, planDelivery, type DeliveryGuardEnv } from './parked-access.ts';
-import { unsubscribeHeaders, type UnsubscribeHeaderEnv } from './unsubscribe.ts';
+import { oneClickHeaders, unsubscribeHeaders, type UnsubscribeHeaderEnv } from './unsubscribe.ts';
 
 /** The transport contract. A provider adapter implements exactly this. */
 export type EmailMessage = {
@@ -68,6 +68,8 @@ export type EmailSendRequest = EmailMessage & {
    * `marketing` send — absent/false means suppressed. Ignored for transactional.
    */
   marketingOptIn?: boolean;
+  /** A newsletter's own stop link, for its header. It stops newsletters and nothing else. */
+  unsubscribeUrl?: string;
   /**
    * A hard unsubscribe / global suppression (e.g. a bounce/complaint suppression
    * or an "unsubscribe from everything" flag). When true, NOTHING is sent — not
@@ -240,7 +242,7 @@ export async function sendEmail(
   // 4) Transport. Only the channel fields cross — kind/consent stay here. A
   //    marketing email also carries one-click unsubscribe headers so Gmail/Apple
   //    render a native unsubscribe; the token is minted for THIS recipient.
-  const unsubHeaders = req.kind === 'marketing'
+  const unsubHeaders = req.unsubscribeUrl ? oneClickHeaders(req.unsubscribeUrl) : req.kind === 'marketing'
     ? unsubscribeHeaders(env as UnsubscribeHeaderEnv | undefined, req.to.trim())
     : {};
   const message: EmailMessage = {

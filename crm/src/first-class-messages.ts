@@ -356,7 +356,7 @@ export function firstClassEmailFooter(env: FirstClassMessageEnv, to: string): st
 
 function footer(env: FirstClassMessageEnv, to: string): string {
   const base = String(env.CRM_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
-  const token = base ? unsubscribeToken(unsubscribeSecret(env), to, 'all') : null;
+  const token = base ? unsubscribeToken(unsubscribeSecret(env), to) : null;
   return token ? `\n\nStop these emails: ${base}/v1/unsubscribe?t=${encodeURIComponent(token)}` : '\n\nTo stop these emails, reply STOP.';
 }
 

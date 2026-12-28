@@ -32,6 +32,9 @@ import {
 import {
   dollars, EXTRA_CHILD_CENTS, guestLink, hostLink, MAX_CHILDREN, partyPlace, partyWhen, type BoardTime, type Child, type PartyGuest, type PartyMay,
 } from './party-words.ts';
+import { loadMoneyTaken, lockPayment, waitingText, type MoneyTaken } from './money-back.ts';
+import { unfinishedCalled, unfinishedParties, unfinishedPlace } from './party-unfinished.ts';
+import { partyTaskKey } from './refund-party-note.ts';
 import { closePaymentTask } from './payment-tasks.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
@@ -120,11 +123,13 @@ async function board(pool: SqlPool, env: PartyEnv, actor: Actor, search: URLSear
     };
   });
   const settings = await partySettings(pool, locationId);
+  const notFinished = desk ? await unfinishedParties(pool, locationId) : null;
   const today = (await pool.query(`select to_char(now() at time zone 'America/Chicago', 'YYYY-MM-DD') as today`)).rows[0].today;
   return {
     status: 200,
     body: {
       locationId, school: partyPlace(locationId).school, bookingOn: settings.bookingOn, today, may: partyMay(actor, locationId), times,
+      ...(notFinished ? { notFinished } : {}),
       attention: desk ? await attention(pool, env, actor, locationId) : { paidWithoutTime: [], beingChecked: [], needsCheck: [], refundsOwed: [] },
     },
   };
@@ -162,6 +167,8 @@ async function attention(pool: SqlPool, env: PartyEnv, actor: Actor, locationId:
        from party_bookings b join party_slots s on s.id = b.slot_id join party_orders o on o.id = b.order_id ${LEDGER}
       where b.location_id = $1 and b.status in ('canceled', 'cancelled') and b.payment_source = 'card' and b.refund_due_cents > 0) x
       where x.refund_due_cents > x.went_back order by x.starts_at limit 200`, [locationId])).rows;
+  // A refund that is not in the ledger yet counts. Its part comes back on the list when it turns out that it did not go through.
+  const taken = await loadMoneyTaken(pool, owed.map(row => maybe(row.payment_ref)).filter(ref => ref !== null));
   const refund = await mayRefund(pool, env, actor);
   const money = moneyReaches(actor, locationId);
   return {
@@ -173,9 +180,12 @@ async function attention(pool: SqlPool, env: PartyEnv, actor: Actor, locationId:
       orderId: order.id, date: order.quote.date, time: order.quote.time, hostName: order.buyerName, invoiceNumber: order.invoiceNumber, since: order.createdAt,
     })),
     needsCheck: check.map(row => ({ id: row.id, date: row.date, time: row.time, childName: row.child_name, reason: row.needs_check_reason })),
-    refundsOwed: !money ? [] : owed.map(row => ({
-      id: row.id, childName: row.child_name, date: row.date, paymentRef: maybe(row.payment_ref), refundCents: Number(row.refund_due_cents) - Number(row.went_back), canRefund: refund.can && !!row.payment_ref, refundNote: refund.note,
-    })),
+    refundsOwed: !money ? [] : owed.flatMap(row => {
+      const back = taken.get(String(row.payment_ref)), refundCents = Number(row.refund_due_cents) - Math.max(Number(row.went_back), back?.cents ?? 0), waiting = waitingText(back);
+      return refundCents <= 0 ? [] : [{
+        id: row.id, childName: row.child_name, date: row.date, paymentRef: maybe(row.payment_ref), refundCents, canRefund: refund.can && !!row.payment_ref && !waiting, refundNote: waiting ? `${waiting} ${THE_REST}` : refund.note,
+      }];
+    }),
   };
 }
 
@@ -184,7 +194,8 @@ async function attention(pool: SqlPool, env: PartyEnv, actor: Actor, locationId:
 // ---------------------------------------------------------------------------
 
 /** What is kept and what goes back, by the rule, when the party is canceled today. */
-export function cancelMath(party: PartyRow, settings: PartySettings, feeCents: number | null = null, wentBackCents = 0) {
+export function cancelMath(party: PartyRow, settings: PartySettings, feeCents: number | null = null, back: Back = NONE) {
+  const wentBackCents = back.cents;
   const daysAhead = Number(party.days_ahead);
   const paidCents = party.payment_source === 'card' ? Number(party.order_cents) || 0 : 0;
   // What was given back already cannot be kept any more.
@@ -193,11 +204,21 @@ export function cancelMath(party: PartyRow, settings: PartySettings, feeCents: n
   const refundCents = Math.max(0, owedCents - wentBackCents);
   const away = daysAhead === 0 ? 'today' : `${daysAhead} ${daysAhead === 1 ? 'day' : 'days'} away`;
   const text = party.payment_source !== 'card' ? ELSEWHERE
-    : wentBackCents ? `The party is ${away}. ${fee ? `${money(fee)} is kept. ` : ''}${backWords(wentBackCents, refundCents)}`
+    : wentBackCents ? `The party is ${away}. ${fee ? `${money(fee)} is kept. ` : ''}${backWords(back, refundCents)}`
     : fee ? `The party is ${away}. ${money(fee)} is kept and ${money(refundCents)} goes back.` : `The party is ${away}. All of the ${money(paidCents)} goes back.`;
   return { daysAhead, paidCents, feeCents: fee, owedCents, wentBackCents, refundCents, text };
 }
-const backWords = (wentBack: number, left: number) => `${money(wentBack)} was already given back. ${left ? `${money(left)} still goes back.` : 'Nothing more is owed.'}`;
+/** What went back on the payment of a party, and a refund that is not saved yet or has no answer yet: neither can be kept, or refunded a second time. */
+type Back = Pick<MoneyTaken, 'cents' | 'waitingCents' | 'waiting'>;
+const NONE: Back = { cents: 0, waitingCents: 0 };
+async function partyBack(db: Db, party: PartyRow): Promise<Back> {
+  const ref = party.payment_source === 'card' ? await paymentOf(db, party) : null;
+  return (ref && (await loadMoneyTaken(db, [ref])).get(ref)) || NONE;
+}
+const THE_REST = 'Refund the rest when the first refund is finished.';
+const savedWords = (back: Back) => (back.cents > back.waitingCents ? `${money(back.cents - back.waitingCents)} was already given back. ` : '');
+const backWords = (back: Back, left: number) => savedWords(back) + (!back.waitingCents ? left ? `${money(left)} still goes back.` : 'Nothing more is owed.'
+  : `${waitingText(back)} ${left ? `${money(left)} more still goes back.` : back.waiting === 'saving' ? 'Nothing more is owed.' : 'If it goes through, nothing more is owed.'}`);
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const ELSEWHERE = 'This party was not paid in the CRM. Give any money back where it was paid.';
 
@@ -213,7 +234,7 @@ async function partyView(db: Db, actor: Actor, id: string): Promise<Record<strin
   const desk = isDesk(actor);
   const counted = countChildren(party, guests);
   const card = party.payment_source === 'card';
-  const wentBack = card && party.order_id ? await orderWentBack(db, party.order_id) : 0;
+  const back = await partyBack(db, party);
   const child: Child = { ...birthdayChild(party), age: ageOf(party.child_age) };
   const base = {
     id, version: party.version, status: isCanceled(party) ? 'canceled' : 'booked', locationId: party.location_id, school: partyPlace(party.location_id).school, slotId: party.slot_id,
@@ -228,8 +249,8 @@ async function partyView(db: Db, actor: Actor, id: string): Promise<Record<strin
   return {
     ...base, hostEmail: party.host_email, hostPhone: party.host_phone || '', notes: party.notes || '', extraDueAtPartyCents: extraChildren(counted) * EXTRA_CHILD_CENTS,
     paid: money ? party.payment_source ?? null : null, outsideNote: money ? party.outside_note ?? null : null, needsCheckReason: party.needs_check_reason ?? null,
-    payment: card && money ? { invoiceNumber: party.invoice_number, totalCents: Number(party.order_cents), methodLabel: party.card_label || 'Card', paidOn: party.paid_on, paymentRef: await paymentOf(db, party), refundedCents: wentBack } : null,
-    guestLink: guestLink(party), hostLink: hostLink(party), cancelPreview: money ? cancelMath(party, settings, null, wentBack) : null,
+    payment: card && money ? { invoiceNumber: party.invoice_number, totalCents: Number(party.order_cents), methodLabel: party.card_label || 'Card', paidOn: party.paid_on, paymentRef: await paymentOf(db, party), refundedCents: back.cents - back.waitingCents } : null,
+    guestLink: guestLink(party), hostLink: hostLink(party), cancelPreview: money ? cancelMath(party, settings, null, back) : null,
     ...(isCanceled(party) ? { canceledAt: party.canceled_at, cancelReason: party.cancel_reason, ...(money ? { cancelFeeCents: party.cancel_fee_cents, refundDueCents: party.refund_due_cents } : {}) } : {}),
     history: history.map(row => ({ at: new Date(row.at).toISOString(), by: row.actor_email, text: textShown(actor, party.location_id, row.text) })),
   };
@@ -449,20 +470,30 @@ async function cancelParty(input: Input, id: string): Promise<Answer> {
     assertBooked(party);
     if (party.slot_id !== seen.slot_id) throw changed();
     assertVersion(party, body.version);
-    const out = cancelMath(party, await partySettings(client, party.location_id), fee as number | null, party.payment_source === 'card' && party.order_id ? await orderWentBack(client, party.order_id) : 0);
+    // A refund that is being saved is counted, and its note that the party is still on the calendar is there to be closed.
+    // One that is not saved, or that nobody knows about, is counted too, as it is for events.
+    const ref = await paymentOf(client, party);
+    if (ref) await lockPayment(client, ref);
+    const back = await partyBack(client, party);
+    const out = cancelMath(party, await partySettings(client, party.location_id), fee as number | null, back);
     const card = party.payment_source === 'card';
     await client.query(
       `update party_bookings set status = 'canceled', flow_state = 'canceled', canceled_at = now(), canceled_by = $2, cancel_reason = $3, cancel_fee_cents = $4, refund_due_cents = $5,
               needs_check = false, staff_changed_at = now(), updated_at = clock_timestamp() where id = $1`, [id, actor.email, reason, card ? out.feeCents : null, card ? out.owedCents : null]);
+    await closePaymentTask(client, partyTaskKey(id));
     const left = await leaveTime(client, from, oldTime, actor.email);
-    await auditParty(client, id, party.location_id, actor.email, 'party_canceled', `Canceled: ${reason}. ${card ? out.wentBackCents ? `${money(out.feeCents)} is kept. ${backWords(out.wentBackCents, out.refundCents)}` : `${money(out.feeCents)} is kept and ${money(out.refundCents)} is to be refunded.` : 'It was not paid in the CRM.'}${left.note ? ` ${left.note}` : ''}`,
-      { slotId: from.id, paidCents: out.paidCents, feeCents: out.feeCents, wentBackCents: out.wentBackCents, refundCents: out.refundCents, byRule: fee === null });
-    return { ...out, card, oldTimeNote: left.note };
+    const kept = `${money(out.feeCents)} is kept`;
+    const said = !card ? 'It was not paid in the CRM.' : back.waitingCents ? `${kept}. ${savedWords(back)}A refund of ${money(back.waitingCents)} was not finished yet.${out.refundCents ? ` ${money(out.refundCents)} more still goes back.` : ''}`
+      : back.cents ? `${kept}. ${backWords(back, out.refundCents)}` : `${kept} and ${money(out.refundCents)} is to be refunded.`;
+    await auditParty(client, id, party.location_id, actor.email, 'party_canceled', `Canceled: ${reason}. ${said}${left.note ? ` ${left.note}` : ''}`,
+      { slotId: from.id, paidCents: out.paidCents, feeCents: out.feeCents, wentBackCents: out.wentBackCents, waitingCents: back.waitingCents, refundCents: out.refundCents, byRule: fee === null });
+    return { ...out, back, card, oldTimeNote: left.note };
   });
   const paymentRef = math.card ? await paymentOf(pool, seen) : null;
-  const refund = paymentRef && math.refundCents > 0 ? await mayRefund(pool, env, actor) : { can: false, note: null };
+  const waits = math.back.waitingCents > 0;
+  const refund = !paymentRef || !math.refundCents ? { can: false, note: null } : waits ? { can: false, note: THE_REST } : await mayRefund(pool, env, actor);
   const already = math.wentBackCents ? `${money(math.wentBackCents)} was already given back. ` : '';
-  const text = !math.card ? ELSEWHERE : math.refundCents ? `The party is canceled. ${already}${money(math.refundCents)} still has to be refunded. ${already ? 'That part has not moved yet.' : 'No money has moved yet.'}`
+  const text = !math.card ? ELSEWHERE : waits ? `The party is canceled. ${backWords(math.back, math.refundCents)}` : math.refundCents ? `The party is canceled. ${already}${money(math.refundCents)} still has to be refunded. ${already ? 'That part has not moved yet.' : 'No money has moved yet.'}`
     : already ? `The party is canceled. ${already}Nothing more is owed.` : 'The party is canceled. Nothing goes back.';
   return {
     status: 200,
@@ -677,6 +708,15 @@ export async function handlePartyStaff(input: Input): Promise<Answer | null> {
       if (!price) throw noPrice();
       return { status: 200, body: { ...await quoteParty(pool, slot, await partySettings(pool, slot.locationId), price, waive) } };
     });
+  }
+
+  // A parent whose payment did not go through (party-unfinished.ts). Somebody called, so the row goes.
+  if (method === 'POST' && what === 'unfinished' && depth === 3 && sub === 'called') {
+    const locationId = await unfinishedPlace(pool, id);
+    if (!locationId || !canSeeLocation(actor, locationId)) throw refuse(404, 'not_found', 'Not found.');
+    needDesk(actor);
+    await unfinishedCalled(pool, id, actor.email);
+    return { status: 200, body: { ok: true } };
   }
 
   if (what === 'orders') {

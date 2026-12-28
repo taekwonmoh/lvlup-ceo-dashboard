@@ -2,12 +2,19 @@
  * Give money back on a payment in the ledger.
  *
  * POST /v1/billing/payments/:paymentRef/refund
- *   { amountCents, reason, idempotencyKey, confirm: true, itemId? }
+ *   { amountCents, reason, idempotencyKey, confirm: true, wentBackCents?, itemId?, registrationId?, eventId? }
  * itemId is only for a camp payment: the child and date the money is for. See gn-owed.ts.
+ * takesOff (event sign-ups) and cancelsParty (a party) are what the refund window said is canceled after the
+ * refund. This route cancels nothing. It keeps the choice, so a task says so until the booking is canceled.
  *
  * The browser says which payment and how much. The original amount, the school, the
  * Authorize.net account, the transaction, and the card's last four all come from the ledger
  * and from Authorize.net.
+ *
+ * registrationId is one event sign-up on the payment. The money then comes off that person's
+ * part only, and never more than is left of it, so a brother's or sister's part stays paid.
+ * eventId is the event the staff member was looking at. Somebody moved off it since is not refunded.
+ * wentBackCents is what the page said had gone back already. When that changed since, nothing is sent.
  *
  * Cash and checks: recorded only. Staff hand the money back.
  * Card and bank: Authorize.net is asked for the payment's status first. A payment that has
@@ -27,12 +34,14 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
-import { canceledLines } from './event-orders.ts';
 import { assertSeen, campRefundLines, keptForOf, readCampAsk, seenBack } from './gn-owed.ts';
+import { movedAway } from './event-cancel.ts';
+import { tellRefundFailed } from './event-money-notes.ts';
+import { canceledLines, spotLines } from './event-spot-lines.ts';
 import {
-  finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
+  finishRefund, leftOnLine, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefundInTurn,
   sweepUnrecordedRefunds, waitingText,
-  type PaidPayment, type RefundDetail,
+  type AfterRefund, type PaidPayment, type RefundDetail,
 } from './money-back.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import { assertUuid, FRESH, withTx, type Sql, type SqlPool } from './query.ts';
@@ -90,14 +99,36 @@ function chooseAction(paid: PaidPayment, details: TransactionDetails, amountCent
   return 'void';
 }
 
-/** Ask Authorize.net about the payment. Nothing is saved or sent yet, so a failure here is a clear no. */
+const LOOK_AGAIN_MS = 1_500;
+/** How long looking may take in all. A second look only gets the time that is left. */
+const LOOK_MS = 30_000;
+
+/** Authorize.net did not answer, answered with a fault of its own, or does not have the payment in its reports yet. */
+function mayPass(err: unknown): boolean {
+  if (!(err instanceof CrmError)) return false;
+  return ['gateway_unreachable', 'gateway_http_error', 'gateway_bad_response'].includes(err.code)
+    || ['E00001', 'E00040', 'E00053', 'E00104'].includes(String(err.details?.gatewayCode ?? ''));
+}
+
+/**
+ * Ask Authorize.net about the payment. Nothing is saved or sent yet, so a failure here is a clear no.
+ * This only reads, so a fault that may pass is asked about once more. The refund itself never is.
+ */
 async function readStatus(env: ReportEnv, input: { merchantLocationId: string; transactionId: string }, deps: SubmitChargeDeps): Promise<TransactionDetails> {
+  const asked = Date.now();
   try {
-    return await fetchTransactionDetails(env, input, deps);
+    return await fetchTransactionDetails(env, input, deps).catch(async err => {
+      if (!mayPass(err) || Date.now() - asked > LOOK_MS / 3) throw err;
+      await new Promise(resolve => setTimeout(resolve, LOOK_AGAIN_MS));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const tooLate = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(err), LOOK_MS - (Date.now() - asked)); });
+      return await Promise.race([fetchTransactionDetails(env, input, deps), tooLate]).finally(() => clearTimeout(timer));
+    });
   } catch (err) {
     if (err instanceof CrmError && err.code === 'reports_not_allowed') throw new CrmError(409, err.code, `${err.message} Nothing was sent and no money moved.`);
     const reason = err instanceof CrmError ? err.message : '';
-    throw new CrmError(409, 'status_unknown', `Authorize.net could not look this payment up, so nothing was sent. ${reason}`.trim());
+    throw new CrmError(409, 'status_unknown', `Authorize.net could not look this payment up, so nothing was sent. ${reason}`.trim(),
+      { gatewayCode: err instanceof CrmError ? err.details?.gatewayCode ?? err.code : 'unknown' });
   }
 }
 
@@ -113,7 +144,13 @@ function readRequest(body: Record<string, unknown>) {
   if (/\d(?:[ -]?\d){12,18}/.test(reason)) throw new CrmError(400, 'card_not_allowed', 'Leave card numbers out of the reason.');
   const key = String(body.idempotencyKey ?? '');
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(key)) throw new CrmError(400, 'idempotency_required', 'This refund needs a new request number. Close it and start again.');
-  return { amountCents, reason, claimKey: `refund:${key}`, camp: readCampAsk(body) };
+  return { amountCents, reason, claimKey: `refund:${key}`, camp: readCampAsk(body), after: readAfter(body) };
+}
+
+/** The bookings that are canceled after the refund. One that is not on this payment changes nothing. */
+function readAfter(body: Record<string, unknown>): AfterRefund {
+  const off = Array.isArray(body.takesOff) ? body.takesOff.slice(0, 40).map(id => assertUuid(String(id))) : [];
+  return { ...(off.length ? { takesOff: off } : {}), ...(body.cancelsParty == null ? {} : { cancelsParty: assertUuid(String(body.cancelsParty)) }) };
 }
 
 const UNCLEAR_TEXT = 'Authorize.net did not give a clear answer. The money may have gone back. Do not try again. In about 5 minutes it is listed under Billing, Charges to check, for someone to look up.';
@@ -148,7 +185,7 @@ async function replay(pool: Sql, paid: PaidPayment, claimKey: string, amountCent
   };
 }
 
-export async function handlePaymentRefund(input: {
+type RefundRequest = {
   paymentRef: string;
   actor: Actor | null;
   body: Record<string, unknown>;
@@ -158,13 +195,42 @@ export async function handlePaymentRefund(input: {
   lineNos?: number[];
   followUp?: FollowUpDeps;
   deps?: SubmitChargeDeps;
-}): Promise<{ status: number; body: RefundAnswer }> {
+};
+
+export async function handlePaymentRefund(input: RefundRequest): Promise<{ status: number; body: RefundAnswer }> {
+  const seen: { school: string | null } = { school: null };
+  try {
+    return await giveBack(input, seen);
+  } catch (err) {
+    // A refusal saves nothing, so this line is the only trace of it. Codes and the school, never a person or the words.
+    const no = err instanceof CrmError ? err : null;
+    console.error(JSON.stringify({
+      event: no && no.status < 500 ? 'refund_refused' : 'refund_not_confirmed', code: no?.code ?? 'error', status: no?.status ?? 500,
+      gateway: no?.details?.gatewayCode ?? no?.details?.status ?? null, school: seen.school,
+    }));
+    throw err;
+  }
+}
+
+/** Whose part of a payment for several people goes back first: whoever is taken off now, then whoever is off already. Who still comes is last. */
+async function linesTakenOff(client: Sql, paid: PaidPayment, leftOn: (lineNo: number) => number, amountCents: number, after: AfterRefund): Promise<number[][]> {
+  if (paid.lines.length < 2) return [];
+  const now: number[] = [];
+  for (const id of after.takesOff ?? []) now.push(...await spotLines(client, paid, id));
+  const over = amountCents - [...new Set(now)].reduce((sum, lineNo) => sum + Math.max(0, leftOn(lineNo)), 0);
+  if (over <= 0 || paid.source !== 'event') return [now];
+  return [now, await canceledLines(client, paid, lineNo => (now.includes(lineNo) ? 0 : leftOn(lineNo)), over)];
+}
+
+async function giveBack(input: RefundRequest, seen: { school: string | null }): Promise<{ status: number; body: RefundAnswer }> {
   const { actor, pool, env, deps = {} } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertCanRefund(actor);
-  const { amountCents, reason, claimKey, camp } = readRequest(input.body);
+  const { amountCents, reason, claimKey, camp, after } = readRequest(input.body);
+  const spotId = input.body.registrationId == null ? null : assertUuid(String(input.body.registrationId));
   const paid = await loadPaidPayment(pool, { paymentRef: assertUuid(input.paymentRef) });
   if (!paid || !canSeeLocation(actor, paid.locationId)) throw new CrmError(404, 'payment_not_found', 'That payment is not in the CRM.');
+  seen.school = paid.locationId;
 
   const before = await replay(pool, paid, claimKey, amountCents);
   if (before) return { status: 200, body: before };
@@ -188,10 +254,21 @@ export async function handlePaymentRefund(input: {
     }
     // The person looked at another number. For a camp payment it can be about one child, so gn-owed.ts asks.
     if (paid.source !== 'camp' && !input.lineNos) assertSeen(seenBack(input.body), taken.cents);
-    const leftOn = (lineNo: number) => linesTotal(paid.lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.lines.filter(line => line.lineNo === lineNo));
-    const lineNos = input.lineNos || (paid.source === 'camp' ? await campRefundLines(client, paid, leftOn, amountCents, camp, actor)
-      : paid.source === 'event' && paid.lines.length > 1 ? await canceledLines(client, paid, leftOn, amountCents) : null);
-    const lines = lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, lineNos) : splitRefund(paid.lines, taken.lines, amountCents);
+    const leftOn = (lineNo: number) => leftOnLine(paid.lines, taken.lines, lineNo);
+    const moved = spotId && input.body.eventId != null ? await movedAway(client, assertUuid(String(input.body.eventId)), spotId) : null;
+    if (moved) throw new CrmError(409, 'moved', `${moved.name} was moved to ${moved.eventName} while this was open. Nothing was refunded.`);
+    const own = spotId ? await spotLines(client, paid, spotId) : null;
+    if (own) {
+      if (!own.length) throw new CrmError(409, 'not_this_payment', 'This payment does not say which part is theirs. Refund it in Billing, under Transactions. Nothing was sent.');
+      const theirs = own.reduce((sum, lineNo) => sum + Math.max(0, leftOn(lineNo)), 0);
+      if (amountCents > theirs) {
+        throw new CrmError(409, 'refund_exceeds_original', theirs
+          ? `Only ${dollars(theirs)} of their part is left to give back. Nothing was sent.` : 'Their part of this payment was already given back. Nothing was sent.');
+      }
+    }
+    const lineNos = own || input.lineNos || (paid.source === 'camp' ? await campRefundLines(client, paid, leftOn, amountCents, camp, actor) : null);
+    const lines = lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, lineNos)
+      : splitRefundInTurn(paid.lines, taken.lines, amountCents, paid.source === 'camp' ? [] : await linesTakenOff(client, paid, leftOn, amountCents, after));
     return { left, lines };
   };
 
@@ -203,7 +280,7 @@ export async function handlePaymentRefund(input: {
       if (twin) return twin;
       const held = await reserve(client);
       const saved = await saveMoneyBack(client, {
-        claimKey, type: 'refund', paid, lines: held.lines, on, transactionId: null, invoiceNumber: null, reason, actorEmail,
+        claimKey, type: 'refund', paid, lines: held.lines, on, transactionId: null, invoiceNumber: null, reason, actorEmail, ...(spotId ? { registrationId: spotId } : {}), ...after,
       });
       if (!saved) throw new CrmError(409, 'request_reused', 'That refund was already saved.');
       return held.left - amountCents;
@@ -222,6 +299,8 @@ export async function handlePaymentRefund(input: {
   if (!(await cardRefundsOn(pool, env))) throw new CrmError(403, 'refunds_off', `${await cardRefundsOffText(pool)} Nothing was sent.`);
   if (!paid.transactionId) throw new CrmError(409, 'no_transaction', 'This payment has no Authorize.net transaction ID, so it must be refunded there. Nothing was sent.');
   const merchantLocationId = paid.merchantLocationId || merchantAccountFor(paid.locationId).merchantLocationId;
+  // Looking the payment up can take a while. What was back before it started is compared under the lock.
+  const backAtFirst = (await loadMoneyTaken(pool, [paid.paymentRef])).get(paid.paymentRef)?.cents ?? 0;
   // One that went through and was not saved yet is not in the way.
   await sweepUnrecordedRefunds(pool, paid.paymentRef);
   const details = await readStatus(env, { merchantLocationId, transactionId: paid.transactionId }, deps);
@@ -236,10 +315,17 @@ export async function handlePaymentRefund(input: {
 
   const invoiceNumber = `ref${claimKey.replace(/[^A-Za-z0-9]/g, '').slice(-17)}`;
   const held = await withTx(pool, async client => {
+    // The same request may have arrived twice. Its twin's refund is the answer, not a reason to say no.
+    await lockPayment(client, paid.paymentRef);
+    const twin = await replay(client, paid, claimKey, amountCents);
+    if (twin) return twin;
     const { left, lines } = await reserve(client);
+    const since = paid.totalCents - left - backAtFirst;
+    // It may be the same money, asked for twice by somebody who got no answer.
+    if (since > 0) throw new CrmError(409, 'payment_changed', `${dollars(since)} of this payment was given back a moment ago, so nothing was sent this time. Look at the payment history before you refund more.`);
     // The status was read before the lock. A void takes everything, so nothing may be back already.
     if (kind === 'void' && left !== paid.totalCents) throw new CrmError(409, 'not_settled', 'Part of this payment was already given back. Nothing was sent.');
-    const detail: RefundDetail = { refundOf: paid.paymentRef, lines, reason, actorEmail, memberId: paid.memberId, methodLabel: paid.methodLabel, ...(paid.source === 'camp' && camp.keepsSpot ? { keepsSpot: true as const, keptFor: await keptForOf(client, camp, amountCents) } : {}) };
+    const detail: RefundDetail = { refundOf: paid.paymentRef, lines, reason, actorEmail, memberId: paid.memberId, methodLabel: paid.methodLabel, merchantLocationId, ...(paid.source === 'camp' && camp.keepsSpot ? { keepsSpot: true as const, keptFor: await keptForOf(client, camp, amountCents) } : {}), ...(spotId ? { registrationId: spotId } : {}), ...after };
     const inserted = await client.query(
       `insert into billing_gateway_claims
          (idempotency_key, kind, location_id, amount_cents, invoice_number, status, ref_trans_id, attempt_count, automatic_retries, needs_staff, detail)
@@ -251,6 +337,7 @@ export async function handlePaymentRefund(input: {
   });
   // The same request won the race. It is still running, so its answer is not known here.
   if (!held) throw new CrmError(502, 'refund_unconfirmed', 'This refund is already being sent. Wait a minute, then reload the page.');
+  if ('refunded' in held) return { status: 200, body: held };
 
   /** It was answered some other way while this request waited, such as by a notice. */
   const answeredAlready = async () => {
@@ -278,18 +365,24 @@ export async function handlePaymentRefund(input: {
     const heldId = String(answered?.transactionId ?? '');
     if (kind === 'refund' && String(answered?.responseCode) === '4' && /^[1-9]\d*$/.test(heldId)) return holdForReview(heldId);
     const unclear = chargeUnconfirmed(err);
-    const marked = await pool.query(
-      `update billing_gateway_claims set status = $2, needs_staff = $3, staff_reason = $4, updated_at = now() where idempotency_key = $1 and status = 'pending'`,
-      [claimKey, unclear ? 'error' : 'declined', unclear, unclear ? 'unconfirmed' : 'refused'],
-    );
+    const marked = await withTx(pool, async client => {
+      await lockPayment(client, paid.paymentRef);
+      const saved = await client.query(
+        `update billing_gateway_claims set status = $2, needs_staff = $3, staff_reason = $4, updated_at = now() where idempotency_key = $1 and status = 'pending'`,
+        [claimKey, unclear ? 'error' : 'declined', unclear, unclear ? 'unconfirmed' : 'refused'],
+      );
+      // Whoever it was for may be off the event by now, and then no page asks about their money again.
+      if (saved.rowCount && !unclear) await tellRefundFailed(client, claimKey);
+      return saved;
+    });
     const done = marked.rowCount ? null : await answeredAlready();
     if (done) return done;
     if (unclear) throw new CrmError(502, 'refund_unconfirmed', UNCLEAR_TEXT);
     if (String(answered?.gatewayCode) === '54') {
-      throw new CrmError(402, 'refund_refused', 'Authorize.net cannot refund this payment. It may be more than 180 days old, which is as far back as it goes. No money went back. Ask an owner about paying the family another way.');
+      throw new CrmError(402, 'refund_refused', 'Authorize.net cannot refund this payment. It may be more than 180 days old, which is as far back as it goes. No money went back. Ask an owner about paying the family another way.', { gatewayCode: '54' });
     }
     const said = err instanceof CrmError ? err.message : '';
-    throw new CrmError(402, 'refund_refused', `Authorize.net did not accept the refund. No money went back. ${said}`.trim());
+    throw new CrmError(402, 'refund_refused', `Authorize.net did not accept the refund. No money went back. ${said}`.trim(), { gatewayCode: answered?.gatewayCode });
   }
 
   // Bank refunds are approved, and then reviewed before they are sent. A failed look changes nothing.

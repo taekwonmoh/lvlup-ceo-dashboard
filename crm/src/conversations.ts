@@ -15,6 +15,8 @@
  * Staff see their own schools. A message with no school yet is for an owner, or for
  * staff whose own schools are every school. To anyone else it does not exist.
  *
+ * The phone or email of a private lesson instructor is private, so most logins see only whose it is.
+ *
  * The three reads and `read` can also name a side, LVLUP or Go Ninja. Then only that brand's
  * schools are there, and the texts with no school that were sent to that brand's number. An
  * email with no school does not say which brand it was for, so no side has it.
@@ -22,10 +24,16 @@
 import { assertLocationId, listsEverySchool } from './automations.ts';
 import { platformRoleOf, textShown, type Actor } from './auth.ts';
 import { readSide, SIDE_LOCATIONS, sideOf, sideSchools, type Side } from './brand-side.ts';
+import { emailWithPictures, picturesFor } from './email-pictures.ts';
+import { featureOn } from './feature-flags.ts';
 import { CrmError } from './errors.ts';
 import { sentTo } from './inbound-match.ts';
+import { shownAddresses } from './lesson-alert-admin.ts';
 import { renderStaffMessage } from './message-merge.ts';
 import { deliverOutbound, outboundIdempotencyKey, recipientKey, type OutboundDeps, type OutboundEnv } from './outbound.ts';
+import { newsletterStudioOn } from './newsletter-flag.ts';
+import { newsletterState, resumeNewsletters, stopNewsletters } from './newsletter-optouts.ts';
+import { HELD_BY_MAIL_SERVICE } from './outbound-log.ts';
 import { isUuid, type Sql } from './query.ts';
 import { SCHOOL_SENDERS } from './school-senders.ts';
 import { assertCanDeliver, audit, channelLive, depsFor, HELD_MESSAGE, readBody, readSendId, STAFF_MESSAGE_KEY, type Channel } from './staff-messages.ts';
@@ -40,7 +48,7 @@ type Anchor = { channel: Channel; address: string; locationId: string | null; al
 export function isConversationPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'messages' || parts[2] !== 'conversations') return false;
   if (parts.length <= 4) return method === 'GET';
-  return parts.length === 5 && method === 'POST' && ['read', 'reply', 'school'].includes(parts[4]);
+  return parts.length === 5 && method === 'POST' && ['read', 'reply', 'school', 'newsletters'].includes(parts[4]);
 }
 
 /** Null means every school, and messages that have none yet. */
@@ -67,7 +75,7 @@ export function sideView(actor: Actor, side: Side, locationId?: string | null): 
 export const unfiledOnSide = (row: string, mark: string) =>
   `(${mark}::text <> '' and ${row}.location_id is null and ${row}.channel = 'sms' and right(${row}.body, char_length(${mark}::text)) = ${mark}::text)`;
 
-async function loadAnchor(pool: Sql, actor: Actor, id: string, on: SideView | null = null): Promise<Anchor> {
+export async function loadAnchor(pool: Sql, actor: Actor, id: string, on: SideView | null = null): Promise<Anchor> {
   const allowed = on ? on.allowed : schoolsFor(actor);
   const [, side, uuid] = /^(in|out)_(.+)$/.exec(id || '') || [];
   if (!uuid || !isUuid(uuid)) throw notFound();
@@ -99,7 +107,9 @@ function view(row: Record<string, unknown>, allowed: string[] | null) {
     memberId: opens ? text(row.member_id) : null,
     student: opens ? text(row.student) : null,
     locationId: text(row.location_id),
-    optedOut: row.opted_out === true,
+    optedOut: row.stopped != null,
+    /** Held back because the address does not work. Nobody asked for that. */
+    ...(row.stopped === 'bounced' ? { bounced: true } : {}),
   };
 }
 
@@ -127,7 +137,7 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
         order by i.channel, lower(i.from_address), i.location_id, i.received_at desc, i.id
      )
      select l.*, ${STUDENT} as student, m.location_id as student_school, o.body as out_body, o.created_at as out_at,
-            exists (select 1 from message_suppressions s where s.channel = l.channel and s.address = l.address) as opted_out
+            (select s.reason from message_suppressions s where s.channel = l.channel and s.address = l.address) as stopped
        from latest l
        left join members m on m.id = l.member_id
        left join lateral (
@@ -142,13 +152,14 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
       limit ${LIST_MAX}`,
     [allowed, locationId, channel, on ? on.mark : ''],
   )).rows as Record<string, unknown>[];
+  const shown = await shownAddresses(pool, actor, rows.map(row => ({ channel: String(row.channel), address: String(row.address) })));
   return {
     status: 200,
     body: {
       conversations: rows.map(row => {
         const answered = row.out_at != null && new Date(row.out_at as string) > new Date(row.received_at as string);
         return {
-          ...view(row, allowed),
+          ...view(row, allowed), address: shown(row.channel, String(row.address)),
           id: `in_${row.id}`,
           subject: row.subject == null ? null : textShown(actor, String(row.location_id), String(row.subject)),
           preview: textShown(actor, row.location_id == null ? null : String(row.location_id), String((answered ? row.out_body : row.body) || '')).replace(/\s+/g, ' ').trim().slice(0, 140),
@@ -165,7 +176,7 @@ async function describe(pool: Sql, anchor: Anchor) {
   const row = (await pool.query(
     `select $1::text as channel, $2::text as address, $3::text as location_id, p.member_id, p.contact_name, p.contact_relation,
             ${STUDENT} as student, m.location_id as student_school,
-            exists (select 1 from message_suppressions s where s.channel = $1 and s.address = $2) as opted_out
+            (select s.reason from message_suppressions s where s.channel = $1 and s.address = $2) as stopped
        from (select 1) one
        left join lateral (
          select member_id, contact_name, contact_relation from (
@@ -190,7 +201,7 @@ async function readConversation(pool: Sql, actor: Actor, id: string, env: Outbou
   // A system message can carry a private link, so only its kind is shown.
   const rows = (await pool.query(
     `select * from (
-       select 'in_' || i.id as id, 'received' as direction, null as kind, i.subject, i.body, 'received' as status, i.received_at as at
+       select 'in_' || i.id as id, 'received' as direction, null as kind, i.subject, i.body, null as pictured, 'received' as status, i.received_at as at
          from inbound_messages i
         where i.channel = $1 and lower(i.from_address) = $2 and i.location_id is not distinct from $3
           and ($4::text = '' or ${unfiledOnSide('i', '$4')})
@@ -198,18 +209,23 @@ async function readConversation(pool: Sql, actor: Actor, id: string, env: Outbou
        select 'out_' || o.id, 'sent', case when o.idempotency_key like '${STAFF_MESSAGE_KEY}:%' then null else o.kind end,
               o.payload->>'subject',
               case when o.idempotency_key like '${STAFF_MESSAGE_KEY}:%' then coalesce(o.payload->>'text', o.preview) end,
-              o.status, o.created_at
+              case when o.idempotency_key like '${STAFF_MESSAGE_KEY}:%' then o.payload->>'pictured' end,
+              case when o.status = 'sent' and o.reason = '${HELD_BY_MAIL_SERVICE}' then 'held' else o.status end, o.created_at
          from outbound_message_log o
         where o.channel = $1 and lower(o.payload->>'to') = $2 and o.location_id is not distinct from $3 and $4::text = ''
      ) t order by at desc, id limit ${LIST_MAX}`,
     [anchor.channel, anchor.address, anchor.locationId, anchor.mark],
   )).rows as Record<string, unknown>[];
+  const shown = await shownAddresses(pool, actor, [anchor]);
   return {
     status: 200,
     body: {
-      conversation: { id, ...await describe(pool, anchor), deliveryOn: channelLive(env, anchor.channel) },
-      messages: rows.reverse().map(row => ({
-        ...row, subject: textShown(actor, anchor.locationId, row.subject), body: textShown(actor, anchor.locationId, row.body),
+      conversation: {
+        id, ...await describe(pool, anchor), address: shown(anchor.channel, anchor.address), deliveryOn: channelLive(env, anchor.channel),
+        ...(anchor.channel === 'email' && await newsletterRowOn(pool) ? { newsletters: await newsletterState(pool, anchor.address) } : {}),
+      },
+      messages: rows.reverse().map(({ pictured, ...row }) => ({
+        ...row, ...(pictured ? { pictured: textShown(actor, anchor.locationId, String(pictured)) } : {}), subject: textShown(actor, anchor.locationId, row.subject), body: textShown(actor, anchor.locationId, row.body),
       })),
     },
   };
@@ -230,11 +246,13 @@ async function reply(input: Input, actor: Actor, id: string) {
   const anchor = await loadAnchor(pool, actor, id);
   const body = readBody(input.body.body, anchor.channel);
   const sendId = readSendId(input.body.sendId);
+  const pictures = await picturesFor(pool, actor.email, anchor.channel, body);
   if (!anchor.locationId) throw new CrmError(409, 'needs_school', 'Choose a school for this conversation first.');
   assertCanDeliver(env, anchor.channel, now);
   // The reply is kept with the student it is about, at whatever school that is. A name tag
   // fills in only for a student this login can open.
   const who = await describe(pool, { ...anchor, allowed: null });
+  if (who.bounced) throw new CrmError(409, 'bounced', 'This email address does not work. Ask the family for a new one.');
   if (who.optedOut) throw new CrmError(409, 'opted_out', HELD_MESSAGE.opted_out);
 
   const person = who.memberId ? (await pool.query(
@@ -264,6 +282,8 @@ async function reply(input: Input, actor: Actor, id: string) {
     subject = `Re: ${String(last?.subject || 'Your message').replace(/^(\s*re:\s*)+/i, '')}`.slice(0, 200);
   }
 
+  const pictured = pictures && emailWithPictures(rendered.text, pictures);
+  const email = pictured && { ...pictured, textBody: pictured.text };
   await audit(pool, actor, 'staff_message_reply', 'conversation', id.replace(/^\w+_/, ''));
   const result = await deliverOutbound(env, {
     kind: 'broadcast',
@@ -273,14 +293,16 @@ async function reply(input: Input, actor: Actor, id: string) {
     idempotencyKey: outboundIdempotencyKey(STAFF_MESSAGE_KEY, recipientKey(anchor.address), sendId),
     memberId: who.memberId,
     fields: {},
-    renderedOverride: { subject, text: rendered.text, textBody: rendered.text },
+    renderedOverride: { subject, text: rendered.text, textBody: rendered.text, ...email },
     recordText: true,
+    ...(email ? { sendOnce: true } : {}),
     now,
   }, depsFor(pool, env, input.deps));
   const already = result.status === 'duplicate' && result.reason === 'sent';
   if (!result.sent && !already) throw new CrmError(502, 'send_failed', 'The reply did not send.');
   await markRead(pool, anchor);
-  return { status: 200, body: { status: already ? 'already_sent' : 'sent', to: [anchor.address], sent: result.sent } };
+  const shown = await shownAddresses(pool, actor, [anchor]);
+  return { status: 200, body: { status: already ? 'already_sent' : 'sent', to: [shown(anchor.channel, anchor.address)], sent: result.sent } };
 }
 
 /**
@@ -310,6 +332,25 @@ async function chooseSchool(input: Input, actor: Actor, id: string) {
   return { status: 200, body: { locationId, waiting } };
 }
 
+/**
+ * The newsletter row in an email conversation is there only while pictures in emails or the newsletter studio is on.
+ * The older `html_newsletter` switch does not count: it was on before this row existed.
+ */
+const newsletterRowOn = async (pool: Sql): Promise<boolean> => await featureOn(pool, 'email_pictures') || await newsletterStudioOn(pool);
+
+/** Staff turn newsletters off or on for the email of this conversation, when the family asks. Nothing else changes. */
+async function setNewsletters(input: Input, actor: Actor, id: string) {
+  const { pool } = input;
+  if (!await newsletterRowOn(pool)) throw new CrmError(404, 'not_found', 'Not found.');
+  const anchor = await loadAnchor(pool, actor, id);
+  if (anchor.channel !== 'email') throw new CrmError(400, 'bad_channel', 'Newsletters go out by email only.');
+  if (typeof input.body.on !== 'boolean') throw new CrmError(400, 'bad_choice', 'Say if newsletters are on or off.');
+  if (!input.body.on) await stopNewsletters(pool, anchor.address, 'staff');
+  else if (!await resumeNewsletters(pool, anchor.address)) throw new CrmError(409, 'said_no_on_form', 'This parent said no on a form, for all their emails. Turn newsletters on from the conversation with their main email.');
+  await audit(pool, actor, input.body.on ? 'newsletters_on' : 'newsletters_off', 'conversation', id.replace(/^\w+_/, ''));
+  return { status: 200, body: { newsletters: await newsletterState(pool, anchor.address) } };
+}
+
 type Input = {
   method: string;
   parts: string[];
@@ -332,6 +373,7 @@ export async function handleConversations(input: Input): Promise<{ status: numbe
   if (input.method === 'GET') return readConversation(pool, actor, id, input.env, input.search);
   if (parts[4] === 'reply') return reply(input, actor, id);
   if (parts[4] === 'school') return chooseSchool(input, actor, id);
+  if (parts[4] === 'newsletters') return setNewsletters(input, actor, id);
   // Only what this side showed becomes read. The other brand's texts stay unread.
   const side = sideOf(input.body.side);
   await markRead(pool, await loadAnchor(pool, actor, id, side && sideView(actor, side)));

@@ -59,6 +59,7 @@ const FULL: Record<string, unknown> = {
   '/v1/testing-events': { events: [{ id: EVENT, name: 'January Testing', testOn: '2027-01-16', locationId: 'waunakee', status: 'open' }] },
   '/v1/private-lessons/instructors': { instructors: [] },
   '/v1/private-lessons/slots': { slots: [] },
+  '/v1/private-lessons/alerts': { on: false, canSwitch: true, emailOn: true, textOn: true, noInstructor: 0, instructors: [], logins: [] },
   '/v1/crm-flags': { flags: { bot_access: false, html_newsletter: false, participant_email: false, session_copy: false, party_concierge: false, first_class_followups: false } },
   '/v1/messages/unread': { unread: 0 },
   '/v1/messages/conversations': { conversations: [] },

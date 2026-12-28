@@ -1,6 +1,6 @@
 /**
  * Family messages against a blank database: what goes out, when, and that nothing goes out
- * twice, to someone who opted out, or from a GET. Invented people. The provider is a stub.
+ * twice, to an address that bounced, or from a GET. Invented people. The provider is a stub.
  */
 import { after, afterEach, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -118,7 +118,7 @@ test('with the switch on, each family is reminded once, and never if they said n
   assert.equal(sent.some(body => body.includes('Canceled class')), false);
 });
 
-test('the same notice is not sent twice, and an opted-out address gets nothing', async () => {
+test('the same notice is not sent twice, and only an address that bounced gets nothing', async () => {
   const notice = (to: string, occurrence: string) => sendMemberNotice(env, {
     template: 'booking_confirmation', channel: 'email', locationId: 'waunakee', to, entityId: ANA, occurrence,
     fields: { memberName: 'Ana', className: 'Kids', whenLabel: chicagoWhen(STARTS) },
@@ -126,9 +126,11 @@ test('the same notice is not sent twice, and an opted-out address gets nothing',
   assert.equal((await notice('payer@example.test', 'one')).sent, true);
   assert.equal((await notice('payer@example.test', 'one')).sent, false);
   assert.equal(sent.length, 1);
-  await pool.query(`insert into message_suppressions (channel, address, reason) values ('email', 'payer@example.test', 'manual')`);
-  assert.equal((await notice('payer@example.test', 'two')).status, 'suppressed');
-  assert.equal(sent.length, 1);
+  await pool.query(`insert into message_suppressions (channel, address, reason) values ('email', 'payer@example.test', 'email_unsubscribe')`);
+  assert.equal((await notice('payer@example.test', 'two')).status, 'sent', 'their own booking is not marketing');
+  await pool.query(`update message_suppressions set reason = 'bounced'`);
+  assert.equal((await notice('payer@example.test', 'three')).status, 'suppressed');
+  assert.equal(sent.length, 2);
 });
 
 test('texts held overnight go out once, and old ones expire', async () => {

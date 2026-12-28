@@ -318,7 +318,7 @@ export function assertSettingsAccess(actor: Actor | null, locationId: string | n
 }
 
 /** Daily billing, under /v1/admin/billing. Anything else there is a school's settings. */
-const DAILY_BILLING = new Set(['preview', 'attention', 'preflight', 'first-run', 'membership-changes', 'config', 'run', 'runs', 'items', 'schedules', 'card-check']);
+const DAILY_BILLING = new Set(['preview', 'attention', 'preflight', 'first-run', 'membership-changes', 'config', 'run', 'runs', 'items', 'schedules', 'card-check', 'goninja-card']);
 
 /** Which switch a route needs. Null means the route is not switch-gated. */
 export function capabilityForRoute(method: string, parts: string[]): AccessKey | null {
@@ -335,6 +335,7 @@ export function capabilityForRoute(method: string, parts: string[]): AccessKey |
   if (head === 'reports') return 'reports';
   if (head === 'pro-shop' || head === 'pos' || head === 'shop') return 'pos';
   if (head === 'events' && parts[2] === 'admin' && method !== 'GET') return 'events';
+  if ((head === 'events' || head === 'testing-events') && parts[3] === 'messages' && method !== 'GET') return 'messaging';
   if (head === 'automations' || head === 'outbound' || head === 'audience' || head === 'messages' || head === 'messaging' || head === 'newsletters') {
     if (method !== 'GET' && method !== 'HEAD') return 'messaging';
   }

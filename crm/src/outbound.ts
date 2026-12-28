@@ -58,6 +58,8 @@ export type OutboundRequest = {
     textBody: string;
     html?: string;
     attachments?: { cid: string; filename: string; contentType: string; contentBase64: string }[];
+    /** The words with their picture marks (email-pictures.ts), kept on the log next to the plain text. */
+    pictured?: string;
   };
   /** Marketing mail also requires a live opt-in. Transactional does not. */
   marketing?: boolean;
@@ -67,6 +69,8 @@ export type OutboundRequest = {
    * messages only: a system message can carry a private link.
    */
   recordText?: boolean;
+  /** A newsletter's own stop link. It goes in the header the mail app's Unsubscribe button uses. */
+  unsubscribeUrl?: string;
   /** Hand the key to the mail service too, so asking it again within a day sends no second email. */
   sendOnce?: boolean;
   /** Written on the log instead of the start of the message, when that would hold a private link. */
@@ -90,7 +94,8 @@ export type OutboundDeps = {
   emailSender?: EmailSender;
   smsSender?: SmsSender;
   log?: OutboundLog;
-  checkSuppressed?: (channel: 'email' | 'sms', address: string) => boolean | Promise<boolean>;
+  /** `marketing` is true for a newsletter or a follow-up. More people said no to those. */
+  checkSuppressed?: (channel: 'email' | 'sms', address: string, marketing?: boolean) => boolean | Promise<boolean>;
 };
 
 export function emailChannelEnabled(env: OutboundEnv | undefined): boolean {
@@ -321,7 +326,7 @@ export async function deliverOutbound(
     }
     if (deps.checkSuppressed) {
       try {
-        if (await deps.checkSuppressed(req.channel, to)) {
+        if (await deps.checkSuppressed(req.channel, to, req.marketing === true)) {
           const ok = await writeLog(deps.log, baseEntry(req, 'suppressed', 'opt_out'));
           if (!ok) return result(req, 'failed', 'log_unavailable');
           return result(req, 'suppressed', 'opt_out');
@@ -349,11 +354,13 @@ export async function deliverOutbound(
     await writeLog(deps.log, baseEntry(req, 'failed', reason));
     return result(req, 'failed', reason);
   }
-  const preview = req.previewNote || previewForLog(req.kind, rendered, req.channel);
-  // Where it went, for the message center. Never for a sign-in code or a redirected test.
-  const record = req.kind === 'staff_2fa' || plan.originalMasked ? null : {
+  // The stop link of a newsletter works for whoever presses it, so it is not kept where staff read what was sent.
+  const kept = (text: string) => req.unsubscribeUrl ? text.split(req.unsubscribeUrl).join('[their own link]') : text;
+  const preview = kept(req.previewNote || previewForLog(req.kind, { ...rendered, text: kept(rendered.text) }, req.channel));
+  // Where it went, for the message center. Never for a sign-in code, a message to an instructor (it is not a family conversation), or a redirected test.
+  const record = req.kind === 'staff_2fa' || req.kind === 'lesson_alert' || plan.originalMasked ? null : {
     to,
-    ...(req.recordText ? { text: req.channel === 'sms' ? rendered.textBody : rendered.text, ...(rendered.subject && req.channel === 'email' ? { subject: rendered.subject } : {}) } : {}),
+    ...(req.recordText ? { text: req.channel === 'sms' ? rendered.textBody : kept(rendered.text), ...(rendered.subject && req.channel === 'email' ? { subject: rendered.subject } : {}), ...(req.renderedOverride?.pictured ? { pictured: req.renderedOverride.pictured } : {}) } : {}),
   };
   const now = req.now || new Date();
   const smsSid = req.channel === 'sms' ? smsIdentityForSchool(env, req.locationId).messagingServiceSid : '';
@@ -439,12 +446,13 @@ async function putOnWire(
             contentId: file.cid,
           })),
         } : {}),
+        ...(req.unsubscribeUrl ? { unsubscribeUrl: req.unsubscribeUrl } : {}),
         ...(req.sendOnce ? { idempotencyKey: req.idempotencyKey } : {}),
         kind: req.marketing ? 'marketing' : 'transactional',
         marketingOptIn: req.marketingOptIn === true,
         hardSuppressed: req.hardSuppressed === true,
       },
-      { sender: deps.emailSender, ...(deps.checkSuppressed ? { checkSuppressed: (address: string) => deps.checkSuppressed!('email', address) } : {}) },
+      { sender: deps.emailSender, ...(deps.checkSuppressed ? { checkSuppressed: (address: string) => deps.checkSuppressed!('email', address, req.marketing === true) } : {}) },
     );
     return sent.providerMessageId;
   }
@@ -463,7 +471,7 @@ async function putOnWire(
       hardSuppressed: req.hardSuppressed === true,
       messagingServiceSid,
     },
-    { sender: deps.smsSender, ...(deps.checkSuppressed ? { checkSuppressed: (address: string) => deps.checkSuppressed!('sms', address) } : {}) },
+    { sender: deps.smsSender, ...(deps.checkSuppressed ? { checkSuppressed: (address: string) => deps.checkSuppressed!('sms', address, req.marketing === true) } : {}) },
   );
   return sent.providerMessageId;
 }

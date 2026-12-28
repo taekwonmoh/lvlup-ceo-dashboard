@@ -7,8 +7,10 @@ import { platformRoleOf } from './scope.ts';
 import { AUTOMATION_CATALOG } from './automation-catalog.ts';
 import { readSide, SIDE_LOCATIONS, type Side } from './brand-side.ts';
 import { sideView, unfiledOnSide } from './conversations.ts';
+import { shownAddresses } from './lesson-alert-admin.ts';
 import { familyMarketingOptIn } from './automation-run.ts';
 import { REVIEW_URL, saveReviewLink } from './review-link.ts';
+import { HELD_BY_MAIL_SERVICE } from './outbound-log.ts';
 import { threadDestinations } from './staff-messages.ts';
 import { recordAutomationTag } from './tag-effects.ts';
 import {
@@ -468,7 +470,8 @@ function previewOf(value: unknown, max = 140): string {
  * returned newest-first. Filterable by channel and direction; paginated with a `before`
  * timestamp cursor. Staff-only; an owner sees every school, other staff see their own
  * locations. A row with no location is for an owner, or staff who have every school. A
- * student at a school the reader does not have is not named: the phone or email shows.
+ * student at a school the reader does not have is not named: the phone or email shows. The phone
+ * or email of a private lesson instructor shows only to a login that may see it.
  * With `side`, only that brand's schools, and the texts with no school sent to its number.
  * Reading only — no send path here.
  */
@@ -508,7 +511,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          t.created_at as at,
          null::text as destination,
          t.location_id as location_id,
-         null::text as sender
+         null::text as sender,
+         null::text as pictured
        from transactional_messages t
        where t.status <> 'sending' and t.reason is distinct from 'desk_copy' and ($1 = 'owner' or t.location_id = any($2::text[]))
        union all
@@ -525,6 +529,7 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          r.created_at,
          null,
          e.location_id,
+         null,
          null
        from automation_step_runs r
        join automation_enrollments e on e.id = r.enrollment_id
@@ -545,7 +550,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          i.received_at,
          null,
          i.location_id,
-         i.from_address
+         i.from_address,
+         null
        from inbound_messages i
        where ($1 = 'owner' or i.location_id = any($2::text[]) or ${unfiledOnSide('i', '$8')})
        union all
@@ -559,14 +565,15 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          case when o.idempotency_key like 'staff-message:%' then null else o.kind end,
          o.payload->>'subject',
          case when o.idempotency_key like 'staff-message:%' then coalesce(o.payload->>'text', o.preview) end,
-         o.status,
+         case when o.status = 'sent' and o.reason = '${HELD_BY_MAIL_SERVICE}' then 'held' else o.status end,
          o.created_at,
          o.payload->>'to',
          o.location_id,
-         null
+         null,
+         case when o.idempotency_key like 'staff-message:%' then o.payload->>'pictured' end
        from outbound_message_log o
        left join members om on om.id = o.member_id
-       where o.kind <> 'staff_2fa'
+       where o.kind not in ('staff_2fa', 'lesson_alert')
          and ($1 = 'owner' or o.location_id = any($2::text[]))
      ) h
      where ($3 = '' or h.channel = $3)
@@ -580,6 +587,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
 
   const hasMore = rows.rows.length > limit;
   const page = hasMore ? rows.rows.slice(0, limit) : rows.rows;
+  const shown = await shownAddresses(pool, actor, page.flatMap(row => [row.sender, row.destination].filter(Boolean).map(address => ({ channel: String(row.channel), address: String(address) }))));
+  const address = (row: Record<string, any>, value: unknown) => value ? shown(row.channel, String(value)) : null;
   const items = page.map(row => {
     const subjectOrPreview = row.label
       ? (SYSTEM_LABEL[row.label] || String(row.label).replace(/_/g, ' ').replace(/^./, first => first.toUpperCase()))
@@ -588,14 +597,15 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
       id: row.id,
       direction: row.direction as 'sent' | 'received',
       channel: row.channel as 'email' | 'sms',
-      party: row.party || null,
-      to: row.destination || null,
-      from: row.sender || null,
+      party: address(row, row.party),
+      to: address(row, row.destination),
+      from: address(row, row.sender),
       locationId: row.location_id || null,
       // Opens the conversation with that phone or email.
       conversationId: row.source === 'in' || (row.source === 'out' && row.destination) ? String(row.id).replace(':', '_') : null,
       subjectOrPreview: textShown(actor, row.location_id, subjectOrPreview),
       body: row.body == null ? null : textShown(actor, row.location_id, previewOf(row.body, 600)),
+      ...(row.pictured ? { pictured: textShown(actor, row.location_id, row.pictured) } : {}),
       status: row.status,
       at: row.at,
     };
@@ -848,7 +858,7 @@ export async function handleComms(input: {
   if (parts[1] === 'messages' && parts[2] === 'threads' && parts[3] && method === 'GET' && !parts[4]) {
     const thread = await visibleThread(pool, actor, parts[3]);
     const messages = await pool.query(
-      `select id, thread_id, sender_type, sender_id, body, created_at from messages where thread_id = $1 order by created_at`,
+      `select id, thread_id, sender_type, sender_id, body, created_at, to_jsonb(messages)->>'pictured' as pictured from messages where thread_id = $1 order by created_at`,
       [thread.id],
     );
     const family = platformRoleOf(actor) === 'family';
@@ -856,7 +866,10 @@ export async function handleComms(input: {
       status: 200,
       body: {
         thread: { ...thread, subject: textShown(actor, thread.location_id, thread.subject) },
-        messages: messages.rows.map(row => ({ ...row, body: textShown(actor, thread.location_id, row.body) })),
+        // A family has the picture in their email. Only staff can open it here.
+        messages: messages.rows.map(({ pictured, ...row }) => ({
+          ...row, body: textShown(actor, thread.location_id, row.body), ...(pictured && !family ? { pictured: textShown(actor, thread.location_id, pictured) } : {}),
+        })),
         ...(family ? {} : { destinations: await threadDestinations(pool, thread) }),
       },
     };

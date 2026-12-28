@@ -134,6 +134,9 @@ function clean(value: unknown, max: number): string {
   return String(value == null ? '' : value).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
 }
 
+/** Text without half an emoji, which is what a cut can leave. A jsonb column refuses it. */
+export const wholeLetters = (text: string): string => text.replace(/\p{Surrogate}/gu, '');
+
 function sameText(a: string, b: string): boolean {
   const left = Buffer.from(a);
   const right = Buffer.from(b);
@@ -214,7 +217,7 @@ export function captureWebsiteAttribution(body: Record<string, unknown> | null |
     }
   }
   const take = (key: string, value: unknown) => {
-    const text = clean(value, 200);
+    const text = wholeLetters(clean(value, 200));
     if (!text || /(tel|sms):/i.test(text) || out[key]) return;
     out[key] = text;
   };

@@ -20,7 +20,42 @@ This change does not send a real email, does not apply the migration to a live d
 
 Delivered mail embeds images as `cid:` attachments so Gmail and Apple Mail can show them without opening a staff URL. The browser preview uses the same pictures as data URLs, because a mail client address cannot load in the page. The LVLUP header is the official Martial Arts wordmark from the website, kept transparent and colored so it reads on white. PNG and WebP uploads keep transparency.
 
-Unsubscribe uses the existing `/v1/unsubscribe` link and `List-Unsubscribe` headers. A send or test is refused when that link cannot be built. A bounce or complaint is stored on the suppression list. The same `sendId` and address is not sent twice. Delivery sends up to 40 addresses at a time and keeps going for a short time budget, on an immediate send and on the 5-minute timer. A send interrupted mid-batch is retried with the same idempotency key. An unclear provider result is stored as `uncertain` and shown in sent history.
+The same `sendId` and address is not sent twice. Delivery sends up to 40 addresses at a time and keeps going for a short time budget, on an immediate send and on the 5-minute timer. A send interrupted mid-batch is retried with the same idempotency key. An unclear provider result is stored as `uncertain` and shown in sent history.
+
+## Who gets no newsletters
+
+- Every newsletter has a link to stop, in the page and in the plain text, and the headers behind the "Unsubscribe" button in Gmail and Apple Mail (`List-Unsubscribe`, `List-Unsubscribe-Post`). That button works with one press. The link opens a page with one Unsubscribe button, because mail apps and virus scanners open links by themselves.
+- A stop is about one address. The other parent, and the other address of the same parent, keep their newsletters.
+- The link in a preview goes nowhere, and what is kept in the history says `[their own link]`, so staff cannot stop a family by pressing it.
+- The link goes to the CRM Worker's own address, a constant in `src/unsubscribe.ts`. It does not depend on the website or on `CRM_PUBLIC_BASE_URL`. To show lvlupma.com instead, first make sure `https://lvlupma.com/v1/unsubscribe` works, then change that constant. Links in old emails keep working.
+- A send or a test is refused (`unsubscribe_required`) when the link cannot be signed, which happens only when `CRM_TOKEN_SECRET` is missing.
+- The list is `newsletter_optouts` (migration 261). It is read again right before each email, so a "no" that comes after a newsletter is scheduled counts.
+
+| What happens | Newsletters | Everything else from the CRM |
+|---|---|---|
+| The page behind the link, or the "Unsubscribe" button | stop | still goes out |
+| An email to us that plainly asks to stop, such as "Please take me off this list" | stop | still goes out. Staff see the message as always |
+| Staff press Turn off in the conversation | stop | still goes out |
+| "Spam" pressed on any of our emails | stop | the CRM still sends it, but see Resend below. The desk gets a task |
+| Resend held an email because the address is on its own list | no change | the CRM still sends it, but see Resend below. The desk gets a task for a receipt or a payment notice. The address is never marked as dead for this, because a working address is on that list after a "spam" press |
+| The mailbox does not exist (permanent bounce) | stop | stops, as before. A wrong address cannot get a tuition notice. The desk gets a task to call and save an address that works |
+
+"Newsletters" here is also the follow-up after a free class and any other marketing. A booking confirmation, a class reminder, a class change, an event sign-up email, a receipt, and a tuition notice are the family's own: only a mailbox that does not exist holds them back. Every link and header the CRM makes stops marketing only. A link from before that stops "everything" still works, and does not hold back those either.
+
+While `email_pictures` or `newsletter_studio` is on, staff see it in the email conversation: "Newsletters stopped", why, and **Turn back on**. With both off the conversation is as before, and the address of that button answers "not found". `html_newsletter` does not count: it was on before this row existed. When a parent said no on a form, it counts for all their addresses, so it is turned back on from the conversation with their main email. An email that could also mean a class or a membership ("please take us off the list", after a question about a waitlist) does not stop anything. Staff read it and press Turn off when that is what the family meant.
+
+The reply is only read when school replies reach the CRM through Resend (`INBOUND_EMAIL_DOMAIN` and `RESEND_WEBHOOK_SECRET`). Otherwise it reaches the school inbox only.
+
+### Resend's own list
+
+After a "spam" press or a permanent bounce, Resend puts the address on its own suppression list and holds back **every** email to it, tuition notices too. The CRM does not take an address off that list. When it happens the CRM gives the desk a task, and the email shows "Not delivered. Held by our mail service." An owner then:
+
+1. Signs in to Resend and opens Suppressions.
+2. Finds the address and removes it.
+
+Resend can also do this from another program (`DELETE https://api.resend.com/suppressions/{id or email}`), so the CRM could do it after the owner decides that it should. It is not built. Somebody who presses "spam" twice can make our emails to everybody land in spam more often, so it is the owner's choice.
+
+If the person presses "spam" again, the address goes back on the list. Gmail does not tell Resend about every "spam" press. In Resend, Webhooks, the endpoint `/v1/webhooks/resend-inbound` needs `email.complained`, `email.bounced`, and `email.suppressed` ticked.
 
 ## Overlap with pull request 425
 
@@ -39,5 +74,7 @@ Do not merge or deploy from this pull request.
 3. Leave `newsletter_studio` off until the owner has seen the pictures and turns it on.
 4. Email delivery still needs `EMAIL_DELIVERY_ENABLED=1`. Test mode still uses the allowlist.
 5. Point the Resend webhook at `/v1/webhooks/resend-inbound` if opens and clicks should appear. Bounces already use that route.
+
+Migration 261 has to be in before the Worker, and stays in while the Worker is live.
 
 Undo is `crm/migrations/undo/250_newsletter_studio.sql`, and only when no draft or send is stored.

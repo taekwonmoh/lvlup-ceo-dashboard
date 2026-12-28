@@ -78,7 +78,11 @@ If money arrives for a time that somebody else has by then, the board lists it u
 
 Canceling a party moves no money. It works out what goes back: everything the family paid, with the card fee, minus what is kept. The party then stays under **Refunds owed** until the ordinary refund in Transactions is done. A manager can type another amount to keep.
 
+A refund of a party that is still booked asks what happens to it, from every page: cancel the booking, and open the time or keep it closed, or keep it on the schedule. The money goes first. See "A refund asks what happens to the booking" in `BILLING.md`.
+
 The order does not matter. If an owner refunded first, that amount is taken off, and the party page and the cancel form say how much was given back already. When nothing is left, there is no refund button.
+
+A refund that is not finished counts too: one that is still being saved, one that Authorize.net holds, and one without a clear answer. The page says which one it is, and the button for the rest waits until it is finished. When it turns out that it did not go through, its amount is back under **Refunds owed**.
 
 The time a party leaves can be opened for others. If another time that is open, sold, or being paid for overlaps it, it stays closed, and the answer says so.
 

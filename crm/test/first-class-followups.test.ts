@@ -433,6 +433,12 @@ test('newly approved confirmations stay off while follow-ups are off', async () 
 test('migration 243 can run twice and keeps newsletter_studio', async () => {
   const { readFileSync } = await import('node:fs');
   const sql = readFileSync(new URL('../migrations/243_first_class_followups.sql', import.meta.url), 'utf8');
+  // The database as it was then: the switches that came later are not in it, or the older list would refuse them.
+  await kit.pool.query(`delete from crm_feature_flags where key not in (
+      'profile_edit', 'member_self_edit', 'public_enroll_checkout', 'waiver_easy_sign',
+      'bot_access', 'html_newsletter', 'participant_email', 'session_copy', 'party_concierge',
+      'first_class_followups', 'newsletter_studio'
+    )`);
   await kit.pool.query(
     `alter table crm_feature_flags drop constraint if exists crm_feature_flags_key_check`,
   );

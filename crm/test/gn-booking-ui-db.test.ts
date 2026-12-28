@@ -805,10 +805,61 @@ test('the whole payment, chosen on purpose: the page says that it is for everybo
   await page.press('tx-refund-part', { 'data-id': 'all' });
   await page.type('tx-refund-reason', 'The camp is not held');
   await page.press('tx-refund-review');
+  page.has('After the refund');
+  await page.press('tx-refund-send');
+  page.has("Choose what happens to Riley's booking first. Nothing was sent.");
+  assert.equal(page.sent(/\/refund$/).length, 0);
+  const [one, two] = [...page.html().matchAll(/data-act="rb-choice" data-id="([^"]+)" data-to="cancel"/g)].map(found => found[1]);
+  await page.press('rb-choice', { 'data-id': one, 'data-to': 'cancel' });
+  await page.press('rb-choice', { 'data-id': two, 'data-to': 'keep' });
   await page.press('tx-refund-send');
   const sent = page.sent(/\/refund$/)[0].body;
   assert.deepEqual([sent.everybody, sent.itemId, sent.anyway], [true, undefined, undefined]);
   page.has('$615.34 was refunded.');
+  page.has('Riley is off the list of Week 1. The spot is open again. Riley stays on the list of Week 2.');
+  assert.deepEqual([page.sent(/\/remove$/).length, page.sent(/\/keep$/).length], [1, 1]);
+  assert.deepEqual((await pool.query(`select s.name, p.status, p.refund_due_cents from gn_spots p join gn_sessions s on s.id = p.session_id order by s.name`)).rows, [
+    { name: 'Week 1', status: 'off', refund_due_cents: 0 }, { name: 'Week 2', status: 'on', refund_due_cents: null }]);
+  const asked = await attention();
+  assert.deepEqual([asked.moneyBack, asked.refundsOwed], [[], []], 'nobody is asked again whether Riley comes to Week 2, and nothing more is owed for Week 1');
+});
+
+/** The refund window for a child on Week 1, answered, and then a school lead moves the child to Week 2. */
+async function movedMeanwhile(choice: 'cancel' | 'keep') {
+  await allowRefunds();
+  const one = await addWeek({ name: 'Week 1' }), two = await addWeek({ name: 'Week 2', from: 67 });
+  await pay({ children: [kid([one])] });
+  settledNow();
+  const page = await money();
+  await page.press('tx-refund', refundOf(page));
+  await page.press('tx-refund-part', { 'data-id': 'all' });
+  await page.type('tx-refund-reason', 'Sick');
+  await page.press('tx-refund-review');
+  await page.press('rb-choice', { 'data-id': page.html().match(/data-act="rb-choice" data-id="([^"]+)"/)![1], 'data-to': choice });
+  const row = (await roster(one)).kids[0];
+  assert.equal((await ask(lead, 'POST', `${STAFF}/spots/${row.spotId}/move`, { version: row.version, sessionId: two })).status, 200);
+  await page.press('tx-refund-send');
+  return { page, one, two };
+}
+
+test('a child was moved to another week while the refund window was open: the window says where the child is, and cancels only when somebody presses again', async () => {
+  const { page, one, two } = await movedMeanwhile('cancel');
+  page.has('The money went back. The booking is still on the schedule.');
+  page.has(/Riley is still on the list of Week 2\. Riley was moved to Week 2, .* meanwhile\. Press the button to cancel that one\./);
+  page.hasNo('was off the list');
+  assert.deepEqual([page.sent(/\/remove$/).length, await taken(two)], [0, 1]);
+  await new Promise(resolve => setTimeout(resolve, 750)); // the second tap of a double tap does nothing
+  await page.press('tx-refund-cancel');
+  page.has('Riley is off the list of Week 2. The spot is open again.');
+  assert.deepEqual([page.sent(/\/refund$/).length, page.sent(/\/remove$/).length, await taken(one), await taken(two)], [1, 1, 0, 0]);
+  const asked = await attention();
+  assert.deepEqual([asked.moneyBack, asked.refundsOwed], [[], []]);
+});
+
+test('moved meanwhile, and the child still comes: the window names the new week, and Camps does not ask', async () => {
+  const { page, two } = await movedMeanwhile('keep');
+  page.has('Riley stays on the list of Week 2. Close');
+  assert.deepEqual([await taken(two), (await attention()).moneyBack], [1, []]);
 });
 
 test('the first camp is over: a manager finds the list and gives another week, the desk does not', async () => {

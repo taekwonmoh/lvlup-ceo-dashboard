@@ -128,7 +128,7 @@ const SAME_TOWN: Record<string, string> = { waunakee: 'goninjaW', verona: 'gonin
  * Whose name is on the email. A Go Ninja event never comes from LVLUP, whatever school the family goes to.
  * An event staff made for all schools has no brand, so it comes from the family's own school.
  */
-function senderOf(event: EventRow, home: string | null): string | null {
+export function senderOf(event: Pick<EventRow, 'location_id' | 'brand'>, home: string | null): string | null {
   if (event.location_id) return event.location_id;
   const own = home ? schoolSender(home) : null;
   if (own && (!event.brand || own.brand === event.brand)) return own.id;
@@ -152,7 +152,7 @@ const PEOPLE = `select r.id::text as id, r.status, r.event_id::text as event_id,
   from event_registrations r left join members m on m.id = r.member_id left join leads l on l.id = r.lead_id`;
 
 /** Anybody can type a name on the public page, so what looks like a web address is taken apart. */
-const plainName = (name: string) => name.replace(/[^\p{L}\p{M}\p{N} .,'’()-]/gu, ' ').replace(/\.(?=\S)/g, '. ').replace(/\s+/g, ' ').trim().slice(0, 60);
+export const plainName = (name: string) => name.replace(/[^\p{L}\p{M}\p{N} .,'’()-]/gu, ' ').replace(/\.(?=\S)/g, '. ').replace(/\s+/g, ' ').trim().slice(0, 60);
 const firstWord = (name: unknown) => plainName(String(name ?? '')).split(' ')[0] || '';
 
 /** First names, or full names when two of them are the same. */

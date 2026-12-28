@@ -90,7 +90,7 @@
     Object.keys(lists).forEach(function (id) {
       var st = lists[id];
       if (!st.ctx.isOpen(id)) { if (!st.rest || !st.rest.busy) delete lists[id]; return; }
-      if (doc.hidden || st.loading || (st.rest && st.rest.busy) || /^(INPUT|TEXTAREA|SELECT)$/.test((doc.activeElement || {}).tagName || '')) return;
+      if (doc.hidden || st.loading || (st.rest && st.rest.busy) || /^(INPUT|TEXTAREA|SELECT)$/.test((doc.activeElement || {}).tagName || '') || (doc.activeElement || {}).isContentEditable) return;
       load(st, true);
     });
   }

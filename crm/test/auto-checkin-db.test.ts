@@ -839,11 +839,11 @@ test('the 5 minute timer never runs the daily jobs, and an unknown timer runs no
   console.log = console.error = () => {};
   try {
     await runTimer({ cron: AUTO_CHECKIN_CRON }, watched, env());
-    // Who to check in, whether a free class message is on, whether first-class follow-ups are on, then whether newsletters are on. Nothing else.
+    // Who to check in, whether a free class message is on, whether first-class follow-ups are on, whether newsletters are on, then whether messages to instructors are on. Nothing else.
     assert.deepEqual(
-      [seen.length, /auto_checkin_on/.test(seen[0]), /from first_class_settings/.test(seen[1]), /select enabled from crm_feature_flags where key = \$1/.test(seen[2] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[3] || '')],
-      [4, true, true, true, true]);
-    assert.deepEqual(keys, ['first_class_followups', 'newsletter_studio']);
+      [seen.length, /auto_checkin_on/.test(seen[0]), /from first_class_settings/.test(seen[1]), /select enabled from crm_feature_flags where key = \$1/.test(seen[2] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[3] || ''), /select enabled, .* from crm_feature_flags where key = \$1/.test(seen[4] || '')],
+      [5, true, true, true, true, true]);
+    assert.deepEqual(keys, ['first_class_followups', 'newsletter_studio', 'lesson_alerts']);
     assert.ok(!seen.some(sql => /billing|job_runs/.test(sql)));
     seen.length = 0;
     for (const cron of ['*/15 * * * *', '* * * * *', undefined]) await runTimer({ cron }, watched, env());
@@ -884,7 +884,8 @@ test('the owner sets the switch and the first day, and nobody else can', async (
   assert.equal((await one(`select count(*)::int as n from locations where auto_checkin_on`)).n, 1, 'one school at a time');
   assert.deepEqual((await one(`select changes from school_settings_history order by changed_at limit 1`)).changes.map((row: any) => row.key), ['autoCheckin', 'autoCheckinFrom']);
   // The first day has passed by now: other settings still save, and turning it on again needs a new day.
-  await pool.query(`update locations set auto_checkin_from = $1 where id = 'waunakee'`, [plus(chicagoToday(), -5)]);
+  // Always the same day: the version code is made from it, and for some days it is all digits, which the card check refuses.
+  await pool.query(`update locations set auto_checkin_from = '2026-12-01' where id = 'waunakee'`);
   assert.equal((await save({ daysInAdvance: 20 })).status, 200);
   assert.equal((await save({ autoCheckin: false })).status, 200);
   assert.match((await save({ autoCheckin: true })).json.error.message, /today or later/);

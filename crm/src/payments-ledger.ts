@@ -14,6 +14,7 @@
 import type { DeskDue } from './desk-due.ts';
 import { isGoNinjaAfterschool } from './billing.ts';
 import { chicagoToday } from './dates.ts';
+import { tellIfSpotCanceled } from './event-spot-charge.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { isUuid } from './query.ts';
@@ -328,6 +329,10 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
         await tellIfPaidTwice(db, payment.due, {
           locationId: payment.locationId, memberId: member, paymentRef, invoiceNumber: String(payment.invoiceNumber || ''), tuitionCents: lines.reduce((sum, line) => sum + line.amount_cents, 0),
         });
+        await tellIfSpotCanceled(db, payment.due, {
+          locationId: payment.locationId, memberId: member, paymentRef, invoiceNumber: String(payment.invoiceNumber || ''),
+          totalCents: lines.reduce((sum, line) => sum + line.amount_cents + line.tax_cents + line.fee_cents, 0), what: lines[0].description || 'an event',
+        });
       }
       return { recorded: true, inserted: true, paymentRef };
     }
@@ -359,6 +364,8 @@ export function paymentFromClaim(row: Record<string, any>): GatewayPayment {
     locationId: String(row.location_id),
     method: 'card',
     source: 'pos',
+    // Where it was charged is still known, and a refund has to go there.
+    ...(detail?.merchantLocationId ? { merchantLocationId: detail.merchantLocationId } : {}),
     needsDetails: true,
     // The tax in an old total is unknown, so none is guessed.
     lines: [{ category: goninja ? 'gn_retail' : 'retail', description: 'Card charge', amountCents: Number(row.amount_cents) }],
@@ -371,7 +378,7 @@ export const CLAIM_COLUMNS = `c.idempotency_key, c.location_id, c.amount_cents, 
 /** SQL: a bill of the daily run, with what paymentFromDailyBill needs. */
 export const DAILY_BILL_SELECT = `select i.id, i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.membership_id,
        i.amount_cents, i.credit_cents, i.fee_cents, i.gateway_transaction_id, i.attempt_count, i.method_label, ms.family_id,
-       s.plan_name, pp.location_id as merchant_location_id, pp.customer_profile_id, pp.payment_profile_id, pp.brand, pp.last4,
+       s.plan_name, coalesce(pp.location_id, i.merchant_location_id) as merchant_location_id, pp.customer_profile_id, pp.payment_profile_id, pp.brand, pp.last4,
        (select mm.member_id from membership_members mm where mm.membership_id = i.membership_id order by mm.member_id limit 1) as member_id,
        to_char(coalesce(i.attempted_at, i.updated_at) at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on
   from recurring_billing_items i

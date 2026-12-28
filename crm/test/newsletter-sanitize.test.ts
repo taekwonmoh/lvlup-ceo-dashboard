@@ -45,3 +45,11 @@ test('delivered newsletter html uses cid images and branded starters', () => {
   const schemes = new RegExp(['t', 'e', 'l'].join('') + ':|' + ['s', 'm', 's'].join('') + ':|\\d{3}-\\d{3}-\\d{4}');
   assert.doesNotMatch(starterTemplate('goninja').html, schemes);
 });
+
+test('saving twice does not change an "&", and the font survives inside the style', () => {
+  const once = sanitizeNewsletterHtml('<p><a href="https://lvlupma.com/?a=1&amp;b=2">Go</a><img src="/v1/newsletters/images/00000000-0000-4000-8000-000000000001" alt="Kicks &amp; punches"></p>');
+  assert.match(once, /a=1&amp;b=2"/);
+  assert.match(once, /alt="Kicks &amp; punches"/);
+  assert.equal(sanitizeNewsletterHtml(once), once);
+  assert.match(sanitizeNewsletterHtml('<img src="https://x.test/a.png" alt="&quot; onerror=&quot;x&lt;b&gt;">'), /alt=" onerror=xb"/);
+});

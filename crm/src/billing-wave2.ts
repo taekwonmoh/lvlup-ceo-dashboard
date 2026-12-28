@@ -8,6 +8,7 @@ import {
   addMonths, billingAnchor, draftDates, guardedPriceChange, membershipCadence, merchantAccountKey, type Cadence,
 } from './billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
+import { coverSql, lvlupCover } from './goninja-card.ts';
 import { CrmError } from './errors.ts';
 import { toCsv } from './financials.ts';
 import { isLocationId } from './automations.ts';
@@ -477,10 +478,12 @@ export async function filteredMembers(db: Sql, actor: Actor | null, search: URLS
     const compare = card === 'true'
       ? `${endExpr} < ${mark}::date`
       : `${endExpr} >= ${mark}::date and ${endExpr} <= (date_trunc('month', ${mark}::date) + interval '2 month' - interval '1 day')::date`;
+    // For the ones that run out soon, whether the card that pays then still works.
+    const { covered } = await lvlupCover(db, card === 'true' ? asOf : addMonths(`${asOf.slice(0, 7)}-01`, 2));
     where.push(`exists (
       select 1 from payment_profiles pp
       where pp.family_id = m.family_id and pp.link_status is distinct from 'removed' and pp.exp_month is not null and pp.exp_year is not null and ${compare}
-    )`);
+    ) and not ${coverSql('m.location_id', 'm.family_id', covered)}`);
   }
   const rows = await db.query(
     `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,

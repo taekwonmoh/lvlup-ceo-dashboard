@@ -107,13 +107,14 @@
     if (/^\/v1\/admin\/billing\/schedules\/[^/]+\/decide$/.test(at)) return body.action === 'charge_now';
     if (at === '/v1/billing/controls') return Object.keys(body).some(function (name) { return body[name] === true; });
     if (at !== '/v1/admin/billing/config') return false;
-    var off = body.enabled === false || body.finishMemberships === false || (body.schools || []).some(function (row) { return row.on === false || row.paused === true; });
-    var on = body.enabled === true || body.finishMemberships === true || (body.schools || []).some(function (row) { return row.on === true || row.paused === false; });
+    var off = body.enabled === false || body.finishMemberships === false || body.goninjaUsesLvlupCard === false || (body.schools || []).some(function (row) { return row.on === false || row.paused === true; });
+    var on = body.enabled === true || body.finishMemberships === true || body.goninjaUsesLvlupCard === true || (body.schools || []).some(function (row) { return row.on === true || row.paused === false; });
     return on || !off;
   }
 
   function refused() {
-    return { ok: false, status: 409, offline: false, demo: false, body: { error: { code: 'old_page', message: justSent()
+    // reload: the page may offer it, because no payment here still needs its number.
+    return { ok: false, status: 409, offline: false, demo: false, body: { reload: !unclear(), error: { code: 'old_page', message: justSent()
       ? 'There is a new version of the CRM, but another payment on this page has no answer yet. If it is still open, press its button again first. Then reload the page. Nothing was sent now.'
       : 'There is a new version of the CRM. Reload the page, then try again. Nothing was sent.' } } };
   }

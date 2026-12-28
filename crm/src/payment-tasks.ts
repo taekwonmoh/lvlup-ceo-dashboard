@@ -16,7 +16,7 @@ import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
 
 export type PaymentTask = {
-  /** The same key is never added twice, even after somebody closed it. */
+  /** The same key is never added twice, even after somebody closed it. One that is asked for `again` opens again. */
   key: string;
   locationId: string;
   memberId: string | null;
@@ -28,14 +28,17 @@ export type PaymentTask = {
 
 const BY_ITSELF = 'system:solved';
 
-/** False when this task was already added. One that closed by itself opens again. */
-export async function addPaymentTask(db: Queryable, task: PaymentTask): Promise<boolean> {
+/**
+ * False when this task was already added. One that closed by itself opens again. `again`: somebody asked for
+ * it anew, so it opens no matter who closed it. Who pressed Done before stays in audit_log.
+ */
+export async function addPaymentTask(db: Queryable, task: PaymentTask, again = false): Promise<boolean> {
   const saved = await db.query(
     `insert into billing_staff_tasks (location_id, member_id, payment_ref, invoice_number, title, body, idempotency_key)
      values ($1, $2, $3, $4, $5, $6, $7)
-     on conflict (idempotency_key) do update set status = 'open', title = excluded.title, body = excluded.body, created_at = now(), done_by = null, done_at = null
-       where billing_staff_tasks.status = 'done' and billing_staff_tasks.done_by = '${BY_ITSELF}'`,
-    [task.locationId, task.memberId, task.paymentRef ?? null, task.invoiceNumber ?? '', task.title, task.body, task.key],
+     on conflict (idempotency_key) do update set status = 'open', payment_ref = excluded.payment_ref, invoice_number = excluded.invoice_number, title = excluded.title, body = excluded.body, created_at = now(), done_by = null, done_at = null
+       where $8 or (billing_staff_tasks.status = 'done' and billing_staff_tasks.done_by = '${BY_ITSELF}')`,
+    [task.locationId, task.memberId, task.paymentRef ?? null, task.invoiceNumber ?? '', task.title, task.body, task.key, again],
   );
   return !!saved.rowCount;
 }
