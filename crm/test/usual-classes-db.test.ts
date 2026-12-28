@@ -15,11 +15,11 @@ const SECRET = 'test-only-secret';
 let serial = 0;
 const next = () => '00000000-0000-4000-8000-' + String(++serial).padStart(12, '0');
 const today = chicagoToday();
-/** Monday of next week, so the whole week is ahead. History is on the same weekdays before it. */
+/** Monday of next week, so the whole week is ahead. History is on the same weekdays before it, from last week back: this week's class can still be to come. */
 const MON = addDays(mondayOf(today), 7);
 const WED = addDays(MON, 2);
 const SUN = addDays(MON, 6);
-const back = (day: string, weeks: number) => addDays(day, -7 * weeks);
+const back = (day: string, weeks: number) => addDays(day, -7 * (weeks + 1));
 let pool: pg.Pool;
 let FAMILY = ''; let LEO = ''; let MAYA = ''; let OTHER_FAMILY = ''; let SAM = '';
 
