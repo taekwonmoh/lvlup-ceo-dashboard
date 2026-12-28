@@ -527,18 +527,32 @@
       look.accounts.map(function (row) { return '<p>' + esc(ctx.money(row.totalCents)) + ' goes to the account of ' + esc(row.name) + '.' + (row.paused ? ' Payments are paused there, so nothing is charged until they start again.' : '') + '</p>'; }).join('') +
       (limits.length ? '<p class="note">A payment has to fit in the daily limit of both schools: ' + esc(limits.map(function (row) { return row.name + ' ' + ctx.money(row.cents); }).join(', ')) + '.' +
         (look.accounts.some(function (row) { return row.dayCapCents != null; }) ? ' These payments use up part of the LVLUP limit, so an LVLUP family’s own payment can wait until the next morning. Raise that limit first if it is close.' : '') + '</p>' : '') +
-      (look.chooseCount ? '<p class="note">' + count(look.chooseCount, 'family has', 'families have') + ' more than one card at LVLUP that could pay. Nothing is charged for them until you choose one below.</p>' : '') +
+      (look.chooseCount ? '<p class="note">For ' + count(look.chooseCount, 'family', 'families') + ' you have to choose which LVLUP card pays. Nothing is charged for them until you choose one below.</p>' : '') +
       (look.families.length ? '<div class="br-scroll">' + look.families.map(function (row) {
         return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.dueCents)) + '</strong></div><div class="meta">' +
           esc([schoolName(ctx, row.locationId), row.firstOn ? 'from ' + day(row.firstOn) : '', count(row.count, 'payment')].filter(Boolean).join(' · ')) + '</div><div class="split br-pays"><span>' + esc(row.methodLabel || 'You have to choose which card.') + '</span>' +
-          (row.choices > 1 ? '<button type="button" class="textbtn" data-act="br-ask" data-kind="lvlup_card" data-list="1" data-id="' + esc(row.scheduleId) + '">' + (row.methodLabel ? 'Change' : 'Choose') + '</button>' : '') + '</div></div>';
+          (row.choices > 1 || (row.choices && !row.methodLabel) ? '<button type="button" class="textbtn" data-act="br-ask" data-kind="lvlup_card" data-list="1" data-id="' + esc(row.scheduleId) + '">' + (row.methodLabel ? 'Change' : 'Choose') + '</button>' : '') + '</div></div>';
       }).join('') + '</div>' : '');
+  }
+
+  /** An LVLUP school whose saved cards can pay for Go Ninja. */
+  function carriesNinja(id) { return cells.config.body.config.goninjaUsesLvlupCard === true && id.slice(0, 7) !== 'goninja'; }
+
+  /** Under "Pause all payments?": what stops at Go Ninja. The button never waits for the count. */
+  function ninjaStops(ctx) {
+    if (!carriesNinja(ask.id)) return '';
+    var rows = ask.look ? ask.look.families.filter(function (row) { return row.account === ask.id; }) : [];
+    var sum = function (key) { return rows.reduce(function (total, row) { return total + row[key]; }, 0); };
+    if (ask.look && !rows.length) return '<p>No Go Ninja payment due by ' + ctx.esc(day(ask.look.through)) + ' uses a card saved here.</p>';
+    return '<p class="note"><strong>Go Ninja payments on cards saved here stop too.</strong> ' + (ask.look
+      ? 'That is ' + count(sum('count'), 'payment') + ' of ' + count(new Set(rows.map(function (row) { return row.familyId; })).size, 'family', 'families') + ', ' + ctx.esc(ctx.money(sum('dueCents'))) + ', due by ' + ctx.esc(day(ask.look.through)) + '. '
+      : ask.looked ? 'How many could not be read. ' : 'Counting them. ') + 'On the day one is due it is listed under Needs attention.</p>';
   }
 
   function ninjaChoices(ctx) {
     var esc = ctx.esc;
     if (!ask.methods) return ask.message ? '' : '<p class="quiet" role="status">Loading the cards.</p>';
-    return '<p>This family has no card at Go Ninja that works, and more than one at LVLUP. Which one pays for Go Ninja? If they change their default card at that school later, the new default is used.</p><fieldset class="wallet-choices"><legend>Charge Go Ninja payments to</legend>' + ask.methods.map(function (method) {
+    return '<p>This family has no card at Go Ninja that works. Which one at LVLUP pays for Go Ninja? If they change their default card at that school later, the new default is used. If no card at that school works any more, you are asked again. No other LVLUP school is charged.</p><fieldset class="wallet-choices"><legend>Charge Go Ninja payments to</legend>' + ask.methods.map(function (method) {
       return '<label><input type="radio" name="br-lvlup" data-act="br-lvlup" data-id="' + esc(method.id) + '"' + (ask.pick === method.id ? ' checked' : '') + '> ' + esc(method.label) + '</label>';
     }).join('') + '</fieldset><p class="meta">Nothing is charged now. Ask the family first.</p>';
   }
@@ -695,11 +709,12 @@
       body = ninjaChoices(ctx);
       if (ask.pick) go = 'Use this one';
     } else if (ask.kind === 'pause') {
-      body = '<p><strong>' + esc(schoolName(ctx, ask.id)) + '</strong></p><p>No card or bank account is charged there until an owner starts payments again. That covers the register, one-off charges, and monthly tuition. Cash and checks still work.</p>';
+      body = '<p><strong>' + esc(schoolName(ctx, ask.id)) + '</strong></p><p>No card or bank account is charged there until an owner starts payments again. That covers the register, one-off charges, and monthly tuition. Cash and checks still work.</p>' + ninjaStops(ctx);
       go = 'Pause all payments';
     } else if (ask.kind === 'unpause') {
       body = '<p><strong>' + esc(schoolName(ctx, ask.id)) + '</strong></p><p>The register and one-off charges work again right away.</p><p>' +
-        (ask.tuitionOn ? '<strong>Monthly tuition is on here,</strong> so the next morning run charges what is due.' : 'Monthly tuition stays off here.') + '</p>';
+        (ask.tuitionOn ? '<strong>Monthly tuition is on here,</strong> so the next morning run charges what is due.' : 'Monthly tuition stays off here.') + '</p>' +
+        (carriesNinja(ask.id) ? '<p>Go Ninja payments on cards saved here start again too. One that waited too long is not charged by itself. It is under Needs attention.</p>' : '');
       go = 'Start payments again';
     } else {
       body = startHtml(ctx);
@@ -737,6 +752,15 @@
       if (ask !== mine) return;
       if (res && res.ok && res.body) take(mine, res.body);
       else mine.message = messageOf(res, 'That did not load.');
+      ctx.render();
+    });
+  }
+  function countNinja(ctx) {
+    var mine = ask;
+    ctx.api('/v1/admin/billing/goninja-card').then(function (res) {
+      if (ask !== mine) return;
+      mine.looked = true;
+      if (res && res.ok && res.body) mine.look = res.body;
       ctx.render();
     });
   }
@@ -949,6 +973,7 @@
       if (kind === 'pause' || kind === 'unpause') {
         var school = cells.config.body.schools.filter(function (row) { return row.locationId === id; })[0];
         ask = { kind: kind, id: id, message: '', tuitionOn: school.on && !!school.startOn && cells.config.body.chargingOn };
+        if (kind === 'pause' && carriesNinja(id)) countNinja(ctx);
       } else if (kind === 'ninja_card') {
         ask = { kind: kind, message: '' };
         loadNinja(ctx);

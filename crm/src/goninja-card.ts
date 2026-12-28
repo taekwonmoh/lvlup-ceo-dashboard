@@ -7,6 +7,8 @@
  *
  * - Two LVLUP accounts: the one a person chose, then the school in the same town, then the one school
  *   where the family has an active student. Still not clear: nothing is charged and staff choose.
+ * - Once a person chose a school, only that school is charged. When nothing saved there works any more, a person
+ *   is asked again. The same town and the one school they go to are for families nobody chose for.
  * - At that account the family's default is charged, also when they changed it after a person chose. With no
  *   default that works there, and another method that does: the very one a person chose, or staff choose.
  * - A bill that was tried stays on the account it was tried on. A decline never moves it to another one.
@@ -210,8 +212,11 @@ export function pickFamilyMethod(profiles: SavedProfile[], ask: {
   // Every school with a method that works. Where the default has expired a person has to say which other one: no other school is charged in its place.
   const accounts = [...new Set(usable.map(profile => profile.locationId))];
   const choice = rule.choices.get(`${ask.familyId}:${account}`);
-  if (choice && accounts.includes(choice.account) && (!tried || tried.account === choice.account || (!!tried.at && choice.at > tried.at))) return at(choice.account, choice.profileId);
   if (!accounts.length) return own;
+  if (choice && (!tried || tried.account === choice.account || (!!tried.at && choice.at > tried.at))) {
+    // The one they chose expired or was removed. Nobody said another school may be charged.
+    return accounts.includes(choice.account) ? at(choice.account, choice.profileId) : { ...own, reason: 'choose_lvlup_card' };
+  }
   if (tried) return accounts.includes(tried.account) ? at(tried.account) : { ...own, reason: 'choose_lvlup_card' };
   if (accounts.length === 1) return at(accounts[0]);
   if (accounts.includes(SAME_TOWN[account])) return at(SAME_TOWN[account]);

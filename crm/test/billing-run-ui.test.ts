@@ -991,7 +991,7 @@ test('Go Ninja on LVLUP cards: the owner sees the families and the money first, 
   assert.match(page.text(), /\$238\.00 goes to the account of LVLUP Waunakee\. Payments are paused there/);
   assert.match(page.text(), /daily limit of both schools: .*\$1\.00/);
   assert.match(page.text(), /an LVLUP family’s own payment can wait until the next morning/);
-  assert.match(page.text(), /1 family has more than one card at LVLUP that could pay/);
+  assert.match(page.text(), /For 1 family you have to choose which LVLUP card pays/);
   assert.ok(page.text().includes(label));
   assert.match(page.html(), /&lt;b&gt;Avery/);
   assert.equal(page.sent.length, 0);
@@ -1033,6 +1033,60 @@ test('from the owner\'s list a card is chosen or changed before the bill is due,
   await page.settle();
   assert.deepEqual(page.sent, [{ path: B + 'goninja-card/choice', body: { scheduleId: 's8', profileId: 'p2' } }]);
   assert.match(page.text(), /Casey Sample/, 'the list is back');
+});
+
+test('pausing an LVLUP school says that Go Ninja payments on its cards stop too, and how many', async () => {
+  const on = config({ config: { ...config().config, goninjaUsesLvlupCard: true } });
+  on.schools.push({ locationId: 'goninjaW', on: true, paused: false, startOn: NEXT, dayCapCents: null } as any);
+  const family = { memberNames: 'Avery Sample', locationId: 'goninjaW', accountName: 'x', methodLabel: 'x', firstOn: NEXT, choices: 1 };
+  const look = {
+    on: true, from: '2027-01-04', through: '2027-02-13', familyCount: 3, totalCents: 1, chooseCount: 0, accounts: [], schools: [],
+    families: [
+      { ...family, familyId: 'f1', account: 'waunakee', dueCents: 51600, count: 4, scheduleId: 'a' }, { ...family, familyId: 'f2', account: 'waunakee', dueCents: 12900, count: 1, scheduleId: 'b' },
+      { ...family, familyId: 'f3', account: 'eastmad', dueCents: 99900, count: 9, scheduleId: 'c' },
+    ],
+  };
+  const open = async (view: unknown, id: string, answer: unknown = look, kind = 'pause') => {
+    const page = desk('#billing-run', all({ [B + 'config']: view, [B + 'goninja-card']: answer }));
+    await page.settle();
+    page.click('br-fold', { 'data-id': 'settings' });
+    page.click('br-ask', { 'data-kind': kind, 'data-id': id });
+    const first = page.text();
+    await page.settle();
+    return { page, first };
+  };
+  const { page, first } = await open(on, 'waunakee');
+  assert.match(first, /Go Ninja payments on cards saved here stop too\. Counting them\./);
+  assert.match(page.html(), /data-act="br-go"/);
+  assert.match(page.text(), /That is 5 payments of 2 families, \$645\.00, due by Sat, Feb 13\. On the day one is due it is listed under Needs attention/);
+  // The count is only a help. Without it the pause still works.
+  const broken = (await open(on, 'waunakee', refused('oops', 'No.', 500))).page;
+  assert.match(broken.text(), /stop too\. How many could not be read/);
+  assert.match(broken.html(), /data-act="br-go"/);
+  assert.match((await open(on, 'verona')).page.text(), /No Go Ninja payment due by Sat, Feb 13 uses a card saved here/);
+  // Not for a Go Ninja school, and not while the rule is off.
+  for (const [view, id] of [[on, 'goninjaW'], [config(), 'waunakee']] as const) {
+    const { page: other } = await open(view, id);
+    assert.doesNotMatch(other.text(), /Go Ninja payments? (on|due)/);
+    assert.equal(other.count(B + 'goninja-card'), 0);
+  }
+  const paused = { ...on, schools: [{ ...on.schools[0], paused: true }] };
+  assert.match((await open(paused, 'waunakee', look, 'unpause')).page.text(), /Go Ninja payments on cards saved here start again too\. One that waited too long is not charged by itself/);
+});
+
+test('the one card left after the chosen one stopped working has to be chosen too, so there is a button for it', async () => {
+  const look = {
+    on: true, from: '2027-01-04', through: '2027-02-13', familyCount: 0, totalCents: 0, chooseCount: 1, accounts: [], schools: [],
+    families: [{ familyId: 'f1', memberId: 'm1', memberNames: 'Avery Sample', locationId: 'goninjaW', account: null, accountName: null, methodLabel: null, dueCents: 12900, count: 1, firstOn: NEXT, choices: 1, scheduleId: 's8' }],
+  };
+  const page = desk('#billing-run', all({ [B + 'goninja-card']: look, [B + 'goninja-card/choice']: { chosenId: null, methods: [{ id: 'p1', label: 'Visa ending 1111, saved at LVLUP Waunakee' }] } }));
+  await page.settle();
+  page.click('br-ask', { 'data-kind': 'ninja_card' });
+  await page.settle();
+  assert.match(page.html(), /data-id="s8">Choose</);
+  page.click('br-ask', { 'data-kind': 'lvlup_card', 'data-list': '1', 'data-id': 's8' });
+  await page.settle();
+  assert.match(page.text(), /No other LVLUP school is charged/);
 });
 
 test('a family with cards at two LVLUP schools: staff choose one, and nothing is charged', async () => {

@@ -130,6 +130,21 @@ function waitsFor(line: PlanLine, said: (reason: PlanReason | null) => string): 
   ].filter(Boolean).join(' ');
 }
 
+/** Only the LVLUP account that would carry a Go Ninja bill is in the way. The Go Ninja school itself bills as usual. */
+export const LVLUP_ACCOUNT_OFF = new Set<string | null>(['lvlup_account_paused', 'lvlup_account_not_ready']);
+
+/** Why a Go Ninja bill that is due stays where it is, and what happens after. Null when no LVLUP account is in the way. */
+export function carrierWaits(line: PlanLine | undefined, maxDaysLate: number): string | null {
+  if (!line?.method || !LVLUP_ACCOUNT_OFF.has(line.blockedBy)) return null;
+  const name = accountName(line.method.merchantLocationId);
+  const why = line.blockedBy === 'lvlup_account_paused'
+    ? `Payments are paused at ${name}, and this bill is charged to a payment method saved there. Nothing is charged until payments start again at ${name}.`
+    : `This bill is charged to a payment method saved at ${name}, and the card account there is not ready for real charges. Nothing is charged until that is fixed.`;
+  // Anything but a plain charge waits for a person as well, and has its own words for that.
+  return line.action !== 'charge' ? why
+    : `${why} Then the next morning run charges it, unless it is more than ${maxDaysLate} ${maxDaysLate === 1 ? 'day' : 'days'} late or the next bill is due by then. If so, charge it here.`;
+}
+
 /** A saved run can also hold these, and the card network's own words, which are shown as they are. */
 const RUN_TEXT: Record<string, string> = {
   not_saved: 'This bill could not be saved. Nothing was charged for it.',

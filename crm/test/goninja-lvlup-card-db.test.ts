@@ -369,6 +369,135 @@ test('an expired default at LVLUP with another good card there: staff choose, no
   assert.deepEqual(sent(), [['waunakee', good, 11900]]);
 });
 
+test('the card an owner chose expired or was removed: no other LVLUP school is charged, also not the one in the same town, and the owner is asked', async () => {
+  const old = await ninja({ cadence: 'weekly' }), gone = await ninja({ cadence: 'weekly' }), none = await ninja({ cadence: 'weekly' });
+  const chosen = new Map<Kid, string>(), town = new Map<Kid, string>();
+  for (const kid of [old, gone]) {
+    town.set(kid, await card(kid.family, 'waunakee'));
+    chosen.set(kid, await card(kid.family, 'eastmad'));
+    await choose(kid, chosen.get(kid)!);
+  }
+  chosen.set(none, await card(none.family, 'eastmad'));
+  await choose(none, chosen.get(none)!);
+  await w.at(DUE).run();
+  assert.deepEqual(sent().sort(), [...chosen.values()].map(profile => ['eastmad', profile, 11900]).sort());
+  const stop = (kid: Kid, sql: string) => w.pool.query(`update payment_profiles set ${sql} where payment_profile_id = $1`, [chosen.get(kid)]);
+  await stop(old, 'exp_year = 2020');
+  await stop(gone, `link_status = 'removed'`);
+  await stop(none, 'exp_year = 2020');
+  await w.through('2027-01-06', '2027-01-13');
+  assert.equal(w.charges.length, 3, JSON.stringify(sent()));
+  for (const kid of [old, gone]) {
+    assert.equal((await preview(kid, '2027-01-12')).noMethod, 'choose_lvlup_card');
+    const now = await choicesOf(kid);
+    assert.deepEqual([now.chosenId, now.methods.length], [null, 1]);
+  }
+  // With nothing at LVLUP either there is nothing to choose: the family is asked for a card, as before.
+  assert.equal((await preview(none, '2027-01-12')).noMethod, 'no_saved_method');
+  const { waiting } = await attention('2027-01-12');
+  assert.deepEqual(waiting.map(line => [line.scheduleId, line.noMethod]).sort(), [[gone.schedule, 'choose_lvlup_card'], [none.schedule, 'no_saved_method'], [old.schedule, 'choose_lvlup_card']].sort());
+  // The owner says the other school is fine. A card saved at Go Ninja needs nobody's answer.
+  await choose(old, town.get(old)!);
+  const own = await card(gone.family, 'goninja_waunakee');
+  await w.run();
+  assert.deepEqual(sent().slice(3).sort(), [['goninja_waunakee', own, 11900], ['waunakee', town.get(old), 11900]].sort());
+});
+
+const attention = async (day: string) => (await handleBillingActions({
+  method: 'GET', parts: ['v1', 'admin', 'billing', 'attention'], search: new URLSearchParams(), actor, pool: w.pool as any, env: ENV as any, body: {}, deps: { ...w.deps(), now: new Date(day + 'T18:00:00Z') },
+})).body as { items: any[]; waiting: any[] };
+
+test('LVLUP is paused or not ready on the day a Go Ninja bill is due: it is on the list that same day, and the next run after charges it', async () => {
+  const kid = await ninja({ cadence: 'weekly' }), own = await ninja({ cadence: 'weekly' }), cash = await ninja({ cash: true, dueOn: DUE });
+  const profile = await card(kid.family, 'waunakee');
+  await card(own.family, 'goninja_waunakee');
+  await card(cash.family, 'waunakee');
+  await set('waunakee', 'billing_paused = true');
+  await w.at('2027-01-04').run();
+  assert.deepEqual((await attention('2027-01-04')).waiting, [], 'nothing is due yet');
+  await w.at(DUE).run();
+  assert.equal(w.charges.length, 1);
+  for (const day of [DUE, '2027-01-06']) {
+    const { waiting } = await attention(day);
+    const row = waiting.find(line => line.scheduleId === kid.schedule);
+    assert.deepEqual([row?.dueOn, row?.chargeNow, row?.blockedBy], [DUE, null, 'lvlup_account_paused'], day);
+    assert.match(row.reasonText, /^Payments are paused at LVLUP Waunakee,.*unless it is more than 5 days late/);
+    assert.ok(!waiting.some(line => line.scheduleId === own.schedule));
+    assert.equal(waiting.find(line => line.scheduleId === cash.schedule).note, null, 'cash has nothing to do with the card');
+  }
+  // Payments to fix, and so Today, have it too.
+  const failed = async (day: string) => (await listFailedPayments(w.pool as any, ENV as any, ['goninjaW'], new Date(day + 'T18:00:00Z')));
+  const listed = await failed(DUE);
+  assert.deepEqual(listed.payments.map(row => [row.familyId, row.nextText, row.owedCents]), [[kid.family, 'Waits for the LVLUP account', 11900]]);
+  assert.deepEqual([listed.declinedFamilies, listed.cards.map(row => row.group)], [0, ['look']], 'nobody calls the family about a declined card');
+  // Not ready for real charges says so.
+  await set('waunakee', `billing_paused = false, environment = 'sandbox'`);
+  assert.match((await attention(DUE)).waiting.find(line => line.scheduleId === kid.schedule).reasonText, /card account there is not ready/);
+  // Late: a person has to charge it, and while it is paused they read why there is no button.
+  await set('waunakee', `billing_paused = true, environment = 'live'`);
+  const late = (await attention('2027-01-11')).waiting.find(line => line.scheduleId === kid.schedule);
+  assert.deepEqual([late.reason, late.chargeNow], ['late', null]);
+  assert.match(late.note, /^Payments are paused at LVLUP Waunakee/);
+  // Started again in time: charged once, and off the list.
+  await set('waunakee', 'billing_paused = false');
+  await w.at('2027-01-07').run();
+  assert.deepEqual(sent().at(-1), ['waunakee', profile, 11900]);
+  assert.deepEqual((await attention('2027-01-07')).waiting.filter(line => line.scheduleId === kid.schedule), []);
+});
+
+test('a declined Go Ninja bill whose LVLUP account is paused says so next to its next try', async () => {
+  const kid = await ninja();
+  w.answers.set(await card(kid.family, 'waunakee'), ['decline']);
+  await w.at(DUE).run();
+  assert.equal((await attention(DUE)).items[0].note, null);
+  await set('waunakee', 'billing_paused = true');
+  assert.match((await attention('2027-01-08')).items[0].note, /Payments are paused at LVLUP Waunakee/);
+});
+
+test('the list to read before release says who is not charged by itself, and the owner\'s list agrees', async () => {
+  await rule(false);
+  const list = readFileSync(new URL('../../docs/crm/goninja-card-families.sql', import.meta.url), 'utf8');
+  const made: Record<string, Kid> = {};
+  const add = async (name: string, over: KidInput, membership = '', schedule = '') => {
+    const kid = made[name] = await ninja({ name, cadence: 'weekly', cents: 12900, ...over });
+    await card(kid.family, 'waunakee');
+    if (membership) await w.pool.query(`update memberships set ${membership} where id = $1`, [kid.membership]);
+    if (schedule) await w.pool.query(`update imported_billing_schedules set ${schedule} where id = $1`, [kid.schedule]);
+  };
+  await add('Card', {});
+  await add('Blank', {}, 'autopay_method = null', 'payment_method_type = null');
+  await add('Chosen', {}, `autopay_method = 'card'`, `payment_method_type = 'manual'`);
+  await add('Manual', {}, 'autopay_method = null', `payment_method_type = 'ACH-manual'`);
+  await add('Cash', {}, 'manual_payment = true');
+  await add('Trial', { status: 'trial' });
+  await add('Hold', { status: 'hold' });
+  await add('Over', {}, `ends_on = '2027-01-04'`);
+  await add('Left', { memberStatus: 'cancelled' });
+  await add('Gone', { status: 'cancelled' });
+  // Their own card at Go Ninja: not a family this is about.
+  await add('Own', {});
+  await card(made.Own.family, 'goninja_waunakee');
+  const rows = await w.rows(list);
+  const says = Object.fromEntries(rows.map(row => [String(row.students).split(' ')[0], row.paid_by_itself]));
+  assert.deepEqual(Object.keys(says).sort(), ['Blank', 'Card', 'Cash', 'Chosen', 'Hold', 'Left', 'Manual', 'Over', 'Trial']);
+  assert.ok(rows.every(row => /^waunakee: Visa \d{4}$/.test(row.saved_at_lvlup)));
+  assert.deepEqual([says.Manual, says.Cash, says.Trial], ['NO: GymDesk had cash, check, or manual', 'NO: marked as paying in person', 'NO: the membership is still a trial']);
+  const yes = Object.keys(says).filter(name => says[name] === 'yes').sort();
+  assert.deepEqual(yes, ['Blank', 'Card', 'Chosen']);
+  // The change the release notes give for a family that said yes to paying by card. One of the two only: the other shows it is needed.
+  await w.pool.query(`update memberships set manual_payment = false, autopay_method = 'card' where id = $1 and location_id in ('goninjaW', 'goninjaV') returning id`, [rows.find(row => /^Manual/.test(row.students))!.membership_id]);
+  yes.push('Manual');
+  assert.equal((await w.rows(list)).find(row => /^Manual/.test(row.students))!.paid_by_itself, 'yes');
+  // The owner's list, and what January 5 really charges, name the same families.
+  const nameOf = (family: string) => Object.keys(made).find(name => made[name].family === family)!;
+  const look = await cardRulePreview(w.pool as any, ENV as any, new Date('2027-01-04T18:00:00Z'));
+  assert.deepEqual(look.families.map(row => nameOf(row.familyId)).sort(), yes);
+  await rule(true);
+  await w.at(DUE).run();
+  const paid = await w.rows(`select family_id::text as family from manual_payments where merchant_location_id = 'waunakee'`);
+  assert.deepEqual(paid.map(row => nameOf(row.family)).sort(), yes);
+});
+
 test('the card that pays for Go Ninja runs out soon: the family is on the list of cards running out', async () => {
   const kid = await ninja();
   await card(kid.family, 'waunakee', { expYear: 2027 });

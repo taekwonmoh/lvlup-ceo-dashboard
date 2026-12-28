@@ -15,7 +15,7 @@ import {
   gatewayInvoiceNumber, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, planBillingRun, recurringInvoiceNumber,
   type PlanLine,
 } from './billing-plan.ts';
-import { chargeOffer, lineReason, lineView, REASON_TEXT, reasonText } from './billing-words.ts';
+import { carrierWaits, chargeOffer, lineReason, lineView, REASON_TEXT, reasonText } from './billing-words.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -135,15 +135,18 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
   // Tomorrow's run takes a bill today's limit left. One that is more than the whole limit is never taken, so a person has to.
   const overCap = (line: PlanLine) => line.reason === 'over_day_cap' && line.totalCents > (schools.get(line.overAt || line.merchantLocationId)?.dayCapCents ?? Infinity);
   const lineOf = new Map(lines.flatMap(line => (line.itemId ? [[line.itemId, line] as const] : [])));
-  const waiting = lines.filter(line => line.kind === 'due' && (!NOT_BILLED_HERE.has(line.blockedBy) || (line.deskOnly && ASKED_AT_DESK.has(line.reason || ''))) && (line.action === 'decide' || line.action === 'no_method' || line.reason === 'pays_in_person' || overCap(line)));
+  // The morning run passes over a bill whose LVLUP account is paused or not ready, without a word. A person is told the day it is due.
+  const onHold = (line: PlanLine | undefined) => carrierWaits(line, config.maxDaysLate);
+  const waiting = lines.filter(line => line.kind === 'due' && (!NOT_BILLED_HERE.has(line.blockedBy) || (line.deskOnly && ASKED_AT_DESK.has(line.reason || ''))) && (line.action === 'decide' || line.action === 'no_method' || line.reason === 'pays_in_person' || overCap(line) || (chargingOn && line.action === 'charge' && !!onHold(line))));
   const offer = (line: PlanLine | undefined) => (chargingOn ? chargeOffer(line) : null);
   return {
     chargingOn,
     items: items.map(item => {
       const line = item.status === 'unconfirmed' ? undefined : lineOf.get(item.id);
+      const words = wordsFor(item, line, today);
       return {
         ...item, ...owedNow(item, line),
-        ...wordsFor(item, line, today), openPayments: line?.openPayments ?? [], noMethod: line?.noMethod ?? null,
+        ...words, note: [words.note, line?.action === 'settle' ? null : onHold(line)].filter(Boolean).join(' ') || null, openPayments: line?.openPayments ?? [], noMethod: line?.noMethod ?? null,
         /** Set when GymDesk may still collect this one, so a person has to say who does. The page sends it back with a charge. */
         gymdeskShows: line?.gymdeskShows ?? null,
         /** What GymDesk took that may be for this one. It goes back with a charge too. */
@@ -160,6 +163,8 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
     }),
     waiting: waiting.map(line => ({
       ...lineView(line), chargeNow: offer(line),
+      note: line.action === 'charge' || line.reason === 'pays_in_person' ? null : onHold(line),
+      ...(line.action === 'charge' ? { reasonText: onHold(line) } : {}),
       ...(overCap(line) ? { reasonText: `This bill is more than ${line.overAt ? `the daily limit of ${accountName(line.overAt)}` : "the school's daily limit"}, so the morning run cannot charge it. Charge it here, or raise the limit on this page, under Turn billing on or off.` } : {}),
     })),
     /** Students whose plan GymDesk replaced, from the day of the load. Neither plan is billed until somebody picks one. */
