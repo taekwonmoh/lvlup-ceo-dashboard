@@ -145,6 +145,18 @@ test('an opted-out phone has no reply box, and an unmatched sender asks for a sc
   }
 });
 
+test('an email that bounced asks for a new address, and an unsubscribed one still says so', async () => {
+  for (const [bounced, words, wrong] of [[true, 'This email address does not work. Ask the family for a new one.', 'unsubscribed'], [undefined, 'This email unsubscribed, so we cannot email it.', 'does not work']] as const) {
+    const desk = bootDesk('#inbox', api({ who: { channel: 'email', address: 'dana@example.test', optedOut: true, bounced } }).answer);
+    await desk.settle();
+    desk.click('mc-open', { 'data-id': IN });
+    await desk.settle();
+    assert.ok(desk.html().includes(words));
+    assert.ok(!desk.html().includes(wrong));
+    assert.ok(!desk.html().includes('data-act="mc-send"'));
+  }
+});
+
 test('a text with no school explains the number it was sent to, when it says one', async () => {
   const who = { locationId: null, name: null, student: null, memberId: null };
   for (const [text, hint] of [['When is open gym?\n\n[Sent to the Go Ninja number.]', true], ['When is open gym?', false]] as const) {
