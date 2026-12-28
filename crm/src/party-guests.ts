@@ -97,7 +97,13 @@ const stateOf = (party: PartyRow, counted: number): State =>
   (isCanceled(party) ? 'canceled' : party.started ? 'closed' : spotsLeft(counted) < 1 ? 'full' : 'open');
 
 const secondFirst = (party: PartyRow): string | null => party.second_child?.first || null;
-const childFirst = (party: PartyRow): string => String(party.child_first || party.child_name || '').trim();
+/** A party from GymDesk can have only the whole name of the child. Its first word is the first name, and the rest is the last name. */
+export function birthdayChild(party: PartyRow): { first: string; last: string } {
+  const [first, last] = [String(party.child_first || '').trim(), String(party.child_last || '').trim()];
+  if (first) return { first, last };
+  const [one, ...rest] = String(party.child_name || '').trim().split(/\s+/);
+  return { first: one, last: last || rest.join(' ') };
+}
 const displayTitle = (party: PartyRow): string => {
   const saved = String(party.party_title || '').trim();
   if (saved) return saved;
@@ -117,7 +123,7 @@ const schoolBrand = (locationId: string): 'goninja' | 'lvlup' => (locationId ===
 
 /** First names only. The title staff or Kiki gave the party often has the last name of the child, so it stays on the host page. */
 function guestNames(party: PartyRow): { childFirst: string; title: string; secondChildFirst: string | null } {
-  const first = String(party.child_first || '').trim() || childFirst(party).split(/\s+/)[0];
+  const { first } = birthdayChild(party);
   return { childFirst: first, title: first ? `${first}'s Birthday Party` : 'Birthday Party', secondChildFirst: secondFirst(party) };
 }
 
@@ -416,7 +422,7 @@ async function hostView(db: Db, party: PartyRow): Promise<Answer> {
   return {
     status: 200,
     body: {
-      state: stateOf(party, counted), childFirst: childFirst(party), title: displayTitle(party), brand: schoolBrand(party.location_id), secondChildFirst: secondFirst(party), hostName: party.host_name, school: place.school,
+      state: stateOf(party, counted), childFirst: birthdayChild(party).first, title: displayTitle(party), brand: schoolBrand(party.location_id), secondChildFirst: secondFirst(party), hostName: party.host_name, school: place.school,
       date: party.date, time: party.time, end: party.end, setUpFrom: minutesBefore(party.time, SET_UP_MINUTES), address: place.address, mapUrl: place.mapUrl,
       paid: party.payment_source ?? null, invoiceNumber: card ? party.invoice_number : null, totalCents: card ? Number(party.order_cents) : null,
       guestLink: guestLink(party), counted, spotsLeft: spotsLeft(counted), includedChildren: INCLUDED_CHILDREN, extraChildren: extra, extraDueAtPartyCents: extra * EXTRA_CHILD_CENTS,
@@ -439,7 +445,7 @@ async function signForBirthdayChild(pool: SqlPool, by: By, code: string, body: R
     if (!signature) throw new CrmError(409, 'no_waiver', 'You will sign the waiver at the front desk.');
     if (signature === 'changed') return waiverChanged(settings);
     const second = party.second_child as { first: string; last: string; age: unknown } | null;
-    const children = [{ first: childFirst(party), last: String(party.child_last || ''), age: party.child_age }, ...(second ? [second] : [])];
+    const children = [{ ...birthdayChild(party), age: party.child_age }, ...(second ? [second] : [])];
     const free = birthdayRows(await partyGuests(client, party.id));
     for (const [index, child] of children.entries()) {
       const at = free.findIndex(guest => String(guest.child_first).toLowerCase() === child.first.toLowerCase());

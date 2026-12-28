@@ -255,10 +255,10 @@
     return link && link !== p.hostLink && !/\/(h\/|party-host)/i.test(link) ? link : '';
   }
   function partyTitle(p) { return ((p.child && p.child.first) || 'Birthday child') + (p.secondChild && p.secondChild.first ? ' and ' + p.secondChild.first : '') + '’s party'; }
-  /** A phone or an iPad has a share sheet with Save Image. On a computer a file is easier. */
+  /** The share sheet of an iPhone or iPad has Save Image. On Android it may only have apps to send to, so that and a computer get a file. An iPad says it is a Macintosh. */
   function shares(file) {
     var nav = root.navigator;
-    try { return !!(nav && nav.share && nav.canShare && root.matchMedia && root.matchMedia('(pointer: coarse)').matches && nav.canShare({ files: [file] })); } catch (err) { return false; }
+    try { return !!(nav && nav.share && nav.canShare && /iPhone|iPad|iPod|Macintosh/.test(nav.userAgent) && root.matchMedia && root.matchMedia('(pointer: coarse)').matches && nav.canShare({ files: [file] })); } catch (err) { return false; }
   }
 
   function openQr(ctx) {

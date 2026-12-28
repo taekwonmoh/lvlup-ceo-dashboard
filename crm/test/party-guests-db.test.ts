@@ -104,6 +104,20 @@ test('a wrong code is not found, and many of them are refused', async () => {
   assert.equal((await ask('', 'GET', `${BASE}/party/${one.guest}`, undefined, { PARTY_BOOKING_ENABLED: '0', BILLING_CHARGES_ENABLED: '0' })).status, 200);
 });
 
+test('a GymDesk party that only has the whole name of the child: first name on both pages and for staff, and the last name is kept', async () => {
+  const one = await party();
+  const version = await waiverOn();
+  for (const [first, whole, says] of [[null, 'Riley Sample', ['Riley', 'Sample']], ['', ' Riley  van  Sample ', ['Riley', 'van Sample']], [null, 'Riley', ['Riley', '']], [null, '', ['', '']]] as const) {
+    await pool.query(`update party_bookings set child_first = $1, child_last = '', child_name = $2`, [first, whole]);
+    const { id } = (await pool.query('select id from party_bookings')).rows[0];
+    const staff = (await ask(owner, 'GET', `/v1/parties/bookings/${id}`)).body.child;
+    assert.deepEqual([(await see(one)).body.childFirst, (await seeHost(one)).body.childFirst, [staff.first, staff.last]], [says[0], says[0], says], whole);
+  }
+  await pool.query(`update party_bookings set child_first = null, child_name = 'Riley Sample'`);
+  assert.equal((await ask('', 'POST', `${BASE}/host/${one.host}/waiver`, { agreed: true, signerName: 'Jordan Sample', version })).status, 200);
+  assert.deepEqual((await pool.query('select child_first, child_last from party_rsvps where is_birthday_child')).rows, [{ child_first: 'Riley', child_last: 'Sample' }]);
+});
+
 test('a waiver is signed only with the words that are on the page now', async () => {
   const one = await party({ secondChild: { first: 'Sam', last: 'Sample', age: 5 } });
   assert.deepEqual([(await see(one)).body.waiver, (await rsvp(one, { waiver: { agreed: true, signerName: 'Pat Guest', version: 'x' } })).body.waiver], [null, 'at_desk']);

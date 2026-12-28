@@ -326,14 +326,15 @@
         said.className = 'gp-said';
         said.setAttribute('role', 'status');
         const touch = () => !!window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+        const apple = () => /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent); // an iPad says it is a Macintosh
         const keep = () => {
           download(url, name);
           said.textContent = touch() ? 'If you cannot find the picture, press and hold it here to save it.' : 'Saved in your downloads as ' + name + '.';
         };
         button.addEventListener('click', () => {
           said.textContent = '';
-          // On a phone or iPad the share sheet has Save Image. A computer has a downloads folder.
-          if (!touch() || !navigator.canShare || !navigator.canShare({ files: [file] })) { keep(); return; }
+          // On an iPhone or iPad the share sheet has Save Image. On Android it may only have apps to send to, so that and a computer download.
+          if (!touch() || !apple() || !navigator.canShare || !navigator.canShare({ files: [file] })) { keep(); return; }
           navigator.share({ files: [file] }).catch(err => { if (!err || err.name !== 'AbortError') keep(); }); // AbortError: they closed it
         });
         box.append(img, button, said);

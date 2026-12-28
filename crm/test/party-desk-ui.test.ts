@@ -442,6 +442,10 @@ const qr: any = {};
 vm.runInNewContext(qrCode, { globalThis: qr, TextEncoder });
 const squares = (link: string) => { const one = qr.GnQr.make(link); return Array.from({ length: one.size }, (_, y) => Array.from({ length: one.size }, (_, x) => one.isDark(x, y) ? '#' : '.').join('')); };
 
+const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 Mobile/15E148 Safari/604.1';
+const IPAD = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.1 Safari/605.1.15'; // an iPad says it is a Mac
+const ANDROID = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/143.0 Mobile Safari/537.36';
+
 /** The page with a pretend canvas. `drawn` has the links that were made into a picture, `words` what was written on it. */
 const qrPage = async (party: object = {}, over: any = {}) => {
   const page = await openParty(party, {}, over);
@@ -453,10 +457,9 @@ const qrPage = async (party: object = {}, over: any = {}) => {
   const node = (tag: string) => tag === 'canvas' ? { getContext: () => pen, toDataURL: () => 'data:image/png;base64,iVBORw0KGgo=' } : { click() { saved.push((this as any).download); }, remove() {} };
   Object.assign(page.document, { createElement: node, body: { appendChild() {} } });
   Object.assign(page.root, { File, atob, URL: { createObjectURL: () => 'blob:1', revokeObjectURL() {} }, GnQr: { ...qr.GnQr, poster: (canvas: any, about: any) => { drawn.push(about.link); return qr.GnQr.poster(canvas, about); } } });
-  /** An iPhone. */
-  const phone = (share: () => Promise<void>) => {
+  const phone = (share: () => Promise<void>, userAgent = IPHONE) => {
     page.root.matchMedia = () => ({ matches: true });
-    Object.assign(page.root.navigator, { canShare: (what: any) => what.files.length === 1, share: (what: any) => { shared.push(what); return share(); } });
+    Object.assign(page.root.navigator, { userAgent, canShare: (what: any) => what.files.length === 1, share: (what: any) => { shared.push(what); return share(); } });
   };
   return { ...page, drawn, words, saved, shared, phone };
 };
@@ -531,7 +534,7 @@ test('a GymDesk party has a QR code too, and a past or canceled one has none', a
   }
 });
 
-test('on a phone Save opens the share sheet, and closing it saves nothing', async () => {
+test('on an iPhone Save opens the share sheet, and closing it saves nothing', async () => {
   const page = await qrPage(SHORT);
   page.phone(async () => { throw Object.assign(new Error('closed'), { name: 'AbortError' }); });
   await page.press('pd-qr');
@@ -540,6 +543,16 @@ test('on a phone Save opens the share sheet, and closing it saves nothing', asyn
   page.phone(async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); });
   await page.press('pd-qr-save');
   assert.deepEqual(page.saved, ['go-ninja-party-0116.png']);
+});
+
+test('Save shares on an iPad too, and downloads on Android, where the share sheet may have no way to save', async () => {
+  for (const [agent, shared, saved] of [[IPAD, 1, 0], [ANDROID, 0, 1]] as const) {
+    const page = await qrPage(SHORT);
+    page.phone(async () => {}, agent);
+    await page.press('pd-qr');
+    await page.press('pd-qr-save');
+    assert.deepEqual([page.shared.length, page.saved.length], [shared, saved], agent);
+  }
 });
 
 test('a browser that cannot draw says to copy the link', async () => {

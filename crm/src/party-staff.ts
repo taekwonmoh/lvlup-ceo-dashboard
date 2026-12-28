@@ -20,7 +20,7 @@ import { CrmError } from './errors.ts';
 import { cleanEmail, cleanName } from './events-public.ts';
 import { readChild, readChildName, readDetails, readExpected, readHost, readLocation, readPhone, readWords, refuseCardNumbers, sayNothingCharged } from './party-book.ts';
 import {
-  birthdayChildren, birthdayWaiver, countChildren, extraChildren, GIVE_BACK, gymdeskName, isCanceled, isToddler, loadParty, lockParty, noteIsForAnother, partyGuests, sha256, signed, spotsLeft, type GuestRow, type PartyRow,
+  birthdayChild, birthdayChildren, birthdayWaiver, countChildren, extraChildren, GIVE_BACK, gymdeskName, isCanceled, isToddler, loadParty, lockParty, noteIsForAnother, partyGuests, sha256, signed, spotsLeft, type GuestRow, type PartyRow,
 } from './party-guests.ts';
 import {
   auditParty, chargeParty, dropRefundedOrders, hostOf, LEDGER, orderOf, orderWentBack, partyAnswer, partyClaimKey, quoteParty, readPartyOrder, samePress, WENT_BACK, writeParty, type Answer, type PartyDeps, type PartyOrder,
@@ -214,7 +214,7 @@ async function partyView(db: Db, actor: Actor, id: string): Promise<Record<strin
   const counted = countChildren(party, guests);
   const card = party.payment_source === 'card';
   const wentBack = card && party.order_id ? await orderWentBack(db, party.order_id) : 0;
-  const child: Child = { first: party.child_first || childName(party), last: party.child_last || '', age: ageOf(party.child_age) };
+  const child: Child = { ...birthdayChild(party), age: ageOf(party.child_age) };
   const base = {
     id, version: party.version, status: isCanceled(party) ? 'canceled' : 'booked', locationId: party.location_id, school: partyPlace(party.location_id).school, slotId: party.slot_id,
     date: party.date, time: party.time, end: party.end, hostName: party.host_name, child, secondChild: party.second_child ?? null, allergies: party.allergies || '',
