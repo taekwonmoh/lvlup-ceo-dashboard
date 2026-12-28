@@ -314,3 +314,167 @@ test('after "for something else" the next morning charges a bill on its normal d
   const left = [...items, ...waiting].map((row: any) => row.scheduleId);
   for (const kid of [before, declined]) assert.ok(left.includes(kid.schedule));
 });
+
+/** A child whose price goes up on January 1. */
+type Bill = { cents: number; next: number; dueOn?: string };
+const rising = async (...bills: Bill[]) => {
+  const kids = await family(...bills.map(({ cents, dueOn }) => ({ cents, dueOn: dueOn || '2027-01-01' })));
+  for (const [index, kid] of kids.entries()) await w.pool.query(`update imported_billing_schedules set rate_2027_cents = $2, rate_effective_on = '2027-01-01' where id = $1`, [kid.schedule, bills[index].next]);
+  return kids;
+};
+const allWait = async (kids: Kid[], reason: string, name: string) => {
+  for (const kid of kids) assert.equal((await waitingFor(kid))?.reason, reason, name);
+  assert.equal(w.charges.length, 0, name);
+};
+
+test('one payment filed under a brother or sister who is due later is a question on the bill that is due first, and stays one on the later bill', async () => {
+  const early = (cents: number, next: number): Bill => ({ cents, next });
+  const late = (cents: number, next: number, dueOn = '2027-01-04'): Bill => ({ cents, next, dueOn });
+  for (const [bills, cents, over] of [
+    [[early(9950, 10950), late(19900, 20900)], 29850, {}],
+    // Eleven days after the payment.
+    [[early(9950, 10950), late(19900, 20900, '2027-01-05')], 29850, {}],
+    [[early(8900, 9900), late(19900, 20900)], 30800, {}],
+    [[early(11145, 12145), late(25900, 26900)], 39045, { kind: 'recurring' }],
+    [[early(5000, 5900), early(5900, 6900), late(24900, 26900, '2027-01-03')], 35800, {}],
+    // With GymDesk's card fee, and not finished yet.
+    [[early(9950, 10950), late(19900, 20900)], 29850 + 866, {}],
+    [[early(8900, 9900), late(18900, 19900)], 27800, { status: 'pending' }],
+    [[early(8900, 9900), late(18900, 19900, '2027-01-05')], 27800, { status: 'pending' }],
+  ] as Array<[Bill[], number, Record<string, unknown>]>) {
+    await w.reset();
+    const kids = await rising(...bills);
+    const name = `${bills.map(bill => bill.cents)} paid ${cents} ${over.status || ''}`;
+    await w.gymdeskPaid(kids[kids.length - 1], '2026-12-25', cents, over);
+    const reason = over.status ? 'gymdesk_pending' : 'gymdesk_unclear';
+    await w.run();
+    await allWait(kids.slice(0, -1), reason, name);
+    // Nobody answers until the later bill is due. Then it closes them all when it is near every one of them, and is a question on each when it is not.
+    await w.through('2027-01-02', '2027-01-05');
+    const closes = !over.status && bills[bills.length - 1].dueOn !== '2027-01-05';
+    if (closes) for (const [index, kid] of kids.entries()) assert.equal((await w.item(kid, bills[index].dueOn || '2027-01-01'))?.status, 'settled', name);
+    else await allWait(kids, reason, name);
+    // An answer about the others leaves the question there.
+    for (const kid of closes ? [] : kids) {
+      await w.run();
+      const row = await waitingFor(kid);
+      assert.equal(row?.reason, reason, name);
+      assert.doesNotMatch(row.reasonText, /moved/);
+      await decide(kid, { action: 'paid', dueOn: row.dueOn, note: 'In GymDesk', payment: `gymdesk:${(row.gymdeskShows?.rows || row.gymdeskPaid)[0].ref}` });
+    }
+    await w.through('2027-01-05', '2027-01-08');
+    assert.equal(w.charges.length, 0, name);
+  }
+});
+
+test('answered on the first morning, before the brother or sister is due, the later bill is still a question', async () => {
+  for (const dueOn of ['2027-01-04', '2027-01-05']) for (const status of ['paid', 'pending']) {
+    await w.reset();
+    const kids = await rising({ cents: 9950, next: 10950 }, { cents: 19900, next: 20900, dueOn });
+    await w.gymdeskPaid(kids[1], '2026-12-25', 29850, { status });
+    await w.run();
+    const row = await waitingFor(kids[0]);
+    await decide(kids[0], { action: 'paid', note: 'In GymDesk', payment: `gymdesk:${(row.gymdeskShows?.rows || row.gymdeskPaid)[0].ref}` });
+    await w.through('2027-01-01', '2027-01-06');
+    await allWait([kids[1]], status === 'paid' ? 'gymdesk_unclear' : 'gymdesk_pending', `${dueOn} ${status}`);
+  }
+});
+
+test('the first child\'s answer keeps the question on the second bill when December was paid at the old prices', async () => {
+  const answers: Array<[string, (kid: Kid, cents: number) => Promise<any>]> = [
+    ['paid with it', paidWith],
+    ['not collected', kid => decide(kid, { action: 'waive', note: 'Sample' })],
+    ['charged here', async (kid, cents) => decide(kid, { action: 'charge_now', confirm: true, expectedCents: cents, gymdeskSeen: (await waitingFor(kid)).gymdeskPaid.map((paid: any) => ({ ref: paid.ref, status: 'paid' })) })],
+  ];
+  for (const [first, second, cents] of [
+    [{ cents: 12900, next: 14900 }, { cents: 6450, next: 8450, dueOn: '2027-01-04' }, 19350],
+    [{ cents: 18900, next: 20900 }, { cents: 7500, next: 9500, dueOn: '2027-01-04' }, 26400],
+  ] as Array<[Bill, Bill, number]>) for (const [name, answer] of answers) {
+    await w.reset();
+    const kids = await rising(first, second);
+    await w.gymdeskPaid(kids[0], '2026-12-25', cents);
+    await w.run();
+    await answer(kids[0], first.next);
+    const before = w.charges.length;
+    await w.through('2027-01-02', '2027-01-06');
+    assert.deepEqual([(await waitingFor(kids[1]))?.reason, w.charges.length - before], ['gymdesk_unclear', 0], `${cents} ${name}`);
+  }
+});
+
+test('a payment that is one child\'s own, or was for December, holds nobody else\'s bill', async () => {
+  // Filed under the later child, at the old price, at the new one, and with the card fee.
+  for (const cents of [19900, 20900, 19900 + 577]) {
+    await w.reset();
+    const kids = await rising({ cents: 9950, next: 10950 }, { cents: 19900, next: 20900, dueOn: '2027-01-04' });
+    await w.gymdeskPaid(kids[1], '2026-12-25', cents);
+    await w.through('2027-01-01', '2027-01-04');
+    assert.deepEqual(w.charges.map(charge => charge.cents), [10950], String(cents));
+  }
+  // Both bills together on December 10. The later child's bill of December 5 was near it.
+  await w.reset();
+  const kids = await rising({ cents: 9950, next: 10950 }, { cents: 19900, next: 20900, dueOn: '2027-01-05' });
+  await w.gymdeskPaid(kids[1], '2026-12-10', 29850);
+  await w.through('2027-01-01', '2027-01-05');
+  assert.deepEqual(w.charges.map(charge => charge.cents), [10950, 20900]);
+});
+
+test('the regular payment of a third child does not hold a bill after a brother\'s was charged', async () => {
+  for (const [own, charged, open] of [[24900, 14900, 10000], [22900, 12900, 10430], [28900, 16900, 11830]]) {
+    await w.reset();
+    await w.startOn('waunakee', '2026-12-28');
+    const kids = await family({ cents: own, dueOn: '2027-01-25' }, { cents: charged, dueOn: '2026-12-28' }, open);
+    await w.gymdeskPaid(kids[0], '2026-12-25', own, { kind: 'recurring', words: 'Standard' });
+    await w.through('2026-12-28', '2027-01-08');
+    assert.deepEqual(w.charges.map(charge => [charge.at, charge.cents]), [['2026-12-28', charged], ['2027-01-01', open]], String(own));
+  }
+});
+
+test('no card is charged for a bill from before billing started here, whatever else it waits for', async () => {
+  const kid = await w.kid({ dueOn: '2026-12-29' });
+  await w.gymdeskPaid(kid, '2026-12-29');
+  await w.run();
+  await decide(kid, { action: 'not_tuition', dueOn: '2026-12-29' });
+  await w.gymdeskPaid(kid, '2026-12-30', 9700, { kind: 'other', words: 'Uniform' });
+  const { items: [item] } = await call('GET', '/v1/admin/billing/attention');
+  assert.deepEqual([item.reason, item.chargeNow, item.gymdeskPaid.length], ['before_start', null, 1]);
+  await refuses(call('POST', `/v1/admin/billing/items/${item.id}/retry`, { confirm: true, expectedCents: 10000, gymdeskSeen: [{ ref: item.gymdeskPaid[0].ref, status: 'paid' }] }), 'not_chargeable');
+  assert.equal(w.charges.length, 0);
+});
+
+test('"for something else" stays on the page with who said it, and can be taken back, before a charge and after one', async () => {
+  const other = async () => (await call('GET', '/v1/admin/billing/attention')).notTuition as any[];
+  const takeBack = (kid: Kid, ref: string) => decide(kid, { action: 'tuition_after_all', payment: `gymdesk:${ref}` });
+  for (const late of [false, true]) {
+    await w.reset();
+    const kid = await w.kid();
+    const stranger = await w.kid();
+    await w.gymdeskPaid(kid, '2026-12-25', 9800, { kind: 'other', words: 'Front desk' });
+    await decide(kid, { action: 'not_tuition', note: 'Uniform' });
+    const [row, ...more] = await other();
+    assert.deepEqual([row.memberNames, row.cents, row.on, row.words, row.by, row.note, more.length], [`${kid.name} Sample`, 9800, '2026-12-25', 'Front desk', 'owner@example.test', 'Uniform', 0]);
+    if (late) await w.run();
+    await refuses(takeBack(stranger, row.ref), 'nothing_to_answer');
+    await refuses(call('POST', `/v1/admin/billing/schedules/${kid.schedule}/decide`, { action: 'tuition_after_all', dueOn: '2027-01-01', payment: `gymdesk:${row.ref}` }, { ...owner, role: 'staff', locationIds: ['waunakee'] }), 'forbidden');
+    assert.deepEqual(await takeBack(kid, row.ref), { status: 'tuition_after_all', charged: false });
+    await refuses(takeBack(kid, row.ref), 'nothing_to_answer');
+    assert.equal((await other()).length, 0);
+    const twice = (await call('GET', '/v1/admin/billing/attention')).paidTwice;
+    if (late) assert.deepEqual(twice.map((one: any) => [one.scheduleId, one.gymdeskCents]), [[kid.schedule, 9800]]);
+    else assert.deepEqual([await why(kid), twice.length], [['gymdesk_unclear'], 0]);
+    // Said once more, it counts for nothing again.
+    if (!late) {
+      await decide(kid, { action: 'not_tuition' });
+      assert.deepEqual([await why(kid), (await other()).length], [['charge'], 1]);
+    }
+  }
+  // Bills it had closed are closed again by the next run.
+  await w.reset();
+  const kids = await pair();
+  await w.gymdeskPaid(kids[0], '2026-12-30', 27000);
+  await w.run();
+  await decide(kids[0], { action: 'not_tuition' });
+  await takeBack(kids[0], (await other())[0].ref);
+  await w.at('2027-01-02').run();
+  for (const kid of kids) assert.deepEqual([(await w.item(kid, '2027-01-01')).status, await w.ledger(kid, '2027-01-01')], ['settled', 'settled']);
+  assert.equal(w.charges.length, 0);
+});

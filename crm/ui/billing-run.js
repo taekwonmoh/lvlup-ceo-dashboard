@@ -225,6 +225,13 @@
     return ' Also open again, under Needs attention: ' + others.map(function (bill) { return (bill.memberNames || 'Member not known') + ', due ' + day(bill.dueOn); }).join('; ') + '.';
   }
 
+  /** A payment somebody said was for something else. */
+  function findOther(ref) {
+    var list = (cells.attention && cells.attention.body && cells.attention.body.notTuition) || [];
+    var row = list.filter(function (one) { return one.ref === ref; })[0];
+    return row ? { id: row.scheduleId, tried: false, row: row } : null;
+  }
+
   /** Any bill on the page a GymDesk payment is on: waiting, looked ahead at, or in a past run. */
   function findPaid(id, due) {
     var lists = [];
@@ -360,6 +367,7 @@
       return billHtml(ctx, view, row, false, cell.body.waiting.some(function (other) { return other.scheduleId === row.scheduleId && other.dueOn < row.dueOn; }));
     };
     var twice = cell.body.paidTwice || [];
+    var other = cell.body.notTuition || [];
     var picks = cell.body.plansToPick || [];
     var inPick = function (row) { return picks.some(function (pick) { return pick.plans.some(function (plan) { return plan.scheduleId === row.scheduleId; }); }); };
     var atDesk = cell.body.waiting.filter(function (row) { return row.reason === 'pays_in_person'; });
@@ -371,6 +379,13 @@
       (bills.length ? bills.join('') : twice.length ? '' : '<p class="quiet">Nothing is waiting for you.</p>') + twice.map(function (row) { return twiceHtml(ctx, row); }).join('') +
       (atDesk.length ? fold(ctx, 'at-desk', 'Pays by cash or check (' + atDesk.length + ')', function () {
         return atDesk.map(untried).join('');
+      }) : '') +
+      (other.length ? fold(ctx, 'not-tuition', 'GymDesk payments that were for something else (' + other.length + ')', function () {
+        return '<p class="meta">Somebody said these were not tuition, so they pay no bill. If that is wrong, take it back.</p>' + other.map(function (row) {
+          return '<div class="br-line"><strong>' + ctx.esc(row.memberNames || 'Member not known') + '</strong><span class="meta">' +
+            ctx.esc([schoolName(ctx, row.locationId), 'GymDesk took ' + ctx.money(row.cents) + ' for ' + day(row.on) + (row.words ? ', ' + row.words : ''), 'said by ' + (row.by || 'staff') + ' on ' + day(row.saidOn) + (row.note ? ', ' + row.note : '')].join(' · ')) + '</span>' +
+            (view.canAct ? '<button type="button" class="textbtn" data-act="br-ask" data-kind="tuition_after_all" data-id="' + ctx.esc(row.ref) + '">It was for tuition</button>' : '') + '</div>';
+        }).join('');
       }) : '');
   }
 
@@ -583,7 +598,7 @@
   /* ---- Dialogs ---- */
 
   var TITLES = {
-    gymdesk_paid: 'GymDesk collected it?', not_tuition: 'Was it for something else?', charge: 'Charge this bill now?', went_through: 'It went through', did_not: 'It did not go through?', paid: 'Already paid', waive: 'Do not collect this bill?',
+    gymdesk_paid: 'GymDesk collected it?', not_tuition: 'Was it for something else?', tuition_after_all: 'Was it for tuition after all?', charge: 'Charge this bill now?', went_through: 'It went through', did_not: 'It did not go through?', paid: 'Already paid', waive: 'Do not collect this bill?',
     move_to: 'Move to another day', stop_duplicate: 'Stop this billing schedule?', keep_both: 'Bill both plans?', use_plan: 'Bill this plan?', both_right: 'Are both plans right?', leave_canceled: 'Leave this student canceled?', run: 'Charge these now?', start: 'Turn on automatic billing',
     pause: 'Pause all payments?', finish: 'End holds and cancellations each morning?', unpause: 'Start payments again?',
   };
@@ -645,6 +660,10 @@
         '<p>Say this for a down payment, a booking, a uniform, or anything else that was not tuition. The payment then never counts for tuition again, for anybody in the family.</p>' +
         '<p>The tuition is still owed. A bill that is still on its normal day is charged by the next morning run, if the family has a saved card or bank account. Any other bill stays under Needs attention until an owner answers it. A bill this payment closed already comes back there too, also one of a brother or sister. Nothing is charged now.</p>' + noteField(ctx, 'What was it for? (you can leave this empty)');
       go = 'It was for something else';
+    } else if (ask.kind === 'tuition_after_all') {
+      body = '<p>GymDesk took ' + esc(ctx.money(row.cents)) + ' for ' + esc(day(row.on)) + '. It counts for tuition again, for the whole family.</p>' +
+        '<p>A bill it pays is closed by the next morning run, or waits for an answer under Needs attention. If a bill was charged here since, the page says that the month was paid twice. Nothing is charged or given back now.</p>' + noteField(ctx, 'Note (you can leave this empty)');
+      go = 'It was for tuition';
     } else if (ask.kind === 'went_through') {
       body = '<p>Find invoice ' + esc(row.invoiceNumber) + ' in Authorize.net and copy its transaction ID.</p><label>Transaction ID<input id="br-txn" inputmode="numeric" autocomplete="off" value="' + esc(typed('br-txn', '')) + '"></label>';
       go = 'Save as paid';
@@ -824,6 +843,7 @@
       body.payment = typed('br-payment', '');
       if (!body.payment) return fail('Pick the payment that was for something else.');
     }
+    if (kind === 'tuition_after_all') body.payment = 'gymdesk:' + bill.row.ref;
     if (kind === 'went_through') body.transactionId = String(typed('br-txn', '')).trim();
     if (kind === 'move_to') body.on = String(typed('br-move', ''));
     if (note) body.note = note;
@@ -837,7 +857,7 @@
       }
     }
     send(ctx, base + (bill.tried ? '/resolve' : '/decide'), 'POST', body, function (res, mine) {
-      if (res.ok) finish(ctx, res.body && res.body.status === 'moved' ? 'Moved to ' + day(res.body.nextBillOn) + '.' + (res.body.thenOn ? ' The bill after that is ' + day(res.body.thenOn) + '.' : '') : res.body && res.body.status === 'picked' ? res.body.planName + ' is billed from now on. Nothing was charged.' : res.body && res.body.status === 'not_tuition' ? 'Saved. ' + (res.body.reopened ? 'The bill is open again, under Needs attention.' : 'The tuition is still owed.') + openToo(res.body.others) + ' Nothing was charged.' : 'Saved.');
+      if (res.ok) finish(ctx, res.body && res.body.status === 'moved' ? 'Moved to ' + day(res.body.nextBillOn) + '.' + (res.body.thenOn ? ' The bill after that is ' + day(res.body.thenOn) + '.' : '') : res.body && res.body.status === 'picked' ? res.body.planName + ' is billed from now on. Nothing was charged.' : res.body && res.body.status === 'not_tuition' ? 'Saved. ' + (res.body.reopened ? 'The bill is open again, under Needs attention.' : 'The tuition is still owed.') + openToo(res.body.others) + ' Nothing was charged. A mistake can be taken back under Needs attention.' : 'Saved.');
       else if (noAnswer(res)) lost(mine);
       else {
         mine.message = messageOf(res, 'That was not saved.');
@@ -919,7 +939,7 @@
         var totals = cells.preview.body.totals;
         ask = { kind: kind, id: oneSchool(ctx), message: '', count: totals.readyCount, cents: totals.readyCents };
       } else {
-        var found = kind === 'not_tuition' ? findPaid(id, el.getAttribute('data-due')) : el.getAttribute('data-pick') === '1' ? findPlan(id) : findBill(id, el.getAttribute('data-tried') === '1', el.getAttribute('data-due'));
+        var found = kind === 'tuition_after_all' ? findOther(id) : kind === 'not_tuition' ? findPaid(id, el.getAttribute('data-due')) : el.getAttribute('data-pick') === '1' ? findPlan(id) : findBill(id, el.getAttribute('data-tried') === '1', el.getAttribute('data-due'));
         if (!found) return true;
         ask = { kind: kind, target: found, message: '' };
       }

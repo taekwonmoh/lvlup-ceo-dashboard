@@ -348,6 +348,8 @@ export type PlanLine = {
   newMethod: boolean;
   /** The CRM would charge this bill now, and no saved method works. The card that has expired, or null for no saved method at all. Never for a family that pays in person. addsFee: the school adds a card fee, and totalCents is without it. */
   needsCard?: { expired: { profileId: string; type: string; brand: string | null; last4: string | null } | null; addsFee: boolean };
+  /** An older bill from before billing started here. No card is charged for it, whatever else it waits for now. */
+  beforeStart?: boolean;
   /** Skipped for a hold: its last day, when it has one. */
   until: string | null;
   invoiceNumber: string;
@@ -1192,7 +1194,7 @@ export async function planBillingRun(db: Queryable, input: {
     const tuitionCents = owedOnItem(item, row, change?.new_amount_cents);
     const line = lineFor(row, item.dueOn, {
       kind: 'retry', itemId: item.id, attempt: item.attempts + 1, retryOn: item.retryOn,
-      tuitionCents, totalCents: tuitionCents, creditCents: item.creditCents, costsAgain: !!item.back,
+      tuitionCents, totalCents: tuitionCents, creditCents: item.creditCents, costsAgain: !!item.back, beforeStart: item.reason === 'before_start',
     });
     // The bill is still owed after a cancel or a hold. It only stops being tried by itself.
     drafts.push({ line: stop ? { ...line, action: 'decide', reason: stop.reason, until: null } : line, row, open: true, item });
@@ -1287,11 +1289,12 @@ export async function planBillingRun(db: Queryable, input: {
   // The desk takes the whole price, so no bill only the desk takes gets a credit, new or opened again. GymDesk takes the ones before the start.
   const creditable = drafts.filter(draft => draft.open && !draft.line.deskOnly && !(draft.line.kind === 'due' && beforeStart(schools, draft)));
   takeCredits(creditable, lots, dayFor, turnOf);
-  const doubts = matchGymdesk(drafts, payments.gymdesk, lots, await answeredBills(db, payments.gymdesk));
+  const plans = await loadFamilyPlans(db, families);
+  const doubts = matchGymdesk(drafts, payments.gymdesk, lots, await answeredBills(db, payments.gymdesk), plans);
   const held = matchLedger(drafts, payments, lots, input.promise);
   takeCredits(creditable.filter(draft => draft.open), lots, dayFor, turnOf);
   holdUnclearGymdesk(drafts, payments.gymdesk, held, doubts);
-  holdPending(drafts.filter(draft => !beforeStart(schools, draft)), await loadPending(db, { gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))], families, from: gymdeskFrom, on }), held);
+  holdPending(drafts.filter(draft => !beforeStart(schools, draft)), await loadPending(db, { gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))], families, from: gymdeskFrom, on }), held, plans);
   const unanswered = await unansweredBills(db, rows.map(row => row.id));
   for (const draft of drafts) {
     if (!unanswered.has(`${draft.row.id}:${draft.line.paidOnDay}`)) continue;
@@ -1516,7 +1519,7 @@ function exactlyTogether(cents: number, family: Draft[]): number[] | null {
 }
 
 /** A bill of the family that is not open any more, and the payments it was closed with. */
-type Answered = { familyId: string; locationId: string; dueOn: string; cadence: string | null; cents: number; creditCents: number; paidWith: string[] };
+type Answered = { scheduleId: string; charged: boolean; familyId: string; locationId: string; dueOn: string; cadence: string | null; cents: number; creditCents: number; paidWith: string[] };
 
 /**
  * Bills around these payments that somebody answered, or that were charged. A family payment is still
@@ -1527,16 +1530,96 @@ async function answeredBills(db: Queryable, payments: Payment[]): Promise<Answer
   if (!asks.length) return [];
   const days = asks.map(payment => payment.on).sort();
   return (await db.query(
-    `select ms.family_id::text as family_id, i.location_id, i.bill_date::text as due_on, s.billing_cadence, i.amount_cents, i.credit_cents,
+    `select i.schedule_id::text as schedule_id, i.status = 'charged' as charged, ms.family_id::text as family_id, i.location_id, i.bill_date::text as due_on, s.billing_cadence, i.amount_cents, i.credit_cents,
             array(select (x->>'source') || ':' || (x->>'ref') from jsonb_array_elements(i.settled_with) x) as paid_with
        from recurring_billing_items i join memberships ms on ms.id = i.membership_id join imported_billing_schedules s on s.id = i.schedule_id
       where ms.family_id = any($1::uuid[]) and i.bill_date between $2::date - 10 and $3::date + 10
         and (i.status in ('charged', 'settled', 'waived', 'unconfirmed') or (i.status = 'planned' and i.live_claim))`,
     [[...new Set(asks.map(payment => payment.familyId))], days[0], days[days.length - 1]],
   )).rows.map((row): Answered => ({
-    familyId: String(row.family_id), locationId: String(row.location_id), dueOn: String(row.due_on), cadence: text(row.billing_cadence),
+    scheduleId: String(row.schedule_id), charged: row.charged === true, familyId: String(row.family_id), locationId: String(row.location_id), dueOn: String(row.due_on), cadence: text(row.billing_cadence),
     cents: int(row.amount_cents), creditCents: int(row.credit_cents), paidWith: row.paid_with as string[],
   }));
+}
+
+/** A plan of the family, whenever its next bill is. `prices`: the old one and the 2027 one, because GymDesk may have taken either. */
+type FamilyPlan = { id: string; familyId: string; locationId: string; gymdeskMemberId: string; dueOn: string | null; cadence: RecurringCadence | null; prices: number[] };
+
+async function loadFamilyPlans(db: Queryable, families: string[]): Promise<FamilyPlan[]> {
+  if (!families.length) return [];
+  return (await db.query(
+    `select s.id::text as id, ms.family_id::text as family_id, s.location_id, s.gymdesk_member_id, s.crm_next_bill_on::text as crm_next_bill_on, s.gymdesk_next_bill_on::text as gymdesk_next_bill_on,
+            s.billing_cadence, s.amount_cents, s.rate_2027_cents, s.discount_bps
+       from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
+      where ms.family_id = any($1::uuid[]) and s.schedule_status in ('active', 'paused') order by s.id`,
+    [families],
+  )).rows.map((row): FamilyPlan => ({
+    id: String(row.id), familyId: String(row.family_id), locationId: String(row.location_id), gymdeskMemberId: String(row.gymdesk_member_id || ''),
+    dueOn: dueDateOf({ crm_next_bill_on: asDay(row.crm_next_bill_on), gymdesk_next_bill_on: asDay(row.gymdesk_next_bill_on) }), cadence: cadenceOf(text(row.billing_cadence)),
+    prices: [...new Set([int(row.amount_cents), int(row.rate_2027_cents)].map(cents => applyImportedDiscount(cents, int(row.discount_bps))))].filter(cents => cents > 0),
+  }));
+}
+
+type FamilyPayment = Pick<Payment, 'cents' | 'on' | 'familyId' | 'locationId' | 'gymdeskMemberId' | 'what'>;
+
+/**
+ * The plans one GymDesk payment may be for together, by schedule, also the ones that are not due yet:
+ * brothers and sisters can have different billing days. Every plan counts at its old and its 2027 price.
+ * Plans that add up to the payment to the cent are the answer. When none do, the ones close to it that
+ * have the named child among them are, but not with a plan that was paid some other way (`apart`).
+ * Empty for the regular payment of the child it names.
+ */
+function sharedBy(payment: FamilyPayment, plans: FamilyPlan[], apart: Set<string>): Set<string> {
+  let sets: Array<{ plans: FamilyPlan[]; cents: number }> = [{ plans: [], cents: 0 }];
+  for (const plan of plans) {
+    if (plan.familyId !== payment.familyId || plan.locationId !== payment.locationId) continue;
+    // Nothing that is already too much for this payment is looked at any further.
+    sets = [...sets, ...sets.flatMap(set => plan.prices.filter(cents => near(payment.cents, set.cents + cents) || set.cents + cents < payment.cents).map(cents => ({ plans: [...set.plans, plan], cents: set.cents + cents })))];
+  }
+  const isNamed = (plan: FamilyPlan) => !!plan.gymdeskMemberId && plan.gymdeskMemberId === payment.gymdeskMemberId;
+  const exact = sets.filter(set => set.plans.length > 0 && isExactly(payment.cents, set.cents, set.plans.length));
+  const own = payment.what === 'other' ? [] : exact.filter(set => set.plans.every(isNamed));
+  if (own.some(set => set.plans.length === 1)) return new Set();
+  const several = (own.length ? own : exact).filter(set => set.plans.length > 1);
+  const found = several.length ? several : sets.filter(set => set.plans.length > 1 && near(payment.cents, set.cents) && set.plans.some(isNamed)
+    // More than the child it names is billed, or it is for that child alone.
+    && set.plans.filter(isNamed).every(plan => Math.min(...plan.prices) < payment.cents) && !set.plans.every(isNamed) && !set.plans.some(plan => apart.has(plan.id)));
+  return new Set(found.flatMap(set => set.plans.map(plan => plan.id)));
+}
+
+/** Does this plan have a bill close to that day? The dates before and after its next bill count too. */
+function billsAround(plan: FamilyPlan, on: string): boolean {
+  let day = plan.dueOn;
+  for (let step = 0; day && step < 60; step += 1) {
+    const off = daysApart(on, day);
+    if (Math.abs(off) <= matchDays(plan.cadence)) return true;
+    if (!plan.cadence) return false;
+    const next: string = off > 0 ? previousBillDate(day, plan.cadence) : advanceBillDate(day, plan.cadence);
+    // It went past that day.
+    if (off > 0 !== daysApart(on, next) > 0 && Math.abs(daysApart(on, next)) > matchDays(plan.cadence)) return false;
+    day = next;
+  }
+  return false;
+}
+
+/**
+ * Can a payment for several plans be for this bill? Near its date, as any payment. Or a while before
+ * it, when it was near another child's bill and not near this child's bill before.
+ */
+function sharedInTime(payment: FamilyPayment, { row, line }: Draft, shared: Set<string>, plans: FamilyPlan[]): boolean {
+  const days = matchDays(row.cadence);
+  if (daysOff(payment.on, line) <= days) return true;
+  const ahead = daysApart(payment.on, line.dueOn);
+  return !!row.cadence && ahead > 0 && ahead <= days * 2 && Math.abs(daysApart(payment.on, previousBillDate(line.dueOn, row.cadence, row.anchorDay))) > days
+    && plans.some(plan => plan.id !== row.id && shared.has(plan.id) && billsAround(plan, payment.on));
+}
+
+/** The open bills a payment for several plans may be for. */
+function sharedBills(payment: FamilyPayment, drafts: Draft[], plans: FamilyPlan[], apart: Set<string> = new Set()): Draft[] {
+  const mine = drafts.filter(draft => draft.open && draft.row.familyId === payment.familyId && draft.row.locationId === payment.locationId);
+  if (!payment.familyId || !mine.length) return [];
+  const shared = sharedBy(payment, plans, apart);
+  return mine.filter(draft => shared.has(draft.row.id) && sharedInTime(payment, draft, shared, plans));
 }
 
 /**
@@ -1545,9 +1628,10 @@ async function answeredBills(db: Queryable, payments: Payment[]): Promise<Answer
  * other amounts. One that is plainly for something else closes nothing, and one GymDesk does not call
  * tuition only closes a bill of exactly that price. Answers the bills such a payment comes close to: a
  * person says what it was for, and none of them is charged before that. An answer about one child's
- * bill (`answered`) is not one about the others.
+ * bill (`answered`) is not one about the others. `plans`: a payment can also be for a brother or sister
+ * whose bill is not due yet, and then it is a question on the bill that is.
  */
-function matchGymdesk(drafts: Draft[], payments: Payment[], lots: TuitionLot[], answered: Answered[]): Map<Draft, Set<Payment>> {
+function matchGymdesk(drafts: Draft[], payments: Payment[], lots: TuitionLot[], answered: Answered[], plans: FamilyPlan[]): Map<Draft, Set<Payment>> {
   const doubts = new Map<Draft, Set<Payment>>();
   const doubt = (draft: Draft, payment: Payment) => doubts.set(draft, (doubts.get(draft) || new Set()).add(payment));
   const open = drafts.filter(draft => draft.open).sort((a, b) => a.line.dueOn.localeCompare(b.line.dueOn));
@@ -1581,7 +1665,10 @@ function matchGymdesk(drafts: Draft[], payments: Payment[], lots: TuitionLot[], 
       && (!bill.paidWith.length || bill.paidWith.includes(`gymdesk:${payment.ref}`)));
     const isNear = (bills: Answered[]) => [0, 1].some(credit => near(payment.cents, family.reduce((sum, { line }) => sum + line.tuitionCents + credit * line.creditCents, 0)
       + bills.reduce((sum, bill) => sum + bill.cents + credit * bill.creditCents, 0)));
-    if (family.length && done.length && isNear(done)) for (const draft of family) doubt(draft, payment);
+    // The regular payment of a brother or sister, to the cent, says nothing about bills that were charged with no answer from anybody.
+    const isRegular = payment.what === 'tuition' && payment.prices.some(price => isExactly(payment.cents, price.cents)) && done.every(bill => bill.charged)
+      && !payment.prices.some(price => [...family.map(draft => draft.row.id), ...done.map(bill => bill.scheduleId)].includes(price.scheduleId));
+    if (family.length && done.length && !isRegular && isNear(done)) for (const draft of family) doubt(draft, payment);
     if (family.length < 2 || !(payment.left > 0)) continue;
     const prices = exactlyTogether(payment.cents, family);
     // The regular payment of a brother or sister whose bill is not one of these.
@@ -1592,6 +1679,15 @@ function matchGymdesk(drafts: Draft[], payments: Payment[], lots: TuitionLot[], 
     } else if (prices || isNear([])) {
       for (const draft of family) doubt(draft, payment);
     }
+  }
+  // One for several plans, also when only one of them has a bill open now.
+  for (const payment of payments) {
+    if (!(payment.left || payment.rest)) continue;
+    const paidApart = [
+      ...answered.filter(bill => Math.abs(daysApart(payment.on, bill.dueOn)) <= matchDays(bill.cadence) && bill.paidWith.length && !bill.paidWith.includes(`gymdesk:${payment.ref}`)).map(bill => bill.scheduleId),
+      ...drafts.filter(({ line }) => line.action === 'settle' && !line.settledWith.some(part => part.ref === payment.ref)).map(({ row }) => row.id),
+    ];
+    for (const draft of sharedBills(payment, open, plans, new Set(paidApart))) doubt(draft, payment);
   }
   return doubts;
 }
@@ -1702,7 +1798,7 @@ function holdUnclearGymdesk(drafts: Draft[], payments: Payment[], held: Map<Draf
       return mine || !payment.prices.length || coversMore(payment);
     });
     if (!unclear.length) continue;
-    line.gymdeskPaid = unclear.map(payment => ({ ref: payment.ref, cents: payment.cents, on: payment.on, otherSchool: oldSchool(payment), oldDay: !nearDate(payment, draft), ...(payment.words ? { words: payment.words } : {}) }));
+    line.gymdeskPaid = unclear.map(payment => ({ ref: payment.ref, cents: payment.cents, on: payment.on, otherSchool: oldSchool(payment), oldDay: !nearDate(payment, draft) && daysOff(payment.on, line) <= matchDays(row.cadence), ...(payment.words ? { words: payment.words } : {}) }));
     line.openPayments = [...line.openPayments, ...unclear.map(payment => ({ ...openPayment(payment), cents: spare(payment) }))];
     // Money that went back is collected at the desk, whatever GymDesk has.
     if (!held.has(draft) && !NEVER_CHARGED.has(draft.item?.reason)) held.set(draft, 'gymdesk_unclear');
@@ -1742,7 +1838,7 @@ async function loadPending(db: Queryable, input: { gymdeskIds: string[]; familie
               where s.location_id = p.location_id and s.gymdesk_member_id = p.gymdesk_member_id and s.schedule_status = 'active' and c.cents is not null) as plans
        from imported_payments p left join members m on m.id = p.member_id
       where (p.gymdesk_member_id = any($3::text[]) or m.family_id = any($4::uuid[]))
-        and coalesce(p.scheduled_on, p.paid_on) between $1::date - 10 and $2::date + 10
+        and coalesce(p.scheduled_on, p.paid_on) between $1::date - 20 and $2::date + 10
         and lower(btrim(coalesce(p.status, ''))) not in ${WENT_THROUGH}
         and lower(btrim(coalesce(p.status, ''))) not in ('refunded', 'partially refunded', 'canceled', 'cancelled', 'void', 'voided', 'scheduled', 'upcoming')
         and ${gymdeskTuitionSql('p')}
@@ -1792,15 +1888,15 @@ const NEVER_CHARGED = new Set<string | null | undefined>(['payment_returned', 'p
  * have a payment open there for the old plan. Nobody here is billed for that GymDesk number any more,
  * so it holds the new plan's bill, and a brother's or sister's, just as one that is already paid does.
  */
-function holdPending(drafts: Draft[], pending: Pending[], held: Map<Draft, PlanReason>): void {
+function holdPending(drafts: Draft[], pending: Pending[], held: Map<Draft, PlanReason>, plans: FamilyPlan[]): void {
   const noPlan = (payment: Pending, row: ScheduleRow) => !payment.plans.length && payment.locationId === row.locationId
     && ((!!payment.studentId && row.memberIds.includes(payment.studentId)) || (!!payment.familyId && payment.familyId === row.familyId));
   const elsewhere = (payment: Pending, row: ScheduleRow) => noPlan(payment, row) || fromOldSchool(payment, payment.plans, row);
   // A plan GymDesk may know: brought over from there, or in the place of one that was.
   const known = ({ row }: Draft, payment: Pending) => (!!row.gymdeskMemberId && row.source !== 'crm') || elsewhere(payment, row);
-  const may = ({ row, line, item }: Draft, payment: Pending) => line.tuitionCents > 0 && !line.deskOnly && item?.reason !== 'before_start'
-    && (payment.locationId === row.locationId || fromOldSchool(payment, payment.plans, row)) && daysOff(payment.on, line) <= matchDays(row.cadence)
-    && !(payment.byHand && paysInPerson(row)) && !payment.answered.includes(row.id);
+  const may = (draft: Draft, payment: Pending) => mayAnyDay(draft, payment) && daysOff(payment.on, draft.line) <= matchDays(draft.row.cadence);
+  const mayAnyDay = ({ row, line, item }: Draft, payment: Pending) => line.tuitionCents > 0 && !line.deskOnly && item?.reason !== 'before_start'
+    && (payment.locationId === row.locationId || fromOldSchool(payment, payment.plans, row)) && !(payment.byHand && paysInPerson(row)) && !payment.answered.includes(row.id);
   // GymDesk does not know of a credit, or of a part paid here, so it collects the whole price.
   const whole = ({ line }: Draft) => line.tuitionCents + line.creditCents + (line.kind === 'due' ? line.deskPaidCents : 0);
   const found = new Map<Draft, Pending[]>();
@@ -1837,6 +1933,10 @@ function holdPending(drafts: Draft[], pending: Pending[], held: Map<Draft, PlanR
       const asked = known(draft, payment) ? forAll || more * 10 >= whole(draft) * 9 : !forAll && (more * 10 >= whole(draft) * 9 || (more * 10 >= draft.line.tuitionCents && payment.cents * 2 >= own * 3));
       if (asked && (forAll || draft.row.gymdeskMemberId !== payment.gymdeskMemberId)) hold(draft, payment);
     }
+  }
+  // One for several plans, also when only one of them has a bill open now.
+  for (const payment of pending) for (const draft of sharedBills(payment, drafts, plans)) {
+    if (mayAnyDay(draft, payment) && pendingLeft(payment, [draft.row.id]) > 0) hold(draft, payment);
   }
   for (const [draft, payments] of found) {
     const { line, row, item } = draft;
