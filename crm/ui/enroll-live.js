@@ -433,6 +433,7 @@
         return '<button type="button" class="en-chip' + (at.kind === k[0] ? ' on' : '') + '" data-enl-act="kind" data-id="' + k[0] + '">' + k[1] + '</button>';
       }).join('') + '</div>' +
       '<label class="en-field"><span>School</span><select data-enl="schoolId">' + ctx.schools.map(function (s) { return '<option value="' + esc(s.id) + '"' + (s.id === at.schoolId ? ' selected' : '') + '>' + esc(s.name) + '</option>'; }).join('') + '</select></label>' +
+      (at.kind !== 'trial' && at.schoolId === 'goninjaW' && ctx.afterSchool ? '<div class="en-aside"><p>After School has its own form. It counts the spots and works out the price.</p>' + button('after-school', 'Add a student to After School', '') + '</div>' : '') +
       (at.kind === 'trial' ? trialHtml() : memberHtml())) + '</div></div></div>';
     host.querySelector('.en-scroll').scrollTop = at.done ? 0 : top;
     var alert = at.error && host.querySelector('[role=alert]');
@@ -539,6 +540,7 @@
     var act = el.getAttribute('data-enl-act');
     var id = el.getAttribute('data-id');
     if (act === 'close') { askClose(); return; }
+    if (act === 'after-school' && ctx.afterSchool) { var form = ctx.afterSchool; close(); form(); return; }
     if (at.busy) return;
     if (act === 'kind') { at.kind = id; at.error = ''; render(); askQuote(); return; }
     if (act === 'plans-retry') { loadSchool(); return; }

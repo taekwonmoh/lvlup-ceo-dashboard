@@ -104,7 +104,7 @@
     host.ui.listScope = host.ui.growthScope = bag.schoolScope;
   }
   function resetPages() {
-    ['CrmGoNinjaHome', 'CrmAfterSchool', 'CrmCampsDesk', 'CrmGnKid', 'CrmGnBooking', 'CrmGnCaller'].forEach(function (key) { if (root[key] && root[key].reset) root[key].reset(); });
+    ['CrmGoNinjaHome', 'CrmAfterSchoolSpots', 'CrmAfterSchool', 'CrmCampsDesk', 'CrmGnKid', 'CrmGnBooking', 'CrmGnCaller'].forEach(function (key) { if (root[key] && root[key].reset) root[key].reset(); });
     // The register keeps the location of the last sale. That location decides which bank account gets the money.
     clearShop();
   }
