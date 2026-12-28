@@ -292,7 +292,7 @@
     }
     head += newsHtml(ctx, who);
     if (who.optedOut) {
-      return back + head + log + '<p class="compose-warn">' + (sms ? 'This phone opted out of texts by replying STOP. We can text again after they reply START.' : 'This email unsubscribed, so we cannot email it.') + '</p>';
+      return back + head + log + '<p class="compose-warn">' + (sms ? 'This phone opted out of texts by replying STOP. We can text again after they reply START.' : who.bounced ? 'This email address does not work. Ask the family for a new one.' : 'This email unsubscribed, so we cannot email it.') + '</p>';
     }
     var on = who.deliveryOn && ctx.canSend(who.channel);
     return back + head + log + '<div class="family-compose"><label>Reply by ' + (sms ? 'text' : 'email') + '<textarea id="staff-draft"' + (sms ? '' : ' data-pictures="open-' + st.open.draft + '"') + ' maxlength="' + sendMax(who.channel) + '">' + esc(ctx.ui.draft || '') + '</textarea></label>' +
