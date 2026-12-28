@@ -53,6 +53,7 @@ import { addPaymentTask } from './payment-tasks.ts';
 import { dayLabel } from './dates.ts';
 import { deliverOutbound, outboundIdempotencyKey, type OutboundEnv } from './outbound.ts';
 import { dbOutboundLog } from './outbound-log.ts';
+import { featureOn } from './feature-flags.ts';
 import { isSuppressed } from './message-suppressions.ts';
 import { resendSender } from './email-resend.ts';
 import { schoolSender } from './school-senders.ts';
@@ -427,7 +428,7 @@ function spotPrice(event: PublicEvent, buyer: Buyer): { amountCents: number | nu
 const costsMoney = (event: PublicEvent, buyer: Buyer, tierId: string | null = null): boolean =>
   (basePriceCents(event, buyer, tierId) ?? 0) > 0 || (!tierId && spotPrice(event, buyer) !== null);
 
-async function loadRoster(pool: SqlPool, actor: Actor, found: PublicEvent, enabled: boolean): Promise<RosterView> {
+export async function loadRoster(pool: SqlPool, actor: Actor, found: PublicEvent, enabled: boolean): Promise<RosterView> {
   await finishOrdersFor(pool, found.id);
   const event = await loadEventById(pool, found.id) ?? found;
   const records = await loadEventRosterRecords(pool, event.id);
@@ -987,7 +988,7 @@ async function transferRegistration(
 }
 
 /** An event every school shares has no school of its own. Any other belongs to the schools on the login. */
-function assertEventSchool(actor: Actor, locationId: string | null | undefined): void {
+export function assertEventSchool(actor: Actor, locationId: string | null | undefined): void {
   if (locationId && !canSeeLocation(actor, locationId)) throw new CrmError(404, 'event_not_found', 'Event not found.');
 }
 
@@ -1101,7 +1102,8 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
 
   // GET /v1/events/:id/roster — always available (read-only).
   if (method === 'GET' && parts[3] === 'roster') {
-    return { status: 200, body: await loadRoster(pool, actor, event, enabled) };
+    const roster = await loadRoster(pool, actor, event, enabled);
+    return { status: 200, body: await featureOn(pool, 'event_roster_messages') ? { ...roster, canMessage: true } : roster };
   }
 
   // POST /v1/events/:id/register — validate + price; persist only when enabled.

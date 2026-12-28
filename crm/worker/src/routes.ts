@@ -63,6 +63,7 @@ import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.t
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
 import { handleEmailPictures, isEmailPicturePath, isPictureUpload } from '../../src/email-picture-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
+import { handleEventMessages, isEventMessagesPath } from '../../src/event-messages.ts';
 import { handleNewsletters, isNewsletterImageUpload, isNewsletterPath as isNewsletterStudioPath } from '../../src/newsletter-studio.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
 import { handleGuardianEdit, isGuardianEditPath } from '../../src/guardian-edit.ts';
@@ -1353,6 +1354,12 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         pool: pool as unknown as SqlPool,
+      });
+    }
+    // Email or text the people on an event's roster. Off until event_roster_messages is on.
+    if (isEventMessagesPath(method, parts)) {
+      return await handleEventMessages({
+        method, parts, actor, body: method === 'GET' ? {} : await readJson(), env, pool: pool as unknown as SqlPool,
       });
     }
     // Two-way texts and emails, one conversation per phone or email.

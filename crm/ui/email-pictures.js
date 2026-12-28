@@ -128,7 +128,7 @@
     } else if (!isText && held[key]) {
       store[key] = held[key].plain === text ? held[key].full : (text ? text + '\n' : '') + held[key].marks.join('\n') + '\n';
       delete held[key];
-    } else if (isText && held[key] && !text) delete held[key];
+    } else if (isText && held[key] && held[key].plain && !text) delete held[key];
     return store[key] || '';
   }
   function leftOut(store, key) {
@@ -206,7 +206,7 @@
   function build(area) {
     var id = area.id, draft = area.getAttribute('data-pictures') || '';
     // Another message in the same box starts clean. What was on its way for the old one sees that and stops.
-    if (st(id).draft !== draft) boxes[id] = fresh(draft);
+    if (st(id).draft !== draft) { boxes[id] = fresh(draft); if (typing === id) typing = ''; }
     var mine = st(id);
     moved(area.value);
     var label = area.closest('label');
@@ -326,8 +326,8 @@
     });
     box.addEventListener('input', function (event) { event.stopPropagation(); typed(); });
     box.addEventListener('focus', function () { typing = id; noteSpot(); });
-    // A redraw takes the box out of the page. That is not somebody leaving it.
-    box.addEventListener('blur', function () { if (box.isConnected) typing = ''; });
+    // A redraw takes the box out of the page. That is not somebody leaving it, and Chrome says so a moment too early.
+    box.addEventListener('blur', function () { setTimeout(function () { if (box.isConnected && doc().activeElement !== box && typing === id) typing = ''; }, 0); });
     ['keyup', 'mouseup', 'touchend'].forEach(function (kind) { box.addEventListener(kind, noteSpot); });
     box.addEventListener('click', function (event) {
       var pic = event.target.closest('.ep-pic');
@@ -405,8 +405,10 @@
     drawBar();
     drawNote();
     if (typing === id && (!doc().activeElement || doc().activeElement === doc().body)) {
+      var back = mine.to == null ? area.value.length : mine.to; // getting the focus moves it to the top first
       box.focus({ preventScroll: true });
-      place(box, mine.to == null ? area.value.length : mine.to);
+      place(box, back);
+      noteSpot();
     }
   }
 
@@ -460,6 +462,7 @@
   /** After every draw. */
   function mount() {
     if (!doc() || !doc().querySelectorAll) return;
+    if (typing && !doc().getElementById(typing)) typing = ''; // that page is gone
     if (on() && VALUE) [].forEach.call(doc().querySelectorAll('textarea[data-pictures]:not([data-ep-on])'), build);
     fill();
   }

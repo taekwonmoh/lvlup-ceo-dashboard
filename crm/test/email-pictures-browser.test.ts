@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { full, ok } from './live-desk-fixtures.ts';
+import { EVENT, full, ok } from './live-desk-fixtures.ts';
 import type { Reply } from './live-desk-harness.ts';
 
 const MAC = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -23,7 +23,18 @@ let stuck: (() => void) | null = null;
 let hold = false;
 const chat = (n: number, name: string) => ({ id: 'in_00000000-0000-4000-8000-00000000000' + n, channel: 'email', address: name.toLowerCase() + '@example.test', name, relation: 'Mom', memberId: null, student: null, locationId: 'waunakee', optedOut: false });
 const CHATS = [chat(1, 'Avery'), chat(2, 'Blake')];
-async function answer(path: string, method: string): Promise<Reply> {
+const posted: any[] = [];
+const PEOPLE = [{ id: '00000000-0000-4000-8000-000000000401', name: 'Ava Alder', status: 'registered', unpaid: false, noWaiver: false, guest: false }];
+async function answer(path: string, method: string, body: any): Promise<Reply> {
+  if (path === '/v1/desk/events') return ok({ charges: false, payOnlineSchools: [], events: [{ id: EVENT, title: 'Winter Camp', name: 'Winter Camp', type: 'camp', eventType: 'camp', date: '2027-01-20', endDate: '2027-01-20', time: '', locationId: 'waunakee', capacity: 9, registered: 1, tiers: [] }] });
+  if (path === `/v1/events/${EVENT}/roster`) return ok({ eventId: EVENT, capacity: 9, registered: 1, checking: [], attendees: [{ id: PEOPLE[0].id, memberId: null, name: 'Ava Alder', kind: 'member', status: 'registered' }], canMessage: true });
+  if (path === `/v1/events/${EVENT}/messages`) {
+    if (method === 'GET') return ok({ event: { id: EVENT, name: 'Winter Camp', when: null, locationId: 'waunakee' }, people: PEOPLE, messages: [] });
+    posted.push(body);
+    return ok(body.confirm ? { sent: true, results: [{ id: PEOPLE[0].id, ids: body.registrationIds, status: 'sent', reason: null }] } : {
+      channel: 'email', held: [], removed: 0, batchSize: 20, deliveryOn: true, testMode: false, quietHours: false, size: null, replyElsewhere: [], samples: [{ name: 'Ava Alder', subject: body.subject, text: body.body.replaceAll('{first}', 'Ava') }],
+      recipients: [{ id: PEOPLE[0].id, ids: [PEOPLE[0].id], name: 'Ava Alder', to: [{ key: 'k1', address: 'pat@example.test', name: 'Pat Alder', relation: 'Mom', on: true }] }] });
+  }
   if (path === '/v1/crm-flags') return ok({ flags: { email_pictures: true } });
   if (path === '/v1/health') return ok({ ok: true, staffMessages: '1', smsDelivery: '1', emailDelivery: '1', outboundMode: 'live' });
   if (path === '/v1/messages/pictures' && method === 'PUT') {
@@ -40,9 +51,10 @@ async function answer(path: string, method: string): Promise<Reply> {
 let chrome: ReturnType<typeof spawn>, dir = '', origin = '', ws: WebSocket, last = 0;
 const server = createServer(async (req, res) => {
   const path = new URL(req.url || '/', 'http://x').pathname;
-  for await (const part of req) void part;
+  const parts: Buffer[] = [];
+  for await (const part of req) parts.push(part);
   if (path.startsWith('/v1/')) {
-    const reply = await answer(path, req.method || 'GET');
+    const reply = await answer(path, req.method || 'GET', /json/.test(req.headers['content-type'] || '') && parts.length ? JSON.parse(Buffer.concat(parts).toString()) : null);
     res.writeHead(reply.status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(reply.body));
     return;
@@ -216,4 +228,31 @@ test('a drawing the browser will not give back is refused, and Send is not block
   await pause(600);
   assert.equal(await run(`CrmEmailPictures.busy()`), false);
   assert.match(await run(`document.querySelector('.ep-note').textContent`), /That file is not a picture we can use\. Use a JPEG, PNG, or WebP\./);
+});
+
+test('an email to an event roster takes a picture, waits for it, and sends it where it was put', { skip }, async () => {
+  await open('#event/' + EVENT);
+  await until(`document.querySelector('[data-act="em-open"][data-channel="email"]')`);
+  await click('[data-act="em-open"][data-channel="email"]');
+  await until(`document.querySelector('.em-sheet .ep-box') && document.querySelector('[data-act="em-review"]') && !document.querySelector('[data-act="em-review"]').disabled`);
+  await run(`(() => { const e = document.getElementById('em-subject'); e.value = 'Camp'; e.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.em-sheet .ep-box').focus(); })()`);
+  await type('Hi {first},');
+  hold = true;
+  await paste(PHOTO);
+  await until(`CrmEmailPictures.busy()`);
+  while (!stuck) await pause(20);
+  posted.length = 0;
+  await click('[data-act="em-review"]');
+  assert.match(await run(`document.body.innerText`), /Wait a moment\. A picture is still being added\./);
+  assert.equal(posted.length, 0, 'not sent for a review without its picture');
+  stuck!();
+  await settled();
+  await type('See you there.');
+  assert.equal(await words('em-body'), 'Hi {first},\nPIC\nSee you there.');
+  await click('[data-act="em-review"]');
+  await until(`document.querySelector('.em-sheet .ep-shown')`);
+  await click('[data-act="em-send"]');
+  await until(`!document.querySelector('.em-sheet')`);
+  assert.deepEqual(posted.map(row => [row.body.replace(/\[picture:[^\]]*\]/g, 'PIC'), !!row.confirm]), [['Hi {first},\nPIC\nSee you there.', false], ['Hi {first},\nPIC\nSee you there.', true]]);
+  assert.match(posted[1].body, /\[picture:[0-9a-f-]{36}:/);
 });

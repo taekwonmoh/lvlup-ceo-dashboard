@@ -67,7 +67,7 @@ export type Channel = 'email' | 'sms';
 /** One phone or email on file. `on` is whether staff messages use it by default. */
 export type Destination = { address: string; name: string; relation: string; on: boolean };
 /** `lead` is a family from a free class: their id is a lead's, and the log cannot keep it as a student's. */
-type Target = { memberId: string; lead?: boolean; locationId: string; person: MergePerson; options: Destination[] };
+export type Target = { memberId: string; lead?: boolean; locationId: string; person: MergePerson; options: Destination[] };
 type HeldReason = 'no_contact' | 'opted_out' | 'missing_name' | 'same_contact';
 type Held = { memberId: string; name: string; reason: HeldReason };
 
@@ -85,7 +85,7 @@ export function isStaffMessagePath(method: string, parts: string[]): boolean {
   return parts.length === 5 && parts[2] === 'threads' && parts[4] === 'reply';
 }
 
-function readChannel(value: unknown): Channel {
+export function readChannel(value: unknown): Channel {
   if (value !== 'email' && value !== 'sms') throw new CrmError(400, 'bad_channel', 'Channel must be email or sms.');
   return value;
 }
@@ -99,7 +99,7 @@ export function readBody(value: unknown, channel: Channel): string {
   return text;
 }
 
-function readSubject(value: unknown, channel: Channel): string {
+export function readSubject(value: unknown, channel: Channel): string {
   if (channel === 'sms') return '';
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
   if (!text || text.length > 200) throw new CrmError(400, 'bad_subject', 'Write a subject under 200 characters.');
@@ -131,7 +131,7 @@ export function channelLive(env: OutboundEnv, channel: Channel): boolean {
   return channel === 'email' ? emailChannelEnabled(env) : smsChannelEnabled(env);
 }
 
-function quietNow(env: OutboundEnv, channel: Channel, now: Date): boolean {
+export function quietNow(env: OutboundEnv, channel: Channel, now: Date): boolean {
   return channel === 'sms' && inQuietHours(now, env);
 }
 
@@ -151,14 +151,14 @@ export function assertCanDeliver(env: OutboundEnv, channel: Channel, now: Date):
   }
 }
 
-const CONTACT_COLUMNS = `
+export const CONTACT_COLUMNS = `
   m.id, m.location_id, m.first_name, m.last_name, m.preferred_name, m.email as member_email,
   f.display_name as family_display,
   g.first_name as payer_first, g.last_name as payer_last, g.relationship as payer_relationship,
   g.email as payer_email, g.secondary_email as payer_secondary, g.email_2 as payer_email_2,
   g.phone as payer_phone, g.phone_2 as payer_phone_2, x.contacts`;
 
-const CONTACT_JOINS = `
+export const CONTACT_JOINS = `
   left join families f on f.id = m.family_id
   left join lateral (
     select gu.first_name, gu.last_name, gu.relationship, gu.email, gu.secondary_email, gu.email_2, gu.phone, gu.phone_2
@@ -178,7 +178,7 @@ const CONTACT_JOINS = `
   ) x on true`;
 
 /** A lead read like a student whose parent has one phone and one email. */
-const LEAD_CONTACTS = `
+export const LEAD_CONTACTS = `
   select l.id, l.location_id, null as preferred_name, null as family_display, null as member_email,
          coalesce(nullif(btrim(l.first_name), ''), split_part(btrim(coalesce(l.child_name, '')), ' ', 1)) as first_name,
          coalesce(nullif(btrim(l.last_name), ''), nullif(btrim(l.guardian_last_name), '')) as last_name,
@@ -187,7 +187,7 @@ const LEAD_CONTACTS = `
          'Parent' as payer_relationship, l.email as payer_email, l.secondary_email as payer_secondary, l.phone as payer_phone
     from leads l where l.id = any($1::uuid[])`;
 
-function toTarget(row: Record<string, unknown>, channel: Channel): Target {
+export function toTarget(row: Record<string, unknown>, channel: Channel): Target {
   const str = (value: unknown) => String(value ?? '').trim();
   const options: Destination[] = [];
   const add = (raw: unknown, name: string, relation: string, on: boolean) => {
@@ -249,7 +249,7 @@ export async function loadTargets(pool: Sql, actor: Actor, ids: string[], channe
   });
 }
 
-async function suppressedSet(pool: Sql, channel: Channel, targets: Target[]): Promise<Set<string>> {
+export async function suppressedSet(pool: Sql, channel: Channel, targets: Pick<Target, 'options'>[]): Promise<Set<string>> {
   const wanted = [...new Set(targets.flatMap(target => target.options.map(option => option.address))
     .map(address => normalizeSuppressionAddress(channel, address))
     .filter((address): address is string => Boolean(address)))];

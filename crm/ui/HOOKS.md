@@ -63,3 +63,18 @@ The Go Ninja party board, at `#parties`. `mine(ctx)` says which Go Ninja locatio
 ## window.CrmMemberTop (member-top.js), acts `mt-`
 
 The top of the student page and its messages. Without it the page opens with the old name line.
+
+## window.CrmEventMessages (event-messages.js), acts `em-`
+
+Email and Text on an event's roster, and on a belt test's. Nothing shows until the roster answers `canMessage: true`, which it does only while `event_roster_messages` is on.
+
+| Call | When |
+|---|---|
+| `barHtml(ctx, on, kind, id, people)` | Above the roster. `kind` is `events` or `testing-events`. The two buttons, and what was sent before. |
+| `sheetHtml(ctx)` | The window, drawn over the event. |
+| `handle(act, el, ctx)` | Every tap. |
+| `onInput(target, ctx)` | Typing. True for its own two boxes. |
+| `keep(field)` | A name tag or a link was put into one of its boxes. |
+| `drawn(ui)` | After each draw. |
+
+`ctx` is `eventMessagesCtx()` in `staff.js`. The rules, one message for each family and never twice, are on the server: `src/event-messages.ts`.
