@@ -163,7 +163,7 @@ export async function openSplitIn(client: Sql, ctx: Pick<RunContext, 'runId' | '
       `insert into recurring_billing_shares (item_id, split_id, slot, guardian_id, mode, amount_cents, paid_cents, status, reason, needs_staff, claim_key)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id::text as id`,
       [itemId, split.id, share.slot, share.guardianId, share.mode, share.amountCents, paid, status, share.reason,
-        status === 'due' && !!share.reason && share.reason !== 'pays_by_hand', shareClaimKey(line.scheduleId, line.dueOn, share.slot)],
+        status === 'due' && !!share.reason && share.reason !== 'pays_by_hand' && !share.agreeBy, shareClaimKey(line.scheduleId, line.dueOn, share.slot)],
     )).rows[0].id);
     for (const part of share.parts) {
       await keepPart(client, itemId, { ...part, share: id });
@@ -203,6 +203,7 @@ export async function openAndCharge(
   for (const share of opened.shares) {
     const one = shareLine(line, opened.itemId, line.split!.id, share);
     if (share.method && share.status === 'due' && share.totalCents > 0) shares.push(await guard(one, () => chargeShare(ctx, one, limits)));
+    else if (share.agreeBy) shares.push(runLine(one, 'skipped', { reason: 'share_waits_to_agree', tuitionCents: share.amountCents }));
     else shares.push(runLine(one, share.status === 'paid' ? 'settled' : 'decision', { reason: share.status === 'paid' ? 'crm_payment' : share.reason, tuitionCents: share.amountCents }));
   }
   const has = (status: LineStatus) => shares.some(share => share.status === status);

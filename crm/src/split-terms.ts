@@ -67,6 +67,8 @@ export type SplitTerms = {
   fixedSlot: Slot | null;
   fixedCents: number | null;
   startOn: string;
+  /** Time to agree. A payer who agrees by this day is charged their share of a bill from before it the next morning. Null: a late share is never charged by itself. */
+  chargeBy: string | null;
   endsOn: string | null;
   afterEnd: 'replaced' | 'one_family_bill' | null;
   /** When staff last said who pays after the end. Null: they have not. */
@@ -115,7 +117,7 @@ export async function loadSplits(db: Queryable, families: string[]): Promise<Map
   if (!families.length) return out;
   const rows = (await db.query(
     `select s.id::text as id, s.family_id::text as family_id, s.member_id::text as member_id, s.location_id, s.share_kind, s.first_percent, s.fixed_slot, s.fixed_cents,
-            s.start_on::text as start_on, s.ends_on::text as ends_on, s.after_end, s.other_bills_guardian_id::text as other_bills, s.created_at,
+            s.start_on::text as start_on, s.charge_by::text as charge_by, s.ends_on::text as ends_on, s.after_end, s.other_bills_guardian_id::text as other_bills, s.created_at,
             s.whole_bill_guardian_id::text as whole_guardian, s.whole_bill_profile_id::text as whole_profile, s.after_end_at, btrim(concat_ws(' ', wg.first_name, wg.last_name)) as whole_name,
             exists (select 1 from guardian_families gf where gf.guardian_id = s.whole_bill_guardian_id and gf.family_id = s.family_id) as whole_in_family,
             (select jsonb_object_agg(m.key, m.value || jsonb_build_object('memberIds', coalesce((select jsonb_agg(mm.member_id::text) from membership_members mm where mm.membership_id = m.key::uuid), '[]'::jsonb)))
@@ -172,7 +174,7 @@ export async function loadSplits(db: Queryable, families: string[]): Promise<Map
       shareKind: row.share_kind === 'fixed' ? 'fixed' : 'percent',
       firstPercent: row.first_percent == null ? null : int(row.first_percent),
       fixedSlot: row.fixed_slot == null ? null : int(row.fixed_slot) as Slot, fixedCents: row.fixed_cents == null ? null : int(row.fixed_cents),
-      startOn: String(row.start_on), endsOn: asDay(row.ends_on), afterEnd: (row.after_end ?? null) as SplitTerms['afterEnd'],
+      startOn: String(row.start_on), chargeBy: asDay(row.charge_by), endsOn: asDay(row.ends_on), afterEnd: (row.after_end ?? null) as SplitTerms['afterEnd'],
       afterEndAt: row.after_end_at ? new Date(row.after_end_at as string).toISOString() : null,
       otherBillsGuardianId: text(row.other_bills), createdAt: new Date(row.created_at as string).toISOString(),
       wholeBill: row.whole_guardian ? {

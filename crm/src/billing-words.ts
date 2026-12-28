@@ -64,6 +64,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   share_date_not_told: 'This payer has not been told the first charge date yet.',
   share_over_agreed: 'This share, with the card fee, is more than the payer agreed to. Tell them the new amount first.',
   share_not_due_yet: 'Not due yet.',
+  share_waits_to_agree: 'This payer still has time to add a card or bank account and agree. This share is charged the morning after that.',
   other_bills_payer: 'Two people pay for this family, and nobody has said who pays this bill. Choose under Split payments.',
   other_bills_not_agreed: 'The payer has not agreed to pay all of this bill yet. Email them, or record that they agreed, under Split payments.',
   card_owner_unknown: 'Nobody has said whose saved card this is, so it is not used. Say whose card this is under Split payments.',

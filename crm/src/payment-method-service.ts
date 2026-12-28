@@ -18,6 +18,7 @@ import { MERCHANT_ROUTES, merchantAccountFor } from './billing.ts';
 import { nextRun, schoolsCharging, schoolsTakenOver } from './billing-next-run.ts';
 import { planBillingRun, type PlanLine, type PlanReason } from './billing-plan.ts';
 import { chicagoToday } from './dates.ts';
+import { stillInTimeSql } from './split-time.ts';
 import { resendSender } from './email-resend.ts';
 import { CrmError } from './errors.ts';
 import { inPlainWords } from './gateway-words.ts';
@@ -230,7 +231,7 @@ export async function nextDraft(db: Queryable, familyId: string, schoolId: strin
 } | null> {
   let coveredOn: string | undefined;
   return lookAhead(db, familyId, schoolId, (lines, on) => {
-    const charged = lines.filter(line => line.action === 'charge' && !line.blockedBy && line.method && (!payerId || (line.share || line.payer)?.guardianId === payerId));
+    const charged = lines.filter(line => (line.action === 'charge' || (!!payerId && line.action === 'share')) && !line.blockedBy && line.method && (!payerId || (line.share || line.payer)?.guardianId === payerId));
     // A payer pays their shares, and the whole bills that are theirs.
     const mine = !payerId ? [] : lines.flatMap(line => (line.kind === 'due' && line.action === 'split' && !line.blockedBy ? line.split!.shares : [])).filter(share => share.guardianId === payerId && share.method);
     if (charged.length || mine.length) {
@@ -251,9 +252,15 @@ export const PAID_ALREADY = new Set<PlanReason>(['partial_payment', 'payment_mon
 /**
  * The next day this payer is charged for one bill, by the same plan as nextDraft. `checking`: a
  * payment of theirs has to be looked at by staff first, so no day can be promised.
+ * `openOn`: the day of a bill that is open already and still waits for this payer's share.
  */
-export async function nextForPayer(db: Queryable, familyId: string, schoolId: string, scheduleId: string, payerId: string): Promise<{ on: string | null; checking: boolean }> {
+export async function nextForPayer(db: Queryable, familyId: string, schoolId: string, scheduleId: string, payerId: string, openOn?: string): Promise<{ on: string | null; checking: boolean }> {
   return await lookAhead(db, familyId, schoolId, (lines, on) => {
+    if (openOn) {
+      const share = lines.find(row => row.kind === 'share' && row.scheduleId === scheduleId && row.dueOn === openOn && row.share?.guardianId === payerId);
+      if (share?.reason && PAID_ALREADY.has(share.reason)) return { on: null, checking: true };
+      return share?.action === 'share' && !share.blockedBy && share.method ? { on, checking: false } : null;
+    }
     const line = lines.find(row => row.kind === 'due' && row.scheduleId === scheduleId);
     if (!line || line.blockedBy) return null;
     const share = line.split?.shares.find(row => row.guardianId === payerId);
@@ -280,8 +287,11 @@ async function lookAhead<T>(db: Queryable, familyId: string, schoolId: string, a
     `select distinct retry_on::text as retry_on from recurring_billing_items
       where schedule_id = any($1::uuid[]) and status in ('declined', 'error') and not needs_staff and retry_on is not null
       union select x.retry_on::text from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id
-      where i.schedule_id = any($1::uuid[]) and x.status in ('declined', 'error') and not x.needs_staff and x.retry_on is not null order by 1`,
-    [schedules.map(row => row.id)],
+      where i.schedule_id = any($1::uuid[]) and x.status in ('declined', 'error') and not x.needs_staff and x.retry_on is not null
+      -- A payer who agreed after the bill date, in the time staff gave: the next run takes it.
+      union select i.bill_date::text from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id
+      where i.schedule_id = any($1::uuid[]) and i.status = 'split' and ${stillInTimeSql('$2::date')} order by 1`,
+    [schedules.map(row => row.id), chicagoToday()],
   )).rows.map(row => String(row.retry_on));
   const days = [...retries, ...schedules.map(row => String(row.due_on))].sort();
   const run = nextRun(new Date()).on;

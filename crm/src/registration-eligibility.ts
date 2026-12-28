@@ -88,6 +88,8 @@ export type Obligation = {
   locationId?: string | null;
   /** One payer's share of a split bill: whose it is. */
   payerId?: string | null;
+  /** That payer can still agree to it until this day, and is charged the morning after. */
+  agreeBy?: string | null;
 };
 
 type MembershipFact = {
@@ -202,7 +204,9 @@ select
         'needsStaff', x.needs_staff,
         'automaticRetries', 0,
         'paid', false,
-        'payerId', x.guardian_id
+        'payerId', x.guardian_id,
+        'agreeBy', case when x.status = 'due' and x.attempt_count = 0 and (x.reason is null or x.reason in ('share_no_method', 'share_not_agreed'))
+          then (select to_char(ps.charge_by, 'YYYY-MM-DD') from payment_splits ps where ps.id = x.split_id and ps.ends_on is null and it.bill_date <= ps.charge_by) end
       )
       from recurring_billing_shares x
       join recurring_billing_items it on it.id = x.item_id
@@ -377,6 +381,7 @@ export function obligationPastDue(ob: Obligation, asOf: string): boolean {
   if (ob.paid) return false;
   if (!ob.dueOn || ob.dueOn >= asOf) return false;
   if (ob.needsStaff) return true;
+  if (ob.agreeBy && asOf <= addCalendarDays(ob.agreeBy, 1)) return false;
   if (ob.retryOn) return ob.retryOn < asOf;
   if (ob.automaticRetries >= 1) return true;
   const anchor = ob.declinedOn || ob.dueOn;
@@ -466,6 +471,7 @@ function parseObligation(raw: Record<string, unknown>): Obligation {
     paid: raw.paid === true,
     locationId: text(raw.locationId),
     ...(raw.payerId ? { payerId: String(raw.payerId) } : {}),
+    ...(raw.agreeBy ? { agreeBy: String(raw.agreeBy) } : {}),
   };
 }
 
@@ -583,15 +589,15 @@ export async function getRegistrationEligibility(
   }));
   let obligations = asList<Record<string, unknown>>(row.obligations).map(parseObligation);
   let requirePaymentMethod = opts.requirePaymentMethod;
+  const asOf = opts.asOf || chicagoToday();
   const staff = opts.actor != null && (opts.actor.role === 'admin' || opts.actor.role === 'staff');
   const familyId = String(row.family_id || '');
   const scope = familyId ? await payerOf(db, opts.actor && !staff ? opts.actor : { role: 'member', email: '' }, familyId) : null;
   if (scope?.separate) {
     if (!staff) obligations = obligations.filter(ob => !!ob.payerId && ob.payerId === scope.guardianId);
-    // A share that is paid by hand needs no card.
-    if (scope.split!.terms.some(terms => (!terms.endsOn || !terms.afterEnd) && terms.payers.some(payer => payer.byHand))) requirePaymentMethod = false;
+    // A share that is paid by hand needs no card, and neither does one whose payer still has time to add it.
+    if (scope.split!.terms.some(terms => (!terms.endsOn || !terms.afterEnd) && (terms.payers.some(payer => payer.byHand) || (!!terms.chargeBy && !terms.endsOn && asOf <= terms.chargeBy)))) requirePaymentMethod = false;
   }
-  const asOf = opts.asOf || chicagoToday();
   const answer: RegistrationEligibility = { ...evaluateRegistrationEligibility({
     memberStatus: String(row.member_status || ''),
     locationId: school,

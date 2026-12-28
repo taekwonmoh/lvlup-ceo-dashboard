@@ -10,10 +10,10 @@ import { randomBytes } from 'node:crypto';
 import { toE164 } from './automation-run.ts';
 import type { Actor } from './auth.ts';
 import { planFamily } from './billing-family.ts';
-import { schoolsCharging } from './billing-next-run.ts';
+import { nextRun, schoolsCharging } from './billing-next-run.ts';
 import { findCardPayload } from './card-guard.ts';
 import { linkSavesCards, type CardRescueEnv } from './card-rescue.ts';
-import { chicagoToday } from './dates.ts';
+import { chicagoInstant, chicagoToday } from './dates.ts';
 import { dbOutboundLog } from './outbound-log.ts';
 import { deliverOutbound, type OutboundDeps, type OutboundEnv } from './outbound.ts';
 import { resendSender } from './email-resend.ts';
@@ -29,7 +29,7 @@ import { fullSchoolName } from './payment-followup.ts';
 import { cardIsExpired, type Queryable } from './payment-link.ts';
 import { dropUnusedMethod, nextForPayer, PAID_ALREADY, recordAdded } from './payment-method-service.ts';
 import {
-  agreementFor, auditSplit, everyWords, feesFor, kidInScope, listed, loadTuition, longDay, money, payerBills, payerMethodAt, payerState, saveAgreement, sha256,
+  AGREE_DAYS, agreementFor, auditSplit, chargeDay, everyWords, feesFor, kidInScope, listed, loadTuition, longDay, money, payerBills, payerMethodAt, payerState, saveAgreement, sha256,
   splitInScope, type Agreement, type PayerBill, type PayerState,
 } from './payment-splits.ts';
 import { savedMethodLabel } from './pos-method.ts';
@@ -39,13 +39,14 @@ import { platformRoleOf } from './scope.ts';
 import { familyContactEmail } from './school-senders.ts';
 import { savedSettings } from './school-settings-read.ts';
 import { loadSplits, realEmail, type Slot, type SplitPayer, type SplitTerms } from './split-terms.ts';
+import { stillInTimeSql } from './split-time.ts';
 import { loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
 
 
 export type SplitEnv = CardRescueEnv & OutboundEnv & PublicGuardEnv & { RESEND_API_KEY?: string; MANUAL_PAYMENTS_ENABLED?: string };
 export type VaultDeps = Pick<Parameters<typeof vaultMemberPaymentMethod>[0], 'vault' | 'fetchProfile' | 'gatewayDeps'>;
 
-const LINK_DAYS = 14;
+const LINK_DAYS = AGREE_DAYS;
 const PAGE = 'https://staff.lvlupma.com/crm/preview/split-setup.html#t=';
 
 // ---------------------------------------------------------------------------
@@ -57,33 +58,70 @@ export type PayerPlan = { terms: SplitTerms; payer: SplitPayer; bills: PayerBill
 /** A share of this payer that is due and that nothing will charge by itself. */
 export type OwnUnpaid = { students: string[]; dueOn: string; leftCents: number; checking: boolean };
 
+const planOf = async (db: Queryable, scheduleId: string, shareId: string, today: string) => (await planFamily(db, { scheduleId, on: today, shareId })).lines.find(row => row.share?.id === shareId);
+
 /** They may have paid this share already, and staff still have to say so. */
 async function paidMaybe(db: Queryable, scheduleId: string, shareId: string, today: string): Promise<boolean> {
-  const line = (await planFamily(db, { scheduleId, on: today, shareId })).lines.find(row => row.share?.id === shareId);
+  const line = await planOf(db, scheduleId, shareId, today);
   return !!line?.reason && PAID_ALREADY.has(line.reason);
 }
 
 async function unpaidOf(db: Queryable, familyId: string, guardianId: string, today: string): Promise<OwnUnpaid[]> {
   const rows = (await db.query(
-    `select x.id::text as id, i.schedule_id::text as schedule_id, i.bill_date::text as due_on, x.amount_cents - x.paid_cents as left_cents,
+    `select x.id::text as id, i.schedule_id::text as schedule_id, i.bill_date::text as due_on, x.amount_cents - x.paid_cents as left_cents, x.paid_cents, ${stillInTimeSql('$3::date')} as in_time,
             (select array_agg(btrim(m.first_name) order by m.first_name, m.id) from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = i.membership_id) as names
        from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id join memberships ms on ms.id = i.membership_id
-      where ms.family_id = $1 and x.guardian_id = $2 and i.status = 'split' and x.status in ('due', 'declined', 'error') and x.retry_on is null order by i.bill_date, x.id`, [familyId, guardianId])).rows;
-  return Promise.all(rows.map(async row => ({
-    students: ((row.names || []) as unknown[]).map(String), dueOn: String(row.due_on), leftCents: Number(row.left_cents), checking: await paidMaybe(db, String(row.schedule_id), String(row.id), today),
-  })));
+      where ms.family_id = $1 and x.guardian_id = $2 and i.status = 'split' and x.status in ('due', 'declined', 'error') and x.retry_on is null order by i.bill_date, x.id`, [familyId, guardianId, today])).rows;
+  return (await Promise.all(rows.map(async (row): Promise<OwnUnpaid[]> => {
+    const line = await planOf(db, String(row.schedule_id), String(row.id), today);
+    // They agreed, and the next run takes it. Or they still have time to, and it is one of the bills they agree to now.
+    if (row.in_time && (line?.action === 'share' || (line?.reason === 'share_waits_to_agree' && !Number(row.paid_cents)))) return [];
+    return [{ students: ((row.names || []) as unknown[]).map(String), dueOn: String(row.due_on), leftCents: Number(row.left_cents), checking: !!line?.reason && PAID_ALREADY.has(line.reason) }];
+  }))).flat();
 }
 
 /** Never says who paid: it can be the other parent. */
 const CHECKING = 'The school is checking this bill. Please wait to pay it until you hear from the school.';
 const unpaidWords = (unpaid: OwnUnpaid[]): string[] => unpaid.map(share => `Your ${longDay(share.dueOn)} share of ${money(share.leftCents)}${share.students.length ? ` for ${listed(share.students)}` : ''} is not paid yet. ${share.checking ? CHECKING : 'Please pay it at the front desk.'}`);
 
+const shortDay = (day: string) => new Date(day + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric' });
+const nth = (day: number) => `${day}${day % 10 === 1 && day !== 11 ? 'st' : day % 10 === 2 && day !== 12 ? 'nd' : day % 10 === 3 && day !== 13 ? 'rd' : 'th'}`;
+
+/** Bills staff gave this payer time to agree to, while that time runs. */
+const inTime = (plan: Pick<PayerPlan, 'bills' | 'agreement'>, today: string) => (plan.agreement.firstChargeOn ? plan.bills.filter(bill => bill.shareCents > 0 && !!bill.agreeBy && today <= bill.agreeBy) : []);
+
+/**
+ * When the first payment is taken and when the ones after it are, for a payer who still has time to
+ * agree to a bill. Empty for everybody else. `takenOn`: they agreed, so the day is known.
+ * `once`: what they still do before it is taken.
+ */
+function firstPaymentWords(plan: Pick<PayerPlan, 'bills' | 'agreement'>, today: string, takenOn?: string, once = 'add it'): string {
+  const soon = inTime(plan, today);
+  if (!soon.length) return '';
+  const paying = plan.bills.filter(bill => bill.shareCents > 0);
+  const kid = (bill: PayerBill) => (paying.length > 1 ? ` for ${listed(bill.tuition.firstNames)}` : '');
+  const says = soon.map(bill => {
+    const monthly = bill.tuition.cadence === 'monthly';
+    const what = monthly ? new Date(bill.on + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long' }) : `the bill of ${shortDay(bill.on)}`;
+    const when = takenOn ? `is taken on ${shortDay([takenOn, bill.on].sort()[1])}` : `is taken the morning after you ${once}${bill.on > today ? `, but not before ${shortDay(bill.on)}` : ''}`;
+    const after = !monthly ? `${everyWords(bill.tuition.cadence)}, counted from ${shortDay(bill.on)}` : bill.tuition.anchorDay > 28 ? `on the ${nth(bill.tuition.anchorDay)} of each month, or the last day of a shorter month` : `on the ${nth(bill.tuition.anchorDay)} of each month`;
+    return `Your first payment of ${money(bill.shareCents)}${kid(bill)} is for ${what} and ${when}. After that it is taken ${after}.`;
+  });
+  return [...says, ...paying.filter(bill => !soon.includes(bill)).map(bill => `The first payment of ${money(bill.shareCents)} for ${listed(bill.tuition.firstNames)} is on ${shortDay(bill.on)}.`)].join(' ');
+}
+
+/** "January 8": the last day that still works, for them and for a link that ends on `linkEnds`. */
+const lastDay = (plan: Pick<PayerPlan, 'bills' | 'agreement'>, today: string, linkEnds: string): string | null => {
+  const days = inTime(plan, today).map(bill => bill.agreeBy!);
+  return days.length ? shortDay([...days, linkEnds].sort()[0]) : null;
+};
+
 export async function payerPlan(db: Queryable, env: SplitEnv, terms: SplitTerms, slot: Slot, now: Date, short = false): Promise<PayerPlan> {
   const today = chicagoToday(now);
   const payer = terms.payers.find(row => row.slot === slot)!;
   const family = (await loadSplits(db, [terms.familyId])).get(terms.familyId)!;
   const bills = payerBills(terms, slot, await loadTuition(db, terms.familyId, today), family);
-  const charging = await schoolsCharging(db, env, now);
+  const charging = await schoolsCharging(db, env, now, chargeDay(bills));
   const fees = await feesFor(db, bills);
   return {
     terms, payer, bills, charging, state: payerState(payer, bills, today, fees), agreement: await agreementFor({ terms, slot, bills, fees, charging, short }),
@@ -291,6 +329,8 @@ export async function setupEmail(plan: PayerPlan, today: string): Promise<SetupE
   });
   const first = plan.agreement.firstChargeOn;
   const only = bills.some(bill => bill.whole) ? 'You will be charged only for what is listed here.' : 'You will be charged only for your own share.';
+  // Staff gave time to agree: by when, what the first payment is for, and when it is taken.
+  const by = lastDay(plan, today, addDays(today, LINK_DAYS));
   const subject = `Your share of ${names}'s tuition at ${school}`;
   // It never says who the other parent is.
   const isNew = bills.some(bill => !bill.whole)
@@ -300,7 +340,8 @@ export async function setupEmail(plan: PayerPlan, today: string): Promise<SetupE
     `Hi ${payer.firstName || 'there'},`,
     `${isNew} Your card stays private. You cannot see the other parent's card, and they cannot see yours.`,
     says.join('\n'),
-    first ? `Your first charge is on ${longDay(first)}. ${only}`
+    by ? `Please add your card or bank account by ${by}. ${firstPaymentWords(plan, today)} ${only}`
+      : first ? `Your first charge is on ${longDay(first)}. ${only}`
       : `We will confirm the date of your first charge. Until then, keep paying the way you do now. ${only}`,
     ...unpaidWords(plan.unpaid),
     ['Please add your card or bank account, and tick the box to agree.', plan.agreement.feeText].filter(Boolean).join(' '),
@@ -319,14 +360,16 @@ const WHY_NOT: Record<string, string> = {
 
 async function makeLink(db: Queryable, input: { terms: SplitTerms; slot: Slot; by: string; to: string | null; key: string | null; now: Date }): Promise<{ id: string; url: string; expiresOn: string } | null> {
   const token = randomBytes(24).toString('base64url');
-  const expires = new Date(input.now.getTime() + LINK_DAYS * 86_400_000);
+  // It works to the end of the day it names.
+  const expiresOn = addDays(chicagoToday(input.now), LINK_DAYS);
+  const expires = new Date(chicagoInstant(addDays(expiresOn, 1)).getTime() - 1);
   const row = (await db.query(
     `insert into split_setup_links (split_id, slot, token_hash, sent_to, outbound_key, created_by, created_at, expires_at)
      values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (outbound_key) do nothing returning id::text as id`,
     [input.terms.id, input.slot, await sha256(token), input.to, input.key, input.by, input.now.toISOString(), expires.toISOString()])).rows[0];
   if (!row) return null;
   await db.query(`update split_setup_links set revoked_at = now() where split_id = $1 and slot = $2 and id <> $3 and used_at is null and revoked_at is null`, [input.terms.id, input.slot, row.id]);
-  return { id: String(row.id), url: PAGE + token, expiresOn: chicagoToday(expires) };
+  return { id: String(row.id), url: PAGE + token, expiresOn };
 }
 
 const outbound = (pool: SqlPool, env: SplitEnv, over?: OutboundDeps): OutboundDeps => over || {
@@ -445,6 +488,7 @@ export async function handlePublicSplitSetup(input: {
   }
   const bills = plan.bills.filter(bill => bill.shareCents > 0);
   const school = bills[0].tuition.locationId;
+  const by = lastDay(plan, chicagoToday(now), link.expiresOn);
   if (input.parts[3] === 'open') {
     await pool.query(`update split_setup_links set opened_at = coalesce(opened_at, now()) where id = $1`, [link.id]);
     const accept = linkSavesCards(env) ? await loadAcceptPublicConfig(pool as unknown as Sql, env, school, input.gatewayDeps) : null;
@@ -453,7 +497,7 @@ export async function handlePublicSplitSetup(input: {
       status: 200,
       body: {
         state: 'open', schoolId: school, school: fullSchoolName(school),
-        shares: linkShares(bills), unpaid: unpaidWords(plan.unpaid),
+        shares: linkShares(bills), unpaid: unpaidWords(plan.unpaid), ...(by ? { firstWords: `Please do this by ${by}. ${firstPaymentWords(plan, chicagoToday(now))}` } : {}),
         firstChargeOn: plan.agreement.firstChargeOn, feeText: plan.agreement.feeText, agreeText: plan.agreement.text, agreeKey: plan.agreement.key, expiresOn: link.expiresOn,
         canSave: ready, message: ready ? null : NOT_ONLINE,
         accept: ready ? { apiLoginId: accept!.apiLoginId, clientKey: accept!.clientKey, environment: accept!.environment } : null,
@@ -507,12 +551,13 @@ export async function handlePublicSplitSetup(input: {
     const now2 = await linkFor(pool, body.token, now);
     return { status: 200, body: { state: 'ended' as const, message: `${now2?.used ? 'This link was already used.' : 'This link has ended.'} ${saved.alreadySaved ? 'Nothing was changed.' : 'The card you just entered was not kept.'} Please ask the school if you need a new link.` } };
   }
+  const words = firstPaymentWords(done, today, nextRun(now).on);
   await recordAdded(pool, env, { familyId: link.familyId, schoolId: school, email: 'setup link', by: 'family', payerId: plan.payer.guardianId }, { id: saved.profileId, label });
   return {
     status: 200,
     body: {
       ...over({ ...link, used: true }), message: done.unpaid.length ? 'Your payment method is saved.' : 'You are all set. Thank you.',
-      shares: linkShares(done.bills.filter(bill => bill.shareCents > 0)), firstChargeOn: done.agreement.firstChargeOn, methodLabel: label, unpaid: unpaidWords(done.unpaid),
+      shares: linkShares(done.bills.filter(bill => bill.shareCents > 0)), firstChargeOn: done.agreement.firstChargeOn, methodLabel: label, unpaid: unpaidWords(done.unpaid), ...(words ? { firstWords: words } : {}),
     },
   };
 }
@@ -550,7 +595,21 @@ async function ownShares(db: Queryable, env: SplitEnv, actor: Actor, now: Date) 
 /** Null when nothing is charged by itself: this payer is not ready, pays by hand, or the school still uses GymDesk. */
 export async function payerNext(db: Queryable, plan: PayerPlan, bill: PayerBill, state = plan.state): Promise<{ on: string | null; checking: boolean } | null> {
   if (state !== 'ready' || bill.tuition.onHold || !(bill.shareCents > 0) || !plan.charging(bill.tuition.locationId)) return null;
-  return nextForPayer(db, plan.terms.familyId, bill.tuition.locationId, bill.tuition.scheduleId, plan.payer.guardianId);
+  return nextForPayer(db, plan.terms.familyId, bill.tuition.locationId, bill.tuition.scheduleId, plan.payer.guardianId, bill.waiting && bill.on);
+}
+
+/**
+ * For the website: by when they agree and when the first payment is taken, so it does not say to
+ * pay at the front desk while there is still time. Null: the page's own words are right.
+ */
+function chargeNote(share: { bill: PayerBill; agreement: Agreement; state: PayerState }, open: { dueCents: number; waits: boolean } | null, today: string): string | null {
+  const { bill, agreement, state } = share;
+  if ((state !== 'needs_method' && state !== 'needs_agreement') || bill.tuition.onHold || (open && !open.waits)) return null;
+  const plan = { bills: [bill], agreement };
+  const by = lastDay(plan, today, bill.agreeBy || today);
+  if (!by) return null;
+  // A credit made it lower: the open bill on the page has the amount.
+  return `Please do this by ${by}.${open && open.dueCents !== bill.shareCents ? '' : ` ${firstPaymentWords(plan, today, undefined, 'agree')}`}`;
 }
 
 export async function memberSplit(pool: SqlPool, env: SplitEnv, actor: Actor, now: Date): Promise<unknown> {
@@ -560,15 +619,19 @@ export async function memberSplit(pool: SqlPool, env: SplitEnv, actor: Actor, no
   const mine = own.scopes.flatMap(scope => scope.guardianId || []);
   const families = own.scopes.map(scope => scope.familyId);
   const unpaid = (await pool.query(
-    `select x.id::text as id, x.status, x.amount_cents - x.paid_cents as due_cents, x.retry_on::text as retry_on, i.schedule_id::text as schedule_id, i.bill_date::text as due_on, i.location_id,
+    `select x.id::text as id, x.status, x.amount_cents - x.paid_cents as due_cents, x.paid_cents, x.retry_on::text as retry_on, i.schedule_id::text as schedule_id, i.bill_date::text as due_on, i.location_id, ${stillInTimeSql('$4::date')} as in_time,
             (select array_agg(btrim(m.first_name) order by m.first_name) from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = i.membership_id) as names
        from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id join memberships ms on ms.id = i.membership_id
       where i.status = 'split' and x.status not in ('paid', 'waived') and ms.family_id = any($1::uuid[]) and x.guardian_id = any($2::uuid[]) and ($3::text[] is null or i.location_id = any($3::text[]))
-      order by i.bill_date, x.id`, [families, mine, actor.viewAs?.locationIds ?? null])).rows;
+      order by i.bill_date, x.id`, [families, mine, actor.viewAs?.locationIds ?? null, chicagoToday(now)])).rows;
   const today = chicagoToday(now);
   const school = own.shares[0]?.bill.tuition.locationId || String(unpaid[0]?.location_id || '') || own.scopes[0].split!.terms[0].locationId;
   const contactEmail = familyContactEmail(env, school, await savedSettings(pool as unknown as Sql, school, 'memberships'));
   const checking = new Set((await Promise.all(unpaid.map(async row => (['due', 'declined', 'error'].includes(String(row.status)) && await paidMaybe(pool, String(row.schedule_id), String(row.id), today) ? String(row.id) : '')))).filter(Boolean));
+  // What the plan says about a share whose payer still has time to agree.
+  const soon = new Map(await Promise.all(unpaid.filter(row => row.in_time).map(async row => [String(row.id), await planOf(pool, String(row.schedule_id), String(row.id), today)] as const)));
+  // A part they paid by hand already: what they agree to now starts with the next bill, so the rest of this one is not charged by itself.
+  const waits = (row: Record<string, unknown>) => soon.get(String(row.id))?.reason === 'share_waits_to_agree' && !Number(row.paid_cents);
   // The day the morning run will charge, the same one the payment methods page shows.
   const next = new Map(await Promise.all(own.shares.map(async row => [row.id, await payerNext(pool, row.plan, row.bill, row.state)] as const)));
   return {
@@ -579,20 +642,25 @@ export async function memberSplit(pool: SqlPool, env: SplitEnv, actor: Actor, no
       const agreed = plan.payer.agreement?.terms.some(term => term.membershipId === tuition.membershipId && !!term.whole === !!bill.whole) ? { on: plan.payer.agreement.agreedOn } : null;
       const percent = plan.terms.shareKind === 'percent' ? (plan.payer.slot === 1 ? plan.terms.firstPercent! : 100 - plan.terms.firstPercent!) : null;
       const offer = state === 'needs_method' || state === 'needs_agreement';
+      // Their part of this bill, when it is open already.
+      const openShare = unpaid.find(row => String(row.schedule_id) === tuition.scheduleId && String(row.due_on) === bill.on);
       return {
         id, students: tuition.firstNames, schoolId: tuition.locationId, planLabel: tuition.planName, priceCents: bill.priceCents, yourShareCents: bill.shareCents,
         // Only that somebody else pays a share too. What the other parent pays is theirs.
         otherShare: bill.otherCents > 0,
         ...(bill.whole ? { whole: true } : {}), ...(bill.until ? { until: bill.until } : {}),
         yourPercent: bill.whole ? null : percent, every: everyWords(tuition.cadence), changes: bill.changes.map(change => ({ on: change.on, priceCents: change.priceCents, yourShareCents: change.shareCents })),
-        nextOn: next.get(id)?.on || bill.on, nextOnKnown: crm && !tuition.onHold && state !== 'needs_date' && bill.on >= today && (!next.get(id) || !!next.get(id)!.on), checking: next.get(id)?.checking === true, collector: crm ? 'crm' : 'gymdesk', onHold: tuition.onHold,
+        nextOn: next.get(id)?.on || bill.on, nextOnKnown: crm && !tuition.onHold && state !== 'needs_date' && (bill.on >= today || !!next.get(id)?.on) && (!next.get(id) || !!next.get(id)!.on), checking: next.get(id)?.checking === true || (!!openShare && checking.has(String(openShare.id))), collector: crm ? 'crm' : 'gymdesk', onHold: tuition.onHold,
         payBy: plan.payer.byHand ? 'hand' : 'auto', state, agreed, agreeText: offer ? agreement.text : null, agreeKey: offer ? agreement.key : null,
+        chargeNote: chargeNote({ bill, agreement, state }, openShare ? { dueCents: Number(openShare.due_cents), waits: waits(openShare) } : null, today),
       };
     }),
     open: unpaid.map(row => ({
       id: String(row.id), dueOn: String(row.due_on), students: (row.names as string[] | null) || [], dueCents: Number(row.due_cents), canPayHere: false,
       message: row.status === 'planned' || row.status === 'unconfirmed' ? 'We are checking this payment. Please do not pay it again.'
         : checking.has(String(row.id)) ? CHECKING
+          : soon.get(String(row.id))?.action === 'share' ? 'You agreed, so this is charged with the next morning run. Please do not pay it another way.'
+          : waits(row) ? 'You still have time. Add a card or bank account and agree, and this is charged the next morning.'
           : row.status === 'declined' ? (row.retry_on ? `Your payment was declined. We will try again on ${longDay(String(row.retry_on))}.` : 'Your payment was declined. Please pay this at the front desk.')
           : 'Please pay this at the front desk.',
     })),

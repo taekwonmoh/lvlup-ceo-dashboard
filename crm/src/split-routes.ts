@@ -119,7 +119,7 @@ async function splitView(db: Queryable, env: Env, terms: SplitTerms, now: Date) 
     };
   }));
   return {
-    id: terms.id, memberId: terms.memberId, allStudents: !terms.memberId, share: shareWords(terms), startOn: terms.startOn, endsOn: terms.endsOn, needsChoice: !!terms.endsOn && !terms.afterEnd,
+    id: terms.id, memberId: terms.memberId, allStudents: !terms.memberId, share: shareWords(terms), startOn: terms.startOn, chargeBy: terms.chargeBy, endsOn: terms.endsOn, needsChoice: !!terms.endsOn && !terms.afterEnd,
     otherBillsGuardianId: terms.otherBillsGuardianId, ready: payers.every(payer => ['ready', 'by_hand', 'nothing_to_pay'].includes(payer.state)), payers,
   };
 }

@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { chicagoToday } from '../src/dates.ts';
 import { makeWorld, type World } from './billing-world.ts';
 import { bootDesk, type Reply } from './live-desk-harness.ts';
-import { agreeWhole, splitKid, splitsOn } from './split-world.ts';
+import { addGuardian, agreeWhole, splitKid, splitsOn } from './split-world.ts';
 
 let w: World;
 before(async () => { w = await makeWorld('crm_split_ui_test');
@@ -86,6 +86,9 @@ test('staff split a family in four steps, see the next bill first, and nobody is
   page.fields['sp-new-last'] = 'Sample';
   await page.tap('sp-person-save');
   assert.doesNotMatch(page.html(), /<img src=x>/);
+  // Said on the sheet, above its buttons. A message that floats lies on top of Next on a phone.
+  assert.match(page.html(), /role="status">Lee[^<]* Sample is on the family now\.<\/p>.*data-act="sp-to-how"/s);
+  assert.doesNotMatch(page.html(), /toast-float/);
   const lee = (await w.one(`select g.id::text as id from guardians g where email = 'lee@example.test'`)).id as string;
   assert.equal((await w.one(`select secondary_email from guardians where id = $1`, [pat])).secondary_email, null, 'the address moved off the first parent');
   page.fields['sp-payer1'] = pat;
@@ -112,6 +115,39 @@ test('staff split a family in four steps, see the next bill first, and nobody is
   await page.tap('sp-close');
   assert.match(flat(section(page.html())), /Not ready yet.*Pat Sample.*50% · \$104\.50 each month.*Not emailed/);
   assert.match(flat(section(page.html())), /Whose is it\? .*Visa ending/, 'the old card has no owner yet');
+  assert.equal(w.charges.length, 0);
+});
+
+test('staff can give both parents a last day to agree, and the profile shows who still has time', async () => {
+  const { kid, pat } = await fresh();
+  const lee = await addGuardian(w, kid.family, 'Lee');
+  const page = await desk();
+  await page.open(kid.member);
+  await page.tap('sp-setup', { 'data-member': kid.member });
+  page.fields['sp-payer1'] = pat;
+  page.fields['sp-payer2'] = lee.id;
+  await page.tap('sp-to-how');
+  assert.match(page.text(), /Last day to agree \(you can leave this empty\)/);
+  page.fields['sp-by'] = plus(40);
+  await page.tap('sp-to-preview');
+  assert.match(page.text(), /Step 2 of 4.*The last day to agree has to be from .* or empty\./, 'back to the field, with the days that work');
+  page.fields['sp-by'] = plus(17);
+  await page.tap('sp-to-preview');
+  assert.match(page.text(), /Pat has until .* to add a card or bank account and agree\. Pat's \$104\.50 is then charged the next morning, but not before .*\. Nobody else is charged for it\./);
+  assert.doesNotMatch(page.text(), /will NOT be charged/);
+  await page.tap('sp-save');
+  assert.equal(page.posts('/v1/billing/splits').at(-1)!.body.chargeBy, plus(17));
+  assert.match(page.text(), /Please add your card or bank account by /);
+  await page.tap('sp-close');
+  assert.match(flat(section(page.html())), /Both payers have until .* to agree to the first bill\. Each one’s share is charged the morning after they agree/);
+  // The bill date comes, and neither has agreed. It is on the family's page with the day, and it is not late.
+  await w.pool.query(`update imported_billing_schedules set crm_next_bill_on = $2::date, gymdesk_next_bill_on = $2::date where id = $1`, [kid.schedule, plus(-2)]);
+  await w.pool.query(`update payment_splits set start_on = $1::date, charge_by = $2::date`, [plus(-2), plus(5)]);
+  await w.at(today).run();
+  const later = await desk();
+  await later.open(kid.member);
+  assert.match(flat(section(later.html())), /Pat Sample owes \$104\.50 Has until .*This payer still has time to add a card or bank account and agree/);
+  assert.doesNotMatch(flat(section(later.html())), /days? late/);
   assert.equal(w.charges.length, 0);
 });
 
@@ -625,6 +661,20 @@ test('the emailed page keeps the token and the card number off the wire', async 
   assert.match(page.box.innerHTML, /You are all set/);
   assert.deepEqual(page.calls[1].body, { token, agree: true, agreeKey: 'key-1', methodType: 'card', opaqueData: { dataDescriptor: 'COMMON', dataValue: 'opaque-value-1' } });
   assert.ok(page.calls.every(call => !call.url.includes(token) && !JSON.stringify(call.body).includes('4111')));
+
+  // Somebody who still has time to agree reads by when, not a first charge date that is over.
+  const words = 'Your first payment of $104.50 is for January and is taken on January 4. After that it is taken on the 1st of each month.';
+  const late = boot({ complete: { ok: true, body: { state: 'done', message: 'You are all set. Thank you.', shares: [{ students: ['Ana'], yourShareCents: 10450, every: 'each month', changes: [] }], firstChargeOn: '2027-01-01', firstWords: words, unpaid: [] } } });
+  await late.settle();
+  await late.go();
+  Object.assign(late.fields['ss-pan'], { value: '4111' + ' 1111'.repeat(3) });
+  Object.assign(late.fields['ss-exp'], { value: '04/31' });
+  Object.assign(late.fields['ss-cvv'], { value: '123' });
+  late.fields['ss-agree'].checked = true;
+  late.fields['ss-agree'].on.change();
+  await late.go();
+  assert.ok(flat(late.box.innerHTML).includes(words));
+  assert.doesNotMatch(late.box.innerHTML, /Your first charge is on/);
 
   const away = boot({ search: '?api=https://evil.example.test' });
   await away.settle();
