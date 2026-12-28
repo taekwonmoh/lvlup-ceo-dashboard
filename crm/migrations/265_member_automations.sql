@@ -80,7 +80,6 @@ create table if not exists member_automation_sends (
   -- sending: claimed, and the answer never came back. It is not tried again, so nobody gets it twice.
   status text not null default 'sending' check (status in ('sending', 'sent', 'failed', 'stopped')),
   reason text,
-  tries integer not null default 1,
   answer text check (answer in ('great', 'okay', 'not_great')),
   answer_words text,
   answered_at timestamptz,

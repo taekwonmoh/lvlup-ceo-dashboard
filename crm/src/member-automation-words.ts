@@ -156,7 +156,7 @@ function tip(p: Reader): Mail {
 // --- check-ins ---------------------------------------------------------------------------
 
 /** Enough classes in this many weeks to call it a good start. */
-export const goodStart = (week: number | null | undefined, weeks: number) => (week === 1 ? weeks : weeks === 1 ? 2 : weeks === 2 ? 3 : 4);
+export const goodStart = (week: number | null | undefined, weeks: number) => (week === 1 ? Math.min(weeks, 3) : weeks === 1 ? 2 : weeks === 2 ? 3 : 4);
 
 function week1(p: Reader): Mail {
   const next = { button: ['Book next week', CLASSES] as [string, string] };
@@ -285,13 +285,13 @@ export const MESSAGES: MessageDef[] = [
   { key: 'guide', group: 'welcome', name: 'What happens in class', when: 'Day 2', day: 2, late: 4, counts: 'join', mail: guide },
   { key: 'belts', group: 'welcome', name: 'How stripes and belts work', when: 'Day 4', day: 4, late: 5, counts: 'join', mail: belts },
   { key: 'week1', group: 'checkins', name: 'Week 1', when: 'Day 7. Other words when they came less than planned, and then a text if they said yes to texts', day: 7, late: 4, counts: 'join', checkin: true, mail: week1, text: week1Text },
-  { key: 'week2', group: 'checkins', name: 'Week 2', when: 'Day 14, when they came at least 3 times. If not, staff call', day: 14, late: 4, counts: 'join', checkin: true, mail: week2 },
+  { key: 'week2', group: 'checkins', name: 'Week 2', when: 'Day 14, when they came at least 3 times (2 on one class a week). If not, staff call', day: 14, late: 4, counts: 'join', checkin: true, mail: week2 },
   { key: 'week3', group: 'checkins', name: 'Week 3, a tip for home', when: 'Day 21', day: 21, late: 5, counts: 'join', mail: tip },
   { key: 'ask1', group: 'question', name: 'How is it going? First time', when: 'Day 23', day: 23, late: 5, counts: 'join', checkin: true, mail: ask },
   { key: 'month1', group: 'checkins', name: 'One month', when: 'Day 30', day: 30, late: 6, counts: 'join', checkin: true, mail: month1 },
   { key: 'tiger_leaders', group: 'upgrades', name: 'Tiger Leaders invitation', when: 'Day 33, for Tigers. Staff can say "not yet" from day 26', day: 33, late: 8, counts: 'join', tracks: ['tigers'], mail: tigerLeaders },
   { key: 'month2', group: 'checkins', name: 'Two months', when: 'Day 62', day: 62, late: 7, counts: 'join', checkin: true, mail: month2 },
-  { key: 'plan', group: 'upgrades', name: '6 months or a year', when: 'Day 70, for families who pay every 4 weeks and came at least 16 times', day: 70, late: 21, counts: 'join', mail: plan },
+  { key: 'plan', group: 'upgrades', name: '6 months or a year', when: 'Day 70, for families who pay every 4 weeks and came at least 16 times (8 on one class a week)', day: 70, late: 21, counts: 'join', mail: plan },
   { key: 'ask2', group: 'question', name: 'How is it going? Second time', when: 'Day 75', day: 75, late: 6, counts: 'join', checkin: true, mail: ask },
   { key: 'month3', group: 'checkins', name: 'Three months', when: 'Day 84', day: 84, late: 7, counts: 'join', checkin: true, mail: month3 },
   ...[10, 25, 50].map((n): MessageDef => ({ key: `classes${n}`, group: 'milestones', name: `${n} classes`, when: `The day after class ${n}`, day: 1, late: 7, counts: 'classes', classes: n, mail: p => milestone(p, n) })),

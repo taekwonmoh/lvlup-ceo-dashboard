@@ -109,6 +109,8 @@ import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conver
 import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
 import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-household.ts';
 import { handleFirstClassPublic, handleFirstClassStaff, isFirstClassStaffPath, isPublicFirstClassPath } from '../../src/first-class-routes.ts';
+import { handleMemberAnswer, isMemberAnswerPath } from '../../src/member-answers.ts';
+import { handleMemberAutomations, isMemberAutomationPath } from '../../src/member-automations-desk.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handleHoldCancelStaff, handlePublicHoldCancel, isHoldCancelStaffPath, isPublicHoldCancelPath } from '../../src/scheduled-cancel.ts';
 import { chicagoToday } from '../../src/dates.ts';
@@ -928,6 +930,9 @@ export async function dispatchCrm(input: {
     // Email one-click unsubscribe: public, token-verified (no auth, no open action
     // on an unsigned request). The token rides in the `t` query param on both the
     // human GET and the RFC-8058 one-click POST.
+    if (isMemberAnswerPath(method, parts)) {
+      return await handleMemberAnswer({ method, search: url.searchParams, rawBody: async () => String(await readBody()), clientIp: String(input.clientIp || ''), pool, env });
+    }
     if (isUnsubscribePath(method, parts)) {
       const unsub = await handleUnsubscribe({
         method,
@@ -2301,6 +2306,11 @@ export async function dispatchCrm(input: {
     // The desk's enrollment form, and website signups waiting for staff.
     if (isFirstClassStaffPath(parts)) {
       return await handleFirstClassStaff({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
+      });
+    }
+    if (isMemberAutomationPath(parts)) {
+      return await handleMemberAutomations({
         method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
       });
     }

@@ -2,6 +2,7 @@
 import { runAutoCheckins } from '../../src/auto-checkin.ts';
 import { runDailyTimer, type TimerEvent } from '../../src/daily-timer.ts';
 import { runFirstClassFollowups } from '../../src/first-class-followups.ts';
+import { runMemberAutomations } from '../../src/member-automations.ts';
 import { runFirstClassMessages } from '../../src/first-class-messages.ts';
 import { deliverNewsletterBatch } from '../../src/newsletter-studio.ts';
 import type { SqlPool } from '../../src/query.ts';
@@ -39,6 +40,10 @@ export async function runTimer(event: TimerEvent, pool: SqlPool, env: CrmWorkerE
     await alone('first_class_followups', async () => {
       const run = await runFirstClassFollowups(pool, env);
       if (run.steps) console.log(JSON.stringify({ event: 'first_class_followups', steps: run.steps }));
+    });
+    await alone('member_automations', async () => {
+      const run = await runMemberAutomations(pool, env);
+      if (run.sent) console.log(JSON.stringify({ event: 'member_automations', sent: run.sent }));
     });
     await alone('newsletter_studio', async () => {
       const run = await deliverNewsletterBatch({ pool, env });
