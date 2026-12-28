@@ -57,7 +57,7 @@ export function spotsOn(more: Row = {}): Row {
   const link = 'https://goninja.net/after-school-join#' + 'a1b2'.repeat(16);
   const row = (n: number, first: string, last: string, extra: Row = {}): Row => ({
     id: id(700 + n), version: 'v1', state: 'waiting', place: null, first, last, age: 7, birthDate: '2019-05-02', school: 'Oak Elementary', grade: '2nd', wantsOn: ahead(25), note: '', askedAt: ahead(-n) + 'T18:00:00.000Z', source: 'website', saysLvlup: false, saysSibling: false,
-    parent: { name: 'Robin ' + last, phone: '(555) 010-02' + String(n).padStart(2, '0'), email: first.toLowerCase() + '@example.test' }, offer: null, joined: null, alreadyIn: false, ...extra,
+    parent: { name: 'Robin ' + last, phone: '(555) 010-02' + String(n).padStart(2, '0'), email: first.toLowerCase() + '@example.test' }, offer: null, joined: null, alreadyIn: false, askedAgain: [], ...extra,
   });
   A.rows ||= [
     row(1, 'Avery', 'Birch', { note: 'Call after 3' }), row(2, 'Riley', 'Alder', { grade: '3rd', age: 8, saysLvlup: true }), row(3, 'Kai', 'Lowell', { grade: 'Kindergarten', age: 5, wantsOn: null, source: 'staff' }),
@@ -71,8 +71,9 @@ export function spotsOn(more: Row = {}): Row {
       waiting: waiting.length, toFinish: A.rows.filter((one: Row) => one.state === 'joined').length, offers: A.rows.filter((one: Row) => one.state === 'offered').length, ranOut: A.rows.filter((one: Row) => one.state === 'ran_out').length, firstInLine: first ? { id: first.id, first: first.first, last: first.last, grade: first.grade, wantsOn: first.wantsOn } : null };
   };
   A.settings = (): Row => ({ version: String(A.version), spots: A.limit, lastDay: '2027-06-09', weeklyCents: 12900, lvlupOffCents: 1000, siblingOffCents: 1000, signupFeeCents: 10000, billWeekday: 2, offerHours: 48, on: A.on, joinNeeds: A.joinNeeds });
+  const weekLater = (day: string) => new Date(Date.parse(day + 'T12:00:00Z') + 7 * 864e5).toISOString().slice(0, 10);
   const tuesday = ahead(5 + ((2 - new Date(ahead(5) + 'T12:00:00Z').getUTCDay() + 7) % 7));
-  A.quote = (over: Row = {}): Row => ({ weeklyCents: 12900, why: [], words: '$129 a week. The usual price.', signupCents: 10000, firstBillOn: tuesday, firstPaymentCents: 22900, cardFeeCents: 664, weeklyFeeCents: 374, lastBillOn: '2027-06-08', lastDay: '2027-06-09', family: { state: 'new' }, card: { onFile: false, words: 'No card yet. Add one before the first payment.' }, spot: { free: 1, words: '1 spot is open.' }, alreadyIn: false, ...over });
+  A.quote = (over: Row = {}): Row => ({ weeklyCents: 12900, why: [], words: '$129 a week. The usual price.', signupCents: 10000, firstBillOn: tuesday, firstBillChoices: [tuesday, weekLater(tuesday)], missed: [], askedBefore: 0, sameName: null, noSchool: null, also: null, earlier: null, told: null, firstPaymentCents: 22900, cardFeeCents: 664, weeklyFeeCents: 374, lastBillOn: '2027-06-08', lastDay: '2027-06-09', family: { state: 'new' }, card: { onFile: false, words: 'No card yet. Add one before the first payment.' }, spot: { free: 1, words: '1 spot is open.' }, alreadyIn: false, ...over });
   A.answer = (method: string, what: string | undefined, body: Row): Reply => {
     A.calls.push({ method, what, body });
     const number = () => A.rows.filter((one: Row) => one.state === 'waiting').forEach((one: Row, i: number) => { one.place = i + 1; });
@@ -87,7 +88,7 @@ export function spotsOn(more: Row = {}): Row {
     if (what === 'waitlist' && method === 'GET') return ok({ rows: ['joined', 'ran_out', 'offered', 'joining', 'waiting'].flatMap((state) => A.rows.filter((one: Row) => one.state === state)) });
     if (what === 'waitlist') { const one = row(90, body.child.first, body.child.last, { grade: body.child.grade, school: body.child.school, wantsOn: body.wantsOn }); A.rows.push(one); number(); return ok({ row: one, emailed: 'off', spots: A.spots() }, 201); }
     if (what === 'quote') return ok(A.quote());
-    if (what === 'students') { const quote = A.quote(); A.rows = A.rows.filter((one: Row) => one.id !== body.requestId); A.students += 1; return ok({ memberId: id(2001), startsOn: body.startsOn, lastDay: '2027-06-09', weeklyCents: body.weeklyCents, signupCents: body.signupCents, firstBillOn: body.firstBillOn, card: quote.card, spots: A.spots() }, 201); }
+    if (what === 'students') { const quote = A.quote(); A.rows = A.rows.filter((one: Row) => one.id !== body.requestId); A.students += 1; return ok({ memberId: id(2001), startsOn: body.startsOn, lastDay: '2027-06-09', weeklyCents: body.weeklyCents, signupCents: body.signupCents, firstBillOn: body.firstBillOn, firstPaymentCents: body.weeklyCents + body.signupCents, waits: false, card: quote.card, spots: A.spots() }, 201); }
     if (what === 'leave') { A.leaving = [{ memberId: body.memberId, first: 'Milo', last: 'Fern', lastDay: body.lastDay }]; const s = A.spots(); return ok({ lastDay: body.lastDay, freeFrom: new Date(Date.parse(body.lastDay + 'T12:00:00Z') + 864e5).toISOString().slice(0, 10), firstInLine: s.firstInLine, spots: s }); }
     const one = A.rows.find((it: Row) => it.id === what);
     if (!one) return no(404, 'not_found', 'Not found.');

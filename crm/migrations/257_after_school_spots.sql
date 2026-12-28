@@ -65,8 +65,12 @@ create table if not exists gn_after_school_requests (
   offer_reason text,
   offer_until timestamptz,
   join_until timestamptz,
+  offer_starts_on date,
+  link_sent_at timestamptz,
+  asked_again jsonb,
   starts_on date,
   first_bill_on date,
+  ends_on date,
   weekly_cents integer check (weekly_cents >= 0),
   signup_cents integer check (signup_cents >= 0),
   terms_text text,
@@ -86,6 +90,14 @@ create table if not exists gn_after_school_requests (
   membership_id uuid references memberships (id) on delete set null,
   member_id uuid references members (id) on delete set null,
   kid_id uuid references gn_kids (id) on delete set null,
+  made_kid boolean not null default false,
+  held boolean not null default false,
+  waits jsonb,
+  applied jsonb,
+  told_answer text check (told_answer in ('used', 'not_used')),
+  told_at timestamptz,
+  told_by text,
+  told_checked jsonb,
   removed_at timestamptz,
   removed_by text,
   removed_why text,
@@ -104,12 +116,21 @@ comment on column gn_after_school_requests.press_key is
 comment on column gn_after_school_requests.join_until is
   'While a card is being saved the spot is held this long, also when the offer ends in the meantime.';
 comment on column gn_after_school_requests.care is
-  'Allergies, the emergency contact, and who may pick up, as the family typed it. Emptied once the student is added or the line is removed.';
+  'Allergies, the emergency contact, and who may pick up, as the family typed it. Emptied once the student is added or the line is removed. While some of it waits for a parent on file, it stays.';
+comment on column gn_after_school_requests.waits is
+  'What was typed online about a child whose family was on file already, and that nobody confirmed yet. The same as in gn_order_kids: held, made_kid, applied, and the told_ columns too.';
+comment on column gn_after_school_requests.offer_starts_on is
+  'The first day of the offer. starts_on is the day the family chose, and it goes back to this one when the card is not saved.';
+comment on column gn_after_school_requests.ends_on is
+  'The last day the family agreed to on the website, or was added with. A later change of the school year does not make it longer.';
+comment on column gn_after_school_requests.asked_again is
+  'What somebody typed on the website later for a child who is in line already. It changes nothing by itself. Staff see it.';
 
 -- One child is in line once.
 create unique index if not exists gn_after_school_requests_child_uidx on gn_after_school_requests (child_key)
   where status in ('waiting', 'offered', 'joining', 'joined');
 create index if not exists gn_after_school_requests_line_idx on gn_after_school_requests (location_id, status, asked_at);
+create index if not exists gn_after_school_requests_waits_idx on gn_after_school_requests (kid_id) where waits is not null;
 
 alter table gn_after_school enable row level security;
 alter table gn_after_school_requests enable row level security;

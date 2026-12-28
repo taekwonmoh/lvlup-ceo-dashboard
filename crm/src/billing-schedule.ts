@@ -516,6 +516,11 @@ export async function ensureBillingSchedule(client: Sql, input: {
   return id;
 }
 
+/** How the reason of the first After School payment begins: the week, and what is added to it. A new price before it goes through finds it with this (billing-price.ts). */
+export const FIRST_WEEK = 'First week ';
+/** The note on two After School bills of one child, the ended one and the new one (after-school-spots.ts). When the last day is taken back, the note says which pair has to be asked about again (scheduled-cancel.ts). */
+export const BACK_IN = 'Back in After School after a last day';
+
 /** Bill the new price at the new school from the next bill on. The bill date does not change. */
 export async function changeBillingPlan(client: Sql, input: {
   membershipId: string;

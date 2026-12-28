@@ -17,7 +17,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { assertLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { addDays } from './holds.ts';
-import { endMembership, ownMemberships, refuseOverFamilyHold } from './billing-schedule.ts';
+import { BACK_IN, endMembership, ownMemberships, refuseOverFamilyHold } from './billing-schedule.ts';
 import { recordApprovedHoldFreeze } from './membership-lifecycle.ts';
 import { CrmError } from './errors.ts';
 import { dropIntroCredit } from './intro-credit.ts';
@@ -561,6 +561,8 @@ async function withdrawCancel(client: Sql, open: ScheduledRow, actorEmail: strin
       where id = $1 and status = 'pending_cancel'`,
     [open.membership_id, status, open.prior_ends_on],
   );
+  // A student came back to After School after this last day, and got a new weekly bill. Now that the old one goes on too, billing asks which one is right.
+  if (open.location_id === 'goninjaW') await client.query(`delete from billing_second_plans_ok k using imported_billing_schedules s where s.membership_id = $1 and s.id in (k.schedule_id, k.other_schedule_id) and k.note = $2`, [open.membership_id, BACK_IN]);
   await audit(client, actorEmail, 'cancel_withdrawn', 'scheduled_cancellation', open.id, open.location_id);
   return status;
 }

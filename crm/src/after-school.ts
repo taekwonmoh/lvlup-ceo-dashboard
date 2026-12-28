@@ -63,6 +63,13 @@ async function campOn(db: Db, on: string): Promise<{ id: string; name: string } 
       where s.location_id = $1 and s.kind in ('no_school_day', 'summer_week') and s.status = 'on' and d.on_day = $2 order by s.kind, s.created_at, s.id limit 1`, [AFTER_SCHOOL_AT, on])).rows[0] as { id: string; name: string } ?? null;
 }
 
+/** Every camp day in Waunakee between two days, with the name of the camp. */
+export async function campDays(db: Db, from: string, to: string): Promise<Map<string, string>> {
+  return new Map((await db.query(
+    `select d.on_day::text as day, min(s.name) as name from gn_sessions s join gn_session_days d on d.session_id = s.id
+      where s.location_id = $1 and s.kind in ('no_school_day', 'summer_week') and s.status = 'on' and d.on_day between $2::date and $3::date group by 1`, [AFTER_SCHOOL_AT, from, to])).rows.map(row => [String(row.day), String(row.name)]));
+}
+
 type Row = KidView & { comesToday: boolean; startsOn: string | null; startsLater: boolean; lastDay: string | null; tuition: Tuition | null };
 
 export async function afterSchool(ctx: Ctx): Promise<Answer> {

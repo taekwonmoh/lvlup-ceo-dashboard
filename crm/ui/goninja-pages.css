@@ -428,6 +428,15 @@ body[data-app="staff"] .gn-as-more .big { min-height: 48px; margin: 0; }
 .gn-as-switches .gn-switch { flex: none; }
 .gn-as-switches .gn-switch:disabled { opacity: 0.45; cursor: default; }
 .gn-as-price > label { max-width: 320px; }
+.gn-as-price .gn-rule, .gn-as-told .gn-rule { margin: 12px 0; }
+.gn-as-price .gn-rule label:not(.gn-tick) { margin: 10px 0 0; }
+.gn-as-row .gn-row-words > .gn-as-again, .gn-as-again { display: block; margin: 4px 0; padding: 8px 12px; border-radius: 10px; background: #fff1d6; color: #6b3405; font-size: 14px; line-height: 1.4; }
+.gn-as-both { width: 100%; border-collapse: collapse; font-size: 15px; line-height: 1.4; }
+.gn-as-both th, .gn-as-both td { padding: 10px 12px 10px 0; border-top: 1px solid #ececee; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.gn-as-both thead th { border-top: 0; padding-top: 0; color: #5f5f66; font-size: 13px; font-weight: 650; }
+.gn-as-both tbody th { width: 27%; font-weight: 650; }
+.gn-as-both .gn-tag { display: inline-flex; }
+.gn-as-both .gn-as-tel { white-space: nowrap; }
 /* iPad: the count on the left, who is next on the right, and a finger-size button on every line. */
 @media (min-width: 768px) and (max-width: 1199px) {
   .gn-as { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px 24px; }
@@ -477,3 +486,10 @@ body[data-app="staff"] .gn-as-more .big { min-height: 48px; margin: 0; }
 }
 @media screen { .gn-rows .gn-state.here { white-space: nowrap; font-size: 13px; } }
 #cd-stop { margin-left: 16px; }
+@media (max-width: 600px) {
+  .gn-as-both, .gn-as-both tbody, .gn-as-both tr, .gn-as-both th, .gn-as-both td { display: block; width: auto; }
+  .gn-as-both thead { display: none; }
+  .gn-as-both tbody tr { padding: 10px 0; border-top: 1px solid #ececee; }
+  .gn-as-both tbody th, .gn-as-both tbody td { width: auto; padding: 0 0 4px; border: 0; }
+  .gn-as-both td::before { content: attr(data-head) ": "; color: #5f5f66; font-size: 13px; }
+}

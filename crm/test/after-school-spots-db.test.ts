@@ -307,7 +307,7 @@ test('a card that is refused, an answer that is lost, two presses, a wrong code,
   assert.deepEqual([other.status, other.body.state, other.body.card, cards.asked.length], [200, 'joined', '', saved]);
   assert.equal((await line()).length, 1);
   const row = await w.one('select * from gn_after_school_requests where status = \'joined\'');
-  assert.equal(row.terms_text, 'I agree that Go Ninja charges this card every Tuesday: $129 plus a 2.9% card fee each week, from January 19, 2027 to June 8, 2027. The first payment also has the one-time $100 signup fee. I will tell Go Ninja before my child stops coming.');
+  assert.equal(row.terms_text, 'I agree that Go Ninja charges this card every Tuesday: $129 plus a 2.9% card fee each week, from January 19, 2027 to June 8, 2027. The first payment also has the one-time $100 signup fee. If I already pay Go Ninja with another card or bank account, that one is charged instead. I will tell Go Ninja before my child stops coming.');
   assert.equal(row.terms_text, termsText({ weeklyCents: 12900, signupCents: 10000, firstBillOn: '2027-01-19', lastBillOn: '2027-06-08', feeWords: 'plus a 2.9% card fee' }));
   assert.deepEqual([row.waiver_signer, row.waiver_version, row.care.allergies, row.card_last4], ['Robin Alder', 'v1', 'Peanuts', '1111']);
   // Nothing was made for the family yet, and nothing was charged.
@@ -349,7 +349,7 @@ test('finishing: the family agreed to less, so staff ask first; and the card and
   const [row] = await line();
   assert.deepEqual([row.state, row.saysLvlup, row.joined.weeklyCents, row.joined.card], ['joined', true, 11900, 'Visa ending 1111']);
   const more = await staff(front, 'POST', 'after-school/students', addBody({ requestId: row.id }));
-  assert.deepEqual([code(more), more.body.agreed], [[409, 'more_than_agreed'], { weeklyCents: 11900, signupCents: 10000 }]);
+  assert.deepEqual([code(more), more.body.agreed], [[409, 'more_than_agreed'], { weeklyCents: 11900, signupCents: 10000, firstBillOn: '2027-01-19', sooner: false }]);
   const done = await staff(front, 'POST', 'after-school/students', addBody({ requestId: row.id, familySaidYes: true }));
   assert.deepEqual([done.status, done.body.card.words], [201, 'Visa ending 1111 pays.']);
   const saved = await w.one('select status, care, code, member_id::text as member from gn_after_school_requests where id = $1', [row.id]);
@@ -363,7 +363,7 @@ test('the three emails go out once, and none with the switch off', async () => {
   await clear(0);
   const link = await offered();
   await site('POST', 'join', joinBody({ code: link.code, startsOn: '2027-02-01', terms: { agreed: true, weeklyCents: 12900, signupCents: 10000, firstBillOn: '2027-02-02' } }));
-  assert.deepEqual(mails.map(mail => mail.subject), ['Riley is on the After School waitlist', 'A spot is open for Riley in After School', 'Riley’s After School spot is saved']);
+  assert.deepEqual(mails.map(mail => mail.subject), ['You are on the After School waitlist', 'A spot is open in After School', 'Your After School spot is saved']);
   for (const mail of mails) {
     const text = String(mail.text ?? mail.body);
     assert.match(text, /Questions\? Text \(608\) 200-5253, call \(608\) 602-4300, or email contact@letsgoninja\.com\./);
@@ -399,7 +399,7 @@ test('each switch off: the website shows its notice, staff see the page of today
   // Sign-up off: a private link stops, and staff are told why there is none to send.
   const link = await offered();
   await put(owner, { on: { join: false } });
-  assert.deepEqual([(await site('GET', 'status')).body.state, code(await site('POST', 'offer', { code: link.code }))], ['full', [403, 'closed']]);
+  assert.deepEqual([(await site('GET', 'status')).body.state, code(await site('POST', 'offer', { code: link.code }))], ['closed', [403, 'closed']]);
   const [row] = await line();
   assert.deepEqual(code(await staff(front, 'POST', `after-school/${row.id}`, { action: 'offer', version: row.version, startsOn: '2027-02-01' })), [409, 'join_off']);
   assert.deepEqual(code(await put(owner, { version: 'old', spots: 31 })), [409, 'changed']);

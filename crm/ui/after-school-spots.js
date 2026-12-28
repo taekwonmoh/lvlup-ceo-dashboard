@@ -55,10 +55,24 @@
   }
   function contact(ctx, p) { return p ? '<span class="gn-quiet">' + [p.name, p.phone, p.email].filter(Boolean).map(ctx.esc).join(' · ') + '</span>' : ''; }
 
+  /** The family agreed to a first payment, and it only happens once somebody presses Finish. */
+  function soonHtml(ctx, j) {
+    if (!j.firstBillOn || j.firstBillOn > dayAfter(ctx.today)) return '';
+    return '<span class="gn-tag warn">' + ctx.icon('alert') + (j.firstBillOn < ctx.today ? 'The first payment on ' + kit().dayText(j.firstBillOn, DAY) + ' was missed. Finish it today' : 'The first payment is ' + (j.firstBillOn === ctx.today ? 'today' : 'tomorrow') + '. Finish it now') + '</span>';
+  }
+  var AGAIN = { parent: 'parent', email: 'email', phone: 'phone', wantsOn: 'first day', note: 'note', school: 'school', grade: 'grade' };
+  /** Typed on the website later, about a child who is in line. Nobody knows who typed it, so staff ask. */
+  function againHtml(ctx, row) {
+    return (row.askedAgain || []).map(function (one) {
+      var what = Object.keys(AGAIN).filter(function (key) { return one.changed && one.changed[key]; }).map(function (key) { return AGAIN[key] + ' ' + (key === 'wantsOn' ? kit().dayText(one.changed[key], DAY) : ctx.esc(one.changed[key])); });
+      return '<span class="gn-as-again"><strong>' + (one.join ? 'Somebody tried to sign up this child on the website ' : 'Asked again on the website ') + kit().dayText(kit().dayOf(one.at), DAY) + '.</strong>' + (what.length ? ' They typed another ' + what.join(', ') + '.' : '') + ' Nothing was changed. Ask the family.</span>';
+    }).join('');
+  }
+
   function rowHtml(ctx, row) {
     var k = kit(), desk = may(ctx).add, words = '', main = '', o = row.offer, j = row.joined;
     if (row.state === 'joined') {
-      words = '<span class="gn-tag ok">Signed up online</span><span>Starts ' + k.dayText(j.startsOn, DAY) + (j.weeklyCents != null ? ' · ' + dollars(ctx, j.weeklyCents) + ' a week' : '') + (j.card ? ' · ' + ctx.esc(j.card) : '') + '</span>';
+      words = '<span class="gn-tag ok">Signed up online</span><span>Starts ' + k.dayText(j.startsOn, DAY) + (j.weeklyCents != null ? ' · ' + dollars(ctx, j.weeklyCents) + ' a week' : '') + (j.card ? ' · ' + ctx.esc(j.card) : '') + '</span>' + soonHtml(ctx, j);
       main = desk ? btn(ctx, 'finish', 'Finish' + hidden(ctx, name(row)), row.id, 'gn-in out') : '';
     } else if (row.state === 'ran_out') {
       words = '<span class="gn-tag warn">The offer ran out</span><span>It ended ' + when(o.until) + '.' + (desk ? ' Offer it again, or offer it to the next family.' : '') + '</span>';
@@ -74,7 +88,7 @@
     }
     return '<li class="gn-as-row ' + row.state + '">' + (row.place ? '<strong class="gn-as-place"><span class="gn-sr">Place in line </span>' + row.place + '</strong>' : '') +
       '<div class="gn-row-words"><strong class="gn-name">' + ctx.esc(aged(row)) + '</strong><span class="gn-quiet">' + [row.grade, row.school].filter(Boolean).map(ctx.esc).join(' · ') + '</span>' + words + contact(ctx, row.parent) +
-      (row.alreadyIn ? '<span class="gn-tag warn">In After School already</span>' : '') + (row.note ? '<span class="gn-note">Note: ' + ctx.esc(row.note) + '</span>' : '') + '</div>' +
+      (row.alreadyIn ? '<span class="gn-tag warn">In After School already</span>' : '') + (row.note ? '<span class="gn-note">Note: ' + ctx.esc(row.note) + '</span>' : '') + againHtml(ctx, row) + '</div>' +
       (desk && row.state !== 'joining' ? '<div class="gn-as-acts">' + main + btn(ctx, 'one', 'More' + hidden(ctx, 'for ' + name(row)), row.id, 'textbtn') + '</div>' : '') + '</li>';
   }
   function lineHtml(ctx) {
@@ -103,7 +117,7 @@
     var s = after && after.spots;
     if (!s) return [];
     var rows = [], k = kit();
-    if (s.toFinish) rows.push([k.plural(s.toFinish, 'After School sign-up') + ' to finish', 'The family joined online. Check it and press Finish.']);
+    if (s.toFinish) rows.push([k.plural(s.toFinish, 'After School sign-up') + ' to finish', s.finishNow ? 'The first payment is tomorrow or earlier. Finish it now, or it is missed.' : 'The family joined online. Check it and press Finish.']);
     if (s.ranOut) rows.push([s.ranOut === 1 ? 'An After School offer ran out' : s.ranOut + ' After School offers ran out', 'Offer it again, or offer it to the next family.']);
     if (s.free && s.waiting) rows.push([k.plural(s.free, 'After School spot is', 'After School spots are') + ' open', k.plural(s.waiting, 'family is', 'families are') + ' on the waitlist.']);
     if (s.taken > s.limit) rows.push(['After School has ' + s.taken + ' of ' + s.limit + ' spots filled', 'Nobody is removed. Sign-up is closed.']);
@@ -143,12 +157,51 @@
   function asked() {
     var v = sheet.v;
     return Object.assign({ child: { first: v.first, last: v.last, birthDate: v.birthDate, school: v.school, grade: v.grade }, parent: { name: v.pName, email: v.pEmail, phone: v.pPhone }, startsOn: v.startsOn },
-      sheet.billTyped && v.firstBillOn ? { firstBillOn: v.firstBillOn } : {}, sheet.row ? { requestId: sheet.row.id } : {}, sheet.familyId ? { familyId: sheet.familyId } : {}, sheet.newFamily ? { newFamily: true } : {});
+      v.billPick && v.billPick !== 'other' ? { firstBillOn: v.billPick } : {}, v.another ? { anotherChild: true } : {}, sheet.row ? { requestId: sheet.row.id } : {}, sheet.familyId ? { familyId: sheet.familyId } : {}, sheet.newFamily ? { newFamily: true } : {});
   }
   function another() { return sheet.other ? { weeklyCents: cents(sheet.v.weekly), signupCents: sheet.v.noFee ? 0 : sheet.quote.signupCents, priceReason: sheet.v.priceReason } : {}; }
   function feeWords(ctx, fee) { return fee ? ' plus the ' + ctx.money(fee) + ' card fee' : ''; }
-  function firstPayment(ctx, on, weekly, signup, fee) {
-    return kit().dayText(on, LONG) + ': <strong>' + dollars(ctx, weekly + signup) + '</strong>' + (fee == null ? ' plus the card fee' : feeWords(ctx, fee)) + '.' + (signup ? ' That is the first week (' + dollars(ctx, weekly) + ') and the one-time signup fee (' + dollars(ctx, signup) + ').' : ' No signup fee.');
+  function firstPayment(ctx, on, weekly, signup, fee, late) {
+    late = late || 0;
+    var parts = ['the first week (' + dollars(ctx, weekly) + ')'].concat(late ? [kit().plural(late, 'missed week') + ' (' + dollars(ctx, weekly * late) + ')'] : [], signup ? ['the one-time signup fee (' + dollars(ctx, signup) + ')'] : []);
+    return kit().dayText(on, LONG) + ': <strong>' + dollars(ctx, weekly * (1 + late) + signup) + '</strong>' + (fee == null || late ? ' plus the card fee' : feeWords(ctx, fee)) + '.' + (parts.length > 1 ? ' That is ' + parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] + '.' : '') + (signup ? '' : ' No signup fee.');
+  }
+  /** The day the first payment is on, as chosen now. */
+  function billDay() { var v = sheet.v; return v.billPick === 'other' ? v.firstBillOn : v.billPick || (sheet.quote && sheet.quote.firstBillOn) || ''; }
+  /** The front desk has two days to choose from. An owner or a manager can write another one, with a reason. */
+  function billHtml(ctx, q) {
+    var v = sheet.v, day = billDay(), days = q.firstBillChoices || [q.firstBillOn];
+    return '<label for="gk-f-sp_billPick">First payment on<select id="gk-f-sp_billPick">' + days.map(function (one) { return '<option value="' + one + '"' + (v.billPick !== 'other' && one === day ? ' selected' : '') + '>' + kit().dayText(one, LONG) + '</option>'; }).join('') +
+      (may(ctx).price ? '<option value="other"' + (v.billPick === 'other' ? ' selected' : '') + '>Another Tuesday</option>' : '') + '</select></label>' + (v.billPick === 'other' ? '<div class="gn-two">' + date(ctx, 'firstBillOn', 'Which Tuesday', v.firstBillOn) + box(ctx, 'billReason', 'Why this day', v.billReason, ' maxlength="200"') + '</div>' : '');
+  }
+  function missedHtml(ctx, q) {
+    var list = q.missed || [], weekly = sheet.other ? cents(sheet.v.weekly) : q.weeklyCents;
+    if (!list.length) return '';
+    return '<div class="gn-rule ask"><strong>The payment of ' + list.map(function (on) { return kit().dayText(on); }).join(', ') + ' was missed.</strong>The family agreed to it online, and nobody pressed Finish in time.' +
+      tick('addMissed', 'Add ' + (list.length === 1 ? 'this week' : 'these ' + list.length + ' weeks') + (weekly ? ' (' + dollars(ctx, weekly * list.length) + ')' : '') + ' to the first payment. Tell the family first', sheet.v.addMissed) + '</div>';
+  }
+  function aheadHtml(ctx, q) {
+    return q.askedBefore ? '<div class="gn-rule ask"><strong>' + kit().plural(q.askedBefore, 'family', 'families') + ' asked before ' + ctx.esc(sheet.v.first) + '.</strong>The first family in line comes first.' + box(ctx, 'lineReason', 'Why ' + ctx.esc(sheet.v.first) + ' goes first', sheet.v.lineReason, ' maxlength="200"') + '</div>' : '';
+  }
+  function sameHtml(ctx) {
+    return sheet.same ? '<div class="gn-rule ask"><strong>' + ctx.esc(sheet.same) + '</strong>Check the birth date. If it is the same child, close this.' + tick('another', 'This is another child', sheet.v.another) + '</div>' : '';
+  }
+
+  /** What the family typed online, next to what is on file. Every answer and who signed. */
+  function toldHtml(ctx, q) {
+    var t = q.told, on = t && t.onFile, none = '<span class="gn-quiet">Nothing</span>';
+    if (!t) return '';
+    var who = function (list) { return (list || []).map(function (one) { return ctx.esc([one.name, one.relation ? '(' + one.relation + ')' : ''].filter(Boolean).join(' ')) + (one.phone ? ' <span class="gn-as-tel">' + ctx.esc(one.phone) + '</span>' : '') + (one.barred ? ' <span class="gn-tag bad">May NOT pick up</span>' : ''); }).join('<br>') || none; };
+    var not = function (list) { return (list || []).map(function (one) { return ctx.esc(one.name + (one.note ? ': ' + one.note : '')); }).join('<br>') || none; };
+    var sick = function (list, clear) { return list.length ? ctx.esc(list.join('. ')) : clear ? 'No allergies' : none; };
+    var rows = [
+      ['Signed the waiver', ctx.esc(t.signer || '') + (t.signerBarred ? ' <span class="gn-tag bad">May NOT pick up</span>' : '') + (on && !t.signerOnFile ? ' <span class="gn-tag warn">Not a parent on file</span>' : ''), on ? 'Parents: ' + who(on.parents) : ''],
+      ['Allergies and medical', sick(t.allergies ? [t.allergies] : [], t.noAllergies), on ? sick(on.allergies, on.noAllergies) : ''], ['Can pick up', who(t.pickup), on ? who(on.pickup) : ''], ['May NOT pick up', not(t.mayNot), on ? not(on.mayNot) : ''], ['Emergency contact', who(t.emergency ? [t.emergency] : []), on ? who(on.emergency) : ''],
+    ];
+    return '<section class="gn-part gn-as-told"><h3>What the family typed online</h3>' + (t.waits ? '<p class="gn-rule ask"><strong>This family is on file already.</strong>Anybody can type a child’s name online. A new allergy counts at once. The rest does not count until you call a parent who is on file and press Confirm next to ' + ctx.esc(sheet.v.first) + ' in the list.</p>' : '') +
+      '<table class="gn-as-both"><thead><tr><th scope="col"><span class="gn-sr">What</span></th><th scope="col">Typed online</th>' + (on ? '<th scope="col">On file now</th>' : '') + '</tr></thead><tbody>' + rows.map(function (row) {
+        return '<tr><th scope="row">' + row[0] + '</th><td data-head="Typed online">' + row[1] + '</td>' + (on ? '<td data-head="On file now">' + row[2] + '</td>' : '') + '</tr>';
+      }).join('') + '</tbody></table></section>';
   }
   function choicesHtml(ctx) {
     return '<div class="gn-check" role="group" aria-labelledby="as-which"><strong id="as-which">Which family is this?</strong><p class="gn-quiet">The email or phone number is on file already.</p>' + sheet.choices.map(function (one, at) {
@@ -160,9 +213,9 @@
     var family = q.family.state === 'new' ? 'New family' : q.family.name + ' is on file';
     var html = '<section class="gn-part gn-as-price" aria-live="polite"><h3>Price</h3>' + (q.alreadyIn ? '<p class="gn-wrong box">' + ctx.icon('alert') + '<span>' + ctx.esc(v.first) + ' is in After School already.</span></p>' : '') + facts([
       ['Every Tuesday', ctx.esc(q.words) + (q.weeklyFeeCents ? ' The card fee is ' + ctx.money(q.weeklyFeeCents) + ' more.' : '')],
-      ['First payment', sheet.other ? 'Follows the price you type. The card fee is added.' : firstPayment(ctx, q.firstBillOn, q.weeklyCents, q.signupCents, q.cardFeeCents)], ['Last payment', kit().dayText(q.lastBillOn, LONG)],
-      ['Family', ctx.esc(family)], ['Card', ctx.esc(sheet.row && sheet.row.joined && !q.card.onFile ? sheet.row.joined.card + ', saved by the family online.' : q.card.words)], ['Spot', ctx.esc(q.spot.words)],
-    ]) + date(ctx, 'firstBillOn', 'First payment on a Tuesday', v.firstBillOn);
+      ['First payment', sheet.other ? 'Follows the price you type. The card fee is added.' : billDay() ? firstPayment(ctx, billDay(), q.weeklyCents, q.signupCents, q.cardFeeCents, v.addMissed ? (q.missed || []).length : 0) : 'Choose the day.'], ['Last payment', kit().dayText(q.lastBillOn, LONG)],
+      ['Family', ctx.esc(family)], ['Card', ctx.esc(q.card.words)], ['Spot', ctx.esc(q.spot.words)], ['Also in', ctx.esc(q.also || '')], ['Before this', ctx.esc(q.earlier || '')],
+    ]) + (q.noSchool ? '<p class="gn-wrong box">' + ctx.icon('alert') + '<span>' + ctx.esc(q.noSchool) + ' Check the first day.</span></p>' : '') + billHtml(ctx, q) + missedHtml(ctx, q) + aheadHtml(ctx, q);
     if (may(ctx).price) html += sheet.other ? '<div class="gn-two">' + box(ctx, 'weekly', 'Price for each week', v.weekly, ' inputmode="decimal" maxlength="9"') + box(ctx, 'priceReason', 'Why this price', v.priceReason, ' maxlength="200"') + '</div>' + tick('noFee', 'No signup fee', v.noFee) + kit().button(ctx, 'ak-s-other', 'Use the usual price', { id: 'ak-s-other' }, 'textbtn')
       : kit().button(ctx, 'ak-s-other', 'Use another price', { id: 'ak-s-other' }, 'textbtn');
     return html + '</section>';
@@ -172,14 +225,14 @@
     if (sheet.done) {
       var d = sheet.done;
       return '<p class="gn-rule back"><strong>' + ctx.esc(v.first) + ' is in After School from ' + kit().dayText(d.startsOn, LONG) + '.</strong>The last day is ' + kit().dayText(d.lastDay, LONG) + '.</p>' + facts([
-        ['Every Tuesday', dollars(ctx, d.weeklyCents) + ' plus the card fee'], ['First payment', firstPayment(ctx, d.firstBillOn, d.weeklyCents, d.signupCents)], ['Card', ctx.esc(d.card.words)], ['Spots', d.spots.taken + ' of ' + d.spots.limit + ' filled'],
-      ]) + '<div class="gn-foot">' + kit().button(ctx, 'ak-s-close', 'Close', {}, 'big') + kit().button(ctx, 'ak-s-student', d.card.onFile ? 'Open ' + ctx.esc(v.first) + '’s page' : 'Open the page to add a card', { 'data-id': d.memberId }, 'big primary') + '</div>';
+        ['Every Tuesday', dollars(ctx, d.weeklyCents) + ' plus the card fee'], ['First payment', firstPayment(ctx, d.firstBillOn, d.weeklyCents, d.signupCents, null, Math.max(0, Math.round((d.firstPaymentCents - d.signupCents) / d.weeklyCents) - 1) || 0)], ['Card', ctx.esc(d.card.words)], ['Spots', d.spots.taken + ' of ' + d.spots.limit + ' filled'],
+      ]) + (d.waits ? '<p class="gn-rule ask"><strong>Not everything counts yet.</strong>Call a parent on file about what was typed online, and press Confirm next to ' + ctx.esc(v.first) + ' in the list.</p>' : '') + '<div class="gn-foot">' + kit().button(ctx, 'ak-s-close', 'Close', {}, 'big') + kit().button(ctx, 'ak-s-student', d.card.onFile ? 'Open ' + ctx.esc(v.first) + '’s page' : 'Open the page to add a card', { 'data-id': d.memberId }, 'big primary') + '</div>';
     }
     var html = wrong(ctx) + (j ? '<p class="gn-rule"><strong>' + ctx.esc(row.first) + ' signed up on the website ' + when(j.at) + '.</strong>The family agreed to ' + dollars(ctx, j.weeklyCents) + ' a week' + (j.signupCents ? ' and the ' + dollars(ctx, j.signupCents) + ' signup fee' : '') + ', from ' + kit().dayText(j.firstBillOn, DAY) + '. ' +
       (row.saysLvlup || row.saysSibling ? 'They said: ' + saysWords(row) + '. ' : '') + 'Nothing was charged.</p>' : '') + childBoxes(ctx, v) + parentBoxes(ctx, v) +
-      '<section class="gn-part">' + date(ctx, 'startsOn', 'First day in After School', v.startsOn) + '</section>' + (sheet.choices ? choicesHtml(ctx) : '') + (sheet.quote ? quoteHtml(ctx) : '') +
-      (sheet.more ? '<div class="gn-rule ask" role="alert"><strong>This is more than the family agreed to.</strong>They agreed to ' + dollars(ctx, sheet.more.weeklyCents) + ' a week and ' + dollars(ctx, sheet.more.signupCents) + ' to sign up. Ask them first.' + tick('yes', 'The family said yes to the new price', v.yes) + '</div>' : '');
-    return html + (sheet.quote && !sheet.choices ? foot(ctx, 'save', (j ? 'Finish and add ' : 'Add ') + (ctx.esc(v.first) || 'the student'), { disabled: sheet.busy || sheet.quote.alreadyIn }) : foot(ctx, 'quote', 'See the price'));
+      '<section class="gn-part">' + date(ctx, 'startsOn', 'First day in After School', v.startsOn) + '</section>' + sameHtml(ctx) + (sheet.choices ? choicesHtml(ctx) : '') + (sheet.quote ? toldHtml(ctx, sheet.quote) + quoteHtml(ctx) : '') +
+      (sheet.more ? '<div class="gn-rule ask" role="alert"><strong>This is ' + (sheet.more.sooner ? 'earlier' : 'more') + ' than the family agreed to.</strong>They agreed to ' + dollars(ctx, sheet.more.weeklyCents) + ' a week and ' + dollars(ctx, sheet.more.signupCents) + ' to sign up' + (sheet.more.firstBillOn ? ', from ' + kit().dayText(sheet.more.firstBillOn, DAY) : '') + '. Ask them first.' + tick('yes', 'The family said yes to this', v.yes) + '</div>' : '');
+    return html + (sheet.quote && !sheet.choices ? foot(ctx, 'save', (j ? 'Finish and add ' : 'Add ') + (ctx.esc(v.first) || 'the student'), { disabled: sheet.busy || sheet.quote.alreadyIn || !!(sheet.same && !v.another) }) : foot(ctx, 'quote', 'See the price'));
   }
   function saysWords(row) { return [row.saysLvlup ? 'LVLUP member' : '', row.saysSibling ? 'a brother or sister in After School' : ''].filter(Boolean).join(', '); }
 
@@ -188,7 +241,7 @@
     var v = sheet.v;
     if (sheet.done) return '<p class="gn-rule back"><strong>' + ctx.esc(sheet.done.first) + ' is on the waitlist.</strong>' + (sheet.done.place ? 'Place ' + sheet.done.place + ' in line. ' : '') + mailWords(sheet.done.emailed) + '</p><div class="gn-foot">' + kit().button(ctx, 'ak-s-close', 'Close', {}, 'big primary') + '</div>';
     return wrong(ctx) + childBoxes(ctx, v) + parentBoxes(ctx, v) + '<section class="gn-part"><h3>What they want</h3>' + date(ctx, 'wantsOn', 'First day they want', v.wantsOn, ' min="' + ctx.today + '"') +
-      tick('saysLvlup', 'The child is an LVLUP member', v.saysLvlup) + tick('saysSibling', 'A brother or sister is in After School', v.saysSibling) + '<label for="gk-f-sp_note">Note for staff<textarea id="gk-f-sp_note" rows="2" maxlength="500">' + ctx.esc(v.note) + '</textarea></label></section>' +
+      tick('saysLvlup', 'The child is an LVLUP member', v.saysLvlup) + tick('saysSibling', 'A brother or sister is in After School', v.saysSibling) + (sheet.row && (sheet.row.askedAgain || []).length ? '<div class="gn-rule ask">' + againHtml(ctx, sheet.row) + '<span>Once you press Save, this is gone.</span></div>' : '') + '<label for="gk-f-sp_note">Note for staff<textarea id="gk-f-sp_note" rows="2" maxlength="500">' + ctx.esc(v.note) + '</textarea></label></section>' +
       foot(ctx, 'saveline', sheet.row ? 'Save' : 'Add to the waitlist');
   }
   function mailWords(state) { return { sent: 'An email went to the family.', off: 'Emails are off, so nobody was told. Tell the family.', no_email: 'There is no email on file. Tell the family.', not_sent: 'The email did not go out. Tell the family.' }[state] || ''; }
@@ -209,7 +262,7 @@
     return wrong(ctx) + facts([['Birth date', row.birthDate ? kit().dayText(row.birthDate, { month: 'long', day: 'numeric', year: 'numeric' }) : ''], ['School', [row.grade, row.school].filter(Boolean).map(ctx.esc).join(' · ')], ['Wants to start', row.wantsOn ? kit().dayText(row.wantsOn, LONG) : 'Not said'], ['They said', ctx.esc(saysWords(row))],
       ['Parent', row.parent ? [row.parent.name, row.parent.phone, row.parent.email].filter(Boolean).map(ctx.esc).join('<br>') : ''], ['Asked', when(row.askedAt) + (row.source === 'website' ? ', on the website' : ', written down by staff')], ['Note', ctx.esc(row.note)], o ? ['Offer', (row.state === 'ran_out' ? 'Ran out ' : 'Held until ') + when(o.until) + '. First day ' + kit().dayText(o.startsOn, DAY) + '.'] : null]) +
       '<div class="gn-as-more">' + (row.state !== 'joined' ? btn(ctx, 'change', 'Change', row.id, 'big') : '') + (o ? kit().button(ctx, 'ak-s-back', 'Take back the offer', { disabled: sheet.busy }, 'big') : '') + (row.state !== 'joined' && may(ctx).add ? btn(ctx, 'fromline', 'Add as a student here', row.id, 'big') : '') + kit().button(ctx, 'ak-s-ask', 'Take off the list', {}, 'big') + '</div>' +
-      (o ? '<p class="gn-quiet">Taking back an offer stops the link. ' + ctx.esc(row.first) + ' keeps the same place in line.</p>' : '') + '<div class="gn-foot">' + kit().button(ctx, 'ak-s-close', 'Close', {}, 'big') + '</div>';
+      againHtml(ctx, row) + (o ? '<p class="gn-quiet">Taking back an offer stops the link. ' + ctx.esc(row.first) + ' keeps the same place in line.</p>' : '') + '<div class="gn-foot">' + kit().button(ctx, 'ak-s-close', 'Close', {}, 'big') + '</div>';
   }
 
   function leaveBody(ctx) {
@@ -260,7 +313,9 @@
         var b = (res && res.body) || {}, code = kit().codeOf(res);
         if (b.spots) took(ctx, b.spots);
         if (b.choices) { mine.choices = b.choices; mine.bad = ''; }
-        if (b.quote) { mine.quote = b.quote; mine.v.firstBillOn = b.quote.firstBillOn; }
+        if (b.quote) mine.quote = b.quote;
+        if (b.sameName) mine.same = b.sameName;
+        if (b.askedBefore && mine.quote) mine.quote.askedBefore = b.askedBefore;
         if (b.agreed) { mine.more = b.agreed; mine.bad = ''; }
         if (b.settings) { mine.s = b.settings; mine.v = settingValues(b.settings); mine.was = JSON.stringify(mine.v); }
         if (b.joinNeeds && mine.s) mine.s.joinNeeds = b.joinNeeds;
@@ -275,13 +330,17 @@
   function price(ctx) {
     send(ctx, PATH + '/quote', 'POST', asked(), function (q, mine) {
       if (q.family.state === 'choose') { mine.choices = q.family.choices; mine.quote = null; return; }
-      mine.choices = null; mine.quote = q; mine.v.firstBillOn = q.firstBillOn;
+      mine.choices = null; mine.quote = q; mine.same = q.sameName || mine.same || '';
       if (!mine.other) mine.v.weekly = String(q.weeklyCents / 100);
       ctx.side.focusOn('as-go');
     });
   }
   function save(ctx) {
-    var q = sheet.quote, data = Object.assign(asked(), { firstBillOn: sheet.v.firstBillOn, weeklyCents: q.weeklyCents, signupCents: q.signupCents }, another());
+    var q = sheet.quote, data = Object.assign(asked(), { firstBillOn: billDay(), weeklyCents: q.weeklyCents, signupCents: q.signupCents }, another()), v = sheet.v;
+    var stop = function (words) { sheet.bad = words; ctx.side.focusOn('as-bad'); ctx.render(); };
+    if (v.billPick === 'other') { if (!v.firstBillOn) return stop('Choose the Tuesday of the first payment.'); if (!String(v.billReason || '').trim()) return stop('Write why the first payment is on another day.'); data.billReason = v.billReason; }
+    if (q.askedBefore) { if (!String(v.lineReason || '').trim()) return stop('Write why ' + v.first + ' goes first.'); data.lineReason = v.lineReason; }
+    if (v.addMissed && (q.missed || []).length) data.addMissed = true;
     if (sheet.other && data.weeklyCents == null) { sheet.bad = 'Type the price for each week.'; ctx.render(); return; }
     if (sheet.other && !String(data.priceReason || '').trim()) { sheet.bad = 'Write why this price.'; ctx.render(); return; }
     if (sheet.v.yes) data.familySaidYes = true;
@@ -295,7 +354,7 @@
   }
   function openAdd(ctx, row) {
     var j = row && row.joined;
-    open(ctx, 'add', Object.assign(person(row), { startsOn: j ? j.startsOn : schoolDay(row && row.wantsOn > ctx.today ? row.wantsOn : dayAfter(ctx.today)), firstBillOn: j ? j.firstBillOn : '', weekly: '', priceReason: '', noFee: false, yes: false }), { row: row || null, billTyped: !!j });
+    open(ctx, 'add', Object.assign(person(row), { startsOn: j ? j.startsOn : schoolDay(row && row.wantsOn > ctx.today ? row.wantsOn : dayAfter(ctx.today)), firstBillOn: '', billPick: '', billReason: '', lineReason: '', addMissed: false, another: false, weekly: '', priceReason: '', noFee: false, yes: false }), { row: row || null, same: '' });
   }
   function openOffer(ctx, row) { open(ctx, 'offer', { startsOn: schoolDay(row.wantsOn && row.wantsOn > ctx.today ? row.wantsOn : dayAfter(ctx.today)), reason: '' }, { row: row }); }
   function change(ctx, data, done) { send(ctx, PATH + '/' + encodeURIComponent(sheet.row.id), 'POST', Object.assign({ version: sheet.row.version }, data), done); }
@@ -373,9 +432,12 @@
     if (!(id in sheet.v)) return false;
     sheet.v[id] = target.type === 'checkbox' ? target.checked : target.value;
     if (sheet.kind !== 'add') return true;
-    if (id === 'firstBillOn') sheet.billTyped = !!target.value;
+    // Another first day has other bill days. Another name or birth date is another child.
+    if (id === 'startsOn') { sheet.v.billPick = ''; sheet.v.firstBillOn = ''; sheet.v.addMissed = false; }
+    if (['first', 'last', 'birthDate'].indexOf(id) >= 0) { sheet.same = ''; sheet.v.another = false; }
+    if (['billPick', 'addMissed'].indexOf(id) >= 0) { ctx.render(); return true; }
     // Something the price depends on changed: ask again before saving.
-    if (['school', 'grade', 'weekly', 'priceReason', 'noFee', 'yes'].indexOf(id) < 0 && (sheet.quote || sheet.choices)) {
+    if (['school', 'grade', 'weekly', 'priceReason', 'noFee', 'yes', 'firstBillOn', 'billReason', 'lineReason'].indexOf(id) < 0 && (sheet.quote || sheet.choices)) {
       sheet.quote = null; sheet.choices = null; sheet.more = null;
       if (id.charAt(0) === 'p') { sheet.familyId = ''; sheet.newFamily = false; }
       ctx.render();

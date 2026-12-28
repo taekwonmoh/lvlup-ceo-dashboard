@@ -8,6 +8,8 @@
  * Off until an owner turns "Emails to families" on, and the CRM's own email switch stays above it.
  * Each one goes through the same outbox as the receipts (transactional.ts), so a second press never
  * sends a second email. Nothing here throws: the family's place or spot is saved already.
+ *
+ * Anybody can type any name and any email on the website. So no subject has a typed name in it.
  */
 import type { Db } from './gn-access.ts';
 import { AFTER_SCHOOL_AT, tidy } from './gn-words.ts';
@@ -44,7 +46,7 @@ const whole = (lines: Array<string | null>): string => [...lines.filter(line => 
 export function waitWords(row: { first: string; parentName: string; offerHours: number }): Written {
   const first = tidy(row.first);
   return {
-    subject: `${first} is on the After School waitlist`,
+    subject: 'You are on the After School waitlist',
     text: whole([
       hello(row.parentName), '',
       `${first} is on the waitlist for ${PLACE}. Nothing was charged.`, '',
@@ -58,7 +60,7 @@ export type OfferWords = { first: string; parentName: string; until: Date; link:
 export function offerWords(row: OfferWords): Written {
   const first = tidy(row.first);
   return {
-    subject: `A spot is open for ${first} in After School`,
+    subject: 'A spot is open in After School',
     text: whole([
       hello(row.parentName), '',
       `A spot opened in ${PLACE}, and it is being held for ${first} until ${momentWords(row.until)}.`, '',
@@ -76,7 +78,7 @@ export type JoinedWords = { first: string; parentName: string; startsOn: string;
 export function joinedWords(row: JoinedWords): Written {
   const first = tidy(row.first), plus = row.hasFee ? ' plus the card fee' : '';
   return {
-    subject: `${first}’s After School spot is saved`,
+    subject: 'Your After School spot is saved',
     text: whole([
       hello(row.parentName), '',
       `${first}’s spot in ${PLACE} is saved.`, '',

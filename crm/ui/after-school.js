@@ -44,8 +44,10 @@
       (kid.startsLater ? '<span class="gn-tag">Starts ' + k.dayText(kid.startsOn) + '</span>' : '') +
       (kid.lastDay && Date.parse(kid.lastDay) - Date.parse(ctx.today) < 30 * 86400000 ? '<span class="gn-tag warn">Last day ' + k.dayText(kid.lastDay, { month: 'short', day: 'numeric', year: 'numeric' }) + '</span>' : '') + k.noteHtml(ctx, kid);
   }
+  /** Typed on the website about this child, and not confirmed. The same window as for camps. */
+  function toldOf(kid) { return (kid.told || []).filter(function (one) { return !one.own; })[0] || null; }
   function editButton(ctx, kid, may) {
-    return kit().sameButton(ctx, kid, may, kid.memberId) + kit().button(ctx, 'ak-edit', 'Edit<span class="gn-sr"> ' + ctx.esc(kit().fullName(kid)) + '</span>', { id: 'ak-edit-' + kid.memberId, 'data-id': kid.memberId }, 'textbtn') +
+    return (toldOf(kid) && may.same && root.CrmGnBooking ? kit().button(ctx, 'ak-told', 'Confirm<span class="gn-sr"> what was typed online about ' + ctx.esc(kit().fullName(kid)) + '</span>', { id: 'ak-told-' + kid.memberId, 'data-id': kid.memberId }, 'gn-in') : '') + kit().sameButton(ctx, kid, may, kid.memberId) + kit().button(ctx, 'ak-edit', 'Edit<span class="gn-sr"> ' + ctx.esc(kit().fullName(kid)) + '</span>', { id: 'ak-edit-' + kid.memberId, 'data-id': kid.memberId }, 'textbtn') +
       (root.CrmAfterSchoolSpots ? root.CrmAfterSchoolSpots.leaveButton(ctx, kid) : '');
   }
   /** A phone shows allergies and pickup first. The rest opens with this. */
@@ -126,6 +128,11 @@
     else if (act === 'ak-anyway') { anyway = true; kit().fresh(); ctx.side.focusOn('ak-show-all'); }
     else if (act === 'ak-camp') { ctx.go('#camps/' + el.getAttribute('data-id')); return true; }
     else if (act === 'ak-go') { ctx.side.to(PLACE); ctx.moved(); return true; }
+    else if (act === 'ak-told') {
+      var about = find(ctx, el.getAttribute('data-id')), one = about && toldOf(about);
+      if (one) root.CrmGnBooking.openTold(ctx, about, one, PLACE, el.id);
+      return true;
+    }
     else if (act === 'ak-edit') {
       var kid = find(ctx, el.getAttribute('data-id'));
       var body = data(ctx).body;

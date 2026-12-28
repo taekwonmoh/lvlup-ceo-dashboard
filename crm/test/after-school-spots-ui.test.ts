@@ -193,3 +193,96 @@ test('a waitlist that did not load can be tried again', async () => {
   await page.press('show');
   page.has('Avery Birch, 7');
 });
+
+const calledWith = (page: any) => page.calls().at(-1)![1];
+test('the first payment: two days for the front desk, any Tuesday with a reason for a manager, and a new first day starts over', async () => {
+  const front = await boot(spotsOn({ students: 28, may: { add: true, price: false, settings: false, switches: false } }));
+  await front.press('add');
+  front.type(RILEY);
+  await front.press('quote');
+  assert.equal((front.html().match(/<option value="20/g) || []).length, 2);
+  front.hasNot('Another Tuesday');
+  const page = await boot(spotsOn({ students: 28 }));
+  await page.press('add');
+  page.type(RILEY);
+  await page.press('quote');
+  page.type({ billPick: 'other' });
+  await page.desk.settle();
+  await page.press('save');
+  page.has('Choose the Tuesday of the first payment.');
+  page.type({ firstBillOn: '2027-03-02' });
+  await page.press('save');
+  page.has('Write why the first payment is on another day.');
+  page.type({ billReason: 'Paid until March' });
+  page.type({ startsOn: ahead(30) });
+  await page.desk.settle();
+  await page.press('quote');
+  page.hasNot('Which Tuesday');
+  page.type({ billPick: 'other' });
+  page.type({ firstBillOn: '2027-03-02', billReason: 'Paid until March' });
+  await page.press('save');
+  assert.deepEqual([calledWith(page).firstBillOn, calledWith(page).billReason], ['2027-03-02', 'Paid until March']);
+});
+
+test('families who asked first, another plan, a camp day, and a child with the same name', async () => {
+  const as: any = spotsOn({ students: 28 }), same = 'Riley Alder is in After School already, born March 4, 2018.';
+  as.replies = { 'POST quote': () => ({ status: 200, body: as.quote({ askedBefore: 3, also: 'Movement Academy, $159 a month. Riley keeps it, and both are charged.', noSchool: 'Jan 18 has no After School. No School Day Camp is that day.', sameName: same }) }) };
+  const page = await boot(as);
+  await page.press('add');
+  page.type(RILEY);
+  await page.press('quote');
+  page.has('Movement Academy, $159 a month. Riley keeps it, and both are charged.');
+  page.has('No School Day Camp is that day. Check the first day.');
+  page.has(same);
+  assert.match(page.html(), /id="as-go"[^>]*disabled/);
+  page.tick('another');
+  await page.desk.settle();
+  await page.press('quote');
+  await page.press('save');
+  page.has('Write why Riley goes first.');
+  page.type({ lineReason: 'Staff child' });
+  await page.press('save');
+  assert.deepEqual([calledWith(page).anotherChild, calledWith(page).lineReason], [true, 'Staff child']);
+});
+
+test('Finish shows every answer and who signed, next to what is on file, and a payment that was missed', async () => {
+  const as: any = spotsOn({ students: 28 }), avery = as.rows[0];
+  Object.assign(avery, { state: 'joined', joined: { at: ahead(-9) + 'T18:00:00.000Z', startsOn: ahead(-3), weeklyCents: 12900, signupCents: 10000, firstBillOn: ahead(-1), card: 'Visa ending 1111' } });
+  const told = { waits: true, parentName: 'Robin Birch', signer: 'Pat Lowell', signerOnFile: false, signerBarred: true, parentBarred: false, allergies: 'Bee stings', noAllergies: false, emergency: { name: 'Lee Birch', phone: '(555) 010-0301', relation: '' }, pickup: [{ name: 'Pat Lowell', phone: '(555) 010-0302', relation: 'Dad', barred: true }], mayNot: [{ name: 'Sam Reed', note: '' }],
+    onFile: { parents: [{ name: 'Robin Birch', phone: '(555) 010-0201' }], allergies: ['Peanuts'], noAllergies: false, emergency: [], pickup: [{ name: 'Dana Birch', phone: '', relation: 'Aunt' }], mayNot: [{ name: 'Pat Lowell', note: 'Court paper in the file' }] } };
+  as.replies = { 'POST quote': () => ({ status: 200, body: as.quote({ told, missed: [ahead(-1)] }) }), 'POST students': (body: any, A: any) => { delete A.replies['POST students']; const said = A.answer('POST', 'students', body); said.body.waits = true; return said; } };
+  const page = await boot(as);
+  page.has('was missed. Finish it today');
+  await page.press('finish', avery.id);
+  await page.press('quote');
+  for (const said of ['Pat Lowell May NOT pick up Not a parent on file', 'Bee stings', 'Peanuts', 'Pat Lowell (Dad) (555) 010-0302 May NOT pick up', 'Sam Reed', 'Pat Lowell: Court paper in the file', 'Dana Birch (Aunt)', 'Lee Birch (555) 010-0301', 'This family is on file already.', 'Add this week ($129) to the first payment']) page.has(said);
+  page.tick('addMissed');
+  await page.desk.settle();
+  page.has('$358 plus the card fee. That is the first week ($129), 1 missed week ($129) and the one-time signup fee ($100).');
+  await page.press('save');
+  assert.equal(calledWith(page).addMissed, true);
+  page.has('Not everything counts yet.');
+});
+
+test('asked again on the website: staff see what is different, on the list and in Change', async () => {
+  const as: any = spotsOn({ students: 28 });
+  as.rows[0].askedAgain = [{ at: ahead(-1) + 'T18:00:00.000Z', join: false, changed: { email: 'new@example.test', wantsOn: ahead(30) } }];
+  const page = await boot(as);
+  await page.press('show');
+  page.has('They typed another email new@example.test, first day');
+  await page.press('one', as.rows[0].id);
+  await page.press('change', as.rows[0].id);
+  page.has('Once you press Save, this is gone.');
+});
+
+test('what was typed online is confirmed from the After School list too, in the words of After School', async () => {
+  const S = ninja({ as: spotsOn() }), kid = S.after[0], one = { own: false, source: 'after_school', orderKidId: id(880), version: 'v1', at: ahead(-1) + 'T18:00:00.000Z', buyerName: 'Lee Fern', buyerPhone: '(555) 010-0303', pickup: [], mayNot: [], emergency: null, noAllergies: false, payer: { name: 'Lee Fern', phone: '(555) 010-0303', relation: '' }, tookOff: [], waiver: null, over: false };
+  kid.told = [one];
+  const desk = bootDesk('#afterschool', S.answer, 1360, '', { lvlupStaffSide: JSON.stringify({ side: 'goninja', goninja: 'goninjaW' }) });
+  await desk.settle();
+  desk.click('ak-told', { 'data-id': kid.memberId });
+  await desk.settle();
+  const said = words(desk.html());
+  assert.match(said, /Lee Fern signed up online and typed this\./);
+  assert.match(said, /Lee Fern, who signed up, can pick up/);
+});
