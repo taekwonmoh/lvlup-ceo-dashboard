@@ -14,7 +14,7 @@ export type Paid = keyof typeof PAID_WORDS;
 export type Attendee = { student: string; paid: Paid };
 /** Where and when, in Chicago. `place` is the school where the lesson is held. */
 export type LessonAt = { day: string; start: string | null; end: string | null; place: string };
-export type AlertWords = { subject: string; text: string; html: string; sms: string };
+export type AlertWords = { subject: string; text: string; html: string; phoneText: string };
 
 /** Anybody can type a name on a public page, so only letters are kept. Fancy ones become plain. */
 const letters = (value: unknown) => String(value ?? '').normalize('NFKC').replace(/[^\p{L}\p{M}'’ -]/gu, ' ').replace(/’/g, "'").replace(/\s+/g, ' ').trim();
@@ -109,23 +109,23 @@ export function changeWords(kind: ChangeKind, input: { school: string; instructo
   const said = {
     booked: {
       subject: `New private lesson: ${plain}, ${now}`, lead: 'You have a new private lesson.',
-      sms: `New private lesson with ${names} on ${now}, ${place}.${pay}`,
+      phoneText: `New private lesson with ${names} on ${now}, ${place}.${pay}`,
     },
     moved: {
       subject: `Private lesson moved: ${plain}, now ${now}`, lead: 'A private lesson was moved.',
-      sms: `Private lesson with ${names} moved to ${now}, ${place}. It was ${before}${elsewhere}.${pay}`,
+      phoneText: `Private lesson with ${names} moved to ${now}, ${place}. It was ${before}${elsewhere}.${pay}`,
     },
     canceled: {
       subject: `Private lesson canceled: ${plain}, ${now}`, lead: 'This private lesson was canceled.',
-      sms: `Canceled: private lesson with ${tail}.`,
+      phoneText: `Canceled: private lesson with ${tail}.`,
     },
     given_away: {
       subject: `Private lesson no longer yours: ${plain}, ${now}`, lead: 'The instructor of this private lesson was changed. You no longer have it.',
-      sms: `You no longer have the private lesson with ${tail}. The instructor was changed.`,
+      phoneText: `You no longer have the private lesson with ${tail}. The instructor was changed.`,
     },
     given_to: {
       subject: `Private lesson now yours: ${plain}, ${now}`, lead: 'The instructor of this private lesson was changed. It is yours now.',
-      sms: `You now have the private lesson with ${names} on ${now}, ${place}.${pay}`,
+      phoneText: `You now have the private lesson with ${names} on ${now}, ${place}.${pay}`,
     },
   }[kind];
   const rows: Row[] = [
@@ -135,7 +135,7 @@ export function changeWords(kind: ChangeKind, input: { school: string; instructo
     ['Where', place],
     ...(kind === 'canceled' || kind === 'given_away' ? [] : [['Payment', paid || input.people.map(person => `${upper(person.student)}: ${lower(PAID_WORDS[person.paid])}`).join(', ')] as Row]),
   ];
-  return { subject: said.subject, sms: `${brandOf(school)}: ${said.sms}`, ...email(school, helloTo(input.instructor), said.lead, rows) };
+  return { subject: said.subject, phoneText: `${brandOf(school)}: ${said.phoneText}`, ...email(school, helloTo(input.instructor), said.lead, rows) };
 }
 
 export type ReminderLesson = { at: LessonAt; people: Attendee[] };
@@ -160,7 +160,7 @@ export function reminderWords(input: { school: string; instructor: string; day: 
   if (places.length === 1) rows.push(['Where', placeName(places[0])]);
   return {
     subject: `Your private ${one ? 'lesson' : 'lessons'} tomorrow, ${dayLabel(day)}`,
-    sms: `${brandOf(input.school)}: Private ${one ? 'lesson' : 'lessons'} tomorrow, ${dayLabel(day)}: ${sms}.`,
+    phoneText: `${brandOf(input.school)}: Private ${one ? 'lesson' : 'lessons'} tomorrow, ${dayLabel(day)}: ${sms}.`,
     ...email(input.school, helloTo(input.instructor), `You have ${one ? 'a private lesson' : `${lessons.length} private lessons`} tomorrow, ${longDay(day)}.`, rows),
   };
 }

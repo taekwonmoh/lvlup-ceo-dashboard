@@ -252,7 +252,7 @@ async function writeOut(db: Sql, now: Date, row: { kind: AlertKind; instructor: 
   return (await db.query(
     `insert into lesson_alert_outbox (instructor_id, kind, channel, location_id, subject, body, html, once_key, good_until, created_at)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (channel, once_key) where once_key is not null do nothing`,
-    [row.instructor, row.kind, row.channel, row.school, mail ? row.words.subject : '', mail ? row.words.text : row.words.sms, mail ? row.words.html : null,
+    [row.instructor, row.kind, row.channel, row.school, mail ? row.words.subject : '', mail ? row.words.text : row.words.phoneText, mail ? row.words.html : null,
       row.once || null, row.goodUntil.toISOString(), now.toISOString()])).rowCount || 0;
 }
 

@@ -21,19 +21,19 @@ test('a name is a first name and one letter, and nothing else typed into it gets
 test('a text is one part long, also with a long name at the longest school', () => {
   for (const kind of ['booked', 'moved', 'canceled', 'given_away', 'given_to'] as ChangeKind[]) {
     const words = changeWords(kind, { school: 'eastmad', instructor: 'Sam Coachman', people: [{ student: 'Christopher W.', paid: 'unpaid' }], at, ...(kind === 'moved' ? { was: { ...was, place: 'eastmad' } } : {}) });
-    assert.ok(words.sms.length <= 160, `${kind} ${words.sms.length}: ${words.sms}`);
-    assert.ok([...words.sms].every(c => c.charCodeAt(0) < 128), 'plain letters keep it one part');
+    assert.ok(words.phoneText.length <= 160, `${kind} ${words.phoneText.length}: ${words.phoneText}`);
+    assert.ok([...words.phoneText].every(c => c.charCodeAt(0) < 128), 'plain letters keep it one part');
     assert.doesNotMatch(words.text + words.html, /undefined|null|\$/);
   }
   const moved = changeWords('moved', { school: 'waunakee', instructor: '', people: [{ student: 'Riley S.', paid: 'paid' }], at, was });
-  assert.match(moved.sms, /LVLUP East Madison\. It was Wed, Sep 22 at 10:30 AM, LVLUP Waunakee\. Paid\.$/);
+  assert.match(moved.phoneText, /LVLUP East Madison\. It was Wed, Sep 22 at 10:30 AM, LVLUP Waunakee\. Paid\.$/);
   assert.match(moved.text, /^Hi,\n/);
 });
 
 test('a long day keeps every lesson in the email and says how many more in the text', () => {
   const lessons = Array.from({ length: 12 }, (_, i) => ({ at: { day: '2027-01-05', start: `${8 + i}:00`.padStart(5, '0'), end: null, place: i < 6 ? 'waunakee' : 'verona' }, people: [{ student: 'Riley S.', paid: 'paid' as const }] }));
   const words = reminderWords({ school: 'waunakee', instructor: 'Sam', day: '2027-01-05', lessons });
-  assert.match(words.sms, /8:00 AM Riley S\. \(paid\).*, LVLUP Waunakee\. 2:00 PM.*, LVLUP Verona\. And 2 more, see the CRM\.$/);
+  assert.match(words.phoneText, /8:00 AM Riley S\. \(paid\).*, LVLUP Waunakee\. 2:00 PM.*, LVLUP Verona\. And 2 more, see the CRM\.$/);
   assert.equal(words.text.match(/Riley S\./g)?.length, 12);
   assert.throws(() => renderOutbound('lesson_alert', {}), /no text/);
 });
