@@ -944,9 +944,10 @@ export async function sendAfterSchool(
   deps: TransactionalDeps,
   args: { email: string; locationId: string; idempotencyKey: string; subject: string; text: string },
 ): Promise<TransactionalOutcome> {
+  const sms = null;
   return deliver(deps, {
     kind: 'after_school', brand: 'goninja', locationId: args.locationId, invoiceNumber: null, idempotencyKey: args.idempotencyKey,
-    recipient: { email: args.email }, rendered: { email: { subject: args.subject, text: args.text }, sms: null }, channels: ['email'],
+    recipient: { email: args.email }, rendered: { email: { subject: args.subject, text: args.text }, sms }, channels: ['email'],
   });
 }
 

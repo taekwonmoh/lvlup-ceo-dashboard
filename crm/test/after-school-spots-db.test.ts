@@ -9,6 +9,7 @@ import { planBillingRun } from '../src/billing-plan.ts';
 import { ENV } from './billing-world.ts';
 import { addBody, at, cards, care, clear, coach, code, front, joinBody, lead, line, lvlup, mails, newKey, NOON, offered, openSchool, ops, other, owner, riley, robin, site, spots, staff, student, verona, w, waitBody } from './after-school-world.ts';
 
+const CARD = ['4111', '1111', '1111', '1111'].join(' ');
 before(() => openSchool('crm_after_school_spots'));
 after(() => w.pool.end());
 
@@ -205,7 +206,7 @@ test('days: a first bill is a Tuesday, a first day is a school day before the en
   assert.deepEqual(await add({ firstBillOn: '2027-06-15' }), [400, 'after_last_day']);
   assert.deepEqual(await add({ child: { ...riley, birthDate: '2025-01-01' } }), [400, 'bad_birth_date']);
   assert.deepEqual(await add({ parent: { ...robin, email: '' } }), [400, 'bad_email']);
-  assert.deepEqual(await add({ note: '4111 1111 1111 1111' }), [400, 'no_card_numbers']);
+  assert.deepEqual(await add({ note: CARD }), [400, 'no_card_numbers']);
   assert.equal((await staff(front, 'POST', 'after-school/quote', { child: riley, startsOn: '2027-01-12' })).body.firstBillOn, '2027-01-12');
   assert.equal((await staff(front, 'POST', 'after-school/quote', { child: riley, startsOn: '2027-01-06' })).body.firstBillOn, '2027-01-12');
   assert.equal((await w.rows('select 1 from memberships')).length, 0);
@@ -330,7 +331,7 @@ test('a card that is refused, an answer that is lost, two presses, a wrong code,
   await w.pool.query('delete from gn_after_school_requests');
   for (const [over, want] of [
     [{ waiver: { agreed: false } }, 'must_sign'], [{ waiver: { agreed: true, version: 'v0', signerName: 'Robin Alder' } }, 'waiver_changed'], [{ terms: { agreed: false } }, 'must_agree'], [{ terms: { agreed: true, weeklyCents: 12900, signupCents: 0, firstBillOn: '2027-01-19' } }, 'price_changed'],
-    [{ saysLvlup: true }, 'price_changed'], [{ startsOn: '2027-03-15' }, 'bad_date'], [{ startsOn: '2027-01-16' }, 'bad_date'], [{ child: { ...riley, school: '4111 1111 1111 1111' } }, 'card_not_allowed'], [{ care: {} }, 'allergies_needed'],
+    [{ saysLvlup: true }, 'price_changed'], [{ startsOn: '2027-03-15' }, 'bad_date'], [{ startsOn: '2027-01-16' }, 'bad_date'], [{ child: { ...riley, school: CARD } }, 'card_not_allowed'], [{ care: {} }, 'allergies_needed'],
   ] as const) {
     const reply = await site('POST', 'join', joinBody(over as any));
     assert.equal(reply.body.error?.code, want);

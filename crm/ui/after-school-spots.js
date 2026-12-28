@@ -346,7 +346,7 @@
     else if (act === 'remove') change(ctx, { action: 'remove', why: sheet.v.why }, function (b) { took(ctx, b.spots); close(ctx); ctx.toast('ok', 'Taken off the list.'); });
     else if (act === 'saveleave') send(ctx, PATH + '/leave', 'POST', { memberId: sheet.memberId, lastDay: sheet.v.lastDay, reason: sheet.v.reason }, function (b, mine) {
       note = { words: mine.first + '’s last day is ' + kit().dayText(b.lastDay, LONG) + '. The spot is free from ' + kit().dayText(b.freeFrom, LONG) + '.', first: b.firstInLine };
-      took(ctx, b.spots); opener = ''; close(ctx); ctx.side.focusOn('as-note');
+      took(ctx, b.spots); opener = ''; close(ctx); ctx.side.focusOn('as-note', 'show');
     });
     else if (act === 'switch') { var turn = {}; turn[id] = !sheet.s.on[id]; put(ctx, { on: turn }); }
     else if (act === 'savesettings') {
