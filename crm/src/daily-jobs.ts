@@ -15,6 +15,7 @@
 import { loadBillingConfig } from './billing-plan.ts';
 import { refreshHoldDate } from './billing-schedule.ts';
 import { runFamilyReferrals } from './family-referrals.ts';
+import { sendEarnedEmails } from './family-referral-email.ts';
 import { settleDeskBills } from './desk-settle.ts';
 import { runDailyRecurringBilling, type DailyRunDeps, type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
@@ -106,7 +107,9 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
     // its bill at that morning's price. Does nothing while an owner has not turned it on. It charges nobody.
     { job: 'family_referrals', run: async () => {
       const out = await runFamilyReferrals(pool, { now });
-      return { partial: out.failed.length > 0, detail: { ...out } };
+      // Off: nothing is emailed until the owner has approved the words. An email that fails never holds up billing.
+      const told = out.off ? {} : await sendEarnedEmails(pool, deps.followUp || followUpDepsFromEnv(env, pool)).catch(() => ({ earnedEmailsFailed: true }));
+      return { partial: out.failed.length > 0, detail: { ...out, ...told } };
     } },
     // Closes bills a register payment covers, for students this app does not charge yet. It charges nobody.
     { job: 'desk_bills', run: async () => {

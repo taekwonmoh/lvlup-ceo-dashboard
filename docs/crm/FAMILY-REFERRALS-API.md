@@ -132,7 +132,7 @@ Buttons, in this order: **Get my link** (only when `link` is `null` and `canMake
 
 It is an ordinary tuition credit for the whole payment, so the pages that already show credits need no change to add up:
 
-- `GET /v1/me/upcoming-payments`: that payment has `creditCents` equal to the price, nothing to pay, no card fee, and `creditLabel: "Referral: free payment"`. `creditLabel` is `null` on other payments.
+- `GET /v1/me/payment-methods`, in `upcoming.lines[]`: that payment has `kind: "covered"`, `creditCents` equal to the price, nothing to pay, no card fee, and `creditLabel: "Referral: free payment"`. `creditLabel` is `null` on other payments. (There is no separate address for upcoming payments.)
 - Billing history: one line, "Referral: free payment", on the day it was used.
 
 ## 6. Leave out

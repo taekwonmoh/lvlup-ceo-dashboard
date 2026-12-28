@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { chicagoToday } from '../src/dates.ts';
 import { planBillingRun } from '../src/billing-plan.ts';
+import { sendEarnedEmails } from '../src/family-referral-email.ts';
 import { linkReferral, openRewards, referralSetting, referralsAfterChange, runFamilyReferrals, turnReferrals, REFERRAL_LABEL, type LinkAsk } from '../src/family-referrals.ts';
 import { billingHistory, currentBalance } from '../src/member-billing.ts';
 import { loadPaidPayment, saveMoneyBack, splitRefund } from '../src/money-back.ts';
@@ -666,4 +667,26 @@ test('the database change runs twice, keeps the owner’s choice, and can be und
   await w.pool.query(up);
   assert.equal((await referralSetting(w.pool as any)).on, false);
   assert.ok(chicagoToday());
+});
+
+test('the email about a free payment is off. Turned on, it is sent once, and never about the past', async () => {
+  const sent: any[] = [];
+  const deps = { env: { EMAIL_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live', PAYMENT_RECEIPTS_ENABLED: '1', RESEND_FROM_LVLUP: 'LVLUP <desk@example.test>' }, emailSender: async (msg: any) => { sent.push(msg); return { providerMessageId: `m${sent.length}` }; } } as any;
+  await w.pool.query(`update family_referral_settings set email_from = null`);
+  await pair();
+  await mornings('2027-02-01', '2027-02-02');
+  assert.deepEqual([await sendEarnedEmails(w.pool as any, deps), sent.length], [{ earnedEmails: 0 }, 0]);
+  await w.pool.query(`update family_referral_settings set email_from = now() + interval '10 years'`);
+  assert.deepEqual([await sendEarnedEmails(w.pool as any, deps), sent.length], [{ earnedEmails: 0 }, 0], 'earned before it was turned on');
+  await w.pool.query(`update family_referral_settings set email_from = '2020-01-01'`);
+  try {
+    assert.deepEqual(await sendEarnedEmails(w.pool as any, deps), { earnedEmails: 1 });
+    assert.deepEqual(await sendEarnedEmails(w.pool as any, deps), { earnedEmails: 0 });
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].subject, 'You earned a free tuition payment');
+    assert.match(sent[0].text, /Your tuition on February 15 is free\./);
+    assert.doesNotMatch(sent[0].text, /\(\d{3}\)|tel:|sms:|Kid\d/);
+    await turnReferrals(w.pool as any, ownerActor, false);
+    assert.deepEqual(await sendEarnedEmails(w.pool as any, deps), { earnedEmails: 0 });
+  } finally { await w.pool.query(`update family_referral_settings set email_from = null`); }
 });

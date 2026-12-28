@@ -442,6 +442,7 @@ const SYSTEM_LABEL: Record<string, string> = {
   payment_failed: 'Payment failed notice',
   waiver_request: 'Waiver request',
   camp_confirmation: 'Camp booking confirmation',
+  referral_reward: 'Free tuition payment earned',
 };
 
 /** The text parts of a saved message, with amounts taken out where this login has no money side. */

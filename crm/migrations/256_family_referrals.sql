@@ -44,9 +44,27 @@ create table if not exists family_referral_settings (
   contest_until date default '2027-01-31',
   bank_wait_days integer not null default 7 check (bank_wait_days between 1 and 60),
   check_wait_days integer not null default 10 check (check_wait_days between 1 and 60),
+  -- The email "You earned a free tuition payment" goes out for rewards earned from this moment on. Empty means off, and no screen sets it.
+  email_from timestamptz,
   updated_by text,
   updated_at timestamptz not null default now()
 );
+
+-- The list of account emails learns that one, and keeps every name it had. The older Worker never writes it.
+do $$
+declare
+  kinds text[];
+  def text;
+  quoted text;
+begin
+  select pg_get_constraintdef(c.oid) into def from pg_constraint c
+   where c.conrelid = 'public.transactional_messages'::regclass and c.conname = 'transactional_messages_kind_check';
+  if def is null or position('''referral_reward''' in def) > 0 then return; end if;
+  kinds := array(select (regexp_matches(def, '''([a-z0-9_]+)''', 'g'))[1]) || array['referral_reward'];
+  select string_agg(quote_literal(k), ', ' order by k) into quoted from (select distinct unnest(kinds) as k) x;
+  execute 'alter table transactional_messages drop constraint if exists transactional_messages_kind_check';
+  execute 'alter table transactional_messages add ' || 'constraint transactional_messages_kind_check check (kind in (' || quoted || '))';
+end $$;
 
 insert into family_referral_settings (id, updated_by) values (1, 'migration 256') on conflict (id) do nothing;
 

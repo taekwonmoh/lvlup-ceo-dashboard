@@ -1,7 +1,8 @@
 -- Takes back 256_family_referrals.sql. Not run by migrate.
 -- Refuses while the switch is on. Turn it off in the CRM first: that cancels every free payment that
 -- was not used yet. Free payments that were already used stay used, and their credits stay in the
--- family's history. Safe to run twice.
+-- family's history. The name of the referral email stays on the list of account emails: it harms nothing.
+-- Safe to run twice.
 
 begin;
 set local lock_timeout = '5s';
