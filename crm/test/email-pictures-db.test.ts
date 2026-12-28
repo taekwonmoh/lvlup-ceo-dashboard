@@ -20,7 +20,7 @@ import { CrmError } from '../src/errors.ts';
 import { isSuppressed } from '../src/message-suppressions.ts';
 import { migrate, migrationsDir } from '../src/migrate.ts';
 import { marketingBlocked } from '../src/newsletter-audience.ts';
-import { newslettersStopped } from '../src/newsletter-optouts.ts';
+import { newslettersStopped, resumeNewsletters } from '../src/newsletter-optouts.ts';
 import { handleNewsletters } from '../src/newsletter-studio.ts';
 import { sampleHeic, sampleJpeg, samplePng } from '../src/photo-bytes.ts';
 import type { Sql, SqlPool } from '../src/query.ts';
@@ -306,6 +306,59 @@ test('staff turn newsletters off and on from the conversation, and only there wh
   await pool.query(`alter table newsletter_optouts rename to newsletter_optouts_away`);
   assert.equal((await talk(id, DESK)).conversation.newsletters, null);
   await pool.query(`alter table newsletter_optouts_away rename to newsletter_optouts`);
+});
+
+test('with both switches off the conversation is what it was: no newsletter row, and nothing to press', async () => {
+  await send({ body: 'Hello', confirm: true });
+  const id = await lastLog();
+  const press = () => handleConversations({ method: 'POST', parts: ['v1', 'messages', 'conversations', id, 'newsletters'], search: new URLSearchParams(), actor: DESK, body: { on: false }, env: ENV, pool: pool as unknown as Sql });
+  await turn(false);
+  // The older HTML newsletter was on before the row existed, so it does not bring it.
+  await turn(true, 'html_newsletter');
+  assert.equal('newsletters' in (await talk(id, DESK)).conversation, false);
+  await assert.rejects(press(), code('not_found'));
+  assert.equal(await newslettersStopped(pool as unknown as Sql, 'pat@example.test'), null);
+  await turn(false, 'html_newsletter');
+  for (const key of ['newsletter_studio', 'email_pictures']) {
+    await turn(true, key);
+    assert.deepEqual((await talk(id, DESK)).conversation.newsletters, { stopped: false, by: null }, key);
+    assert.equal((await press()).status, 200, key);
+    await pool.query(`delete from newsletter_optouts`);
+    await turn(false, key);
+  }
+  await turn(true);
+});
+
+test('a Worker that is live before migration 261 still answers, and keeps every "no"', async () => {
+  const db = pool as unknown as Sql;
+  await pool.query(`update guardians set secondary_email = ' Sam@Example.test' where email = 'pat@example.test'`);
+  await pool.query(`alter table newsletter_optouts rename to newsletter_optouts_away`);
+  try {
+    const token = new URL(newsletterUnsubscribeUrl(ENV, 'pat@example.test')!).searchParams.get('t');
+    const said: [string, string, () => Promise<{ status: number } | null>][] = [
+      ['the link', 'pat@example.test', () => handleUnsubscribe({ method: 'POST', parts: ['v1', 'unsubscribe'], token, env: ENV, pool: db })],
+      ['spam', 'bo@example.test', () => hook('email.complained', { email_id: 'z', to: ['bo@example.test'] })],
+      ['an emailed stop, from the second address', 'sam@example.test', () => hook('email.received', { email_id: 'in' + randomUUID(), to: ['waunakee@reply.example.test'] }, { from: 'sam@example.test', subject: 'Re: News', text: 'unsubscribe', message_id: randomUUID() })],
+    ];
+    for (const [what, address, say] of said) {
+      assert.equal(await marketingBlocked(db, address), false, what);
+      assert.equal((await say())!.status, 200, what);
+      assert.equal(await marketingBlocked(db, address), true, what);
+      assert.equal(await isSuppressed(db, 'email', address), false, what);
+      await pool.query(`update notification_preferences set marketing_revoked_at = null`);
+    }
+    await turn(true, 'html_newsletter');
+    assert.deepEqual((await html({})).body.readyIds, [ana, bo], 'the review of a newsletter');
+    await turn(false, 'html_newsletter');
+    await handleUnsubscribe({ method: 'POST', parts: ['v1', 'unsubscribe'], token, env: ENV, pool: db });
+    assert.equal(await resumeNewsletters(db, 'pat@example.test'), true);
+    assert.equal(await marketingBlocked(db, 'pat@example.test'), false);
+  } finally {
+    await pool.query(`alter table newsletter_optouts_away rename to newsletter_optouts`);
+    await pool.query(`delete from notification_preferences`);
+    await pool.query(`delete from inbound_messages`);
+    await pool.query(`update guardians set secondary_email = null`);
+  }
 });
 
 test('an email our mail service held back does not say Sent, and is not sent again', async () => {

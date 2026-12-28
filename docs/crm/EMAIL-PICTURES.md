@@ -43,8 +43,10 @@ Give `mail` to `deliverOutbound` in `renderedOverride`, with `sendOnce: true`. `
 
 ## Release
 
-1. Apply `crm/migrations/261_email_pictures.sql`. It only adds things, it can run twice, and the old Worker works with it.
+1. Apply `crm/migrations/259_event_roster_messages.sql`, then `crm/migrations/261_email_pictures.sql`, **before** the Worker. They only add things, they can run twice, and the old Worker works with them. Never undo 261 while this Worker is live.
 2. Deploy the Worker and the pages.
-3. Turn on `email_pictures` when the owner says so.
+3. Turn on `email_pictures` when the owner says so. That also brings the newsletter row in an email conversation (see NEWSLETTER-STUDIO.md).
+
+If the Worker is live before 261 by mistake, a "no" to newsletters is still answered and kept: on the parent, as a form does. It then counts for all their emails. An address that is on file for no parent has nowhere to be kept, as today.
 
 Undo is `crm/migrations/undo/261_email_pictures.sql`. It stops without changing anything when a picture is stored or somebody said no to newsletters. To stop pictures, turn the switch off.

@@ -23,10 +23,12 @@ import { assertLocationId, listsEverySchool } from './automations.ts';
 import { platformRoleOf, textShown, type Actor } from './auth.ts';
 import { readSide, SIDE_LOCATIONS, sideOf, sideSchools, type Side } from './brand-side.ts';
 import { emailWithPictures, picturesFor } from './email-pictures.ts';
+import { featureOn } from './feature-flags.ts';
 import { CrmError } from './errors.ts';
 import { sentTo } from './inbound-match.ts';
 import { renderStaffMessage } from './message-merge.ts';
 import { deliverOutbound, outboundIdempotencyKey, recipientKey, type OutboundDeps, type OutboundEnv } from './outbound.ts';
+import { newsletterStudioOn } from './newsletter-flag.ts';
 import { newsletterState, resumeNewsletters, stopNewsletters } from './newsletter-optouts.ts';
 import { HELD_BY_MAIL_SERVICE } from './outbound-log.ts';
 import { isUuid, type Sql } from './query.ts';
@@ -213,7 +215,7 @@ async function readConversation(pool: Sql, actor: Actor, id: string, env: Outbou
     body: {
       conversation: {
         id, ...await describe(pool, anchor), deliveryOn: channelLive(env, anchor.channel),
-        ...(anchor.channel === 'email' ? { newsletters: await newsletterState(pool, anchor.address) } : {}),
+        ...(anchor.channel === 'email' && await newsletterRowOn(pool) ? { newsletters: await newsletterState(pool, anchor.address) } : {}),
       },
       messages: rows.reverse().map(({ pictured, ...row }) => ({
         ...row, ...(pictured ? { pictured: textShown(actor, anchor.locationId, String(pictured)) } : {}), subject: textShown(actor, anchor.locationId, row.subject), body: textShown(actor, anchor.locationId, row.body),
@@ -321,9 +323,16 @@ async function chooseSchool(input: Input, actor: Actor, id: string) {
   return { status: 200, body: { locationId, waiting } };
 }
 
+/**
+ * The newsletter row in an email conversation is there only while pictures in emails or the newsletter studio is on.
+ * The older `html_newsletter` switch does not count: it was on before this row existed.
+ */
+const newsletterRowOn = async (pool: Sql): Promise<boolean> => await featureOn(pool, 'email_pictures') || await newsletterStudioOn(pool);
+
 /** Staff turn newsletters off or on for the email of this conversation, when the family asks. Nothing else changes. */
 async function setNewsletters(input: Input, actor: Actor, id: string) {
   const { pool } = input;
+  if (!await newsletterRowOn(pool)) throw new CrmError(404, 'not_found', 'Not found.');
   const anchor = await loadAnchor(pool, actor, id);
   if (anchor.channel !== 'email') throw new CrmError(400, 'bad_channel', 'Newsletters go out by email only.');
   if (typeof input.body.on !== 'boolean') throw new CrmError(400, 'bad_choice', 'Say if newsletters are on or off.');

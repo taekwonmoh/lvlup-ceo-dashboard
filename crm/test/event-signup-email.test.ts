@@ -10,6 +10,7 @@ import { sendLateSaleReceipts } from '../src/sale-receipt.ts';
 import { finishEventOrders } from '../src/event-orders.ts';
 import { eventWhen, schoolStreet, sendLateSignupEmails, sendsSignupEmail, soonOr } from '../src/event-signup-email.ts';
 import { handleEmailInbound } from '../src/email-inbound.ts';
+import { newslettersStopped, resumeNewsletters } from '../src/newsletter-optouts.ts';
 import { followUpDepsFromEnv } from '../src/payment-followup.ts';
 import { SCHOOL_SENDERS, schoolPhone } from '../src/school-senders.ts';
 import { recordBounce } from './receipt-help.ts';
@@ -791,6 +792,30 @@ test('an email that comes back from the mail service is a task about the sign-up
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.deepEqual((await tasks()).map(row => row.title), ['A sign-up email came back']);
   assert.match((await tasks())[0].body, /^Riley Sample: Kick Camp, .*Please tell the family the day, the time, and the place, and save an email that works\.$/);
+});
+
+test('"spam", then staff turn newsletters back on, then Resend calls it a bounce: receipts and sign-up emails still go out', async () => {
+  const hook = (type: string, more: object = {}) => {
+    const rawBody = JSON.stringify({ type, data: { email_id: 'email-x', to: ['parent@example.test'], ...more } });
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = 'v1,' + createHmac('sha256', Buffer.from('test-secret')).update(`msg_1.${timestamp}.${rawBody}`).digest('base64');
+    return handleEmailInbound({ rawBody, headers: { id: 'msg_1', timestamp, signature }, env: { RESEND_WEBHOOK_SECRET: 'whsec_' + Buffer.from('test-secret').toString('base64') }, pool });
+  };
+  for (const subType of ['Suppressed', 'OnAccountSuppressionList']) {
+    await hook('email.complained');
+    assert.equal(await newslettersStopped(pool, 'parent@example.test'), 'spam');
+    assert.equal(await resumeNewsletters(pool, 'parent@example.test'), true);
+    assert.equal((await hook('email.bounced', { bounce: { type: 'Permanent', subType } })).status, 200);
+    assert.equal((await pool.query(`select 1 from message_suppressions`)).rowCount, 0, subType);
+    assert.deepEqual((await family(await addEvent())).body.registration.confirmation, { status: 'sent', to: ['parent@example.test'] });
+    const paid = await familyPay(await addEvent(PRICED));
+    assert.equal(paid.status, 200);
+    assert.match(String(last().text), /Paid/);
+  }
+  assert.deepEqual(mails(), Array(4).fill('parent@example.test'));
+  // A mailbox that is really gone is still marked, and then nothing goes there.
+  await hook('email.bounced', { bounce: { type: 'Permanent', subType: 'General' } });
+  assert.deepEqual((await family(await addEvent())).body.registration.confirmation, { status: 'bounced', to: [] });
 });
 
 test('a note that cannot be saved never undoes the sign-up, and a slow mail service does not keep the page waiting', async () => {

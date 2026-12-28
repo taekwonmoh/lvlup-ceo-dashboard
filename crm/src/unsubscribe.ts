@@ -22,10 +22,12 @@
  * action — a tampered address changes the payload and fails verification.
  *
  * Scope:
- *   - `all`       → a HARD suppression of that email (blocks transactional too).
- *                   This is what a marketing one-click unsubscribe does.
- *   - `marketing` → newsletters and other marketing to this one address; receipts still
- *                   flow. This is the link in every newsletter.
+ *   - `marketing` → newsletters and other marketing to this one address; everything about
+ *                   the family's own classes, events, and payments still goes out. Every
+ *                   link and header we make is this one.
+ *   - `all`       → a HARD suppression of that email. No longer made. A link from before
+ *                   still works, and it does not hold back a family's own classes, events,
+ *                   and payments either (`stopsOwnMessage`).
  */
 import { photoSecret, signParts, safeEqual } from './photo-sign.ts';
 import { stopNewsletters } from './newsletter-optouts.ts';
@@ -70,13 +72,13 @@ function b64urlDecode(s: string): string | null {
 
 /**
  * Mint a one-click unsubscribe token for one address. `channel` is `'email'`
- * today (the only channel with a link-based unsubscribe); `scope` defaults to the
- * hard `all`. Returns `null` when the address cannot be normalized.
+ * today (the only channel with a link-based unsubscribe); `scope` is `marketing`
+ * for everything we send. Returns `null` when the address cannot be normalized.
  */
 export function unsubscribeToken(
   secret: string,
   address: string,
-  scope: UnsubscribeScope = 'all',
+  scope: UnsubscribeScope = 'marketing',
   channel: 'email' = 'email',
 ): string | null {
   const normalized = normalizeSuppressionAddress(channel, address);
@@ -127,7 +129,7 @@ export function unsubscribeHeaders(
 ): Record<string, string> {
   if (!env) return {};
   const secret = unsubscribeSecret(env);
-  const token = unsubscribeToken(secret, address, 'all');
+  const token = unsubscribeToken(secret, address);
   if (!token) return {};
   const entries: string[] = [];
   const mailto = String(env.UNSUBSCRIBE_MAILTO || '').trim();
@@ -155,7 +157,7 @@ const NEWSLETTER_LINK_BASE = { live: 'https://lvlup-crm-api-prod.mike-moh.worker
 /** Null when a link could not work: no secret to sign it with, or no real address. Then no newsletter goes out. */
 export function newsletterUnsubscribeUrl(env: { CRM_TOKEN_SECRET?: string; AUTHORIZENET_MODE?: string } | undefined, address: string): string | null {
   const secret = String(env?.CRM_TOKEN_SECRET || '');
-  const token = secret ? unsubscribeToken(secret, address, 'marketing') : null;
+  const token = secret ? unsubscribeToken(secret, address) : null;
   return token && `${NEWSLETTER_LINK_BASE[env?.AUTHORIZENET_MODE === 'sandbox' ? 'sandbox' : 'live']}/v1/unsubscribe?t=${encodeURIComponent(token)}`;
 }
 
@@ -174,13 +176,12 @@ ${inside}
 
 /** What the link opens. Nothing has happened yet: mail apps and virus scanners open links by themselves. */
 const askPage = (scope: UnsubscribeScope, address: string, token: string) => page(scope === 'all' ? 'Stop our messages?' : 'Stop our newsletters?',
-  `<p>${scope === 'all' ? 'We will stop writing to' : 'We will stop sending newsletters to'} <strong style="overflow-wrap:anywhere">${address.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')}</strong>. ${scope === 'all'
-    ? 'You will still hear about your own payments.' : 'We will still email you about your own classes, events, and payments.'}</p>
+  `<p>${scope === 'all' ? 'We will stop writing to' : 'We will stop sending newsletters to'} <strong style="overflow-wrap:anywhere">${address.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')}</strong>. We will still email you about your own classes, events, and payments.</p>
 <form method="post" action="?t=${encodeURIComponent(token)}&amp;page=1"><button type="submit" style="font:inherit;font-weight:600;color:#ffffff;background:#0058f8;border:0;border-radius:12px;min-height:48px;padding:0 28px;cursor:pointer">Unsubscribe</button></form>`);
 
 const donePage = (scope: UnsubscribeScope) => page('You’re unsubscribed',
   `<p>${scope === 'all'
-    ? 'You will no longer receive messages at this address, except about your own payments, such as a receipt or a payment that was declined.'
+    ? 'You will no longer receive messages at this address, except about your own classes, events, and payments.'
     : 'You will not get newsletters at this address anymore. We will still email you about your own classes, events, and payments.'}</p>`);
 
 /** True when the request targets the public unsubscribe route. */

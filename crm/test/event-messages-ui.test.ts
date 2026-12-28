@@ -73,6 +73,17 @@ test('the review says who gets it, who does not and why, the words, and the leng
   assert.equal(at.sent.some(row => row.body.confirm), false);
 });
 
+test('a guest who did not agree to texts, and a student who did not come, are said as such', async () => {
+  const at = await desk(sent => sent.path !== PATH ? undefined
+    : sent.method === 'GET' ? ok({ event: { id: EVENT, name: 'Winter Camp', when: '', locationId: 'waunakee' }, people: [...PEOPLE, { id: id(5), name: 'Cam Cedar', status: 'no_show', unpaid: false, noWaiver: false, guest: false }], messages: [] })
+      : plan({ held: [{ id: id(3), name: 'Nia', reason: 'no_consent' }] }));
+  await write(at);
+  assert.match(at.text(), /Everyone 4 *Going 2 *Waitlist 1/);
+  assert.match(at.text(), /Cam Cedar *Did not come/);
+  await at.click('em-review');
+  assert.match(at.text(), /Did not agree to texts \(1\) *Nia/);
+});
+
 test('Send goes out in batches with one id, only to what is ticked, and a double press sends once', async () => {
   const at = await desk();
   await write(at);

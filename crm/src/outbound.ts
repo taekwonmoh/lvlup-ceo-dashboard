@@ -94,7 +94,8 @@ export type OutboundDeps = {
   emailSender?: EmailSender;
   smsSender?: SmsSender;
   log?: OutboundLog;
-  checkSuppressed?: (channel: 'email' | 'sms', address: string) => boolean | Promise<boolean>;
+  /** `marketing` is true for a newsletter or a follow-up. More people said no to those. */
+  checkSuppressed?: (channel: 'email' | 'sms', address: string, marketing?: boolean) => boolean | Promise<boolean>;
 };
 
 export function emailChannelEnabled(env: OutboundEnv | undefined): boolean {
@@ -325,7 +326,7 @@ export async function deliverOutbound(
     }
     if (deps.checkSuppressed) {
       try {
-        if (await deps.checkSuppressed(req.channel, to)) {
+        if (await deps.checkSuppressed(req.channel, to, req.marketing === true)) {
           const ok = await writeLog(deps.log, baseEntry(req, 'suppressed', 'opt_out'));
           if (!ok) return result(req, 'failed', 'log_unavailable');
           return result(req, 'suppressed', 'opt_out');
@@ -451,7 +452,7 @@ async function putOnWire(
         marketingOptIn: req.marketingOptIn === true,
         hardSuppressed: req.hardSuppressed === true,
       },
-      { sender: deps.emailSender, ...(deps.checkSuppressed ? { checkSuppressed: (address: string) => deps.checkSuppressed!('email', address) } : {}) },
+      { sender: deps.emailSender, ...(deps.checkSuppressed ? { checkSuppressed: (address: string) => deps.checkSuppressed!('email', address, req.marketing === true) } : {}) },
     );
     return sent.providerMessageId;
   }
@@ -470,7 +471,7 @@ async function putOnWire(
       hardSuppressed: req.hardSuppressed === true,
       messagingServiceSid,
     },
-    { sender: deps.smsSender, ...(deps.checkSuppressed ? { checkSuppressed: (address: string) => deps.checkSuppressed!('sms', address) } : {}) },
+    { sender: deps.smsSender, ...(deps.checkSuppressed ? { checkSuppressed: (address: string) => deps.checkSuppressed!('sms', address, req.marketing === true) } : {}) },
   );
   return sent.providerMessageId;
 }

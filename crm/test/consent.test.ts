@@ -285,6 +285,9 @@ test('unsubscribeHeaders emits List-Unsubscribe + One-Click when configured', ()
   assert.match(headers['List-Unsubscribe'], /<mailto:unsub@example\.com\?subject=unsubscribe>/);
   assert.match(headers['List-Unsubscribe'], /<https:\/\/api\.example\.com\/v1\/unsubscribe\?t=/);
   assert.equal(headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
+  // It stops marketing. A class, an event, or a payment of their own is still told.
+  const token = new URL(/<(https:[^>]+)>/.exec(headers['List-Unsubscribe'])![1]).searchParams.get('t');
+  assert.equal(verifyUnsubscribeToken(SECRET, token)?.scope, 'marketing');
 });
 
 test('unsubscribeHeaders returns nothing without a configured base/mailto', () => {

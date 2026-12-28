@@ -60,7 +60,8 @@ create table if not exists event_message_sends (
   id uuid primary key default gen_random_uuid(),
   message_id uuid not null references event_messages (id) on delete cascade,
   address_key text not null,
-  -- The sign-ups it was about, sorted.
+  -- The children it was about, sorted: the student, or for a guest a key made from the name. Not the sign-up,
+  -- so a child who cancels and signs up again is still the same one.
   people uuid[] not null check (cardinality(people) > 0),
   -- What stands for each family in it, so two parents count as one family.
   families uuid[] not null,

@@ -6,6 +6,7 @@
   var GROUPS = [['all', 'Everyone'], ['going', 'Going'], ['waitlist', 'Waitlist'], ['unpaid', 'Not paid'], ['no_waiver', 'No waiver']];
   var HELD = {
     no_contact: ['No phone that gets texts', 'No email on file'],
+    no_consent: 'Did not agree to texts',
     opted_out: ['Asked us to stop texting', 'Asked us to stop emailing'],
     missing_name: 'A name in this message is not on file',
     other_school: 'Goes to a school your login does not open',
@@ -23,7 +24,7 @@
   function log(ui, id) { return (ui.eventMsgLog || {})[id] || {}; }
 
   function inGroup(person, group) {
-    if (group === 'going') return person.status !== 'waitlisted';
+    if (group === 'going') return person.status === 'registered';
     if (group === 'waitlist') return person.status === 'waitlisted';
     if (group === 'unpaid') return person.unpaid;
     if (group === 'no_waiver') return person.noWaiver;
@@ -114,7 +115,7 @@
       '<button type="button" class="textbtn em-fold" data-act="em-list" aria-expanded="' + !!st.listOpen + '">' + (st.listOpen ? 'Hide names' : 'Pick names') + '</button></div>' +
       '<div class="em-list' + (st.listOpen ? ' open' : '') + '">' + people.map(function (row) {
         var on = !!st.on[row.id];
-        var note = [row.guest ? 'Guest' : '', row.status === 'waitlisted' ? 'Waitlist' : '', row.unpaid ? 'Not paid' : '', row.noWaiver ? 'No waiver' : ''].filter(Boolean).join(' · ');
+        var note = [row.guest ? 'Guest' : '', row.status === 'waitlisted' ? 'Waitlist' : '', row.status === 'no_show' ? 'Did not come' : '', row.unpaid ? 'Not paid' : '', row.noWaiver ? 'No waiver' : ''].filter(Boolean).join(' · ');
         return '<button type="button" class="msg-to" role="checkbox" aria-checked="' + on + '" data-act="em-pick" data-id="' + esc(row.id) + '"><span class="box" aria-hidden="true"></span><span><span class="em-name">' + esc(row.name) + '</span>' + (note ? '<span class="meta">' + note + '</span>' : '') + '</span></button>';
       }).join('') + '</div></section>';
   }

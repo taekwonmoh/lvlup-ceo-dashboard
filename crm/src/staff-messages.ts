@@ -184,7 +184,8 @@ export const LEAD_CONTACTS = `
          coalesce(nullif(btrim(l.last_name), ''), nullif(btrim(l.guardian_last_name), '')) as last_name,
          coalesce(nullif(btrim(l.guardian_first_name), ''), l.guardian_name) as payer_first,
          case when nullif(btrim(l.guardian_first_name), '') is not null then l.guardian_last_name end as payer_last,
-         'Parent' as payer_relationship, l.email as payer_email, l.secondary_email as payer_secondary, l.phone as payer_phone
+         'Parent' as payer_relationship, l.email as payer_email, l.secondary_email as payer_secondary, l.phone as payer_phone,
+         l.text_consent_at is not null as agreed_to_texts
     from leads l where l.id = any($1::uuid[])`;
 
 export function toTarget(row: Record<string, unknown>, channel: Channel): Target {

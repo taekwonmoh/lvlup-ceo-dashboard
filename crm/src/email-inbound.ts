@@ -27,7 +27,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { recordInbound } from './inbound-match.ts';
 import { suppress, type Queryable } from './message-suppressions.ts';
-import { asksToStop, newslettersStopped, stopNewsletters } from './newsletter-optouts.ts';
+import { asksToStop, stopNewsletters } from './newsletter-optouts.ts';
 import { HELD_BY_MAIL_SERVICE } from './outbound-log.ts';
 import { signupInWords } from './event-signup-email.ts';
 import { addPaymentTask } from './payment-tasks.ts';
@@ -95,16 +95,21 @@ const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 // taking off an address after a "spam" press is the owner's choice. See docs/crm/NEWSLETTER-STUDIO.md.
 const TAKE_OFF = 'To turn it back on, an owner signs in to Resend, opens Suppressions, finds the address, and removes it.';
 
-/** Only a permanent bounce. A full mailbox or a slow server can work again tomorrow. */
+/** Resend held the email itself, because the address is on its own list. */
+const ON_THEIR_LIST = new Set(['suppressed', 'onaccountsuppressionlist']);
+
+/**
+ * Only a permanent bounce. A full mailbox or a slow server can work again tomorrow.
+ *
+ * An address on Resend's own list is never marked dead here. A "spam" press puts a working address there too, and the
+ * CRM cannot tell which it was. The desk is told. When the mailbox really is gone, the first email after somebody takes
+ * the address off that list comes back as a real bounce, and then it is marked.
+ */
 async function recordBounce(db: Queryable, data: Record<string, unknown>): Promise<void> {
   const bounce = (data.bounce || {}) as Record<string, unknown>;
   if (String(bounce.type || '').toLowerCase() !== 'permanent') return;
-  // Resend can call an address on its own list a bounce. After a "spam" press the address works, so it is not marked dead.
-  let held = false;
-  for (const address of list(data.to)) {
-    if (String(bounce.subType || '').toLowerCase() === 'suppressed' && await newslettersStopped(db, bareAddress(address)) === 'spam') held = true;
-    else await suppress(db, 'email', bareAddress(address), 'bounced');
-  }
+  const held = ON_THEIR_LIST.has(String(bounce.subType || '').toLowerCase());
+  if (!held) for (const address of list(data.to)) await suppress(db, 'email', bareAddress(address), 'bounced');
   await tellDesk(db, data, held);
 }
 

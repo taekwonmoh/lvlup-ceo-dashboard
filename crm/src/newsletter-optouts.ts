@@ -10,7 +10,17 @@ export type NewsletterStop = 'link' | 'spam' | 'reply' | 'staff';
 
 export async function stopNewsletters(db: Queryable, address: unknown, reason: NewsletterStop): Promise<void> {
   const email = normalizeSuppressionAddress('email', address);
-  if (email) await db.query(`insert into newsletter_optouts (email, reason) values ($1, $2) on conflict (email) do update set reason = case when newsletter_optouts.reason = 'spam' then 'spam' else excluded.reason end`, [email, reason]);
+  if (!email) return;
+  try {
+    await db.query(`insert into newsletter_optouts (email, reason) values ($1, $2) on conflict (email) do update set reason = case when newsletter_optouts.reason = 'spam' then 'spam' else excluded.reason end`, [email, reason]);
+  } catch (err) {
+    if (!noTableYet(err)) throw err;
+    // The "no" is kept where a form keeps it, as the Worker before this one did. It then counts for all emails of that parent.
+    await db.query(
+      `insert into notification_preferences (guardian_id, marketing, marketing_revoked_at)
+       select g.id, false, now() from guardians g where $1 in (lower(btrim(g.email)), lower(btrim(g.secondary_email)), lower(btrim(g.email_2)))
+       on conflict (guardian_id) do update set marketing = false, marketing_revoked_at = now()`, [email]);
+  }
 }
 
 /**
@@ -21,14 +31,18 @@ export async function resumeNewsletters(db: Queryable, address: unknown): Promis
   const email = normalizeSuppressionAddress('email', address);
   if (!email) return false;
   if ((await db.query(`select 1 where exists (${REVOKED.replaceAll('w.email', '$1')} and lower(btrim(g.email)) <> $1)`, [email])).rows.length) return false;
-  await db.query(`delete from newsletter_optouts where email = $1`, [email]);
+  try {
+    await db.query(`delete from newsletter_optouts where email = $1`, [email]);
+  } catch (err) {
+    if (!noTableYet(err)) throw err;
+  }
   await db.query(
     `update notification_preferences p set marketing_revoked_at = null from guardians g
       where g.id = p.guardian_id and lower(btrim(g.email)) = $1 and p.marketing_revoked_at is not null`, [email]);
   return true;
 }
 
-/** The Worker can be newer than the database for a short time. Then nobody has said no yet. */
+/** The Worker can be newer than the database for a short time. Then this list is not there yet, and a "no" is kept on the parent. */
 const noTableYet = (err: unknown) => (err as { code?: string } | null)?.code === '42P01';
 
 /** 'link', 'spam', 'reply', 'staff', or null when this address did not say no. */
@@ -66,12 +80,17 @@ const REVOKED = `select 1 from guardians g join notification_preferences p on p.
 export async function newslettersBlocked(db: Queryable, addresses: unknown[]): Promise<Set<string>> {
   const emails = [...new Set(addresses.map(one => normalizeSuppressionAddress('email', one)).filter((one): one is string => !!one))];
   if (!emails.length) return new Set();
-  const rows = (await db.query(
+  const ask = async (list: string) => new Set((await db.query(
     `select w.email from unnest($1::text[]) as w(email)
       where exists (select 1 from message_suppressions s where s.channel = 'email' and s.address = w.email)
-         or exists (select 1 from newsletter_optouts o where o.email = w.email)
-         or exists (${REVOKED})`, [emails])).rows;
-  return new Set(rows.map(row => String(row.email)));
+         ${list}
+         or exists (${REVOKED})`, [emails])).rows.map(row => String(row.email)));
+  try {
+    return await ask('or exists (select 1 from newsletter_optouts o where o.email = w.email)');
+  } catch (err) {
+    if (noTableYet(err)) return ask('');
+    throw err;
+  }
 }
 
 /* ---- an emailed "stop" ---- */

@@ -37,9 +37,12 @@ The same `sendId` and address is not sent twice. Delivery sends up to 40 address
 | An email to us that plainly asks to stop, such as "Please take me off this list" | stop | still goes out. Staff see the message as always |
 | Staff press Turn off in the conversation | stop | still goes out |
 | "Spam" pressed on any of our emails | stop | the CRM still sends it, but see Resend below. The desk gets a task |
+| Resend held an email because the address is on its own list | no change | the CRM still sends it, but see Resend below. The desk gets a task for a receipt or a payment notice. The address is never marked as dead for this, because a working address is on that list after a "spam" press |
 | The mailbox does not exist (permanent bounce) | stop | stops, as before. A wrong address cannot get a tuition notice. The desk gets a task to call and save an address that works |
 
-Staff see it in the email conversation: "Newsletters stopped", why, and **Turn back on**. When a parent said no on a form, it counts for all their addresses, so it is turned back on from the conversation with their main email. An email that could also mean a class or a membership ("please take us off the list", after a question about a waitlist) does not stop anything. Staff read it and press Turn off when that is what the family meant.
+"Newsletters" here is also the follow-up after a free class and any other marketing. A booking confirmation, a class reminder, a class change, an event sign-up email, a receipt, and a tuition notice are the family's own: only a mailbox that does not exist holds them back. Every link and header the CRM makes stops marketing only. A link from before that stops "everything" still works, and does not hold back those either.
+
+While `email_pictures` or `newsletter_studio` is on, staff see it in the email conversation: "Newsletters stopped", why, and **Turn back on**. With both off the conversation is as before, and the address of that button answers "not found". `html_newsletter` does not count: it was on before this row existed. When a parent said no on a form, it counts for all their addresses, so it is turned back on from the conversation with their main email. An email that could also mean a class or a membership ("please take us off the list", after a question about a waitlist) does not stop anything. Staff read it and press Turn off when that is what the family meant.
 
 The reply is only read when school replies reach the CRM through Resend (`INBOUND_EMAIL_DOMAIN` and `RESEND_WEBHOOK_SECRET`). Otherwise it reaches the school inbox only.
 
@@ -72,6 +75,6 @@ Do not merge or deploy from this pull request.
 4. Email delivery still needs `EMAIL_DELIVERY_ENABLED=1`. Test mode still uses the allowlist.
 5. Point the Resend webhook at `/v1/webhooks/resend-inbound` if opens and clicks should appear. Bounces already use that route.
 
-Migration 261 has to be in before the switch goes on.
+Migration 261 has to be in before the Worker, and stays in while the Worker is live.
 
 Undo is `crm/migrations/undo/250_newsletter_studio.sql`, and only when no draft or send is stored.

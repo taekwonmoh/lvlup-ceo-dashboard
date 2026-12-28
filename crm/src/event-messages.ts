@@ -27,6 +27,7 @@
  * first family is sent anything.
  *
  * These are service messages about something the family signed up for. A stopped number or address is still left out.
+ * A guest who is not a student gets a text only when they agreed to texts (leads.text_consent_at, migration 188).
  *
  * Email comes from the event's school, and the reply goes there. A text goes out under the family's own school when
  * that school shares the event school's number, because that is where the reply to that number is filed.
@@ -62,18 +63,23 @@ const SAME_MESSAGE = '12 hours';
 
 type Kind = 'events' | 'testing-events';
 type Event = { kind: Kind; id: string; name: string; when: string | null; locationId: string | null; brand: string | null };
-/** One child or guest on the roster. `ref` is the student, the lead, or the row of an old camp sign-up. */
+/** One child or guest on the roster. `id` is the sign-up. `no_show` is a student marked as not there, on a belt test. */
 type Person = {
-  id: string; name: string; status: 'registered' | 'waitlisted'; unpaid: boolean; noWaiver: boolean;
+  id: string; name: string; status: 'registered' | 'waitlisted' | 'no_show'; unpaid: boolean; noWaiver: boolean;
   memberId: string | null; leadId: string | null; home: string | null;
   /** The guest's own name. The roster may show the parent's. */
   guest?: string;
 };
-type HeldReason = 'no_contact' | 'opted_out' | 'missing_name' | 'other_school' | 'already_got' | 'unclear';
+type HeldReason = 'no_contact' | 'no_consent' | 'opted_out' | 'missing_name' | 'other_school' | 'already_got' | 'unclear';
 /** `people` are the children this address hears about now. `before` are the ones it was already told about. */
-type Line = Destination & { key: string; people: Reach[]; before: Reach[]; optedOut: boolean; got: 'sent' | 'unclear' | null };
-/** `family` stands for the family in what is stored, so a child who signs up later still counts as the same one. */
-type Reach = { person: Person; merge: MergePerson; familyId: string | null; family: string; options: Destination[] };
+type Line = Option & { key: string; people: Reach[]; before: Reach[]; optedOut: boolean; got: 'sent' | 'unclear' | null };
+/** `noConsent`: the phone of a guest who never agreed to texts. It is off, and a tick does not turn it on. */
+type Option = Destination & { noConsent?: boolean };
+/**
+ * `family` stands for the family in what is stored, so a child who signs up later still counts as the same one.
+ * `child` stands for the child, so one who cancels and signs up again is still the one the address was told about.
+ */
+type Reach = { person: Person; merge: MergePerson; familyId: string | null; family: string; child: string; options: Option[] };
 type Family = { reach: Reach[]; lines: Line[] };
 type Worded = { names: string; subject: string; text: string };
 type Outgoing = Worded & { key: string; address: string; contact: string; people: Reach[]; locationId: string; member: string | null };
@@ -81,7 +87,7 @@ type Ready = { family: Family; send: Outgoing[] };
 
 /** Who is on each list. `all` is everybody on the roster, and `picked` is names staff ticked by hand. */
 const LISTS: Record<string, (person: Person) => boolean> = {
-  all: () => true, going: person => person.status !== 'waitlisted', waitlist: person => person.status === 'waitlisted',
+  all: () => true, going: person => person.status === 'registered', waitlist: person => person.status === 'waitlisted',
   unpaid: person => person.unpaid, no_waiver: person => person.noWaiver, picked: () => true,
 };
 
@@ -93,6 +99,15 @@ export function isEventMessagesPath(method: string, parts: string[]): boolean {
 /** "Ava", "Ava and Ben", "Ava, Ben and Cam". */
 const list = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
 const once = (names: string[]) => [...new Set(names.filter(Boolean))];
+
+/**
+ * A guest who signs up again gets a new record each time, so a guest is known by the name. It is only ever compared
+ * for one phone or email, so two guests with the same name are not mixed up.
+ */
+function guestKey(name: string): string {
+  const hex = createHash('sha256').update('guest:' + name.toLowerCase().replace(/\s+/g, ' ').trim()).digest('hex');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20, 32)].join('-');
+}
 
 // ---------------------------------------------------------------------------
 // Who is on the roster.
@@ -128,11 +143,12 @@ async function loadEvent(pool: SqlPool, actor: Actor, env: EventRegistrationEnv,
       when: eventWhen({ first_day: day ? String(day) : null, last_day: null, start_time: null, end_time: null }),
     };
     const priced = Number(row.price_cents) > 0;
-    const roster = (await loadTestingRoster(pool, row.id)).filter(one => one.status !== 'withdrawn');
+    // 'eligible' may sign up, and has not.
+    const roster = (await loadTestingRoster(pool, row.id)).filter(one => one.status !== 'withdrawn' && one.status !== 'eligible');
     const homes = await homesOf(pool, roster.map(one => String(one.member_id)));
     people = roster.map(one => ({
-      id: String(one.id), name: `${one.first_name || ''} ${one.last_name || ''}`.trim(), status: 'registered' as const,
-      unpaid: priced && one.paid !== true, noWaiver: false, memberId: String(one.member_id), leadId: null, home: homes.get(String(one.member_id)) ?? null,
+      id: String(one.id), name: `${one.first_name || ''} ${one.last_name || ''}`.trim(), status: one.status === 'no_show' ? 'no_show' as const : 'registered' as const,
+      unpaid: priced && one.paid !== true && one.status !== 'no_show', noWaiver: false, memberId: String(one.member_id), leadId: null, home: homes.get(String(one.member_id)) ?? null,
     }));
   } else {
     const found = await loadEventById(pool, id);
@@ -156,9 +172,10 @@ async function loadEvent(pool: SqlPool, actor: Actor, env: EventRegistrationEnv,
       };
     });
   }
-  // Who is going first, then the waitlist, each by last name.
+  // Who is going first, then the waitlist, then who did not come, each by last name.
+  const order = ['registered', 'waitlisted', 'no_show'];
   const last = (row: Person) => (row.guest || row.name).split(' ').slice(-1)[0];
-  people.sort((a, b) => a.status.localeCompare(b.status) || last(a).localeCompare(last(b)) || a.name.localeCompare(b.name));
+  people.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || last(a).localeCompare(last(b)) || a.name.localeCompare(b.name));
   if (!waivers) return { event, people };
   const missing = await withoutWaiver(pool, people.flatMap(row => row.memberId ?? []), people.flatMap(row => row.leadId ?? []));
   // Somebody from the old camp cart has no student and no lead, so nothing says a waiver was signed.
@@ -190,13 +207,15 @@ async function reachOf(db: Sql, people: Person[], channel: Channel): Promise<Rea
     const row = member || (person.leadId ? leads.get(person.leadId) : carts.get(person.id)) || {};
     const target = toTarget(row, channel);
     const options = target.options.filter(option => channel === 'sms' || !isMadeUpEmail(option.address));
-    if (member) return { person, merge: target.person, familyId: row.family_id == null ? null : String(row.family_id), family: person.id, options };
+    if (member) return { person, merge: target.person, familyId: row.family_id == null ? null : String(row.family_id), family: person.id, child: String(person.memberId), options };
+    const noConsent = channel === 'sms' && row.agreed_to_texts !== true;
     // Anybody can type a name on the public page, so a web address in it is taken apart.
     const words = String(person.guest || '').split(' ').filter(Boolean);
     const parent = plainName([row.payer_first, row.payer_last].filter(Boolean).join(' ')).split(' ').filter(Boolean);
     const last = words.length > 1 ? words[words.length - 1] : '';
     return {
-      person: { ...person, home: row.location_id == null ? null : String(row.location_id) }, familyId: null, family: person.id, options: options.map(option => ({ ...option, name: plainName(option.name), relation: option.relation === 'Second email' ? option.relation : 'Guest' })),
+      person: { ...person, home: row.location_id == null ? null : String(row.location_id) }, familyId: null, family: person.id, child: words.length ? guestKey(words.join(' ')) : person.leadId || person.id,
+      options: options.map(option => ({ ...option, name: plainName(option.name), relation: option.relation === 'Second email' ? option.relation : 'Guest', ...(noConsent ? { on: false, noConsent } : {}) })),
       merge: { first: words[0] || '', last, familyLast: (parent.length > 1 ? parent[parent.length - 1] : '') || last, name: person.name },
     };
   });
@@ -223,7 +242,7 @@ function familiesOf(reach: Reach[]): Family[] {
   for (const family of families) {
     family.reach.sort((a, b) => order.get(a)! - order.get(b)!);
     const ref = family.reach.find(one => one.familyId)?.familyId || family.reach[0].person.id;
-    const lines = new Map<string, { one: Reach; option: Destination }[]>();
+    const lines = new Map<string, { one: Reach; option: Option }[]>();
     for (const one of family.reach) {
       one.family = ref;
       for (const option of one.options) {
@@ -290,9 +309,11 @@ function planFamilies(env: object, actor: Actor, event: Event, words: Words, fam
   const open: { family: Family; fresh: Line[] }[] = [];
   for (const family of families) {
     const chosen = family.lines.filter(line => (ticks ? family.reach.some(one => ticks.get(one.person.id)?.has(line.key)) : line.on));
-    const allowed = chosen.filter(line => !line.optedOut);
+    const allowed = chosen.filter(line => !line.optedOut && !line.noConsent);
     const fresh = allowed.filter(line => !line.got);
-    if (!chosen.length) hold(family, 'no_contact');
+    const refused = family.lines.find(line => line.noConsent);
+    if (!allowed.length && refused) hold(family, refused.optedOut ? 'opted_out' : 'no_consent');
+    else if (!chosen.length) hold(family, 'no_contact');
     else if (!allowed.length) hold(family, 'opted_out');
     else if (!fresh.length) hold(family, allowed.some(line => line.got === 'sent') ? 'already_got' : 'unclear');
     else open.push({ family, fresh });
@@ -364,7 +385,7 @@ async function openMessage(pool: SqlPool, actor: Actor, event: Event, words: Wor
   });
 }
 
-/** What each address was already told, by the sign-ups the message was about. */
+/** What each address was already told, by the children the message was about. */
 type Heard = Map<string, Map<string, 'sent' | 'unclear'>>;
 
 async function whoGotIt(db: Sql, messageId: string | null, key: string | null = null): Promise<Heard> {
@@ -383,9 +404,9 @@ async function whoGotIt(db: Sql, messageId: string | null, key: string | null = 
 
 /** Of these children, the ones it still has to hear about. When there are none, whether it surely heard. */
 function stillToTell(about: Map<string, 'sent' | 'unclear'> | undefined, people: Reach[]): { left: Reach[]; before: Reach[]; got: 'sent' | 'unclear' | null } {
-  const left = people.filter(one => !about?.has(one.person.id));
-  const before = people.filter(one => about?.has(one.person.id));
-  return { left, before, got: left.length ? null : before.every(one => about?.get(one.person.id) === 'sent') ? 'sent' : 'unclear' };
+  const left = people.filter(one => !about?.has(one.child));
+  const before = people.filter(one => about?.has(one.child));
+  return { left, before, got: left.length ? null : before.every(one => about?.get(one.child) === 'sent') ? 'sent' : 'unclear' };
 }
 
 type Told = 'sent' | 'already' | 'unclear' | 'failed';
@@ -399,7 +420,7 @@ async function holdAddress(pool: SqlPool, messageId: string, item: Outgoing) {
     await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`event-message:${messageId}:${item.key}`]);
     const { left, got } = stillToTell((await whoGotIt(client, messageId, item.key)).get(item.key), item.people);
     if (!left.length) return { id: '', left, got };
-    const about = left.map(one => one.person.id).sort();
+    const about = once(left.map(one => one.child)).sort();
     const again = await client.query(
       `update event_message_sends set status = 'sending', reason = null, at = now()
         where message_id = $1 and address_key = $2 and status = 'failed' and people = $3::uuid[] returning id::text as id`, [messageId, item.key, about]);
