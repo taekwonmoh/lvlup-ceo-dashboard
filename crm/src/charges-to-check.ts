@@ -26,6 +26,7 @@ import { advanceBillDate, cadenceOf, gatewayInvoiceNumber, recurringInvoiceNumbe
 import { setBillDate } from './billing-schedule.ts';
 import { closeRescueForBill } from './card-rescue.ts';
 import { chicagoToday } from './dates.ts';
+import { isAppSale } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { settleEventOrder } from './event-orders.ts';
 import { settleCampOrder } from './gn-orders.ts';
@@ -388,6 +389,25 @@ async function settleShare(db: Sql, actor: Actor, claimKey: string, body: Record
   return { settled: true, charged: true, recorded: true };
 }
 
+/**
+ * Staff looked up the charge of an order a family placed in the members app. The answer is written on
+ * the order's shop sale, and nothing else: no stock moves here and no card is touched.
+ *
+ * It did not go through: the sale is removed, so the pieces it held are free again and the family can
+ * order them. It did: a sale somebody had removed from Sales to finish is open again, so the daily job
+ * puts its pieces on Orders, and the morning job emails the receipt. False for any other charge.
+ */
+export async function settleAppOrder(db: Sql, key: string, answer: { charged: boolean }): Promise<boolean> {
+  if (!isAppSale(key)) return false;
+  // A database from before the app orders has no such order, whatever the number looks like.
+  if ((await db.query(`select to_regclass('public.shop_app_orders') is not null as ready`)).rows[0]?.ready !== true) return false;
+  const mine = `sale_key = $1 and exists (select 1 from shop_app_orders o where o.sale_key = pro_shop_sale_stock.sale_key)`;
+  const changed = answer.charged
+    ? await db.query(`update pro_shop_sale_stock set status = 'open', closed_at = null where ${mine} and status = 'dropped'`, [key])
+    : await db.query(`update pro_shop_sale_stock set status = 'dropped', closed_at = now() where ${mine} and status = 'open'`, [key]);
+  return (changed.rowCount ?? 0) > 0;
+}
+
 /** `looked` is what checkWithGateway answered. */
 async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<string, unknown>, looked: string | null | undefined): Promise<Settled> {
   if (!claimKeyOk(key)) throw notListed();
@@ -433,6 +453,7 @@ async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<stri
     await settleEventOrder(db, key, { charged: false });
     await settlePartyOrder(db, key, { charged: false });
     await settleCampOrder(db, key, { charged: false });
+    await settleAppOrder(db, key, { charged: false });
     const told = back ? await tellRefundFailed(db, key) : null;
     await log(back ? 'refund_checked_not_sent' : 'charge_checked_not_charged');
     return { settled: true, charged: false, recorded: false, ...(told?.names.length ? { offEvent: told.names } : {}) };
@@ -454,6 +475,7 @@ async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<stri
   await settleEventOrder(db, key, { charged: true, transactionId });
   await settlePartyOrder(db, key, { charged: true, transactionId });
   await settleCampOrder(db, key, { charged: true, transactionId });
+  await settleAppOrder(db, key, { charged: true });
   await log('charge_checked_charged', { transactionId });
   return { settled: true, charged: true, recorded: true };
 }
