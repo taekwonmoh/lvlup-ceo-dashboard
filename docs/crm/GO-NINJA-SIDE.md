@@ -149,7 +149,7 @@ The database accepts `staff`, but do not set it. A family with a child at each b
 
 ## Open questions
 
-- Where is Parent Night Out on Feb 13, Apr 10, Apr 30, and Aug 7, 2027, and when does it end? Those dates are not made until this is known. "Add a date" makes them.
+- When do Parent Night Out (Feb 13, Apr 10, Apr 30, and Aug 7, 2027, at both locations) and the no-school days end, and when does Parent Night Out start? The dates are made without those times. A manager sets them on each date.
 - When does a no-school day end? It is empty now.
 - Does Verona have no-school days? None are on file.
 - Allergies and pickup people are not in the GymDesk camp file. Staff ask each camp family and type them in before Jan 18.

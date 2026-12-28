@@ -326,11 +326,13 @@
     // The one a reason is asked for stands in the box above, with its own button.
     else if (st.hits) body = st.hits.filter(function (hit) { return !st.why || st.why.id !== hit.id; }).map(function (hit) {
       var row = st.data.roster.filter(function (one) { return one.memberId === hit.id && one.status !== 'no_show'; })[0];
-      var about = [hit.rank, hit.parent ? 'Parent ' + hit.parent : '', hit.status === 'hold' ? 'On hold' : hit.status === 'trial' ? 'Trial' : ''].filter(Boolean).join(' · ');
+      var about = [hit.rank, hit.locationId !== st.cls.locationId ? st.ctx.school(hit.locationId).name : '', hit.parent ? 'Parent ' + hit.parent : '', hit.status === 'hold' ? 'On hold' : hit.status === 'trial' ? 'Trial' : ''].filter(Boolean).join(' · ');
       var act = row ? (isIn(st, row) ? '<span class="ci-in">Already in</span>' : row.status === 'waitlist' || !today(st) ? '<span class="meta">Already on the list</span>' : root.CrmCheckIn.buttonHtml(esc, { id: hit.id, name: hit.name, school: st.cls.locationId }, { sessionId: st.id }))
         : button(st, 'cl-add', st.adding === hit.id ? 'Adding…' : today(st) ? 'Add and check in' : 'Add', ' data-id="' + esc(hit.id) + '" data-name="' + esc(hit.name) + '"' + (st.adding ? ' disabled' : ''));
       return '<div class="ci-row cl-hit"><button type="button" class="ci-who" data-act="cl-open" data-list="' + esc(st.id) + '" data-id="' + esc(hit.id) + '" data-name="' + esc(hit.name) + '" data-school="' + esc(hit.locationId) + '"><strong>' + esc(hit.name) + '</strong><span class="meta">' + esc(about) + '</span></button>' + act + '</div>';
-    }).join('') || (st.why ? '' : '<p class="quiet">No student at this school matches. Try the last name or a parent’s name.</p>');
+    }).join('') || (st.why ? '' : st.wide ? '<p class="quiet">No student matches. Try the last name or a parent’s name.</p>' : '<p class="quiet">No student at this school matches. Try the last name or a parent’s name.</p>' +
+      (st.ctx.manySchools ? button(st, 'cl-wide', 'Search all schools', '', 'big') : ''));
+    if (Array.isArray(st.hits) && st.hits.length && st.more) body += '<p class="quiet">More students match. Type more of the name.</p>';
     return '<div class="cl-add"><label for="' + box + '">' + (today(st) ? 'Somebody is here who is not on the list?' : 'Add a student') + '</label><input id="' + box + '" type="search" autocomplete="off" placeholder="Type a name" data-list="' + esc(st.id) + '" data-caret="' + esc(st.id) + '" value="' + esc(st.q) + '">' +
       (st.why ? whyHtml(st) : '') +
       (st.addSaid ? '<div class="note" role="alert"><p>' + esc(st.addSaid.text) + '</p>' + button(st, 'cl-open', 'Open ' + esc(st.addSaid.name), ' data-id="' + esc(st.addSaid.id) + '" data-name="' + esc(st.addSaid.name) + '" data-school="' + esc(st.cls.locationId) + '"', 'textbtn') + '</div>' : '') + body + '</div>';
@@ -342,9 +344,10 @@
     if (q.length < 2) { st.hits = null; draw(st); return; }
     if (!Array.isArray(st.hits)) st.hits = 'loading';
     draw(st);
-    st.ctx.api('/v1/members/search?q=' + encodeURIComponent(q) + '&limit=6&locationId=' + encodeURIComponent(st.cls.locationId)).then(function (res) {
+    st.ctx.api('/v1/members/search?q=' + encodeURIComponent(q) + (st.wide ? '&limit=10' + (st.ctx.side ? '&side=' + st.ctx.side : '') : '&limit=10&locationId=' + encodeURIComponent(st.cls.locationId))).then(function (res) {
       if (asked !== st.asked) return;
       st.hits = res.ok && res.body && Array.isArray(res.body.members) ? res.body.members : 'error';
+      st.more = Array.isArray(st.hits) && res.body.more === true;
       draw(st);
     });
   }
@@ -472,6 +475,7 @@
     else if (act === 'cl-rest-no') { st.rest = null; draw(st); }
     else if (act === 'cl-rest-yes') checkRest(st);
     else if (act === 'cl-undo') undoOne(st, id);
+    else if (act === 'cl-wide') { st.wide = true; st.hits = null; search(st); }
     else if (act === 'cl-why-no') { st.why = null; draw(st); }
     else if (act === 'cl-why' && st.why) {
       var rule = REASONS[st.why.code];
@@ -492,6 +496,7 @@
     var st = lists[target.getAttribute('data-list')];
     if (!st) return true;
     st.q = target.value;
+    st.wide = false; // "Search all schools" counts for the words it was pressed for
     st.touched = Date.now();
     st.addSaid = null;
     st.why = null;

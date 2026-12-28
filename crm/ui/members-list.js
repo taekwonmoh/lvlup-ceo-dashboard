@@ -7,7 +7,7 @@
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var at = fresh();
 
-  function fresh() { return { school: '', seq: 0, asked: 0, data: null, gone: null, cards: null, next: null, cardsError: false, lateError: false, error: '', goneError: '', loading: false, view: '', q: '', sort: '', down: false, shown: STEP, picked: {}, box: null, ctx: null }; }
+  function fresh() { return { school: '', seq: 0, asked: 0, data: null, gone: null, cards: null, next: null, cardsError: false, lateError: false, error: '', goneError: '', loading: false, view: '', q: '', wide: '', sort: '', down: false, shown: STEP, picked: {}, box: null, ctx: null }; }
 
   /* ---- the lists ---- */
 
@@ -37,13 +37,16 @@
 
   function letters(text) { return String(text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
   function digits(text) { return String(text || '').replace(/\D/g, ''); }
-  /** Every word has to be somewhere: in the student, the parent, the email, or the phone. */
+  /** Every word has to be somewhere in the student or the parent, in any order, or it is the email or the phone. */
   function matches(row) {
-    var words = letters(at.q).split(/\s+/).filter(Boolean);
-    if (!words.length) return true;
-    row.find = row.find || letters([row.firstName, row.lastName, row.parent, row.email, row.plan].join(' '));
-    var number = digits(at.q);
-    return words.every(function (word) { return row.find.indexOf(word) >= 0; }) || (number.length > 3 && digits(row.phone).indexOf(number) >= 0);
+    var typed = at.q.trim().toLowerCase();
+    if (!typed) return true;
+    // Without an @ an email has to start with what is typed: "mail" is in half of all addresses.
+    var email = String(row.email || '').toLowerCase().indexOf(typed);
+    var number = digits(typed);
+    return root.CrmUi.nameFinds([row.firstName, row.lastName, row.parent, row.plan].join(' '), typed) ||
+      (typed.length > 2 && (typed.indexOf('@') >= 0 ? email >= 0 : email === 0)) ||
+      (number.length > 3 && digits(row.phone).indexOf(number.length === 11 && number[0] === '1' ? number.slice(1) : number) >= 0);
   }
   function inProgram(row, of) { return !of || (row.program || 'None') === of; }
   function inBelt(row, of) { return !of || (row.belt || 'None') === of; }
@@ -240,6 +243,27 @@
     return rowsOf(list, said.program, said.belt).length;
   }
 
+  function wide() { return !!at.wide && at.wide === at.q.trim(); }
+  /** Under the list: who else has this name. The list is one school's rows of one kind, and the server knows everybody. */
+  function alsoHtml(rows) {
+    var ctx = at.ctx;
+    var esc = ctx.esc;
+    if (!ctx.search || at.q.trim().length < 2) return '';
+    var asked = ctx.search(at.q, wide(), draw);
+    if (asked.state === 'loading') return '<p class="quiet ml-also" role="status">Looking for more students…</p>';
+    if (asked.state === 'error') return '<div class="note ml-also" role="alert"><p>The search did not load, so some students may be missing.</p><button type="button" class="big" data-act="ml-look">Try again</button></div>';
+    var shown = {};
+    rows.forEach(function (row) { shown[row.id] = true; });
+    var found = asked.hits.filter(function (hit) { return hit.kind !== 'lead' && !shown[hit.id]; });
+    var words = { active: 'Active', trial: 'Trial', hold: 'On hold', cancelled: 'Canceled', inactive: 'Inactive' };
+    return '<div class="ml-also">' + (found.length ? '<h3>Also found</h3>' + found.map(function (hit) {
+      return '<button type="button" class="ml-found" data-act="open" data-id="' + esc(hit.id) + '"><strong>' + esc(hit.name || 'Student') + '</strong> <span class="ml-mark">' + esc(words[hit.status] || hit.status) + '</span>' +
+        '<span class="meta">' + esc([schoolName(hit.locationId), hit.parent ? 'Parent ' + hit.parent : ''].filter(Boolean).join(' · ')) + '</span></button>';
+    }).join('') : '') +
+      (asked.more ? '<p class="quiet">More students match. Type more of the name.</p>' : '') +
+      (!rows.length && !found.length && at.school !== 'all' && !wide() && ctx.manySchools ? '<button type="button" class="big" data-act="ml-wide">Search all schools</button>' : '') + '</div>';
+  }
+
   function resultsHtml() {
     var ctx = at.ctx;
     var esc = ctx.esc;
@@ -275,11 +299,12 @@
     if (said.key === 'card-problem' && !at.cards && at.data.seesMoney) {
       return head + (at.cardsError ? '<div class="note" role="alert"><p>The cards did not load.</p><button type="button" class="big" data-act="ml-again">Try again</button></div>' : '<p class="quiet" role="status">Loading…</p>');
     }
+    var also = alsoHtml(rows);
     if (!rows.length) {
       var elsewhere = at.q.trim() ? LISTS.slice(0, 5).filter(function (list) { return list[0] !== said.key && rowsOf(list, '', '').length; }) : [];
       return head + '<p class="empty-state"><strong>' + (at.q.trim() ? 'Nobody in ' + esc(said.list[1]) + ' matches.' : 'Nobody is in this list.') + '</strong> ' +
         elsewhere.map(function (list) { return '<button type="button" class="textbtn" data-act="ml-list" data-view="' + list[0] + '">' + esc(list[1]) + ' has ' + rowsOf(list, '', '').length + '</button>'; }).join(' ') +
-        (at.q.trim() && !elsewhere.length ? 'Check the spelling, or try the parent’s name.' : '') + '</p>';
+        (at.q.trim() && !elsewhere.length && !/ml-found|role="status"/.test(also) ? 'Check the spelling, or try the parent’s name.' : '') + '</p>' + also;
     }
     var every = rows.every(function (row) { return at.picked[row.id]; });
     var n = chosen().length;
@@ -292,7 +317,7 @@
     }).join('') + '</tr></thead><tbody id="ml-rows">' + rowsHtml(rows.slice(0, at.shown), said.key) + '</tbody></table>';
     return headTop + '<div class="ml-tools">' + head.slice(headTop.length) + '<div class="ml-act"><button type="button" class="ml-pick ml-all" role="checkbox" aria-checked="' + (every ? 'true' : n ? 'mixed' : 'false') + '" data-act="ml-all"><span class="box" aria-hidden="true"></span><span>All ' + rows.length + ' shown</span></button>' +
       (n ? '' : actionsHtml(0)) + (what ? '<span class="meta ml-what">' + esc(what.words) + '</span>' : '') + '</div></div>' + table +
-      (rows.length > at.shown ? '<button type="button" class="big ml-more" id="ml-more" data-act="ml-more">Show more</button>' : '') +
+      (rows.length > at.shown ? '<button type="button" class="big ml-more" id="ml-more" data-act="ml-more">Show more</button>' : '') + also +
       (n ? '<div class="ml-bar" role="group" aria-label="With the ones you chose"><strong>' + n + ' chosen</strong>' + actionsHtml(n) + '<button type="button" class="textbtn" data-act="ml-clear">Clear</button></div>' : '');
   }
 
@@ -350,6 +375,8 @@
     var said = parts(at.view);
     if (act === 'ml-list') ctx.setView(address(el.getAttribute('data-view'), said.program, said.belt));
     else if (act === 'ml-again') { at.error = ''; at.goneError = ''; at.cardsError = false; load(); draw(); }
+    else if (act === 'ml-wide') { at.wide = at.q.trim(); draw(); }
+    else if (act === 'ml-look') { ctx.searchAgain(); draw(); }
     else if (act === 'ml-more') more();
     else if (act === 'ml-pick') { var id = el.getAttribute('data-id'); if (at.picked[id]) delete at.picked[id]; else at.picked[id] = true; draw(); }
     else if (act === 'ml-all') { var rows = listRows(); var every = rows.every(function (row) { return at.picked[row.id]; }); rows.forEach(function (row) { if (every) delete at.picked[row.id]; else at.picked[row.id] = true; }); draw(); }

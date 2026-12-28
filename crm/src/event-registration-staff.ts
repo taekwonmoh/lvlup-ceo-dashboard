@@ -27,6 +27,7 @@
  *     the gated POS charge flow (pos-charge.ts); money settlement stays behind that
  *     endpoint's own gate. Every response pins `charged:false`.
  */
+import { eventPrices } from './event-open.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation, moneyReaches, type Actor } from './auth.ts';
 import { cardRequiredToBook, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
@@ -42,10 +43,12 @@ import {
   type Buyer,
 } from './events-public.ts';
 import { chicagoToday, schoolLabel } from './event-links.ts';
+import { emailSignup, noteSignup, type SignupEmail } from './event-signup-email.ts';
 import { finishOrdersFor, rosterPayments, type PaymentBeingChecked, type SignupPayment } from './event-orders.ts';
 import { givenUpNote, spotMoney } from './event-checkout.ts';
 import { lockEventForStaff, seatsTaken } from './event-seats.ts';
 import { canSeeStatements } from './family-scope.ts';
+import type { FollowUpDeps } from './payment-followup.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { dayLabel } from './dates.ts';
 import { deliverOutbound, outboundIdempotencyKey, type OutboundEnv } from './outbound.ts';
@@ -157,6 +160,8 @@ export type RegistrationDraft = {
   buyer: Buyer;
   tierId: string | null;
   priceCents: number;
+  /** False when nobody set a price. The desk can still add them, and nothing is asked for. */
+  priceSet: boolean;
   /** 'registered' when a seat is taken now; 'waitlisted' when full or forced. */
   status: 'registered' | 'waitlisted';
   /** A paid spot's POS charge line, or null for a free spot. */
@@ -192,7 +197,8 @@ export function buildRegistrationDraft(event: PublicEvent, input: RegisterInput)
   const attendeeName = attendee.kind === 'member' ? 'Member' : attendee.guest.name;
 
   const tierId = input.tierId == null || input.tierId === '' ? null : String(input.tierId).trim();
-  const priceCents = basePriceCents(event, buyer, tierId);
+  const price = basePriceCents(event, buyer, tierId);
+  const priceCents = price ?? 0;
 
   const status: 'registered' | 'waitlisted' = wantsWaitlist(input) || isFull(event) ? 'waitlisted' : 'registered';
 
@@ -216,6 +222,7 @@ export function buildRegistrationDraft(event: PublicEvent, input: RegisterInput)
     buyer,
     tierId,
     priceCents,
+    priceSet: price != null || tiersForBuyer(event, buyer).length > 0,
     status,
     posLine,
     charged: false,
@@ -252,8 +259,9 @@ export type RosterView = {
   registered: number;
   spotsLeft: number | null;
   full: boolean;
-  memberPriceCents: number;
-  nonMemberPriceCents: number;
+  /** Null when no price is set. */
+  memberPriceCents: number | null;
+  nonMemberPriceCents: number | null;
   attendees: RosterAttendee[];
   /** Registered and waitlisted rows. Cancelled spots live on `cancelled`. */
   active: RosterAttendee[];
@@ -407,13 +415,17 @@ function seesPayment(actor: Actor, payment: { locationId: string }): boolean {
 
 const keptOf = (payment: SignupPayment) => payment.paymentCents - payment.refundedCents - payment.returnedCents - payment.disputedCents;
 
-/** What the desk takes for one spot. Null when it is free. */
+/** What the desk takes for one spot. Null when it is free, or when no price is set. */
 function spotPrice(event: PublicEvent, buyer: Buyer): { amountCents: number | null } | null {
   const options = tiersForBuyer(event, buyer);
-  const prices = [...new Set(options.length ? options.map(tier => tier.amountCents) : [basePriceCents(event, buyer)])];
+  const prices = [...new Set(options.length ? options.map(tier => tier.amountCents) : [basePriceCents(event, buyer) ?? 0])];
   if (prices.every(cents => cents <= 0)) return null;
   return { amountCents: prices.length === 1 ? prices[0] : null };
 }
+
+/** The desk still has to take money for this spot, so the email about it waits for the receipt. The price they picked, or what the roster asks for. */
+const costsMoney = (event: PublicEvent, buyer: Buyer, tierId: string | null = null): boolean =>
+  (basePriceCents(event, buyer, tierId) ?? 0) > 0 || (!tierId && spotPrice(event, buyer) !== null);
 
 async function loadRoster(pool: SqlPool, actor: Actor, found: PublicEvent, enabled: boolean): Promise<RosterView> {
   await finishOrdersFor(pool, found.id);
@@ -473,6 +485,17 @@ async function assertNotAlreadyRegistered(pool: Sql, eventId: string, memberId: 
   if (found.rows.length) throw new CrmError(409, 'already_registered', 'That member is already on this roster.');
 }
 
+/** The same guest again, after a lost answer or from a second device. With no email nobody can tell, so that one is added. */
+async function assertGuestNotAdded(client: Sql, eventId: string, guest: CleanGuest): Promise<void> {
+  if (!guest.email) return;
+  const found = await client.query(
+    `select 1 from event_registrations r join leads l on l.id = r.lead_id
+      where r.event_id = $1 and r.status <> 'cancelled' and lower(btrim(l.email)) = $2
+        and lower(btrim(coalesce(nullif(btrim(l.child_name), ''), l.guardian_name))) = lower($3) limit 1`,
+    [eventId, guest.email, guest.name]);
+  if (found.rows.length) throw new CrmError(409, 'already_registered', 'That guest is already on this roster.');
+}
+
 /** Record a walk-in guest as a lightweight lead; returns its id. */
 async function createGuestLead(pool: Sql, guest: CleanGuest, locationId: string): Promise<string> {
   const inserted = await pool.query(
@@ -497,7 +520,8 @@ async function persistRegistration(
   actor: Actor,
   overrideReason: unknown,
   forceWaitlist: boolean,
-): Promise<{ id: string; status: RegistrationDraft['status'] }> {
+  followUp: FollowUpDeps | undefined,
+): Promise<{ id: string; status: RegistrationDraft['status']; note: string | null }> {
   let familyId: string | null = null;
   if (draft.attendee.kind === 'member') {
     const home = await memberFamilyId(pool, draft.attendee.memberId);
@@ -527,6 +551,7 @@ async function persistRegistration(
       );
       registrationId = String(inserted.rows[0].id);
     } else {
+      await assertGuestNotAdded(client, event.id, draft.attendee.guest);
       const leadId = await createGuestLead(client, draft.attendee.guest, resolvedLocationId);
       const inserted = await client.query(
         `insert into event_registrations (event_id, lead_id, status)
@@ -538,7 +563,10 @@ async function persistRegistration(
     if (status === 'registered') {
       await client.query('update events set registered = coalesce(registered, 0) + 1 where id = $1', [event.id]);
     }
-    return { id: registrationId, status };
+    const note = await noteSignup(client, followUp, {
+      eventId: event.id, saved: [{ id: registrationId, status }], email: null, unpaid: status === 'registered' && costsMoney(event, draft.buyer, draft.tierId),
+    });
+    return { id: registrationId, status, note };
   });
 }
 
@@ -560,6 +588,7 @@ type MoveEventRow = {
   ends_on: unknown;
   capacity: unknown;
   registered: unknown;
+  price_cents: unknown;
   member_price_cents: unknown;
   non_member_price_cents: unknown;
   cancelled_at: unknown;
@@ -637,6 +666,7 @@ function mapMoveEvent(row: Record<string, unknown>): MoveEventRow {
     ends_on: row.ends_on,
     capacity: row.capacity,
     registered: row.registered,
+    price_cents: row.price_cents,
     member_price_cents: row.member_price_cents,
     non_member_price_cents: row.non_member_price_cents,
     cancelled_at: row.cancelled_at,
@@ -649,8 +679,9 @@ function eventIsFull(row: MoveEventRow): boolean {
   return whole(row.registered) >= cap;
 }
 
-function listPrice(row: MoveEventRow, buyer: 'member' | 'guest'): number {
-  return buyer === 'member' ? whole(row.member_price_cents) : whole(row.non_member_price_cents);
+/** Null when no price is set. That is not $0, so no difference is worked out from it. */
+function listPrice(row: MoveEventRow, buyer: 'member' | 'guest'): number | null {
+  return eventPrices(row)[buyer];
 }
 
 function upcoming(row: MoveEventRow, today: string): boolean {
@@ -658,8 +689,9 @@ function upcoming(row: MoveEventRow, today: string): boolean {
   return !!end && end >= today;
 }
 
-function moveNote(fromName: string, toName: string, delta: number, capacityOverride: boolean): string | null {
+function moveNote(fromName: string, toName: string, delta: number, capacityOverride: boolean, noPrice: string[]): string | null {
   const parts: string[] = [];
+  if (noPrice.length) parts.push(`No price is set for ${noPrice.join(' or ')}. Nothing was charged or refunded. Staff check what is owed.`);
   if (delta !== 0) {
     const abs = moneyLabel(Math.abs(delta));
     const direction = delta > 0 ? `${abs} higher` : `${abs} lower`;
@@ -672,7 +704,7 @@ function moveNote(fromName: string, toName: string, delta: number, capacityOverr
 
 const MOVE_EVENT_SQL =
   `select id, name, location_id, starts_on, ends_on, capacity, registered,
-          member_price_cents, non_member_price_cents, cancelled_at
+          price_cents, member_price_cents, non_member_price_cents, cancelled_at
      from events
     where id = $1`;
 
@@ -757,7 +789,9 @@ function decideMove(
   override: boolean,
 ): MovePlan {
   const buyer: 'member' | 'guest' = loaded.reg.member_id ? 'member' : 'guest';
-  const delta = listPrice(loaded.target, buyer) - listPrice(loaded.source, buyer);
+  const [from, to] = [listPrice(loaded.source, buyer), listPrice(loaded.target, buyer)];
+  const delta = from == null || to == null ? 0 : to - from;
+  const noPrice = [...(from == null ? [loaded.source.name] : []), ...(to == null ? [loaded.target.name] : [])];
   const full = eventIsFull(loaded.target);
   let status: 'registered' | 'waitlisted' = loaded.reg.status === 'waitlisted' ? 'waitlisted' : 'registered';
   let capacityOverride = false;
@@ -777,7 +811,7 @@ function decideMove(
     toEventName: loaded.target.name,
     status,
     priceDeltaCents: delta,
-    priceNote: moveNote(loaded.source.name, loaded.target.name, delta, capacityOverride),
+    priceNote: moveNote(loaded.source.name, loaded.target.name, delta, capacityOverride, noPrice),
     capacityOverride,
     memberId: loaded.reg.member_id,
     leadId: loaded.reg.lead_id,
@@ -895,8 +929,10 @@ async function queueMoveNotice(pool: SqlPool, env: EventRegistrationEnv | undefi
   }
 }
 
-function moveBody(plan: MovePlan, persisted: boolean, notice: MoveNotice) {
+function moveBody(plan: MovePlan, persisted: boolean, notice: MoveNotice, confirmation: SignupEmail | null = null) {
   return {
+    // Only when they got a spot from the waitlist.
+    ...(confirmation ? { confirmation } : {}),
     enabled: persisted,
     disabled: !persisted,
     persisted,
@@ -923,6 +959,7 @@ async function transferRegistration(
   regId: string,
   targetEventId: string,
   override: boolean,
+  followUp: FollowUpDeps | undefined,
 ): Promise<{ status: number; body: unknown }> {
   const today = chicagoToday();
   const enabled = eventRegistrationEnabled(env);
@@ -932,15 +969,21 @@ async function transferRegistration(
     const plan = decideMove(loaded, override);
     return { status: 200, body: moveBody(plan, false, NOTICE_OFF) };
   }
-  const plan = await withTx(pool, async client => {
+  const { plan, note } = await withTx(pool, async client => {
     const loaded = await loadMovePair(client, regId, targetEventId, true, today);
     for (const row of [loaded.source, loaded.target]) assertEventSchool(actor, row.location_id);
     const decided = decideMove(loaded, override);
     await writeMove(client, loaded, decided, actor);
-    return decided;
+    const spot = loaded.reg.status === 'waitlisted' && decided.status === 'registered' ? await loadEventById(client, decided.toEventId) : null;
+    return { plan: decided, note: spot ? await noteSignup(client, followUp, {
+      eventId: decided.toEventId, saved: [{ id: decided.registrationId, status: 'registered' }], email: null, waitedFor: decided.fromEventName,
+      unpaid: costsMoney(spot, loaded.reg.member_id ? 'member' : 'guest'),
+    }) : null };
   });
-  const notice = await queueMoveNotice(pool, env, plan);
-  return { status: 200, body: moveBody(plan, true, notice) };
+  // Off the waitlist: that email says it all, so the notice about a move is not sent as well.
+  const confirmation = note ? await emailSignup(pool, followUp, note, true) : null;
+  const notice = note ? NOTICE_OFF : await queueMoveNotice(pool, env, plan);
+  return { status: 200, body: moveBody(plan, true, notice, confirmation) };
 }
 
 /** An event every school shares has no school of its own. Any other belongs to the schools on the login. */
@@ -964,7 +1007,7 @@ async function listTransferTargets(pool: SqlPool, actor: Actor, regId: string): 
   assertEventSchool(actor, school);
   const listed = await pool.query(
     `select id, name, location_id, starts_on, ends_on, capacity, registered,
-            member_price_cents, non_member_price_cents
+            price_cents, member_price_cents, non_member_price_cents
        from events
       where id <> $1
         and cancelled_at is null
@@ -976,6 +1019,7 @@ async function listTransferTargets(pool: SqlPool, actor: Actor, regId: string): 
     const capacity = wholeOrNull(row.capacity);
     const registered = whole(row.registered);
     const spots = capacity == null ? null : Math.max(0, capacity - registered);
+    const prices = eventPrices(row);
     const locationId = row.location_id == null ? null : String(row.location_id);
     return {
       id: String(row.id),
@@ -988,8 +1032,8 @@ async function listTransferTargets(pool: SqlPool, actor: Actor, regId: string): 
       registered,
       spotsLeft: spots,
       full: spots === 0,
-      memberPriceCents: whole(row.member_price_cents),
-      nonMemberPriceCents: whole(row.non_member_price_cents),
+      memberPriceCents: prices.member,
+      nonMemberPriceCents: prices.guest,
       sameSchool: school != null && locationId === school,
     };
   });
@@ -1026,6 +1070,7 @@ export type RegistrationHandlerInput = {
   body: Record<string, unknown>;
   pool: SqlPool;
   env: EventRegistrationEnv | undefined;
+  followUp?: FollowUpDeps;
 };
 
 export async function handleEventRegistration(input: RegistrationHandlerInput): Promise<{ status: number; body: unknown }> {
@@ -1043,7 +1088,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
         throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
       }
       const targetEventId = assertUuid(String(input.body.targetEventId || ''));
-      return await transferRegistration(pool, env, actor, regId, targetEventId, flagOn(input.body.override));
+      return await transferRegistration(pool, env, actor, regId, targetEventId, flagOn(input.body.override), input.followUp);
     }
     throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');
   }
@@ -1077,7 +1122,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     if (draft.attendee.kind === 'member' && !resolvedLocationId) {
       resolvedLocationId = (await memberFamilyId(pool, draft.attendee.memberId)).locationId;
     }
-    const { id, status } = await persistRegistration(
+    const { id, status, note } = await persistRegistration(
       pool,
       env,
       event,
@@ -1086,7 +1131,9 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
       actor,
       (input.body as RegisterInput).overrideReason,
       wantsWaitlist(input.body as RegisterInput),
+      input.followUp,
     );
+    const confirmation = await emailSignup(pool, input.followUp, note, true);
     return {
       status: 201,
       body: {
@@ -1094,6 +1141,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
         persisted: true,
         charged: false,
         registrationId: id,
+        confirmation,
         draft: { ...draft, status },
         // The POS line a paid spot can be charged with, through the gated POS flow.
         posLine: draft.posLine,

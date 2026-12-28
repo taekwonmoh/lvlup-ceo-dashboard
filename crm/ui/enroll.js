@@ -250,7 +250,7 @@
     if (!liveDesk()) return Promise.resolve({ members: matchMembers(previewMembers(), q, 10), error: '' });
     return root.CrmUi.api('/v1/members/search?q=' + encodeURIComponent(q) + '&limit=10').then(function (res) {
       if (res && res.ok && res.body && Array.isArray(res.body.members)) {
-        return { members: res.body.members.map(normalizeHit).filter(Boolean).slice(0, 10), error: '' };
+        return { members: res.body.members.map(normalizeHit).filter(Boolean).slice(0, 10), more: res.body.more === true, error: '' };
       }
       if (res && res.status === 404) {
         return loadMemberList().then(function (rows) {
@@ -284,7 +284,7 @@
     }
     box.innerHTML = hits.map(function (hit, i) {
       return '<button type="button" class="en-hit" data-en="member-pick" data-i="' + i + '"><strong>' + esc(hit.name) + '</strong><span>' + esc(memberMeta(hit)) + '</span></button>';
-    }).join('');
+    }).join('') + (deskState.memberMore ? '<p class="en-hit-empty">More students match. Type more of the name.</p>' : '');
     box.querySelectorAll('[data-en="member-pick"]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var hit = (deskState.memberHits || [])[Number(btn.getAttribute('data-i'))];
@@ -314,6 +314,7 @@
       searchMembers(q).then(function (result) {
         if (seq !== memberSearchSeq || !deskState) return;
         deskState.memberHits = result.members || [];
+        deskState.memberMore = result.more === true;
         deskState.memberError = result.error || '';
         deskState.memberBusy = false;
         paintMemberHits();

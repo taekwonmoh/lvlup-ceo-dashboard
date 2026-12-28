@@ -1455,12 +1455,14 @@
   }
 
   function eventPriceLabel(event) {
+    if (event.signupNote) return event.signupNote;
     var cents = Number(event.memberPriceCents) || 0;
     return cents > 0 ? rules.priceLabel(cents) + ' (member)' : 'Included';
   }
 
   function eventSignup(who, event) {
     var eligible = studentsForEvent(event);
+    if (event.signupNote && !eligible.some(function (kid) { return eventSignedFor(event.id, kid.id); })) return '<div class="note">' + esc(event.signupNote) + '</div>';
     // More than one of my kids can go → register several at once.
     if (eligible.length > 1) return whoIsComingEvent(who, event, eligible);
     var on = store.eventSignups.some(function (row) { return row.eventId === event.id && row.personId === store.personId; });
@@ -2871,6 +2873,8 @@ function hostPanel() {
             type: row.eventType,
             blurb: row.blurb || '',
             memberPriceCents: row.memberPriceCents || 0,
+            // "Sign-up opens soon" when no price is set, or why sign-up is closed. The server refuses it too.
+            signupNote: row.signupNote || '',
           };
         });
         render();

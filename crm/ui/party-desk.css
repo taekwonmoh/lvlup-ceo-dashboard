@@ -54,6 +54,8 @@ button.pd-time:hover { border-color: var(--accent); }
 .pd-link { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; align-items: end; margin-bottom: 12px; }
 .pd .pd-link label { margin: 0; }
 .pd-link .big { width: auto; min-height: 48px; margin: 0; }
+.pd-link.more { grid-template-columns: minmax(0, 1fr) auto auto; }
+.pd-qr { display: block; width: min(100%, 340px); height: auto; margin: 10px auto; border: 1px solid var(--line); border-radius: 12px; }
 .pd-link .meta { grid-column: 1 / -1; margin: 0; }
 .pd-guests, .pd-history { list-style: none; margin: 0; padding: 0; }
 .pd-guests li { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
@@ -85,6 +87,8 @@ label.pd-tick { display: flex; align-items: center; gap: 10px; min-height: 44px;
 @media (min-width: 1000px) { .pd-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; } }
 @media (max-width: 699px) {
   .pd-days { display: block; }
+  .pd-link.more { grid-template-columns: minmax(0, 1fr) auto; }
+  .pd-link.more .meta { grid-area: 2 / 1; align-self: center; }
   .pd-gap, .pd-day.empty { display: none; }
   .pd-day { margin-bottom: 10px; }
   .pd-month { flex-wrap: wrap; }

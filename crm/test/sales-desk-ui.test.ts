@@ -308,3 +308,19 @@ test('a sale whose money went back says so, and can be removed or have its stock
   assert.match(await boot({ open: [waiting] }).show(), /The money for this sale was given back\.[\s\S]*Update stock<\/button>[\s\S]*>Remove<\/button>/);
   assert.match(await boot({ open: [{ ...waiting, moneyBack: 'unclear' }] }).show(), /may have gone back\. Settle it under Billing, Charges to check, first\./);
 });
+
+test('another sale to a buyer the student list does not have keeps the name on the receipt', async () => {
+  const desk = boot({ sale: sale({ memberId: uid(902), buyerName: 'Uma Stone' }) });
+  await desk.openSale();
+  desk.tap('pos-sales-form', { 'data-kind': 'refund' });
+  await desk.settle();
+  desk.fill({ 'pos-back-qty-0': '2', 'pos-back-qty-1': '0', 'pos-back-reason': 'Too small', 'pos-back-stock': false });
+  desk.tap('pos-sales-review');
+  desk.fill({});
+  await desk.settle();
+  desk.state.answer = path => (path.endsWith('/refund') ? { ok: true, status: 200, body: { refund: { type: 'recorded', receipt: 'off', recorded: true }, amountCents: 4220, stockDone: true } } : null);
+  desk.tap('pos-sales-refund');
+  assert.match(await desk.settle(), /Ring up another item/);
+  desk.tap('pos-sales-again');
+  assert.match(await desk.settle(), /Paying: <strong>Uma Stone<\/strong>/);
+});

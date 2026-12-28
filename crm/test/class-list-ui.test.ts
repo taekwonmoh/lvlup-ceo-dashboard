@@ -318,3 +318,24 @@ test('a check-in this desk only heard about from Today goes too, but one for ano
   checkIn.seed({ recentCheckins: [] }, TODAY, now + 2, 'all');
   assert.equal(checkIn.isIn(BEN), false, 'the next look at Today');
 });
+
+test('nobody at this school has the name: the other schools are one tap away, and the row says which school', async () => {
+  const asked: (string | null)[] = [];
+  const two = { email: 'kim@example.test', name: 'Kim', role: 'staff', platformRole: 'front_desk', locationIds: ['waunakee', 'verona'], allSchools: false, canFinance: false, access: { billing: false, pos: true, messaging: true } };
+  const { page, words } = await desk([child('b1', ANA, 'Ana')], {}, (call, query) => {
+    if (call.path === '/v1/staff/me' || call.path === '/v1/me') return ok(two);
+    if (call.path !== '/v1/members/search') return undefined;
+    asked.push(query.get('locationId'));
+    return ok({ members: query.get('locationId') ? [] : [{ ...found, locationId: 'verona' }], more: false });
+  });
+  page.typeInto('cl-q-sheet', 'wren', { 'data-list': CLASS });
+  await page.settle();
+  assert.doesNotMatch(words(), /Wren Walker/);
+  await page.tap('cl-wide', 'Search all schools');
+  await page.settle();
+  assert.match(words(), /Wren Walker[^]{0,60}Verona/);
+  assert.deepEqual(asked, ['waunakee', null]);
+  page.typeInto('cl-q-sheet', 'wrena', { 'data-list': CLASS });
+  await page.settle();
+  assert.equal(asked[2], 'waunakee');
+});

@@ -28,6 +28,20 @@ test("Go Ninja's website can use the party paths from the browser", async () => 
   }
 });
 
+test('the camp paths are open to the same website, and to no other', async () => {
+  const CAMP = '/v1/public/camp-booking', none = { summer_week: false, no_school_day: false, parent_night_out: false };
+  for (const origin of ['https://goninja.net', 'https://www.goninja.net']) {
+    const before = await send('OPTIONS', `${CAMP}/pay`, origin);
+    assert.deepEqual([before.status < 300, allowed(before)], [true, origin]);
+    const switches = await send('GET', `${CAMP}/switches`, origin);
+    assert.deepEqual([switches.status, allowed(switches), await switches.json()], [200, origin, { programs: { goninjaW: none, goninjaV: none } }]);
+    const missing = await send('GET', `${CAMP}/family/${'0'.repeat(64)}`, origin);
+    assert.deepEqual([missing.status, allowed(missing)], [404, origin]);
+  }
+  for (const path of [`${CAMP}s/x`, '/v1/goninja/booking?locationId=goninjaW', `${CAMP}/../shop`]) assert.equal(allowed(await send('OPTIONS', path, 'https://goninja.net')), null, path);
+  assert.equal(allowed(await send('GET', `${CAMP}/switches`, 'https://goninja.net.example.com')), null);
+});
+
 test('it can use nothing else, and no other website can use the party paths', async () => {
   for (const path of ['/v1/staff/me', '/v1/public/shop', '/v1/parties/board', '/v1/public/party-bookings/x', '/v1/public/party-booking/../shop']) {
     for (const method of ['OPTIONS', 'GET']) assert.equal(allowed(await send(method, path, 'https://goninja.net')), null, `${method} ${path}`);

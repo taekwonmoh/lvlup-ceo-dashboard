@@ -82,8 +82,9 @@ test('a real-mode party at each location: its own price, login, and address, one
     assert.deepEqual([gateway.moneySent().map(row => row.amount), gateway.sent[0].login], [[(cents / 100).toFixed(2)], login]);
     const made = body.confirmation;
     assert.deepEqual([body.status, made.totalCents, made.methodLabel, made.childFirst, made.setUpFrom, made.date], ['paid', cents, 'Visa ending 1111', 'Riley', '12:45', await dayAhead(30)]);
-    assert.match(made.guestLink, /[0-9a-f]{32}/);
-    assert.notEqual(made.guestLink.match(/[0-9a-f]{32}/)[0], made.hostLink.match(/[0-9a-f]{32}/)[0]);
+    // The same family on the same day at both schools: the second link has the letter of its school.
+    assert.equal(made.guestLink, `https://goninja.net/p/sample${(await dayAhead(30)).slice(5).replace('-', '')}${locationId === 'goninjaV' ? 'v' : ''}`);
+    assert.match(made.hostLink, /^https:\/\/goninja\.net\/h\/[a-hjkmnp-z2-9]{12}$/);
     assert.deepEqual(await slotRow(slotId), { status: 'closed', reason: 'booked' });
     const row = (await ledger()).at(-1);
     assert.deepEqual([row.source, row.kind, row.amount_cents, row.fee_cents, row.location_id, row.claim_key], ['party', 'gn_parties', cents - quote.cardFeeCents, quote.cardFeeCents, locationId, `party:${key}`]);

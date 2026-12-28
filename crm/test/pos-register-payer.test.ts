@@ -91,3 +91,17 @@ test('the name is at the top of the cart at every width, and the register opens 
   assert.doesNotMatch(css, /[^{}]*pos-who-in\s*(,[^{}]*)?\{\s*display:\s*none/);
   assert.match(css, /\.pos-who-in \{ position: sticky/);
 });
+
+test('a student the page cannot name is never sold to as a walk-in', async () => {
+  const GONE = '00000000-0000-4000-8000-000000000999';
+  const desk = await start({ mayCash: true });
+  desk.tap('pos-member', { 'data-id': GONE });
+  desk.tap('pos-add', { 'data-id': CAP });
+  desk.tap('pos-pay', { 'data-id': 'cash' });
+  desk.tap('pos-checkout');
+  assert.match(await desk.draw(), /This student did not load\. Tap Change and find them again\./);
+  assert.equal(desk.calls.length, 0);
+  // A payment that is owed says who it is for.
+  desk.desk.startDue({ id: { registrationId: 'r1' }, title: 'Event payment', desc: 'Camp', who: 'Uma Stone', memberId: GONE, cents: 5000, fixed: false, category: 'events', locationId: 'waunakee' });
+  assert.match(await desk.draw(), /Paying: <strong>Uma Stone<\/strong>/);
+});
