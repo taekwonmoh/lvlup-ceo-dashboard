@@ -1,6 +1,7 @@
 /** Paying for camp weeks, no-school days, and nights on goninja.net: once, for all of it or none of it. */
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { collectedRevenue } from '../src/collected-revenue.ts';
 import { handleCampBook } from '../src/gn-book.ts';
 import { allowRefunds, gateway, pool, TODAY } from './money-desk.ts';
@@ -258,7 +259,12 @@ test('a total that is one cent off is not charged, and the new one comes back', 
   assert.equal((await pay({ key: no.key, children: [kid([id])], expectedTotalCents: 32825 })).status, 200, 'the same key can be used, because nothing was charged');
 });
 
-test('midnight in Wisconsin: 10% ends with Dec 31, 5% with Feb 28, and the price is never old', async () => {
+test('the early price of the migration: 10% through Feb 28, 2027, at both locations, and no other step', () => {
+  const seed = readFileSync(new URL('../migrations/224_gn_booking.sql', import.meta.url), 'utf8').split('insert into gn_price_steps')[1].split(';')[0];
+  assert.deepEqual([...seed.matchAll(/\('(goninja[WV])', '(\d{4}-\d\d-\d\d)', (\d+)\)/g)].map(found => found.slice(1)), [['goninjaW', '2027-02-28', '10'], ['goninjaV', '2027-02-28', '10']]);
+});
+
+test('midnight in Wisconsin, with two early steps: one ends with Dec 31, the next with Feb 28, and the price is never old', async () => {
   await pool.query(EARLY);
   const id = await addWeek({ on: '2027-06-14' });
   const at = async (now: string, path: string, body?: Record<string, unknown>) => {
