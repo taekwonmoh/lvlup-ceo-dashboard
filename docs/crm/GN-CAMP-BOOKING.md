@@ -14,7 +14,7 @@ Code: `crm/src/gn-orders.ts` (money), `gn-book.ts` (website), `gn-booking-staff.
 | Spots | A spot is taken by a child on the list, or by a payment that is being checked. The website, the staff page, and the GymDesk lists all use the same number |
 | Price | The server decides, on the calendar day in Wisconsin. The page sends the total it showed. If that is not today's total, nothing is charged and the new one comes back |
 | Summer Camp | Waunakee $299, and $319 for camps that start on or after Aug 1. Verona $289 |
-| Early price, Summer Camp only | 10% off through Dec 31, 2026. 5% off through Feb 28, 2027. Full from Mar 1. It changes at midnight Central |
+| Early price, Summer Camp only | 10% off through Feb 28, 2027. Full from Mar 1. It changes at midnight Central. A manager can change it under Prices and booking, also in several steps |
 | No School Day Camp | $70. $35 for a child in After School |
 | Parent Night Out | $35 |
 | Card fee | Added as for parties. No sales tax |
@@ -54,12 +54,12 @@ The website keeps its maintenance notice for each program that is not `true` her
 {
   "on": true, "locationId": "goninjaW", "school": "Waunakee", "today": "2027-01-04",
   "programs": [{ "kind": "summer_week", "name": "Summer Camp", "on": true, "minAge": 7, "maxAge": 17, "refundWords": "...",
-    "early": [{ "until": "2027-02-28", "percentOff": 5, "words": "5% off through Feb 28, 2027" }],
+    "early": [{ "until": "2027-02-28", "percentOff": 10, "words": "10% off through Feb 28, 2027" }],
     "goodToKnow": ["..."] }],
   "sessions": [{ "sessionId": "uuid", "kind": "summer_week", "name": "Summer Camp Week 1", "when": "Jun 14 to Jun 18, 2027",
     "from": "2027-06-14", "to": "2027-06-18", "days": [{ "on": "2027-06-14", "start": "07:45", "end": "16:30" }], "start": "07:45", "end": "16:30",
     "left": 12, "full": false, "words": "12 spots left.",
-    "listCents": 29900, "priceCents": 28405, "offWords": "5% off through Feb 28, 2027", "afterSchoolCents": null }],
+    "listCents": 29900, "priceCents": 26910, "offWords": "10% off through Feb 28, 2027", "afterSchoolCents": null }],
   "refund": { "days": 14, "words": "...", "rules": [{ "kinds": ["summer_week"], "name": "Summer Camp", "words": "..." }, { "kinds": ["no_school_day", "parent_night_out"], "name": "...", "words": "..." }] },
   "waiver": { "version": "2027-01-04-1", "text": "..." },
   "phone": "(608) 602-4300", "text": "(608) 200-5253", "email": "contact@letsgoninja.com"
@@ -217,7 +217,7 @@ The side has to be on, and the login has to have the location, as for every path
 ```json
 { "locationId": "goninjaW", "programs": [{ "kind": "summer_week", "name": "Summer Camp", "on": false, "live": false, "canTurnOn": false, "whyNot": "...", "openDates": 0,
     "version": "...", "prices": [{ "from": null, "cents": 29900, "afterSchoolCents": null }, { "from": "2027-08-01", "cents": 31900, "afterSchoolCents": null }],
-    "early": [{ "until": "2026-12-31", "percentOff": 10 }, { "until": "2027-02-28", "percentOff": 5 }] }],
+    "early": [{ "until": "2027-02-28", "percentOff": 10 }] }],
   "refundDays": 14, "refundWords": "...", "refundRules": [], "waiverVersion": null, "waiverText": null, "cardFee": { "percentBps": 290, "fixedCents": 0, "passThrough": true },
   "may": { "paid": true, "switches": false, "prices": false, "dates": false, "book": true, "special": false },
   "attention": { "beingChecked": [], "withoutPlace": [], "movesAsked": [], "refundsOwed": [], "moneyBack": [], "canceled": [], "told": [], "bookStops": [] } }
@@ -341,7 +341,7 @@ Nothing changes for a family in part 1. Do the parts in this order.
 
 ### 1. Put it live, switched off
 
-1. **Branches.** `claude/crm-gn-camps` has the newest `origin/main` of Dec 27, 2026 in it, with the Go Ninja side and the parties. Every `crm/ui` file has the tag `20270114-camps`. When `main` moves again, merge it first and raise the tag. Run every test on the final merge.
+1. **Branches.** The CRM part goes out with release 5 (`claude/crm-release-5`), together with the short party links. When `main` moves again, merge it first and raise the page tag. Run every test on the final merge.
    The website is another branch with its own merge. Keep `PROVIDER` in its `js/cutover.js` at `'gymdesk'`: `'crm'` opens an older camp form that knows nothing of these prices, spots, and questions.
 2. **Database.** 212, 220, 221, 222, and 223 are in production already. Two files are new: `224_gn_booking.sql`, then `225_gn_book_email.sql`. The Worker that is live today works with both. Every switch and every date is off.
    Paste each one into the Supabase SQL editor by hand, one at a time. **Never `npm run migrate` on production**: it would also run files that were left out on purpose, like 156.
@@ -417,6 +417,7 @@ To stop booking: the same switch. The notice on goninja.net comes back by itself
 1. **Turn the switches off first**, for every program and location.
 2. **goninja.net:** publish the version from before. The notice was already back, so families see no change. The private links of families who paid stop opening, so write to them, or leave the site as it is.
 3. **Staff pages and Worker:** go back to the version from before, the pages first. This is safe while nobody has paid. **After the first real payment do not take the Worker back**: the old one does not know that a card payment belongs to a child, so it cannot show it, move it, or say what is owed. Leave the switches off and repair it instead.
+   **Not after migration 252.** From then on families hold short party links. A Worker or a goninja.net from before the short links cannot open them, so neither may come back. See "Putting the short links live, and going back" in `PARTIES.md`.
 4. **The database stays as it is.** The old Worker works with migrations 224 and 225. The undo files are only for a database with no camp payment, no saved waiver, and no changed price. First `crm/migrations/undo/225_gn_book_email.sql`, then `224_gn_booking.sql`. Each one stops, and changes nothing, when there is such a record, when a switch is on, or when a booking email went out. Put the older Worker back first.
 
 ## Two notes about one person
