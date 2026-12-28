@@ -10,6 +10,7 @@ import { billsWaiting } from '../src/billing-waiting.ts';
 import { listFailedPayments } from '../src/failed-payments.ts';
 import { getRegistrationEligibility } from '../src/registration-eligibility.ts';
 import { currentBalance } from '../src/member-billing.ts';
+import { handlePublicSplitSetup } from '../src/split-setup.ts';
 import { makeWorld, type Kid, type World } from './billing-world.ts';
 import { env, OWNER, parent, splitCalls } from './split-calls.ts';
 import { payerCard, paymentsOf, sharesOf, splitsOn, type Payer } from './split-world.ts';
@@ -302,6 +303,112 @@ test('a declined card in that week is a declined card: that parent hears, the ot
   assert.deepEqual(await shares(kid), [['paid', 10450, false], ['paid', 10450, false]]);
   assert.deepEqual(w.charges.map(charge => charge.cents), [10450, 10450, 10450]);
 });
+
+test('the website says the same as the email while there is time to agree, and never to pay at the front desk', async () => {
+  const { kid, split, pat, lee } = await save();
+  const [patLink] = await emailBoth(split);
+  const note = async (payer: Payer) => (await c.portal(payer, kid)).shares[0].chargeNote;
+  const before = 'Please do this by January 8. Your first payment of $104.50 is for January and is taken the morning after you agree, but not before January 1. After that it is taken on the 1st of each month.';
+  for (const on of ['2026-12-28', '2026-12-31']) {
+    day(on);
+    for (const payer of [pat, lee]) assert.equal(await note(payer), before, on);
+  }
+  // Pat agreed, so the page says the day instead.
+  await add(patLink);
+  const [ready] = (await c.portal(pat, kid)).shares;
+  assert.deepEqual([ready.state, ready.nextOn, ready.nextOnKnown, ready.chargeNote], ['ready', '2027-01-01', true, null]);
+  for (const on of ['2027-01-01', '2027-01-04', '2027-01-08']) {
+    await run(on);
+    day(on);
+    assert.equal(await note(lee), 'Please do this by January 8. Your first payment of $104.50 is for January and is taken the morning after you agree. After that it is taken on the 1st of each month.', on);
+    assert.equal(await note(pat), null);
+  }
+  // A part that came in by check: the rest is not charged by itself, so the front desk is right, in both places.
+  const share = (await page(kid)).unpaid.find((row: any) => row.guardianId === lee.id);
+  await c.staff('POST', `shares/${share.id}/record`, { method: 'check', amountCents: 5000, paidOn: '2027-01-08', requestKey: 'by-hand-share-000002' });
+  assert.equal(await note(lee), null);
+  assert.equal((await c.portal(lee, kid)).open[0].message, 'Please pay this at the front desk.');
+  await payerCard(w, kid.family, lee);
+  await c.agreed(kid, split, 2);
+  await run('2027-01-09');
+  day('2027-01-09');
+  assert.deepEqual([w.charges.length, await note(lee)], [1, null], 'only Pat was charged');
+});
+
+test('a hold, a payment the school is checking, and a split without a last day have no such sentence', async () => {
+  const plain = await save({ chargeBy: undefined });
+  assert.equal((await c.portal(plain.lee, plain.kid)).shares[0].chargeNote, null);
+  const { kid, pat, lee } = await save();
+  await w.pool.query(`update memberships set status = 'hold' where id = $1`, [kid.membership]);
+  assert.deepEqual((({ onHold, chargeNote }) => [onHold, chargeNote])((await c.portal(lee, kid)).shares[0]), [true, null]);
+  await w.pool.query(`update memberships set status = 'active' where id = $1`, [kid.membership]);
+  // A credit makes this one bill lower. The open bill on the page has that amount, so the sentence has none.
+  await w.pool.query(`insert into tuition_credits (location_id, family_id, member_id, amount_cents, remaining_cents, reason) values ('waunakee', $1, $2, 5000, 5000, 'manual_staff')`, [kid.family, kid.member]);
+  await run('2027-01-01');
+  day('2027-01-01');
+  const low = await c.portal(lee, kid);
+  assert.deepEqual([low.open[0].dueCents, low.shares[0].chargeNote], [7950, 'Please do this by January 8.']);
+  await w.deskPaid(kid.family, '2027-01-01', 20900, { memberId: kid.member, payerGuardianId: pat.id });
+  const mine = await c.portal(lee, kid);
+  assert.match(mine.open[0].message, /The school is checking this bill/);
+  assert.deepEqual([mine.shares[0].checking, mine.shares[0].chargeNote], [true, null]);
+});
+
+test('the link works to the end of the day it names, on the clock in Chicago', async () => {
+  const { split } = await save();
+  // 11:30 at night on December 28 in Chicago.
+  mock.timers.setTime(Date.parse('2026-12-29T05:30:00Z'));
+  const [mail] = await c.emails(split);
+  assert.match(mail.text, /works until January 11, 2027\./);
+  const token = c.tokenIn((await c.staff('POST', `splits/${split}/payers/1/link`)).url);
+  const at = async (now: string) => {
+    const body = (await handlePublicSplitSetup({ parts: ['v1', 'public', 'split-setup', 'open'], body: { token }, pool: w.pool as any, env, clientIp: '10.1.0.1', now: new Date(now) })).body as any;
+    return [body.state, body.expiresOn];
+  };
+  assert.deepEqual(await at('2027-01-11T15:30:00Z'), ['open', '2027-01-11']);
+  assert.deepEqual(await at('2027-01-12T05:59:00Z'), ['open', '2027-01-11']);
+  assert.deepEqual(await at('2027-01-12T06:00:00Z'), ['ended', undefined]);
+});
+
+for (const back of [false, true]) {
+  test(`a split whose first bill was moved to an earlier day can be changed or ended${back ? ', also when the bill then goes back' : ''}`, async () => {
+    const on = back ? '2027-01-01' : '2026-12-30';
+    const move = async (kid: Kid, to: string) => assert.equal((await w.call(w.login(), 'POST', `/v1/admin/billing/schedules/${kid.schedule}/decide`, { action: 'move_to', on: to })).status, 200);
+    const dates = (split: string) => w.one(`select start_on::text as starts, ends_on::text as ends from payment_splits where id = $1`, [split]);
+
+    // Changed, with a last day to agree and without one: the new halves are charged once, and never the whole bill.
+    for (const chargeBy of [undefined, '2027-01-06']) {
+      const { kid, split, pat, lee } = await save();
+      await move(kid, '2026-12-30');
+      const next = (await c.save({ memberId: kid.member, payers: [{ guardianId: pat.id }, { guardianId: lee.id }], share: { kind: 'percent', firstPercent: 60 }, chargeBy, replacesId: split })).split.id;
+      assert.deepEqual(await dates(split), { starts: '2026-12-30', ends: '2026-12-30' });
+      assert.deepEqual(await dates(next), { starts: '2026-12-30', ends: null });
+      if (back) await move(kid, on);
+      await payerCard(w, kid.family, lee);
+      for (const slot of [1, 2] as const) await c.agreed(kid, next, slot);
+      w.charges.length = 0;
+      for (const morning of ['2026-12-30', '2027-01-01', '2027-01-02']) await run(morning);
+      assert.deepEqual(w.charges.map(charge => [charge.profile, charge.cents, charge.at]), [[kid.profile, 12540, on], [lee.profile, 8360, on]]);
+      await c.december();
+      day('2026-12-28');
+    }
+
+    // Ended: nothing is billed until staff say who pays, and then it is one whole bill.
+    const { kid, split, pat } = await save();
+    await move(kid, '2026-12-30');
+    assert.equal((await c.staff('POST', `splits/${split}/end`)).endsOn, '2026-12-30');
+    assert.deepEqual(await dates(split), { starts: '2026-12-30', ends: '2026-12-30' });
+    if (back) await move(kid, on);
+    w.charges.length = 0;
+    await run('2026-12-30');
+    if (back) await run('2027-01-01');
+    assert.equal(w.charges.length, 0);
+    const card = (await w.one(`select id::text as id from payment_profiles where family_id = $1`, [kid.family])).id;
+    await c.choose(split, { guardianId: pat.id, profileId: card, agreed: true, agreedOn: w.today() });
+    for (const morning of back ? ['2027-01-02', '2027-01-03'] : ['2026-12-31', '2027-01-01', '2027-01-02']) await run(morning);
+    assert.deepEqual(w.charges.map(charge => [charge.profile, charge.cents]), [[kid.profile, 20900]]);
+  });
+}
 
 test('without a day nothing is different: a share nobody agreed to by the bill date is not charged by itself', async () => {
   const { kid, split } = await save({ chargeBy: undefined });

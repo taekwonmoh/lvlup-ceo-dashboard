@@ -307,7 +307,8 @@
         '<div class="sp-acts">' + btn(ctx, 'sp-person-save', busy ? 'Saving…' : 'Save this person', null, true) + btn(ctx, 'sp-person-close', 'Back') + '</div></div>'
       : '<div class="sp-acts">' + (second ? btn(ctx, 'sp-person', two.length > 1 ? 'Use ' + first(second.name) + '’s other email as the second payer' : 'Use ' + (second.secondContact.email || second.secondContact.phone) + ' as the second payer', { from: second.id }) : '') + btn(ctx, 'sp-person', 'Add a person') + '</div>';
     return (kids.length > 1 ? '<fieldset><legend>Whose tuition?</legend>' + radio(ctx, 'sp-all', '0', !d.all, 'Just ' + body.student.name) + radio(ctx, 'sp-all', '1', d.all, 'All students: ' + listed(kids.map(function (row) { return row.name; }))) + '</fieldset>' : '<p>' + esc(body.student.name) + '</p>') +
-      '<label>First payer' + people(ctx, 'sp-payer1', typed('sp-payer1', d.payer1), body) + '</label><label>Second payer' + people(ctx, 'sp-payer2', sheet.pick || typed('sp-payer2', d.payer2), body) + '</label>' + form;
+      '<label>First payer' + people(ctx, 'sp-payer1', typed('sp-payer1', d.payer1), body) + '</label><label>Second payer' + people(ctx, 'sp-payer2', sheet.pick || typed('sp-payer2', d.payer2), body) + '</label>' +
+      (sheet.added ? '<p class="sp-sent" role="status">' + esc(sheet.added) + ' is on the family now.</p>' : '') + form;
   }
 
   function howHtml(ctx, body) {
@@ -601,7 +602,7 @@
   function open(kind, el, more) {
     sheet = Object.assign({
       kind: kind, memberId: el.getAttribute('data-member'), splitId: el.getAttribute('data-id') || '', slot: Number(el.getAttribute('data-slot')) || 0, message: '', day: today(), tick: false, why: '', email: '',
-      step: 'who', draft: null, person: null, preview: null, emails: null, emailOn: true, results: {}, links: {}, address: null, sentAny: false, saved: false, press: null, unknown: null, url: null, pick: '', card: '', move: null, choice: null,
+      step: 'who', draft: null, person: null, preview: null, emails: null, emailOn: true, results: {}, links: {}, address: null, sentAny: false, saved: false, press: null, unknown: null, url: null, pick: '', added: '', card: '', move: null, choice: null,
     }, more);
   }
 
@@ -621,7 +622,7 @@
       body.people.push({ id: made.guardianId, name: made.name, email: made.email, phone: null, firstPayer: false, secondContact: null, sharedWith: [] });
       mine.draft.payer2 = made.guardianId;
       mine.pick = made.guardianId;
-      ctx.toast('ok', made.name + ' is on the family now.');
+      mine.added = made.name;
       load(ctx, mine.memberId);
     }, function (res) {
       if (codeOf(res) === 'already_here' && detailsOf(res).guardianId) {
@@ -758,12 +759,12 @@
     else if (act === 'sp-unchoose') { sheet.choice = null; sheet.message = ''; }
     else if (act === 'sp-tick') sheet.tick = !sheet.tick;
     else if (act === 'sp-one') { sheet.person = value; sheet.tick = false; sheet.message = ''; }
-    else if (act === 'sp-person') sheet.person = { from: el.getAttribute('data-from') || '', first: '', last: '', email: '', phone: '', which: '', message: '' };
+    else if (act === 'sp-person') { sheet.added = ''; sheet.person = { from: el.getAttribute('data-from') || '', first: '', last: '', email: '', phone: '', which: '', message: '' }; }
     else if (act === 'sp-which' && sheet.person) sheet.person.which = value;
     else if (act === 'sp-person-close') sheet.person = null;
     else if (act === 'sp-person-save') { savePerson(ctx); return true; }
     else if (act === 'sp-back') { sheet.step = el.getAttribute('data-step'); sheet.message = ''; }
-    else if (act === 'sp-to-how') { sheet.message = wrong(body); if (!sheet.message) sheet.step = 'how'; }
+    else if (act === 'sp-to-how') { sheet.message = wrong(body); if (!sheet.message) { sheet.step = 'how'; sheet.added = ''; } }
     else if (act === 'sp-to-preview') { sheet.message = wrong(body); if (!sheet.message) { preview(ctx); return true; } }
     else if (act === 'sp-move') {
       var moving = sheet;

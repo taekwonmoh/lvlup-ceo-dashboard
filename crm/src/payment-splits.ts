@@ -338,6 +338,13 @@ async function lockFamily(tx: Sql, familyId: string): Promise<void> {
   await tx.query(`select id from payment_splits where family_id = $1 order by id for update`, [familyId]);
 }
 
+/**
+ * The first day a split does not cover. When its first bill was moved to a day before the split
+ * starts, that day comes first, and the start goes with it. The order of the terms goes by the
+ * start, so the terms that take over must never start before the ones they replace.
+ */
+const ENDS_SQL = `start_on = least(start_on, $2::date), ends_on = $2::date`;
+
 const overlaps = (a: { memberId: string | null }, b: { memberId: string | null }) => !a.memberId || !b.memberId || a.memberId === b.memberId;
 const isLive = (terms: SplitTerms) => !terms.endsOn || !terms.afterEnd;
 
@@ -416,7 +423,7 @@ async function saveIn(tx: Sql, actor: Actor, draft: SplitDraft, today: string): 
   if (draft.chargeBy) timeToAgree(draft.chargeBy, startOn, tuition, today);
 
   if (old) {
-    await tx.query(`update payment_splits set ends_on = $2::date, after_end = 'replaced', after_end_by = $3, after_end_at = now(), ended_by = $3, ended_at = now() where id = $1`, [old.id, startOn, actor.email]);
+    await tx.query(`update payment_splits set ${ENDS_SQL}, after_end = 'replaced', after_end_by = $3, after_end_at = now(), ended_by = $3, ended_at = now() where id = $1`, [old.id, startOn, actor.email]);
     await endLinks(tx, old.id);
   }
   const splitId = String((await tx.query(
@@ -648,7 +655,7 @@ export async function endSplit(pool: SqlPool, actor: Actor, splitId: string, now
     if (terms.endsOn) throw new CrmError(409, 'already_ended', 'These split payments already ended.');
     const tuition = (await loadTuition(tx, familyId, today)).filter(row => covers(terms, row));
     const endsOn = earliestStart(tuition, [terms], today);
-    await tx.query(`update payment_splits set ends_on = $2::date, ended_by = $3, ended_at = now() where id = $1`, [splitId, endsOn, actor.email]);
+    await tx.query(`update payment_splits set ${ENDS_SQL}, ended_by = $3, ended_at = now() where id = $1`, [splitId, endsOn, actor.email]);
     await endLinks(tx, splitId);
     await audit(tx, actor.email, 'split_ended', splitId, terms.locationId, { endsOn });
     return endsOn;

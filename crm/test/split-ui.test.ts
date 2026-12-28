@@ -86,6 +86,9 @@ test('staff split a family in four steps, see the next bill first, and nobody is
   page.fields['sp-new-last'] = 'Sample';
   await page.tap('sp-person-save');
   assert.doesNotMatch(page.html(), /<img src=x>/);
+  // Said on the sheet, above its buttons. A message that floats lies on top of Next on a phone.
+  assert.match(page.html(), /role="status">Lee[^<]* Sample is on the family now\.<\/p>.*data-act="sp-to-how"/s);
+  assert.doesNotMatch(page.html(), /toast-float/);
   const lee = (await w.one(`select g.id::text as id from guardians g where email = 'lee@example.test'`)).id as string;
   assert.equal((await w.one(`select secondary_email from guardians where id = $1`, [pat])).secondary_email, null, 'the address moved off the first parent');
   page.fields['sp-payer1'] = pat;
