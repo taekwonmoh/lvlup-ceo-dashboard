@@ -82,6 +82,8 @@ A refund of a party that is still booked asks what happens to it, from every pag
 
 The order does not matter. If an owner refunded first, that amount is taken off, and the party page and the cancel form say how much was given back already. When nothing is left, there is no refund button.
 
+A refund that is not finished counts too: one that is still being saved, one that Authorize.net holds, and one without a clear answer. The page says which one it is, and the button for the rest waits until it is finished. When it turns out that it did not go through, its amount is back under **Refunds owed**.
+
 The time a party leaves can be opened for others. If another time that is open, sold, or being paid for overlaps it, it stays closed, and the answer says so.
 
 Two times that overlap can never both be sold. A time that is only closed blocks nothing. So after a party at an unusual start, such as 2:00 PM, is canceled, keep that time closed and open the normal ones around it. If 2:00 PM was opened again, close it first.

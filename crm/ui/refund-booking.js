@@ -162,7 +162,8 @@
       }
       return todo.reduce(function (before, item) {
         return before.then(function () {
-          var now = res.body.bookings.filter(function (b) { return b.id === item.b.id; })[0];
+          // A child who moved to another week has a new place there, for the same line of the payment.
+          var now = res.body.bookings.filter(function (b) { return b.id === item.b.id || !!b.itemId && b.itemId === item.b.itemId; })[0];
           return one(ctx, mine, item, now);
         });
       }, Promise.resolve());
@@ -180,10 +181,10 @@
     item.b = now;
     if (moved) { changed(ctx, item); fail(item, (b.kind === 'party' ? 'The party was moved to ' + now.when : first(b) + ' was moved to ' + [now.what, now.when].filter(Boolean).join(', ')) + ' meanwhile. Press the button to cancel that one.'); return null; }
     if (cancels && !now.mayCancel) { fail(item, now.why); return null; }
-    var job = !cancels ? ['/v1/goninja/spots/' + enc(b.id) + '/keep', { version: now.version, wentBackCents: now.wentBackCents }]
+    var job = !cancels ? ['/v1/goninja/spots/' + enc(now.id) + '/keep', { version: now.version, wentBackCents: now.wentBackCents }]
       : b.kind === 'event' ? ['/v1/events/' + enc(now.eventId) + '/registrations/' + enc(b.id) + '/cancel', {}]
         : b.kind === 'party' ? ['/v1/parties/bookings/' + enc(b.id) + '/cancel', { version: now.version, reason: reason(mine), oldTime: item.time, feeCents: null }]
-          : ['/v1/goninja/spots/' + enc(b.id) + '/remove', { version: now.version, reason: reason(mine), giveBack: 'rule', saw: { cents: 0, credit: false } }];
+          : ['/v1/goninja/spots/' + enc(now.id) + '/remove', { version: now.version, reason: reason(mine), giveBack: 'rule', saw: { cents: 0, credit: false } }];
     return ctx.api(job[0], { method: 'POST', body: job[1] }).then(function (res) {
       var body = (res && res.body) || {};
       if (!cancels) { item.told = !!(res && res.ok); return; }
@@ -198,7 +199,7 @@
   function changed(ctx, item) { if (ctx.bookingChanged) ctx.bookingChanged(item.b, item.body); }
 
   function failed(mine) { return items(mine).filter(function (item) { return item.state === 'failed'; }); }
-  /** What became of each booking, in whole sentences. */
+  /** What became of each booking, in whole sentences. While the refund is not in the payment history yet (`unsaved`), no other amount is named beside it. */
   function results(ctx, mine) {
     if (!asks(mine) || mine.book.state === 'loading') return [];
     if (mine.book.state === 'error') return ['The booking did not load, so it is still on the schedule.'];
@@ -209,7 +210,7 @@
       if (item.goes !== 'cancel') return b.kind === 'party' ? upper(whose(b)) + ' stays on the calendar, ' + b.when + '.' : who + ' stays on the ' + (b.waitlisted ? 'waitlist' : 'list') + ' of ' + b.what + '.' + (b.kind === 'camp' && !item.told ? ' Camps asks about it under Needs a look.' : '');
       if (item.already) return b.kind === 'party' ? upper(whose(b)) + ' was canceled already.' : who + ' was off the list of ' + b.what + ' already.';
       if (b.kind === 'party') {
-        return upper(whose(b)) + ' is canceled. ' + (body.oldTimeNote || (item.time === 'open' ? 'The time is open for others.' : 'The time stays closed.')) + (body.refundCents ? ' ' + ctx.money(body.refundCents) + ' more still goes back by the rule. Parties keeps it on its list.' : '');
+        return upper(whose(b)) + ' is canceled. ' + (body.oldTimeNote || (item.time === 'open' ? 'The time is open for others.' : 'The time stays closed.')) + (!body.refundCents ? '' : mine.unsaved ? ' Parties says what still goes back by the rule.' : ' ' + ctx.money(body.refundCents) + ' more still goes back by the rule. Parties keeps it on its list.');
       }
       var kept = Number(body.keptCents) || 0;
       return who + ' is off the ' + (b.waitlisted ? 'waitlist' : 'list') + ' of ' + b.what + '.' + (b.waitlisted ? '' : ' The spot is open again.') + (kept ? ' ' + ctx.money(kept) + ' of what was paid is still at the school.' + (body.told ? ' A note about it is in Billing, under Payments to fix.' : '') : '');
@@ -220,10 +221,12 @@
     var list = failed(mine);
     if (!list.length) return null;
     var camp = list[0].b.kind === 'camp';
+    // Both read the payment history, so they wait for it.
+    var later = mine.unsaved ? ' That comes once the refund is in the payment history.' : '';
     return {
       title: 'The money went back. The booking is still on the schedule.',
       text: list.map(function (item) { return (item.b.kind === 'party' ? upper(whose(item.b)) + ' was not canceled. ' : first(item.b) + ' is still on the ' + (item.b.waitlisted ? 'waitlist' : 'list') + ' of ' + item.b.what + '. ') + item.said; }).join(' '),
-      next: 'Try only the cancel again. It does not send any money. ' + (camp ? 'If you close this, Camps asks about it under Needs a look.' : 'If you close this, a note in Billing, under Payments to fix, says that it still has to be canceled.'),
+      next: 'Try only the cancel again. It does not send any money. ' + (camp ? 'If you close this, Camps asks about it under Needs a look.' : 'If you close this, a note in Billing, under Payments to fix, says that it still has to be canceled.') + later,
       button: list.length > 1 ? 'Cancel the bookings' : 'Cancel the booking',
     };
   }

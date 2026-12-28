@@ -357,3 +357,39 @@ test('camp dates: the whole payment asks for each one, and one child of it keeps
   assert.doesNotMatch(await one.press('tx-refund-review'), /After the refund/);
   assert.match(one.text(), /Riley Sample keeps the spot/);
 });
+
+test('the refund is not in the payment history yet: the window does not say that more goes back', async () => {
+  const page = desk({ row: PARTY_ROW, bookings: [[PARTY]], refund: [ok({ refunded: true, type: 'refund', amountCents: 20000, remainingCents: 10767, recorded: false, receipt: 'off' })], cancel: [ok({ refundCents: 10767, oldTimeNote: null })] });
+  await page.open('200');
+  await page.choose('p-1', 'cancel');
+  await page.press('rb-time', { 'data-id': 'p-1', 'data-to': 'open' });
+  await page.press('tx-refund-send');
+  assert.match(page.text(), /Do not refund it again\. .*Riley's party is canceled\. The time is open for others\. Parties says what still goes back by the rule\. Close/);
+  assert.doesNotMatch(page.text(), /\$107\.67/);
+});
+
+test('a camp child on another week now: the same payment line finds the child, and a child nobody finds was off already', async () => {
+  const part = { itemId: 'i-1', child: 'Riley Sample', name: 'Week 1', date: 'Week 1, June 7 to 11, 2027', state: 'on', paidCents: 30767, wentBackCents: 0, leftCents: 30767, owedCents: 0, mayGiveCents: 0, mayKeepCents: 30766, credit: null, openDifferenceCents: 0 };
+  const row = { ...ROW, kind: 'gn_summer_camp', amountCents: 30767, refundableCents: 30767, camp: [part] };
+  const spot = { kind: 'camp', id: 's-1', itemId: 'i-1', version: 'v1', name: 'Riley Sample', what: 'Week 1', when: 'June 7 to June 11, 2027', locationId: 'goninjaW', partCents: 30767, wentBackCents: 0, mayCancel: true, why: '' };
+  const now = { ...spot, id: 's-2', version: 'v9', what: 'Week 2', when: 'June 14 to June 18, 2027', wentBackCents: 30767 };
+  const run = async (later: any[]) => {
+    const page = desk({ row, bookings: [[spot], later], refund: [back(30767)], cancel: [ok({ session: { id: 'x' } })] });
+    page.tx.page(page.ctx); await page.settle(); page.tx.page(page.ctx);
+    await page.press('tx-refund', { 'data-where': 'list', 'data-index': '0', 'data-ref': REF });
+    await page.press('tx-refund-part', { 'data-id': 'all' });
+    page.fields['tx-refund-reason'] = { value: 'Sick' };
+    await page.press('tx-refund-review');
+    await page.choose('s-1', 'cancel');
+    await page.press('tx-refund-send');
+    return page;
+  };
+  const moved = await run([now]);
+  assert.match(moved.text(), /Riley is still on the list of Week 2\. Riley was moved to Week 2, June 14 to June 18, 2027 meanwhile\. Press the button to cancel that one\./);
+  assert.deepEqual(moved.order(), ['refund']);
+  readIt();
+  await moved.press('tx-refund-cancel');
+  assert.deepEqual([moved.sent('/remove')[0].path, moved.sent('/remove')[0].body.version], ['/v1/goninja/spots/s-2/remove', 'v9']);
+  assert.match(moved.text(), /Riley is off the list of Week 2\./);
+  assert.match((await run([{ ...now, itemId: 'i-2' }])).text(), /Riley was off the list of Week 1 already\./);
+});

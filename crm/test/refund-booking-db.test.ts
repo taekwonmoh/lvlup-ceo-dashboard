@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { sweepUnrecordedRefunds } from '../src/money-back.ts';
 import { allowRefunds, coach, desk, FAMILY, gateway, manager, MEMBER, parent, pool, TODAY } from './money-desk.ts';
 import { addSlot, ask as askParty, clearParties, closeParties, front, lead, openParties, otherLead, owner, parties, pay, slotRow } from './party-desk.ts';
 
@@ -37,6 +38,7 @@ async function payEvent(event: { id: string }, memberIds: string[], total: numbe
 const spot = async (event: { id: string }, memberId: string) => (await pool.query(`select id::text as id, status from event_registrations where event_id = $1 and member_id = $2`, [event.id, memberId])).rows[0];
 const seats = async (event: { id: string }) => Number((await pool.query(`select registered from events where id = $1`, [event.id])).rows[0].registered);
 const tasks = async () => (await pool.query(`select title, body, status from billing_staff_tasks where status = 'open' order by created_at`)).rows;
+const openNotes = async () => (await ask(owner, 'GET', '/v1/billing/payment-tasks')).body.tasks as any[];
 const sentBack = () => gateway.moneySent().filter((txn: any) => txn.refTransId) as any[];
 const later = () => pool.query(`update billing_gateway_claims set created_at = now() - interval '20 minutes', updated_at = now() - interval '20 minutes'`);
 const paidRow = async (who = owner) => (await ask(who, 'GET', '/v1/billing/transactions?limit=50')).body.transactions.find((row: any) => row.type === 'payment');
@@ -350,4 +352,122 @@ test('somebody canceled the party while the refund was on its way: it is not can
   await page.press('rb-time', { 'data-id': party.id, 'data-to': 'open' });
   assert.match(await page.press('tx-refund-send'), /was refunded\. .*Riley's party was canceled already\./);
   assert.deepEqual([(await parties())[0].cancel_reason, sentBack().length, await tasks(), await owed()], ['Family called', 1, [], []]);
+});
+
+test('somebody pressed Done on the note about an event, and a later refund cancels again: the note is back', async () => {
+  const event = await addEvent();
+  await payEvent(event, [MEMBER], 5150);
+  const { id } = await spot(event, MEMBER);
+  let broken = true;
+  const over = (method: string, path: string) => (broken && method === 'POST' && path.endsWith('/cancel') ? { ok: false, status: 0, offline: true, body: null } : undefined);
+  const refundIt = async (dollars: string) => {
+    const page = open(owner, over);
+    await page.start(await paidRow(), dollars);
+    await page.choose(id, 'cancel');
+    assert.match(await page.press('tx-refund-send'), /a note in Billing, under Payments to fix, says that it still has to be canceled\./);
+    return page;
+  };
+  await refundIt('10');
+  const [first] = await openNotes();
+  assert.equal((await ask(owner, 'POST', `/v1/billing/payment-tasks/${first.id}/done`)).status, 200);
+  assert.deepEqual(await openNotes(), []);
+  const page = await refundIt('41.50');
+  assert.deepEqual([(await openNotes()).map(note => note.title), (await spot(event, MEMBER)).status], [['Refunded, and still on an event roster'], 'registered']);
+  assert.equal((await pool.query(`select count(*)::int as n from audit_log where action = 'payment_task_done'`)).rows[0].n, 1, 'who pressed Done stays in the history');
+  broken = false;
+  await page.press('tx-refund-cancel');
+  assert.deepEqual([await openNotes(), (await spot(event, MEMBER)).status, sentBack().length], [[], 'cancelled', 2]);
+});
+
+test('the same for a party, and a refund that keeps it on the calendar opens nothing', async () => {
+  await pay(await addSlot(30));
+  settled();
+  const row = await paidRow();
+  const [party] = (await bookings(owner, row.paymentRef)).body.bookings;
+  const refundIt = async (amountCents: number, wentBackCents: number, more: object) =>
+    assert.equal((await ask(owner, 'POST', `/v1/billing/payments/${row.paymentRef}/refund`, { amountCents, reason: 'Sick', confirm: true, idempotencyKey: newKey(), wentBackCents, ...more })).status, 201);
+  await refundIt(1000, 0, { cancelsParty: party.id });
+  await refundIt(500, 1000, { cancelsParty: party.id });
+  const notes = await openNotes();
+  assert.equal(notes.length, 1, 'one note for one party');
+  await ask(owner, 'POST', `/v1/billing/payment-tasks/${notes[0].id}/done`);
+  await refundIt(500, 1500, {});
+  assert.deepEqual(await openNotes(), []);
+  await refundIt(28767, 2000, { cancelsParty: party.id });
+  assert.deepEqual([(await openNotes()).map(note => note.title), (await parties())[0].status], [['Refunded, and the party is still on the calendar'], 'booked']);
+});
+
+/** The gateway says yes and the ledger cannot be written, as when the database fails at that moment. */
+async function withoutLedger(work: () => Promise<void>): Promise<void> {
+  await pool.query(`create or replace function no_refund_rows() returns trigger language plpgsql as $$ begin raise exception 'the ledger is not there'; end $$`);
+  await pool.query(`create trigger no_refund_rows before insert on manual_payments for each row when (new.entry_type = 'refund') execute function no_refund_rows()`);
+  try { await work(); } finally { await pool.query('drop trigger no_refund_rows on manual_payments'); }
+}
+
+test('the refund of an event was not saved and the cancel failed too: the note comes when the refund is saved, as the window says', async () => {
+  const event = await addEvent();
+  await payEvent(event, [MEMBER], 5150);
+  const page = open(owner, (method, path) => (method === 'POST' && path.endsWith('/cancel') ? { ok: false, status: 0, offline: true, body: null } : undefined));
+  const row = await paidRow();
+  await page.start(row, '51.50');
+  await page.choose((await spot(event, MEMBER)).id, 'cancel');
+  await withoutLedger(async () => { await page.press('tx-refund-send'); });
+  assert.match(page.text(), /a note in Billing, under Payments to fix, says that it still has to be canceled\. That comes once the refund is in the payment history\./);
+  assert.deepEqual(await openNotes(), []);
+  await sweepUnrecordedRefunds(pool as any, row.paymentRef);
+  assert.deepEqual((await openNotes()).map(note => note.title), ['Refunded, and still on an event roster']);
+});
+
+test('a party refunded whole while the ledger could not be saved: nothing more is owed, then and later', async () => {
+  await partyIn(5);
+  const row = await paidRow();
+  const [party] = (await bookings(owner, row.paymentRef)).body.bookings;
+  const page = open(owner);
+  await page.start(row, '307.67');
+  await page.choose(party.id, 'cancel');
+  await page.press('rb-time', { 'data-id': party.id, 'data-to': 'open' });
+  await withoutLedger(async () => { await page.press('tx-refund-send'); });
+  assert.match(page.text(), /still catching up\. Do not refund it again\..*Riley's party is canceled\. The time is open for others\. Close/);
+  assert.doesNotMatch(page.text(), /still goes back/);
+  const kept = async () => { const [now] = await parties(); return [now.status, now.cancel_fee_cents, now.refund_due_cents]; };
+  assert.deepEqual([await kept(), await owed()], [['canceled', 0, 30767], []]);
+  assert.deepEqual(await sweepUnrecordedRefunds(pool as any, row.paymentRef), { found: 1, recorded: 1 });
+  assert.deepEqual([await kept(), await owed(), await tasks(), sentBack().length], [['canceled', 0, 30767], [], [], 1]);
+});
+
+test('a part went back and is not saved yet: the rest is on the list of Parties, and its button waits', async () => {
+  await partyIn(5);
+  const row = await paidRow();
+  const [party] = (await bookings(owner, row.paymentRef)).body.bookings;
+  const page = open(owner);
+  await page.start(row, '200');
+  await page.choose(party.id, 'cancel');
+  await page.press('rb-time', { 'data-id': party.id, 'data-to': 'closed' });
+  await withoutLedger(async () => { await page.press('tx-refund-send'); });
+  assert.match(page.text(), /Riley's party is canceled\. The time stays closed\. Parties says what still goes back by the rule\. Close/);
+  const rows = async () => (await owed()).map((one: any) => [one.refundCents, one.canRefund, one.refundNote]);
+  assert.deepEqual(await rows(), [[767, false, 'A refund of $200.00 went through and is still being saved. Do not refund it again. Refund the rest when the first refund is finished.']]);
+  await sweepUnrecordedRefunds(pool as any, row.paymentRef);
+  assert.deepEqual([await rows(), (await parties())[0].cancel_fee_cents], [[[767, true, null]], 10000]);
+});
+
+test('nobody knows if the refund went through, and the party is canceled by hand: Parties says so, and asks again only when it did not', async () => {
+  await partyIn(5);
+  const row = await paidRow();
+  const [party] = (await bookings(owner, row.paymentRef)).body.bookings;
+  gateway.answer = 'drop';
+  assert.equal((await ask(owner, 'POST', `/v1/billing/payments/${row.paymentRef}/refund`, { amountCents: 30767, reason: 'Sick', confirm: true, idempotencyKey: newKey(), wentBackCents: 0 })).status, 502);
+  gateway.answer = 'approve';
+  await later();
+  const words = 'A refund of $307.67 has no clear answer yet. Look it up in Authorize.net, then answer it under Billing, Charges to check. If it goes through, nothing more is owed.';
+  const seen = (await ask(owner, 'GET', `/v1/parties/bookings/${party.id}`)).body;
+  assert.deepEqual([seen.cancelPreview.text, seen.payment.refundedCents], [`The party is 5 days away. ${words}`, 0]);
+  const done = (await ask(owner, 'POST', `/v1/parties/bookings/${party.id}/cancel`, { version: party.version, reason: 'Sick', oldTime: 'open', feeCents: null })).body;
+  assert.deepEqual([done.text, done.refundCents, done.canRefund], [`The party is canceled. ${words}`, 0, false]);
+  assert.match(done.booking.history[0].text, /^Canceled: Sick\. \$0\.00 is kept\. A refund of \$307\.67 was not finished yet\.$/);
+  assert.deepEqual(await owed(), []);
+  const key = (await pool.query(`select idempotency_key from billing_gateway_claims where kind = 'refund'`)).rows[0].idempotency_key;
+  const said = await ask(owner, 'POST', `/v1/billing/charges-to-check/${encodeURIComponent(key)}`, { outcome: 'not_charged', confirm: true });
+  assert.equal(said.status, 200, JSON.stringify(said.body));
+  assert.deepEqual((await owed()).map((one: any) => [one.refundCents, one.canRefund]), [[30767, true]]);
 });

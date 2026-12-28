@@ -255,9 +255,12 @@ The money goes first, then the booking:
 | Authorize.net gave no clear answer | Listed under Charges to check | As it was | When it is answered as sent, the task says what is still to be canceled |
 | Refunded, and the cancel failed | Went back | Still on the schedule, and the window says so | "Cancel the booking" tries only the cancel. After closing the window, the task waits |
 | The page was closed in between | Went back | Still on the schedule | The task. For camp dates, Camps asks under Needs a look |
-| Somebody moved the booking meanwhile | Went back | On its new event or day | The window says where it is now and asks before it cancels that one |
+| Somebody moved the booking meanwhile | Went back | On its new event, day, or camp week | The window says where it is now and asks before it cancels that one |
+| The refund went through and could not be saved in the payment history | Went back. The daily job saves it | As it was chosen | Nothing. The window says not to refund it again, and names no other amount |
 
-The $100 rule of a party is worked out when the party is canceled, from what is left then. All of it back leaves nothing to keep. After a part, what the rule still owes the family stays on the list in Parties.
+There is one task for one booking. When somebody pressed Done on it and a later refund asks for the cancel again, it opens again. Who pressed Done before stays in the audit log.
+
+The $100 rule of a party is worked out when the party is canceled, from what is left then. All of it back leaves nothing to keep. After a part, what the rule still owes the family stays on the list in Parties. A refund that is not saved yet, or that nobody knows the end of, counts as money that went back, as it does for events.
 
 The CRM sends the family nothing about the cancel. The refund email is the one it always sent.
 

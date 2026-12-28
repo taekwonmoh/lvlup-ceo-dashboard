@@ -786,6 +786,7 @@
       if (out.state !== 'unsure' && out.state !== 'unclear') delete unanswered[mine.row.paymentRef];
       if (out.state === 'done') {
         mine.step = 'done';
+        mine.unsaved = out.body.recorded === false;
         mine.partyLeft = !(booking() && booking().asks(mine)) && mine.row.partyBooked === true && out.body.remainingCents === 0;
         // The money is back, so now the booking, as it was chosen.
         if (booking()) cancelBooking(ctx, mine);

@@ -87,7 +87,7 @@ export const mayBeEvent = (paid: PaidPayment) => paid.source === 'event' || paid
  * off the event and all of it went back, their task closes. Part of it did, the task says how much is
  * left. Refunded from the roster (`asked`) and still on it, a task says so, because the page that would
  * take them off may be gone. The same when the refund window was told to cancel the booking (`takesOff`),
- * also after a part. Call it with the payment's lock held.
+ * also after a part, and also when somebody pressed Done on the note of an earlier refund. Call it with the payment's lock held.
  */
 export async function noteMoneyBack(db: Queryable, paid: PaidPayment, lines: MoneyLine[], asked?: string, takesOff: string[] = []): Promise<void> {
   const all = await spotsOn(db, paid, paid.lines);
@@ -106,7 +106,7 @@ export async function noteMoneyBack(db: Queryable, paid: PaidPayment, lines: Mon
         key: `event-refunded-on-roster:${spot.registrationId}`, locationId: paid.locationId, memberId: null, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber,
         title: 'Refunded, and still on an event roster',
         body: `${spot.name} was refunded for ${spot.eventName} and is still on the roster. Open the event and press Cancel beside their name. If they are still coming, press Done here.`,
-      });
+      }, true);
     }
   }
 }

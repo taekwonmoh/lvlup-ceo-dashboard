@@ -25,7 +25,6 @@ import { findSessions } from './gn-sessions.ts';
 import { whenWords } from './gn-words.ts';
 import { leftOnLine, linesTotal, loadMoneyTaken, loadPaidPayment, type MoneyTaken, type PaidPayment } from './money-back.ts';
 import { isCanceled, loadParty } from './party-guests.ts';
-import { orderWentBack } from './party-orders.ts';
 import { cancelMath, partyMay } from './party-staff.ts';
 import { partySettings } from './party-times.ts';
 import { partyWhen } from './party-words.ts';
@@ -50,7 +49,7 @@ type Booking = {
 export type RefundBooking =
   | Booking & { kind: 'event'; eventId: string; waitlisted: boolean; /** What was paid for them. Null when the payment does not say which part is theirs. */ partCents: number | null }
   | Booking & { kind: 'party'; version: string; paidCents: number; wentBackCents: number; /** What the rule keeps when it is canceled today. */ ruleFeeCents: number }
-  | Booking & { kind: 'camp'; version: string; partCents: number; /** What went back for this child, for the answer that the child still comes. */ wentBackCents: number };
+  | Booking & { kind: 'camp'; /** The line of the payment. It stays the same when the child moves, and `id` does not. */ itemId: string; version: string; partCents: number; /** What went back for this child, for the answer that the child still comes. */ wentBackCents: number };
 
 export function isRefundBookingsPath(method: string, parts: string[]): boolean {
   return method === 'GET' && parts[0] === 'v1' && parts[1] === 'billing' && parts[2] === 'payments' && parts[4] === 'bookings' && parts.length === 5;
@@ -65,7 +64,7 @@ export async function handleRefundBookings(input: { paymentRef: string; actor: A
   const taken = (await loadMoneyTaken(db, [paid.paymentRef])).get(paid.paymentRef);
   return {
     status: 200,
-    body: { bookings: paid.source === 'camp' ? await campsOn(db, actor, paid, taken) : [...await eventsOn(db, actor, paid, input.env), ...await partiesOn(db, actor, paid)] },
+    body: { bookings: paid.source === 'camp' ? await campsOn(db, actor, paid, taken) : [...await eventsOn(db, actor, paid, input.env), ...await partiesOn(db, actor, paid, taken)] },
   };
 }
 
@@ -83,7 +82,7 @@ async function eventsOn(db: Queryable, actor: Actor, paid: PaidPayment, env: { E
   });
 }
 
-async function partiesOn(db: Queryable, actor: Actor, paid: PaidPayment): Promise<RefundBooking[]> {
+async function partiesOn(db: Queryable, actor: Actor, paid: PaidPayment, taken: MoneyTaken | undefined): Promise<RefundBooking[]> {
   const ids = (await db.query(
     `select b.id::text as id from party_bookings b join party_orders o on o.id = b.order_id
        join manual_payments p on p.claim_key = o.claim_key and p.entry_type = 'payment' and p.payment_ref = $1 group by b.id`, [paid.paymentRef])).rows;
@@ -91,12 +90,11 @@ async function partiesOn(db: Queryable, actor: Actor, paid: PaidPayment): Promis
   for (const { id } of ids) {
     const party = await loadParty(db, 'id', String(id));
     if (!party || isCanceled(party) || party.started) continue;
-    const back = party.order_id ? await orderWentBack(db, party.order_id) : 0;
     const settings = await partySettings(db, party.location_id);
     const may = canSeeLocation(actor, party.location_id) && partyMay(actor, party.location_id).cancel;
     out.push({
       kind: 'party', id: party.id, version: String(party.version), name: String(party.child_first || party.child_name || '').trim(), what: '', when: partyWhen(party.date, party.time), locationId: party.location_id,
-      paidCents: paid.totalCents, wentBackCents: back, ruleFeeCents: cancelMath(party, settings).feeCents, mayCancel: may, why: may ? '' : 'Only an owner or a manager can cancel a party.',
+      paidCents: paid.totalCents, wentBackCents: taken?.cents ?? 0, ruleFeeCents: cancelMath(party, settings).feeCents, mayCancel: may, why: may ? '' : 'Only an owner or a manager can cancel a party.',
     });
   }
   return out;
@@ -116,7 +114,7 @@ async function campsOn(db: Queryable, actor: Actor, paid: PaidPayment, taken: Mo
     const partCents = linesTotal(paid.lines.filter(one => one.lineNo === line.lineNo));
     const may = isDesk(actor) && camps.includes(session.locationId);
     return [{
-      kind: 'camp', id: String(line.spotId), version: versions.get(String(line.spotId)) ?? '', name: `${line.child} ${line.last}`.trim(), what: session.name, when: whenWords(session), locationId: session.locationId,
+      kind: 'camp', id: String(line.spotId), itemId: line.itemId, version: versions.get(String(line.spotId)) ?? '', name: `${line.child} ${line.last}`.trim(), what: session.name, when: whenWords(session), locationId: session.locationId,
       partCents, wentBackCents: partCents - Math.max(0, leftOnLine(paid.lines, taken?.lines ?? [], line.lineNo)), mayCancel: may, why: may ? '' : 'Camps are not on your login at this location.',
     }];
   });

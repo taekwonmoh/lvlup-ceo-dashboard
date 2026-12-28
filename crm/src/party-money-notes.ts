@@ -13,7 +13,7 @@ import { addPaymentTask } from './payment-tasks.ts';
 
 export const partyTaskKey = (bookingId: string) => `party-refunded-on-calendar:${bookingId}`;
 
-/** Call it with the payment's lock held, in the transaction that saves the refund. */
+/** Opens again when somebody pressed Done after an earlier refund. Call it with the payment's lock held, in the transaction that saves the refund. */
 export async function notePartyRefunded(db: Queryable, paid: PaidPayment, bookingId: string): Promise<void> {
   const party = (await db.query(
     `select b.id::text as id, coalesce(nullif(btrim(b.child_first), ''), nullif(btrim(b.child_name), '')) as child,
@@ -26,5 +26,5 @@ export async function notePartyRefunded(db: Queryable, paid: PaidPayment, bookin
     key: partyTaskKey(bookingId), locationId: paid.locationId, memberId: null, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber,
     title: 'Refunded, and the party is still on the calendar',
     body: `${party.child ? `The party for ${party.child}` : 'The party'} on ${partyWhen(String(party.date), String(party.time))} was refunded and is still on the calendar. Open Parties and press Cancel the party. If it still happens, press Done here.`,
-  });
+  }, true);
 }
