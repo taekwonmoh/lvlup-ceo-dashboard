@@ -903,6 +903,13 @@ function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { m
   };
 }
 
+/** What would pay a new bill of this family at one account on `on`, by the rules of the daily run. Reads only. */
+export async function methodForFamily(db: Queryable, familyId: string, merchantLocationId: string, on: string): Promise<{ method: PlanMethod | null; reason: 'no_saved_method' | 'card_expired' | 'no_default_method' }> {
+  const profiles = (await loadProfiles(db, [familyId])).get(familyId) || [];
+  const { method, reason } = pickMethod(profiles, { merchantId: merchantLocationId, autopayMethod: null, methodType: null } as unknown as ScheduleRow, on);
+  return { method, reason };
+}
+
 export function feeCentsFor(tuitionCents: number, method: PayMethod, fee: FeeConfig): number {
   return processingFeeCents({
     amountCents: tuitionCents,

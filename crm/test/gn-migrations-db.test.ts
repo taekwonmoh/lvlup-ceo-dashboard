@@ -8,9 +8,9 @@ import { migrate } from '../src/migrate.ts';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 
 const FILES = ['221_gn_sessions.sql', '222_gn_kids_and_spots.sql', '223_gn_visits.sql', '224_gn_booking.sql', '225_gn_book_email.sql'];
-const TABLES = ['gn_book_stops', 'gn_credits', 'gn_kids', 'gn_order_items', 'gn_order_kids', 'gn_orders', 'gn_price_steps', 'gn_prices', 'gn_session_days', 'gn_sessions', 'gn_settings', 'gn_spots', 'gn_visits'];
+const TABLES = ['gn_after_school', 'gn_after_school_requests', 'gn_book_stops', 'gn_credits', 'gn_kids', 'gn_order_items', 'gn_order_kids', 'gn_orders', 'gn_price_steps', 'gn_prices', 'gn_session_days', 'gn_sessions', 'gn_settings', 'gn_spots', 'gn_visits'];
 /** The owner's prices are there from the start. Everything else is empty. */
-const FULL: Record<string, number> = { gn_prices: 7, gn_price_steps: 2 };
+const FULL: Record<string, number> = { gn_after_school: 1, gn_prices: 7, gn_price_steps: 2 };
 const sql = (name: string) => readFileSync(new URL('../migrations/' + name, import.meta.url), 'utf8');
 let pool: pg.Pool;
 
@@ -71,7 +71,9 @@ test('a second run changes nothing, and each undo stops while there are records'
   await pool.query(`delete from gn_orders`);
   const joinWords = async () => (await pool.query(`select prosrc from pg_proc where proname = 'gn_join_kids'`)).rows[0].prosrc;
   const newer = await joinWords();
-  // 225 comes off first, and never while its email is on or once one went out.
+  // 257 stands on the children of 222, so it comes off before them.
+  await undo('257_after_school_spots.sql');
+  // 225 comes off next, and never while its email is on or once one went out.
   await pool.query(`update gn_settings set book_email_on = true`);
   await assert.rejects(undo(FILES[4]), /STOP: the booking email is on/);
   await pool.query(`update gn_settings set book_email_on = false`);

@@ -59,3 +59,17 @@ test('the paths that could book a party without payment do nothing and say so', 
     assert.deepEqual([res.status, (await res.json() as any).error], [410, { code: 'moved', message: MOVED }], `${method} ${path}`);
   }
 });
+
+test('the After School paths are open to the same website, and to no other', async () => {
+  const PATH = '/v1/public/after-school';
+  for (const origin of ['https://goninja.net', 'https://www.goninja.net']) {
+    const before = await send('OPTIONS', `${PATH}/join`, origin);
+    assert.deepEqual([before.status < 300, allowed(before)], [true, origin]);
+    const status = await send('GET', `${PATH}/status`, origin);
+    assert.deepEqual([status.status, allowed(status), await status.json()], [200, origin, { on: false }]);
+    const press = await send('POST', `${PATH}/join`, origin, {});
+    assert.deepEqual([press.status, allowed(press)], [403, origin]);
+  }
+  const stranger = await send('GET', `${PATH}/status`, 'https://goninja.net.example.test');
+  assert.notEqual(allowed(stranger), 'https://goninja.net.example.test');
+});

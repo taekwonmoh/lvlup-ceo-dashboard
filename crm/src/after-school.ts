@@ -9,6 +9,7 @@
  * `camp` is the camp in Waunakee that day. There is no After School then, so nobody "comes today",
  * and a child who was checked in anyway stays on the list.
  */
+import { listExtras } from './after-school-spots.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { isGoNinjaAfterschool } from './billing.ts';
 import { dueDateOf, scheduledCents } from './billing-plan.ts';
@@ -18,7 +19,7 @@ import { loadVisits } from './gn-visits.ts';
 import { AFTER_SCHOOL_AT, isDay, plusDays, WEEKDAYS, weekdayOf } from './gn-words.ts';
 
 export type Tuition = { weeklyCents: number | null; nextBillOn: string | null; declined: boolean; sharedWith: string[] };
-export type AfterSchoolStudent = { memberId: string; startsOn: string | null; lastDay: string | null; tuition: Tuition };
+export type AfterSchoolStudent = { memberId: string; membershipId: string; startsOn: string | null; lastDay: string | null; tuition: Tuition };
 
 /** Every student on a live After School membership whose last day has not passed on `on`. A GymDesk billing line says which membership it is; without one, its plan does. */
 export async function afterSchoolStudents(db: Db, on: string, memberId: string | null = null): Promise<AfterSchoolStudent[]> {
@@ -45,7 +46,7 @@ export async function afterSchoolStudents(db: Db, on: string, memberId: string |
     const due = line ? dueDateOf({ crm_next_bill_on: line.crm, gymdesk_next_bill_on: line.gymdesk }) : null;
     const billed = due && !(row.ends_on && due > row.ends_on) && !(row.cancel_on && due >= row.cancel_on) ? due : null;
     students.set(row.member_id, {
-      memberId: row.member_id, startsOn: row.started_on, lastDay: row.ends_on,
+      memberId: row.member_id, membershipId: row.membership_id, startsOn: row.started_on, lastDay: row.ends_on,
       tuition: {
         weeklyCents: line ? scheduledCents({ amountCents: Number(line.amount), discountBps: Number(line.discount), rate2027Cents: line.rate, rateEffectiveOn: line.rateOn }, due || on).amountCents : row.plan_cents ?? null,
         nextBillOn: billed, declined: line?.declined === true, sharedWith: row.shared || [],
@@ -89,12 +90,14 @@ export async function afterSchool(ctx: Ctx): Promise<Answer> {
   }
   kids.sort((a, b) => a.first.localeCompare(b.first, 'en') || a.last.localeCompare(b.last, 'en') || String(a.memberId).localeCompare(String(b.memberId)));
   const lines = [...visits.values()];
+  // Spots, the waitlist, and settings: nothing is added while that part is off.
+  const { may, ...extras } = on === today ? await listExtras(ctx) : {};
   return {
     status: 200,
     body: {
       locationId: AFTER_SCHOOL_AT, on, camp, canCheckIn: on === today, count: kids.filter(kid => !kid.startsLater).length,
       here: lines.filter(visit => !visit.leftAt).length, pickedUp: lines.filter(visit => visit.leftAt).length,
-      may: { facts: true, same: isDesk(actor), takeOffMayNot: isManager(actor), pickupNames: isDesk(actor), money }, kids,
+      may: { facts: true, same: isDesk(actor), takeOffMayNot: isManager(actor), pickupNames: isDesk(actor), money, ...may }, ...extras, kids,
     },
   };
 }

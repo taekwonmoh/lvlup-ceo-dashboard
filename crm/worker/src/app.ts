@@ -82,9 +82,9 @@ function previewOrigin(origin: string) {
   return origin === 'https://staff.lvlupma.com' || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
 }
 
-/** Go Ninja's website is only files, so its pages call the party and camp paths straight from the browser. Nothing else opens to it. */
+/** Go Ninja's website is only files, so its pages call the party, camp, and After School paths straight from the browser. Nothing else opens to it. */
 const GO_NINJA_SITE = new Set(['https://goninja.net', 'https://www.goninja.net']);
-const GO_NINJA_PATHS = ['/v1/public/party-booking/', '/v1/public/camp-booking/'];
+const GO_NINJA_PATHS = ['/v1/public/party-booking/', '/v1/public/camp-booking/', '/v1/public/after-school/'];
 
 function corsHeaders(request: Request): Record<string, string> {
   const origin = request.headers.get('origin') || '';

@@ -678,9 +678,12 @@ export async function runDueCancellations(pool: SqlPool, input: {
  */
 export async function scheduleMemberCancel(pool: SqlPool, input: {
   memberId: string; locationId: string; effectiveOn: string; reason: string; actorEmail: string | null; today: string;
+  /** Only these. Without it, every membership the student has on their own. */
+  membershipIds?: string[];
 }): Promise<number> {
   return withTx(pool, async client => {
-    const memberships = await ownMemberships(client, input.memberId, ['trial', 'active', 'hold', 'past_due', 'pending_cancel']);
+    const memberships = (await ownMemberships(client, input.memberId, ['trial', 'active', 'hold', 'past_due', 'pending_cancel']))
+      .filter(id => !input.membershipIds || input.membershipIds.includes(id));
     for (const membershipId of memberships) {
       const now = (await client.query(`select status::text as status, ends_on::text as ends_on, location_id from memberships where id = $1`, [membershipId])).rows[0];
       const open = await loadOpen(client, membershipId);

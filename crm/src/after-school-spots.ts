@@ -1,0 +1,719 @@
+/**
+ * After School in Waunakee: how many children fit, adding a student, the waitlist, and leaving.
+ *
+ *   PUT  /v1/goninja/after-school                 the number of spots, dates, the signup fee, switches
+ *   POST /v1/goninja/after-school/quote           what a child would pay, and when. Saves nothing
+ *   POST /v1/goninja/after-school/students        add a student, or finish a sign-up from the website
+ *   GET  /v1/goninja/after-school/waitlist        POST puts a family in line
+ *   POST /v1/goninja/after-school/:requestId      change, offer, take_back, remove
+ *   POST /v1/goninja/after-school/leave           the last day of one student
+ *
+ * A spot is taken from a first day to a last day. A student who starts later has one, and so has an
+ * offer that has not run out and a sign-up that is not finished. Everything that takes a spot locks
+ * the one row of gn_after_school first, then counts, then writes, so two people never both get the
+ * last one. No other server is called while that row is locked.
+ *
+ * Nothing here charges. A new student gets a weekly bill the daily run collects, and the signup fee is
+ * a one-time price on the first one. No plan, bill, or membership of another student is changed.
+ */
+import { createHash, randomBytes } from 'node:crypto';
+import { afterSchoolStudents, type AfterSchoolStudent } from './after-school.ts';
+import { copyWords, emailFamily, joinLink, offerWords, waitWords, yearDay, type EmailState } from './after-school-email.ts';
+import { isGoNinjaAfterschool, LVLUP_MARTIAL_ARTS_SCHOOLS, merchantAccountFor } from './billing.ts';
+import { feeCentsFor, methodForFamily } from './billing-plan.ts';
+import { endMembership, ensureBillingSchedule, ownMemberships } from './billing-schedule.ts';
+import { matchHousehold, saveStudent } from './enroll-household.ts';
+import {
+  audit, GnRefusal, isDesk, isManager, needAfterSchool, needDesk, needManager, needOwner, notFound, notOn, readKey, readPhone, readText, refuse, refuseCards, staffNames, versionSql, type Answer, type Ctx, type Db,
+} from './gn-access.ts';
+import { keepAnswers, readCare, studentAllergies, type Care } from './gn-answers.ts';
+import { kidOfStudent } from './gn-kids.ts';
+import { bookSettings } from './gn-prices.ts';
+import { AFTER_SCHOOL_AT, ageOn, isDay, nameWords, plusDays, shortDay, tidy, weekdayOf } from './gn-words.ts';
+import { partyCardForm, takesCards } from './party-times.ts';
+import { dollars } from './party-words.ts';
+import { storeVaultedProfile } from './payment-link.ts';
+import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
+import { isUuid, withTx, type Sql } from './query.ts';
+import { scheduleMemberCancel } from './scheduled-cancel.ts';
+import { isOwnerActor } from './staff-access.ts';
+
+const PLACE = AFTER_SCHOOL_AT;
+export const MERCHANT = merchantAccountFor(PLACE).merchantLocationId;
+/** Staff may write down a child who began up to this many days ago. */
+const DAYS_BACK = 30;
+/** A card is saved in seconds. The spot is held this long for it, and then it is free again. */
+export const JOIN_MINUTES = 10;
+
+// ---------------------------------------------------------------------------
+// The one row of settings.
+// ---------------------------------------------------------------------------
+
+export type Switches = { staff: boolean; wait: boolean; join: boolean; email: boolean };
+export type Setup = {
+  version: string; spots: number; lastDay: string; weeklyCents: number; lvlupOffCents: number; siblingOffCents: number; signupFeeCents: number; billWeekday: number; offerHours: number; on: Switches;
+};
+
+/** Null before migration 257: then everything is as it was. */
+export async function loadSetup(db: Db, lock = false): Promise<Setup | null> {
+  if (!(await db.query(`select to_regclass('public.gn_after_school') is not null as there`)).rows[0]?.there) return null;
+  const row = (await db.query(`select s.*, s.last_day::text as last_day, ${versionSql('s.updated_at')} as version from gn_after_school s where s.location_id = $1${lock ? ' for update' : ''}`, [PLACE])).rows[0];
+  return row ? {
+    version: String(row.version), spots: Number(row.spots), lastDay: String(row.last_day), weeklyCents: Number(row.weekly_cents), lvlupOffCents: Number(row.lvlup_off_cents), siblingOffCents: Number(row.sibling_off_cents),
+    signupFeeCents: Number(row.signup_fee_cents), billWeekday: Number(row.bill_weekday), offerHours: Number(row.offer_hours), on: { staff: row.staff_on, wait: row.wait_on, join: row.join_on, email: row.email_on },
+  } : null;
+}
+
+/** The setup when staff use it. The website and every staff path but the switches need this. */
+async function needOn(db: Db): Promise<Setup> {
+  const setup = await loadSetup(db);
+  if (!setup?.on.staff) throw notOn();
+  return setup;
+}
+
+/**
+ * Locks the row everybody who takes a spot waits for. A website sign-up whose card was never saved in
+ * time is taken off the list here too: it had no offer to fall back to.
+ */
+export async function lockSpots(client: Sql, now: Date): Promise<Setup> {
+  const setup = await loadSetup(client, true);
+  if (!setup?.on.staff) throw notOn();
+  await client.query(
+    `update gn_after_school_requests set status = 'removed', removed_at = $1, removed_by = 'Online', removed_why = 'The card was not saved', care = null, code = null, updated_by = 'Online', updated_at = clock_timestamp()
+      where location_id = $2 and status = 'joining' and join_until <= $1 and offer_until is null`, [now, PLACE]);
+  return setup;
+}
+
+// ---------------------------------------------------------------------------
+// Days and money.
+// ---------------------------------------------------------------------------
+
+/** The first bill day on or after a day. */
+export const billDayFrom = (day: string, weekday: number): string => plusDays(day, (weekday - weekdayOf(day) + 7) % 7);
+/** The last bill day on or before the last day. */
+export const lastBillDay = (lastDay: string, weekday: number): string => plusDays(lastDay, -((weekdayOf(lastDay) - weekday + 7) % 7));
+export const isSchoolWeekday = (day: string): boolean => weekdayOf(day) >= 1 && weekdayOf(day) <= 5;
+export const later = (a: string, b: string): string => (a > b ? a : b);
+
+export const priceFrom = (setup: Setup, off: { lvlup: boolean; sibling: boolean }): number => setup.weeklyCents - (off.lvlup ? setup.lvlupOffCents : 0) - (off.sibling ? setup.siblingOffCents : 0);
+
+type Money = { cardFeeCents: (cents: number) => number; feeWords: string; hasFee: boolean };
+export async function cardMoney(db: Db): Promise<Money> {
+  const fee = await loadMerchantFee(db as Sql, MERCHANT);
+  const percent = fee.passThrough ? fee.cardFeeBps / 100 : 0, fixed = fee.passThrough ? fee.cardFeeFixedCents ?? 0 : 0;
+  const words = [percent ? `${percent}%` : '', fixed ? dollars(fixed) : ''].filter(Boolean).join(' and ');
+  return { cardFeeCents: cents => feeCentsFor(cents, 'card', fee), feeWords: words ? `plus a ${words} card fee` : '', hasFee: !!words };
+}
+
+// ---------------------------------------------------------------------------
+// Counting.
+// ---------------------------------------------------------------------------
+
+type Stay = { from: string | null; to: string | null };
+
+/**
+ * The most children here on one day, on `from` or later. A student who leaves on Friday and one who
+ * starts on Monday after take one spot, not two.
+ */
+export function mostAtOnce(stays: Stay[], from: string): number {
+  const days = [from, ...stays.flatMap(stay => (stay.from && stay.from > from ? [stay.from] : []))];
+  return Math.max(...days.map(day => stays.filter(stay => (!stay.from || stay.from <= day) && (!stay.to || stay.to >= day)).length));
+}
+
+/** A sign-up or an offer that holds a spot at this moment. */
+const HOLDS = `(r.status = 'joined' or (r.status in ('offered', 'joining') and r.offer_until > $2) or (r.status = 'joining' and r.join_until > $2))`;
+
+export async function staysFrom(db: Db, setup: Setup, input: { day: string; now: Date; except?: string | null }): Promise<{ students: AfterSchoolStudent[]; stays: Stay[]; held: number }> {
+  const students = await afterSchoolStudents(db, input.day);
+  const held = (await db.query(
+    `select r.starts_on::text as starts_on from gn_after_school_requests r where r.location_id = $1 and ${HOLDS} and ($3::uuid is null or r.id <> $3)`, [PLACE, input.now, input.except ?? null])).rows;
+  return {
+    students, held: held.length,
+    stays: [...students.map(one => ({ from: one.startsOn, to: one.lastDay })), ...held.map(row => ({ from: row.starts_on ?? null, to: setup.lastDay }))],
+  };
+}
+
+export const taken = async (db: Db, setup: Setup, startsOn: string, now: Date, except?: string | null): Promise<number> => mostAtOnce((await staysFrom(db, setup, { day: startsOn, now, except })).stays, startsOn);
+export const waitingCount = async (db: Db): Promise<number> => Number((await db.query(`select count(*)::int as n from gn_after_school_requests where location_id = $1 and status = 'waiting'`, [PLACE])).rows[0].n);
+
+export const spotWords = (count: number, limit: number): string => (count > limit ? `${count} of ${limit}. Nobody is removed. Sign-up is closed.` : count === limit ? 'Full.' : limit - count === 1 ? '1 spot is open.' : `${limit - count} spots are open.`);
+
+/** Only with the row of settings locked. Everybody goes through here, staff and the website. */
+async function takeSpot(client: Sql, ctx: Ctx, setup: Setup, startsOn: string, except?: string | null): Promise<void> {
+  const count = await taken(client, setup, startsOn, ctx.now, except);
+  if (count < setup.spots) return;
+  throw new GnRefusal(409, 'full', `After School is full from ${shortDay(startsOn)}. ${isManager(ctx.actor) ? 'Raise the number of spots first, or put the child on the waitlist.' : 'Put the child on the waitlist, or ask a manager to raise the number of spots.'} Nothing was saved.`,
+    async db => ({ spots: await spotsView(db, setup, ctx) }));
+}
+
+export async function spotsView(db: Db, setup: Setup, ctx: Pick<Ctx, 'today' | 'now'>): Promise<Record<string, unknown>> {
+  const { today, now } = ctx, { students, stays, held } = await staysFrom(db, setup, { day: today, now }), count = mostAtOnce(stays, today);
+  const going = students.filter(one => one.lastDay && one.lastDay < setup.lastDay);
+  const names = new Map((await db.query(`select id::text as id, first_name, last_name from members where id = any($1::uuid[])`, [going.map(one => one.memberId)])).rows.map(row => [String(row.id), row]));
+  const rows = (await loadRequests(db, `r.status in ('waiting', 'offered', 'joining', 'joined')`, [])).map(row => ({ row, state: stateOf(row, now) }));
+  const line = rows.filter(one => one.state === 'waiting'), first = line[0]?.row;
+  return {
+    limit: setup.spots, taken: count, free: Math.max(0, setup.spots - count), words: spotWords(count, setup.spots),
+    students: students.filter(one => !one.startsOn || one.startsOn <= today).length, startLater: students.filter(one => one.startsOn && one.startsOn > today).length, held,
+    leaving: going.map(one => ({ memberId: one.memberId, first: names.get(one.memberId)?.first_name ?? '', last: names.get(one.memberId)?.last_name ?? '', lastDay: one.lastDay })).sort((a, b) => String(a.lastDay).localeCompare(String(b.lastDay))),
+    waiting: line.length, toFinish: rows.filter(one => one.state === 'joined').length, offers: rows.filter(one => one.state === 'offered').length, ranOut: rows.filter(one => one.state === 'ran_out').length,
+    firstInLine: first ? { id: first.id, first: first.child_first, last: first.child_last, grade: first.grade, wantsOn: first.wants_on } : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The switches and the numbers.
+// ---------------------------------------------------------------------------
+
+/** What is missing before families can sign up online. `ask`: ask the card company too, not only the settings. */
+async function joinNeeds(ctx: Ctx, ask: boolean): Promise<Array<'card_account' | 'waiver'>> {
+  const cards = ask ? (await partyCardForm(ctx.pool, ctx.env, PLACE, ctx.deps.fetch)).ready
+    : takesCards(ctx.env, PLACE) && !(await ctx.pool.query(`select 1 from merchant_accounts where location_id = $1 and billing_paused`, [MERCHANT])).rows[0];
+  return [...(cards ? [] : ['card_account' as const]), ...((await bookSettings(ctx.pool, PLACE)).waiver ? [] : ['waiver' as const])];
+}
+const settingsView = async (ctx: Ctx, setup: Setup, needs?: string[]) => ({ ...setup, joinNeeds: needs ?? await joinNeeds(ctx, false) });
+
+/** What the After School list says about spots. Null parts leave the page as it was. */
+export async function listExtras(ctx: Ctx): Promise<{ spots?: unknown; settings?: unknown; may?: Record<string, boolean> }> {
+  const setup = await loadSetup(ctx.pool);
+  if (!setup) return {};
+  const { actor } = ctx, owner = isOwnerActor(actor);
+  if (!setup.on.staff) return owner ? { spots: null, settings: await settingsView(ctx, setup), may: { add: false, price: false, settings: false, switches: true } } : {};
+  return {
+    spots: await spotsView(ctx.pool, setup, ctx), ...(isManager(actor) ? { settings: await settingsView(ctx, setup) } : {}),
+    may: { add: isDesk(actor), price: isManager(actor), settings: isManager(actor), switches: owner },
+  };
+}
+
+const NEEDS_WORDS = { card_account: 'Go Ninja Waunakee cannot take cards online right now', waiver: 'the Go Ninja waiver is not saved yet' };
+const whole = (value: unknown, least: number, most: number): number | null => (typeof value === 'number' && Number.isInteger(value) && value >= least && value <= most ? value : null);
+
+export async function saveSetup(ctx: Ctx): Promise<Answer> {
+  const { pool, actor, body } = ctx;
+  needAfterSchool(ctx, PLACE);
+  refuseCards(body);
+  const now = await loadSetup(pool);
+  if (!now || (!now.on.staff && !isOwnerActor(actor))) throw notOn();
+  needManager(actor, 'change After School settings');
+  const asked = body.on && typeof body.on === 'object' && !Array.isArray(body.on) ? body.on as Record<string, unknown> : {};
+  const on = { ...now.on };
+  for (const key of ['staff', 'wait', 'join', 'email'] as const) {
+    if (asked[key] === undefined) continue;
+    if (typeof asked[key] !== 'boolean') throw refuse(400, 'bad_switch', 'Choose on or off. Nothing was saved.');
+    on[key] = asked[key] as boolean;
+  }
+  if (Object.keys(asked).length) needOwner(actor, 'turn a part of After School on or off');
+  // With the staff side off, nothing else can be on.
+  if (!on.staff) {
+    if ((asked.wait || asked.join || asked.email) && asked.staff !== false) throw refuse(409, 'staff_first', 'Turn on spots and the waitlist for staff first. Nothing was saved.');
+    on.wait = on.join = on.email = false;
+  }
+  const set: Record<string, unknown> = {};
+  if (body.spots !== undefined) {
+    set.spots = whole(body.spots, 1, 200);
+    if (set.spots === null) throw refuse(400, 'bad_spots', 'Type a number of spots from 1 to 200. Nothing was saved.');
+  }
+  if (body.lastDay !== undefined) {
+    if (!isDay(body.lastDay) || String(body.lastDay) <= ctx.today || String(body.lastDay) > plusDays(ctx.today, 550)) throw refuse(400, 'bad_date', 'Choose a last day after today. Nothing was saved.');
+    set.last_day = body.lastDay;
+  }
+  if (body.signupFeeCents !== undefined) {
+    set.signup_fee_cents = whole(body.signupFeeCents, 0, 100_000);
+    if (set.signup_fee_cents === null) throw refuse(400, 'bad_fee', 'Type a signup fee from $0 to $1,000. Nothing was saved.');
+  }
+  if (body.offerHours !== undefined) {
+    set.offer_hours = whole(body.offerHours, 1, 336);
+    if (set.offer_hours === null) throw refuse(400, 'bad_hours', 'Type how many hours a spot is held, from 1 to 336. Nothing was saved.');
+  }
+  let needs: string[] | undefined;
+  if (on.join && !now.on.join) {
+    // Asked before the row is locked, because this can ask the card company.
+    needs = await joinNeeds(ctx, true);
+    if (needs.length) {
+      const missing = needs;
+      throw new GnRefusal(409, 'join_not_ready', `Online sign-up was not turned on: ${missing.map(one => NEEDS_WORDS[one as keyof typeof NEEDS_WORDS]).join(', and ')}. Nothing was saved.`, async () => ({ joinNeeds: missing }));
+    }
+  }
+  const columns = { ...set, staff_on: on.staff, wait_on: on.wait, join_on: on.join, email_on: on.email };
+  const setup = await withTx(pool, async client => {
+    const was = (await loadSetup(client, true))!;
+    if (body.version !== was.version) throw new GnRefusal(409, 'changed', 'Somebody changed these settings since you opened them. They are up to date now. Nothing of yours was saved.', async db => ({ settings: await settingsView(ctx, (await loadSetup(db))!) }));
+    const names = Object.keys(columns);
+    await client.query(`update gn_after_school set ${names.map((name, i) => `${name} = $${i + 3}`).join(', ')}, updated_by = $2, updated_at = clock_timestamp() where location_id = $1`, [PLACE, actor.email, ...Object.values(columns)]);
+    const next = (await loadSetup(client))!;
+    const said = [
+      was.spots !== next.spots ? `spots ${was.spots} to ${next.spots}` : '', was.lastDay !== next.lastDay ? `last day for new students ${was.lastDay} to ${next.lastDay}` : '',
+      was.signupFeeCents !== next.signupFeeCents ? `signup fee ${dollars(was.signupFeeCents)} to ${dollars(next.signupFeeCents)}` : '', was.offerHours !== next.offerHours ? `a spot is held ${next.offerHours} hours` : '',
+      ...(['staff', 'wait', 'join', 'email'] as const).filter(key => was.on[key] !== next.on[key]).map(key => `${{ staff: 'staff side', wait: 'waitlist on the website', join: 'online sign-up', email: 'emails to families' }[key]} ${next.on[key] ? 'on' : 'off'}`),
+    ].filter(Boolean);
+    if (said.length) await audit(client, { by: actor.email, action: 'gn_after_school_settings', entity: 'gn_after_school', id: null, locationId: PLACE, text: `After School: ${said.join(', ')}.` });
+    return next;
+  });
+  return { status: 200, body: { settings: await settingsView(ctx, setup), spots: setup.on.staff ? await spotsView(pool, setup, ctx) : null } };
+}
+
+// ---------------------------------------------------------------------------
+// Reading what was typed.
+// ---------------------------------------------------------------------------
+
+export type Child = { first: string; last: string; birthDate: string };
+export type Parent = { name: string; email: string; phone: string };
+type Body = Record<string, unknown>;
+const part = (value: unknown): Body => (value && typeof value === 'object' && !Array.isArray(value) ? value as Body : {});
+
+function readName(value: unknown, label: string): string {
+  const name = tidy(value);
+  if (!name || name.length > 40 || /[@<>]|\d{4}/.test(name)) throw refuse(400, 'bad_name', `Type ${label}. Nothing was saved.`);
+  return name;
+}
+export function readChild(value: unknown, today: string): Child {
+  const child = part(value), first = readName(child.first, 'the child’s first name'), last = readName(child.last, 'the child’s last name');
+  const birthDate = child.birthDate, age = isDay(birthDate) && birthDate <= today ? ageOn(birthDate, today) : null;
+  if (age === null || age < 4 || age > 17) throw refuse(400, 'bad_birth_date', `Check the birth date of ${first}. Nothing was saved.`);
+  return { first, last, birthDate: birthDate as string };
+}
+/** `email`: a new family needs one, because their record is made with it. */
+export function readParent(value: unknown, need: 'email' | 'one' | 'none'): Parent {
+  const parent = part(value), name = tidy(parent.name), email = tidy(parent.email).toLowerCase(), phone = readPhone(parent.phone, 'The parent’s phone number') ?? '';
+  if (need !== 'none' && (name.length < 2 || name.length > 80 || /[@<>]|\d{4}/.test(name))) throw refuse(400, 'bad_name', 'Type the parent’s name. Nothing was saved.');
+  if (email && !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) throw refuse(400, 'bad_email', 'Check the parent’s email. Nothing was saved.');
+  if (need === 'email' && !email) throw refuse(400, 'bad_email', 'Type the parent’s email. A new family needs one. Nothing was saved.');
+  if (need === 'one' && !email && !phone) throw refuse(400, 'contact_needed', 'Type an email or a phone number of the parent. Nothing was saved.');
+  return { name, email, phone };
+}
+/** The same child, however the name is typed. The name is not written there. */
+export const childKeyOf = (child: Child): string => createHash('sha256').update(`after-school:${nameWords(`${child.first} ${child.last}`).join('')}:${child.birthDate}`).digest('hex');
+export const hashOf = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+const DAY_WORDS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const dayIn = (value: unknown): string => (isDay(value) ? String(value) : '');
+function readStart(typed: unknown, setup: Setup, today: string, back = DAYS_BACK): string {
+  const value = dayIn(typed);
+  if (!value || value < plusDays(today, -back)) throw refuse(400, 'bad_date', 'Choose the first day. Nothing was saved.');
+  if (value > setup.lastDay) throw refuse(400, 'after_last_day', `The last day of the school year is ${yearDay(setup.lastDay)}. Choose an earlier first day. Nothing was saved.`);
+  if (!isSchoolWeekday(value)) throw refuse(400, 'bad_date', `${shortDay(value)} is a ${DAY_WORDS[weekdayOf(value)]}. Choose a school day. Nothing was saved.`);
+  return value;
+}
+function readFirstBill(typed: unknown, setup: Setup, today: string, startsOn: string): string {
+  const least = billDayFrom(later(startsOn, today), setup.billWeekday), last = lastBillDay(setup.lastDay, setup.billWeekday);
+  if (typed === undefined || typed === null || typed === '') return least;
+  const value = dayIn(typed);
+  if (!value || value < today) throw refuse(400, 'bad_date', 'The first payment cannot be before today. Nothing was saved.');
+  if (weekdayOf(value) !== setup.billWeekday) throw refuse(400, 'not_a_bill_day', `Payments are on ${DAY_WORDS[setup.billWeekday]}s. ${shortDay(value)} is a ${DAY_WORDS[weekdayOf(value)]}. Nothing was saved.`);
+  if (value > last) throw refuse(400, 'after_last_day', `The last payment is ${yearDay(last)}. Choose an earlier day. Nothing was saved.`);
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// Which family, and what the child pays.
+// ---------------------------------------------------------------------------
+
+type Choice = { familyId: string; name: string; hint: string };
+type Family = { state: 'known'; familyId: string; name: string } | { state: 'new' } | { state: 'choose'; choices: Choice[] };
+const andList = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+
+/** Families a parent with this email or phone is on. Reads only. */
+async function familiesOf(db: Db, parent: Parent): Promise<Array<Choice & { byEmail: boolean }>> {
+  const digits = parent.phone.replace(/\D/g, '');
+  if (!parent.email && !digits) return [];
+  return (await db.query(
+    `select gf.family_id::text as family_id, bool_or($1 <> '' and $1 in (lower(g.email), lower(g.email_2), lower(g.secondary_email))) as by_email,
+            min(btrim(concat_ws(' ', g.first_name, g.last_name))) as parent,
+            (select string_agg(distinct btrim(m.first_name), ', ' order by btrim(m.first_name)) from members m where m.family_id = gf.family_id) as children
+       from guardians g join guardian_families gf on gf.guardian_id = g.id
+      where ($1 <> '' and $1 in (lower(g.email), lower(g.email_2), lower(g.secondary_email))) or ($2 <> '' and right(regexp_replace(coalesce(g.phone, ''), '\\D', '', 'g'), 10) = $2)
+      group by gf.family_id order by by_email desc, gf.family_id limit 6`, [parent.email, digits])).rows
+    .map(row => ({ familyId: String(row.family_id), name: tidy(row.parent) || 'Family', hint: row.children ? `Children: ${row.children}` : 'No children on file', byEmail: row.by_email === true }));
+}
+
+/** An email on one family is that family. A phone number alone, or more than one family, is a question for staff. */
+async function whichFamily(db: Db, body: Body, parent: Parent): Promise<Family> {
+  if (body.memberId != null && body.memberId !== '') {
+    const row = isUuid(String(body.memberId)) ? (await db.query(`select m.family_id::text as family_id, (select btrim(concat_ws(' ', g.first_name, g.last_name)) from guardian_families gf join guardians g on g.id = gf.guardian_id where gf.family_id = m.family_id order by g.created_at limit 1) as parent from members m where m.id = $1`, [body.memberId])).rows[0] : null;
+    if (!row) throw notFound();
+    return { state: 'known', familyId: String(row.family_id), name: tidy(row.parent) || 'Family' };
+  }
+  const found = await familiesOf(db, parent), choices = found.map(({ byEmail, ...choice }) => choice), byEmail = found.filter(one => one.byEmail);
+  if (body.familyId != null && body.familyId !== '') {
+    const picked = found.find(one => one.familyId === body.familyId);
+    if (!picked) throw refuse(404, 'not_found', 'That family does not have this email or phone number. Choose again. Nothing was saved.');
+    return { state: 'known', familyId: picked.familyId, name: picked.name };
+  }
+  if (byEmail.length === 1) return { state: 'known', familyId: byEmail[0].familyId, name: byEmail[0].name };
+  if (!found.length || (body.newFamily === true && !byEmail.length)) return { state: 'new' };
+  return { state: 'choose', choices };
+}
+
+type Price = { weeklyCents: number; why: Array<'lvlup' | 'sibling'>; words: string };
+/** Who this child is to us decides the price: an LVLUP membership, and a brother or sister who is in After School. */
+async function priceOf(db: Db, setup: Setup, familyId: string | null, child: Child, startsOn: string): Promise<Price> {
+  let lvlup = false, siblings: string[] = [];
+  if (familyId) {
+    // LVLUP and Go Ninja have their own row for one child, so the name and the birth date say it is the same one.
+    lvlup = !!(await db.query(
+      `select 1 from members m join membership_members mm on mm.member_id = m.id join memberships ms on ms.id = mm.membership_id
+        where m.family_id = $1 and lower(btrim(m.first_name)) = lower($2) and (m.birth_date is null or m.birth_date = $3::date)
+          and ms.location_id = any($4::text[]) and ms.status::text in ('active', 'hold', 'past_due', 'pending_cancel') and (ms.ends_on is null or ms.ends_on >= $5::date) limit 1`,
+      [familyId, child.first, child.birthDate, [...LVLUP_MARTIAL_ARTS_SCHOOLS], startsOn])).rows[0];
+    const here = await afterSchoolStudents(db, startsOn);
+    siblings = (await db.query(
+      `select distinct btrim(first_name) as first from members where family_id = $1 and id = any($2::uuid[]) and not (lower(btrim(first_name)) = lower($3) and (birth_date is null or birth_date = $4::date)) order by 1`,
+      [familyId, here.map(one => one.memberId), child.first, child.birthDate])).rows.map(row => String(row.first));
+  }
+  const cents = priceFrom(setup, { lvlup, sibling: siblings.length > 0 });
+  const why = [...(lvlup ? [`${child.first} is an LVLUP member`] : []), ...(siblings.length ? [`${andList(siblings)} ${siblings.length > 1 ? 'are' : 'is'} in After School`] : [])];
+  return { weeklyCents: cents, why: [...(lvlup ? ['lvlup' as const] : []), ...(siblings.length ? ['sibling' as const] : [])], words: `${dollars(cents)} a week. ${why.length ? `${why.join(', and ')}.` : 'The usual price.'}` };
+}
+
+/** Whether this child is in After School already on that day or later. */
+async function inAlready(db: Db, familyId: string, child: Child, startsOn: string): Promise<boolean> {
+  const here = (await afterSchoolStudents(db, startsOn)).map(one => one.memberId);
+  return !!(await db.query(`select 1 from members where family_id = $1 and id = any($2::uuid[]) and lower(btrim(first_name)) = lower($3) and (birth_date is null or birth_date = $4::date)`, [familyId, here, child.first, child.birthDate])).rows[0];
+}
+
+const NO_CARD = { no_saved_method: 'No card yet. Add one before the first payment.', card_expired: 'The card on file has expired. Add a new one before the first payment.', no_default_method: 'More than one card is on file and none is chosen. Choose one on the student’s page.' };
+async function cardView(db: Db, familyId: string | null, on: string): Promise<{ onFile: boolean; words: string }> {
+  const { method, reason } = familyId ? await methodForFamily(db as Sql, familyId, MERCHANT, on) : { method: null, reason: 'no_saved_method' as const };
+  return { onFile: !!method, words: method ? `${method.label} pays.` : NO_CARD[reason] };
+}
+
+type Asked = { child: Child; parent: Parent; startsOn: string; firstBillOn: string; request: Request | null };
+async function readAsked(ctx: Ctx, db: Db, setup: Setup, options: { need: 'email' | 'none' }): Promise<Asked> {
+  const { body, today } = ctx, request = body.requestId == null || body.requestId === '' ? null : await oneRequest(db, body.requestId);
+  let typed = part(body.child);
+  // A student who was picked from the list: the name and birth date on file.
+  if (body.memberId) {
+    const row = isUuid(String(body.memberId)) ? (await db.query(`select first_name, last_name, birth_date::text as birth_date from members where id = $1`, [body.memberId])).rows[0] : null;
+    if (!row) throw notFound();
+    typed = { ...typed, first: row.first_name, last: row.last_name, birthDate: row.birth_date ?? typed.birthDate };
+  }
+  const startsOn = readStart(body.startsOn, setup, today);
+  return { child: readChild(typed, today), parent: readParent(body.parent, body.memberId || body.familyId ? 'none' : options.need), startsOn, firstBillOn: readFirstBill(body.firstBillOn, setup, today, startsOn), request };
+}
+
+async function quoteOf(db: Db, ctx: Pick<Ctx, 'today' | 'now' | 'body'>, setup: Setup, asked: Asked, family: Family): Promise<Record<string, unknown>> {
+  const { child, startsOn, firstBillOn, request } = asked, familyId = family.state === 'known' ? family.familyId : null;
+  const price = await priceOf(db, setup, familyId, child, startsOn), money = await cardMoney(db), firstPaymentCents = price.weeklyCents + setup.signupFeeCents;
+  const count = await taken(db, setup, startsOn, ctx.now, request?.id ?? (await liveRequest(db, childKeyOf(child)))?.id), free = Math.max(0, setup.spots - count);
+  return {
+    ...price, signupCents: setup.signupFeeCents, firstBillOn, firstPaymentCents, cardFeeCents: money.cardFeeCents(firstPaymentCents), weeklyFeeCents: money.cardFeeCents(price.weeklyCents), lastBillOn: lastBillDay(setup.lastDay, setup.billWeekday), lastDay: setup.lastDay,
+    family, card: await cardView(db, familyId, later(firstBillOn, ctx.today)), spot: { free, words: free ? spotWords(count, setup.spots) : `Full from ${shortDay(startsOn)}.` },
+    alreadyIn: familyId ? await inAlready(db, familyId, child, startsOn) : false,
+  };
+}
+
+export async function quote(ctx: Ctx): Promise<Answer> {
+  needAfterSchool(ctx, PLACE);
+  const setup = await needOn(ctx.pool);
+  needDesk(ctx.actor, 'add a student');
+  refuseCards(ctx.body);
+  const asked = await readAsked(ctx, ctx.pool, setup, { need: 'none' });
+  return { status: 200, body: await quoteOf(ctx.pool, ctx, setup, asked, await whichFamily(ctx.pool, ctx.body, asked.parent)) };
+}
+
+// ---------------------------------------------------------------------------
+// Adding a student.
+// ---------------------------------------------------------------------------
+
+/** The After School plan on file with this price, or the usual one. The bill has the agreed amount in any case. */
+async function planFor(client: Sql, setup: Setup, cents: number): Promise<string> {
+  const plans = (await client.query(`select id::text as id, name, amount_cents from plans where location_id = $1 and interval = 'weekly' order by active desc, created_at, id`, [PLACE])).rows.filter(row => isGoNinjaAfterschool(PLACE, String(row.name)));
+  const plan = plans.find(row => Number(row.amount_cents) === cents) ?? plans.find(row => Number(row.amount_cents) === setup.weeklyCents) ?? plans[0];
+  if (!plan) throw refuse(409, 'no_plan', 'The CRM has no After School membership to use. Ask an owner. Nothing was saved.');
+  return String(plan.id);
+}
+
+/** The card of a website sign-up. It becomes the one that pays only when the family has none that works, so nobody else's payment moves to it. */
+async function keepCard(client: Sql, familyId: string, request: Request, on: string): Promise<void> {
+  const { method, reason } = await methodForFamily(client, familyId, MERCHANT, on);
+  // One card and no choice made: it pays now, and has to stay the one that pays when there are two.
+  if (method && !method.isDefault) {
+    const own = await client.query(`update payment_profiles set is_default = true where id = $1 and family_id = $2`, [method.profileId, familyId]);
+    if (!own.rowCount) await client.query(`update payment_profile_links set is_default = true where profile_id = $1 and family_id = $2 and merchant_location_id = $3`, [method.profileId, familyId, MERCHANT]);
+  }
+  await storeVaultedProfile(client, {
+    merchantLocationId: MERCHANT, familyId, customerProfileId: String(request.customer_profile_id), paymentProfileId: String(request.payment_profile_id), methodType: 'card',
+    brand: request.card_brand, last4: request.card_last4, expMonth: request.card_exp_month, expYear: request.card_exp_year, environment: request.card_environment ?? 'sandbox', isDefault: !method && reason !== 'no_default_method',
+  });
+}
+
+const addedBody = async (db: Db, setup: Setup, ctx: Ctx, row: Request) => ({
+  memberId: row.member_id, membershipId: row.membership_id, kidId: row.kid_id, startsOn: row.starts_on, lastDay: setup.lastDay, weeklyCents: row.weekly_cents, signupCents: row.signup_cents, firstBillOn: row.first_bill_on,
+  firstPaymentCents: Number(row.weekly_cents) + Number(row.signup_cents), requestId: row.id,
+  card: await cardView(db, row.member_id ? String((await db.query(`select family_id from members where id = $1`, [row.member_id])).rows[0]?.family_id ?? '') || null : null, later(String(row.first_bill_on), ctx.today)),
+  spots: await spotsView(db, setup, ctx),
+});
+
+/** Add a student, or finish a sign-up from the website. One transaction: everything or nothing. */
+export async function addStudent(ctx: Ctx): Promise<Answer> {
+  const { pool, actor, body, today, now } = ctx;
+  needAfterSchool(ctx, PLACE);
+  await needOn(pool);
+  needDesk(actor, 'add a student');
+  refuseCards(body);
+  const key = readKey(body.key), { key: _, familySaidYes, ...content } = body, hash = hashOf(content);
+  const row = await withTx(pool, async client => {
+    const setup = await lockSpots(client, now);
+    const before = (await loadRequests(client, 'r.add_key = $2', [key]))[0];
+    if (before) {
+      if (before.add_hash !== hash) throw refuse(409, 'key_used', 'Refresh the page and start again. Nothing was saved.');
+      return before;
+    }
+    const asked = await readAsked(ctx, client, setup, { need: 'email' }), { child, parent, startsOn, firstBillOn } = asked;
+    // A child who is in line already takes that place in line, also when staff did not open it from there.
+    const request = asked.request ?? (await liveRequest(client, childKeyOf(child))) ?? null;
+    const state = request ? stateOf(request, now) : null;
+    if (request && (state === 'enrolled' || state === 'removed')) throw refuse(409, 'changed', 'This line was finished or removed already. Look at the list again. Nothing was saved.');
+    if (state === 'joining') throw refuse(409, 'joining_now', `The family of ${child.first} is signing up online right now. Wait a few minutes. Nothing was saved.`);
+    const family = await whichFamily(client, body, parent);
+    if (family.state === 'choose') throw new GnRefusal(409, 'choose_family', 'More than one family could be this one. Choose the family. Nothing was saved.', async () => ({ choices: family.choices }));
+    if (family.state === 'known' && await inAlready(client, family.familyId, child, startsOn)) throw refuse(409, 'already_in', `${child.first} is in After School already. Nothing was saved.`);
+    await takeSpot(client, ctx, setup, startsOn, request?.id);
+
+    const price = await priceOf(client, setup, family.state === 'known' ? family.familyId : null, child, startsOn), reason = readText(body.priceReason, 200, 'The reason');
+    const weekly = whole(body.weeklyCents, 100, 100_000), signup = whole(body.signupCents, 0, 100_000);
+    if (weekly === null || signup === null) throw refuse(400, 'bad_price', 'Type a weekly price of $1 or more. Nothing was saved.');
+    const another = weekly !== price.weeklyCents || signup !== setup.signupFeeCents;
+    if (another && reason && !isManager(actor)) throw refuse(403, 'price_needs_manager', 'Only an owner or a manager can give another price. Nothing was saved.');
+    if (another && !reason) throw new GnRefusal(409, 'price_changed', `The price is ${dollars(price.weeklyCents)} a week and ${dollars(setup.signupFeeCents)} to sign up. ${isManager(actor) ? 'For another price, write why.' : 'Check it with the family and add the student again.'} Nothing was saved.`,
+      async db => ({ quote: await quoteOf(db, ctx, setup, asked, family) }));
+    if (state === 'joined' && familySaidYes !== true && (weekly > Number(request!.weekly_cents) || signup > Number(request!.signup_cents))) {
+      throw new GnRefusal(409, 'more_than_agreed', `The family agreed online to ${dollars(Number(request!.weekly_cents))} a week and ${dollars(Number(request!.signup_cents))} to sign up. This is more. Ask them first. Nothing was saved.`,
+        async () => ({ agreed: { weeklyCents: Number(request!.weekly_cents), signupCents: Number(request!.signup_cents) } }));
+    }
+
+    let familyId = family.state === 'known' ? family.familyId : '';
+    if (!familyId) {
+      const words = parent.name.split(' ');
+      // Without the phone number: a family that only has the same one is a question for staff, asked above.
+      familyId = (await matchHousehold(client, { first: words[0], last: words.slice(1).join(' '), email: parent.email, phone: '' }, parent.name)).familyId;
+      if (parent.phone) await client.query(`update guardians set phone = $2 where lower(email) = $1 and coalesce(btrim(phone), '') = ''`, [parent.email, parent.phone]);
+    }
+    const { memberId } = await saveStudent(client, familyId, PLACE, child);
+    // On another live Go Ninja membership the record is left as it is, and it may still say canceled.
+    await client.query(`update members set status = 'active', cancel_reason = null, canceled_on = null, status_changed_at = now() where id = $1 and status::text in ('cancelled', 'inactive')`, [memberId]);
+    const membershipId = String((await client.query(
+      `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, ends_on, next_bill_on) values ($1, $2, $3, 'active', 'lvlup', $4::date, $5::date, $6::date, $5::date) returning id`,
+      [familyId, PLACE, await planFor(client, setup, weekly), startsOn, firstBillOn, setup.lastDay])).rows[0].id);
+    await client.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membershipId, memberId]);
+    if (!await ensureBillingSchedule(client, { membershipId, amountCents: weekly, cadence: 'weekly', firstBillOn })) throw refuse(500, 'no_bill', 'The weekly payment could not be made. Nothing was saved.');
+    // The run bills this amount once, also when a declined card is tried again, and takes it along when the bill moves.
+    if (signup > 0) await client.query(
+      `insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, new_amount_cents, reason, created_by) values ($1, $2::date, $3, $4, $5, $6)`,
+      [membershipId, firstBillOn, weekly, weekly + signup, `First week ${dollars(weekly)} and the one-time ${dollars(signup)} signup fee`, actor.email]);
+
+    const kid = await kidOfStudent(client, memberId, PLACE, actor.email);
+    const care: Care | null = body.care ? readCare(body.care, { first: child.first, last: child.last }, { mustAnswer: false }) : request?.care ?? null;
+    if (care || request?.waiver_at) await keepAnswers(client, kid, {
+      answers: care ?? { allergies: null, noAllergies: false, emergencyName: null, emergencyPhone: null, pickup: [], mayNot: [] }, before: null, by: actor.email, from: request?.waiver_at ? request.parent_name : null, studentSays: await studentAllergies(client, memberId),
+      waivers: request?.waiver_at ? [{ at: PLACE, on: new Date(request.waiver_at), signer: String(request.waiver_signer), version: String(request.waiver_version) }] : [],
+    });
+    const typed = part(body.child), school = readText(typed.school, 80, 'The school') ?? request?.school ?? null, grade = readText(typed.grade, 40, 'The grade') ?? request?.grade ?? null;
+    if (school || grade) await client.query(`update gn_kids set school = coalesce($2, school), grade = coalesce($3, grade), staff_changed_at = clock_timestamp(), updated_by = $4, updated_at = clock_timestamp() where id = $1`, [kid.id, school, grade, actor.email]);
+    if (request?.payment_profile_id) await keepCard(client, familyId, request, today);
+
+    const done = [key, hash, membershipId, memberId, kid.id, startsOn, firstBillOn, weekly, signup, actor.email];
+    const id = request ? request.id : String((await client.query(
+      `insert into gn_after_school_requests (location_id, source, status, child_first, child_last, birth_date, child_key, parent_name, email, phone, school, grade, created_by)
+       values ($1, 'staff', 'enrolled', $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11) returning id`, [PLACE, child.first, child.last, child.birthDate, childKeyOf(child), parent.name || (family.state === 'known' ? family.name : ''), parent.email || null, parent.phone || null, school, grade, actor.email])).rows[0].id);
+    await client.query(
+      `update gn_after_school_requests set status = 'enrolled', add_key = $2, add_hash = $3, membership_id = $4, member_id = $5, kid_id = $6, starts_on = $7::date, first_bill_on = $8::date, weekly_cents = $9, signup_cents = $10,
+              care = null, code = null, join_until = null, updated_by = $11, updated_at = clock_timestamp() where id = $1`, [id, ...done]);
+    await audit(client, {
+      by: actor.email, action: 'gn_after_school_added', entity: 'gn_after_school', id: membershipId, locationId: PLACE,
+      text: `Added ${child.first} ${child.last} to After School from ${shortDay(startsOn)}. ${dollars(weekly)} a week${another ? ` (${reason})` : ''}, first payment ${shortDay(firstBillOn)}${signup ? ` with the ${dollars(signup)} signup fee` : ', no signup fee'}.`,
+      more: { memberId, requestId: id, weeklyCents: weekly, ruleCents: price.weeklyCents, why: price.why, signupCents: signup, firstBillOn, source: request?.source ?? 'staff' },
+    });
+    return (await loadRequests(client, 'r.id = $2', [id]))[0];
+  });
+  return { status: 201, body: await addedBody(pool, (await loadSetup(pool))!, ctx, row) };
+}
+
+// ---------------------------------------------------------------------------
+// The waitlist.
+// ---------------------------------------------------------------------------
+
+export type Request = Record<string, any>;
+const REQUEST = `select r.*, r.id::text as id, r.birth_date::text as birth_date, r.wants_on::text as wants_on, r.starts_on::text as starts_on, r.first_bill_on::text as first_bill_on,
+    r.membership_id::text as membership_id, r.member_id::text as member_id, r.kid_id::text as kid_id, ${versionSql('r.updated_at')} as version from gn_after_school_requests r`;
+export const loadRequests = async (db: Db, where: string, params: unknown[], lock = false): Promise<Request[]> => (await db.query(`${REQUEST} where r.location_id = $1 and ${where} order by r.asked_at, r.id${lock ? ' for update' : ''}`, [PLACE, ...params])).rows;
+/** The line of a child who asked and is not finished. There is one at most. */
+export const liveRequest = async (db: Db, childKey: string): Promise<Request | undefined> => (await loadRequests(db, `r.child_key = $2 and r.status in ('waiting', 'offered', 'joining', 'joined')`, [childKey]))[0];
+async function oneRequest(db: Db, id: unknown, lock = false): Promise<Request> {
+  const row = isUuid(String(id)) ? (await loadRequests(db, 'r.id = $2', [id], lock))[0] : null;
+  if (!row) throw notFound();
+  return row;
+}
+
+export type State = 'waiting' | 'offered' | 'ran_out' | 'joining' | 'joined' | 'enrolled' | 'removed';
+/** Worked out when somebody looks, so nothing has to run at the minute an offer ends. */
+export function stateOf(row: Request, now: Date): State {
+  const over = (at: unknown) => !at || new Date(at as string) <= now;
+  if (row.status === 'joining' && !over(row.join_until)) return 'joining';
+  if (row.status === 'joining' || row.status === 'offered') return !over(row.offer_until) ? 'offered' : row.offer_until ? 'ran_out' : 'removed';
+  return row.status;
+}
+
+const ORDER: State[] = ['joined', 'ran_out', 'offered', 'joining', 'waiting'];
+async function rowsView(db: Db, ctx: Ctx, only?: string): Promise<Record<string, unknown>[]> {
+  const { now, today, actor } = ctx, desk = isDesk(actor);
+  const all = (await loadRequests(db, `r.status in ('waiting', 'offered', 'joining', 'joined')`, [])).map(row => ({ row, state: stateOf(row, now) })).filter(one => one.state !== 'removed');
+  const line = all.filter(one => one.state === 'waiting').map(one => one.row.id), names = await staffNames(db, all.map(one => one.row.offered_by));
+  const inside = new Set((await db.query(`select first_name, last_name, birth_date::text as birth_date from members where id = any($1::uuid[]) and birth_date is not null`, [(await afterSchoolStudents(db, today)).map(one => one.memberId)])).rows
+    .map(row => childKeyOf({ first: String(row.first_name), last: String(row.last_name), birthDate: String(row.birth_date) })));
+  return all.sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state)).filter(one => !only || one.row.id === only).map(({ row, state }) => {
+    const link = row.code ? joinLink(row.code) : '';
+    return {
+      id: row.id, version: row.version, state, place: state === 'waiting' ? line.indexOf(row.id) + 1 : null, first: row.child_first, last: row.child_last, age: ageOn(row.birth_date, today), birthDate: desk ? row.birth_date : null, school: row.school, grade: row.grade,
+      wantsOn: row.wants_on, note: desk ? row.note ?? '' : '', askedAt: new Date(row.asked_at).toISOString(), source: row.source, saysLvlup: row.says_lvlup, saysSibling: row.says_sibling,
+      parent: desk ? { name: row.parent_name, email: row.email ?? '', phone: row.phone ?? '' } : null,
+      offer: state === 'offered' || state === 'ran_out' ? {
+        until: new Date(row.offer_until).toISOString(), by: names(row.offered_by), startsOn: row.starts_on, weeklyCents: desk ? row.weekly_cents : null,
+        link: desk && state === 'offered' ? link : null, copyWords: desk && state === 'offered' ? copyWords({ first: row.child_first, parentName: row.parent_name, until: new Date(row.offer_until), link }) : null,
+      } : null,
+      joined: state === 'joined' ? { at: new Date(row.agreed_at).toISOString(), startsOn: row.starts_on, weeklyCents: desk ? row.weekly_cents : null, signupCents: desk ? row.signup_cents : null, firstBillOn: row.first_bill_on, card: desk ? savedMethodLabel(row.card_brand, row.card_last4, 'card') : null } : null,
+      alreadyIn: inside.has(row.child_key),
+    };
+  });
+}
+const rowView = async (db: Db, ctx: Ctx, id: string) => (await rowsView(db, ctx, id))[0] ?? null;
+
+export async function waitlist(ctx: Ctx): Promise<Answer> {
+  needAfterSchool(ctx, PLACE);
+  await needOn(ctx.pool);
+  return { status: 200, body: { rows: await rowsView(ctx.pool, ctx) } };
+}
+
+type Line = { child: Child; parent: Parent; school: string | null; grade: string | null; wantsOn: string | null; note: string | null; saysLvlup: boolean; saysSibling: boolean };
+export function readLine(body: Body, today: string, need: 'email' | 'one'): Line {
+  const wantsOn = body.wantsOn == null || body.wantsOn === '' ? null : dayIn(body.wantsOn), child = part(body.child);
+  if (wantsOn !== null && (!wantsOn || wantsOn < today || wantsOn > plusDays(today, 400))) throw refuse(400, 'bad_date', 'Choose a first day from today on. Nothing was saved.');
+  return {
+    child: readChild(child, today), parent: readParent(body.parent, need), school: readText(child.school ?? body.school, 80, 'The school'), grade: readText(child.grade ?? body.grade, 40, 'The grade'), wantsOn,
+    note: readText(body.note, 500, 'The note'), saysLvlup: body.saysLvlup === true, saysSibling: body.saysSibling === true,
+  };
+}
+/** Puts a family at the end of the line. A child who is in line keeps the place they have: then this gives nothing back. */
+export async function putInLine(client: Sql, line: Line, input: { source: 'staff' | 'website'; key: string; hash: string; by: string; now: Date }): Promise<Request | null> {
+  const id = (await client.query(
+    `insert into gn_after_school_requests (location_id, source, status, press_key, press_hash, child_first, child_last, birth_date, school, grade, wants_on, child_key, parent_name, email, phone, note, says_lvlup, says_sibling, asked_at, created_by, updated_by)
+     values ($1, $2, 'waiting', $3, $4, $5, $6, $7::date, $8, $9, $10::date, $11, $12, $13, $14, $15, $16, $17, $18, $19, $19) on conflict do nothing returning id`,
+    [PLACE, input.source, input.key, input.hash, line.child.first, line.child.last, line.child.birthDate, line.school, line.grade, line.wantsOn, childKeyOf(line.child), line.parent.name, line.parent.email || null, line.parent.phone || null, line.note, line.saysLvlup, line.saysSibling, input.now, input.by])).rows[0]?.id;
+  return id ? (await loadRequests(client, 'r.id = $2', [id]))[0] : null;
+}
+export const emailWait = (ctx: Pick<Ctx, 'pool' | 'deps'>, setup: Setup, row: Request): Promise<EmailState> =>
+  emailFamily(ctx.pool, ctx.deps.followUp, { on: setup.on.email, key: `after-school-wait:${row.id}`, email: row.email, words: waitWords({ first: row.child_first, parentName: row.parent_name, offerHours: setup.offerHours }) });
+
+const inLine = (ctx: Ctx, first: string, id: string) => new GnRefusal(409, 'in_line', `${first} is on the list already. Nothing was saved.`, async db => ({ row: await rowView(db, ctx, id) }));
+
+export async function addToLine(ctx: Ctx): Promise<Answer> {
+  const { pool, actor, body, now, today } = ctx;
+  needAfterSchool(ctx, PLACE);
+  await needOn(pool);
+  needDesk(actor, 'change the waitlist');
+  refuseCards(body);
+  const key = readKey(body.key), { key: _, ...content } = body, hash = hashOf(content), line = readLine(body, today, 'one');
+  const { row, setup, fresh } = await withTx(pool, async client => {
+    const setup = await lockSpots(client, now), before = (await loadRequests(client, 'r.press_key = $2', [key]))[0];
+    if (before && before.press_hash !== hash) throw refuse(409, 'key_used', 'Refresh the page and start again. Nothing was saved.');
+    if (before) return { row: before, setup, fresh: false };
+    const there = await liveRequest(client, childKeyOf(line.child));
+    if (there) throw inLine(ctx, line.child.first, there.id);
+    const row = await putInLine(client, line, { source: 'staff', key, hash, by: actor.email, now });
+    if (!row) throw refuse(409, 'in_line', `${line.child.first} is on the list already. Nothing was saved.`);
+    await audit(client, { by: actor.email, action: 'gn_after_school_waiting', entity: 'gn_after_school_request', id: row.id, locationId: PLACE, text: `Put ${line.child.first} ${line.child.last} on the After School waitlist.` });
+    return { row, setup, fresh: true };
+  });
+  return { status: 201, body: { row: await rowView(pool, ctx, row.id), emailed: fresh ? await emailWait(ctx, setup, row) : 'off', spots: await spotsView(pool, setup, ctx) } };
+}
+
+export async function changeRequest(ctx: Ctx, id: string): Promise<Answer> {
+  const { pool, actor, body, now, today } = ctx, { action } = body;
+  needAfterSchool(ctx, PLACE);
+  if (!isUuid(id)) throw notFound();
+  await needOn(pool);
+  needDesk(actor, 'change the waitlist');
+  refuseCards(body);
+  if (!['change', 'offer', 'take_back', 'remove'].includes(String(action))) throw refuse(400, 'bad_action', 'Refresh the page and start again. Nothing was saved.');
+  const { setup, row } = await withTx(pool, async client => {
+    const setup = await lockSpots(client, now), row = await oneRequest(client, id, true), state = stateOf(row, now), name = String(row.child_first);
+    if (state === 'enrolled' || state === 'removed' || body.version !== row.version) throw new GnRefusal(409, 'changed', `Somebody changed the line of ${name} since you opened it. It is up to date now. Nothing of yours was saved.`, async db => ({ row: await rowView(db, ctx, id) }));
+    if (state === 'joining') throw refuse(409, 'joining_now', `The family of ${name} is signing up online right now. Wait a few minutes. Nothing was saved.`);
+    const save = (set: string, params: unknown[], text: string, what: string) => Promise.resolve()
+      .then(() => client.query(`update gn_after_school_requests set ${set}, updated_by = $2, updated_at = clock_timestamp() where id = $1`, [id, actor.email, ...params]))
+      .then(() => audit(client, { by: actor.email, action: `gn_after_school_${what}`, entity: 'gn_after_school_request', id, locationId: PLACE, text }));
+
+    if (action === 'change') {
+      const was = { child: { first: row.child_first, last: row.child_last, birthDate: row.birth_date, school: row.school, grade: row.grade }, parent: { name: row.parent_name, email: row.email, phone: row.phone }, note: row.note, saysLvlup: row.says_lvlup, saysSibling: row.says_sibling };
+      // A first day that has passed since is not a reason to refuse a new phone number.
+      const wantsOn = body.wantsOn === undefined ? row.wants_on && row.wants_on >= today ? row.wants_on : null : body.wantsOn;
+      const line = readLine({ ...was, ...body, child: { ...was.child, ...part(body.child) }, parent: { ...was.parent, ...part(body.parent) }, wantsOn }, today, 'one'), childKey = childKeyOf(line.child);
+      const other = childKey === row.child_key ? undefined : await liveRequest(client, childKey);
+      if (other) throw inLine(ctx, line.child.first, other.id);
+      await save(`child_first = $3, child_last = $4, birth_date = $5::date, child_key = $6, school = $7, grade = $8, parent_name = $9, email = $10, phone = $11, wants_on = $12::date, note = $13, says_lvlup = $14, says_sibling = $15`,
+        [line.child.first, line.child.last, line.child.birthDate, childKey, line.school, line.grade, line.parent.name, line.parent.email || null, line.parent.phone || null, line.wantsOn, line.note, line.saysLvlup, line.saysSibling], `Changed the line of ${line.child.first} ${line.child.last}.`, 'line_changed');
+    } else if (action === 'offer') {
+      if (state === 'joined') throw refuse(409, 'joined', `${name} signed up already. Press Finish. Nothing was saved.`);
+      if (!setup.on.join) throw refuse(409, 'join_off', 'Online sign-up is off, so a private link would not work. Add the student here instead. Nothing was saved.');
+      const startsOn = readStart(body.startsOn, setup, today, 0), reason = readText(body.reason, 200, 'The reason');
+      const ahead = state === 'waiting' ? (await loadRequests(client, `r.status = 'waiting' and (r.asked_at, r.id) < ($2, $3::uuid)`, [row.asked_at, id])).length : 0;
+      if (ahead && !reason) throw refuse(400, 'reason_needed', `${ahead === 1 ? '1 family asked' : `${ahead} families asked`} before ${name}. Write why ${name} goes first. Nothing was saved.`);
+      await takeSpot(client, ctx, setup, startsOn, id);
+      const weekly = priceFrom(setup, { lvlup: row.says_lvlup, sibling: row.says_sibling }), until = new Date(now.getTime() + setup.offerHours * 3_600_000);
+      await save(`status = 'offered', code = $3, offered_at = $4, offered_by = $2, offer_reason = $5, offer_until = $6, join_until = null, starts_on = $7::date, first_bill_on = $8::date, weekly_cents = $9, signup_cents = $10`,
+        [randomBytes(32).toString('hex'), now, reason, until, startsOn, billDayFrom(startsOn, setup.billWeekday), weekly, setup.signupFeeCents], `Offered ${name} a spot in After School from ${shortDay(startsOn)}${reason ? ` before ${ahead} other${ahead === 1 ? '' : 's'}: ${reason}` : ''}.`, 'offered');
+    } else if (action === 'take_back') {
+      if (state !== 'offered' && state !== 'ran_out') throw refuse(409, 'no_offer', `${name} has no offer to take back. Nothing was saved.`);
+      await save(`status = 'waiting', code = null, offered_at = null, offered_by = null, offer_reason = null, offer_until = null, join_until = null, starts_on = null, first_bill_on = null, weekly_cents = null, signup_cents = null`, [], `Took back the offer to ${name}. ${name} has the same place in line.`, 'taken_back');
+    } else {
+      const why = readText(body.why, 200, 'The reason');
+      await save(`status = 'removed', removed_at = $3, removed_by = $2, removed_why = $4, care = null, code = null, join_until = null`, [now, why], `Took ${name} ${row.child_last} off the After School list${why ? `: ${why}` : ''}.`, 'removed');
+    }
+    return { setup, row: (await loadRequests(client, 'r.id = $2', [id]))[0] };
+  });
+  const spots = await spotsView(pool, setup, ctx);
+  if (action === 'remove') return { status: 200, body: { row: { id, state: 'removed', first: row.child_first, last: row.child_last }, spots } };
+  const view = await rowView(pool, ctx, id);
+  if (action !== 'offer') return { status: 200, body: { row: view, spots } };
+  const offer = { first: String(row.child_first), parentName: String(row.parent_name), until: new Date(row.offer_until), link: joinLink(row.code), weeklyCents: Number(row.weekly_cents), signupCents: Number(row.signup_cents), hasFee: (await cardMoney(pool)).hasFee };
+  const emailed = await emailFamily(pool, ctx.deps.followUp, { on: setup.on.email, key: `after-school-offer:${id}:${new Date(row.offered_at).getTime()}`, email: row.email, words: offerWords(offer) });
+  return { status: 200, body: { row: view, link: offer.link, copyWords: copyWords(offer), emailed, spots } };
+}
+
+// ---------------------------------------------------------------------------
+// Leaving.
+// ---------------------------------------------------------------------------
+
+/** The last day of one student in After School. Any other Go Ninja membership of the child stays. */
+export async function leave(ctx: Ctx): Promise<Answer> {
+  const { pool, actor, body, today } = ctx;
+  needAfterSchool(ctx, PLACE);
+  const setup = await needOn(pool);
+  needDesk(actor, 'set the last day of a student');
+  refuseCards(body);
+  const lastDay = dayIn(body.lastDay), reason = readText(body.reason, 200, 'The reason');
+  const student = isUuid(String(body.memberId)) ? (await afterSchoolStudents(pool, today, String(body.memberId)))[0] : undefined;
+  if (!student) throw notFound();
+  if (!lastDay || lastDay < plusDays(today, -60)) throw refuse(400, 'bad_date', 'Choose the last day. Nothing was saved.');
+  const stay = (await pool.query(`select first_name, ms.ends_on::text as ends_on, (select c.prior_ends_on::text from scheduled_cancellations c where c.membership_id = ms.id and c.status = 'scheduled' limit 1) as prior from members m, memberships ms where m.id = $1 and ms.id = $2`, [student.memberId, student.membershipId])).rows[0];
+  const end = stay.prior ?? (stay.ends_on ? String(stay.ends_on) : null);
+  if (end && lastDay >= end) throw refuse(400, 'after_last_day', `${stay.first_name}’s last day is ${yearDay(end)} already. Choose an earlier day. Nothing was saved.`);
+  if (!reason) throw refuse(400, 'reason_needed', 'Write why they are leaving. Nothing was saved.');
+  const shared = () => refuse(409, 'shared', `${stay.first_name} shares one membership with a brother or sister. Change it on the student’s page. Nothing was saved.`);
+  // Today is still a day they come. Over already, or they never begin: it ends now.
+  if (lastDay >= today && !(student.startsOn && lastDay < student.startsOn)) {
+    if (!await scheduleMemberCancel(pool, { memberId: student.memberId, locationId: PLACE, effectiveOn: plusDays(lastDay, 1), reason, actorEmail: actor.email, today, membershipIds: [student.membershipId] })) throw shared();
+  } else {
+    await withTx(pool, async client => {
+      const own = await ownMemberships(client, student.memberId, ['active', 'hold', 'past_due', 'pending_cancel']);
+      if (!own.includes(student.membershipId)) throw shared();
+      await endMembership(client, { membershipId: student.membershipId, endsOn: lastDay, today });
+      await client.query(
+        `update members m set status = 'cancelled', cancel_reason = $2, canceled_on = $3::date, hold_reason = null, hold_resume_on = null, status_changed_at = now()
+          where m.id = $1 and not exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id where mm.member_id = m.id and ms.status::text in ('trial', 'active', 'hold', 'past_due', 'pending_cancel'))`, [student.memberId, reason, lastDay]);
+    });
+  }
+  await audit(pool, { by: actor.email, action: 'gn_after_school_leaving', entity: 'gn_after_school', id: student.membershipId, locationId: PLACE, text: `${stay.first_name}’s last day in After School is ${shortDay(lastDay)}: ${reason}.`, more: { memberId: student.memberId } });
+  const spots = await spotsView(pool, setup, ctx);
+  return { status: 200, body: { lastDay, freeFrom: later(plusDays(lastDay, 1), today), firstInLine: spots.firstInLine, spots } };
+}
