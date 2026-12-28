@@ -495,6 +495,7 @@ test('after a reminder the first message does not go out any more, and an email 
   const first = randomUUID();
   await post('notice/send', { sendId: first, token: (await post('notice/check')).body.token, confirm: true });
   await waitingEmails();
+  await pool.query('update message_threads set family_unread_count = 0');
   await pool.query(`update tournament_notices set created_at = created_at - interval '2 days'`);
   gateway.emails.length = 0;
   const later = (await post('notice/check')).body;
@@ -544,4 +545,243 @@ test('operations at one school: a sentence says who sends the message', async ()
     assert.deepEqual([answer.status, answer.body.error.message], [403, 'Some students are at another school. A person with all schools sends this message.']);
   }
   assert.equal(gateway.emails.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Found in the review of December 28.
+// ---------------------------------------------------------------------------
+
+const settle = async (outcome: string) => {
+  const [claim] = (await pool.query(`select key from (select claim_key as key, status, created_at from event_orders) o where status = 'checking' order by created_at desc limit 1`)).rows;
+  await pool.query(`update billing_gateway_claims set updated_at = now() - interval '1 hour'`);
+  return ask(owner, 'POST', `/v1/billing/charges-to-check/${encodeURIComponent(claim.key)}`, outcome === 'charged' ? { outcome, transactionId: '40056789999' } : { outcome });
+};
+
+test('a payment that is being checked stops the list, and one that settles on a paid spot is told to the owner', async () => {
+  await flip(true);
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  gateway.answer = 'drop';
+  assert.equal((await pay({ [MEMBER]: { group: 'traditional', events: ['forms'] } }, { methodId: card, expectedTotalCents: 6000 })).body.status, 'checking');
+  const seen = (await post('paid/check', { list: list(RILEY) })).body;
+  assert.deepEqual([seen.rows[0].state, seen.rows[0].message, seen.adding], ['checking', 'A payment is still being checked. Not added.', 0]);
+  assert.equal((await post('paid/save', { list: list(RILEY), adding: 1 })).body.error.code, 'list_changed');
+  const alone = await addRiley();
+  assert.deepEqual([alone.status, alone.body.error.code, alone.body.error.message], [409, 'checking', 'A payment is still being checked. Not added.']);
+  assert.equal(await count('tournament_prepaid'), 0);
+
+  // It got on the list anyway, for example before the payment was sent.
+  await pool.query(`update event_orders set status = 'declined'`);
+  await addRiley();
+  await pool.query(`update event_orders set status = 'checking'`);
+  const done = await settle('charged');
+  assert.equal(done.status < 300, true, JSON.stringify(done.body));
+  const [task] = (await pool.query(`select body from billing_staff_tasks where title = 'Paid for a tournament that was already paid'`)).rows;
+  assert.match(task.body, /^Riley Sample is on the already paid list for LVLUP Invitational, and \$60 was paid here .*Nothing was refunded\. Decide about the money/);
+});
+
+test('on the public link: the name and the email of a student who already paid are not charged, and only the name is a note on the roster', async () => {
+  await flip(true);
+  await pool.query(`insert into guardians (id, email, first_name, last_name) values ('00000000-0000-4000-8000-0000000000d9', 'second@example.test', 'Jamie', 'Sample') on conflict do nothing`);
+  await pool.query(`insert into guardian_families (family_id, guardian_id, role) values ($1, '00000000-0000-4000-8000-0000000000d9', 'contact') on conflict do nothing`, [FAMILY]);
+  await addRiley();
+  const slug = (await pool.query('select slug from events where id = $1', [event])).rows[0].slug;
+  const visit = (over: Record<string, unknown>) => ask('', 'POST', `/v1/public/events/${slug}/pay`, {
+    name: 'Jordan Sample', email: 'parent@example.test', child: 'riley  SAMPLE', birthDate: '2013-06-01', school: 'Sample Martial Arts', rank: 'camo', entry: { group: 'traditional', events: ['forms'] },
+    opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'eyJ0b2tlbiI6Im9uY2UifQ==' }, key: newKey(), expectedTotalCents: 6000, ...over,
+  });
+  for (const email of ['parent@example.test', 'Second@Example.test']) {
+    const refused = await visit({ email });
+    assert.deepEqual([refused.status, refused.body.error?.code], [409, 'already_paid'], JSON.stringify(refused.body));
+    assert.match(refused.body.error.message, /already paid for this tournament with a package\. Nothing was charged\. Sign in at lvlupma\.com\/members and press Choose events\.$/);
+  }
+  assert.deepEqual([gateway.sent.length, await seats()], [0, 1]);
+  // Somebody else with the same name. It may be the same person, so the roster says to look.
+  assert.equal((await visit({ email: 'other@example.test' })).body.status, 'paid');
+  const people = (await roster()).people;
+  assert.deepEqual(people.map((one: any) => [!!one.prepaid, one.maybeTwice]).sort(), [[false, true], [true, true]]);
+
+  // The other way round: the guest first, and then the list.
+  await post(`paid/${MEMBER}/off`);
+  await ask(owner, 'POST', `/v1/events/${event}/registrations/${people.find((one: any) => one.prepaid).id}/cancel`, {});
+  assert.match((await post('paid/check', { list: list(RILEY) })).body.rows[0].message, /A guest with this name signed up on the public link already\./);
+  assert.match((await addRiley()).body.warning, /A guest with this name signed up on the public link already\./);
+});
+
+test('while an added event is being checked, nothing else is saved over it', async () => {
+  await addRiley();
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  gateway.answer = 'drop';
+  assert.equal((await pay({ [MEMBER]: { events: ['forms', 'combat'] } }, { methodId: card, expectedTotalCents: 2500 })).body.status, 'checking');
+  assert.deepEqual((await quote({ [MEMBER]: { events: ['weapons'] } })).body.already, [{ memberId: MEMBER, status: 'checking' }], 'the page can say it');
+  const other = await pay({ [MEMBER]: { events: ['weapons'] } }, { expectedTotalCents: 0 });
+  assert.deepEqual([other.status, other.body.error?.code], [409, 'payment_being_checked']);
+  const id = (await person('Riley Sample')).id;
+  assert.equal((await ask(manager, 'POST', path(`entries/${id}`), { entry: { events: ['weapons'] }, reason: 'Parent asked' })).body.error?.code, 'payment_being_checked');
+  assert.equal((await settle('charged')).status < 300, true);
+  assert.deepEqual((await person('Riley Sample')).entry.eventNames, ['Traditional Forms', 'Combat Weapons']);
+  assert.equal((await pay({ [MEMBER]: { events: ['weapons', 'combat'] } }, { expectedTotalCents: 0 })).body.status, 'saved', 'and then they can change it');
+});
+
+test('a student with a login of their own chooses what is paid, sees no card of the family, and does not pay', async () => {
+  const student = login({ role: 'member', email: 'riley@example.test', locationIds: [], familyIds: [FAMILY], memberId: MEMBER, platformRole: 'family' });
+  await addRiley();
+  await post('paid/student', { memberId: SIBLING, amount: '80', paidAs: 'tigers_beginners', extras: 0 });
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const mine = (step: string, entries: unknown, more = {}, who = student, memberIds = [MEMBER]) => ask(who, 'POST', `/v1/family/event-checkout/${step}`, { eventId: event, memberIds, key: newKey(), entries, ...more });
+  const listed = (await ask(student, 'GET', '/v1/family/events')).body.events[0].tournament.prepaid;
+  assert.deepEqual(listed.map((one: any) => [one.memberId, one.open, one.guardianOnly]), [[MEMBER, true, undefined]]);
+  const seen = (await mine('quote', { [MEMBER]: { events: ['forms', 'weapons'] } })).body;
+  assert.deepEqual([seen.quote?.totalCents, seen.methods, seen.canSaveCard], [0, [], false], JSON.stringify(seen));
+  assert.equal((await mine('pay', { [MEMBER]: { events: ['forms', 'weapons'] } }, { expectedTotalCents: 0 })).body.status, 'saved');
+  assert.deepEqual((await person('Riley Sample')).entry.eventNames, ['Traditional Forms', 'Traditional Weapons']);
+  const extra = await mine('pay', { [MEMBER]: { events: ['forms', 'combat'] } }, { methodId: card, expectedTotalCents: 2500 });
+  assert.deepEqual([extra.status, extra.body.error?.code, gateway.sent.length], [403, 'guardian_only', 0]);
+  assert.match(extra.body.error.message, /A parent or guardian on the account can sign in and pay\. Or take the extra event off and save the rest\./);
+
+  // The same family login, and another student of the family: that is for a parent.
+  const both = login({ role: 'member', email: 'riley@example.test', locationIds: [], familyIds: [FAMILY], memberId: SIBLING, platformRole: 'family' });
+  assert.notEqual((await mine('pay', { [MEMBER]: { events: ['forms'] } }, { expectedTotalCents: 0 }, both)).body.status, 'saved');
+  assert.deepEqual((await ask(parent, 'GET', '/v1/family/events')).body.events[0].tournament.prepaid.map((one: any) => one.open), [true, true]);
+});
+
+test('a late bill does not stop somebody from choosing what is paid, only from buying more', async () => {
+  await addRiley();
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const membership = (await pool.query(
+    `with p as (insert into plans (location_id, name, program, amount_cents, interval) values ('waunakee', 'Standard', 'taekwondo', 10000, 'monthly') returning id)
+     insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on) select $1, 'waunakee', id, 'active', 'lvlup', '2026-01-01', '2026-01-01' from p returning id`, [FAMILY])).rows[0].id;
+  await pool.query('insert into membership_members (membership_id, member_id) values ($1, $2)', [membership, MEMBER]);
+  await pool.query(
+    `insert into billing_charge_ledger (membership_id, location_id, period_on, invoice_number, amount_cents, status, automatic_retries, needs_staff, retry_on)
+     values ($1, 'waunakee', '2026-11-01', 'inv-sample-late', 10000, 'failed', 1, true, '2026-11-04')`, [membership]);
+  try {
+    const more = await quote({ [MEMBER]: { events: ['forms', 'combat'] } });
+    assert.deepEqual([more.status, more.body.error?.code], [409, 'past_due'], 'an extra event waits for the late bill');
+    assert.equal((await pay({ [MEMBER]: { events: ['forms', 'combat'] } }, { methodId: card, expectedTotalCents: 2500 })).status, 409);
+    assert.equal((await quote({ [MEMBER]: { events: ['forms'] } })).body.quote?.totalCents, 0);
+    assert.equal((await pay({ [MEMBER]: { events: ['forms'] } }, { expectedTotalCents: 0 })).body.status, 'saved');
+    assert.equal(gateway.sent.length, 0);
+  } finally {
+    await pool.query('delete from billing_charge_ledger where membership_id = $1', [membership]);
+    await pool.query('delete from membership_members where membership_id = $1', [membership]);
+    await pool.query('delete from memberships where id = $1', [membership]);
+  }
+});
+
+test('one family at two schools: what is paid is saved together, an extra event one student at a time', async () => {
+  await pool.query(`update members set location_id = 'verona' where id = $1`, [SIBLING]);
+  try {
+    await addRiley();
+    await post('paid/student', { memberId: SIBLING, amount: '80', paidAs: 'tigers_beginners', extras: 0 });
+    const both = [MEMBER, SIBLING];
+    assert.equal((await quote({}, both)).status, 200, 'the page opens for both');
+    const extra = await quote({ [MEMBER]: { events: ['forms', 'combat'] }, [SIBLING]: { events: ['forms'] } }, both);
+    assert.deepEqual([extra.status, extra.body.error?.message], [409, 'These students are at different schools. Choose for one student at a time. Nothing was charged.']);
+    assert.equal((await pay({ [MEMBER]: { events: ['forms'] }, [SIBLING]: { events: ['forms'] } }, { expectedTotalCents: 0 }, both)).body.status, 'saved');
+    assert.deepEqual([(await person('Riley Sample')).prepaid.chosen, (await person('Morgan Sample')).prepaid.chosen], [true, true]);
+  } finally { await pool.query(`update members set location_id = 'waunakee' where id = $1`, [SIBLING]); }
+});
+
+const sendAll = async (sendId = randomUUID()) => ({ sendId, answer: (await post('notice/send', { sendId, token: (await post('notice/check')).body.token, confirm: true })).body });
+
+test('the message goes to the contacts of every student, and a contact of only one reads only about that one', async () => {
+  // Two half brothers. Each has another parent of their own, and the parent of the family is on both.
+  for (const [id, email] of [[SIBLING, 'momtwo@example.test'], [MEMBER, 'dad@example.test']]) {
+    await pool.query(`insert into member_contacts (family_id, member_id, kind, first_name, last_name, email, gets_emails) values ($1, $2, 'other', 'Other', 'Parent', $3, true)`, [FAMILY, id, email]);
+  }
+  try {
+    await addRiley();
+    await post('paid/student', { memberId: SIBLING, amount: '80', paidAs: 'tigers_beginners', extras: 0 });
+    await post('choose-by', { day: inDays(20) });
+    const [family] = (await post('notice/check')).body.families;
+    assert.ok(['parent@example.test', 'momtwo@example.test', 'dad@example.test'].every(address => family.emails.includes(address)), JSON.stringify(family.emails));
+    assert.deepEqual(family.only.map((part: any) => [part.emails, part.students]).sort(), [[['dad@example.test'], ['Riley Sample']], [['momtwo@example.test'], ['Morgan Sample']]]);
+    const { answer } = await sendAll();
+    assert.deepEqual([answer.emailed, answer.left], [1, 0]);
+    const text = (to: string) => gateway.emails.find(one => JSON.stringify(one.to).includes(to))!.text as string;
+    assert.match(text('parent@example.test'), /Riley/);
+    assert.match(text('parent@example.test'), /Morgan/);
+    assert.match(text('momtwo@example.test'), /Morgan is already paid/);
+    assert.doesNotMatch(text('momtwo@example.test'), /Riley|Jordan/);
+    assert.match(text('dad@example.test'), /Riley is already paid/);
+    assert.doesNotMatch(text('dad@example.test'), /Morgan|Jordan/);
+  } finally { await pool.query('delete from member_contacts where family_id = $1', [FAMILY]); }
+});
+
+test('an email that the mail service turns away waits for the next press, and an unclear one does not', async () => {
+  await addRiley();
+  await post('choose-by', { day: inDays(20) });
+  gateway.mail = ['busy'];
+  const { sendId, answer } = await sendAll();
+  assert.deepEqual([answer.emailed, answer.left, answer.refused, answer.problems, gateway.emails.length], [0, 1, 1, [], 0]);
+  assert.equal((await post('notice/check')).body.unfinished.sendId, sendId, 'the page offers it again');
+  const again = (await post('notice/send', { sendId, token: '', confirm: true })).body;
+  assert.deepEqual([again.emailed, again.left, again.refused, gateway.emails.length], [1, 0, 0, 1]);
+
+  // Nobody can tell. Never a second time by itself, and staff read a sentence, not a code.
+  await pool.query('delete from tournament_notices');
+  gateway.mail = ['lost'];
+  const lost = (await sendAll()).answer;
+  assert.deepEqual([lost.left, lost.refused, lost.problems.length], [0, 0, 1]);
+  assert.match(lost.problems[0].note, /may have gone out\. Look in Messages\.$/);
+  assert.doesNotMatch(JSON.stringify(lost.problems), /email_provider|_/);
+});
+
+test('it is a reminder only for a student that an earlier message was about, and that message has to have reached them', async () => {
+  await addRiley();
+  await post('choose-by', { day: inDays(20) });
+  gateway.mail = ['busy'];
+  const { sendId } = await sendAll();
+  const older = () => pool.query(`update tournament_notices set created_at = created_at - interval '2 days', email_at = email_at - interval '2 days'`);
+  await older();
+  assert.equal((await post('notice/check')).body.families[0].subject, 'Choose your events for the LVLUP Invitational', 'nobody got the first one');
+  await post('notice/send', { sendId, token: '', confirm: true });
+  await older();
+  assert.match((await post('notice/check')).body.families[0].subject, /^Reminder: /);
+  // Riley is done. A sibling who is on the list since today was never told.
+  await pay({ [MEMBER]: { events: ['forms'] } }, { expectedTotalCents: 0 });
+  await post('paid/student', { memberId: SIBLING, amount: '80', paidAs: 'tigers_beginners', extras: 0 });
+  const [one] = (await post('notice/check')).body.families;
+  assert.deepEqual([one.students, one.lastTold, one.subject], [['Morgan Sample'], null, 'Choose your events for the LVLUP Invitational']);
+});
+
+test('a student who left is marked on the roster and in the message', async () => {
+  await addRiley();
+  await post('paid/student', { memberId: SIBLING, amount: '80', paidAs: 'tigers_beginners', extras: 0 });
+  await post('choose-by', { day: inDays(20) });
+  await pool.query(`update members set status = 'cancelled' where id = $1`, [MEMBER]);
+  try {
+    assert.deepEqual((await roster()).people.map((one: any) => [one.name, one.notActive]).sort(), [['Morgan Sample', undefined], ['Riley Sample', true]]);
+    assert.deepEqual((await post('notice/check')).body.families[0].notActive, ['Riley Sample']);
+  } finally { await pool.query(`update members set status = 'active' where id = $1`, [MEMBER]); }
+});
+
+test('the email for an added event names all events of that student', async () => {
+  await addRiley();
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  gateway.emails.length = 0;
+  assert.equal((await pay({ [MEMBER]: { events: ['forms', 'combat'] } }, { methodId: card, expectedTotalCents: 2500 })).body.status, 'paid');
+  assert.match(gateway.emails.map(one => one.text).join('\n'), /\nEvents: Traditional Forms, Combat Weapons\.\n/);
+});
+
+test('a tournament for every school: a login without the money of a school does not see what its families paid', async () => {
+  const lead = login({ email: 'lead@example.test', platformRole: 'school_lead', locationIds: ['waunakee', 'verona'], moneySchools: ['verona'] });
+  await pool.query(`update members set first_name = 'Quinn' where id = $1`, [TWIN]);
+  try {
+    await addRiley();
+    await post('paid/student', { memberId: TWIN, amount: '120', paidAs: 'traditional', extras: 0, note: 'Paid by check' });
+    const people = (await ask(lead, 'GET', path('roster'))).body.people;
+    const of = (name: string) => people.find((one: any) => one.name === name);
+    const [riley, quinn] = [of('Riley Sample'), of('Quinn Sample')];
+    assert.deepEqual([riley.owedCents, riley.prepaid.amountPaidCents ?? null, riley.prepaid.note ?? null], [null, null, null], JSON.stringify(riley.prepaid));
+    assert.deepEqual([quinn.owedCents, quinn.prepaid.amountPaidCents, quinn.prepaid.note], [0, 12000, 'Paid by check'], JSON.stringify(quinn.prepaid));
+  } finally { await pool.query(`update members set first_name = 'Riley' where id = $1`, [TWIN]); }
+});
+
+test('a family gives up a spot that was already paid: the note says to tell the family about the package', async () => {
+  await addRiley();
+  assert.equal((await ask(parent, 'POST', `/v1/family/event-registrations/${(await person('Riley Sample')).id}/cancel`)).status, 200);
+  const text = (await pool.query('select body from billing_staff_tasks')).rows.map(row => row.body).join(' ');
+  assert.match(text, /Tell the family about the package\./);
+  assert.doesNotMatch(text, /if they ask/);
 });

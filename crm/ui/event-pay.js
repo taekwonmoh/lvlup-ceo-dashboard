@@ -143,7 +143,7 @@
     /** Said before the total, because it is not in the price of the event. */
     function feeWords(view, group) {
       var fee = view.fee;
-      if (!fee || (fee.when === 'extras' && !group.extras.length)) return '';
+      if (!fee || (fee.when === 'extras' && group.extras.every(function (key) { return group.addOn && group.addOn.events.indexOf(key) >= 0; }))) return '';
       return '<p class="meta">' + (fee.when === 'extras' ? (fee.per === 'event' ? 'Each extra event also adds a ' : 'With one or more extra events there is also one ') : fee.per === 'event' ? 'Each event also adds a ' : 'There is also a ') +
         money(fee.cents) + ' ' + esc(fee.name.toLowerCase()) + (fee.keep ? '. It is not refundable.' : '.') + '</p>';
     }

@@ -17,9 +17,9 @@ import { featureOn } from './feature-flags.ts';
 import type { OutboundDeps, OutboundEnv } from './outbound.ts';
 import { schoolName } from './payment-followup.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
-import { channelLive, deliverTo, depsFor, loadTargets, planRecipients, readSendId, SEND_BATCH } from './staff-messages.ts';
+import { channelLive, deliverTo, depsFor, loadTargets, planRecipients, readSendId, SEND_BATCH, type Sendable } from './staff-messages.ts';
 import { memberCanSeeEvent, type EventVisibilityRow } from './home-school.ts';
-import { dayWords, lastDay, paidListOn, picksOpen } from './tournament-paid.ts';
+import { dayWords, isActive, lastDay, paidListOn, picksOpen } from './tournament-paid.ts';
 
 const refuse = (status: number, code: string, message: string) => new CrmError(status, code, message);
 export const noticeOn = (db: Sql): Promise<boolean> => featureOn(db, 'tournament_notice');
@@ -27,7 +27,7 @@ const MEMBERS_SITE = 'https://lvlupma.com/members';
 /** A family is not asked again within this time, whoever presses the button. */
 export const QUIET_HOURS = 24;
 
-type Student = { id: string; name: string; first: string; school: string };
+type Student = { id: string; name: string; first: string; school: string; active: boolean };
 export type NoticeFamily = { familyId: string; family: string; students: Student[]; schools: string[]; reminder: boolean; lastTold: string | null; subject: string; body: string };
 type EventFacts = { id: string; name: string; startsOn: string | null; endsOn: string | null; chooseBy: string | null; published: boolean; hidden: boolean; cancelled: boolean; active: boolean; host: EventVisibilityRow };
 
@@ -80,21 +80,29 @@ export function noticeWords(event: Pick<EventFacts, 'name' | 'startsOn' | 'endsO
   };
 }
 
+const NEWER = 'A newer message went to this family';
+/**
+ * SQL: a message somebody has. The email went out, or there is no email so the app is all they have, or they opened
+ * it in the app. Only then the next one is a reminder, and only for a student that message was about.
+ */
+const REACHED = `(o.email_status in ('sending', 'sent') or (o.email_status = 'none' and o.email_note is distinct from '${NEWER}') or h.family_unread_count = 0)`;
+
 /**
  * Everybody on the list who has a spot and no events yet, by family. `only` is one family of a press that did
  * not finish: the students it was about, those who still have to choose, in the words it had.
  */
 async function audience(db: Sql, event: EventFacts, only?: { familyId: string; memberIds: string[]; reminder: boolean }): Promise<{ send: NoticeFamily[]; waiting: NoticeFamily[] }> {
   const rows = (await db.query(
-    `select m.id::text as id, m.family_id::text as family_id, m.location_id, m.birth_date::text as born, coalesce(nullif(btrim(m.preferred_name), ''), m.first_name) as first, m.first_name, m.last_name,
+    `select m.id::text as id, m.family_id::text as family_id, m.location_id, m.birth_date::text as born, coalesce(nullif(btrim(m.preferred_name), ''), m.first_name) as first, m.first_name, m.last_name, m.status,
             f.display_name as family, g.first_name as parent_first, g.last_name as parent_last, n.told, n.recent
        from tournament_prepaid p join event_registrations r on r.id = p.registration_id and r.status = 'registered'
        join members m on m.id = p.member_id left join families f on f.id = m.family_id
        left join tournament_entries t on t.registration_id = r.id
        left join lateral (select gu.first_name, gu.last_name from guardian_families gf join guardians gu on gu.id = gf.guardian_id where gf.family_id = m.family_id
                            order by case gf.role when 'payer' then 0 else 1 end, gu.created_at limit 1) g on true
-       left join lateral (select to_char(max(at) at time zone 'America/Chicago', 'YYYY-MM-DD') as told, max(at) > now() - make_interval(hours => ${QUIET_HOURS}) as recent
-                            from (select greatest(created_at, case when email_status in ('sending', 'sent') then email_at end) as at from tournament_notices where event_id = p.event_id and family_id = m.family_id) x) n on true
+       left join lateral (select to_char(max(x.at) filter (where x.reached) at time zone 'America/Chicago', 'YYYY-MM-DD') as told, max(x.at) > now() - make_interval(hours => ${QUIET_HOURS}) as recent
+                            from (select greatest(o.created_at, case when o.email_status in ('sending', 'sent') then o.email_at end) as at, m.id = any(o.member_ids) and ${REACHED} as reached
+                                    from tournament_notices o left join message_threads h on h.id = o.thread_id where o.event_id = p.event_id and o.family_id = m.family_id) x) n on true
       where p.event_id = $1 and p.removed_at is null and t.registration_id is null and m.family_id is not null and ($2::uuid is null or (m.family_id = $2 and m.id = any($3::uuid[])))
       order by lower(m.last_name), m.family_id, m.first_name, m.id`, [event.id, only?.familyId ?? null, only?.memberIds ?? null])).rows;
   const families = new Map<string, typeof rows>();
@@ -104,13 +112,14 @@ async function audience(db: Sql, event: EventFacts, only?: { familyId: string; m
     const same = (a: unknown, b: unknown) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
     const adult = one.born && Number(chicagoToday().slice(0, 4)) - Number(String(one.born).slice(0, 4)) - (chicagoToday().slice(5) < String(one.born).slice(5) ? 1 : 0) >= 18;
     const self = own.length === 1 && !!adult && (!one.parent_first || (same(one.parent_first, one.first_name) && same(one.parent_last, one.last_name)));
-    const reminder = only ? only.reminder : !!one.told;
+    const told = own.map(row => row.told).filter(Boolean).map(String).sort().pop() ?? null;
+    const reminder = only ? only.reminder : !!told;
     const text = noticeWords(event, { parent: String(self ? one.first : one.parent_first || ''), students: own.map(row => String(row.first)), own: self, reminder });
     return {
       recent: !only && one.recent === true,
       item: {
-        familyId, family: String(one.family || `${one.last_name} family`), students: own.map(row => ({ id: String(row.id), name: `${row.first} ${row.last_name}`.trim(), first: String(row.first), school: String(row.location_id) })),
-        schools: [...new Set(own.map(row => String(row.location_id)))], reminder, lastTold: one.told ?? null, ...text,
+        familyId, family: String(one.family || `${one.last_name} family`), students: own.map(row => ({ id: String(row.id), name: `${row.first} ${row.last_name}`.trim(), first: String(row.first), school: String(row.location_id), active: isActive(row.status) })),
+        schools: [...new Set(own.map(row => String(row.location_id)))], reminder, lastTold: told, ...text,
       },
     };
   });
@@ -140,17 +149,52 @@ async function blockers(db: Sql, event: EventFacts, env: OutboundEnv, students: 
 const tokenOf = (event: EventFacts, list: NoticeFamily[]) => createHash('sha256')
   .update(JSON.stringify([event.id, list.map(one => [one.familyId, one.students.map(student => student.id), one.subject, one.body])])).digest('hex');
 
-/** The emails of these families: who gets one, and why somebody does not. */
-async function emailsFor(db: Sql, actor: Actor, list: Array<Pick<NoticeFamily, 'students' | 'subject' | 'body'>>) {
-  const targets = list.length ? await loadTargets(db, actor, list.map(one => one.students[0].id), 'email') : [];
+type Part = { sendable: Sendable; students: string[]; whole: boolean };
+/**
+ * The emails of these families: who gets one, and why nobody does. Whoever belongs to every student of the message gets
+ * all of it. A contact of only one of them, like the other parent of a stepbrother, reads only about that student.
+ */
+async function emailsFor(db: Sql, actor: Actor, event: EventFacts, list: NoticeFamily[]): Promise<Array<{ parts: Part[]; note: string | null }>> {
+  const targets = list.length ? await loadTargets(db, actor, list.flatMap(one => one.students.map(student => student.id)), 'email') : [];
   const why: Record<string, string> = { no_contact: 'No email on file', opted_out: 'This email is blocked' };
-  const out = [];
+  const out: Array<{ parts: Part[]; note: string | null }> = [];
   // One by one: two families with the same email each get the message about their own students.
-  for (const [index, one] of list.entries()) {
-    const { ready, held } = await planRecipients(db, 'email', 'x', 'x', [targets[index]]);
-    out.push({ sendable: ready[0] ? { ...ready[0], subject: one.subject, text: one.body } : null, note: ready[0] ? null : why[held[0]?.reason ?? ''] ?? 'No email' });
+  for (const one of list) {
+    const own = targets.splice(0, one.students.length);
+    const reads = new Map<string, { address: string; who: number[] }>();
+    const reasons: string[] = [];
+    for (const [index, target] of own.entries()) {
+      const { ready, held } = await planRecipients(db, 'email', 'x', 'x', [target]);
+      if (!ready[0]) reasons.push(held[0]?.reason ?? '');
+      for (const address of ready[0]?.addresses ?? []) {
+        const have = reads.get(address.toLowerCase());
+        if (have) have.who.push(index); else reads.set(address.toLowerCase(), { address, who: [index] });
+      }
+    }
+    const parts = new Map<string, Part>();
+    for (const { address, who } of [...reads.values()].sort((x, y) => y.who.length - x.who.length)) {
+      const part = parts.get(who.join());
+      if (part) { part.sendable.addresses.push(address); continue; }
+      const whole = who.length === own.length;
+      const students = who.map(index => one.students[index]);
+      const text = whole ? one : noticeWords(event, { parent: '', students: students.map(student => student.first), own: false, reminder: one.reminder });
+      parts.set(who.join(), { whole, students: students.map(student => student.name), sendable: { target: own[who[0]], addresses: [address], subject: text.subject, text: text.body } });
+    }
+    out.push({ parts: [...parts.values()], note: parts.size ? null : why[reasons.sort()[0] ?? ''] ?? 'No email' });
   }
   return out;
+}
+
+const PLAIN: Record<string, string> = {
+  email_provider_unreachable: 'The connection was lost, so this email may have gone out. Look in Messages.',
+  email_provider_bad_response: 'The mail service gave no clear answer, so this email may have gone out. Look in Messages.',
+  opt_out: 'This email is blocked', bad_recipient: 'This email address is not right. Check it on the student.', allowlist: 'Emails go only to test addresses now',
+};
+const REFUSED = 'The mail service did not take it. It was not sent.';
+/** What happened to one email, in words for staff. `again`: it surely did not go out, so the same button sends it. */
+function whyNot(reason: string | null, again: boolean): string {
+  if (again) return REFUSED;
+  return PLAIN[String(reason)] ?? 'Nobody can tell if this email went out. Look in Messages.';
 }
 
 /** Somebody who works at one school does not write to the families of another one, and is told so. */
@@ -171,16 +215,19 @@ export async function previewNotice(pool: SqlPool, actor: Actor, eventId: string
   const event = await eventFacts(pool, eventId);
   const { send, waiting } = await audience(pool, event);
   assertSeesAll(actor, studentsOf([...send, ...waiting]));
-  const emails = await emailsFor(pool, actor, send);
+  const emails = await emailsFor(pool, actor, event, send);
   const open = await unfinished(pool, eventId);
   return {
     status: 200,
     body: {
       token: tokenOf(event, send), blockers: await blockers(pool, event, env, studentsOf([...send, ...waiting])), on: await noticeOn(pool),
-      counts: { families: send.length, students: send.reduce((sum, one) => sum + one.students.length, 0), emails: emails.filter(one => one.sendable).length, reminders: send.filter(one => one.reminder).length },
+      counts: { families: send.length, students: send.reduce((sum, one) => sum + one.students.length, 0), emails: emails.filter(one => one.parts.length).length, reminders: send.filter(one => one.reminder).length },
       families: send.map((one, index) => ({
         familyId: one.familyId, family: one.family, students: one.students.map(student => student.name), schools: one.schools.map(schoolName), reminder: one.reminder, lastTold: one.lastTold,
-        emails: emails[index].sendable?.addresses ?? [], noEmail: emails[index].note, subject: one.subject, body: one.body,
+        emails: emails[index].parts.flatMap(part => part.sendable.addresses), noEmail: emails[index].note, subject: one.subject, body: one.body,
+        // Who gets a shorter message, about only one of the students.
+        only: emails[index].parts.filter(part => !part.whole).map(part => ({ emails: part.sendable.addresses, students: part.students, subject: part.sendable.subject, body: part.sendable.text })),
+        notActive: one.students.filter(student => !student.active).map(student => student.name),
       })),
       toldToday: waiting.map(one => ({ family: one.family, students: one.students.map(student => student.name) })),
       unfinished: open ? { sendId: String(open.press_id), left: Number(open.left) } : null, sent: false,
@@ -188,10 +235,10 @@ export async function previewNotice(pool: SqlPool, actor: Actor, eventId: string
   };
 }
 
-/** The message in the app. A reminder goes in the conversation the family already has about this. */
+/** The message in the app. A second one goes in the conversation the family already has about this. */
 async function postInApp(client: Sql, event: EventFacts, one: NoticeFamily, staffId: string | null): Promise<string> {
-  const have = one.reminder ? (await client.query(
-    `select t.id::text as id from tournament_notices n join message_threads t on t.id = n.thread_id where n.event_id = $1 and n.family_id = $2 order by n.created_at desc limit 1`, [event.id, one.familyId])).rows[0] : null;
+  const have = (await client.query(
+    `select t.id::text as id from tournament_notices n join message_threads t on t.id = n.thread_id where n.event_id = $1 and n.family_id = $2 order by n.created_at desc limit 1`, [event.id, one.familyId])).rows[0];
   const thread = have
     ? (await client.query(`update message_threads set status = 'open', last_message_at = now(), family_unread_count = family_unread_count + 1 where id = $1 returning id::text as id`, [have.id])).rows[0]
     : (await client.query(
@@ -228,7 +275,7 @@ export async function sendNotice(input: { pool: SqlPool; actor: Actor; eventId: 
     for (const one of send) {
       // The new message says it all, so an email that still waits from an earlier press does not go out after it.
       await client.query(
-        `update tournament_notices set email_status = 'none', email_note = 'A newer message went to this family' where event_id = $1 and family_id = $2 and email_status = 'waiting'`, [eventId, one.familyId]);
+        `update tournament_notices set email_status = 'none', email_note = '${NEWER}' where event_id = $1 and family_id = $2 and email_status = 'waiting'`, [eventId, one.familyId]);
       const thread = await postInApp(client, event, one, staff?.id ?? null);
       await client.query(
         `insert into tournament_notices (event_id, family_id, press_id, reminder, member_ids, subject, body, thread_id, sent_by) values ($1, $2, $3, $4, $5::uuid[], $6, $7, $8, $9)`,
@@ -244,31 +291,49 @@ export async function sendNotice(input: { pool: SqlPool; actor: Actor; eventId: 
       where event_id = $1 and press_id = $2 and email_status = 'sending' and email_at < now() - interval '10 minutes'`, [eventId, pressId]);
   const now = input.now ?? new Date();
   const deps = depsFor(pool, env, input.deps);
+  // Not taken by the mail service this time. They wait for the next press, and are not tried twice in this one.
+  const refused: string[] = [];
   for (let sent = 0; sent < SEND_BATCH; sent += 1) {
     // Taken before it is sent, so two people pressing at once never send the same email.
     const row = (await pool.query(
       `update tournament_notices n set email_status = 'sending', email_at = now()
-        where n.id = (select id from tournament_notices where event_id = $1 and press_id = $2 and email_status = 'waiting' order by created_at, id limit 1 for update skip locked) and n.email_status = 'waiting'
+        where n.id = (select id from tournament_notices where event_id = $1 and press_id = $2 and email_status = 'waiting' and not (id = any($3::uuid[])) order by created_at, id limit 1 for update skip locked) and n.email_status = 'waiting'
         returning n.id::text as id, n.family_id::text as family_id, n.member_ids::text[] as member_ids, n.reminder,
           exists (select 1 from tournament_notices o where o.event_id = n.event_id and o.family_id = n.family_id and o.id <> n.id
-                     and (o.created_at > n.created_at or (o.email_status in ('sending', 'sent') and o.email_at > now() - make_interval(hours => ${QUIET_HOURS})))) as newer`, [eventId, pressId])).rows[0];
+                     and (o.created_at > n.created_at or (o.email_status in ('sending', 'sent') and o.email_at > now() - make_interval(hours => ${QUIET_HOURS})))) as newer`, [eventId, pressId, refused])).rows[0];
     if (!row) break;
     const id = String(row.id);
-    if (row.newer) { await mark(id, 'none', 'A newer message went to this family'); continue; }
+    if (row.newer) { await mark(id, 'none', NEWER); continue; }
     // Written again from who still has to choose now: an email that waited names nobody who is done.
     const [family] = (await audience(pool, facts, { familyId: String(row.family_id), memberIds: row.member_ids as string[], reminder: row.reminder === true })).send;
     if (!family) { await mark(id, 'none', 'They chose their events before this email'); continue; }
     await pool.query(`update tournament_notices set subject = $2, body = $3 where id = $1`, [id, family.subject, family.body]);
-    const [{ sendable, note }] = await emailsFor(pool, actor, [family]);
-    if (!sendable) { await mark(id, 'none', note); continue; }
-    const told = await deliverTo(env, deps, 'email', id, sendable, now);
-    await mark(id, told.status === 'failed' ? 'failed' : 'sent', told.reason);
+    const [{ parts, note }] = await emailsFor(pool, actor, facts, [family]);
+    if (!parts.length) { await mark(id, 'none', note); continue; }
+    let told = 0;
+    let trouble: { reason: string | null; again: boolean; busy: boolean; to: string } | null = null;
+    // One address at a time. The same press never sends the same address twice, so what went out stays out.
+    for (const { sendable } of parts) {
+      for (const address of sendable.addresses) {
+        const answer = await deliverTo(env, deps, 'email', id, { ...sendable, addresses: [address] }, now);
+        if (answer.status !== 'failed') { told += 1; continue; }
+        const again = answer.problem === 'busy' || answer.problem === 'refused';
+        // One that may have gone out counts more than one that surely did not.
+        if (!trouble || (trouble.again && !again)) trouble = { reason: answer.reason, again, busy: answer.problem === 'busy', to: address };
+      }
+    }
+    if (!trouble) await mark(id, 'sent', null);
+    else if (told && !trouble.busy) await mark(id, 'sent', `One of the emails, ${trouble.to}, has a problem. ${whyNot(trouble.reason, trouble.again)}`);
+    else if (trouble.again) {
+      refused.push(id);
+      await pool.query(`update tournament_notices set email_status = 'waiting', email_note = $2, email_at = null where id = $1`, [id, REFUSED]);
+    } else await mark(id, 'failed', whyNot(trouble.reason, false));
   }
   const totals = (await pool.query(
     `select count(*)::int as families, count(*) filter (where email_status = 'sent')::int as emailed, count(*) filter (where email_status = 'none')::int as no_email,
             count(*) filter (where email_status = 'failed')::int as failed, count(*) filter (where email_status = 'waiting')::int as left from tournament_notices where event_id = $1 and press_id = $2`, [eventId, pressId])).rows[0];
   const problems = (await pool.query(
     `select f.display_name as family, n.email_status as status, n.email_note as note from tournament_notices n join families f on f.id = n.family_id
-      where n.event_id = $1 and n.press_id = $2 and n.email_status in ('none', 'failed') order by f.display_name`, [eventId, pressId])).rows;
-  return { status: 200, body: { sendId: pressId, families: totals.families, emailed: totals.emailed, noEmail: totals.no_email, failed: totals.failed, left: totals.left, problems, sent: true } };
+      where n.event_id = $1 and n.press_id = $2 and (n.email_status in ('none', 'failed') or (n.email_status = 'sent' and n.email_note is not null)) order by f.display_name`, [eventId, pressId])).rows;
+  return { status: 200, body: { sendId: pressId, families: totals.families, emailed: totals.emailed, noEmail: totals.no_email, failed: totals.failed, left: totals.left, refused: refused.length, problems, sent: true } };
 }

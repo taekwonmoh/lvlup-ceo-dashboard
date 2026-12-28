@@ -233,7 +233,7 @@ export async function saveEntry(db: Sql, registrationId: string, entry: AgreedEn
  * The other date of a package. It holds no money of its own: the whole payment is on the first one, so a
  * refund there can never be given twice. Answers how many seats that date already had for them.
  */
-export async function seatSecondDate(db: Sql, first: { registrationId: string; eventName: string }, eventId: string, entry: AgreedEntry, by: string | null): Promise<{ freed: number }> {
+export async function seatSecondDate(db: Sql, first: { registrationId: string; eventName: string }, eventId: string, entry: AgreedEntry, by: string | null): Promise<{ id: string; freed: number }> {
   const who = (await db.query(`select member_id, family_id, lead_id from event_registrations where id = $1`, [first.registrationId])).rows[0];
   const have = who.member_id ? (await db.query(
     `select id, status from event_registrations where event_id = $1 and member_id = $2 and status <> 'cancelled' order by status limit 1`, [eventId, who.member_id])).rows[0] : undefined;
@@ -248,7 +248,7 @@ export async function seatSecondDate(db: Sql, first: { registrationId: string; e
   }
   await saveEntry(db, first.registrationId, entry, { by, otherDate: id });
   await saveEntry(db, id, entry, { by, pays: false, otherDate: first.registrationId, paidWith: first.eventName });
-  return { freed: have?.status === 'registered' ? 1 : 0 };
+  return { id, freed: have?.status === 'registered' ? 1 : 0 };
 }
 
 /** Both dates of a package are held together and in one order, so two changes at the same moment wait for each other. */

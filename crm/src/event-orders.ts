@@ -23,6 +23,7 @@ import type { Queryable } from './payment-link.ts';
 import { FRESH, withTx, type Sql, type SqlPool } from './query.ts';
 import { saveEntry, seatSecondDate, type AgreedEntry } from './tournament-entries.ts';
 import { loadPrepaid, savePicks } from './tournament-paid.ts';
+import { usd } from './tournament-rules.ts';
 
 // ---------------------------------------------------------------------------
 // The switch. No row means off.
@@ -191,11 +192,33 @@ async function settlePrepaid(client: Sql, order: EventOrder, person: OrderAttend
   });
 }
 
+/** A payment that settles on the spot of somebody who already paid before the CRM. Both are kept, and the owner decides. */
+async function tellPaidTwice(client: Sql, order: EventOrder, person: OrderAttendee, registrationIds: string[]): Promise<void> {
+  const rows = (await client.query(
+    `select e.name from tournament_prepaid p join events e on e.id = p.event_id where p.registration_id = any($1::uuid[]) and p.removed_at is null order by e.starts_on`, [registrationIds])).rows;
+  if (!rows.length) return;
+  await addPaymentTask(client, {
+    key: `tournament-paid-twice:${order.id}:${person.memberId}`, locationId: order.locationId, memberId: person.memberId, invoiceNumber: order.invoiceNumber,
+    title: 'Paid for a tournament that was already paid',
+    body: `${person.name} is on the already paid list for ${rows.map(row => row.name).join(' and ')}, and ${usd(person.totalCents)} was paid here for ${order.quote.eventName} too. Nothing was refunded. Decide about the money and tell the family.`,
+  });
+}
+
 /** Both dates in one order everywhere, so two payments never wait for each other. */
 async function lockDates(client: Sql, order: { eventId: string; secondEventId?: string | null }): Promise<void> {
   if (!order.secondEventId) return;
   for (const id of [order.eventId, order.secondEventId].sort()) await client.query('select 1 from events where id = $1 for update', [id]);
 }
+
+/** Which of these students have a payment for this event that nobody has an answer to yet, also as the second date of a package. */
+export async function studentsBeingPaid(db: Queryable, eventId: string, memberIds: string[]): Promise<Set<string>> {
+  if (!memberIds.length) return new Set();
+  const rows = (await db.query(
+    `select distinct a->>'memberId' as id from event_orders o, jsonb_array_elements(o.attendees) a
+      where o.status = 'checking' and a->>'memberId' = any($2::text[]) and (o.event_id = $1 or (o.second_event_id = $1 and a->'entry'->>'package' = 'true'))`, [eventId, memberIds])).rows;
+  return new Set(rows.map(row => String(row.id)));
+}
+export const beingChecked = (name: string) => refuse('payment_being_checked', `A payment for ${name} is still being checked. Do not pay again. The school can tell you if it went through.`);
 
 /** Nobody pays twice for the same spot, from two tabs, two parents, or a second try after a lost answer. */
 async function assertNotSignedUp(client: Sql, draft: EventOrderDraft, other?: string): Promise<void> {
@@ -211,16 +234,12 @@ async function assertNotSignedUp(client: Sql, draft: EventOrderDraft, other?: st
     const paid = !person.memberId && (await guestRows(client, draft.eventId, draft.buyerEmail, person.name)).some(row => row.status === 'registered' && row.paid);
     if ((have.rowCount && !hasSpot(person)) || paid) throw refuse('already_registered', `${person.name} is already signed up for ${other || 'this event'}. ${NOTHING}`);
     const paying = person.memberId
-      ? await client.query(
-        `select 1 from event_orders where status = 'checking' and ((event_id = $1 and attendees @> $2::jsonb) or (second_event_id = $1 and attendees @> $3::jsonb)) limit 1`,
-        [draft.eventId, JSON.stringify([{ memberId: person.memberId }]), JSON.stringify([{ memberId: person.memberId, entry: { package: true } }])])
-      : await client.query(
+      ? (await studentsBeingPaid(client, draft.eventId, [person.memberId])).size > 0
+      : (await client.query(
         `select 1 from event_orders o, jsonb_array_elements(o.attendees) a
           where (o.event_id = $1 or (o.second_event_id = $1 and a->'entry'->>'package' = 'true')) and o.status = 'checking' and lower(o.buyer_email) = lower($2) and lower(a->>'name') = lower($3) limit 1`,
-        [draft.eventId, draft.buyerEmail, person.name]);
-    if (paying.rowCount) {
-      throw refuse('payment_being_checked', `A payment for ${person.name} is still being checked. Do not pay again. The school can tell you if it went through.`);
-    }
+        [draft.eventId, draft.buyerEmail, person.name])).rowCount;
+    if (paying) throw beingChecked(person.name);
   }
 }
 
@@ -368,8 +387,13 @@ export async function settleEventOrder(client: Sql, claimKey: string, answer: Or
       if (hasSpot(person)) { await settlePrepaid(client, order, person); continue; }
       const seat = await seatPerson(client, order, person, chicagoToday());
       freed += seat.freed;
-      if (both.includes(person)) secondFreed += (await seatSecondDate(client, { registrationId: seat.id, eventName: order.quote.eventName }, order.secondEventId!, person.entry!, order.buyerEmail)).freed;
-      else if (person.entry) await saveEntry(client, seat.id, person.entry, { by: order.buyerEmail });
+      const spots = [seat.id];
+      if (both.includes(person)) {
+        const there = await seatSecondDate(client, { registrationId: seat.id, eventName: order.quote.eventName }, order.secondEventId!, person.entry!, order.buyerEmail);
+        secondFreed += there.freed;
+        spots.push(there.id);
+      } else if (person.entry) await saveEntry(client, seat.id, person.entry, { by: order.buyerEmail });
+      if (person.entry && person.memberId && person.totalCents) await tellPaidTwice(client, order, person, spots);
     }
     const second = (order.status === 'checking' ? 0 : both.length) - secondFreed;
     if (second) await client.query(`update events set registered = greatest(coalesce(registered, 0) + $2, 0) where id = $1`, [order.secondEventId, second]);

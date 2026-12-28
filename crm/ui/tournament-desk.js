@@ -399,7 +399,8 @@
     var history = one.changes.length ? '<details class="tn-history"><summary>' + (one.changes.length === 1 ? '1 change' : one.changes.length + ' changes') + '</summary><ul>' + one.changes.map(function (item) {
       return '<li>' + esc(at.ctx.day(item.on) + ', ' + item.by + ': ' + item.reason) + (item.owedCents ? '. ' + esc(difference(item.owedCents)) + (item.handledBy ? ', done by ' + esc(item.handledBy) : '') : '') + '</li>';
     }).join('') + '</ul></details>' : '';
-    return '<li class="tn-person' + (one.waitlisted ? ' is-waiting' : '') + '"><div class="tn-main"><strong>' + esc(one.name) + '</strong><span class="meta">' + esc(about) + '</span>' +
+    return '<li class="tn-person' + (one.waitlisted ? ' is-waiting' : '') + '"><div class="tn-main"><strong>' + esc(one.name) + '</strong><span class="meta">' + esc(about) + '</span>' + (one.notActive ? '<span class="roster-flag">Not an active student now</span>' : '') +
+      (one.maybeTwice ? '<span class="roster-flag">May be here twice: on the already paid list, and as a guest with the same name</span>' : '') +
       (entry ? '<span class="tn-group">' + esc(entry.groupName) + (entry.package ? ' · Package' + (entry.otherDate ? (entry.otherDateOff ? '. ' + esc(entry.otherDate) + ' was canceled' : ', also ' + esc(entry.otherDate)) : '') + (entry.jerseySize ? ' · Jersey ' + esc(entry.jerseySize) : '') : '') + '</span><span class="tn-list">' + esc(entry.eventNames.join(', ')) + '</span>' : one.prepaid ? '' : '<span class="roster-flag">No events picked yet</span>') + prepaidLine(one) +
       (entry && entry.checkGroup && !one.prepaid ? '<span class="roster-flag">Check the group' + (entry.reason ? ': ' + esc(entry.reason) : '') + '</span>' : '') + history + '</div>' +
       '<div class="tn-end"><span class="' + (owes(one) || wentBack(one) ? 'roster-flag' : 'meta') + '">' + esc(payWords(one)) + '</span>' +
@@ -442,7 +443,7 @@
         (list.can.notice && counts.people ? '<button type="button" class="big primary" data-act="tn-notice">Ask them to choose</button>' : '') + '</div>' : '') + '</div>';
   }
 
-  var LIST_WORDS = { add: 'Will be added', on_list: 'Already on the list', other_numbers: 'On the list with other numbers', canceled: 'Canceled before', no_match: 'No match', more_than_one: 'More than one match', twice: 'Twice in this list', paid_here: 'Paid here', signed_up_here: 'Signed up here', fix: 'Fix this line' };
+  var LIST_WORDS = { add: 'Will be added', on_list: 'Already on the list', other_numbers: 'On the list with other numbers', canceled: 'Canceled before', no_match: 'No match', more_than_one: 'More than one match', twice: 'Twice in this list', paid_here: 'Paid here', signed_up_here: 'Signed up here', checking: 'Payment being checked', fix: 'Fix this line' };
 
   function listHtml() {
     var esc = at.ctx.esc, list = at.list, seen = list.seen, columns = paidList().columns;
@@ -524,6 +525,9 @@
       at.notice = res.ok && res.body && res.body.families ? res.body : { failed: said(res, 'The message did not load.') };
     });
   }
+  function problemList(title, rows) {
+    return rows.length ? '<p class="meta">' + title + '</p><ul class="tn-plain">' + rows.map(function (one) { return '<li>' + at.ctx.esc(one.family + (one.note ? ': ' + one.note : '')) + '</li>'; }).join('') + '</ul>' : '';
+  }
   function noticeHtml() {
     var esc = at.ctx.esc, all = at.notice, close = '<button type="button" class="big" data-act="tn-paid-close">Close</button>';
     if (all.loading) return '<p class="quiet" role="status">Loading…</p>';
@@ -532,7 +536,8 @@
       var done = all.done;
       return '<div class="card tn-person-form"><h4>Choose your events</h4><p role="status"><strong>' + plural(done.families, 'family has', 'families have') + ' the message in the app.</strong> ' + plural(done.emailed, 'email', 'emails') + ' sent.' + (done.left ? ' ' + done.left + ' to go…' : '') + '</p>' +
         (all.stopped ? '<p class="roster-error" role="alert">' + esc(all.stopped) + '</p>' : '') +
-        (done.problems.length ? '<p class="meta">No email went to:</p><ul class="tn-plain">' + done.problems.map(function (one) { return '<li>' + esc(one.family + (one.note ? ': ' + one.note : '')) + '</li>'; }).join('') + '</ul>' : '') +
+        problemList('No email went to:', done.problems.filter(function (one) { return one.status === 'none'; })) +
+        problemList('Look at these:', done.problems.filter(function (one) { return one.status !== 'none'; })) +
         '<div class="event-actions">' + (all.stopped && done.left ? '<button type="button" class="big primary" data-act="tn-notice-go">Send the emails that are left</button>' : '') + (at.busy ? '' : close) + '</div></div>';
     }
     var first = all.families[0], counts = all.counts;
@@ -544,6 +549,8 @@
       (!first ? '<p class="quiet">There is nobody to ask now.</p>' : '<p role="status"><strong>' + plural(counts.families, 'family', 'families') + ', ' + plural(counts.students, 'student', 'students') + ', ' + plural(counts.emails, 'email', 'emails') + '.</strong>' + (counts.reminders ? ' ' + plural(counts.reminders, 'is a reminder', 'are reminders') + '.' : '') + '</p>' +
         '<ul class="tn-people">' + all.families.map(function (one, index) {
           return '<li class="tn-person"><div class="tn-main"><strong>' + esc(one.students.join(', ')) + '</strong><span class="meta">' + esc([one.family, one.schools.join(', '), one.lastTold ? 'Reminder, first told ' + at.ctx.day(one.lastTold) : ''].filter(Boolean).join(' · ')) + '</span><span class="' + (one.emails.length ? 'tn-list' : 'roster-flag') + '">' + esc(one.emails.join(', ') || one.noEmail + ', so only in the app') + '</span>' +
+            ((one.notActive || []).length ? '<span class="roster-flag">' + esc(one.notActive.join(' and ')) + ': not an active student now</span>' : '') +
+            (one.only || []).map(function (part) { return '<span class="meta">' + esc(part.emails.join(', ') + ' reads only about ' + part.students.join(' and ') + '.') + '</span>'; }).join('') +
             '<details class="tn-history"' + (index ? '' : ' open') + '><summary>Read the message</summary><p class="tn-letter"><strong>' + esc(one.subject) + '</strong>\n\n' + esc(one.body) + '</p></details></div></li>';
         }).join('') + '</ul>') +
       '<div class="event-actions">' + (first ? '<button type="button" class="big primary" data-act="tn-notice-send"' + (at.busy || all.blockers.length ? ' disabled' : '') + '>Send to ' + plural(counts.families, 'family', 'families') + '</button>' : '') + close + '</div></div>';
@@ -565,7 +572,7 @@
       notice.done = res.body;
       if (res.body.left && res.body.left !== before) { sendNotice(sendId, token); return; }
       at.busy = false;
-      if (res.body.left) notice.stopped = 'Some emails are still waiting.';
+      if (res.body.left) notice.stopped = res.body.refused ? 'The mail service did not take ' + plural(res.body.left, 'email', 'emails') + '. Nothing was lost. Wait a few minutes and press the button again.' : 'Some emails are still waiting.';
       loadRoster();
     });
   }
@@ -688,8 +695,9 @@
     var words = !change ? (p.price.paidTo === 'host' ? 'They pay the host. Nothing is collected here.' : 'Nothing is charged now. Take the payment at the register. A card fee is added only when a family pays online.')
       : change.alreadyPaid ? (change.notCoveredCents ? 'The package does not cover this. The family can add it on their own page and pay for it there, or an owner can change what the package covers.' : 'Already paid. Nothing to collect.')
       : !change.paid ? 'Not paid yet, so this is the new price.'
+        : change.noRefund && change.owedCents === 0 ? 'Nothing to give back. ' + change.noRefund
         : change.owedCents === 0 ? 'No difference. Nothing to collect or give back.'
-          : 'Difference: ' + difference(change.owedCents) + '. Nothing is charged or refunded by itself.';
+          : 'Difference: ' + difference(change.owedCents) + '. Nothing is charged or refunded by itself.' + (change.noRefund ? ' ' + change.noRefund : '');
     return '<div class="tn-total" aria-live="polite"><dl>' + p.price.lines.map(function (line) { return '<div><dt>' + esc(line.label) + '</dt><dd>' + money(line.cents) + '</dd></div>'; }).join('') +
       '<div class="tn-sum"><dt>Total</dt><dd>' + money(p.price.totalCents) + '</dd></div></dl><p class="' + (change && change.owedCents ? 'tn-difference' : 'meta') + '">' + esc(words) + '</p></div>';
   }

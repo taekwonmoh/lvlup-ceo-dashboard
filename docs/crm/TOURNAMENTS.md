@@ -70,7 +70,9 @@ If one date is canceled, by the family or by staff, a task says that it was half
 
 ### Changes
 
-Staff can change events, group, or jersey size, with a reason. The page shows the difference before it is saved. **Nothing is charged or refunded by itself.** Collect it at the register or refund it in Billing, then press **Mark as done**. If the difference is another one by then, the page says so and nothing is closed.
+Staff can change events, group, or jersey size, with a reason. The page shows the difference before it is saved. **Nothing is charged or refunded by itself.** Collect it at the register or refund it in Billing, then press **Mark as done**. If the difference is another one by then, the page says so and nothing is closed. Money that Billing gave back after the change counts as done by itself.
+
+After the first tournament of a package a change never says to give money back. What stayed here pays for an event that is added later. On an event for every school, only a login with the money of the student's own school sees what was paid and what is open.
 
 A change never gives back a fee that staff set to stay. It never gives back more than what was paid, for example after a promo code. The roster shows what was paid and, when it is another number, the price now.
 
@@ -88,10 +90,15 @@ Some students paid for a package of two tournaments before the CRM. Put them on 
 - The family sees "Ana is already paid. Choose events" on Home and on the event. What the package covers is $0. Extra events that are not covered have today's price for one tournament, and the family sees it before they pay. All add-on events together are one extra event. The most expensive extra events are covered first.
 - If the family takes away an extra event they paid for, nothing goes back by itself. The roster says so.
 - An extra event they paid for here counts only while all of its money is here. After a refund it costs money again. The roster shows what is not paid, and when only a part went back.
-- The roster marks a student who paid the price for one event and picked more.
+- The roster marks a student who paid the price for one event and picked more, one who is not an active student now, and one who may be there twice: on the list, and as a guest with the same name.
+- A payment that is still being checked stops the list for that student. If one is on the list anyway and a payment for the same tournament settles, a task tells the owner. Nothing is refunded by itself.
+- On the public link, a guest whose name and email are those of a student on the list is not charged and is told to sign in.
+- A student with a login of their own can choose what is already paid. Only a parent or guardian can pay for more.
+- A late bill, or students at two schools, stop nobody from choosing what is already paid. They do stop an extra event that costs money, two schools only when both are saved together.
+- While a payment for an extra event is being checked, nobody can change the events of that student.
 - The roster shows who has chosen and who has not, with a printed list of who has not.
 
-**Ask them to choose** sends one message to each family with somebody who has not chosen. It needs the switch `tournament_notice`, the list switch, rules in use, a published event, and a last day. It goes to the family's messages in the CRM and by email. Staff see the words and every family first. Pressing twice, or two people at the same time, is one message. A family is told again only as a reminder: never within 24 hours, and never without a new press. An email that stopped in the middle is not sent again by itself. An email that is left names only who still has to choose, and never goes out after a newer message to the same family. The message cannot be sent while a student on the list is at a school that cannot see the tournament, or by a login that does not cover the school of every student.
+**Ask them to choose** sends one message to each family with somebody who has not chosen. It needs the switch `tournament_notice`, the list switch, rules in use, a published event, and a last day. It goes to the family's messages in the CRM and by email. Staff see the words and every family first. Pressing twice, or two people at the same time, is one message. A family is told again never within 24 hours, and never without a new press. It is a reminder only when an earlier message about one of these students reached them. A parent or contact of every student in the message gets all of it. A contact of only one of them reads only about that student. An email that the mail service did not take waits for the next press of the same button. An email that stopped in the middle, or got no clear answer, is not sent again by itself. An email that is left names only who still has to choose, and never goes out after a newer message to the same family. The message cannot be sent while a student on the list is at a school that cannot see the tournament, or by a login that does not cover the school of every student.
 
 ### Refunds
 
@@ -158,7 +165,7 @@ Ask for the quote again after each change. Then `quote` is there, as for any eve
 
 ### Members: already paid with an old package
 
-`GET /v1/family/events` has `tournament.prepaid: [{ memberId, name, chosen, eventNames, chooseBy, open }]` for the students of that family. It is there also when sign-up is closed for everybody else.
+`GET /v1/family/events` has `tournament.prepaid: [{ memberId, name, chosen, eventNames, chooseBy, open }]` for the students of that family. `guardianOnly: true` comes with `open: false` when this login may not choose for that student: say that a parent or guardian can. It is there also when sign-up is closed for everybody else.
 
 In the quote, that person has `prepaid: { covers, oneEvent, chosen, events, eventNames, chooseBy, open }`. `oneEvent` is there, and `true`, when they paid for one event only: a second event is refused with the code `one_event`. `covers` is how many extra events the package covers, and `events` is what is on file. There is one group and no package to sell. Lines that are covered cost 0. Send `pay` as always, with `expectedTotalCents`. When the total is 0 the answer is `{ "status": "saved", "charged": false, "receipt": ... }`, and no card is needed. After the last day the answer is an error that says so.
 
@@ -206,6 +213,10 @@ Each one says that nothing was booked or charged.
 | `call_school` | Not on sale online. |
 | `sign_in` | Only for LVLUP students. |
 | `pick_rank`, `bad_birth_date` | A visitor left it out. |
+| `already_paid` | On the public link: this student already paid with a package. Sign in and choose. |
+| `payment_being_checked` | A payment for this student has no answer yet. `already` in the quote says it before. |
+| `one_school` | An extra event for students at two schools. One student at a time. |
+| `guardian_only` | This login cannot pay, or cannot choose for that student. |
 
 ## For staff pages
 
@@ -226,7 +237,7 @@ Each one says that nothing was booked or charged.
 | `POST .../tournament/paid/student` `{ memberId, amount, paidAs, extras, note }` | One student. Adds or changes. |
 | `POST .../tournament/paid/:memberId/off` | Off the list. |
 | `POST .../tournament/notice/check` | The words, the families, and the count. Sends nothing. Owners and operations. |
-| `POST .../tournament/notice/send` `{ sendId, token, confirm }` | Sends to exactly that list. At most 20 emails in one call, and the page goes on until none are left. |
+| `POST .../tournament/notice/send` `{ sendId, token, confirm }` | Sends to exactly that list. At most 20 emails in one call, and the page goes on until none are left. `refused` is how many the mail service did not take in this call: they are still in `left`. |
 
 ## Where it lives
 

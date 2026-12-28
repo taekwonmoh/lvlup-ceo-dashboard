@@ -93,6 +93,7 @@ import { receiptEmailsSending } from './payment-followup.ts';
 import { earlierSignupEmail, emailSignup, noteSignup, type SignupEmail } from './event-signup-email.ts';
 import { pickEventsFirst, tournamentOf, TOURNAMENT_SQL, withTournament } from './tournament-entries.ts';
 import { familyPrepaid } from './tournament-paid.ts';
+import { guardianFamilies } from './member-payment-methods.ts';
 import { familyEntries } from './tournament-money.ts';
 import {
   assertBookingWindow,
@@ -1488,6 +1489,12 @@ export async function listFamilyEvents(
     : [];
   const selling = await goNinjaSelling(pool, visible);
   const paid = await familyPrepaid(pool, visible.filter(row => tournamentOf(row)).map(row => String(row.id)), members.map(member => member.id));
+  if (paid.size) {
+    // The same rule as saving them: a parent or guardian, or the student with this login.
+    const guardians = await guardianFamilies(pool, family).catch(() => [] as string[]);
+    const mayChoose = (id: string) => id === family.memberId || guardians.includes(String(members.find(member => member.id === id)?.familyId));
+    for (const [id, rows] of paid) paid.set(id, rows.map(row => (mayChoose(row.memberId) ? row : { ...row, open: false, guardianOnly: true as const })));
+  }
   return {
     events: visible.map(row => {
       const tournament = tournamentOf(row);

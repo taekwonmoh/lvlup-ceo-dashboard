@@ -144,3 +144,39 @@ test('paid for one event: it can be picked, the roster says when more were picke
   assert.equal(page.sent.at(-1)!.body.paidAs, 'traditional:one');
   assert.match(page.text(), /Their family cannot see this tournament\./, 'a warning stays on the page');
 });
+
+test('an email the mail service did not take: the page says so, and the same press goes on later', async () => {
+  let taken = false;
+  const page = await desk({ say: sent => {
+    if (sent.path.endsWith('/notice/check')) return ok(check());
+    if (!sent.path.endsWith('/notice/send')) return undefined;
+    return ok({ families: 3, emailed: taken ? 3 : 1, noEmail: 0, failed: 0, left: taken ? 0 : 2, refused: taken ? 0 : 2, problems: taken ? [{ family: 'Birch family', status: 'failed', note: 'The connection was lost, so this email may have gone out. Look in Messages.' }] : [], sent: true });
+  } });
+  await page.click('tn-notice');
+  await page.click('tn-notice-send');
+  assert.match(page.text(), /The mail service did not take 2 emails\. Nothing was lost\. Wait a few minutes and press the button again\./);
+  taken = true;
+  await page.click('tn-notice-send');
+  const pressed = page.sent.filter(sent => sent.path.endsWith('/send'));
+  assert.equal(new Set(pressed.map(sent => sent.body.sendId)).size, 1);
+  assert.match(page.text(), /Look at these:.*Birch family: The connection was lost, so this email may have gone out/s);
+  assert.doesNotMatch(page.text(), /No email went to:/);
+});
+
+test('the preview says who reads only about one student, and who is not an active student', async () => {
+  const more = { ...family, emails: ['alder@example.test', 'momtwo@example.test'], only: [{ emails: ['momtwo@example.test'], students: ['Bo <i>Alder'], subject: 's', body: 'b' }], notActive: ['Ana Alder'] };
+  const page = await desk({ people: [person({ notActive: true }), person({ id: 'x2', name: 'Bo Alder', maybeTwice: true })], say: sent => (sent.path.endsWith('/notice/check') ? ok(check({ families: [more] })) : undefined) });
+  assert.match(page.text(), /Not an active student now/);
+  assert.match(page.text(), /May be here twice: on the already paid list, and as a guest with the same name/);
+  await page.click('tn-notice');
+  assert.match(page.html(), /momtwo@example\.test reads only about Bo &lt;i&gt;Alder\./);
+  assert.match(page.text(), /Ana Alder: not an active student now/);
+});
+
+test('the list says that a payment is being checked', async () => {
+  const page = await desk({ say: sent => (sent.path.endsWith('/paid/check') ? ok({ rows: [{ row: 2, name: 'Ana Alder', state: 'checking', message: 'A payment is still being checked. Not added.' }], adding: 0, already: 0, notAdded: 1 }) : undefined) });
+  await page.click('tn-list');
+  await page.set('', { 'data-tn-list': 'text' }, 'x');
+  await page.click('tn-list-check');
+  assert.match(page.text(), /Payment being checked/);
+});

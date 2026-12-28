@@ -88,6 +88,44 @@ export function differenceAfter(money: TournamentMoney, before: number | null, a
   return Math.min(0, Math.max(difference, -spare - earlier.open));
 }
 
+/**
+ * The differences of one sign-up that staff did not finish yet, and what was collected before. Each change keeps
+ * how much of the payment was here at that moment, so money that Billing gave back since then is not counted again.
+ */
+export type Differences = {
+  /** The open changes added up, and only the ones that give something back. */
+  open: number; back: number;
+  /** What was here of the payment when the first open give-back was saved. */
+  leftThen: number | null;
+  collected: number;
+  /** Paid, more than the price now, and never given back: the first date of the package was over. */
+  notBack: number;
+  /** The fee that was paid, when an open change came after it. */
+  paidFee: number | null;
+};
+const NO_DIFFERENCES: Differences = { open: 0, back: 0, leftThen: null, collected: 0, notBack: 0, paidFee: null };
+export async function loadDifferences(db: Sql, registrationIds: string[]): Promise<(registrationId: string) => Differences> {
+  const rows = registrationIds.length ? (await db.query(
+    `select registration_id::text as id, coalesce(sum(owed_cents) filter (where handled_at is null), 0)::int as open, coalesce(-sum(owed_cents) filter (where handled_at is null and owed_cents < 0), 0)::int as back,
+            (array_agg((after->'money'->>'leftCents')::int order by changed_at) filter (where handled_at is null and owed_cents < 0))[1] as left_then,
+            coalesce(sum(greatest(coalesce((after->'money'->>'handledCents')::int, owed_cents), 0)) filter (where handled_at is not null), 0)::int as collected,
+            coalesce(sum((after->'money'->>'notBackCents')::int), 0)::int as not_back,
+            (array_agg((before->>'keepCents')::int order by changed_at) filter (where handled_at is null and owed_cents <> 0))[1] as paid_fee
+       from tournament_entry_changes where registration_id = any($1::uuid[]) group by 1`, [registrationIds])).rows : [];
+  const all = new Map(rows.map(row => [String(row.id), {
+    open: Number(row.open), back: Number(row.back), leftThen: row.left_then == null ? null : Number(row.left_then), collected: Number(row.collected), notBack: Number(row.not_back), paidFee: row.paid_fee == null ? null : Number(row.paid_fee),
+  }]));
+  return id => all.get(id) ?? NO_DIFFERENCES;
+}
+
+/** What is open now: more than zero they owe it, less can still go back. A give-back that Billing sent is done, without anybody marking it. */
+export function openNow(all: Differences, money: TournamentMoney | undefined, priceCents: number | null): number {
+  const sent = money && all.leftThen != null ? Math.min(all.back, Math.max(0, all.leftThen - money.leftCents)) : 0;
+  if (!sent || priceCents == null) return all.open;
+  const due = paidFor(money!, priceCents) - money!.leftCents - all.collected;
+  return Math.min(all.open + sent, Math.max(all.open, due));
+}
+
 /** A fee that is not refundable and was paid stays on the sign-up, also when a change would take it off. */
 export function keepPaidFee(after: AgreedEntry, paidFeeCents: number): AgreedEntry {
   if (paidFeeCents <= after.keepCents) return after;
@@ -205,6 +243,15 @@ export async function tournamentSpotGone(db: Sql, registrationId: string, by: st
   };
 }
 
+/** SQL: the earlier one of two dates is over, and the school called neither of them off. */
+const firstDateOver = (a: string, b: string, today: string) =>
+  `least(coalesce(${a}.ends_on, ${a}.starts_on), coalesce(${b}.ends_on, ${b}.starts_on)) < ${today}::date and ${a}.cancelled_at is null and ${b}.cancelled_at is null`;
+
+/** This sign-up is part of a package whose first tournament was held, so nothing goes back on it. */
+export const packageHeld = async (db: Sql, registrationId: string): Promise<boolean> => ((await db.query(
+  `select 1 from tournament_entries t join event_registrations r on r.id = t.registration_id join event_registrations s on s.id = t.package_registration_id
+     join events a on a.id = r.event_id join events b on b.id = s.event_id where t.registration_id = $1 and t.package and ${firstDateOver('a', 'b', '$2')}`, [registrationId, chicagoToday()])).rowCount ?? 0) > 0;
+
 /** Somebody who paid for the package before the CRM gives up the spot. The owner's rule is the same: nothing goes back. */
 async function prepaidGone(db: Sql, registrationId: string): Promise<SpotGone | null> {
   const row = (await db.query(`select event_id::text as event_id, member_id::text as member_id from tournament_prepaid where registration_id = $1 and removed_at is null`, [registrationId])).rows[0];
@@ -213,7 +260,7 @@ async function prepaidGone(db: Sql, registrationId: string): Promise<SpotGone | 
   const extra = prepaid.boughtCents ? ` ${usd(prepaid.boughtCents)} was paid here for ${prepaid.boughtExtras === 1 ? 'an extra event' : 'extra events'} and has not been refunded.` : '';
   return {
     text: `This was one date of a 2-tournament package, paid before the CRM (${usd(prepaid.amountPaidCents)}). ${NO_REFUND}${extra}`,
-    todo: extra ? 'Decide about the extra payment and tell the family.' : 'Tell the family if they ask.', alone: true, moneyOpen: !!extra,
+    todo: extra ? 'Decide about the extra payment and tell the family.' : 'Tell the family about the package.', alone: true, moneyOpen: !!extra,
     family: `This was one date of your 2-tournament package. ${NO_REFUND}`, fee: '',
   };
 }
@@ -237,7 +284,7 @@ export async function tellPackageHalf(db: Sql, registrationId: string, event: { 
  * and it comes off that part. A date the school called off is not a rule.
  */
 export async function heldPackageLines(db: Sql, paymentRef: string, lines: Array<{ lineNo: number; refId?: string | null }>): Promise<Set<number>> {
-  const over = (a: string, b: string) => `least(coalesce(${a}.ends_on, ${a}.starts_on), coalesce(${b}.ends_on, ${b}.starts_on)) < $2::date and ${a}.cancelled_at is null and ${b}.cancelled_at is null`;
+  const over = (a: string, b: string) => firstDateOver(a, b, '$2');
   const today = chicagoToday();
   const order = (await db.query(
     `select o.attendees from event_orders o join manual_payments p on p.claim_key = o.claim_key and p.entry_type = 'payment' join events a on a.id = o.event_id join events b on b.id = o.second_event_id

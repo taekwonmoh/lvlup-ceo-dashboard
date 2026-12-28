@@ -448,17 +448,19 @@ async function allTold(db: Queryable, eventId: string, registrationIds: string[]
 export async function signupOfPayment(db: Queryable, paid: PaidPayment): Promise<PaidSignup | null> {
   if (paid.source === 'event') {
     const order = (await db.query(
-      `select o.id, o.buyer_name, o.attendees from event_orders o join manual_payments p on p.claim_key = o.claim_key where p.payment_ref = $1 and p.entry_type = 'payment' and o.status = 'paid' limit 1`,
+      `select o.id, o.buyer_name, o.attendees, exists (select 1 from tournament_prepaid_extras x where x.order_id = o.id) as added from event_orders o join manual_payments p on p.claim_key = o.claim_key where p.payment_ref = $1 and p.entry_type = 'payment' and o.status = 'paid' limit 1`,
       [paid.paymentRef])).rows[0];
     if (!order) return null;
     // In the order the family picked them.
     const picked = (order.attendees as Array<{ memberId: string | null }>).map(person => person.memberId);
-    const all = ((await db.query(`${PEOPLE} where r.order_id = $1`, [order.id])).rows as Person[])
+    // Somebody who already paid and only added an event keeps the spot they had, so the order is on the paid list and not on the spot.
+    const all = ((await db.query(
+      `${PEOPLE} where r.order_id = $1 or r.id in (select p.registration_id from tournament_prepaid_extras x join tournament_prepaid p on p.id = x.prepaid_id where x.order_id = $1 and p.removed_at is null)`, [order.id])).rows as Person[])
       .sort((a, b) => picked.indexOf(a.member_id) - picked.indexOf(b.member_id));
     const people = all.filter(person => person.status === 'registered');
     const event = people.length ? await loadEvent(db as unknown as Sql, people[0].event_id) : null;
     if (!event || !sendsSignupEmail(event) || people.some(person => person.event_id !== event.id)) return null;
-    if (await allTold(db, event.id, people.map(person => person.id))) return null;
+    if (!order.added && await allTold(db, event.id, people.map(person => person.id))) return null;
     const buyer = await buyerEmail(db, paid);
     const { emails, name } = await withSecond(db, buyer);
     // Staff added them while the payment was being checked, and that email still waits.

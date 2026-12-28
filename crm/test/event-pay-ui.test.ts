@@ -389,3 +389,16 @@ test('the fee is said next to the extra events, and the total stays on the scree
   assert.deepEqual([p.nodes['ep-now'].hidden, p.nodes['ep-now'].textContent], [false, 'Total $66.95']);
   assert.match(readFileSync(join(here, '../ui/event-page.css'), 'utf8'), /\.ep-now \{ position: sticky; bottom: 0;/);
 });
+
+test('no words about the fee when every extra event of the group is in one price', async () => {
+  const p = page(() => ({ status: 500, body: {} }), {}, {
+    model: { tournament: { open: true, visitors: true, belts: BELTS } },
+    price: path => (path !== '/pay-quote' ? { status: 200, body: { ready: true, environment: 'live', clientKey: 'k', apiLoginId: 'l' } }
+      : { status: 200, body: { quote: null, full: false, tournament: { ...VIEW, groups: [{ ...VIEW.groups[0], addOn: { name: 'Combat', events: ['combat'], oneCents: 2000, packageCents: 4000 } }] } } }),
+  });
+  p.open();
+  await settle();
+  await p.change('ep-rank', 'yellow');
+  assert.match(p.nodes['ep-picks'].innerHTML, /Combat Weapons/);
+  assert.doesNotMatch(p.nodes['ep-picks'].innerHTML, /processing fee/);
+});

@@ -279,3 +279,16 @@ test('while tournaments are not in use, the front desk sees no tournament part, 
   assert.match((await desk({ row: { ...priced, noPrice: ['guest'] }, setup: { on: false, saved: null } })).text(), /families sign up at the price of the event/);
   assert.match((await desk({ row: { ...priced, noPrice: ['member', 'guest'] }, setup: { on: false, saved: null } })).text(), /nobody can sign up for this tournament/);
 });
+
+test('a change on a package after its first date says that nothing goes back', async () => {
+  const noRefund = 'A 2-tournament package cannot be refunded after the first tournament.';
+  const page = await desk({ say: sent => {
+    if (sent.path === T + '/quote') return ok({ person: person0, price: null });
+    if (sent.path === `${T}/entries/${SIGN_UP}`) return ok({ after: { ...entry(), lines: [{ label: 'Traditional', cents: 12000 }], totalCents: 12000 }, paid: true, owedCents: 0, noRefund, saved: sent.body.preview !== true });
+    return undefined;
+  } });
+  await page.tap('tn-edit', 'Change');
+  await page.set({ 'data-tn-event': 'combat' }, false);
+  assert.match(page.text(), /Nothing to give back\. A 2-tournament package cannot be refunded after the first tournament\./);
+  assert.doesNotMatch(page.text(), /\$\d+ to give back/);
+});

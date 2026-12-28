@@ -12,6 +12,7 @@ import { LVLUP_SCHOOLS } from './class-access.ts';
 import { chicagoToday } from './dates.ts';
 import { deskEventPayments } from './desk-due.ts';
 import { CrmError } from './errors.ts';
+import { studentsBeingPaid } from './event-orders.ts';
 import { lockEventForStaff } from './event-seats.ts';
 import { featureOn } from './feature-flags.ts';
 import { memberCanSeeEvent, type EventVisibilityRow } from './home-school.ts';
@@ -234,7 +235,7 @@ const MAX_ROWS = 300;
 
 export type ListRow = { row: number; name: string; school: string; amount: string; paidAs: string; extras: string; note: string };
 export type Wanted = { amountPaidCents: number; group: TournamentGroup; oneEvent: boolean; extras: number; note: string | null };
-export type ListState = 'add' | 'on_list' | 'other_numbers' | 'canceled' | 'no_match' | 'more_than_one' | 'twice' | 'paid_here' | 'signed_up_here' | 'fix';
+export type ListState = 'add' | 'on_list' | 'other_numbers' | 'canceled' | 'no_match' | 'more_than_one' | 'twice' | 'checking' | 'paid_here' | 'signed_up_here' | 'fix';
 export type ListResult = {
   row: number; name: string; state: ListState; message: string;
   memberId: string | null; student: string | null; school: string | null;
@@ -319,6 +320,8 @@ function schoolId(value: string): string | null {
 }
 
 const ACTIVE = ['active', 'trial', 'on_hold', 'hold', 'frozen', 'paused'];
+/** Somebody who left can still have a spot that is paid. The roster and the message say it next to the name. */
+export const isActive = (status: unknown): boolean => ACTIVE.includes(String(status));
 type Found = { id: string; name: string; school: string; active: boolean };
 
 async function findStudents(db: Sql, names: string[]): Promise<Map<string, Found[]>> {
@@ -331,9 +334,37 @@ async function findStudents(db: Sql, names: string[]): Promise<Map<string, Found
     const last = String(row.last_name ?? '');
     const full = `${row.first_name ?? ''} ${last}`.trim();
     const keys = new Set([plain(full), row.preferred_name ? plain(`${row.preferred_name} ${last}`) : '']);
-    for (const key of keys) if (key && wanted.has(key)) out.set(key, [...(out.get(key) ?? []), { id: String(row.id), name: full, school: String(row.location_id), active: ACTIVE.includes(String(row.status)) }]);
+    for (const key of keys) if (key && wanted.has(key)) out.set(key, [...(out.get(key) ?? []), { id: String(row.id), name: full, school: String(row.location_id), active: isActive(row.status) }]);
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// The same student twice: on the list, and signed up as a guest on the public link.
+// ---------------------------------------------------------------------------
+
+export const sameName = plain;
+
+/** The guests signed up for an event, by name. Only a name, so it is a reason to look and never proof. */
+export async function guestNames(db: Sql, eventId: string): Promise<Set<string>> {
+  const rows = (await db.query(
+    `select coalesce(nullif(btrim(l.child_name), ''), l.guardian_name) as name from event_registrations r join leads l on l.id = r.lead_id
+      where r.event_id = $1 and r.member_id is null and r.status <> 'cancelled'`, [eventId])).rows;
+  return new Set(rows.map(row => plain(String(row.name ?? ''))).filter(Boolean));
+}
+const GUEST_TOO = 'A guest with this name signed up on the public link already. Check that it is not the same person.';
+
+/** On the public link: the name and the email are both those of a student who already paid for one of these dates. */
+export async function alreadyPaidGuest(db: Sql, eventIds: string[], email: string | null, names: string[]): Promise<string | null> {
+  if (!email || !(await paidListOn(db))) return null;
+  const rows = (await db.query(
+    `select m.first_name, m.last_name, m.preferred_name from tournament_prepaid p join event_registrations r on r.id = p.registration_id and r.status <> 'cancelled' join members m on m.id = p.member_id
+      where p.event_id = any($1::uuid[]) and p.removed_at is null and (
+        exists (select 1 from members own where (own.id = m.id or own.family_id = m.family_id) and lower(btrim(own.email)) = lower($2))
+        or exists (select 1 from guardian_families gf join guardians g on g.id = gf.guardian_id where gf.family_id = m.family_id and lower($2) in (lower(btrim(g.email)), lower(btrim(g.secondary_email)), lower(btrim(g.email_2)))))`,
+    [eventIds, email])).rows;
+  const known = new Set(rows.flatMap(row => [row.first_name, row.preferred_name].filter(Boolean).map(first => plain(`${first} ${row.last_name ?? ''}`))));
+  return names.find(name => known.has(plain(name))) ?? null;
 }
 
 /** Whether a student can go on the list now, and why not. */
@@ -344,11 +375,13 @@ async function standing(db: Sql, eventId: string, memberIds: string[]) {
        from event_registrations r left join tournament_entries t on t.registration_id = r.id
       where r.event_id = $1 and r.member_id = any($2::uuid[]) and r.status <> 'cancelled' order by r.status`, [eventId, memberIds])).rows : [];
   const desk = await deskEventPayments(db as unknown as Queryable, rows.map(row => String(row.id)));
+  const paying = await studentsBeingPaid(db as unknown as Queryable, eventId, memberIds);
   return (memberId: string): { prepaid: Prepaid | undefined; spot: { id: string; status: string } | null; stop: { state: ListState; message: string } | null } => {
     const prepaid = list.get(memberId);
     const row = rows.find(one => String(one.member_id) === memberId);
     const spot = row ? { id: String(row.id), status: String(row.status) } : null;
     // On the list with a spot: this is that spot. An old line whose spot was canceled says nothing about a new sign-up.
+    if (!prepaid?.registrationId && paying.has(memberId)) return { prepaid, spot, stop: { state: 'checking', message: 'A payment is still being checked. Not added.' } };
     if (prepaid?.registrationId || !row) return { prepaid, spot, stop: null };
     const kept = desk.get(String(row.id))?.keptCents ?? 0;
     if (row.order_id || kept > 0) {
@@ -391,6 +424,7 @@ export async function checkList(db: Sql, eventId: string, rules: TournamentRules
   const matched = rows.map(row => ({ row, ...one(row) }));
   const look = await standing(db, eventId, [...new Set(matched.flatMap(item => (item.student ? [item.student.id] : [])))]);
   const host = await eventHost(db, eventId);
+  const guests = await guestNames(db, eventId);
   const seen = new Set<string>();
   return matched.map(({ row, student, stop }) => {
     const wanted = wantedFrom(rules, row);
@@ -414,7 +448,7 @@ export async function checkList(db: Sql, eventId: string, rules: TournamentRules
     return {
       ...base, state: 'add' as const, wanted,
       message: [now.spot ? 'On the roster already. Will be marked as already paid.' : `Will be added to the roster.${student!.active ? '' : ' Not an active student now.'}`,
-        host && !memberCanSeeEvent({ locationId: student!.school }, host) ? CANNOT_SEE : '', looksLikeOne(wanted) ? `${usd(wanted.amountPaidCents)} is the price for one event. If they paid for one event, write ${oneName(wanted.group.name)}.` : ''].filter(Boolean).join(' '),
+        host && !memberCanSeeEvent({ locationId: student!.school }, host) ? CANNOT_SEE : '', guests.has(plain(row.name)) || guests.has(plain(student!.name)) ? GUEST_TOO : '', looksLikeOne(wanted) ? `${usd(wanted.amountPaidCents)} is the price for one event. If they paid for one event, write ${oneName(wanted.group.name)}.` : ''].filter(Boolean).join(' '),
     };
   });
 }
@@ -458,14 +492,17 @@ export async function saveOne(client: Sql, eventId: string, rules: TournamentRul
   if (!isUuid(memberId)) throw refuse(400, 'pick_student', 'Pick a student first.');
   const want = wantedFrom(rules, input);
   if (typeof want === 'string') throw refuse(400, 'bad_numbers', want);
-  const student = (await client.query(`select location_id from members where id = $1`, [memberId])).rows[0];
+  const student = (await client.query(`select first_name, last_name, preferred_name, location_id from members where id = $1`, [memberId])).rows[0];
   if (!student || !(LVLUP_SCHOOLS as readonly string[]).includes(String(student.location_id))) throw refuse(404, 'member_not_found', 'That student was not found at an LVLUP school.');
   await lockEventForStaff(client, eventId);
   const now = (await standing(client, eventId, [memberId]))(memberId);
   if (now.stop) throw refuse(409, now.stop.state, now.stop.message);
   await put(client, eventId, memberId, want, by);
   const host = await eventHost(client, eventId);
-  return { added: !now.prepaid?.registrationId, warning: host && !memberCanSeeEvent({ locationId: String(student.location_id) }, host) ? CANNOT_SEE : null };
+  const added = !now.prepaid?.registrationId;
+  const guests = added ? await guestNames(client, eventId) : new Set<string>();
+  const twice = [student.first_name, student.preferred_name].filter(Boolean).some(first => guests.has(plain(`${first} ${student.last_name ?? ''}`)));
+  return { added, warning: [host && !memberCanSeeEvent({ locationId: String(student.location_id) }, host) ? CANNOT_SEE : '', twice ? GUEST_TOO : ''].filter(Boolean).join(' ') || null };
 }
 
 /** Off the list. The spot on the roster stays and is not paid any more, so staff cancel it or take the payment. */
@@ -481,9 +518,11 @@ export async function takeOff(client: Sql, eventId: string, memberId: string, by
   await client.query(`update event_registrations set payment_status = null where id = $1 and source is null and order_id is null and payment_status = 'free'`, [prepaid.registrationId]);
 }
 
+/** guardianOnly: this login may not choose for that student, so the page says who can. */
+export type FamilyPaid = { memberId: string; name: string; chosen: boolean; eventNames: string[]; chooseBy: string | null; open: boolean; guardianOnly?: true };
 /** For a family's own list of events: which of their students already paid, by event. */
-export async function familyPrepaid(db: Sql, eventIds: string[], memberIds: string[]): Promise<Map<string, Array<{ memberId: string; name: string; chosen: boolean; eventNames: string[]; chooseBy: string | null; open: boolean }>>> {
-  const out = new Map<string, Array<{ memberId: string; name: string; chosen: boolean; eventNames: string[]; chooseBy: string | null; open: boolean }>>();
+export async function familyPrepaid(db: Sql, eventIds: string[], memberIds: string[]): Promise<Map<string, FamilyPaid[]>> {
+  const out = new Map<string, FamilyPaid[]>();
   if (!eventIds.length || !memberIds.length || !(await paidListOn(db))) return out;
   const rows = (await db.query(
     `select p.event_id::text as event_id, p.member_id::text as member_id, btrim(concat_ws(' ', coalesce(nullif(m.preferred_name, ''), m.first_name), m.last_name)) as name,

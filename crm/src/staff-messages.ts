@@ -28,7 +28,7 @@
  */
 import { assertStaff, canSeeLocation, platformRoleOf, type Actor } from './auth.ts';
 import { toE164 } from './automation-run.ts';
-import { isValidEmail } from './email-send.ts';
+import { isValidEmail, type SendProblem } from './email-send.ts';
 import { CrmError } from './errors.ts';
 import { renderStaffMessage, type MergePerson } from './message-merge.ts';
 import { isSuppressed, normalizeSuppressionAddress } from './message-suppressions.ts';
@@ -74,6 +74,8 @@ export type RecipientOutcome = {
   reason: string | null;
   /** Addresses that accepted the message, now or on an earlier try. */
   to: string[];
+  /** Whether it surely did not go out: busy or refused. Unclear when nobody can tell. */
+  problem?: SendProblem;
 };
 
 export function isStaffMessagePath(method: string, parts: string[]): boolean {
@@ -305,6 +307,7 @@ export async function deliverTo(
   let sent = false;
   const to: string[] = [];
   let reason: string | null = null;
+  let problem: SendProblem | undefined;
   for (const address of item.addresses) {
     const result = await deliverOutbound(env, {
       kind: 'broadcast',
@@ -320,12 +323,12 @@ export async function deliverTo(
     }, deps);
     if (result.sent) { sent = true; to.push(address); }
     else if (result.status === 'duplicate' && result.reason === 'sent') { already = true; to.push(address); }
-    else reason = result.reason || result.status;
+    else { reason = result.reason || result.status; problem = result.problem; }
   }
   const memberId = item.target.memberId;
   if (sent) return { memberId, status: 'sent', reason: null, to };
   if (already) return { memberId, status: 'already_sent', reason: null, to };
-  return { memberId, status: 'failed', reason, to };
+  return { memberId, status: 'failed', reason, to, ...(problem ? { problem } : {}) };
 }
 
 export function depsFor(pool: Sql, env: OutboundEnv, override?: OutboundDeps): OutboundDeps {

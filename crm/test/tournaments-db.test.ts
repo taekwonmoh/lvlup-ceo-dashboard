@@ -810,3 +810,82 @@ test('the staff list of events says whether tournament sign-up is open and for w
   await flip(true);
   assert.equal((await rows()).find((one: any) => one.id === event.id).tournamentOpen, true);
 });
+
+test('money that Billing gave back is not counted again when an event is added again', async () => {
+  await flip(true);
+  const event = await addEvent();
+  await setRules(event, 'invitational');
+  await belt(MEMBER, 'red_decided');
+  await pool.query('update merchant_accounts set pass_through = false');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const [three, one] = [{ group: 'traditional', events: ['forms', 'combat'] }, { group: 'traditional', events: ['forms'] }];
+  await pay(event, { [MEMBER]: three }, { methodId: card, expectedTotalCents: 8500 });
+  const { id } = await person(event);
+  const handled = (owedCents: number) => ask(manager, 'POST', `/v1/events/${event.id}/tournament/entries/${id}/handled`, { owedCents });
+  assert.equal((await change(event, id, one)).body.owedCents, -2500);
+  await refund(2500);
+  let now = await person(event);
+  assert.deepEqual([now.owedCents, now.paidCents, now.entry.totalCents], [0, 6000, 6000], 'it went back, so nothing is open');
+  assert.equal((await handled(-2500)).body.error.code, 'nothing_open');
+  assert.equal((await change(event, id, three)).body.owedCents, 2500);
+  now = await person(event);
+  assert.deepEqual([now.owedCents, now.paidCents, now.entry.totalCents], [2500, 6000, 8500], '$60 is here and it costs $85');
+  assert.equal(JSON.stringify(now.changes).includes('leftCents'), false);
+  // Collected at the desk, and taken off again: now $25 can go back again.
+  assert.equal((await handled(2500)).body.handled, true);
+  assert.equal((await person(event)).owedCents, 0);
+  assert.equal((await change(event, id, one)).body.owedCents, -2500);
+  assert.equal((await person(event)).owedCents, -2500);
+  assert.equal((await handled(-2500)).body.handled, true);
+  assert.equal((await change(event, id, three)).body.owedCents, 2500);
+  assert.equal((await person(event)).owedCents, 2500);
+});
+
+test('a part went back and the rest did not: only the rest is still open', async () => {
+  await flip(true);
+  const event = await addEvent();
+  await setRules(event, 'invitational');
+  await belt(MEMBER, 'red_decided');
+  await pool.query('update merchant_accounts set pass_through = false');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  await pay(event, { [MEMBER]: { group: 'traditional', events: ['forms', 'combat'] } }, { methodId: card, expectedTotalCents: 8500 });
+  const { id } = await person(event);
+  await change(event, id, { group: 'traditional', events: ['forms'] });
+  await refund(1000);
+  assert.equal((await person(event)).owedCents, -1500);
+});
+
+test('after the first date of a package nothing goes back: the change says so, and what stayed here pays for a later one', async () => {
+  const { first, second } = await pair();
+  await pool.query('update merchant_accounts set pass_through = false');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const more = { group: 'traditional', events: ['forms', 'combat'], package: true, jerseySize: 'Youth L' };
+  const seen = (await quote(first, { [MEMBER]: more })).body.quote.totalCents;
+  assert.equal((await pay(first, { [MEMBER]: more }, { methodId: card, expectedTotalCents: seen })).body.status, 'paid');
+  await pool.query(`update events set starts_on = $2 where id = $1`, [first.id, inDays(-1)]);
+  const { id } = await person(second);
+  const { package: _, ...less } = { ...more, events: ['forms'] };
+  const look = (await change(second, id, less, { preview: true })).body;
+  assert.deepEqual([look.owedCents, look.noRefund], [0, 'A 2-tournament package cannot be refunded after the first tournament.'], JSON.stringify(look));
+  assert.equal((await change(second, id, less)).body.owedCents, 0);
+  assert.equal((await person(second)).owedCents, 0);
+  // The same event again was paid all the time. One more is not.
+  assert.equal((await change(second, id, more)).body.owedCents, 0);
+  assert.equal((await change(second, id, { ...more, events: ['forms', 'combat', 'xtreme_forms'] })).body.owedCents, 4000);
+  assert.equal((await change(second, id, more)).body.owedCents, -4000, 'what nobody collected yet can still go');
+  assert.equal((await person(second)).owedCents, 0);
+});
+
+test('a tournament for every school: what a family paid is shown to whoever has the money of that school', async () => {
+  await flip(true);
+  const event = await addEvent({ location_id: null, all_schools: true });
+  const rules = await setRules(event, 'invitational', { who: owner, change: one => { one.visitorSchool = 'waunakee'; } });
+  assert.equal(rules.status, 200, JSON.stringify(rules.body));
+  await belt(MEMBER, 'red_decided');
+  await pool.query('update merchant_accounts set pass_through = false');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  assert.equal((await pay(event, { [MEMBER]: { group: 'traditional', events: ['forms'] } }, { methodId: card, expectedTotalCents: 6000 })).body.status, 'paid');
+  const see = async (moneySchools: string[]) => (await ask(login({ email: 'lead@example.test', platformRole: 'school_lead', locationIds: ['waunakee', 'verona'], moneySchools }), 'GET', `/v1/events/${event.id}/tournament/roster`)).body.people[0];
+  const [out, into] = [await see(['verona']), await see(['waunakee'])];
+  assert.deepEqual([out.paidCents, out.owedCents, into.paidCents, into.owedCents], [null, null, 6000, 0]);
+});
