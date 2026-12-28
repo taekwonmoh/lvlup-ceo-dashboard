@@ -59,9 +59,9 @@ test('1. back after a last day: the last old payment and the first new one go th
   await w.pool.query(`update imported_billing_schedules set crm_next_bill_on = '2027-01-26' where id = $1`, [old.schedule]);
   const quote = await ask({ startsOn: '2027-02-01' });
   assert.deepEqual([quote.alreadyIn, quote.also, quote.earlier], [false, null, 'After School, $129 a week, ends January 29, 2027. Payments up to then stay.']);
-  assert.equal((await add({ startsOn: '2027-02-01', firstBillOn: '2027-02-02' })).status, 201);
+  assert.equal((await add({ startsOn: '2027-02-01', firstBillOn: '2027-02-02', signupCents: 0 })).status, 201);
   assert.deepEqual(await run('2027-01-26'), [['After School', 'charge', 12900]]);
-  assert.deepEqual((await run('2027-02-02')).filter(row => row[1] === 'charge'), [['After School', 'charge', 22900]]);
+  assert.deepEqual((await run('2027-02-02')).filter(row => row[1] === 'charge'), [['After School', 'charge', 12900]]);
   const { undoScheduledCancellation } = await import('../src/scheduled-cancel.ts');
   assert.equal((await undoScheduledCancellation(w.pool as any, { HOLD_CANCEL_CRM_ENABLED: '1' } as any, { actor: owner, membershipId: old.membership, today: '2027-01-11' })).status, 200);
   assert.equal((await w.rows('select 1 from billing_second_plans_ok')).length, 0);

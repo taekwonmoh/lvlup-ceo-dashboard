@@ -106,7 +106,7 @@
     var b = body(ctx);
     if (!b) return '';
     if (!b.spots) return b.may.switches ? '<section class="gn-card gn-as-off"><div><strong>Spots and the waitlist are off.</strong><p class="gn-quiet">Turn them on to see how many spots are filled and to add students here.</p></div>' + btn(ctx, 'settings', 'Settings', '', 'big') + '</section>' : '';
-    return (note ? '<div class="gn-rule back gn-as-note" role="status" id="as-note" tabindex="-1"><strong>' + ctx.esc(note.words) + '</strong>' + (note.first ? 'First in line: ' + firstWords(ctx, note.first) + '. ' + btn(ctx, 'offer', 'Offer the spot', note.first.id, 'textbtn') : 'Nobody is on the waitlist.') + '</div>' : '') + cardHtml(ctx) + lineHtml(ctx);
+    return (note ? '<div class="gn-rule back gn-as-note" role="status" id="as-note" tabindex="-1"><strong>' + ctx.esc(note.words) + '</strong>' + (note.back ? '' : note.first ? 'First in line: ' + firstWords(ctx, note.first) + '. ' + btn(ctx, 'offer', 'Offer the spot', note.first.id, 'textbtn') : 'Nobody is on the waitlist.') + '</div>' : '') + cardHtml(ctx) + lineHtml(ctx);
   }
   function leaveButton(ctx, kid) {
     var b = body(ctx);
@@ -159,7 +159,7 @@
     return Object.assign({ child: { first: v.first, last: v.last, birthDate: v.birthDate, school: v.school, grade: v.grade }, parent: { name: v.pName, email: v.pEmail, phone: v.pPhone }, startsOn: v.startsOn },
       v.billPick && v.billPick !== 'other' ? { firstBillOn: v.billPick } : {}, v.another ? { anotherChild: true } : {}, sheet.row ? { requestId: sheet.row.id } : {}, sheet.familyId ? { familyId: sheet.familyId } : {}, sheet.newFamily ? { newFamily: true } : {});
   }
-  function another() { return sheet.other ? { weeklyCents: cents(sheet.v.weekly), signupCents: sheet.v.noFee ? 0 : sheet.quote.signupCents, priceReason: sheet.v.priceReason } : {}; }
+  function another() { return sheet.other ? { weeklyCents: cents(sheet.v.weekly), signupCents: sheet.v.noFee ? 0 : sheet.v.feeAgain ? sheet.quote.usualSignupCents : sheet.quote.signupCents, priceReason: sheet.v.priceReason } : {}; }
   function feeWords(ctx, fee) { return fee ? ' plus the ' + ctx.money(fee) + ' card fee' : ''; }
   function firstPayment(ctx, on, weekly, signup, fee, late) {
     late = late || 0;
@@ -213,10 +213,10 @@
     var family = q.family.state === 'new' ? 'New family' : q.family.name + ' is on file';
     var html = '<section class="gn-part gn-as-price" aria-live="polite"><h3>Price</h3>' + (q.alreadyIn ? '<p class="gn-wrong box">' + ctx.icon('alert') + '<span>' + ctx.esc(v.first) + ' is in After School already.</span></p>' : '') + facts([
       ['Every Tuesday', ctx.esc(q.words) + (q.weeklyFeeCents ? ' The card fee is ' + ctx.money(q.weeklyFeeCents) + ' more.' : '')],
-      ['First payment', sheet.other ? 'Follows the price you type. The card fee is added.' : billDay() ? firstPayment(ctx, billDay(), q.weeklyCents, q.signupCents, q.cardFeeCents, v.addMissed ? (q.missed || []).length : 0) : 'Choose the day.'], ['Last payment', kit().dayText(q.lastBillOn, LONG)],
+      ['First payment', sheet.other ? 'Follows the price you type. The card fee is added.' : billDay() ? firstPayment(ctx, billDay(), q.weeklyCents, q.signupCents, q.cardFeeCents, v.addMissed ? (q.missed || []).length : 0) : 'Choose the day.'], ['Signup fee', ctx.esc(q.signupWords || '')], ['Last payment', kit().dayText(q.lastBillOn, LONG)],
       ['Family', ctx.esc(family)], ['Card', ctx.esc(q.card.words)], ['Spot', ctx.esc(q.spot.words)], ['Also in', ctx.esc(q.also || '')], ['Before this', ctx.esc(q.earlier || '')],
     ]) + (q.noSchool ? '<p class="gn-wrong box">' + ctx.icon('alert') + '<span>' + ctx.esc(q.noSchool) + ' Check the first day.</span></p>' : '') + billHtml(ctx, q) + missedHtml(ctx, q) + aheadHtml(ctx, q);
-    if (may(ctx).price) html += sheet.other ? '<div class="gn-two">' + box(ctx, 'weekly', 'Price for each week', v.weekly, ' inputmode="decimal" maxlength="9"') + box(ctx, 'priceReason', 'Why this price', v.priceReason, ' maxlength="200"') + '</div>' + tick('noFee', 'No signup fee', v.noFee) + kit().button(ctx, 'ak-s-other', 'Use the usual price', { id: 'ak-s-other' }, 'textbtn')
+    if (may(ctx).price) html += sheet.other ? '<div class="gn-two">' + box(ctx, 'weekly', 'Price for each week', v.weekly, ' inputmode="decimal" maxlength="9"') + box(ctx, 'priceReason', 'Why this price', v.priceReason, ' maxlength="200"') + '</div>' + (q.signupCents ? tick('noFee', 'No signup fee', v.noFee) : q.usualSignupCents ? tick('feeAgain', 'Charge the ' + dollars(ctx, q.usualSignupCents) + ' signup fee again', v.feeAgain) : '') + kit().button(ctx, 'ak-s-other', 'Use the usual price', { id: 'ak-s-other' }, 'textbtn')
       : kit().button(ctx, 'ak-s-other', 'Use another price', { id: 'ak-s-other' }, 'textbtn');
     return html + '</section>';
   }
@@ -266,7 +266,9 @@
   }
 
   function leaveBody(ctx) {
-    return wrong(ctx) + '<p class="gn-rule">Weekly payments stop after the last day. The spot is free from the next day. Nothing is refunded by itself.</p>' + date(ctx, 'lastDay', 'Last day in After School', sheet.v.lastDay) + box(ctx, 'reason', 'Why they are leaving', sheet.v.reason, ' maxlength="200"') + foot(ctx, 'saveleave', 'Save the last day');
+    var c = sheet.back;
+    return wrong(ctx) + '<p class="gn-rule">Weekly payments stop after the last day. The spot is free from the next day. Nothing is refunded by itself.</p>' + date(ctx, 'lastDay', 'Last day in After School', sheet.v.lastDay) + box(ctx, 'reason', 'Why they are leaving', sheet.v.reason, ' maxlength="200"') +
+      (c ? '<div class="gn-rule ask" role="alert"><strong>' + ctx.esc(c.first) + ' is set to come back on ' + kit().dayText(c.on, LONG) + '.</strong><label for="gk-f-sp_comesBack">Does ' + ctx.esc(c.first) + ' still come back?<select id="gk-f-sp_comesBack"><option value="">Choose</option><option value="yes"' + (sheet.v.comesBack === 'yes' ? ' selected' : '') + '>Yes, keep that</option><option value="no"' + (sheet.v.comesBack === 'no' ? ' selected' : '') + '>No, take that off too</option></select></label></div>' : '') + foot(ctx, 'saveleave', 'Save the last day');
   }
 
   var SWITCHES = [['staff', 'Spots and the waitlist for staff', 'The count, Add a student, and the waitlist on this page.'], ['wait', 'Waitlist on the website', 'Families can get in line on goninja.net.'], ['join', 'Sign-up on the website', 'Families can sign up online, and private links work.'], ['email', 'Emails to families', 'On the waitlist, a spot is open, and signed up.']];
@@ -316,6 +318,7 @@
         if (b.quote) mine.quote = b.quote;
         if (b.sameName) mine.same = b.sameName;
         if (b.askedBefore && mine.quote) mine.quote.askedBefore = b.askedBefore;
+        if (b.comesBack) { mine.back = b.comesBack; mine.bad = ''; }
         if (b.agreed) { mine.more = b.agreed; mine.bad = ''; }
         if (b.settings) { mine.s = b.settings; mine.v = settingValues(b.settings); mine.was = JSON.stringify(mine.v); }
         if (b.joinNeeds && mine.s) mine.s.joinNeeds = b.joinNeeds;
@@ -344,6 +347,7 @@
     if (sheet.other && data.weeklyCents == null) { sheet.bad = 'Type the price for each week.'; ctx.render(); return; }
     if (sheet.other && !String(data.priceReason || '').trim()) { sheet.bad = 'Write why this price.'; ctx.render(); return; }
     if (sheet.v.yes) data.familySaidYes = true;
+    if (sheet.row && sheet.row.joined) data.cardWords = q.card.words;
     send(ctx, PATH + '/students', 'POST', data, function (b, mine) { mine.done = b; took(ctx, b.spots); ctx.side.focusOn('gk-title'); }, true);
   }
   function lineData(v) { return { child: { first: v.first, last: v.last, birthDate: v.birthDate, school: v.school, grade: v.grade }, parent: { name: v.pName, email: v.pEmail, phone: v.pPhone }, wantsOn: v.wantsOn || null, note: v.note, saysLvlup: !!v.saysLvlup, saysSibling: !!v.saysSibling }; }
@@ -354,7 +358,7 @@
   }
   function openAdd(ctx, row) {
     var j = row && row.joined;
-    open(ctx, 'add', Object.assign(person(row), { startsOn: j ? j.startsOn : schoolDay(row && row.wantsOn > ctx.today ? row.wantsOn : dayAfter(ctx.today)), firstBillOn: '', billPick: '', billReason: '', lineReason: '', addMissed: false, another: false, weekly: '', priceReason: '', noFee: false, yes: false }), { row: row || null, same: '' });
+    open(ctx, 'add', Object.assign(person(row), { startsOn: j ? j.startsOn : schoolDay(row && row.wantsOn > ctx.today ? row.wantsOn : dayAfter(ctx.today)), firstBillOn: '', billPick: '', billReason: '', lineReason: '', addMissed: false, another: false, weekly: '', priceReason: '', noFee: false, feeAgain: false, yes: false }), { row: row || null, same: '' });
   }
   function openOffer(ctx, row) { open(ctx, 'offer', { startsOn: schoolDay(row.wantsOn && row.wantsOn > ctx.today ? row.wantsOn : dayAfter(ctx.today)), reason: '' }, { row: row }); }
   function change(ctx, data, done) { send(ctx, PATH + '/' + encodeURIComponent(sheet.row.id), 'POST', Object.assign({ version: sheet.row.version }, data), done); }
@@ -386,14 +390,14 @@
     else if (act === 'offer') { if (row) openOffer(ctx, row); else { kit().stale('after-line'); ctx.render(); } }
     else if (act === 'words') { if (row && row.offer) open(ctx, 'offer', {}, { row: row, done: row.offer, sent: null }); }
     else if (act === 'one') { if (row) open(ctx, 'one', { why: '' }, { row: row }); }
-    else if (act === 'leave') open(ctx, 'leave', { lastDay: '', reason: '' }, { memberId: id, first: (((body(ctx) || {}).kids || []).filter(function (kid) { return kid.memberId === id; })[0] || {}).first });
+    else if (act === 'leave') open(ctx, 'leave', { lastDay: '', reason: '', comesBack: '' }, { memberId: id, first: (((body(ctx) || {}).kids || []).filter(function (kid) { return kid.memberId === id; })[0] || {}).first });
     else if (act === 'settings') { var s = (body(ctx) || {}).settings; if (s) open(ctx, 'settings', settingValues(s), { s: s }); }
     else if (act === 'student') { close(ctx); ctx.openMember(id); }
     else if (!sheet) return true;
     else if (act === 'quote') price(ctx);
     else if (act === 'save') save(ctx);
     else if (act === 'copy') copy(ctx);
-    else if (act === 'other') { sheet.other = !sheet.other; sheet.v.noFee = false; sheet.v.weekly = String(sheet.quote.weeklyCents / 100); ctx.render(); }
+    else if (act === 'other') { sheet.other = !sheet.other; sheet.v.noFee = false; sheet.v.feeAgain = false; sheet.v.weekly = String(sheet.quote.weeklyCents / 100); ctx.render(); }
     else if (act === 'family') { sheet.familyId = id; sheet.newFamily = !id; sheet.choices = null; price(ctx); }
     else if (act === 'saveline') {
       if (sheet.row) change(ctx, Object.assign({ action: 'change' }, lineData(sheet.v)), function (b) { took(ctx, b.spots); close(ctx); ctx.toast('ok', 'Saved.'); });
@@ -403,8 +407,8 @@
     else if (act === 'back') change(ctx, { action: 'take_back' }, function (b) { took(ctx, b.spots); close(ctx); ctx.toast('ok', 'The offer was taken back.'); });
     else if (act === 'ask' || act === 'keep') { sheet.ask = act === 'ask'; ctx.side.focusOn('gk-title'); ctx.render(); }
     else if (act === 'remove') change(ctx, { action: 'remove', why: sheet.v.why }, function (b) { took(ctx, b.spots); close(ctx); ctx.toast('ok', 'Taken off the list.'); });
-    else if (act === 'saveleave') send(ctx, PATH + '/leave', 'POST', { memberId: sheet.memberId, lastDay: sheet.v.lastDay, reason: sheet.v.reason }, function (b, mine) {
-      note = { words: mine.first + '’s last day is ' + kit().dayText(b.lastDay, LONG) + '. The spot is free from ' + kit().dayText(b.freeFrom, LONG) + '.', first: b.firstInLine };
+    else if (act === 'saveleave') send(ctx, PATH + '/leave', 'POST', Object.assign({ memberId: sheet.memberId, lastDay: sheet.v.lastDay, reason: sheet.v.reason }, sheet.back && sheet.v.comesBack ? { comesBack: sheet.v.comesBack === 'yes' } : {}), function (b, mine) {
+      note = { words: mine.first + '’s last day is ' + kit().dayText(b.lastDay, LONG) + '. ' + (b.backOn ? mine.first + ' is back on ' + kit().dayText(b.backOn, LONG) + '.' : 'The spot is free from ' + kit().dayText(b.freeFrom, LONG) + '.'), first: b.firstInLine, back: !!b.backOn };
       took(ctx, b.spots); opener = ''; close(ctx); ctx.side.focusOn('as-note', 'show');
     });
     else if (act === 'switch') { var turn = {}; turn[id] = !sheet.s.on[id]; put(ctx, { on: turn }); }
@@ -431,13 +435,15 @@
     id = id.slice(8);
     if (!(id in sheet.v)) return false;
     sheet.v[id] = target.type === 'checkbox' ? target.checked : target.value;
+    // Another last day can be before or after the day they come back, so that is asked again.
+    if (sheet.kind === 'leave' && id === 'lastDay' && sheet.back) { sheet.back = null; sheet.v.comesBack = ''; ctx.render(); return true; }
     if (sheet.kind !== 'add') return true;
     // Another first day has other bill days. Another name or birth date is another child.
     if (id === 'startsOn') { sheet.v.billPick = ''; sheet.v.firstBillOn = ''; sheet.v.addMissed = false; }
     if (['first', 'last', 'birthDate'].indexOf(id) >= 0) { sheet.same = ''; sheet.v.another = false; }
     if (['billPick', 'addMissed'].indexOf(id) >= 0) { ctx.render(); return true; }
     // Something the price depends on changed: ask again before saving.
-    if (['school', 'grade', 'weekly', 'priceReason', 'noFee', 'yes', 'firstBillOn', 'billReason', 'lineReason'].indexOf(id) < 0 && (sheet.quote || sheet.choices)) {
+    if (['school', 'grade', 'weekly', 'priceReason', 'noFee', 'feeAgain', 'yes', 'firstBillOn', 'billReason', 'lineReason'].indexOf(id) < 0 && (sheet.quote || sheet.choices)) {
       sheet.quote = null; sheet.choices = null; sheet.more = null;
       if (id.charAt(0) === 'p') { sheet.familyId = ''; sheet.newFamily = false; }
       ctx.render();

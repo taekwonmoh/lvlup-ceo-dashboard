@@ -124,6 +124,8 @@ test('Finish shows what the family agreed to, and asks before more', async () =>
   await page.press('save');
   page.has('Avery is in After School from');
   assert.equal(page.calls().at(-1)![1].requestId, avery.id);
+  // The words about the card go along, so the server can say when another one pays by now.
+  assert.equal(page.calls().at(-1)![1].cardWords, 'No card yet. Add one before the first payment.');
 });
 
 test('an offer: the words to copy, the reason for a later family, and taking it back', async () => {
@@ -160,6 +162,39 @@ test('leaving: the page says when the spot is free and who is first', async () =
   assert.deepEqual(page.calls(), [['POST leave', { memberId: id(2001), lastDay: ahead(20), reason: 'Moving away' }]]);
   page.has('Milo’s last day is');
   page.has('First in line: Avery Birch');
+});
+
+test('leaving, and set to come back: the page asks which, and sends the answer', async () => {
+  const back = no(409, 'comes_back', 'Riley is set to come back. Nothing was saved.', { comesBack: { first: 'Milo', on: ahead(30) } });
+  const as: any = spotsOn({ replies: { 'POST leave': (body: any, A: any) => (body.comesBack === undefined ? back : { status: 200, body: { lastDay: body.lastDay, freeFrom: ahead(6), backOn: body.comesBack ? ahead(30) : null, firstInLine: A.spots().firstInLine, spots: A.spots() } }) } });
+  const page = await boot(as);
+  await page.press('leave', id(2001));
+  page.type({ lastDay: ahead(5), reason: 'A break' });
+  await page.press('saveleave');
+  page.has('Milo is set to come back on');
+  page.has('Does Milo still come back?');
+  page.type({ comesBack: 'yes' });
+  await page.press('saveleave');
+  assert.deepEqual(page.calls().map(([, body]: any) => body.comesBack), [undefined, true]);
+  page.has('Milo is back on');
+  page.hasNot('The spot is free from');
+});
+
+test('a child who was here before pays no signup fee, the page says why, and a manager can still charge it', async () => {
+  const as: any = spotsOn({ students: 28 }), usual = as.quote;
+  as.quote = () => usual({ signupCents: 0, firstPaymentCents: 12900, signupWords: 'The signup fee was paid on January 19, 2027. It is not charged again.' });
+  const page = await boot(as);
+  await page.press('add');
+  page.type(RILEY);
+  await page.press('quote');
+  page.has('The signup fee was paid on January 19, 2027. It is not charged again.');
+  page.has('No signup fee.');
+  await page.press('other');
+  page.has('Charge the $100 signup fee again');
+  page.tick('feeAgain');
+  page.type({ priceReason: 'New school year' });
+  await page.press('save');
+  assert.deepEqual([page.calls().at(-1)![1].signupCents, page.calls().at(-1)![1].priceReason], [10000, 'New school year']);
 });
 
 test('something typed is not thrown away by one press on Close', async () => {

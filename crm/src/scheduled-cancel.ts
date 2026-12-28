@@ -17,7 +17,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { assertLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { addDays } from './holds.ts';
-import { BACK_IN, endMembership, ownMemberships, refuseOverFamilyHold } from './billing-schedule.ts';
+import { askAboutBothAgain, endMembership, isBackAfter, ownMemberships, refuseOverFamilyHold } from './billing-schedule.ts';
 import { recordApprovedHoldFreeze } from './membership-lifecycle.ts';
 import { CrmError } from './errors.ts';
 import { dropIntroCredit } from './intro-credit.ts';
@@ -531,6 +531,7 @@ export async function changeScheduledCancellation(
         where id = $1 and status = 'pending_cancel'`,
       [membership.id, endsOn],
     );
+    await askAboutBothAgain(client, membership.id, membership.location_id);
     await audit(client, actor.email, 'cancel_changed', 'scheduled_cancellation', open.id, membership.location_id);
     return { ...open, effective_on: effectiveOn };
   });
@@ -562,7 +563,7 @@ async function withdrawCancel(client: Sql, open: ScheduledRow, actorEmail: strin
     [open.membership_id, status, open.prior_ends_on],
   );
   // A student came back to After School after this last day, and got a new weekly bill. Now that the old one goes on too, billing asks which one is right.
-  if (open.location_id === 'goninjaW') await client.query(`delete from billing_second_plans_ok k using imported_billing_schedules s where s.membership_id = $1 and s.id in (k.schedule_id, k.other_schedule_id) and k.note = $2`, [open.membership_id, BACK_IN]);
+  await askAboutBothAgain(client, open.membership_id, open.location_id);
   await audit(client, actorEmail, 'cancel_withdrawn', 'scheduled_cancellation', open.id, open.location_id);
   return status;
 }
@@ -678,38 +679,44 @@ export async function runDueCancellations(pool: SqlPool, input: {
  * Members list: the member leaves on a later day. Billing stops from that day and the
  * daily job ends the membership then. Returns how many memberships will end.
  */
-export async function scheduleMemberCancel(pool: SqlPool, input: {
+export async function scheduleMemberCancel(pool: SqlPool, input: MemberCancel): Promise<number> {
+  return withTx(pool, client => scheduleMemberCancelIn(client, input));
+}
+type MemberCancel = {
   memberId: string; locationId: string; effectiveOn: string; reason: string; actorEmail: string | null; today: string;
   /** Only these. Without it, every membership the student has on their own. */
   membershipIds?: string[];
-}): Promise<number> {
-  return withTx(pool, async client => {
-    const memberships = (await ownMemberships(client, input.memberId, ['trial', 'active', 'hold', 'past_due', 'pending_cancel']))
-      .filter(id => !input.membershipIds || input.membershipIds.includes(id));
-    for (const membershipId of memberships) {
-      const now = (await client.query(`select status::text as status, ends_on::text as ends_on, location_id from memberships where id = $1`, [membershipId])).rows[0];
-      const open = await loadOpen(client, membershipId);
-      const id = open
-        ? String((await client.query(
-          `update scheduled_cancellations set effective_on = $2, earliest_completion_on = least(earliest_completion_on, $2::date),
-                  received_on = least(received_on, $2::date), reason = $3, updated_by = $4, updated_at = now()
-            where id = $1 returning id::text as id`,
-          [open.id, input.effectiveOn, input.reason, input.actorEmail],
-        )).rows[0].id)
-        : String((await client.query(
-          `insert into scheduled_cancellations
-             (membership_id, location_id, received_on, earliest_completion_on, effective_on, status, reason, notice_days, resume_status, prior_ends_on, source, created_by)
-           values ($1, $2, $3, $4, $4, 'scheduled', $5, 0, $6, $7, 'staff', $8) returning id::text as id`,
-          [membershipId, now.location_id, input.today, input.effectiveOn, input.reason, now.status, now.ends_on, input.actorEmail],
-        )).rows[0].id);
-      await client.query(
-        `update memberships set status = 'pending_cancel', ends_on = $2 where id = $1`,
-        [membershipId, endsOnForCancel(input.effectiveOn, open ? open.prior_ends_on : now.ends_on)],
-      );
-      await audit(client, input.actorEmail || '', open ? 'cancel_changed' : 'cancel_scheduled', 'scheduled_cancellation', id, String(now.location_id));
-    }
-    return memberships.length;
-  });
+};
+/** The same, inside a transaction that is open already. */
+export async function scheduleMemberCancelIn(client: Sql, input: MemberCancel): Promise<number> {
+  const memberships = (await ownMemberships(client, input.memberId, ['trial', 'active', 'hold', 'past_due', 'pending_cancel']))
+    .filter(id => !input.membershipIds || input.membershipIds.includes(id));
+  for (const membershipId of memberships) {
+    const now = (await client.query(`select status::text as status, ends_on::text as ends_on, location_id from memberships where id = $1`, [membershipId])).rows[0];
+    const open = await loadOpen(client, membershipId);
+    // They left After School and are back on a newer membership. The older one keeps its last day, or both would be billed.
+    if (now.ends_on && input.effectiveOn > addDays(now.ends_on, 1) && await isBackAfter(client, membershipId, String(now.location_id))) continue;
+    const id = open
+      ? String((await client.query(
+        `update scheduled_cancellations set effective_on = $2, earliest_completion_on = least(earliest_completion_on, $2::date),
+                received_on = least(received_on, $2::date), reason = $3, updated_by = $4, updated_at = now()
+          where id = $1 returning id::text as id`,
+        [open.id, input.effectiveOn, input.reason, input.actorEmail],
+      )).rows[0].id)
+      : String((await client.query(
+        `insert into scheduled_cancellations
+           (membership_id, location_id, received_on, earliest_completion_on, effective_on, status, reason, notice_days, resume_status, prior_ends_on, source, created_by)
+         values ($1, $2, $3, $4, $4, 'scheduled', $5, 0, $6, $7, 'staff', $8) returning id::text as id`,
+        [membershipId, now.location_id, input.today, input.effectiveOn, input.reason, now.status, now.ends_on, input.actorEmail],
+      )).rows[0].id);
+    await client.query(
+      `update memberships set status = 'pending_cancel', ends_on = greatest($2::date, started_on) where id = $1`,
+      [membershipId, endsOnForCancel(input.effectiveOn, open ? open.prior_ends_on : now.ends_on)],
+    );
+    await askAboutBothAgain(client, membershipId, String(now.location_id));
+    await audit(client, input.actorEmail || '', open ? 'cancel_changed' : 'cancel_scheduled', 'scheduled_cancellation', id, String(now.location_id));
+  }
+  return memberships.length;
 }
 
 export async function executeDueCancellations(

@@ -163,14 +163,16 @@ async function getInLine(ctx: PublicCtx): Promise<Answer> {
       if ((await loadRequests(client, 'r.press_key = $2', [key]))[0]) return null;
       const there = await liveRequest(client, childKeyOf(line.child)), state = there ? stateOf(there, now) : null;
       if (!there) return null;
-      if (state === 'ran_out') {
+      const own = tidy(there.email).toLowerCase() === typed.parent.email;
+      // Only the family itself gives up its place for the end of the line. For another email staff see that somebody asked.
+      if (state === 'ran_out' && own) {
         const back = await backInLine(client, there, line.wantsOn, now);
         await askedAgain(client, back, line, now);
         return { row: back, link: false };
       }
       await askedAgain(client, there, line, now);
       // The family of an offer may not have seen the email. The link goes only to the address on the offer.
-      if (state !== 'offered' || !locked.on.join || tidy(there.email).toLowerCase() !== typed.parent.email || (there.link_sent_at && now.getTime() - new Date(there.link_sent_at).getTime() < LINK_AGAIN_MS)) return null;
+      if (state !== 'offered' || !locked.on.join || !own || (there.link_sent_at && now.getTime() - new Date(there.link_sent_at).getTime() < LINK_AGAIN_MS)) return null;
       await client.query(`update gn_after_school_requests set link_sent_at = $2, updated_by = 'Online', updated_at = clock_timestamp() where id = $1`, [there.id, now]);
       await audit(client, { by: 'Online', action: 'gn_after_school_asked_again', entity: 'gn_after_school_request', id: there.id, locationId: PLACE, text: `The family of ${there.child_first} ${there.child_last} asked again on the website while a spot is held for them.${locked.on.email ? ' The email with the private link goes out again.' : ' Emails are off. Send them the private link.'}` });
       return { row: there, link: true };

@@ -518,8 +518,30 @@ export async function ensureBillingSchedule(client: Sql, input: {
 
 /** How the reason of the first After School payment begins: the week, and what is added to it. A new price before it goes through finds it with this (billing-price.ts). */
 export const FIRST_WEEK = 'First week ';
-/** The note on two After School bills of one child, the ended one and the new one (after-school-spots.ts). When the last day is taken back, the note says which pair has to be asked about again (scheduled-cancel.ts). */
+/** The whole reason, for the database: "First week $129 and 2 weeks before it (Jan 19, 2027, Jan 26, 2027) and the one-time $100 signup fee". */
+export const FIRST_WEEK_WHOLE = '^First week [$][0-9,.]*[0-9]( and (the week|[0-9]+ weeks) before it [(][^)]*[)])?( and the one-time [$][0-9,.]*[0-9] signup fee)?$';
+/** The note on two After School bills of one child, the ended one and the new one (after-school-spots.ts). */
 export const BACK_IN = 'Back in After School after a last day';
+/**
+ * That note is a yes to two bills because one ends before the other begins. Once the ended one goes on into
+ * the time of the other, the yes is taken away, and billing asks which one is right instead of charging both.
+ */
+export async function askAboutBothAgain(client: Sql, membershipId: string, locationId: string): Promise<void> {
+  if (locationId !== 'goninjaW') return;
+  await client.query(
+    `delete from billing_second_plans_ok k using imported_billing_schedules s, memberships ms, imported_billing_schedules o, memberships om
+      where s.membership_id = $1 and ms.id = s.membership_id and om.id = o.membership_id and k.note = $2 and o.id <> s.id
+        and s.id in (k.schedule_id, k.other_schedule_id) and o.id in (k.schedule_id, k.other_schedule_id)
+        and coalesce(ms.ends_on >= om.started_on, true) and coalesce(om.ends_on >= ms.started_on, true)`, [membershipId, BACK_IN]);
+}
+/** The child of this membership has a last day on it, and a newer After School membership that begins after that day. */
+export async function isBackAfter(client: Sql, membershipId: string, locationId: string): Promise<boolean> {
+  return locationId === 'goninjaW' && !!(await client.query(
+    `select 1 from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
+       join billing_second_plans_ok k on s.id in (k.schedule_id, k.other_schedule_id) and k.note = $2
+       join imported_billing_schedules o on o.id in (k.schedule_id, k.other_schedule_id) and o.id <> s.id join memberships om on om.id = o.membership_id
+      where ms.id = $1 and om.started_on > ms.ends_on and om.status::text in ('active', 'past_due', 'hold', 'pending_cancel') limit 1`, [membershipId, BACK_IN])).rows[0];
+}
 
 /** Bill the new price at the new school from the next bill on. The bill date does not change. */
 export async function changeBillingPlan(client: Sql, input: {
@@ -548,8 +570,9 @@ export async function changeBillingPlan(client: Sql, input: {
  * A declined or unclear bill from before stays on the staff list, but is not tried again.
  */
 export async function endMembership(client: Sql, input: { membershipId: string; endsOn: string; today: string }): Promise<void> {
+  // A membership that has not begun ends on its first day: a last day before it is not allowed.
   await client.query(
-    `update memberships set status = 'cancelled', next_bill_on = null, ends_on = least(ends_on, $2::date) where id = $1`,
+    `update memberships set status = 'cancelled', next_bill_on = null, ends_on = greatest(least(ends_on, $2::date), started_on) where id = $1`,
     [input.membershipId, input.endsOn],
   );
   await client.query(`update imported_billing_schedules set schedule_status = 'cancelled' where membership_id = $1 and schedule_status in ('active', 'paused')`, [input.membershipId]);
@@ -590,10 +613,11 @@ export async function endMembership(client: Sql, input: { membershipId: string; 
 export async function restartMembership(client: Sql, input: { membershipId: string; today: string }): Promise<string | null> {
   const row = (await client.query(
     `update memberships set status = 'active', ends_on = null where id = $1 and status = 'cancelled'
-     returning extract(day from anchor_on)::int as start_day`,
+     returning extract(day from anchor_on)::int as start_day, location_id`,
     [input.membershipId],
   )).rows[0];
   if (!row) return null;
+  await askAboutBothAgain(client, input.membershipId, String(row.location_id));
   const schedule = (await client.query(
     `select id::text as id, billing_cadence, gymdesk_next_bill_on::text as gymdesk_next_bill_on
        from imported_billing_schedules where membership_id = $1 and schedule_status = 'cancelled'

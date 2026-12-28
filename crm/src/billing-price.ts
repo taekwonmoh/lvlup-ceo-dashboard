@@ -14,12 +14,13 @@ import { applyImportedDiscount, dueDateOf, feeCentsFor, loadSchoolBilling, merch
 import { planFamily } from './billing-family.ts';
 import { schoolsTakenOver } from './billing-next-run.ts';
 import { saveOwedAgain } from './billing-items.ts';
-import { FIRST_WEEK } from './billing-schedule.ts';
+import { FIRST_WEEK, FIRST_WEEK_WHOLE } from './billing-schedule.ts';
 import { reasonText } from './billing-words.ts';
 import { findCardPayload } from './card-guard.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
+import { AFTER_SCHOOL_AT } from './gn-words.ts';
 import { dollars } from './party-words.ts';
 import { plansToPick } from './plan-pick.ts';
 import { TUITION_KINDS } from './payments-ledger.ts';
@@ -292,12 +293,12 @@ export async function changePrice(pool: SqlPool, actor: Actor, rawId: string, bo
         where s.id = $1`,
       [row.id, amountCents, kept?.cents ?? null, kept?.on ?? null],
     );
-    // The first payment of an After School student is one amount with the signup fee. Its week follows the new price, as long as no bill was made from it.
-    await client.query(
+    // The first payment of an After School student is one amount with the signup fee. Its week follows the new price, as long as no bill was made from it. Only the whole sentence that Add a student writes is one of those.
+    if (row.location_id === AFTER_SCHOOL_AT) await client.query(
       `update scheduled_payment_overrides o set new_amount_cents = o.new_amount_cents + $2::int - o.original_amount_cents, original_amount_cents = $2, reason = regexp_replace(o.reason, '^' || $4 || '[$][0-9,.]*[0-9]', $4 || $5)
-        where o.membership_id = $1 and o.undone_at is null and not o.skip and o.new_amount_cents is not null and o.original_amount_cents = $3 and left(o.reason, length($4)) = $4
+        where o.membership_id = $1 and o.undone_at is null and not o.skip and o.new_amount_cents is not null and o.original_amount_cents = $3 and o.reason ~ $6
           and not exists (select 1 from recurring_billing_items i where i.membership_id = o.membership_id and i.bill_date in (o.due_on, coalesce(o.new_due_on, o.due_on)))`,
-      [row.membership_id, amountCents, was.cents, FIRST_WEEK, dollars(amountCents)]);
+      [row.membership_id, amountCents, was.cents, FIRST_WEEK, dollars(amountCents), FIRST_WEEK_WHOLE]);
     await saveOwedAgain(client, [String(row.id)]);
     await client.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'billing_price_changed', 'billing_schedule', $2, $3, $4::jsonb)`,

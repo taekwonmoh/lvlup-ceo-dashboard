@@ -42,7 +42,7 @@
     return (kid.memberId ? '<button type="button" class="gn-name"' + k.foundId(kid) + ' data-act="ak-open" data-id="' + ctx.esc(kid.memberId) + '">' + name + '</button>' : '<strong class="gn-name">' + name + '</strong>') +
       '<span class="gn-quiet">' + (kid.age != null ? 'Age ' + ctx.esc(kid.age) : 'Age: ' + k.NOTHING) + '</span>' +
       (kid.startsLater ? '<span class="gn-tag">Starts ' + k.dayText(kid.startsOn) + '</span>' : '') +
-      (kid.lastDay && Date.parse(kid.lastDay) - Date.parse(ctx.today) < 30 * 86400000 ? '<span class="gn-tag warn">Last day ' + k.dayText(kid.lastDay, { month: 'short', day: 'numeric', year: 'numeric' }) + '</span>' : '') + k.noteHtml(ctx, kid);
+      (kid.lastDay && Date.parse(kid.lastDay) - Date.parse(ctx.today) < 30 * 86400000 ? '<span class="gn-tag warn">Last day ' + k.dayText(kid.lastDay, { month: 'short', day: 'numeric', year: 'numeric' }) + (kid.backOn ? ', back ' + k.dayText(kid.backOn, { month: 'short', day: 'numeric' }) : '') + '</span>' : '') + k.noteHtml(ctx, kid);
   }
   /** Typed on the website about this child, and not confirmed. The same window as for camps. */
   function toldOf(kid) { return (kid.told || []).filter(function (one) { return !one.own; })[0] || null; }

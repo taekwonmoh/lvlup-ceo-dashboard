@@ -494,7 +494,8 @@ function scheduleRow(row: Record<string, unknown>): ScheduleRow {
 }
 
 /** Cash and check families. A method chosen in the CRM outranks what GymDesk had. */
-function paysInPerson(row: ScheduleRow): boolean {
+/** The family pays this bill at the desk, so no saved card is charged for it. */
+export function paysInPerson(row: Pick<ScheduleRow, 'manualPayment' | 'autopayMethod' | 'methodType'>): boolean {
   if (row.manualPayment) return true;
   if (row.autopayMethod === 'card' || row.autopayMethod === 'bank') return false;
   return classifyPaymentMethod(row.methodType || '') === 'manual';
