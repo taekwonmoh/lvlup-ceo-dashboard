@@ -160,6 +160,17 @@ test('buildAudienceQuery: programs, ranks, and age add parameterized clauses', (
   assert.doesNotMatch(q.text.toLowerCase(), /insert|update|delete|charge|authorize/);
 });
 
+test('buildAudienceQuery: the plan program is read as text, so it can be compared with the text[] parameter', () => {
+  // plans.program is a Postgres enum (program_code). Compared as an enum with a text[] parameter,
+  // Postgres refuses the query: "operator does not exist: program_code = text" (42883). The real
+  // database run is in newsletter-audience-speed.test.ts.
+  const q = buildAudienceQuery({ location: 'verona', programs: ['taekwondo'] }, ASOF);
+  assert.match(q.text, /select p\.program::text as program\s+from membership_members mm/);
+  assert.match(q.text, /prog\.program = any\(\$3::text\[\]\)/);
+  assert.doesNotMatch(q.text, /taekwondo/, 'the code is a parameter, never part of the SQL');
+  assert.deepEqual(q.params, ['verona', 'active', ['taekwondo']]);
+});
+
 test('program filter is not tied to a hard-coded enum — an expanded program code matches', () => {
   // 'adp' / 'legacy' are not in today's 5-value enum; the opaque-string match still works.
   const f: AudienceFilter = { location: 'waunakee', programs: ['adp', 'legacy'] };

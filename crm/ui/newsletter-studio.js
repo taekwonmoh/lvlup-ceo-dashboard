@@ -4,10 +4,19 @@
     on: false, loaded: false, drafts: [], templates: [], history: [],
     draft: null, options: { schools: [], programs: [], ranks: [], groups: [], presets: [], leadStatuses: [] },
     preview: 'desktop', confirm: false, image: null, saveNote: '', error: '',
-    html: '', subject: '', dirty: false, saveSeq: 0, saving: false,
+    html: '', subject: '', dirty: false, saveSeq: 0, saving: 0,
+    // Answers can come late. `drawn` is the newsletter whose boxes are on screen, `visit` goes up each
+    // time another newsletter is opened, `openSeq` each time one is asked for, `historySeq` likewise.
+    // `savesOnWay` holds, by newsletter id, the save that has not been answered yet.
+    drawn: null, visit: 0, openSeq: 0, historySeq: 0, savesOnWay: {},
     source: false, sourceText: '', dialog: null, historyDetail: null,
     undo: [], redo: [], summary: null, locked: false,
+    // The preview: the picture and the count come in two answers, so each has its own place here.
+    previewSeq: 0, previewHtml: '', counting: false, countFailed: false, countWhy: '',
+    // Tests on their way, by newsletter id. The note under the button belongs to the newsletter that is open.
+    testing: {}, testNote: '',
   };
+  var COUNT_WAIT_MS = 30000;
   var saveTimer = 0;
   var SCHOOLS = {
     waunakee: 'Waunakee', verona: 'Verona', eastmad: 'East Madison', deforest: 'DeForest',
@@ -50,6 +59,9 @@
   }
 
   function capture() {
+    // The boxes on screen are read only while they show the newsletter that is open. Right after
+    // another one is opened they still hold the one before, until the page is drawn again.
+    if (!state.draft || state.drawn !== state.draft.id) return;
     var editor = root.document.getElementById('nl-editor');
     var subject = root.document.getElementById('nl-subject');
     var source = root.document.getElementById('nl-source');
@@ -71,6 +83,8 @@
 
   function pull(ctx) {
     if (!ctx.live) return Promise.resolve();
+    // A save that starts while the list is on its way makes the list older than the page.
+    var saves = state.saveSeq;
     return api(ctx, '/v1/newsletters/status').then(function (res) {
       state.on = !!(res.ok && res.body && res.body.on);
       state.loaded = true;
@@ -88,7 +102,7 @@
         if (!state.draft && state.drafts[0]) openDraft(state.drafts[0]);
         else if (state.draft) {
           var fresh = state.drafts.filter(function (row) { return row.id === state.draft.id; })[0];
-          if (fresh && !state.dirty && !state.saving) openDraft(fresh);
+          if (fresh && !state.dirty && !state.saving && saves === state.saveSeq) openDraft(fresh);
         }
         ctx.render();
       });
@@ -96,6 +110,19 @@
   }
 
   function openDraft(draft) {
+    if (!state.draft || state.draft.id !== draft.id) {
+      // Another newsletter: the picture, the count, the send question, and the test note are not this one's.
+      state.previewSeq += 1;
+      state.previewHtml = '';
+      state.counting = false;
+      state.countFailed = false;
+      state.summary = null;
+      state.confirm = false;
+      state.confirmCount = 0;
+      state.testNote = '';
+      state.saveNote = '';
+      state.visit += 1;
+    }
     state.draft = draft;
     state.html = draft.html || '';
     state.subject = draft.subject || '';
@@ -106,12 +133,51 @@
     state.source = false;
   }
 
+  /** Is this newsletter the one that is open? An answer that comes late asks before it writes anything. */
+  function isOpen(id) {
+    return !!state.draft && state.draft.id === id;
+  }
+
+  /** The newsletter that is open now, to hold on to while an answer is on its way. */
+  function mark() {
+    var id = state.draft.id;
+    var visit = state.visit;
+    return {
+      id: id,
+      name: state.subject,
+      /** Still open, and not left and come back to in between. */
+      stayed: function () { return isOpen(id) && state.visit === visit; },
+    };
+  }
+
+  /** Words about a newsletter. When another one is open by now, they are told with the name of the one they are about. */
+  function tell(ctx, tone, about, text) {
+    if (!ctx.toast) return;
+    ctx.toast(tone, isOpen(about.id) ? text : '“' + (about.name || 'Your other newsletter') + '”: ' + text);
+  }
+
+  /**
+   * Put another newsletter on screen. What was typed in the one being left and not yet sent to the
+   * server is saved to it first, while its boxes are still there to read. Then the page is drawn,
+   * so the boxes never show one newsletter while another is open.
+   */
+  function switchTo(ctx, draft) {
+    if (state.draft && state.draft.id !== draft.id && saveTimer) save(ctx);
+    openDraft(draft);
+    ctx.render();
+  }
+
+  /** The words of the open newsletter as they stand now: the HTML view's text while that view is open, else the editor's. */
+  function words() {
+    return state.source ? state.sourceText : state.html;
+  }
+
   function saveSoon(ctx) {
     if (state.locked) return;
     state.dirty = true;
     state.saveNote = 'Saving…';
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(function () { save(ctx); }, 700);
+    saveTimer = setTimeout(function () { saveTimer = 0; save(ctx); }, 700);
   }
 
   function editorHtml() {
@@ -138,21 +204,38 @@
   }
 
   function save(ctx) {
+    // This save sends everything there is, so a save that was waiting for its turn is not needed.
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = 0; }
     if (!state.draft || state.locked) return Promise.resolve();
     capture();
     var seq = ++state.saveSeq;
-    var html = state.source ? state.sourceText : state.html;
+    var saved = mark();
+    var html = words();
     var subject = state.subject;
-    state.saving = true;
-    return api(ctx, '/v1/newsletters/' + state.draft.id, {
+    var audience = state.draft.audience;
+    state.saving += 1;
+    var onWay = api(ctx, '/v1/newsletters/' + saved.id, {
       method: 'PATCH',
-      body: { subject: subject, html: html, brand: state.draft.brand, audience: state.draft.audience || audienceFrom(ctx) },
-    }).then(function (res) {
-      state.saving = false;
+      body: { subject: subject, html: html, brand: state.draft.brand, audience: audience || audienceFrom(ctx) },
+    });
+    state.savesOnWay[saved.id] = onWay;
+    return onWay.then(function (res) {
+      state.saving -= 1;
+      if (state.savesOnWay[saved.id] === onWay) delete state.savesOnWay[saved.id];
+      if (!isOpen(saved.id)) {
+        // Another newsletter is open now. Nothing of this answer is written into it: not the id, not
+        // the words, not the audience, not a note. A save that failed is told with the name it was for.
+        if (!res.ok) tell(ctx, 'bad', saved, (res.body && res.body.error && res.body.error.message) || 'Could not save.');
+        return;
+      }
       if (seq !== state.saveSeq) return;
       if (res.ok) {
+        // Who gets it may have been changed while this save was on its way. That choice stays, and is saved next.
+        var chosen = state.draft.audience;
+        var same = chosen === audience;
         state.draft = res.body.draft;
-        if (!state.dirty || (state.html === html && state.subject === subject)) state.dirty = false;
+        if (!same) state.draft.audience = chosen;
+        if (!state.dirty || (words() === html && state.subject === subject && same)) state.dirty = false;
         state.saveNote = state.dirty ? 'Saving…' : 'Saved';
         state.error = '';
         if (state.dirty) saveSoon(ctx);
@@ -170,16 +253,25 @@
   }
 
   function upload(ctx, file) {
+    // The picture belongs to the newsletter that was open when it was dropped, pasted or chosen.
+    var into = mark();
     return root.CrmEmailPictures.prepare(file, 1600).then(function (blob) {
       return root.CrmEmailPictures.put('/v1/newsletters/images', blob);
     }).then(function (res) {
       if (!res.ok) throw new Error((res.body && res.body.error && res.body.error.message) || 'Upload failed.');
+      if (!isOpen(into.id)) {
+        // Another newsletter is open now. The picture is not put into it.
+        tell(ctx, 'bad', into, 'The picture was not added, because another newsletter was opened. Open that newsletter and add it again.');
+        return;
+      }
       insertHtml('<img src="' + res.body.url + '" alt="" width="480" align="center" data-nl-image="' + res.body.id + '">');
       capture();
       saveSoon(ctx);
       hydrateImages();
     }).catch(function (err) {
-      state.error = err.message || 'That image could not be added.';
+      var why = err.message || 'That image could not be added.';
+      if (!isOpen(into.id)) { tell(ctx, 'bad', into, why); return; }
+      state.error = why;
       ctx.render();
     });
   }
@@ -210,6 +302,44 @@
     if (s.leads) bits.push('leads (' + (s.leadStatuses || []).join(', ') + ')');
     return s.ready + ' addresses at ' + schools + '. Families that share an email are counted once. ' +
       s.held + ' held back.' + (bits.length ? ' Audience: ' + bits.join('; ') + '.' : '');
+  }
+
+  /** What stands where the count goes: still counting, could not count (with a way to try again), or the count. */
+  function countHtml() {
+    if (state.counting) return 'Counting who gets this…';
+    if (state.countFailed) {
+      return esc((state.countWhy ? state.countWhy + ' ' : '') + 'Could not count who gets this. Try again.') +
+        ' <button type="button" class="nl-quiet" data-nl="count">Count again</button>';
+    }
+    return esc(state.summary ? summaryText() : '');
+  }
+
+  function drawCount() {
+    var count = root.document.getElementById('nl-count');
+    if (count) count.innerHTML = countHtml();
+  }
+
+  function drawPicture(body) {
+    state.previewHtml = body || '';
+    var frame = root.document.getElementById('nl-preview');
+    if (!frame) return;
+    frame.className = 'nl-preview-frame' + (state.preview === 'phone' ? ' phone' : '');
+    frame.srcdoc = state.previewHtml;
+  }
+
+  /** Is a test of the newsletter that is open still on its way? */
+  function testing() {
+    return !!(state.draft && state.testing[state.draft.id]);
+  }
+
+  function drawTest() {
+    var note = root.document.getElementById('nl-test-note');
+    if (note) note.textContent = state.testNote;
+    var button = root.document.querySelector('[data-nl="test"]');
+    if (button) {
+      button.disabled = testing();
+      button.textContent = testing() ? 'Sending the test…' : 'Send a test to me';
+    }
   }
 
   function html(ctx) {
@@ -305,11 +435,12 @@
         '<div class="nl-actions">' +
         '<button type="button" class="nl-quiet" data-nl="preview" data-mode="desktop">Desktop preview</button>' +
         '<button type="button" class="nl-quiet" data-nl="preview" data-mode="phone">Phone preview</button>' +
-        '<button type="button" class="nl-quiet" data-nl="test">Send a test to me</button>' +
+        '<button type="button" class="nl-quiet" data-nl="test"' + (testing() ? ' disabled' : '') + '>' + (testing() ? 'Sending the test…' : 'Send a test to me') + '</button>' +
         '<button type="button" class="nl-quiet" data-nl="duplicate">Duplicate</button>' +
         (draft.status === 'scheduled' ? '<button type="button" class="nl-quiet" data-nl="cancel">Cancel schedule</button>' : '') +
         (draft.status === 'attention' ? '<button type="button" class="nl-quiet" data-nl="retry-uncertain">Review uncertain deliveries</button>' : '') +
         '</div>' +
+        '<p class="nl-note" id="nl-test-note" role="status">' + esc(state.testNote) + '</p>' +
         '<label class="nl-field">Schedule in America/Chicago<input id="nl-when" type="datetime-local" value="' + esc(draft.scheduledLocal || draft.scheduled_local || '') + '"></label>' +
         '<div class="nl-actions">' +
         '<button type="button" class="nl-quiet" data-nl="' + (state.locked ? 'reschedule' : 'ask-schedule') + '">' + (state.locked ? 'Change schedule time' : 'Schedule') + '</button>' +
@@ -337,7 +468,7 @@
       (state.options.groups || []).map(function (row) { return '<option value="' + esc(row.id) + '"' + (aud && aud.groupIds[0] === row.id ? ' selected' : '') + '>' + esc(row.name) + '</option>'; }).join('') +
       '</select></label>' +
       '<button type="button" class="big" data-nl="count">Show recipient count</button>' +
-      '<p class="nl-meta" id="nl-count">' + esc(state.summary ? summaryText() : '') + '</p>' +
+      '<p class="nl-meta" id="nl-count" role="status">' + countHtml() + '</p>' +
       '<h2>History</h2><p class="nl-meta">Opens and clicks appear when the mail service reports them. Bounces, unsubscribes, and unclear deliveries stay visible here.</p>' +
       '</aside></div></section>';
   }
@@ -366,6 +497,8 @@
   }
 
   function bind(ctx) {
+    // The page has just been drawn: the boxes on screen are those of the newsletter that is open.
+    state.drawn = state.draft ? state.draft.id : null;
     var editor = root.document.getElementById('nl-editor');
     if (editor) {
       editor.addEventListener('input', function () { state.dirty = true; saveSoon(ctx); });
@@ -398,6 +531,9 @@
         if (file) upload(ctx, file);
       });
     }
+    // The page was drawn again (a note at the top does that). The picture stays.
+    var frame = root.document.getElementById('nl-preview');
+    if (frame && state.previewHtml) frame.srcdoc = state.previewHtml;
     var file = root.document.getElementById('nl-file');
     if (file) file.addEventListener('change', function () { if (file.files[0]) upload(ctx, file.files[0]); });
     hydrateImages();
@@ -455,6 +591,16 @@
     capture();
   }
 
+  /**
+   * A newsletter that was just made (new, from a template, or a copy). It opens only if nothing else
+   * was opened or asked for while it was being made. Otherwise it waits in Drafts, and a note says so.
+   */
+  function made(ctx, res, asked, copyOf) {
+    if (res.ok && asked === state.openSeq) switchTo(ctx, res.body.draft);
+    else if (res.ok && ctx.toast) ctx.toast('ok', copyOf ? '“' + (copyOf.name || 'Your other newsletter') + '”: The copy is in Drafts.' : 'Your new newsletter is in Drafts.');
+    return pull(ctx);
+  }
+
   function handle(ctx, el) {
     var act = el.getAttribute('data-nl');
     if (!act) return false;
@@ -462,15 +608,22 @@
     if (act === 'new' || act === 'starter') {
       var brand = el.getAttribute('data-brand');
       var starter = (state.templates.starters || []).filter(function (row) { return row.brand === brand; })[0];
+      var newAsked = ++state.openSeq;
       return api(ctx, '/v1/newsletters', { method: 'POST', body: { brand: brand, subject: starter && starter.subject, html: starter && starter.html } }).then(function (res) {
-        if (res.ok) openDraft(res.body.draft);
-        return pull(ctx);
+        return made(ctx, res, newAsked, null);
       });
     }
     if (act === 'open') {
-      return api(ctx, '/v1/newsletters/' + el.getAttribute('data-id')).then(function (res) {
-        if (res.ok) openDraft(res.body.draft);
-        ctx.render();
+      var openAsked = ++state.openSeq;
+      var openId = el.getAttribute('data-id');
+      // A save of that newsletter may still be on its way, when it was left a moment ago. It is read
+      // after that save has been answered, so it opens with what was saved and not with what was there before.
+      var read = function () { return api(ctx, '/v1/newsletters/' + openId); };
+      return (state.savesOnWay[openId] || Promise.resolve()).then(read, read).then(function (res) {
+        // Another one was asked for after this one. That one opens, whichever answer comes first.
+        if (openAsked !== state.openSeq) return;
+        if (res.ok) switchTo(ctx, res.body.draft);
+        else ctx.render();
       });
     }
     if (act === 'undo' && state.undo.length) {
@@ -547,33 +700,96 @@
     }
     if (act === 'count' || act === 'preview') {
       if (act === 'preview') state.preview = el.getAttribute('data-mode') || 'desktop';
+      var seq = ++state.previewSeq;
+      var current = function () { return seq === state.previewSeq; };
+      state.counting = true;
+      state.countFailed = false;
+      state.countWhy = '';
+      drawCount();
       var run = state.locked ? Promise.resolve() : save(ctx);
       return run.then(function () {
-        return api(ctx, '/v1/newsletters/' + state.draft.id + '/preview', { method: 'POST', body: { audience: collectAudience(ctx), html: state.source ? state.sourceText : state.html } });
-      }).then(function (res) {
-        if (res.ok) {
-          state.summary = res.body.summary || { ready: res.body.recipientCount, held: (res.body.held || []).length, schools: collectAudience(ctx).locationIds };
+        // The save came back after another newsletter was opened: that one was not asked about.
+        if (!current()) return;
+        var path = '/v1/newsletters/' + state.draft.id + '/preview';
+        var body = { audience: collectAudience(ctx), html: words() };
+        var noPicture = false;
+        var counted = null;
+        // The picture does not wait for the count. Each is drawn when its own answer comes.
+        // "Show recipient count" asks for both too, so the picture is never older than the words.
+        var picture = api(ctx, path, {
+          method: 'POST', body: { pictureOnly: true, audience: body.audience, html: body.html },
+        }).then(function (res) {
+          if (!current()) return;
+          if (res.ok) { drawPicture(res.body.html); return; }
+          // The count's answer holds a picture too.
+          noPicture = true;
+          if (counted) drawPicture(counted.html);
+        });
+        var failed = function (why) {
+          state.counting = false;
+          state.countFailed = true;
+          state.countWhy = why || '';
+          drawCount();
+        };
+        var slow = setTimeout(function () { if (current() && state.counting) failed(''); }, COUNT_WAIT_MS);
+        var count = api(ctx, path, { method: 'POST', body: body }).then(function (res) {
+          clearTimeout(slow);
+          if (!current()) return;
+          if (!res.ok) {
+            // A reason the server gives in plain words (a school this login cannot open, a phone number in the text) is said as it is.
+            failed(res.status >= 400 && res.status < 500 && res.body && res.body.error && res.body.error.message);
+            return;
+          }
+          counted = res.body;
+          state.counting = false;
+          state.countFailed = false;
+          state.summary = res.body.summary || { ready: res.body.recipientCount, held: (res.body.held || []).length, schools: body.audience.locationIds };
           state.confirmCount = res.body.recipientCount;
-        }
-        var count = root.document.getElementById('nl-count');
-        if (count && res.ok) count.textContent = summaryText();
-        var frame = root.document.getElementById('nl-preview');
-        if (frame && res.ok) {
-          frame.className = 'nl-preview-frame' + (state.preview === 'phone' ? ' phone' : '');
-          frame.srcdoc = res.body.html || '';
-        }
-        if (!res.ok) state.error = (res.body && res.body.error && res.body.error.message) || 'Preview failed.';
+          if (noPicture) drawPicture(res.body.html);
+          drawCount();
+        });
+        return Promise.all([picture, count]);
       });
     }
     if (act === 'test') {
-      return save(ctx).then(function () { return api(ctx, '/v1/newsletters/' + state.draft.id + '/test', { method: 'POST', body: {} }); })
-        .then(function (res) { ctx.toast(res.ok && res.body.sent ? 'ok' : 'bad', res.ok && res.body.sent ? 'Test email sent to you.' : ((res.body && res.body.error && res.body.error.message) || 'The test did not send.')); });
+      // One press, one test: a second press while the first is on its way does nothing.
+      // The test belongs to the newsletter that was open when the button was pressed.
+      var tested = state.draft.id;
+      var testedName = state.subject;
+      if (state.testing[tested]) return true;
+      state.testing[tested] = true;
+      state.testNote = '';
+      drawTest();
+      return save(ctx).then(function () { return api(ctx, '/v1/newsletters/' + tested + '/test', { method: 'POST', body: {} }); })
+        .then(function (res) {
+          var body = res.body || {};
+          if (res.ok && body.sent && body.redirected) return 'Test sent to ' + body.to + ', the test inbox. Check that inbox.';
+          if (res.ok && body.sent) return 'Test sent to ' + (body.to || 'your email') + '. Check your inbox.';
+          if (res.ok) return body.message || 'The test did not send.';
+          return (body.error && body.error.message) || (res.offline ? 'The test did not send. Check your connection and try again.' : 'The test did not send.');
+        }, function () {
+          return 'The test did not send.';
+        }).then(function (note) {
+          delete state.testing[tested];
+          if (state.draft && state.draft.id === tested) {
+            state.testNote = note;
+            drawTest();
+            return;
+          }
+          // Another newsletter is open now. The answer is not written under it; it is told with the name of the one it was for.
+          capture();
+          if (ctx.toast) ctx.toast(/^Test sent to /.test(note) ? 'ok' : 'bad', '“' + (testedName || 'Your other newsletter') + '”: ' + note);
+        });
     }
     if (act === 'ask-send' || act === 'ask-schedule') {
       state.pending = act === 'ask-schedule' ? 'schedule' : 'send';
+      // The question is asked only under the newsletter the button was pressed on, and only while it stays open.
+      var asking = mark();
       return save(ctx).then(function () {
-        return api(ctx, '/v1/newsletters/' + state.draft.id + '/preview', { method: 'POST', body: { audience: collectAudience(ctx) } });
+        if (!asking.stayed()) return null;
+        return api(ctx, '/v1/newsletters/' + asking.id + '/preview', { method: 'POST', body: { audience: collectAudience(ctx) } });
       }).then(function (res) {
+        if (!res || !asking.stayed()) return;
         state.confirm = true;
         state.confirmCount = res.ok ? res.body.recipientCount : 0;
         if (res.ok) state.summary = res.body.summary;
@@ -582,70 +798,91 @@
     }
     if (act === 'confirm-no') { state.confirm = false; ctx.render(); return true; }
     if (act === 'confirm-send') {
-      var path = state.pending === 'schedule' ? '/schedule' : '/send';
-      var body = { confirm: true, audience: collectAudience(ctx), html: state.html, subject: state.subject };
-      if (state.pending === 'schedule') body.scheduledLocal = String((root.document.getElementById('nl-when') || {}).value || '').slice(0, 16);
-      return api(ctx, '/v1/newsletters/' + state.draft.id + path, { method: 'POST', body: body }).then(function step(res) {
+      // The send, each further step of it, and what is said at the end all belong to the newsletter
+      // that was open when "Yes, send" was pressed, whatever is open when the answers come.
+      var sending = mark();
+      var how = state.pending;
+      var path = how === 'schedule' ? '/schedule' : '/send';
+      // With HTML view open, the words are the ones in that view: the same words the draft was saved with.
+      var body = { confirm: true, audience: collectAudience(ctx), html: words(), subject: state.subject };
+      if (how === 'schedule') body.scheduledLocal = String((root.document.getElementById('nl-when') || {}).value || '').slice(0, 16);
+      var lastRemaining = null;
+      var stalls = 0;
+      return api(ctx, '/v1/newsletters/' + sending.id + path, { method: 'POST', body: body }).then(function step(res) {
         if (res.ok && res.body && res.body.remaining > 0) {
-          if (state.lastRemaining === res.body.remaining) state.stalls = (state.stalls || 0) + 1;
-          else state.stalls = 0;
-          state.lastRemaining = res.body.remaining;
-          if (state.stalls >= 2) {
-            ctx.toast('bad', 'Sending paused because no further addresses went out. The timer will keep trying.');
+          if (lastRemaining === res.body.remaining) stalls += 1;
+          else stalls = 0;
+          lastRemaining = res.body.remaining;
+          if (stalls >= 2) {
+            tell(ctx, 'bad', sending, 'Sending paused because no further addresses went out. The timer will keep trying.');
             return pull(ctx);
           }
-          var wait = state.stalls ? 1500 : 0;
+          var wait = stalls ? 1500 : 0;
           return new Promise(function (resolve) { setTimeout(resolve, wait); }).then(function () {
-            return api(ctx, '/v1/newsletters/' + state.draft.id + '/continue', { method: 'POST', body: {} });
+            return api(ctx, '/v1/newsletters/' + sending.id + '/continue', { method: 'POST', body: {} });
           }).then(step);
         }
-        state.confirm = false;
-        ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? (state.pending === 'schedule' ? 'Newsletter scheduled.' : 'Newsletter queued.') : ((res.body && res.body.error && res.body.error.message) || 'Nothing was sent.'));
+        if (sending.stayed()) state.confirm = false;
+        tell(ctx, res.ok ? 'ok' : 'bad', sending, res.ok ? (how === 'schedule' ? 'Newsletter scheduled.' : 'Newsletter queued.') : ((res.body && res.body.error && res.body.error.message) || 'Nothing was sent.'));
         return pull(ctx);
       });
     }
     if (act === 'reschedule') {
+      var moved = mark();
       var when = String((root.document.getElementById('nl-when') || {}).value || '').slice(0, 16);
-      return api(ctx, '/v1/newsletters/' + state.draft.id + '/reschedule', { method: 'POST', body: { scheduledLocal: when } }).then(function (res) {
-        ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? 'Schedule time updated.' : ((res.body && res.body.error && res.body.error.message) || 'The time was not changed.'));
+      return api(ctx, '/v1/newsletters/' + moved.id + '/reschedule', { method: 'POST', body: { scheduledLocal: when } }).then(function (res) {
+        tell(ctx, res.ok ? 'ok' : 'bad', moved, res.ok ? 'Schedule time updated.' : ((res.body && res.body.error && res.body.error.message) || 'The time was not changed.'));
         return pull(ctx);
       });
     }
     if (act === 'cancel') {
-      return api(ctx, '/v1/newsletters/' + state.draft.id + '/cancel', { method: 'POST', body: {} }).then(function () { state.locked = false; return pull(ctx); });
+      var cancelled = mark();
+      return api(ctx, '/v1/newsletters/' + cancelled.id + '/cancel', { method: 'POST', body: {} }).then(function (res) {
+        // Only the newsletter whose schedule was cancelled is unlocked, and only when the server did cancel it.
+        if (res.ok && isOpen(cancelled.id)) state.locked = false;
+        return pull(ctx);
+      });
     }
     if (act === 'duplicate') {
-      return api(ctx, '/v1/newsletters/' + state.draft.id + '/duplicate', { method: 'POST', body: {} }).then(function (res) {
-        if (res.ok) openDraft(res.body.draft);
-        return pull(ctx);
+      var original = mark();
+      var copyAsked = ++state.openSeq;
+      return api(ctx, '/v1/newsletters/' + original.id + '/duplicate', { method: 'POST', body: {} }).then(function (res) {
+        return made(ctx, res, copyAsked, original);
       });
     }
     if (act === 'save-template') {
       if (!state.templateName) { state.dialog = { kind: 'template', label: 'Template name', value: '' }; ctx.render(); return true; }
       var name = state.templateName;
       state.templateName = '';
-      return save(ctx).then(function () {
-        return api(ctx, '/v1/newsletters/templates', { method: 'POST', body: { name: name, brand: state.draft.brand, subject: state.subject, html: state.html } });
+      // The template is made from the newsletter that is open now, not from the one open when its save comes back.
+      var saving = save(ctx);
+      var template = { name: name, brand: state.draft.brand, subject: state.subject, html: words() };
+      return saving.then(function () {
+        return api(ctx, '/v1/newsletters/templates', { method: 'POST', body: template });
       }).then(function () { return pull(ctx); });
     }
     if (act === 'use-template') {
       var tpl = (state.templates.templates || []).filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
       if (!tpl) return true;
+      var tplAsked = ++state.openSeq;
       return api(ctx, '/v1/newsletters', { method: 'POST', body: { brand: tpl.brand, subject: tpl.subject, html: tpl.html } }).then(function (res) {
-        if (res.ok) openDraft(res.body.draft);
-        return pull(ctx);
+        return made(ctx, res, tplAsked, null);
       });
     }
     if (act === 'history') {
+      var historyAsked = ++state.historySeq;
       return api(ctx, '/v1/newsletters/history/' + el.getAttribute('data-id')).then(function (res) {
+        // Another send was pressed after this one, or the list was closed: this answer is not shown.
+        if (historyAsked !== state.historySeq) return;
         if (res.ok) state.historyDetail = res.body;
         ctx.render();
       });
     }
-    if (act === 'history-close') { state.historyDetail = null; ctx.render(); return true; }
+    if (act === 'history-close') { state.historySeq += 1; state.historyDetail = null; ctx.render(); return true; }
     if (act === 'retry-uncertain') {
-      return api(ctx, '/v1/newsletters/' + state.draft.id + '/retry-uncertain', { method: 'POST', body: {} }).then(function (res) {
-        ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? ('Retried ' + (res.body.retried || 0) + '. Already sent ' + (res.body.reconciled || 0) + '.') : 'Uncertain deliveries were left as they are.');
+      var retried = mark();
+      return api(ctx, '/v1/newsletters/' + retried.id + '/retry-uncertain', { method: 'POST', body: {} }).then(function (res) {
+        tell(ctx, res.ok ? 'ok' : 'bad', retried, res.ok ? ('Retried ' + (res.body.retried || 0) + '. Already sent ' + (res.body.reconciled || 0) + '.') : 'Uncertain deliveries were left as they are.');
         return pull(ctx);
       });
     }

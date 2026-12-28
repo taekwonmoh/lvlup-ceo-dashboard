@@ -373,6 +373,87 @@ test('audience filters, readable names, and inactive members', async () => {
   assert.deepEqual(leadSummary.leadStatuses, ['New']);
 });
 
+test('the picture of the email comes back without counting anybody, and the count is its own answer', async () => {
+  const audience = { locationIds: ['verona'], includeMembers: true, includeLeads: true };
+  const created = await call('POST', ['v1', 'newsletters'], { brand: 'lvlup', subject: 'Picture first', html: '<p>Hi {first}, see you at class.</p>', audience });
+  const id = (created.body as { draft: { id: string } }).draft.id;
+  // Every query the picture needs is written down. None of them may look at a family.
+  const asked: string[] = [];
+  const watched = { query: (text: string, params?: unknown[]) => { asked.push(text); return pool.query(text, params); }, connect: () => pool.connect() };
+  const picture = await handleNewsletters({
+    method: 'POST', parts: ['v1', 'newsletters', id, 'preview'], body: { pictureOnly: true, audience, html: '<p>Hi {first}, new words.</p>' }, env, pool: watched as never, deps: deps(),
+    actor: { role: 'admin', email: 'staff@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: false, platformRole: 'owner' } as never,
+  });
+  const shown = picture.body as Record<string, unknown>;
+  assert.equal(picture.status, 200);
+  assert.equal(shown.pictureOnly, true);
+  assert.equal(shown.subject, 'Picture first');
+  assert.match(String(shown.html), /Hi Alex, new words\./, 'a made-up name, and the words on the page now');
+  assert.match(String(shown.html), /<a href="#"[^>]*>Unsubscribe from newsletters<\/a>/);
+  for (const key of ['recipientCount', 'familyCount', 'held', 'summary', 'sample']) assert.equal(key in shown, false, key);
+  assert.ok(asked.length > 0 && asked.length <= 6, String(asked.length));
+  for (const text of asked) assert.doesNotMatch(text, /\b(members|guardians|guardian_families|leads|message_suppressions|newsletter_optouts|notification_preferences|message_choices|family_logins|member_groups)\b/, text);
+
+  // The other call counts as it always did, and still carries a picture.
+  const count = await call('POST', ['v1', 'newsletters', id, 'preview'], { audience });
+  const counted = count.body as { recipientCount: number; summary: { ready: number }; html: string; subject: string };
+  assert.equal(typeof counted.recipientCount, 'number');
+  assert.equal(counted.summary.ready, counted.recipientCount);
+  assert.equal(counted.subject, 'Picture first');
+  assert.match(counted.html, /see you at class/);
+
+  // The picture is still only for a school this login can open.
+  await assert.rejects(
+    () => call('POST', ['v1', 'newsletters', id, 'preview'], { pictureOnly: true, audience: { locationIds: ['waunakee'] } }, {
+      actor: { role: 'staff', platformRole: 'school_lead', email: 'staff@example.test', locationIds: ['verona'], familyIds: [], memberId: null, canFinance: false },
+    }),
+    (err: { status?: number }) => err.status === 404,
+  );
+});
+
+test('a test goes to the staff member who pressed the button, and the answer says where it went', async () => {
+  const created = await call('POST', ['v1', 'newsletters'], { brand: 'lvlup', subject: 'Try me', html: '<p>Hi {first}</p>', audience: { locationIds: ['verona'], includeMembers: true } });
+  const id = (created.body as { draft: { id: string } }).draft.id;
+  sent.length = 0;
+  const went = await call('POST', ['v1', 'newsletters', id, 'test']);
+  assert.deepEqual(went.body, { sent: true, status: 'sent', reason: null, to: 'staff@example.test' });
+  assert.deepEqual(sent.map(row => row.to), ['staff@example.test']);
+
+  // Test mode lets only listed addresses through. The answer says so in plain words, and nothing goes out.
+  sent.length = 0;
+  const held = await call('POST', ['v1', 'newsletters', id, 'test'], {}, {
+    actor: { role: 'admin', platformRole: 'owner', email: 'desk@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: false },
+  });
+  const why = held.body as { sent: boolean; to: string; message: string };
+  assert.equal(why.sent, false);
+  assert.equal(why.to, 'desk@example.test');
+  assert.equal(why.message, 'Email is in test mode, and your address is not on the test list. Nothing was sent.');
+  assert.equal(sent.length, 0);
+
+  // A copy that sends every email to one test inbox: the answer names that inbox, because that is where the test is.
+  sent.length = 0;
+  const moved = await handleNewsletters({
+    method: 'POST', parts: ['v1', 'newsletters', id, 'test'], body: {}, pool, deps: deps(),
+    env: { ...env, OUTBOUND_MODE: 'redirect', OUTBOUND_REDIRECT_EMAIL: 'Inbox@example.test', OUTBOUND_ALLOWED_RECIPIENTS: 'inbox@example.test' } as never,
+    actor: { role: 'admin', platformRole: 'owner', email: 'desk@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: false } as never,
+  });
+  assert.deepEqual(sent.map(row => row.to), ['inbox@example.test']);
+  assert.deepEqual(moved.body, { sent: true, status: 'sent', reason: null, to: 'inbox@example.test', redirected: true });
+
+  // The test inbox is not set: nothing goes out, and no inbox is named as if it had.
+  sent.length = 0;
+  const nowhere = await handleNewsletters({
+    method: 'POST', parts: ['v1', 'newsletters', id, 'test'], body: {}, pool, deps: deps(),
+    env: { ...env, OUTBOUND_MODE: 'redirect', OUTBOUND_REDIRECT_EMAIL: '', OUTBOUND_ALLOWED_RECIPIENTS: 'inbox@example.test' } as never,
+    actor: { role: 'admin', platformRole: 'owner', email: 'desk@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: false } as never,
+  });
+  const lost = nowhere.body as { sent: boolean; to: string; redirected?: boolean };
+  assert.equal(lost.sent, false);
+  assert.equal(lost.to, 'desk@example.test');
+  assert.equal('redirected' in lost, false);
+  assert.equal(sent.length, 0);
+});
+
 test('rerunning the waiver migration keeps newsletter_studio', async () => {
   const sql = await (await import('node:fs/promises')).readFile(new URL('../migrations/241_waiver_easy_sign.sql', import.meta.url), 'utf8');
   await pool.query(sql);
