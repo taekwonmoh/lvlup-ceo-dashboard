@@ -25,7 +25,7 @@ import { assertRateLimit, networkOf, type PublicGuardEnv } from './public-guard.
 import { withTx, type SqlPool } from './query.ts';
 import { savedSettings } from './school-settings-read.ts';
 import { emailFromForSchool, familyContactEmail, schoolSender } from './school-senders.ts';
-import { pressSaved, readTags, REQUEST_KEY, saveWebRequest, tidyLine, type WebRequest } from './web-leads.ts';
+import { boxes, pressSaved, readTags, REQUEST_KEY, saveWebRequest, tidyLine, type WebRequest } from './web-leads.ts';
 import { webSwitch } from './web-switch.ts';
 
 export type AskEnv = PublicGuardEnv & DeliveryEnv & { CRM_TOKEN_SECRET?: string };
@@ -144,7 +144,7 @@ async function save(input: Input, ask: WebRequest): Promise<string | null> {
 }
 
 async function answer(input: Input): Promise<Answer> {
-  const { method, parts, body, pool, env } = input;
+  const { method, parts, pool, env } = input, body = boxes(input.body);
   const now = input.now || new Date(), origin = String(input.origin || ''), path = parts.slice(3).join('/');
   if (!((method === 'GET' && path === 'ask/form') || (method === 'POST' && path === 'ask'))) throw no(404, 'not_found', 'Not found.');
   const on = !!env.CRM_TOKEN_SECRET && await webSwitch(pool, 'goninja_ask');

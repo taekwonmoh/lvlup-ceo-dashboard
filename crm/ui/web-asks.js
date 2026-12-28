@@ -8,7 +8,8 @@
   var table = null;   // the same for the sources, with the days
   var days = 90;
   var all = false;
-  var shown = false;  // the table was on this page once, so the switch is on
+  var on = false;     // the server said that a switch is on, or a family was on the list. Before that no error is shown: nobody may be using this
+  var shown = false;  // the table was on this page once, so its switch is on
   var done = {};      // request id -> { is: 'busy' | 'called' | 'open', words, at }: what was pressed here
 
   function phone(raw) {
@@ -30,6 +31,7 @@
       if (res && res.ok && res.body) {
         row.body = res.body;
         row.error = false;
+        if (res.body.calls && (res.body.on || res.body.calls.length)) on = true;
         // The server knows better than a press from before this was asked.
         (res.body.calls || []).forEach(function (one) { if (done[one.id] && done[one.id].is !== 'busy' && done[one.id].at < row.at) delete done[one.id]; });
       }
@@ -65,8 +67,8 @@
   function callHtml(ctx, row) {
     var esc = ctx.esc;
     return '<li class="fc-task wr-ask"><strong>' + (row.phone ? 'Call ' + esc(row.name) + ': <span class="wr-phone">' + esc(phone(row.phone)) + '</span>' : 'Write to ' + esc(row.name) + ': ' + esc(row.email)) + '</strong>' +
-      '<span class="meta">' + [row.what, row.about].filter(Boolean).map(esc).join(' · ') + '</span>' + (facts(ctx, row) ? '<span class="meta">' + facts(ctx, row) + '</span>' : '') + said(ctx, row) +
-      '<span class="meta">' + [row.phone ? row.email : '', texts(row), where(ctx) === 'all' ? ctx.school(row.locationId).name : '', stamp(row.at)].filter(Boolean).map(esc).join(' · ') + '</span>' + doneHtml(ctx, row) + '</li>';
+      '<span class="meta">' + [!ctx.scope || ctx.scope === 'all' ? ctx.school(row.locationId).name : '', row.what, row.about].filter(Boolean).map(esc).join(' · ') + '</span>' + (facts(ctx, row) ? '<span class="meta">' + facts(ctx, row) + '</span>' : '') + said(ctx, row) +
+      '<span class="meta">' + [row.phone ? row.email : '', texts(row), stamp(row.at)].filter(Boolean).map(esc).join(' · ') + '</span>' + doneHtml(ctx, row) + '</li>';
   }
 
   /** The list for Today, or ''. `wrap` puts it in a card of that page. */
@@ -74,7 +76,7 @@
     var row = load(ctx);
     if (!row) return '';
     var rows = ((row.body && row.body.calls) || []).filter(function (one) { return !ctx.inView || ctx.inView(one.locationId); });
-    var html = row.error ? '<div class="note" role="alert"><p>The families who wrote on the website did not load.</p>' + button('wr-retry', 'Try again') + '</div>' : '';
+    var html = row.error && on ? '<div class="note" role="alert"><p>The families who wrote on the website did not load.</p>' + button('wr-retry', 'Try again') + '</div>' : '';
     if (rows.length) {
       html += '<ul class="fc-list fc-tasks" aria-label="Families who wrote on the website">' + (all ? rows : rows.slice(0, FEW)).map(function (one) { return callHtml(ctx, one); }).join('') + '</ul>' +
         (rows.length > FEW ? button('wr-all', all ? 'Show fewer' : 'Show all ' + rows.length, '', 'textbtn') : '');
@@ -98,7 +100,7 @@
   function sourcesHtml(ctx) {
     if (ctx.off || ctx.ninja === false) return '';
     table = read(ctx, table, where(ctx) + '|' + days, '/v1/web-requests/sources?' + where(ctx) + '&days=' + days, function () { return table; });
-    if (table.error) return '<section class="card"><h2>Where Go Ninja sales came from</h2><p role="alert">This table did not load.</p>' + button('wr-retry', 'Try again') + '</section>';
+    if (table.error) return !shown ? '' : '<section class="card"><h2>Where Go Ninja sales came from</h2><p role="alert">This table did not load.</p>' + button('wr-retry', 'Try again') + '</section>';
     // A new number of days is on its way: the switch is known to be on, so the card stays.
     var body = table.body;
     if (body ? !body.on : !shown) return '';
@@ -153,7 +155,7 @@
     load(ctx);
   }
   /** Another person on a shared iPad, or another side. */
-  function reset() { calls = table = null; done = {}; all = false; shown = false; days = 90; }
+  function reset() { calls = table = null; done = {}; all = on = shown = false; days = 90; }
 
   root.CrmWebAsks = { todayHtml: todayHtml, leadHtml: leadHtml, sourcesHtml: sourcesHtml, handle: handle, poll: poll, reset: reset, phone: phone };
 })(typeof window !== 'undefined' ? window : globalThis);

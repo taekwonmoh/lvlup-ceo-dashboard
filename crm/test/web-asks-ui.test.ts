@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { full, ok, TODAY } from './live-desk-fixtures.ts';
 import { ninja, no } from './gn-pages-fixtures.ts';
+import vm from 'node:vm';
 import { bootDesk, openDesk, type Reply } from './live-desk-harness.ts';
 
 const ask = (n: number, over: Record<string, unknown> = {}) => ({
@@ -40,6 +41,42 @@ test('Today says who to call and what they asked, with the phone as plain text, 
   assert.equal(saves[2], LIST + '/ask-2/called');
 });
 
+test('a page with more than one location says which one, and a page of one does not', async () => {
+  const two = [ask(1, { locationId: 'waunakee', source: 'chat', what: 'Website chat' }), ask(2, { locationId: 'verona', source: 'chat', what: 'Website chat', name: 'Lee Example' })];
+  const card = (html: string, name: string) => html.split('<li class="fc-task wr-ask">').find(one => one.includes(name))!.replace(/<[^>]*>/g, ' ');
+  const page = await today(path => (path === LIST ? ok({ calls: two }) : undefined));
+  assert.match(card(page.html(), 'Jordan Sample'), /Waunakee · Website chat/);
+  assert.match(card(page.html(), 'Lee Example'), /Verona · Website chat/);
+  const gn = async (goninja: string, calls: unknown[]) => {
+    const S = ninja({}), desk = bootDesk('#today', (path, body, method = 'GET', query = new URLSearchParams()) => (path === LIST ? ok({ calls }) : S.answer(path, body, method, query)), 1360, '', { lvlupStaffSide: JSON.stringify({ side: 'goninja', goninja }) });
+    await desk.settle();
+    return desk.html();
+  };
+  const both = await gn('all', [ask(1), ask(2, { locationId: 'goninjaV', name: 'Lee Example' })]);
+  assert.match(card(both, 'Jordan Sample'), /Go Ninja Waunakee · Asked on goninja\.net/);
+  assert.match(card(both, 'Lee Example'), /Go Ninja Verona · Asked on goninja\.net/);
+  assert.ok(!card(await gn('goninjaW', [ask(1)]), 'Jordan Sample').includes('Go Ninja Waunakee'));
+});
+
+test('the CRM is down: nothing new on the page, unless a switch was seen on', async () => {
+  const later = (page: { context: any }) => vm.runInContext('{ const was = Date.now; Date.now = () => was() + 61000; }', page.context);
+  const DOWN: Reply = { status: 503, body: null };
+  for (const [hash, path, on, off, words] of [
+    ['#today', LIST, { on: true, calls: [] }, { on: false, calls: [] }, /The families who wrote on the website did not load\./], ['#today', LIST, { calls: [ask(1)] }, { calls: [] }, /The families who wrote on the website did not load\./],
+    ['#ads', SOURCES, { on: true, days: 90, rows: [] }, { on: false }, /This table did not load\./],
+  ] as const) {
+    const open = async (first: Reply) => {
+      let answer = first;
+      const page = await openDesk(hash, full, call => (call.path === path ? answer : undefined));
+      answer = DOWN; later(page); page.go('#shop'); await page.settle(); page.go(hash); await page.settle();
+      assert.ok(page.count(path) >= 2, 'it was asked again');
+      return page;
+    };
+    assert.match((await open(ok(on))).html(), words, path);
+    for (const never of [DOWN, ok(off)]) { const text = (await open(never)).html(); assert.ok(!words.test(text) && !text.includes('wr-retry'), path + ' ' + never.status + (/.{200}(?:did not load|wr-retry).{80}/.exec(text) || '')); }
+  }
+});
+
 test('no answer is said in words, and one press is one save', async () => {
   let give!: (reply: Reply) => void;
   const page = bootDesk('#today', (path, _body, method) => (path === LIST ? ok({ calls: [ask(1)] }) : method === 'POST' && path.startsWith(LIST) ? new Promise<Reply>(resolve => { give = resolve; }) : full(path)), 1280);
@@ -50,8 +87,6 @@ test('no answer is said in words, and one press is one save', async () => {
   assert.match(page.html(), /data-act="wr-called" data-id="ask-1" disabled>Saving/);
   give({ status: 503, body: null }); await page.settle();
   assert.match(page.html(), /We do not know if this was saved\. Press the button again\./);
-  const down = await today(path => (path === LIST ? { status: 503, body: null } : undefined));
-  assert.match(down.html(), /The families who wrote on the website did not load\./);
 });
 
 test('more than five are behind one button', async () => {

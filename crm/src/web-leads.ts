@@ -3,14 +3,14 @@
  * names from lvlupma.com (web-names.ts), and party guests who want news (party-news.ts).
  *
  * The lead is the family. web_requests is what they typed. The same phone or email at the same
- * location within 30 days gets a note on the open lead, not a second lead. What is on a lead is never
- * written over from a website: anybody can type somebody else's phone, so staff see both.
+ * location within 30 days is on the open lead, not a second lead. What is on a lead is never written
+ * over from a website: anybody can type somebody else's phone, so staff see both.
  *
  * Nothing here sends a message.
  */
-import { captureWebsiteAttribution, phone10, saveWebsiteAttribution } from './ads-leads.ts';
+import { captureWebsiteAttribution, phone10, saveWebsiteAttribution, wholeLetters } from './ads-leads.ts';
 import { CrmError } from './errors.ts';
-import { addNote, lockFamily, notMigrated } from './first-class.ts';
+import { lockFamily, notMigrated } from './first-class.ts';
 import { splitName } from './names.ts';
 import type { Sql } from './query.ts';
 
@@ -30,11 +30,14 @@ export const REQUEST_KEY = /^[A-Za-z0-9_-]{16,64}$/;
 
 /** Control characters out, one space between words, and no longer than `most`. */
 export const tidyLine = (value: unknown, most: number): string =>
-  (typeof value === 'string' || typeof value === 'number' ? String(value) : '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, most);
+  wholeLetters((typeof value === 'string' || typeof value === 'number' ? String(value) : '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, most));
+
+/** The boxes of a form. JSON that is something else, like null, is a form with nothing in it. */
+export const boxes = (body: unknown): Record<string, unknown> => (body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {});
 
 /** The ad tags a page sent, out of its `utm` box only. */
 export const readTags = (body: Record<string, unknown>): Record<string, string> =>
-  captureWebsiteAttribution({ utm: body.utm && typeof body.utm === 'object' && !Array.isArray(body.utm) ? body.utm : {} });
+  captureWebsiteAttribution({ utm: boxes(body.utm) });
 
 /** One press at a time. True when this press was saved before. */
 export async function pressSaved(db: Sql, key: string): Promise<boolean> {
@@ -64,13 +67,18 @@ export async function saveWebRequest(db: Sql, ask: WebRequest): Promise<{ id: st
     [ask.locationId, ask.name, parent.firstName, parent.lastName, email, ask.phone, ask.childName || '', child.firstName, child.lastName, ask.childAge || '', ask.source, JSON.stringify(ask.attr)],
   )).rows[0].id);
   const day = (await db.query(`select ${DAY_WORDS} as day`)).rows[0].day;
-  await addNote(db, leadId, `${day}, ${SOURCE_WORDS[ask.source]}: ${[ask.about, ask.message].filter(Boolean).join('. ')}`.slice(0, 700));
+  // One short line for a day. What they wrote is in the request, on the card of the lead. A note holds
+  // 1000 letters, and the staff write in it too: where the line does not fit, the note stays as it is.
+  await db.query(
+    `update leads set note = $2 || case when coalesce(note, '') = '' then '' else E'\\n' || note end
+      where id = $1 and position($2 in coalesce(note, '')) = 0 and char_length(coalesce(note, '')) + char_length($2) < 1000`, [leadId, `${day}: ${SOURCE_WORDS[ask.source]}`]);
   // The yes is for the phone typed with it, so it counts only when that is the phone on the lead.
   const words = ask.texts && digits ? tidyLine(ask.consentWords, 1000) : '';
   if (words && (!known || phone10(String(known.phone || '')) === digits)) {
     await db.query(`update leads set text_consent_at = now(), text_consent_words = $2 where id = $1 and text_consent_at is null`, [leadId, words]);
   }
-  await saveWebsiteAttribution(db, { leadId, locationId: ask.locationId, attr: ask.attr });
+  // The ad that brought a known lead stays. The tags of this request are in the request.
+  if (!known || !(await db.query(`select 1 from lead_ad_attribution where lead_id = $1`, [leadId])).rowCount) await saveWebsiteAttribution(db, { leadId, locationId: ask.locationId, attr: ask.attr });
   const id = String((await db.query(
     `insert into web_requests (request_key, location_id, source, lead_id, about, message, name, email, phone, child_name, child_age, group_size, group_on, texts, consent_words, attr, needs_call)
      values ($1, $2, $3, $4, nullif($5, ''), nullif($6, ''), $7, nullif($8, ''), nullif($9, ''), nullif($10, ''), nullif($11, ''), $12, $13, $14, nullif($15, ''), $16::jsonb, $17) returning id`,

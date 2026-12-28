@@ -17,7 +17,7 @@ import { refuseCards } from './gn-access.ts';
 import { safeEqual } from './photo-sign.ts';
 import { assertRateLimit, type PublicGuardEnv } from './public-guard.ts';
 import { withTx, type SqlPool } from './query.ts';
-import { pressSaved, readTags, REQUEST_KEY, saveWebRequest, tidyLine, type WebRequest } from './web-leads.ts';
+import { boxes, pressSaved, readTags, REQUEST_KEY, saveWebRequest, tidyLine, type WebRequest } from './web-leads.ts';
 import { webSwitch } from './web-switch.ts';
 
 type Answer = { status: number; body: Record<string, unknown> };
@@ -64,7 +64,7 @@ export async function handleWebName(input: Input): Promise<Answer> {
     if (input.method !== 'POST' || input.parts.length !== 4 || input.parts[3] !== 'name') throw new CrmError(404, 'not_found', 'Not found.');
     if (!await mayEnter(pool, input.authorization)) throw new CrmError(401, 'unauthorized', 'Wrong or missing secret.');
     if (!await webSwitch(pool, 'website_names')) throw new CrmError(409, 'off', 'The switch website_names is off. Nothing was saved.');
-    const ask = readWebName(await input.body());
+    const ask = readWebName(boxes(await input.body()));
     await withTx(pool, async db => {
       if (await pressSaved(db, ask.key)) return;
       await lockFamily(db, ask.locationId, ask);

@@ -68,7 +68,7 @@ async function sources(pool: SqlPool, actor: Actor, search: URLSearchParams, day
   type Line = { source: string; label: string; requests: number; parties: number; camps: number; moneyCents: number };
   const lines = new Map<string, Line>();
   const line = (source: string) => {
-    if (!lines.has(source)) lines.set(source, { source, label: LABELS[source] || source, requests: 0, parties: 0, camps: 0, moneyCents: 0 });
+    if (!lines.has(source)) lines.set(source, { source, label: Object.hasOwn(LABELS, source) ? LABELS[source] : source, requests: 0, parties: 0, camps: 0, moneyCents: 0 });
     return lines.get(source)!;
   };
   const since = `> now() - make_interval(days => $2)`;
@@ -89,7 +89,7 @@ export async function handleWebRequests({ method, parts, search, actor, pool }: 
   assertStaff(actor);
   if (!worksTheDesk(actor)) throw new CrmError(403, 'forbidden', 'The front desk or a school lead does this.');
   const [, , id, what] = parts;
-  if (method === 'GET' && parts.length === 2) return { status: 200, body: { calls: await calls(pool, actor, search) } };
+  if (method === 'GET' && parts.length === 2) return { status: 200, body: { on: await webSwitch(pool, 'goninja_ask') || await webSwitch(pool, 'website_names'), calls: await calls(pool, actor, search) } };
   if (method === 'GET' && parts.length === 3 && id === 'sources') return sources(pool, actor, search, [30, 90, 365].find(n => String(n) === search.get('days')) ?? 90);
   if (method === 'POST' && parts.length === 4 && (what === 'called' || what === 'not-called')) {
     await markCalled(pool, actor, id, what === 'called');

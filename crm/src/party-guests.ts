@@ -528,7 +528,7 @@ export async function handleGuestPath(input: { method: string; parts: string[]; 
     await mayWrite(party);
     const press = key ?? body.submitKey;
     const saved = await saveRsvp(pool, by, network, code, press, body, key !== undefined);
-    if (saved.status === 200 && saved.body.saved === true) await saveNews(pool, { locationId: party.location_id, key: sha256(`${party.id}:${press}:news`), body, phone: body.phone ? readPhone(body.phone) : '' });
+    if (saved.status === 200 && saved.body.saved === true) await saveNews(pool, { locationId: party.location_id, key: sha256(`${party.id}:${press}:news`), body });
     return saved;
   }
   if (method !== 'GET' || key === undefined) return null;

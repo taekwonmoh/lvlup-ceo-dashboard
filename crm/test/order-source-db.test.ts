@@ -30,6 +30,7 @@ test('the source is read from the tags', () => {
   }
   assert.deepEqual(orderTags({ utm_source: ' a\u0000b ', utm_term: 'pat@example.test', utm_content: SPACED, utm_medium: { a: 1 }, fbp: 'fb.1', other: 'x' }), { utm_source: 'a b' });
   assert.equal(orderTags({ utm_campaign: 'x'.repeat(5000) }).utm_campaign.length, 200);
+  assert.deepEqual(orderTags({ utm_campaign: 'x'.repeat(199) + '\u{1F600}' }), { utm_campaign: 'x'.repeat(199) }, 'no half emoji: the database refuses it');
   for (const odd of [null, 'x', 5, ['a'], undefined]) assert.deepEqual(orderTags(odd), {});
 });
 
@@ -97,6 +98,15 @@ test('one table: requests, bookings and money by source, for the locations and t
   assert.deepEqual([(await sources(lvlupLead)), (await sources(otherLead)).rows, code(await ask(instructor, 'GET', '/v1/web-requests/sources'))], [{ on: false }, [], [403, 'forbidden']]);
 });
 
+test('a tag with the name of something built in is a name like any other', async () => {
+  const id = (await pool.query(`insert into leads (location_id, guardian_name, source) values ('goninjaW', 'Jordan Sample', 'goninja.net') returning id`)).rows[0].id;
+  const names = ['facebook-x', 'constructor', '__proto__', 'tostring', 'zz'];
+  for (const [n, name] of names.entries()) await pool.query(`insert into web_requests (request_key, location_id, source, lead_id, name, attr, needs_call) values ($1, 'goninjaW', 'goninja.net', $2, 'Jordan Sample', $3, true)`, [`request-with-name-${n}`, id, JSON.stringify({ utm_source: name })]);
+  await pay(await addSlot(30), { utm: { utm_source: 'constructor' } });
+  const table = await sources();
+  assert.deepEqual(table.rows.map((row: any) => [row.source, row.label, row.requests, row.parties]), [['constructor', 'constructor', 1, 1], ['__proto__', '__proto__', 1, 0], ['facebook-x', 'facebook-x', 1, 0], ['tostring', 'tostring', 1, 0], ['zz', 'zz', 1, 0]]);
+});
+
 // --- not finished --------------------------------------------------------------------------------------
 
 const kept = async () => (await pool.query(`select * from party_unfinished order by created_at`)).rows;
@@ -113,6 +123,47 @@ test('a declined card is one row for the desk, a second try is the same row, and
   gateway.answer = 'approve';
   assert.equal((await pay(slotId)).status, 200);
   assert.deepEqual([(await board()).notFinished, (await kept()).length], [[], 0]);
+});
+
+test('a family that has the time, or whose payment for it is being checked, is never not finished', async () => {
+  const slotId = await addSlot(30);
+  assert.equal((await pay(slotId)).status, 200);
+  assert.deepEqual(code(await pay(slotId)), [409, 'slot_taken']); // a second tab
+  assert.deepEqual(code(await pay(slotId, { host: { ...host, email: 'work@example.test' } })), [409, 'slot_taken']); // the same phone
+  assert.deepEqual([(await kept()).length, (await board()).notFinished], [0, []]);
+  // A row that is there from before, tried after the order was made: the list looks at the time itself.
+  const row = (wanted: string, email: string) => pool.query(`insert into party_unfinished (location_id, name, email, phone, wanted_on, wanted_at, why, tried_at) select location_id, 'Jordan Sample', $2, '(608) 555-0123', (starts_at at time zone 'America/Chicago')::date, to_char(starts_at at time zone 'America/Chicago', 'HH24:MI'), 'time_taken', now() + interval '1 minute' from party_slots where id = $1`, [wanted, email]);
+  await row(slotId, 'jordan@example.test');
+  assert.deepEqual([(await kept()).length, (await board()).notFinished], [1, []]);
+  // Canceled: they have no party any more, so a new try counts again.
+  await pool.query(`update party_bookings set status = 'canceled'`);
+  assert.equal((await board()).notFinished.length, 1);
+  // Another time is another party.
+  await pool.query(`update party_bookings set status = 'booked'`);
+  gateway.answer = 'decline';
+  await pay(await addSlot(37), { host: { ...host, email: 'third@example.test' } });
+  assert.deepEqual((await board()).notFinished.map((one: any) => one.email), ['third@example.test']);
+
+  // No answer from the bank yet.
+  await clearParties(); await pool.query(`delete from party_unfinished`);
+  gateway.answer = 'drop';
+  const waiting = await addSlot(31);
+  assert.equal((await pay(waiting)).status, 202);
+  assert.deepEqual(code(await pay(waiting)), [409, 'slot_taken']);
+  assert.equal((await kept()).length, 0);
+  await row(waiting, 'jordan@example.test');
+  assert.deepEqual((await board()).notFinished, []);
+});
+
+test('an old try does not hide a new one after the family booked at the desk', async () => {
+  gateway.answer = 'decline';
+  const slotId = await addSlot(30);
+  await pay(slotId);
+  await pool.query(`update party_unfinished set created_at = now() - interval '20 days', tried_at = now() - interval '20 days'`);
+  await pool.query(`insert into party_bookings (slot_id, location_id, host_name, host_email, host_phone, child_name, child_age, guest_count, access_key_hash, status, created_at) values ($1, 'goninjaW', 'Jordan Sample', 'jordan@example.test', '6085550123', 'Riley', '7', 10, 'x', 'booked', now() - interval '15 days')`, [slotId]);
+  assert.equal((await board()).notFinished.length, 0);
+  await pay(await addSlot(40));
+  assert.deepEqual((await board()).notFinished.map((row: any) => row.tries), [2]);
 });
 
 test('somebody else took the time: the family is on the list. A page problem is not', async () => {
@@ -175,4 +226,13 @@ test('a party guest is a lead only with the tick, once, and the page has the box
   assert.deepEqual(await all(), [{ location_id: 'goninjaW', source: 'party guest', guardian_name: 'Sam Guest', email: 'sam@example.test', phone: '(608) 555-0178', text_consent_at: null }]);
   assert.deepEqual((await pool.query(`select needs_call, texts from web_requests`)).rows, [{ needs_call: false, texts: false }]);
   assert.equal((await ask(owner, 'GET', '/v1/web-requests')).body.calls.length, 0);
+  // Not coming after all, with a phone that is too short: the answer was saved, so it says so, with the box and without it.
+  for (const [on, news] of [[false, true], [true, false], [true, true]] as const) {
+    await turn('party_news', on);
+    const press = newKey();
+    assert.equal((await say({ submitKey: press, news: false, email: `f${press}@example.test`, children: [{ first: `Kim${on ? 'a' : 'b'}${news ? 'a' : 'b'}`, last: 'Guest', age: 7 }] })).status, 200);
+    const gone = await ask('', 'POST', `${path}/rsvp/${press}`, { children: [], phone: '5550177', news });
+    assert.deepEqual([gone.status, gone.body.saved], [200, true], JSON.stringify(gone.body));
+  }
+  assert.equal((await all()).length, 1);
 });

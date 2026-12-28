@@ -5,6 +5,7 @@
  * saved on the order after it has answered. So a tag can never refuse a payment, change a price, or
  * change the answer: the payment code does not know about them. The switch order_sources starts off.
  */
+import { wholeLetters } from './ads-leads.ts';
 import type { SqlPool } from './query.ts';
 import { webSwitch } from './web-switch.ts';
 
@@ -16,7 +17,7 @@ export function orderTags(value: unknown): Record<string, string> {
   const typed = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const out: Record<string, string> = {};
   for (const tag of TAGS) {
-    const text = typeof typed[tag] === 'string' ? (typed[tag] as string).slice(0, 2000).replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim().slice(0, MOST).trim() : '';
+    const text = typeof typed[tag] === 'string' ? wholeLetters((typed[tag] as string).slice(0, 2000).replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim().slice(0, MOST)).trim() : '';
     // A link anybody can write is not a place to keep an email or a card number.
     if (text && !text.includes('@') && !(tag.startsWith('utm_') && /\d(?:[ -]?\d){12,}/.test(text))) out[tag] = text;
   }

@@ -6,13 +6,16 @@
  * payment. It goes when they book, and it is deleted 30 days after their last try. The switch
  * party_unfinished starts off, and while it is off nothing is saved.
  *
+ * A family that has the time, or whose payment for it is being checked, is not on the list: somebody
+ * who pressed Pay twice must not be sold the party twice.
+ *
  * What the parent sees does not change. A problem here is only written to the log.
  */
 import { phone10 } from './ads-leads.ts';
 import { CrmError } from './errors.ts';
 import { notMigrated } from './first-class.ts';
 import type { Answer, PartyHost } from './party-orders.ts';
-import { whenSql } from './party-times.ts';
+import { LIVE, whenSql } from './party-times.ts';
 import { assertRateLimit, networkOf, type PublicGuardEnv } from './public-guard.ts';
 import { isUuid, type Sql, type SqlPool } from './query.ts';
 import { webSwitch } from './web-switch.ts';
@@ -22,6 +25,15 @@ type Why = 'declined' | 'time_taken' | 'other';
 
 /** Refusals that are about the page, or that a card tester gets. Nobody has to call about those. */
 const NOT_A_FAMILY = new Set(['rate_limited', 'total_changed', 'key_in_use', 'payment_being_checked', 'captcha_failed']);
+
+const LAST10 = (phone: string) => `right(regexp_replace(coalesce(${phone}, ''), '[^0-9]', '', 'g'), 10)`;
+/** SQL: is this family the one of the row `who`? The same email or the same phone. */
+const isThem = (email: string, phone: string, who: { email: string; phone: string }) => `(lower(${email}) = ${who.email} or ${LAST10(phone)} = ${LAST10(who.phone)})`;
+/** SQL: `who` has this time: a party, or a payment that is being checked or waits for a time. Not a party that was canceled. */
+const hasTime = (slot: string, who: { email: string; phone: string }) =>
+  `(exists (select 1 from party_bookings b where b.slot_id = ${slot} and b.${LIVE} and ${isThem('b.host_email', 'b.host_phone', who)})
+    or exists (select 1 from party_orders o where o.slot_id = ${slot} and ${isThem('o.buyer_email', 'o.buyer_phone', who)}
+      and (o.status = 'checking' or (o.status = 'paid' and (o.needs_time or exists (select 1 from party_bookings p where p.id = o.booking_id and p.${LIVE}))))))`;
 
 export async function watchUnfinished(pool: SqlPool, env: PublicGuardEnv, input: { body: Record<string, unknown>; ip: string; host: () => PartyHost }, run: () => Promise<Answer>): Promise<Answer> {
   const after = (why: Why | 'paid') => note(pool, env, input, why).catch(err => console.error(JSON.stringify({ event: 'party_unfinished_failed', code: String(err?.code || 'error') })));
@@ -44,9 +56,10 @@ async function note(pool: SqlPool, env: PublicGuardEnv, input: { body: Record<st
   if (!slot || !String(slot.location_id).startsWith('goninja')) return;
   const host = input.host();
   if (why === 'paid') {
-    await pool.query(`delete from party_unfinished where location_id = $1 and (email = $2 or right(regexp_replace(phone, '[^0-9]', '', 'g'), 10) = $3)`, [slot.location_id, host.email, phone10(host.phone)]);
+    await pool.query(`delete from party_unfinished where location_id = $1 and (email = $2 or ${LAST10('phone')} = $3)`, [slot.location_id, host.email, phone10(host.phone)]);
     return;
   }
+  if ((await pool.query(`select ${hasTime('$1::uuid', { email: '$2::text', phone: '$3::text' })} as has`, [input.body.slotId, host.email, host.phone])).rows[0].has) return;
   await assertRateLimit(pool, env, { ip: networkOf(input.ip) || 'unknown', endpoint: 'party-unfinished', limit: 8 });
   await assertRateLimit(pool, env, { ip: String(slot.location_id), endpoint: 'party-unfinished:location', limit: 60, windowSec: 3600 });
   await pool.query(
@@ -73,12 +86,13 @@ export type Unfinished = { id: string; name: string; phone: string; email: strin
 export async function unfinishedParties(pool: SqlPool, locationId: string): Promise<Unfinished[] | null> {
   if (!await webSwitch(pool, 'party_unfinished')) return null;
   await forgetUnfinished(pool);
-  const same = (email: string, phone: string) => `(lower(${email}) = u.email or right(regexp_replace(coalesce(${phone}, ''), '[^0-9]', '', 'g'), 10) = right(regexp_replace(u.phone, '[^0-9]', '', 'g'), 10))`;
+  const who = { email: 'u.email', phone: 'u.phone' };
   return (await pool.query(
     `select u.*, u.wanted_on::text as wanted_on from party_unfinished u
       where u.location_id = $1 and u.handled_at is null
-        and not exists (select 1 from party_orders o where o.location_id = u.location_id and o.status in ('paid', 'checking') and o.created_at >= u.created_at and ${same('o.buyer_email', 'o.buyer_phone')})
-        and not exists (select 1 from party_bookings b where b.location_id = u.location_id and b.status = 'booked' and b.created_at >= u.created_at and ${same('b.host_email', 'b.host_phone')})
+        and not exists (select 1 from party_orders o where o.location_id = u.location_id and o.status in ('paid', 'checking') and o.created_at >= u.tried_at and ${isThem('o.buyer_email', 'o.buyer_phone', who)})
+        and not exists (select 1 from party_bookings b where b.location_id = u.location_id and b.status = 'booked' and b.created_at >= u.tried_at and ${isThem('b.host_email', 'b.host_phone', who)})
+        and not exists (select 1 from party_slots s where s.location_id = u.location_id and s.starts_at = (u.wanted_on + u.wanted_at::time) at time zone 'America/Chicago' and ${hasTime('s.id', who)})
       order by u.tried_at desc limit 100`, [locationId])).rows.map(row => ({
     id: String(row.id), name: String(row.name), phone: String(row.phone), email: String(row.email), wanted: row.wanted_on ? { date: row.wanted_on, time: String(row.wanted_at || '') } : null,
     why: row.why, tries: Number(row.tries), triedAt: new Date(row.tried_at).toISOString(),

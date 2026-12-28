@@ -79,7 +79,7 @@ test('the page gets the form, and Send makes one lead, one request, and one call
   assert.deepEqual([lead.location_id, lead.source, lead.guardian_name, lead.phone, lead.email, lead.child_name, lead.child_age, lead.pipeline_status, lead.text_consent_at, lead.text_consent_words],
     ['goninjaW', 'goninja.net', 'Jordan Sample', '(608) 555-0123', 'jordan@example.test', null, '8', 'new', null, null]);
   assert.deepEqual(lead.utm, { utm_source: 'facebook', utm_campaign: 'camp', fbclid: 'abc' });
-  assert.match(lead.note, /^\w{3} \d+, Asked on goninja\.net: Camp: June 14 to 18\. Is there a bus\?$/);
+  assert.match(lead.note, /^\w{3} \d+: Asked on goninja\.net$/); // what they wrote is in the request
   assert.deepEqual([row.lead_id, row.about, row.message, row.texts, row.needs_call, row.handled_at], [lead.id, 'Camp: June 14 to 18', 'Is there a bus?', false, true, null]);
   assert.equal((await pool.query(`select 1 from message_outbox`).catch(() => ({ rowCount: 0 }))).rowCount, 0);
 });
@@ -131,7 +131,8 @@ test('the same phone or email within 30 days is a note on the open lead, and not
   let rows = await leads();
   assert.equal(rows.length, 1);
   assert.deepEqual([rows[0].phone, rows[0].email, rows[0].guardian_name], ['(608) 555-0123', 'jordan@example.test', 'Jordan Sample']);
-  for (const word of ['First', 'Second', 'Third']) assert.ok(rows[0].note.includes(word), word);
+  assert.match(rows[0].note, /^\w{3} \d+: Asked on goninja\.net$/, 'one line for a day');
+  assert.deepEqual((await requests()).map(row => row.message), ['First question', 'Second question', 'Third question']);
   assert.deepEqual((await requests()).map(row => [row.lead_id, row.email]), [[rows[0].id, 'jordan@example.test'], [rows[0].id, 'other@example.test'], [rows[0].id, 'jordan@example.test']]);
   // Another location, a lead that is closed, and one from long ago are new leads.
   await ask({ locationId: 'goninjaV' });
@@ -144,6 +145,45 @@ test('the same phone or email within 30 days is a note on the open lead, and not
   await ask({ message: 'Much later' });
   rows = await leads();
   assert.equal(rows.length, 4);
+});
+
+test('a note of the staff is never cut, whatever a website sends', async () => {
+  const known = async (note: string) => {
+    for (const table of ['web_requests', 'leads', 'public_rate_events']) await pool.query(`delete from ${table}`);
+    await pool.query(`insert into leads (location_id, guardian_name, phone, email, source, note, pipeline_status) values ('goninjaW', 'Jordan Sample', '(608) 555-0123', 'jordan@example.test', 'website', $1, 'new')`, [note]);
+    for (const letter of ['a', 'b', 'c']) assert.equal((await ask({ message: letter.repeat(300), about: letter.repeat(120) })).status, 200);
+    assert.equal((await requests()).length, 3);
+    return String((await leads())[0].note);
+  };
+  const own = 'STAFF NOTE: ' + 'Allergic to bees. '.repeat(30).trim();
+  const note = await known(own);
+  assert.ok(note.endsWith('\n' + own) && note.length < own.length + 60, note.slice(0, 80));
+  // No room for the line: the note stays as it is.
+  for (const long of ['x'.repeat(980), 'y'.repeat(1000)]) assert.equal(await known(long), long);
+});
+
+test('the ad saved on an older lead stays, and a lead without one gets the ad of the request', async () => {
+  const ads = async () => (await pool.query(`select utm_source, utm_campaign, fbclid from lead_ad_attribution`)).rows;
+  const id = (await pool.query(`insert into leads (location_id, guardian_name, phone, email, source, pipeline_status) values ('goninjaW', 'Jordan Sample', '(608) 555-0123', 'jordan@example.test', 'meta_ad', 'new') returning id`)).rows[0].id;
+  await ask({ utm: { utm_source: 'spring', utm_campaign: 'first' } });
+  assert.deepEqual(await ads(), [{ utm_source: 'spring', utm_campaign: 'first', fbclid: null }]);
+  await pool.query(`update lead_ad_attribution set utm_source = 'facebook', utm_campaign = 'real-campaign' where lead_id = $1`, [id]);
+  await ask({ utm: { utm_source: 'junk', utm_campaign: 'junk', fbclid: 'junk' } });
+  assert.deepEqual(await ads(), [{ utm_source: 'facebook', utm_campaign: 'real-campaign', fbclid: null }]);
+  assert.equal((await requests())[1].attr.utm_source, 'junk', 'the request has its own tags');
+});
+
+test('a tag cut in the middle of an emoji does not lose the request, and a body that is no form is a 400', async () => {
+  const smile = '\u{1F600}';
+  assert.equal((await ask({ utm: { utm_campaign: 'x'.repeat(199) + smile, utm_term: 'a\ud83d', utm_content: smile } })).status, 200);
+  assert.deepEqual((await requests())[0].attr, { utm_campaign: 'x'.repeat(199), utm_term: 'a', utm_content: smile });
+  assert.deepEqual((await leads())[0].utm, (await requests())[0].attr);
+  assert.equal((await web({ message: 'x'.repeat(499) + smile, name: 'D'.repeat(119) + smile })).status, 200);
+  assert.deepEqual([(await requests())[1].message, (await requests())[1].name], ['x'.repeat(499), 'D'.repeat(119)]);
+  for (const body of [null, [], 'x', 5, true]) {
+    assert.deepEqual(code(await send('POST', ASK, body, { origin: SITE })), [400, 'press_again', undefined], JSON.stringify(body));
+    assert.deepEqual(code(await send('POST', NAME, body, { authorization: `Bearer ${SECRET}` })), [400, 'bad_key', undefined], JSON.stringify(body));
+  }
 });
 
 test('the answer is the same for a new family and a known one', async () => {
@@ -263,6 +303,12 @@ test('staff see what was asked at their own locations only, and an instructor se
   assert.deepEqual(await calls(lvlup), []);
   assert.deepEqual(await calls(lvlup, '?locationId=goninjaW'), [404, 'not_found']);
   assert.deepEqual(await calls(coach), [403, 'forbidden']);
+  // `on` tells the page that somebody uses this, so it may say in words that the list did not load.
+  assert.equal((await staff(lvlup, 'GET', '')).body.on, true);
+  await turn('goninja_ask', false);
+  assert.equal((await staff(lvlup, 'GET', '')).body.on, true);
+  await turn('website_names', false);
+  assert.equal((await staff(lvlup, 'GET', '')).body.on, false);
   // The Leads page.
   assert.equal((await pipeline(lvlup)).rows.length, 0);
   const [row] = (await pipeline(front)).rows;
@@ -313,7 +359,7 @@ test('262 runs twice, can be taken back and put on again, and without it every d
   assert.ok((await check()).includes('newsletter_studio') && !(await check()).includes('goninja_ask'));
   // The new Worker on the old database.
   assert.deepEqual((await send('GET', `${ASK}/form`, undefined, { origin: SITE })).body, { on: false });
-  assert.deepEqual([code(await ask())[0], (await web()).status, (await staff(owner, 'GET', '')).body, (await staff(owner, 'GET', '/sources')).body, (await pipeline(owner)).rows.length], [409, 401, { calls: [] }, { on: false }, 1]);
+  assert.deepEqual([code(await ask())[0], (await web()).status, (await staff(owner, 'GET', '')).body, (await staff(owner, 'GET', '/sources')).body, (await pipeline(owner)).rows.length], [409, 401, { on: false, calls: [] }, { on: false }, 1]);
   await pool.query(undo); // again, with nothing left to take
   await pool.query(read('262_web_requests.sql'));
   assert.deepEqual([await keys(), await check()], [was[0], was[1]]);

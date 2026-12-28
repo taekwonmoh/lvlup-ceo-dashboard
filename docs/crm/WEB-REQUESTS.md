@@ -16,7 +16,9 @@ What goninja.net and lvlupma.com hand to the CRM besides a booking: a question, 
 
 ## One family, one lead
 
-The same phone or email at the same location within 30 days is a note on the open lead. Another location, a lead that is lost or enrolled, or an older one is a new lead. What is already on a lead is never written over. What was typed each time is in `web_requests`.
+The same phone or email at the same location within 30 days goes on the open lead. Another location, a lead that is lost or enrolled, or an older one is a new lead. What is already on a lead is never written over: its phone, email and name, the ad it came from, and the note of the staff. What was typed each time, with its own ad tags, is in `web_requests`, and the card of the lead shows the last three.
+
+The note of the lead gets one short line for a day, like "Dec 28: Asked on goninja.net". When there is no room for it in the 1000 letters of a note, the line is left out and nothing is cut. A known lead gets the ad of the request only when no ad was saved on it before.
 
 A yes to texts is saved on the lead with the time and the exact words, and only when the phone that was typed is the phone on the lead.
 
@@ -87,7 +89,7 @@ The page adds `utm` to the body of `POST /v1/public/party-booking/pay` and `POST
 
 ## Parties not finished
 
-Saved only when a parent pressed Pay and did not get the party: the card was declined, somebody else had just taken the time, or the payment did not go through. Name, phone, email, and the time they wanted. No card and no amount. The row goes when the family books, online or at the desk, and it is deleted 30 days after the last try. "Called" takes it off the list until they try again.
+Saved only when a parent pressed Pay and did not get the party: the card was declined, somebody else had just taken the time, or the payment did not go through. Name, phone, email, and the time they wanted. No card and no amount. A family that already has that time, or whose payment for it is still being checked, is not on the list, so a second press of Pay never looks like a party to sell. The row goes when the family books after the last try, online or at the desk, and it is deleted 30 days after the last try. "Called" takes it off the list until they try again.
 
 ## News for party guests
 
@@ -103,5 +105,7 @@ update crm_feature_flags set enabled = true where key = 'goninja_ask';
 2. Deploy the Worker and the staff pages.
 3. For `website_names`, save the secret first (above).
 4. Turn on one switch at a time and look at Today.
+
+The staff pages say that this did not load only after the server said, since the page was opened, that a switch is on. While every switch is off, an outage of the CRM shows nothing new.
 
 `enabled = false` stops that part at once. `migrations/undo/262_web_requests.sql` takes it all back. It stops while a switch is on or a request is stored.
