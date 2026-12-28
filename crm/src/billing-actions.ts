@@ -19,11 +19,11 @@ import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays } from './billing.ts';
 import { paidCents, partKept, paymentsUsed, planFamily, withCredit } from './billing-family.ts';
-import { markPaidTwiceSeen, NOT_TUITION, paidTwice, saidNotTuitionSql, TUITION_AFTER_ALL } from './billing-gymdesk-check.ts';
+import { CHARGED_BY_STAFF, markPaidTwiceSeen, NOT_TUITION, paidTwice, saidNotTuitionSql, TUITION_AFTER_ALL } from './billing-gymdesk-check.ts';
 import { answerBill, closeBill, reopenGivenUp } from './billing-items.ts';
 import { liveGatesOpen, nextRun } from './billing-next-run.ts';
 import {
-  BILL_MOVED, CHARGED_BY_STAFF, daysMovedFrom, dueDateOf, gymdeskNear, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, OTHER_PLANS_SQL, planBillingRun, recurringInvoiceNumber, replacesSql,
+  BILL_MOVED, daysMovedFrom, dueDateOf, gymdeskNear, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, OTHER_PLANS_SQL, planBillingRun, recurringInvoiceNumber, replacesSql,
   type OtherPlan, type PlanLine,
 } from './billing-plan.ts';
 import { billingPreflight } from './billing-preflight.ts';
@@ -186,6 +186,8 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   await audit(pool, actor, CHARGED_BY_STAFF, { type: 'billing_schedule', id: line.scheduleId, locationId: line.locationId }, {
     // What GymDesk showed when the person said to charge it here, so another try of a declined card does not ask again.
     gymdesk: line.gymdeskShows?.rows.map(({ ref, status }) => ({ ref, status, cents: line.tuitionCents + line.creditCents })),
+    // The paid ones they charged past. One GymDesk does not call tuition does not hold the next bill then.
+    gymdeskSeen: line.gymdeskPaid.length ? line.gymdeskPaid.map(({ ref }) => ref) : undefined,
     dueOn: line.dueOn, totalCents: line.totalCents, creditCents: line.creditCents || undefined, why: line.reason, status: result.status,
   });
   return {
