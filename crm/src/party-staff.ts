@@ -33,6 +33,7 @@ import {
   dollars, EXTRA_CHILD_CENTS, guestLink, hostLink, MAX_CHILDREN, partyPlace, partyWhen, type BoardTime, type Child, type PartyGuest, type PartyMay,
 } from './party-words.ts';
 import { loadMoneyTaken, lockPayment, waitingText, type MoneyTaken } from './money-back.ts';
+import { unfinishedCalled, unfinishedParties, unfinishedPlace } from './party-unfinished.ts';
 import { partyTaskKey } from './refund-party-note.ts';
 import { closePaymentTask } from './payment-tasks.ts';
 import { loadMerchantFee } from './pos-method.ts';
@@ -122,11 +123,13 @@ async function board(pool: SqlPool, env: PartyEnv, actor: Actor, search: URLSear
     };
   });
   const settings = await partySettings(pool, locationId);
+  const notFinished = desk ? await unfinishedParties(pool, locationId) : null;
   const today = (await pool.query(`select to_char(now() at time zone 'America/Chicago', 'YYYY-MM-DD') as today`)).rows[0].today;
   return {
     status: 200,
     body: {
       locationId, school: partyPlace(locationId).school, bookingOn: settings.bookingOn, today, may: partyMay(actor, locationId), times,
+      ...(notFinished ? { notFinished } : {}),
       attention: desk ? await attention(pool, env, actor, locationId) : { paidWithoutTime: [], beingChecked: [], needsCheck: [], refundsOwed: [] },
     },
   };
@@ -705,6 +708,15 @@ export async function handlePartyStaff(input: Input): Promise<Answer | null> {
       if (!price) throw noPrice();
       return { status: 200, body: { ...await quoteParty(pool, slot, await partySettings(pool, slot.locationId), price, waive) } };
     });
+  }
+
+  // A parent whose payment did not go through (party-unfinished.ts). Somebody called, so the row goes.
+  if (method === 'POST' && what === 'unfinished' && depth === 3 && sub === 'called') {
+    const locationId = await unfinishedPlace(pool, id);
+    if (!locationId || !canSeeLocation(actor, locationId)) throw refuse(404, 'not_found', 'Not found.');
+    needDesk(actor);
+    await unfinishedCalled(pool, id, actor.email);
+    return { status: 200, body: { ok: true } };
   }
 
   if (what === 'orders') {

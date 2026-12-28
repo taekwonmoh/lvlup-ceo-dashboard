@@ -1442,7 +1442,7 @@
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, children, contacts, or forms of the one before. */
-  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchool', 'CrmEventCancel'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
+  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) clearParties();
@@ -1516,7 +1516,7 @@
   function gnCtx() {
     var side = window.CrmSide;
     return Object.assign(moneyCtx(), {
-      ui: ui, side: side, scope: side.scope(), locations: side.here(), today: store.today, openMember: openMember, parties: partyCtx(), unread: center() ? center().badge(ui) : 0,
+      ui: ui, side: side, scope: side.scope(), locations: side.here(), today: store.today, openMember: openMember, parties: partyCtx(), web: webCtx(), unread: center() ? center().badge(ui) : 0,
       mayEnroll: ui.mayEnroll !== false, moved: sideMoved, nameOf: function (id) { var who = findPerson(id); return who ? memberNameParts(who).name : ''; }, kinds: ui.tab === 'nights' ? ['parent_night_out'] : ['summer_week', 'no_school_day'],
       go: function (hash) {
         if (hash === '#parties' && partyDesk()) { ui.tab = 'today'; ui.partyScreen = 'list'; openPartyBoard(); render(); return; }
@@ -2577,7 +2577,7 @@
       leads: pipelineCounts().leads,
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
-      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
+      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : ''), firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
       clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), mayCash: mayCash(), canBill: can('billing'), canEnroll: !ui.actorCoach,
       numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
       ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
@@ -2651,6 +2651,12 @@
         if (ui.peopleView === 'pipeline') pullPipeline();
       },
     };
+  }
+
+  /** What families wrote on the websites (ui/web-asks.js). Not asked for an instructor, so it waits until /v1/me has said who signed in. */
+  function webCtx() {
+    var place = sideNow() === 'goninja' ? window.CrmSide.scope() : store.schoolScope || 'all';
+    return { esc: esc, api: uiLib.api, money: uiLib.money, school: uiLib.school, scope: place, query: sideQuery(), ninja: sideNow() !== 'lvlup', inView: sideNow() === 'goninja' ? window.CrmSide.holds : inView, off: !liveSignedIn() || !ui.accountAnswered || !!ui.actorCoach, render: function () { ui.holdScroll = true; render(); } };
   }
 
   function liveClassesToday() {
@@ -9402,7 +9408,7 @@
         (row.familyHold ? ' · placed online by the family' : '') + (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
         (row.cancelReason ? ' · ' + row.cancelReason : '');
     return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-id="' + esc(row.id) + '"><div class="split"><strong>' + esc(row.name) + '</strong>' + badge + '</div>' +
-      '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' +
+      '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' + (row.asks && window.CrmWebAsks ? window.CrmWebAsks.leadHtml(webCtx(), row) : '') +
       (liveDesk() && ui.pipeStep && ui.pipeStep.id === row.id ? window.CrmPipeStep.html(esc, ui, row.id, store.today) : '<div class="pipe-actions">' + pipeActions(row) + '</div>') + '</article>';
   }
 
@@ -9432,7 +9438,9 @@
       pipeSourceFilter() +
       pipeEventFilter() +
       (liveDesk() && window.CrmFamilyHolds && !ui.actorCoach ? window.CrmFamilyHolds.listHtml(moneyCtx(), bucket) : '') +
-      '<div class="stack pipe-list">' + body + '</div>';
+      '<div class="stack pipe-list">' + body + '</div>' +
+      // The Ads page is not on the Go Ninja side, so its table is here.
+      (sideNow() === 'goninja' && window.CrmWebAsks ? window.CrmWebAsks.sourcesHtml(webCtx()) : '');
   }
 
   function sourceMatches(row) {
@@ -9441,7 +9449,7 @@
     var source = String(row.source || '');
     if (filter === 'meta') return source === 'meta_ad' || source === 'facebook' || source === 'meta';
     if (filter === 'google') return source === 'google_ad' || source === 'google' || source === 'google_ads';
-    if (filter === 'website') return source === 'lvlupma.com' || source === 'website' || source.indexOf('form:') === 0 || source.indexOf('web') === 0;
+    if (filter === 'website') return source === 'lvlupma.com' || source === 'website' || source.indexOf('form:') === 0 || source.indexOf('web') === 0 || ['goninja.net', 'chat', 'free-guide', 'booking-backup'].indexOf(source) >= 0;
     return source === filter;
   }
 
@@ -9514,7 +9522,7 @@
       : '';
     return hqBackNav('ads') +
       '<h1>Ads</h1><p class="lede">Leads, trials booked, showed, and enrolled, by source and campaign.' + (liveDesk() ? '' : ' Sample figures until the live report loads.') + '</p>' +
-      '<div class="funnel-table-wrap">' + body + '</div>' + settings;
+      '<div class="funnel-table-wrap">' + body + '</div>' + (window.CrmWebAsks ? window.CrmWebAsks.sourcesHtml(webCtx()) : '') + settings;
   }
 
   // Event-registration segment control: pick an event, then show only students who
@@ -12225,6 +12233,7 @@
     }
     if (act === 'open' || act === 'open-member') { openMember(el.getAttribute('data-id'), el); return; }
     if (window.CrmFirstClass && window.CrmFirstClass.handle(act, el, firstCtx())) return;
+    if (window.CrmWebAsks && window.CrmWebAsks.handle(act, el, webCtx())) return;
     if (window.CrmClassBook && window.CrmClassBook.handle(act, el, classBookCtx())) return;
     if (ui.drawer && window.CrmMemberTop) {
       var topWho = findPerson(ui.drawer);
@@ -14364,6 +14373,7 @@
   // A family can book, move, or cancel while Today is open. Nothing is redrawn unless it changed.
   setInterval(function () {
     if (window.CrmFirstClass && liveSignedIn() && ui.tab === 'today' && sideNow() !== 'goninja' && !document.hidden) window.CrmFirstClass.poll(firstCtx());
+    if (window.CrmWebAsks && ui.tab === 'today' && !document.hidden) window.CrmWebAsks.poll(webCtx());
   }, 90000);
   var bootSignedIn = liveSignedIn();
   if (uiLib.dataMode() === 'live') pullLive();

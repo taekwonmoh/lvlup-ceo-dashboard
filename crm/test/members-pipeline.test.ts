@@ -208,6 +208,7 @@ function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] 
     }
 
     if (q.startsWith('select distinct on (b.lead_id)') || q.startsWith('select b.id from bookings b join class_sessions s')) return { rows: [], rowCount: 0 }; // no real class to move
+    if (q.includes('from web_requests w where w.lead_id = any')) return { rows: [], rowCount: 0 }; // nothing was asked on a website
     throw new Error('unexpected sql: ' + sql);
   };
 
