@@ -197,7 +197,12 @@
     if (!st.log && !st.logError && !st.logKey) pullLog(ctx);
     if (st.logError && !st.log) body = errorCard(ctx, st.logError);
     else if (!st.log) body = '<p class="quiet">Loading messages.</p>';
-    else if (!st.log.length) body = '<div class="card"><p class="meta">' + (filtered ? 'No messages match these filters.' : (st.dir ? 'Nothing has come in yet.' : 'No messages yet. Texts and emails show here as they go out and come in.')) + '</p></div>';
+    // The page opens on incoming only, so an empty list can look like nothing was ever sent. Say which list this is, with one tap to the other.
+    else if (!st.log.length && st.dir === 'received') {
+      body = '<div class="card"><p class="meta">' + (st.channel || (ctx.scope && ctx.scope !== 'all') ? 'No incoming messages match these filters. Sent messages are on their own list.' : 'Nothing has come in yet. This list shows incoming messages only.') + '</p>' +
+        '<button type="button" class="big" data-act="mc-dir" data-val="sent">Show sent messages</button></div>';
+    }
+    else if (!st.log.length) body = '<div class="card"><p class="meta">' + (filtered ? 'No messages match these filters.' : 'No messages yet. Texts and emails show here as they go out and come in.') + '</p></div>';
     else {
       body = '<div class="mc-list">' + st.log.map(function (it) { return logRow(ctx, it); }).join('') + '</div>' +
         (st.logError ? '<p class="compose-warn">' + ctx.esc(st.logError) + '</p>' : '') +
