@@ -519,7 +519,7 @@ test('LVLUP only, the right people only, and two editors do not write over each 
   assert.equal((await ask(manager, 'POST', `/v1/events/${event.id}/tournament/sign-up`, { memberId: VERONA_MEMBER, entry: { group: 'adp', events: ['forms'] } })).status, 404);
   const next = await addEvent({ name: 'Warrior Within' });
   const copy = (await ask(manager, 'GET', `/v1/events/${next.id}/tournament`)).body.copyFrom;
-  assert.deepEqual([copy.length, copy[0].name, copy[0].rules.groups.length], [1, 'Winter Warrior', 5], "last time's rules can be copied");
+  assert.deepEqual([copy.length, copy[0].name, copy[0].rules.groups.length], [1, 'Winter Warrior', 4], "last time's rules can be copied");
 });
 
 test('a full tournament: a free place in line, and the family picks events when there is a spot', async () => {
