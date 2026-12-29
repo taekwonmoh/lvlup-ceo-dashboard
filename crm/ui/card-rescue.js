@@ -150,6 +150,24 @@
     el.innerHTML = '<div class="cr-wrap">' + inner + '</div>';
     var go = document.getElementById('cr-go');
     if (go) go.addEventListener('click', function () { submit(el, data); });
+    var exp = document.getElementById('cr-exp');
+    if (exp && exp.addEventListener) exp.addEventListener('input', function () { typeExpiry(exp); });
+  }
+
+  /** Reads the expiry date as typed: 08/29, 8/29, 0829, 08-2029. A phone's number pad has no slash, so the digits alone must be enough. */
+  function readExpiry(text) {
+    var clean = String(text || '').replace(/\s/g, '');
+    var m = clean.match(/^(\d{1,2})[\/.-](\d{2}|\d{4})$/) || clean.match(/^(\d{2})(\d{2}|\d{4})$/) || clean.match(/^(\d)(\d{2})$/);
+    if (!m || Number(m[1]) < 1 || Number(m[1]) > 12) return null;
+    return { month: ('0' + m[1]).slice(-2), year: m[2].length === 2 ? '20' + m[2] : m[2] };
+  }
+  /** Puts the slash in while the date is typed. What was already typed with a slash is left alone. */
+  function typeExpiry(box) {
+    var text = box.value;
+    var digits = text.replace(/\D/g, '');
+    if (text.indexOf('/') >= 0 || !/^\d+$/.test(text)) return;
+    if (digits.length === 1 && digits > '1') box.value = '0' + digits + '/';
+    else if (digits.length > 2) box.value = digits.slice(0, 2) + '/' + digits.slice(2, 6);
   }
 
   function submit(el, data) {
@@ -161,10 +179,10 @@
     var cvv = ((cvvEl && cvvEl.value) || '').trim();
     var again = function (problem) { render(el, Object.assign({}, data, { saving: false, problem: problem })); };
     if (data.sample) { render(el, { state: 'done', sample: true }); return; }
-    var m = expRaw.match(/^(\d{1,2})\s*\/\s*(\d{2,4})$/);
-    if (pan.length < 12 || !m || cvv.length < 3) { again('Enter the card number, the expiry date, and the code. Nothing was saved.'); return; }
-    var month = m[1].length === 1 ? '0' + m[1] : m[1];
-    var year = m[2].length === 2 ? '20' + m[2] : m[2];
+    var date = readExpiry(expRaw);
+    if (pan.length < 12 || !date || cvv.length < 3) { again('Enter the card number, the expiry date as month and year, like 0829, and the code. Nothing was saved.'); return; }
+    var month = date.month;
+    var year = date.year;
     render(el, Object.assign({}, data, { saving: true, problem: '' }));
     loadAcceptJs(data.environment).then(function (Accept) {
       return new Promise(function (resolve, reject) {
