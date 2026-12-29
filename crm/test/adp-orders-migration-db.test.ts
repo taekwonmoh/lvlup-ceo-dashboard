@@ -276,7 +276,18 @@ test('the prepared production files run the migration as it is and stop when the
   assert.equal(await isOn(), false);
   shown = await on();
   assert.deepEqual([await isOn(), await adpOn(pool as any), shown[shown.length - 1].rows.find((row: any) => row.key === 'adp_auto_orders').enabled], [true, true, true]);
-  await on();
+  // The answer also says two things the file does not stop for: the website's door secret, and a price for the free uniform.
+  const said = (key: string) => shown[shown.length - 1].rows.find((row: any) => row.key === key);
+  assert.deepEqual([said('website door').enabled, said('uniform price').enabled], [false, true]);
+  assert.match(said('website door').note, /^NOT READY\. The CRM has no door secret for lvlupma\.com\./);
+  await pool.query(`insert into web_doors (name, secret_sha256) values ('lvlupma.com', $1) on conflict (name) do nothing`, ['a'.repeat(64)]);
+  await pool.query(`update shop_custom_prices set active = false where product = 'uniform' and part = 'style' and code = 'ata-mid'`);
+  shown = await on();
+  assert.deepEqual([said('website door').enabled, said('uniform price').enabled], [true, false]);
+  assert.match(said('uniform price').note, /^NOT READY\. The free uniform style has no price/);
+  await pool.query(`update shop_custom_prices set active = true where product = 'uniform' and part = 'style' and code = 'ata-mid'`);
+  await pool.query(`delete from web_doors where name = 'lvlupma.com'`);
+  assert.equal(await prices(), priceList);
   // The undo stops while the switch is on.
   await assert.rejects(prepared('undo-277.sql'), /Keep 277\. The switch adp_auto_orders is on\./);
   assert.equal(await tables(), 3);
@@ -284,6 +295,48 @@ test('the prepared production files run the migration as it is and stop when the
   await prepared('10-switch-adp-auto-orders-off.sql');
   shown = await prepared('10-switch-adp-auto-orders-off.sql');
   assert.deepEqual([await isOn(), shown[shown.length - 1].rows.find((row: any) => row.key === 'adp_auto_orders').enabled], [false, false]);
+  assert.deepEqual(shown[shown.length - 1].rows.filter((row: any) => row.key.startsWith('waiting')),
+    [{ key: 'waiting, all schools', enabled: null, forms_with_a_waiting_item: '0', note: 'No form waits. Nothing is hidden.' }]);
+  // It counts, by school, the forms that still have a waiting item. Those have no Inventory rows and are hidden while off. Counts only.
+  {
+    const kin = randomUUID(), kid = randomUUID();
+    await pool.query(`insert into families (id) values ($1)`, [kin]);
+    await pool.query(`insert into members (id, family_id, location_id, first_name, last_name, status) values ($1, $2, 'verona', 'Avery', 'Sample', 'active')`, [kid, kin]);
+    const form = async (n: number, school: string | null, member: string | null) => String((await one(
+      `insert into program_applications (request_key, program, location_id, member_id, applicant_name, email) values ($1, 'adp', $2, $3, 'Avery Sample', 'parent@example.test') returning id::text as id`,
+      ['adp-form-00000000010' + n, school, member])).id);
+    // Matched to a Verona student though the form said Waunakee, one at Waunakee with one item placed, one with nothing waiting, one with no school.
+    const moved = await form(1, 'waunakee', kid), half = await form(2, 'waunakee', null), closed = await form(3, 'waunakee', null), blank = await form(4, null, null);
+    for (const id of [moved, half, blank]) await pool.query(`insert into adp_free_items (application_id, item) values ($1, 'uniform'), ($1, 'weapon')`, [id]);
+    await pool.query(`update adp_free_items set state = 'placed', sale_key = $2 where application_id = $1 and item = 'weapon'`, [half, `adp:${half}:weapon`]);
+    await pool.query(`insert into adp_free_items (application_id, item, state) values ($1, 'uniform', 'declined'), ($1, 'weapon', 'had_before')`, [closed]);
+    try {
+      await flag('adp_auto_orders', true);
+      shown = await prepared('10-switch-adp-auto-orders-off.sql');
+      assert.equal(await isOn(), false);
+      const last = shown[shown.length - 1];
+      assert.deepEqual(last.rows.filter((row: any) => row.key.startsWith('waiting')), [
+        { key: 'waiting at no school given', enabled: null, forms_with_a_waiting_item: '1', note: 'No Inventory rows. Order by hand, or turn the switch back on.' },
+        { key: 'waiting at verona', enabled: null, forms_with_a_waiting_item: '1', note: 'No Inventory rows. Order by hand, or turn the switch back on.' },
+        { key: 'waiting at waunakee', enabled: null, forms_with_a_waiting_item: '1', note: 'No Inventory rows. Order by hand, or turn the switch back on.' },
+        { key: 'waiting, all schools', enabled: null, forms_with_a_waiting_item: '3', note: 'These forms are hidden while the switch is off.' },
+      ]);
+      assert.doesNotMatch(JSON.stringify(shown.map(result => result.rows)), /Avery|Sample|parent@/);
+    } finally {
+      await pool.query(`delete from adp_free_items where application_id = any($1::uuid[])`, [[moved, half, closed, blank]]);
+      await pool.query(`delete from program_applications where id = any($1::uuid[])`, [[moved, half, closed, blank]]);
+      await pool.query(`delete from members where id = $1`, [kid]);
+      await pool.query(`delete from families where id = $1`, [kin]);
+    }
+  }
+  // It also runs on a database without 277, and still turns the switch off.
+  await prepared('undo-277.sql');
+  await flag('adp_auto_orders', true);
+  shown = await prepared('10-switch-adp-auto-orders-off.sql');
+  assert.deepEqual([await tables(), await isOn(), shown[shown.length - 1].rows.find((row: any) => row.key === 'waiting, all schools').note], [0, false, 'No form waits. Nothing is hidden.']);
+  // Back to where the test was: 277 in, the two Dragons picked.
+  await prepared('07-277_adp_auto_orders.sql');
+  await prepared('09-weapon-items.sql', both);
 
   // Files 00 and 08 only read. One student on ADP with nothing on record is owed both items.
   const family = randomUUID(), member = randomUUID(), plan = randomUUID(), membership = randomUUID();
