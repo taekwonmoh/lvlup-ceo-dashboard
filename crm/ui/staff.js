@@ -244,6 +244,8 @@
     pipelineEventId: '',
     pipelineEventMode: 'registered',
     pipelineSource: '',
+    pipeQ: '', // what was typed in the search box above Leads and Trials
+    pipeSort: '', // '' is newest first
     adsLive: null,
     // Social posting queue (GET/POST /v1/social/submissions).
     socialLive: null,
@@ -9625,15 +9627,31 @@
         '&eventMode=' + encodeURIComponent(ui.pipelineEventMode || 'registered')
       : '';
     var src = ui.pipelineSource ? '&source=' + encodeURIComponent(ui.pipelineSource) : '';
+    var leadList = bucket === 'leads' || bucket === 'trials';
+    var find = leadList && String(ui.pipeQ || '').trim() ? '&q=' + encodeURIComponent(String(ui.pipeQ).trim()) : '';
+    var sort = leadList && ui.pipeSort ? '&sort=' + encodeURIComponent(ui.pipeSort) : '';
+    // The side of the page goes along, so LVLUP with every school chosen never lists a Go Ninja lead, and the reverse.
+    var sideAsk = sideNow() === 'both' ? '' : '&side=' + encodeURIComponent(sideNow());
     var asked = askedFor();
     var turn = ui.pipelineTurn = (ui.pipelineTurn || 0) + 1;
-    uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev + src).then(function (res) {
+    uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev + src + find + sort + sideAsk).then(function (res) {
+      // Somebody typed on, so a newer question is out. Only its answer is drawn.
+      if (turn !== ui.pipelineTurn) return;
       if (asked !== askedFor()) {
         // A saved link asks before the login has said which school it has. Then this answer is for another place, so ask once more.
         if (turn === ui.pipelineTurn && liveSignedIn()) pullPipeline();
         return;
       }
-      if (res.ok && res.body && res.body.rows) { ui.pipelineLive = res.body; ui.pipelineError = ''; render(); return; }
+      if (res.ok && res.body && res.body.rows) {
+        // Somebody is typing in the search box. The list under it is drawn again and the cursor stays where it was.
+        var typing = (document.activeElement || {}).id === 'pipe-q';
+        ui.pipelineLive = res.body; ui.pipelineError = '';
+        if (typing) ui.holdScroll = true;
+        render();
+        var box = typing ? document.getElementById('pipe-q') : null;
+        if (box && box.focus) { box.focus(); if (box.setSelectionRange) box.setSelectionRange(box.value.length, box.value.length); }
+        return;
+      }
       ui.pipelineLive = null;
       ui.pipelineError = 'This list did not load.' + (res.offline ? ' The CRM did not answer.' : '');
       if (liveDesk()) render();
@@ -9704,13 +9722,15 @@
     var rows = (data0.rows || []);
     var waiting = liveDesk() && !(ui.pipelineLive && ui.pipelineLive.status === bucket);
     var body = waiting ? (ui.pipelineError ? tryAgainHtml(ui.pipelineError, 'retry-pipeline') : '<p class="quiet">Loading…</p>')
-      : rows.length ? rows.map(pipeCard).join('') : bucket === 'hold' && liveDesk() && !ui.actorCoach && window.CrmFamilyHolds && window.CrmFamilyHolds.listed() ? '<p class="quiet">No one is on hold today.</p>' : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
+      : rows.length ? rows.map(pipeCard).join('') : bucket === 'hold' && liveDesk() && !ui.actorCoach && window.CrmFamilyHolds && window.CrmFamilyHolds.listed() ? '<p class="quiet">No one is on hold today.</p>' : liveDesk() && (bucket === 'leads' || bucket === 'trials') && (String(ui.pipeQ || '').trim() || ui.pipelineSource) ? '<p class="quiet">Nobody here matches. Clear the search or pick All sources.</p>'
+      : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
     var flow = sideNow() === 'goninja' ? '' : '<p class="pipe-flow meta">Leads → Trials → Active → On Hold / Canceled</p>';
     return hqBackNav('pipeline') +
       '<h1>' + (sideNow() === 'goninja' ? 'Leads' : 'Members pipeline') + '</h1><p class="lede">' + (sideNow() === 'goninja' ? 'New families, from the first call to the first visit. Nothing on this page charges a card.' : liveDesk() ? 'Everyone from first call to member, by stage. Nothing on this page charges a card.' : 'Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.') + '</p>' +
       flow +
       '<div class="chips pipe-buckets" role="tablist" aria-label="Pipeline stage">' + chips + '</div>' +
       (liveDesk() && (bucket === 'leads' || bucket === 'trials') && !ui.actorCoach ? '<div class="profile-actions"><button type="button" class="big primary" data-act="add-lead">Add a lead</button></div>' : '') +
+      pipeTools(bucket) +
       pipeSourceFilter() +
       pipeEventFilter() +
       (liveDesk() && window.CrmFamilyHolds && !ui.actorCoach ? window.CrmFamilyHolds.listHtml(moneyCtx(), bucket) : '') +
@@ -9729,8 +9749,18 @@
     return source === filter;
   }
 
+  /** Search and sort above Leads and Trials. The server searches and sorts, so the list is right past the first page too. */
+  function pipeTools(bucket) {
+    if (!liveDesk() || (bucket !== 'leads' && bucket !== 'trials')) return '';
+    var sorts = [['', 'Newest first'], ['oldest', 'Oldest first'], ['name', 'Name'], ['next', 'Next step']];
+    return '<div class="pipe-tools"><label>Search<input id="pipe-q" type="search" autocomplete="off" placeholder="' + (ui.actorCoach ? 'Name or parent' : 'Name, parent, email or phone') + '" value="' + esc(ui.pipeQ || '') + '"></label>' +
+      '<label>Sort by<select id="pipe-sort">' + sorts.map(function (opt) {
+        return '<option value="' + opt[0] + '"' + ((ui.pipeSort || '') === opt[0] ? ' selected' : '') + '>' + esc(opt[1]) + '</option>';
+      }).join('') + '</select></label></div>';
+  }
+
   function pipeSourceFilter() {
-    var options = [['', 'All sources'], ['meta', 'Meta'], ['google', 'Google'], ['website', 'Website']];
+    var options = [['', 'All sources'], ['meta', 'Meta'], ['google', 'Google'], ['website', 'Website']].concat(liveDesk() ? [['desk', 'Front desk'], ['gymdesk', 'GymDesk']] : []);
     var chips = options.map(function (opt) {
       var on = (ui.pipelineSource || '') === opt[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pipe-source" data-source="' + esc(opt[0]) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(opt[1]) + '</button>';
@@ -14080,6 +14110,12 @@
       if (typed) { typed.focus(); typed.setSelectionRange(typed.value.length, typed.value.length); }
       return;
     }
+    if (event.target.id === 'pipe-q') {
+      ui.pipeQ = event.target.value;
+      ui.holdScroll = true;
+      pullPipeline();
+      return;
+    }
     if (event.target.id === 'people-q' && liveDesk() && ui.peopleView === 'leads') {
       ui.query = event.target.value;
       ui.leadOffset = 0;
@@ -14401,6 +14437,12 @@
     }
     if (event.target.id === 'school-scope' || event.target.id === 'mc-school') {
       applyScope(event.target.value, false);
+      return;
+    }
+    if (event.target.id === 'pipe-sort') {
+      ui.pipeSort = event.target.value || '';
+      ui.holdScroll = true;
+      pullPipeline();
       return;
     }
     if (event.target.id === 'pipe-event') {

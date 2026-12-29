@@ -78,7 +78,9 @@ function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] 
     if (/^select ms\.id(::text as id)? from memberships ms join membership_members/.test(q)) return { rows: [], rowCount: 0 };
 
     // --- counts ---
-    if (q.includes('from leads') && q.includes("filter (where pipeline_status = 'new')")) {
+    // Migration 283 is not on this pretend database, so no lead has a birth date or a merge mark.
+    if (q.includes('information_schema.columns')) return { rows: [{ n: 0 }], rowCount: 1 };
+    if (q.includes('from leads l') && q.includes("filter (where stage = 'new')")) {
       const scope = params[0] as string[] | null;
       const s = leads.filter(r => inScope(r, scope));
       return {
@@ -103,7 +105,7 @@ function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] 
     }
 
     // --- bucket rows ---
-    if (q.includes('from leads') && q.includes('pipeline_status = any')) {
+    if (q.includes('from leads l') && q.includes('= any ($2::text[])')) {
       const [scope, statusList, like] = params as [string[] | null, string[], string | null];
       let rows = leads.filter(r => inScope(r, scope) && statusList.includes(r.pipeline_status));
       if (like) {
@@ -111,11 +113,11 @@ function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] 
         rows = rows.filter(r => [r.guardian_name, r.first_name, r.last_name, r.child_name, r.email]
           .some(v => String(v || '').toLowerCase().includes(n)));
       }
-      if (q.includes('source = any')) {
+      if (q.includes("coalesce(l.source, ''))) = any")) {
         const lists = params.filter(p => Array.isArray(p) && (p as unknown[]).every(item => typeof item === 'string')) as string[][];
         const list = lists[lists.length - 1];
         if (list) {
-          rows = rows.filter(r => list.includes(String(r.source)) || (q.includes("like 'form:%'") && String(r.source || '').startsWith('form:')));
+          rows = rows.filter(r => list.includes(String(r.source).toLowerCase()) || (q.includes("like 'form:%'") && String(r.source || '').startsWith('form:')));
         }
       }
       rows = applyEventFilter(rows, q, params, 'lead_id');

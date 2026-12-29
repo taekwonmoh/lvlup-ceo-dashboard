@@ -2,6 +2,9 @@
  * Where a lead came from, in plain words. One place, so the badge on a card, the filter above the
  * list, the search and the lead's own page never disagree.
  *
+ * The words are the ones the badges always had (Meta, Google, lvlupma.com, Front desk), with a
+ * plain one added for every source that used to show as its code, such as gymdesk_visitor.
+ *
  * `leads.source` is free text written by many doors: the website forms, the booking page, ad
  * forms, the front desk, and the GymDesk imports. A value nobody listed here is shown as written,
  * with the underscores taken out, and never as a raw code.
@@ -10,16 +13,16 @@
 export type SourceGroup = 'meta' | 'google' | 'website' | 'desk' | 'gymdesk' | 'referral' | 'party' | 'other';
 
 const EXACT: Record<string, { group: SourceGroup; label: string }> = {
-  meta_ad: { group: 'meta', label: 'Meta ad' },
-  meta: { group: 'meta', label: 'Meta ad' },
-  facebook: { group: 'meta', label: 'Meta ad' },
-  instagram: { group: 'meta', label: 'Meta ad' },
-  google_ad: { group: 'google', label: 'Google ad' },
-  google: { group: 'google', label: 'Google ad' },
-  google_ads: { group: 'google', label: 'Google ad' },
-  'lvlupma.com': { group: 'website', label: 'Website' },
-  website: { group: 'website', label: 'Website' },
-  website_form: { group: 'website', label: 'Website form' },
+  meta_ad: { group: 'meta', label: 'Meta' },
+  meta: { group: 'meta', label: 'Meta' },
+  facebook: { group: 'meta', label: 'Meta' },
+  instagram: { group: 'meta', label: 'Meta' },
+  google_ad: { group: 'google', label: 'Google' },
+  google: { group: 'google', label: 'Google' },
+  google_ads: { group: 'google', label: 'Google' },
+  'lvlupma.com': { group: 'website', label: 'lvlupma.com' },
+  website: { group: 'website', label: 'lvlupma.com' },
+  website_form: { group: 'website', label: 'lvlupma.com' },
   join_page: { group: 'website', label: 'Join page' },
   'goninja.net': { group: 'website', label: 'goninja.net' },
   chat: { group: 'website', label: 'Website chat' },
@@ -54,10 +57,9 @@ export function sourceGroup(source: unknown): SourceGroup {
 /** The words staff read. Never a raw code. */
 export function sourceLabel(source: unknown): string {
   const raw = key(source);
-  if (!raw) return 'Website';
+  if (!raw) return 'lvlupma.com';
   if (Object.hasOwn(EXACT, raw)) return EXACT[raw].label;
-  if (raw.startsWith('form:')) return 'Website form';
-  if (raw.startsWith('web')) return 'Website';
+  if (raw.startsWith('form:') || raw.startsWith('web')) return 'lvlupma.com';
   const words = String(source).trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').slice(0, 40);
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
