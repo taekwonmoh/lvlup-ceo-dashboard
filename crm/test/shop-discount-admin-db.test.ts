@@ -123,7 +123,7 @@ test('an owner sets up, changes and turns off discounts through the page, and th
   const prize = await one(`select id::text as id, kind, applies_to, per_member_limit, pieces_per_use, apply_roles, active from shop_discount_rules where name = 'Tournament prize'`);
   assert.deepEqual([prize.kind, prize.applies_to, prize.per_member_limit, prize.pieces_per_use, prize.apply_roles, prize.active], ['comp', 'chosen', 1, 1, ['front_desk'], true]);
   // The saved discount reads exactly as the line under the form did.
-  assert.ok(html.includes(`<strong>Tournament prize</strong> <span class="badge ok">On</span><small>${typed}</small><small>Not used yet.</small>`), html);
+  assert.ok(html.includes(`<strong>Tournament prize</strong> <span class="badge ok">On</span><small>${typed}</small><small>All LVLUP schools.</small><small>Not used yet.</small>`), html);
 
   // A percent code, and the same code again is refused in the server's words.
   for (const name of ['Team night', 'Team night two']) {
