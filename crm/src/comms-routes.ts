@@ -10,7 +10,8 @@ import { AUTOMATION_CATALOG } from './automation-catalog.ts';
 import { readSide, SIDE_LOCATIONS, type Side } from './brand-side.ts';
 import { sideView, unfiledOnSide } from './conversations.ts';
 import { shownAddresses } from './lesson-alert-admin.ts';
-import { familyMarketingOptIn } from './automation-run.ts';
+import { familyMarketingOptIn, toE164 } from './automation-run.ts';
+import { isMadeUpEmail, isValidEmail } from './email-send.ts';
 import { REVIEW_URL, saveReviewLink } from './review-link.ts';
 import { HELD_BY_MAIL_SERVICE } from './outbound-log.ts';
 import { featureOn } from './feature-flags.ts';
@@ -495,7 +496,8 @@ function previewOf(value: unknown, max = 140): string {
  * or email of a private lesson instructor shows only to a login that may see it.
  * With `side`, only that brand's schools, and the texts with no school sent to its number.
  * While the `message_leads` switch is on, a message to or from a lead is named after the lead and
- * carries `leadId` and `partyKind: 'lead'`. A message to a typed number or address carries `typed`,
+ * carries `leadId` and `partyKind: 'lead'`. A row that never kept where it went shows the contact on the
+ * family record when one can be worked out, with `recipientFrom: 'family_record'`. A message to a typed number or address carries `typed`,
  * the words as staff typed them, and `sentBy`, the login that sent it.
  * Reading only — no send path here.
  */
@@ -522,6 +524,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
   // The lead columns are there once migration 286 has run. The switch says so.
   const leadsOn = await featureOn(pool as never, 'message_leads');
   const leadOf = (row: string) => leadsOn ? `${row}.lead_id` : 'null::uuid';
+  // The column of addresses on receipts and notices is there once migration 287 has run. The switch says so.
+  const recipientsOn = await featureOn(pool as never, 'message_recipient_log');
 
   const rows = await pool.query(
     `select h.* from (
@@ -536,13 +540,17 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          null::text as body,
          t.status as status,
          t.created_at as at,
-         null::text as destination,
+         ${recipientsOn ? `array_to_string(t.sent_to, ', ')` : 'null::text'} as destination,
          t.location_id as location_id,
          null::text as sender,
          null::text as pictured,
          null::uuid as lead_id,
          null::text as typed,
-         null::text as sent_by
+         null::text as sent_by,
+         null::uuid as link_member,
+         null::uuid as link_family,
+         null::uuid as link_lead,
+         t.idempotency_key as link_key
        from transactional_messages t
        where t.status <> 'sending' and t.reason is distinct from 'desk_copy' and ($1 = 'owner' or t.location_id = any($2::text[]))
        union all
@@ -557,12 +565,16 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          r.rendered->>'body',
          r.status,
          r.created_at,
-         null,
+         r.rendered->>'to',
          e.location_id,
          null,
          null,
          null::uuid,
          null,
+         null,
+         e.member_id,
+         e.family_id,
+         e.lead_id,
          null
        from automation_step_runs r
        join automation_enrollments e on e.id = r.enrollment_id
@@ -587,6 +599,10 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          null,
          ${leadOf('i')},
          null,
+         null,
+         null,
+         null,
+         null,
          null
        from inbound_messages i
        where ($1 = 'owner' or i.location_id = any($2::text[]) or ${unfiledOnSide('i', '$8')})
@@ -610,7 +626,11 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          case when o.idempotency_key like 'staff-message:%' then o.payload->>'pictured' end,
          ${leadOf('o')},
          o.payload->>'typed',
-         o.payload->>'by'
+         o.payload->>'by',
+         o.member_id,
+         null,
+         ${leadOf('o')},
+         null
        from outbound_message_log o
        left join members om on om.id = o.member_id${leadsOn ? `
        left join leads ol on ol.id = o.lead_id` : ''}
@@ -630,7 +650,12 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
   const page = hasMore ? rows.rows.slice(0, limit) : rows.rows;
   const shown = await shownAddresses(pool, actor, page.flatMap(row => [row.sender, row.destination].filter(Boolean).map(address => ({ channel: String(row.channel), address: String(address) }))));
   const address = (row: Record<string, any>, value: unknown) => value ? shown(row.channel, String(value)) : null;
+  // An older row that never kept where it went: the contact on the family record, said to be from there.
+  const onFile = await recipientsOnFile(pool, page.filter(row => row.direction === 'sent' && (!row.destination || !row.party)), role === 'owner' ? null : on ? on.allowed : actor.locationIds);
   const items = page.map(row => {
+    const file = onFile.get(String(row.id));
+    const fileAddress = !row.destination && file?.address ? file.address : null;
+    const fileName = !row.party && file?.name ? file.name : null;
     const subjectOrPreview = row.label
       ? (SYSTEM_LABEL[row.label] || String(row.label).replace(/_/g, ' ').replace(/^./, first => first.toUpperCase()))
       : (row.subject && String(row.subject).trim() ? String(row.subject).trim() : previewOf(row.body));
@@ -638,8 +663,10 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
       id: row.id,
       direction: row.direction as 'sent' | 'received',
       channel: row.channel as 'email' | 'sms',
-      party: address(row, row.party),
-      to: address(row, row.destination),
+      party: address(row, row.party) ?? fileName,
+      to: address(row, row.destination) ?? fileAddress,
+      // Worked out when the page was read, not kept when the message went. The page says so.
+      ...(fileAddress || fileName ? { recipientFrom: 'family_record' as const } : {}),
       from: address(row, row.sender),
       locationId: row.location_id || null,
       // Opens the conversation with that phone or email.
@@ -656,6 +683,49 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
   });
   const nextBefore = hasMore ? page[page.length - 1].at : null;
   return { status: 200, body: { sent: false, items, nextBefore } };
+}
+
+/**
+ * Who a sent message was most likely for, from the family record, for rows that did not keep it. Read only.
+ * A receipt or a payment notice is linked through the family's activity line with the same key. An automation
+ * step is linked through who it was started for. Any other message is linked through its student or lead.
+ * `allowed` is the schools this login may read, or null for every school: a person at another school is not named.
+ */
+async function recipientsOnFile(pool: Pool, rows: Record<string, any>[], allowed: string[] | null): Promise<Map<string, { address: string | null; name: string | null }>> {
+  const out = new Map<string, { address: string | null; name: string | null }>();
+  const want = rows
+    .filter(row => row.link_member || row.link_family || row.link_lead || row.link_key)
+    .map(row => ({ id: String(row.id), channel: String(row.channel), member: row.link_member || null, family: row.link_family || null, lead: row.link_lead || null, key: row.link_key || null }));
+  if (!want.length) return out;
+  const found = await pool.query(
+    `with want as (
+       select x.id, x.channel, x.lead, coalesce(x.member, a.member_id) as member_id, coalesce(x.family, a.family_id) as family_id
+         from jsonb_to_recordset($1::jsonb) as x(id text, channel text, member uuid, family uuid, lead uuid, key text)
+         left join member_activity a on x.key is not null and a.idempotency_key = x.key
+     )
+     select w.id, w.channel,
+            coalesce(nullif(btrim(concat_ws(' ', m.first_name, m.last_name)), ''), nullif(btrim(f.display_name), ''), ${LEAD_NAME('l')}) as name,
+            case when w.channel = 'sms' then coalesce(g.phone, l.phone) else coalesce(g.email, l.email) end as address,
+            coalesce(m.location_id, fm.location_id, l.location_id) as location_id
+       from want w
+       left join members m on m.id = w.member_id
+       left join families f on f.id = coalesce(m.family_id, w.family_id)
+       left join lateral (
+         select gu.email, gu.phone from guardian_families gf join guardians gu on gu.id = gf.guardian_id
+          where gf.family_id = f.id order by case gf.role when 'payer' then 0 else 1 end, gu.created_at limit 1
+       ) g on true
+       left join lateral (select one.location_id from members one where one.family_id = f.id order by one.created_at limit 1) fm on m.id is null
+       left join leads l on l.id = w.lead and m.id is null and f.id is null`,
+    [JSON.stringify(want)],
+  ).catch(() => ({ rows: [] as Record<string, any>[] }));
+  for (const row of found.rows) {
+    if (!row.location_id || (allowed && !allowed.includes(String(row.location_id)))) continue;
+    const raw = String(row.address || '').trim();
+    const address = row.channel === 'sms' ? toE164(raw) : isValidEmail(raw) && !isMadeUpEmail(raw) ? raw : null;
+    const name = String(row.name || '').trim() || null;
+    if (address || name) out.set(String(row.id), { address, name });
+  }
+  return out;
 }
 
 /**

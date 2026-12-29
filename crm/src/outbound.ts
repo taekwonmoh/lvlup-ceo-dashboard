@@ -278,6 +278,10 @@ function baseEntry(req: OutboundRequest, status: LogEntry['status'], reason: str
     preview: extra.preview ?? null,
     payload: extra.payload ?? null,
     originalMasked: extra.originalMasked ?? null,
+    // A message that was held back or never left still says who it was for. Not a sign-in code, a message to an
+    // instructor, or a test that was redirected or dropped. The log keeps it only while message_recipient_log is on.
+    ...((status === 'disabled' || status === 'suppressed' || status === 'failed') && req.kind !== 'staff_2fa' && req.kind !== 'lesson_alert' && !extra.originalMasked
+      ? { recipient: String(req.to || '').trim() } : {}),
   };
 }
 

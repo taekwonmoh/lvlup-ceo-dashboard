@@ -32,6 +32,8 @@ export const FEATURE_KEYS = [
   'staff_schedule',
   'message_leads',
   'message_typed_recipient',
+  'message_recipient_log',
+  'message_attach',
 ] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];
