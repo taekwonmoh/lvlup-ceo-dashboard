@@ -15,9 +15,15 @@
  *
  * Every form it takes gets the same answer, { ok: true, taken: true }, whoever the family is, so the
  * answer never says who is a member.
+ *
+ * Tiger Leaders is not offered at DeForest. The door still takes such a form with the same answer: a
+ * refusal here would only send the website back to its old Inventory rows, and the school a parent
+ * ticks is not always the student's school. The form is refused where it counts: nothing is ever
+ * approved or ordered for it (adp-orders.ts, by the student's home school), and the staff card says
+ * why. The public read carries the sentence for families, so the page can say it before a form is sent.
  */
 import { createHash } from 'node:crypto';
-import { adpOff, adpOn, ADP_SYSTEM, priceUniform, readSettings, sameAnswers, uniformSizes, weaponItems } from './adp-orders.ts';
+import { adpOff, adpOn, ADP_SYSTEM, priceUniform, readSettings, sameAnswers, TIGER_LEADERS_NOT_AT, uniformSizes, weaponItems, WORDS } from './adp-orders.ts';
 import { LVLUP_SCHOOLS } from './class-access.ts';
 import { CrmError } from './errors.ts';
 import { refuseCards } from './gn-access.ts';
@@ -170,6 +176,8 @@ async function publicItems(pool: SqlPool): Promise<Answer['body']> {
       // A Dragon that cannot be ordered now (not sold, no price) has no value to show. The page then leaves the value out.
       on: true, uniformCents, weaponYouthCents: weapons.youth?.usable ? weapons.youth.priceCents : null, weaponAdultCents: weapons.adult?.usable ? weapons.adult.priceCents : null,
       adidasExtraCents: settings.adidasExtraCents,
+      // A fixed fact about the programs, the same for everybody: the page can say it before a family sends the form.
+      notOffered: [{ program: 'tiger-leaders', school: TIGER_LEADERS_NOT_AT, message: WORDS.notOfferedFamily }],
     };
   } catch {
     return { on: false };

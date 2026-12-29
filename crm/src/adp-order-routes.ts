@@ -16,6 +16,10 @@
  * need a school lead or an owner whose role was given. Settings need an owner or a discount manager.
  * Take back is the built route of the discount record and stays with the short list.
  *
+ * A form on hold is not approved and its fee is not confirmed until a school lead takes the hold off.
+ * A Tiger Leaders form of a DeForest student is never approved, confirmed or ordered: Tiger Leaders
+ * is not offered at DeForest. A school lead declines it, or another student is picked.
+ *
  * No route reads a price, a value or a state from the page. A write answers the fresh form.
  * Off until crm_feature_flags.adp_auto_orders and shop_discounts are both on.
  */
@@ -87,7 +91,10 @@ const ITEM_LABEL = (item: ItemName, look: Look, row: ItemRow) => {
 };
 
 type Extra = {
-  shelf: Map<string, number | null>; suggestions: Array<{ id: string; name: string; schoolId: string }>; uniformCents: number | null;
+  shelf: Map<string, number | null>;
+  /** The free weapons whose catalog item comes in sizes. The shelf count is for the item, so Youth and Adult are counted together. */
+  sized: Set<string>;
+  suggestions: Array<{ id: string; name: string; schoolId: string }>; uniformCents: number | null;
   /** For a form with no student. 'here': this login sees it only because the family has a student at its school. 'elsewhere': the family's students are all at schools this login does not have. */
   familySchool: 'here' | 'elsewhere' | null;
 };
@@ -98,6 +105,7 @@ function present(bundle: Bundle, look: Look, ctx: Ctx, who: Who, extra: Extra) {
   const placed = items.filter(row => row.state === 'placed');
   const moved = items.some(row => row.state === 'placed' || row.state === 'had_before' || row.state === 'taken_back');
   const lead = isLead(who.actor, look.schoolId);
+  const notOffered = look.blockers.includes('not_offered');
   const open = (row: ItemRow) => row.state === 'placed' && !!row.line_status && row.line_status !== 'picked_up' && row.line_status !== 'canceled';
   const unsettled = seconds.filter(second => !second.settled);
   const newest = unsettled[unsettled.length - 1];
@@ -115,7 +123,7 @@ function present(bundle: Bundle, look: Look, ctx: Ctx, who: Who, extra: Extra) {
     sentTwice: seconds.some(second => second.settled && second.settled_by === 'system:same'),
     secondFormOn: late.length ? late[late.length - 1].received_on : null,
     leftProgram: !!student && !student.onProgram && items.some(row => row.state === 'placed' && row.line_status !== 'picked_up'),
-    headline: look.headline, blockers: look.blockers, checkSize: look.stale,
+    headline: look.headline, blockers: look.blockers, checkSize: look.stale, notOffered,
     items: items.map(row => ({
       item: row.item, state: row.state, label: ITEM_LABEL(row.item, look, row),
       // The value on the day it was placed, else today's price. Worked out here, never read from a page.
@@ -124,13 +132,15 @@ function present(bundle: Bundle, look: Look, ctx: Ctx, who: Who, extra: Extra) {
       saleKey: row.state === 'placed' ? row.sale_key : null,
       line: row.desk_line_id && row.line_status ? { id: row.desk_line_id, status: row.line_status } : null,
       freeOnShelf: row.item === 'weapon' && open(row) ? extra.shelf.get(row.id) ?? null : null,
+      shelfAllSizes: row.item === 'weapon' && open(row) && extra.sized.has(row.id),
       mayHandOver: row.item === 'weapon' && open(row),
     })),
     may: {
       match: waiting.length > 0 && !moved,
       details: waiting.length > 0,
-      approve: lead && !!student && waiting.length > 0 && (!form.approved_on || !placed.length),
-      fee: lead && !!student && waiting.length > 0 && look.fee === 'unknown',
+      // Approve is not offered on a held form or on one that is not offered. Taking an approval back is.
+      approve: lead && !!student && waiting.length > 0 && (form.approved_on ? !placed.length : !form.hold_on && !notOffered),
+      fee: lead && !!student && waiting.length > 0 && look.fee === 'unknown' && !form.hold_on && !notOffered,
       hold: waiting.length > 0 && !form.hold_on,
       holdOff: lead && !!form.hold_on,
       order: waiting.length > 0 && !look.form.length && (look.ready.uniform || look.ready.weapon),
@@ -141,12 +151,20 @@ function present(bundle: Bundle, look: Look, ctx: Ctx, who: Who, extra: Extra) {
   };
 }
 
-/** The pieces of each open free weapon that are free on its school's shelf. Null for an item nobody counts. */
-async function shelfOf(db: Sql, all: Bundle[]): Promise<Map<string, number | null>> {
+/**
+ * The pieces of each open free weapon that are free on its school's shelf. Null for an item nobody counts.
+ * `sized`: the weapons whose catalog item comes in more than one size. The shelf is counted for the item,
+ * not for each size, so the card says the count is for every size together.
+ */
+async function shelfOf(db: Sql, all: Bundle[]): Promise<{ shelf: Map<string, number | null>; sized: Set<string> }> {
   const out = new Map<string, number | null>();
+  const sized = new Set<string>();
   const rows = all.flatMap(bundle => bundle.items).filter(row => row.item === 'weapon' && row.state === 'placed' && row.line_item_id && row.line_location
     && row.line_status !== 'picked_up' && row.line_status !== 'canceled');
-  if (!rows.length) return out;
+  if (!rows.length) return { shelf: out, sized };
+  const many = new Set((await db.query(
+    `select id::text as id from pro_shop_items where id = any($1::uuid[]) and jsonb_typeof(variants) = 'array' and jsonb_array_length(variants) > 1 ${FRESH}`,
+    [[...new Set(rows.map(row => row.line_item_id!))]])).rows.map(row => String(row.id)));
   const { freeAt } = await import('./pos-fulfillment.ts');
   const asked = new Map<string, number | null>();
   for (const row of rows) {
@@ -155,8 +173,9 @@ async function shelfOf(db: Sql, all: Bundle[]): Promise<Map<string, number | nul
     const free = asked.get(key)!;
     const own = row.line_status === 'received' || row.line_status === 'ready_for_pickup' ? Number(row.line_added) || 0 : 0;
     out.set(row.id, free == null ? null : free + own);
+    if (many.has(row.line_item_id!)) sized.add(row.id);
   }
-  return out;
+  return { shelf: out, sized };
 }
 
 async function suggest(db: Sql, who: Who, form: FormRow, schoolId: string | null): Promise<Pick<Extra, 'suggestions' | 'familySchool'>> {
@@ -181,7 +200,7 @@ async function freshForm(pool: SqlPool, who: Who, id: string) {
   const bundle = (await bundles(pool, [form], ctx))[0];
   const look = lookAt(bundle, ctx);
   if (!await seesForm(pool, who, form, look.schoolId)) throw notFound();
-  return present(bundle, look, ctx, who, { shelf: await shelfOf(pool, [bundle]), ...(await suggest(pool, who, form, look.schoolId)), uniformCents: baseUniformCents(ctx) });
+  return present(bundle, look, ctx, who, { ...(await shelfOf(pool, [bundle])), ...(await suggest(pool, who, form, look.schoolId)), uniformCents: baseUniformCents(ctx) });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -256,7 +275,7 @@ async function list(pool: SqlPool, who: Who, search: URLSearchParams): Promise<A
   const applications = [];
   for (const bundle of all) {
     const look = lookAt(bundle, ctx);
-    applications.push(present(bundle, look, ctx, who, { shelf, ...(await suggest(pool, who, bundle.form, look.schoolId)), uniformCents }));
+    applications.push(present(bundle, look, ctx, who, { ...shelf, ...(await suggest(pool, who, bundle.form, look.schoolId)), uniformCents }));
   }
   return {
     status: 200,
@@ -379,6 +398,10 @@ async function approve(pool: SqlPool, who: Who, id: string, body: Record<string,
     if (!waits(open)) throw placedAlready();
     if (body.approve === true) {
       if (open.bundle.form.approved_on) return;
+      // Nothing is ever ordered for this form, so it is not approved either.
+      if (open.look.blockers.includes('not_offered')) throw refuse(409, 'not_offered', WORDS.notOfferedPress);
+      // A hold comes off first. An approval on a held form would read as if the hold did not matter.
+      if (open.bundle.form.hold_on) throw refuse(409, 'on_hold', WORDS.onHoldPress);
       await touch(client, id, 'approved_at = now(), approved_by = $2', [by(who)]);
       await audit(client, by(who), id, open.look.schoolId, 'approved');
       return;
@@ -398,6 +421,8 @@ async function fee(pool: SqlPool, who: Who, id: string, body: Record<string, unk
     const open = await openFor(client, who, id);
     if (!isLead(who.actor, open.look.schoolId)) throw leadOnly();
     if (!open.bundle.student) throw refuse(400, 'bad_student', WORDS.badStudent);
+    if (open.look.blockers.includes('not_offered')) throw refuse(409, 'not_offered', WORDS.notOfferedPress);
+    if (open.bundle.form.hold_on) throw refuse(409, 'on_hold', WORDS.onHoldPress);
     // What is on the student's profile wins. A typed note never closes an open fee.
     if (open.bundle.student.fee === 'open') throw refuse(409, 'fee_open', WORDS.feeOpen);
     if (open.bundle.student.fee === 'settled') return false;

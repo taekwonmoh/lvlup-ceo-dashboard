@@ -2,7 +2,7 @@
 
 Every new ADP member gets two free Pro Shop items: a custom embroidered uniform and a Dragon combat weapon. Tiger Leaders get the same. Legacy does not. It is once per student, and it is part of the upgrade fee.
 
-When a family sends the ADP or Tiger Leaders application on lvlupma.com, the CRM keeps the form and makes two waiting items. Staff see them on Pro Shop, Orders, on the card **Free ADP items**. A waiting item becomes a real $0.00 order only when everything below is true. Nothing here charges, refunds or voids a card, calls a payment gateway, or sends an email or a text.
+When a family sends the ADP or Tiger Leaders application on lvlupma.com, the CRM keeps the form and makes two waiting items. Staff see them on Pro Shop, Orders, on the card **Free ADP and Tiger Leaders items**. A waiting item becomes a real $0.00 order only when everything below is true. Nothing here charges, refunds or voids a card, calls a payment gateway, or sends an email or a text.
 
 This builds on [SHOP-DISCOUNTS.md](SHOP-DISCOUNTS.md). The two free rules, the "once per student" limit, the Owed chips and Take back are that engine. This piece asks it. It keeps no second count of who already had an item.
 
@@ -29,7 +29,7 @@ While the switch is off, the forms the CRM already took are hidden and have no I
 |---|---|
 | `program_applications` | One row per form: the key, the program, the school the form said, the name and email typed, the size, the name for the back, Youth or Adult, the student it was matched to, approval, hold, the fee note. A later form of the same student points at the first with `same_as`. |
 | `adp_free_items` | Two rows per form, `uniform` and `weapon`. State: `waiting`, `placed`, `had_before`, `declined`, `taken_back`. A placed row keeps its sale number `adp:<form id>:uniform` or `:weapon` and its Orders line. |
-| `adp_order_settings` | One row. Whether cleared forms go on Orders automatically, the number of days after which a form is old, the Youth and Adult Dragon items, extra uniform sizes, and the extra Adidas cost shown to families. |
+| `adp_order_settings` | One row. Whether cleared forms go on Orders automatically, the number of days after which a form is old, the combat weapon item with its Youth Dragon and Adult Dragon sizes, extra uniform sizes, and the extra Adidas cost shown to families. |
 
 Row rules are on with no policy and no grant, like the discount tables. 277 refuses to run before 276 ("Run 276 first."). The undo file refuses while the switch is on and while any form is on file.
 
@@ -48,6 +48,16 @@ The server works this out fresh on every read and again on every try. A page is 
 9. **Not Adidas.** The free uniform is the standard Middleweight. A family that wants Adidas buys it at the register, where the free part comes off and they pay the difference. The weapon is still ordered. This is named last, so a form that still needs a school lead or the fee says that first.
 
 Weapon size: what staff picked, else the birth date on file (12 or under is Youth, 13 and over is Adult), else what the form said.
+
+**The Youth Dragon and the Adult Dragon are two sizes of the one combat weapon item** (owner, December 29, 2026). Settings picks that item twice, once with each size. Both sizes use the one free weapon rule, so a student gets one weapon whichever size it is. The shelf is counted for the item, not for each size. The card says so next to the count ("Youth and Adult together. Check the size before you hand it over.").
+
+**The collar** (owner, December 29, 2026). The free uniform has the Leadership collar for ADP and for Tiger Leaders, at no extra cost. That collar is $0.00 on the price list. If somebody gives it a price, the uniform is no longer fully free: nothing is ordered and nothing is charged until an owner looks at it.
+
+**The wording follows the program.** A Tiger Leaders form says "Free with Tiger Leaders" on the card, on the price line of the made to order uniform and in the notes on Orders. An ADP form says "Free with ADP".
+
+**Tiger Leaders is not offered at DeForest** (owner, December 29, 2026). A Tiger Leaders form whose student's home school is DeForest is refused: it cannot be approved, its fee cannot be confirmed, Order now and the daily step order nothing, and the card says "Tiger Leaders is not offered at DeForest. Nothing will be ordered. A school lead declines this form." Before a student is picked it goes by the school on the form, and the card says to pick the student if the student is at another school. A school lead declines the form to close it. An ADP form of a DeForest student is an ordinary form. The door still takes such a form with its one answer (a refusal there would send the website back to its old Inventory rows, and the box a parent ticks is not always the student's school). The public read carries the sentence for families in `notOffered`, so the page can say it before a form is sent: "Tiger Leaders is not offered at DeForest. Please talk to your instructor." The website page has to show it. That is in the lvlupma.com repo.
+
+**On hold.** A held form is not approved and its fee is not confirmed until a school lead takes the hold off (`on_hold`). On the card Take off hold is the main button of a held form. An approval given before the hold can still be taken back.
 
 ## Placing
 
@@ -131,14 +141,14 @@ The form never asks for a card number, and the door refuses a body with one in i
 
 **The repeat entry.** When the CRM takes a form, the website writes no Inventory rows and marks its 30 day repeat entry `crm: true`. A later form of the same student that the CRM also takes makes no rows. One that the CRM does not take (switch off, no answer, or no secret) writes the two rows then, once, with the note "May also be in the CRM. Before you order, look at Pro Shop, Orders, Free ADP items." So turning the switch off never leaves a family that sends its form again with nothing on either side.
 
-**The values.** `GET /v1/public/website/adp-items` answers `{ on: false }`, or five keys: `on`, `uniformCents`, `weaponYouthCents`, `weaponAdultCents`, `adidasExtraCents`. A value is `null` when that item is not set up, has no price, or is no longer sold, so the form never says a free item is worth $0.00. These are catalog prices and one setting. Nothing in it is about a family, a student or stock.
+**The values.** `GET /v1/public/website/adp-items` answers `{ on: false }`, or five keys: `on`, `uniformCents`, `weaponYouthCents`, `weaponAdultCents`, `adidasExtraCents`, and since release 8 a sixth, `notOffered`: a list with one entry, `{ program: "tiger-leaders", school: "deforest", message }`. It is the same for everybody and says nothing about a family. The website passes keys on by name, so it has to name this one before the page can use it. A value is `null` when that item is not set up, has no price, or is no longer sold, so the form never says a free item is worth $0.00. These are catalog prices and one setting. Nothing in it is about a family, a student or stock.
 
 ## Turning it on
 
 Prepared SQL, each file safe to run twice, none run by the build: `00-look.sql`, `07-277_adp_auto_orders.sql`, `08-owed-count.sql`, `09-weapon-items.sql`, `10-switch-adp-auto-orders-on.sql`, `10-switch-adp-auto-orders-off.sql`, `13-optional-uniform-sizes.sql`, `undo-277.sql`. The `README.md` next to them has the whole order, with the discounts and upgrade files.
 
 1. Migration 276 and the discount files first, and `shop_discounts` on.
-2. `07`, then `09` with the two Dragon items filled in. The free weapon rule must cover both.
+2. `07`, then `09` with the combat weapon filled in: the same SKU on both lines, with the Youth Dragon size on one and the Adult Dragon size on the other. The free weapon rule must cover the item.
 3. `08` to see how many students would count as owed.
 4. The website half is published and its `CRM_WEBSITE_SECRET` setting is there. While the switch is off this changes nothing a family or staff can see.
 5. `10-switch-adp-auto-orders-on.sql`, last. It refuses unless 277 is in, `shop_discounts` is on, both rules are active with targets, and both Dragons are picked, sold and priced. Its last select also says whether the website's door row is there and whether the Middleweight uniform has a price.
