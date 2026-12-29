@@ -19,6 +19,8 @@
     ['schedule.prepare', 'Prepare schedule changes'],
     ['events.prepare', 'Prepare event changes'],
     ['party.concierge', 'Party concierge'],
+    ['newsletter.test', 'Send a newsletter test to the person who made the key'],
+    ['newsletter.send', 'Send a newsletter to families, only while that switch is on'],
   ];
   var SCHOOLS = [
     ['waunakee', 'Waunakee'], ['eastmad', 'East Madison'], ['verona', 'Verona'], ['deforest', 'DeForest'],

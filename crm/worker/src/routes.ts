@@ -227,6 +227,7 @@ import { handleConversations, isConversationPath } from '../../src/conversations
 import { authenticateBot, looksLikeBotToken } from '../../src/bot-auth.ts';
 import { handleCrmFlags, handleOwnerBots, isCrmFlagsPath, isOwnerBotPath } from '../../src/bot-admin.ts';
 import { handleBotRoutes, isBotPath, refuseBotOnStaffRoute } from '../../src/bot-routes.ts';
+import { handleBotNewsletters, isBotNewsletterImageUpload, isBotNewsletterPath } from '../../src/newsletter-bot.ts';
 import { handleOwnerPartyReview, handlePartyConcierge, isOwnerPartyReviewPath, isPartyConciergePath } from '../../src/party-concierge.ts';
 import { handleNewsletter, isNewsletterPath as isHtmlNewsletterPath } from '../../src/html-newsletter.ts';
 import { handleParticipants, isParticipantPath } from '../../src/participant-mail.ts';
@@ -1336,6 +1337,17 @@ export async function dispatchCrm(input: {
       if (isPartyConciergePath(parts)) {
         return await handlePartyConcierge({
           method, parts, bot, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, search: url.searchParams,
+        });
+      }
+      // Newsletters as blocks. Off until newsletter_bot is on. The picture upload is bytes, not JSON.
+      if (isBotNewsletterPath(parts)) {
+        const raw = isBotNewsletterImageUpload(method, parts);
+        return await handleBotNewsletters({
+          method, parts, search: url.searchParams, bot,
+          body: raw || method === 'GET' ? {} : await readJson(),
+          rawBody: raw ? await input.readRawBody?.() : undefined,
+          contentType: input.contentType,
+          pool: pool as unknown as SqlPool, env,
         });
       }
       return await handleBotRoutes({

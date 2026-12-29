@@ -23,6 +23,10 @@ export const BOT_SCOPES = [
   'schedule.prepare',
   'events.prepare',
   'party.concierge',
+  // A test copy of a newsletter to the person who made the key. Nobody else gets it.
+  'newsletter.test',
+  // A newsletter to families. It also needs the switch newsletter_bot_send, which is off.
+  'newsletter.send',
 ] as const;
 
 export type BotScope = (typeof BOT_SCOPES)[number];

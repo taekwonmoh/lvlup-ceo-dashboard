@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "newsletter-doc.schema.json",
+  "title": "A newsletter as blocks, version 1",
+  "description": "What a bot key sends to POST /v1/bot/newsletters. PATCH /v1/bot/newsletters/{id} takes the same shape with only \"version\" required. The server checks more than a schema can say: tags inside text must be closed in order, a banner is the first block, pictures must be uploaded by the key, and phone numbers are refused. See docs/crm/NEWSLETTER-FOR-AGENTS.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "subject", "blocks"],
+  "properties": {
+    "version": { "const": 1 },
+    "brand": { "enum": ["lvlup", "goninja"], "description": "May be left out when the key has schools on one side only." },
+    "subject": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Plain words. Emoji allowed. No tags and no name tags." },
+    "preheader": { "type": "string", "maxLength": 150, "description": "The line an inbox shows after the subject. Plain words. No name tags." },
+    "audience": { "$ref": "#/$defs/audience" },
+    "blocks": { "type": "array", "minItems": 1, "maxItems": 80, "items": { "$ref": "#/$defs/block" } }
+  },
+  "$defs": {
+    "align": { "enum": ["left", "center", "right"] },
+    "font": { "enum": ["system", "arial", "georgia", "times", "trebuchet", "verdana", "mono"] },
+    "imageId": { "type": "string", "format": "uuid", "description": "The imageId that PUT /v1/bot/newsletters/images answered with." },
+    "link": { "type": "string", "pattern": "^https://", "description": "A full address that starts with https://." },
+    "richText": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Plain words with these tags only: <b> <strong> <i> <em> <u> <br> <a href=\"https://...\"> <span style=\"font-family:NAME\">. Emoji allowed. Name tags: {first} {last} {family_last}."
+    },
+    "audience": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "locationIds": { "type": "array", "items": { "enum": ["waunakee", "eastmad", "verona", "deforest", "goninjaW", "goninjaV"] }, "description": "Schools of the key, on the side of the newsletter." },
+        "includeMembers": { "type": "boolean" },
+        "includeLeads": { "type": "boolean" },
+        "presets": { "type": "array", "items": { "enum": ["active_taekwondo", "athlete_development", "competition_team", "black_belts"] } },
+        "programs": { "type": "array", "items": { "type": "string" } },
+        "ranks": { "type": "array", "items": { "type": "string" } },
+        "groupIds": { "type": "array", "items": { "type": "string", "format": "uuid" } },
+        "leadStatuses": { "type": "array", "items": { "enum": ["new", "booked", "showed", "no_show", "enrolled", "cold"] } }
+      }
+    },
+    "block": {
+      "oneOf": [
+        { "$ref": "#/$defs/banner" },
+        { "$ref": "#/$defs/heading" },
+        { "$ref": "#/$defs/text" },
+        { "$ref": "#/$defs/list" },
+        { "$ref": "#/$defs/image" },
+        { "$ref": "#/$defs/button" },
+        { "$ref": "#/$defs/divider" },
+        { "$ref": "#/$defs/spacer" },
+        { "$ref": "#/$defs/html" }
+      ]
+    },
+    "banner": {
+      "type": "object",
+      "description": "A picture as wide as the email. Only as the first block.",
+      "additionalProperties": false,
+      "required": ["type", "imageId", "alt"],
+      "properties": {
+        "type": { "const": "banner" },
+        "imageId": { "$ref": "#/$defs/imageId" },
+        "alt": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "link": { "$ref": "#/$defs/link" }
+      }
+    },
+    "heading": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "text"],
+      "properties": {
+        "type": { "const": "heading" },
+        "level": { "enum": [1, 2, 3], "default": 1 },
+        "text": { "$ref": "#/$defs/richText", "maxLength": 200 },
+        "align": { "$ref": "#/$defs/align", "default": "left" },
+        "font": { "$ref": "#/$defs/font" }
+      }
+    },
+    "text": {
+      "type": "object",
+      "description": "One paragraph.",
+      "additionalProperties": false,
+      "required": ["type", "text"],
+      "properties": {
+        "type": { "const": "text" },
+        "text": { "$ref": "#/$defs/richText", "maxLength": 5000 },
+        "align": { "$ref": "#/$defs/align", "default": "left" },
+        "font": { "$ref": "#/$defs/font" }
+      }
+    },
+    "list": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "items"],
+      "properties": {
+        "type": { "const": "list" },
+        "style": { "enum": ["bullet", "number"], "default": "bullet" },
+        "items": { "type": "array", "minItems": 1, "maxItems": 30, "items": { "$ref": "#/$defs/richText", "maxLength": 1000 } },
+        "font": { "$ref": "#/$defs/font" }
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "imageId", "alt"],
+      "properties": {
+        "type": { "const": "image" },
+        "imageId": { "$ref": "#/$defs/imageId" },
+        "alt": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "width": { "type": "integer", "minimum": 40, "maximum": 600, "default": 480, "description": "Pixels. The email column is 600." },
+        "align": { "$ref": "#/$defs/align", "default": "center" },
+        "link": { "$ref": "#/$defs/link" }
+      }
+    },
+    "button": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "label", "url"],
+      "properties": {
+        "type": { "const": "button" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 60, "description": "Plain words." },
+        "url": { "$ref": "#/$defs/link" },
+        "align": { "$ref": "#/$defs/align", "default": "left" }
+      }
+    },
+    "divider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": { "type": { "const": "divider" } }
+    },
+    "spacer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "spacer" },
+        "size": { "type": "integer", "minimum": 8, "maximum": 64, "default": 24, "description": "Pixels." }
+      }
+    },
+    "html": {
+      "type": "object",
+      "description": "A part a person made in the studio. Send it back as it was read.",
+      "additionalProperties": false,
+      "required": ["type", "html"],
+      "properties": {
+        "type": { "const": "html" },
+        "html": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}
