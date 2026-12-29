@@ -136,7 +136,7 @@
     var from = next.fromPlanName || form.row.planName;
     return '<div class="life-form card"><strong>Change to ' + esc(next.planName) + '?</strong>' +
       '<p>' + (next.nowCents == null ? '' : 'They pay ' + esc(priced(ctx, next.nowCents, next.nowPays)) + ' now. ') +
-      (next.waiting && next.nowCents != null && next.paysOnChangeDayCents != null && next.paysOnChangeDayCents !== next.nowCents ? 'By ' + esc(day(next.effectiveOn)) + ' they pay ' + esc(ctx.money(next.paysOnChangeDayCents)) + '. ' : '') +
+      (next.waiting && next.nowCents != null && next.paysOnChangeDayCents != null && next.paysOnChangeDayCents !== next.nowCents ? 'By ' + esc(day(next.effectiveOn)) + ' they pay ' + esc(priced(ctx, next.paysOnChangeDayCents, next.nowPays)) + '. ' : '') +
       'The new price is <strong>' + esc(price) + '</strong>.' +
       (next.agreedPrice ? ' This is the agreed price that was typed in.' : '') + '</p>' +
       (was && rhythm(next.pays) && was !== rhythm(next.pays) ? '<p class="note">The bill changes from ' + esc(was) + ' to ' + esc(rhythm(next.pays)) + '.</p>' : '') +
@@ -147,8 +147,8 @@
       (next.waitingChange ? waitingHtml(ctx, next.waitingChange) : '') +
       (next.shared ? sharedHtml(ctx, next) : next.shared === undefined && form.row.withNames ? '<p class="note">This also changes it for ' + esc(form.row.withNames) + '.</p>' : '') +
       othersHtml(ctx, next) +
-      (form.row.split ? '<p class="note">This bill is split between two parents. Both parents must agree to the new amounts before the next bill. A share that is more than a parent agreed to is not charged.</p>' : '') +
-      (next.gymdeskCollects ? '<p class="note">GymDesk still collects the next payment. Change it in GymDesk too, or the family pays the old price.</p>' : '') +
+      (form.row.split ? '<p class="note">This bill is split between two parents. A share that is more than a parent agreed to is not charged. If the price goes up or the rhythm changes, both parents must agree before that bill.</p>' : '') +
+      (next.gymdeskCollects ? '<p class="note">The CRM does not collect the next payment yet. Ask an owner to check this bill before the change.</p>' : '') +
       problemHtml(ctx) + '<div class="pipe-actions">' + button('pc-save', form.busy ? 'Saving…' : 'Yes, change it', 'big primary') + button('pc-back', 'Back', 'big') + '</div></div>';
   }
 

@@ -71,7 +71,9 @@ test('staff see the new price before the change, and it is called changed only a
   assert.equal(page.sent[0].preview, true);
   assert.match(page.text(), /They pay \$179\.00 now\. The new price is \$1,100\.00 every 6 months \. The membership and the price both change today\. Their next payment is still Jan 2, 2027\./);
   assert.match(page.text(), /This also changes it for Ben Alder\./, 'an older server names nobody, so the profile does');
-  assert.match(page.text(), /GymDesk still collects the next payment/);
+  // Staff no longer do anything in GymDesk, so the line sends them to an owner and never names it.
+  assert.match(page.text(), /The CRM does not collect the next payment yet\. Ask an owner to check this bill before the change\./);
+  assert.doesNotMatch(page.text(), /Change it in GymDesk|GymDesk still collects the next payment/);
   assert.doesNotMatch(page.text(), /Membership changed/);
   await page.click('pc-save');
   assert.deepEqual([page.sent[1].toPlanId, page.sent[1].expectedCents, page.sent[1].preview], ['p6', 110000, undefined]);
@@ -137,7 +139,7 @@ test('the membership and the price are said to change on the same day, and a mov
   // A 2027 price that starts before the change is the price the family is on by that day.
   const raised = await profile(() => ok({ ...FULL, waiting: true, effectiveOn: '2027-03-01', paysOnChangeDayCents: 18900 }));
   await toConfirm(raised, '2027-03-01');
-  assert.match(raised.text(), /They pay \$179\.00 every 2 weeks now\. By Mar 1, 2027 they pay \$189\.00\. The new price is/);
+  assert.match(raised.text(), /They pay \$179\.00 every 2 weeks now\. By Mar 1, 2027 they pay \$189\.00 every 2 weeks\. The new price is/);
   const now = await profile(() => ok(FULL));
   await toConfirm(now);
   assert.match(now.text(), /The membership and the price both change today\./);
@@ -291,7 +293,7 @@ test('a manager is asked for the agreed price, and the front desk is told to ask
 test('a bill split between two parents is warned about before the change is saved', async () => {
   const split = await profile(() => ok(FULL), { split: true });
   await toConfirm(split);
-  assert.match(split.text(), /This bill is split between two parents\. Both parents must agree to the new amounts before the next bill\. A share that is more than a parent agreed to is not charged\./);
+  assert.match(split.text(), /This bill is split between two parents\. A share that is more than a parent agreed to is not charged\. If the price goes up or the rhythm changes, both parents must agree before that bill\./);
   const whole = await profile(() => ok(FULL), { split: false });
   await toConfirm(whole);
   assert.doesNotMatch(whole.text(), /split between two parents/);
