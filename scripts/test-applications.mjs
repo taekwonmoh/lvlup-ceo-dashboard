@@ -187,12 +187,18 @@ for (const type of ['leadership', 'tigerLeaders']) {
   check(!/\$\s?\d/.test(labels(type) + APP_TYPES[type].help), type + ' names no amount');
   check(labels(type).includes('Take the upgrade fee at the CRM register'), type + ' has a fee step');
   check(labels(type).includes('Change membership in the CRM'), type + ' has a membership step');
-  check(labels(type).includes('Add the free uniform and weapon to Orders in the CRM'), type + ' has an orders step');
+  check(labels(type).includes('Check that the free uniform and weapon are on Orders in the CRM'), type + ' has an orders step');
   check(APP_TYPES[type].help.includes('use Change membership') && APP_TYPES[type].help.includes('The fee does not pay tuition.'), type + ' help says where and what');
   check(['ata', 'uniform', 'bme', 'belt_notified', 'belt_wall'].every((id) => ids(type).includes(id)), type + ' keeps every other step id');
 }
 check(APP_TYPES.leadership.help.includes('Set the later start date and the agreed price. The current price stays for the next two months. The new price starts the month after.'), 'ADP help states the two months');
 check(!/two months/.test(APP_TYPES.tigerLeaders.help), 'Tiger Leaders help does not promise the ADP rule');
+// The CRM may order the two items by itself, so no words send staff to add them without looking first.
+for (const type of ['leadership', 'tigerLeaders']) {
+  const help = APP_TYPES[type].help;
+  const look = help.indexOf('first look in the CRM at Pro Shop, Orders, on the card Free ADP and Tiger Leaders items');
+  check(look > 0 && help.indexOf('add them as free items only if') > look && help.includes('add nothing by hand, because the CRM orders them'), type + ' help looks at the CRM card before anything is added');
+}
 for (const type of ['legacy', 'rollover']) check(!/gymdesk/i.test(labels(type)), type + ' labels no longer send staff to GymDesk');
 check(ids('legacy').join() === 'charge,ribbon,ata,gymdesk' && ids('rollover').join() === 'ata,card,gymdesk', 'Legacy and Rollover keep their step ids, so saved ticks still count');
 
@@ -301,7 +307,7 @@ check(older.includes('The card answer is not on this card. Look in the staff ema
 check(!renderAppCard(card({ source: 'adp-form', createdAt: BEFORE, steps: { ata: true, uniform: true, bme: true, belt_wall: true, gymdesk: true, gd_weapon: true, gd_uniform: true } })).includes('not on this card'), 'a finished old card is left alone');
 check(!/Card:|not on this card/.test(renderAppCard(card({}))), 'a card added by hand has no card line');
 const repeat = renderAppCard(card({ source: 'adp-form', staffMail: 'sent', chargeOnFile: true, repeatOf: '-first', repeatOfAt: AFTER - 86400000 }));
-check(repeat.includes('Sent again. This student already had an application on ') && repeat.includes('No new uniform or weapon rows were added. Check that it is the same student. For a different student, add the two rows on Inventory by hand.'), 'a second application is marked');
+check(repeat.includes('Sent again. This student already had an application on ') && repeat.includes('No new uniform or weapon rows were added. Check that it is the same student. For a different student, first look in the CRM at Pro Shop, Orders, on the card Free ADP and Tiger Leaders items (Open and Done). Add the two rows on Inventory by hand only if that student is not there and has none yet.'), 'a second application is marked');
 check(!/Sent again/.test(yes), 'a first application is not');
 
 /* ── bug 29: an application does not tick supplies tasks ── */
@@ -352,7 +358,8 @@ state._proofNow = null;
     { id: 'g5', type: 'leadership', name: 'Done Sample', location: 'verona', createdAt: AFTER, by: 'KO', steps: Object.fromEntries(APP_TYPES.leadership.steps.map((s) => [s.id, true])) },
   ];
   // The sha256 of what the round 1 file (commit fc7cce44) draws for these five cards, taken before approval was written.
-  const ROUND_1 = 'ccef4a2687232c123b8389289c189e774b7b750e00e19d7bad327c3937a7047d';
+  // Taken again when the words about the free uniform and weapon changed. Nothing else on the cards did.
+  const ROUND_1 = '57a548ba25756b3bab4479812fe251d530d9bf32f113564c770a3e4b2f21151e';
   const drawn = () => GOLD_CARDS.map(renderAppCard).join('\n');
   const role = (dashRole, name = 'Kim Ortega', email = 'Kim@Example.test') => { dashAuth.dashRole = dashRole; dashAuth.name = name; dashAuth.user = { email }; };
   const authOn = run('DASH_AUTH_REQUIRED') === true;
@@ -436,7 +443,7 @@ state._proofNow = null;
   run('appApprovalOn = true');
   const step = (html, id, appId = 'a1') => new RegExp("appToggleStep\\('" + appId + "','" + id + "'\\)").test(html);
   const locked = (html, label) => html.includes('\u2B1C ' + label + ' <span style="font-size:10px;font-weight:700;color:#b45309;">Needs approval first</span>');
-  const FEE = 'Take the upgrade fee at the CRM register'; const ORDERS = 'Add the free uniform and weapon to Orders in the CRM'; const CHARGE = 'Charge the Legacy investment at the CRM register';
+  const FEE = 'Take the upgrade fee at the CRM register'; const ORDERS = 'Check that the free uniform and weapon are on Orders in the CRM'; const CHARGE = 'Charge the Legacy investment at the CRM register';
   const fresh = (over) => Object.assign({ id: 'a1', type: 'leadership', name: 'Sam Sample', location: 'verona', createdAt: AFTER, steps: {}, by: '' }, over);
   const put = (a) => { state.applications = { a1: Object.assign({}, a, { id: undefined }) }; return a; };
   const last = () => writes[writes.length - 1];
@@ -573,7 +580,7 @@ state._proofNow = null;
   const esc = grab('esc');
   const NEW_FEE = 'Charge the upgrade fee on the CRM profile, after Change membership';
   const NEW_CHARGE = 'Charge the Legacy fee on the CRM profile, after Change membership';
-  const NEW_HELP = 'Membership: open the student\u2019s profile in the CRM and use Change membership first. The CRM works out the new price and the fee. The new price starts with the first bill on or after the start date. The old price for 1 or 2 more bills is only for a promotion. Fee: after that, a school lead or an owner presses Charge fee on the profile. Do not take the fee at the register. The fee does not pay tuition. Orders: add the uniform and the weapon to Orders in the CRM as free items.';
+  const NEW_HELP = 'Membership: open the student\u2019s profile in the CRM and use Change membership first. The CRM works out the new price and the fee. The new price starts with the first bill on or after the start date. The old price for 1 or 2 more bills is only for a promotion. Fee: after that, a school lead or an owner presses Charge fee on the profile. Do not take the fee at the register. The fee does not pay tuition. Uniform and weapon: first look in the CRM at Pro Shop, Orders, on the card Free ADP and Tiger Leaders items (Open and Done). If the student is there, finish on that card and add nothing by hand, because the CRM orders them. If the card or the student is not there, look at Orders, and add them as free items only if they are not on it yet.';
   role('lead');
   for (const type of ['leadership', 'tigerLeaders']) {
     const html = renderAppCard(fresh({ type }));

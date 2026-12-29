@@ -4484,10 +4484,14 @@ function appStaffMailed(a){
 const APP_CRM_STEPS = [
   { id: 'fee',            label: 'Take the upgrade fee at the CRM register', was: ['gymdesk'], wasBefore: APP_CRM_FROM },
   { id: 'crm_membership', label: 'Change membership in the CRM',             was: ['gymdesk'] },
-  { id: 'crm_orders',     label: 'Add the free uniform and weapon to Orders in the CRM', was: ['gd_weapon', 'gd_uniform'] },
+  { id: 'crm_orders',     label: 'Check that the free uniform and weapon are on Orders in the CRM', was: ['gd_weapon', 'gd_uniform'] },
 ];
 const APP_CRM_HELP_START = 'Fee: look at the student\u2019s payments in the CRM first. If the upgrade fee is not there, take it at the CRM register. The fee does not pay tuition. Membership: open the student\u2019s profile in the CRM and use Change membership. ';
-const APP_CRM_HELP_END = ' Orders: add the uniform and the weapon to Orders in the CRM as free items.';
+/* The CRM can order the two free items by itself (switch adp_auto_orders). A form that still waits for approval
+   or the fee is not on Orders yet, so staff look at the CRM's card first and never add a second pair. The words
+   are right with the switch on or off: off, the card is not there. */
+const APP_FREE_CARD = 'Pro Shop, Orders, on the card Free ADP and Tiger Leaders items (Open and Done)';
+const APP_CRM_HELP_END = ' Uniform and weapon: first look in the CRM at ' + APP_FREE_CARD + '. If the student is there, finish on that card and add nothing by hand, because the CRM orders them. If the card or the student is not there, look at Orders, and add them as free items only if they are not on it yet.';
 const APP_TYPES = {
   leadership: { label: 'ADP', color: '#7c3aed', ata: true,
     help: APP_CRM_HELP_START + 'Set the later start date and the agreed price. The current price stays for the next two months. The new price starts the month after.' + APP_CRM_HELP_END,
@@ -4544,7 +4548,7 @@ function appAnswersHtml(a){
   const line = function(color, text){ return '<div style="font-size:12px;font-weight:700;color:' + color + ';line-height:1.45;">' + text + '</div>'; };
   const small = function(label, value){ return value ? '<div style="font-size:11.5px;color:#555;line-height:1.45;"><b>' + label + ':</b> ' + esc(value) + '</div>' : ''; };
   let h = '';
-  if (a.repeatOf || a.repeatOfAt) h += line('#b91c1c', 'Sent again. This student already had an application' + (a.repeatOfAt ? ' on ' + esc(new Date(a.repeatOfAt).toLocaleDateString()) : '') + '. No new uniform or weapon rows were added. Check that it is the same student. For a different student, add the two rows on Inventory by hand.');
+  if (a.repeatOf || a.repeatOfAt) h += line('#b91c1c', 'Sent again. This student already had an application' + (a.repeatOfAt ? ' on ' + esc(new Date(a.repeatOfAt).toLocaleDateString()) : '') + '. No new uniform or weapon rows were added. Check that it is the same student. For a different student, first look in the CRM at ' + APP_FREE_CARD + '. Add the two rows on Inventory by hand only if that student is not there and has none yet.');
   if (web && (a.staffMail === 'failed' || (a.staffMail === 'pending' && Date.now() - (a.createdAt || 0) > 600000))) h += line('#b91c1c', 'The staff email for this application did not send. Tell the belt maker yourself, then tick that step.');
   if (a.chargeOnFile === true) h += line('#15803d', 'Card: Yes, use the card saved with the school. Confirm the amount with the family before you charge.');
   else if (a.chargeOnFile === false) h += line('#b91c1c', 'Card: No. Contact the family about a different card before you charge anything.');
