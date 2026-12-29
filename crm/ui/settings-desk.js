@@ -45,6 +45,8 @@
       { key: 'eventPayments', label: 'Take payment online for events', kind: 'switch', help: 'Families and guests pay when they sign up for an event that costs money. The fee above is added if families pay it. When off, they are told to call the school.' },
       { head: 'Register' },
       { key: 'deskNewCard', label: 'Take a new card at the register', kind: 'switch', help: 'Staff can type in a card that is not saved, for a student or a walk-in. The number goes straight to Authorize.net and is never kept here. Turn it on, make one small sale, and refund it before staff use it.' },
+      { head: 'Members app' },
+      { key: 'appShopOrders', label: 'Families order Pro Shop gear in the app', kind: 'switch', help: 'Families at this school can order gear in the members app, pay with their default saved card, and pick it up here. Sales tax is added. There is no card fee. Off: the app shows the list only, as today. Turn it on, place one small order as a family, and refund it before you tell families.', ninjaSays: 'Go Ninja ordering in the app is not ready yet. This stays off.' },
     ],
     memberships: [
       { key: 'cancelNoticeDays', label: 'Days of notice to cancel a membership', kind: 'whole', help: 'Counted from the written request. Cancellations already set keep their date. Requests still waiting use the new number.' },
@@ -202,6 +204,8 @@
     var esc = ctx.esc;
     if (field.head) return '<h3>' + esc(field.head) + '</h3>';
     if (field.when && current({ key: field.when, kind: 'switch' }, values, draft) !== true) return '';
+    // Something a Go Ninja school cannot turn on yet is one sentence there, with no switch to try.
+    if (field.ninjaSays && String(ctx.scope).indexOf('goninja') === 0) return '<p class="set-help">' + esc(field.ninjaSays) + '</p>';
     var id = 'set-' + opts.form + '-' + field.key;
     var value = current(field, values, draft);
     var off = opts.locked && opts.locked.indexOf(field.key) >= 0 ? ' disabled' : '';
@@ -291,7 +295,7 @@
       after = '<p class="set-help">Class size and waitlist are set on each class. <a href="#schedule">Open the schedule</a></p>';
     } else if (page === 'payments') {
       intro = paymentStatus(status);
-      if (section.ownerOnly.length) intro += '<p class="set-help">Only an owner can change sales tax, fees, online event payments, and new cards at the register.</p>';
+      if (section.ownerOnly.length) intro += '<p class="set-help">Only an owner can change sales tax, fees, online event payments, new cards at the register, and ordering in the app.</p>';
       after = '<h3>Emails about payments</h3>' + (status.receiptsSending ? '' : '<p class="set-help"><strong>Receipts are not being sent from the CRM yet.</strong></p>') +
         '<p class="set-help">One-time purchases always email a receipt. That means register sales, single charges, events, parties, and lessons, by card, cash, or check. A refund always emails one too, also for tuition.</p>' +
         '<p class="set-help">Monthly tuition receipts go only to parents who turn them on. Parents do that on their own profile, or you can do it for them on the student’s page.</p>' +

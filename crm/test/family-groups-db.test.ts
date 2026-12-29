@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import type { Actor } from '../src/auth.ts';
 import { handleFamilyGroups } from '../src/family-group-join.ts';
 import { handleFamilyCustom } from '../src/shop-custom-pay.ts';
+import { handleFamilyShopOrders } from '../src/shop-app-orders.ts';
 import { cleanAddress, cleanEmail, cleanPhone, namesDiffer, scanFamilies } from '../src/family-groups.ts';
 import { planBillingRun } from '../src/billing-plan.ts';
 import { buyerEmail, loadPayer } from '../src/family-payer.ts';
@@ -684,6 +685,58 @@ test('a custom uniform goes back with the student it is for, and the other home 
   } finally {
     await world.pool.query(`truncate shop_custom_orders, pro_shop_desk_lines cascade`);
     await world.pool.query(`update crm_feature_flags set enabled = false where key = 'shop_custom_orders'`);
+  }
+});
+
+test('an order paid in the members app comes along with its family, and goes back with the student it is for', async () => {
+  const clear = () => world.pool.query(`truncate shop_app_orders, pro_shop_sale_stock cascade`).then(() => world.pool.query(`delete from billing_gateway_claims where idempotency_key like 'app:%'`));
+  await clear();
+  try {
+    const ana = await payingKid({ first: 'Dana', last: 'Ash', email: 'dana@example.test', phone: '608-555-0101' }, { name: 'Ana' });
+    // Two students, so this is the account that stays.
+    await world.kid({ dueOn: due, family: ana.family, name: 'Al', card: false });
+    const abe = await payingKid({ first: 'Lee', last: 'Ash', email: 'lee@example.test', phone: '608-555-0101' }, { name: 'Abe', location: 'eastmad' });
+    const item = await id(`insert into pro_shop_items (sku, name, brand, category, description, price_cents, fulfillment_modes) values ('join-gloves', 'Sparring Gloves', 'lvlup', 'Sparring', 'Sample', 4000, '{studio_pickup}')`, []);
+    let made = 0;
+    /** A paid app order as the pay route leaves it: the card claim, the sale, the order and its one line. */
+    const order = async (family: string, kid: Kid, school: string) => {
+      const key = `app:join-order-key-${String(++made).padStart(4, '0')}`;
+      await world.pool.query(`insert into billing_gateway_claims (idempotency_key, kind, location_id, amount_cents, invoice_number, status, attempt_count) values ($1, 'charge', $2, 4220, $3, 'approved', 1)`, [key, school, 'appjoin' + made]);
+      await world.pool.query(`insert into pro_shop_sale_stock (sale_key, location_id, buyer_name, method, lines, status) values ($1, $2, 'Sample', 'card', '[]'::jsonb, 'done')`, [key, school]);
+      await world.pool.query(
+        `insert into shop_app_orders (sale_key, location_id, member_id, family_id, lines_hash, subtotal_cents, tax_cents, tax_rate_milli, total_cents) values ($1, $2, $3, $4, $5, 4000, 220, 5500, 4220)`,
+        [key, school, kid.member, family, 'a'.repeat(64)]);
+      await world.pool.query(`insert into shop_app_order_lines (sale_key, line_no, member_id, item_id, item_name, qty, unit_cents, said) values ($1, 0, $2, $3, 'Sparring Gloves', 1, 4000, 'here')`, [key, kid.member, item]);
+      return key.slice(4);
+    };
+    const as = async (email: string) => {
+      const who = (await lookupParentByEmail(world.pool as any, email))!;
+      return { role: who.role, email, familyIds: who.familyIds, memberId: who.memberId, locationIds: [], canFinance: false } as any;
+    };
+    const ask = async (email: string, parts: string[]) => {
+      try { return await handleFamilyShopOrders({ method: 'GET', parts: ['v1', 'family', 'shop-orders', ...parts], body: {}, actor: await as(email), pool: world.pool as any, env: {} as any }); }
+      catch (err: any) { return { status: err.status as number, body: {} as Record<string, any> }; }
+    };
+    const seenBy = async (email: string) => (((await ask(email, [])).body.orders as any[]) ?? []).map(row => row.firstName).sort();
+    const anaKey = await order(ana.family, ana, 'waunakee');
+    const abeKey = await order(abe.family, abe, 'eastmad');
+    assert.deepEqual([await seenBy('dana@example.test'), await seenBy('lee@example.test'), (await ask('dana@example.test', ['orders', abeKey])).status], [['Ana'], ['Abe'], 404]);
+
+    const { seen, done } = await joinAll([ana.family, abe.family], { asked: true });
+    assert.deepEqual([done.status, seen.stays], [200, ana.family]);
+    assert.deepEqual(await world.rows(`select distinct family_id::text as id from shop_app_orders`), [{ id: ana.family }], 'both orders are the one account\'s now');
+    assert.deepEqual(await seenBy('dana@example.test'), ['Abe', 'Ana']);
+    // The payment of the order that came along can be looked up from the account that stays.
+    for (const key of [anaKey, abeKey]) assert.deepEqual([(await ask('dana@example.test', ['orders', key])).status, (await ask('dana@example.test', ['orders', key])).body.status], [200, 'paid']);
+
+    const since = await order(ana.family, abe, 'eastmad');
+    assert.equal((await call(lead(), 'undo', { joinId: done.body.joinId })).status, 200);
+    assert.deepEqual(await seenBy('dana@example.test'), ['Ana']);
+    assert.deepEqual(await seenBy('lee@example.test'), ['Abe', 'Abe'], 'the one ordered since goes back with the student too');
+    assert.deepEqual([(await ask('lee@example.test', ['orders', since])).status, (await ask('dana@example.test', ['orders', abeKey])).status], [200, 404]);
+  } finally {
+    await clear();
+    await world.pool.query(`delete from pro_shop_items where sku = 'join-gloves'`);
   }
 });
 

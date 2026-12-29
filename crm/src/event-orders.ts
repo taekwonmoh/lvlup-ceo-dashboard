@@ -65,6 +65,8 @@ export type OrderAttendee = {
   totalCents: number;
   /** Set for a tournament: the events, and how the price was made. */
   entry?: AgreedEntry | null;
+  /** The tournament's fee inside listCents. A promo code left it alone. Only there when a code was used. */
+  fixedCents?: number;
 };
 
 /** What the family agreed to, kept so a receipt never changes with the event. */

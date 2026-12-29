@@ -308,6 +308,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const moneyScope = moneyPart(actor, scope);
   const showRevenue = canSeeRevenue(actor) && moneyScope?.length !== 0;
   const showBilling = (!actor.access || actor.access.billing === true) && moneyScope?.length !== 0;
+  // The Pro Shop right. A login without it cannot open Orders, so it is not told to.
+  const showShop = !actor.access || actor.access.pos === true;
   const weekStart = asOf;
   const months = monthKeys(asOf, 12);
   const trendStart = months[0] + '-01';
@@ -325,6 +327,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     importedTrialsThisWeek,
     failed,
     splitChoices,
+    appOrdersToSetAside,
   ] = await Promise.all([
     headcount(pool, scope, asOf),
     showRevenue ? moneyByMonth(pool, moneyScope, trendStart, window.nextStart, asOf) : Promise.resolve(null),
@@ -394,6 +397,17 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       : undefined,
     // Split payments that ended, or lost a payer, and wait for somebody to choose who pays.
     showBilling ? splitTasks(pool, scope || [...LOCATION_IDS], chicagoToday()).then(tasks => tasks.length, () => 0) : 0,
+    // Orders families paid in the members app with a piece still to take off the shelf and put aside: Pro Shop, Orders, Needs fulfilling.
+    // How many orders, never how much. An order with three pieces is one.
+    showShop ? countWhere(
+      pool,
+      `select count(distinct split_part(request_key, ':', 3))::int as n from pro_shop_desk_lines l
+        where status = 'received' and starts_with(request_key, 'sale:app:')
+          and ($1::text[] is null or location_id = any ($1::text[]))
+          -- Never one whose card nobody has an answer for.
+          and not exists (select 1 from billing_gateway_claims c where c.idempotency_key = 'app:' || split_part(l.request_key, ':', 3) and c.status <> 'approved')`,
+      [scope],
+    ) : 0,
   ]);
 
   const enrolledByMonth = await safeQuery(
@@ -550,6 +564,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       failedExpired: failed?.expired,
       ...(failed?.splitShares ? { splitShares: failed.splitShares } : {}),
       ...(splitChoices ? { splitChoices } : {}),
+      ...(appOrdersToSetAside ? { appOrdersToSetAside } : {}),
       recentCheckins: recentCheckins.map(row => ({
         memberId: String(row.member_id || ''),
         date: dayOf(row.checkin_on),

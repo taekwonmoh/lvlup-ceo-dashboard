@@ -217,10 +217,18 @@
     }).join(''));
 
     var fee = draft.fee;
-    var feeHtml = fold('fee', 'Fee', fee ? (fee.name || 'Fee') + ', ' + cash(fee.cents) + (fee.when === 'extras' ? ', only with extra events' : ', on every sign-up') + (fee.keep ? '. Not refundable' : '') : 'No fee', box('fee', !!fee, 'Add a fee') + (fee ? '<div class="event-grid">' + put('fee.name', fee.name, 'Name of the fee', ' maxlength="40"') + price('fee.cents', fee.cents, 'Amount') + '</div>' +
+    // A fee is for money LVLUP collects. The server adds none when families pay somewhere else.
+    var away = draft.paidTo === 'host' || draft.paidTo === 'ata';
+    var feeHtml = fold('fee', 'Fee', away ? 'No fee. Families do not pay LVLUP for this tournament' : fee ? (fee.name || 'Fee') + ', ' + cash(fee.cents) + (fee.when === 'extras' ? ', only with extra events' : fee.per === 'event' ? ', for each event' : ', once for each person') + (fee.keep ? '. Not refundable' : '') : 'No fee', box('fee', !!fee, 'Add a fee') + (fee ? '<div class="event-grid">' + put('fee.name', fee.name, 'Name of the fee', ' maxlength="40"') + price('fee.cents', fee.cents, 'Amount') + '</div>' +
       '<fieldset class="tn-set"><legend>Who pays it</legend>' + Object.keys(words.who).map(function (who) { return box('fee.who', fee.who.indexOf(who) >= 0, words.who[who], ' data-in="' + who + '"'); }).join('') + '</fieldset>' +
-      '<div class="event-grid">' + pick('fee.when', fee.when, [['extras', 'Only with extra events'], ['always', 'On every sign-up']], 'When') + pick('fee.per', fee.per, [['sign_up', 'Once for each sign-up'], ['event', 'For each event']], 'How often') + '</div>' +
-      box('fee.keep', fee.keep, 'Keep the fee when there is a refund') : ''));
+      '<div class="event-grid">' + pick('fee.when', fee.when, [['always', 'With the first event, whatever it is'], ['extras', 'Only with extra events']], 'When') + pick('fee.per', fee.per, [['sign_up', 'Once for each person'], ['event', 'For each event']], 'How often') + '</div>' +
+      box('fee.keep', fee.keep, 'Keep the fee when there is a refund') : ''),
+    // The fee is what the ATA sign-up site charges the school for each person, passed on. LVLUP tournaments have none.
+    'The Invitational and the Intra-School are LVLUP tournaments and have no fee. A Standard ATA Regional has one ATA sign-up fee for each person, because the ATA sign-up site charges the school for each person. A promo code never lowers a fee.' +
+      (fee ? ' Once for each person means one fee in this tournament. Adding or changing events later never adds it again.' : '') +
+      // A new sign-up is priced from the start, so a kept fee would be paid a second time.
+      (fee && fee.keep ? ' With Keep the fee on, a refund from the roster leaves the fee at the school. Somebody who cancels and signs up again pays the fee again. Give one of them back by hand in Billing, under Transactions.' : '') +
+      (away && fee ? ' Families do not pay LVLUP for this tournament, so this fee is not added and nobody is shown it.' : ''));
 
     var pack = draft.package;
     var other = pack && setup.partners.filter(function (one) { return one.id === at.partner; })[0];
@@ -264,7 +272,14 @@
     at.dirty = true;
     if (path === 'active') { at.active = on; return false; }
     if (path === 'partner') { at.partner = value; return false; }
-    if (path === 'fee') { draft.fee = on ? { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'extras', per: 'sign_up', keep: false } : null; return true; }
+    // A new fee starts as the one for each person, for everybody. Staff can sign up a guest in any tournament,
+    // and the school pays the ATA sign-up site for a guest too.
+    if (path === 'fee') {
+      draft.fee = on ? { name: 'ATA sign-up fee', cents: 500, who: Object.keys(at.setup.words.who), when: 'always', per: 'sign_up', keep: true } : null;
+      return true;
+    }
+    // Drawn again, because the hint under Fee says what keeping the fee means for a second sign-up.
+    if (path === 'fee.keep') { draft.fee.keep = on; return true; }
     if (path === 'package') {
       draft.package = on ? { name: '2-tournament package', jersey: true, sizes: at.setup.words.jerseySizes.slice() } : null;
       return true;
@@ -272,6 +287,8 @@
     if (path === 'package.sizes') { draft.package.sizes = value.split(',').map(function (one) { return one.trim(); }).filter(Boolean); return false; }
     if (path === 'package.jersey') { draft.package.jersey = on; if (on && !draft.package.sizes.length) draft.package.sizes = at.setup.words.jerseySizes.slice(); return true; }
     if (path === 'visitors') { draft.visitors = on; return true; }
+    // Drawn again, because Fee says there is none when families do not pay LVLUP.
+    if (path === 'paidTo') { draft.paidTo = value; return true; }
     if (path === 'visitorSchool') { draft.visitorSchool = value || null; return false; }
     var lone = /^groups\.(\d+)\.oneEvent$/.exec(path);
     if (lone) {

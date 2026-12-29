@@ -35,6 +35,9 @@
     if (look > 0) rows.push(item(esc, people(look, 'family has a tuition payment that needs a look', 'families have a tuition payment that needs a look'), 'Open the list before you call anybody', list));
     if (today && today.splitChoices) rows.push(item(esc, 'Choose who pays for ' + people(today.splitChoices, 'family', 'families'), 'Nothing is billed until you do', list));
     if (today && today.splitShares) rows.push(item(esc, people(today.splitShares, 'share of a split bill is', 'shares of split bills are') + ' not paid', 'Open the list and call them', list));
+    // Paid in the members app and still on the shelf. Left out by the server when there are none, and for a login without the Pro Shop.
+    var aside = Number(today && today.appOrdersToSetAside) || 0;
+    if (aside > 0 && ctx.canSell !== false) rows.push(item(esc, people(aside, 'app order', 'app orders') + ' to set aside', 'Open Pro Shop, Orders', 'data-act="cmd-go" data-kind="page" data-tab="pos" data-hash="#fulfillment" data-pos="fulfillment"'));
     if (ctx.leads) rows.push(item(esc, people(ctx.leads, 'new lead', 'new leads'), 'Call or book a trial', 'data-act="member-stage" data-stage="leads"'));
     var radar = 'data-act="tab" data-tab="radar"';
     if (away && away.away) rows.push(item(esc, people(away.away, 'student has', 'students have') + ' been away 14 days or more', 'Open Retention Radar', radar));

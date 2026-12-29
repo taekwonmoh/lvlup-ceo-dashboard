@@ -125,6 +125,8 @@ const COME_ALONG: Array<{ table: string; key?: string; unless?: string; set?: st
   { table: 'member_notes', unless: 'x.member_id is not null', set: `, pinned = x.pinned and (select count(*) from member_notes n where n.family_id in ($1, $2) and n.pinned and n.deleted_at is null) <= 3` },
   { table: 'message_threads' }, { table: 'registration_block_overrides' },
   { table: 'lesson_packages' }, { table: 'private_lessons' }, { table: 'pro_shop_orders' }, { table: 'shop_custom_orders' },
+  // An order paid in the members app. The family that stays sees it and can look its payment up.
+  { table: 'shop_app_orders', key: 'sale_key' },
   { table: 'entity_tags', unless: `exists (select 1 from entity_tags o where o.family_id = $2 and o.tag_id = x.tag_id)` },
 ];
 type Known = Array<{ table: string; key: string; unless?: string; set?: string; member: boolean }>;

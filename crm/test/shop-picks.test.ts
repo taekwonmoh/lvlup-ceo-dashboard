@@ -83,6 +83,8 @@ beforeEach(async () => {
   await clearMoney();
   await pool.query('delete from shop_rank_picks');
   await pool.query(read('../migrations/264_shop_custom_and_picks.sql'));
+  // 274 moves the sparring gear line to Yellow Belt. The list here is the one a school starts with.
+  await pool.query(read('../migrations/274_sparring_gear_from_yellow.sql'));
   await allYear();
   await flag('shop_rank_picks', true); await flag('shop_custom_orders', true);
   for (const table of ['member_rank_events', 'member_belt_status', 'membership_members', 'holds', 'memberships']) await pool.query(`delete from ${table}`);
@@ -107,8 +109,11 @@ test('every seeded belt is a real belt, and the weapon rows follow the curriculu
 });
 
 test('two students get a row each, by their own belt, and a student with no belt gets none', async () => {
-  await belt(MEMBER, 'songahm.yellow');
+  await belt(MEMBER, 'songahm.orange');
   assert.deepEqual((await picks()).children.map((kid: any) => [kid.firstName, kid.items.map((row: any) => row.name)]), [['Riley', ['Bo Staff 5 ft']]]);
+  // Sparring starts at Camo Belt, so the gear is suggested from Yellow Belt.
+  await belt(MEMBER, 'songahm.yellow');
+  assert.deepEqual((await picks()).children.map((kid: any) => [kid.firstName, kid.items.map((row: any) => row.name)]), [['Riley', ['Bo Staff 5 ft', 'Sparring Gear Set']]]);
   await belt(SIBLING, 'songahm.green_decided');
   const { children } = await picks();
   assert.deepEqual(children.map((kid: any) => kid.firstName), ['Morgan', 'Riley']);
@@ -212,7 +217,8 @@ test('nothing for a student on hold, one who left, one whose membership ended, o
 });
 
 test('an item they bought is not suggested again, unless the money went back', async () => {
-  await belt(MEMBER, 'songahm.yellow');
+  // An Orange Belt, so the bo staff is the only suggestion.
+  await belt(MEMBER, 'songahm.orange');
   const pay = (ref: string, cents: number) => pool.query(`insert into manual_payments (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind, method, method_label, recorded_by, description, ref_id, source, entry_type)
     values ($1, 'waunakee', $2, $3, $4, $5, 'paid', 'retail', 'cash', 'Cash', 'desk@example.com', 'Bo Staff 5 ft', 'sp-bo', 'pos', $6)`, [ref, MEMBER, FAMILY, TODAY, cents, cents > 0 ? 'payment' : 'refund']);
   await pay('00000000-0000-4000-8000-000000000f01', 3500);

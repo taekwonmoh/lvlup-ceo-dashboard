@@ -35,6 +35,16 @@
   function thing(row) { return row.name + (row.variant ? ' · ' + row.variant : ''); }
   function count(qty) { return qty > 1 ? ' × ' + qty : ''; }
 
+  /** An order a family paid in the members app. Its pieces wait on Orders until they are picked up. */
+  function fromApp(sale) { return /^app:/.test(String((sale && sale.saleKey) || '')); }
+  /** A piece of an app order the family has not picked up yet. Every refund of one asks what happens to the pickup. */
+  function waits(sale, piece) { return fromApp(sale) && piece.owed > 0; }
+  /** How many of the chosen pieces were in the family's hands, so they can come back to the shelf. */
+  function handedBack(sale, picks) {
+    return sale.held.reduce(function (sum, piece) { var back = picks[piece.id] || 0; return sum + back - Math.min(back, piece.owed || 0); }, 0);
+  }
+  function firstName(sale) { return String(sale.buyerName || '').trim().split(/\s+/)[0] || 'The family'; }
+
   /** Read something once per question. An answer over a minute old is read again and stays on screen meanwhile. */
   function read(ctx, held, path, fallback, valid, put) {
     var key = token(ctx) + '|' + path;
@@ -59,7 +69,8 @@
     if (till) till.at = 0;
   }
 
-  function loadSale(ctx, ref) {
+  /** `pick`: open Refund items on this sale as soon as it has loaded. See openRefund. */
+  function loadSale(ctx, ref, pick) {
     var mine = { ref: ref, state: 'loading', sale: opened && opened.ref === ref ? opened.sale : null, message: '' };
     opened = mine;
     ctx.api('/v1/pro-shop/sales/' + encodeURIComponent(ref)).then(function (res) {
@@ -67,6 +78,7 @@
       mine.sale = res && res.ok && res.body && res.body.sale ? res.body.sale : null;
       mine.state = mine.sale ? 'ready' : 'error';
       mine.message = mine.sale ? '' : messageOf(res, 'This sale did not load.');
+      if (pick && mine.sale) startRefund(mine.sale, pick);
       ctx.render();
     });
   }
@@ -187,7 +199,7 @@
     if (!sale.returns.length) return '';
     var esc = ctx.esc;
     return '<section class="card" aria-label="Returns"><h2>Returns</h2>' + sale.returns.map(function (row) {
-      var what = [row.items, row.newItem ? 'swapped for ' + row.newItem : '', row.items ? (row.offOrders ? 'came off Orders' : row.restock ? 'put back in stock' : 'not put back in stock') : ''].filter(Boolean).join(', ');
+      var what = [row.items, row.newItem ? 'swapped for ' + row.newItem : '', row.items ? (row.keptPickup ? 'the family still picks it up' : row.offOrders ? 'came off Orders' : row.restock ? 'put back in stock' : 'not put back in stock') : ''].filter(Boolean).join(', ');
       return '<div class="split"><span><strong>' + esc(BACK[row.kind] || row.kind) + (row.status === 'open' ? ' (not finished)' : '') + '</strong><div class="meta">' +
         esc([shop.showWhen(row.on), row.by, what].filter(Boolean).join(' · ')) + '</div></span>' + (row.amountCents ? '<strong class="tabular">' + esc(ctx.money(row.amountCents)) + '</strong>' : '') + '</div>';
     }).join('') + '</section>';
@@ -207,20 +219,56 @@
 
   function readRefund(sale) {
     var values = form.values;
-    sale.held.forEach(function (piece, index) { values.picks[piece.id] = Number(typed('pos-back-qty-' + index, values.picks[piece.id] || 0)); });
+    sale.held.forEach(function (piece, index) {
+      values.picks[piece.id] = Number(typed('pos-back-qty-' + index, values.picks[piece.id] || 0));
+      ['cancel', 'keep'].forEach(function (answer) {
+        var node = document.getElementById('pos-back-order-' + index + '-' + answer);
+        if (node && node.checked) values.orders[piece.id] = answer;
+      });
+    });
     values.reason = typed('pos-back-reason', values.reason).trim();
     var box = document.getElementById('pos-back-stock');
     if (box) values.restock = box.checked;
   }
 
   function stockBox(sale, values) {
+    // Nothing of an app order can come back while all of it still waits for pickup.
+    if (fromApp(sale) && !sale.held.some(function (piece) { return piece.qty > (piece.owed || 0); })) return '';
     return '<label class="check-row"><input type="checkbox" id="pos-back-stock"' + (values.restock ? ' checked' : '') + '> Put what came back on the shelf</label>' +
       '<p class="meta">' + (sale.stockSaved === false ? 'The CRM has no stock record for this sale. Turn this on only if the piece was counted off the shelf when it sold. ' : '') +
-      'Leave this off if it is worn or damaged. Pieces still on Orders come off Orders instead.</p>';
+      'Leave this off if it is worn or damaged. ' + (fromApp(sale) ? 'This is only for pieces the family already picked up.' : 'Pieces still on Orders come off Orders instead.') + '</p>';
+  }
+
+  /** Every refund of an app order asks: the family has not picked this piece up, so does the pickup stay? */
+  function pickupHtml(ctx, sale, piece, index, values) {
+    if (!waits(sale, piece) || !values.picks[piece.id]) return '';
+    var name = 'pos-back-order-' + index;
+    function choice(answer, text) {
+      return '<label class="check-row"><input type="radio" name="' + name + '" id="' + name + '-' + answer + '" value="' + answer + '"' + (values.orders[piece.id] === answer ? ' checked' : '') + '> ' + text + '</label>';
+    }
+    return '<div role="radiogroup" aria-labelledby="' + name + '-ask"><p id="' + name + '-ask"><strong>' + ctx.esc(firstName(sale)) + ' has not picked this up yet. What happens to the pickup?</strong></p>' +
+      choice('cancel', 'Cancel the pickup. It stays on the shelf to sell.') + choice('keep', 'Keep the pickup. The family still gets it.') + '</div>';
+  }
+
+  /** What was answered for the chosen pieces of an app order that still wait for pickup. */
+  function pickupAnswers(sale, values) {
+    var out = { cancel: [], keep: [] };
+    sale.held.forEach(function (piece) {
+      var back = values.picks[piece.id] || 0;
+      if (back && waits(sale, piece)) out[values.orders[piece.id] === 'keep' ? 'keep' : 'cancel'].push(thing(piece) + count(Math.min(back, piece.owed)));
+    });
+    return out;
   }
 
   /** What happens to the pieces. One still on Orders never reached the family, so nothing is shelved. */
   function shelfText(sale, values) {
+    if (fromApp(sale)) {
+      var said = pickupAnswers(sale, values);
+      var one = said.cancel.length + said.keep.length === 1;
+      return (!said.cancel.length ? '' : one ? 'The pickup is canceled. It stays on the shelf to sell. ' : 'Pickup canceled: ' + said.cancel.join(', ') + '. It stays on the shelf to sell. ') +
+        (!said.keep.length ? '' : one ? 'The pickup is kept. The family still gets it. ' : 'Pickup kept: ' + said.keep.join(', ') + '. The family still gets it. ') +
+        (!handedBack(sale, values.picks) ? '' : values.restock ? 'What came back goes on the shelf. ' : 'What came back does not go on the shelf. ');
+    }
     var owed = 0;
     var handed = 0;
     sale.held.forEach(function (piece) {
@@ -248,8 +296,8 @@
       return '<h2>Refund items</h2>' + sale.held.map(function (piece, index) {
         var opts = '';
         for (var qty = 0; qty <= piece.qty; qty += 1) opts += '<option value="' + qty + '"' + (values.picks[piece.id] === qty ? ' selected' : '') + '>' + qty + '</option>';
-        return '<div class="split"><span>' + esc(thing(piece)) + (piece.owed ? '<div class="meta">' + piece.owed + ' still on Orders</div>' : '') + '</span>' +
-          '<label class="back-qty">Came back<select id="pos-back-qty-' + index + '">' + opts + '</select></label></div>';
+        return '<div class="split"><span>' + esc(thing(piece)) + (piece.owed ? '<div class="meta">' + piece.owed + (fromApp(sale) ? ' not picked up yet' : ' still on Orders') + '</div>' : '') + '</span>' +
+          '<label class="back-qty">' + (waits(sale, piece) ? 'Refund' : 'Came back') + '<select id="pos-back-qty-' + index + '">' + opts + '</select></label></div>' + pickupHtml(ctx, sale, piece, index, values);
       }).join('') + stockBox(sale, values) +
         '<label>Reason<input id="pos-back-reason" maxlength="200" autocomplete="off" value="' + esc(values.reason) + '"></label>' + alertHtml(ctx) + buttons('pos-sales-review', 'Next', '');
     }
@@ -338,7 +386,7 @@
       (sale.held.length && sale.canRefund ? '<button type="button" class="big" data-act="pos-sales-form" data-kind="refund"' + off + '>' + (sale.leftCents ? 'Refund items' : 'Return items to the shelf') + '</button>' : '') +
       (sale.held.length && sale.leftCents ? '<button type="button" class="big" data-act="pos-sales-form" data-kind="exchange"' + off + '>Exchange an item</button>' : '') + '</div>' +
       ((sale.held.length || (sale.itemsSaved === false && sale.leftCents)) && sale.refundNote ? '<p class="meta">' + esc(sale.refundNote) + '</p>' : '') +
-      (sale.held.some(function (piece) { return piece.owed; }) ? '<p class="meta">Still on Orders: ' + esc(sale.held.filter(function (piece) { return piece.owed; }).map(function (piece) { return thing(piece) + count(piece.owed); }).join(', ')) + '.</p>' : '');
+      (sale.held.some(function (piece) { return piece.owed; }) ? '<p class="meta">' + (fromApp(sale) ? 'Not picked up yet: ' : 'Still on Orders: ') + esc(sale.held.filter(function (piece) { return piece.owed; }).map(function (piece) { return thing(piece) + count(piece.owed); }).join(', ')) + '.</p>' : '');
     return html + historyHtml(ctx, shop, sale);
   }
 
@@ -353,14 +401,15 @@
     readRefund(sale);
     var values = form.values;
     var any = sale.held.some(function (piece) { return values.picks[piece.id]; });
+    var noAnswer = sale.held.some(function (piece) { return values.picks[piece.id] && waits(sale, piece) && !values.orders[piece.id]; });
     values.cents = refundCents(sale, values.picks);
-    form.message = !any ? 'Choose what came back.' : !values.reason ? 'Enter a reason.' : '';
+    form.message = !any ? (fromApp(sale) ? 'Choose what to refund.' : 'Choose what came back.') : noAnswer ? 'Choose what happens to the pickup first. Nothing was given back.' : !values.reason ? 'Enter a reason.' : '';
     if (!form.message) form.step = 'confirm';
     ctx.render();
   }
 
   /** These say the first try never happened either. Any other refusal says nothing about it. */
-  var CLEAR = ['refund_refused', 'request_reused', 'amount_changed', 'already_returned', 'bad_qty', 'already_refunded', 'price_differs', 'item_not_found', 'bad_variant', 'same_item', 'not_settled', 'refunds_off'];
+  var CLEAR = ['refund_refused', 'request_reused', 'amount_changed', 'already_returned', 'bad_qty', 'already_refunded', 'price_differs', 'item_not_found', 'bad_variant', 'same_item', 'not_settled', 'refunds_off', 'ask_order'];
 
   /** Send the open form. The same request number goes again after a dropped connection, so nothing happens twice. */
   function send(ctx, shop, path, body, done) {
@@ -387,6 +436,8 @@
         mine.key = newKey();
         mine.message = messageOf(res, 'Nothing was changed.');
         if (code === 'amount_changed' || code === 'already_returned') { mine.values.picks = {}; loadSale(ctx, opened.ref); }
+        // The piece turned out to wait for pickup, so the sale is read again and the question is drawn.
+        if (code === 'ask_order') loadSale(ctx, opened.ref);
       } else {
         mine.unsure = true;
         mine.message = refused
@@ -405,9 +456,16 @@
   function sendRefund(ctx, shop) {
     var sale = opened.sale;
     var mine = form;
+    var said = fromApp(sale) ? pickupAnswers(sale, mine.values) : { cancel: [], keep: [] };
     send(ctx, shop, '/refund', {
-      returnKey: form.key, expectedCents: form.values.cents, restock: form.values.restock, reason: form.values.reason, confirm: true,
-      lines: sale.held.filter(function (piece) { return mine.values.picks[piece.id]; }).map(function (piece) { return { from: piece.id, qty: mine.values.picks[piece.id] }; }),
+      // Pieces of an app order that were never picked up cannot come back to the shelf.
+      returnKey: form.key, expectedCents: form.values.cents, restock: fromApp(sale) ? form.values.restock && handedBack(sale, mine.values.picks) > 0 : form.values.restock,
+      reason: form.values.reason, confirm: true,
+      lines: sale.held.filter(function (piece) { return mine.values.picks[piece.id]; }).map(function (piece) {
+        var line = { from: piece.id, qty: mine.values.picks[piece.id] };
+        if (waits(sale, piece) && mine.values.orders[piece.id]) line.order = mine.values.orders[piece.id];
+        return line;
+      }),
     }, function (body) {
       if (!Number.isInteger(body.amountCents)) return false;
       var amount = ctx.money(body.amountCents);
@@ -416,7 +474,8 @@
         : how ? amount + ' was refunded. It can take a few days to reach the card or bank account.' : 'The return is recorded.') +
         (body.refund && body.refund.recorded === false ? ' The payment history is still catching up. Do not refund it again.' : '') +
         (body.refund && body.refund.receipt === 'sent' ? (how === 'void' ? ' An email about it was sent.' : ' A receipt was emailed.') : body.refund && body.refund.receipt === 'part_sent' ? ' One parent did not get the receipt email. The CRM tries again tomorrow morning.' : body.refund && body.refund.receipt === 'sending' ? ' The receipt email is still going out.' : body.refund && ['no_email', 'bounced', 'not_sent'].indexOf(body.refund.receipt) >= 0 ? ' No receipt was emailed, so tell the family yourself.' : '') +
-        (body.stockDone ? '' : ' The stock did not update. Open this sale again to finish it. Do not refund it again.');
+        (body.stockDone ? (said.cancel.length ? ' The pickup is canceled.' : '') + (said.keep.length ? ' The family still picks it up.' : '')
+          : ' The stock did not update. Open this sale again to finish it. Do not refund it again.');
       return true;
     });
   }
@@ -468,8 +527,32 @@
     if (sale.held.length === 1 && first.qty === 1) picks[first.id] = 1;
     form = {
       kind: kind, key: newKey(), step: 'edit', busy: false, unsure: false, message: '',
-      values: kind === 'email' ? { email: sale.email || '' } : { picks: picks, restock: sale.stockSaved !== false, reason: '', from: first.id, qty: 1, to: '', cents: 0 },
+      values: kind === 'email' ? { email: sale.email || '' } : { picks: picks, orders: {}, restock: sale.stockSaved !== false, reason: '', from: first.id, qty: 1, to: '', cents: 0 },
     };
+  }
+
+  /** Refund items, opened with one piece chosen and its pickup answer set. Nothing opens for a login that cannot refund. */
+  function startRefund(sale, pick) {
+    if (!sale.held.length || !sale.canRefund) return;
+    // The piece is named by its line of the payment, or by its line on Orders: 'sale:<sale number>:<place from 0>'.
+    var lineNo = Number(pick.lineNo) || (pick.orderKey ? Number(String(pick.orderKey).split(':').pop()) + 1 : 0);
+    var piece = sale.held.filter(function (row) { return row.id === String(lineNo); })[0];
+    openForm('refund');
+    form.values.picks = {};
+    if (!piece) return;
+    form.values.picks[piece.id] = Math.min(piece.qty, piece.owed || piece.qty);
+    if (waits(sale, piece)) form.values.orders[piece.id] = pick.order === 'keep' ? 'keep' : 'cancel';
+  }
+
+  /**
+   * For "Refund and cancel" on Pro Shop, Orders: opens the sale of this payment with Refund items ready.
+   * pick: { lineNo | orderKey, order: 'cancel' | 'keep' }. The caller shows the Sales tab. Nothing is sent
+   * until staff go through the two steps of the form.
+   */
+  function openRefund(ctx, paymentRef, pick) {
+    form = null;
+    loadSale(ctx, paymentRef, pick || null);
+    if (root.scrollTo) root.scrollTo(0, 0);
   }
 
   function handle(act, el, ctx, shop) {
@@ -512,6 +595,8 @@
   /** True when the page has to be drawn again for this change. */
   function onInput(target) {
     if (target.id === 'pos-till-day') { if (target.value) tillDay = target.value; return !!target.value; }
+    // On an app order the pickup question shows under a piece once it is chosen.
+    if (/^pos-back-qty-\d+$/.test(target.id || '')) return !!(opened && opened.sale && form && form.kind === 'refund' && form.step === 'edit' && fromApp(opened.sale));
     return target.id === 'pos-swap-from';
   }
 
@@ -521,5 +606,5 @@
     tillDay = '';
   }
 
-  root.CrmSalesDesk = { page: page, handle: handle, onInput: onInput, changed: changed, reset: reset };
+  root.CrmSalesDesk = { page: page, handle: handle, onInput: onInput, changed: changed, reset: reset, openRefund: openRefund };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

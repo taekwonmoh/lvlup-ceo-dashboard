@@ -443,7 +443,9 @@ export function pickFor(family: Student[], day: string, all: AllFacts): Pick | n
   // Classes to come are not known, so for a later day the list looks at the last 30 days there are.
   const known = [day, (all.get(lead.student.school) as Facts).today].sort()[0];
   const together = lead.student.adult ? [lead] : dues.filter(due => due.def === lead.def && !due.student.adult && due.student.school === lead.student.school && due.student.track === lead.student.track && due.student.email === lead.student.email && due.maybe === lead.maybe
-    && canShare(due.def) && cameEnough(due.def.key, due.student, known) === cameEnough(due.def.key, lead.student, known) && due.student.week === lead.student.week);
+    && canShare(due.def) && cameEnough(due.def.key, due.student, known) === cameEnough(due.def.key, lead.student, known) && due.student.week === lead.student.week
+    // The one-month message reads differently for a Tiger Leader, so a Tiger and a Tiger Leader do not share it.
+    && (lead.def.key !== 'month1' || sparsAsTiger(due.student) === sparsAsTiger(lead.student)));
   const mine = together.length ? together : [lead];
   const names = mine.map(due => due.student.first);
   const one = lead.student;
@@ -452,8 +454,11 @@ export function pickFor(family: Student[], day: string, all: AllFacts): Pick | n
     // An adult child whose parent pays is written about like an older student.
     track: !one.adult && (one.track === 'adult' || one.track === 'fitboxing') ? (one.track === 'fitboxing' ? 'fitboxing' : 'beginners') : one.track as Track,
     week: one.week, classes: Math.min(...mine.map(due => due.student.days.length)), recent: Math.min(...mine.map(due => lately(due.student, known))), ...(lead.def.key === 'plan' ? { prices: all.get(one.school)?.prices(one.category) || undefined } : {}),
+    ...(sparsAsTiger(one) ? { leaders: true } : {}),
   } };
 }
+/** Tigers do not spar. Tiger Leaders do. Only the membership says who is one. */
+const sparsAsTiger = (one: Student) => one.track === 'tigers' && one.category === 'tiger_leaders';
 const hadCheckin = (one: Student, day: string) => one.sent.some(row => row.memberId === one.id && between(row.day, day) < 7 && MESSAGES.some(def => def.key === row.key && def.checkin));
 
 /** A text only where the message has one, they said yes to texts, texts are on, and the school has a text sender. If not, the email goes. */

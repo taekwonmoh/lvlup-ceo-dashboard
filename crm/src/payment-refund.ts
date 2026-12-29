@@ -4,7 +4,7 @@
  * POST /v1/billing/payments/:paymentRef/refund
  *   { amountCents, reason, idempotencyKey, confirm: true, wentBackCents?, itemId?, lineNo?, registrationId?, eventId? }
  * itemId is only for a camp payment: the child and date the money is for. See gn-owed.ts.
- * lineNo is only for a tournament payment for more than one person: the line of the person it is for. See tournament-money.ts.
+ * lineNo is only for an event payment for more than one person: the line of the person it is for. See tournament-money.ts and event-refund-people.ts.
  * takesOff (event sign-ups) and cancelsParty (a party) are what the refund window said is canceled after the
  * refund. This route cancels nothing. It keeps the choice, so a task says so until the booking is canceled.
  *
@@ -35,7 +35,7 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
-import { heldPackageLines, NO_REFUND, tournamentRefundLines } from './tournament-money.ts';
+import { heldPackageLines, keptFee, NO_REFUND, tournamentRefundLines } from './tournament-money.ts';
 import { assertSeen, campRefundLines, keptForOf, readCampAsk, seenBack } from './gn-owed.ts';
 import { movedAway } from './event-cancel.ts';
 import { tellRefundFailed } from './event-money-notes.ts';
@@ -272,6 +272,12 @@ async function giveBack(input: RefundRequest, seen: { school: string | null }): 
       if (amountCents > theirs) {
         throw new CrmError(409, 'refund_exceeds_original', theirs
           ? `Only ${dollars(theirs)} of their part is left to give back. Nothing was sent.` : 'Their part of this payment was already given back. Nothing was sent.');
+      }
+      // A refund from the roster leaves a tournament fee that is not refundable. Billing can still give it back by hand.
+      const kept = await keptFee(client, spotId!);
+      const most = theirs - Math.min(kept?.cents ?? 0, theirs);
+      if (kept && amountCents > most) {
+        throw new CrmError(409, 'fee_stays', `${kept.words} ${most ? `Only ${dollars(most)} can go back here.` : 'Nothing else is left to give back.'} Nothing was sent.`);
       }
     }
     const offFirst = own || input.lineNos || paid.source === 'camp' ? [] : await linesTakenOff(client, paid, leftOn, amountCents, after);
