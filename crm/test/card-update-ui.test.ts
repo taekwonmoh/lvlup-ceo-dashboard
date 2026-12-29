@@ -75,3 +75,48 @@ test('the page sends the typed date with the token, never the number, and shows 
   assert.match(app.innerHTML, /Payment method updated/);
   assert.doesNotMatch(app.innerHTML, /already saved/);
 });
+
+test('a date typed on a phone number pad, with no slash, is read, and a wrong date says why', async () => {
+  for (const file of ['card-update', 'card-rescue']) {
+    const pre = file === 'card-update' ? 'cu' : 'cr';
+    let typing: (() => void) | undefined;
+    const exp = { value: '', addEventListener(_: string, fn: () => void) { typing = fn; } };
+    const fields: Record<string, any> = { [pre + '-go']: { addEventListener(_: string, fn: () => void) { fields.press = fn; } }, [pre + '-exp']: exp, [pre + '-pan']: { value: '' }, [pre + '-cvv']: { value: '' } };
+    const app = { innerHTML: '' };
+    const sent: Array<Record<string, unknown>> = [];
+    const cards: Array<Record<string, unknown>> = [];
+    const context: Record<string, any> = {
+      URLSearchParams, Promise, setTimeout, location: { search: '?t=' + (file === 'card-update' ? 'a'.repeat(32) : 'aaa.bbb') + '&api=https://api.example.test' }, CrmStaffEnv: { permitted: () => true },
+      document: { getElementById: (id: string) => (id === 'app' ? app : app.innerHTML.includes(`id="${id}"`) ? fields[id] : null) },
+      Accept: { dispatchData: (data: { cardData: Record<string, unknown> }, reply: (value: unknown) => void) => { cards.push(data.cardData); reply({ messages: { resultCode: 'Ok' }, opaqueData: { dataDescriptor: 'd', dataValue: 'opaque-value' } }); } },
+      fetch: async (url: string, init?: { body: string }) => {
+        if (init && init.body && init.body !== '{}') sent.push(JSON.parse(init.body));
+        return { ok: true, json: async () => (init && init.body ? { completed: true, stored: true } : { valid: true, firstName: 'Riley', school: 'waunakee', schoolName: 'Waunakee', brand: 'lvlup', amountCents: 10000, declinedOn: '2027-01-02', last4: '1111', enabled: true, vaultEnabled: true, clientKeyConfigured: true, environment: 'live', apiLoginId: 'login', clientKey: 'key' }) };
+      },
+    };
+    context.globalThis = context;
+    vm.runInNewContext(read(`../ui/${file}.js`), context);
+    const settle = async () => { for (let i = 0; i < 30; i += 1) await new Promise(resolve => setImmediate(resolve)); };
+    const page = context.CrmCardUpdate || context.CrmCardRescue;
+    page.mount('app');
+    await settle();
+    assert.match(app.innerHTML, new RegExp(`id="${pre}-exp"`), file + ' shows the form');
+    assert.ok(typing, file + ' listens while the date is typed');
+    // The slash goes in by itself.
+    exp.value = '082'; typing!(); assert.equal(exp.value, '08/2');
+    exp.value = '8'; typing!(); assert.equal(exp.value, '08/');
+    exp.value = '1'; typing!(); assert.equal(exp.value, '1', 'one could still be 10, 11 or 12');
+    exp.value = '08/29'; typing!(); assert.equal(exp.value, '08/29');
+    // A month that does not exist is not sent anywhere.
+    Object.assign(fields[pre + '-pan'], { value: '4'.repeat(16) }); Object.assign(fields[pre + '-cvv'], { value: '123' }); exp.value = '1329';
+    fields.press(); await settle();
+    assert.equal(cards.length, 0, file + ' sends no card with month 13');
+    assert.match(app.innerHTML, /role="alert">Enter the card number, the expiry date as month and year, like 0829, and the code\. Nothing was saved\./);
+    // Four digits and no slash is a date.
+    Object.assign(fields[pre + '-pan'], { value: '4'.repeat(16) }); Object.assign(fields[pre + '-cvv'], { value: '123' }); exp.value = '0829';
+    fields.press(); await settle();
+    assert.equal(cards.length, 1, file + ' reads 0829');
+    assert.equal(cards[0].month, '08'); assert.equal(cards[0].year, '2029');
+    if (file === 'card-update') assert.deepEqual([sent[0].expMonth, sent[0].expYear], [8, 2029]);
+  }
+});
