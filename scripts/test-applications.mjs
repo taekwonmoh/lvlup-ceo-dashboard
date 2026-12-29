@@ -7,6 +7,7 @@
  */
 import fs from 'node:fs';
 import vm from 'node:vm';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -144,6 +145,9 @@ vm.runInContext(`
     return _fbSet(path, val);
   };
 `, sandbox);
+
+// The first Applications draw asks the CRM for the approval switch. Hold that until the part below that tests it, so no earlier check waits on it.
+vm.runInContext('appApprovalAsked = true', sandbox);
 
 function grab(name) {
   const value = vm.runInContext(name, sandbox);
@@ -328,6 +332,221 @@ maybeAutoCompleteTasks();
 check(weekly().supplies && weekly().supplies.auto && weekly().supplies.notes === 'Paper towels', 'a real restock still completes supplies, and its note names only the restock');
 state.inventory = {};
 state._proofNow = null;
+
+/* ── round 2: a lead approves before the fee and the free items. The CRM switch is off, so nothing changes. ── */
+{
+  const run = (code) => vm.runInContext(code, sandbox);
+  const appToggleStep = grab('appToggleStep');
+  const appApprove = grab('appApprove');
+  const appTakeBackApproval = grab('appTakeBackApproval');
+  const appApprovalRead = grab('appApprovalRead');
+  const appApprovalLoad = grab('appApprovalLoad');
+  const dashAuth = grab('dashAuth');
+  const writes = sandbox.__writes;
+  const sha = (text) => crypto.createHash('sha256').update(text).digest('hex');
+  const GOLD_CARDS = [
+    { id: 'g1', type: 'leadership', name: 'Sam Sample', location: 'verona', createdAt: AFTER, by: 'KO', source: 'adp-form', staffMail: 'sent', chargeOnFile: true, uniformSize: 'ATA 4', embroider: 'S. SAMPLE', steps: { crm_membership: true, ata: true }, approved: { by: 'kim@example.test', name: 'Kim Ortega', at: AFTER } },
+    { id: 'g2', type: 'tigerLeaders', name: 'Robin Example', location: 'waunakee', createdAt: AFTER, by: '', steps: {} },
+    { id: 'g3', type: 'legacy', name: 'Lee Sample', location: 'eastmad', createdAt: AFTER, by: '', phone: '555-0100', email: 'lee@example.test', steps: { charge: true } },
+    { id: 'g4', type: 'rollover', name: 'Pat Example', location: 'deforest', createdAt: AFTER, by: '', steps: { ata: true } },
+    { id: 'g5', type: 'leadership', name: 'Done Sample', location: 'verona', createdAt: AFTER, by: 'KO', steps: Object.fromEntries(APP_TYPES.leadership.steps.map((s) => [s.id, true])) },
+  ];
+  // The sha256 of what the round 1 file (commit fc7cce44) draws for these five cards, taken before approval was written.
+  const ROUND_1 = 'ccef4a2687232c123b8389289c189e774b7b750e00e19d7bad327c3937a7047d';
+  const drawn = () => GOLD_CARDS.map(renderAppCard).join('\n');
+  const role = (dashRole, name = 'Kim Ortega', email = 'Kim@Example.test') => { dashAuth.dashRole = dashRole; dashAuth.name = name; dashAuth.user = { email }; };
+  const authOn = run('DASH_AUTH_REQUIRED') === true;
+  check(authOn, 'the dashboard reads the tier of the signed in login');
+
+  // 1. How the switch is read. Nothing here reaches a network: fetch and the clock are stand-ins.
+  const realFetch = sandbox.fetch; const realTimeout = sandbox.setTimeout; const realClear = sandbox.clearTimeout;
+  const asked = [];
+  let timers = [];
+  sandbox.setTimeout = (fn, ms) => { const t = { fn, ms, cleared: false }; timers.push(t); return t; };
+  sandbox.clearTimeout = (t) => { if (t) t.cleared = true; };
+  const answer = (reply) => { sandbox.fetch = (url, opts) => { asked.push({ url, opts }); return typeof reply === 'function' ? reply() : Promise.resolve(reply); }; };
+  const json = (body, ok = true) => ({ ok, json: () => Promise.resolve(body) });
+  answer(json({ publicTerms: false, leadApproval: true, stepDown: false }));
+  check(await appApprovalRead() === true, 'leadApproval true turns it on');
+  check(asked.length === 1 && asked[0].url === 'https://lvlup-crm-api-prod.mike-moh.workers.dev/v1/public/upgrade-terms' && asked[0].opts.method === 'GET' && asked[0].opts.credentials === 'omit', 'it asks the public switch answer of the CRM, with no sign-in sent');
+  check(new RegExp("window\\.CRM_API_BASE = '" + asked[0].url.replace('/v1/public/upgrade-terms', '').replace(/\./g, '\\.') + "'").test(fs.readFileSync(path.join(root, 'crm', 'index.html'), 'utf8')), 'the base is the one crm/index.html uses');
+  check(timers.length === 1 && timers[0].ms === 3000 && timers[0].cleared, 'the limit is 3 seconds, and the clock is stopped once the answer is in');
+  for (const [body, why] of [[{ leadApproval: false }, 'false'], [{ leadApproval: 'true' }, 'the word true'], [{ leadApproval: 1 }, 'a number'], [{}, 'no key'], [null, 'no body'], [{ publicTerms: true, stepDown: true }, 'other switches on']]) {
+    answer(json(body));
+    check(await appApprovalRead() === false, 'stays off for ' + why);
+  }
+  answer(json({ leadApproval: true }, false));
+  check(await appApprovalRead() === false, 'stays off when the CRM refuses');
+  answer(() => Promise.reject(new Error('offline')));
+  check(await appApprovalRead() === false, 'stays off when the CRM cannot be reached');
+  answer(() => { throw new Error('blocked'); });
+  check(await appApprovalRead() === false, 'stays off when the request cannot be made');
+  answer({ ok: true, json: () => Promise.reject(new Error('not json')) });
+  check(await appApprovalRead() === false, 'stays off when the answer cannot be read');
+  timers = [];
+  answer(() => new Promise(() => {}));
+  const slow = appApprovalRead();
+  timers[0].fn();
+  check(await slow === false, 'stays off when the CRM is slow, after 3 seconds');
+  // A late yes after the limit changes nothing.
+  timers = [];
+  let late;
+  answer(() => new Promise((resolve) => { late = resolve; }));
+  const afterLimit = appApprovalRead();
+  timers[0].fn();
+  late(json({ leadApproval: true }));
+  check(await afterLimit === false, 'a yes that comes after the limit is not used');
+
+  // 2. The page asks once, and never on a local fixture page.
+  const count = asked.length;
+  sandbox.location.hostname = 'localhost'; sandbox.location.search = '?crmPreview=1';
+  check(run('dashLocalFixtureMode()') === true, 'a local fixture page is known');
+  run('appApprovalAsked = false');
+  appApprovalLoad();
+  check(asked.length === count && run('appApprovalOn') === false, 'a local fixture page asks the CRM nothing');
+  sandbox.location.hostname = ''; sandbox.location.search = '';
+  run('appApprovalAsked = false');
+  answer(json({ leadApproval: false }));
+  state.applications = Object.fromEntries(GOLD_CARDS.map((a) => [a.id, Object.assign({}, a, { id: undefined })]));
+  renderApplicationsPage();
+  renderApplicationsPage();
+  appApprovalLoad();
+  await new Promise((resolve) => setImmediate(resolve));
+  check(asked.length === count + 1, 'the switch is asked once per page load, the first time Applications is drawn');
+  check(run('appApprovalOn') === false, 'and an answer of off leaves it off');
+  sandbox.fetch = realFetch; sandbox.setTimeout = realTimeout; sandbox.clearTimeout = realClear;
+
+  // 3. Switch off: the card is the round 1 card to the letter, for every role, and a saved approval is ignored.
+  for (const tier of ['admin', 'lead', 'ops', 'frontdesk']) {
+    role(tier);
+    check(sha(drawn()) === ROUND_1, 'switch off, ' + tier + ': the five cards are drawn as round 1 drew them');
+    check(!/Approve|approval|Approved by/.test(drawn()), 'switch off, ' + tier + ': no word about approval');
+  }
+  role('frontdesk');
+  let before = writes.length;
+  state.applications = { g2: Object.assign({}, GOLD_CARDS[1]) };
+  appToggleStep('g2', 'fee');
+  check(writes.length === before + 1 && writes[writes.length - 1].path === 'applications/g2/steps/fee' && writes[writes.length - 1].val === true, 'switch off: the fee step ticks as it always did, with no approval');
+  role('admin');
+  before = writes.length;
+  appApprove('g2'); appTakeBackApproval('g2');
+  check(writes.length === before, 'switch off: nothing approves and nothing takes an approval back');
+
+  // 4. Switch on.
+  run('appApprovalOn = true');
+  const step = (html, id, appId = 'a1') => new RegExp("appToggleStep\\('" + appId + "','" + id + "'\\)").test(html);
+  const locked = (html, label) => html.includes('\u2B1C ' + label + ' <span style="font-size:10px;font-weight:700;color:#b45309;">Needs approval first</span>');
+  const FEE = 'Take the upgrade fee at the CRM register'; const ORDERS = 'Add the free uniform and weapon to Orders in the CRM'; const CHARGE = 'Charge the Legacy investment at the CRM register';
+  const fresh = (over) => Object.assign({ id: 'a1', type: 'leadership', name: 'Sam Sample', location: 'verona', createdAt: AFTER, steps: {}, by: '' }, over);
+  const put = (a) => { state.applications = { a1: Object.assign({}, a, { id: undefined }) }; return a; };
+  const last = () => writes[writes.length - 1];
+
+  for (const type of ['leadership', 'tigerLeaders']) {
+    role('frontdesk');
+    const a = put(fresh({ type }));
+    let html = renderAppCard(a);
+    check(locked(html, FEE) && locked(html, ORDERS), type + ': the fee and the free items say Needs approval first');
+    check(!step(html, 'fee') && !step(html, 'crm_orders'), type + ': and cannot be tapped');
+    check(step(html, 'crm_membership') && step(html, 'ata') && step(html, 'uniform') && step(html, 'bme') && step(html, 'belt_wall'), type + ': every other step can still be ticked');
+    check(html.includes('A school lead approves this application first.') && !html.includes('appApprove('), type + ': the front desk is told who approves, and has no button');
+    before = writes.length;
+    appToggleStep('a1', 'fee'); appToggleStep('a1', 'crm_orders');
+    check(writes.length === before, type + ': a tap that gets through anyway ticks nothing');
+    appToggleStep('a1', 'crm_membership');
+    check(writes.length === before + 1 && last().path === 'applications/a1/steps/crm_membership' && last().val === true, type + ': the membership step is not locked');
+    appApprove('a1');
+    check(writes.length === before + 1, type + ': the front desk cannot approve');
+    for (const tier of ['lead', 'ops', 'admin']) {
+      role(tier);
+      html = renderAppCard(a);
+      check(html.includes('Approve this application before the fee and the free items.') && />Approve<\/button>/.test(html) && html.includes("appApprove('a1')"), type + ', ' + tier + ': is asked to approve, with the button');
+      check(locked(html, FEE) && !step(html, 'fee'), type + ', ' + tier + ': the steps are locked for them too until they approve');
+    }
+  }
+  // One tap approves. It saves who and when, and nothing else.
+  role('lead', 'Kim Ortega', 'Kim@Example.test');
+  let a = put(fresh({}));
+  before = writes.length;
+  const t0 = Date.now();
+  appApprove('a1');
+  check(writes.length === before + 1 && last().path === 'applications/a1/approved', 'Approve writes ceo/applications/{id}/approved');
+  check(JSON.stringify(Object.keys(last().val)) === '["by","name","at"]' && last().val.by === 'kim@example.test' && last().val.name === 'Kim Ortega' && last().val.at >= t0 && last().val.at <= Date.now(), 'with the email, the name and the time');
+  a = put(fresh({ approved: { by: 'kim@example.test', name: 'Kim <Ortega>', at: Date.parse('2099-02-10T18:00:00Z') } }));
+  let html = renderAppCard(a);
+  check(html.includes('Approved by Kim &lt;Ortega&gt; on ' + new Date(Date.parse('2099-02-10T18:00:00Z')).toLocaleDateString()), 'the card says who approved and on which day, as text');
+  check(step(html, 'fee') && step(html, 'crm_orders') && !html.includes('Needs approval first'), 'after approval the fee and the free items can be ticked');
+  check(html.includes("appTakeBackApproval('a1')") && />Take back approval<\/button>/.test(html), 'a lead can take the approval back');
+  role('frontdesk');
+  html = renderAppCard(a);
+  check(html.includes('Approved by') && !html.includes('Take back approval') && step(html, 'fee'), 'the front desk sees the approval, has no take back button, and can tick the fee');
+  before = writes.length;
+  appToggleStep('a1', 'fee');
+  check(writes.length === before + 1 && last().path === 'applications/a1/steps/fee' && last().val === true, 'and the tick is saved');
+  appTakeBackApproval('a1');
+  check(writes.length === before + 1, 'the front desk cannot take an approval back');
+  // Take back: allowed while no locked step is done, refused once one is.
+  role('ops');
+  before = writes.length;
+  appTakeBackApproval('a1');
+  check(writes.length === before + 1 && last().path === 'applications/a1/approved' && last().val === null, 'taking it back writes null');
+  a = put(fresh({ steps: { crm_orders: true }, approved: { by: 'kim@example.test', name: 'Kim Ortega', at: AFTER } }));
+  before = writes.length;
+  appTakeBackApproval('a1');
+  check(writes.length === before, 'taking it back is refused while a locked step is done');
+  check(renderAppCard(a).includes('A locked step is already done. Approval stays.'), 'and the card says why');
+  check(!renderAppCard(fresh({ id: 'other', approved: a.approved })).includes('Approval stays.'), 'only on that card');
+  // A step that was done before approval existed stays done and can be unticked. Then it waits for approval like any other.
+  role('frontdesk');
+  a = put(fresh({ steps: { fee: true } }));
+  html = renderAppCard(a);
+  check(step(html, 'fee') && /appToggleStep\('a1','fee'\)[^>]*>\u2705/.test(html), 'a fee step that is already done stays done and can be tapped');
+  check(locked(html, ORDERS), 'the free items still wait for approval');
+  before = writes.length;
+  appToggleStep('a1', 'fee');
+  check(writes.length === before + 1 && last().val === null, 'it can be unticked');
+  a = put(fresh({ steps: {} }));
+  appToggleStep('a1', 'fee');
+  check(writes.length === before + 1 && locked(renderAppCard(a), FEE), 'and then cannot be ticked on again without approval');
+  // A tick carried from the old GymDesk list counts as done: it shows ticked and can be taken off.
+  a = put(fresh({ createdAt: BEFORE, steps: { gymdesk: true, gd_weapon: true, gd_uniform: true } }));
+  html = renderAppCard(a);
+  check(step(html, 'fee') && step(html, 'crm_orders') && !html.includes('Needs approval first'), 'a card finished on the old list is not locked');
+  check(!/Approve this application|A school lead approves/.test(html), 'and nobody is asked to approve it');
+  // Legacy locks the charge. Rollover locks nothing.
+  role('frontdesk');
+  a = put(fresh({ type: 'legacy' }));
+  html = renderAppCard(a);
+  check(locked(html, CHARGE) && !step(html, 'charge') && step(html, 'ribbon') && step(html, 'ata') && step(html, 'gymdesk'), 'Legacy: only the charge waits for approval');
+  before = writes.length;
+  appToggleStep('a1', 'charge');
+  check(writes.length === before, 'Legacy: the charge cannot be ticked on');
+  role('lead');
+  appApprove('a1');
+  check(writes.length === before + 1 && last().path === 'applications/a1/approved', 'Legacy: a lead approves it');
+  a = put(fresh({ type: 'legacy', approved: { by: 'kim@example.test', name: 'Kim Ortega', at: AFTER } }));
+  appToggleStep('a1', 'charge');
+  check(last().path === 'applications/a1/steps/charge' && last().val === true, 'Legacy: then the charge can be ticked');
+  a = put(fresh({ type: 'rollover' }));
+  html = renderAppCard(a);
+  check(!/Approve|approval|Approved by/.test(html) && step(html, 'ata') && step(html, 'card') && step(html, 'gymdesk'), 'Rollover has no approval and no locked step');
+  before = writes.length;
+  appApprove('a1');
+  check(writes.length === before, 'and cannot be approved');
+  // The sentences staff read have no dashes and no semicolons, and nothing uses confirm or alert.
+  const words = ['Approve', 'Take back approval', 'Needs approval first', 'A school lead approves this application first.', 'Approve this application before the fee and the free items.', 'A locked step is already done. Approval stays.'];
+  check(words.every((w) => source.includes(w) && !/[;\u2013\u2014]| - /.test(w)), 'every approval sentence is in the page as written');
+  const mine = source.slice(source.indexOf('/* Lead approval.'), source.indexOf('function appSetBy('));
+  check(mine.length > 500 && !/\b(confirm|alert)\(/.test(mine), 'the approval code asks nothing with confirm or alert');
+  check(!/\$\s?\d/.test(mine), 'and names no amount');
+
+  // Back to off: round 1 again, to the letter.
+  run('appApprovalOn = false');
+  role('lead');
+  check(sha(drawn()) === ROUND_1, 'with the switch off again the cards are the round 1 cards');
+  dashAuth.dashRole = null; dashAuth.name = ''; dashAuth.user = null;
+  state.applications = {};
+  state.appApprovalNote = null;
+}
 
 if (failed) {
   console.error(failed + ' failed, ' + passed + ' passed');

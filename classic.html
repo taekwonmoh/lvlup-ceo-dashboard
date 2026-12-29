@@ -4565,12 +4565,83 @@ function appAdd(){
   });
   nameEl.value = '';
 }
+/* Lead approval. A school lead, ops or an admin approves an application with one tap before the fee and the
+   free items. It is a CRM switch (upgrade_lead_approval) that is off. The dashboard asks the CRM once per page
+   load, the first time Applications is drawn, and waits at most 3 seconds. Only the answer leadApproval === true
+   turns it on. Off, slow, refused or unreadable: the card is the card it was, and a saved approval is ignored.
+   The lock is on this screen only. No Firebase rule enforces it. */
+const APP_CRM_API = 'https://lvlup-crm-api-prod.mike-moh.workers.dev';   // the same base as crm/index.html
+const APP_LOCKED_STEPS = { leadership: ['fee', 'crm_orders'], tigerLeaders: ['fee', 'crm_orders'], legacy: ['charge'] };
+let appApprovalOn = false;
+let appApprovalAsked = false;
+function appApprovalRead(){
+  return new Promise(function(resolve){
+    let settled = false;
+    let timer = null;
+    const done = function(on){ if (settled) return; settled = true; if (timer) clearTimeout(timer); resolve(on === true); };
+    try {
+      timer = setTimeout(function(){ done(false); }, 3000);
+      Promise.resolve(fetch(APP_CRM_API + '/v1/public/upgrade-terms', { method: 'GET', credentials: 'omit', cache: 'no-store' }))
+        .then(function(res){ return res && res.ok ? res.json() : null; })
+        .then(function(body){ done(!!body && body.leadApproval === true); })
+        .catch(function(){ done(false); });
+    } catch (e) { done(false); }
+  });
+}
+function appApprovalLoad(){
+  if (appApprovalAsked) return;
+  appApprovalAsked = true;
+  if (dashLocalFixtureMode()) return;
+  appApprovalRead().then(function(on){ if (!on) return; appApprovalOn = true; render(); });
+}
+function appLockedSteps(a){ return appApprovalOn ? (APP_LOCKED_STEPS[a.type] || []) : []; }
+function appApproved(a){ return !!(a.approved && typeof a.approved === 'object' && a.approved.at); }
+function appMayApprove(){ return ['admin', 'lead', 'ops'].includes(dashRoleNow()); }
+/* A locked step that is already done. It stays done and can be unticked. */
+function appLockedDone(a){
+  const steps = (APP_TYPES[a.type] || {}).steps || [];
+  return appLockedSteps(a).some(function(id){ const s = steps.find(function(step){ return step.id === id; }); return !!s && appStepDone(a, s); });
+}
+function appApprove(id){
+  const a = (state.applications || {})[id];
+  if (!appApprovalOn || !a || !appLockedSteps(a).length || !appMayApprove()) return;
+  const email = String((dashAuth && dashAuth.user && dashAuth.user.email) || '').trim().toLowerCase();
+  state.appApprovalNote = null;
+  fbSet('applications/' + id + '/approved', { by: email, name: (dashAuth && dashAuth.name) || email, at: Date.now() });
+}
+function appTakeBackApproval(id){
+  const a = (state.applications || {})[id];
+  if (!appApprovalOn || !a || !appMayApprove()) return;
+  if (appLockedDone(a)) { state.appApprovalNote = id; render(); return; }
+  state.appApprovalNote = null;
+  fbSet('applications/' + id + '/approved', null);
+}
+/* The line and the button under the steps. Nothing while the switch is off, and nothing for a Rollover. */
+function appApprovalHtml(a){
+  const locked = appLockedSteps(a);
+  if (!locked.length) return '';
+  const btn = function(fn, label, solid){ return '<button onclick="' + fn + '(\'' + a.id + '\')" style="padding:8px 16px;min-height:36px;border-radius:8px;border:1px solid ' + (solid ? '#1a1a2e' : '#dde1ec') + ';background:' + (solid ? '#1a1a2e' : '#fff') + ';color:' + (solid ? '#fff' : '#555') + ';font-size:12px;font-weight:700;cursor:pointer;">' + label + '</button>'; };
+  const row = function(inner){ return '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:12px;font-weight:700;color:#555;">' + inner + '</div>'; };
+  if (appApproved(a)) {
+    return row('<span style="color:#15803d;">Approved by ' + esc(a.approved.name || a.approved.by || '') + ' on ' + esc(new Date(a.approved.at).toLocaleDateString()) + '</span>' +
+      (appMayApprove() ? btn('appTakeBackApproval', 'Take back approval', false) : '') +
+      (state.appApprovalNote === a.id ? '<span style="color:#b91c1c;">A locked step is already done. Approval stays.</span>' : ''));
+  }
+  // Every locked step was done before approval existed. Nothing is waiting, so nothing is asked.
+  const steps = (APP_TYPES[a.type] || {}).steps || [];
+  if (locked.every(function(id){ const s = steps.find(function(step){ return step.id === id; }); return !s || appStepDone(a, s); })) return '';
+  return appMayApprove()
+    ? row('<span style="color:#b45309;">Approve this application before the fee and the free items.</span>' + btn('appApprove', 'Approve', true))
+    : row('<span style="color:#b45309;">A school lead approves this application first.</span>');
+}
 /* The box shows what counts, so a tap always flips what staff see. A step that counts through an old
    tick is unticked by saving false under its own id. The old tick is never deleted. */
 function appToggleStep(id, stepId){
   const a = (state.applications || {})[id] || {};
   const s = ((APP_TYPES[a.type] || {}).steps || []).find(function(step){ return step.id === stepId; });
   const cur = s ? appStepDone(a, s) : !!(a.steps || {})[stepId];
+  // Until a lead approves, the fee and the free items cannot be ticked on. A step that is already done can still be unticked.
+  if (!cur && appLockedSteps(a).includes(stepId) && !appApproved(a)) return;
   fbSet('applications/' + id + '/steps/' + stepId, !cur ? true : (s && appStepWasDone(a, s) ? false : null));
 }
 function appSetBy(id, val){ fbDebounce('applications/' + id + '/by', (val || '').trim().toUpperCase() || null); }
@@ -4699,6 +4770,7 @@ function renderReviewsPage(){
 }
 
 function renderApplicationsPage(){
+  appApprovalLoad();
   const all = appAll().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   const filter = state.appFilter || 'all';
   const open = all.filter(a => !appIsDone(a));
@@ -4771,9 +4843,15 @@ function renderAppCard(a){
     // The box shows what the count above uses. A step that counts through a tick from the old GymDesk list says so.
     const on = appStepDone(a, s);
     const old = on && !(a.steps || {})[s.id];
+    if (!on && appLockedSteps(a).includes(s.id) && !appApproved(a)) {
+      // Waits for a lead. Not clickable until the application is approved.
+      h += '<span style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px dashed #dde1ec;background:#f7f8fb;color:#999;font-size:12px;font-weight:600;">\u2B1C ' + esc(s.label) + ' <span style="font-size:10px;font-weight:700;color:#b45309;">Needs approval first</span></span>';
+      return;
+    }
     h += '<button onclick="appToggleStep(\'' + a.id + '\',\'' + s.id + '\')" style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px solid ' + (on ? '#16a34a' : '#dde1ec') + ';background:' + (on ? '#f0fdf4' : '#fff') + ';color:' + (on ? '#15803d' : '#555') + ';font-size:12px;font-weight:600;cursor:pointer;">' + (on ? '✅' : '⬜') + ' ' + esc(s.label) + (old ? ' <span style="font-size:9px;font-weight:700;opacity:.6;text-transform:uppercase;letter-spacing:.4px;">ticked on the old list</span>' : '') + '</button>';
   });
   h += '</div>';
+  h += appApprovalHtml(a);
   if (t.help) h += '<div style="font-size:11px;color:#777;line-height:1.5;margin-top:8px;">' + esc(t.help) + '</div>';
   // ATA portal submission helper (manual portal — no API, so we make it one click + paste-ready)
   if (t.ata){
