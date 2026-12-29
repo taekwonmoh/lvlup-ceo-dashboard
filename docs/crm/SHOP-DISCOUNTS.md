@@ -63,8 +63,8 @@ One line can have one discount. A discount picked for a line wins. A typed code 
 
 | Login | Reads as | May |
 |---|---|---|
-| An owner of every school | owner | Make and change rules, use every rule, mark students, see the report, and change both lists of people. |
-| On the discount manager list, with an email Google has verified | manager | Make and change rules, use every rule, mark students, see the report. |
+| An owner of every school | owner | Make and change rules, use every rule, mark students as already given, see the report, and change both lists of people. |
+| On the discount manager list, with an email Google has verified | manager | Make and change rules, use every rule, mark students as already given, see the report. |
 | School lead, ops, an owner limited to some schools | school lead | Use a rule that lists school leads. See the report for their own schools. |
 | Front desk | front desk | Use a rule that lists the front desk. |
 | Instructor with the Pro Shop switch on the login | instructor | Use a rule that lists instructors. |
@@ -72,13 +72,19 @@ One line can have one discount. A discount picked for a line wins. A typed code 
 
 ### Who may give by hand and take back
 
-Three things are not part of any job above. Only a login on the list **Who may give by hand and take back** (`shop_discount_givers`) can do them:
+Four things are not part of any job above. Only a login on the list **Who may give by hand and take back** (`shop_discount_givers`) can do them:
 
 1. Give a discount or a free item by hand, with no rule (percent, dollars, or free).
 2. Give a rule's item again after its limit is used up.
-3. Take a free item back.
+3. Say a marked student is still owed ("Still owed"). Taking a mark off lets the rule give its item to that student once more, so it is giving again. It also needs an owner or a discount manager, because the marks are on the manager screen.
+4. Take a free item back.
 
-Being an owner or a discount manager does not grant any of the three. The owner's answer was that one named person does this, so it is a list of people and not a job. The list starts empty. While a login is not on it the server refuses all three, for owners too, with: "Only a person on the list "Who may give by hand and take back" can do this. An owner changes that list on Inventory." The page does not offer them either: no "Other discount", no "Give it even when the limit is used up", no Take back.
+Being an owner or a discount manager does not grant any of the four. The owner's answer was that one named person does this, so it is a list of people and not a job. The list starts empty. While a login is not on it the server refuses all four, for owners too, with: "Only a person on the list "Who may give by hand and take back" can do this. An owner changes that list on Inventory." The page does not offer them either: no "Other discount", no "Give it even when the limit is used up", no "Still owed", no Take back. Marking a student as already given only takes away, and stays with owners and discount managers.
+
+A login that is taken off the list while a page is open is told so by the server at the next tap. The register reads its list again, the marks card reads its list again, and the record on the Sales tab is read again, so the page stops offering what the server will refuse.
+
+Making and changing rules stays with owners and discount managers, as the owner said. That is still a way to give: a manager can raise a rule's limit, or make a new free rule for one student. Every rule change is in the audit log with the rule before and after, and the card on Inventory says so in its words: "A new discount can be a free item, so add only people you trust with that."
+
 
 Like the discount manager list, a login counts only with an email Google has verified, and never while it is viewing as someone else. Being on the list gives nothing else: a front desk login on it still cannot make a rule or see the report. Nobody is signed in on an automatic order, so it can never go by hand or over a limit.
 
@@ -112,6 +118,8 @@ A daily step is the safety net: a held sale whose payment is in the ledger for t
 
 A use is joined to its ledger line by item, count and amount, never by the item alone. Two lines of the same item, one discounted and one not, stay apart on the receipt, on the Sales tab and in a refund.
 
+**A free item on Orders is not canceled there.** With the switch on, Cancel on Pro Shop, Orders is refused for an open line of a register sale that is a free item on record (`409 free_item_on_record`): "This is a free item on record. Canceling it here would leave it counted as given. Use Take back on the Sales tab. Nothing was changed." Canceling it there would leave the student with no item and not owed one either. Take back cancels the line and takes the use off the record together. Every other step on Orders is as it was, and with the switch off no discount table is read. A line an app order made is not part of this.
+
 A sale that asks for a discount is refused with `sale_changed` when its stock list holds a piece that no line of the bill names. The card path checks after the discounts are held and lets them go. The cash path checks under the lock of the stock row. A register sale with no discount is not checked. That is as on main. A discounted line that was paid for and refunded whole is no longer a use, so its limit is free again. A free item is never voided by a refund. Only "Take back" does that.
 
 ## Orders from the members app
@@ -134,7 +142,7 @@ All under `/v1/pro-shop/discounts`, behind the register's own door.
 | `POST /v1/pro-shop/discounts` | Owner, discount manager | Make or change a rule and what it covers. |
 | `POST /v1/pro-shop/discounts/admins` | Owner | Add or remove a discount manager. |
 | `POST /v1/pro-shop/discounts/givers` | Owner | Add or remove a person who may give by hand and take back. |
-| `GET` and `POST /v1/pro-shop/discounts/marks` | Owner, discount manager | "Mark as given" and "Still owed". |
+| `GET` and `POST /v1/pro-shop/discounts/marks` | Owner, discount manager. "Still owed" also needs the list of who may give by hand. | "Mark as given" (`action: add`) and "Still owed" (`action: remove`, `403 forbidden` for a login that is not on the list). |
 | `POST /v1/pro-shop/discounts/quote` | Shop staff | The price of a cart with its discounts. Writes nothing. The page never sends a price. |
 | `GET /v1/pro-shop/discounts/report` | Owner, discount manager, school lead | Totals, groups by rule, staff, school or month, the lines, one student, and a download. |
 | `GET /v1/pro-shop/discounts/sales/:saleKey` | Shop staff of that school | One discounted or free sale. `mayTakeBack` is true only for a login on the list of who may give by hand. |
@@ -160,7 +168,7 @@ They cover nothing until someone says which items. The prepared SQL finds the Dr
 
 - **Uniform.** Free up to today's price of the standard ATA Middleweight uniform (`cap_style = ata-mid`). A pricier uniform costs the difference: an Adidas uniform that is $50.00 more costs the family $50.00 plus sales tax.
 - **Weapon size.** Age 12 or under gets the Youth Dragon, 13 and over the Adult Dragon. Staff still choose the size. When the CRM knows the student's birth date, the sheet where the size is picked says so in one line: "Sam is 11. Age 12 or under gets the Youth size." The same line is on the Discount sheet of a weapon that is already in the cart. The server sends the age in whole years and nothing else.
-- **No email.** Neither rule emails the family. The welcome email covers both items. The server refuses to save "Email the family" on either one, the form does not offer the tick, and the free order email leaves them out even when another rule on the same sale sends it.
+- **No email.** Neither rule emails the family. The welcome email covers both items. The server refuses to save "Email the family" on either one, the form does not offer the tick, and the free order email leaves them out even when another rule on the same sale sends it: that sale's email names the other free items only.
 
 ## Release
 
@@ -168,13 +176,16 @@ Prepared files, in order. Nobody runs them from the repository.
 
 1. `01-check-before.sql`. Read only.
 2. `02-276_shop_discounts.sql`. Then deploy the Worker and pages with every switch off.
-3. `03-seed-adp-rule-targets.sql` and `04-baseline-marks.sql`. The second one marks today's ADP, Tiger Leaders and Legacy students as "given before the CRM kept track", so they do not all count as owed. A student who really is still owed is set right with "Still owed" on the rule.
-4. `12-who-gives-by-hand.sql`, with the one sign-in email typed into the marked line. It can also wait: an owner can add the person on Inventory once discounts are on. Until someone is on the list nobody can give by hand, go over a limit, or take back.
-5. `06-switch-shop-discounts-on.sql`. The owner says yes first.
+3. `03-seed-adp-rule-targets.sql`.
+4. `04-baseline-marks.sql`, right before the switch. It marks students as "given before the CRM kept track", so they do not all count as owed. It always marks the students on ADP today and on Legacy today. It stops until the owner's two answers are typed into the two lines marked ANSWER, each yes or no: are the students on Tiger Leaders today marked, and are the students with only a saved change that has not started marked. Block 5 of file 01 has the counts for both. A student who really is still owed is set right with "Still owed" on the rule, by a person on the list of file 12.
+5. `12-who-gives-by-hand.sql`, with the one sign-in email typed into the marked line. It can also wait: an owner can add the person on Inventory once discounts are on. Until someone is on the list nobody can give by hand, go over a limit, say a student is still owed, or take back.
+6. `06-switch-shop-discounts-on.sql`. The owner says yes first. The new Worker and the new staff pages are both live before it. Run it while the schools are closed and ask staff to refresh the register: a page that was open before still takes a paid sale as it did, shows no discounts, and its No charge button is refused with words that say to refresh.
 
 `11-switch-free-email-on.sql` is not part of this release. The free order email stays off.
 
-`05-old-gymdesk-codes.sql` is read only and lists the codes GymDesk sales used in 2026, with no person in it, so the owner can say which ones to make again. `undo-276.sql` refuses while a switch is on or while anything a person did would be lost.
+`05-old-gymdesk-codes.sql` is read only and lists the codes GymDesk sales used in 2026, with no person in it, so the owner can say which ones to make again. `undo-276.sql` refuses while a switch is on, or while a sale, a free item or a mark is on record. It does not refuse for the two lists of people or for what the two free rules cover: those go with the tables. After 276 is run again both lists are empty, so file 03 and file 12 are run again and the discount managers are added again on the screen.
+
+Migration 276 can be run on a database that ran an earlier copy of it, from before Tiger Leaders were added. It then widens the two free rules from ADP to ADP and Tiger Leaders, unless a person has changed that rule on the screen. The answer of file 02 says who the two rules are for.
 
 ## The register cart while discounts are on
 
