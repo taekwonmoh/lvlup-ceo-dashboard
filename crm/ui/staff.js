@@ -4379,7 +4379,8 @@
     var payers = who ? form.payers || payersOf(who.id) : [];
     var attrs = ' data-act="mp-field" data-key="' + esc(key) + '" data-field="';
     var catOptions = (category ? '' : '<option value="">Choose one</option>') + ['LVLUP', 'GO NINJA'].map(function (brand) {
-      return '<optgroup label="' + (brand === 'LVLUP' ? 'LVLUP' : 'Go Ninja') + '">' + TX_CATEGORIES.filter(function (c) { return c[2] === brand; }).map(function (c) {
+      // A membership fee is never tuition, and no bill is closed with it. It sits right under Tuition, the first row, so it is seen.
+      return '<optgroup label="' + (brand === 'LVLUP' ? 'LVLUP' : 'Go Ninja') + '">' + TX_CATEGORIES.slice(0, 1).concat([['membership_fee', 'Membership fee (upgrade or entry fee)', 'LVLUP']], TX_CATEGORIES.slice(1)).filter(function (c) { return c[2] === brand; }).map(function (c) {
         return '<option value="' + c[0] + '"' + (category === c[0] ? ' selected' : '') + '>' + esc(c[1]) + '</option>';
       }).join('') + '</optgroup>';
     }).join('');

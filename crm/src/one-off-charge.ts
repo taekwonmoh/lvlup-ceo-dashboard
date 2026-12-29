@@ -17,7 +17,7 @@ import { CrmError } from './errors.ts';
 import { claimKeyOk, type ClaimStore } from './gateway-claim.ts';
 import { followUpCollectResult, type FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
-import { recordGatewayPayment, spreadTaxAndFee, type GatewayPayment } from './payments-ledger.ts';
+import { MEMBERSHIP_FEE, MEMBERSHIP_FEE_LABEL, recordGatewayPayment, spreadTaxAndFee, type GatewayPayment } from './payments-ledger.ts';
 import { posCategoryLabel, posCategoryOk } from './pos-charge.ts';
 import { assertCanCharge, loadMerchantFee, resolveSavedMethod } from './pos-method.ts';
 import { assertAgreedTotal } from './sale-pricing.ts';
@@ -54,14 +54,16 @@ export async function handleOneOffCharge(input: {
   const locationId = String(body.locationId || '').trim();
   const memberId = String(body.memberId || '').trim();
   const category = String(body.category || '').trim();
-  if (!posCategoryOk(category)) throw new CrmError(400, 'bad_category', 'Choose what this charge is for.');
+  // A membership fee, such as an upgrade fee paid in parts on a payment plan. It is never tuition.
+  const isFee = category === MEMBERSHIP_FEE;
+  if (!isFee && !posCategoryOk(category)) throw new CrmError(400, 'bad_category', 'Choose what this charge is for.');
   if (category === 'retail' || category === 'gn_retail') {
     throw new CrmError(400, 'use_register', 'Sell shop items at the register, so sales tax is added.');
   }
   const amountCents = Number(body.amountCents);
   if (!Number.isInteger(amountCents) || amountCents <= 0) throw new CrmError(400, 'bad_amount', 'Enter an amount.');
   if (amountCents > MAX_CENTS) throw new CrmError(400, 'amount_too_large', 'That is over $5,000. Check the amount.');
-  const description = String(body.description || '').trim().slice(0, 200) || posCategoryLabel(category);
+  const description = String(body.description || '').trim().slice(0, 200) || (isFee ? MEMBERSHIP_FEE_LABEL : posCategoryLabel(category));
   const charging = input.env.BILLING_CHARGES_ENABLED === '1';
   const key = String(body.idempotencyKey ?? '').trim();
   if (charging) {
