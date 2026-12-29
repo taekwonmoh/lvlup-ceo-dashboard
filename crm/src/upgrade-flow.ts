@@ -58,6 +58,8 @@ export const oftenWords = (cadence: unknown) => {
 const ADD_ON_NAME = /add[ _-]?on([^a-z]|s([^a-z]|$)|$)/i;
 /** An add-on that is named for the Athlete Development Program, whatever the class access list says. */
 const ADP_NAME = /(^|[^a-z])adp([^a-z]|$)|athlete development/i;
+/** A membership named for ADP, Tiger Leaders or Legacy, the way Change membership reads a plan name (assertPlanModel). */
+const TIER_NAME = /tiger[-\s]?leader|\blegacy\b|\badp\b|accelerated|athlete development/i;
 const billedWords = (bill: { pays: string; on: string | null }) => (bill.on ? `billed ${bill.pays} and due on ${dayWords(bill.on)}` : `billed ${bill.pays} with no bill day on file`);
 
 export const stopWith = (status: number, code: string, message: string, more: Record<string, unknown> = {}): Result =>
@@ -87,6 +89,7 @@ export const WORDS = {
   noBill: 'This student has no bill now. A manager types the agreed price.',
   laterPrice: (cents: number, on: string) => `A new price of ${dollars(cents)} starts on ${dayWords(on)}. The set upgrade price cannot be worked out. A manager types the agreed price.`,
   priceRight: 'Ask a manager to set a special price.',
+  legacyOwnerPrice: (cents: number) => `Legacy tuition is ${dollars(cents)} every 4 weeks. Only an owner sets a lower Legacy price. Nothing was saved.`,
   badAmount: 'Enter the agreed price as dollars and cents.',
   badAccess: 'Class access cannot start after the new price starts. Pick the same day or an earlier one.',
   accessBeforeToday: 'Class access cannot start before today. Pick today or a later day.',
@@ -344,6 +347,11 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   if (!c.samePlace && !fromGroup && ['adp', 'tigers', 'legacy'].includes(String(toGroup || '')) && facts.planName !== c.plan.name) {
     return { stop: stopWith(409, 'plan_group_missing', WORDS.planGroupMissing(facts.planName || 'The membership this student has now')) };
   }
+  // The same hole from the other side: the plan the student moves to is named for ADP, Tiger Leaders or Legacy and has
+  // no row in the list. Without this stop it would be saved as a plain change: no fee, no set price, no DeForest rule.
+  if (!c.samePlace && !toGroup && TIER_NAME.test(c.plan.name) && facts.planName !== c.plan.name) {
+    return { stop: stopWith(409, 'plan_group_missing', WORDS.planGroupMissing(c.plan.name)) };
+  }
   // A student with an ADP add-on bill is in ADP already. That is the clean-up of two bills onto one,
   // for a manager. It is never a new upgrade with a fee and a higher price.
   const addOns = base === 'adp' ? await adpAddOns(db, c, active, groups) : { inside: [], outside: [] };
@@ -363,6 +371,9 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   }
   // Marked prepaid with no end date, and a bill that runs: the bill would be charged next to the prepaid payments.
   if (prepaid && !facts.paidThroughOn && facts.nextBillOn) return { stop: stopWith(409, 'prepaid_ask_owner', WORDS.prepaidAskOwner) };
+  // Marked prepaid with no end date and no bill at all: the change would start a bill at the typed price today,
+  // and the morning job would charge it next to the prepaid payments. Nobody knows when the paid time ends, so an owner is asked.
+  if (prepaid && !facts.paidThroughOn && !c.lines.length) return { stop: stopWith(409, 'prepaid_ask_owner', WORDS.prepaidAskOwner) };
   const split = await isSplit(db, c.membershipId, c.today);
   const programName = PROGRAM_NAMES[kind];
 
@@ -405,6 +416,10 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   else if (!prepaid && now && standardCents != null && !laterPrice) rule = upgradeTuitionCents(kind, String(cadence || ''), standardCents);
   if (merge && c.typed != null && c.typed !== merge.totalCents) return { stop: stopWith(409, 'merge_mismatch', WORDS.mergeTyped(merge.totalCents)) };
   if (c.typed != null && c.typed !== rule && !c.mayPrice) throw new CrmError(403, 'price_right', WORDS.priceRight);
+  // Only an owner discounts Legacy. A price typed below the set Legacy tuition is a discount, whoever may type other prices.
+  if (kind === 'legacy' && rule != null && c.typed != null && c.typed < rule && !isOwner(c.actor)) {
+    return { stop: stopWith(409, 'legacy_owner_price', WORDS.legacyOwnerPrice(rule)) };
+  }
   if (c.typed == null && rule == null) {
     const why = prepaid ? WORDS.prepaidPrice
       : mergeWhy ? mergeWhy
