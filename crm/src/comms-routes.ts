@@ -496,7 +496,8 @@ function previewOf(value: unknown, max = 140): string {
  * or email of a private lesson instructor shows only to a login that may see it.
  * With `side`, only that brand's schools, and the texts with no school sent to its number.
  * While the `message_leads` switch is on, a message to or from a lead is named after the lead and
- * carries `leadId` and `partyKind: 'lead'`. A row that never kept where it went shows the contact on the
+ * carries `leadId` and `partyKind: 'lead'`. `unmatched=1` lists only incoming messages with nobody on file
+ * or with no school yet, and each of those carries `unmatched: true`. A row that never kept where it went shows the contact on the
  * family record when one can be worked out, with `recipientFrom: 'family_record'`. A message to a typed number or address carries `typed`,
  * the words as staff typed them, and `sentBy`, the login that sent it.
  * Reading only — no send path here.
@@ -550,7 +551,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          null::uuid as link_member,
          null::uuid as link_family,
          null::uuid as link_lead,
-         t.idempotency_key as link_key
+         t.idempotency_key as link_key,
+         false as unmatched
        from transactional_messages t
        where t.status <> 'sending' and t.reason is distinct from 'desk_copy' and ($1 = 'owner' or t.location_id = any($2::text[]))
        union all
@@ -575,7 +577,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          e.member_id,
          e.family_id,
          e.lead_id,
-         null
+         null,
+         false
        from automation_step_runs r
        join automation_enrollments e on e.id = r.enrollment_id
        left join members m on m.id = e.member_id
@@ -603,7 +606,9 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          null,
          null,
          null,
-         null
+         null,
+         -- Nobody we know wrote it, or no school has it yet.
+         (i.member_id is null and i.contact_name is null) or i.location_id is null
        from inbound_messages i
        where ($1 = 'owner' or i.location_id = any($2::text[]) or ${unfiledOnSide('i', '$8')})
        union all
@@ -630,7 +635,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          o.member_id,
          null,
          ${leadOf('o')},
-         null
+         null,
+         false
        from outbound_message_log o
        left join members om on om.id = o.member_id${leadsOn ? `
        left join leads ol on ol.id = o.lead_id` : ''}
@@ -641,9 +647,10 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
        and ($4 = '' or h.direction = $4)
        and ($5 = '' or h.at < $5::timestamptz)
        and ($7 = '' or h.location_id = $7)
+       and (not $9::boolean or h.unmatched)
      order by h.at desc
      limit $6`,
-    [role, on ? on.allowed : actor.locationIds, channel, direction, before, limit + 1, locationId, on ? on.mark : ''],
+    [role, on ? on.allowed : actor.locationIds, channel, direction, before, limit + 1, locationId, on ? on.mark : '', search.get('unmatched') === '1'],
   );
 
   const hasMore = rows.rows.length > limit;
@@ -675,6 +682,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
       body: row.body == null ? null : textShown(actor, row.location_id, previewOf(row.body, 600)),
       ...(row.pictured ? { pictured: textShown(actor, row.location_id, row.pictured) } : {}),
       ...(row.lead_id ? { leadId: String(row.lead_id), partyKind: 'lead' as const } : {}),
+      // An incoming message with nobody on file, or with no school yet. The Not matched filter lists these.
+      ...(row.unmatched ? { unmatched: true } : {}),
       // A number or address staff typed: the words as typed, and the login that sent them. Not when this login may not read that address.
       ...(row.typed && address(row, row.destination) === String(row.destination) ? { typed: String(row.typed), sentBy: row.sent_by ? String(row.sent_by) : null } : {}),
       status: row.status,

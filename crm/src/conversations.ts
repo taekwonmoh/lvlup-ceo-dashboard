@@ -25,7 +25,7 @@
  * `leadId` is the lead, and the name is the lead's also before they have written back.
  */
 import { assertLocationId, listsEverySchool } from './automations.ts';
-import { platformRoleOf, textShown, type Actor } from './auth.ts';
+import { canSeeLocation, platformRoleOf, textShown, type Actor } from './auth.ts';
 import { readSide, SIDE_LOCATIONS, sideOf, sideSchools, type Side } from './brand-side.ts';
 import { emailWithPictures, picturesFor } from './email-pictures.ts';
 import { featureOn } from './feature-flags.ts';
@@ -40,6 +40,7 @@ import { newsletterState, resumeNewsletters, stopNewsletters } from './newslette
 import { HELD_BY_MAIL_SERVICE } from './outbound-log.ts';
 import { isUuid, type Sql } from './query.ts';
 import { SCHOOL_SENDERS } from './school-senders.ts';
+import { canEnroll } from './scope.ts';
 import { assertCanDeliver, audit, channelLive, depsFor, HELD_MESSAGE, readBody, readSendId, STAFF_MESSAGE_KEY, type Channel } from './staff-messages.ts';
 
 const LIST_MAX = 200;
@@ -52,7 +53,7 @@ type Anchor = { channel: Channel; address: string; locationId: string | null; al
 export function isConversationPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'messages' || parts[2] !== 'conversations') return false;
   if (parts.length <= 4) return method === 'GET';
-  return parts.length === 5 && method === 'POST' && ['read', 'reply', 'school', 'newsletters'].includes(parts[4]);
+  return parts.length === 5 && method === 'POST' && ['read', 'reply', 'school', 'newsletters', 'person'].includes(parts[4]);
 }
 
 /** Null means every school, and messages that have none yet. */
@@ -343,6 +344,55 @@ async function chooseSchool(input: Input, actor: Actor, id: string) {
 }
 
 /**
+ * Staff say who an unknown sender is: one student, or one lead. Behind the `message_attach` switch (migration 288).
+ *
+ * POST /v1/messages/conversations/:id/person   { memberId } or { leadId }
+ *
+ * It writes the person on the messages of this conversation that have nobody yet, and nothing else. A message
+ * that already belongs to a student or a lead is left alone, and so is one at another school. A conversation with
+ * no school yet also gets the person's school, unless it was sent to the other brand's number: that one still
+ * waits for a school of its own. The login must be able to open the person. Nothing is sent.
+ */
+async function attachPerson(input: Input, actor: Actor, id: string) {
+  const { pool } = input;
+  if (!await featureOn(pool, 'message_attach')) throw notFound();
+  const memberId = String(input.body.memberId || '');
+  const leadId = String(input.body.leadId || '');
+  if ((memberId ? 1 : 0) + (leadId ? 1 : 0) !== 1 || !isUuid(memberId || leadId)) throw new CrmError(400, 'bad_person', 'Choose one student or one lead.');
+  const anchor = await loadAnchor(pool, actor, id);
+  if (!/^in_/.test(id)) throw new CrmError(409, 'not_incoming', 'Open a message they sent, then say who it is.');
+  const person = (await pool.query(
+    memberId
+      ? // We know which student it is about, not who the sender is to them. So no name, and "Contact".
+      `select m.id, m.location_id, null::text as name, 'Contact' as relation from members m where m.id = $1`
+      : // The one who writes is the parent, as the matcher names them. The child's name when no parent is on the lead.
+      `select l.id, l.location_id, coalesce(nullif(btrim(l.guardian_name), ''), ${LEAD_NAME('l')}) as name, 'Lead' as relation from leads l where l.id = $1 and l.converted_member_id is null`,
+    [memberId || leadId],
+  )).rows[0] as Record<string, unknown> | undefined;
+  if (!person || !canSeeLocation(actor, String(person.location_id))) throw notFound();
+  if (leadId && !canEnroll(platformRoleOf(actor))) throw notFound();
+  const school = String(person.location_id);
+  if (anchor.locationId && anchor.locationId !== school) {
+    throw new CrmError(409, 'other_school', 'This conversation is with another school. Choose a person from that school.');
+  }
+  const brand = SCHOOL_SENDERS.find(one => one.id === school)?.brand;
+  const otherNumber = sentTo(SCHOOL_SENDERS.filter(one => one.brand !== brand).map(one => one.id));
+  const saved = await pool.query(
+    `update inbound_messages i
+        set ${memberId ? 'member_id = $4::uuid' : 'lead_id = $4::uuid'},
+            contact_name = coalesce(i.contact_name, $5),
+            contact_relation = coalesce(i.contact_relation, $6),
+            location_id = coalesce(i.location_id, case when right(i.body, char_length($8)) <> $8 or $8 = '' then $7 end)
+      where i.channel = $1 and lower(i.from_address) = $2 and i.location_id is not distinct from $3
+        and i.member_id is null and i.lead_id is null and i.contact_relation is distinct from 'Instructor'`,
+    [anchor.channel, anchor.address, anchor.locationId, memberId || leadId, person.name ?? null, person.relation ?? null, school, otherNumber],
+  );
+  if (!saved.rowCount) throw new CrmError(409, 'has_person', 'This conversation already belongs to somebody.');
+  await audit(pool, actor, memberId ? 'conversation_member' : 'conversation_lead', 'conversation', id.replace(/^\w+_/, ''));
+  return { status: 200, body: { attached: saved.rowCount, ...(memberId ? { memberId } : { leadId }), locationId: school } };
+}
+
+/**
  * The newsletter row in an email conversation is there only while pictures in emails or the newsletter studio is on.
  * The older `html_newsletter` switch does not count: it was on before this row existed.
  */
@@ -385,6 +435,7 @@ export async function handleConversations(input: Input): Promise<{ status: numbe
   if (parts[4] === 'reply') return reply(input, actor, id);
   if (parts[4] === 'school') return chooseSchool(input, actor, id);
   if (parts[4] === 'newsletters') return setNewsletters(input, actor, id);
+  if (parts[4] === 'person') return attachPerson(input, actor, id);
   // Only what this side showed becomes read. The other brand's texts stay unread.
   const side = sideOf(input.body.side);
   await markRead(pool, await loadAnchor(pool, actor, id, side && sideView(actor, side)));

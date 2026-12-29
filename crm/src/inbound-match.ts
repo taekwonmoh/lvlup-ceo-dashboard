@@ -52,6 +52,11 @@ export function sentTo(schools: string[]): string {
 
 /** Last ten digits, so a number matches however it was typed on file. */
 const digits = (column: string) => `right(regexp_replace(coalesce(${column}, ''), '[^0-9]', '', 'g'), 10)`;
+/**
+ * True in SQL when the number on file is the one in `$1`. The last ten digits, as before. Also the first ten
+ * after a leading 1, so "608-555-0141 ext 12" and a field that holds two numbers still match their first number.
+ */
+const phoneIs = (column: string) => `(${digits(column)} = $1 or left(regexp_replace(regexp_replace(coalesce(${column}, ''), '[^0-9]', '', 'g'), '^1', ''), 10) = $1)`;
 
 /** 'east ?madison' and 'de ?forest', so a name matches with or without the space. */
 const townWords = (name: string) => name.replace(/^(LVLUP|Go Ninja) /, '').replace(/([a-z])(?=[A-Z])/g, '$1 ').toLowerCase().replace(/ /g, ' ?');
@@ -74,19 +79,21 @@ export function schoolInText(body: string, schools: string[]): { locationId: str
 }
 
 /** The newest person with this phone who asked about a school but is not a family on file. */
-async function leadFor(pool: Queryable, key: string, schools: string[]): Promise<{ name: string | null; relation: string | null; locationId: string; leadId: string | null } | null> {
+async function leadFor(pool: Queryable, key: string, schools: string[], sms = true): Promise<{ name: string | null; relation: string | null; locationId: string; leadId: string | null } | null> {
+  // A text is matched by the phone, an email by the address. No school known yet means any school.
+  const mine = (phone: string, emails: string[]) => sms ? phoneIs(phone) : `(${emails.map(email => `lower(btrim(${email})) = $1`).join(' or ')})`;
   const row = (await pool.query(
     `select location_id, name, joined, lead_id from (
        select location_id, coalesce(nullif(btrim(guardian_name), ''), btrim(child_name)) as name, pipeline_status = 'converted' as joined, created_at as at, id as lead_id
-         from leads where ${digits('phone')} = $1
+         from leads where ${mine('phone', ['email', 'secondary_email'])}
        union all
        select location_id, coalesce(nullif(btrim(guardian_name), ''), btrim(child_name)), status = 'converted', coalesce(joined_on, trial_on)::timestamptz, null::uuid
-         from imported_leads where ${digits('phone')} = $1
+         from imported_leads where ${mine('phone', ['email'])}
        union all
        select location_id, btrim(concat_ws(' ', guardian_first_name, guardian_last_name)), status = 'enrolled', created_at, null::uuid
-         from enrollment_requests where ${digits('phone')} = $1
+         from enrollment_requests where ${mine('phone', ['email'])}
      ) people
-      where location_id = any($2::text[])
+      where (cardinality($2::text[]) = 0 or location_id = any($2::text[]))
       order by at desc nulls last, location_id, name limit 1`,
     [key, schools],
   )).rows[0];
@@ -110,7 +117,7 @@ async function lastTextTo(pool: Queryable, from: string, schools: string[]): Pro
 export async function matchSender(pool: Queryable, channel: InboundChannel, from: string, schools: string[] = [], body = ''): Promise<Match> {
   const sms = channel === 'sms';
   const key = sms ? from.replace(/\D/g, '').slice(-10) : from.trim().toLowerCase();
-  const on = (columns: string[]) => columns.map(column => `${sms ? digits(column) : `lower(btrim(${column}))`} = $1`).join(' or ');
+  const on = (columns: string[]) => columns.map(column => sms ? phoneIs(column) : `lower(btrim(${column})) = $1`).join(' or ');
   const usable = sms ? key.length === 10 : key.includes('@');
   // Without a brand, a town's name could mean either one.
   const brandText = sms && schools.length > 0;
@@ -162,9 +169,11 @@ export async function matchSender(pool: Queryable, channel: InboundChannel, from
       }
     }
   }
-  if (schools.length === 1) return { ...who, locationId: schools[0] };
-  const lead = brandText && usable ? await leadFor(pool, key, schools) : null;
+  // A lead is named whatever came in: a text to a brand's number, a text or an email to one school, or an
+  // email with no school yet. Before, only a text to a brand's number looked for one.
+  const lead = usable && (brandText || !who.memberId) ? await leadFor(pool, key, schools, sms).catch(() => null) : null;
   if (lead && !who.memberId) who = { memberId: null, name: lead.name, relation: lead.relation, leadId: lead.leadId };
+  if (schools.length === 1) return { ...who, locationId: schools[0] };
   if (named?.sure) return { ...who, locationId: named.locationId };
   // Keep a stranger with the school that already has the conversation: the one that heard from them or wrote to them last.
   const before = (await pool.query(

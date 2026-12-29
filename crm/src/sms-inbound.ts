@@ -26,7 +26,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { recordInbound, schoolsOfBrand } from './inbound-match.ts';
 import { suppress, unsuppress, type Queryable } from './message-suppressions.ts';
-import { brandForMessagingService } from './school-senders.ts';
+import { brandForMessagingService, brandForNumber } from './school-senders.ts';
 
 /** Lower-cased header Twilio signs the request with. */
 export const TWILIO_SIGNATURE_HEADER = 'x-twilio-signature';
@@ -186,7 +186,8 @@ export async function handleTwilioInbound(input: {
     // File it for the message center. Consent is already applied. If this fails, say
     // so: a 500 shows in Twilio's error log, where a silent 200 would lose the text.
     const files = Number(params.NumMedia) || 0;
-    const brand = brandForMessagingService(input.env, params.MessagingServiceSid || '');
+    // The service it came in on says the brand. When the text does not name one, the number it was sent to does.
+    const brand = brandForMessagingService(input.env, params.MessagingServiceSid || '') || brandForNumber(input.env, params.To || '');
     try {
       await recordInbound(input.pool, {
         channel: 'sms',
