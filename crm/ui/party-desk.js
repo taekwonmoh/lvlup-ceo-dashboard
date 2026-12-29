@@ -780,6 +780,13 @@
       if (!resume(ctx)) S.month = monthOf(today());
     }
     if (ids.indexOf(S.loc) < 0) S.loc = ids.indexOf(ctx.schoolId()) >= 0 ? ctx.schoolId() : ids[0];
+    // A LVLUP school is chosen at the top: the calendar opens on the Go Ninja location in the same town.
+    // Only when that school changes, so a location tapped here stays, and never under an open party or booking.
+    var near = ids.indexOf(ctx.near) >= 0 ? ctx.near : '';
+    if (near !== (S.near || '')) {
+      S.near = near;
+      if (near && S.view === 'board' && S.loc !== near) { S.loc = near; S.waiver = null; if (S.sheet && !S.sheet.busy) S.sheet = null; }
+    }
     ids = follow(ctx, ids);
     return '<div class="pd">' + (S.view === 'book' && S.book ? bookHtml(ctx) : S.view === 'party' && S.id ? partyHtml(ctx) : boardHtml(ctx, ids)) + '</div>';
   }

@@ -1545,8 +1545,18 @@
   function partyCtx() {
     return Object.assign(moneyCtx(), {
       known: !liveDesk() || ui.schoolsKnown === true, allowed: ui.allowedSchools, inView: inView, loadAccept: loadAcceptJs,
-      shown: !!ui.partyScreen && ui.tab === 'today', place: sideNow() === 'goninja' ? window.CrmSide.scope() : '',
+      shown: !!ui.partyScreen && ui.tab === 'today', place: partyPlace(), near: partyNear(),
     });
+  }
+  /** The Go Ninja location chosen at the top, on the Go Ninja side or with both sides on screen. Parties show that one only. */
+  function partyPlace() {
+    var scope = sideNow() === 'both' ? store.schoolScope || 'all' : sideNow() === 'goninja' ? window.CrmSide.scope() : '';
+    return String(scope).indexOf('goninja') === 0 ? scope : '';
+  }
+  /** With a LVLUP school chosen, Parties open on the Go Ninja location in the same town. The other one is a tap away. */
+  var PARTY_NEAR = { waunakee: 'goninjaW', verona: 'goninjaV' };
+  function partyNear() {
+    return sideNow() === 'both' ? PARTY_NEAR[store.schoolScope || 'all'] || '' : '';
   }
   /** Parties in the menus, only for a login with a Go Ninja location. */
   function partyMenu(cls) {
@@ -1744,7 +1754,7 @@
   }
 
   function familyCtx() {
-    return { esc: esc, live: liveDesk() && !!uiLib.token(), api: uiLib.api, render: render, toast: toast, open: function (id) { openMember(id); } };
+    return { esc: esc, live: liveDesk() && !!uiLib.token(), api: uiLib.api, render: render, toast: toast, open: function (id) { openMember(id); }, inView: inView };
   }
 
   function staffWaiverCtx() {
@@ -5280,16 +5290,8 @@
         var ninja = String(row.locationId || '').indexOf('goninja') === 0 || row.brand === 'goninja';
         if (!ninja) return false;
       }
-      if (row.allSchools === true || row.all_schools === true || !row.locationId) {
-        if (ui.eventFilter === 'school') {
-          var scope = store.schoolScope || schoolId();
-          var ninjaScope = String(scope).indexOf('goninja') === 0;
-          var ninjaEvent = String(row.locationId || '').indexOf('goninja') === 0 || row.brand === 'goninja';
-          if (scope !== 'all' && ninjaScope !== ninjaEvent) return false;
-        }
-        return true;
-      }
-      return inView(row.locationId);
+      // An event for every school belongs to its own side. A Go Ninja one never shows at a LVLUP school, or the reverse.
+      return eventInView(row);
     }).sort(function (a, b) {
       return (b.featured ? 1 : 0) - (a.featured ? 1 : 0);
     });
@@ -6793,10 +6795,16 @@
     // Ask once. A failed load waits for Retry or a new sign-in, never for the next render.
     if (liveDesk() && liveSignedIn() && !ui.privateLessonsAsked) pullPrivateLessons();
     var loadError = liveDesk() ? ui.privateLessonsError : '';
-    var instructors = privateLessonInstructors().slice().sort(function (a, b) {
+    // Only the instructors who teach at the school that is chosen. One with no school yet shows everywhere, so it can be set.
+    var instructors = privateLessonInstructors().filter(function (row) {
+      var at = row.locationIds || [];
+      return !at.length || at.some(inView);
+    }).sort(function (a, b) {
       return (a.sortOrder || 100) - (b.sortOrder || 100) || String(a.displayName).localeCompare(String(b.displayName));
     });
     var filter = ui.privateLessonFilter || 'all';
+    // A chip for an instructor of another school is not on the page, so its filter is dropped.
+    if (filter !== 'all' && !instructors.some(function (row) { return row.id === filter; })) filter = 'all';
     var chips = [['all', 'All instructors']].concat(instructors.map(function (row) {
       return [row.id, row.displayName];
     })).map(function (row) {
@@ -8867,7 +8875,7 @@
 
   function hqEvents() {
     return catalogEvents().filter(function (row) {
-      return inView(row.locationId) && (!row.date || row.date >= store.today);
+      return eventInView(row) && (!row.date || row.date >= store.today);
     }).sort(function (a, b) {
       return String(a.date + a.time).localeCompare(String(b.date + b.time));
     }).map(function (row) {
