@@ -438,10 +438,12 @@ test('a plan or school change does not raise a lower price unless somebody enter
   const loaded = await w.kid({ cents: 12100, planName: 'Tigers', dueOn: plus(10) });
   const same = await w.plan('eastmad', 'Tigers', 15000);
   assert.equal((await transfer(loaded, { toPlanId: same, toLocationId: 'eastmad' })).status, 409);
-  // A real upgrade from the regular price goes through.
+  // A real upgrade from the regular price costs more, so it also waits for the price a manager enters.
   const upgrade = await w.plan('waunakee', 'Leadership', 29900);
   const full = await w.kid({ dueOn: plus(10) });
-  assert.equal((await transfer(full, { toPlanId: upgrade })).body.amountCents, 29900);
+  const first = await transfer(full, { toPlanId: upgrade });
+  assert.deepEqual([first.status, first.body.error?.code, first.body.currentAmountCents, first.body.planAmountCents], [409, 'price_required', 10000, 29900]);
+  assert.equal((await transfer(full, { toPlanId: upgrade, amountCents: 29900 })).body.amountCents, 29900);
 });
 
 test('monthly, paid for the year, and monthly again starts billing again', async () => {

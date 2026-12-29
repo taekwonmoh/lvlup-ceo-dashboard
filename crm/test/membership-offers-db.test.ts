@@ -157,10 +157,13 @@ test('a plan change follows the same list, and a member can stay on their own ol
   const ask = await move(desk, { toPlanId: ids.std6 });
   assert.deepEqual([ask.status, ask.body.error?.code], [409, 'price_required'], 'they pay less than their plan, so a different way to pay needs a price');
   assert.equal(ask.body.error.message, 'Ask a manager to set the agreed price. They pay $140.00 a month now, and the new plan is $1,100.00 every 6 months.');
-  const moved = await move(desk, { toPlanId: ids.std6, amountCents: 110000 });
+  // The list price sent back as if it were typed is still the front desk's own answer. A manager enters it.
+  const deskTyped = await move(desk, { toPlanId: ids.std6, amountCents: 110000 });
+  assert.deepEqual([deskTyped.status, deskTyped.body.error?.code, deskTyped.body.askManager], [409, 'price_required', true]);
+  const moved = await move(manager, { toPlanId: ids.std6, amountCents: 110000 });
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
   const log = await w.rows(`select actor_email, detail from audit_log where action = 'membership_changed' and entity_id = $1 order by (detail->>'amountCents')::int`, [kid.membership]);
-  assert.deepEqual(log.map((row: any) => [row.actor_email, row.detail.amountCents, row.detail.specialPrice]), [['school_lead@example.test', 14000, true], ['front_desk@example.test', 110000, false]]);
+  assert.deepEqual(log.map((row: any) => [row.actor_email, row.detail.amountCents, row.detail.specialPrice]), [['school_lead@example.test', 14000, true], ['school_lead@example.test', 110000, false]]);
   const line = await w.one('select billing_cadence, amount_cents from imported_billing_schedules where id = $1', [kid.schedule]);
   assert.deepEqual([line.billing_cadence, line.amount_cents], ['every_6_months', 110000]);
 });
@@ -355,16 +358,20 @@ test('a second press after a lost answer names the student it already saved', as
 });
 
 test('the desk is shown a plan change before it is made, and a price that moved in between stops it', async () => {
-  const kid = kidOf(await enroll(desk, ids.std));
-  const move = (body: object) => w.call(desk, 'POST', `/v1/memberships/${kid.membershipId}/transfer`, { toPlanId: ids.tl, ...body });
+  // To a membership that does not cost more, which the front desk can save without a manager.
+  const kid = kidOf(await enroll(desk, ids.tl));
+  const move = (body: object) => w.call(desk, 'POST', `/v1/memberships/${kid.membershipId}/transfer`, { toPlanId: ids.std, ...body });
   const shown = await move({ preview: true });
-  assert.deepEqual([shown.status, shown.body.amountCents, shown.body.pays, shown.body.nowCents, shown.body.nextBillOn], [200, 22000, 'every 4 weeks', 20000, TODAY]);
-  assert.equal((await schedule(kid.membershipId)).amount_cents, 20000, 'looking changes nothing');
-  assert.equal((await edit(ids.tl, { priceCents: 22500 })).status, 200);
-  const stale = await move({ expectedCents: 22000 });
+  assert.deepEqual([shown.status, shown.body.amountCents, shown.body.pays, shown.body.nowCents, shown.body.nextBillOn], [200, 20000, 'every 4 weeks', 22000, TODAY]);
+  assert.equal((await schedule(kid.membershipId)).amount_cents, 22000, 'looking changes nothing');
+  assert.equal((await edit(ids.std, { priceCents: 19500 })).status, 200);
+  const stale = await move({ expectedCents: 20000 });
   assert.deepEqual([stale.status, stale.body.error?.code], [409, 'price_changed']);
-  assert.equal((await move({ expectedCents: 22500 })).status, 200);
-  assert.equal((await schedule(kid.membershipId)).amount_cents, 22500);
+  assert.equal((await move({ expectedCents: 19500 })).status, 200);
+  assert.equal((await schedule(kid.membershipId)).amount_cents, 19500);
+  // A membership that costs more is a question for a manager, before anything is shown as ready to save.
+  const up = await move({ toPlanId: ids.tl, preview: true });
+  assert.deepEqual([up.status, up.body.error?.code, up.body.askManager], [409, 'price_required', true]);
   const coachTry = await w.call(coach, 'POST', `/v1/memberships/${kid.membershipId}/transfer`, { toPlanId: ids.std });
   assert.equal(coachTry.status, 403);
 });
@@ -497,14 +504,15 @@ test('a credit chosen for a payment that a hold moved goes along when the hold i
 test('a plan change says which later price it cancels, and only when it does', async () => {
   const kid = kidOf(await enroll(desk, ids.std));
   await w.pool.query('update imported_billing_schedules set rate_2027_cents = 23900, rate_effective_on = $2 where membership_id = $1', [kid.membershipId, plus(40)]);
-  const move = (body: object) => w.call(desk, 'POST', `/v1/memberships/${kid.membershipId}/transfer`, { toPlanId: ids.tl, ...body });
+  // Tiger Leaders costs more than they pay today, so a manager enters the price.
+  const move = (body: object) => w.call(manager, 'POST', `/v1/memberships/${kid.membershipId}/transfer`, { toPlanId: ids.tl, amountCents: 22000, ...body });
   assert.deepEqual((await nextOf(kid.memberId)).later, { on: plus(40), cents: 23900 });
   assert.deepEqual((await move({ preview: true })).body.cancelsLater, { on: plus(40), cents: 23900 });
   assert.equal((await move({ preview: true, effectiveOn: plus(60) })).body.cancelsLater, null, 'that price starts before the change does');
   assert.equal((await move({ expectedCents: 22000 })).status, 200);
   const next = await nextOf(kid.memberId);
   assert.deepEqual([next.amountCents, next.later], [22000, null]);
-  assert.equal((await move({ preview: true, toPlanId: ids.std })).body.cancelsLater, null);
+  assert.equal((await move({ preview: true, toPlanId: ids.std, amountCents: undefined })).body.cancelsLater, null);
 });
 
 test('enrolling into a family with unused credit says so, and does not count a brother’s own credit', async () => {

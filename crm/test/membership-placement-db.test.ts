@@ -372,12 +372,13 @@ test('a move to another school, or to another way of paying for the same members
   const there = await page(owner, 'verona');
   assert.equal(where(there, 'Ana')![0], 'legacy');
   assert.equal(person(there, 'Ana').byHand, true);
-  await move(ben, { toPlanId: ids.std6 });
+  // More at the next payment than they pay now, so the owner enters the price with it.
+  await move(ben, { toPlanId: ids.std6, amountCents: 120000 });
   assert.equal(where(await page(), 'Ben')![0], 'legacy', '6 months prepaid is the same membership');
   // From a plan with no name to a real one, and from Standard to ADP: the new plan decides.
   await move(cal, { toPlanId: ids.std });
   assert.deepEqual([where(await page(), 'Cal')![0], person(await page(), 'Cal').byHand], ['standard', undefined]);
-  await move(ana, { toPlanId: veronaAdp });
+  await move(ana, { toPlanId: veronaAdp, amountCents: 27000 });
   assert.deepEqual([where(await page(owner, 'verona'), 'Ana')![0], person(await page(owner, 'verona'), 'Ana').byHand], ['adp', undefined]);
 });
 
