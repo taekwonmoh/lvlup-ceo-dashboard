@@ -82,6 +82,13 @@ test('a lead opens as its own profile over the page, and Back closes it', async 
   assert.doesNotMatch(page.html(), /lead-drawer/);
 });
 
+test('a lead who asked at three schools is one row that says where else', async () => {
+  const page = await desk('#today', hits({ ...cal, id: LEE, kind: 'lead', name: 'Zoe Fox', parent: 'Lee Fox', status: 'new', rank: null, locationId: 'verona', alsoAt: ['waunakee', 'deforest'] }));
+  await page.find('zoe');
+  assert.equal((page.html().match(/data-kind="lead"/g) || []).length, 1);
+  assert.match(page.text(), /Zoe Fox Lead[\s\S]{0,80}Verona, also a lead at Waunakee and DeForest/);
+});
+
 test('refund, tax, and declined find their pages, and only for a login that may open them', async () => {
   const me = (on: boolean) => (call: Sent) => call.path === '/v1/me' || call.path === '/v1/staff/me' ? ok(access(on))
     : call.path.startsWith('/v1/admin/billing/') ? (on ? ok({ on: false, rows: [], candidates: [] }) : undefined) : call.path === '/v1/members/search' ? ok({ members: [] }) : undefined;

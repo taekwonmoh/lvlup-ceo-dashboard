@@ -2056,7 +2056,10 @@
   function findWords(row) {
     var place = uiLib.school(row.locationId);
     // The parent comes early: two students with one name are told apart by it, and a phone cuts off the end of a long line.
-    return [row.age != null && row.age !== '' ? 'Age ' + row.age : '', row.parent ? 'Parent ' + row.parent : '', row.belt && row.belt !== 'Member' ? row.belt : '', place && place.name ? place.name : ''].filter(Boolean).join(' · ');
+    // One person who asked at more than one school is one row, and the row says where else.
+    var also = (row.alsoAt || []).map(function (id) { return (uiLib.school(id) || {}).name; }).filter(Boolean);
+    var where = place && place.name ? place.name + (also.length ? ', also a lead at ' + also.join(' and ') : '') : '';
+    return [row.age != null && row.age !== '' ? 'Age ' + row.age : '', row.parent ? 'Parent ' + row.parent : '', row.belt && row.belt !== 'Member' ? row.belt : '', where].filter(Boolean).join(' · ');
   }
 
   /** Students and leads for what is typed. The loaded roster answers at once. The server then
@@ -13679,6 +13682,7 @@
         locationId: hit.locationId,
         familyName: hit.familyName || '',
         schoolName: place && place.name ? place.name : '',
+        alsoAt: hit.alsoAt || [],
         program: hit.membership || '',
       };
     });

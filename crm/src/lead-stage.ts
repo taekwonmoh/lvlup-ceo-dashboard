@@ -12,8 +12,34 @@
 export function stageSql(l: string): string {
   return `case when ${l}.pipeline_status = 'new' and exists (
       select 1 from bookings sb join class_sessions ss on ss.id = sb.session_id
-       where sb.lead_id = ${l}.id and sb.kind = 'trial' and sb.status in ('booked', 'waitlist') and ss.status = 'scheduled')
+       where sb.lead_id = ${l}.id and sb.kind = 'trial' and sb.status in ('booked', 'waitlist', 'no_show') and ss.status = 'scheduled')
     then 'trial_booked' else ${l}.pipeline_status end`;
+}
+
+const digits = (column: string) => `right(regexp_replace(coalesce(${column}, ''), '[^0-9]', '', 'g'), 10)`;
+const letters = (column: string) => `lower(regexp_replace(coalesce(${column}, ''), '[^[:alpha:]]', '', 'g'))`;
+
+/**
+ * SQL that is true when the lead in alias `l` became a student.
+ *
+ * Enrolling in the CRM marks the lead. A family that was enrolled any other way, such as a
+ * student copied in from GymDesk, never had its lead marked, so the lead is also counted when
+ * its school has a student with the same first name, in a family with the lead's email or
+ * phone, who started on or after the day the lead came in. A brother or sister who was already
+ * a student has another first name or an earlier start, so they are not counted.
+ */
+export function leadJoinedSql(l: string): string {
+  const firstName = `coalesce(nullif(btrim(${l}.first_name), ''), split_part(btrim(coalesce(${l}.child_name, '')), ' ', 1))`;
+  return `(${l}.pipeline_status = 'converted' or ${l}.converted_member_id is not null or exists (
+      select 1 from members jm
+       where jm.location_id = ${l}.location_id
+         and ${letters('jm.first_name')} <> '' and ${letters('jm.first_name')} = ${letters(firstName)}
+         and coalesce(jm.started_on, (jm.created_at at time zone 'America/Chicago')::date) >= (${l}.created_at at time zone 'America/Chicago')::date
+         and exists (
+           select 1 from guardian_families jf join guardians jg on jg.id = jf.guardian_id
+            where jf.family_id = jm.family_id
+              and ((nullif(btrim(${l}.email), '') is not null and lower(btrim(${l}.email)) in (lower(btrim(jg.email)), lower(btrim(jg.secondary_email)), lower(btrim(jg.email_2))))
+                or (length(${digits(`${l}.phone`)}) = 10 and ${digits(`${l}.phone`)} in (${digits('jg.phone')}, ${digits('jg.phone_2')}))))))`;
 }
 
 export const OPEN_STAGES = ['new', 'trial_booked', 'trial_attended'] as const;

@@ -41,6 +41,8 @@ import { goNinjaSelling, staffLink } from './event-share.ts';
 import { BILLED_FIRST } from './store.ts';
 import { splitTasks } from './split-routes.ts';
 import { listTransactions } from './transactions.ts';
+import { leadJoinedSql, stageSql } from './lead-stage.ts';
+import { notMerged } from './lead-switch.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -310,6 +312,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   // The Pro Shop right. A login without it cannot open Orders, so it is not told to.
   const showShop = !actor.access || actor.access.pos === true;
   const weekStart = asOf;
+  // A lead that was merged into another one is counted once, as the lead that was kept.
+  const unmerged = await notMerged(pool, 'l').catch(() => '');
   const months = monthKeys(asOf, 12);
   const trendStart = months[0] + '-01';
   const trendEnd = window.nextStart;
@@ -361,9 +365,9 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ),
     countWhere(
       pool,
-      `select count(*)::int as n from leads
-        where pipeline_status = 'new'
-          and ($1::text[] is null or location_id = any ($1::text[]))`,
+      `select count(*)::int as n from leads l
+        where ${stageSql('l')} = 'new'${unmerged}
+          and ($1::text[] is null or l.location_id = any ($1::text[]))`,
       [scope],
     ),
     countWhere(
@@ -374,11 +378,11 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ),
     countWhere(
       pool,
-      `select count(*)::int as n from leads
-        where pipeline_status in ('trial_booked', 'trial_attended')
-          and ($1::text[] is null or location_id = any ($1::text[]))
-          and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) >= ($2::date - 6)
-          and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) <= $2::date`,
+      `select count(*)::int as n from leads l
+        where ${stageSql('l')} in ('trial_booked', 'trial_attended')${unmerged}
+          and ($1::text[] is null or l.location_id = any ($1::text[]))
+          and coalesce(l.trial_on, (l.created_at at time zone 'America/Chicago')::date) >= ($2::date - 6)
+          and coalesce(l.trial_on, (l.created_at at time zone 'America/Chicago')::date) <= $2::date`,
       [scope, weekStart],
     ),
     countWhere(
@@ -434,14 +438,15 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   );
   const trialsLive = await safeQuery(
     pool,
-    `select to_char(coalesce(trial_on, (created_at at time zone 'America/Chicago')::date), 'YYYY-MM') as month, count(*)::int as n,
-            count(*) filter (where pipeline_status = 'converted')::int as joined
-       from leads
-      where pipeline_status in ('trial_booked', 'trial_attended', 'converted')
-        and ($1::text[] is null or location_id = any ($1::text[]))
-        and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) >= $2::date
-        and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) < $3::date
-        and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) <= $4::date
+    // Joined is asked of the student list too. Only enrolling in the CRM marks a lead, so the share read 0.0% while families joined another way.
+    `select to_char(coalesce(l.trial_on, (l.created_at at time zone 'America/Chicago')::date), 'YYYY-MM') as month, count(*)::int as n,
+            count(*) filter (where ${leadJoinedSql('l')})::int as joined
+       from leads l
+      where ${stageSql('l')} in ('trial_booked', 'trial_attended', 'converted')${unmerged}
+        and ($1::text[] is null or l.location_id = any ($1::text[]))
+        and coalesce(l.trial_on, (l.created_at at time zone 'America/Chicago')::date) >= $2::date
+        and coalesce(l.trial_on, (l.created_at at time zone 'America/Chicago')::date) < $3::date
+        and coalesce(l.trial_on, (l.created_at at time zone 'America/Chicago')::date) <= $4::date
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
@@ -851,10 +856,11 @@ export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLS
   const offset = pageInt(search.get('offset'), 0, 20000);
   const like = q ? '%' + q.replace(/[%_]/g, '') + '%' : null;
 
+  const unmerged = await notMerged(pool, 'leads').catch(() => '');
   const liveCount = await countWhere(
     pool,
     `select count(*)::int as n from leads
-      where ($1::text[] is null or location_id = any ($1::text[]))
+      where ($1::text[] is null or location_id = any ($1::text[]))${unmerged}
         and ($2::text is null or lower(coalesce(child_name, '') || ' ' || coalesce(first_name, '') || ' ' || coalesce(last_name, '')) like $2)`,
     [scope, like],
   );
@@ -869,10 +875,10 @@ export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLS
   const fetchCount = Math.min(400, limit + offset);
   const live = await safeQuery(
     pool,
-    `select id, location_id, pipeline_status, child_name, first_name, last_name, source, trial_on, created_at,
+    `select id, location_id, ${stageSql('leads')} as pipeline_status, child_name, first_name, last_name, source, trial_on, created_at,
             coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) as sort_on
        from leads
-      where ($1::text[] is null or location_id = any ($1::text[]))
+      where ($1::text[] is null or location_id = any ($1::text[]))${unmerged}
         and ($2::text is null or lower(coalesce(child_name, '') || ' ' || coalesce(first_name, '') || ' ' || coalesce(last_name, '')) like $2)
       order by coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) desc nulls last, created_at desc
       limit $3`,
