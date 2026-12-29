@@ -162,23 +162,41 @@
       '<div class="home-class-list' + (list.own ? '' : ' two') + '">' + list.html + '</div></section>';
   }
 
+  /** Every class of the day was canceled with the day. The reason staff typed is said once. */
+  function closedText(off) {
+    var why = '';
+    off.forEach(function (cls) { if (!why && cls.closedDay && cls.cancelReason) why = String(cls.cancelReason); });
+    return 'Closed today.' + (why ? ' ' + why + (/[.!?]$/.test(why) ? '' : '.') : '');
+  }
+
   function classesHtml(ctx) {
     var esc = ctx.esc;
     if (ctx.sessionsError) return '<h2>Classes</h2><div class="note" role="alert"><p>' + esc(ctx.sessionsError) + '</p><button type="button" class="big" data-act="retry-sessions">Try again</button></div>';
     if (!ctx.sessions) return '<h2>Classes</h2><p class="quiet">Loading classes…</p>';
     if (!ctx.classes.length) return '<h2>Classes</h2><p class="quiet">No classes today.</p>';
+    // A canceled class is not in the day's lists. They are kept together under one fold, so a class that
+    // replaced it does not sit beside it, and a closed day does not read as a day of classes.
+    var off = ctx.classes.filter(function (cls) { return cls.status === 'cancelled'; });
+    var runs = function (row) { return row.cls.status !== 'cancelled'; };
     var day = planNow(ctx);
+    day.running = day.running.filter(runs); day.later = day.later.filter(runs); day.earlier = day.earlier.filter(runs);
     if (ctx.numbersFirst) { day.running = day.running.concat(day.open.filter(function (row) { return row.state === 'on'; })); day.later = day.open.filter(function (row) { return row.state === 'next'; }).concat(day.later); day.open = []; }
     var draw = function (row) { return classRow(ctx, row); };
     var left = day.open.concat(day.running, day.later).filter(function (row) { return row.cls.status !== 'cancelled'; });
     var first = day.open[0];
     var html = first ? '<h2>' + (first.state === 'on' ? 'On now' : first.state === 'over' ? 'Just ended' : 'Next class') + '</h2>' + sameTime(ctx, day.open) + openClass(ctx, shown(ctx, day.open)) : '';
-    if (!left.length) html += '<h2>Classes</h2><p class="quiet">No more classes today.</p>';
+    var shut = off.length === ctx.classes.length && off.some(function (cls) { return cls.closedDay; });
+    if (shut) html += '<h2>Classes</h2><p class="quiet">' + esc(closedText(off)) + '</p>';
+    else if (!left.length) html += '<h2>Classes</h2><p class="quiet">No more classes today.</p>';
     if (day.running.length) html += (first && first.state === 'on' ? '' : '<h2>On now</h2>') + day.running.map(draw).join('');
     if (day.later.length) html += '<h2>Later today</h2>' + day.later.map(draw).join('');
     if (day.earlier.length) {
       html += '<button type="button" class="home-fold" data-act="home-earlier" aria-expanded="' + (ctx.earlierOpen ? 'true' : 'false') + '"><strong>Earlier today</strong><span class="meta">' + esc(people(day.earlier.length, 'class', 'classes')) + '</span></button>' +
         (ctx.earlierOpen ? day.earlier.map(draw).join('') : '');
+    }
+    if (off.length) {
+      html += '<button type="button" class="home-fold" data-act="home-canceled" aria-expanded="' + (ctx.canceledOpen ? 'true' : 'false') + '"><strong>Canceled today</strong><span class="meta">' + esc(people(off.length, 'class', 'classes')) + '</span></button>' +
+        (ctx.canceledOpen ? off.map(function (cls) { return { cls: cls, start: minutes(cls.time), state: 'over', wait: 0 }; }).sort(function (a, b) { return a.start - b.start; }).map(draw).join('') : '');
     }
     return html;
   }

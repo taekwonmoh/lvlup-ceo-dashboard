@@ -2775,7 +2775,7 @@
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
       firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : ''), autoTasks: window.CrmMemberAutomations && sideNow() !== 'goninja' ? window.CrmMemberAutomations.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
       clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), mayCash: mayCash(), canBill: can('billing'), canEnroll: !ui.actorCoach,
-      numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
+      numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, canceledOpen: ui.homeCanceled === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
       ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
     };
     ui.homeOpen = home.openIds(about);
@@ -6922,7 +6922,7 @@
     var i;
     for (i = 0; i < 14; i++) {
       var iso = rules.addDays(store.today, i);
-      var closed = !anyOpen(iso);
+      var closed = dayShut(iso);
       var on = ui.day === iso;
       var label = rules.prettyDate(iso).split(',')[0];
       var dayNum = Number(String(iso).slice(8));
@@ -6958,13 +6958,49 @@
     });
   }
 
+  /* Hide canceled: a class that was canceled and replaced does not sit beside its replacement.
+   * On for the day view and off for the week until somebody changes it. Kept on this device for each login. */
+  var HIDE_CANCELED_KEY = 'lvlupScheduleHideCanceled';
+  function hideCanceledBag() {
+    try { return JSON.parse(localStorage.getItem(HIDE_CANCELED_KEY) || '{}') || {}; } catch (err) { return {}; }
+  }
+  function hideCanceled(view) {
+    var mine = hideCanceledBag()[foldWho()] || {};
+    return typeof mine[view] === 'boolean' ? mine[view] : view === 'day';
+  }
+  function setHideCanceled(view, on) {
+    var bag = hideCanceledBag();
+    var mine = bag[foldWho()] || {};
+    mine[view] = on === true;
+    bag[foldWho()] = mine;
+    try { localStorage.setItem(HIDE_CANCELED_KEY, JSON.stringify(bag)); } catch (err) { /* private mode */ }
+  }
+  function isCanceled(cls) { return cls.status === 'cancelled'; }
+  /** The classes of a day as the schedule lists them now. */
+  function schedRows(iso, view) {
+    var rows = classesHere(iso);
+    return hideCanceled(view) ? rows.filter(function (cls) { return !isCanceled(cls); }) : rows;
+  }
+  /** A day reads as closed only when no class runs on it: one that staff put back is a class. */
+  function dayShut(iso) {
+    return !anyOpen(iso) && !classesHere(iso).some(function (cls) { return !isCanceled(cls); });
+  }
+  function hideCanceledBar(view, hidden) {
+    var on = hideCanceled(view);
+    return '<div class="sched-hide"><button type="button" class="chip' + (on ? ' on' : '') + '" data-act="sched-hide-canceled" aria-pressed="' + (on ? 'true' : 'false') + '">Hide canceled</button>' +
+      (on && hidden ? '<span class="meta">' + (hidden === 1 ? '1 canceled class is hidden.' : hidden + ' canceled classes are hidden.') + '</span>' : '') + '</div>';
+  }
+
   function viewBody() {
     if (ui.view === 'month') return monthGrid();
-    if (ui.view === 'week') return weekGrid() + weekStack();
-    var rows = classesHere(ui.day);
-    var closed = !anyOpen(ui.day);
-    var empty = closed ? 'Closed this day.' : 'No classes this day.';
-    return '<h2 class="sched-day">' + esc(rules.prettyDate(ui.day)) + '</h2>' + (rows.length ? '<div class="sched-list">' + rows.map(signupRow).join('') + '</div>' : '<p class="quiet">' + empty + '</p>');
+    if (ui.view === 'week') {
+      var monday = rules.mondayOf(ui.day);
+      return hideCanceledBar('week', classesBetween(monday, rules.addDays(monday, 6)).filter(isCanceled).length) + weekGrid() + weekStack();
+    }
+    var rows = schedRows(ui.day, 'day');
+    var hidden = classesHere(ui.day).length - rows.length;
+    var empty = dayShut(ui.day) ? 'Closed this day.' : 'No classes this day.';
+    return hideCanceledBar('day', hidden) + '<h2 class="sched-day">' + esc(rules.prettyDate(ui.day)) + '</h2>' + (rows.length ? '<div class="sched-list">' + rows.map(signupRow).join('') + '</div>' : '<p class="quiet">' + empty + '</p>');
   }
 
   function monthGrid() {
@@ -6974,14 +7010,15 @@
     var lastDay = new Date(Date.UTC(Number(parts[0]), Number(parts[1]), 0)).getUTCDate();
     var to = parts[0] + '-' + parts[1] + '-' + String(lastDay).padStart(2, '0');
     var counts = {};
+    // Classes that run. A canceled class is not one of the day's classes.
     classesBetween(from, to).forEach(function (cls) {
-      counts[cls.date] = (counts[cls.date] || 0) + 1;
+      if (!isCanceled(cls)) counts[cls.date] = (counts[cls.date] || 0) + 1;
     });
     return '<div class="cal month-cal">' + ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(function (d) { return '<div class="dow">' + d + '</div>'; }).join('') +
       cells.map(function (cell) {
         if (!cell.inMonth) return '<span></span>';
         var count = counts[cell.iso] || 0;
-        var closed = !anyOpen(cell.iso);
+        var closed = !count && !anyOpen(cell.iso);
         var label = closed ? 'Closed' : (count + (count === 1 ? ' class' : ' classes'));
         var chips = '';
         if (!closed && count) {
@@ -7014,7 +7051,7 @@
     html += '</div>';
     for (offset = 0; offset < 7; offset++) {
       var day = rules.addDays(monday, offset);
-      var rows = classesHere(day).slice().sort(function (a, b) { return a.time.localeCompare(b.time); });
+      var rows = schedRows(day, 'week').slice().sort(function (a, b) { return a.time.localeCompare(b.time); });
       html += '<div class="tg-day" style="height:' + height + 'px">';
       var windows = [];
       previewSchools().forEach(function (school) {
@@ -7067,9 +7104,9 @@
     var offset;
     for (offset = 0; offset < 7; offset++) {
       var iso = rules.addDays(monday, offset);
-      var rows = classesHere(iso);
+      var rows = schedRows(iso, 'week');
       html += '<section class="week-day"><h3>' + esc(rules.prettyDate(iso)) + '</h3>';
-      if (!rows.length) html += '<p class="quiet">' + (anyOpen(iso) ? 'No classes.' : 'Closed.') + '</p>';
+      if (!rows.length) html += '<p class="quiet">' + (dayShut(iso) ? 'Closed.' : 'No classes.') + '</p>';
       else html += rows.map(signupRow).join('');
       html += '</section>';
     }
@@ -11695,6 +11732,8 @@
     if (act === 'retry-cardlinks') { ui.cardLinksLoaded[ui.drawer] = false; ui.cardLinksError[ui.drawer] = false; ui.holdScroll = true; render(); return; }
     if (act === 'home-class') { ui.homeClass = el.getAttribute('data-id') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'home-earlier') { ui.homeEarlier = !ui.homeEarlier; ui.holdScroll = true; render(); return; }
+    if (act === 'home-canceled') { ui.homeCanceled = !ui.homeCanceled; ui.holdScroll = true; render(); return; }
+    if (act === 'sched-hide-canceled') { setHideCanceled(ui.view === 'week' ? 'week' : 'day', !hideCanceled(ui.view === 'week' ? 'week' : 'day')); ui.holdScroll = true; render(); return; }
     if (act === 'home-events-fold') { foldEvents(!eventsFolded()); ui.holdScroll = true; render(); return; }
     if (act === 'retry-home-rosters') { ui.homeRosters = {}; ui.holdScroll = true; render(); return; }
     if (act === 'retry-roster') { ui.holdScroll = true; pullSessionRoster(ui.classOpen); render(); return; }
