@@ -33,7 +33,7 @@ import { CAMP_PAY, ITEM_WENT_BACK } from './gn-paid.ts';
 import { bookSettings, CampRefusal, goodToKnow, loadPrices, priceOf, refundRules, refundText, type Price, type PriceBook, type Special } from './gn-prices.ts';
 import { BEING_CHECKED, findSessions, lockSessions, type Session } from './gn-sessions.ts';
 import { keepOrHold, whoCounts } from './gn-told.ts';
-import { placeWords, sameName, whenWords, type GnLocation, type Kind } from './gn-words.ts';
+import { isWeekly, placeWords, sameName, whenWords, type GnLocation, type Kind } from './gn-words.ts';
 import { CLAIM_ANSWER, whyDeclined, type CardAnswer, type PartyDeps } from './party-orders.ts';
 import { NOTHING, type PartyEnv } from './party-times.ts';
 import { dollars, PARTY_EMAIL, PARTY_PHONE, PARTY_TEXT, partyPlace } from './party-words.ts';
@@ -90,7 +90,7 @@ export function campClaimKey(value: unknown): string {
 }
 
 /** The income group of each program. */
-const CATEGORY: Record<Kind, string> = { summer_week: 'gn_summer_camp', no_school_day: 'gn_events', parent_night_out: 'gn_events' };
+const CATEGORY: Record<Kind, string> = { summer_week: 'gn_summer_camp', no_school_day: 'gn_events', parent_night_out: 'gn_events', movement_academy: 'gn_classes' };
 /** The desk types the school's own address for a caller who has none, so that one is not a person. */
 const isPerson = (email: string) => email.toLowerCase() !== PARTY_EMAIL;
 
@@ -632,6 +632,8 @@ export const placeView = (place: Place) => {
   return {
     itemId: place.itemId, sessionId: session.id, kind: session.kind, name: session.name, when: whenWords(session), from: session.from, to: session.to, start: first.start, end: first.end,
     status: place.status, paidCents: place.paidCents, wentBackCents: place.wentBackCents,
+    // Every day a weekly class meets, so the calendar of the family gets one event for each class and not one of eight weeks.
+    ...(isWeekly(session.kind) ? { classDates: session.days.map(day => day.on) } : {}),
   };
 };
 

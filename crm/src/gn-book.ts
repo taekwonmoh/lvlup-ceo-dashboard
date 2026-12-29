@@ -29,11 +29,11 @@ import {
   campAnswer, campClaimKey, campConfirmation, chargeCamp, isSamePress, loadCampOrder, orderPlaces, pickupWords, placeView, quoteCamp, readCampOrder, samePress, type Buyer, type CampOrder, type OrderChild, type Place,
 } from './gn-orders.ts';
 import {
-  bookingOff, bookSettings, CampRefusal, goodToKnow, hasCredits, inTime, loadPrices, MAX_AGE, MIN_AGE, onWebsite, owedBack, priceOf, programsOn, refundRules, refundText, refundWords, stepWords, type BookSettings,
+  agesOf, agesWords, bookingOff, bookSettings, CampRefusal, goodToKnow, hasCredits, inTime, loadPrices, MAX_AGE, MIN_AGE, onWebsite, owedBack, priceOf, programsOn, refundRules, refundText, refundWords, stepWords, type BookSettings,
 } from './gn-prices.ts';
 import { findSessions, readSession, type Session } from './gn-sessions.ts';
 import { keepOrHold, whoCounts } from './gn-told.ts';
-import { ageOn, GN_LOCATIONS, isDay, isGnLocation, isKind, KIND_NAMES, KINDS, nameWords, placeWords, sameName, signUpWords, tidy, whenWords, type GnLocation, type Kind } from './gn-words.ts';
+import { ageOn, GN_LOCATIONS, isDay, isGnLocation, isKind, isWeekly, KIND_NAMES, KINDS, nameWords, placeWords, sameName, signUpWords, tidy, weekdayWords, whenWords, type GnLocation, type Kind } from './gn-words.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { withTags } from './order-source.ts';
@@ -118,13 +118,18 @@ export function readChildren(value: unknown, today: string, options: { complete:
   return children;
 }
 
-/** Ages on the first day of each date, for the website. The desk may book a younger child: its page only says so. */
+/**
+ * Ages on the first day of each date, for the website. The desk may book a younger child: its page only says so.
+ * A class has its own ages, a youngest and an oldest, and they count on the day of the first class.
+ */
 export function checkAges(children: OrderChild[], sessions: Iterable<Session>): void {
   const all = [...sessions];
   for (const child of children.filter(one => one.birthDate)) {
     for (const session of all.filter(one => child.sessionIds.includes(one.id))) {
-      const age = ageOn(child.birthDate, session.from)!, least = MIN_AGE[session.kind];
-      if (age < least) throw bad('bad_age', `${KIND_NAMES[session.kind]} is for ages ${least} and up. ${child.first} is ${age} on ${session.from === session.to ? 'that day' : 'the first day'}. Text us at ${PARTY_TEXT}, and we will look at it with you.`, child.ref);
+      const age = ageOn(child.birthDate, session.from)!, ages = agesOf(session);
+      if (age >= ages.min && (ages.max == null || age <= ages.max)) continue;
+      const what = isWeekly(session.kind) ? `${session.name} is for ${agesWords(ages)}` : `${KIND_NAMES[session.kind]} is for ${agesWords(ages)}`;
+      throw bad('bad_age', `${what}. ${child.first} is ${age} on ${isWeekly(session.kind) ? 'the day of the first class' : session.from === session.to ? 'that day' : 'the first day'}. Text us at ${PARTY_TEXT}, and we will look at it with you.`, child.ref);
     }
   }
 }
@@ -155,7 +160,7 @@ async function switches({ pool, env, today }: Ctx): Promise<Answer> {
 
 async function open({ pool, env, today, search }: Ctx): Promise<Answer> {
   const locationId = readLocation(search.get('locationId')), kind = search.get('kind');
-  if (kind !== null && !isKind(kind)) throw bad('bad_kind', 'Choose Summer Camp, a no-school day, or Parent Night Out.');
+  if (kind !== null && !isKind(kind)) throw bad('bad_kind', 'Choose Summer Camp, a no-school day, Parent Night Out, or Movement Academy.');
   const settings = await bookSettings(pool, locationId), on = await programsOn(pool, env, settings, today), book = await loadPrices(pool);
   const kinds = KINDS.filter(one => on[one] && (!kind || one === kind));
   const sessions = kinds.length ? (await findSessions(pool, `s.location_id = $1 and s.kind = any($2::text[]) and s.status = 'on' and s.book_open and d.first_day::date > $3::date`, [locationId, kinds, today])) : [];
@@ -175,6 +180,9 @@ async function open({ pool, env, today, search }: Ctx): Promise<Answer> {
           sessionId: session.id, kind: session.kind, name: session.name, when: whenWords(session), from: session.from, to: session.to, days: session.days, start: session.days[0].start, end: session.days[0].end,
           left: Math.max(0, session.spots - session.taken), full: signUp !== 'open', words: signUp === 'open' ? words : 'Full.',
           listCents: price.listCents, priceCents: price.cents, offWords: price.words, afterSchoolCents: student.kind === 'after_school' ? student.cents : null,
+          // The ages of this date itself. A weekly class also says its weekday and every day it meets.
+          minAge: agesOf(session).min, maxAge: agesOf(session).max,
+          ...(isWeekly(session.kind) ? { weekly: true, weekday: weekdayWords(session.days)?.replace(/s$/, '') ?? null, classCount: session.days.length, classDates: session.days.map(day => day.on) } : {}),
         }];
       }),
       refund: { days: settings.refundDays, words: refundText(kinds.length ? kinds : [...KINDS], settings.refundDays), rules: refundRules(kinds.length ? kinds : [...KINDS], settings.refundDays) }, waiver: settings.waiver, ...contacts,

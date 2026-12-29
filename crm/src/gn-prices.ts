@@ -11,7 +11,7 @@ import { chicagoInstant, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import type { Db } from './gn-access.ts';
 import type { Session } from './gn-sessions.ts';
-import { KIND_NAMES, KINDS, placeWords, plusDays, shortDay, whenWords, type GnLocation, type Kind } from './gn-words.ts';
+import { isWeekly, KIND_NAMES, KINDS, placeWords, plusDays, shortDay, whenWords, type GnLocation, type Kind } from './gn-words.ts';
 import { merchantAccountFor } from './billing.ts';
 import { takesCards, type PartyEnv } from './party-times.ts';
 import { clock, dayWords, dollars, PARTY_TEXT } from './party-words.ts';
@@ -31,13 +31,19 @@ export const LOWEST_CENTS = 100;
 export const HIGHEST_CENTS = 500_000;
 
 /**
- * All three are for ages 7 and up (owner, Dec 26, 2026). The website refuses a younger child and says
+ * Camps and nights are for ages 7 and up (owner, Dec 26, 2026). The website refuses a younger child and says
  * to call or text. The desk can always add one by hand: its pages only say that the child is younger.
+ * A Movement Academy class has its own ages (gn_sessions.min_age and max_age). The 4 here is only for a
+ * class that has none yet.
  */
-export const MIN_AGE: Record<Kind, number> = { summer_week: 7, no_school_day: 7, parent_night_out: 7 };
+export const MIN_AGE: Record<Kind, number> = { summer_week: 7, no_school_day: 7, parent_night_out: 7, movement_academy: 4 };
 export const MAX_AGE = 17;
+/** The ages of one date on its first day: its own, or the youngest of its program and no oldest. */
+export const agesOf = (session: Pick<Session, 'kind' | 'minAge' | 'maxAge'>): { min: number; max: number | null } => ({ min: session.minAge ?? MIN_AGE[session.kind], max: session.maxAge ?? null });
+/** "ages 5 to 6", "ages 7 and up" */
+export const agesWords = (ages: { min: number; max: number | null }): string => (ages.max == null ? `ages ${ages.min} and up` : ages.max === ages.min ? `age ${ages.min}` : `ages ${ages.min} to ${ages.max}`);
 
-const SWITCH: Record<Kind, string> = { summer_week: 'book_weeks_on', no_school_day: 'book_days_on', parent_night_out: 'book_nights_on' };
+const SWITCH: Record<Kind, string> = { summer_week: 'book_weeks_on', no_school_day: 'book_days_on', parent_night_out: 'book_nights_on', movement_academy: 'book_academy_on' };
 export const switchColumn = (kind: Kind) => SWITCH[kind];
 
 // ---------------------------------------------------------------------------
@@ -81,7 +87,11 @@ export type PriceKind = 'full' | 'early' | 'after_school' | 'special';
 export type Price = { listCents: number; cents: number; kind: PriceKind; percentOff: number | null; words: string | null; reason: string | null };
 export type Special = { percentOff: number | null; cents: number | null; reason: string };
 
-/** One child on one date. The lowest of the early and the After School price. A special price replaces both. */
+/**
+ * One child on one date. The lowest of the early and the After School price. A special price replaces both.
+ * A Movement Academy class has one price for everybody: no early price, no After School price, and
+ * nothing off for a brother or sister. The desk can still give a special price.
+ */
 export function priceOf(book: PriceBook, session: Priced, today: string, child: { inAfterSchool: boolean; special?: Special | null }): Price | null {
   const full = fullPrice(book, session);
   if (!full) return null;
@@ -90,6 +100,7 @@ export function priceOf(book: PriceBook, session: Priced, today: string, child: 
     const cents = child.special.cents ?? percentOf(listCents, child.special.percentOff!);
     return { listCents, cents, kind: 'special', percentOff: child.special.percentOff, words: child.special.percentOff ? `${child.special.percentOff}% off` : 'Special price', reason: child.special.reason };
   }
+  if (isWeekly(session.kind)) return { listCents, cents: listCents, kind: 'full', percentOff: null, words: null, reason: null };
   const step = stepOn(book.steps(session.locationId, session.kind), today);
   const early = step ? percentOf(listCents, step.percentOff) : null;
   if (child.inAfterSchool && full.afterSchoolCents != null && full.afterSchoolCents < Math.min(listCents, early ?? listCents)) {
@@ -115,12 +126,22 @@ export const daysUntil = (session: Pick<Session, 'from'>, today: string) => days
 
 /** A no-school day or a night: everything back until this many hours before it starts, then a free credit until it starts. */
 export const CREDIT_HOURS = 24;
-/** Summer Camp counts days, and a late move ends the refund. The other two count hours, and have credits instead. */
-export const hasCredits = (kind: Kind) => kind !== 'summer_week';
+/**
+ * A Movement Academy class: everything back until this many hours before the first class. After that
+ * no refund and no credit. This number and the sentence in refundWords are the whole rule.
+ */
+export const CLASS_REFUND_HOURS = 24;
+/** The two programs with free credits, by name. Summer Camp and Movement Academy never have one. */
+export const hasCredits = (kind: Kind) => kind === 'no_school_day' || kind === 'parent_night_out';
+/** Counted in hours until the start time, not in days until the first day. */
+const countsHours = (kind: Kind) => hasCredits(kind) || isWeekly(kind);
+/** How many hours before the start everything still goes back, for the programs that count hours. */
+const hoursOf = (kind: Kind) => (isWeekly(kind) ? CLASS_REFUND_HOURS : CREDIT_HOURS);
 
 /** The rule of one program, for the family, before it pays. */
 export const refundWords = (kind: Kind, days: number): string => (hasCredits(kind)
   ? `Cancel ${CREDIT_HOURS} hours or more before the start time and you get everything back. After that, until it starts, there is no money back, but you get one free credit for a future date of the same program. Once it has started, there is no refund and no credit.`
+  : isWeekly(kind) ? `Cancel ${CLASS_REFUND_HOURS} hours or more before the first class and you get everything back. After that there is no refund and no credit. If we cancel the class, you get everything back.`
   : `Take your child off ${days} or more days before the first day and you get everything back. After that there is no refund, but you can move to another date.`);
 export type RefundRule = { kinds: Kind[]; name: string; words: string };
 /** One line for each different rule of these programs: "Summer Camp", and "No School Day Camp and Parent Night Out". */
@@ -153,15 +174,17 @@ export type OwedBack = {
 };
 /** Hours until it starts, by the clock on the wall. */
 const hoursUntil = (session: RuleDate, now: Date) => (startsAt(session).getTime() - now.getTime()) / 3_600_000;
-/** Early enough for everything back. We canceled: always. */
+/** Early enough for everything back. We canceled: always. A class that a child moved to too late has no refund either, like a camp week. */
 export const inTime = (session: RuleDate, now: Date, refundDays: number, usedMove = false): boolean => session.status === 'canceled'
-  || (hasCredits(session.kind) ? hoursUntil(session, now) >= CREDIT_HOURS : daysUntil(session, chicagoToday(now)) >= refundDays && !usedMove);
+  || (hasCredits(session.kind) ? hoursUntil(session, now) >= CREDIT_HOURS
+    : isWeekly(session.kind) ? hoursUntil(session, now) >= CLASS_REFUND_HOURS && !usedMove
+    : daysUntil(session, chicagoToday(now)) >= refundDays && !usedMove);
 /**
  * What a family gets when a child is taken off now: money, a free credit, or nothing. `cents` has the
  * card fee in it. `give` is what an owner or a manager chose instead of the rule: everything, or a credit.
  */
 export function owedBack(session: RuleDate, now: Date, refundDays: number, paid: PaidFor, give: 'rule' | 'all' | 'credit' = 'rule'): OwedBack {
-  const daysAhead = daysUntil(session, chicagoToday(now)), left = Math.max(0, paid.cents - paid.wentBackCents), hours = hasCredits(session.kind);
+  const daysAhead = daysUntil(session, chicagoToday(now)), left = Math.max(0, paid.cents - paid.wentBackCents), hours = countsHours(session.kind), credits = hasCredits(session.kind);
   const until = hoursUntil(session, now), begun = hours ? until <= 0 : daysAhead < 0;
   const early = inTime(session, now, refundDays, paid.usedMove);
   const back = paid.wentBackCents ? ` ${dollars(paid.wentBackCents)} was already given back.` : '';
@@ -171,7 +194,7 @@ export function owedBack(session: RuleDate, now: Date, refundDays: number, paid:
     : daysAhead === 0 ? 'It starts today.' : `It starts in ${daysAhead === 1 ? '1 day' : `${daysAhead} days`}.`;
   const start = `${away}${noTime}${back}`, another = `another ${KIND_NAMES[session.kind]} date`;
   const answer = (cents: number, credit: boolean, words: string, family: string): OwedBack => ({ daysAhead, cents, all: cents > 0, credit, words: `${start} ${words}`, family });
-  const late = `That is less than ${CREDIT_HOURS} hours, so`;
+  const late = `That is less than ${hoursOf(session.kind)} hours, so`;
   if (paid.how === 'credit') {
     return give !== 'rule' || early ? answer(0, true, `The free credit comes back, for ${another}.`, `This spot was booked with a free credit. Text us ${CREDIT_HOURS} hours or more before it starts and you keep the credit.`)
       : answer(0, false, begun ? 'The free credit is used.' : `${late} the free credit is used.`, '');
@@ -181,12 +204,17 @@ export function owedBack(session: RuleDate, now: Date, refundDays: number, paid:
     return elsewhere ? answer(0, false, 'The family gets the money back. It was not paid here, so give it back where it was paid.', '')
       : answer(left, false, left ? `${paid.wentBackCents ? 'The other ' : 'All of the '}${dollars(left)} goes back.` : 'Nothing more goes back.', left ? 'If you take this off now, you get all of it back.' : '');
   }
-  if (hours) {
+  if (credits) {
     const some = elsewhere || (left > 0 && !paid.ended);
     if (some && (give === 'credit' || !begun)) {
       return answer(0, true, `${give === 'credit' ? 'No' : `${late} no`} money goes back. The family gets one free credit for ${another}.`, 'It is too late for money back. Text us before it starts and you get one free credit for another date.');
     }
     return answer(0, false, some ? 'No money goes back, and there is no credit.' : 'Nothing more goes back.', '');
+  }
+  if (isWeekly(session.kind)) {
+    // A weekly class: after the 24 hours there is nothing, and no credit. Only an owner or a manager gives everything back.
+    if (paid.usedMove && !begun && until >= CLASS_REFUND_HOURS) return answer(0, false, `The family moved here less than ${CLASS_REFUND_HOURS} hours before the first class they paid for, so there is no refund and no credit.`, 'It is too late for money back.');
+    return answer(0, false, begun ? 'There is no refund and no credit.' : `${late} there is no refund and no credit.`, begun ? '' : 'It is too late for money back.');
   }
   if (elsewhere) return answer(0, false, `That is less than ${refundDays} days, so there is no refund. The family can move to another date.`, '');
   const move = begun ? '' : 'It is too late for money back. You can still move to another date.';
@@ -200,6 +228,7 @@ export function goodToKnow(kind: Kind): string[] {
   if (kind === 'summer_week') {
     return ['Drop-off is from 7:45 to 8:30 AM.', 'Pack a nut-free lunch and a water bottle. We bring snacks.', 'Wear comfortable gym clothes and closed-toe shoes. Pack extra layers.', socks];
   }
+  if (kind === 'movement_academy') return ['The class meets once a week, on the days listed.', 'Wear comfortable gym clothes.', socks];
   return kind === 'no_school_day' ? ['Pack a nut-free lunch and a water bottle.', 'Wear comfortable gym clothes.', socks] : ['Wear comfortable gym clothes.', socks];
 }
 
@@ -248,5 +277,9 @@ export async function programsOn(db: Db, env: PartyEnv | undefined, settings: Bo
 }
 
 export const bookingOff = () => new CampRefusal(409, 'booking_off', `Booking on the website is closed right now. Nothing was charged. Text us at ${PARTY_TEXT}.`);
-/** A date families can still book on the website: it is open and starts tomorrow or later. */
+/**
+ * A date families can still book on the website: it is open and starts tomorrow or later. For a
+ * Movement Academy class that is its first class: nobody joins a running class online, the desk adds
+ * that child. openDates above and "open" in gn-book.ts ask the same.
+ */
 export const onWebsite = (session: Session, today: string) => session.status === 'on' && session.bookOpen && session.from >= plusDays(today, 1);

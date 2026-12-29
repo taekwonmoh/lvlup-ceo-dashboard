@@ -13,10 +13,18 @@ export const isGnLocation = (id: unknown): id is GnLocation => (GN_LOCATIONS as 
 /** After School is only in Waunakee. */
 export const AFTER_SCHOOL_AT: GnLocation = 'goninjaW';
 
-export const KINDS = ['summer_week', 'no_school_day', 'parent_night_out'] as const;
+export const KINDS = ['summer_week', 'no_school_day', 'parent_night_out', 'movement_academy'] as const;
 export type Kind = (typeof KINDS)[number];
 export const isKind = (value: unknown): value is Kind => (KINDS as readonly unknown[]).includes(value);
-export const KIND_NAMES: Record<Kind, string> = { summer_week: 'Summer Camp', no_school_day: 'No School Day Camp', parent_night_out: 'Parent Night Out' };
+export const KIND_NAMES: Record<Kind, string> = { summer_week: 'Summer Camp', no_school_day: 'No School Day Camp', parent_night_out: 'Parent Night Out', movement_academy: 'Movement Academy' };
+/**
+ * A class that meets once a week for a term: one date with a day for each meeting. Its days can be
+ * months apart, it has its own price and its own ages, and two can start on one day at other times.
+ */
+export const isWeekly = (kind: unknown): boolean => kind === 'movement_academy';
+/** The most meetings of one class, and how many days its first and its last may be apart. The other programs keep 10 days in two weeks. */
+export const MOST_CLASSES = 16;
+export const CLASS_SPAN_DAYS = 140;
 
 export const MOST_SPOTS = 500;
 export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri'] as const;
@@ -243,10 +251,24 @@ export const isFullName = (name: unknown, first?: unknown, last?: unknown): bool
 
 /** "Feb 28, 2027" */
 export const shortDay = (day: string) => dayWords(day).replace(/^\S+ /, '');
-/** "Fri Jan 29, 2027", or "Jun 14 to Jun 18, 2027". */
-export function whenWords(session: { from: string; to: string }): string {
+const WEEKDAY_NAMES = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
+/** "8 classes" */
+export const classCount = (n: number): string => (n === 1 ? '1 class' : `${n} classes`);
+/** "Mondays" when every meeting is on that weekday, or null. */
+export function weekdayWords(days: Array<{ on: string }>): string | null {
+  const all = new Set(days.map(day => weekdayOf(day.on)));
+  return days.length > 1 && all.size === 1 ? WEEKDAY_NAMES[[...all][0]] : null;
+}
+/**
+ * "Fri Jan 29, 2027", or "Jun 14 to Jun 18, 2027". A weekly class says its weekday and how often it
+ * meets, "Mondays, Jan 11 to Mar 1, 2027 (8 classes)", so nobody reads it as eight weeks in a row.
+ */
+export function whenWords(session: { from: string; to: string; kind?: unknown; days?: Array<{ on: string }> }): string {
   if (session.from === session.to) return dayWords(session.from);
   const start = shortDay(session.from);
-  return `${session.from.slice(0, 4) === session.to.slice(0, 4) ? start.replace(/, \d{4}$/, '') : start} to ${shortDay(session.to)}`;
+  const range = `${session.from.slice(0, 4) === session.to.slice(0, 4) ? start.replace(/, \d{4}$/, '') : start} to ${shortDay(session.to)}`;
+  if (!isWeekly(session.kind) || !session.days?.length) return range;
+  const weekday = weekdayWords(session.days);
+  return `${weekday ? `${weekday}, ` : ''}${range} (${classCount(session.days.length)})`;
 }
-export const placeWords = (session: { name: string; from: string; to: string }) => `${session.name}, ${whenWords(session)}`;
+export const placeWords = (session: { name: string; from: string; to: string; kind?: unknown; days?: Array<{ on: string }> }) => `${session.name}, ${whenWords(session)}`;
