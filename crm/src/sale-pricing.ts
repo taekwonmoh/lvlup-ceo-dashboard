@@ -10,6 +10,7 @@
  *
  * Nothing here charges a card or writes to the database.
  */
+import { isAppSale } from './app-sale.ts';
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
@@ -61,8 +62,12 @@ export const saleDiscountsOn = (db: Queryable) => featureOn(db as unknown as Sql
 /** A typed code, as the rules store it. */
 const cleanCode = (raw: unknown) => String(raw == null ? '' : raw).trim().toUpperCase().slice(0, 24);
 
-/** The items the register saved for this sale number, with its school and buyer. Null when there are none. */
+/**
+ * The items the register saved for this sale number, with its school and buyer. Null when there are none.
+ * Null too for an order a family paid in the members app: its items are never the base of a register discount.
+ */
 export async function savedSale(db: Queryable, saleKey: string): Promise<{ locationId: string; buyerName: string; lines: StockEntry[] } | null> {
+  if (isAppSale(saleKey)) return null;
   const row = (await db.query(`select location_id, buyer_name, lines from pro_shop_sale_stock where sale_key = $1`, [saleKey])).rows[0];
   return row ? { locationId: String(row.location_id), buyerName: String(row.buyer_name || ''), lines: row.lines as StockEntry[] } : null;
 }

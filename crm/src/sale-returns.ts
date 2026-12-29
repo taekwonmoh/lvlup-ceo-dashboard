@@ -123,8 +123,9 @@ async function soldPieces(db: Sql, paid: PaidPayment, sale: SaleRow | null): Pro
   // A piece that was free in this sale has no paid line. Its place in the sale, and its line on Orders,
   // must never be taken for a paid piece of the same item. Read whenever the table is there, not only
   // while the switch is on: a sale made while it was on is refunded the same way after it is turned off.
-  // Sales from before the rules have no rows, so nothing changes for them.
-  const free = sale && await hasDiscountRecords(db) ? new Set((await db.query(
+  // Sales from before the rules have no rows, so nothing changes for them. An order from the members
+  // app never has a register discount, so nothing is looked up for it.
+  const free = sale && !isAppSale(sale.sale_key) && await hasDiscountRecords(db) ? new Set((await db.query(
     `select stock_line from shop_discount_uses where sale_key = $1 and paid_cents = 0`, [sale.sale_key])).rows.map(row => Number(row.stock_line))) : new Set<number>();
   const open = (sale?.lines || []).map((line, index) => ({ ...line, index })).filter(row => !free.has(row.index));
   return paid.lines.map((line): Held => {

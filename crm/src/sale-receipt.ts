@@ -75,8 +75,11 @@ async function saleFacts(db: Queryable, paid: PaidPayment) {
   const bill = String(row.claim_key ?? '').match(/^recurring:([0-9a-f-]{36}):(\d{4}-\d{2}-\d{2})$/);
   return {
     on: asDay(row.paid_on)!, note: String(row.note), status: row.receipt_status as string | null,
-    /** The register's sale number, for a sale at the register. Cash and checks keep it behind "cash:". */
-    saleKey: paid.source === 'pos' && row.claim_key ? String(row.claim_key).replace(/^cash:/, '') : null,
+    /**
+     * The register's sale number, for a sale at the register. Cash and checks keep it behind "cash:".
+     * An order from the members app has none: it never has a register discount, so nothing is looked up for it.
+     */
+    saleKey: paid.source === 'pos' && row.claim_key && !isAppSale(row.claim_key) ? String(row.claim_key).replace(/^cash:/, '') : null,
     /** The daily run's own bill, whose automatic receipts are sendLateReceipts' work. */
     billNumber: bill ? recurringInvoiceNumber(bill[1], bill[2]) : null,
     /** A family ordered this in the members app, to pick up at the school. */

@@ -436,7 +436,8 @@ export async function handleSaleStock(input: {
         if (app && !app.paid && !maySettle(actor)) {
           throw new CrmError(403, 'forbidden', 'Ask an owner or a manager to look this payment up under Billing, Charges to check. Nothing was changed.');
         }
-        if (discounting && sale.status === 'open' && (await client.query(`select ${FREE_ON_RECORD} as free from pro_shop_sale_stock s where s.sale_key = $1`, [saleKey])).rows[0]?.free) {
+        // A free sale on record is a register sale. An order from the app has no discount record, so none is looked for.
+        if (discounting && !app && sale.status === 'open' && (await client.query(`select ${FREE_ON_RECORD} as free from pro_shop_sale_stock s where s.sale_key = $1`, [saleKey])).rows[0]?.free) {
           throw new CrmError(409, 'free_sale_on_record', 'This free sale is on record. Use Take back on the Sales tab. Nothing was changed.');
         }
         await client.query(`update pro_shop_sale_stock set status = 'dropped', closed_at = now() where sale_key = $1`, [saleKey]);
@@ -447,7 +448,8 @@ export async function handleSaleStock(input: {
       if (app && !app.paid) {
         throw new CrmError(409, 'charge_unclear', 'Nobody knows yet if this card was charged. Look it up under Billing, Charges to check first. Nothing was changed.');
       }
-      if (strict) await assertSaleProof(client, sale);
+      // An app order that got this far has its payment, so the check below is for register sales only.
+      if (strict && !app) await assertSaleProof(client, sale);
       return { status: 200, body: { done: true, already: false, ...(await finishSale(client, actor.email || null, sale)) } };
     });
   } catch (err) {

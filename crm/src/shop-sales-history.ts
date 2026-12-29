@@ -10,6 +10,7 @@
  *
  * Money is read from the payments ledger, so the Sales tab and Billing always agree.
  */
+import { isAppSale } from './app-sale.ts';
 import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import type { ReportEnv } from './authnet-reports.ts';
 import { isLocationId } from './automations.ts';
@@ -146,6 +147,8 @@ async function rowDiscounts(pool: SqlPool, rows: Array<Record<string, any>>): Pr
       `select payment_ref::text as ref, max(regexp_replace(claim_key, '^${cashKey('')}', '')) as sale_key from manual_payments
         where payment_ref::text = any($1::text[]) and entry_type = 'payment' and claim_key is not null group by payment_ref`, [refs])).rows) keyOf.set(String(row.ref), String(row.sale_key));
   }
+  // An order from the members app never has a register discount, so its number is not looked up.
+  for (const [id, saleKey] of keyOf) if (isAppSale(saleKey)) keyOf.delete(id);
   const keys = [...new Set(keyOf.values())];
   if (!keys.length) return out;
   const sales = new Map((await pool.query(`select sale_key, list_cents, status from shop_discount_sales where sale_key = any($1::text[])`, [keys])).rows.map(row => [String(row.sale_key), row]));
@@ -292,8 +295,8 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
   const items = (await pool.query(`select id::text as id, price_cents from pro_shop_items where id::text = any($1::text[])`, [state.held.flatMap(piece => piece.itemId ?? [])])).rows;
   const name = await staffNames(pool, [head.sold_by, ...state.returns.map(row => row.actor_email), ...moneyBack.map(row => row.by)]);
   const paidBy = paid.payerGuardianId ? (await payerNames(pool, [paid.paymentRef])).get(paid.paymentRef) : undefined;
-  // What a discount took off each line, and what it made free. Only read while discounts are on.
-  const uses = state.sale && await discountsOn(pool) ? (await pool.query(
+  // What a discount took off each line, and what it made free. Only read while discounts are on, and never for an order from the app.
+  const uses = state.sale && !isAppSale(state.sale.sale_key) && await discountsOn(pool) ? (await pool.query(
     `select stock_line, ref_id, description, item_name, variant, qty, list_cents, off_cents, paid_cents, rule_name, reason, status, void_reason
        from shop_discount_uses where sale_key = $1 order by stock_line`, [state.sale.sale_key])).rows : null;
   const usedOn = new Map<number, Record<string, any>>();
