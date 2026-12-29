@@ -57,24 +57,32 @@ export function bootDesk(hash: string, first: Answer, width = 0, clock = '', sav
   const kept = memory();
   for (const [key, value] of Object.entries(saved)) kept.setItem(key, value);
   const onWindow: Record<string, Handler[]> = {};
-  const location = { href: 'https://staff.lvlupma.com/crm/' + hash, pathname: '/crm/', search: '', hash, hostname: 'staff.lvlupma.com', origin: 'https://staff.lvlupma.com' };
+  // The address may start with a query, as in '?school=verona#today'. The query is kept apart from the #page, as a browser does.
+  const cut = hash.startsWith('?') ? (hash.indexOf('#') < 0 ? hash.length : hash.indexOf('#')) : 0;
+  const query = hash.slice(0, cut);
+  hash = hash.slice(cut);
+  const location = { href: 'https://staff.lvlupma.com/crm/' + query + hash, pathname: '/crm/', search: query, hash, hostname: 'staff.lvlupma.com', origin: 'https://staff.lvlupma.com' };
   /** Enough of the browser's history for the Back button. */
-  const entries: { hash: string; state: unknown }[] = [{ hash, state: null }];
+  const entries: { hash: string; search: string; state: unknown }[] = [{ hash, search: query, state: null }];
   let at = 0;
-  const goTo = (value: string) => { location.hash = value; location.href = 'https://staff.lvlupma.com/crm/' + value; };
-  const write = (state: unknown, url: unknown) => ({ state, hash: url == null || url === '' ? location.hash : new URL(String(url), location.href).hash });
+  const goTo = (value: string, search = location.search) => { location.hash = value; location.search = search; location.href = 'https://staff.lvlupma.com/crm/' + search + value; };
+  const write = (state: unknown, url: unknown) => {
+    if (url == null || url === '') return { state, hash: location.hash, search: location.search };
+    const to = new URL(String(url), location.href);
+    return { state, hash: to.hash, search: to.search };
+  };
   const step = (by: number) => {
     if (!entries[at + by]) return;
     at += by;
-    goTo(entries[at].hash);
+    goTo(entries[at].hash, entries[at].search);
     setImmediate(() => { for (const fn of onWindow.popstate || []) fn({ state: entries[at].state }); });
   };
   const history = {
     scrollRestoration: 'auto',
     get state() { return entries[at].state; },
     get length() { return entries.length; },
-    replaceState(state: unknown, _title: string, url?: string) { entries[at] = write(state, url); goTo(entries[at].hash); },
-    pushState(state: unknown, _title: string, url?: string) { entries.splice(at + 1, entries.length, write(state, url)); at += 1; goTo(entries[at].hash); },
+    replaceState(state: unknown, _title: string, url?: string) { entries[at] = write(state, url); goTo(entries[at].hash, entries[at].search); },
+    pushState(state: unknown, _title: string, url?: string) { entries.splice(at + 1, entries.length, write(state, url)); at += 1; goTo(entries[at].hash, entries[at].search); },
     back() { step(-1); }, forward() { step(1); },
   };
   const context: Record<string, unknown> = {
@@ -145,6 +153,8 @@ export function bootDesk(hash: string, first: Answer, width = 0, clock = '', sav
     },
     /** The address after the #, and how many steps Back would take. */
     where: () => location.hash,
+    /** The part of the address before the #, like '?school=verona'. */
+    query: () => location.search,
     depth: () => at,
     back() { history.back(); },
     forward() { history.forward(); },

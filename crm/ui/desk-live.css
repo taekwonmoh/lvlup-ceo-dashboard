@@ -123,6 +123,13 @@ body[data-app="staff"] .railbtn.rail-sub { width: calc(100% - 28px); }
 .home-class-head .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-class-list > :last-child { border-bottom: 0; }
 .home-fold { display: flex; gap: 12px; align-items: center; justify-content: space-between; width: 100%; min-height: 48px; margin: 8px 0; padding: 8px 16px; border: 1px solid var(--line); border-radius: 12px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+/* Upcoming events on Today: a short list under the front desk tools that folds shut. */
+.event-fold { margin-top: 16px; }
+.event-fold .event-strip-head { gap: 12px; }
+.event-fold .event-strip-head h2 { flex: 1; min-width: 0; margin: 0; font-size: inherit; }
+.event-fold .home-fold { margin: 0 0 8px; }
+.event-fold .home-fold .meta { flex: none; }
+body[data-app="staff"] .event-fold .event-strip-head .textbtn { min-height: 44px; }
 @media (min-width: 1000px) {
   .home-class-list.two { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; }
   .home-class-list.two > :not(.ci-row) { grid-column: 1 / -1; }

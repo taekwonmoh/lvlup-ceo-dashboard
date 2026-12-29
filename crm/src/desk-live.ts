@@ -411,7 +411,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ) : 0,
   ]);
 
-  const enrolledByMonth = await safeQuery(
+  const enrolledByMonthAsked = safeQuery(
     pool,
     `select to_char(ms.started_on, 'YYYY-MM') as month, count(distinct mm.member_id)::int as n
        from memberships ms
@@ -425,7 +425,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     [scope, trendStart, trendEnd, asOf],
   );
   // The same people How we are doing lists under Left.
-  const canceled = await safeQuery(
+  const canceledAsked = safeQuery(
     pool,
     `select to_char(on_day, 'YYYY-MM') as month, count(*)::int as n
        from ${leftSql('$4::date')} gone
@@ -434,7 +434,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
-  const trialsLive = await safeQuery(
+  const trialsLiveAsked = safeQuery(
     pool,
     `select to_char(coalesce(trial_on, (created_at at time zone 'America/Chicago')::date), 'YYYY-MM') as month, count(*)::int as n,
             count(*) filter (where pipeline_status = 'converted')::int as joined
@@ -447,7 +447,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
-  const trialsImported = await safeQuery(
+  const trialsImportedAsked = safeQuery(
     pool,
     `select to_char(coalesce(trial_on, joined_on), 'YYYY-MM') as month, count(*)::int as n,
             count(*) filter (where status = 'converted')::int as joined
@@ -460,7 +460,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
-  const leadsLiveByMonth = await safeQuery(
+  const leadsLiveByMonthAsked = safeQuery(
     pool,
     `select to_char((created_at at time zone 'America/Chicago')::date, 'YYYY-MM') as month, count(*)::int as n
        from leads
@@ -470,7 +470,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
-  const leadsImportedByMonth = await safeQuery(
+  const leadsImportedByMonthAsked = safeQuery(
     pool,
     `select to_char(coalesce(joined_on, trial_on), 'YYYY-MM') as month, count(*)::int as n
        from imported_leads
@@ -482,6 +482,24 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
+  const schoolsAsked = safeQuery(
+    pool,
+    `select m.location_id, count(distinct mm.member_id)::int as members
+       from memberships m
+       join membership_members mm on mm.membership_id = m.id
+      where ${trainsNowSql('m', 'mm.member_id', '$2::date')}
+        and ($1::text[] is null or m.location_id = any ($1::text[]))
+      group by m.location_id
+      order by m.location_id`,
+    [scope, asOf],
+  );
+  const ninja = readSide(search) === 'goninja';
+  // None of these waits on another, so they are asked together and the page waits once.
+  const [enrolledByMonth, canceled, trialsLive, trialsImported, leadsLiveByMonth, leadsImportedByMonth, schools, afterSchool, parties] = await Promise.all([
+    enrolledByMonthAsked, canceledAsked, trialsLiveAsked, trialsImportedAsked, leadsLiveByMonthAsked, leadsImportedByMonthAsked, schoolsAsked,
+    ninja ? ninjaAfterSchoolByMonth(pool, scope, months, asOf) : null,
+    ninja ? ninjaPartiesByMonth(pool, scope, trendStart, window.nextStart, asOf) : null,
+  ]);
 
   const enrolledMap = new Map<string, number>();
   addMaps(enrolledMap, enrolledByMonth);
@@ -499,9 +517,6 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
 
   const thisMonth = money?.get(months[months.length - 1]) || NO_MONEY;
   const activeSeries = reconstructActiveMonths(members, months, enrolledMap, canceledMap);
-  const ninja = readSide(search) === 'goninja';
-  const afterSchool = ninja ? await ninjaAfterSchoolByMonth(pool, scope, months, asOf) : null;
-  const parties = ninja ? await ninjaPartiesByMonth(pool, scope, trendStart, window.nextStart, asOf) : null;
   const series = months.map((key, index) => {
     const newEnrollments = enrolledMap.get(key) || 0;
     const cancels = canceledMap.get(key) || 0;
@@ -528,18 +543,6 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     if (parties) row.parties = parties.get(key) || 0;
     return row;
   });
-
-  const schools = await safeQuery(
-    pool,
-    `select m.location_id, count(distinct mm.member_id)::int as members
-       from memberships m
-       join membership_members mm on mm.membership_id = m.id
-      where ${trainsNowSql('m', 'mm.member_id', '$2::date')}
-        and ($1::text[] is null or m.location_id = any ($1::text[]))
-      group by m.location_id
-      order by m.location_id`,
-    [scope, asOf],
-  );
 
   return {
     status: 200,
@@ -604,6 +607,7 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
     pool,
     `select cs.id, cs.location_id, cs.title, cs.starts_at, cs.ends_at, cs.capacity, cs.status,
             cs.template_id, cs.cancel_reason, cs.substitute_instructor, cs.age_min, cs.age_max, cs.trial_open,
+            cs.cancelled_closure_id is not null as closed_day,
             coalesce(cs.substitute_instructor, ct.instructor) as instructor,
             (select count(*)::int from bookings b
               where b.session_id = cs.id and coalesce(b.status, 'booked') = 'booked') as booked,
@@ -652,6 +656,8 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
       instructor: row.instructor ? String(row.instructor) : '',
       substitute: row.substitute_instructor ? String(row.substitute_instructor) : '',
       cancelReason: row.cancel_reason ? String(row.cancel_reason) : '',
+      // Canceled with its day: the school was closed. Today says so once, and does not list each class.
+      ...(row.closed_day === true ? { closedDay: true } : {}),
       templateId: row.template_id ? String(row.template_id) : '',
       ageMin: row.age_min == null ? null : num(row.age_min),
       ageMax: row.age_max == null ? null : num(row.age_max),
