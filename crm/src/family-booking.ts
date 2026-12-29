@@ -990,7 +990,7 @@ export async function listFamilyReservations(
     const paid = (paidOn && eventRows.rows.find(one => String(one.id) === paidOn)) || row;
     const pay = desk.get(String(paid.id));
     const other = (paid.order_id != null || pay) && !theirs(paid, pay ? pay.payerGuardianId : paid.payer_id == null ? null : String(paid.payer_id));
-    return { tournament: other ? { ...entry, totalCents: null, keepCents: 0, paidWithPackage: false } : entry };
+    return { tournament: other ? { ...entry, totalCents: null, keepCents: 0, keepName: null, paidWithPackage: false } : entry };
   };
   const bookings = bookingRows.rows.map(row => {
     const startsAt = iso(row.starts_at);

@@ -88,6 +88,25 @@ export async function isSuppressed(
 }
 
 /**
+ * `isSuppressed` for many addresses in one query: the ones that are hard-suppressed on this
+ * channel, in the stored form (`normalizeSuppressionAddress`). An address that cannot be
+ * normalized is never in the answer, as `isSuppressed` says false for it.
+ */
+export async function suppressedAmong(
+  db: Queryable,
+  channel: SuppressionChannel,
+  addresses: unknown[],
+): Promise<Set<string>> {
+  const wanted = [...new Set(addresses.map(one => normalizeSuppressionAddress(channel, one)).filter((one): one is string => !!one))];
+  if (!wanted.length) return new Set();
+  const { rows } = await db.query(
+    `select address from message_suppressions where channel = $1 and address = any($2::text[])`,
+    [channel, wanted],
+  );
+  return new Set(rows.map(row => String(row.address)));
+}
+
+/**
  * For a message about a family's own payment, booking, or class. An unsubscribe is about
  * marketing and does not stop these. An address that bounced does, and so does a STOP for a text.
  */

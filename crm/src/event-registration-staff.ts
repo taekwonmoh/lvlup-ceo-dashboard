@@ -1307,7 +1307,9 @@ async function moneyLeft(client: Sql, env: RefundEnv, actor: Actor, event: Publi
     // What went back was for somebody else on the payment.
     : partLeftCents && !partBack && spot.leftCents < spot.paymentCents ? `${kept} Decide about the money and tell the family.`
     : givenUpNote(spot, 'The payment was not refunded.');
-  const owed = refundOwed && !waitingNote && !blockedNote && look.payment?.leftCents ? refundOwedText(look.payment.leftCents, look.payment.methodLabel) : '';
+  // The refund that was asked for never had a fee in it that is not refundable.
+  const owedCents = (look.payment?.leftCents ?? 0) - facts.feeStaysCents;
+  const owed = refundOwed && !waitingNote && !blockedNote && owedCents > 0 ? [refundOwedText(owedCents, look.payment!.methodLabel), facts.feeStaysCents ? facts.feeStays : ''].filter(Boolean).join(' ') : '';
   const told = !!owed || (!!note && !tournament?.held && (!shown || look.tells));
   if (told && !(await spotNoteOpen(db, regId))) {
     await addPaymentTask(db, {

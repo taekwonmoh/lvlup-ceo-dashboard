@@ -7,6 +7,7 @@ import { assertStaff, canSeeLocation } from './auth.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { normalizePromoCode, promoDiscountCents, requirePromo } from './shop-promos.ts';
 import { CrmError } from './errors.ts';
+import { cycleWeaponForCatalog } from './cycle-weapon.ts';
 import { mayShowBought, payerOf, payersOf } from './payer-scope.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { applyStockCount, applyStockMove } from './pos-stock.ts';
@@ -1040,6 +1041,9 @@ async function readCatalog(pool: SqlPool) {
       shippingCents: PRO_SHOP_SHIPPING_CENTS,
       charges: false,
       preview: true,
+      // The weapon of the cycle, { category, startsOn }, or null. Read after the items, on the
+      // connection they were read on. It never throws, and it never keeps the items back for long.
+      cycleWeapon: await cycleWeaponForCatalog(pool),
     },
   };
 }

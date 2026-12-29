@@ -26,6 +26,11 @@ async function ask(who: string, method: string, path: string, body?: unknown): P
     return { status: err.status, body: { error: { code: err.code, message: err.message } } };
   }
 }
+/**
+ * A reply as text, without its ids. An id is random, so by chance it can hold "5150" or "1111". It is
+ * never an amount or the end of a card number, and a check for those must not trip on it.
+ */
+const withoutIds = (reply: unknown) => JSON.stringify(reply).replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '(id)');
 let n = 0;
 const newKey = () => `event-cancel-refund-${String(++n).padStart(6, '0')}`;
 
@@ -261,6 +266,10 @@ test('a payment that is still going through: a whole one is canceled, and one ch
 
 test('a login that cannot refund, or cannot see the money, gets no refund choice, and the people who can are told', async () => {
   await allowRefunds();
+  // An id that happens to hold the digits is not a leak. An amount or a card ending anywhere else still is.
+  const unlucky = { registrationId: '5150a1b2-1111-4c3d-8e4f-515011110000', eventId: '00005150-5150-4111-8111-111151505150' };
+  assert.doesNotMatch(withoutIds(unlucky), /5150|51\.50|1111/);
+  for (const leak of [{ amountCents: 5150 }, { why: 'They paid $51.50.' }, { methodLabel: 'Visa ending 1111' }]) assert.match(withoutIds({ ...unlucky, ...leak }), /5150|51\.50|1111/);
   const cases = [
     [coach, /Refunds are not on your login/, false],
     [desk, /Only an owner or a manager can refund\. The people who can refund get a note/, true],
@@ -275,7 +284,7 @@ test('a login that cannot refund, or cannot see the money, gets no refund choice
     const seen = (await look(who, event, rid)).body;
     assert.deepEqual([seen.ask, seen.refund, seen.tells, !!seen.payment], [true, null, true, sees]);
     assert.match(seen.why, says);
-    if (!sees) assert.doesNotMatch(JSON.stringify(seen), /5150|51\.50|1111/);
+    if (!sees) assert.doesNotMatch(withoutIds(seen), /5150|51\.50|1111/);
     const ref = (await look(owner, event, rid)).body.payment.paymentRef;
     const tried = await ask(who, 'POST', `/v1/billing/payments/${ref}/refund`, { amountCents: 5150, reason: 'x', confirm: true, idempotencyKey: newKey(), registrationId: rid });
     assert.ok([403, 404].includes(tried.status), JSON.stringify(tried));
@@ -651,7 +660,8 @@ test('a card charged at the desk with no answer is not "paid nothing", and once 
     assert.match(seen.why, /^A card charge of \$50\.00 to Visa ending 1111 for this spot has no clear answer yet\. Look for pos\w+ in Authorize\.net/);
     const hidden = (await look(coach, event, rid)).body;
     assert.equal(hidden.ask, true);
-    assert.doesNotMatch(JSON.stringify(hidden), /50\.00|1111/);
+    assert.deepEqual([hidden.payment, hidden.refund], [null, null]);
+    assert.doesNotMatch(withoutIds(hidden), /50\.00|1111/);
     const off = (await takeOff(desk, event, rid)).body;
     assert.deepEqual([off.paid, off.told], [false, false]);
     assert.match(off.chargeNote, /has no clear answer yet/);

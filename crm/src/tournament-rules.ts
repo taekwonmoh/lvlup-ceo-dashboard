@@ -7,6 +7,19 @@
  * The rules of one tournament are saved as data (tournament_rules, migration 267). The three sets at the
  * bottom are the owner's fee sheet and his answers of Dec 26, 2026. Staff start from one and can change anything in it.
  *
+ * The ATA sign-up fee, by the owner's rule of Dec 28, 2026. ATA's sign-up site charges the school $5 for each
+ * person, and the school passes that on. So only an ATA tournament that LVLUP does not run has it: the Standard
+ * ATA Regional set. LVLUP's own tournaments, the Invitational and the Intra-School, have no fee at all.
+ * It is one for each person in a tournament, with the first event they sign up for, whatever that event is. It
+ * is a line of the price of the sign-up, so more events, other events, or a later payment never add a second
+ * one. That is `when: 'always', per: 'sign_up'`. Staff can still give a tournament the older kind of fee, only
+ * next to extra events: `when: 'extras'`.
+ *
+ * His answers of the same day, later. The fee is not given back when a sign-up is refunded: `keep: true`. A promo
+ * code never makes it smaller (event-checkout.ts takes the fee out of what a code can reduce). And a fee is for
+ * money LVLUP collects. A tournament that families pay somewhere else, the host or the ATA site, has no fee from
+ * LVLUP, whatever the saved rules say: feeCents() answers 0 there.
+ *
  *   who     adp: on an Athlete Development plan (Legacy counts too). member: any other LVLUP student.
  *           visiting: another school. Read by the server, never sent by a page.
  *   level   tigers, tiger_leaders, beginner, intermediate, advanced. From the belt, and for Tiger Leaders from the plan.
@@ -63,7 +76,11 @@ export type TournamentRules = {
   events: TournamentEvent[];
   groups: TournamentGroup[];
   extraPrices: Record<Who, ExtraPrice>;
-  /** A processing fee. `when`: only next to extra events, or on every sign-up. `keep`: it stays when the rest is given back. */
+  /**
+   * A fee, or null for none. `when`: 'always' is with the first event of a sign-up, whatever it is.
+   * 'extras' is only next to extra events. `per`: once for each person, or once for each event. `keep`: it stays
+   * when the rest is given back. It is added only while LVLUP collects the money: see collectsHere().
+   */
   fee: { name: string; cents: number; who: Who[]; when: 'extras' | 'always'; per: 'sign_up' | 'event'; keep: boolean } | null;
   package: { name: string; jersey: boolean; sizes: string[] } | null;
   levelOf: Record<Belt, Exclude<Level, 'tigers' | 'tiger_leaders'>>;
@@ -125,12 +142,41 @@ export function extraLines(rules: TournamentRules, group: TournamentGroup, who: 
   return lines;
 }
 
-/** Whether this many extra events, outside an add-on, bring the fee with them, and how much. */
+/**
+ * The fee of one sign-up. `extras`: the extra events outside an add-on. `picked`: every event. Once for each
+ * person, it is the same amount however many events there are, so a change of events never adds it again.
+ */
 export function feeCents(rules: TournamentRules, who: Who, extras: number, picked: number): number {
   const { fee } = rules;
-  if (!fee || !fee.cents || !fee.who.includes(who) || (fee.when === 'extras' && !extras)) return 0;
+  if (!collectsHere(rules) || !fee || !fee.cents || !fee.who.includes(who) || (fee.when === 'extras' && !extras)) return 0;
   return fee.cents * (fee.per === 'sign_up' ? 1 : fee.when === 'extras' ? extras : picked);
 }
+
+/**
+ * LVLUP takes the money for this tournament. A family that pays the host, or registers on the ATA site, pays
+ * LVLUP nothing, so LVLUP adds no fee to the price they are shown.
+ */
+export const collectsHere = (rules: Pick<TournamentRules, 'paidTo'>): boolean => rules.paidTo !== 'host' && rules.paidTo !== 'ata';
+
+/** The fee's own line in a price: its name, and when it stays, the words that say so. */
+const feeLabel = (name: string, keep: boolean) => `${name}${keep ? ' (not refundable)' : ''}`;
+
+/** What the fee is in a price that was worked out with these rules. 0 when the price has no fee line. */
+export function feeInLines(rules: Pick<TournamentRules, 'fee'>, lines: Line[]): number {
+  const name = rules.fee?.name;
+  if (!name) return 0;
+  return lines.filter(line => line.label === name || line.label === feeLabel(name, true)).reduce((sum, line) => sum + line.cents, 0);
+}
+
+/**
+ * The name of a fee inside a sentence, as the tournament's own rules call it. "Processing fee" reads
+ * "processing fee". "ATA sign-up fee" stays as it is. With no name on file it is "fee".
+ */
+export const feeInWords = (name: string | null | undefined): string =>
+  String(name || '').trim().replace(/^[A-Z](?=[a-z])/, first => first.toLowerCase()) || 'fee';
+
+/** "The $5 ATA sign-up fee is not refundable." Said when somebody cancels or is refunded. */
+export const feeStaysWords = (cents: number, name: string | null | undefined): string => `The ${usd(cents)} ${feeInWords(name)} is not refundable.`;
 
 /**
  * The one price of a sign-up, or a refusal that says what is wrong. `anyGroup` is for staff, who can put
@@ -167,17 +213,21 @@ export function priceEntry(rules: TournamentRules, person: { who: Who; level: Le
 
 function withFee(rules: TournamentRules, who: Who, base: Line, extras: Array<Line & { events: string[] }>, picked: number): Price {
   const lines: Line[] = [base, ...extras.map(({ label, cents }) => ({ label, cents }))];
-  // An add-on is one amount and nothing more, so it brings no fee.
+  // An add-on is one amount and nothing more, so it never brings a fee of its own.
   const cents = feeCents(rules, who, extras.filter(line => !line.label.startsWith('Add-on')).length, picked);
-  if (cents) lines.push({ label: `${rules.fee!.name}${rules.fee!.keep ? ' (not refundable)' : ''}`, cents });
+  if (cents) lines.push({ label: feeLabel(rules.fee!.name, rules.fee!.keep), cents });
   return { lines, totalCents: lines.reduce((sum, line) => sum + line.cents, 0), keepCents: cents && rules.fee!.keep ? cents : 0 };
 }
 
 /** The lowest price anybody of this kind can pay, for "From $40". Null when it is not for them. */
 export function fromCents(rules: TournamentRules, who: Who[]): number | null {
-  const mine = rules.groups.filter(group => group.who.some(one => who.includes(one)));
   if (rules.paidTo === 'ata') return null;
-  return mine.length ? Math.min(...mine.flatMap(group => [group.oneCents, ...(group.oneEvent?.who.some(one => who.includes(one)) ? [group.oneEvent.oneCents] : [])])) : null;
+  const prices = rules.groups.flatMap(group => group.who.filter(one => who.includes(one)).flatMap(one => {
+    // A fee that comes with the first event is part of the lowest price. One next to extra events is not.
+    const fee = rules.fee?.when === 'always' ? feeCents(rules, one, 0, 1) : 0;
+    return [group.oneCents + fee, ...(group.oneEvent?.who.includes(one) ? [group.oneEvent.oneCents + fee] : [])];
+  }));
+  return prices.length ? Math.min(...prices) : null;
 }
 
 /** What a page needs to draw the form. Prices are here to be shown, and are worked out again by the server. */
@@ -192,7 +242,7 @@ export function rulesView(rules: TournamentRules, groups: TournamentGroup[], who
     }),
     extraCents: rules.extraPrices[who].oneCents,
     extraPackageCents: rules.extraPrices[who].packageCents,
-    fee: rules.fee && rules.fee.cents > 0 && rules.fee.who.includes(who) ? { name: rules.fee.name, cents: rules.fee.cents, when: rules.fee.when, per: rules.fee.per, keep: rules.fee.keep } : null,
+    fee: collectsHere(rules) && rules.fee && rules.fee.cents > 0 && rules.fee.who.includes(who) ? { name: rules.fee.name, cents: rules.fee.cents, when: rules.fee.when, per: rules.fee.per, keep: rules.fee.keep } : null,
     package: partner && rules.package ? { ...rules.package, otherDate: partner } : null,
     payHost: rules.paidTo === 'host',
   };
@@ -299,7 +349,7 @@ const EVENTS: TournamentEvent[] = [
   { key: 'combat', name: 'Combat Weapons' }, { key: 'creative_forms', name: 'Creative Forms' }, { key: 'creative_weapons', name: 'Creative Weapons' },
   { key: 'xtreme_forms', name: 'Xtreme Forms' }, { key: 'xtreme_weapons', name: 'Xtreme Weapons' },
 ];
-// Creative and Xtreme are two events each. Only then do the Regionals reach the $175 on the sheet.
+// Creative and Xtreme are two events each. Only then do the Regionals reach the $175 on the sheet, before the $5 fee.
 const CREATIVE = ['creative_forms', 'creative_weapons', 'xtreme_forms', 'xtreme_weapons'];
 const SPECIAL = ['combat', ...CREATIVE];
 const LEVEL_OF: TournamentRules['levelOf'] = {
@@ -329,6 +379,7 @@ const SHEET: Record<Preset, TournamentRules> = {
       group({ key: 'adp_tigers', name: 'Athlete Development Tigers', who: ['adp'], levels: ['tigers'], included: ALL.filter(key => key !== 'sparring'), extras: [], oneCents: 6000, oneEvent: lone(3000, null) }),
     ],
     extraPrices: { adp: flat(0), member: flat(0), visiting: flat(0) },
+    // LVLUP runs it: no fee.
     fee: null, package: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,
   },
   invitational: {
@@ -339,8 +390,8 @@ const SHEET: Record<Preset, TournamentRules> = {
       group({ key: 'traditional', name: 'Traditional', who: EVERYBODY, levels: ['intermediate', 'advanced'], included: TRADITIONAL, extras: SPECIAL, oneCents: 6000, packageCents: 12000, oneEvent: lone(4000, 8000) }),
     ],
     extraPrices: { adp: flat(1500), member: flat(2000), visiting: flat(2000) },
-    // Once for each sign-up, next to extra events, and it goes back with a refund.
-    fee: { name: 'Processing fee', cents: 500, who: ['member', 'visiting'], when: 'extras', per: 'sign_up', keep: false },
+    // LVLUP runs it, so nothing is paid to ATA's sign-up site and there is no fee. Not for visitors either.
+    fee: null,
     package: { name: '2-Invitational Package', jersey: true, sizes: JERSEY_SIZES },
     levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: true, visitorSchool: null,
   },
@@ -352,7 +403,12 @@ const SHEET: Record<Preset, TournamentRules> = {
       group({ key: 'base', name: 'Base entry', who: ['adp', 'member'], levels: ['beginner', 'intermediate', 'advanced'], included: ['forms', 'sparring'], extras: ['weapons', ...SPECIAL], oneCents: 5500 }),
     ],
     extraPrices: { adp: flat(2000), member: flat(2000), visiting: flat(2000) },
-    fee: null, package: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,
+    // What ATA's sign-up site charges the school for each person, passed on. Everybody the school signs up pays
+    // it: one for each person, with the first event they sign up for. It stays when the sign-up is refunded,
+    // because the school has paid ATA by then. No group here is for visiting schools, but staff can add a guest
+    // by hand with a reason, and the school pays ATA for that guest too.
+    fee: { name: 'ATA sign-up fee', cents: 500, who: EVERYBODY, when: 'always', per: 'sign_up', keep: true },
+    package: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,
   },
 };
 

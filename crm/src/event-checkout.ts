@@ -65,6 +65,7 @@ import { emailSaleReceipt } from './sale-receipt.ts';
 import { textTheSchool } from './school-senders.ts';
 import { agree, ataSite, choiceOf, dueHere, entryView, personView, studentFacts, visitorFacts, type AgreedEntry, type Facts, type Partner, type Tournament } from './tournament-entries.ts';
 import { tournamentSpotGone } from './tournament-money.ts';
+import { feeInLines } from './tournament-rules.ts';
 import { agreePaid, alreadyPaidGuest, chooseBy, loadPrepaid, paidListOn, paidView, picksClosed, picksOpen, lastDay, savePicks, type Prepaid } from './tournament-paid.ts';
 import { loadAcceptPublicConfig, readOpaqueData, type VaultEnv } from './staff-payment-vault.ts';
 
@@ -196,18 +197,24 @@ async function quoteFor(db: Sql, order: Order, method: PayMethod): Promise<Quote
     return cents;
   });
   const subtotalCents = prices.reduce((sum, cents) => sum + cents, 0);
+  // The owner's rule: a promo code never makes a tournament's fee smaller. The fee is taken out of what a code
+  // can reduce, so a code in percent, in dollars, or bigger than the events still leaves the whole fee to pay.
+  const fixed = people.map((person, index) => (person.entry ? Math.min(prices[index], feeInLines(person.entry.rules, person.entry.lines)) : 0));
+  const canGoOff = prices.map((cents, index) => cents - fixed[index]);
   const code = normalizeCode(order.code);
   let off = people.map(() => 0);
   let discountId: string | null = null;
   let promoLabel: string | null = null;
   let promoError: string | null = null;
-  if (code && subtotalCents > 0) {
+  if (code && subtotalCents > 0 && !canGoOff.some(cents => cents > 0)) {
+    promoError = 'A promo code cannot be used on the fee. It is all there is to pay here.';
+  } else if (code && subtotalCents > 0) {
     // Only the code they typed. Automatic discounts are for memberships and are never guessed here.
     const catalog = (await loadDiscounts(db, { locationId: school, brand: event.brand, code }))
       .filter(discount => discount.trigger === 'code' && !discount.deferred);
     const uses = catalog[0] ? await promoUses(db, catalog[0].id, order) : { total: 0, mine: 0 };
     const result = applyDiscounts(
-      { lines: people.map((_, index) => ({ lineId: String(index), kind: 'event', amountCents: prices[index] })), locationId: school, brand: event.brand, code },
+      { lines: people.map((_, index) => ({ lineId: String(index), kind: 'event', amountCents: canGoOff[index] })), locationId: school, brand: event.brand, code },
       {
         on: chicagoToday(), customerStatus: order.buyer === 'member' ? 'existing' : 'new',
         totalRedemptions: catalog[0] ? { [catalog[0].id]: uses.total } : {}, customerRedemptions: catalog[0] ? { [catalog[0].id]: uses.mine } : {},
@@ -216,7 +223,7 @@ async function quoteFor(db: Sql, order: Order, method: PayMethod): Promise<Quote
     );
     const applied = result.applied[0];
     if (applied) {
-      off = result.lines.map(line => line.discountCents);
+      off = result.lines.map((line, index) => Math.min(line.discountCents, canGoOff[index]));
       discountId = applied.discountId;
       promoLabel = applied.label || code;
     } else {
@@ -237,6 +244,7 @@ async function quoteFor(db: Sql, order: Order, method: PayMethod): Promise<Quote
     tierName: event.tiers.find(tier => tier.id === order.tierId)?.name ?? null,
     people: people.map((person, index) => ({
       ...person, listCents: prices[index], discountCents: off[index], feeCents: fees[index], totalCents: due[index] + fees[index],
+      ...(discountId && fixed[index] ? { fixedCents: fixed[index] } : {}),
     })),
     subtotalCents, discountCents: subtotalCents - dueCents, feeCents, totalCents: dueCents + feeCents, discountId, promoLabel, promoError,
     ...(order.second ? { secondDate: { name: order.second.name, startsOn: order.second.startsOn } } : {}),
