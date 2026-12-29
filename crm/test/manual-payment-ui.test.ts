@@ -24,7 +24,7 @@ test('the member panel and the walk-in sheet share one card with a date', () => 
 
 test('the walk-in sheet opens from ＋ New and from Billing, and is rendered', () => {
   assert.equal(js.match(/data-act="mp-walkin-open"/g)?.length, 2);
-  assert.match(js, /drawer\(\) \+ checkInBar\(\) \+ walkinPaymentSheet\(\)/);
+  assert.match(js, /drawer\(\) \+ leadDrawer\(\) \+ checkInBar\(\) \+ walkinPaymentSheet\(\)/);
   assert.match(js, /if \(walkin\) payload\.locationId = locationId; else payload\.memberId = key;/);
 });
 
