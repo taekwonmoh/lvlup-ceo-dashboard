@@ -25,7 +25,9 @@ export const gymdeskTuitionSql = (alias: string) =>
   `(coalesce(${alias}.payment_class, ${alias}.kind) !~* '(retail|merch|product|shop|point of sale|event|camp|party|testing|tournament)' and not ${saidNotTuitionSql(alias)})`;
 
 const FIRST_PART = String.raw`\ydown[\s_-]*pay|\ydeposits?\y`;
-const FEE = String.raw`\y(registration|sign[ -]?up|enroll?ment|upgrade) fees?\y`;
+// A fee to get into a program is never a month of tuition, whatever it costs. "Entry fee" is what the upgrade page calls it.
+// A fee named after a plan ("ADP fees") is left out: GymDesk writes "Fees" after a plan's own name.
+const FEE = String.raw`\y(registration|sign[ -]?up|enroll?ment|upgrade|entry|entrance|joining|initiation|initial|application|admission|activation|one[ -]?time) fees?\y`;
 const SOLD = String.raw`\y(upgrades?|bookings?|events?|camps?|part(y|ies)|birthdays?|tournaments?|testing|belt tests?|test fees?|seminars?|clinics?|uniforms?|gear|merch(andise)?|pro ?shop|t-?shirts?|weapons?|private lessons?)\y|${FEE}`;
 
 /**

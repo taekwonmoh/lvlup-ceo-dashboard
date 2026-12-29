@@ -33,6 +33,12 @@ export const FEATURE_KEYS = [
   'shop_discounts',
   'adp_auto_orders',
   'shop_free_email',
+  'upgrade_flow',
+  'upgrade_paid_in_full',
+  'upgrade_step_down',
+  'upgrade_welcome_email',
+  'upgrade_lead_approval',
+  'upgrade_public_terms',
 ] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];

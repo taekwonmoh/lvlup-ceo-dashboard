@@ -17,6 +17,7 @@ import { canSeeRevenue } from './desk-vitals.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { classAccessFor, classNote, usesUpClass, type ClassAccess } from './class-access.ts';
 import { chicagoToday } from './dates.ts';
+import { payWords } from './plan-offers.ts';
 import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
 import { isMadeUpEmail } from './email-send.ts';
@@ -33,6 +34,7 @@ import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
 import { profileTop } from './profile-alerts.ts';
 import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
+import { upgradeViews } from './upgrade-flow.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import type { Sql, SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
@@ -975,11 +977,27 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
             (select string_agg(btrim(concat_ws(' ', o.first_name, o.last_name)), ', ' order by o.first_name, o.id)
                from membership_members x join members o on o.id = x.member_id
               where x.membership_id = ms.id and o.id <> $1 and o.status::text not in ('cancelled', 'inactive')) as with_names,
-            (select t.effective_on::text from membership_transfers t where t.membership_id = ms.id and t.applied_at is null limit 1) as change_on,
-            (select q.name from membership_transfers t join plans q on q.id = t.to_plan_id where t.membership_id = ms.id and t.applied_at is null limit 1) as change_to
+            w.effective_on as change_on, w.plan_name as change_to, w.id as change_id, w.amount_cents as change_cents, w.interval as change_interval, w.created_by as change_by, w.ends as change_ends
        from membership_members mm
        join memberships ms on ms.id = mm.membership_id
        left join plans p on p.id = ms.plan_id
+       left join lateral (
+         select t.id::text as id, t.effective_on::text as effective_on, t.amount_cents, t.created_by, q.name as plan_name,
+                -- The rhythm the bill will really have: its own when the change keeps it (keepsRhythm in membership-lifecycle.ts).
+                -- An upgrade never changes the rhythm (keep_rhythm, migration 279). Read through json, so a database from before it answers.
+                case when coalesce((to_jsonb(t)->>'keep_rhythm')::boolean, false)
+                       or (q.interval::text = p.interval::text and not coalesce(q.offered and q.id <> ms.plan_id, false))
+                     then coalesce((select s.billing_cadence from imported_billing_schedules s
+                                     where s.membership_id = ms.id and s.schedule_status in ('active', 'paused')
+                                     order by (s.schedule_status = 'active') desc, s.amount_cents, s.id limit 1), q.interval::text)
+                     else q.interval::text end as interval,
+                -- The add-ons that end with it. Read through json, so a database from before migration 278 answers with none.
+                (select string_agg(coalesce(ep.name, 'Membership'), ', ' order by ep.name, e.id)
+                   from jsonb_array_elements_text(case when jsonb_typeof(to_jsonb(t) -> 'also_end_membership_ids') = 'array' then to_jsonb(t) -> 'also_end_membership_ids' else '[]'::jsonb end) gone(id)
+                   join memberships e on e.id::text = gone.id left join plans ep on ep.id = e.plan_id) as ends
+           from membership_transfers t left join plans q on q.id = t.to_plan_id
+          where t.membership_id = ms.id and t.applied_at is null
+          order by t.effective_on, t.id limit 1) w on true
       where mm.member_id = $1 and ms.status::text in ('active', 'past_due', 'hold', 'pending_cancel')
       order by ms.started_on desc nulls last, ms.id`,
     [memberId],
@@ -1033,6 +1051,17 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
   const contacts = familyId ? await loadFamilyContacts(pool, familyId, memberId) : [];
   const switches = await featureMap(pool as unknown as Sql);
   const access = switches.family_logins ? await accessOfContacts(pool as unknown as Sql, contacts.map(row => String(row.id)), true) : null;
+  // Memberships whose bill two parents share now. Change membership warns that both must agree to a new amount.
+  const splitNow = new Set((switches.split_payments && current.length
+    ? await safeQuery(
+      pool,
+      `/* split-memberships */ select distinct x.membership_id::text as id
+         from membership_members x join members o on o.id = x.member_id
+         join payment_splits s on s.family_id = o.family_id and (s.member_id is null or s.member_id = o.id)
+        where x.membership_id::text = any($1::text[]) and (s.ends_on is null or s.ends_on > $2::date)`,
+      [current.map(row => String(row.id)), chicagoToday()],
+    )
+    : []).map(row => String(row.id)));
   const facts = (await safeQuery(
     pool,
     `select (select min(ms.started_on)::text from membership_members mm join memberships ms on ms.id = mm.membership_id
@@ -1103,6 +1132,11 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
         id: String(row.id), locationId: String(row.location_id), status: statusShown(actor, String(row.location_id), String(row.status)), planId: String(row.plan_id || ''),
         planName: String(row.plan_name || ''), withNames: String(row.with_names || ''),
         changeOn: row.change_on ? dayOf(row.change_on) : null, changeTo: String(row.change_to || ''),
+        // The change that waits: its id for Cancel, who saved it, what ends with it, and its price for a login that sees payments at that school.
+        changeId: row.change_id ? String(row.change_id) : null, changeBy: String(row.change_by || ''), changeEnds: String(row.change_ends || ''),
+        ...(row.change_id && row.change_cents != null && money && canSeeLocation(forMoney(actor), String(row.location_id))
+          ? { changeCents: num(row.change_cents), changePays: payWords(String(row.change_interval || '')) } : {}),
+        split: splitNow.has(String(row.id)),
         canChange: mayMove && canSeeLocation(actor, String(row.location_id)) && moneyReaches(actor, String(row.location_id)),
       })),
       canSetPrice: maySetPrice(actor, locationId),
@@ -1138,6 +1172,8 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       top: await profileTop(pool, actor, env as RecurringBillingEnv, { person, lastClassOn: String(facts.last_class_on || ''), money }),
       contacts: contacts.map(row => (access ? { ...contactView(row), access: access.get(String(row.id)) ?? null } : contactView(row))),
       ...(access || switches.family_links ? { familyAccounts: { logins: !!access, links: switches.family_links, canChange: isLead(actor) } } : {}),
+      // The upgrades of this student and what is still to pay for them. The key is absent while the switch is off.
+      ...(switches.upgrade_flow ? { upgradeFlow: { upgrades: await upgradeViews(pool, actor, 'u.member_id = $1', [memberId], chicagoToday()).catch(() => []) } } : {}),
       charges: false,
       sample: false,
     },

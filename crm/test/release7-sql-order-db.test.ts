@@ -55,9 +55,10 @@ test('the changes give the same lists and tables in any order, and turn nothing 
   assert.equal(LIVE.filter(Boolean).length, NEW.length, 'every file is in the order');
   const [was, right] = [await stateAfter([]), await stateAfter(NEW)];
   const flags = right.lists.find(line => line.startsWith('crm_feature_flags crm_feature_flags_key_check '))!.split(' ');
-  // The Pro Shop discount switches come with 276, after these releases. shop-discounts-migration-db.test.ts holds them.
+  // The Pro Shop discount switches come with 276 and the six upgrade switches with 279, after these releases.
+  // shop-discounts-migration-db.test.ts holds the first three.
   const later = ['shop_discounts', 'adp_auto_orders', 'shop_free_email'];
-  for (const key of FEATURE_KEYS.filter(key => !later.includes(key))) assert.ok(flags.includes(key), key);
+  for (const key of FEATURE_KEYS.filter(key => !later.includes(key) && !key.startsWith('upgrade_'))) assert.ok(flags.includes(key), key);
   assert.deepEqual(right.on, was.on);
   for (const [name, order] of Object.entries(ORDERS)) assert.deepEqual(await stateAfter(order), right, name);
 });

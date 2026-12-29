@@ -40,7 +40,7 @@ import { lockDue, lockTuition, resolveDue, type DeskDue } from './desk-due.ts';
 import { settleAfterDeskPayment } from './desk-settle.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
-import { saveCountedSql, TUITION_KINDS } from './payments-ledger.ts';
+import { MEMBERSHIP_FEE, MEMBERSHIP_FEE_LABEL, saveCountedSql, TUITION_KINDS } from './payments-ledger.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertAgreedTotal, assertStockOnBill, asksForDiscount, discountRecord, priceSale, recordSaleDiscounts, saleDiscountsOn, savedSale, type PricedSale } from './sale-pricing.ts';
 import { emailSaleReceipt, savedReceipt } from './sale-receipt.ts';
@@ -98,8 +98,12 @@ export type ManualPaymentBody = {
   lineItems?: ManualLineInput[];
 };
 
+/** What a recorded payment can go to: the register's categories, and a membership fee, which is never tuition. */
+export type ManualCategoryId = PosCategoryId | typeof MEMBERSHIP_FEE;
+const categoryLabel = (id: string) => (id === MEMBERSHIP_FEE ? MEMBERSHIP_FEE_LABEL : posCategoryLabel(id));
+
 export type NormalizedManualLine = {
-  category: PosCategoryId;
+  category: ManualCategoryId;
   categoryLabel: string;
   description: string;
   amountCents: number;
@@ -124,7 +128,8 @@ function isRealDate(value: string): boolean {
 
 function normalizeLine(raw: ManualLineInput, index: number): NormalizedManualLine {
   const where = `Line ${index + 1}`;
-  if (!posCategoryOk(raw.category)) {
+  const fee = raw.category === MEMBERSHIP_FEE;
+  if (!fee && !posCategoryOk(raw.category)) {
     throw new CrmError(400, 'bad_category', `${where}: an unknown revenue category.`);
   }
   const amountCents = Number(raw.amountCents);
@@ -138,15 +143,16 @@ function normalizeLine(raw: ManualLineInput, index: number): NormalizedManualLin
   if (!Number.isInteger(qty) || qty <= 0 || qty > 999) {
     throw new CrmError(400, 'bad_qty', `${where}: quantity must be a whole number from 1 to 999.`);
   }
-  const description = String(raw.description || '').slice(0, 200);
+  // A fee with no note still says what it was, on the receipt and in every list.
+  const description = String(raw.description || '').slice(0, 200) || (fee ? MEMBERSHIP_FEE_LABEL : '');
   // A register page from before the server worked out tax sent it as a line of its own.
   if (/^sales tax$/i.test(description.trim())) {
     throw new CrmError(409, 'page_out_of_date', 'This page is out of date. Refresh it and ring up the sale again. Nothing was recorded.');
   }
   const kind = raw.kind === 'item' || raw.kind === 'event' ? raw.kind : 'misc';
   return {
-    category: raw.category as PosCategoryId,
-    categoryLabel: posCategoryLabel(raw.category as string),
+    category: raw.category as ManualCategoryId,
+    categoryLabel: categoryLabel(raw.category as string),
     description,
     amountCents,
     qty,
@@ -169,7 +175,7 @@ export type ManualPaymentDraft = {
   tuitionPaidOnce: boolean;
   lines: NormalizedManualLine[];
   totalCents: number;
-  byCategory: Array<{ category: PosCategoryId; label: string; amountCents: number }>;
+  byCategory: Array<{ category: ManualCategoryId; label: string; amountCents: number }>;
   charged: false;
 };
 
@@ -223,8 +229,8 @@ export function buildManualPaymentDraft(body: ManualPaymentBody, today: string =
     byCategoryMap.set(line.category, (byCategoryMap.get(line.category) || 0) + line.lineTotalCents);
   }
   const byCategory = [...byCategoryMap.entries()].map(([category, amountCents]) => ({
-    category: category as PosCategoryId,
-    label: posCategoryLabel(category),
+    category: category as ManualCategoryId,
+    label: categoryLabel(category),
     amountCents,
   }));
 

@@ -23,6 +23,14 @@ import { creditedDescription } from './tuition-credits.ts';
 /** The ledger categories that pay a monthly bill. */
 export const TUITION_KINDS = ['tuition', 'gn_classes', 'gn_after_school'];
 
+/**
+ * A fee for a membership, such as an upgrade fee or an entry fee. It is LVLUP income and it is
+ * never tuition: it is not in TUITION_KINDS, so no bill is closed with it, none waits for it as
+ * paid ahead, and it always gets a receipt. Recorded payments only. The register has no such line.
+ */
+export const MEMBERSHIP_FEE = 'membership_fee';
+export const MEMBERSHIP_FEE_LABEL = 'Membership fee';
+
 export type LedgerLine = {
   /** A revenue category id from pos-charge.ts, such as tuition, retail, or gn_classes. */
   category: string;
