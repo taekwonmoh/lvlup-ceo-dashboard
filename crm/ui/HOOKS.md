@@ -166,3 +166,33 @@ Payments of a membership upgrade: the upgrade fee, a year paid in full, the rest
 
 `ctx` is `moneyCtx()` in `staff.js`. On the profile it also has `owner`, true for an owner login. `methods` are the saved cards and bank accounts of the family, as the payment plans get them.
 A payment is taken in two steps: `POST /v1/upgrades/:upgradeId/dues/:dueId/take` with `quote: true` shows the amount, the card or bank fee and the total, then the press sends only `paymentMethodId` and `expectedTotalCents` (and `checkedInvoice` after the server asked about an earlier charge). This file never sends an amount, a category or a key. The other calls are `.../close`, `/v1/upgrades/:upgradeId/fee-discount`, `/v1/memberships/:id/upgrade-year` and `/v1/upgrades/step-downs/:id/finish`. The Upgrade step itself is in `plan-change.js` and is drawn only when a transfer preview carries `upgrade`.
+
+## window.CrmLeadProfile (lead-profile.js), acts `lp-`
+
+One lead, opened. A lead card on Leads or Trials, a lead in Find, and "Open lead" on a class list all call `openLead(id, hint)` in `staff.js`, which opens this file over the page that is there. The address gets `#lead/<id>`, so Back closes it. On an iPad on its side, on Leads or Trials, it draws beside the list in place of a drawer.
+
+| Call | When |
+|---|---|
+| `open(ctx, id, hint)` | A lead was picked. `hint` is `{ name, parent, locationId }` from the row, shown until the lead is read. |
+| `close()` | Close, Back, another page, or a student was opened. |
+| `html(ctx)` | The inside of the drawer or of the side panel. `''` when no lead is open. |
+| `handle(act, el, ctx)` | Every tap. Close itself is the `close` act of every profile. |
+| `onInput(target, ctx)` | Typing. Returns true when the box was its own (`lp-…`). |
+| `reload(ctx)` | Something about the open lead was saved somewhere else. |
+
+`ctx`: `esc, api, render, toast, icon, today, query (the side, as the lists send it), compose (the message window, or null), openMember(id), openLead(id), enroll(leadId) or null, showInList(lead), loaded(lead), changed(lead)`.
+It reads `GET /v1/leads/:id`. Edit, Close this lead and Add a note show only when the answer's `can.edit` / `can.note` say so, which needs the switch `lead_profile_edit`. Message calls `ctx.compose({ channel, replace: true, lead: { id, name, parent, locationId, hasPhone, hasEmail }, recipients: [{ memberId: id, leadId: id, name }] })`, the same call a class list makes for a first-class child.
+
+## window.CrmLeadLists (lead-lists.js), acts `ll-`
+
+Two pages under People, each with its own address: `#first-classes` (every first class from today on, the soonest first) and `#lead-duplicates` (leads that may be the same person, with why each group matched). Leads and Trials link to both, and the Trials this week number on Today links to the first. `staff.js` draws them from `peopleBody()` when `owns(view)` says so.
+
+| Call | When |
+|---|---|
+| `owns(view)` | True for `first-classes` and `lead-duplicates`. |
+| `page(ctx)` | The page for `ctx.view`. Asks the server again when the page, the school or the side changed. |
+| `handle(act, el, ctx)` | Every tap. A name opens the lead's profile with `ctx.openLead`. |
+| `forget()` | Drops what was loaded. |
+
+`ctx` is `leadCtx()` in `staff.js`, which also carries `view, school (the school picker, or 'all'), side, seesContact, schoolName(id)`.
+The pages read `GET /v1/leads/first-classes` and `GET /v1/leads/duplicates`. Merge shows only when the answer says `canMerge`, which needs the switch `lead_merge` and a school lead, a manager or an owner. It asks first, in the page, then sends `POST /v1/leads/merge { keepId, mergeIds }`. The event filter on the lists reads `GET /v1/leads/events`.

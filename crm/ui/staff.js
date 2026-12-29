@@ -147,6 +147,7 @@
     railExpanded: false,
     railCollapsed: false,
     leadPick: '',
+    leadOpen: '', // the lead whose profile is open. See ui/lead-profile.js
     classOpen: '',
     reviewLogs: false,
     logCategory: 'booster',
@@ -243,6 +244,8 @@
     pipelineEventId: '',
     pipelineEventMode: 'registered',
     pipelineSource: '',
+    pipeQ: '', // what was typed in the search box above Leads and Trials
+    pipeSort: '', // '' is newest first
     adsLive: null,
     // Social posting queue (GET/POST /v1/social/submissions).
     socialLive: null,
@@ -419,7 +422,7 @@
     '#settings-shop': 'shop',
     '#settings-email': 'email',
   };
-  var PEOPLE_HASH = { '#map': 'map', '#funnel': 'funnel', '#testing': 'belttest' };
+  var PEOPLE_HASH = { '#map': 'map', '#funnel': 'funnel', '#testing': 'belttest', '#first-classes': 'first-classes', '#lead-duplicates': 'lead-duplicates' };
   /** The live desk opens only pages that run on real records. ui/live-pages.js holds the list. */
   function pageReady(kind, id) { return !window.CrmLivePages || window.CrmLivePages.ready(kind, id); }
   function openSettingsHash(hash) {
@@ -924,14 +927,16 @@
     if (window.CrmLivePages) window.CrmLivePages.settle(ui);
     if (liveDesk() && window.CrmSide) window.CrmSide.settle(ui);
     settleShift();
+    // A lead's profile belongs to the page it was opened on. Another page closes it.
+    if (ui.leadOpen && ui.leadOpenPage !== pageAddress()) closeLead();
     ensureProductivity();
     if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
     if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
     var keepY = ui.holdScroll ? window.scrollY : null;
     if (!nav.queued) nav.y = window.scrollY;
     // The same student, class or event stays where it was read to. The payment sheet starts each step at its top.
-    var panelOf = { '.drawer .panel': ui.drawer, '.roster-sheet .panel': ui.classOpen, '.event-sheet .panel': ui.eventFocus,
-      '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' '),
+    var panelOf = { '.drawer .panel': ui.drawer || ui.leadOpen, '.roster-sheet .panel': ui.classOpen, '.event-sheet .panel': ui.eventFocus,
+      '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer || ui.leadOpen, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' '),
       '.tx-refund .panel': window.CrmTransactions && window.CrmTransactions.at ? window.CrmTransactions.at() : '',
       '.cmd-list': 'find ' + (ui.cmdQuery || ''), '.roster-hits': ui.rosterFind && ui.rosterFind.hits };
     var keepPanels = Object.keys(panelOf).concat(ui.holdScroll ? ['.mp-sheet .panel', '.sp-sheet .panel'] : []).map(function (sel) {
@@ -969,7 +974,7 @@
       bottomNav() +
       '</nav>' + composeFab() + moreSheet() + connectSheet() +
       // From the back to the front: the class list or event, the student opened from it, then payments and messages.
-      classRosterSheet() + eventDetailSheet() + drawer() + checkInBar() + walkinPaymentSheet() + qboDrawer() +
+      classRosterSheet() + eventDetailSheet() + drawer() + leadDrawer() + checkInBar() + walkinPaymentSheet() + qboDrawer() +
       (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') + (window.CrmEventCancel ? window.CrmEventCancel.dialog(eventCancelCtx()) : '') +
       (window.CrmSplitPay ? window.CrmSplitPay.dialog(moneyCtx()) + window.CrmSplitUnpaid.dialog(moneyCtx()) : '') +
       (window.CrmViewAs ? window.CrmViewAs.dialog(esc) : '') +
@@ -1056,7 +1061,7 @@
    * was opened. Typing, filters, Find, messages and payment sheets are never in an entry, so Back
    * cannot open one again or repeat what it did. An entry holds { page, layers, y, from }. */
   var nav = { page: location.hash || '', now: null, y: 0, wantY: null, wantUntil: 0, queued: false, leaving: false, replace: false, arrived: false, skipHash: null };
-  var LAYER_HASH = /^#(class|event|member)\/([^/]+)$/;
+  var LAYER_HASH = /^#(class|event|member|lead)\/([^/]+)$/;
   try { history.scrollRestoration = 'manual'; } catch (err) { /* older browsers */ }
 
   /** The Go Ninja side has its own Back in ui/side.js: a step for each of its pages, and one for a sheet, a child's
@@ -1104,7 +1109,7 @@
 
   /** What is open over the page, from the back to the front. */
   function layersNow() {
-    return [ui.classOpen ? '#class/' + ui.classOpen : '', ui.eventFocus ? '#event/' + ui.eventFocus : '', ui.drawer ? '#member/' + ui.drawer : '', ui.waiverScreen ? '#waiver' : ''].filter(Boolean);
+    return [ui.classOpen ? '#class/' + ui.classOpen : '', ui.eventFocus ? '#event/' + ui.eventFocus : '', ui.drawer ? '#member/' + ui.drawer : '', ui.leadOpen ? '#lead/' + ui.leadOpen : '', ui.waiverScreen ? '#waiver' : ''].filter(Boolean);
   }
 
   function entryKey(entry) { return [entry.page].concat(entry.layers).join(' '); }
@@ -1180,7 +1185,7 @@
 
   function readAddress(hash) {
     var link = LAYER_HASH.exec(hash);
-    var page = nav.now ? nav.now.page : link ? { class: '#schedule', event: '#events', member: '#members' }[link[1]] : '';
+    var page = nav.now ? nav.now.page : link ? { class: '#schedule', event: '#events', member: '#members', lead: '#leads' }[link[1]] : '';
     return { desk: 1, page: link ? page : hash || '#today', layers: link ? [hash] : [], y: 0, from: nav.now ? entryKey(nav.now) : '' };
   }
 
@@ -1188,12 +1193,13 @@
   function linkId(text) { try { return decodeURIComponent(text); } catch (e) { return ''; } }
 
   function openLayers(layers) {
-    var want = { class: '', event: '', member: '' };
+    var want = { class: '', event: '', member: '', lead: '' };
     (layers || []).forEach(function (layer) { var part = LAYER_HASH.exec(layer); if (part) want[part[1]] = linkId(part[2]); });
     ui.waiverScreen = '';
     if (ui.classOpen !== want.class) { ui.classOpen = want.class; ui.classLink = want.class && !classById(want.class) ? want.class : ''; ui.liveSessionRoster = null; if (want.class && liveSignedIn()) pullSessionRoster(want.class); }
     if ((ui.eventFocus || '') !== want.event) { if (want.event) openEvent(want.event); else closeEvent(); }
     if ((ui.drawer || '') !== want.member) { if (want.member) openMember(want.member); else closeMember(); }
+    if ((ui.leadOpen || '') !== want.lead) { if (want.lead) openLead(want.lead); else closeLead(); }
   }
 
   /** Puts a page, and what was open over it, back on the screen. Nothing is sent. */
@@ -1203,7 +1209,7 @@
     nav.arrived = true;
     ui.cmdOpen = false;
     ui.moreOpen = false;
-    if (!samePage) { ui.classOpen = ''; closeEvent(); closeMember(); ui.waiverScreen = ''; ui.partyScreen = ''; showPage(entry.page); }
+    if (!samePage) { ui.classOpen = ''; closeEvent(); closeMember(); closeLead(); ui.waiverScreen = ''; ui.partyScreen = ''; showPage(entry.page); }
     openLayers(entry.layers);
     if (samePage) ui.holdScroll = true;
     else { nav.wantY = entry.y || 0; nav.wantUntil = Date.now() + 5000; }
@@ -1262,6 +1268,56 @@
     incidentDone(ui.drawer);
     ui.memberEdit = null;
     return true;
+  }
+
+  /* ---- one lead, opened (ui/lead-profile.js) ---- */
+  function leadDesk() { return liveDesk() && window.CrmLeadProfile ? window.CrmLeadProfile : null; }
+  function leadCtx() {
+    return {
+      esc: esc, api: uiLib.api, render: function () { ui.holdScroll = true; render(); }, toast: toast, icon: uiLib.icon, today: store.today,
+      query: sideQuery(), compose: can('messaging') ? openQuickCompose : null, openMember: openMember, openLead: openLead,
+      view: ui.peopleView || '', school: store.schoolScope || 'all', side: sideNow(), seesContact: !ui.actorCoach, schoolName: function (id) { return (uiLib.school(id) || {}).name || 'this school'; },
+      enroll: !ui.actorCoach ? function (leadId) { openEnrollment(leadId); } : null,
+      showInList: function (lead) { showLeadInList(lead); },
+      // Enroll looks the lead up by id, so it has to know a lead that is on no list on the screen.
+      loaded: function (lead) {
+        ui.foundLead = { kind: 'lead', id: lead.id, name: lead.name, guardianName: lead.parentName, childAge: lead.age === null || lead.age === undefined ? null : String(lead.age), locationId: lead.locationId, pipelineStatus: lead.stage };
+      },
+      changed: function () { if (ui.tab === 'people' && ui.peopleView === 'pipeline') pullPipeline(); },
+    };
+  }
+  /** Opens a lead's profile over the page that is there. hint: { name, parent, locationId } of the row that was tapped. */
+  function openLead(id, hint) {
+    if (!id) return;
+    if (!leadDesk()) { ui.leadPick = id; ui.holdScroll = true; render(); return; } // sample data has no profile to read
+    if (ui.drawer) { if (!mayLeaveMember()) { ui.holdScroll = true; render(); return; } closeMember(); }
+    ui.cmdOpen = false;
+    ui.moreOpen = false;
+    ui.leadOpen = id;
+    ui.leadOpenPage = pageAddress();
+    ui.leadPick = id;
+    ui.holdScroll = true;
+    leadDesk().open(leadCtx(), id, hint || null);
+    render();
+  }
+  function closeLead() {
+    ui.leadOpen = '';
+    if (window.CrmLeadProfile) window.CrmLeadProfile.close();
+  }
+  /** The Leads or Trials list, at this lead. */
+  function showLeadInList(lead) {
+    closeLead();
+    ui.classOpen = '';
+    ui.pipeQ = lead.name || '';
+    if (sideNow() !== 'goninja' && lead.locationId && store.schoolScope && store.schoolScope !== 'all' && store.schoolScope !== lead.locationId) applyScope(lead.locationId, false);
+    openMemberStage(lead.stage === 'new' || lead.stage === 'lost' ? 'leads' : 'trials');
+    ui.leadPick = lead.id;
+    render();
+  }
+  function leadDrawer() {
+    if (!ui.leadOpen || !leadDesk()) return '';
+    if (isIpadLandscape() && ui.tab === 'people') return '';
+    return '<div class="drawer lead-drawer" role="dialog" aria-modal="true" aria-label="Lead"><div class="panel">' + leadDesk().html(leadCtx()) + '</div></div>';
   }
 
   function closeMember() {
@@ -1328,11 +1384,8 @@
       ui: ui, esc: esc, api: uiLib.api, render: function () { ui.holdScroll = true; render(); }, rules: rules, school: uiLib.school,
       today: store.today, now: clockNow(), where: where || 'sheet', can: can, checkIn: checkInCtx(), toast: toast,
       openMember: openMember, compose: can('messaging') ? openQuickCompose : null, manySchools: severalSchools(), side: sideNow() === 'both' ? '' : sideNow(),
-      // lead: { id, name, parent, age, locationId, status }. Opens the trials page at that lead.
-      openLead: function (lead) {
-        ui.classOpen = '';
-        goLead(lead.id, lead);
-      },
+      // lead: { id, name, parent, age, locationId, status }. Opens that lead's profile over the class.
+      openLead: function (lead) { goLead(lead.id, lead); },
       enroll: !ui.actorCoach ? function (leadId) { ui.classOpen = ''; openEnrollment(leadId); } : null,
       // Today's card of first classes, the calls, and the pipeline say the same child came.
       leadMarked: function () {
@@ -1391,6 +1444,7 @@
       ui.knownPeople[id] = Object.assign(mapMember({ id: id, name: (row && row.getAttribute('data-name')) || 'Student' }), { school: (row && row.getAttribute('data-school')) || '' });
     }
     ui.drawer = id;
+    closeLead(); // one profile at a time
     ui.drawerRefused = liveDesk() && !STUDENT_ID.test(id) ? id : '';
     ui.waiverScreen = ''; // The sign page is about one student. Another profile closes it.
     ui.leadPick = '';
@@ -2070,7 +2124,10 @@
   function findWords(row) {
     var place = uiLib.school(row.locationId);
     // The parent comes early: two students with one name are told apart by it, and a phone cuts off the end of a long line.
-    return [row.age != null && row.age !== '' ? 'Age ' + row.age : '', row.parent ? 'Parent ' + row.parent : '', row.belt && row.belt !== 'Member' ? row.belt : '', place && place.name ? place.name : ''].filter(Boolean).join(' · ');
+    // One person who asked at more than one school is one row, and the row says where else.
+    var also = (row.alsoAt || []).map(function (id) { return (uiLib.school(id) || {}).name; }).filter(Boolean);
+    var where = place && place.name ? place.name + (also.length ? ', also a lead at ' + also.join(' and ') : '') : '';
+    return [row.age != null && row.age !== '' ? 'Age ' + row.age : '', row.parent ? 'Parent ' + row.parent : '', row.belt && row.belt !== 'Member' ? row.belt : '', where].filter(Boolean).join(' · ');
   }
 
   /** Students and leads for what is typed. The loaded roster answers at once. The server then
@@ -2179,11 +2236,12 @@
     window.CrmGoNinjaHome.openFound(gnCtx(), id);
   }
 
-  /** A lead opens in Leads, with their card first. */
+  /** A lead opens as its own profile, over the page that is there. Sample data has none, so there it opens in the list. */
   function goLead(id, lead) {
     var hit = lead || searchHit(id);
     ui.foundLead = hit ? { kind: 'lead', id: hit.id, name: hit.name, guardianName: hit.parent, childAge: hit.age, locationId: hit.locationId, pipelineStatus: hit.status } : null;
-    openMemberStage(hit && hit.status !== 'new' ? 'trials' : 'leads');
+    if (leadDesk()) { ui.profileScreen = ''; openLead(id, hit ? { name: hit.name, parent: hit.parent, locationId: hit.locationId } : null); return; }
+    openMemberStage(hit && hit.status && hit.status !== 'new' ? 'trials' : 'leads');
     ui.leadPick = id;
     render();
   }
@@ -3224,9 +3282,10 @@
     if (!isIpadLandscape()) return html;
     var view = ui.peopleView || 'members';
     if (view !== 'members' && view !== 'pipeline' && view !== 'leads') return html;
-    if (!ui.drawer && membersList()) return html; // the table has the whole width until a student is opened
+    if (!ui.drawer && !(ui.leadOpen && leadDesk()) && membersList() && view === 'members') return html; // the table has the whole width until a student is opened
     var detail = ui.drawer
       ? drawerInner()
+      : ui.leadOpen && leadDesk() ? leadDesk().html(leadCtx())
       : (ui.leadPick ? leadDetailHtml(ui.leadPick) : '<div class="ipad-empty"><strong>Select a person</strong><p>Tap a name to keep the list in place and open the profile here.</p></div>');
     return '<div class="ipad-split members-split" data-split="members"><div class="ipad-split-master">' + html +
       '</div><aside class="ipad-split-detail" aria-label="Member profile">' + detail + '</aside></div>';
@@ -3249,6 +3308,7 @@
     if (liveDesk() && !liveSignedIn()) return '<h1>Members</h1>' + liveRosterStatusHtml() + '<button type="button" class="big primary" data-act="sign-open">Sign in</button>';
     var studio = window.CrmStudio;
     if (view === 'pipeline') return memberStageSwitch() + pipelineView();
+    if (liveDesk() && window.CrmLeadLists && window.CrmLeadLists.owns(view)) return window.CrmLeadLists.page(leadCtx());
     if (view === 'ads') return adsReportView();
     if (view === 'social') return socialView();
     if (view === 'audience') {
@@ -9748,19 +9808,33 @@
         '&eventMode=' + encodeURIComponent(ui.pipelineEventMode || 'registered')
       : '';
     var src = ui.pipelineSource ? '&source=' + encodeURIComponent(ui.pipelineSource) : '';
+    var leadList = bucket === 'leads' || bucket === 'trials';
+    var find = leadList && String(ui.pipeQ || '').trim() ? '&q=' + encodeURIComponent(String(ui.pipeQ).trim()) : '';
+    var sort = leadList && ui.pipeSort ? '&sort=' + encodeURIComponent(ui.pipeSort) : '';
+    // The side of the page goes along, so LVLUP with every school chosen never lists a Go Ninja lead, and the reverse.
+    var sideAsk = sideNow() === 'both' ? '' : '&side=' + encodeURIComponent(sideNow());
     var asked = askedFor();
     var turn = ui.pipelineTurn = (ui.pipelineTurn || 0) + 1;
     ui.pipelineWaiting = true;
-    uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev + src).then(function (res) {
+    uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev + src + find + sort + sideAsk).then(function (res) {
       if (asked !== askedFor()) {
         // A saved link asks before the login has said which school it has. Then this answer is for another place, so ask once more.
         if (turn === ui.pipelineTurn) { ui.pipelineWaiting = false; if (liveSignedIn()) pullPipeline(); }
         return;
       }
-      // A newer question is on its way, for another list of the same school. Its answer is the one to draw.
+      // A newer question is on its way (somebody typed on, or another list of the same school was asked for). Only its answer is drawn.
       if (turn !== ui.pipelineTurn) return;
       ui.pipelineWaiting = false;
-      if (res.ok && res.body && res.body.rows) { ui.pipelineLive = res.body; ui.pipelineError = ''; render(); return; }
+      if (res.ok && res.body && res.body.rows) {
+        // Somebody is typing in the search box. The list under it is drawn again and the cursor stays where it was.
+        var typing = (document.activeElement || {}).id === 'pipe-q';
+        ui.pipelineLive = res.body; ui.pipelineError = '';
+        if (typing) ui.holdScroll = true;
+        render();
+        var box = typing ? document.getElementById('pipe-q') : null;
+        if (box && box.focus) { box.focus(); if (box.setSelectionRange) box.setSelectionRange(box.value.length, box.value.length); }
+        return;
+      }
       ui.pipelineLive = null;
       ui.pipelineError = 'This list did not load.' + (res.offline ? ' The CRM did not answer.' : '');
       if (liveDesk()) render();
@@ -9770,11 +9844,22 @@
   // Events for the registration-filter picker. Reuses the staff events list; cached
   // once per session. The picker only appears when there are events to pick, so in
   // sample/preview mode (no live events) the pipeline list behaves exactly as before.
+  /** The events the list can be narrowed to: the chosen school's own, never a private lesson or a party, the next one first. */
   function pullPipelineEvents() {
-    if (uiLib.dataMode() !== 'live' || !uiLib.token() || ui.pipelineEvents) return;
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) return;
+    var bucket = ui.pipelineBucket || 'leads';
+    var scope = store.schoolScope || 'all';
+    var ask = ['for=' + (bucket === 'leads' || bucket === 'trials' ? 'leads' : 'members')].concat(sideQuery()).concat(scope === 'all' ? [] : ['locationId=' + encodeURIComponent(scope)]).join('&');
+    if (ui.pipelineEventsKey === ask) return;
+    ui.pipelineEventsKey = ask;
     ui.pipelineEvents = [];
-    uiLib.api('/v1/events/admin').then(function (res) {
-      if (res.ok && res.body && res.body.events) { ui.pipelineEvents = res.body.events; render(); }
+    uiLib.api('/v1/leads/events?' + ask).then(function (res) {
+      if (ui.pipelineEventsKey !== ask) return;
+      if (!(res.ok && res.body && res.body.events)) return;
+      ui.pipelineEvents = res.body.events;
+      // An event of another school is not in this list, so it cannot keep hiding everybody.
+      if (ui.pipelineEventId && !ui.pipelineEvents.some(function (ev) { return String(ev.id) === ui.pipelineEventId; })) { ui.pipelineEventId = ''; ui.pipelineLive = null; pullPipeline(); }
+      render();
     });
   }
 
@@ -9810,7 +9895,7 @@
       : (row.cancelsOn ? 'Ends ' + rules.prettyDate(row.cancelsOn) + ' · ' : '') + (row.programLabel || 'Member') + (row.rankLabel ? ' · ' + row.rankLabel : '') +
         (row.familyHold ? ' · placed online by the family' : '') + (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
         (row.cancelReason ? ' · ' + row.cancelReason : '');
-    return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-id="' + esc(row.id) + '"><div class="split"><strong>' + esc(row.name) + '</strong>' + badge + '</div>' +
+    return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-kind="' + (row.kind === 'lead' ? 'lead' : 'member') + '" data-id="' + esc(row.id) + '"><div class="split">' + (row.kind === 'lead' && leadDesk() ? '<button type="button" class="pipe-name" data-act="lead-pick" data-kind="lead" data-id="' + esc(row.id) + '"><strong>' + esc(row.name) + '</strong></button>' : '<strong>' + esc(row.name) + '</strong>') + badge + '</div>' +
       '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' + (row.asks && window.CrmWebAsks ? window.CrmWebAsks.leadHtml(webCtx(), row) : '') +
       (row.kind === 'lead' && window.CrmReferrals ? window.CrmReferrals.leadHtml(row) : '') +
       (liveDesk() && ui.pipeStep && ui.pipeStep.id === row.id ? window.CrmPipeStep.html(esc, ui, row.id, store.today) : '<div class="pipe-actions">' + pipeActions(row) + '</div>') + '</article>';
@@ -9826,19 +9911,20 @@
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pipe-bucket" data-bucket="' + b[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
         esc(b[1]) + (typeof n === 'number' ? ' <span class="chip-count">' + n + '</span>' : '') + '</button>';
     }).join('');
-    // The lead Find opened comes first, also when the school picker is on another school.
-    var found = ui.foundLead && ui.foundLead.id === ui.leadPick && (bucket === 'leads' || bucket === 'trials') ? ui.foundLead : null;
+    // Only what the server listed for this stage, school and filter. A lead opened from Find has its own profile,
+    // and is never put on top of a list it does not belong to: that made the count and the filters wrong.
     var rows = (data0.rows || []);
-    if (found) rows = [rows.filter(function (row) { return row.id === found.id; })[0] || found].concat(rows.filter(function (row) { return row.id !== found.id; }));
     var waiting = liveDesk() && !(ui.pipelineLive && ui.pipelineLive.status === bucket);
     var body = waiting ? (ui.pipelineError ? tryAgainHtml(ui.pipelineError, 'retry-pipeline') : '<p class="quiet">Loading…</p>')
-      : rows.length ? rows.map(pipeCard).join('') : bucket === 'hold' && liveDesk() && !ui.actorCoach && window.CrmFamilyHolds && window.CrmFamilyHolds.listed() ? '<p class="quiet">No one is on hold today.</p>' : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
+      : rows.length ? rows.map(pipeCard).join('') : bucket === 'hold' && liveDesk() && !ui.actorCoach && window.CrmFamilyHolds && window.CrmFamilyHolds.listed() ? '<p class="quiet">No one is on hold today.</p>' : liveDesk() && (bucket === 'leads' || bucket === 'trials') && (String(ui.pipeQ || '').trim() || ui.pipelineSource) ? '<p class="quiet">Nobody here matches. Clear the search or pick All sources.</p>'
+      : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
     var flow = sideNow() === 'goninja' ? '' : '<p class="pipe-flow meta">Leads → Trials → Active → On Hold / Canceled</p>';
     return hqBackNav('pipeline') +
       '<h1>' + (sideNow() === 'goninja' ? 'Leads' : 'Members pipeline') + '</h1><p class="lede">' + (sideNow() === 'goninja' ? 'New families, from the first call to the first visit. Nothing on this page charges a card.' : liveDesk() ? 'Everyone from first call to member, by stage. Nothing on this page charges a card.' : 'Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.') + '</p>' +
       flow +
       '<div class="chips pipe-buckets" role="tablist" aria-label="Pipeline stage">' + chips + '</div>' +
       (liveDesk() && (bucket === 'leads' || bucket === 'trials') && !ui.actorCoach ? '<div class="profile-actions"><button type="button" class="big primary" data-act="add-lead">Add a lead</button></div>' : '') +
+      pipeTools(bucket) +
       pipeSourceFilter() +
       pipeEventFilter() +
       (liveDesk() && window.CrmFamilyHolds && !ui.actorCoach ? window.CrmFamilyHolds.listHtml(moneyCtx(), bucket) : '') +
@@ -9857,8 +9943,20 @@
     return source === filter;
   }
 
+  /** Search and sort above Leads and Trials. The server searches and sorts, so the list is right past the first page too. */
+  function pipeTools(bucket) {
+    if (!liveDesk() || (bucket !== 'leads' && bucket !== 'trials')) return '';
+    var sorts = [['', 'Newest first'], ['oldest', 'Oldest first'], ['name', 'Name'], ['next', 'Next step']];
+    return '<div class="pipe-tools"><label>Search<input id="pipe-q" type="search" autocomplete="off" placeholder="' + (ui.actorCoach ? 'Name or parent' : 'Name, parent, email or phone') + '" value="' + esc(ui.pipeQ || '') + '"></label>' +
+      '<label>Sort by<select id="pipe-sort">' + sorts.map(function (opt) {
+        return '<option value="' + opt[0] + '"' + ((ui.pipeSort || '') === opt[0] ? ' selected' : '') + '>' + esc(opt[1]) + '</option>';
+      }).join('') + '</select></label></div>' +
+      // Go Ninja sells sessions and has no first classes, so that link is for LVLUP only.
+      '<div class="chips ll-links">' + (sideNow() === 'goninja' ? '' : '<a class="chip" href="#first-classes">First classes coming up</a>') + (ui.actorCoach ? '' : '<a class="chip" href="#lead-duplicates">Possible duplicates</a>') + '</div>';
+  }
+
   function pipeSourceFilter() {
-    var options = [['', 'All sources'], ['meta', 'Meta'], ['google', 'Google'], ['website', 'Website']];
+    var options = [['', 'All sources'], ['meta', 'Meta'], ['google', 'Google'], ['website', 'Website']].concat(liveDesk() ? [['desk', 'Front desk'], ['gymdesk', 'GymDesk']] : []);
     var chips = options.map(function (opt) {
       var on = (ui.pipelineSource || '') === opt[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pipe-source" data-source="' + esc(opt[0]) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(opt[1]) + '</button>';
@@ -9933,12 +10031,21 @@
   // HAVE or HAVE NOT registered for it. Only rendered when live events exist to pick,
   // so the default (no control, all students) is unchanged in sample/preview mode.
   function pipeEventFilter() {
-    var events = sideNow() === 'goninja' ? [] : ui.pipelineEvents || [];
-    if (!events.length) return '';
-    var eventOpts = [['', 'All students (no event filter)']].concat(events.map(function (ev) {
+    var all = sideNow() === 'goninja' ? [] : ui.pipelineEvents || [];
+    if (!all.length) return '';
+    var several = (store.schoolScope || 'all') === 'all';
+    var labelOf = function (ev) {
       var when = String(ev.startsOn || ev.starts_on || '').slice(0, 10);
-      var label = (ev.name || 'Event') + (when ? ' · ' + rules.prettyDate(when) : '');
-      return [String(ev.id), label];
+      return (ev.name || 'Event') + (when ? ' · ' + rules.prettyDate(when) : '') + (several && ev.school ? ' · ' + ev.school : '');
+    };
+    // What is typed narrows the list. The event that is picked stays in it.
+    var typed = String(ui.pipeEventQ || '').trim().toLowerCase();
+    var events = all.filter(function (ev) { return !typed || String(ev.id) === ui.pipelineEventId || labelOf(ev).toLowerCase().indexOf(typed) >= 0; });
+    var searchBox = all.length > 8 || typed
+      ? '<label>Find an event<input id="pipe-event-q" type="search" autocomplete="off" placeholder="Name of the event" value="' + esc(ui.pipeEventQ || '') + '"></label>'
+      : '';
+    var eventOpts = [['', typed ? events.length + (events.length === 1 ? ' event matches' : ' events match') : 'All students (no event filter)']].concat(events.map(function (ev) {
+      return [String(ev.id), labelOf(ev)];
     }));
     var opt = function (o, value) {
       return '<option value="' + esc(o[0]) + '"' + (o[0] === value ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
@@ -9951,7 +10058,7 @@
             .map(function (o) { return opt(o, ui.pipelineEventMode || 'registered'); }).join('') +
         '</select></label>'
       : '';
-    return '<section class="card pipe-event-filter"><div class="aud-grid">' + eventSelect + modeSelect + '</div>' +
+    return '<section class="card pipe-event-filter"><div class="aud-grid">' + searchBox + eventSelect + modeSelect + '</div>' +
       '<p class="meta">Filters the listed students only. Stage counts above stay totals.</p></section>';
   }
 
@@ -11721,6 +11828,8 @@
     if (shiftDesk() && shiftDesk().handle(act, el)) return;
     if (/^sd-/.test(act) && window.CrmSide && window.CrmSide.handle(act, el, sideCtx())) return;
     if (/^(gh|ak|cd|gk|gb|gc)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
+    if (leadDesk() && leadDesk().handle(act, el, leadCtx())) return;
+    if (liveDesk() && window.CrmLeadLists && window.CrmLeadLists.handle(act, el, leadCtx())) return;
     if (liveDesk() && window.CrmClassList && window.CrmClassList.handle(act, el, classListCtx())) return;
     if (window.CrmEventMessages && window.CrmEventMessages.handle(act, el, eventMessagesCtx())) return;
     if (membersList() && membersList().handle(act, el, membersListCtx())) return;
@@ -12539,7 +12648,7 @@
       pullLiveLeads();
       return;
     }
-    if (act === 'close') { if (!mayLeaveMember()) return; closeMember(); ui.holdScroll = true; render(); return; }
+    if (act === 'close') { if (ui.leadOpen && !ui.drawer) { closeLead(); ui.holdScroll = true; render(); return; } if (!mayLeaveMember()) return; closeMember(); ui.holdScroll = true; render(); return; }
     if (act === 'life-plans') { ui.transferDraft = readTransfer(); pullTransferPlans(ui.transferDraft.locationId, el.getAttribute('data-old') === '1'); ui.holdScroll = true; render(); return; }
     if (act === 'life-open') { ui.transferDraft = null; ui.transferPlans = null; ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
@@ -12821,7 +12930,10 @@
     if (act === 'lead-pick') {
       // Drawing the card again would close the list somebody just opened on it.
       if (/^(INPUT|SELECT|OPTION|TEXTAREA|LABEL)$/.test(event.target.tagName)) return;
-      ui.leadPick = el.getAttribute('data-id') || '';
+      var pickedLead = el.getAttribute('data-id') || '';
+      var pickedRow = el.getAttribute('data-kind') === 'lead' ? pipelineData(ui.pipelineBucket || 'leads').rows.filter(function (row) { return row.id === pickedLead; })[0] : null;
+      if (pickedRow && leadDesk()) { openLead(pickedLead, { name: pickedRow.name, parent: pickedRow.guardianName, locationId: pickedRow.locationId }); return; }
+      ui.leadPick = pickedLead;
       ui.holdScroll = true;
       render();
       return;
@@ -13777,6 +13889,7 @@
         locationId: hit.locationId,
         familyName: hit.familyName || '',
         schoolName: place && place.name ? place.name : '',
+        alsoAt: hit.alsoAt || [],
         program: hit.membership || '',
       };
     });
@@ -14100,6 +14213,7 @@
     if (event.target.id === 'roster-q') { rosterFind(event.target.getAttribute('data-event')).q = event.target.value; pullRosterFind(); return; }
     if (event.target.id === 'pm-card-exp') { typeExpiry(event.target); return; }
     if (window.CrmCheckIn && window.CrmCheckIn.onInput(event.target, checkInCtx())) return;
+    if (leadDesk() && leadDesk().onInput(event.target, leadCtx())) return;
     if (liveDesk() && window.CrmClassList && window.CrmClassList.onInput && window.CrmClassList.onInput(event.target, classListCtx())) return;
     if (membersList() && membersList().onInput && membersList().onInput(event.target, membersListCtx())) return;
     if (ui.tab === 'pos' && window.CrmPosDesk && window.CrmPosDesk.onInput(event)) {
@@ -14207,6 +14321,20 @@
       render();
       var typed = document.getElementById('cmd-q');
       if (typed) { typed.focus(); typed.setSelectionRange(typed.value.length, typed.value.length); }
+      return;
+    }
+    if (event.target.id === 'pipe-event-q') {
+      ui.pipeEventQ = event.target.value;
+      ui.holdScroll = true;
+      render();
+      var eventBox = document.getElementById('pipe-event-q');
+      if (eventBox && eventBox.focus) { eventBox.focus(); if (eventBox.setSelectionRange) eventBox.setSelectionRange(eventBox.value.length, eventBox.value.length); }
+      return;
+    }
+    if (event.target.id === 'pipe-q') {
+      ui.pipeQ = event.target.value;
+      ui.holdScroll = true;
+      pullPipeline();
       return;
     }
     if (event.target.id === 'people-q' && liveDesk() && ui.peopleView === 'leads') {
@@ -14530,6 +14658,12 @@
     }
     if (event.target.id === 'school-scope' || event.target.id === 'mc-school') {
       applyScope(event.target.value, false);
+      return;
+    }
+    if (event.target.id === 'pipe-sort') {
+      ui.pipeSort = event.target.value || '';
+      ui.holdScroll = true;
+      pullPipeline();
       return;
     }
     if (event.target.id === 'pipe-event') {

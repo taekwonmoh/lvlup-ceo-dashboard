@@ -48,6 +48,11 @@ import { classOfLeads, moveBookedClass, worksTheDesk, type LeadClass } from './f
 import { isFirstClassSchool } from './first-class-titles.ts';
 import { dropIntroCredit } from './intro-credit.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { SIDE_LOCATIONS, sideOf } from './brand-side.ts';
+import { ageOn } from './lead-birth.ts';
+import { isSourceFilter, sourceFilterSql, sourceLabel, sourceValues } from './lead-source.ts';
+import { leadNames, stageSql } from './lead-stage.ts';
+import { leadColumns } from './lead-switch.ts';
 
 // ===========================================================================
 // Flag — WRITES gated OFF by default. READS need no flag.
@@ -143,6 +148,9 @@ type LeadRow = {
   source: string | null;
   trial_on: string | Date | null;
   created_at: string | Date | null;
+  guardian_first_name?: string | null;
+  guardian_last_name?: string | null;
+  birth_date?: string | null;
 };
 
 function dateText(value: string | Date | null): string | null {
@@ -150,27 +158,17 @@ function dateText(value: string | Date | null): string | null {
   return value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
 }
 
-const WEB_BADGES: Record<string, string> = { chat: 'Website chat', 'free-guide': 'Parent guide', 'booking-backup': 'Website form', 'party guest': 'Party guest' };
-
-/** A lead carries the website origin badge the mock shows on the Leads tab. */
+/** The badge on a lead card: where the lead came from, in plain words. One list for every page, in lead-source.ts. */
 function sourceBadge(source: string | null): string {
-  const raw = String(source || '').trim().toLowerCase();
-  if (!raw) return 'lvlupma.com';
-  if (raw === 'meta_ad' || raw === 'meta' || raw === 'facebook') return 'Meta';
-  if (raw === 'google_ad' || raw === 'google' || raw === 'google_ads') return 'Google';
-  if (raw === 'desk') return 'Front desk';
-  if (raw === 'lvlupma.com' || raw === 'website' || raw.startsWith('form:') || raw.startsWith('web')) {
-    return 'lvlupma.com';
-  }
-  return Object.hasOwn(WEB_BADGES, raw) ? WEB_BADGES[raw] : source as string;
+  return sourceLabel(source);
 }
 
+/** The student, else the parent. A placeholder an import wrote, such as "Website signup", is not a name. */
 function leadDisplayName(row: LeadRow): string {
   const child = String(row.child_name || '').trim();
-  if (child) return child;
-  const full = [row.first_name, row.last_name].map(s => String(s || '').trim()).filter(Boolean).join(' ');
-  if (full) return full;
-  return String(row.guardian_name || '').trim() || 'Lead';
+  const names = leadNames(row);
+  if (child && names.student) return child;
+  return names.student || names.parent || 'No name yet';
 }
 
 /** `contact` is false for a coach, who gets no parent's email here, as on Today. */
@@ -181,8 +179,10 @@ function leadView(row: LeadRow, firstClass: LeadClass | null, contact: boolean, 
     locationId: String(row.location_id),
     pipelineStatus: String(row.pipeline_status),
     name: leadDisplayName(row),
-    guardianName: row.guardian_name ? String(row.guardian_name) : null,
-    childAge: row.child_age ? String(row.child_age) : null,
+    // The parent only when it is another name than the student's: an import often wrote one name in both boxes.
+    guardianName: leadNames(row).parent || null,
+    childAge: row.birth_date && ageOn(String(row.birth_date)) !== null ? String(ageOn(String(row.birth_date))) : row.child_age ? String(row.child_age) : null,
+    birthDate: row.birth_date ? String(row.birth_date) : null,
     email: contact && row.email ? String(row.email) : null,
     source: row.source ? String(row.source) : null,
     sourceBadge: sourceBadge(row.source),
@@ -250,7 +250,7 @@ const MEMBER_STATUS_OF: Record<string, string> = { active: 'active', hold: 'hold
 export async function listPipeline(
   pool: SqlPool,
   actor: Actor | null,
-  opts: { status?: string; location?: string; q?: string; eventId?: string; eventMode?: string; source?: string },
+  opts: { status?: string; location?: string; q?: string; eventId?: string; eventMode?: string; source?: string; side?: string | null; sort?: string },
 ): Promise<DispatchResult> {
   const staff = requireStaff(actor);
   // A query string may ride in as an object on the search params; guard it too.
@@ -259,7 +259,14 @@ export async function listPipeline(
   const bucket = (opts.status || 'leads').trim() as PipelineBucket;
   if (!BUCKETS.includes(bucket)) throw new CrmError(400, 'bad_status', 'Unknown pipeline status.');
 
-  const scope = resolveScope(staff, opts.location);
+  // The page says which side it is on. A Go Ninja page never lists an LVLUP lead, and the reverse.
+  const side = sideOf(opts.side ?? null);
+  let scope = resolveScope(staff, opts.location);
+  if (side) {
+    const mine: readonly string[] = SIDE_LOCATIONS[side];
+    if (scope && scope.length === 1 && opts.location && !mine.includes(scope[0])) throw new CrmError(400, 'bad_side', 'That location is not on this side.');
+    scope = (scope ?? [...mine]).filter(id => mine.includes(id) && canSeeLocation(staff, id));
+  }
   const q = String(opts.q || '').trim();
   const like = q ? `%${q.replace(/[%_]/g, m => '\\' + m)}%` : null;
 
@@ -301,12 +308,17 @@ export async function listPipeline(
   const locFilter = '($1::text[] is null or location_id = any ($1::text[]))';
 
   // --- per-bucket counts (sub-nav badges) ---
+  // A lead with a first class on the books counts under Trials, also when its stored stage was never
+  // moved (lead-stage.ts). A lead that was merged into another one is in neither list.
+  const hasLeadColumns = await leadColumns(pool);
+  const notMergedSql = hasLeadColumns ? ' and l.merged_into_id is null' : '';
+  const STAGE = stageSql('l');
   const leadCounts = await pool.query(
     `select
-       count(*) filter (where pipeline_status = 'new') as leads,
-       count(*) filter (where pipeline_status in ('trial_booked', 'trial_attended')) as trials
-     from leads
-     where ${locFilter}`,
+       count(*) filter (where stage = 'new') as leads,
+       count(*) filter (where stage in ('trial_booked', 'trial_attended')) as trials
+     from (select ${STAGE} as stage from leads l
+            where ($1::text[] is null or l.location_id = any ($1::text[]))${notMergedSql}) staged`,
     locParams,
   );
   const memberCounts = await pool.query(
@@ -335,32 +347,46 @@ export async function listPipeline(
     let eventClause = '';
     if (eventId) {
       params.push(eventId);
-      eventClause = `\n         and ${eventClauseFor('leads.id', 'lead_id', '$' + params.length)}`;
+      eventClause = `\n         and ${eventClauseFor('l.id', 'lead_id', '$' + params.length)}`;
     }
     const sourceKey = String(opts.source || '').trim().toLowerCase();
     let sourceClause = '';
     if (sourceKey) {
-      const groups: Record<string, string[]> = {
-        meta: ['meta_ad', 'facebook', 'meta'],
-        google: ['google_ad', 'google', 'google_ads'],
-        website: ['lvlupma.com', 'website', 'website_form', 'goninja.net', 'chat', 'free-guide', 'booking-backup'],
-      };
-      const group = groups[sourceKey];
-      if (!group) throw new CrmError(400, 'bad_source', 'Unknown lead source filter.');
-      params.push(group);
-      const websiteLike = sourceKey === 'website' ? ` or source like 'form:%' or source like 'web%'` : '';
-      sourceClause = `\n         and (source = any ($${params.length}::text[])${websiteLike})`;
+      if (!isSourceFilter(sourceKey)) throw new CrmError(400, 'bad_source', 'Unknown lead source filter.');
+      params.push(sourceValues(sourceKey));
+      sourceClause = `\n         and ${sourceFilterSql(sourceKey, 'l.source', '$' + params.length)}`;
     }
+    // A phone number is found by its digits, however it was typed. Only for a login that sees contact details.
+    const digits = q.replace(/\D/g, '');
+    let phoneClause = '';
+    if (contact && like && digits.length >= 3 && digits.length <= 11) {
+      params.push(`%${digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : digits}%`);
+      phoneClause = ` or regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g') like $${params.length}`;
+    }
+    const sortKey = String(opts.sort || '').trim().toLowerCase();
+    const NEXT_AT = `(select min(ns.starts_at) from bookings nb join class_sessions ns on ns.id = nb.session_id
+                       where nb.lead_id = l.id and nb.kind = 'trial' and nb.status = 'booked' and ns.status = 'scheduled' and ns.starts_at > now() - interval '1 day')`;
+    const NAME = `lower(coalesce(nullif(btrim(l.child_name), ''), nullif(btrim(concat_ws(' ', l.first_name, l.last_name)), ''), l.guardian_name, ''))`;
+    const ORDERS: Record<string, string> = {
+      '': `coalesce(l.trial_on, (l.created_at at time zone 'America/Chicago')::date) desc nulls last, l.created_at desc`,
+      newest: `l.created_at desc, l.id`,
+      oldest: `l.created_at asc, l.id`,
+      name: `${NAME}, l.created_at desc`,
+      // The next thing on the calendar first: the soonest first class, then the leads nobody has booked yet, newest first.
+      next: `${NEXT_AT} asc nulls last, l.trial_on asc nulls last, l.created_at desc`,
+    };
+    if (!Object.hasOwn(ORDERS, sortKey)) throw new CrmError(400, 'bad_sort', 'Unknown sort order.');
     const r = await pool.query(
-      `select id, location_id, pipeline_status, guardian_name, first_name, last_name,
-              child_name, child_age, email, source, trial_on, created_at
-       from leads
-       where ${locFilter}
-         and pipeline_status = any ($2::text[])
+      `select l.id, l.location_id, ${STAGE} as pipeline_status, l.guardian_name, l.first_name, l.last_name,
+              l.child_name, l.child_age, l.email, l.source, l.trial_on, l.created_at, l.guardian_first_name, l.guardian_last_name${hasLeadColumns ? ', l.birth_date::text as birth_date' : ''}
+       from leads l
+       where ($1::text[] is null or l.location_id = any ($1::text[]))${notMergedSql}
+         and ${STAGE} = any ($2::text[])
          and ($3::text is null
-              or guardian_name ilike $3 or first_name ilike $3 or last_name ilike $3
-              or child_name ilike $3${contact ? ' or email ilike $3' : ''})${sourceClause}${eventClause}
-       order by coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) desc nulls last, created_at desc
+              or l.guardian_name ilike $3 or l.first_name ilike $3 or l.last_name ilike $3
+              or l.child_name ilike $3 or concat_ws(' ', l.first_name, l.last_name) ilike $3
+              or concat_ws(' ', l.guardian_first_name, l.guardian_last_name) ilike $3${contact ? ' or l.email ilike $3 or l.secondary_email ilike $3' : ''}${phoneClause})${sourceClause}${eventClause}
+       order by ${ORDERS[sortKey]}
        limit 500`,
       params,
     );
@@ -906,6 +932,8 @@ export async function handleMembersPipeline(ctx: {
       eventId: ctx.search.get('eventId') || undefined,
       eventMode: ctx.search.get('eventMode') || undefined,
       source: ctx.search.get('source') || undefined,
+      side: ctx.search.get('side'),
+      sort: ctx.search.get('sort') || undefined,
     });
   }
   const handler = ACTIONS[ctx.parts[3]];

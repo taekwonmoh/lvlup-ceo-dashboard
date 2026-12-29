@@ -69,13 +69,24 @@ test('a one-school login is never shown a student from another school', async ()
   assert.doesNotMatch(page.text(), /Cal Alder/);
 });
 
-test('a lead opens in Leads, with their card', async () => {
+test('a lead opens as its own profile over the page, and Back closes it', async () => {
   const page = await desk('#today', hits({ ...cal, id: LEE, kind: 'lead', name: 'Zoe Fox', parent: 'Lee Fox', status: 'new', rank: null }));
   await page.find('zoe');
   page.press('Enter');
   await page.settle();
-  assert.equal(page.where(), '#leads');
-  assert.match(page.html(), /pipe-card on[\s\S]{0,200}Zoe Fox/);
+  assert.equal(page.where(), `#lead/${LEE}`);
+  assert.match(page.html(), /class="drawer lead-drawer"[\s\S]{0,600}Zoe Fox/);
+  page.back();
+  await page.settle();
+  assert.equal(page.where(), '#today');
+  assert.doesNotMatch(page.html(), /lead-drawer/);
+});
+
+test('a lead who asked at three schools is one row that says where else', async () => {
+  const page = await desk('#today', hits({ ...cal, id: LEE, kind: 'lead', name: 'Zoe Fox', parent: 'Lee Fox', status: 'new', rank: null, locationId: 'verona', alsoAt: ['waunakee', 'deforest'] }));
+  await page.find('zoe');
+  assert.equal((page.html().match(/data-kind="lead"/g) || []).length, 1);
+  assert.match(page.text(), /Zoe Fox Lead[\s\S]{0,80}Verona, also a lead at Waunakee and DeForest/);
 });
 
 test('refund, tax, and declined find their pages, and only for a login that may open them', async () => {

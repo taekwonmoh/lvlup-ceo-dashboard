@@ -1,0 +1,59 @@
+/* One lead, opened (ui/lead-profile.js), and the tools above the Leads and Trials lists. White, with blue only for what can be pressed. */
+.lead-profile { display: grid; gap: 10px; }
+.lead-profile h2 { margin: 12px 0 0; font-size: 16px; }
+.lead-profile p { margin: 0; }
+.lp-head h1 { margin: 0; font-size: 24px; line-height: 1.2; overflow-wrap: anywhere; }
+.lp-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.lp-tag { background: var(--accent-soft); color: var(--accent); }
+.lp-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.lp-acts > .big { flex: 1 1 140px; min-height: 44px; margin: 0; }
+.lp-acts > .textbtn { min-height: 44px; }
+.lp-list { display: grid; gap: 0; margin: 0; padding: 4px 14px; background: #fff; }
+.lp-row { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.lp-row:last-child { border-bottom: 0; }
+.lp-row dt { color: var(--muted); font-size: 14px; }
+.lp-row dd { margin: 0; overflow-wrap: anywhere; }
+.lp-form { display: grid; gap: 10px; background: #fff; }
+.lp-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.lp-field { display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
+.lp-field em { font-style: normal; }
+.lp-field input, .lp-field textarea { box-sizing: border-box; width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line-2, var(--line)); border-radius: 10px; background: #fff; color: inherit; font: inherit; font-size: 16px; }
+.lp-ask { display: grid; gap: 10px; background: #fff; }
+.lp-note p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.lp-history { display: grid; gap: 0; margin: 0; padding: 4px 14px; list-style: none; background: #fff; }
+.lp-history li { display: grid; gap: 2px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.lp-history li:last-child { border-bottom: 0; }
+.lp-msgs { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.lp-msg { max-width: 88%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.lp-msg.out { justify-self: end; background: var(--accent-soft); border-color: transparent; }
+.lp-msg p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pipe-name { min-height: 44px; margin: -10px 0 -10px -6px; padding: 0 6px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pipe-name strong { color: var(--accent); }
+.pipe-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; margin: 8px 0; }
+.pipe-tools label { display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
+.pipe-tools input, .pipe-tools select { box-sizing: border-box; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line-2, var(--line)); border-radius: 10px; background: #fff; color: inherit; font: inherit; font-size: 16px; }
+.pipe-tools input { width: 100%; }
+
+/* The two lead pages: first classes coming up, and possible duplicates (lead-lists.js). */
+.lead-lists .ll-back, .ll-links { margin: 8px 0; }
+.lead-lists a.chip, .ll-links a.chip { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; }
+.ll-rows { list-style: none; margin: 0; padding: 0; }
+.ll-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--line); }
+.ll-row:first-child { border-top: 0; }
+.ll-time { flex: 0 0 84px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ll-who { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; justify-items: start; }
+.ll-who .pipe-name { margin: 0 0 0 -6px; }
+.ll-keep { flex: 0 0 auto; min-height: 44px; }
+.ll-why { margin: 0 0 6px; }
+.ll-ask { margin-top: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.ll-ask p { margin: 0 0 10px; }
+.ll-ask .big { margin-right: 8px; }
+.ll-said { margin: 8px 0 0; color: var(--bad, #b42318); }
+@media (max-width: 640px) {
+  .ll-row { flex-wrap: wrap; }
+  .ll-time { flex-basis: 100%; }
+}
+@media (max-width: 560px) {
+  .lp-two, .pipe-tools { grid-template-columns: 1fr; }
+  .lp-row { grid-template-columns: 96px minmax(0, 1fr); }
+}
