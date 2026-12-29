@@ -9773,7 +9773,8 @@
       '<label>Sort by<select id="pipe-sort">' + sorts.map(function (opt) {
         return '<option value="' + opt[0] + '"' + ((ui.pipeSort || '') === opt[0] ? ' selected' : '') + '>' + esc(opt[1]) + '</option>';
       }).join('') + '</select></label></div>' +
-      '<div class="chips ll-links"><a class="chip" href="#first-classes">First classes coming up</a>' + (ui.actorCoach ? '' : '<a class="chip" href="#lead-duplicates">Possible duplicates</a>') + '</div>';
+      // Go Ninja sells sessions and has no first classes, so that link is for LVLUP only.
+      '<div class="chips ll-links">' + (sideNow() === 'goninja' ? '' : '<a class="chip" href="#first-classes">First classes coming up</a>') + (ui.actorCoach ? '' : '<a class="chip" href="#lead-duplicates">Possible duplicates</a>') + '</div>';
   }
 
   function pipeSourceFilter() {

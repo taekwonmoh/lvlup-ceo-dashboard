@@ -48,7 +48,7 @@
 
   function back(ctx) {
     return '<div class="chips ll-back"><a class="chip" href="#leads">Leads</a><a class="chip" href="#trials">Trials</a>' +
-      '<a class="chip' + (ctx.view === 'first-classes' ? ' on' : '') + '" href="#first-classes">First classes coming up</a>' +
+      (ctx.side === 'goninja' ? '' : '<a class="chip' + (ctx.view === 'first-classes' ? ' on' : '') + '" href="#first-classes">First classes coming up</a>') +
       (ctx.seesContact ? '<a class="chip' + (ctx.view === 'lead-duplicates' ? ' on' : '') + '" href="#lead-duplicates">Possible duplicates</a>' : '') + '</div>';
   }
 

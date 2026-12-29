@@ -23,6 +23,7 @@ test('Leads has a search box and a sort list, and the server does the searching 
   const page = await desk(query => (query.get('q') ? [row('l2', 'Zoe Fox')] : [row('l1', 'Nia Fox'), row('l2', 'Zoe Fox')]));
   assert.match(page.html(), /<input id="pipe-q" type="search"[^>]*placeholder="Name, parent, email or phone"/);
   assert.match(page.html(), /<select id="pipe-sort">[\s\S]*Newest first[\s\S]*Oldest first[\s\S]*Name[\s\S]*Next step/);
+  assert.match(page.html(), /<a class="chip" href="#first-classes">First classes coming up<\/a><a class="chip" href="#lead-duplicates">Possible duplicates<\/a>/);
   page.typeInto('pipe-q', 'zoe');
   await page.settle();
   assert.equal(page.last().get('q'), 'zoe');
