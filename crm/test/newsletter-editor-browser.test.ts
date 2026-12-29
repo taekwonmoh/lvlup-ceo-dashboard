@@ -30,7 +30,7 @@ let saves: any[] = [];
 let draft = { id: DRAFT, brand: 'lvlup', subject: 'Spring news', html: '<p>Hello {first}, welcome back to class.</p>', preheader: '', status: 'draft', audience: { locationIds: ['verona'], includeMembers: true } };
 const PNG = Buffer.from(samplePng({ width: 800, height: 400 }));
 
-const PAGE = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/ui/newsletter-studio.css">
+const PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/ui/newsletter-studio.css">
 <style>body{margin:0;padding:12px;font-family:sans-serif}</style></head><body><div id="app"></div>
 <script src="/ui/email-pictures.js"></script><script src="/ui/newsletter-studio.js"></script>
 <script>
@@ -86,11 +86,11 @@ async function until(expression: string) {
   throw new Error('waited for ' + expression);
 }
 /** The page with one newsletter open. iPad, lying on its side. */
-async function open(html: string, on = true, more: Record<string, unknown> = {}) {
+async function open(html: string, on = true, more: Record<string, unknown> = {}, screen = { width: 1180, height: 820, mobile: false }) {
   rich = on;
   saves = [];
   draft = { ...draft, html, subject: 'Spring news', preheader: '', botPrepared: false, ...more } as typeof draft;
-  await send('Emulation.setDeviceMetricsOverride', { width: 1180, height: 820, deviceScaleFactor: 1, mobile: false });
+  await send('Emulation.setDeviceMetricsOverride', { width: screen.width, height: screen.height, deviceScaleFactor: 1, mobile: screen.mobile });
   await send('Page.navigate', { url: 'about:blank' });
   await until("location.href === 'about:blank'");
   await send('Page.navigate', { url: origin + '/harness.html' });
@@ -426,6 +426,39 @@ test('the preview line is saved with the newsletter', { skip }, async () => {
   await run(`(() => { const s = document.getElementById('nl-preheader'); s.value = 'Belt test dates inside \u{1F94B}'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await saved();
   assert.equal(saves.at(-1).preheader, 'Belt test dates inside \u{1F94B}');
+});
+
+test('on a phone the tools fit the screen, and a corner still drags with a finger', { skip }, async () => {
+  await open('<p>Hello {first}.</p>', true, {}, { width: 390, height: 844, mobile: true });
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  try {
+    assert.ok(await run(`document.documentElement.scrollWidth <= window.innerWidth`), 'the page does not scroll sideways');
+    // Every tool is on the screen and big enough for a thumb.
+    const tools = await run(`[...document.querySelectorAll('.nl-toolbar button, .nl-toolbar select')].map(el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, height: r.height, shown: r.width > 0 }; })`);
+    for (const tool of tools.filter((row: { shown: boolean }) => row.shown)) {
+      assert.ok(tool.left >= 0 && tool.right <= 390, JSON.stringify(tool));
+      assert.ok(tool.height >= 44, JSON.stringify(tool));
+    }
+    await cursorAfter('Hello {first}.');
+    await run(`document.querySelector('[data-nl="pick-image"]').click()`);
+    await choose();
+    await until(`document.querySelector('#nl-editor img') && document.querySelector('#nl-editor img').naturalWidth > 0`);
+    const editor = await box('#nl-editor');
+    const shown = await box('#nl-editor img');
+    assert.ok(shown.w <= editor.w, 'the picture is shrunk to the screen, as a phone shrinks it in the email');
+    assert.equal(Math.round(shown.w / shown.h * 100), 200, 'and keeps its shape');
+    assert.match(picture(await saved()), /width="480" [^>]*style="display:block;width:480px;max-width:100%;height:auto;/, 'what is saved is still 480 wide');
+    await run(`document.querySelector('#nl-editor img').click()`);
+    await until(`!document.getElementById('nl-resize').hidden`);
+    await drag('se', -60, -30, true);
+    const html = await saved();
+    const width = Number(/width="(\d+)"/.exec(picture(html))![1]);
+    assert.ok(width < shown.w && width >= 40, `dragged smaller: ${width}`);
+    assert.match(picture(html), new RegExp(`style="display:block;width:${width}px;max-width:100%;height:auto;`));
+    assert.ok(await run(`document.documentElement.scrollWidth <= window.innerWidth`));
+  } finally {
+    await send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  }
 });
 
 test('a newsletter a bot wrote says so, and its preview line can be read and changed with the switch off', { skip }, async () => {
