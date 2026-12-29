@@ -59,6 +59,27 @@ export function isBotNewsletterImageUpload(method: string, parts: string[]): boo
   return method === 'PUT' && isBotNewsletterPath(parts) && parts[3] === 'images' && parts.length === 4;
 }
 
+/**
+ * The most one key may do in 24 hours. A model that loops must not fill the database with pictures,
+ * the owner's inbox with tests, or a family's inbox with newsletters.
+ */
+export const BOT_DAY_LIMITS = { pictures: 40, newsletters: 30, tests: 20, sends: 2 } as const;
+
+async function underDayLimit(pool: SqlPool, bot: BotActor, what: keyof typeof BOT_DAY_LIMITS): Promise<void> {
+  const sql = what === 'pictures' ? `select count(*)::int as n from newsletter_studio_images where created_by = $1 and created_at > now() - interval '24 hours'`
+    : what === 'newsletters' ? `select count(*)::int as n from newsletter_studio_drafts where created_by = $1 and created_at > now() - interval '24 hours'`
+    : `select count(*)::int as n from crm_bot_audit where bot_id = $1 and action = '${what === 'tests' ? 'bot_newsletter_test' : 'bot_newsletter_send'}' and at > now() - interval '24 hours'`;
+  const used = Number((await pool.query(sql, [what === 'pictures' || what === 'newsletters' ? bot.email : bot.id])).rows[0]?.n || 0);
+  if (used < BOT_DAY_LIMITS[what]) return;
+  const said = {
+    pictures: `This key uploaded ${used} pictures in the last 24 hours, and ${BOT_DAY_LIMITS.pictures} is the most. Use a picture that is already uploaded, or wait.`,
+    newsletters: `This key made ${used} newsletters in the last 24 hours, and ${BOT_DAY_LIMITS.newsletters} is the most. Change one it already made with PATCH, or wait.`,
+    tests: `This key sent ${used} tests in the last 24 hours, and ${BOT_DAY_LIMITS.tests} is the most. Use the preview to check the newsletter, or wait.`,
+    sends: `This key sent ${used} newsletters to families in the last 24 hours, and ${BOT_DAY_LIMITS.sends} is the most. A person can send this one from the studio.`,
+  }[what];
+  throw new CrmError(429, 'bot_day_limit', said);
+}
+
 /** A made-up person, so no family's name is merged into what a bot reads. */
 const SAMPLE = { first: 'Alex', last: 'Example', familyLast: 'Example', name: 'Alex Example' };
 /** The audience fields a bot may set. It may not pick single people: it does not know who they are. */
@@ -286,6 +307,7 @@ export async function handleBotNewsletters(input: NewsletterBotInput): Promise<A
           imageMaxBytes: PICTURE_MAX,
           imageTypes: ['image/jpeg', 'image/png', 'image/webp'],
           ...DOC_LIMITS,
+          in24Hours: BOT_DAY_LIMITS,
         },
         guide: 'docs/crm/NEWSLETTER-FOR-AGENTS.md',
       },
@@ -313,6 +335,7 @@ export async function handleBotNewsletters(input: NewsletterBotInput): Promise<A
   }
 
   if (isBotNewsletterImageUpload(method, parts)) {
+    await underDayLimit(pool, bot, 'pictures');
     const row = await savePicture(pool, bot.email, input.contentType, input.rawBody, false);
     await auditBot(pool, bot, 'bot_newsletter_image', null, 'newsletter_image', row.id, { width: row.width, height: row.height });
     return { status: 200, body: { imageId: row.id, width: row.width, height: row.height, advice: pictureAdvice(Number(row.width), Number(row.height)) } };
@@ -325,6 +348,7 @@ export async function handleBotNewsletters(input: NewsletterBotInput): Promise<A
     const audience = brand ? readBotAudience(body.audience ?? (brand === 'lvlup' ? { presets: ['active_taekwondo'] } : {}), bot, brand, problems) : null;
     if (read.ok) await checkPictures(pool, bot, read.doc.images, [], problems);
     if (!read.ok || !brand || !audience || problems.length) return refuse(problems);
+    await underDayLimit(pool, bot, 'newsletters');
     const row = (await pool.query(
       `insert into newsletter_studio_drafts (created_by, brand, subject, html, audience, bot_prepared, preheader)
        values ($1, $2, $3, $4, $5::jsonb, true, $6) returning *`,
@@ -427,6 +451,7 @@ export async function handleBotNewsletters(input: NewsletterBotInput): Promise<A
     if (!isValidEmail(to) || to.startsWith('bot:')) throw new CrmError(409, 'no_test_address', 'This key has no owner with an email address, so there is nowhere to send a test.');
     const gone = (await pool.query(`select 1 from staff_users where lower(btrim(email)) = $1 and not active limit 1`, [to])).rows[0];
     if (gone) throw new CrmError(409, 'no_test_address', 'The person who made this key no longer has a staff login, so the test was not sent.');
+    await underDayLimit(pool, bot, 'tests');
     const result = await sendNewsletterTest(input, draft, to, stored.audience.locationIds[0]);
     await auditBot(pool, bot, 'bot_newsletter_test', stored.audience.locationIds[0], 'newsletter_draft', String(draft.id), { sent: result.sent, status: result.status });
     // The address is not given back. The key's owner knows which one it is.
@@ -458,6 +483,7 @@ export async function handleBotNewsletters(input: NewsletterBotInput): Promise<A
     if (Number(body.recipientCount) !== plan.recipientCount) {
       throw new CrmError(409, 'audience_changed', `Send "recipientCount" with the number the preview gave. The audience is ${plan.recipientCount} people now. Preview again if that is not the number you expect.`);
     }
+    await underDayLimit(pool, bot, 'sends');
     // The same request sent twice, by a retry or by two at once, must be one send. Both get the same
     // send id here, and the send path gives each address only one copy for one send id.
     const claimed = (await pool.query(

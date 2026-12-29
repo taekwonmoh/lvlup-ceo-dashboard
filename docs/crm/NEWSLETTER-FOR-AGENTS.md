@@ -279,6 +279,7 @@ Reading a newsletter and sending the same blocks back changes nothing in it.
 | The whole newsletter | 120,000 characters of HTML |
 | One request | 1 MB of JSON |
 | Newsletters listed | The 50 changed most recently |
+| One key in 24 hours | 40 pictures, 30 new newsletters, 20 tests, 2 sends to families |
 
 ## When something is refused
 
@@ -319,6 +320,7 @@ Nothing is saved when there is a problem. Fix every entry and send the whole req
 | 409 | `preview_required` | Preview the newsletter as it is now, then send its `previewHash` |
 | 409 | `audience_changed` | `recipientCount` is not the number of people now |
 | 409 | `already_sent` | It was sent or scheduled already |
+| 429 | `bot_day_limit` | The key did this as often as it may in 24 hours. The message says which limit |
 | 413 | `body_too_large` | The request is over 1 MB, or a picture over 10 MB |
 
 ## For the owner

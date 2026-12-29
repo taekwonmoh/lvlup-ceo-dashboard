@@ -551,6 +551,54 @@ async function uploadFor(name: string, width: number, height: number): Promise<s
   return res.body.imageId;
 }
 
+test('one key can only do so much in a day', async () => {
+  await flag('newsletter_bot_send', true);
+  const about = (await bot('Herald', 'GET', '/v1/bot/newsletters/about')).body;
+  assert.deepEqual(about.limits.in24Hours, { pictures: 40, newsletters: 30, tests: 20, sends: 2 });
+  const id = (await bot('Herald', 'POST', '/v1/bot/newsletters', { version: 1, brand: 'lvlup', subject: 'Limits', audience: VERONA, blocks: [{ type: 'text', text: 'Hi {first}' }] })).body.newsletter.id;
+  const preview = (await bot('Herald', 'POST', `/v1/bot/newsletters/${id}/preview`)).body;
+  const log = (action: string, times: number) => pool.query(
+    `insert into crm_bot_audit (bot_id, bot_name, action, entity_type, entity_id) select $1, 'Herald', $2, 'newsletter_draft', $3 from generate_series(1, $4)`,
+    [keys.Herald.bot.id, action, id, times],
+  );
+  sent.length = 0;
+  // Sends to families: one was made in the test before, so one more today makes two.
+  await log('bot_newsletter_send', 1);
+  const send = await bot('Herald', 'POST', `/v1/bot/newsletters/${id}/send`, { confirm: true, previewHash: preview.previewHash, recipientCount: preview.recipientCount });
+  assert.equal(send.status, 429);
+  assert.equal(send.body.error.code, 'bot_day_limit');
+  assert.match(send.body.error.message, /sent \d newsletters to families in the last 24 hours, and 2 is the most\. A person can send this one from the studio\./);
+  assert.equal((await stored(id)).status, 'draft');
+  // Tests to the owner.
+  await log('bot_newsletter_test', 20);
+  const tested = await bot('Herald', 'POST', `/v1/bot/newsletters/${id}/test`);
+  assert.equal(tested.status, 429);
+  assert.match(tested.body.error.message, /20 is the most\. Use the preview to check the newsletter, or wait\./);
+  assert.equal(sent.length, 0);
+  // Pictures.
+  await pool.query(
+    `insert into newsletter_studio_images (created_by, content_type, bytes, byte_size, width, height) select 'bot:Herald', 'image/png', '\\x00'::bytea, 1, 1, 1 from generate_series(1, 40)`,
+  );
+  const upload = await bot('Herald', 'PUT', '/v1/bot/newsletters/images', {}, { rawBody: new Uint8Array(samplePng({ width: 10, height: 10 })), contentType: 'image/png' });
+  assert.equal(upload.status, 429);
+  assert.match(upload.body.error.message, /40 is the most\. Use a picture that is already uploaded, or wait\./);
+  // Newsletters.
+  await pool.query(
+    `insert into newsletter_studio_drafts (created_by, brand, subject, html, audience) select 'bot:Herald', 'lvlup', 'Filler', '<p>Hi</p>', '{}'::jsonb from generate_series(1, 30)`,
+  );
+  const more = await bot('Herald', 'POST', '/v1/bot/newsletters', { version: 1, brand: 'lvlup', subject: 'One too many', blocks: [{ type: 'text', text: 'Hi' }] });
+  assert.equal(more.status, 429);
+  assert.match(more.body.error.message, /30 is the most\. Change one it already made with PATCH, or wait\./);
+  // The other key is not held back by this one, and reading and changing still work.
+  assert.equal((await bot('Scribe', 'POST', `/v1/bot/newsletters/${made}/preview`)).status, 200);
+  assert.equal((await bot('Herald', 'PATCH', `/v1/bot/newsletters/${id}`, { version: 1, subject: 'Still fine' })).status, 200);
+  // Yesterday's do not count.
+  await pool.query(`update crm_bot_audit set at = now() - interval '25 hours' where bot_id = $1 and action = 'bot_newsletter_test'`, [keys.Herald.bot.id]);
+  assert.equal((await bot('Herald', 'POST', `/v1/bot/newsletters/${id}/test`)).body.sent, true);
+  await pool.query(`delete from newsletter_studio_drafts where created_by = 'bot:Herald' and subject = 'Filler'`);
+  await flag('newsletter_bot_send', false);
+});
+
 test('the preview line in the studio: not saved while the editor switch is off, saved and sent while it is on', async () => {
   const id = (await studio('POST', '/v1/newsletters', { brand: 'lvlup', subject: `Hello ${FAMILY} \u{1F389}`, html: `<p>Hi {first} ${WAVE}</p>`, audience: VERONA })).body.draft.id;
   assert.equal((await studio('GET', '/v1/newsletters/status')).body.rich, false);
