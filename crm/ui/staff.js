@@ -4078,6 +4078,7 @@
       (!can('billing', who.school) ? '' : '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
       '<p class="meta">' + cardGate + '</p>') + '</div>' +
       paymentMethodSheet(who) + (window.CrmWallet ? window.CrmWallet.sheetHtml(esc, ui, who.id) : '') +
+      (payLive(who.id) && window.CrmUpgradeDesk ? window.CrmUpgradeDesk.html(Object.assign(moneyCtx(), { owner: ui.actorOwner === true }), who, cards, (ui.memberDesk || {})[who.id]) : '') +
       (payLive(who.id) && window.CrmPlanDesk ? window.CrmPlanDesk.html(moneyCtx(), who, cards) : liveDesk() ? '' : '<div class="card plan-build"><div class="meta">Payment plan</div>' +
       '<div class="plan-fields">' +
       '<label>Total $<input id="plan-total" inputmode="decimal" value="' + esc(ui.planTotal) + '" data-act="plan-field" data-field="total"></label>' +
@@ -12203,6 +12204,7 @@
     if (window.CrmEventCancel && window.CrmEventCancel.handle(act, el, eventCancelCtx())) return;
     if (window.CrmSplitPay && (window.CrmSplitPay.handle(act, el, moneyCtx()) || window.CrmSplitUnpaid.handle(act, el, moneyCtx()))) return;
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
+    if (window.CrmUpgradeDesk && window.CrmUpgradeDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmOwnerNumbers && window.CrmOwnerNumbers.handle(act, el, moneyCtx())) return;
     if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
     if (window.CrmFamilyHolds && window.CrmFamilyHolds.handle(act, el, moneyCtx(), ui.drawer)) return;
