@@ -1,4 +1,5 @@
-/* Book for a caller: a family on the phone, one or more children, their dates, and the card.
+/* Book for a family (the page was "Book for a caller"): a family on the phone, at the desk or who wrote to us,
+ * one or more children, their dates, and the card.
  * The price comes from the server and is never worked out here. The card goes from this page straight
  * to Authorize.net. One press of the payment button has one key, kept in this tab before it is sent,
  * so a lost answer is looked up and a card is never charged twice. Only the key is kept, never a name
@@ -23,7 +24,7 @@
   function newKid(n) { return { ref: 'k' + n, q: '', hits: null, finding: false, findBad: '', found: null, typed: false, more: false, v: { noAllergies: false }, dates: [] }; }
   function blank(ctx) {
     var ids = desk().places(ctx);
-    return { place: ids.length === 1 ? ids[0] : '', tab: ctx.kinds[0], buyer: {}, kids: [newKid(1)], count: 1, special: null, told: false, quote: null, pricing: false, noPrice: '', key: '', step: 'form', busy: false, error: '', at: '', cards: 1, polls: 0, turn: 0, sent: false, refusal: null, looking: false, back: false, done: null };
+    return { place: ids.length === 1 ? ids[0] : '', tab: ctx.kinds[0], buyer: {}, kids: [newKid(1)], count: 1, special: null, told: false, way: 'phone', quote: null, pricing: false, noPrice: '', key: '', step: 'form', busy: false, error: '', at: '', cards: 1, polls: 0, turn: 0, sent: false, refusal: null, looking: false, back: false, done: null };
   }
 
   /** Opens the page. `first` may name a date or a student to start with. */
@@ -112,6 +113,17 @@
 
   /* ---- the form ---- */
   function wrong(ctx, id) { return B.error && B.at === id ? '<span class="gn-wrong" role="alert">' + ctx.icon('alert') + '<span>' + ctx.esc(B.error) + '</span></span>' : ''; }
+  /** How the family reached us. It only changes the line under it. Nothing about it is sent or saved. */
+  var WAYS = {
+    phone: ['On the phone', 'They are on the phone. Read them the total before you take the card.'],
+    desk: ['At the desk', 'They are here. Show them the total before you take the card.'],
+    wrote: ['By email or text', 'Never ask for a card number by email or text. Call them for the card, or send them the booking link on goninja.net.']
+  };
+  function wayHtml(ctx) {
+    return '<div class="gn-seg" role="group" aria-label="How they reached us">' + Object.keys(WAYS).map(function (way) {
+      return '<button type="button" id="gc-way-' + way + '" data-act="gc-way" data-way="' + way + '" class="' + (way === B.way ? 'on' : '') + '" aria-pressed="' + (way === B.way) + '"' + (B.busy ? ' disabled' : '') + '>' + WAYS[way][0] + '</button>';
+    }).join('') + '</div><p class="gn-quiet" id="gc-way-words">' + WAYS[B.way || 'phone'][1] + '</p>';
+  }
   function box(ctx, id, label, value, attrs) {
     return '<label for="gc-' + id + '">' + label + '<input id="gc-' + id + '" data-fresh autocomplete="off" value="' + ctx.esc(value == null ? '' : value) + '"' + (attrs || ' maxlength="80"') + (B.busy ? ' disabled' : '') + '>' + wrong(ctx, 'gc-' + id) + '</label>';
   }
@@ -134,7 +146,7 @@
     var care = '<label for="gc-' + id + 'allergies">' + (kid.found ? 'A new allergy or medical note' : 'Allergies and medical') + '<textarea id="gc-' + id + 'allergies" data-fresh rows="2" maxlength="500"' + (v.noAllergies || B.busy ? ' disabled' : '') + '>' + ctx.esc(v.allergies || '') + '</textarea></label>' + (kid.found && !v.noAllergies ? '' : tick(ctx, id + 'noAllergies', v.noAllergies, 'The parent says: no allergies.')) +
       '<div class="gn-two">' + box(ctx, id + 'emergencyName', 'Emergency contact', v.emergencyName) + box(ctx, id + 'emergencyPhone', 'Their phone', v.emergencyPhone, ' type="tel" inputmode="tel" maxlength="30"') + '</div><div class="gn-two">' +
       box(ctx, id + 'pickName', 'Who else can pick up', v.pickName) + box(ctx, id + 'pickPhone', 'Their phone', v.pickPhone, ' type="tel" inputmode="tel" maxlength="30"') + '</div><div class="gn-two">' + box(ctx, id + 'noName', 'Who may NOT pick up <small>First and last name</small>', v.noName) + box(ctx, id + 'noNote', 'Why, if they say', v.noNote, ' maxlength="200"') + '</div>';
-    return '<section class="gn-card">' + head + who + youngHtml(ctx, kid) + creditHtml(ctx, kid) + datesHtml(ctx, kid) + (kid.found && !kid.more ? k.button(ctx, 'gc-more', 'Add an allergy or a pickup person', { 'data-ref': kid.ref }, 'textbtn') : '<h3>Allergies and pickup</h3><p class="gn-quiet">' + (kid.found ? 'What is on file stays. This is added.' : 'No time on the phone? Leave it empty. The family gets a private page for it, and the list says “' + k.NOTHING + '” until then.') + '</p>' + care) + '</section>';
+    return '<section class="gn-card">' + head + who + youngHtml(ctx, kid) + creditHtml(ctx, kid) + datesHtml(ctx, kid) + (kid.found && !kid.more ? k.button(ctx, 'gc-more', 'Add an allergy or a pickup person', { 'data-ref': kid.ref }, 'textbtn') : '<h3>Allergies and pickup</h3><p class="gn-quiet">' + (kid.found ? 'What is on file stays. This is added.' : 'No time right now? Leave it empty. The family gets a private page for it, and the list says “' + k.NOTHING + '” until then.') + '</p>' + care) + '</section>';
   }
   /** The first day this child is booked for, and how old the child is then. The desk may book a younger child: this only says so. */
   function youngWords(ctx, kid) {
@@ -211,7 +223,7 @@
     var back = '<button type="button" class="textbtn gn-leave" data-act="gc-back" data-hash="#' + name + '"' + (B && B.busy ? ' disabled' : '') + '>' + (name === 'nights' ? 'Back to Parent Night Out' : 'Back to Camps') + '</button>';
     if (camps().data(ctx).state === 'error' && !B) return back + k.errorHtml(ctx, camps().data(ctx).message, 'cd-retry');
     if (!camps().data(ctx).body && !B) return back + '<p class="quiet" role="status">Loading.</p>';
-    if (!B && !pending() && !desk().ready(ctx)) return back + '<div class="gn-empty"><p>Your login cannot book for a caller.</p></div>';
+    if (!B && !pending() && !desk().ready(ctx)) return back + '<div class="gn-empty"><p>Your login cannot book for a family.</p></div>';
     if (!B) B = blank(ctx);
     if (B.step === 'form' && !B.busy && !B.key && pending() && !B.looking) resume(ctx);
     // The location in the bar at the top is the location of the booking. It decides which bank account gets the money.
@@ -221,13 +233,13 @@
     var ids = desk().places(ctx);
     var first = B.place ? desk().data(ctx, B.place).body : null;
     if (first && !first.may.book) return back + '<div class="gn-empty"><p><strong>Your login cannot take a card.</strong></p><p>An owner can turn that on in Settings, Staff access.</p></div>';
-    var title = '<div class="gn-head"><div><h1>Book for a caller</h1><p class="lede">' + (B.place ? 'Go Ninja ' + ctx.side.name(B.place) : 'A family on the phone pays by card') + '</p></div>' + (dirty() ? '<div class="gn-head-acts">' + k.button(ctx, 'gc-another', 'Start over', { disabled: B.busy }, 'big') + '</div>' : '') + '</div>';
+    var title = '<div class="gn-head"><div><h1>Book for a family</h1><p class="lede">' + (B.place ? 'Go Ninja ' + ctx.side.name(B.place) : 'On the phone, at the desk, or by email or text. The family pays by card.') + '</p></div>' + (dirty() ? '<div class="gn-head-acts">' + k.button(ctx, 'gc-another', 'Start over', { disabled: B.busy }, 'big') + '</div>' : '') + '</div>';
     var where = ids.length > 1 ? '<section class="gn-card"><h2>Which location?</h2><div class="gn-seg wide" role="group" aria-label="Location">' + ids.map(function (id) { return '<button type="button" id="gc-place-' + id + '" data-act="gc-place" data-id="' + id + '" class="' + (id === B.place ? 'on' : '') + '" aria-pressed="' + (id === B.place) + '"' + (B.busy ? ' disabled' : '') + '>' + ctx.side.name(id) + '</button>'; }).join('') + '</div></section>' : '';
     if (!B.place) return back + title + where;
     var ready = B.quote && !B.pricing && !B.busy && payCfg(ctx) && (payCfg(ctx).body || {}).ready;
     return back + title + '<div class="gn-book gn-form"><div>' + where +
       B.kids.map(function (kid, n) { return kidHtml(ctx, kid, n); }).join('') + (B.kids.length < 6 ? k.button(ctx, 'gc-add', 'Add another child', { id: 'gc-add', disabled: B.busy }, 'big gn-add') : '') +
-      '<section class="gn-card"><h2>Who is calling?</h2>' + box(ctx, 'b-name', 'Parent’s name', B.buyer.name) + '<div class="gn-two">' + box(ctx, 'b-phone', 'Phone', B.buyer.phone, ' type="tel" inputmode="tel" maxlength="30"') + box(ctx, 'b-email', 'Email', B.buyer.email, ' type="email" inputmode="email" maxlength="120"') + '</div><p class="gn-quiet">No email? Type contact@letsgoninja.com. A child in After School gets that price by itself.</p></section><section class="gn-card">' + specialHtml(ctx) + '</section>' +
+      '<section class="gn-card"><h2>Who is booking?</h2>' + wayHtml(ctx) + box(ctx, 'b-name', 'Parent’s name', B.buyer.name) + '<div class="gn-two">' + box(ctx, 'b-phone', 'Phone', B.buyer.phone, ' type="tel" inputmode="tel" maxlength="30"') + box(ctx, 'b-email', 'Email', B.buyer.email, ' type="email" inputmode="email" maxlength="120"') + '</div><p class="gn-quiet">No email? Type contact@letsgoninja.com. A child in After School gets that price by itself.</p></section><section class="gn-card">' + specialHtml(ctx) + '</section>' +
       '</div><aside class="gn-card gn-pay-card"><h2>Price and payment</h2><div aria-live="polite">' + priceHtml(ctx) + '</div>' +
       '<div class="gn-rule"><strong>Tell the family</strong>' + rulesHtml(ctx, first) + '</div>' + tick(ctx, 'told', B.told, 'I told them, and they agree.') + cardHtml(ctx) +
       '<div id="gc-error" tabindex="-1">' + (B.error && !B.at ? '<p class="gn-wrong box" role="alert">' + ctx.icon('alert') + '<span>' + ctx.esc(B.error) + '</span></p>' : '') + '</div>' +
@@ -470,6 +482,7 @@
       price(ctx);
     }
     else if (act === 'gc-special-off') { B.special = null; ctx.side.focusOn('gc-special', true); price(ctx); }
+    else if (act === 'gc-way') { if (WAYS[node.getAttribute('data-way')]) B.way = node.getAttribute('data-way'); }
     else if (act === 'gc-how') { B.special.how = node.getAttribute('data-how'); price(ctx); }
     B.error = '';
     ctx.render();

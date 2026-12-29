@@ -472,7 +472,7 @@ async function readCart(ctx: Ctx, complete: boolean): Promise<{ locationId: GnLo
 }
 
 export function deskQuote(ctx: Ctx): Promise<Answer> {
-  needDesk(ctx.actor, 'book for a caller');
+  needDesk(ctx.actor, 'book for a family');
   return campAnswers(async () => {
     const { pool, body, today } = ctx, { locationId, children } = await readCart(ctx, false), buyer = isObject(body.buyer) ? body.buyer : null;
     return { status: 200, body: { ...await quoteCamp(pool, { locationId, children, today, channel: 'desk', may: deskMay(today), buyer: buyer ? { email: tidy(buyer.email).toLowerCase(), phone: tidy(buyer.phone) } : null }) } };
@@ -487,7 +487,7 @@ async function deskAnswer(ctx: Ctx, order: CampOrder): Promise<Answer> {
 
 export function deskBook(ctx: Ctx): Promise<Answer> {
   const { pool, actor, body, env, deps, today } = ctx;
-  needDesk(actor, 'book for a caller');
+  needDesk(actor, 'book for a family');
   assertSwitch(actor, 'pos');
   return campAnswers(async () => {
     const claimKey = campClaimKey(body.key), { locationId, children } = await readCart(ctx, true), buyer = readBuyer(body.buyer);

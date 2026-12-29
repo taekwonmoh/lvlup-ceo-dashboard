@@ -60,7 +60,7 @@ function assertPaid(actor: Actor, now: { paid_how: string; paid_cents: unknown; 
   const same = before && before.paid_how === now.paid_how && (before.paid_cents ?? null) === (now.paid_cents ?? null) && (before.paid_note ?? null) === (now.paid_note ?? null);
   if (same) return;
   if (before?.paid_how === 'card') throw refuse(409, 'paid_by_card', 'This was paid by card here, so how it was paid cannot be changed. Nothing was saved.');
-  if (now.paid_how === 'card') throw refuse(400, 'bad_pay', 'To take a card, use Book for a caller. Nothing was saved.');
+  if (now.paid_how === 'card') throw refuse(400, 'bad_pay', 'To take a card, use Book for a family. Nothing was saved.');
   if (now.paid_how === 'other' || before?.paid_how === 'other') needOwner(actor, 'write that this was paid another way');
   if (now.paid_how === 'other' && String(now.paid_note ?? '').length < 3) throw refuse(400, 'note_required', 'Write how it was paid. Nothing was saved.');
   if (now.paid_how === 'not_paid' && now.paid_cents) throw refuse(400, 'bad_pay', 'Choose how it was paid, or leave the amount empty. Nothing was saved.');
