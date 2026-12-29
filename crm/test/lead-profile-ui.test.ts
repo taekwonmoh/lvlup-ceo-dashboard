@@ -31,7 +31,8 @@ async function desk(hash: string, body: () => unknown, extra: (sent: Sent, query
   const page = await openDesk(hash, full, (sent, query) => {
     const other = extra(sent, query);
     if (other) return other;
-    if (/^\/v1\/leads\/[^/]+(\/notes)?$/.test(sent.path)) { asked.push(`${sent.method} ${sent.path}`); return ok(body(), sent.method === 'POST' ? 201 : 200); }
+    // The lists under /v1/leads (events, first classes, duplicates, options) are not a profile.
+    if (/^\/v1\/leads\/(?!events$|first-classes$|duplicates$|options$|merge$)[^/]+(\/notes)?$/.test(sent.path)) { asked.push(`${sent.method} ${sent.path}`); return ok(body(), sent.method === 'POST' ? 201 : 200); }
     return undefined;
   }, width);
   return { ...page, asked };

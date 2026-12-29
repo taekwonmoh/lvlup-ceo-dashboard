@@ -930,9 +930,12 @@
     var noMoney = !!liveToday && liveToday.revenueCents == null;
     // Without today's answer for this school the tile is a dash, so nothing goes under it.
     var took = !missingLive && crm && crm.revenueCents != null ? collectedOf(crm) : null;
+    var trialsTile = tile(missingLive || trialsValue == null ? '—' : String(trialsValue), 'Trials this week');
+    // On the live desk the number opens the list of first classes that are coming. Go Ninja has no first classes.
+    if (deskLive && schools.some(function (school) { return !/^goninja/.test(school.locationId || ''); })) trialsTile = trialsTile.replace('<div class="kpi">', '<a class="kpi" href="#first-classes">').replace(/<\/div>$/, '</a>');
     var tiles = (noMoney ? '' : tile(missingLive || (crm && crm.revenueCents == null) || revenueValue == null ? '—' : moneyText(revenueValue), revenueLabel, took ? 'Total collected ' + moneyText(took.totalCents) : '')) +
       tile(missingLive || memberValue == null ? '—' : String(memberValue), 'Active members') +
-      tile(missingLive || trialsValue == null ? '—' : String(trialsValue), 'Trials this week') +
+      trialsTile +
       tile(missingLive || attendanceValue == null ? '—' : String(attendanceValue), 'Attendance today') +
       (deskLive ? '' : tile(moneyText(projected), 'Projected') + tile(goal ? moneyText(goal) : '—', 'Month goal')) +
       (deskLive ? '' : metricTiles);

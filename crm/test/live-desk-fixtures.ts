@@ -53,6 +53,7 @@ const FULL: Record<string, unknown> = {
   '/v1/desk/events': { charges: false, events: [{ id: EVENT, title: 'Winter Camp', name: 'Winter Camp', type: 'summer_camp', eventType: 'summer_camp', date: '2027-01-20', endDate: '2027-01-22', time: '', locationId: 'waunakee', capacity: 20, registered: 3 }] },
   // Dates with a time on them once stopped every pipeline page from drawing.
   '/v1/events/admin': { events: [{ id: EVENT, name: 'Winter Camp', startsOn: '2027-01-20T06:00:00.000Z', locationId: 'waunakee', eventType: 'summer_camp' }], persisted: true, charges: false },
+  '/v1/leads/events': { events: [{ id: EVENT, name: 'Winter Camp', startsOn: '2027-01-20', locationId: 'waunakee', school: 'LVLUP Waunakee', type: 'summer_camp', upcoming: true }] },
   '/v1/ads/report': { rows: [{ locationId: 'waunakee', source: 'google_ad', campaign: 'Winter', leads: 2, trials: 1, showed: 1, enrolled: 0 }] },
   '/v1/geo/students': { total: 2, located: 1, unlocated: 1, clusters: [], points: [{ postal: '53597', count: 1, bySchool: { waunakee: 1 } }] },
   '/v1/reports/funnel': { leads: 4, trials: 2, converted: 1, trialRate: 50, conversionRate: 50, overallRate: 25, bySource: [{ source: 'Website', leads: 4, trials: 2, converted: 1, trialRate: 50, conversionRate: 50, overallRate: 25 }] },

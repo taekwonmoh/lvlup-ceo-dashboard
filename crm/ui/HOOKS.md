@@ -110,3 +110,17 @@ One lead, opened. A lead card on Leads or Trials, a lead in Find, and "Open lead
 
 `ctx`: `esc, api, render, toast, icon, today, query (the side, as the lists send it), compose (the message window, or null), openMember(id), openLead(id), enroll(leadId) or null, showInList(lead), loaded(lead), changed(lead)`.
 It reads `GET /v1/leads/:id`. Edit, Close this lead and Add a note show only when the answer's `can.edit` / `can.note` say so, which needs the switch `lead_profile_edit`. Message calls `ctx.compose({ channel, replace: true, lead: { id, name, parent, locationId, hasPhone, hasEmail }, recipients: [{ memberId: id, leadId: id, name }] })`, the same call a class list makes for a first-class child.
+
+## window.CrmLeadLists (lead-lists.js), acts `ll-`
+
+Two pages under People, each with its own address: `#first-classes` (every first class from today on, the soonest first) and `#lead-duplicates` (leads that may be the same person, with why each group matched). Leads and Trials link to both, and the Trials this week number on Today links to the first. `staff.js` draws them from `peopleBody()` when `owns(view)` says so.
+
+| Call | When |
+|---|---|
+| `owns(view)` | True for `first-classes` and `lead-duplicates`. |
+| `page(ctx)` | The page for `ctx.view`. Asks the server again when the page, the school or the side changed. |
+| `handle(act, el, ctx)` | Every tap. A name opens the lead's profile with `ctx.openLead`. |
+| `forget()` | Drops what was loaded. |
+
+`ctx` is `leadCtx()` in `staff.js`, which also carries `view, school (the school picker, or 'all'), side, seesContact, schoolName(id)`.
+The pages read `GET /v1/leads/first-classes` and `GET /v1/leads/duplicates`. Merge shows only when the answer says `canMerge`, which needs the switch `lead_merge` and a school lead, a manager or an owner. It asks first, in the page, then sends `POST /v1/leads/merge { keepId, mergeIds }`. The event filter on the lists reads `GET /v1/leads/events`.

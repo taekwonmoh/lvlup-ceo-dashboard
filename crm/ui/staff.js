@@ -414,7 +414,7 @@
     '#settings-shop': 'shop',
     '#settings-email': 'email',
   };
-  var PEOPLE_HASH = { '#map': 'map', '#funnel': 'funnel', '#testing': 'belttest' };
+  var PEOPLE_HASH = { '#map': 'map', '#funnel': 'funnel', '#testing': 'belttest', '#first-classes': 'first-classes', '#lead-duplicates': 'lead-duplicates' };
   /** The live desk opens only pages that run on real records. ui/live-pages.js holds the list. */
   function pageReady(kind, id) { return !window.CrmLivePages || window.CrmLivePages.ready(kind, id); }
   function openSettingsHash(hash) {
@@ -1219,6 +1219,7 @@
     return {
       esc: esc, api: uiLib.api, render: function () { ui.holdScroll = true; render(); }, toast: toast, icon: uiLib.icon, today: store.today,
       query: sideQuery(), compose: can('messaging') ? openQuickCompose : null, openMember: openMember, openLead: openLead,
+      view: ui.peopleView || '', school: store.schoolScope || 'all', side: sideNow(), seesContact: !ui.actorCoach, schoolName: function (id) { return (uiLib.school(id) || {}).name || 'this school'; },
       enroll: !ui.actorCoach ? function (leadId) { openEnrollment(leadId); } : null,
       showInList: function (lead) { showLeadInList(lead); },
       // Enroll looks the lead up by id, so it has to know a lead that is on no list on the screen.
@@ -3180,6 +3181,7 @@
     if (liveDesk() && !liveSignedIn()) return '<h1>Members</h1>' + liveRosterStatusHtml() + '<button type="button" class="big primary" data-act="sign-open">Sign in</button>';
     var studio = window.CrmStudio;
     if (view === 'pipeline') return memberStageSwitch() + pipelineView();
+    if (liveDesk() && window.CrmLeadLists && window.CrmLeadLists.owns(view)) return window.CrmLeadLists.page(leadCtx());
     if (view === 'ads') return adsReportView();
     if (view === 'social') return socialView();
     if (view === 'audience') {
@@ -9664,11 +9666,22 @@
   // Events for the registration-filter picker. Reuses the staff events list; cached
   // once per session. The picker only appears when there are events to pick, so in
   // sample/preview mode (no live events) the pipeline list behaves exactly as before.
+  /** The events the list can be narrowed to: the chosen school's own, never a private lesson or a party, the next one first. */
   function pullPipelineEvents() {
-    if (uiLib.dataMode() !== 'live' || !uiLib.token() || ui.pipelineEvents) return;
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) return;
+    var bucket = ui.pipelineBucket || 'leads';
+    var scope = store.schoolScope || 'all';
+    var ask = ['for=' + (bucket === 'leads' || bucket === 'trials' ? 'leads' : 'members')].concat(sideQuery()).concat(scope === 'all' ? [] : ['locationId=' + encodeURIComponent(scope)]).join('&');
+    if (ui.pipelineEventsKey === ask) return;
+    ui.pipelineEventsKey = ask;
     ui.pipelineEvents = [];
-    uiLib.api('/v1/events/admin').then(function (res) {
-      if (res.ok && res.body && res.body.events) { ui.pipelineEvents = res.body.events; render(); }
+    uiLib.api('/v1/leads/events?' + ask).then(function (res) {
+      if (ui.pipelineEventsKey !== ask) return;
+      if (!(res.ok && res.body && res.body.events)) return;
+      ui.pipelineEvents = res.body.events;
+      // An event of another school is not in this list, so it cannot keep hiding everybody.
+      if (ui.pipelineEventId && !ui.pipelineEvents.some(function (ev) { return String(ev.id) === ui.pipelineEventId; })) { ui.pipelineEventId = ''; ui.pipelineLive = null; pullPipeline(); }
+      render();
     });
   }
 
@@ -9759,7 +9772,8 @@
     return '<div class="pipe-tools"><label>Search<input id="pipe-q" type="search" autocomplete="off" placeholder="' + (ui.actorCoach ? 'Name or parent' : 'Name, parent, email or phone') + '" value="' + esc(ui.pipeQ || '') + '"></label>' +
       '<label>Sort by<select id="pipe-sort">' + sorts.map(function (opt) {
         return '<option value="' + opt[0] + '"' + ((ui.pipeSort || '') === opt[0] ? ' selected' : '') + '>' + esc(opt[1]) + '</option>';
-      }).join('') + '</select></label></div>';
+      }).join('') + '</select></label></div>' +
+      '<div class="chips ll-links"><a class="chip" href="#first-classes">First classes coming up</a>' + (ui.actorCoach ? '' : '<a class="chip" href="#lead-duplicates">Possible duplicates</a>') + '</div>';
   }
 
   function pipeSourceFilter() {
@@ -9838,12 +9852,21 @@
   // HAVE or HAVE NOT registered for it. Only rendered when live events exist to pick,
   // so the default (no control, all students) is unchanged in sample/preview mode.
   function pipeEventFilter() {
-    var events = sideNow() === 'goninja' ? [] : ui.pipelineEvents || [];
-    if (!events.length) return '';
-    var eventOpts = [['', 'All students (no event filter)']].concat(events.map(function (ev) {
+    var all = sideNow() === 'goninja' ? [] : ui.pipelineEvents || [];
+    if (!all.length) return '';
+    var several = (store.schoolScope || 'all') === 'all';
+    var labelOf = function (ev) {
       var when = String(ev.startsOn || ev.starts_on || '').slice(0, 10);
-      var label = (ev.name || 'Event') + (when ? ' · ' + rules.prettyDate(when) : '');
-      return [String(ev.id), label];
+      return (ev.name || 'Event') + (when ? ' · ' + rules.prettyDate(when) : '') + (several && ev.school ? ' · ' + ev.school : '');
+    };
+    // What is typed narrows the list. The event that is picked stays in it.
+    var typed = String(ui.pipeEventQ || '').trim().toLowerCase();
+    var events = all.filter(function (ev) { return !typed || String(ev.id) === ui.pipelineEventId || labelOf(ev).toLowerCase().indexOf(typed) >= 0; });
+    var searchBox = all.length > 8 || typed
+      ? '<label>Find an event<input id="pipe-event-q" type="search" autocomplete="off" placeholder="Name of the event" value="' + esc(ui.pipeEventQ || '') + '"></label>'
+      : '';
+    var eventOpts = [['', typed ? events.length + (events.length === 1 ? ' event matches' : ' events match') : 'All students (no event filter)']].concat(events.map(function (ev) {
+      return [String(ev.id), labelOf(ev)];
     }));
     var opt = function (o, value) {
       return '<option value="' + esc(o[0]) + '"' + (o[0] === value ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
@@ -9856,7 +9879,7 @@
             .map(function (o) { return opt(o, ui.pipelineEventMode || 'registered'); }).join('') +
         '</select></label>'
       : '';
-    return '<section class="card pipe-event-filter"><div class="aud-grid">' + eventSelect + modeSelect + '</div>' +
+    return '<section class="card pipe-event-filter"><div class="aud-grid">' + searchBox + eventSelect + modeSelect + '</div>' +
       '<p class="meta">Filters the listed students only. Stage counts above stay totals.</p></section>';
   }
 
@@ -11627,6 +11650,7 @@
     if (/^sd-/.test(act) && window.CrmSide && window.CrmSide.handle(act, el, sideCtx())) return;
     if (/^(gh|ak|cd|gk|gb|gc)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
     if (leadDesk() && leadDesk().handle(act, el, leadCtx())) return;
+    if (liveDesk() && window.CrmLeadLists && window.CrmLeadLists.handle(act, el, leadCtx())) return;
     if (liveDesk() && window.CrmClassList && window.CrmClassList.handle(act, el, classListCtx())) return;
     if (window.CrmEventMessages && window.CrmEventMessages.handle(act, el, eventMessagesCtx())) return;
     if (membersList() && membersList().handle(act, el, membersListCtx())) return;
@@ -14112,6 +14136,14 @@
       render();
       var typed = document.getElementById('cmd-q');
       if (typed) { typed.focus(); typed.setSelectionRange(typed.value.length, typed.value.length); }
+      return;
+    }
+    if (event.target.id === 'pipe-event-q') {
+      ui.pipeEventQ = event.target.value;
+      ui.holdScroll = true;
+      render();
+      var eventBox = document.getElementById('pipe-event-q');
+      if (eventBox && eventBox.focus) { eventBox.focus(); if (eventBox.setSelectionRange) eventBox.setSelectionRange(eventBox.value.length, eventBox.value.length); }
       return;
     }
     if (event.target.id === 'pipe-q') {

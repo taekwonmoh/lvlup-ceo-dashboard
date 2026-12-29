@@ -33,6 +33,26 @@
 .pipe-tools label { display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
 .pipe-tools input, .pipe-tools select { box-sizing: border-box; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line-2, var(--line)); border-radius: 10px; background: #fff; color: inherit; font: inherit; font-size: 16px; }
 .pipe-tools input { width: 100%; }
+
+/* The two lead pages: first classes coming up, and possible duplicates (lead-lists.js). */
+.lead-lists .ll-back, .ll-links { margin: 8px 0; }
+.lead-lists a.chip, .ll-links a.chip { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; }
+.ll-rows { list-style: none; margin: 0; padding: 0; }
+.ll-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--line); }
+.ll-row:first-child { border-top: 0; }
+.ll-time { flex: 0 0 84px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ll-who { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; justify-items: start; }
+.ll-who .pipe-name { margin: 0 0 0 -6px; }
+.ll-keep { flex: 0 0 auto; min-height: 44px; }
+.ll-why { margin: 0 0 6px; }
+.ll-ask { margin-top: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.ll-ask p { margin: 0 0 10px; }
+.ll-ask .big { margin-right: 8px; }
+.ll-said { margin: 8px 0 0; color: var(--bad, #b42318); }
+@media (max-width: 640px) {
+  .ll-row { flex-wrap: wrap; }
+  .ll-time { flex-basis: 100%; }
+}
 @media (max-width: 560px) {
   .lp-two, .pipe-tools { grid-template-columns: 1fr; }
   .lp-row { grid-template-columns: 96px minmax(0, 1fr); }
