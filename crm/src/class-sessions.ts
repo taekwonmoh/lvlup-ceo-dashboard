@@ -463,7 +463,8 @@ async function notifySession(pool: SqlPool, actor: Actor | null, id: string, env
         // The owner's answer of Dec 29, 2026: a text or an email to the canceled class is the telling, so the
         // desk's "Nobody has told them" task for this family is done. Only when a message really went out to
         // them. A family it did not reach (the school's message is off, no address, a text they stopped or
-        // one held for the night, test mode) stays on the desk's list for a call.
+        // one held for the night, test mode) stays on the desk's list for a call. A held text that goes out in
+        // the morning clears it then (markHeldCancelTexts in first-class-messages.ts).
         const done = await pool.query(
           `update bookings set call_done_at = now()
             where id = $1 and status = 'cancelled' and cancelled_with_class is not null and call_done_at is null`,

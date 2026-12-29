@@ -9,7 +9,8 @@
  */
 import { after, afterEach, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { APPROVED_WORDS } from '../src/first-class-messages.ts';
+import { APPROVED_WORDS, runFirstClassMessages } from '../src/first-class-messages.ts';
+import { noticeDepsFor } from '../src/member-notices.ts';
 import { firstClassKit, SECRET, type Kit } from './first-class-kit.ts';
 
 let kit: Kit; let desk: string; let manager: string; let owner: string;
@@ -159,4 +160,67 @@ test('a class that is put back opens a new question for the desk, and a call a p
   await turn(false);
   await post(`/v1/schedule/sessions/${mine.classId}/restore`, {}, owner);
   assert.equal((await kit.one(`select call_done_at is not null as called from bookings where id = $1`, [mine.bookingId])).called, true);
+});
+
+/** Texts on, and every hour of the day but the last minute counts as night, so a text pressed now is held. */
+const TEXTS = { ...ON, SMS_DELIVERY_ENABLED: '1', TWILIO_ACCOUNT_SID: 'AC' + '0'.repeat(32), TWILIO_AUTH_TOKEN: 'fake', TWILIO_MESSAGING_SERVICE_SID: 'MG' + '0'.repeat(32) };
+const NIGHT = { ...TEXTS, QUIET_HOURS_START: '00:00', QUIET_HOURS_END: '23:59' };
+/** The five-minute timer, the next day, when nothing is quiet. */
+async function morning() {
+  const sent: any[] = [];
+  const env = { ...TEXTS, QUIET_HOURS_START: '00:00', QUIET_HOURS_END: '00:00' } as never;
+  await runFirstClassMessages(kit.pool, env, new Date(Date.now() + 25 * 3_600_000), {
+    ...noticeDepsFor(kit.pool as never, env), smsSender: async (msg: any) => { sent.push(msg); return { providerMessageId: 't' + sent.length }; },
+  } as never);
+  return sent;
+}
+/** A canceled class whose family can only be texted, told at night. */
+async function toldAtNight() {
+  const classId = await kit.klass({ hours: 72 });
+  assert.equal((await kit.book([{ last: 'Example', classId }], { texts: true })).status, 200);
+  await kit.pool.query(`update bookings set confirmed_at = now(), confirmed_by = 'desk'`);
+  await kit.pool.query(`update leads set email = null`);
+  const bookingId = String((await kit.one(`select id from bookings where session_id = $1`, [classId])).id);
+  await post(`/v1/schedule/sessions/${classId}/cancel`, { reason: 'Snow' });
+  const res = await kit.api('POST', `/v1/schedule/sessions/${classId}/notify`, {}, manager, { env: NIGHT });
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual([res.json.reached, res.json.notReached], [0, 1], 'nothing has left yet');
+  assert.equal(await kit.count(`outbound_message_log where status = 'deferred' and channel = 'sms'`), 1);
+  return { classId, bookingId };
+}
+
+test('a text held for the night clears the task once it has gone out, and not before', async () => {
+  const { classId, bookingId } = await toldAtNight();
+  assert.deepEqual(await tasks(), ['school_canceled'], 'while it waits, nobody has been told');
+  const sent = await morning();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(await tasks(), []);
+  assert.deepEqual(await booking(bookingId), { status: 'cancelled', cancelled_with_class: 'booked', called: true });
+  const log = await kit.one(`select actor_email, location_id, detail from audit_log where action = 'first_class_told_by_message' and entity_id = $1`, [bookingId]);
+  assert.deepEqual([log.actor_email, log.location_id, log.detail.text, log.detail.held, log.detail.sessionId], [null, 'verona', true, true, classId]);
+  // The next pass of the timer writes nothing more.
+  await morning();
+  assert.equal(await kit.count(`audit_log where action = 'first_class_told_by_message'`), 1);
+  assert.equal(await kit.count(`audit_log where action = 'class_families_told'`), 1);
+
+  // They were told it was off, so putting it back is something to tell them, as after a message sent at once.
+  await turn(false);
+  await post(`/v1/schedule/sessions/${classId}/restore`, {}, owner);
+  assert.deepEqual(await tasks(), ['back_on']);
+});
+
+test('a held text that did not reach the family clears nothing', async () => {
+  const { bookingId } = await toldAtNight();
+  const set = async (change: string) => { await kit.pool.query(`update outbound_message_log set ${change}`); await morning(); };
+  // Still waiting, dropped as out of date, and a test copy that went to the test phone and not to the family.
+  for (const change of [`status = 'deferred', not_before = now() + interval '9 days'`, `status = 'dropped', payload = null`, `status = 'sent', original_masked = '***0100'`,
+    // A text of an earlier canceling of the same class is not this one.
+    `original_masked = null, created_at = now() - interval '2 days'`]) {
+    await set(change);
+    assert.deepEqual(await tasks(), ['school_canceled'], change);
+    assert.equal((await booking(bookingId)).called, false, change);
+  }
+  // The same row as a real text of this canceling does clear it, so the four above were refused for what they are.
+  await set(`created_at = now()`);
+  assert.deepEqual(await tasks(), []);
 });
