@@ -43,7 +43,7 @@ export const NEWSLETTER_BATCH = 40;
 const NEWSLETTER_TICK_MS = 25_000;
 const NEWSLETTER_SEND_MS = 12_000;
 
-type Input = {
+export type StudioInput = {
   method: string;
   parts: string[];
   actor: Actor | null;
@@ -57,6 +57,8 @@ type Input = {
   deps?: OutboundDeps;
   now?: Date;
 };
+
+type Input = StudioInput;
 
 type BotDraftActor = { id: string; name: string; email: string; locationIds: string[]; bot: true };
 
@@ -181,7 +183,7 @@ async function loadDraft(pool: Sql, actor: Actor, id: string) {
   return row;
 }
 
-function readHtml(value: unknown): string {
+export function readHtml(value: unknown): string {
   const raw = String(value ?? '');
   if (raw.length > 120000) throw new CrmError(400, 'bad_message', 'Keep the newsletter under 120000 characters.');
   try {
@@ -194,7 +196,7 @@ function readHtml(value: unknown): string {
   }
 }
 
-function readSubject(value: unknown): string {
+export function readSubject(value: unknown): string {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
   if (text.length > 200) throw new CrmError(400, 'bad_subject', 'Write a subject under 200 characters.');
   return text;
@@ -503,6 +505,59 @@ function testNotSent(result: { status: string; reason: string | null }): string 
   return 'The test did not send.';
 }
 
+/**
+ * One test copy of a draft, to one address: the staff member who pressed Send test, or the owner of
+ * a bot key (newsletter-bot.ts). It is filled in for a made-up person and never goes to a family.
+ */
+export async function sendNewsletterTest(input: Pick<Input, 'pool' | 'env' | 'deps' | 'now'>, draft: Record<string, unknown>, to: string, locationId: string) {
+  if (!emailChannelEnabled(input.env)) throw new CrmError(409, 'delivery_off', 'Email delivery is off. Nothing was sent.');
+  const html = readHtml(draft.html);
+  const unsubscribeUrl = requireUnsubscribe(input.env, to);
+  const parts = deliveredParts({
+    brand: brandOf(draft.brand),
+    html,
+    person: { first: 'Alex', last: 'Example', familyLast: 'Example', name: 'Alex Example' },
+    locationId,
+    unsubscribeUrl,
+    preheader: String(draft.preheader || ''),
+  });
+  if (!parts || !parts.html.includes(unsubscribeUrl)) throw new CrmError(400, 'bad_message', 'Write the newsletter first.');
+  const images = [...await loadImages(input.pool, parts.imageIds), brandLogoAttachment(brandOf(draft.brand))];
+  const result = await deliverOutbound(input.env, {
+    kind: 'broadcast',
+    channel: 'email',
+    locationId,
+    to,
+    idempotencyKey: outboundIdempotencyKey('newsletter-test', recipientKey(to), String(draft.id) + '-' + String(Date.now())),
+    fields: {},
+    renderedOverride: { subject: `[Test] ${String(draft.subject || 'Newsletter')}`, text: parts.text, textBody: parts.text, html: parts.html, attachments: images },
+    marketing: true,
+    marketingOptIn: true,
+    unsubscribeUrl,
+    sendOnce: true,
+    now: input.now,
+  }, input.deps || noticeDepsFor(input.pool, input.env));
+  // `to` is where the test went, so the page can say where to look: the person's own address,
+  // or the one test inbox when this copy sends every email there.
+  const route = planDelivery(input.env, 'email', to);
+  const moved = result.sent && route.action === 'send' && !!route.originalMasked;
+  return {
+    sent: result.sent, status: result.status, reason: result.reason,
+    to: moved ? route.to : to,
+    ...(moved ? { redirected: true } : {}),
+    ...(result.sent ? {} : { message: testNotSent(result) }),
+  };
+}
+
+/**
+ * The studio's own send, for a bot key that is allowed to send (newsletter-bot.ts). Nothing is
+ * different from a person pressing Send: the audience is planned again, people who said no are held,
+ * each school's sender is used, the batch size is the same and the send is in the history.
+ */
+export async function queueNewsletterSend(input: Pick<Input, 'pool' | 'env' | 'deps' | 'now'>, actor: Actor, draft: Record<string, unknown>, audience: NewsletterAudience) {
+  return queueSend(input as Input, actor, draft, audience, null, null);
+}
+
 type StudioAnswer = { status: number; body: unknown; bytes?: Uint8Array; contentType?: string };
 
 /**
@@ -672,7 +727,8 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
       [draft.id, html, subject, JSON.stringify(audience), brand],
     )).rows[0];
     // The preview line is one of the new editor tools. With that switch off it is not read, so the save is as before.
-    if (input.body.preheader != null && await newsletterSwitchOn(input.pool, NEWSLETTER_RICH_FLAG)) {
+    // One a bot wrote can still be changed or taken out by the person who finishes the newsletter.
+    if (input.body.preheader != null && (String(draft.preheader || '') !== '' || await newsletterSwitchOn(input.pool, NEWSLETTER_RICH_FLAG))) {
       const lined = (await input.pool.query(
         `update newsletter_studio_drafts set preheader = $2 where id = $1 returning *`,
         [draft.id, readPreheader(input.body.preheader)],
@@ -751,46 +807,7 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
     if (!isValidEmail(actor.email) || actor.email.startsWith('bot:')) {
       throw new CrmError(400, 'bad_recipient', 'Sign in with a staff email to send a test.');
     }
-    if (!emailChannelEnabled(input.env)) throw new CrmError(409, 'delivery_off', 'Email delivery is off. Nothing was sent.');
-    const html = readHtml(draft.html);
-    const unsubscribeUrl = requireUnsubscribe(input.env, actor.email);
-    const parts = deliveredParts({
-      brand: brandOf(draft.brand),
-      html,
-      person: { first: 'Alex', last: 'Example', familyLast: 'Example', name: 'Alex Example' },
-      locationId: actor.locationIds[0] || 'waunakee',
-      unsubscribeUrl,
-      preheader: String(draft.preheader || ''),
-    });
-    if (!parts || !parts.html.includes(unsubscribeUrl)) throw new CrmError(400, 'bad_message', 'Write the newsletter first.');
-    const images = [...await loadImages(input.pool, parts.imageIds), brandLogoAttachment(brandOf(draft.brand))];
-    const result = await deliverOutbound(input.env, {
-      kind: 'broadcast',
-      channel: 'email',
-      locationId: actor.locationIds[0] || 'waunakee',
-      to: actor.email,
-      idempotencyKey: outboundIdempotencyKey('newsletter-test', recipientKey(actor.email), String(draft.id) + '-' + String(Date.now())),
-      fields: {},
-      renderedOverride: { subject: `[Test] ${String(draft.subject || 'Newsletter')}`, text: parts.text, textBody: parts.text, html: parts.html, attachments: images },
-      marketing: true,
-      marketingOptIn: true,
-      unsubscribeUrl,
-      sendOnce: true,
-      now: input.now,
-    }, input.deps || noticeDepsFor(input.pool, input.env));
-    // `to` is where the test went, so the page can say where to look: the staff member's own address,
-    // or the one test inbox when this copy sends every email there.
-    const route = planDelivery(input.env, 'email', actor.email);
-    const moved = result.sent && route.action === 'send' && !!route.originalMasked;
-    return {
-      status: 200,
-      body: {
-        sent: result.sent, status: result.status, reason: result.reason,
-        to: moved ? route.to : actor.email,
-        ...(moved ? { redirected: true } : {}),
-        ...(result.sent ? {} : { message: testNotSent(result) }),
-      },
-    };
+    return { status: 200, body: await sendNewsletterTest(input, draft, actor.email, actor.locationIds[0] || 'waunakee') };
   }
 
   if (input.method === 'POST' && (input.parts[3] === 'send' || input.parts[3] === 'schedule')) {

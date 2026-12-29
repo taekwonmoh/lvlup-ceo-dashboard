@@ -17,7 +17,7 @@
     testing: {}, testNote: '',
     // The new editor tools (corner handles, banner, fonts, numbered lists, emoji, preview line).
     // They show only while their own switch is on. With it off the page is as it always was.
-    rich: false, preheader: '', range: null, emoji: false, banner: false,
+    rich: false, preheader: '', hadLine: false, range: null, emoji: false, banner: false,
   };
   /** The email column. A picture is never wider. */
   var COLUMN = 600;
@@ -191,6 +191,8 @@
     state.html = draft.html || '';
     state.subject = draft.subject || '';
     state.preheader = draft.preheader || '';
+    // A bot can write a preview line while the editor switch is off. Then the person sees it and can change it.
+    state.hadLine = !!draft.preheader;
     state.range = null;
     state.dirty = false;
     state.locked = draft.status === 'scheduled';
@@ -282,7 +284,7 @@
     var audience = state.draft.audience;
     var line = state.preheader;
     var sending = { subject: subject, html: html, brand: state.draft.brand, audience: audience || audienceFrom(ctx) };
-    if (state.rich) sending.preheader = line;
+    if (state.rich || state.hadLine) sending.preheader = line;
     state.saving += 1;
     var onWay = api(ctx, '/v1/newsletters/' + saved.id, {
       method: 'PATCH',
@@ -750,7 +752,7 @@
     }).join('');
     var drafts = state.drafts.map(function (row) {
       return '<button type="button" class="' + (draft && draft.id === row.id ? 'on' : '') + '" data-nl="open" data-id="' + esc(row.id) + '">' +
-        esc(row.subject || 'Untitled') + '<div class="nl-meta">' + esc(row.status) + '</div></button>';
+        esc(row.subject || 'Untitled') + '<div class="nl-meta">' + esc(row.status) + (row.botPrepared ? ' · written by a bot' : '') + '</div></button>';
     }).join('');
     var history = state.history.map(function (row) {
       return '<button type="button" data-nl="history" data-id="' + esc(row.id) + '">' + esc(row.subject) +
@@ -795,7 +797,7 @@
       (draft ? (
         (state.locked ? '<p class="nl-meta">This newsletter is scheduled. Cancel the schedule to edit it, or change the time below.</p>' : '') +
         '<label class="nl-field">Subject<input id="nl-subject" maxlength="200" value="' + esc(state.subject || draft.subject) + '"' + (state.locked ? ' disabled' : '') + '></label>' +
-        (rich ? '<label class="nl-field">Preview line<input id="nl-preheader" maxlength="150" value="' + esc(state.preheader) + '"' + (state.locked ? ' disabled' : '') + '>' +
+        (rich || state.hadLine ? '<label class="nl-field">Preview line<input id="nl-preheader" maxlength="150" value="' + esc(state.preheader) + '"' + (state.locked ? ' disabled' : '') + '>' +
           '<span class="nl-meta">The gray words an inbox shows after the subject. Leave it empty to show the first words of the newsletter.</span></label>' : '') +
         '<div class="nl-toolbar">' +
         '<button type="button" class="nl-tool" data-nl="undo">Undo</button>' +

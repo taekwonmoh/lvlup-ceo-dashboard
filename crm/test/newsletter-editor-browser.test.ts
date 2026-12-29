@@ -86,10 +86,10 @@ async function until(expression: string) {
   throw new Error('waited for ' + expression);
 }
 /** The page with one newsletter open. iPad, lying on its side. */
-async function open(html: string, on = true) {
+async function open(html: string, on = true, more: Record<string, unknown> = {}) {
   rich = on;
   saves = [];
-  draft = { ...draft, html, subject: 'Spring news', preheader: '' };
+  draft = { ...draft, html, subject: 'Spring news', preheader: '', botPrepared: false, ...more } as typeof draft;
   await send('Emulation.setDeviceMetricsOverride', { width: 1180, height: 820, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url: 'about:blank' });
   await until("location.href === 'about:blank'");
@@ -426,6 +426,25 @@ test('the preview line is saved with the newsletter', { skip }, async () => {
   await run(`(() => { const s = document.getElementById('nl-preheader'); s.value = 'Belt test dates inside \u{1F94B}'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await saved();
   assert.equal(saves.at(-1).preheader, 'Belt test dates inside \u{1F94B}');
+});
+
+test('a newsletter a bot wrote says so, and its preview line can be read and changed with the switch off', { skip }, async () => {
+  await open('<p>Hello {first}.</p>', false, { botPrepared: true, preheader: 'Written by the bot' });
+  assert.equal(await run(`document.querySelector('[data-nl="open"]').textContent`), 'Spring newsdraft · written by a bot');
+  assert.equal(await run(`document.getElementById('nl-preheader').value`), 'Written by the bot');
+  // Still none of the new tools.
+  for (const id of ['nl-resize', 'nl-font', 'nl-img-width', 'nl-emoji-row', 'nl-editor-wrap']) assert.equal(await run(`!!document.getElementById('${id}')`), false, id);
+  assert.equal(await run(`[...document.querySelectorAll('.nl-toolbar')][0].innerText.replace(/\\s+/g, ' ')`), 'Undo Redo H1 H2 B I List Left Center Right Link Button {first} Image HTML');
+  await run(`(() => { const s = document.getElementById('nl-preheader'); s.value = ''; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await saved();
+  assert.equal(saves.at(-1).preheader, '', 'the person took the line out');
+  // A newsletter a person wrote, with the switch off: no line, no mark, and nothing about a line is sent.
+  await open('<p>Hello {first}.</p>', false);
+  assert.equal(await run(`!!document.getElementById('nl-preheader')`), false);
+  assert.equal(await run(`document.querySelector('[data-nl="open"]').textContent`), 'Spring newsdraft');
+  await run(`(() => { const s = document.getElementById('nl-subject'); s.value = 'Spring news!'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await saved();
+  assert.equal('preheader' in saves.at(-1), false);
 });
 
 test('an old newsletter opened with the new tools on is not rewritten', { skip }, async () => {
