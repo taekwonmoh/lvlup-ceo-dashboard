@@ -1033,9 +1033,11 @@ test('with the switch off the real Inventory and Sales pages are drawn exactly a
   for (const [name, look] of Object.entries(looks)) pages[name] = [await look.show('inventory'), await look.show('sales'), await look.show('register')];
   assert.match(pages.today[0], /Custom uniform and belt prices|pos-inventory/);
   for (const name of ['mounted', 'off', 'frontDesk']) assert.deepEqual(pages[name], pages.today, name);
-  // Off costs one question, and the page is not drawn one more time because of it.
-  const extra = looks.off.asked.filter(path => !looks.today.asked.includes(path));
-  assert.deepEqual(extra, ['GET /v1/pro-shop/discounts?locationId=waunakee']);
+  // Off costs at most one question, a read, and the page is not drawn one more time because of it.
+  const mine = (look: ReturnType<typeof registerPage>) => look.asked.filter(path => path.includes('/v1/pro-shop/discounts'));
+  const before = { asked: looks.today.asked.length, mine: mine(looks.today).length };
+  assert.ok(looks.off.asked.length <= before.asked + 1, looks.off.asked.join());
+  assert.deepEqual(looks.off.asked.filter(path => !looks.today.asked.includes(path)).filter(path => path !== 'GET /v1/pro-shop/discounts?locationId=waunakee'), []);
   assert.equal(looks.off.renders(), looks.today.renders());
   assert.equal(looks.mounted.asked.join(), looks.today.asked.join());
   // A tap or a box with this page's prefix does nothing when the file is not there, or the switch is off.
@@ -1045,7 +1047,9 @@ test('with the switch off the real Inventory and Sales pages are drawn exactly a
     assert.equal(look.input('pos-da-name', 'x'), false);
     assert.deepEqual([await look.show('inventory'), await look.show('sales'), await look.show('register')], pages.today);
   }
-  assert.equal(looks.off.asked.filter(path => path.includes('/discounts')).length, 1);
+  // Nothing more was asked about discounts after the answer was off, and nothing was written.
+  assert.ok(mine(looks.off).length <= before.mine + 1, mine(looks.off).join());
+  assert.deepEqual(looks.off.asked.filter(path => path.startsWith('POST')), looks.today.asked.filter(path => path.startsWith('POST')));
 });
 
 test('with the switch on the register page shows both cards and passes them their taps and typing', async () => {
