@@ -315,7 +315,9 @@ test('the list says each discount in the server\'s words, with its code, its use
   assert.match(html, /Free\. Only Combat Weapon Dragon in Youth\. Only students on ADP\. Once per student\. Front desk, instructors and school leads may use it\./);
   assert.match(html, /Used 3 times\. 2 students marked as already given\./);
   assert.match(html, /<strong>Team &lt;i&gt;night<\/strong> <span class="badge">Off<\/span><small>Code TEAM10<\/small>/);
-  assert.match(html, /10 percent off\. Every item but gift cards\. Front desk may use it\.<\/small><small>Not used yet\./);
+  // After the server's words comes which side and which schools it is for, so a one-school discount does not read like one for all.
+  assert.match(html, /10 percent off\. Every item but gift cards\. Front desk may use it\.<\/small><small>Only Waunakee and School deforest\.<\/small><small>Not used yet\./);
+  assert.match(html, /school leads may use it\.<\/small><small>All LVLUP schools\.<\/small><small>Used 3 times\./);
   assert.match(html, /Used once\. 1 student marked as already given\.<\/small><small class="sda-nothing">Covers nothing now\. Choose Change and pick what it covers\./);
   assert.doesNotMatch(html, /<i>night|<b>/);
   // Marks only matter for a discount with a limit per student.
@@ -445,6 +447,8 @@ test('dollars off goes as whole cents, with a category, a product group, and a s
   assert.equal(desk.tick('pos-da-brand-both'), true);
   html = await desk.draw();
   assert.match(html, /id="pos-da-school-goninjaW"/);
+  // Under the form: which side and which schools, before it is saved.
+  assert.match(html, /<span class="meta">Where<\/span><span id="pos-da-where">Only Verona\.<\/span>/);
   desk.tick('pos-da-school-goninjaW');
   // A school of the other side comes off when the side changes.
   assert.equal(desk.tick('pos-da-brand-goninja'), true);
@@ -775,7 +779,7 @@ test('a line of the report opens its sale, with what was taken back and what is 
   let went = '';
   desk.ctx.openDiscountSale = (saleKey: string) => { went = saleKey; };
   html = await desk.draw('report');
-  assert.match(html, /data-act="pos-da-rep-goto" data-key="pos-sale-0001">Open it in the Sales list</);
+  assert.match(html, /data-act="pos-da-rep-goto" data-key="pos-sale-0001">Open the sale record</);
   desk.tap('pos-da-rep-goto', { 'data-key': 'pos-sale-0001' });
   assert.equal(went, 'pos-sale-0001');
   desk.tap('pos-da-rep-row', { 'data-key': 'pos-sale-0001' });

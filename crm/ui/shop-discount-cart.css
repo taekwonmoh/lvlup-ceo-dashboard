@@ -6,7 +6,7 @@
 .pos-cart .pos-line .sdc-open { display: inline-flex; align-items: center; min-height: 44px; padding: 0; color: var(--accent); font-weight: 600; }
 .sdc-on { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; color: var(--green); font-size: 14px; font-weight: 600; }
 .sdc-on > span { min-width: 0; overflow-wrap: anywhere; }
-.pos-cart .pos-line .sdc-on .textbtn { min-height: 44px; padding: 0; }
+.pos-cart .pos-line .sdc-on .textbtn { min-height: 44px; padding: 0; color: var(--accent); }
 
 /* What this student still has coming */
 .sdc-owed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; background: #fff; }
@@ -41,3 +41,8 @@ body:has(.sdc-sheet) { overflow: hidden; }
   .sdc-sheet { align-items: center; }
   .sdc-panel { border-radius: 20px; }
 }
+
+/* The record of a free or discounted sale: the price stays at the right of the item's name, on a phone too. */
+.pos-receipt .sdc-record-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: start; }
+.pos-receipt .sdc-record-row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.sdc-panel:focus { outline: none; }

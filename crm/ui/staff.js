@@ -1113,7 +1113,7 @@
       if (typeof KeyboardEvent === 'function') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       return true;
     }
-    var open = [].slice.call(document.querySelectorAll('.cmd-back, .sheet:not(.roster-sheet):not(.event-sheet) > .sheet-back'));
+    var open = [].slice.call(document.querySelectorAll('.cmd-back, .sheet:not(.roster-sheet):not(.event-sheet) > .sheet-back, .sdc-sheet > .sdc-back'));
     var top = open[open.length - 1];
     if (!top) return false;
     // A payment that is being sent keeps its button off, so the sheet stays until the answer.

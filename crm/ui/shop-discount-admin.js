@@ -207,6 +207,16 @@
   }
   function words(rule) { return sentences(rule).join(' '); }
 
+  /**
+   * Which side and which schools a discount is for, as one sentence. It is not part of the rule's own
+   * words, which the server writes. Without it a discount for one school reads like one for all.
+   */
+  function whereWords(ctx, brand, locationIds) {
+    var ids = (locationIds || []).filter(function (id) { return brand === 'both' || brandOf(id) === brand; });
+    if (ids.length) return 'Only ' + joined(ids.map(function (id) { return schoolName(ctx, id); })) + '.';
+    return brand === 'goninja' ? 'All Go Ninja schools.' : brand === 'both' ? 'Every school, LVLUP and Go Ninja.' : 'All LVLUP schools.';
+  }
+
   /** What one line of "covers" is called. The server names the saved ones the same way. */
   function targetName(target) {
     if (target.name) return target.name;
@@ -244,11 +254,13 @@
     return form.kind === 'comp' && !count(form.per) && !count(form.total) ? 'This free item has no limit. Staff could give it any number of times.' : '';
   }
 
-  /** The two lines under the form follow the typing without the page being drawn again. */
+  /** The lines under the form follow the typing without the page being drawn again. */
   function showWords() {
     if (!form) return;
     var line = box('pos-da-words');
     if (line) line.textContent = formWords();
+    var where = box('pos-da-where');
+    if (where) where.textContent = whereWords(null, form.brand, form.locationIds);
     var warn = box('pos-da-warn');
     if (warn) { warn.textContent = formWarning(); warn.hidden = !formWarning(); }
   }
@@ -481,6 +493,7 @@
       (body.freeEmailOn ? tick(esc, 'pos-da-email', 'Email the family when an item is free', form.emailFamily) : '') +
       tick(esc, 'pos-da-active', 'On. Staff can use it now.', form.active) + '</div>' +
       '<p class="sda-words"><span class="meta">In words</span><span id="pos-da-words">' + esc(formWords()) + '</span></p>' +
+      '<p class="sda-words"><span class="meta">Where</span><span id="pos-da-where">' + esc(whereWords(ctx, form.brand, form.locationIds)) + '</span></p>' +
       '<p class="note sda-warn" id="pos-da-warn" role="status"' + (warning ? '' : ' hidden') + '>' + esc(warning) + '</p>' +
       (form.message ? '<p class="note" role="alert">' + esc(form.message) + '</p>' : '') +
       '<div class="event-actions"><button type="button" class="big primary" data-act="pos-da-save"' + lock + '>' + (form.busy ? 'Saving…' : 'Save') + '</button>' +
@@ -662,7 +675,7 @@
     var open = marks && marks.ruleId === rule.id;
     return '<div class="sda-rule' + (rule.active ? '' : ' off') + '"><div class="sda-rule-top"><span><strong>' + esc(rule.name) + '</strong> <span class="badge' + (rule.active ? ' ok' : '') + '">' + (rule.active ? 'On' : 'Off') + '</span>' +
       (rule.code ? '<small>Code ' + esc(rule.code) + '</small>' : '') +
-      '<small>' + esc(rule.words) + '</small><small>' + esc(facts) + '</small>' +
+      '<small>' + esc(rule.words) + '</small><small>' + esc(whereWords(ctx, rule.brand, rule.locationIds)) + '</small><small>' + esc(facts) + '</small>' +
       (rule.coversNothing ? '<small class="sda-nothing">Covers nothing now. Choose Change and pick what it covers.</small>' : '') + '</span>' +
       '<span class="sda-acts"><button type="button" class="big" data-act="pos-da-edit" data-id="' + esc(rule.id) + '"' + lock + '>Change</button>' +
       '<button type="button" class="big" data-act="pos-da-toggle" data-id="' + esc(rule.id) + '"' + lock + '>' + (busyRule === rule.id ? 'Saving…' : rule.active ? 'Turn off' : 'Turn on') + '</button></span></div>' +
@@ -782,7 +795,7 @@
           (took ? '<div class="meta sda-nothing">' + esc(took.trim()) + '</div>' : '') + '</div>';
       }).join('') +
       line('Retail price', sale.listCents) + line('Taken off', sale.offCents) + line('Paid before tax', sale.paidCents) + line('Sales tax', sale.taxCents) + line('Total paid', sale.totalCents) +
-      '<div class="event-actions">' + (typeof ctx.openDiscountSale === 'function' ? '<button type="button" class="big" data-act="pos-da-rep-goto" data-key="' + esc(sale.saleKey) + '">Open it in the Sales list</button>' : '') +
+      '<div class="event-actions">' + (typeof ctx.openDiscountSale === 'function' ? '<button type="button" class="big" data-act="pos-da-rep-goto" data-key="' + esc(sale.saleKey) + '">Open the sale record</button>' : '') +
       '<button type="button" class="big" data-act="pos-da-rep-row" data-key="' + esc(sale.saleKey) + '">Close</button></div></div>';
   }
 

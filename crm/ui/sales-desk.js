@@ -174,7 +174,7 @@
       '<p>' + esc([sale.studentName || sale.buyerName, shop.schoolName(sale.locationId)].filter(Boolean).join(' · ')) + '</p>' +
       '<p class="meta">' + esc(shop.showWhen(sale.createdAt)) + '</p>' +
       uses.map(function (use) {
-        return '<div class="split"><span>' + esc(thing({ name: use.itemName, variant: use.variant }) + count(use.qty)) +
+        return '<div class="split sdc-record-row"><span>' + esc(thing({ name: use.itemName, variant: use.variant }) + count(use.qty)) +
           '<div class="meta">' + esc(use.ruleName + ' −' + ctx.money(use.offCents) + '. Now ' + ctx.money(use.paidCents) + '.' + (use.reason ? ' Reason: ' + sentence(use.reason) : '')) + '</div>' +
           (use.status === 'void' ? '<div class="meta">' + esc('Taken back.' + (use.voidReason ? ' ' + sentence(use.voidReason) : '')) + '</div>' : use.status === 'held' ? '<div class="meta">Waiting for the payment.</div>' : '') +
           (use.orderStatus && ORDER_WORDS[use.orderStatus] ? '<div class="meta">On Orders: ' + esc(ORDER_WORDS[use.orderStatus]) + '.</div>' : '') +
@@ -739,5 +739,8 @@
     tillDay = '';
   }
 
-  root.CrmSalesDesk = { page: page, handle: handle, onInput: onInput, changed: changed, reset: reset, openFree: openFree };
+  /** True while the record of one free or discounted sale is the page. */
+  function recordOpen() { return !!record; }
+
+  root.CrmSalesDesk = { page: page, handle: handle, onInput: onInput, changed: changed, reset: reset, openFree: openFree, recordOpen: recordOpen };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

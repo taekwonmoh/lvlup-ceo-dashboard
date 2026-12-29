@@ -207,6 +207,8 @@ test('a discount is picked on a line, the server prices it, and the sale sends n
   desk.tap('pos-dc-open', { 'data-index': '0' });
   html = await desk.draw();
   assert.match(html, /role="dialog" aria-modal="true" aria-label="Discount"/);
+  // The panel can take the cursor, so a keyboard and a screen reader land inside the sheet.
+  assert.match(html, /<div class="sdc-panel" tabindex="-1">/);
   assert.match(words(html), /Team ten 10% off\./);
   // The free weapon does not cover a cap, and this login cannot type its own discount.
   assert.doesNotMatch(html, /ADP free combat weapon|Other discount/);
@@ -448,6 +450,10 @@ test('an owner types a discount by hand with a reason, and what was typed is all
   assert.match(words(await desk.draw()), /Type a reason of 3 to 200 letters\./);
   same(desk.calls, []);
   desk.tap('pos-dc-quick', { 'data-id': 'Damaged item' });
+  // The picked reason says so to a screen reader too.
+  html = await desk.draw();
+  assert.match(html, /data-act="pos-dc-quick" data-id="Damaged item" aria-pressed="true"/);
+  assert.match(html, /data-act="pos-dc-quick" data-id="Prize" aria-pressed="false"/);
   desk.tap('pos-dc-manual');
   html = await desk.draw();
   same(desk.calls[0].body.discounts, [{ line: 0, manual: { kind: 'percent', percent: 25 }, reason: 'Damaged item' }]);
@@ -503,7 +509,7 @@ test('a promo code counts once Apply is tapped, the server says what it takes of
   assert.match(html, /Promo code NOPE1\. <button type="button" class="textbtn" data-act="pos-dc-code-off">Remove code<\/button>/);
   // No total and no way to charge while the code is refused.
   assert.doesNotMatch(html, /data-act="pos-checkout"/);
-  assert.match(html, /<button type="button" class="big primary" disabled>Fix the discount first<\/button>/);
+  assert.match(html, /<button type="button" class="big primary" disabled>Cannot charge yet<\/button>/);
   desk.tap('pos-checkout');
   await desk.draw();
   assert.equal(desk.calls.every(call => call.path === '/v1/pro-shop/discounts/quote'), true);
@@ -557,6 +563,9 @@ test('the server’s no is shown in its own words, and nothing is charged', asyn
   html = await flaky.draw();
   assert.match(words(html), /The price with the discount did not load\. Check the connection\. Nothing was charged\./);
   assert.match(html, /data-act="pos-dc-again">Try again<\/button>/);
+  // The discount is fine. The button says what is wrong, and never "fix the discount".
+  assert.match(html, /<button type="button" class="big primary" disabled>Price did not load\. Tap Try again\.<\/button>/);
+  assert.doesNotMatch(html, /Fix the discount/);
   down = false;
   flaky.tap('pos-dc-again');
   assert.match(words(await flaky.draw()), /Team ten −\$1\.00\. Now \$9\.00\./);
@@ -620,6 +629,9 @@ test('a free sale with no answer is locked, sent again as the same sale, and nev
   html = await desk.draw();
   assert.equal((html.match(/class="pos-line"/g) || []).length, 1);
   assert.doesNotMatch(html, /data-act="pos-dc-remove"|data-act="pos-dc-open"/);
+  // A free sale has no payment, and the note says so.
+  assert.match(words(html), /The free sale has no answer yet, so nothing can be added or changed\. Tap Finish again, or start a new sale\./);
+  assert.doesNotMatch(words(html), /The last payment has no answer yet/);
   const first = desk.calls.filter(call => call.path === '/v1/pro-shop/discounts/free-sale')[0];
   down = false;
   desk.tap('pos-checkout');
@@ -847,9 +859,13 @@ test('the discount cards get the schools of this login, a way to a sale, and wor
   page.tap('pos-da-new');
   page.type('pos-da-name', 'Spring');
   same(told, ['pos-da-new', 'typed pos-da-name']);
-  // "Open it in the Sales list" from the report.
+  // "Open the sale record" from the report.
   lent.openDiscountSale(KEY);
-  assert.match(words(await page.draw()), /Back to sales Free sale Sam Sample · Waunakee/);
+  const opened = await page.draw();
+  assert.match(words(opened), /Back to sales Free sale Sam Sample · Waunakee/);
+  // The record is the page while it is open. The report card is not drawn above it, so it is on the screen.
+  assert.doesNotMatch(opened, /pos-da-report/);
+  assert.match(opened, /<section class="pos-sales" aria-label="Discount record">/);
   // A sale with a discount tells the cards, so the report and what a student is owed are read again.
   page.tap('pos-sales-free-back');
   page.tap('pos-tab', { 'data-tab': 'register' });
@@ -889,6 +905,124 @@ test('on Orders a free ADP weapon that has not come in cannot be marked picked u
   page.tap('pos-adp-open');
   page.type('pos-adp-note', 'x');
   same(seen, ['pos-adp-open', 'typed pos-adp-note']);
+});
+
+test('the sheet stays where it was scrolled, keeps the cursor, closes on Escape, and keeps Tab inside', async () => {
+  const desk = shop({ mayManual: true });
+  const doc = desk.context.document;
+  const keys: Array<(event: Row) => void> = [];
+  doc.addEventListener = (type: string, fn: (event: Row) => void) => { if (type === 'keydown') keys.push(fn); };
+  const press = (key: string, more: Row = {}) => { const event = { key, prevented: false, preventDefault() { this.prevented = true; }, ...more }; for (const fn of keys) fn(event); return event; };
+  const seen: string[] = [];
+  const el = (name: string, attrs: Row = {}): Row => ({
+    name, id: attrs.id || '', disabled: false, getAttribute: (key: string) => attrs[key] ?? null,
+    focus() { seen.push('cursor ' + name); doc.activeElement = this; }, scrollIntoView() { seen.push('shown ' + name); }, click() { seen.push('click ' + name); },
+  });
+  /** A stand-in for the sheet as the browser holds it after one drawing of the page. */
+  const drawn = (parts: Row[]) => {
+    const panel: Row = el('panel', { tabindex: '-1' });
+    panel.scrollTop = 0;
+    panel.contains = (node: Row) => node === panel || parts.includes(node);
+    panel.querySelectorAll = (selector: string) => (selector === '[data-act]' ? parts.filter(part => part.getAttribute('data-act')) : parts.filter(part => part.name !== 'note'));
+    panel.querySelector = (selector: string) => parts.find(part => (selector === '[role="alert"]' ? part.name === 'note'
+      : selector === '#pos-dc-percent, #pos-dc-amount' ? part.id === 'pos-dc-percent' || part.id === 'pos-dc-amount'
+        : selector.startsWith('[data-act="') ? part.getAttribute('data-act') === selector.slice(11, -2) : false)) || null;
+    return panel;
+  };
+  const lineButton = el('line button');
+  const apply = el('apply', { 'data-act': 'pos-dc-code' });
+  let onPage: Row | null = null;
+  doc.querySelector = (selector: string) => (selector === '.sdc-panel' ? onPage : selector.startsWith('[data-act="pos-dc-open"][data-index="0"]') ? lineButton : selector === '[data-act="pos-dc-code"]' ? apply : null);
+  /** One tap as the browser sees it: the page is drawn again, and the new sheet is there when the page's own follow-up runs. */
+  const redraw = async (next: Row | null) => { desk.desk.page(desk.ctx); onPage = next; doc.activeElement = null; for (let i = 0; i < 5; i += 1) await Promise.resolve(); };
+
+  await desk.draw();
+  desk.tap('pos-add', { 'data-id': CAP });
+  await desk.draw();
+  // Nothing listens for keys until the server said discounts are on. Then one listener, once.
+  assert.equal(keys.length, 1);
+
+  // Open: the cursor goes into the sheet, at its top.
+  const close = el('close', { 'data-act': 'pos-dc-close' });
+  const percent = el('percent chip', { 'data-act': 'pos-dc-kind', 'data-id': 'percent' });
+  const first = drawn([close, percent]);
+  desk.tap('pos-dc-open', { 'data-index': '0' });
+  await redraw(first);
+  same(seen.splice(0), ['cursor panel']);
+
+  // Percent, tapped far down the sheet: the sheet stays there, and the new box and its button come into view.
+  first.scrollTop = 212;
+  doc.activeElement = percent;
+  const box = el('percent box', { id: 'pos-dc-percent' });
+  const use = el('use', { 'data-act': 'pos-dc-manual' });
+  const second = drawn([close, el('percent chip', { 'data-act': 'pos-dc-kind', 'data-id': 'percent' }), box, use]);
+  desk.tap('pos-dc-kind', { 'data-id': 'percent' });
+  await redraw(second);
+  assert.equal(second.scrollTop, 212);
+  same(seen.splice(0), ['shown use', 'cursor percent box']);
+
+  // A quick reason: the sheet stays where it is and the cursor stays on the chip that was tapped.
+  const chip = el('quick chip', { 'data-act': 'pos-dc-quick', 'data-id': 'Prize' });
+  second.scrollTop = 150;
+  second.contains = (node: Row) => node === chip;
+  doc.activeElement = chip;
+  const again = el('quick chip again', { 'data-act': 'pos-dc-quick', 'data-id': 'Prize' });
+  const third = drawn([close, again, box, use]);
+  desk.tap('pos-dc-quick', { 'data-id': 'Prize' });
+  await redraw(third);
+  assert.equal(third.scrollTop, 150);
+  same(seen.splice(0), ['cursor quick chip again']);
+
+  // A refusal is brought into view.
+  const note = el('note');
+  const fourth = drawn([close, note, box, use]);
+  third.scrollTop = 300;
+  desk.tap('pos-dc-manual');
+  await redraw(fourth);
+  assert.match(words(desk.desk.page(desk.ctx)), /Type a percent from 1 to 99, or choose Free\./);
+  assert.ok(seen.includes('shown note'), seen.join(', '));
+  seen.splice(0);
+
+  // Tab stays inside the sheet, both ways.
+  doc.activeElement = use;
+  assert.equal(press('Tab').prevented, true);
+  same(seen.splice(0), ['cursor close']);
+  doc.activeElement = close;
+  assert.equal(press('Tab', { shiftKey: true }).prevented, true);
+  same(seen.splice(0), ['cursor use']);
+  doc.activeElement = box;
+  assert.equal(press('Tab').prevented, false);
+  // From the page behind, Tab comes back in.
+  doc.activeElement = lineButton;
+  assert.equal(press('Tab').prevented, true);
+  same(seen.splice(0), ['cursor close']);
+
+  // Escape is the Close button.
+  assert.equal(press('Escape').prevented, true);
+  same(seen.splice(0), ['click close']);
+  // Closed: the cursor goes back to the line the sheet came from.
+  desk.tap('pos-dc-close');
+  await redraw(null);
+  same(seen.splice(0), ['cursor line button']);
+  // With no sheet open, Escape and Tab are left alone.
+  assert.equal(press('Escape').prevented, false);
+  assert.equal(press('Tab').prevented, false);
+
+  // Enter in the promo code box is Apply.
+  assert.equal(press('Enter', { target: { id: 'pos-promo' } }).prevented, true);
+  same(seen.splice(0), ['click apply']);
+  assert.equal(press('Enter', { target: { id: 'pos-q' } }).prevented, false);
+});
+
+test('with the switch off nothing listens for keys', async () => {
+  const desk = shop({ on: false });
+  const keys: unknown[] = [];
+  const before = desk.context.document.addEventListener;
+  desk.context.document.addEventListener = (type: string, fn: unknown) => { if (type === 'keydown') keys.push(fn); else before(type, fn); };
+  await desk.draw();
+  desk.tap('pos-add', { 'data-id': CAP });
+  await desk.draw();
+  same(keys, []);
 });
 
 test('the words staff read are plain, and every button is the page’s own', () => {

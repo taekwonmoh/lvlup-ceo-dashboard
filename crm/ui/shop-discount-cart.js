@@ -36,6 +36,11 @@
   /** The owed discount that waits for the custom uniform being built: { ruleId, name }. */
   var pending = null;
   var codeNote = '';
+  /** What the next drawing of the sheet does with the cursor: 'open', 'kind', 'note', or ''. */
+  var want = '';
+  /** The cart line whose button gets the cursor back once its sheet is closed. Null when none waits. */
+  var backTo = null;
+  var keysOn = false;
 
   function person(ctx) {
     var raw = ctx && typeof ctx.token === 'function' ? String(ctx.token() || '') : '';
@@ -58,6 +63,8 @@
     sheet = null;
     pending = null;
     codeNote = '';
+    want = '';
+    backTo = null;
   }
 
   function reset() {
@@ -95,6 +102,7 @@
         if (body && body.on === false) { known.on = false; list = null; return; }
         if (body && body.on === true && Array.isArray(body.rules)) {
           known.on = true;
+          listenForKeys();
           mine.state = 'ready';
           mine.body = body;
           shelfRules = { school: schoolId, rules: body.rules, mayManual: body.mayManual === true, freeEmailOn: body.freeEmailOn === true };
@@ -315,17 +323,109 @@
 
   function owedMade(row) { return (row.targets || []).some(function (target) { return target.target === 'custom'; }); }
 
+  /* ---- the sheet on the screen: where it is scrolled, where the cursor is, and the keyboard ---- */
+
+  function panelNow() { return typeof document !== 'undefined' && document.querySelector ? document.querySelector('.sdc-panel') : null; }
+  function focusOn(el) {
+    if (!el || !el.focus) return;
+    try { el.focus({ preventScroll: true }); } catch (err) { el.focus(); }
+  }
+  function show(el) { if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); }
+  function tabStops(panel) {
+    return [].slice.call(panel.querySelectorAll('button, input, select, textarea, [href]')).filter(function (el) { return !el.disabled && el.getAttribute('tabindex') !== '-1'; });
+  }
+
+  /**
+   * staff.js draws the whole page again on every tap. The sheet stays where it was scrolled, the
+   * cursor stays on what was tapped, a new box or a note is brought into view, and a closed sheet
+   * hands the cursor back to the line it came from. Runs right after the page is drawn.
+   */
+  function keepSheet() {
+    if (typeof document === 'undefined' || !document.querySelector) return;
+    var before = panelNow();
+    var y = before ? before.scrollTop : 0;
+    var active = before && before.contains(document.activeElement) ? document.activeElement : null;
+    var mark = active ? { box: active.id || '', act: active.getAttribute('data-act') || '', id: active.getAttribute('data-id') || '' } : null;
+    var todo = want;
+    var line = backTo;
+    want = '';
+    backTo = null;
+    if (!sheet && line == null) return;
+    Promise.resolve().then(function () {
+      var panel = panelNow();
+      if (!panel) {
+        // Closed. The cursor goes back to the line's own button.
+        if (line != null && document.querySelector) focusOn(document.querySelector('[data-act="pos-dc-open"][data-index="' + line + '"], [data-act="pos-dc-remove"][data-index="' + line + '"]'));
+        return;
+      }
+      if (y) panel.scrollTop = y;
+      if (todo === 'open') { panel.scrollTop = 0; focusOn(panel); return; }
+      if (todo === 'note') {
+        var alert = panel.querySelector('[role="alert"]');
+        if (alert) { show(alert); return; }
+      }
+      if (todo === 'kind') {
+        // The box that was just added, and the button under it, are below what was on the screen.
+        var box = panel.querySelector('#pos-dc-percent, #pos-dc-amount');
+        var use = panel.querySelector('[data-act="pos-dc-manual"]');
+        show(use);
+        focusOn(box || use);
+        return;
+      }
+      if (!mark || panel.contains(document.activeElement)) return;
+      var again = mark.box ? document.getElementById(mark.box) : null;
+      if (!again && mark.act) {
+        again = [].slice.call(panel.querySelectorAll('[data-act]')).filter(function (el) { return el.getAttribute('data-act') === mark.act && (el.getAttribute('data-id') || '') === mark.id; })[0];
+      }
+      focusOn(again || panel);
+    });
+  }
+
+  /** Escape closes the sheet, Tab stays inside it, and Enter in the promo code box is Apply. Set up once, only when discounts are on. */
+  function onKey(event) {
+    var key = event && event.key;
+    var target = event && event.target;
+    if (key === 'Enter' && target && target.id === 'pos-promo') {
+      var apply = document.querySelector('[data-act="pos-dc-code"]');
+      if (apply) { event.preventDefault(); apply.click(); }
+      return;
+    }
+    var panel = sheet ? panelNow() : null;
+    if (!panel) return;
+    if (key === 'Escape') {
+      var close = panel.querySelector('[data-act="pos-dc-close"]');
+      if (close) { event.preventDefault(); close.click(); }
+      return;
+    }
+    if (key !== 'Tab') return;
+    var stops = tabStops(panel);
+    if (!stops.length) { event.preventDefault(); focusOn(panel); return; }
+    var first = stops[0];
+    var last = stops[stops.length - 1];
+    var at = document.activeElement;
+    if (!panel.contains(at) || at === panel) { event.preventDefault(); focusOn(event.shiftKey ? last : first); }
+    else if (event.shiftKey && at === first) { event.preventDefault(); focusOn(last); }
+    else if (!event.shiftKey && at === last) { event.preventDefault(); focusOn(first); }
+  }
+
+  function listenForKeys() {
+    if (keysOn || typeof document === 'undefined' || !document.addEventListener) return;
+    keysOn = true;
+    document.addEventListener('keydown', onKey);
+  }
+
   function sheetHead(title) {
     return '<div class="sdc-head"><h2>' + title + '</h2><button type="button" class="big" data-act="pos-dc-close">Close</button></div>';
   }
 
   function wrap(label, inner) {
     return '<div class="sdc-sheet" role="dialog" aria-modal="true" aria-label="' + label + '"><button type="button" class="sdc-back" data-act="pos-dc-close" aria-label="Close"></button>' +
-      '<div class="sdc-panel">' + inner + '</div></div>';
+      '<div class="sdc-panel" tabindex="-1">' + inner + '</div></div>';
   }
 
   /** Over the cart, so the charge button stays where it is. */
   function sheetHtml(ctx, shop) {
+    keepSheet();
     if (!sheet || shop.frozen) return '';
     var esc = ctx.esc;
     if (sheet.owed) {
@@ -354,7 +454,8 @@
     }
     if (boss) {
       html += '<div class="chips sdc-quick" role="group" aria-label="Quick reasons">' + QUICK.map(function (text) {
-        return '<button type="button" class="chip' + (sheet.reason === text ? ' on' : '') + '" data-act="pos-dc-quick" data-id="' + esc(text) + '">' + esc(text) + '</button>';
+        var chosen = sheet.reason === text;
+        return '<button type="button" class="chip' + (chosen ? ' on' : '') + '" data-act="pos-dc-quick" data-id="' + esc(text) + '" aria-pressed="' + (chosen ? 'true' : 'false') + '">' + esc(text) + '</button>';
       }).join('') + '</div>' +
         '<label class="sdc-check"><input type="checkbox" id="pos-dc-over"' + (sheet.over ? ' checked' : '') + '> Give it even when the limit is used up. This needs a reason.</label>' +
         '<h3>Other discount</h3><div class="chips sdc-kinds" role="group" aria-label="Other discount">' + KINDS.map(function (pair) {
@@ -377,7 +478,7 @@
     return m ? Number(m[1]) * 100 + Number(((m[2] || '') + '00').slice(0, 2)) : null;
   }
 
-  function note(text) { sheet.message = text; }
+  function note(text) { sheet.message = text; want = 'note'; }
 
   /** Put a rule on a line. A line with more pieces than the rule covers is split, so the rest is a line of its own. */
   function useRule(shop, index, rule) {
@@ -452,15 +553,16 @@
     if (shop.frozen) return true;
     var id = (el && el.getAttribute && el.getAttribute('data-id')) || '';
     var index = Number(el && el.getAttribute ? el.getAttribute('data-index') : NaN);
+    var was = sheet && !sheet.owed ? sheet.index : null;
     if (act === 'pos-dc-open') {
-      if (discountable(shop, index)) sheet = { index: index, kind: '', reason: '', percent: '', amount: '', over: false, message: '' };
+      if (discountable(shop, index)) { sheet = { index: index, kind: '', reason: '', percent: '', amount: '', over: false, message: '' }; want = 'open'; }
     } else if (act === 'pos-dc-close') sheet = null;
     else if (act === 'pos-dc-remove') {
       if (shop.cart[index] && shop.cart[index].discount) { delete shop.cart[index].discount; shop.changed(); }
     } else if (act === 'pos-dc-again') asked = null;
     else if (act === 'pos-dc-code') applyCode(shop);
     else if (act === 'pos-dc-code-off') { codeNote = ''; shop.setCode(''); shop.clearTyped(); shop.changed(); }
-    else if (act === 'pos-dc-owed') owedTap(ctx, shop, id);
+    else if (act === 'pos-dc-owed') { owedTap(ctx, shop, id); if (sheet && sheet.owed) want = 'open'; }
     else if (act === 'pos-dc-pick' || act === 'pos-dc-make') {
       var owed = owedRows(shop).filter(function (one) { return one.ruleId === id; })[0];
       var pick = owed && act === 'pos-dc-pick' ? owedChoices(shop, owed)[Number(el.getAttribute('data-at'))] : null;
@@ -468,7 +570,7 @@
       if (pick) shop.add(pick.itemId, pick.variant, { ruleId: owed.ruleId, name: owed.name });
       else if (owed && act === 'pos-dc-make' && shop.mayMake) { pending = { ruleId: owed.ruleId, name: owed.name }; shop.openCustom(); }
     } else if (!sheet || sheet.owed || !shop.cart[sheet.index]) return true;
-    else if (act === 'pos-dc-kind') { sheet.kind = id; sheet.message = ''; }
+    else if (act === 'pos-dc-kind') { sheet.kind = id; sheet.message = ''; want = 'kind'; }
     else if (act === 'pos-dc-quick') {
       sheet.reason = id;
       var box = typeof document !== 'undefined' && document.getElementById ? document.getElementById('pos-dc-reason') : null;
@@ -477,6 +579,8 @@
       var rule = fitting(shop, sheet.index).filter(function (one) { return one.id === id; })[0];
       if (rule) useRule(shop, sheet.index, rule);
     } else if (act === 'pos-dc-manual') useManual(shop, sheet.index);
+    // The sheet of a line was closed, by Close or by a discount that went on. The cursor goes back to that line.
+    if (was != null && !sheet) backTo = was;
     if (ctx && ctx.render) ctx.render();
     return true;
   }

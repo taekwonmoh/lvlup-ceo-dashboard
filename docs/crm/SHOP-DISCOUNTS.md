@@ -91,7 +91,11 @@ The limits are checked when the cart is priced and again, under a lock, when the
 
 A sale number that is finished is never reused for another cart. The same request twice writes once.
 
-A daily step is the safety net: a held sale whose payment is in the ledger for the same amounts becomes done, one that is over an hour old with no card claim becomes void, and one with an unclear card claim is left alone. A discounted line that was paid for and refunded whole is no longer a use, so its limit is free again. A free item is never voided by a refund. Only "Take back" does that.
+A daily step is the safety net: a held sale whose payment is in the ledger for the same amounts becomes done, one that is over an hour old with no card claim becomes void, and one with an unclear card claim is left alone. Equal totals are not enough. Every paid use has to find its own ledger line by item, count and amount, and every use has to match the entry of the stock list it points at. A discount that was let go and then replaced by a sale with no discount under the same sale number is marked `system:replaced` and never comes back.
+
+A use is joined to its ledger line by item, count and amount, never by the item alone. Two lines of the same item, one discounted and one not, stay apart on the receipt, on the Sales tab and in a refund.
+
+A sale that asks for a discount is refused with `sale_changed` when its stock list holds a piece that no line of the bill names. The card path checks after the discounts are held and lets them go. The cash path checks under the lock of the stock row. A register sale with no discount is not checked. That is as on main. A discounted line that was paid for and refunded whole is no longer a use, so its limit is free again. A free item is never voided by a refund. Only "Take back" does that.
 
 ## Routes
 

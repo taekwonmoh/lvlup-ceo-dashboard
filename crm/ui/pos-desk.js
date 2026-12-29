@@ -1416,7 +1416,8 @@
         (sale.tax ? '<div class="split"><span>' + esc(taxLabel(priced ? priced.taxRateMilli : null)) + '</span><strong>' + esc(money(sale.tax)) + '</strong></div>' : '') +
         (sale.total == null ? '' : '<div class="pos-total"><span>Total</span><strong>' + esc(money(sale.total)) + '</strong></div>') +
         payPicker(ctx) + cashPicker(ctx) + savedPicker(ctx) + newCardHtml(ctx) + unclearCardHtml(ctx) + noteHtml(ctx) +
-        (hold ? '<button type="button" class="big primary" disabled>' + (sale.disc.state === 'loading' ? 'Working out the price…' : 'Fix the discount first') + '</button>'
+        // Why the button is off is said in the note above it. The label only names the next step when there is one.
+        (hold ? '<button type="button" class="big primary" disabled>' + (sale.disc.state === 'loading' ? 'Working out the price…' : sale.disc.lost ? 'Price did not load. Tap Try again.' : 'Cannot charge yet') + '</button>'
           : payButton(ctx, 'pos-checkout', checkoutLabel(ctx, schoolId, sale.total)));
     }
     return '<div class="pos-side' + (cartOpen ? ' open' : '') + '"><button type="button" class="pos-scrim" data-act="pos-cart-close" aria-label="Close the cart"></button>' +
@@ -1554,7 +1555,8 @@
     keepSheetPlace();
     return '<section class="pos-register' + (bar ? ' has-bar' : '') + '" aria-label="Register">' +
       '<div class="pos-floor"><div class="pos-shelf">' + whoBar(ctx) + (hook && !miscOpen ? hook.owedHtml(ctx, sale.shop) : '') +
-      (locked() ? '<p class="note" role="status">The last payment has no answer yet, so nothing can be added or changed. Check it, or start a new sale.</p>' : earlierHtml(ctx) + openHereHtml(ctx, schoolId)) +
+      (locked() ? '<p class="note" role="status">' + (saleUnsure === 'free' ? 'The free sale has no answer yet, so nothing can be added or changed. Tap Finish again, or start a new sale.'
+        : 'The last payment has no answer yet, so nothing can be added or changed. Check it, or start a new sale.') + '</p>' : earlierHtml(ctx) + openHereHtml(ctx, schoolId)) +
       '<div class="pos-wares"' + (locked() ? ' inert' : '') + '><div class="pos-tools"' + (making ? ' hidden' : '') + '><label>Search items<input id="pos-q" value="' + esc(productQuery) + '" placeholder="' + (root.CrmSide && root.CrmSide.now() === 'goninja' ? 'Shirt or size' : 'Shirt, belt, or size') + '" autocomplete="off"></label>' +
       (miscOpen || locked() ? '' : '<button type="button" class="big" data-act="pos-misc">Other charge</button>') + '</div>' +
       (making ? '<div data-shop-custom="desk"></div>' : (mayMake ? '<button type="button" class="big sc-desk-door" data-act="pos-custom">Custom uniform or belt</button>' : '') +
@@ -2137,7 +2139,9 @@
       return '<section class="card"><h2>Sales history</h2><p class="meta">Sales history loads with the live catalog.</p></section>';
     }
     loadDesk(ctx);
-    return (root.CrmShopDiscountAdmin ? root.CrmShopDiscountAdmin.report(adminCtx(ctx)) : '') + root.CrmSalesDesk.page(ctx, salesShop(ctx));
+    // While the record of one sale is open it is the page. The report card would push it far below the screen.
+    var oneSale = !!root.CrmSalesDesk.recordOpen && root.CrmSalesDesk.recordOpen();
+    return (root.CrmShopDiscountAdmin && !oneSale ? root.CrmShopDiscountAdmin.report(adminCtx(ctx)) : '') + root.CrmSalesDesk.page(ctx, salesShop(ctx));
   }
 
   /** What the Sales page borrows from this one. */
