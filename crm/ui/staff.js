@@ -8544,6 +8544,8 @@
     if (opts.channel) ui.audChannel = (opts.channel === 'sms' || opts.channel === 'text') ? 'sms' : 'email';
     else if (!ui.audChannel) ui.audChannel = 'sms';
     if (opts.replace) ui.basket = [];
+    // Message on a lead's profile writes to that lead, not to a number or address that was left typed.
+    if (opts.lead) ui.msgTyped = null;
     ui.msgOnly = opts.only || null;
     (opts.recipients || []).forEach(function (row) { basketAdd(row.memberId || row.id, row.name); });
     ui.composeOpen = true;
