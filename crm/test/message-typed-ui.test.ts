@@ -6,6 +6,7 @@ import { openDesk, type Reply, type Sent } from './live-desk-harness.ts';
 
 const LVLUP = ['waunakee', 'eastmad', 'verona', 'deforest'];
 const TYPED = '(608) 555-0190';
+const NIA = '00000000-0000-4000-8000-000000000011';
 
 async function desk(o: { on?: boolean; mayCancel?: boolean; places?: string[]; held?: boolean; fails?: boolean; noSides?: boolean } = {}) {
   const places = o.places || [];
@@ -18,7 +19,7 @@ async function desk(o: { on?: boolean; mayCancel?: boolean; places?: string[]; h
     if (call.path === '/v1/health') return ok({ staffMessages: '1', smsDelivery: '1', emailDelivery: '1', outboundMode: 'live' });
     if (call.path === '/v1/me' || call.path === '/v1/staff/me') return ok(me);
     if (call.path === '/v1/crm-flags') return ok({ flags: { message_typed_recipient: o.on !== false } });
-    if (call.path === '/v1/members') return ok({ members: [] });
+    if (call.path === '/v1/members') return ok({ members: [{ id: NIA, firstName: 'Nia', lastName: 'Fox', locationId: 'waunakee', status: 'active' }] });
     if (call.path === '/v1/messages/send' && call.body.confirm) {
       return o.fails ? ok({ error: { code: 'delivery_off', message: 'Text delivery is off. Nothing was sent.' } }, 409)
         : ok({ channel: call.body.channel, results: [{ memberId: 'typed', status: 'sent', to: ['+16085550190'] }], sent: true });
@@ -126,4 +127,33 @@ test('with the switch off, or for a login that is not a school lead or an owner,
   }
   const lead = await desk({ places: ['waunakee'] });
   assert.match(lead.text(), /Send to a number or address/);
+});
+
+test('Text or Email on a student\'s profile leaves the typed number mode, so the message goes to the student', async () => {
+  for (const channel of ['text', 'email']) {
+    const page = await desk();
+    // An earlier message was left in "Send to a number or address", with a number still in the box.
+    await page.click('msg-typed-on');
+    page.typeInto('msg-typed', TYPED);
+    assert.match(page.html(), /id="msg-typed"/);
+    // Text or Email on Nia's profile.
+    await page.click('compose-member', { 'data-id': NIA, 'data-channel': channel });
+    assert.doesNotMatch(page.html(), /id="msg-typed"/, 'the typed box is gone');
+    assert.doesNotMatch(page.text(), /Review (text to this number|email to this address)/);
+    assert.match(page.text(), /Recipients · 1/);
+    assert.match(page.text(), new RegExp(`Review ${channel} to 1 student`));
+    page.fields['msg-body'] = 'Your uniform is in.';
+    if (channel === 'email') page.fields['msg-subject'] = 'Uniform';
+    await page.click('msg-send');
+    const review = page.posts('/v1/messages/send')[0].body;
+    assert.deepEqual([review.memberIds, review.typed], [[NIA], undefined], 'the review asks for the student and names no typed number');
+  }
+});
+
+test('opening New Message with nobody named keeps what was typed', async () => {
+  const page = await desk();
+  await page.click('msg-typed-on');
+  page.typeInto('msg-typed', TYPED);
+  await page.click('compose-open');
+  assert.match(page.html(), /id="msg-typed"[^>]*value="\(608\) 555-0190"/, 'a draft to a typed number is not thrown away by the New Message button');
 });

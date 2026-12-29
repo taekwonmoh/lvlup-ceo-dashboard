@@ -8494,12 +8494,15 @@
       '<button type="button" class="big" data-act="compose-class" data-id="' + esc(cls.id) + '" data-channel="email">Email</button></div>';
   }
 
-  function basketAdd(id, name) {
+  /** `tag` is "Lead" or "Trial" for a lead, so the chip says who it is. Kept only while leads can be messaged. */
+  function basketAdd(id, name, tag) {
     if (!id) return;
     ui.basket = ui.basket || [];
     var have = false;
     ui.basket.forEach(function (b) { if (b.memberId === id) have = true; });
-    if (!have) ui.basket.push({ memberId: id, name: name || id });
+    if (have) return;
+    if (tag && composeLeads()) ui.basket.push({ memberId: id, name: name || id, tag: tag });
+    else ui.basket.push({ memberId: id, name: name || id });
   }
 
   function classRecipientRows(cls) {
@@ -8544,10 +8547,11 @@
     if (opts.channel) ui.audChannel = (opts.channel === 'sms' || opts.channel === 'text') ? 'sms' : 'email';
     else if (!ui.audChannel) ui.audChannel = 'sms';
     if (opts.replace) ui.basket = [];
-    // Message on a lead's profile writes to that lead, not to a number or address that was left typed.
-    if (opts.lead) ui.msgTyped = null;
+    // Opened for somebody by name (Message on a lead's profile, Text or Email on a student's profile, a class
+    // list): it writes to them, not to a number or address that was left typed in an earlier message.
+    if (opts.lead || (opts.recipients && opts.recipients.length)) ui.msgTyped = null;
     ui.msgOnly = opts.only || null;
-    (opts.recipients || []).forEach(function (row) { basketAdd(row.memberId || row.id, row.name); });
+    (opts.recipients || []).forEach(function (row) { basketAdd(row.memberId || row.id, row.name, row.tag); });
     ui.composeOpen = true;
     ui.moreOpen = false;
     ui.cmdOpen = false;

@@ -275,7 +275,8 @@
       ctx.compose({
         channel: lead.phone ? 'sms' : 'email', replace: true,
         lead: { id: lead.id, name: lead.name, parent: lead.parentName || '', locationId: lead.locationId, hasPhone: !!lead.phone, hasEmail: !!lead.email },
-        recipients: [{ memberId: lead.id, leadId: lead.id, name: name }],
+        // The same mark a lead gets when it is picked from the search in New Message.
+        recipients: [{ memberId: lead.id, leadId: lead.id, name: name, tag: /^trial_/.test(String(lead.stage || '')) ? 'Trial' : 'Lead' }],
       });
     } catch (err) { if (ctx.toast) ctx.toast('bad', 'The message window did not open.'); }
   }
