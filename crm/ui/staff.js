@@ -2543,6 +2543,42 @@
     return '<div class="note desk-load-error" role="alert"><p>' + esc(message) + '</p>' + retry + '</div>';
   }
 
+  /**
+   * An event on the pages of the school that is chosen. One for every school belongs to its own
+   * side, so a Go Ninja event never shows at a LVLUP school and the reverse.
+   */
+  function eventBrand(row) {
+    return row && (row.brand === 'goninja' || String(row.locationId || '').indexOf('goninja') === 0) ? 'goninja' : 'lvlup';
+  }
+  function eventInView(row) {
+    if (!row) return false;
+    var open = row.allSchools === true || row.all_schools === true || !row.locationId;
+    if (!open) return inView(row.locationId);
+    var scope = sideNow() === 'both' ? store.schoolScope || 'all' : window.CrmSide.scope() || 'all';
+    if (scope !== 'all') return brandOfSchool(scope) === eventBrand(row);
+    if (sideNow() !== 'both') return sideNow() === eventBrand(row);
+    return visibleBrands().indexOf(eventBrand(row)) >= 0;
+  }
+
+  /* Upcoming events on Today can be folded shut. The choice is kept on this device for each login. */
+  var EVENTS_FOLD_KEY = 'lvlupTodayEventsFolded';
+  var TODAY_EVENTS_MOST = 4;
+  function foldBag() {
+    try { return JSON.parse(localStorage.getItem(EVENTS_FOLD_KEY) || '{}') || {}; } catch (err) { return {}; }
+  }
+  function foldWho() { return String(ui.actorEmail || '').toLowerCase() || 'desk'; }
+  function eventsFolded() {
+    if (ui.eventsFolded == null || ui.eventsFoldedFor !== foldWho()) { ui.eventsFolded = foldBag()[foldWho()] === true; ui.eventsFoldedFor = foldWho(); }
+    return ui.eventsFolded === true;
+  }
+  function foldEvents(shut) {
+    ui.eventsFolded = shut === true;
+    ui.eventsFoldedFor = foldWho();
+    var bag = foldBag();
+    if (shut) bag[foldWho()] = true; else delete bag[foldWho()];
+    try { localStorage.setItem(EVENTS_FOLD_KEY, JSON.stringify(bag)); } catch (err) { /* private mode */ }
+  }
+
   function eventsStrip() {
     var schoolName = function (id) {
       var place = uiLib.school(id);
@@ -2550,18 +2586,23 @@
       if (place.brand && name.indexOf(place.brand) !== 0) return place.brand + ' ' + name;
       return name;
     };
-    if (liveDesk() && ui.liveEventsError) {
-      var kept = catalogEvents().filter(function (row) { return !isPrivateLessonEvent(row); });
-      var upcoming = rules.deskUpcomingEvents ? rules.deskUpcomingEvents(kept, store.today, inView) : kept;
+    // The live desk shows the next few published events of the chosen school. Drafts stay on the Events page.
+    var live = liveDesk();
+    var allow = live ? function (id, row) { return eventInView(row); } : inView;
+    var opts = live ? { publishedOnly: true, limit: TODAY_EVENTS_MOST, fold: true, folded: eventsFolded() } : null;
+    var kept = catalogEvents().filter(function (row) { return !isPrivateLessonEvent(row); });
+    if (live && ui.liveEventsError) {
+      var upcoming = rules.deskUpcomingEvents(kept, store.today, allow, opts);
       if (upcoming && upcoming.length) {
-        return rules.eventStripHtml(kept, store.today, inView, esc, schoolName) +
-          deskLoadErrorHtml(ui.liveEventsError, 'retry-events');
+        return rules.eventStripHtml(kept, store.today, allow, esc, schoolName, opts) +
+          (opts.folded ? '' : deskLoadErrorHtml(ui.liveEventsError, 'retry-events'));
       }
       return '<section class="event-strip" aria-label="Upcoming events"><div class="event-strip-head"><h2>Upcoming events</h2>' +
         '<button type="button" class="textbtn" data-act="tab" data-tab="events">All events</button></div>' +
         deskLoadErrorHtml(ui.liveEventsError, 'retry-events') + '</section>';
     }
-    return rules.eventStripHtml(catalogEvents().filter(function (row) { return !isPrivateLessonEvent(row); }), store.today, inView, esc, schoolName);
+    if (live && !ui.liveEvents) opts.loading = 'Loading events…';
+    return rules.eventStripHtml(kept, store.today, allow, esc, schoolName, opts);
   }
 
   function homeGreeting() {
@@ -2578,7 +2619,10 @@
     var view = ui.todayView === 'tasks' ? 'tasks' : 'desk';
     // The scrollable event banners sit inside the Vital Stats block, between the
     // Today tiles and the Monthly Tuition Check (passed to pulseHtml as afterToday).
+    // On the live desk the events are a short list under the front desk tools (liveToday).
     var strip = view === 'desk' ? eventsStrip() : '';
+    var under = liveDesk() ? strip : '';
+    if (liveDesk()) strip = '';
     var pulse = view === 'desk' && window.CrmStudio
       ? window.CrmStudio.pulseHtml(Object.assign({}, studioCtx(), { afterToday: strip }))
       : '';
@@ -2604,7 +2648,7 @@
     var signTop = '';
     if (ui.signOpen && window.CrmGoogleSignIn) signTop = window.CrmGoogleSignIn.cardHtml(esc);
     // The live desk has its own Enroll button. Gift cards finish on practice pages, so they are not offered.
-    if (liveDesk()) return signTop + homeGreeting() + liveToday(pulse);
+    if (liveDesk()) return signTop + homeGreeting() + liveToday(pulse, under);
     return signTop + homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinWaiverHold() : '') + todaySwitch(view) + ops;
   }
 
@@ -2646,7 +2690,7 @@
 
   /** Live Today. A login that sees the company's money gets Vital Stats first. Everyone else gets the class
    * that is on now or next, open with its list. */
-  function liveToday(pulse) {
+  function liveToday(pulse, strip) {
     if (!liveSignedIn()) return '<div class="card sign-card"><h3>Sign in to start</h3><p>Use the same Google account as the staff dashboard.</p><button type="button" class="big primary" data-act="sign-open">Sign in</button></div>';
     var note = ui.liveNote ? uiLib.liveNote(ui.liveNote) : '';
     // Which of the two pages this is comes with the login. Until then nothing is drawn that would trade places.
@@ -2668,12 +2712,13 @@
     ui.homeOpen = home.openIds(about);
     askHomeRosters();
     about.listLoading = !window.CrmClassList && ui.homeOpen.some(function (id) { return !ui.homeRosters[id].rows && !ui.homeRosters[id].error; });
-    var desk = home.deskHtml(about) + birthdaysInClassHtml(hqData()) + partyTeaser();
+    // The front desk tools come first. The events are a short list under them that folds shut.
+    var desk = home.deskHtml(about) + birthdaysInClassHtml(hqData()) + partyTeaser() + (strip || '');
     if (!ui.canFinance) return note + desk + pulse + uiLib.signCard('staff');
     // The morning card (package 4) is above everything for a login that sees the money.
     var morning = window.CrmOwnerNumbers ? window.CrmOwnerNumbers.morningHtml(moneyCtx()) : '';
-    var waiting = !ui.crmTodayError && (!ui.crmToday || (!ui.liveEvents && !ui.liveEventsError));
-    return note + morning + home.room('numbers', scope, waiting, pulse, ui.crmTodayError || ui.liveEventsError) + desk + uiLib.signCard('staff');
+    var waiting = !ui.crmTodayError && !ui.crmToday;
+    return note + morning + home.room('numbers', scope, waiting, pulse, ui.crmTodayError) + desk + uiLib.signCard('staff');
   }
 
   /* The lists of the classes that are open on Today: session id -> { rows, canMark, error }. */
@@ -5072,6 +5117,7 @@
     });
     // The practice defaults (16 spots, free belt tests, always published) must not stand in for the saved event.
     // Its link is the server's too. A link made up here would not open.
+    if (liveEventsOn() && raw.brand) decorated.brand = raw.brand === 'goninja' ? 'goninja' : 'lvlup';
     if (liveEventsOn()) ['published', 'capacity', 'memberPriceCents', 'nonMemberPriceCents', 'slug', 'publicUrl', 'bookOnGoNinja', 'membersOnly', 'pays', 'noPrice'].forEach(function (key) { decorated[key] = raw[key]; });
     return decorated;
   }
@@ -5744,7 +5790,7 @@
     var place = target.locationName || eventLocLabel(target.locationId);
     var room = target.full
       ? 'Full'
-      : (target.spotsLeft == null ? 'No cap' : (target.spotsLeft === 1 ? '1 spot left' : target.spotsLeft + ' spots left'));
+      : (target.spotsLeft == null ? rules.eventRoomText(0) : rules.eventRoomText(Math.max(1, target.spotsLeft), target.spotsLeft));
     var home = school && target.locationId === school ? ' · same school' : '';
     return target.title + ' · ' + when + ' · ' + place + ' · ' + room + home;
   }
@@ -5887,7 +5933,7 @@
       (held ? ' · ' + held + ' held while a payment is checked' : '') +
       (waits.length ? ' · ' + waits.length + ' waitlisted' : '') +
       (tookBack ? ' · ' + tookBack + (tookBack === 1 ? ' payment' : ' payments') + ' returned or disputed' : '') +
-      (cap ? ' · ' + (full ? 'Full' : left === 1 ? '1 spot left' : left + ' spots left') : ' · No cap set') + '</p>' +
+      ' · ' + rules.eventRoomText(cap, left) + '</p>' +
       checking.map(function (order) {
         return '<p class="roster-checking" role="status"><strong>Payment being checked</strong> ' + esc((order.names || []).join(', ')) + (order.totalCents == null ? '' : ', ' + uiLib.money(order.totalCents)) + '. ' +
           ((order.names || []).length === 1 ? 'The spot is' : 'The spots are') + ' held.' +
@@ -6340,9 +6386,7 @@
     var wait = Math.max(0, Number(row.waitlist) || 0);
     var pct = cap ? Math.min(100, Math.round((reg / cap) * 100)) : 0;
     var full = cap && reg >= cap;
-    var capText = cap
-      ? (full ? 'Full' + (wait ? ' · ' + wait + ' waitlisted' : '') : Math.max(0, cap - reg) + ' spots left')
-      : 'No cap set';
+    var capText = rules.eventRoomText(cap, cap - reg) + (full && wait ? ' · ' + wait + ' waitlisted' : '');
     var memberCents = listPriceFor(row, 'member') || 0;
     var guestCents = listPriceFor(row, 'guest') || 0;
     var priceBits = [];
@@ -6366,7 +6410,7 @@
       '<div class="ev-manage-top"><div class="ev-manage-head">' +
       '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + (liveEventsOn() ? window.CrmEventsLive.badge(row) : '') + scopeBadge + pill + featured + soldOut + hidden + rankPills + '</div>' +
       '<h3>' + esc(row.title) + '</h3><div class="meta">' + esc(when) + '</div><div class="meta">' + esc(place) + '</div>' + priceLine + '</div>' +
-      '<div class="ev-cap"><div class="ev-cap-num"><strong>' + reg + '</strong><span>/ ' + (cap || '∞') + '</span></div>' +
+      '<div class="ev-cap"><div class="ev-cap-num"><strong>' + reg + '</strong><span>' + (cap ? '/ ' + cap : 'booked') + '</span></div>' +
       '<div class="meta">' + esc(capText) + '</div></div></div>' +
       '<div class="ev-cap-bar" aria-hidden="true"><i style="width:' + pct + '%"></i></div>' +
       '<div class="event-actions"><button type="button" class="big primary" data-act="event-jump" data-id="' + esc(row.id) + '">Manage &amp; roster</button>' +
@@ -9449,8 +9493,8 @@
     var events = fillEvents.slice(0, HQ_FILL_LIMIT);
     var eventRows = events.length ? events.map(function (ev) {
       var pct = ev.fill == null ? null : Math.round(ev.fill * 100);
-      var cap = ev.capacity ? (ev.registered + ' / ' + ev.capacity) : (ev.registered + ' registered');
-      var fillBar = pct == null ? '<span class="meta">No cap set</span>'
+      var cap = rules.eventBookedText(ev);
+      var fillBar = pct == null ? '<span class="meta">' + esc(cap) + ' · ' + rules.eventRoomText(0) + '</span>'
         : '<div class="bar"><span style="width:' + Math.min(100, pct) + '%"></span></div><span class="meta">' + pct + '% full · ' + esc(cap) + '</span>';
       return '<div class="card ev-row"><div class="split"><strong>' + esc(ev.name) + '</strong><span class="badge">' + esc(rules.eventTypeLabel(ev.eventType)) + '</span></div>' +
         '<span class="meta">' + esc((ev.startsOn ? rules.prettyDate(ev.startsOn) + ' · ' : '') + uiLib.school(ev.locationId).name) + '</span>' + fillBar + '</div>';
@@ -11564,6 +11608,7 @@
     if (act === 'retry-cardlinks') { ui.cardLinksLoaded[ui.drawer] = false; ui.cardLinksError[ui.drawer] = false; ui.holdScroll = true; render(); return; }
     if (act === 'home-class') { ui.homeClass = el.getAttribute('data-id') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'home-earlier') { ui.homeEarlier = !ui.homeEarlier; ui.holdScroll = true; render(); return; }
+    if (act === 'home-events-fold') { foldEvents(!eventsFolded()); ui.holdScroll = true; render(); return; }
     if (act === 'retry-home-rosters') { ui.homeRosters = {}; ui.holdScroll = true; render(); return; }
     if (act === 'retry-roster') { ui.holdScroll = true; pullSessionRoster(ui.classOpen); render(); return; }
     if (act === 'retry-members') { ui.holdScroll = true; pullLiveMembers(); render(); return; }

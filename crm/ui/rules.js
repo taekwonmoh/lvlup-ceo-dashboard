@@ -531,44 +531,84 @@
       badge + '</span>';
   }
 
-  function deskUpcomingEvents(events, today, allow) {
+  /**
+   * How many are in an event, in the same words on every staff page. An event with no limit has no
+   * second number: "4 booked", never "4 / 0 booked".
+   */
+  function eventBookedText(row) {
+    var reg = Math.max(0, Number(row && row.registered) || 0);
+    var cap = Math.max(0, Number(row && row.capacity) || 0);
+    return cap ? reg + ' / ' + cap + ' booked' : reg + ' booked';
+  }
+
+  /** The room that is left, in the same words on every staff page. `left` may be left out. */
+  function eventRoomText(capacity, left) {
+    var cap = Math.max(0, Number(capacity) || 0);
+    if (!cap) return 'No limit';
+    var room = Math.max(0, Number(left) || 0);
+    return room === 0 ? 'Full' : room === 1 ? '1 spot left' : room + ' spots left';
+  }
+
+  /**
+   * `allow` is a school id, or a function that gets the school id and the event.
+   * `opts.publishedOnly` leaves out drafts. `opts.limit` keeps the soonest few.
+   */
+  function deskUpcomingEvents(events, today, allow, opts) {
     var day = String(today || '');
-    return (events || []).filter(function (row) {
+    var rows = (events || []).filter(function (row) {
       if (!row || !row.date) return false;
+      if (opts && opts.publishedOnly && row.published === false) return false;
       var end = row.endDate || row.date;
       if (end < day) return false;
-      if (typeof allow === 'function') return allow(row.locationId) !== false;
+      if (typeof allow === 'function') return allow(row.locationId, row) !== false;
       if (allow && allow !== 'all') return row.locationId === allow;
       return true;
     }).sort(function (a, b) {
       return String(a.date).localeCompare(String(b.date)) || String(a.title || '').localeCompare(String(b.title || ''));
     });
+    return opts && opts.limit > 0 ? rows.slice(0, opts.limit) : rows;
   }
 
-  function eventStripHtml(events, today, allow, esc, schoolName) {
+  /**
+   * `opts`: publishedOnly and limit as above. `fold: true` makes the heading a button that folds the
+   * section shut, and `folded` says it is shut now. `loading` is the words to show while the list is on its way.
+   */
+  function eventStripHtml(events, today, allow, esc, schoolName, opts) {
     var escape = typeof esc === 'function' ? esc : function (value) {
       return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
         return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
       });
     };
     var label = typeof schoolName === 'function' ? schoolName : function (id) { return id || ''; };
-    var rows = deskUpcomingEvents(events, today, allow);
+    var every = deskUpcomingEvents(events, today, allow, opts ? { publishedOnly: opts.publishedOnly } : null);
+    var rows = opts && opts.limit > 0 ? every.slice(0, opts.limit) : every;
     var cards = rows.map(function (row) {
       var when = prettyDate(row.date);
       if (row.endDate && row.endDate !== row.date) when += ' – ' + prettyDate(row.endDate);
-      var booked = (Number(row.registered) || 0) + ' / ' + (Number(row.capacity) || 0);
       return '<button type="button" class="event-banner" data-act="event-jump" data-id="' + escape(row.id) + '">' +
         eventBannerMedia(row, escape, label) +
         '<span class="event-banner-copy"><strong>' + escape(row.title) + '</strong>' +
         '<span class="event-banner-date">' + escape(when) + '</span>' +
         '<span class="meta">' + escape(label(row.locationId)) + '</span>' +
-        '<span class="event-banner-booked">' + escape(booked) + ' booked</span></span></button>';
+        '<span class="event-banner-booked">' + escape(eventBookedText(row)) + '</span></span></button>';
     }).join('');
-    var body = cards
-      ? '<div class="event-scroll" tabindex="0" aria-label="Upcoming events">' + cards + '</div>'
-      : '<p class="quiet">No upcoming events for this school.</p>';
+    var more = every.length - rows.length;
+    var body = opts && opts.loading
+      ? '<p class="quiet" role="status">' + escape(opts.loading) + '</p>'
+      : cards
+        ? '<div class="event-scroll" tabindex="0" aria-label="Upcoming events">' + cards + '</div>' +
+          (more > 0 ? '<p class="quiet">' + (more === 1 ? '1 more event is' : more + ' more events are') + ' in All events.</p>' : '')
+        : '<p class="quiet">No upcoming events for this school.</p>';
+    var all = '<button type="button" class="textbtn" data-act="tab" data-tab="events">All events</button>';
+    if (opts && opts.fold) {
+      var shut = opts.folded === true;
+      var count = opts.loading ? '' : every.length === 1 ? '1 event' : every.length + ' events';
+      return '<section class="event-strip event-fold" aria-label="Upcoming events"><div class="event-strip-head">' +
+        '<h2><button type="button" class="home-fold" data-act="home-events-fold" aria-expanded="' + (shut ? 'false' : 'true') + '"><strong>Upcoming events</strong>' +
+        (count ? '<span class="meta">' + escape(count) + '</span>' : '') + '</button></h2>' + all + '</div>' + (shut ? '' : body) + '</section>';
+    }
     return '<section class="event-strip" aria-label="Upcoming events"><div class="event-strip-head"><h2>Upcoming events</h2>' +
-      '<button type="button" class="textbtn" data-act="tab" data-tab="events">All events</button></div>' + body + '</section>';
+      all + '</div>' + body + '</section>';
   }
 
   function memberEventBannersHtml(events, today, esc, schoolName) {
@@ -726,6 +766,8 @@
     memberPortalEvents: memberPortalEvents,
     deskUpcomingEvents: deskUpcomingEvents,
     eventStripHtml: eventStripHtml,
+    eventBookedText: eventBookedText,
+    eventRoomText: eventRoomText,
     memberEventBannersHtml: memberEventBannersHtml,
     eventBannerMedia: eventBannerMedia,
     eventBannerSrc: eventBannerSrc,
