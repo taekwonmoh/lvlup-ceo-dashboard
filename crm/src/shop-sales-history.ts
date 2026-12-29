@@ -10,6 +10,7 @@
  *
  * Money is read from the payments ledger, so the Sales tab and Billing always agree.
  */
+import { isAppSale } from './app-sale.ts';
 import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import type { ReportEnv } from './authnet-reports.ts';
 import { isLocationId } from './automations.ts';
@@ -29,6 +30,8 @@ import { receiptNumber, sendAskedReceipt } from './sale-receipt.ts';
 import {
   assertShopStaff, buyerName, exchangeItem, loadRegisterSale, loadSaleState, refundItems, refundedUnits, REGISTER_SALE, savedWithoutItems, settleReturns,
 } from './sale-returns.ts';
+import { featureOn } from './feature-flags.ts';
+import { matchPaidUses } from './shop-discounts.ts';
 import { walkInNameSql } from './walk-in.ts';
 
 const ACTIONS = ['receipt', 'refund', 'exchange'];
@@ -115,6 +118,57 @@ async function staffNames(db: Sql, emails: Array<string | null>): Promise<(email
   return email => (email ? names.get(email.toLowerCase()) || email : '');
 }
 
+// The switch, asked the way shop-discount-store.ts asks it. That file imports pro-shop.ts, which imports this one.
+const discountsOn = (db: Pick<Sql, 'query'>) => featureOn(db as Sql, 'shop_discounts');
+
+export const NO_REASON = 'No charge. No reason on file.';
+
+type RowDiscount = {
+  saleKey: string;
+  /** What the items cost at retail, and how much of that came off. */
+  retailCents: number; discountCents: number;
+  /** The rules used, as they were named that day, and the reasons staff typed. */
+  discountNames: string[]; discountReasons: string[];
+  /** Every free item of this sale was taken back. */
+  takenBack: boolean;
+};
+
+/**
+ * The discount record of each listed sale, by the row's id. Only asked while shop_discounts is on.
+ * A paid sale is found by the sale number on its payment. A free sale by its own sale number.
+ */
+async function rowDiscounts(pool: SqlPool, rows: Array<Record<string, any>>): Promise<Map<string, RowDiscount>> {
+  const out = new Map<string, RowDiscount>();
+  const keyOf = new Map<string, string>();
+  for (const row of rows) if (row.source === 'crm' && row.method === 'free') keyOf.set(String(row.id), String(row.id).slice('free:'.length));
+  const refs = rows.filter(row => row.source === 'crm' && row.method !== 'free').map(row => String(row.id));
+  if (refs.length) {
+    for (const row of (await pool.query(
+      `select payment_ref::text as ref, max(regexp_replace(claim_key, '^${cashKey('')}', '')) as sale_key from manual_payments
+        where payment_ref::text = any($1::text[]) and entry_type = 'payment' and claim_key is not null group by payment_ref`, [refs])).rows) keyOf.set(String(row.ref), String(row.sale_key));
+  }
+  // An order from the members app never has a register discount, so its number is not looked up.
+  for (const [id, saleKey] of keyOf) if (isAppSale(saleKey)) keyOf.delete(id);
+  const keys = [...new Set(keyOf.values())];
+  if (!keys.length) return out;
+  const sales = new Map((await pool.query(`select sale_key, list_cents, status from shop_discount_sales where sale_key = any($1::text[])`, [keys])).rows.map(row => [String(row.sale_key), row]));
+  const uses = (await pool.query(
+    `select sale_key, rule_name, reason, off_cents, list_cents, status from shop_discount_uses where sale_key = any($1::text[]) order by sale_key, stock_line`, [keys])).rows;
+  for (const [id, saleKey] of keyOf) {
+    const sale = sales.get(saleKey);
+    if (!sale) continue;
+    const mine = uses.filter(use => use.sale_key === saleKey);
+    const live = mine.filter(use => use.status !== 'void');
+    const shown = live.length ? live : mine;
+    out.set(id, {
+      saleKey, retailCents: Number(sale.list_cents), discountCents: live.reduce((sum, use) => sum + Number(use.off_cents), 0),
+      discountNames: [...new Set(shown.map(use => String(use.rule_name)))], discountReasons: [...new Set(shown.flatMap(use => (use.reason ? [String(use.reason)] : [])))],
+      takenBack: mine.length > 0 && !live.length,
+    });
+  }
+  return out;
+}
+
 async function listSales({ actor, search, pool }: Input) {
   const method = search.get('method') || null;
   if (method && !METHODS.includes(method)) throw new CrmError(400, 'bad_filter', 'Unknown payment type.');
@@ -143,6 +197,9 @@ async function listSales({ actor, search, pool }: Input) {
   const taken = await loadMoneyTaken(pool, rows.flatMap(row => paidRef(row) ?? []));
   const paidBy = await payerNames(pool, rows.flatMap(row => paidRef(row) ?? []));
   const name = await staffNames(pool, rows.map(row => row.sold_by));
+  // Off: nothing is read and the rows are as they were.
+  const discounting = await discountsOn(pool);
+  const discounts = discounting ? await rowDiscounts(pool, rows) : new Map<string, RowDiscount>();
   let finance = true;
   try { assertFinance(actor); } catch { finance = false; }
   return {
@@ -158,6 +215,8 @@ async function listSales({ actor, search, pool }: Input) {
           method: row.method, methodLabel: row.method_label, last4: row.last4 == null ? null : String(row.last4), status: String(row.status || ''),
           invoiceNumber: row.invoice, soldBy: name(row.sold_by), ...(ref && paidBy.has(ref) ? { payerName: paidBy.get(ref) } : {}),
           refundedCents: back ? back.cents - back.waitingCents : 0, waitingCents: back?.waitingCents ?? 0, waitingNote: waitingText(back),
+          // A free sale from before the rules has no record of why.
+          ...(discounts.has(String(row.id)) ? { discount: discounts.get(String(row.id)) } : discounting && row.source === 'crm' && row.method === 'free' ? { discountNote: NO_REASON } : {}),
         };
       }),
       total: Number(sums.n),
@@ -236,6 +295,16 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
   const items = (await pool.query(`select id::text as id, price_cents from pro_shop_items where id::text = any($1::text[])`, [state.held.flatMap(piece => piece.itemId ?? [])])).rows;
   const name = await staffNames(pool, [head.sold_by, ...state.returns.map(row => row.actor_email), ...moneyBack.map(row => row.by)]);
   const paidBy = paid.payerGuardianId ? (await payerNames(pool, [paid.paymentRef])).get(paid.paymentRef) : undefined;
+  // What a discount took off each line, and what it made free. Only read while discounts are on, and never for an order from the app.
+  const uses = state.sale && !isAppSale(state.sale.sale_key) && await discountsOn(pool) ? (await pool.query(
+    `select stock_line, ref_id, description, item_name, variant, qty, list_cents, off_cents, paid_cents, rule_name, reason, status, void_reason
+       from shop_discount_uses where sale_key = $1 order by stock_line`, [state.sale.sale_key])).rows : null;
+  const usedOn = new Map<number, Record<string, any>>();
+  // By item, count and the amount paid. The ledger drops $0 lines and renumbers, so never by line number,
+  // and the amount keeps the discount off a full price line of the same item.
+  const paidUses = (uses || []).filter(one => one.status !== 'void' && Number(one.paid_cents) > 0);
+  const lineOf = matchPaidUses(paid.lines, paidUses.map(use => ({ refId: String(use.ref_id || ''), description: String(use.description || ''), qty: Number(use.qty), paidCents: Number(use.paid_cents) })));
+  for (const [index, use] of paidUses.entries()) if (lineOf[index] >= 0) usedOn.set(paid.lines[lineOf[index]].lineNo, use);
   const byHand = paid.method === 'cash' || paid.method === 'check';
   let refundNote = '';
   if (!canRefund(actor)) refundNote = 'Only an owner or a manager can refund.';
@@ -267,7 +336,15 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
         lines: lines.map(line => ({
           lineNo: line.lineNo, description: line.description, qty: line.qty, amountCents: line.amountCents,
           totalCents: line.amountCents + line.taxCents + line.feeCents, refundedQty: refundedUnits(state.returns, line.lineNo),
+          ...(usedOn.has(line.lineNo) ? { wasCents: Number(usedOn.get(line.lineNo)!.list_cents), discountCents: Number(usedOn.get(line.lineNo)!.off_cents), discountName: String(usedOn.get(line.lineNo)!.rule_name) } : {}),
         })),
+        ...(uses?.length ? {
+          discounts: uses.map(use => ({
+            stockLine: Number(use.stock_line), itemName: String(use.item_name), variant: String(use.variant || ''), qty: Number(use.qty),
+            listCents: Number(use.list_cents), offCents: Number(use.off_cents), paidCents: Number(use.paid_cents), free: Number(use.paid_cents) === 0,
+            ruleName: String(use.rule_name), reason: use.reason || null, status: String(use.status), voidReason: use.void_reason || null,
+          })),
+        } : {}),
         taxCents: head.needs_details || !itemsSaved ? null : lines.reduce((sum, line) => sum + line.taxCents, 0),
         feeCents: lines.reduce((sum, line) => sum + line.feeCents, 0), totalCents: paid.totalCents,
         leftCents: state.leftCents, waitingCents: state.waitingCents, waitingNote: state.waitingNote,

@@ -14,6 +14,7 @@ import { findCardPayload, holdsCardNumber } from './card-guard.ts';
 import { canSeeLocation, type Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { CARD_MAY_HAVE_PAID } from './earlier-charge.ts';
+import { featureOn } from './feature-flags.ts';
 import { loadMoneyTaken } from './money-back.ts';
 import { assertUuid, FRESH, isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { applyStockMove, sellableQty } from './pos-stock.ts';
@@ -558,6 +559,32 @@ async function assertMoneyAnswered(client: Sql, actor: Actor, apps: Array<{ sale
   throw new CrmError(409, 'refund_or_say_no', 'Choose what happens to the money first. Nothing was changed.');
 }
 
+/**
+ * An open line of a register sale that is a free item on record is not canceled here. The record would
+ * go on counting it as given, so the student would have no item and would not be owed one either.
+ * Take back on the Sales tab takes it off Orders and off the record together.
+ *
+ * Asked only while crm_feature_flags.shop_discounts is on, and only for a line that came from a sale.
+ * Off: no discount table is read and a cancel is what it was before.
+ */
+async function assertNoFreeItem(client: Sql, open: DbLine[]): Promise<void> {
+  const places = open.flatMap((row) => {
+    const key = String(row.request_key || '');
+    const cut = key.lastIndexOf(':');
+    if (!key.startsWith(SALE_KEY_PREFIX) || appLineOf(key) || cut <= SALE_KEY_PREFIX.length || !/^\d{1,3}$/.test(key.slice(cut + 1))) return [];
+    return [{ saleKey: key.slice(SALE_KEY_PREFIX.length, cut), stockLine: Number(key.slice(cut + 1)) }];
+  });
+  if (!places.length || !await featureOn(client, 'shop_discounts')) return;
+  const free = (await client.query(
+    `select 1 from shop_discount_uses u
+       join unnest($1::text[], $2::int[]) as want(sale_key, stock_line) on want.sale_key = u.sale_key and want.stock_line = u.stock_line
+      where u.status = 'applied' and u.paid_cents = 0 limit 1`,
+    [places.map(place => place.saleKey), places.map(place => place.stockLine)])).rows.length;
+  if (free) {
+    throw new CrmError(409, 'free_item_on_record', 'This is a free item on record. Canceling it here would leave it counted as given. Use Take back on the Sales tab. Nothing was changed.');
+  }
+}
+
 /** Move the chosen lines, their stock, and their history together, or not at all. */
 async function changeStatus(
   client: Sql,
@@ -576,6 +603,7 @@ async function changeStatus(
     throw new CrmError(404, 'not_found', 'That order was not found. Refresh the page.');
   }
   const apps = new Map(rows.flatMap(row => { const app = appLineOf(row.request_key); return app ? [[row.id, app] as const] : []; }));
+  if (change.to === 'canceled') await assertNoFreeItem(client, rows.filter(row => isDeskOpen(String(row.status))));
   const named = change.to === 'canceled'
     ? await assertMoneyAnswered(client, actor, lines.flatMap(line => (isDeskOpen(line.status) && apps.has(line.id) ? [apps.get(line.id)!] : [])), money, note)
     : [];

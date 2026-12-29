@@ -21,6 +21,9 @@ export function moneyRule(method: string, parts: string[]): MoneyRule | null {
   if (head === 'card-update-links') return read ? REGISTER : BILLING;
   // Selling, taking back, counting, and pricing shop items.
   if ((head === 'pro-shop' && id === 'sales') || (head === 'shop' && id === 'inventory')) return read ? null : REGISTER;
+  // Pricing a cart with discounts, and setting up the rules. Who may do which is checked in the route.
+  if (head === 'pro-shop' && id === 'discounts') return read ? null : REGISTER;
+  if (head === 'pro-shop' && id === 'adp-orders') return read ? null : REGISTER;
   if (head === 'giftcards') return read || action === 'redeem' ? REGISTER : MANAGER;
   if (head === 'promo-redemptions') return read ? null : REGISTER;
   if (head === 'promo-codes') return read ? null : MANAGER;

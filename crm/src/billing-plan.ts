@@ -459,11 +459,24 @@ type ScheduleRow = {
 export type OtherPlan = { scheduleId: string; planName: string };
 
 const ADD_ON = `'add[ _-]?on([^a-z]|s([^a-z]|$)|$)'`;
+/** A plan name that already is the upgrade: ADP, Legacy, or Tiger Leaders. The same words as membership-category.ts. */
+const UPGRADED = `'(\\y(adp|legacy|leadership)\\y|\\yathletes?[ -]dev|\\yaccelerated|\\ytiger[ -]?leader)'`;
+/**
+ * SQL: this membership is the upgrade already. The name on its bill says so, which is what Change membership
+ * writes, or its plan is one the CRM sells as ADP, Legacy, or Tiger Leaders. The name of a plan row that
+ * was loaded from GymDesk is not asked: it is the student's plan there, and may name the add-on.
+ */
+const upgradedSql = (schedule: string, membership: string) => `(${schedule}.plan_name ~* ${UPGRADED}
+        or exists (select 1 from plans up where up.id = ${membership}.plan_id and up.tier is not null))`;
 
 /**
  * SQL: the plans a student on schedule `s` is also billed for on another membership, which
- * nobody has looked at. An add-on belongs next to another plan, and Go Ninja next to LVLUP,
+ * nobody has looked at. An add-on belongs next to a standard plan, and Go Ninja next to LVLUP,
  * so those are left out, and so is a pair a person already said is right.
+ *
+ * An add-on next to a main membership that is ADP, Legacy, or Tiger Leaders already is asked
+ * about: the new price has the upgrade in it, so the old add-on bill may be a second charge for
+ * it. Only the add-on's own bill waits. The main bill is the one membership, and is charged.
  */
 export const OTHER_PLANS_SQL = `
   (select jsonb_agg(jsonb_build_object('scheduleId', o.id, 'planName', o.plan_name) order by o.plan_name, o.id)
@@ -478,7 +491,8 @@ export const OTHER_PLANS_SQL = `
       and not exists (select 1 from scheduled_cancellations c where c.membership_id = om.id and c.status = 'scheduled'
                        and c.effective_on <= coalesce(o.crm_next_bill_on, o.gymdesk_next_bill_on))
       and (o.location_id like 'goninja%') = (s.location_id like 'goninja%')
-      and s.plan_name !~* ${ADD_ON} and o.plan_name !~* ${ADD_ON}
+      and case when s.plan_name ~* ${ADD_ON} then o.plan_name !~* ${ADD_ON} and s.location_id not like 'goninja%' and ${upgradedSql('o', 'om')}
+               else o.plan_name !~* ${ADD_ON} end
       and not exists (select 1 from billing_second_plans_ok k
                        where k.schedule_id = least(s.id, o.id) and k.other_schedule_id = greatest(s.id, o.id)))`;
 
@@ -697,6 +711,8 @@ type Payment = {
   payerId: string | null;
   /** Staff said it is only for that parent's own shares, this month or later. */
   ownShare?: boolean;
+  /** Staff said it is tuition paid once, such as a year or a session, and not one month. It never closes a bill by itself. */
+  paidOnce?: boolean;
   /** The prices billed at that school to whoever the payment names. */
   prices: Array<{ scheduleId: string; cents: number }>;
 };
@@ -766,6 +782,8 @@ async function loadPayments(db: Queryable, input: { rows: ScheduleRow[]; familie
                            and greatest(i.created_at, i.resolved_at, r.started_at) > min(p.recorded_at)) as saved,
                 max(p.location_id) as location_id, p.family_id, min(p.paid_on)::text as on_day, max(p.period_on)::text as period_on,
                 (max(p.member_id::text))::uuid as member_id, case when max(p.split_covers) = 'both' then null else max(p.payer_guardian_id::text) end as payer_id, max(p.split_covers) = 'own' as own_share,
+                -- Taken for one bill at the register, it is that bill's, whatever else was ticked.
+                bool_or(p.tuition_paid_once) and max(p.period_on) is null as paid_once,
                 max(p.membership_id::text) as tied_to, sum(p.amount_cents)::int as paid_cents,
                 coalesce((select -sum(r.amount_cents) from manual_payments r
                   where r.refund_of = p.payment_ref and r.entry_type in ('return', 'chargeback') and r.status = 'paid' and r.kind = any($3::text[])), 0)::int as back_cents,
@@ -803,7 +821,7 @@ async function loadPayments(db: Queryable, input: { rows: ScheduleRow[]; familie
     return {
       source: 'ledger', ref: String(row.ref), familyId: familyOf(row), locationId: String(row.location_id), gymdeskMemberId: null,
       on: String(row.on_day), periodOn: asDay(row.period_on), cents, left: Math.max(0, cents - (used.get(`ledger:${row.ref}`) || 0)),
-      membershipId: text(row.membership_id), memberId: text(row.member_id), payerId: text(row.payer_id), ...(row.own_share === true ? { ownShare: true } : {}), prices: pricesOf(row.prices),
+      membershipId: text(row.membership_id), memberId: text(row.member_id), payerId: text(row.payer_id), ...(row.own_share === true ? { ownShare: true } : {}), ...(row.paid_once === true ? { paidOnce: true } : {}), prices: pricesOf(row.prices),
       money: {
         paidCents: int(row.paid_cents), backCents: int(row.back_cents), disputed: row.disputed === true,
         moves: (Array.isArray(row.moves) ? row.moves : []).map((move: any) => ({ type: String(move.type), cents: int(move.cents), at: Number(move.at) })),
@@ -1159,7 +1177,9 @@ function notBillable(row: ScheduleRow, dueOn: string, on: string, holds: Hold[] 
   if (!row.liveStudents) return { reason: 'no_active_student' };
   // Marked on hold on the Members list with no hold dates behind it.
   if (row.heldStudents === row.liveStudents) return { reason: 'on_hold' };
-  if (row.changeOn && row.changeOn <= (dueOn > on ? on : dueOn)) return { reason: 'change_waiting' };
+  // With two bills that are charged the morning job leaves the change waiting. The two-schedules question is asked for
+  // them, so an owner sees it and can stop one. Without that the bills would only be skipped, day after day.
+  if (row.changeOn && row.changeOn <= (dueOn > on ? on : dueOn) && !row.twins) return { reason: 'change_waiting' };
   return null;
 }
 
@@ -1818,7 +1838,7 @@ function takeOwnParts(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: P
     const unsure = (rest: Piece[]) => {
       for (const piece of rest) {
         if (!(payment.left > 0)) return;
-        if (piece.answers === 'maybe') wait(piece, 'payment_month_unclear');
+        if (piece.answers === 'maybe') wait(piece, unsureWhy([payment]));
         else if (piece.answers === 'no' && paidAhead(payment, needOf(piece))) wait(piece, 'paid_ahead');
       }
     };
@@ -1896,7 +1916,7 @@ function holdSharesPaidElsewhere(
     const used = draft.share.otherPaidCents + draft.share.settledWith.filter(part => part.share === draft.share.id && part.source === 'ledger' && others.some(payment => payment.ref === part.ref)).reduce((sum, part) => sum + part.cents, 0);
     const both = paidForBoth(others.reduce((sum, payment) => sum + maybeForBoth(payment, draft, payments.gymdesk), 0), used, draft.share.billCents, line.tuitionCents) ? others : [];
     if (!maybe.length && !ahead.length && !both.length) continue;
-    held.set(draft, !maybe.length && !ahead.length ? 'other_payer_paid_whole' : !maybe.length ? 'paid_ahead' : maybe.some(payment => isFor(payment, draft, payments.gymdesk) === 'yes') ? 'partial_payment' : 'payment_month_unclear');
+    held.set(draft, !maybe.length && !ahead.length ? 'other_payer_paid_whole' : !maybe.length ? 'paid_ahead' : maybe.some(payment => isFor(payment, draft, payments.gymdesk) === 'yes') ? 'partial_payment' : unsureWhy(maybe));
     line.openPayments = [...maybe, ...ahead, ...both].map(openPayment);
   }
 }
@@ -2637,7 +2657,8 @@ function coverAtDesk(bills: Draft[], pool: Payment[], gymdesk: Payment[], held: 
     const clear = left.filter(payment => isFor(payment, draft, gymdesk) === 'yes');
     if (clear.length && clear.reduce((sum, payment) => sum + worth(payment), 0) >= need) { spend([draft], clear, lots, true); continue; }
     if (clear.length) { addPart(draft, clear); return; }
-    if (left.some(payment => isFor(payment, draft, gymdesk) === 'maybe')) { held.set(draft, 'payment_month_unclear'); return; }
+    const maybe = left.filter(payment => isFor(payment, draft, gymdesk) === 'maybe');
+    if (maybe.length) { held.set(draft, unsureWhy(maybe)); return; }
     // The register's own payments say which months are paid, so nothing else is guessed for one it has part of.
     if (!draft.part && left.some(payment => !payment.periodOn && payment.left * 10 >= need && (payment.left < payment.cents || payment.left * 2 >= need * 3))) { held.set(draft, 'paid_ahead'); return; }
   }
@@ -2676,7 +2697,7 @@ function cover(bills: Draft[], pool: Payment[], gymdesk: Payment[], held: Map<Dr
     const answers = bills.map(draft => isFor(payment, draft, gymdesk));
     if (answers.every(answer => answer === 'yes')) clear.push(payment);
     else if (answers.some(answer => answer !== 'no')) {
-      unclear = 'payment_month_unclear';
+      unclear = unclear === 'payment_month_unclear' ? unclear : unsureWhy([payment]);
       bills.forEach((draft, index) => { if (answers[index] !== 'no') asked.add(draft); });
     }
     // Part of it paid an earlier bill, or it was too big for one: they may have paid ahead.
@@ -2720,8 +2741,20 @@ function isOpenQuestion(payment: Payment, { row, line }: Draft, ledger: Payment[
   return ledger.every(other => other.tiedTo !== row.membershipId || (other.lookedAt ?? paidAt(other)) < paidAt(payment));
 }
 
-/** Is this register payment for this bill? 'maybe' when it could be for the month before, or paid well ahead. */
+/**
+ * Is this register payment for this bill? 'maybe' when it could be for the month before, or paid well ahead.
+ * Never 'yes' for one staff recorded as paid once: it was not for one month, and it may be a fee that was
+ * filed as tuition. So it closes no bill by itself, and a person says what it pays.
+ */
 function isFor(payment: Payment, draft: Draft, gymdesk: Payment[]): 'yes' | 'maybe' | 'no' {
+  const answer = isForByDay(payment, draft, gymdesk);
+  return answer === 'yes' && payment.paidOnce && !payment.periodOn ? 'maybe' : answer;
+}
+
+/** Why a bill waits for payments that may be for it. One that was paid once is not a question of which month. */
+const unsureWhy = (payments: Payment[]): PlanReason => (payments.length > 0 && payments.every(payment => payment.paidOnce) ? 'paid_ahead' : 'payment_month_unclear');
+
+function isForByDay(payment: Payment, draft: Draft, gymdesk: Payment[]): 'yes' | 'maybe' | 'no' {
   const { row, line } = draft;
   const days = matchDays(row.cadence);
   if (payment.periodOn) return Math.abs(daysApart(payment.periodOn, line.dueOn)) <= days ? 'yes' : 'no';

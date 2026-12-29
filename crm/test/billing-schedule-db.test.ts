@@ -142,7 +142,7 @@ test('a later cancel date bills until then, and the morning job ends it', async 
   assert.equal(w.charges.length, 1);
   w.at(plus(40));
   const jobs = await runDailyJobs(w.pool as any, ENV as any, w.deps());
-  assert.deepEqual(jobs.map(job => [job.job, job.status]), [['transfers', 'done'], ['cancellations', 'done'], ['holds', 'done'], ['family_referrals', 'done'], ['desk_bills', 'done'], ['billing', 'done'], ['payment_sweep', 'done'], ['event_orders', 'done'], ['party_orders', 'done'], ['camp_orders', 'done'], ['refund_sweep', 'done'], ['sale_receipts', 'done'], ['signup_emails', 'done'], ['returns_check', 'done'], ['removed_cards', 'done'], ['weekly_classes', 'done'], ['shop_stock', 'done']]);
+  assert.deepEqual(jobs.map(job => [job.job, job.status]), [['transfers', 'done'], ['cancellations', 'done'], ['holds', 'done'], ['family_referrals', 'done'], ['desk_bills', 'done'], ['billing', 'done'], ['payment_sweep', 'done'], ['shop_discounts', 'done'], ['event_orders', 'done'], ['party_orders', 'done'], ['camp_orders', 'done'], ['refund_sweep', 'done'], ['sale_receipts', 'done'], ['signup_emails', 'done'], ['returns_check', 'done'], ['removed_cards', 'done'], ['weekly_classes', 'done'], ['shop_stock', 'done']]);
   assert.deepEqual([await student(kid), (await membership(kid)).status, (await schedule(kid)).status, w.charges.length], ['cancelled', 'cancelled', 'cancelled', 1]);
   assert.equal((await w.one(`select actor_email from audit_log where action = 'cancel_executed'`)).actor_email, 'system:daily-jobs');
 });
@@ -176,7 +176,7 @@ test('a change with a later date waits, bills the old price until then, and then
   const kid = await w.kid({ dueOn: plus(5), cents: 10000 });
   await w.startOn('waunakee', TODAY);
   const plan = await w.plan('waunakee', 'Leadership', 15000);
-  const change = await post(`/v1/memberships/${kid.membership}/transfer`, { toPlanId: plan, effectiveOn: plus(20) });
+  const change = await post(`/v1/memberships/${kid.membership}/transfer`, { toPlanId: plan, effectiveOn: plus(20), amountCents: 15000 });
   assert.deepEqual([change.waiting, change.billingFollowThrough, (await schedule(kid)).amount_cents, (await membership(kid)).plan], [true, false, 10000, 'Standard']);
   await w.at(plus(5)).run();
   assert.equal(w.charges[0].cents, 10000);
@@ -321,13 +321,13 @@ test('a load does not undo a cancel, a plan change, or a sign-up made here', asy
   await load([{ id: '10000530' }, { id: '10000531' }, { id: '10000532' }]);
   const [yearPaid] = await lines('10000532');
   const year = await w.plan('waunakee', 'Paid Year', 100000, 'prepaid_term');
-  await post(`/v1/memberships/${yearPaid.membership_id}/transfer`, { toPlanId: year });
+  await post(`/v1/memberships/${yearPaid.membership_id}/transfer`, { toPlanId: year, amountCents: 100000 });
   const [cancelled] = await lines('10000530');
   const [changed] = await lines('10000531');
   const member = await w.one('select member_id::text as id from membership_members where membership_id = $1', [cancelled.membership_id]);
   await post('/v1/members/pipeline/cancel', { memberId: member.id, reason: 'moving' });
   const plan = await w.plan('eastmad', 'Leadership', 15000);
-  await post(`/v1/memberships/${changed.membership_id}/transfer`, { toPlanId: plan, toLocationId: 'eastmad' });
+  await post(`/v1/memberships/${changed.membership_id}/transfer`, { toPlanId: plan, toLocationId: 'eastmad', amountCents: 15000 });
   const signup = await w.kid({ schedule: false });
   await w.pool.query(`insert into imported_billing_schedules (location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence, schedule_status, crm_next_bill_on, source, crm_date_owned, crm_amount_owned) values ('waunakee', 'crm:x', $1, 'Standard', 10000, 'monthly', 'active', '2027-01-01', 'crm', true, true)`, [signup.membership]);
   await load([{ id: '10000530' }, { id: '10000531' }, { id: '10000532' }]);
@@ -365,10 +365,10 @@ test('a failed step does not stop the others, and running again picks up only wh
   await w.kid();
   const broken = { query: async (sql: string, params: any) => { if (/coalesce\(f\.auto_resume/.test(sql)) throw new Error('holds broke'); return w.pool.query(sql, params); }, connect: () => w.pool.connect() };
   const first = await runDailyJobs(broken as any, ENV as any, w.deps({ budgetMs: 0 }));
-  assert.deepEqual(first.map(job => job.status), ['done', 'done', 'failed', 'done', 'done', 'partial', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done']);
+  assert.deepEqual(first.map(job => job.status), ['done', 'done', 'failed', 'done', 'done', 'partial', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done']);
   assert.deepEqual([w.charges.length, first[5].detail.leftoverCount], [0, 2]);
   const second = await runDailyJobs(w.pool as any, ENV as any, w.deps());
-  assert.deepEqual(second.map(job => job.status), ['already_done', 'already_done', 'done', 'already_done', 'already_done', 'done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done']);
+  assert.deepEqual(second.map(job => job.status), ['already_done', 'already_done', 'done', 'already_done', 'already_done', 'done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done']);
   assert.equal(w.charges.length, 2);
   const third = await runDailyJobs(w.pool as any, ENV as any, w.deps());
   assert.ok(third.every(job => job.status === 'already_done'));

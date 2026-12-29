@@ -90,6 +90,9 @@ import { handleRefundBookings, isRefundBookingsPath } from '../../src/refund-boo
 import { handleGymdeskHistory, isGymdeskHistoryPath } from '../../src/gymdesk-history-report.ts';
 import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
 import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
+import { handleUpgradeDues, isUpgradeDuesPath } from '../../src/upgrade-dues.ts';
+import { handleUpgradePublic, isUpgradePublicPath } from '../../src/upgrade-public.ts';
+import { handleFamilyUpgrade, handleStaffStepDown, isFamilyUpgradePath, isStaffStepDownPath } from '../../src/upgrade-step-down.ts';
 import { handlePaymentTasks, isPaymentTasksPath } from '../../src/payment-tasks.ts';
 import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-controls.ts';
 import { sqlClaimStore } from '../../src/gateway-claim.ts';
@@ -119,6 +122,7 @@ import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-h
 import { handleFirstClassPublic, handleFirstClassStaff, isFirstClassStaffPath, isPublicFirstClassPath } from '../../src/first-class-routes.ts';
 import { handleGnAsk, isGnAskPath } from '../../src/gn-ask.ts';
 import { handleWebName, isWebNamePath } from '../../src/web-names.ts';
+import { handleAdpPublic, isAdpPublicPath } from '../../src/program-applications.ts';
 import { handleWebRequests, isWebRequestPath } from '../../src/web-requests.ts';
 import { handleMemberAnswer, isMemberAnswerPath } from '../../src/member-answers.ts';
 import { handleMemberAutomations, isMemberAutomationPath } from '../../src/member-automations-desk.ts';
@@ -1220,6 +1224,8 @@ export async function dispatchCrm(input: {
     }
     // Are family referral links on? No auth, and it never takes a code. 404 while they are off.
     if (isPublicReferralLinkPath(parts)) return await publicReferralLink(pool as unknown as SqlPool, method);
+    // Which upgrade words to show: three booleans, no sign-in, no input. All false on any error.
+    if (isUpgradePublicPath(method, parts)) return await handleUpgradePublic(pool as unknown as Queryable);
     // Public per-school "join" landing pages: a cold website prospect submits interest and
     // it becomes a CRM lead (source 'join_page'). No auth. Gated OFF by JOIN_PAGES_ENABLED
     // (default '0') — while off it validates + echoes and writes no lead. Never charges.
@@ -1285,6 +1291,7 @@ export async function dispatchCrm(input: {
     // Free first classes, called by lvlupma.com. The school's own switch decides, and no answer
     // names a family or a child.
     if (isGnAskPath(parts)) return await handleGnAsk({ method, parts, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env, origin: input.origin, clientIp: input.clientIp });
+    if (isAdpPublicPath(method, parts)) return await handleAdpPublic({ method, parts, body: readJson, pool: pool as unknown as SqlPool, env, authorization: input.authorization, clientIp: input.clientIp });
     if (isWebNamePath(parts)) return await handleWebName({ method, parts, body: readJson, pool: pool as unknown as SqlPool, env, authorization: input.authorization });
     if (isPublicFirstClassPath(parts)) {
       return await handleFirstClassPublic({
@@ -2347,6 +2354,18 @@ export async function dispatchCrm(input: {
     // Installment plans: split a total into scheduled future payments. Preview + list are
     // reads; creating a plan is gated OFF by INSTALLMENTS_ENABLED (default '0'). charged is
     // always false — this schedules, it never charges.
+    // Upgrade payments: the fee, a year in full, the rest of a prepaid year. 404 while upgrade_flow is off.
+    // A charge happens only when a school lead or an owner presses, through the one-off charge path and its guards.
+    if (isUpgradeDuesPath(method, parts)) {
+      return await handleUpgradeDues({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), env, pool: pool as unknown as SqlPool,
+        store: sqlClaimStore(pool as unknown as Queryable), followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
+      });
+    }
+    // A step down a family asked for: a manager sets the plan and the price, or closes it. 404 while upgrade_step_down is off.
+    if (isStaffStepDownPath(method, parts)) {
+      return await handleStaffStepDown({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool, env });
+    }
     if (isPlanPaymentPath(method, parts)) {
       return await handlePlanPayments({
         method, parts, actor, body: method === 'GET' ? {} : await readJson(), env, db: pool as unknown as Queryable,
@@ -2913,6 +2932,10 @@ export async function dispatchCrm(input: {
     // Settings. Moves the next payment; never charges. No family route cancels a membership.
     if (isMemberSplitPath(method, parts)) {
       return await handleMemberSplit({ method, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
+    }
+    // A family steps a student down to the standard membership. 404 while its switches are off. Never charges.
+    if (isFamilyUpgradePath(method, parts)) {
+      return await handleFamilyUpgrade({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
     }
     if (isFamilyHoldPath(method, parts)) {
       return await handleFamilyHolds({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });

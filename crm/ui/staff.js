@@ -1113,7 +1113,7 @@
       if (typeof KeyboardEvent === 'function') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       return true;
     }
-    var open = [].slice.call(document.querySelectorAll('.cmd-back, .sheet:not(.roster-sheet):not(.event-sheet) > .sheet-back'));
+    var open = [].slice.call(document.querySelectorAll('.cmd-back, .sheet:not(.roster-sheet):not(.event-sheet) > .sheet-back, .sdc-sheet > .sdc-back'));
     var top = open[open.length - 1];
     if (!top) return false;
     // A payment that is being sent keeps its button off, so the sheet stays until the answer.
@@ -4078,6 +4078,7 @@
       (!can('billing', who.school) ? '' : '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
       '<p class="meta">' + cardGate + '</p>') + '</div>' +
       paymentMethodSheet(who) + (window.CrmWallet ? window.CrmWallet.sheetHtml(esc, ui, who.id) : '') +
+      (payLive(who.id) && window.CrmUpgradeDesk ? window.CrmUpgradeDesk.html(Object.assign(moneyCtx(), { owner: ui.actorOwner === true }), who, cards, (ui.memberDesk || {})[who.id]) : '') +
       (payLive(who.id) && window.CrmPlanDesk ? window.CrmPlanDesk.html(moneyCtx(), who, cards) : liveDesk() ? '' : '<div class="card plan-build"><div class="meta">Payment plan</div>' +
       '<div class="plan-fields">' +
       '<label>Total $<input id="plan-total" inputmode="decimal" value="' + esc(ui.planTotal) + '" data-act="plan-field" data-field="total"></label>' +
@@ -4379,7 +4380,8 @@
     var payers = who ? form.payers || payersOf(who.id) : [];
     var attrs = ' data-act="mp-field" data-key="' + esc(key) + '" data-field="';
     var catOptions = (category ? '' : '<option value="">Choose one</option>') + ['LVLUP', 'GO NINJA'].map(function (brand) {
-      return '<optgroup label="' + (brand === 'LVLUP' ? 'LVLUP' : 'Go Ninja') + '">' + TX_CATEGORIES.filter(function (c) { return c[2] === brand; }).map(function (c) {
+      // A membership fee is never tuition, and no bill is closed with it. It sits right under Tuition, the first row, so it is seen.
+      return '<optgroup label="' + (brand === 'LVLUP' ? 'LVLUP' : 'Go Ninja') + '">' + TX_CATEGORIES.slice(0, 1).concat([['membership_fee', 'Membership fee (upgrade or entry fee)', 'LVLUP']], TX_CATEGORIES.slice(1)).filter(function (c) { return c[2] === brand; }).map(function (c) {
         return '<option value="' + c[0] + '"' + (category === c[0] ? ' selected' : '') + '>' + esc(c[1]) + '</option>';
       }).join('') + '</optgroup>';
     }).join('');
@@ -12202,6 +12204,7 @@
     if (window.CrmEventCancel && window.CrmEventCancel.handle(act, el, eventCancelCtx())) return;
     if (window.CrmSplitPay && (window.CrmSplitPay.handle(act, el, moneyCtx()) || window.CrmSplitUnpaid.handle(act, el, moneyCtx()))) return;
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
+    if (window.CrmUpgradeDesk && window.CrmUpgradeDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmOwnerNumbers && window.CrmOwnerNumbers.handle(act, el, moneyCtx())) return;
     if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
     if (window.CrmFamilyHolds && window.CrmFamilyHolds.handle(act, el, moneyCtx(), ui.drawer)) return;

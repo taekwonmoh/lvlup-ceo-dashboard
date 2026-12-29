@@ -90,7 +90,7 @@ export type Recipient = {
 };
 
 /** Which message this is. `transactional_messages` has the same list. */
-export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation' | 'referral_reward' | 'after_school';
+export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation' | 'referral_reward' | 'after_school' | 'upgrade_welcome';
 
 /**
  * The outcome of one transactional send attempt. Always returned, never thrown.
@@ -721,9 +721,12 @@ export function transactionalChannelOn(env: TransactionalEnv | undefined, channe
   return emailDeliveryEnabled(env);
 }
 
-/** The queue's own list is checked by the database, and it has no name for the referral email. */
+/** monitoring.ts lists the kinds it knew when it was written. The alert line carries the real name either way. */
+const alertKind = (kind: TransactionalKind) => kind as Parameters<typeof reportTransactionalSendFailure>[0]['kind'];
+
+/** The queue's own list is checked by the database, and it has no name for the referral email or the upgrade welcome. */
 function outboundKindFor(kind: TransactionalKind): OutboundKind {
-  return kind === 'referral_reward' ? 'automation' : kind;
+  return kind === 'referral_reward' || kind === 'upgrade_welcome' ? 'automation' : kind;
 }
 
 /** Put one message on the wire through the outbound queue, catch any throw. */
@@ -784,7 +787,7 @@ async function send(
       }
       const reason = delivered.reason || 'send_error';
       reportTransactionalSendFailure(
-        { event: 'transactional_send_failed', kind: spec.kind, channel, locationId: spec.locationId, invoiceNumber: spec.invoiceNumber, reason },
+        { event: 'transactional_send_failed', kind: alertKind(spec.kind), channel, locationId: spec.locationId, invoiceNumber: spec.invoiceNumber, reason },
         { log: deps.log },
       );
       if (deps.store) {
@@ -831,7 +834,7 @@ async function send(
     reportTransactionalSendFailure(
       {
         event: 'transactional_send_failed',
-        kind: spec.kind,
+        kind: alertKind(spec.kind),
         channel,
         locationId: spec.locationId,
         invoiceNumber: spec.invoiceNumber,
@@ -958,6 +961,17 @@ export async function sendReferralReward(
   return deliver(deps, {
     kind: 'referral_reward', brand: 'lvlup', locationId: args.locationId, invoiceNumber: null, idempotencyKey: args.idempotencyKey,
     recipient: { email: args.email }, rendered: { email: { subject: args.subject, text: args.text }, 'sms': null }, channels: ['email'],
+  });
+}
+
+/** "Welcome to the Athlete Development Program". The words come from upgrade-welcome-email.ts. Only by email, to one parent and their second address. */
+export async function sendUpgradeWelcome(
+  deps: TransactionalDeps,
+  args: { emails: string[]; locationId: string; idempotencyKey: string; subject: string; text: string },
+): Promise<TransactionalOutcome> {
+  return deliver(deps, {
+    kind: 'upgrade_welcome', brand: 'lvlup', locationId: args.locationId, invoiceNumber: null, idempotencyKey: args.idempotencyKey,
+    recipient: { email: args.emails[0] ?? null, emails: args.emails }, rendered: { email: { subject: args.subject, text: args.text }, 'sms': null }, channels: ['email'],
   });
 }
 

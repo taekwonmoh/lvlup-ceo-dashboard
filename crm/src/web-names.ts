@@ -29,7 +29,7 @@ const SOURCES = ['chat', 'free-guide', 'booking-backup'] as const;
 const bad = (code: string, message: string) => new CrmError(400, code, message);
 const EMAIL = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[a-z]{2,}$/i;
 
-async function mayEnter(pool: SqlPool, authorization: string | undefined): Promise<boolean> {
+export async function mayEnter(pool: SqlPool, authorization: string | undefined): Promise<boolean> {
   const secret = /^Bearer ([\x21-\x7e]{32,200})$/.exec(String(authorization || ''))?.[1];
   if (!secret) return false;
   let kept = '';
