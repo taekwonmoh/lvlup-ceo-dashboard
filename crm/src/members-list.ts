@@ -5,6 +5,10 @@
  *   GET /v1/desk/members-list?school=&view=canceled  the ones who left
  *   GET /v1/desk/members-list?school=&cards=1        only whose card needs a new one, and everybody's next payment, for a login that sees payments
  *
+ * "Active" is who trains today, by the rule Today's headcount uses (students-now.ts): `training` says it for
+ * each LVLUP student. A student whose file says active and who is on no membership that trains today is
+ * listed as "Not training now" instead, so the two pages show one number and the difference has names.
+ *
  * One query reads the table, however many students there are. Visits are counted the way the profile
  * counts them: once a day for each person, from every place a visit can be written. The price is what
  * the next bill costs after the discount, so a student who trains for free shows $0.00. The next payment is
@@ -28,6 +32,7 @@ import { STATUS_TODAY } from './members-pipeline.ts';
 import { joinedSql } from './owner-numbers.ts';
 import { daysBetween, NOT_SEEN_DAYS } from './profile-alerts.ts';
 import type { SqlPool } from './query.ts';
+import { studentTrainsNowSql } from './students-now.ts';
 import { platformRoleOf } from './scope.ts';
 import { ageYears } from './testing-sheet.ts';
 import { nextPaymentDays } from './tuition-credit-routes.ts';
@@ -129,6 +134,7 @@ const listSql = (money: boolean, left = false) => `
          exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
                   where mm.member_id = w.id and ms.started_on between date_trunc('month', $2::date)::date and $2::date and ${joinedSql('ms', 'mm')}) as joined,
          coalesce(f.fitboxing and not f.other, false) as fitboxing_only,
+         ${studentTrainsNowSql('w.id', '$2::date')} as trains,
          g.parent, g.phone, g.email${money ? MONEY_COLUMNS : ''}
     from who w
     left join came c on c.member_id = w.id
@@ -218,7 +224,10 @@ export async function membersList(pool: SqlPool, actor: Actor | null, search: UR
           age, belt: rank.beltRank || rank.legacyLevel || '', /** From the first belt of the youngest to the last of the oldest. */ beltOrder: rank.catalog ? SYSTEMS.indexOf(rank.catalog.system) * 100 + rank.catalog.index : null,
           /** Fitboxing has no belt to take the program from, so the membership says it. */
           program: row.fitboxing_only === true ? FITBOXING : text(row.program_label), ...(row.fitboxing_only === true ? { fitboxingOnly: true } : {}), plan: text(row.plan),
-          status: text(row.state), backOn: row.state === 'hold' ? text(row.back_on) : '', leavingOn: left || row.state === 'trial' ? '' : text(row.cancels_on), canceledOn: text(row.canceled_on),
+          status: text(row.state),
+          /** Who Today counts as active: on a membership that trains today (students-now.ts). Go Ninja is by the session, so there the file says it. */
+          ...(!left && !ninja && row.state !== 'hold' ? { training: row.trains === true } : {}),
+          backOn: row.state === 'hold' ? text(row.back_on) : '', leavingOn: left || row.state === 'trial' ? '' : text(row.cancels_on), canceledOn: text(row.canceled_on),
           parent: text(row.parent), phone: text(row.phone), email: text(row.email),
           since: text(row.since), isNew: row.joined === true && !left, birthdayOn: !left && text(row.birth_date).slice(5, 7) === month ? text(row.birth_date).slice(5) : '',
           lastClassOn: text(row.last_on), awayDays: away >= NOT_SEEN_DAYS ? away : 0, noClass: trains && !row.last_on && daysBetween(text(row.since || row.created_on), today) >= NOT_SEEN_DAYS, classes30: Number(row.last_30), sinceBelt: row.since_belt == null ? null : Number(row.since_belt),

@@ -24,6 +24,14 @@ export const trainsNowSql = (ms: string, memberId: string, today: string): strin
   and not exists (select 1 from membership_freezes tf where tf.membership_id = ${ms}.id and tf.hold_id is null and tf.status = 'active' and ${running('tf', 'tf', today)}))`;
 
 /**
+ * SQL: this student trains today, on a membership at any school. Today's "Active members" counts the
+ * students for whom this is true, and the Members list calls the same students Active.
+ */
+export const studentTrainsNowSql = (memberId: string, today: string): string => `exists (
+  select 1 from membership_members amm join memberships ams on ams.id = amm.membership_id
+   where amm.member_id = ${memberId} and ${trainsNowSql('ams', memberId, today)})`;
+
+/**
  * SQL: everybody who left, with the day: member_id, name, location_id, on_day, plan. The ones who
  * canceled here, and the ones who left while GymDesk kept the list, once each.
  *

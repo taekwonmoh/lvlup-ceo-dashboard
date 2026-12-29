@@ -202,7 +202,7 @@ test('each membership shows its members, who pays each price, and the old prices
   const desk = placed();
   await desk.settle();
   const html = desk.html();
-  assert.match(html, /<strong>8 members<\/strong> at this school\. 4 are in a membership below, and <button[^>]*>4 are not placed yet/);
+  assert.match(html, /<strong>8 students have a membership<\/strong> at this school, counting students on hold\. 4 are in a membership below, and <button[^>]*>4 are not placed yet/);
   assert.match(html, /<h3 [^>]*>Standard &lt;b&gt;<\/h3><strong>4 members<\/strong>/);
   assert.match(html, /\$200\.00<\/strong><span>every 4 weeks<\/span><details class="mem-names"[^>]*><summary>2 members pay this<\/summary>/);
   assert.match(html, /\$1,100\.00[\s\S]*?Nobody pays this yet/);

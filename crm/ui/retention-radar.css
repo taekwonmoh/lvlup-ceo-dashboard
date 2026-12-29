@@ -105,5 +105,6 @@
 .rr-toast { position: sticky; bottom: 12px; z-index: 4; }
 .rr-empty { color: var(--muted, #6e6e73); padding: 16px 0; }
 @media (min-width: 720px) {
-  .rr-summary { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  /* Five numbers, and a sixth when a student has no class on record. One row either way. */
+  .rr-summary { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
 }

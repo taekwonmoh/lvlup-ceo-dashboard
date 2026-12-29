@@ -14,6 +14,7 @@
   var BUCKETS = [
     { id: 'all', name: 'All At-Risk' },
     { id: 'urgent', name: '14+ Days Absent' },
+    { id: 'no_class', name: 'No Class On Record' },
     { id: 'warning', name: '10–13 Days' },
     { id: 'new_member', name: 'New Member Drop-Off' },
     { id: 'snoozed', name: 'Snoozed' },
@@ -60,7 +61,7 @@
       daysSince: days,
       lastCheckinOn: last,
       risk: risk,
-      riskLabel: risk === 'new_member' ? 'New member drop-off' : risk === 'hold_return' ? 'Hold return' : risk === 'urgent' ? '14+ days absent' : '10–13 days',
+      riskLabel: risk === 'new_member' ? 'New member drop-off' : risk === 'hold_return' ? 'Hold return' : risk === 'urgent' ? (last ? '14+ days absent' : 'No class on record') : '10–13 days',
       lastOutreachOn: outreachOn,
       lastOutreachStatus: outreachStatus,
       snoozed: !!snoozed,
@@ -119,17 +120,24 @@
       if (state.bucket === 'snoozed') return item.snoozed;
       if (item.snoozed) return false;
       if (state.bucket === 'all') return true;
-      if (state.bucket === 'urgent') return item.risk === 'urgent' || (item.risk === 'new_member' && item.daysSince >= 14);
+      if (state.bucket === 'urgent') return quietKind(item) === 'away';
+      if (state.bucket === 'no_class') return quietKind(item) === 'noClass';
       if (state.bucket === 'warning') return item.risk === 'warning';
       if (state.bucket === 'new_member') return item.risk === 'new_member';
       return true;
     });
   }
 
+  /** Sample rows only. The server sorts the live ones by the same rule (quietKind in retention-radar.ts). */
+  function quietKind(item) {
+    if (item.risk === 'hold_return' || String(item.locationId).indexOf('goninja') === 0 || item.daysSince < 14) return '';
+    return item.lastCheckinOn ? 'away' : 'noClass';
+  }
+
   function summary(ctx) {
-    var totals = { all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0 };
+    var totals = { all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0, away: 0, noClass: 0 };
     var bySchool = SCHOOLS.filter(function (s) { return s.id !== 'all'; }).map(function (s) {
-      return { locationId: s.id, label: s.name, all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0 };
+      return { locationId: s.id, label: s.name, all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0, away: 0, noClass: 0 };
     });
     if (ctx && ctx.live && state.live && state.live.summary) {
       var one = (state.live.summary.bySchool || []).filter(function (s) { return s.locationId === state.school; })[0];
@@ -144,6 +152,7 @@
         if (item.risk === 'warning') target.warning += 1;
         if (item.risk === 'new_member') target.newMember += 1;
         if (item.risk === 'hold_return') target.holdReturn += 1;
+        if (quietKind(item)) target[quietKind(item)] += 1;
       };
       bump(totals);
       if (school) bump(school);
@@ -206,7 +215,9 @@
     html += '<div class="rr-summary">';
     html += stat(sum.all, 'All at-risk');
     html += stat(sum.newMember, 'New drop-off');
-    html += stat(sum.urgent, '14+ days');
+    // The same students Today and the Members list count. An older server sends only the risk group.
+    html += stat(sum.away == null ? sum.urgent : sum.away, 'Away 14+ days');
+    if (sum.noClass) html += stat(sum.noClass, 'No class on record');
     html += stat(sum.warning, '10–13 days');
     html += stat(sum.snoozed, 'Snoozed');
     html += '</div>';
@@ -214,7 +225,7 @@
       html += '<div class="rr-schools">';
       (sum.bySchool || []).forEach(function (school) {
         html += '<button type="button" class="rr-school" data-act="rr-school" data-id="' + esc(ctx, school.locationId) + '"><b>' + school.all + '</b><span>' +
-          esc(ctx, school.label.replace('LVLUP ', '').replace('Go Ninja ', 'GN ')) + '</span><small>' + school.newMember + ' new · ' + school.urgent + ' urgent</small></button>';
+          esc(ctx, school.label.replace('LVLUP ', '').replace('Go Ninja ', 'GN ')) + '</span><small>' + school.newMember + ' new · ' + (school.away == null ? school.urgent : school.away) + ' away</small></button>';
       });
       html += '</div>';
       html += '<div class="rr-filters">';

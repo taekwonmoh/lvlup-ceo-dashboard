@@ -749,7 +749,7 @@
       var tabs = myTabs().filter(function (tab) { return tab[4] === group[0]; });
       return '<p class="rail-label">' + esc(group[1]) + '</p>' +
         tabs.map(function (tab) {
-          var btn = tabButton(tab, 'full');
+          var btn = tabButton(tab, 'full', true);
           if (tab[0] === 'people') btn += leadsRailButton();
           if (tab[0] === 'events') btn += partyMenu('railbtn');
           if (tab[0] === 'money') btn += doingRailButton();
@@ -785,7 +785,7 @@
           '<span class="nav-ico">' + uiLib.icon(item[2]) + (leadsOnIcon ? leadsBadge : '') + '</span><span>Leads</span>' + (leadsOnIcon ? '' : leadsBadge) + '</button>';
       }
       var tab = myTabs().filter(function (row) { return row[0] === item[0]; })[0];
-      return (tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short') : '') + (item[0] === 'events' ? partyMenu('railbtn') : '');
+      return (tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short', true) : '') + (item[0] === 'events' ? partyMenu('railbtn') : '');
     }).join('');
     if (!railIsExpanded()) return html + (shiftOn() ? shiftDesk().menu('railbtn', ui.tab, true) : '');
     var extra = myTabs().filter(function (tab) {
@@ -900,7 +900,8 @@
     render();
   }
 
-  function tabButton(tab, kind) {
+  /** `leadsBeside`: Leads has a button of its own next to this one, so Members does not repeat its count. */
+  function tabButton(tab, kind, leadsBeside) {
     var on = ui.tab === tab[0] && !(ui.partyScreen && tab[0] === 'today' && partyMenu('railbtn'));
     var label = kind === 'short' ? tab[3] : tab[1];
     if (tab[0] === 'floor') {
@@ -909,7 +910,7 @@
       else if (/^#(failed-payments|dunning|card-rescue|rescue)$/.test(floorHash)) label = kind === 'short' ? 'To fix' : 'Payments to fix';
     }
     if (tab[0] === 'people') askPipelineCount();
-    var badge = tab[0] === 'people' ? countBadge(pipelineCounts().leads) : tab[0] === 'family-requests' ? countBadge(window.CrmFamilyRequests.count()) : (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '');
+    var badge = tab[0] === 'people' ? (leadsBeside ? '' : countBadge(pipelineCounts().leads)) : tab[0] === 'family-requests' ? countBadge(window.CrmFamilyRequests.count()) : (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '');
     // A wide side-menu row keeps the icon clear and puts the count on the right, the way Leads already does.
     // The phone bar and the narrow iPad strip keep the count on the icon.
     var onIcon = kind === 'short';

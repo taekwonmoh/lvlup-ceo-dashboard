@@ -602,7 +602,8 @@
     var list;
     if (here) {
       var out = here.notPlaced.reduce(function (sum, row) { return sum + row.members; }, 0);
-      list = '<p class="mem-lede"><strong>' + people(here.members) + '</strong> at this school.' + (here.sorts && out ? ' ' + (here.members - out) + ' are in a membership below, and <button type="button" class="link" data-act="mem-jump">' + out + (out === 1 ? ' is' : ' are') + ' not placed yet</button>.' : '') + '</p>' +
+      // Everybody with a membership, the ones on hold too. Today's "Active members" leaves out a student on hold, so it can be lower.
+      list = '<p class="mem-lede"><strong>' + (here.members === 1 ? '1 student has' : here.members + ' students have') + ' a membership</strong> at this school, counting students on hold.' + (here.sorts && out ? ' ' + (here.members - out) + ' are in a membership below, and <button type="button" class="link" data-act="mem-jump">' + out + (out === 1 ? ' is' : ' are') + ' not placed yet</button>.' : '') + '</p>' +
         (selling.length ? '' : forSaleHtml(ctx, sc, selling)) +
         here.cards.map(function (card) { return cardHtml(ctx, sc, card); }).join('') + undoHtml(ctx, sc) + notPlacedHtml(ctx, sc) + byNameHtml(ctx, sc) +
         // An old price somebody pays is under its membership above. Amounts are for a login that sees money.

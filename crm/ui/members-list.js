@@ -13,14 +13,18 @@
 
   function here(row) { return row.status !== 'cancelled' && row.status !== 'inactive'; }
   /** [address, words, which rows]. The four lists people ask for every week stand by themselves. */
+  /** Active is who trains today, as Today counts them: the server says it with `training`. An older server, and Go Ninja, go by the file. */
+  function active(row) { return row.training === undefined ? row.status === 'active' : row.training === true; }
   var LISTS = [
-    ['', 'Active', function (row) { return row.status === 'active'; }],
-    ['trial', 'Trial', function (row) { return row.status === 'trial'; }],
+    ['', 'Active', active],
+    ['trial', 'Trial', function (row) { return row.status === 'trial' && row.training !== true; }],
     ['on-hold', 'On hold', function (row) { return row.status === 'hold'; }],
     ['leaving', 'Leaving', function (row) { return here(row) && !!row.leavingOn; }],
     ['canceled', 'Canceled', function (row) { return !here(row); }],
     ['away', 'Away 14 days', function (row) { return row.awayDays > 0; }, 'ready'],
     ['no-class', 'No class on record', function (row) { return row.noClass === true; }, 'ready'],
+    // Active on file, and on no membership that trains today: no membership, a freeze, or a last day that has passed. Today does not count them.
+    ['not-training', 'Not training now', function (row) { return row.status === 'active' && row.training === false; }, 'ready'],
     ['new', 'New this month', function (row) { return row.isNew; }, 'ready'],
     ['birthdays', 'Birthday this month', function (row) { return here(row) && !!row.birthdayOn; }, 'ready'],
     ['card-problem', 'Card problem', function (row) { return !!problem(row); }, 'ready'],
@@ -62,7 +66,7 @@
   function lvlup(row) { return String(row.school || '').indexOf('goninja') !== 0; }
   function programOf(row) { return lvlup(row) ? row.program || NO_PROGRAM : ''; }
   /** A student with a Taekwondo and a Fitboxing membership is a Taekwondo student. On hold and canceled are not in it. */
-  function taekwondo(row) { return row.status === 'active' && lvlup(row) && row.fitboxingOnly !== true; }
+  function taekwondo(row) { return active(row) && lvlup(row) && row.fitboxingOnly !== true; }
   function inProgram(row, of) { return !of || (of === TKD ? taekwondo(row) : programOf(row) === of); }
   function inBelt(row, of) { return !of || (row.belt || 'None') === of; }
   function known() { return ((at.data && at.data.members) || []).concat((at.gone && at.gone.members) || []); }

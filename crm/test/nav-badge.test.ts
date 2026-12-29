@@ -20,11 +20,12 @@ function railButton(html: string, attr: string) {
   return found[0];
 }
 
-test('a wide LVLUP menu keeps the Members icon and puts the leads count on the right', async () => {
+test('a wide LVLUP menu keeps the Members icon, and the leads count is on Leads only', async () => {
   const html = await boot('#members', full, 1360);
   const members = railButton(html, 'data-tab="people"');
-  assert.match(members, /<span class="nav-ico"><svg[\s\S]*?<\/svg><\/span><span>Members<\/span><span class="nav-badge">/);
-  assert.doesNotMatch(members, /nav-ico[\s\S]*nav-badge[\s\S]*<\/span><span>Members/);
+  // Leads has its own row right under Members. The same number on both rows read as a count of members.
+  assert.match(members, /<span class="nav-ico"><svg[\s\S]*?<\/svg><\/span><span>Members<\/span><\/button>/);
+  assert.doesNotMatch(members, /nav-badge/);
   const leads = railButton(html, 'data-stage="leads"');
   assert.match(leads, /<span>Leads<\/span><span class="nav-badge">/);
 });
