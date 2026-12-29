@@ -118,6 +118,8 @@ test('what families read: the rule, what to bring, and an email that says "the f
     children: [{ first: 'Riley', waiver: 'at_desk', dates: [{ kind: one.kind, name: one.name, when: whenWords(one), from: one.from, to: one.to, start: '18:00', end: '18:30' }, { kind: 'summer_week', name: 'Summer Camp Week 1', when: 'Jun 14 to Jun 18, 2027', from: '2027-06-14', to: '2027-06-18', start: '07:45', end: '16:30' }] }],
   });
   assert.match(both.text, /at the front desk on the first day\./);
+  assert.match(text, /ask to move to another class\./);
+  assert.match(both.text, /ask to move to another date\./);
   assert.match(both.text, /Summer Camp: Take your child off 14 or more days/);
   assert.match(both.text, /Movement Academy: Cancel 24 hours or more before the first class/);
 });

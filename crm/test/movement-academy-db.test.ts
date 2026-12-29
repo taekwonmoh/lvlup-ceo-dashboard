@@ -41,7 +41,7 @@ async function startsIn(id: string, hours: number): Promise<void> {
 async function carriedOver(sessionId: string, first = 'Quinn'): Promise<void> {
   const kidId = (await pool.query(
     `insert into gn_kids (location_id, first_name, last_name, birth_date, parent_name, parent_phone, parent_email, source) values ('goninjaW', $1, 'Example', '2021-03-04', 'Dana Example', '608-555-0150', 'dana@example.test', 'gymdesk') returning id`, [first])).rows[0].id;
-  await pool.query(`insert into gn_spots (session_id, kid_id, paid_how, paid_cents, paid_note, source, created_by) values ($1, $2, 'gymdesk', 13900, 'Paid in GymDesk', 'gymdesk', 'carry-over')`, [sessionId, kidId]);
+  await pool.query(`insert into gn_spots (session_id, kid_id, paid_how, paid_cents, source, created_by) values ($1, $2, 'gymdesk', 13900, 'gymdesk', 'carry-over')`, [sessionId, kidId]);
 }
 const five = (sessionIds: string[], over: Record<string, unknown> = {}) => kid(sessionIds, { birthDate: `${Number(day(21).slice(0, 4)) - 6}-06-15`, ...over });
 const switches = async () => (await ask('', 'GET', `${BASE}/switches`)).body.programs;
@@ -225,6 +225,7 @@ test('a child carried over from GymDesk is on the list and counts toward the lim
   assert.deepEqual([await taken(id), (await open()).sessions[0].left, (await open()).sessions[0].full], [1, 1, false]);
   const row = await rowOf(id, 'Quinn');
   assert.deepEqual([row.paid.how, row.paid.cents, row.rule.cents, row.rule.credit], ['gymdesk', 13900, 0, false]);
+  assert.equal(row.paid.note, '', 'the list says "Paid in GymDesk" once: the note does not repeat it');
   assert.equal((await pay({ children: [five([id])] })).body.status, 'paid');
   assert.deepEqual([await taken(id), (await open()).sessions[0].full, (await open()).sessions[0].words], [2, true, 'Full.']);
   const full = await pay({ children: [five([id], { first: 'Sam' })], expectedTotalCents: 14303 });

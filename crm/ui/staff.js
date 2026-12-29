@@ -14503,6 +14503,9 @@
       render();
       return;
     }
+    // "#academy" is also an old Members view. A live page opens the Movement Academy page, as a first load
+    // does, so Back from a class list comes back to the classes. The sample page has no sides and keeps the old view.
+    if (openNinjaHash(hash)) { render(); return; }
     if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#ads' || PEOPLE_HASH[hash]) {
       ui.profileScreen = '';
       ui.tab = 'people';
@@ -14563,7 +14566,6 @@
       render();
       return;
     }
-    if (openNinjaHash(hash)) { render(); return; }
     if (hash === '#today') {
       ui.partyScreen = '';
       ui.tab = 'today';

@@ -44,7 +44,7 @@ export function bookedWords(booked: Booked): { subject: string; text: string } {
   const toSign = children.filter(child => child.waiver === 'needed'), atDesk = children.filter(child => child.waiver === 'at_desk');
   const kinds = KINDS.filter(kind => dates.some(date => date.kind === kind)), rules = refundRules(kinds, booked.refundDays);
   // A weekly class has a first class, not a first day. With a camp in the same payment it stays "day".
-  const firstWord = dates.every(date => isWeekly(date.kind)) ? 'class' : 'day';
+  const firstWord = dates.every(date => isWeekly(date.kind)) ? 'class' : 'day', moveWord = firstWord === 'class' ? 'class' : 'date';
   const line = (date: Date) => `- ${tidy(date.name)}: ${date.when}${timeWords(date.start, date.end) ? `, ${timeWords(date.start, date.end)}` : ''}${tidy(date.name).toLowerCase().includes(KIND_NAMES[date.kind].toLowerCase()) ? '' : ` (${KIND_NAMES[date.kind]})`}`;
   const text = [
     `Hi ${tidy(booked.buyerName).split(' ')[0] || 'there'},`,
@@ -55,13 +55,13 @@ export function bookedWords(booked: Booked): { subject: string; text: string } {
     `The first ${isWeekly(first.kind) ? 'class' : 'day'} is ${dayLong(first.from)}${first.start ? ` at ${clock(first.start)}` : ''}.`,
     `Where: ${place.placeName}, ${place.address}`,
     `Paid: ${money(booked.totalCents)} with ${booked.paidWith}. Payment number ${booked.invoiceNumber}.${booked.wentBackCents ? ` ${money(booked.wentBackCents)} was given back since.` : ''}`,
-    ...(booked.withoutSpot.length ? ['', `One more thing: there is no spot left for ${list(booked.withoutSpot)}. We will write to you to choose another date or give that money back.`] : []),
+    ...(booked.withoutSpot.length ? ['', `One more thing: there is no spot left for ${list(booked.withoutSpot)}. We will write to you to choose another ${moveWord} or give that money back.`] : []),
     '',
     ...(toSign.length ? [`Before the first ${firstWord}, please sign the waiver for ${list(once(toSign.map(child => tidy(child.first))))} on your private page:`]
       : [`${atDesk.length ? `A parent signs the waiver for ${list(once(atDesk.map(child => tidy(child.first))))} at the front desk ${firstWord === 'class' ? 'at the first class' : 'on the first day'}.` : 'The waiver is signed.'} This is your private page:`]),
     booked.link,
     '',
-    `On that page you can also check allergies and who may pick up, and ask to move to another date.${kinds.some(hasCredits) ? ' A free credit, if you get one, is there too.' : ''} Please keep the link to yourself. Whoever has it can see this booking.`,
+    `On that page you can also check allergies and who may pick up, and ask to move to another ${moveWord}.${kinds.some(hasCredits) ? ' A free credit, if you get one, is there too.' : ''} Please keep the link to yourself. Whoever has it can see this booking.`,
     '',
     'Changed plans?',
     ...rules.map(rule => (rules.length > 1 ? `${rule.name}: ${rule.words}` : rule.words)),

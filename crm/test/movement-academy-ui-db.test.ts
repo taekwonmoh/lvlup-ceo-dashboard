@@ -59,7 +59,8 @@ test('an owner adds a class, opens it for the website and turns Movement Academy
   assert.deepEqual([row.kind, row.spots, row.price_cents, row.min_age, row.max_age, row.book_open, row.days], ['movement_academy', 12, 11900, 7, 9, false, 7], 'the class starts closed for the website');
   boss.has('Ages 7 to 9');
   boss.has('(7 classes)');
-  boss.has('7:00 PM to 7:30 PM · Ages 7 to 9');
+  boss.has('7:00 PM to 7:30 PM');
+  assert.doesNotMatch(boss.text(), /7:30 PM · Ages/, 'the name says the ages already');
 
   // The card of the program: its own prices, no "Change the prices", and the class is opened with one press.
   await boss.press('gb-fold');
@@ -77,6 +78,17 @@ test('an owner adds a class, opens it for the website and turns Movement Academy
   assert.deepEqual(boss.sent('/v1/goninja/booking')[0].body, { locationId: 'goninjaW', on: { movement_academy: true } });
   assert.equal((await pool.query(`select book_academy_on from gn_settings where location_id = 'goninjaW'`)).rows[0].book_academy_on, true);
   assert.equal((await pool.query(`select book_academy_on from gn_settings where location_id = 'goninjaV'`)).rows[0].book_academy_on, false, 'the other location stays off');
+
+  // Both locations are said once, and booking for a family talks about classes, not dates.
+  await pool.query(`update gn_settings set book_academy_on = true where location_id = 'goninjaV'`);
+  const both = await open(owner, '#academy');
+  await both.press('sd-pick', { 'data-id': 'all' });
+  both.has('Families can book Movement Academy in Waunakee and Verona');
+  await boss.press('gc-open');
+  await boss.press('gc-new', { 'data-ref': 'k1' });
+  assert.match(boss.html(), /<h3 id="gc-k1-dates" tabindex="-1">Classes<\/h3>/);
+  boss.has('Choose a class, and the price shows here.');
+  assert.doesNotMatch(boss.html(), />Dates</);
 
   // The front desk sees the class and its list, and has no button to add a class or to turn anything on.
   const desk = await open(front, '#academy/' + row.id);

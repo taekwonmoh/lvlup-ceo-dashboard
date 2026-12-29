@@ -89,13 +89,16 @@
     var k = kit();
     var ids = places(ctx);
     if (ids.indexOf(placeAt) < 0) placeAt = ids[0];
-    var on = [];
+    var on = [], at = []; // the locations where it is on
     var known = true;
+    var classes = ctx.kinds.indexOf('movement_academy') >= 0;
     ids.forEach(function (id) {
       var body = data(ctx, id).body;
       if (!body) known = false;
-      ctx.kinds.forEach(function (kind) { var one = program(body, kind); if (one && one.on) on.push(one.name + (ids.length > 1 ? ' in ' + ctx.side.name(id) : '')); });
+      ctx.kinds.forEach(function (kind) { var one = program(body, kind); if (one && one.on) { at.push(ctx.side.name(id)); on.push(one.name + (ids.length > 1 ? ' in ' + ctx.side.name(id) : '')); } });
     });
+    // "Movement Academy in Waunakee and Verona", not the name once for each location.
+    if (classes && on.length > 1) on = [on[0].replace(/ in .*$/, '') + ' in ' + at.join(' and ')];
     var html = '<section class="gn-card gn-net"><button type="button" class="gn-fold" id="gb-fold" data-act="gb-fold" aria-expanded="' + open + '"><span class="gn-row-words"><strong>Prices and booking on goninja.net</strong><span class="gn-quiet">' +
       (on.length ? 'Families can book ' + ctx.esc(on.length > 2 ? on.slice(0, -1).join(', ') + ' and ' + on[on.length - 1] : on.join(' and ')) : known ? 'Families cannot book here online yet' : 'Loading') + '</span></span>' + (known ? tag(ctx, on.length ? 'ok' : '', on.length ? 'check' : '', on.length ? 'On' : 'Off') : '') + '<span class="gn-arrow" aria-hidden="true">' + (open ? '−' : '+') + '</span></button>';
     if (!open) return html + '</section>';
@@ -106,7 +109,7 @@
     var body = row.body;
     html += ctx.kinds.map(function (kind) { return programHtml(ctx, body, program(body, kind)); }).join('');
     var fee = body.cardFee || {};
-    return html + '<div class="gn-prog"><h3>The same for every date</h3>' + facts(ctx, [
+    return html + '<div class="gn-prog"><h3>The same for every ' + (classes ? 'class' : 'date') + '</h3>' + facts(ctx, [
       ['Money back', body.refundRules ? body.refundRules.map(function (rule) { return '<span class="gn-rule-of"><strong>' + ctx.esc(rule.name) + '</strong> ' + ctx.esc(rule.words) + '</span>'; }).join('') : ctx.esc(body.refundWords)],
       body.may.paid === false ? null : ['Card fee', fee.passThrough ? (fee.percentBps / 100) + '%' + (fee.fixedCents ? ' and ' + ctx.money(fee.fixedCents) : '') + ', paid by the family' : 'Not added'],
       ['Waiver', body.waiverVersion ? 'Families sign it online. Saved ' + short(String(body.waiverVersion).slice(0, 10)) + '.' : 'Not saved yet. Families sign at the front desk.'],

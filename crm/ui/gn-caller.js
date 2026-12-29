@@ -24,6 +24,13 @@
   function pending() { try { return JSON.parse(root.sessionStorage.getItem(SAVED) || 'null'); } catch (err) { return null; } }
   function remember(b) { try { if (b) root.sessionStorage.setItem(SAVED, JSON.stringify({ key: b.key, locationId: b.place })); else root.sessionStorage.removeItem(SAVED); } catch (err) { /* private mode */ } }
 
+  /** A booking of weekly classes says "class" where camps and nights say "date". */
+  function classesOnly(ctx) {
+    var kinds = [];
+    B.kids.forEach(function (kid) { kid.dates.forEach(function (id) { var s = camps().find(ctx, id); if (s) kinds.push(s.kind); }); });
+    return kinds.length ? kinds.every(function (kind) { return kind === 'movement_academy'; }) : B.tab === 'movement_academy';
+  }
+  function dateWord(ctx) { return classesOnly(ctx) ? 'class' : 'date'; }
   function newKid(n) { return { ref: 'k' + n, q: '', hits: null, finding: false, findBad: '', found: null, typed: false, more: false, v: { noAllergies: false }, dates: [] }; }
   function blank(ctx) {
     var ids = desk().places(ctx);
@@ -169,18 +176,19 @@
   }
   function datesHtml(ctx, kid) {
     var row = camps().data(ctx);
-    if (!row.body) return row.state === 'error' ? kit().errorHtml(ctx, row.message, 'cd-retry') : '<p class="quiet" role="status">Loading the dates.</p>';
+    var classPage = tabName(ctx) === 'academy';
+    if (!row.body) return row.state === 'error' ? kit().errorHtml(ctx, row.message, 'cd-retry') : '<p class="quiet" role="status">Loading the ' + (classPage ? 'classes' : 'dates') + '.</p>';
     var kinds = KINDS.filter(function (kind) { return desk().datesOf(ctx, B.place, kind[0]).length; });
-    if (!kinds.length) return '<p class="gn-missing">There are no dates at this location yet.</p>';
+    if (!kinds.length) return '<p class="gn-missing">There are no ' + (classPage ? 'classes' : 'dates') + ' at this location yet.</p>';
     if (!kinds.some(function (kind) { return kind[0] === B.tab; })) B.tab = kinds[0][0];
     var list = desk().datesOf(ctx, B.place, B.tab);
     var others = kid.dates.filter(function (id) { return !list.some(function (s) { return s.id === id; }); }).length;
-    return '<h3 id="gc-' + kid.ref + '-dates" tabindex="-1">Dates</h3>' + wrong(ctx, 'gc-' + kid.ref + '-dates') + (kinds.length > 1 ? '<div class="gn-seg" role="group" aria-label="Program">' + kinds.map(function (kind) {
+    return '<h3 id="gc-' + kid.ref + '-dates" tabindex="-1">' + (B.tab === 'movement_academy' ? 'Classes' : 'Dates') + '</h3>' + wrong(ctx, 'gc-' + kid.ref + '-dates') + (kinds.length > 1 ? '<div class="gn-seg" role="group" aria-label="Program">' + kinds.map(function (kind) {
       return '<button type="button" id="gc-tab-' + kid.ref + '-' + kind[0] + '" data-act="gc-tab" data-kind="' + kind[0] + '" class="' + (kind[0] === B.tab ? 'on' : '') + '" aria-pressed="' + (kind[0] === B.tab) + '">' + kind[1] + '</button>';
     }).join('') + '</div>' : '') + '<div class="gn-ticks">' + list.map(function (s) {
       var on = kid.dates.indexOf(s.id) >= 0;
       var full = s.signUp !== 'open' && !on;
-      return '<label class="gn-tick gn-date-tick' + (on ? ' on' : '') + (full ? ' full' : '') + '"><input type="checkbox" id="gc-' + kid.ref + '-date-' + s.id + '" data-fresh' + (on ? ' checked' : '') + (full || B.busy ? ' disabled' : '') + '><span class="gn-row-words"><strong>' + ctx.esc(s.name) + '</strong><span class="gn-quiet">' + camps().dates(s) + (s.kind === 'movement_academy' ? ' · ' + ctx.esc(camps().times(s) + ' · ' + camps().agesText(s)) : '') + ' · ' + (s.signUp === 'open' ? kit().plural(s.left, 'spot') + ' left' : 'Full') + (s.priceCents != null ? ' · ' + ctx.money(s.priceCents) : ' · No price yet') + '</span></span></label>';
+      return '<label class="gn-tick gn-date-tick' + (on ? ' on' : '') + (full ? ' full' : '') + '"><input type="checkbox" id="gc-' + kid.ref + '-date-' + s.id + '" data-fresh' + (on ? ' checked' : '') + (full || B.busy ? ' disabled' : '') + '><span class="gn-row-words"><strong>' + ctx.esc(s.name) + '</strong><span class="gn-quiet">' + camps().dates(s) + (s.kind === 'movement_academy' ? ' · ' + ctx.esc(camps().classLine(s)) : '') + ' · ' + (s.signUp === 'open' ? kit().plural(s.left, 'spot') + ' left' : 'Full') + (s.priceCents != null ? ' · ' + ctx.money(s.priceCents) : ' · No price yet') + '</span></span></label>';
     }).join('') + '</div>' + (others ? '<p class="gn-quiet">And ' + kit().plural(others, 'other date') + ' under another program. All of them are in the total.</p>' : '');
   }
 
@@ -189,14 +197,14 @@
     var s = B.special;
     if (!s) return '<h2>Did we promise another price?</h2>' + kit().button(ctx, 'gc-special', 'Give a special price', { id: 'gc-special', disabled: B.busy }, 'textbtn');
     return '<div class="gn-special"><div class="gn-prog-head"><h2>Special price</h2>' + kit().button(ctx, 'gc-special-off', 'Take it away', { disabled: B.busy }, 'textbtn') + '</div>' +
-      (may.special ? '<div class="gn-seg" role="group" aria-label="Kind of price"><button type="button" data-act="gc-how" data-how="percent" class="' + (s.how === 'percent' ? 'on' : '') + '" aria-pressed="' + (s.how === 'percent') + '">Percent off</button><button type="button" data-act="gc-how" data-how="cents" class="' + (s.how === 'cents' ? 'on' : '') + '" aria-pressed="' + (s.how === 'cents') + '">Dollars for each date</button></div>' : '') +
+      (may.special ? '<div class="gn-seg" role="group" aria-label="Kind of price"><button type="button" data-act="gc-how" data-how="percent" class="' + (s.how === 'percent' ? 'on' : '') + '" aria-pressed="' + (s.how === 'percent') + '">Percent off</button><button type="button" data-act="gc-how" data-how="cents" class="' + (s.how === 'cents' ? 'on' : '') + '" aria-pressed="' + (s.how === 'cents') + '">Dollars for each ' + dateWord(ctx) + '</button></div>' : '') +
       '<div class="gn-two">' + (s.how === 'cents' ? box(ctx, 's-dollars', 'Dollars', s.dollars, ' type="text" inputmode="decimal" maxlength="9"') : box(ctx, 's-percent', 'Percent off', s.percent, ' type="text" inputmode="numeric" maxlength="2"')) + '</div>' +
-      box(ctx, 's-reason', 'Why?', s.reason, ' maxlength="200" placeholder="Emailed us on Dec 28"') + '<p class="gn-quiet">' + (may.special ? 'It comes off the full price and replaces the early price, for every child and date in this payment.' : 'You can give an early price to a family who asked for it in time, like 10% for an email by Dec 31. An owner or a manager gives any other price.') + ' The reason is kept with the booking.</p></div>';
+      box(ctx, 's-reason', 'Why?', s.reason, ' maxlength="200" placeholder="Emailed us on Dec 28"') + '<p class="gn-quiet">' + (may.special ? 'It comes off the full price and replaces the early price, for every child and ' + dateWord(ctx) + ' in this payment.' : 'You can give an early price to a family who asked for it in time, like 10% for an email by Dec 31. An owner or a manager gives any other price.') + ' The reason is kept with the booking.</p></div>';
   }
   function priceHtml(ctx) {
     var q = B.quote;
     if (B.noPrice) return '<p class="gn-wrong" role="alert">' + ctx.icon('alert') + '<span>' + ctx.esc(B.noPrice) + '</span></p>' + kit().button(ctx, 'gc-price', 'Try again', {}, 'textbtn');
-    if (!q) return '<p class="gn-quiet" role="status">' + (B.pricing ? 'Getting the price.' : 'Choose a date, and the price shows here.') + '</p>';
+    if (!q) return '<p class="gn-quiet" role="status">' + (B.pricing ? 'Getting the price.' : 'Choose a ' + dateWord(ctx) + ', and the price shows here.') + '</p>';
     var names = {};
     B.kids.forEach(function (kid) { names[kid.ref] = kid.found ? kid.found.first : text(kid.v.first) || 'Child'; });
     return '<dl class="gn-bill' + (B.pricing ? ' old' : '') + '">' + q.lines.map(function (line) {
@@ -254,7 +262,7 @@
   }
   function checkingHtml(ctx, back) {
     return back + '<section class="gn-card gn-answer"><h1 id="gc-answer" tabindex="-1">' + (B.looking ? 'Looking for the answer' : 'This payment is being checked') + '</h1><p class="gn-rule ask" role="status">' + ctx.esc(B.message || CHECKING) + '</p>' +
-      (B.looking ? '' : '<p class="gn-quiet">This page looks again by itself. The spots are kept until there is an answer. It is also under Needs a look on the Camps page.</p>' + kit().button(ctx, 'gc-look', 'Check again', { disabled: B.busy }, 'big primary')) + '</section>';
+      (B.looking ? '' : '<p class="gn-quiet">This page looks again by itself. The spots are kept until there is an answer. It is also under Needs a look on the ' + (tabName(ctx) === 'academy' ? 'Movement Academy' : 'Camps') + ' page.</p>' + kit().button(ctx, 'gc-look', 'Check again', { disabled: B.busy }, 'big primary')) + '</section>';
   }
   function doneHtml(ctx, back) {
     var c = B.done || {};
@@ -262,7 +270,7 @@
     var kids = (c.children || []).map(function (kid) { return kid.first; });
     var first = ((c.children || [])[0] || {}).places || [];
     return back + '<section class="gn-card gn-answer"><h1 id="gc-answer" tabindex="-1">Paid' + (kids.length ? '. ' + esc(kids.join(' and ')) + (kids.length > 1 ? ' are' : ' is') + ' signed up' : '') + '</h1>' +
-      (c.needsCall ? '<p class="gn-wrong box" role="alert">' + ctx.icon('alert') + '<span>' + esc(c.message || 'One date had no spot left. It is under Needs a look. Give it another date.') + '</span></p>' : '') +
+      (c.needsCall ? '<p class="gn-wrong box" role="alert">' + ctx.icon('alert') + '<span>' + esc(c.message || 'One ' + dateWord(ctx) + ' had no spot left. It is under Needs a look. Give it another ' + dateWord(ctx) + '.') + '</span></p>' : '') +
       '<dl class="gn-bill">' + (c.lines || []).map(function (line) { return '<dt>' + esc(line.label) + '</dt><dd>' + ctx.money(line.amountCents) + '</dd>'; }).join('') + '<dt class="sum">Paid by ' + esc(c.methodLabel || 'card') + '</dt><dd class="sum">' + ctx.money(c.totalCents) + '</dd></dl><p class="gn-quiet">Payment number ' + esc(c.invoiceNumber || '') + (c.receiptEmail ? '. The receipt goes to ' + esc(c.receiptEmail) : '') + '.</p>' +
       (c.familyLink ? '<div class="gn-form"><h2>Give the family their private page</h2>' + desk().linkHtml(ctx, c.familyLink) + '</div>' : '') +
       '<div class="gn-row-acts">' + kit().button(ctx, 'gc-another', 'Book another', {}, 'big primary') + (first[0] ? kit().button(ctx, 'gc-list', 'Open the list', { 'data-hash': '#' + tabOf(first[0].kind) + '/' + first[0].sessionId }, 'big') : '') + '</div></section>';
@@ -287,7 +295,7 @@
         if (!text(kid.v.last)) return ['Type the last name.', id + 'last'];
         if (!kid.v.birthDate && !/^\d{1,2}$/.test(text(kid.v.age))) return ['Type the birthday or the age.', id + 'birthDate'];
       }
-      if (!kid.dates.length) return ['Choose at least one date.', id + 'dates'];
+      if (!kid.dates.length) return ['Choose at least one ' + (B.tab === 'movement_academy' ? 'class' : 'date') + '.', id + 'dates'];
       if (text(kid.v.noName) && kit().halfName(text(kid.v.noName))) return [kit().halfNameWords(text(kid.v.noName)), id + 'noName'];
       // A box that is filled in is never left out without a word.
       if (!text(kid.v.noName) && text(kid.v.noNote)) return ['Type the first and last name of who may NOT pick up, or clear the box next to it.', id + 'noName'];

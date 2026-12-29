@@ -657,7 +657,7 @@ export async function campConfirmation(db: Db, order: CampOrder, places: Place[]
     goodToKnow: [...new Set(kinds.flatMap(goodToKnow))], refundRule: refundText(kinds, settings.refundDays), refundRules: refundRules(kinds, settings.refundDays), phone: PARTY_PHONE, text: PARTY_TEXT, email: PARTY_EMAIL,
     receiptEmail: live && receiptEmailsSending(deps.followUp) && isPerson(order.buyer.email) ? order.buyer.email : null,
     ...(call.length ? {
-      needsCall: true, message: `Your payment went through, but there is no spot left for ${call.map(one => `${one.first} on ${placeWords(one.session)}`).join(', and for ')}. We will call you to choose another date or give the money back.`,
+      needsCall: true, message: `Your payment went through, but there is no spot left for ${call.map(one => `${one.first} on ${placeWords(one.session)}`).join(', and for ')}. We will call you to choose another ${call.every(one => isWeekly(one.session.kind)) ? 'class' : 'date'} or give the money back.`,
     } : {}),
   };
 }

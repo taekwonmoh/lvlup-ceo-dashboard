@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { bootDesk } from './live-desk-harness.ts';
 import { ahead, id, kid, ninja } from './gn-pages-fixtures.ts';
 
@@ -35,8 +36,16 @@ test('Movement Academy has its own page beside Camps and Parent Night Out, with 
   const page = await boot('#academy');
   assert.match(page.html(), /<h1>Movement Academy<\/h1>/);
   assert.match(page.html(), /id="cd-date"[^>]*>Add a class</);
-  for (const words of ['Ages 5 to 6, early class', '(8 classes)', '6:00 PM to 6:30 PM · Ages 5 to 6', '7:15 PM to 8:00 PM · Ages 8 to 12', '2 of 10', 'Full. Sign-up is closed.']) page.has(words);
+  for (const words of ['Ages 5 to 6, early class', '(8 classes)', '6:00 PM to 6:30 PM', '7:15 PM to 8:00 PM', '2 of 10', 'Full. Sign-up is closed.']) page.has(words);
   assert.match(page.text(), /(Sun|Mon|Tues|Wednes|Thurs|Fri|Satur)days, /);
+  // A name that starts with the ages of the class says them once. Any other name gets the ages after the time.
+  assert.doesNotMatch(page.text(), /6:00 PM to 6:30 PM · Ages/);
+  page.has('5:00 PM to 5:30 PM · Ages 5 to 6');
+  // "8 classes" and "Ages 5 to 6" do not break in the middle on a narrow card.
+  assert.match(page.html(), /\(8\u00a0classes\)/);
+  assert.match(page.html(), /Ages\u00a05\u00a0to\u00a06</);
+  const style = readFileSync(new URL('../ui/goninja-pages.css', import.meta.url), 'utf8');
+  assert.match(style, /\.gn-bill \{[^}]*gap: 8px 0;/, 'the line above the total has no gap in it');
   assert.ok(!page.text().includes('Parent Night Out ·') && !/Add a date|camp weeks|free credit/i.test(page.text()), 'only classes are on this page');
   // The menu of the Go Ninja side has it, and the other pages do not list classes.
   const side = readFileSync(new URL('../ui/side.js', import.meta.url), 'utf8');
@@ -62,6 +71,44 @@ test('one class opens with its list, a button for each class day, and "All class
   const body = page.sent().at(-1).body;
   assert.deepEqual([page.sent().at(-1).method, body.minAge, body.maxAge, body.start, body.end], ['PATCH', 4, 6, '18:00', '18:30']);
   page.has('Ages 4 to 6');
+});
+
+test('Back from a class list, and the address #academy, open Movement Academy and not Members', async () => {
+  const members = /<h1>(Members|Ninja Movement Academy)<\/h1>|This list loads from the live roster/;
+  const page = await boot('#academy');
+  await page.press('cd-open', { 'data-id': id(601), 'data-kind': 'movement_academy' });
+  assert.equal(page.desk.where(), '#academy/' + id(601));
+  // The browser's Back, or a swipe back: popstate, then hashchange.
+  page.desk.back();
+  await page.desk.settle();
+  page.desk.fire('window hashchange', { newURL: (page.desk.context.location as any).href });
+  await page.desk.settle();
+  assert.equal(page.desk.where(), '#academy');
+  assert.match(page.html(), /<h1>Movement Academy<\/h1>/);
+  assert.doesNotMatch(page.html(), members);
+  assert.doesNotMatch(page.html(), /data-act="cd-back"/);
+  // The address typed or linked, from another Go Ninja page and from the LVLUP side.
+  for (const from of [await boot('#today'), await boot('#today')]) {
+    from.desk.go('#academy');
+    await from.desk.settle();
+    assert.match(from.html(), /<h1>Movement Academy<\/h1>/);
+    assert.doesNotMatch(from.html(), members);
+  }
+  const other = await boot('#today');
+  await other.press('sd-set', { 'data-side': 'lvlup' });
+  other.desk.go('#academy');
+  await other.desk.settle();
+  assert.match(other.html(), /<h1>Movement Academy<\/h1>/);
+});
+
+test('the sample page, which has no sides, keeps its old Members view at #academy', async () => {
+  const page = await boot('#today', { sides: null });
+  const context = page.desk.context as any;
+  context.CRM_LIVE_DESK = false;
+  for (const file of ['preview/gymdesk-counts-2026-11-30.js', 'ui/sample-roster.js']) vm.runInContext(readFileSync(new URL('../' + file, import.meta.url), 'utf8'), context);
+  page.desk.go('#academy');
+  await page.desk.settle();
+  assert.match(page.html(), /<h1>Ninja Movement Academy<\/h1>/);
 });
 
 test('Add a class: a first day and a number of weeks make the class days, with ages, a limit and a price', async () => {

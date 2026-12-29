@@ -12,8 +12,14 @@
   /** The page of a kind of date: #camps, #nights or #academy. */
   function tabOf(kind) { return kind === 'parent_night_out' ? 'nights' : kind === 'movement_academy' ? 'academy' : 'camps'; }
   function agesOf(s) { return { min: s.minAge == null ? null : s.minAge, max: s.maxAge == null ? null : s.maxAge }; }
-  /** "Ages 5 to 6", or that nobody set them. */
-  function agesText(s) { var words = kit().agesWords(agesOf(s)); return words ? words.replace(/^a/, 'A') : 'Ages not set'; }
+  /** "Ages 5 to 6", or that nobody set them. The spaces do not break, so a narrow card keeps the ages together. */
+  function agesText(s) { var words = kit().agesWords(agesOf(s)); return words ? words.replace(/^a/, 'A').replace(/ /g, '\u00a0') : 'Ages not set'; }
+  /** "6:00 PM to 6:30 PM · Ages 5 to 6". A class whose name starts with those ages already says them once. */
+  function classLine(s) {
+    var plain = function (words) { return String(words).toLowerCase().replace(/\s*[-–]\s*|\s+to\s+/g, '-').replace(/\s+/g, ' ').trim(); };
+    var name = plain(s.name), ages = plain(agesText(s));
+    return times(s) + (name.indexOf(ages) === 0 && !/\d/.test(name.charAt(ages.length)) ? '' : ' · ' + agesText(s));
+  }
   var PAID = { not_paid: 'Not paid yet', gymdesk: 'Paid in GymDesk', other: 'Paid another way' };
   var PAID_WORDS = Object.assign({ card: 'Paid by card', credit: 'With a free credit' }, PAID); // nobody chooses "by card" or a credit. The payment does that
   var boxes = {};    // the number box of one date, while it is open or just saved
@@ -74,7 +80,7 @@
     var list = s.days || [];
     var day = list.length ? new Date(list[0].on + 'T12:00:00Z').getUTCDay() : -1;
     var same = list.every(function (one) { return new Date(one.on + 'T12:00:00Z').getUTCDay() === day; });
-    return (same && list.length > 1 ? WEEKDAYS[day] + ', ' : '') + range + ' (' + k.plural(list.length, 'class', 'classes') + ')';
+    return (same && list.length > 1 ? WEEKDAYS[day] + ', ' : '') + range + ' (' + k.plural(list.length, 'class', 'classes').replace(' ', '\u00a0') + ')';
   }
   function times(s) {
     var day = (s.days || [])[0] || {};
@@ -165,7 +171,7 @@
   function card(ctx, s, open, both) {
     return '<li class="gn-week' + (open ? ' on' : '') + (s.status !== 'on' ? ' off' : '') + '">' + titleButton(ctx, s, esc(ctx, s.name), open) +
       '<span class="gn-quiet">' + dates(s) + (both ? ' · ' + ctx.side.name(s.locationId) : '') + '</span>' +
-      (weekly(s) ? '<span class="gn-quiet">' + esc(ctx, times(s) + ' · ' + agesText(s)) + '</span>' : '') + site(ctx, s) + spotsHtml(ctx, s, 'l') +
+      (weekly(s) ? '<span class="gn-quiet">' + esc(ctx, classLine(s)) + '</span>' : '') + site(ctx, s) + spotsHtml(ctx, s, 'l') +
       kit().button(ctx, 'cd-open', 'Open the list<span class="gn-sr"> of ' + esc(ctx, s.name + ', ' + dates(s)) + '</span>', { 'data-id': s.id, 'data-kind': s.kind }, 'textbtn') + '</li>';
   }
   function campList(ctx, sessions, openId) {
@@ -298,7 +304,7 @@
     // A missing time is asked for at the top. A time that is there is changed at the bottom, away from Check in.
     var editDate = body.may.editDate && !canceled && s.to >= ctx.today ? k.button(ctx, 'cd-edit', !timeSet(s) ? 'Set the time' : weekly(s) ? 'Change the name, time or ages' : 'Change the name or time', { id: 'cd-edit' }, 'textbtn') : '';
     return '<section class="gn-card gn-roster" aria-labelledby="cd-title">' + back + '<div class="gn-roster-head"><div><h2 id="cd-title" tabindex="-1">' + (night ? k.dayText(s.from, { weekday: 'long', month: 'long', day: 'numeric' }) : esc(ctx, s.name) + ' · ' + dates(s, true)) + '</h2>' +
-      '<p class="gn-quiet">' + times(s) + (weekly(s) ? ' · ' + esc(ctx, agesText(s)) : '') + ' · ' + ctx.side.name(s.locationId) + (s.here ? ' · ' + s.here.in + ' here now · ' + s.here.pickedUp + ' picked up' : s.late ? ' · ' + k.plural(s.late, 'kid is', 'kids are') + ' still here' : '') + '</p>' +
+      '<p class="gn-quiet">' + (weekly(s) ? esc(ctx, classLine(s)) : times(s)) + ' · ' + ctx.side.name(s.locationId) + (s.here ? ' · ' + s.here.in + ' here now · ' + s.here.pickedUp + ' picked up' : s.late ? ' · ' + k.plural(s.late, 'kid is', 'kids are') + ' still here' : '') + '</p>' +
       (timeSet(s) ? '' : editDate) + '</div>' +
       '<div class="gn-head-acts">' + (body.kids.length ? k.button(ctx, 'cd-print', printing === s.id ? 'Getting the list' : 'Print the list', { id: 'cd-print', 'data-id': s.id, disabled: !!printing }, 'big') : '') + (add ? k.button(ctx, 'cd-add', 'Add a child', { id: 'cd-add', disabled: s.signUp !== 'open' }, caller(ctx) ? 'big' : 'big primary') : '') + (add && chosen && caller(ctx) ? k.button(ctx, 'gc-open', 'Book for a family', { id: 'gc-open-r', 'data-id': s.id }, 'big primary gn-narrow') : '') + '</div></div>' +
       (row.message ? '<p class="gn-old" role="status">' + esc(ctx, row.message) + '</p>' : '') +
@@ -860,7 +866,7 @@
   });
 
   root.CrmCampsDesk = {
-    page: page, data: data, on: on, dialog: dialog, handle: handle, onInput: onInput, reset: reset, dirty: dirty, dates: dates, times: times, agesOf: agesOf, agesText: agesText, spotsHtml: spotsHtml, wordsHtml: wordsHtml, KIND: KIND,
+    page: page, data: data, on: on, dialog: dialog, handle: handle, onInput: onInput, reset: reset, dirty: dirty, dates: dates, times: times, agesOf: agesOf, classLine: classLine, spotsHtml: spotsHtml, wordsHtml: wordsHtml, KIND: KIND,
     // for gn-booking.js and gn-caller.js
     find: sessionOf, put: put, putRow: putRow, dropRow: dropRow,
   };
