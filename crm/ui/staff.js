@@ -9797,8 +9797,8 @@
 
   function pullPipeline() {
     if (uiLib.dataMode() !== 'live' || !uiLib.token() || sideAsks()) { ui.pipelineLive = null; ui.pipelineWaiting = false; return; }
-    if (sideNow() !== 'goninja') pullPipelineEvents();
-    // The holds list is drawn on this page only. A pull for the count in the menu does not need it.
+    // The event filter and the holds list are drawn on this page only. A pull for the count in the menu does not need them.
+    if (sideNow() !== 'goninja' && ui.tab === 'people' && ui.peopleView === 'pipeline') pullPipelineEvents();
     if (ui.accountAnswered && ui.tab === 'people' && ui.peopleView === 'pipeline') pullFamilyHolds();
     var bucket = ui.pipelineBucket || 'leads';
     var scope = store.schoolScope || 'all';
