@@ -29,11 +29,12 @@ import { CrmError } from './errors.ts';
 import { FRESH, isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertShopStaff } from './sale-returns.ts';
 import { cleanReason } from './shop-discounts.ts';
+import type { FamilyStudent } from './program-applications.ts';
 
 type Answer = { status: number; body: unknown };
 type Input = { method: string; parts: string[]; search: URLSearchParams; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool };
-/** The login, and what the two lists say about it. Asked once per request. */
-type Who = { actor: Actor; boss: boolean; hand: boolean };
+/** The login, and what the two lists say about it. Asked once per request. `families` keeps the students found for an email during this request. */
+type Who = { actor: Actor; boss: boolean; hand: boolean; families: Map<string, Promise<FamilyStudent[]>> };
 
 const PRESSES = ['match', 'details', 'approve', 'fee', 'hold', 'order', 'decline', 'hand-over'];
 const SCHOOLS = ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'];
@@ -53,6 +54,28 @@ const by = (who: Who) => who.actor.email || null;
 /** A form shows to a login that can see its school. A form with no school shows to owners and discount managers. */
 const sees = (who: Who, schoolId: string | null) => (schoolId ? canSeeLocation(who.actor, schoolId) : who.boss);
 
+/** The current LVLUP students of the families with this email. Asked once per email in a request. */
+function familyOf(db: Sql, who: Who, email: string): Promise<FamilyStudent[]> {
+  let found = who.families.get(email);
+  if (!found) {
+    found = import('./program-applications.ts').then(file => file.familyStudents(db, email));
+    who.families.set(email, found);
+  }
+  return found;
+}
+
+/**
+ * A form nobody matched to a student yet also shows to the staff of every school where the family
+ * has a student. A parent who ticked the wrong school, or has children at two schools, would else
+ * leave the form where nobody can pick the student: the school on the form cannot pick a student of
+ * another school, and the student's school would never see the form.
+ */
+async function seesForm(db: Sql, who: Who, form: FormRow, schoolId: string | null): Promise<boolean> {
+  if (sees(who, schoolId)) return true;
+  if (form.member_id) return false;
+  return (await familyOf(db, who, form.email)).some(student => canSeeLocation(who.actor, student.locationId));
+}
+
 // ---------------------------------------------------------------------------------------------
 // One form, as the page gets it
 // ---------------------------------------------------------------------------------------------
@@ -63,7 +86,11 @@ const ITEM_LABEL = (item: ItemName, look: Look, row: ItemRow) => {
   return size === 'youth' ? 'Dragon combat weapon, Youth' : size === 'adult' ? 'Dragon combat weapon, Adult' : 'Dragon combat weapon';
 };
 
-type Extra = { shelf: Map<string, number | null>; suggestions: Array<{ id: string; name: string; schoolId: string }>; uniformCents: number | null };
+type Extra = {
+  shelf: Map<string, number | null>; suggestions: Array<{ id: string; name: string; schoolId: string }>; uniformCents: number | null;
+  /** For a form with no student. 'here': this login sees it only because the family has a student at its school. 'elsewhere': the family's students are all at schools this login does not have. */
+  familySchool: 'here' | 'elsewhere' | null;
+};
 
 function present(bundle: Bundle, look: Look, ctx: Ctx, who: Who, extra: Extra) {
   const { form, items, student, seconds } = bundle;
@@ -79,6 +106,7 @@ function present(bundle: Bundle, look: Look, ctx: Ctx, who: Who, extra: Extra) {
     id: form.id, program: form.program, receivedOn: form.received_on, formSchoolId: form.location_id, schoolId: look.schoolId,
     applicantName: form.applicant_name, email: form.email,
     student: student ? { id: student.id, name: student.name } : null, matchedBy: form.matched_by, suggestions: student ? [] : extra.suggestions,
+    familySchool: student ? null : extra.familySchool,
     uniformSize: form.uniform_size, nameOnUniform: form.name_on_uniform, weaponSize: look.weapon.size, weaponSizeFrom: look.weapon.from, adidas: form.adidas === true,
     approved: form.approved_on ? { by: form.approved_by, on: form.approved_on } : null,
     hold: form.hold_on ? { by: form.hold_by, on: form.hold_on, note: form.hold_note || '' } : null,
@@ -131,11 +159,14 @@ async function shelfOf(db: Sql, all: Bundle[]): Promise<Map<string, number | nul
   return out;
 }
 
-async function suggest(db: Sql, who: Who, form: FormRow): Promise<Extra['suggestions']> {
-  if (form.member_id) return [];
-  const { familyStudents } = await import('./program-applications.ts');
-  return (await familyStudents(db, form.email)).filter(student => canSeeLocation(who.actor, student.locationId)).slice(0, 12)
-    .map(student => ({ id: student.id, name: student.name, schoolId: student.locationId }));
+async function suggest(db: Sql, who: Who, form: FormRow, schoolId: string | null): Promise<Pick<Extra, 'suggestions' | 'familySchool'>> {
+  if (form.member_id) return { suggestions: [], familySchool: null };
+  const all = await familyOf(db, who, form.email);
+  const mine = all.filter(student => canSeeLocation(who.actor, student.locationId));
+  return {
+    suggestions: mine.slice(0, 12).map(student => ({ id: student.id, name: student.name, schoolId: student.locationId })),
+    familySchool: mine.length ? (sees(who, schoolId) ? null : 'here') : all.length ? 'elsewhere' : null,
+  };
 }
 
 function baseUniformCents(ctx: Ctx): number | null {
@@ -149,13 +180,16 @@ async function freshForm(pool: SqlPool, who: Who, id: string) {
   const ctx = await loadCtx(pool);
   const bundle = (await bundles(pool, [form], ctx))[0];
   const look = lookAt(bundle, ctx);
-  if (!sees(who, look.schoolId)) throw notFound();
-  return present(bundle, look, ctx, who, { shelf: await shelfOf(pool, [bundle]), suggestions: await suggest(pool, who, form), uniformCents: baseUniformCents(ctx) });
+  if (!await seesForm(pool, who, form, look.schoolId)) throw notFound();
+  return present(bundle, look, ctx, who, { shelf: await shelfOf(pool, [bundle]), ...(await suggest(pool, who, form, look.schoolId)), uniformCents: baseUniformCents(ctx) });
 }
 
 // ---------------------------------------------------------------------------------------------
 // The list
 // ---------------------------------------------------------------------------------------------
+
+/** How many forms with no student from other schools one list looks through. */
+const OTHER_SCHOOL_LIMIT = 40;
 
 const OPEN_SQL = `exists (select 1 from adp_free_items i left join pro_shop_desk_lines l on l.id = i.desk_line_id
   where i.application_id = a.id and (i.state = 'waiting' or (i.state = 'placed' and l.id is not null and l.status <> 'picked_up')))`;
@@ -203,12 +237,26 @@ async function list(pool: SqlPool, who: Who, search: URLSearchParams): Promise<A
         and (coalesce(m.location_id, a.location_id) = any($1::text[]) or ($2::boolean and coalesce(m.location_id, a.location_id) is null))
         and (${OPEN_SQL}) = $3::boolean ${FRESH}
       order by a.received_at desc, a.id limit 101`, [schools, asked === 'all' && who.boss, show === 'open'])).rows as FormRow[];
-  const all = await bundles(pool, rows.slice(0, 100), ctx);
+  // Forms with no student that came for another school, or for none. Each shows here too when the family
+  // has a student at one of these schools (seesForm). They come after the list above, newest first.
+  const shown = rows.slice(0, 100);
+  const others = (await pool.query(
+    `select ${FORM_COLS} from program_applications a
+      where a.same_as is null and a.member_id is null and (a.location_id is null or not (a.location_id = any($1::text[])))
+        and (${OPEN_SQL}) = $2::boolean ${FRESH}
+      order by a.received_at desc, a.id limit ${OTHER_SCHOOL_LIMIT}`, [schools, show === 'open'])).rows as FormRow[];
+  for (const form of others) {
+    if (shown.length >= 100) break;
+    if (shown.some(one => one.id === form.id)) continue;
+    if ((await familyOf(pool, who, form.email)).some(student => schools.includes(student.locationId))) shown.push(form);
+  }
+  const all = await bundles(pool, shown, ctx);
   const shelf = await shelfOf(pool, all);
   const uniformCents = baseUniformCents(ctx);
   const applications = [];
   for (const bundle of all) {
-    applications.push(present(bundle, lookAt(bundle, ctx), ctx, who, { shelf, suggestions: await suggest(pool, who, bundle.form), uniformCents }));
+    const look = lookAt(bundle, ctx);
+    applications.push(present(bundle, look, ctx, who, { shelf, ...(await suggest(pool, who, bundle.form, look.schoolId)), uniformCents }));
   }
   return {
     status: 200,
@@ -229,7 +277,7 @@ type Open = NonNullable<Awaited<ReturnType<typeof lockForm>>>;
 /** The form under its lock, for a login that may see it. */
 async function openFor(client: Sql, who: Who, id: string): Promise<Open> {
   const open = await lockForm(client, id);
-  if (!open || !sees(who, open.look.schoolId)) throw notFound();
+  if (!open || !await seesForm(client, who, open.bundle.form, open.look.schoolId)) throw notFound();
   return open;
 }
 const waits = (open: Open, item?: ItemName) => open.bundle.items.some(row => row.state === 'waiting' && (!item || row.item === item));
@@ -409,7 +457,7 @@ async function decline(pool: SqlPool, who: Who, id: string, body: Record<string,
     const placed = items.filter(row => row.state === 'placed');
     // A placed item is never declined. Taking back is for the short list.
     const stays = placed.length === 2 ? 'Both items are already on Orders.' : placed.length ? `The ${placed[0].item} is already on Orders.` : '';
-    const who2 = 'A person on the list Who may give by hand and take back takes it back.';
+    const who2 = 'To remove it, ask someone who is allowed to take free items back. They tap Take back.';
     if (!waits(open)) {
       if (placed.length) return `${stays} ${who2} Nothing was changed.`;
       throw refuse(409, 'nothing_waits', 'Nothing on this form is waiting. Nothing was changed.');
@@ -502,7 +550,7 @@ export async function handleAdpOrders(input: Input): Promise<Answer> {
     return method === 'GET' ? { status: 200, body: { on: false } } : { status: 409, body: { on: false, error: { code: 'off', message: adpOff().message } } };
   }
   const store = await import('./shop-discount-store.ts');
-  const who: Who = { actor, boss: store.isBoss(await store.roleOf(pool, actor)), hand: await store.isHandGiver(pool, actor) };
+  const who: Who = { actor, boss: store.isBoss(await store.roleOf(pool, actor)), hand: await store.isHandGiver(pool, actor), families: new Map() };
   if (method === 'GET') return list(pool, who, input.search);
   const body = input.body && typeof input.body === 'object' ? input.body : {};
   if (method === 'PUT') return saveSettings(pool, who, body);

@@ -1585,7 +1585,7 @@ export async function handleProShop(input: {
   if (method === 'GET' && parts[2] === 'items') return listItems(pool);
   // followUp is the mail service: an order from the members app that staff mark ready emails the family.
   if (isAdpOrderPath(method, parts)) return handleAdpOrders({ method, parts, search, actor, body, pool });
-  if (isDeskPath(method, parts)) { await adpDeskGuard(pool, method, parts, body); return adpDeskMarks(pool, await handleDesk({ method, parts, search, actor, body, pool, followUp: input.followUp })); }
+  if (isDeskPath(method, parts)) { await adpDeskGuard(pool, method, parts, body, actor); return adpDeskMarks(pool, await handleDesk({ method, parts, search, actor, body, pool, followUp: input.followUp })); }
   if (isSaleStockPath(method, parts)) return handleSaleStock({ method, actor, body, pool, search, env });
   if (isSalesPath(method, parts)) return handleSales({ method, parts, search, actor, body, pool, env, followUp: input.followUp });
   if (isCustomPath(method, parts)) return handleCustom({ method, parts, actor: assertShopStaff(actor), body, pool });

@@ -54,13 +54,18 @@ export const WORDS = {
   onHold: 'This form is on hold. A school lead takes it off first. Nothing was ordered.',
   feeOpen: 'The upgrade fee is still open on the student\'s profile. Take it there. Nothing was changed.',
   alreadyPlaced: 'This is already on Orders. Nothing was changed.',
-  notOnShelf: 'No Dragon combat weapon is free on the shelf at this school. Order it, or mark it Received when it comes in. Nothing was changed.',
+  notOnShelf: 'No Dragon combat weapon is available on the shelf at this school. Order it, or mark it Received when it comes in. Nothing was changed.',
   notReceived: 'This is a free ADP weapon. Use Hand over from the shelf on the Free ADP items card, or mark it Received first. Nothing was changed.',
+  /** The same refusal while the switch is off: the card and its Hand over are not there. */
+  notReceivedOff: 'This is a free ADP weapon. Mark it Received first. If the piece came off the shelf, lower the count in Inventory by 1. Nothing was changed.',
   badStudent: 'Pick a student at a LVLUP school you can see. Nothing was changed.',
   badSize: 'Pick a size from the list. Nothing was changed.',
   badNote: 'Type a note of 3 to 200 letters. Nothing was changed.',
   badItem: 'Pick an item the free weapon rule covers. Nothing was saved.',
   notOpen: 'This weapon is not waiting on Orders. Nothing was changed.',
+  setAside: 'This weapon was set aside from the shelf, so it cannot go back to Needs ordering or Ordered. Hand it over, or leave it at Received. Nothing was changed.',
+  /** The history note of a line that holds a piece from the shelf. The Orders guard looks for it. */
+  setAsideNote: 'Set aside from the shelf',
   uniformNote: 'Free with ADP. Made to order.',
   weaponNote: 'Free with ADP. Hand over from the shelf or order it.',
   free: 'Free with ADP',
@@ -273,13 +278,17 @@ export type Look = {
   stale: boolean;
 };
 
-const ORDER = ['student', 'two_forms', 'hold', 'details', 'adidas', 'rule', 'approval', 'upgrade', 'fee'];
+// The Adidas sentence is last: it is about the uniform alone, and the weapon may still wait for an approval or the fee.
+const ORDER = ['student', 'two_forms', 'hold', 'details', 'rule', 'approval', 'upgrade', 'fee', 'adidas'];
 
 export function ruleWords(item: ItemName, problem: 'not_covered' | 'rule_off'): string {
   return problem === 'not_covered'
-    ? `The ${item} is not fully free at today's prices. Nothing was ordered. An owner looks at the rule.`
-    : `The free ${item} rule is off or does not cover this ${item}. An owner looks at Discounts and free items.`;
+    ? `The ${item} would not be fully free at today's prices. Nothing was ordered. Ask an owner to check Discounts and free items.`
+    : `The free ${item} is not set up for this order. Ask an owner to check Discounts and free items.`;
 }
+
+/** A typed note as a sentence: it ends with a full stop, so the words after it read as their own sentence. */
+const sentence = (note: string | null) => { const text = String(note || '').trim(); return !text || /[.!?]$/.test(text) ? text : `${text}.`; };
 
 /** Why each waiting item still waits. Pure: everything it needs was read before. */
 export function lookAt(bundle: Bundle, ctx: Ctx): Look {
@@ -312,7 +321,7 @@ export function lookAt(bundle: Bundle, ctx: Ctx): Look {
   if (anyWaits) {
     if (!student) whole.push({ code: 'student', text: 'Pick the student.' });
     if (seconds.some(second => !second.settled)) whole.push({ code: 'two_forms', text: 'Two forms with different answers. Pick one.' });
-    if (form.hold_on) whole.push({ code: 'hold', text: `On hold. ${form.hold_note || ''}`.trim() });
+    if (form.hold_on) whole.push({ code: 'hold', text: `On hold. ${sentence(form.hold_note)} A school lead can take it off.`.replace(/\s+/g, ' ') });
   }
   if (uniformRow && !form.adidas) {
     const size = form.uniform_size;
@@ -351,7 +360,7 @@ export function lookAt(bundle: Bundle, ctx: Ctx): Look {
     if (!form.approved_on) whole.push({ code: 'approval', text: 'Waiting for a school lead to approve.' });
     if (student && !student.onProgram) whole.push({ code: 'upgrade', text: 'Not on ADP or Tiger Leaders yet. Save the upgrade on the student\'s profile first.' });
     if (student && fee === 'open') whole.push({ code: 'fee', text: 'Waiting for the upgrade fee.' });
-    else if (student && fee === 'unknown') whole.push({ code: 'fee', text: 'No upgrade fee on record here. A school lead confirms it was paid.' });
+    else if (student && fee === 'unknown') whole.push({ code: 'fee', text: 'No upgrade fee on record here. A school lead taps The fee is paid.' });
   }
 
   const all = [...whole, ...own.uniform, ...own.weapon].map((why, at) => ({ why, at }))
@@ -597,6 +606,7 @@ export function placedWords(out: PlaceResult): string {
 export async function handOver(pool: SqlPool, applicationId: string, actor: Actor): Promise<{ counted: boolean; schoolId: string }> {
   const { freeAt } = await import('./pos-fulfillment.ts');
   const { handOverFromShelf } = await import('./shop-desk-moves.ts');
+  const { lockStock } = await import('./shop-stock.ts');
   const notOpen = () => new CrmError(409, 'not_open', WORDS.notOpen);
   return await withTx(pool, async (client) => {
     const item = (await client.query(
@@ -606,13 +616,25 @@ export async function handOver(pool: SqlPool, applicationId: string, actor: Acto
     if (!item) throw notOpen();
     const school = String(item.location_id);
     if (item.item_id) await lock(client, `adp-shelf:${item.item_id}:${school}`);
-    const line = (await client.query(`select id::text as id, status, stock_added_qty from pro_shop_desk_lines where id = $1 for update`, [item.line_id])).rows[0];
+    const line = (await client.query(`select id::text as id, status, qty, stock_added_qty from pro_shop_desk_lines where id = $1 for update`, [item.line_id])).rows[0];
     if (!line || line.status === 'picked_up' || line.status === 'canceled') throw notOpen();
+    // The item's stock is locked before the free pieces are counted. A family paying for the last piece in the
+    // app at this moment holds the same lock, so this waits for it and then sees its hold.
+    if (item.item_id) await lockStock(client, [String(item.item_id)]);
     // Pieces held for a paid app order and for other received lines are not free. This line's own received piece is.
     const free = item.item_id ? await freeAt(client, String(item.item_id), school) : null;
     const counted = free != null;
     const own = line.status === 'received' || line.status === 'ready_for_pickup' ? Number(line.stock_added_qty) || 0 : 0;
     if (counted && free + own < 1) throw new CrmError(409, 'not_on_shelf', WORDS.notOnShelf);
+    // A line that holds no piece of its own first sets the shelf piece aside: it is Received and holds one
+    // piece, and the count is not changed (the piece was on the shelf already). The hand over then takes
+    // that piece off the count and the line remembers it. So Undo last step on Orders puts the piece back
+    // and leaves it set aside for this student, and a second hand over cannot lower the count twice.
+    if (counted && own < 1) {
+      await client.query(`update pro_shop_desk_lines set status = 'received', stock_added_qty = qty, stock_removed_qty = 0 where id = $1`, [line.id]);
+      await client.query(
+        `insert into pro_shop_desk_events (line_id, from_status, to_status, note, actor_email) values ($1, 'received', 'received', $2, $3)`, [line.id, WORDS.setAsideNote, actor.email || null]);
+    }
     const { taken } = await handOverFromShelf(client, String(line.id), actor);
     // Alone, that step would close the line even when it took nothing. Here that rolls back.
     if (counted && taken !== 1) throw new CrmError(409, 'not_on_shelf', WORDS.notOnShelf);
@@ -641,23 +663,44 @@ export async function adpAfterVoid(client: Sql, saleKey: string): Promise<void> 
 }
 
 /**
- * Orders: a free ADP weapon that is still at Needs ordering or Ordered cannot be marked Picked up.
- * The board would close the line and leave the piece on the count. It follows the data, not the
- * switch. Any error in here lets the request through: Orders must never stop working because of it.
+ * Orders, two refusals for the line of a placed free ADP weapon. Both keep the shelf count right.
+ *
+ * 1. Still at Needs ordering or Ordered, it cannot be marked Ready for pickup or Picked up. The line
+ *    holds no piece yet, so the board would close it and leave the piece on the count. Received comes
+ *    first (it adds the piece that came in), or Hand over from the shelf on the card.
+ * 2. Holding a piece that was set aside from the shelf (a hand over that was undone), it cannot go back
+ *    to Needs ordering or Ordered. The board would take a piece off the count that it never added.
+ *
+ * It follows the data, not the switch. Any error in here lets the request through: Orders must never
+ * stop working because of it. Undo last step is the board's own and is not asked about.
+ *
+ * `actor`: when the caller passes the login, a request without a staff login is not answered here. The
+ * board's own sign-in check answers it.
  */
-export async function adpDeskGuard(pool: SqlPool, method: string, parts: string[], body: Record<string, unknown>): Promise<void> {
-  if (method !== 'POST' || parts.length !== 4 || parts[2] !== 'desk' || parts[3] !== 'status' || !body || body.status !== 'picked_up') return;
+export async function adpDeskGuard(pool: SqlPool, method: string, parts: string[], body: Record<string, unknown>, actor?: Actor | null): Promise<void> {
+  if (method !== 'POST' || parts.length !== 4 || parts[2] !== 'desk' || parts[3] !== 'status' || !body || body.undo === true) return;
+  if (actor !== undefined && (!actor || (actor.role !== 'admin' && actor.role !== 'staff'))) return;
+  // Read the way the board reads it, so a status sent in another shape is the same status here.
+  const asked = String(body.status || '');
+  const forward = asked === 'picked_up' || asked === 'ready_for_pickup';
+  if (!forward && asked !== 'needs_ordering' && asked !== 'ordered') return;
   const ids = [...new Set(Array.isArray(body.ids) ? body.ids.map(id => String(id).toLowerCase()).filter(isUuid) : [])];
   if (!ids.length) return;
   let found = false;
+  let on = true;
   try {
     found = !!(await pool.query(
       `select 1 from adp_free_items i join pro_shop_desk_lines l on l.id = i.desk_line_id
-        where i.item = 'weapon' and i.state = 'placed' and l.id = any($1::uuid[]) and l.status in ('needs_ordering', 'ordered') ${FRESH} limit 1`, [ids])).rowCount;
+        where i.item = 'weapon' and i.state = 'placed' and l.id = any($1::uuid[])
+          and case when $2::boolean then l.status in ('needs_ordering', 'ordered')
+                   else l.status in ('received', 'ready_for_pickup') and exists (select 1 from pro_shop_desk_events e where e.line_id = l.id and e.note = $3) end ${FRESH}
+        limit 1`, [ids, forward, WORDS.setAsideNote])).rowCount;
+    if (found && forward) on = await adpOn(pool);
   } catch {
     return;
   }
-  if (found) throw new CrmError(409, 'adp_not_received', WORDS.notReceived);
+  if (found && !forward) throw new CrmError(409, 'adp_set_aside', WORDS.setAside);
+  if (found) throw new CrmError(409, 'adp_not_received', on ? WORDS.notReceived : WORDS.notReceivedOff);
 }
 
 /** Orders: `freeAdp: true` on the lines of a placed free weapon, and on no other line. The page hides Picked up there. */
@@ -686,7 +729,7 @@ export async function adpDeskMarks<T extends { status: number; body: unknown }>(
 // The morning job
 // ---------------------------------------------------------------------------------------------
 
-export type DailyDetail = { matched: number; placed: number; hadBefore: number; waiting: number; held: number; canceledOnOrders: number; leftProgram: number; failed: number };
+export type DailyDetail = { matched: number; placed: number; hadBefore: number; waiting: number; held: number; noStudent: number; canceledOnOrders: number; leftProgram: number; failed: number };
 
 /**
  * The daily step. It may match a form that has no student, turn an item of a used limit into "had
@@ -694,7 +737,7 @@ export type DailyDetail = { matched: number; placed: number; hadBefore: number; 
  * voids, emails, texts, moves a count, approves, confirms a fee, takes a hold off, declines or takes back.
  */
 export async function runAdpDaily(pool: SqlPool): Promise<{ partial: boolean; detail: DailyDetail }> {
-  const detail: DailyDetail = { matched: 0, placed: 0, hadBefore: 0, waiting: 0, held: 0, canceledOnOrders: 0, leftProgram: 0, failed: 0 };
+  const detail: DailyDetail = { matched: 0, placed: 0, hadBefore: 0, waiting: 0, held: 0, noStudent: 0, canceledOnOrders: 0, leftProgram: 0, failed: 0 };
   const settings = await readSettings(pool);
   const { matchStudent } = await import('./program-applications.ts');
   const forms = (await pool.query(
@@ -730,9 +773,13 @@ export async function runAdpDaily(pool: SqlPool): Promise<{ partial: boolean; de
     `select (select count(*)::int from adp_free_items where state = 'waiting') as waiting,
             (select count(*)::int from program_applications a where a.hold_at is not null and a.same_as is null
                 and exists (select 1 from adp_free_items i where i.application_id = a.id and i.state = 'waiting')) as held,
+            (select count(*)::int from program_applications a where a.member_id is null and a.same_as is null
+                and exists (select 1 from adp_free_items i where i.application_id = a.id and i.state = 'waiting')) as no_student,
             (select count(*)::int from adp_free_items i join pro_shop_desk_lines l on l.id = i.desk_line_id where i.state = 'placed' and l.status = 'canceled') as canceled where true ${FRESH}`)).rows[0];
   detail.waiting = Number(counts.waiting);
   detail.held = Number(counts.held);
+  // Forms nobody matched to a student yet. Somebody has to pick the student before anything can be ordered.
+  detail.noStudent = Number(counts.no_student);
   detail.canceledOnOrders = Number(counts.canceled);
   const open = (await pool.query(
     `select distinct a.member_id::text as id from adp_free_items i join program_applications a on a.id = i.application_id

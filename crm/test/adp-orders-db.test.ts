@@ -9,9 +9,10 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { adpDeskGuard, adpDeskMarks, runAdpDaily, WORDS } from '../src/adp-orders.ts';
+import { adpDeskGuard, adpDeskMarks, handOver, runAdpDaily, WORDS } from '../src/adp-orders.ts';
 import { runDailyJobs } from '../src/daily-jobs.ts';
 import { handleDesk, insertDeskLine } from '../src/pos-fulfillment.ts';
+import { finishPaidSales } from '../src/shop-sales.ts';
 import { call, closeDesk, desk, gateway, login, openDesk, pool, TODAY } from './money-desk.ts';
 
 const DB = 'crm_adp_orders_test';
@@ -38,6 +39,8 @@ const boss = login({ role: 'admin', email: 'owner@example.test', locationIds: []
 const guessed = login({ email: 'guess@example.test', platformRole: 'school_lead', emailVerified: true, roleAssumed: true });
 const giver = login({ email: 'giver@example.test', platformRole: 'front_desk', emailVerified: true });
 const veronaLead = login({ email: 'verona.lead@example.test', platformRole: 'school_lead', emailVerified: true, locationIds: ['verona'] });
+const veronaDesk = login({ email: 'verona.desk@example.test', platformRole: 'front_desk', emailVerified: true, locationIds: ['verona'] });
+const eastDesk = login({ email: 'east.desk@example.test', platformRole: 'front_desk', emailVerified: true, locationIds: ['eastmad'] });
 
 let seq = 0;
 const newKey = () => `adp-form-${String(++seq).padStart(12, '0')}`;
@@ -310,6 +313,15 @@ test('9. the public answer is { on: false } when off and carries only the five k
   // A Dragon that is not picked has no value, and the answer still says nothing else.
   await pool.query(`update adp_order_settings set weapon_adult_item_id = null, weapon_adult_variant = null`);
   assert.deepEqual(await good(call('', 'GET', ITEMS)), { on: true, uniformCents: 19900, weaponYouthCents: 4500, weaponAdultCents: null, adidasExtraCents: 5000 });
+  // A Dragon with no price, or one that is no longer sold, has no value either. The page never says a free item is worth $0.00.
+  for (const [sets, back] of [['price_cents = 0', 'price_cents = 4500'], ['active = false', 'active = true']]) {
+    await pool.query(`update pro_shop_items set ${sets} where id = $1`, [dragon]);
+    try {
+      assert.deepEqual(await good(call('', 'GET', ITEMS)), { on: true, uniformCents: 19900, weaponYouthCents: null, weaponAdultCents: null, adidasExtraCents: 5000 }, sets);
+    } finally {
+      await pool.query(`update pro_shop_items set ${back} where id = $1`, [dragon]);
+    }
+  }
 });
 
 // --- Matching --------------------------------------------------------------------------------------
@@ -443,7 +455,7 @@ test('13. upgrade switch off: the fee is unknown, a lead confirms with a note, t
   const kid = await student();
   const id = await send(kid);
   let form = (await good(press(lead, id, 'approve', { approve: true }))).application;
-  assert.deepEqual([form.fee, form.headline, form.may.fee], ['unknown', 'No upgrade fee on record here. A school lead confirms it was paid.', true]);
+  assert.deepEqual([form.fee, form.headline, form.may.fee], ['unknown', 'No upgrade fee on record here. A school lead taps The fee is paid.', true]);
   assert.equal((await formOf(desk, id)).may.fee, false);
   await refused(press(desk, id, 'fee', { note: 'Paid by check' }), 403, 'forbidden', WORDS.leadOnly);
   for (const note of ['', '  ', 'ab']) await refused(press(lead, id, 'fee', { note }), 400, 'bad_note', WORDS.badNote);
@@ -636,12 +648,12 @@ test('19. a uniform that is not fully free after a price change is not placed, l
   await pool.query(`update shop_custom_prices set price_cents = 1000 where product = 'uniform' and part = 'collar' and code = 'leadership'`);
   const customs = await count('shop_custom_orders');
   const said = await good(press(desk, id, 'order'));
-  assert.equal(said.message, 'The weapon is on Orders. The uniform is not fully free at today\'s prices. Nothing was ordered. An owner looks at the rule.');
+  assert.equal(said.message, 'The weapon is on Orders. The uniform would not be fully free at today\'s prices. Nothing was ordered. Ask an owner to check Discounts and free items.');
   assert.deepEqual(await states(id), ['uniform:waiting', 'weapon:placed']);
   assert.deepEqual([await count('shop_custom_orders'), await count('shop_discount_sales where sale_key = $1', [`adp:${id}:uniform`]), await count('shop_discount_uses where sale_key = $1', [`adp:${id}:uniform`]),
     await count('pro_shop_desk_lines where request_key = $1', [`sale:adp:${id}:uniform:0`])], [customs, 0, 0, 0]);
   const form = said.application;
-  assert.deepEqual([item(form, 'uniform').problem, form.headline, form.blockers], ['not_covered', 'The uniform is not fully free at today\'s prices. Nothing was ordered. An owner looks at the rule.', ['rule']]);
+  assert.deepEqual([item(form, 'uniform').problem, form.headline, form.blockers], ['not_covered', 'The uniform would not be fully free at today\'s prices. Nothing was ordered. Ask an owner to check Discounts and free items.', ['rule']]);
   // The price is fixed. Order now places it, and the note is gone.
   await pool.query(`update shop_custom_prices set price_cents = 0 where product = 'uniform' and part = 'collar' and code = 'leadership'`);
   assert.equal((await good(press(desk, id, 'order'))).message, 'The uniform is on Orders.');
@@ -652,8 +664,8 @@ test('19. a uniform that is not fully free after a price change is not placed, l
   try {
     const mine = await cleared(other);
     const blocked = await formOf(desk, mine);
-    assert.deepEqual([item(blocked, 'weapon').state, blocked.headline], ['waiting', 'The free weapon rule is off or does not cover this weapon. An owner looks at Discounts and free items.']);
-    assert.equal((await good(press(desk, mine, 'order'))).message, 'The uniform is on Orders. The free weapon rule is off or does not cover this weapon. An owner looks at Discounts and free items.');
+    assert.deepEqual([item(blocked, 'weapon').state, blocked.headline], ['waiting', 'The free weapon is not set up for this order. Ask an owner to check Discounts and free items.']);
+    assert.equal((await good(press(desk, mine, 'order'))).message, 'The uniform is on Orders. The free weapon is not set up for this order. Ask an owner to check Discounts and free items.');
   } finally {
     await pool.query(`update shop_discount_rules set active = true where id = $1`, [weaponRule]);
   }
@@ -732,7 +744,7 @@ test('22. hold by the front desk, taken off only by a lead, skipped by Order now
   await refused(press(desk, id, 'hold', { on: true, note: '' }), 400, 'bad_note', WORDS.badNote);
   const held = await good(press(desk, id, 'hold', { on: true, note: 'Mom wants to check the size' }));
   assert.deepEqual([held.message, held.application.hold, held.application.headline, held.application.may.order, held.application.may.hold, held.application.may.holdOff],
-    ['On hold. Nothing will be ordered until a school lead takes it off.', { by: 'desk@example.test', on: TODAY, note: 'Mom wants to check the size' }, 'On hold. Mom wants to check the size', false, false, false]);
+    ['On hold. Nothing will be ordered until a school lead takes it off.', { by: 'desk@example.test', on: TODAY, note: 'Mom wants to check the size' }, 'On hold. Mom wants to check the size. A school lead can take it off.', false, false, false]);
   await refused(press(desk, id, 'order'), 409, 'on_hold', WORDS.onHold);
   await refused(press(lead, id, 'order'), 409, 'on_hold');
   const out = await runAdpDaily(pool as any);
@@ -766,16 +778,18 @@ test('23. decline before ordering and Open again, and decline after ordering lea
   // The weapon is on Orders and the Adidas uniform still waits. Decline closes only what waits.
   const other = await student();
   const mine = await send(other);
-  await good(press(desk, mine, 'details', { adidas: true }));
+  const ticked = (await good(press(desk, mine, 'details', { adidas: true }))).application;
+  // The weapon still waits for a school lead, so that is what the card says first. The Adidas sentence comes after the approval and the fee.
+  assert.deepEqual([ticked.headline, ticked.blockers], ['Waiting for a school lead to approve.', ['approval', 'fee', 'adidas']]);
   await good(press(lead, mine, 'approve', { approve: true }));
   const placed = await good(press(lead, mine, 'fee', { note: 'Paid at the desk' }));
   assert.equal(placed.message, 'Fee confirmed. The weapon is on Orders. Adidas uniform. Sell it at the register. The free part comes off there and the family pays the difference.');
   const said = await good(press(lead, mine, 'decline', { note: 'Bought the Adidas uniform' }));
-  assert.equal(said.message, 'Declined. The weapon is already on Orders. A person on the list Who may give by hand and take back takes it back.');
+  assert.equal(said.message, 'Declined. The weapon is already on Orders. To remove it, ask someone who is allowed to take free items back. They tap Take back.');
   assert.deepEqual(await states(mine), ['uniform:declined', 'weapon:placed']);
   assert.equal(await count('shop_discount_uses where sale_key = $1 and status = $2', [`adp:${mine}:weapon`, 'applied']), 1);
   // Nothing waits any more: a second decline changes nothing and says who takes it back.
-  assert.equal((await good(press(lead, mine, 'decline', { note: 'Again' }))).message, 'The weapon is already on Orders. A person on the list Who may give by hand and take back takes it back. Nothing was changed.');
+  assert.equal((await good(press(lead, mine, 'decline', { note: 'Again' }))).message, 'The weapon is already on Orders. To remove it, ask someone who is allowed to take free items back. They tap Take back. Nothing was changed.');
 });
 
 test('24. take back by a person on the short list moves the item out of placed and off Orders', async () => {
@@ -886,8 +900,23 @@ test('27. Picked up straight from Needs ordering is refused, and Received then P
   const plain = await insertDeskLine(pool as any, { locationId: 'waunakee', itemId: tee, buyerName: 'Walk In', itemName: 'Team Tee', variant: 'M', kind: 'special', status: 'needs_ordering', note: '', soldOn: TODAY, qty: 1, requestKey: `adp-test-plain-${id}` } as any, 'desk@example.test');
   await refused(move(desk, [plain.id, weapon.id], 'picked_up'), 409, 'adp_not_received');
   assert.deepEqual([(await lineOf(id, 'weapon')).status, (await one(`select status from pro_shop_desk_lines where id = $1`, [plain.id])).status, await shelf()], ['needs_ordering', 'needs_ordering', 3]);
+  // Ready for pickup is the same step in two taps: it adds no piece, so Picked up after it would take none off.
+  await refused(move(desk, [weapon.id], 'ready_for_pickup'), 409, 'adp_not_received', WORDS.notReceived);
+  await refused(move(desk, [plain.id, weapon.id], 'ready_for_pickup'), 409, 'adp_not_received');
+  // A status sent in another shape is read the way the board reads it.
+  await refused(call(desk, 'POST', '/v1/pro-shop/desk/status', { ids: [weapon.id], status: ['picked_up'] }), 409, 'adp_not_received');
+  await refused(call(desk, 'POST', '/v1/pro-shop/desk/status', { ids: [weapon.id], status: ['ready_for_pickup'] }), 409, 'adp_not_received');
+  // A request with no staff login gets the board's own answer, not this one.
+  assert.equal((await call('', 'POST', '/v1/pro-shop/desk/status', { ids: [weapon.id], status: 'picked_up' })).status, 401);
+  assert.deepEqual([(await lineOf(id, 'weapon')).status, (await one(`select status from pro_shop_desk_lines where id = $1`, [plain.id])).status, await shelf()], ['needs_ordering', 'needs_ordering', 3]);
   await good(move(desk, [weapon.id], 'ordered'));
   await refused(move(desk, [weapon.id], 'picked_up'), 409, 'adp_not_received');
+  await refused(move(desk, [weapon.id], 'ready_for_pickup'), 409, 'adp_not_received');
+  // With the switch off the line is still guarded, and the sentence names only what still works.
+  await flag('adp_auto_orders', false);
+  await refused(move(desk, [weapon.id], 'picked_up'), 409, 'adp_not_received', WORDS.notReceivedOff);
+  assert.doesNotMatch(WORDS.notReceivedOff, /Hand over|card/);
+  await flag('adp_auto_orders', true);
   // The guard is about the free weapon only. Any other line moves as before.
   await good(move(desk, [plain.id], 'picked_up'));
   await good(move(desk, [uniform.id], 'ordered'));
@@ -895,6 +924,8 @@ test('27. Picked up straight from Needs ordering is refused, and Received then P
   await good(move(desk, [weapon.id], 'received'));
   assert.equal(await shelf(), 4);
   assert.equal(item(await formOf(desk, id), 'weapon').freeOnShelf, 4);
+  // Once it is received the line holds its piece: Ready for pickup, then Picked up, takes that piece off.
+  await good(move(desk, [weapon.id], 'ready_for_pickup'));
   await good(move(desk, [weapon.id], 'picked_up'));
   assert.deepEqual([await shelf(), (await lineOf(id, 'weapon')).status], [3, 'picked_up']);
   // Both items are with the family or made: the form is done when the uniform is picked up too.
@@ -983,13 +1014,19 @@ test('30. the guard and the marks let a request through when the tables are miss
   await adpDeskGuard(gone, 'POST', ['v1', 'pro-shop', 'desk', 'status'], { ids: [id], status: 'picked_up' });
   const answer = { status: 200, body: { lines: [{ id, status: 'needs_ordering' }], counts: {} } };
   assert.equal(await adpDeskMarks(gone, answer), answer);
-  // Anything that is not a move to Picked up is not even asked about.
+  await adpDeskGuard(gone, 'POST', ['v1', 'pro-shop', 'desk', 'status'], { ids: [id], status: 'ready_for_pickup' });
+  // Anything that is not a move to Ready for pickup or Picked up is not even asked about. Nor is Undo, or a request with no staff login.
   let asked = 0;
   const counting = { query: async () => { asked += 1; return { rows: [], rowCount: 0 }; } } as any;
   await adpDeskGuard(counting, 'POST', ['v1', 'pro-shop', 'desk', 'status'], { ids: [id], status: 'received' });
   await adpDeskGuard(counting, 'GET', ['v1', 'pro-shop', 'desk'], {});
   await adpDeskGuard(counting, 'POST', ['v1', 'pro-shop', 'desk', 'status'], { ids: ['not-an-id'], status: 'picked_up' });
+  await adpDeskGuard(counting, 'POST', ['v1', 'pro-shop', 'desk', 'status'], { ids: [id], status: 'picked_up', undo: true });
+  await adpDeskGuard(counting, 'POST', ['v1', 'pro-shop', 'desk', 'status'], { ids: [id], status: 'picked_up' }, null);
+  await adpDeskGuard(counting, 'POST', ['v1', 'pro-shop', 'desk', 'status'], { ids: [id], status: 'picked_up' }, { role: 'guardian' } as any);
   assert.equal(asked, 0);
+  await adpDeskGuard(counting, 'POST', ['v1', 'pro-shop', 'desk', 'status'], { ids: [id], status: 'picked_up' }, { role: 'staff' } as any);
+  assert.equal(asked, 1);
   // An answer that is not a list of lines is handed back as it is.
   const refusedAnswer = { status: 409, body: { error: { code: 'x', message: 'y' } } };
   assert.equal(await adpDeskMarks(pool as any, refusedAnswer), refusedAnswer);
@@ -1006,9 +1043,12 @@ test('31. the morning job detail has numbers only', async () => {
   const jobs = await runDailyJobs(pool as any, {} as any, { attemptCharge: never as any, fetch: never as any });
   const mine = jobs.find(job => job.job === 'adp_free_items')!;
   assert.equal(mine.status, 'done');
-  assert.deepEqual(Object.keys(mine.detail).sort(), ['canceledOnOrders', 'failed', 'hadBefore', 'held', 'leftProgram', 'matched', 'placed', 'waiting']);
+  assert.deepEqual(Object.keys(mine.detail).sort(), ['canceledOnOrders', 'failed', 'hadBefore', 'held', 'leftProgram', 'matched', 'noStudent', 'placed', 'waiting']);
   for (const [name, value] of Object.entries(mine.detail)) assert.equal(typeof value, 'number', name);
-  assert.deepEqual([mine.detail.waiting, mine.detail.held, mine.detail.failed, mine.detail.leftProgram], [4, 1, 0, 0]);
+  assert.deepEqual([mine.detail.waiting, mine.detail.held, mine.detail.failed, mine.detail.leftProgram, mine.detail.noStudent], [4, 1, 0, 0, 0]);
+  // A form nobody matched to a student is counted, so it is not left waiting unseen.
+  await send({ name: 'Nobody Known', email: 'no.family.here@example.test' });
+  assert.equal((await runAdpDaily(pool as any)).detail.noStudent, 1);
   const saved = await one(`select status, detail from job_runs where job = 'adp_free_items'`);
   assert.deepEqual([saved.status, Object.values(saved.detail).every(value => typeof value === 'number')], ['done', true]);
   assert.doesNotMatch(JSON.stringify(saved.detail), /@|Sample|Kid/);
@@ -1020,4 +1060,202 @@ test('31. the morning job detail has numbers only', async () => {
   const form = (await listOf(desk)).applications.find((row: any) => row.student?.id === kid.id);
   assert.deepEqual([form.leftProgram, form.items.map((row: any) => row.state)], [true, ['placed', 'placed']]);
   assert.equal(gateway.sent.length + gateway.emails.length, 0);
+});
+
+// --- Fixes after the reviews ------------------------------------------------------------------------
+
+test('32. a free ADP sale is never the proof of payment for a stock list saved under its sale number', async () => {
+  const tees = async () => Number((await one(`select qty from pro_shop_location_stock where item_id = $1 and location_id = 'waunakee'`, [tee]))?.qty ?? 0);
+  await pool.query(`insert into pro_shop_location_stock (item_id, location_id, qty) values ($1, 'waunakee', 5) on conflict (item_id, location_id) do update set qty = excluded.qty`, [tee]);
+  const list = (saleKey: string) => ({ saleKey, method: 'none', free: true, locationId: 'waunakee', buyerName: 'Walk In', lines: [{ itemId: tee, name: 'Team Tee', variant: 'M', qty: 3 }] });
+  const stock = (who: string, body: Record<string, unknown>) => call(who, 'POST', '/v1/pro-shop/sales/stock', body);
+
+  // The order first: the weapon is placed, then somebody saves a stock list under its sale number.
+  const first = await cleared(await student());
+  const placedKey = `adp:${first}:weapon`;
+  assert.equal((await one(`select status, total_cents, source from shop_discount_sales where sale_key = $1`, [placedKey])).source, 'adp_application');
+  for (const action of ['start', 'finish']) await refused(stock(desk, { action, ...list(placedKey) }), 400, 'bad_key');
+  assert.deepEqual([await count('pro_shop_sale_stock where sale_key = $1', [placedKey]), await tees()], [0, 5]);
+  // The uniform's number is closed the same way, and so is the number of a form that still waits.
+  await refused(stock(desk, { action: 'start', ...list(`adp:${first}:uniform`) }), 400, 'bad_key');
+  const waiting = await send(await student());
+  await refused(stock(desk, { action: 'start', ...list(`adp:${waiting}:weapon`) }), 400, 'bad_key');
+
+  // The row first: the list was saved while discounts were off, when the register did not look at sale numbers.
+  const other = await student();
+  const second = await send(other);
+  const rowKey = `adp:${second}:weapon`;
+  await flag('shop_discounts', false);
+  await good(stock(desk, { action: 'start', ...list(rowKey), free: undefined }));
+  await flag('shop_discounts', true);
+  assert.equal((await one(`select status from pro_shop_sale_stock where sale_key = $1`, [rowKey])).status, 'open');
+  await good(press(lead, second, 'approve', { approve: true }));
+  await good(press(lead, second, 'fee', { note: 'Paid at the desk' }));
+  assert.deepEqual(await states(second), ['uniform:placed', 'weapon:placed']);
+  // A person finishing it by hand is refused: the free ADP sale is not its proof.
+  await refused(stock(desk, { action: 'finish', saleKey: rowKey }), 409, 'no_payment');
+  assert.equal(await tees(), 5);
+  // The morning sweep does not finish it either, however old it is.
+  await pool.query(`update pro_shop_sale_stock set created_at = now() - interval '2 days' where sale_key = $1`, [rowKey]);
+  assert.deepEqual(await finishPaidSales(pool as any), { found: 0, finished: 0 });
+  assert.deepEqual([await tees(), (await one(`select status from pro_shop_sale_stock where sale_key = $1`, [rowKey])).status, await count('manual_payments')], [5, 'open', 0]);
+  // The list of sales to settle says it never finished, and it can be removed.
+  const open = (await good(call(desk, 'GET', '/v1/pro-shop/sales/unfinished'))).sales.find((sale: any) => sale.saleKey === rowKey);
+  assert.deepEqual([open.paid, open.note], [false, 'This free sale was not finished. Remove it from the list. Nothing was taken off the shelf.']);
+  // Take back still takes the weapon off Orders, as if that list was not there.
+  const line = await lineOf(second, 'weapon');
+  const back = await good(call(giver, 'POST', `/v1/pro-shop/discounts/sales/${rowKey}/void`, { reason: 'Wrong student', restock: true }));
+  assert.match(back.message, /^Taken back\. 1 came off Orders\./);
+  assert.deepEqual([(await one(`select status from pro_shop_desk_lines where id = $1`, [line.id])).status, await states(second), await tees(), await shelf()], ['canceled', ['uniform:placed', 'weapon:taken_back'], 5, 0]);
+  assert.deepEqual((await good(stock(desk, { action: 'drop', saleKey: rowKey }))), { dropped: true });
+
+  // A free sale of the register itself is still its own proof, as before.
+  const kid = await student();
+  const key = `pos-${randomUUID()}`;
+  await good(stock(desk, { action: 'start', saleKey: key, method: 'none', free: true, locationId: 'waunakee', buyerName: kid.name, lines: [{ itemId: dragon, name: 'Combat Weapon Dragon', variant: 'Youth', qty: 1 }] }));
+  await good(call(desk, 'POST', '/v1/pro-shop/discounts/free-sale', { saleKey: key, locationId: 'waunakee', memberId: kid.id, lines: [{ refId: dragon, description: 'Combat Weapon Dragon', qty: 1, variant: 'Youth', stockLine: 0 }], discounts: [{ line: 0, ruleId: weaponRule }] }));
+  await good(stock(desk, { action: 'finish', saleKey: key }));
+  assert.equal((await one(`select status from pro_shop_sale_stock where sale_key = $1`, [key])).status, 'done');
+});
+
+test('33. Undo last step after a hand over puts the piece back, so a second hand over does not lower the count twice', async () => {
+  await setShelf(3);
+  const kid = await student();
+  const id = await cleared(kid);
+  const weapon = await lineOf(id, 'weapon');
+  const undo = (who: string, line = weapon.id) => call(who, 'POST', '/v1/pro-shop/desk/status', { ids: [line], undo: true });
+  const kept = async (line = weapon.id) => one(`select status, stock_added_qty as added, stock_removed_qty as removed from pro_shop_desk_lines where id = $1`, [line]);
+  const free = async (form: string) => item(await formOf(desk, form), 'weapon').freeOnShelf;
+  await good(press(desk, id, 'hand-over'));
+  assert.deepEqual([await shelf(), await kept()], [2, { status: 'picked_up', added: 1, removed: 1 }]);
+  // A mis tap: the front desk goes back a step on Orders. The piece is on the count again, set aside for this student.
+  await good(undo(desk));
+  assert.deepEqual([await shelf(), await kept(), await free(id)], [3, { status: 'received', added: 1, removed: 0 }, 3]);
+  const form = await formOf(desk, id);
+  assert.deepEqual([item(form, 'weapon').mayHandOver, item(form, 'weapon').line.status], [true, 'received']);
+  // Another student's free weapon does not get the piece that is set aside.
+  const rival = await cleared(await student());
+  assert.equal(await free(rival), 2);
+  // There is no earlier step to go back to, and the line cannot be put back to Needs ordering or Ordered:
+  // the board would take a piece off the count that it never added.
+  await refused(undo(desk), 409, 'nothing_to_undo');
+  for (const status of ['needs_ordering', 'ordered']) await refused(move(desk, [weapon.id], status), 409, 'adp_set_aside', WORDS.setAside);
+  await refused(call(desk, 'POST', '/v1/pro-shop/desk/status', { ids: [(await lineOf(rival, 'weapon')).id, weapon.id], status: ['ordered'] }), 409, 'adp_set_aside');
+  assert.deepEqual([await shelf(), await kept(), (await lineOf(rival, 'weapon')).status], [3, { status: 'received', added: 1, removed: 0 }, 'needs_ordering']);
+  // The real hand over, later. One weapon, one piece off the count.
+  await good(press(desk, id, 'hand-over'));
+  assert.deepEqual([await shelf(), await kept(), await count('shop_discount_uses where sale_key = $1 and status = $2', [`adp:${id}:weapon`, 'applied'])], [2, { status: 'picked_up', added: 1, removed: 1 }, 1]);
+  // Or the board's own Picked up, after another Undo: the same one piece.
+  await good(undo(desk));
+  assert.equal(await shelf(), 3);
+  await good(move(desk, [weapon.id], 'ready_for_pickup'));
+  await good(move(desk, [weapon.id], 'picked_up'));
+  assert.deepEqual([await shelf(), await kept()], [2, { status: 'picked_up', added: 1, removed: 1 }]);
+
+  // A line that was received on the board hands over its own piece, Undo gives it back to the line, and it can still go back to Ordered.
+  const other = await cleared(await student());
+  const line = await lineOf(other, 'weapon');
+  await good(move(desk, [line.id], 'received'));
+  assert.equal(await shelf(), 3);
+  await good(press(desk, other, 'hand-over'));
+  assert.equal(await shelf(), 2);
+  await good(undo(desk, line.id));
+  assert.deepEqual([await shelf(), await kept(line.id)], [3, { status: 'received', added: 1, removed: 0 }]);
+  await good(move(desk, [line.id], 'ordered'));
+  assert.deepEqual([await shelf(), await kept(line.id)], [2, { status: 'ordered', added: 0, removed: 0 }]);
+
+  // Taken back with the piece put back on the count: it goes back once.
+  const back = await good(call(giver, 'POST', `/v1/pro-shop/discounts/sales/adp:${id}:weapon/void`, { reason: 'Came back unused', restock: true }));
+  assert.match(back.message, /^Taken back\. 1 went back on the shelf count\./);
+  // The board itself does not reopen a line whose free item was taken back.
+  await refused(undo(desk), 409, 'already_returned');
+  assert.deepEqual([await shelf(), (await kept()).status, await states(id)], [3, 'picked_up', ['uniform:placed', 'weapon:taken_back']]);
+});
+
+test('34. a hand over waits for a family that is paying for the last piece in the app, and then leaves that piece alone', async () => {
+  await setShelf(1);
+  const kid = await student();
+  const id = await cleared(kid);
+  assert.equal(item(await formOf(desk, id), 'weapon').freeOnShelf, 1);
+  const appKey = 'app:0002abcdef0123456789abcdef0123456789';
+  // The family's payment: it locks the item's stock, saves its hold and the charge, and has not committed yet.
+  const paying = await pool.connect();
+  let handed: Promise<{ ok: boolean; code?: string }> | null = null;
+  try {
+    await paying.query('begin');
+    await paying.query(`select id from pro_shop_items where id = $1 for update`, [dragon]);
+    await paying.query(`insert into billing_gateway_claims (idempotency_key, kind, location_id, amount_cents, invoice_number, status, attempt_count) values ($1, 'charge', 'waunakee', 4748, 'appadp0002', 'approved', 1)`, [appKey]);
+    await paying.query(`insert into pro_shop_sale_stock (sale_key, location_id, buyer_name, method, lines, status) values ($1, 'waunakee', 'Other Family', 'card', $2::jsonb, 'open')`,
+      [appKey, JSON.stringify([{ itemId: dragon, name: 'Combat Weapon Dragon', variant: 'Youth', qty: 1 }])]);
+    await paying.query(`insert into shop_app_orders (sale_key, location_id, lines_hash, subtotal_cents, tax_cents, tax_rate_milli, total_cents) values ($1, 'waunakee', $2, 4500, 248, 5500, 4748)`, [appKey, 'b'.repeat(64)]);
+    await paying.query(`insert into shop_app_order_lines (sale_key, line_no, item_id, item_name, variant, qty, unit_cents, said, hold_qty) values ($1, 0, $2, 'Combat Weapon Dragon', 'Youth', 1, 4500, 'here', 1)`, [appKey, dragon]);
+    // The desk presses Hand over in the same moment.
+    const actor = { role: 'staff', email: 'desk@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false, platformRole: 'front_desk' } as any;
+    handed = handOver(pool as any, id, actor).then(() => ({ ok: true }), (err: any) => ({ ok: false, code: String(err?.code || err) }));
+    // It has to wait for the payment. Long enough here for a hand over that does not wait to read the shelf.
+    const early = await Promise.race([handed, new Promise<null>(resolve => setTimeout(() => resolve(null), 500))]);
+    assert.equal(early, null, 'the hand over waits for the payment that holds the stock');
+    await paying.query('commit');
+  } catch (err) {
+    await paying.query('rollback').catch(() => {});
+    throw err;
+  } finally {
+    paying.release();
+  }
+  try {
+    // The paid order has the piece. The free weapon is not handed over, and the count is where it was.
+    assert.deepEqual(await handed, { ok: false, code: 'not_on_shelf' });
+    assert.deepEqual([await shelf(), (await lineOf(id, 'weapon')).status, item(await formOf(desk, id), 'weapon').freeOnShelf], [1, 'needs_ordering', 0]);
+  } finally {
+    for (const table of ['shop_app_order_lines', 'shop_app_orders', 'pro_shop_sale_stock']) await pool.query(`delete from ${table} where sale_key = $1`, [appKey]);
+    await pool.query(`delete from billing_gateway_claims where idempotency_key = $1`, [appKey]);
+  }
+});
+
+test('35. a form with no student shows at every school where the family has a student, so somebody there can pick', async () => {
+  // A Verona student. The parent typed a short first name and ticked Waunakee, so the door finds nobody.
+  const kid = await student({ school: 'verona', first: 'Alexander', last: 'Farfield', email: 'far.family@example.test' });
+  const id = await send({ name: 'Alex Farfield', email: 'far.family@example.test' }, { school: 'waunakee' });
+  assert.deepEqual(await one(`select member_id, location_id from program_applications where id = $1`, [id]), { member_id: null, location_id: 'waunakee' });
+
+  // The school on the form sees it and cannot pick: it is told the student's school sees it too.
+  let form = await formOf(desk, id);
+  assert.deepEqual([form.headline, form.suggestions, form.familySchool, form.schoolId], ['Pick the student.', [], 'elsewhere', 'waunakee']);
+  await refused(press(desk, id, 'match', { memberId: kid.id }), 400, 'bad_student', WORDS.badStudent);
+
+  // The student's school sees it too, in its own list and in the list of every school of that login.
+  for (const query of ['', '?school=verona']) {
+    form = (await listOf(veronaDesk, query)).applications.find((row: any) => row.id === id);
+    assert.deepEqual([form.headline, form.suggestions, form.familySchool, form.formSchoolId, form.may.match], ['Pick the student.', [{ id: kid.id, name: kid.name, schoolId: 'verona' }], 'here', 'waunakee', true], query);
+  }
+  // A school where this family has nobody does not see it, and every press there reads "not found".
+  assert.equal((await listOf(eastDesk)).applications.some((row: any) => row.id === id), false);
+  await refused(press(eastDesk, id, 'hold', { on: true, note: 'Not ours' }), 404, 'not_found', WORDS.notFound);
+  await refused(press(eastDesk, id, 'match', { memberId: kid.id }), 400, 'bad_student');
+  // An owner sees it once, under the school on the form.
+  assert.equal((await listOf(boss)).applications.filter((row: any) => row.id === id).length, 1);
+  assert.equal((await listOf(boss, '?school=verona')).applications.filter((row: any) => row.id === id).length, 1);
+
+  // The front desk in Verona picks the student. The form is Verona's from then on.
+  const picked = (await good(press(veronaDesk, id, 'match', { memberId: kid.id }))).application;
+  assert.deepEqual([picked.student, picked.schoolId, picked.formSchoolId, picked.familySchool, picked.matchedBy], [{ id: kid.id, name: kid.name }, 'verona', 'waunakee', null, 'staff']);
+  assert.equal(await formOf(desk, id), null);
+  await refused(press(desk, id, 'hold', { on: true, note: 'Wait' }), 404, 'not_found');
+  const approved = (await good(press(veronaLead, id, 'approve', { approve: true }))).application;
+  assert.equal(approved.approved.by, 'verona.lead@example.test');
+
+  // A form with no school at all: the student's school sees it, and a school with nobody of this family does not.
+  const sib = await student({ school: 'verona', first: 'Benjamin', last: 'Farfield', family: kid.family, email: 'far.family@example.test' });
+  const blank = await send({ name: 'Ben Farfield', email: 'far.family@example.test' }, { school: '' });
+  form = await formOf(veronaDesk, blank);
+  assert.deepEqual([form.schoolId, form.familySchool, form.suggestions.map((row: any) => row.id).sort()], [null, 'here', [kid.id, sib.id].sort()]);
+  assert.equal(await formOf(desk, blank), null);
+  // A done form with no student shows the same way under Done.
+  await good(press(boss, blank, 'decline', { note: 'Sent by mistake' }));
+  assert.equal((await listOf(veronaDesk, '?show=done')).applications.some((row: any) => row.id === blank), true);
+  assert.equal((await listOf(veronaDesk)).applications.some((row: any) => row.id === blank), false);
+  // A form whose family nobody knows is still for an owner alone.
+  const stranger = await send({ name: 'Nobody Known', email: 'not.on.file@example.test' }, { school: '' });
+  assert.equal(await formOf(veronaDesk, stranger), null);
+  assert.equal((await formOf(boss, stranger)).familySchool, null);
 });

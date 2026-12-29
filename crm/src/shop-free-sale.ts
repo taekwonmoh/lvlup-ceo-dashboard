@@ -191,6 +191,8 @@ export async function voidUses(client: Sql, input: { saleKey: string; stockLines
   // The stock step's row is locked first, then the record: the same order as the free sale route, so the
   // two never wait on each other.
   let stock = (await client.query(`select status, lines from pro_shop_sale_stock where sale_key = $1 for update`, [saleKey])).rows[0] as { status: string; lines: StockEntry[] } | undefined;
+  // An automatic ADP order has no stock step. A stock list somebody saved under its number is not part of it.
+  if (saleKey.startsWith('adp:')) stock = undefined;
   const sale = (await client.query(`select location_id, total_cents, status from shop_discount_sales where sale_key = $1 for update`, [saleKey])).rows[0];
   if (!sale) throw new CrmError(404, 'not_found', 'That sale was not found.');
   const all = (await client.query(`select * from shop_discount_uses where sale_key = $1 order by stock_line for update`, [saleKey])).rows;

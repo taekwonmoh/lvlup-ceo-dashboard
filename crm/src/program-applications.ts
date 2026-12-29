@@ -167,7 +167,8 @@ async function publicItems(pool: SqlPool): Promise<Answer['body']> {
     try { uniformCents = priceUniform(prices, settings, uniformSizes(prices, settings)[0] || '', '').priceCents; } catch { uniformCents = null; }
     const weapons = await weaponItems(pool, settings);
     return {
-      on: true, uniformCents, weaponYouthCents: weapons.youth ? weapons.youth.priceCents : null, weaponAdultCents: weapons.adult ? weapons.adult.priceCents : null,
+      // A Dragon that cannot be ordered now (not sold, no price) has no value to show. The page then leaves the value out.
+      on: true, uniformCents, weaponYouthCents: weapons.youth?.usable ? weapons.youth.priceCents : null, weaponAdultCents: weapons.adult?.usable ? weapons.adult.priceCents : null,
       adidasExtraCents: settings.adidasExtraCents,
     };
   } catch {

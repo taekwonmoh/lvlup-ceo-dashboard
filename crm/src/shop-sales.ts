@@ -103,8 +103,15 @@ function readLines(raw: unknown): SaleLine[] {
 
 /** SQL: this sale has a discount record that is held for a card or finished. Its items are what the record says. */
 const HAS_RECORD = `exists (select 1 from shop_discount_sales d where d.sale_key = excluded.sale_key and d.status in ('held', 'done'))`;
-/** SQL: a free sale on record under this sale number. `s` is the sale. */
-const FREE_ON_RECORD = `exists (select 1 from shop_discount_sales d where d.sale_key = s.sale_key and d.status = 'done' and d.total_cents = 0)`;
+/**
+ * SQL: a free sale on record under this sale number. `s` is the sale.
+ * Never the record of an automatic ADP order (adp-orders.ts). That one has no stock list of its own:
+ * its piece leaves the shelf on the Free ADP items card or on Orders. So it proves nothing about a
+ * stock list somebody saved under its sale number.
+ */
+const FREE_ON_RECORD = `exists (select 1 from shop_discount_sales d where d.sale_key = s.sale_key and d.status = 'done' and d.total_cents = 0 and d.source <> 'adp_application')`;
+/** The sale number of an automatic ADP order: `adp:<form id>:<item>` (saleKeyOf in adp-orders.ts). The register never makes one. */
+const isAdpSale = (saleKey: string): boolean => saleKey.startsWith('adp:');
 
 /**
  * Save the sale while it is open. A closed sale is left as it is. So is one that was paid, or
@@ -121,6 +128,8 @@ async function openSale(db: Sql, actor: Actor, saleKey: string, body: Record<str
   if (isCashMethod(method)) assertCanTakeCash(actor);
   // Only the family's own payment in the app saves a sale under one of its numbers. The register never makes one.
   if (isAppSale(saleKey)) throw new CrmError(400, 'bad_key', 'This sale has no sale number. Refresh the page and try again.');
+  // Nor under the number of an automatic ADP order. Its free sale on record would read as the proof for whatever was listed here.
+  if (discounting && isAdpSale(saleKey)) throw new CrmError(400, 'bad_key', 'This sale has no sale number. Refresh the page and try again.');
   await db.query(
     `insert into pro_shop_sale_stock (sale_key, location_id, buyer_name, method, lines, actor_email)
      values ($1,$2,$3,$4,$5::jsonb,$6)
