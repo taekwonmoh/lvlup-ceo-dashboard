@@ -159,6 +159,7 @@ All under `/v1/pro-shop/discounts`, behind the register's own door.
 | `shop_discount_mark` | A student was marked as given, or as still owed. |
 | `shop_manual_discount` | A discount by hand, or a use over a limit. |
 | `shop_free_sale` | A sale that came to $0.00. |
+| `shop_price_zero` | A price that was more than $0.00 was typed down to $0.00 on Pro Shop, Inventory (owner, December 29, 2026: "Yes, log it"). Holds who, the item (`sku`, `name`, `sizes`), `oldPriceCents`, and `via` (`item` for one item, `product` for a whole product, one row for each size that had a price). Written in the transaction of the price change, only while `shop_discounts` is on. The register never takes a typed price for a shop item: it reads the price of the item, and an other charge has to be more than $0.00. So the item form is the one place a price can be typed to $0.00. The sale itself is the `shop_free_sale` row. |
 
 ## The two rules that come with it
 

@@ -511,6 +511,65 @@ test('giving another one is only for a login on the short list, with a reason, a
   assert.equal((await usedBy(pool, weaponRule, MEMBER)).count, 2);
 });
 
+test('a price typed down to $0.00 is in the log: who, which item, and the old price', async () => {
+  const zeroLog = async () => (await pool.query(`select actor_email, entity_type, entity_id::text as id, location_id, detail from audit_log where action = 'shop_price_zero' order by at, detail->>'sku'`)).rows;
+  const add = async (sku: string, name: string, cents: number, variants: string[]) => String((await one(
+    `insert into pro_shop_items (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, sort_order, stock_qty)
+     values ($1, $2, 'lvlup', 'Extras', 'Sample', $3, array['studio_pickup'], $4::jsonb, 1, 5) returning id::text as id`, [sku, name, cents, JSON.stringify(variants)])).id);
+  const patch = await add('patch', 'Team Patch', 800, []);
+  const small = await add('band-s', 'Wrist Band', 600, ['S']);
+  const large = await add('band-l', 'Wrist Band', 700, ['L']);
+  const gift = await add('gift', 'Welcome Gift', 0, []);
+  const itemBody = (cents: number) => ({ id: patch, name: 'Team Patch', brand: 'lvlup', priceCents: cents });
+  const save = (who: string, cents: number) => call(who, 'POST', '/v1/shop/inventory', itemBody(cents));
+
+  // A change to another price is not this log.
+  assert.equal((await good(save(desk, 900))).item.priceCents, 900);
+  assert.deepEqual(await zeroLog(), []);
+  // One item, by the front desk: the price is saved, and the line says who, what and the old price.
+  assert.equal((await good(save(desk, 0))).item.priceCents, 0);
+  assert.deepEqual(await zeroLog(), [{ actor_email: 'desk@example.test', entity_type: 'pro_shop_item', id: patch, location_id: null,
+    detail: { sku: 'patch', name: 'Team Patch', sizes: [], oldPriceCents: 900, newPriceCents: 0, via: 'item' } }]);
+  // Saved again at $0.00: it was already free, so there is no second line.
+  await good(save(desk, 0));
+  assert.equal((await zeroLog()).length, 1);
+  // Put back, and typed down again by an owner: a second line, with that price.
+  await good(save(owner, 1200));
+  await good(save(owner, 0));
+  assert.deepEqual((await zeroLog()).map(row => [row.actor_email, row.detail.oldPriceCents]), [['desk@example.test', 900], ['owner@example.test', 1200]]);
+
+  // A whole product at once: one line for each size that had a price, with its own old price. The free one has none.
+  const group = await good(call(desk, 'POST', '/v1/shop/inventory/group', { ids: [small, large, gift], shared: { priceCents: 0 } }));
+  assert.deepEqual(group.items.map((row: any) => row.priceCents), [0, 0, 0]);
+  assert.deepEqual((await zeroLog()).slice(2).map(row => [row.actor_email, row.id, row.detail.sku, row.detail.sizes, row.detail.oldPriceCents, row.detail.via]), [
+    ['desk@example.test', large, 'band-l', ['L'], 700, 'product'], ['desk@example.test', small, 'band-s', ['S'], 600, 'product']]);
+  // A product save that does not touch the price, or sets another price, writes nothing.
+  await good(call(desk, 'POST', '/v1/shop/inventory/group', { ids: [small, large], shared: { lowStockAt: 2 } }));
+  await good(call(desk, 'POST', '/v1/shop/inventory/group', { ids: [small, large], shared: { priceCents: 500 } }));
+  assert.equal((await zeroLog()).length, 4);
+
+  // The sale of the free item is on record as a free sale with no discount, so the two lines read together.
+  item.patch = patch;
+  const sale = await ring('pos-typed-zero-0001', cart(['patch']));
+  assert.deepEqual([sale.totals.subtotalCents, sale.totals.totalCents, sale.record.uses.length], [0, 0, 0]);
+  await withTx(pool, client => recordFreeSale(client, sale.record));
+  assert.equal(await count(`audit_log where action = 'shop_free_sale' and detail->>'saleKey' = 'pos-typed-zero-0001'`), 1);
+
+  // With the discounts switch off the save works as before and writes no line.
+  await good(save(owner, 1500));
+  await flag('shop_discounts', false);
+  try {
+    assert.equal((await good(save(desk, 0))).item.priceCents, 0);
+    await good(call(desk, 'POST', '/v1/shop/inventory/group', { ids: [small, large], shared: { priceCents: 0 } }));
+    assert.equal((await zeroLog()).length, 4);
+  } finally {
+    await flag('shop_discounts', true);
+  }
+  // A family login cannot change a price at all.
+  await refused(save(parent, 0), 403, 'forbidden');
+  await pool.query(`update pro_shop_items set active = false where id = any($1::uuid[])`, [[patch, small, large, gift]]);
+});
+
 test('one item each time: two lines of a once-only rule, and one line of 2, are both refused', async () => {
   const two = cart(['weapon', 1, 'Youth'], ['weapon', 1, 'Youth']);
   await rejects(ring('pos-two-lines-00000001', two, { memberId: second, asks: [{ line: 0, ruleId: weaponRule }, { line: 1, ruleId: weaponRule }] }), 'bad_discount',
