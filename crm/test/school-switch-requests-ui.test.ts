@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { bootDesk, type Reply } from './live-desk-harness.ts';
 import { full, ok, TODAY } from './live-desk-fixtures.ts';
 
-const RADAR = { rows: [], summary: { all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0, away: 0, noClass: 0, bySchool: [] }, asOf: TODAY, thresholds: {}, delivery: { email: '0', sms: '0' }, charged: false };
+const RADAR = { rows: [], summary: { all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0, away: 0, noClass: 0, bySchool: [] }, asOf: TODAY, thresholds: {}, charged: false };
 
 function desk(hash: string, radarFails = () => false) {
   const asked: string[] = [];

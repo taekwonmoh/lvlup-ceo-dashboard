@@ -19,7 +19,7 @@ const radar = (path: string, query?: URLSearchParams): Reply | undefined => {
   if (path !== '/v1/retention-radar') return undefined;
   const bucket = query?.get('bucket') || 'all';
   const rows = bucket === 'no_class' ? [quiet(2, 'Bo Never', { lastCheckinOn: null, daysSince: 40, riskLabel: 'No class on record' })] : [quiet(1, 'Ana Quiet')];
-  return ok({ rows, summary: SUMMARY, asOf: TODAY, thresholds: {}, delivery: { email: '0', sms: '0' }, charged: false });
+  return ok({ rows, summary: SUMMARY, asOf: TODAY, thresholds: {}, charged: false });
 };
 const desk = (hash: string) => bootDesk(hash, (path, _body, _method, query) => radar(path, query) || full(path), 1180, '10:00');
 
