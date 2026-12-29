@@ -1,0 +1,43 @@
+/* Pro Shop discounts at the register (shop-discount-cart.js): the Discount button on a cart line,
+   the sheet over the cart, the Owed chips, and the promo code box with its Apply button.
+   Nothing here is on the page while the switch shop_discounts is off. */
+
+/* Under a cart line */
+.pos-cart .pos-line .sdc-open { display: inline-flex; align-items: center; min-height: 44px; padding: 0; color: var(--accent); font-weight: 600; }
+.sdc-on { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; color: var(--green); font-size: 14px; font-weight: 600; }
+.sdc-on > span { min-width: 0; overflow-wrap: anywhere; }
+.pos-cart .pos-line .sdc-on .textbtn { min-height: 44px; padding: 0; }
+
+/* What this student still has coming */
+.sdc-owed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; background: #fff; }
+.sdc-owed strong { margin-right: 4px; }
+.sdc-owed .chip { white-space: normal; text-align: left; border-color: var(--accent); color: var(--accent); background: #fff; }
+
+/* Promo code and Apply */
+.sdc-code { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.sdc-code label { margin: 0; }
+body[data-app="staff"] .sdc-code .big { width: auto; min-width: 88px; min-height: 44px; margin: 0; }
+.pos-cart .meta .textbtn { min-height: 44px; padding: 0 4px; }
+
+/* The sheet. It sits over the cart, so the charge button stays where it was. */
+.sdc-sheet { position: fixed; inset: 0; z-index: 70; display: flex; align-items: flex-end; justify-content: center; }
+.sdc-back { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; background: rgba(11, 15, 23, 0.46); cursor: pointer; }
+.sdc-panel { position: relative; display: grid; gap: 12px; width: min(560px, 100%); max-height: 88vh; overflow: auto; padding: 18px 16px 28px; border: 1px solid var(--line); border-radius: 24px 24px 0 0; background: #fff; }
+.sdc-panel > * { margin: 0; min-width: 0; }
+.sdc-panel h3 { font-size: 16px; }
+.sdc-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sdc-head h2 { margin: 0; }
+body[data-app="staff"] .sdc-head .big { width: auto; min-height: 44px; margin: 0; padding: 8px 16px; }
+.sdc-rules { display: grid; gap: 8px; }
+.sdc-rules .pos-saved-row { background: #fff; }
+.sdc-rules .pos-saved-row .meta { flex: 1 1 100%; }
+.sdc-quick, .sdc-kinds { flex-wrap: wrap; overflow: visible; }
+.sdc-check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; }
+.sdc-check input { width: 20px; height: 20px; min-height: 0; margin: 0; flex: none; accent-color: var(--accent); }
+body[data-app="staff"] .sdc-panel > .big { width: 100%; min-height: 48px; margin: 0; }
+body:has(.sdc-sheet) { overflow: hidden; }
+
+@media (min-width: 1000px) {
+  .sdc-sheet { align-items: center; }
+  .sdc-panel { border-radius: 20px; }
+}

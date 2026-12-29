@@ -94,3 +94,39 @@ Email and Text on an event's roster, and on a belt test's. Nothing shows until t
 | `reset()` | Another person signed in. |
 
 `ctx` is `tournamentCtx(row)` in `staff.js`. `mark` changes when the ordinary roster changed, so this file loads its own again. The page never adds up a price: each one comes from `/v1/events/:id/tournament/quote` or a preview of the change. See `docs/crm/TOURNAMENTS.md`.
+
+## window.CrmShopDiscountAdmin (shop-discount-admin.js), acts `pos-da-`
+
+**`CrmShopDiscountAdmin`** (`shop-discount-admin.js`): the card "Discounts and free items" on Pro Shop Inventory (`card(ctx)`) and the report card with the same name on Pro Shop Sales (`report(ctx)`). Both are an empty string until the server says discounts are on and this login may see them. `pos-desk.js` passes it every tap whose `data-act` starts with `pos-da-` and every input whose id starts with `pos-da-`. Call `changed()` after a sale with a discount or a take back, and `reset()` when the register page resets.
+
+`ctx` is `adminCtx(ctx)` in `pos-desk.js`: the Pro Shop `ctx` plus `schools()` (the schools of this login) and `openDiscountSale(saleKey)` (opens that sale on the Sales tab through `CrmSalesDesk.openFree`).
+
+## window.CrmShopDiscountCart (shop-discount-cart.js), acts `pos-dc-`
+
+Discounts at the register. Called by `pos-desk.js`, never by `staff.js`. It asks `GET /v1/pro-shop/discounts` once per person, school and student. While the switch `shop_discounts` is off the answer is `{ on: false }`: `on()` is false, the page is not drawn again, nothing else is asked, and the register is the page it was before. Without this file the register is that page too.
+
+The server decides every price. This file sends items, counts, sizes, and which discount goes on which line. It never sends a price or an amount for a rule.
+
+| Call | When |
+|---|---|
+| `on(ctx, schoolId, memberId)` | Every draw of the register and every sale. True only after the server said discounts are on. |
+| `price(ctx, shop)` | The server's price for a cart with a discount or a code (`POST /v1/pro-shop/discounts/quote`), as `{ state, body, message }`. Null for a cart with neither: the register then adds it up itself. |
+| `forSale(ctx, shop)` | At the tap on the charge button: `{ lines, discounts, promoCode, active, body }`, or `{ problem }` when the sale cannot start yet. |
+| `lineHtml(ctx, shop, index)` | Under a cart line: the Discount button, or the discount on it with Remove discount. |
+| `owedHtml(ctx, shop)` | Above the items: what the student still has coming, as chips. |
+| `codeHtml(ctx, shop)` | The promo code box with Apply. The box keeps the id `pos-promo`. |
+| `waitHtml(ctx, quote)` | While the price is on its way, or when the server refused the discount. |
+| `sheetHtml(ctx, shop)` | The Discount sheet and the size picker, drawn over the cart. |
+| `handle(act, el, ctx, shop)`, `onInput(target)` | Every tap that starts with `pos-dc-` and every box whose id does. |
+| `takePending()`, `dropPending()` | The owed discount that waits for a custom uniform being built. |
+| `saleOver()`, `changed()`, `reset()` | A sale was put away. A discount was used or taken back. Another person signed in. |
+
+`shop` is `discountShop(ctx)` in `pos-desk.js`. A discount is kept on its own cart line as `line.discount`, so the place of a line in the cart is its place in the stock list (`stockLine`). On the two money routes `discounts[n].line` counts the lines that are sent, and an item priced $0.00 is not sent.
+
+A sale that comes to $0.00 goes: stock `start` with `free: true`, `POST /v1/pro-shop/discounts/free-sale`, stock `finish`. No card is called. The plain "No charge" way to pay is not offered while discounts are on.
+
+`CrmSalesDesk` shows a free sale and the discounts of a paid sale (`openFree(ctx, saleKey)`, acts `pos-sales-free…`), with Take back for an owner or a discount manager.
+
+## window.CrmAdpOrders (not built yet), acts `pos-adp-`
+
+The mount point for the ADP list on Pro Shop Orders. `pos-desk.js` draws `card(ctx)` above the orders when this hook exists, and passes it every tap and every box that starts with `pos-adp-`. On Orders, a line the server marks `freeAdp: true` cannot be moved to Picked up before it is received.
