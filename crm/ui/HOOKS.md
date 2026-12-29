@@ -125,7 +125,9 @@ The server decides every price. This file sends items, counts, sizes, and which 
 
 A sale that comes to $0.00 goes: stock `start` with `free: true`, `POST /v1/pro-shop/discounts/free-sale`, stock `finish`. No card is called. The plain "No charge" way to pay is not offered while discounts are on.
 
-`CrmSalesDesk` shows a free sale and the discounts of a paid sale (`openFree(ctx, saleKey)`, acts `pos-sales-free…`), with Take back for an owner or a discount manager.
+`CrmSalesDesk` shows a free sale and the discounts of a paid sale (`openFree(ctx, saleKey)`, acts `pos-sales-free…`), with Take back only when the server says `mayTakeBack` (a login on the list "Who may give by hand and take back").
+
+While discounts are on, a cart with items has the class `sdc-fit` and two boxes: `#pos-cart-scroll.sdc-scroll` (the items, the code box, the ways to pay, the small print) and `.sdc-foot` (the totals, the sale note, the charge button, and the one line of a free sale). The foot never scrolls away, so the button covers no line. With the switch off the cart has neither box and is the one from before. `mayManual` in the list answer is the same list: only then does the Discount sheet show "Other discount", and "Give it even when the limit is used up" only when a rule of that line is in the answer's `usedUp`.
 
 ## window.CrmAdpOrders (not built yet), acts `pos-adp-`
 

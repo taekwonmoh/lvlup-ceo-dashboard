@@ -14,7 +14,7 @@ All three live in `crm_feature_flags` and start off. There is no environment var
 |---|---|
 | `shop_discounts` | Rules, codes, free items, the report. While it is off every discount route answers `{ on: false }` or 409 `discounts_off`, and the register, the Sales tab and Inventory work as before. |
 | `adp_auto_orders` | Automatic free ADP orders from an application. Built later. |
-| `shop_free_email` | The email for a free order. Built later. A rule sends it only when its own "Email the family" is ticked. |
+| `shop_free_email` | The email for a free order. It stays off. A rule sends it only when its own "Email the family" is ticked. The two free ADP and Tiger Leaders rules never send it, whatever this switch says: the welcome email covers those items. |
 
 Turning `shop_discounts` off is the undo. Rules, marks and records stay in the database.
 
@@ -25,6 +25,7 @@ Turning `shop_discounts` off is the undo. Rules, marks and records stay in the d
 | `shop_discount_rules` | One discount: percent off, dollars off, or free. Who it is for, where, when, how often, who may use it. |
 | `shop_discount_rule_targets` | What a rule covers: a category, a product group, an item, one size of an item, or a custom uniform or belt. |
 | `shop_discount_admins` | The discount managers, by sign-in email. Only owners change this list. |
+| `shop_discount_givers` | Who may give by hand and take back, by sign-in email. A second, shorter list. It starts empty. Only owners change it. |
 | `shop_discount_marks` | "This student already had it", for a rule with a per-student limit. |
 | `shop_discount_sales` | One row for a sale that has a discount or is free: list price, amount off, paid, tax, total. |
 | `shop_discount_uses` | One row for each discounted line of that sale. |
@@ -62,14 +63,30 @@ One line can have one discount. A discount picked for a line wins. A typed code 
 
 | Login | Reads as | May |
 |---|---|---|
-| An owner of every school | owner | Everything, and change the list of discount managers. |
-| On the discount manager list, with an email Google has verified | manager | Make and change rules, use every rule, give a discount by hand, go over a limit, mark students, see the report. |
+| An owner of every school | owner | Make and change rules, use every rule, mark students, see the report, and change both lists of people. |
+| On the discount manager list, with an email Google has verified | manager | Make and change rules, use every rule, mark students, see the report. |
 | School lead, ops, an owner limited to some schools | school lead | Use a rule that lists school leads. See the report for their own schools. |
 | Front desk | front desk | Use a rule that lists the front desk. |
 | Instructor with the Pro Shop switch on the login | instructor | Use a rule that lists instructors. |
 | A login nobody gave a job | front desk | The same as the front desk, also when the CRM guesses it is a lead. |
 
-A discount by hand (percent, dollars, or free) and a use over a limit both need a typed reason of 3 to 200 letters and are written to the audit log.
+### Who may give by hand and take back
+
+Three things are not part of any job above. Only a login on the list **Who may give by hand and take back** (`shop_discount_givers`) can do them:
+
+1. Give a discount or a free item by hand, with no rule (percent, dollars, or free).
+2. Give a rule's item again after its limit is used up.
+3. Take a free item back.
+
+Being an owner or a discount manager does not grant any of the three. The owner's answer was that one named person does this, so it is a list of people and not a job. The list starts empty. While a login is not on it the server refuses all three, for owners too, with: "Only a person on the list "Who may give by hand and take back" can do this. An owner changes that list on Inventory." The page does not offer them either: no "Other discount", no "Give it even when the limit is used up", no Take back.
+
+Like the discount manager list, a login counts only with an email Google has verified, and never while it is viewing as someone else. Being on the list gives nothing else: a front desk login on it still cannot make a rule or see the report. Nobody is signed in on an automatic order, so it can never go by hand or over a limit.
+
+Only an owner of every school changes the list: on Pro Shop, Inventory, in the card "Discounts and free items", under its own heading below the discount managers. No email is written in the repository. The prepared file `12-who-gives-by-hand.sql` adds one person from a line the releaser fills in by hand.
+
+A discount by hand and a use over a limit both need a typed reason of 3 to 200 letters and are written to the audit log. So does a Take back.
+
+At the register the list answer carries `mayManual` (this login is on the list) and `usedUp` (the rules whose limit is used up, in all or for the student named). "Give it even when the limit is used up" shows only on a line that has such a rule, and only to a login on the list. A rule with no limit never shows it.
 
 ## Who a rule is for, and how often
 
@@ -113,13 +130,16 @@ All under `/v1/pro-shop/discounts`, behind the register's own door.
 
 | Route | Who | What |
 |---|---|---|
-| `GET /v1/pro-shop/discounts?locationId=&memberId=` | Shop staff | The rules this login may use here, in words. With a student: what they are still owed. Managers also get every rule and the lists to build one. |
+| `GET /v1/pro-shop/discounts?locationId=&memberId=` | Shop staff | The rules this login may use here, in words, whether this login may give by hand, and which limits are used up. With a student: what they are still owed, their first name and their age in whole years (for the size hint, never the birth date). Managers also get every rule and the lists to build one. Owners also get both lists of people. |
 | `POST /v1/pro-shop/discounts` | Owner, discount manager | Make or change a rule and what it covers. |
 | `POST /v1/pro-shop/discounts/admins` | Owner | Add or remove a discount manager. |
+| `POST /v1/pro-shop/discounts/givers` | Owner | Add or remove a person who may give by hand and take back. |
 | `GET` and `POST /v1/pro-shop/discounts/marks` | Owner, discount manager | "Mark as given" and "Still owed". |
 | `POST /v1/pro-shop/discounts/quote` | Shop staff | The price of a cart with its discounts. Writes nothing. The page never sends a price. |
 | `GET /v1/pro-shop/discounts/report` | Owner, discount manager, school lead | Totals, groups by rule, staff, school or month, the lines, one student, and a download. |
-| `GET /v1/pro-shop/discounts/sales/:saleKey` | Shop staff of that school | One discounted or free sale. |
+| `GET /v1/pro-shop/discounts/sales/:saleKey` | Shop staff of that school | One discounted or free sale. `mayTakeBack` is true only for a login on the list of who may give by hand. |
+| `POST /v1/pro-shop/discounts/free-sale` | Shop staff | A sale that comes to $0.00. A line given by hand or over a limit needs a login on that list. |
+| `POST /v1/pro-shop/discounts/sales/:saleKey/void` | On the list of who may give by hand | Take back. |
 
 ## Audit
 
@@ -127,13 +147,20 @@ All under `/v1/pro-shop/discounts`, behind the register's own door.
 |---|---|
 | `shop_discount_rule` | A rule was made or changed. Holds the rule before and after. |
 | `shop_discount_admin` | A discount manager was added or removed. |
+| `shop_discount_giver` | A person was added to or removed from the list of who may give by hand and take back. |
 | `shop_discount_mark` | A student was marked as given, or as still owed. |
 | `shop_manual_discount` | A discount by hand, or a use over a limit. |
 | `shop_free_sale` | A sale that came to $0.00. |
 
 ## The two rules that come with it
 
-**ADP free combat weapon** and **ADP free custom uniform**: free, for students on ADP, once per student, one piece, for the front desk, instructors and school leads. They cover nothing until someone says which items. The prepared SQL finds the Dragon combat weapon by name, and a discount manager can pick it on the screen. Neither sends an email.
+**ADP free combat weapon** and **ADP free custom uniform**: free, for students on ADP **and for Tiger Leaders** (`plan_groups {adp, tigers}`), once per student, one piece, for the front desk, instructors and school leads. Legacy is not included. The names stay "ADP free ...". The words under each name say who it covers: "Only students on ADP and Tiger Leaders. Once per student." A student who is on both is still one student and gets one of each.
+
+They cover nothing until someone says which items. The prepared SQL finds the Dragon combat weapon by name, and a discount manager can pick it on the screen.
+
+- **Uniform.** Free up to today's price of the standard ATA Middleweight uniform (`cap_style = ata-mid`). A pricier uniform costs the difference: an Adidas uniform that is $50.00 more costs the family $50.00 plus sales tax.
+- **Weapon size.** Age 12 or under gets the Youth Dragon, 13 and over the Adult Dragon. Staff still choose the size. When the CRM knows the student's birth date, the sheet where the size is picked says so in one line: "Sam is 11. Age 12 or under gets the Youth size." The same line is on the Discount sheet of a weapon that is already in the cart. The server sends the age in whole years and nothing else.
+- **No email.** Neither rule emails the family. The welcome email covers both items. The server refuses to save "Email the family" on either one, the form does not offer the tick, and the free order email leaves them out even when another rule on the same sale sends it.
 
 ## Release
 
@@ -141,10 +168,17 @@ Prepared files, in order. Nobody runs them from the repository.
 
 1. `01-check-before.sql`. Read only.
 2. `02-276_shop_discounts.sql`. Then deploy the Worker and pages with every switch off.
-3. `03-seed-adp-rule-targets.sql` and `04-baseline-marks.sql`. The second one marks today's ADP and Legacy students as "given before the CRM kept track", so they do not all count as owed.
-4. `06-switch-shop-discounts-on.sql`. The owner says yes first.
+3. `03-seed-adp-rule-targets.sql` and `04-baseline-marks.sql`. The second one marks today's ADP, Tiger Leaders and Legacy students as "given before the CRM kept track", so they do not all count as owed. A student who really is still owed is set right with "Still owed" on the rule.
+4. `12-who-gives-by-hand.sql`, with the one sign-in email typed into the marked line. It can also wait: an owner can add the person on Inventory once discounts are on. Until someone is on the list nobody can give by hand, go over a limit, or take back.
+5. `06-switch-shop-discounts-on.sql`. The owner says yes first.
+
+`11-switch-free-email-on.sql` is not part of this release. The free order email stays off.
 
 `05-old-gymdesk-codes.sql` is read only and lists the codes GymDesk sales used in 2026, with no person in it, so the owner can say which ones to make again. `undo-276.sql` refuses while a switch is on or while anything a person did would be lost.
+
+## The register cart while discounts are on
+
+A cart with items has two parts. The items, the code box, the ways to pay and the small print scroll. The totals (Subtotal, Discounts, sales tax, Total) and the charge button stay at the bottom, so both are in view on the desk iPad (1180 by 820) and the button never covers a line. A sale that comes to $0.00 has its own line under "Finish. Nothing to pay.": "Nothing is charged. This free sale goes on record with its discount." Its receipt is headed "Free sale receipt". With the switch off the cart is the one from before.
 
 ## Tests
 
