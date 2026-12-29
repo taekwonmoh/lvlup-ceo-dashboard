@@ -55,7 +55,8 @@ test('the changes give the same lists and tables in any order, and turn nothing 
   assert.equal(LIVE.filter(Boolean).length, NEW.length, 'every file is in the order');
   const [was, right] = [await stateAfter([]), await stateAfter(NEW)];
   const flags = right.lists.find(line => line.startsWith('crm_feature_flags crm_feature_flags_key_check '))!.split(' ');
-  for (const key of FEATURE_KEYS) assert.ok(flags.includes(key), key);
+  // The six upgrade switches come with 279, after these releases.
+  for (const key of FEATURE_KEYS.filter(key => !key.startsWith('upgrade_'))) assert.ok(flags.includes(key), key);
   assert.deepEqual(right.on, was.on);
   for (const [name, order] of Object.entries(ORDERS)) assert.deepEqual(await stateAfter(order), right, name);
 });
