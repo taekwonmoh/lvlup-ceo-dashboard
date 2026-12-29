@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { forgetLeadColumns } from '../src/lead-switch.ts';
-import { ageOn } from '../src/lead-profile.ts';
+import { ageOn } from '../src/lead-birth.ts';
 import { firstClassKit, type Kit } from './first-class-kit.ts';
 
 let kit: Kit;
@@ -163,6 +163,33 @@ test('closing a lead and opening it again puts it back where its first class say
   assert.equal(await kit.count(`audit_log where action in ('lead_closed', 'lead_reopened') and entity_id = $1`, [lead]), 2);
 });
 
+test('Add a lead takes a date of birth: the age is worked out, and the date is kept only while its switch is on', async () => {
+  const add = (first: string, birthDate: string, age = '') => kit.api('POST', '/v1/enroll/new-lead', {
+    locationId: 'verona', guardian: { firstName: 'Kim', lastName: 'Sample', email: `${first.toLowerCase()}@example.test`, phone: '' }, student: { firstName: first, lastName: 'Sample' }, birthDate, age, trialOn: '',
+  }, desk());
+  const row = (id: string) => kit.one(`select child_age, birth_date::text as birth_date from leads where id = $1`, [id]);
+  assert.deepEqual((await kit.api('GET', '/v1/leads/options', undefined, desk())).json, { birthDate: false, edit: true, merge: false });
+  const off = await add('Bo', '2019-02-03');
+  assert.equal(off.status, 201, off.text);
+  assert.deepEqual(await row(off.json.leadId), { child_age: String(ageOn('2019-02-03')), birth_date: null });
+  await flag('lead_birth_date', true);
+  assert.equal((await kit.api('GET', '/v1/leads/options', undefined, desk())).json.birthDate, true);
+  const on = await add('Cy', '2019-02-03');
+  assert.deepEqual(await row(on.json.leadId), { child_age: String(ageOn('2019-02-03')), birth_date: '2019-02-03' });
+  const onlyAge = await add('Di', '', '8');
+  assert.deepEqual(await row(onlyAge.json.leadId), { child_age: '8', birth_date: null });
+  assert.equal((await add('Ed', '2040-01-01')).json.error.code, 'bad_birth_date');
+  assert.equal((await kit.api('GET', '/v1/leads/options')).status, 401);
+  // A first class booked at the desk for somebody new keeps the date too.
+  const session = await kit.klass({ hours: 50, ageMin: null, ageMax: null });
+  const booked = await kit.api('POST', '/v1/first-classes/book', {
+    classId: session, locationId: 'verona', parent: { first: 'Kim', last: 'Sample', email: 'fy@example.test', phone: '' }, student: { first: 'Fy', last: 'Sample', age: '', birthDate: '2018-07-08' }, overFull: false, anyAge: false, here: false, note: '',
+  }, desk());
+  assert.equal(booked.status < 300, true, booked.text);
+  assert.deepEqual(await kit.one(`select child_age, birth_date::text as birth_date from leads where first_name = 'Fy'`), { child_age: String(ageOn('2018-07-08')), birth_date: '2018-07-08' });
+  await flag('lead_birth_date', false);
+});
+
 test('SQL 283 runs twice and keeps a switch that is on, and its undo stops while one is on', async () => {
   const SQL = read('migrations/283_lead_profiles.sql'), UNDO = read('migrations/undo/283_lead_profiles.sql');
   await kit.pool.query(SQL);
@@ -192,7 +219,7 @@ test('a Worker that is live before SQL 283 still opens a lead, and saves nothing
   } finally { client.release(); }
   forgetLeadColumns();
   assert.equal((await names()).includes('lead_merge'), false);
-  for (const key of before.match(/'[a-z0-9_]+'/g)!.filter(key => !/lead_profile_edit|lead_merge/.test(key))) assert.ok((await names()).includes(key), key);
+  for (const key of before.match(/'[a-z0-9_]+'/g)!.filter(key => !/lead_birth_date|lead_profile_edit|lead_merge/.test(key))) assert.ok((await names()).includes(key), key);
   const res = await kit.api('GET', `/v1/leads/${lead}`, undefined, desk());
   assert.equal(res.status, 200, res.text);
   assert.equal(res.json.lead.birthDate, null);

@@ -5,7 +5,7 @@
  */
 import type { Sql } from './query.ts';
 
-export type LeadSwitch = 'lead_profile_edit' | 'lead_merge';
+export type LeadSwitch = 'lead_birth_date' | 'lead_profile_edit' | 'lead_merge';
 
 export async function leadSwitch(db: Pick<Sql, 'query'>, key: LeadSwitch): Promise<boolean> {
   try {
@@ -19,18 +19,21 @@ let columnsThere = false;
 
 /**
  * True when migration 283 has added its columns to `leads`. A Worker that is live before the
- * migration reads nothing of 283, so every list keeps working. Asked outside a transaction only:
- * a failed statement would end the transaction around it.
+ * migration reads nothing of 283, so every list keeps working. The question never fails, so it
+ * can be asked inside a transaction.
  */
 export async function leadColumns(db: Pick<Sql, 'query'>): Promise<boolean> {
   if (columnsThere) return true;
-  try {
-    await db.query(`select birth_date, merged_into_id, merged_at, merged_by from leads limit 0`);
-    columnsThere = true;
-  } catch (err) {
-    if ((err as { code?: string }).code !== '42703') throw err;
-  }
+  const found = (await db.query(
+    `select count(*)::int as n from information_schema.columns
+      where table_schema = current_schema() and table_name = 'leads' and column_name in ('birth_date', 'merged_into_id', 'merged_at', 'merged_by')`)).rows[0];
+  columnsThere = Number(found?.n) === 4;
   return columnsThere;
+}
+
+/** SQL that leaves out a lead that was merged into another one. '' on a database from before 283. */
+export async function notMerged(db: Pick<Sql, 'query'>, alias: string): Promise<string> {
+  return await leadColumns(db) ? ` and ${alias}.merged_into_id is null` : '';
 }
 
 /** For a test that takes the columns away again. */

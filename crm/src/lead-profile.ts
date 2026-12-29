@@ -15,9 +15,10 @@
  */
 import { canSeeLocation, platformRoleOf, textShown, assertStaff, type Actor } from './auth.ts';
 import { SIDE_LOCATIONS, sideOf, type Side } from './brand-side.ts';
-import { chicagoToday, chicagoWhen } from './dates.ts';
+import { chicagoWhen } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { canEnroll } from './scope.ts';
+import { ageOn, readBirthDate } from './lead-birth.ts';
 import { leadColumns, leadSwitch } from './lead-switch.ts';
 import { sourceGroup, sourceLabel } from './lead-source.ts';
 import { leadNames, stageLabel, stageSql } from './lead-stage.ts';
@@ -35,7 +36,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 export const isLeadId = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
 const notFound = () => new CrmError(404, 'not_found', 'Not found.');
 const EMAIL = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[a-z]{2,}$/i;
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 export function leadSideOf(locationId: string): Side {
   return SIDE_LOCATIONS.goninja.includes(locationId) ? 'goninja' : 'lvlup';
@@ -56,26 +56,6 @@ function staffOnly(actor: Actor | null): Actor {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   return actor;
-}
-
-/** Whole years on a day. Null for a date that is not real, in the future, or over 120 years back. */
-export function ageOn(birthDate: string | null | undefined, today = chicagoToday()): number | null {
-  if (!birthDate || !DAY.test(birthDate)) return null;
-  const [y, m, d] = birthDate.split('-').map(Number);
-  const real = new Date(Date.UTC(y, m - 1, d));
-  if (real.getUTCFullYear() !== y || real.getUTCMonth() !== m - 1 || real.getUTCDate() !== d) return null;
-  if (birthDate > today) return null;
-  const [ty, tm, td] = today.split('-').map(Number);
-  const age = ty - y - (tm < m || (tm === m && td < d) ? 1 : 0);
-  return age >= 0 && age <= 120 ? age : null;
-}
-
-/** A birth date typed by staff, or '' when the box was left empty. */
-export function readBirthDate(value: unknown, today = chicagoToday()): string {
-  const text = String(value ?? '').trim();
-  if (!text) return '';
-  if (ageOn(text, today) === null) throw new CrmError(400, 'bad_birth_date', 'Enter a real date of birth, in the past.');
-  return text;
 }
 
 async function loadLead(db: Pick<Sql, 'query'>, actor: Actor, id: string, side: Side | null, has: boolean, lock = false): Promise<Row> {
@@ -444,3 +424,5 @@ export async function addLeadNote(pool: SqlPool, actorIn: Actor | null, id: stri
   });
   return { ...(await readLeadProfile(pool, actor, id, search)), status: 201 };
 }
+
+export { ageOn, readBirthDate };

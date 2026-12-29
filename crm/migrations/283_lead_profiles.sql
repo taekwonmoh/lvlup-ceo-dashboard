@@ -1,10 +1,11 @@
--- 283: lead profiles. A birth date on a lead, a mark on a lead that was merged into another, and two switches.
+-- 283: lead profiles. A birth date on a lead, a mark on a lead that was merged into another, and three switches.
 --
 -- Additive and idempotent. Safe to run twice, and safe to apply before or after the new Worker:
 -- the old Worker reads none of this, and the new one checks that the columns are there before it
 -- reads them. No row that is there is changed. Nothing is sent, charged, or deleted.
--- Both switches start off:
---   lead_profile_edit  staff may change a lead's details, add a note, and save a date of birth.
+-- Every switch starts off:
+--   lead_birth_date    Add a lead asks for the date of birth in place of the age, and saves it.
+--   lead_profile_edit  staff may change a lead's details, add a note, and close or reopen a lead.
 --   lead_merge         an owner or a manager may merge two leads that are the same person.
 -- Numbered 283: 275 through 282 are kept for other work.
 
@@ -12,7 +13,7 @@
 do $$
 declare
   keys text[];
-  known text[] := array['lead_profile_edit', 'lead_merge'];
+  known text[] := array['lead_birth_date', 'lead_profile_edit', 'lead_merge'];
   def text;
   quoted text;
 begin
@@ -33,7 +34,8 @@ begin
 end $$;
 
 insert into crm_feature_flags (key, enabled, note) values
-  ('lead_profile_edit', false, 'Staff may change a lead''s details, add a note to a lead, and save a date of birth.'),
+  ('lead_birth_date', false, 'Add a lead asks for the date of birth in place of the age, and saves it.'),
+  ('lead_profile_edit', false, 'Staff may change a lead''s details, add a note to a lead, and close or reopen a lead.'),
   ('lead_merge', false, 'An owner or a manager may merge two leads that are the same person.')
 on conflict (key) do nothing;
 

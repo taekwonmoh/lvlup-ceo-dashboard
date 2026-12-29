@@ -14,7 +14,7 @@ do $guard$
 declare
   kept boolean := false;
 begin
-  if exists (select 1 from crm_feature_flags where enabled and key in ('lead_profile_edit', 'lead_merge')) then
+  if exists (select 1 from crm_feature_flags where enabled and key in ('lead_birth_date', 'lead_profile_edit', 'lead_merge')) then
     raise exception 'Keep 283. One of its switches is on. Turn it off first.';
   end if;
   if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'leads' and column_name = 'merged_into_id') then
@@ -31,7 +31,7 @@ alter table leads drop constraint if exists leads_merged_into_fkey;
 alter table leads drop constraint if exists leads_birth_date_chk;
 alter table leads drop column if exists merged_by, drop column if exists merged_at, drop column if exists merged_into_id, drop column if exists birth_date;
 
-delete from crm_feature_flags where key in ('lead_profile_edit', 'lead_merge');
+delete from crm_feature_flags where key in ('lead_birth_date', 'lead_profile_edit', 'lead_merge');
 
 -- Every other name the check allows stays allowed.
 do $$
@@ -48,7 +48,7 @@ begin
   if def is not null then
     select string_agg(quote_literal(k), ', ' order by k) into quoted from (
       select (regexp_matches(def, '''([a-z0-9_]+)''', 'g'))[1] as k union select key from crm_feature_flags
-    ) as names where k <> all (array['lead_profile_edit', 'lead_merge']);
+    ) as names where k <> all (array['lead_birth_date', 'lead_profile_edit', 'lead_merge']);
     execute 'alter table crm_feature_flags drop constraint crm_feature_flags_key_check';
     execute 'alter table crm_feature_flags add ' || 'constraint crm_feature_flags_key_check check (key in (' || quoted || '))';
   end if;

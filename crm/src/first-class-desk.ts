@@ -17,6 +17,7 @@ import {
 import { afterFirstClassBooked, reportFirstClassOutcome, type FollowupEnv } from './first-class-followups.ts';
 import { firstClassLabel, isFirstClassProgram, isFirstClassSchool } from './first-class-titles.ts';
 import { joinName, splitName } from './names.ts';
+import { ageOn, keepBirthDate, readBirthDate } from './lead-birth.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
 import { assertUuid, isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { canEnroll, platformRoleOf } from './scope.ts';
@@ -380,8 +381,10 @@ async function deskLead(db: Sql, staff: Actor, locationId: string, body: Row): P
     if (!/^\+1\d{10}$/.test(parent.phone)) throw new CrmError(400, 'bad_phone', 'Enter a 10-digit phone number.');
   }
   if (!parent.email && !parent.phone) throw new CrmError(400, 'no_contact', 'Enter a phone number or an email, so somebody can call them back.');
-  const years = text(s.age, 3) ? ageNumber(s.age) : null;
-  if (text(s.age, 3) && years == null) throw new CrmError(400, 'bad_age', 'Enter the age as a number.');
+  // A date of birth gives the age. A lead with only an age still works.
+  const birthDate = readBirthDate(s.birthDate);
+  const years = birthDate ? ageOn(birthDate) : text(s.age, 3) ? ageNumber(s.age) : null;
+  if (!birthDate && text(s.age, 3) && years == null) throw new CrmError(400, 'bad_age', 'Enter the age as a number.');
   await lockFamily(db, locationId, parent);
   const twin = (await familyLeads(db, locationId, parent)).find(row => row.first && sameChild(row, { first: child.first, last: child.last || '' }));
   return { id: twin?.id || '', save: async () => {
@@ -392,6 +395,7 @@ async function deskLead(db: Sql, staff: Actor, locationId: string, body: Row): P
         [twin.id, parent.email, parent.phone, child.last || '', years == null ? '' : String(years)],
       );
       if (body.note) await addNote(db, twin.id, text(body.note, 500));
+      await keepBirthDate(db, twin.id, birthDate);
       return twin.id;
     }
     const leadId = String((await db.query(
@@ -403,6 +407,7 @@ async function deskLead(db: Sql, staff: Actor, locationId: string, body: Row): P
     await db.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) values ($1, 'lead_added', 'lead', $2, $3)`, [staff.email || null, leadId, locationId],
     );
+    await keepBirthDate(db, leadId, birthDate);
     return leadId;
   } };
 }
