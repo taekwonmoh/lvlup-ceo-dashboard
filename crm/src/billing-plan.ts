@@ -1177,7 +1177,9 @@ function notBillable(row: ScheduleRow, dueOn: string, on: string, holds: Hold[] 
   if (!row.liveStudents) return { reason: 'no_active_student' };
   // Marked on hold on the Members list with no hold dates behind it.
   if (row.heldStudents === row.liveStudents) return { reason: 'on_hold' };
-  if (row.changeOn && row.changeOn <= (dueOn > on ? on : dueOn)) return { reason: 'change_waiting' };
+  // With two bills that are charged the morning job leaves the change waiting. The two-schedules question is asked for
+  // them, so an owner sees it and can stop one. Without that the bills would only be skipped, day after day.
+  if (row.changeOn && row.changeOn <= (dueOn > on ? on : dueOn) && !row.twins) return { reason: 'change_waiting' };
   return null;
 }
 

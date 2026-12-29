@@ -966,7 +966,13 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
        join memberships ms on ms.id = mm.membership_id
        left join plans p on p.id = ms.plan_id
        left join lateral (
-         select t.id::text as id, t.effective_on::text as effective_on, t.amount_cents, t.created_by, q.name as plan_name, q.interval::text as interval,
+         select t.id::text as id, t.effective_on::text as effective_on, t.amount_cents, t.created_by, q.name as plan_name,
+                -- The rhythm the bill will really have: its own when the change keeps it (keepsRhythm in membership-lifecycle.ts).
+                case when q.interval::text = p.interval::text and not coalesce(q.offered and q.id <> ms.plan_id, false)
+                     then coalesce((select s.billing_cadence from imported_billing_schedules s
+                                     where s.membership_id = ms.id and s.schedule_status in ('active', 'paused')
+                                     order by (s.schedule_status = 'active') desc, s.amount_cents, s.id limit 1), q.interval::text)
+                     else q.interval::text end as interval,
                 -- The add-ons that end with it. Read through json, so a database from before migration 278 answers with none.
                 (select string_agg(coalesce(ep.name, 'Membership'), ', ' order by ep.name, e.id)
                    from jsonb_array_elements_text(case when jsonb_typeof(to_jsonb(t) -> 'also_end_membership_ids') = 'array' then to_jsonb(t) -> 'also_end_membership_ids' else '[]'::jsonb end) gone(id)

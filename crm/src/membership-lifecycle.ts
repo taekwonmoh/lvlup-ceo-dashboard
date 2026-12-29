@@ -239,6 +239,7 @@ type PlanRow = {
   membership_frequency: string | null;
   tier: string | null;
   listed?: boolean;
+  offered?: boolean | null;
 };
 
 /**
@@ -249,7 +250,7 @@ async function loadTargetPlan(pool: SqlPool, actor: Actor, planId: string, locat
   const id = assertUuid(planId);
   const r = await pool.query(
     `select id, location_id, name, program::text as program, amount_cents, interval::text as interval,
-            membership_frequency, tier, ${ON_THE_LIST} as listed
+            membership_frequency, tier, ${ON_THE_LIST} as listed, p.offered
      from plans p where id = $1 and (active = true or id::text = $2)`,
     [id, fromPlanId],
   );
@@ -1406,8 +1407,9 @@ type BillLine = {
 };
 
 /**
- * The bills of this membership, the running one first. A paused bill is rewritten by a change too, so it counts.
- * These reads decide about a price or about what ends, so none of them is answered from a kept copy (FRESH).
+ * The bills of this membership, the running one first. A paused bill is rewritten by a change too, so it is
+ * part of the price question. These reads decide about a price or about what ends, so none of them is
+ * answered from a kept copy (FRESH).
  */
 async function billLines(db: Reader, membershipId: string): Promise<BillLine[]> {
   // GymDesk prices came in with the discount already taken off, so no discount is saved to carry over.
@@ -1419,6 +1421,19 @@ async function billLines(db: Reader, membershipId: string): Promise<BillLine[]> 
     [membershipId],
   )).rows as BillLine[];
 }
+
+/**
+ * The bills that are charged. Two of them stop a change, the same count the billing run makes for its
+ * two-schedules question. A paused bill beside a running one is not charged, so it stops nothing.
+ */
+const running = (lines: BillLine[]): BillLine[] => lines.filter(line => line.schedule_status === 'active');
+
+/**
+ * Whether the bill keeps the rhythm it has. An imported plan can name the wrong rhythm, so two of
+ * them that agree prove nothing. A plan for sale is right. The screen and the save use this one rule.
+ */
+const keepsRhythm = (oldInterval: unknown, newInterval: unknown, soldNow: unknown): boolean =>
+  String(newInterval ?? '') === String(oldInterval ?? '') && soldNow !== true;
 
 /** What a bill costs on a day: the stored 2027 price once its day has come. */
 function paysOn(line: Pick<BillLine, 'amount_cents' | 'discount_bps' | 'rate_2027_cents' | 'rate_effective_on'>, day: string): number {
@@ -1433,7 +1448,9 @@ const EACH_MONTH: Record<string, number> = { weekly: 12 / 52, every_2_weeks: 12 
 /** More at the next payment, or more by the month when the two are paid on a different rhythm. */
 function costsMore(newCents: number, to: string | null, oldCents: number, from: string | null): boolean {
   if (newCents > oldCents) return true;
-  if (!from || !to || from === to || !EACH_MONTH[from] || !EACH_MONTH[to]) return false;
+  if (from === to) return false;
+  // The rhythm changes and one side cannot be read, so nobody can say it is not more by the month.
+  if (!from || !to || !EACH_MONTH[from] || !EACH_MONTH[to]) return true;
   return newCents / EACH_MONTH[to] > oldCents / EACH_MONTH[from] + 0.5;
 }
 
@@ -1466,8 +1483,15 @@ const planNames = async (db: Reader, ids: string[]): Promise<Array<{ membershipI
 /** The change saved for a later day. The database allows one for a membership (migration 278). */
 async function waitingChanges(db: Reader, membershipId: string): Promise<WaitingChange[]> {
   const rows = (await db.query(
-    `/* change-waiting */ select t.*, p.name as to_plan_name, p.interval::text as to_interval
+    `/* change-waiting */ select t.*, p.name as to_plan_name,
+            -- The rhythm the bill will really have: its own when the change keeps it (the rule of keepsRhythm).
+            case when p.interval::text = old.interval::text and not coalesce(p.offered and p.id <> ms.plan_id, false)
+                 then coalesce(l.billing_cadence, p.interval::text) else p.interval::text end as to_interval
        from membership_transfers t left join plans p on p.id = t.to_plan_id
+       join memberships ms on ms.id = t.membership_id left join plans old on old.id = ms.plan_id
+       left join lateral (select s.billing_cadence from imported_billing_schedules s
+                           where s.membership_id = ms.id and s.schedule_status in ('active', 'paused')
+                           order by (s.schedule_status = 'active') desc, s.amount_cents, s.id limit 1) l on true
       where t.membership_id = $1 and t.applied_at is null ${FRESH} order by t.effective_on, t.id`,
     [membershipId],
   )).rows;
@@ -1574,7 +1598,7 @@ type Ended = { membershipId: string; planName: string; endsOn: string };
  */
 async function applyTransfer(client: Sql, transfer: {
   id: string; membershipId: string; planId: string; locationId: string; amountCents: number; today: string; by: string | null;
-}): Promise<{ updated: boolean; nextBillOn: string | null; ended: Ended[] }> {
+}): Promise<{ updated: boolean; nextBillOn: string | null; ended: Ended[]; skipped?: true }> {
   const before = (await client.query(
     `select ms.location_id, ms.next_bill_on::text as next_bill_on, old.interval::text as old_interval, p.interval::text as new_interval, p.name as plan_name, p.offered and p.id <> ms.plan_id as sold_now,
             ms.status::text as status, ms.anchor_day, ms.paid_through_on::text as paid_through_on
@@ -1582,11 +1606,15 @@ async function applyTransfer(client: Sql, transfer: {
       where ms.id = $1 for update of ms`,
     [transfer.membershipId, transfer.planId],
   )).rows[0];
-  // The new plan and price are written on every bill the membership has. With two, the family would pay the new price twice.
-  // In the morning job this leaves the change waiting and on the list of ones that failed, for a person to look at.
-  if ((await billLines(client, transfer.membershipId)).length > 1) throw new CrmError(409, 'two_bills', TWO_BILLS);
   // Every column the change has. A database from before migration 278 has no place for the old bill or for an add-on to end.
-  const saved = (await client.query(`/* change-row */ select t.* from membership_transfers t where t.id = $1`, [transfer.id])).rows[0] || {};
+  // Read again now that the membership is held: a change that was cancelled, replaced or already made since it was listed
+  // changes nothing. Without this the morning job would write a price whose change is gone, or write one change twice.
+  const saved = (await client.query(`/* change-row */ select t.* from membership_transfers t where t.id = $1 for update`, [transfer.id])).rows[0];
+  if (!saved || saved.applied_at) return { updated: false, nextBillOn: null, ended: [], skipped: true };
+  // The new plan and price are written on every bill the membership has. With two that are charged, the family would pay the
+  // new price twice. In the morning job this leaves the change waiting and on the list of ones that failed, and the billing
+  // run asks its two-schedules question for those bills.
+  if (running(await billLines(client, transfer.membershipId)).length > 1) throw new CrmError(409, 'two_bills', TWO_BILLS);
   if ('from_amount_cents' in saved) await recordBefore(client, transfer.id);
   await client.query(
     `update memberships set plan_id = $2, location_id = $3 where id = $1`,
@@ -1603,8 +1631,7 @@ async function applyTransfer(client: Sql, transfer: {
   // The same-day intro credit is for LVLUP tuition only.
   if (isGoNinja(transfer.locationId) && !isGoNinja(String(before.location_id))) await dropIntroCredit(client, { membershipId: transfer.membershipId, by: 'plan change' });
   const ended = await endWithChange(client, { ...transfer, alsoEnd: alsoEndOf(saved) });
-  // An imported plan can name the wrong rhythm, so two of them that agree prove nothing. A plan for sale is right.
-  const cadence = before.new_interval === before.old_interval && !before.sold_now ? null : String(before.new_interval);
+  const cadence = keepsRhythm(before.old_interval, before.new_interval, before.sold_now) ? null : String(before.new_interval);
   const changed = await changeBillingPlan(client, {
     membershipId: transfer.membershipId, locationId: transfer.locationId, planName: String(before.plan_name), amountCents: transfer.amountCents, cadence,
   });
@@ -1659,7 +1686,11 @@ async function endWithChange(client: Sql, change: { id: string; membershipId: st
   return ended;
 }
 
-/** Plan and school changes whose day has come. One that fails is reported and does not stop the rest. */
+/**
+ * Plan and school changes whose day has come. One that fails is reported and does not stop the rest, and
+ * one history line a day says why it is still waiting. A change that was cancelled or made while this
+ * ran is left alone and not counted.
+ */
 export async function applyDueTransfers(pool: SqlPool, today: string): Promise<{ applied: number; failed: string[] }> {
   const due = (await pool.query(
     `select t.id::text as id, t.membership_id::text as membership_id, t.to_plan_id::text as plan_id, t.to_location_id, t.amount_cents
@@ -1669,19 +1700,39 @@ export async function applyDueTransfers(pool: SqlPool, today: string): Promise<{
     [today],
   )).rows;
   const failed: string[] = [];
+  let applied = 0;
   for (const row of due) {
     try {
-      await withTx(pool, client => applyTransfer(client, {
+      const out = await withTx(pool, client => applyTransfer(client, {
         id: row.id, membershipId: row.membership_id, planId: row.plan_id, locationId: row.to_location_id, amountCents: Number(row.amount_cents), today, by: null,
       }));
-    } catch {
+      if (!out.skipped) applied += 1;
+    } catch (err) {
       failed.push(String(row.id));
+      await noteNotMade(pool, { transferId: String(row.id), membershipId: String(row.membership_id), today, why: err instanceof CrmError ? err.code : 'error' });
     }
   }
-  return { applied: due.length - failed.length, failed };
+  return { applied, failed };
 }
 
-const TWO_BILLS = 'This membership has two bills, so ask an owner to fix them on the Billing page before you change it.';
+/** One history line a day for a change the morning job could not make. It never stops the job. */
+async function noteNotMade(pool: SqlPool, input: { transferId: string; membershipId: string; today: string; why: string }): Promise<void> {
+  try {
+    await pool.query(
+      `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+       select null, 'membership_change_not_made', 'membership', ms.id, ms.location_id, $3::jsonb
+         from memberships ms
+        where ms.id = $1
+          and not exists (select 1 from audit_log a where a.action = 'membership_change_not_made' and a.entity_id = ms.id
+                             and a.detail->>'transferId' = $2 and a.detail->>'on' = $4)`,
+      [input.membershipId, input.transferId, JSON.stringify({ transferId: input.transferId, on: input.today, why: input.why, charged: false }), input.today],
+    );
+  } catch {
+    // The change is still on the failed list of the job.
+  }
+}
+
+const TWO_BILLS = 'This membership has two billing schedules, so ask an owner to stop one on the Billing run page before you change it.';
 const twoBills = (): DispatchResult => stopWith(409, 'two_bills', TWO_BILLS);
 const waitingStop = (waiting: WaitingChange): DispatchResult => stopWith(409, 'change_waiting',
   `A change to ${waiting.planName}${waiting.effectiveOn ? ' on ' + dayWords(waiting.effectiveOn) : ''} is already saved, so cancel it first or confirm that this change takes its place.`,
@@ -1793,8 +1844,8 @@ export async function transferMembership(
   const [lines, students, waiting, others] = await Promise.all([
     billLines(pool, membershipId), studentsOf(pool, membershipId), waitingChanges(pool, membershipId), otherMemberships(pool, actor, membershipId, today),
   ]);
-  // A change writes the new plan and price on every bill of the membership. With two, the family would pay the new price twice.
-  if (lines.length > 1) return twoBills();
+  // A change writes the new plan and price on every bill of the membership. With two that are charged, the family would pay the new price twice.
+  if (running(lines).length > 1) return twoBills();
   const shared = students.length > 1;
   const alsoEnd = idList(input.alsoEnd, 'bad_also_end', 'One of the memberships to end is not an add-on of this student, so go back and pick again.')
     .map(id => others.find(other => other.membershipId === id && other.canEnd));
@@ -1805,6 +1856,9 @@ export async function transferMembership(
   const alsoEndNames = alsoEnd.map(other => ({ membershipId: other!.membershipId, planName: other!.planName }));
 
   const now = lines[0];
+  // The rhythm the bill will have after the change. A bill that keeps its own is never described by the plan's.
+  const keeps = !!now && keepsRhythm(membership.plan_interval, plan.interval, plan.offered === true && String(plan.id) !== String(membership.plan_id));
+  const billPays = keeps && now?.billing_cadence ? String(now.billing_cadence) : String(plan.interval || '');
   const dueOn = now ? dateText(now.due) : null;
   // What they pay on the day of the change: the stored 2027 price once it has begun, not last year's.
   const pays = now ? paysOn(now, dueOn && dueOn > effectiveOn ? dueOn : effectiveOn) : 0;
@@ -1820,7 +1874,7 @@ export async function transferMembership(
     // $200 every 4 weeks is less than $660 every 6 months and still costs them more, so a special
     // price is never carried to another way of paying without somebody saying what it becomes.
     const from = cadenceOf(now.billing_cadence);
-    const to = cadenceOf(plan.interval);
+    const to = keeps ? from : cadenceOf(plan.interval);
     const otherWay = !!from && !!to && from !== to;
     // A higher price always takes a manager's word. Nothing here adds an amount by itself.
     const ask = samePlace || costsMore(listCents, to, pays, from) || (lower && otherWay) || (shared && listCents < pays);
@@ -1834,6 +1888,13 @@ export async function transferMembership(
       return stopWith(409, 'price_required', message, { currentAmountCents: pays, planAmountCents: listCents, askManager: !mayPrice });
     }
   }
+  // No bill today: a prepaid student, or one whose bill was stopped. The change would start a bill at the full
+  // price by itself, so a manager says what it is. What a prepaid family pays is not decided, so nothing is picked here.
+  if (!now && !nothingNew && listCents > 0 && membership.status !== 'trial' && cadenceOf(plan.interval) && !(agreed != null && mayPrice)) {
+    return stopWith(409, 'price_required',
+      `${mayPrice ? 'Enter the agreed price.' : 'Ask a manager to set the agreed price.'} They have no bill now, and the new plan is ${dollars(listCents)}.`,
+      { currentAmountCents: null, planAmountCents: listCents, askManager: !mayPrice });
+  }
 
   const waits = effectiveOn > today;
   const endsOn = alsoEndIds.length ? effectiveOn : null;
@@ -1845,7 +1906,7 @@ export async function transferMembership(
       body: {
         /** A price already set to start on a later day. The new membership takes its place. */
         cancelsLater: later && later.on >= effectiveOn ? later : null,
-        preview: true, same: nothingNew, planName: plan.name, amountCents, pays: payWords(String(plan.interval || '')), effectiveOn, waiting: waits,
+        preview: true, same: nothingNew, planName: plan.name, amountCents, pays: payWords(billPays), effectiveOn, waiting: waits,
         nextBillOn: 'nextBillOn' in bill ? bill.nextBillOn : null, nowCents: 'amountCents' in bill ? bill.amountCents : null,
         gymdeskCollects: 'gymdeskCollects' in bill && bill.gymdeskCollects === true, charged: false,
         /** The rhythm of the bill they pay now, and what that bill costs on the day of the change. */
@@ -1906,7 +1967,7 @@ export async function transferMembership(
       const waitingNow = await waitingChanges(client, membershipId);
       const stopped = waitingAnswer(waitingNow, replaceId);
       if (stopped) throw new Stop(stopped);
-      if ((await billLines(client, membershipId)).length > 1) throw new Stop(twoBills());
+      if (running(await billLines(client, membershipId)).length > 1) throw new Stop(twoBills());
       // Nobody can edit this price until the change is saved, and an edit since it was read stops it.
       const same = await client.query(`/* price-held */ select 1 from plans where id = $1 and amount_cents = $2 for share`, [String(plan.id), Number(plan.amount_cents)]);
       if (!same.rowCount) throw priceMoved();

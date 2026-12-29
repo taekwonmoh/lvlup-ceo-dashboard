@@ -13,6 +13,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { chicagoToday } from '../src/dates.ts';
+import { planBillingRun } from '../src/billing-plan.ts';
 import { applyDueTransfers, isAddOnName, transferMembership } from '../src/membership-lifecycle.ts';
 import { ENV, makeWorld, type Kid, type World } from './billing-world.ts';
 
@@ -459,7 +460,7 @@ test('a day before today or a day that does not exist is refused before anything
   assert.equal((await change(desk, kid, { toPlanId: other, effectiveOn: TODAY })).status, 200);
 });
 
-test('a replaced membership, a membership with two bills, and a login without payments at the school are stopped', async () => {
+test('a replaced membership, a membership with two running bills, and a login without payments at the school are stopped', async () => {
   const other = await w.plan('waunakee', 'Standard 2027', 18900);
   const old = await w.kid({ name: 'Old', cents: 18900, dueOn: DUE, status: 'superseded' });
   const replaced = await change(owner, old, { toPlanId: other });
@@ -469,11 +470,11 @@ test('a replaced membership, a membership with two bills, and a login without pa
   const two = await w.kid({ name: 'Two', cents: 18900, dueOn: DUE });
   const extra = (await w.one(
     `insert into imported_billing_schedules (location_id, merchant_location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence, schedule_status, payment_method_type, gymdesk_next_bill_on, crm_next_bill_on)
-     values ('waunakee', 'waunakee', 'gd-extra', $1, 'ADP Add-On', 6000, 'monthly', 'paused', 'card', $2::date, $2::date) returning id::text as id`, [two.membership, DUE])).id;
+     values ('waunakee', 'waunakee', 'gd-extra', $1, 'ADP Add-On', 6000, 'monthly', 'active', 'card', $2::date, $2::date) returning id::text as id`, [two.membership, DUE])).id;
   for (const body of [{ preview: true }, {}, { amountCents: 25900 }]) {
     const out = await change(owner, two, { toPlanId: adp, ...body });
     assert.deepEqual([out.status, out.body.error?.code], [409, 'two_bills'], JSON.stringify(body));
-    assert.equal(out.body.error.message, 'This membership has two bills, so ask an owner to fix them on the Billing page before you change it.');
+    assert.equal(out.body.error.message, 'This membership has two billing schedules, so ask an owner to stop one on the Billing run page before you change it.');
   }
   assert.deepEqual([(await line(two.schedule)).amount_cents, (await line(extra)).amount_cents, (await line(extra)).plan_name], [18900, 6000, 'ADP Add-On'], 'neither bill was rewritten');
   // A second bill that turns up while a change waits: the morning job leaves the change waiting and reports it.
@@ -485,6 +486,18 @@ test('a replaced membership, a membership with two bills, and a login without pa
      values ('waunakee', 'waunakee', 'gd-late', $1, 'ADP Add-On', 6000, 'monthly', 'active', 'card', $2::date, $2::date) returning id::text as id`, [late.membership, DUE])).id;
   assert.deepEqual(await applyDueTransfers(w.pool as any, on), { applied: 0, failed: [waitingId] });
   assert.deepEqual([(await line(late.schedule)).amount_cents, (await line(lateExtra)).amount_cents, (await waitingRows(late)).length], [18900, 6000, 1]);
+  // It is not left unseen. One history line a day says why, however often the job runs that day.
+  assert.deepEqual(await applyDueTransfers(w.pool as any, on), { applied: 0, failed: [waitingId] });
+  const notMade = await log('membership_change_not_made', late.membership);
+  assert.deepEqual(notMade.map(row => row.detail), [{ transferId: waitingId, on, why: 'two_bills', charged: false }]);
+  // And the billing run asks its two-schedules question for both bills, where an owner can stop one. They are not just skipped.
+  await w.pool.query(`update imported_billing_schedules set crm_next_bill_on = $2::date, gymdesk_next_bill_on = $2::date where membership_id = $1`, [late.membership, on]);
+  const asked = (await planBillingRun(w.pool as any, { on, locationIds: ['waunakee'] })).lines.filter(row => row.membershipId === late.membership && row.dueOn === on);
+  assert.deepEqual(asked.map(row => [row.action, row.reason]), [['decide', 'two_schedules'], ['decide', 'two_schedules']]);
+  // Once one is stopped the change is made the next time the job runs.
+  await w.pool.query(`update imported_billing_schedules set schedule_status = 'cancelled' where id = $1`, [lateExtra]);
+  assert.deepEqual(await applyDueTransfers(w.pool as any, on), { applied: 1, failed: [] });
+  assert.equal((await line(late.schedule)).amount_cents, 25900);
 
   // The screen hides the button from this login. The router answers a request sent by hand as if the membership
   // were not there, and the change itself refuses too when it is reached another way.
@@ -515,6 +528,126 @@ test('a preview says when the student and the bill move to another school', asyn
   const seen = await change(manager, kid, { toPlanId: east, toLocationId: 'eastmad', amountCents: 18900, preview: true });
   assert.equal(seen.status, 200, JSON.stringify(seen.body));
   assert.deepEqual([seen.body.movesSchool, seen.body.fromLocationId, seen.body.toLocationId], [true, 'waunakee', 'eastmad']);
+});
+
+test('a paused bill beside the running one stops nothing: the change is saved, and one that waits is made that morning', async () => {
+  // The billing run charges only the running bill, so this membership is billed normally today.
+  const pausedBeside = async (name: string) => {
+    const kid = await w.kid({ name, cents: 18900, dueOn: DUE });
+    const paused = (await w.one(
+      `insert into imported_billing_schedules (location_id, merchant_location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence, schedule_status, payment_method_type, gymdesk_next_bill_on, crm_next_bill_on)
+       values ('waunakee', 'waunakee', $3, $1, 'Standard', 17900, 'monthly', 'paused', 'card', $2::date, $2::date) returning id::text as id`, [kid.membership, DUE, 'gd-paused-' + name])).id as string;
+    return { kid, paused };
+  };
+  const now = await pausedBeside('Uma');
+  const other = await w.plan('waunakee', 'Standard 2027', 18900);
+  // A move at the same price, by the front desk, as before.
+  assert.equal((await change(desk, now.kid, { toPlanId: other, preview: true })).status, 200);
+  // The price question reads the running bill, not the paused one.
+  const asked = await change(manager, now.kid, { toPlanId: adp });
+  assert.deepEqual([asked.body.error?.code, asked.body.currentAmountCents], ['price_required', 18900], JSON.stringify(asked.body));
+  const saved = await change(manager, now.kid, { toPlanId: adp, amountCents: 23900 });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.deepEqual([(await line(now.kid.schedule)).amount_cents, (await line(now.paused)).schedule_status], [23900, 'paused'], 'the running bill has the new price and the other one stays paused');
+
+  // A change saved for a later day, the way the live Worker saves it.
+  const later = await pausedBeside('Vik');
+  const on = plus(30, DUE);
+  assert.equal((await change(manager, later.kid, { toPlanId: adp, amountCents: 23900, effectiveOn: on })).status, 200);
+  assert.deepEqual(await applyDueTransfers(w.pool as any, on), { applied: 1, failed: [] });
+  assert.deepEqual([(await line(later.kid.schedule)).amount_cents, (await waitingRows(later.kid)).length], [23900, 0]);
+  // A bill due that day is charged once, at the new price. Before, the change stayed waiting and the bill was skipped.
+  await w.pool.query(`update imported_billing_schedules set crm_next_bill_on = $2::date, gymdesk_next_bill_on = $2::date where membership_id = $1`, [later.kid.membership, on]);
+  await w.at(on).run();
+  assert.deepEqual(w.charges.filter(charge => charge.profile === later.kid.profile).map(charge => charge.cents), [23900]);
+});
+
+test('a change cancelled while the morning job waits for it is not made, and two runs of the job make it once', async () => {
+  const kid = await w.kid({ name: 'Ben', cents: 18900, dueOn: DUE });
+  const on = plus(30, DUE);
+  const saved = await change(manager, kid, { toPlanId: adp, amountCents: 23900, effectiveOn: on });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  // The cancel route holds the membership, takes the waiting row away and lets go. The job has read its list by then.
+  const client = await w.pool.connect();
+  await client.query('begin');
+  await client.query(`select 1 from memberships where id = $1 for update`, [kid.membership]);
+  const job = applyDueTransfers(w.pool as any, on);
+  await new Promise(done => setTimeout(done, 400));
+  await client.query(`delete from membership_transfers where id = $1 and applied_at is null`, [saved.body.transfer.transferId]);
+  await client.query('commit');
+  client.release();
+  assert.deepEqual(await job, { applied: 0, failed: [] }, 'left alone, and not a failure');
+  assert.deepEqual(await line(kid.schedule), { amount_cents: 18900, rate_2027_cents: null, rate_effective_on: null, billing_cadence: 'monthly', schedule_status: 'active', plan_name: 'Standard' });
+  assert.equal((await w.one(`select p.name from memberships ms join plans p on p.id = ms.plan_id where ms.id = $1`, [kid.membership])).name, 'Standard');
+
+  const twice = await w.kid({ name: 'Bea', cents: 18900, dueOn: DUE });
+  const id = (await change(manager, twice, { toPlanId: adp, amountCents: 23900, effectiveOn: on })).body.transfer.transferId;
+  const hold = await w.pool.connect();
+  await hold.query('begin');
+  await hold.query(`select 1 from memberships where id = $1 for update`, [twice.membership]);
+  const runs = [applyDueTransfers(w.pool as any, on), applyDueTransfers(w.pool as any, on)];
+  await new Promise(done => setTimeout(done, 400));
+  await hold.query('commit');
+  hold.release();
+  const out = await Promise.all(runs);
+  assert.deepEqual(out.map(run => run.applied).sort(), [0, 1], JSON.stringify(out));
+  assert.deepEqual(out.flatMap(run => run.failed), []);
+  // The bill as it was is still on the change. A second write would have put the new plan and price there.
+  assert.deepEqual(await w.one(`select from_plan_name, from_amount_cents from membership_transfers where id = $1`, [id]), { from_plan_name: 'Standard', from_amount_cents: 18900 });
+});
+
+test('a student with no bill is not put on a full price by the change alone: a manager says what they pay', async () => {
+  // A prepaid student, or one whose bill was stopped. What a prepaid family pays is not decided, so nothing is picked here.
+  const kid = await w.kid({ name: 'Noa', cents: 18900, dueOn: DUE, schedule: false });
+  for (const body of [{ preview: true }, {}, { amountCents: 25900 }]) {
+    const front = await change(desk, kid, { toPlanId: adp, ...body });
+    assert.deepEqual([front.status, front.body.error?.code, front.body.askManager], [409, 'price_required', true], JSON.stringify(front.body));
+    assert.equal(front.body.error.message, 'Ask a manager to set the agreed price. They have no bill now, and the new plan is $259.00.');
+    assert.deepEqual([front.body.currentAmountCents, front.body.planAmountCents], [null, 25900]);
+  }
+  const lead = await change(manager, kid, { toPlanId: adp });
+  assert.deepEqual([lead.status, lead.body.error?.code, lead.body.askManager], [409, 'price_required', false]);
+  assert.equal(lead.body.error.message, 'Enter the agreed price. They have no bill now, and the new plan is $259.00.');
+  assert.equal((await w.rows(`select 1 from imported_billing_schedules where membership_id = $1`, [kid.membership])).length, 0, 'no bill was started');
+  assert.equal((await w.rows('select 1 from membership_transfers')).length, 0);
+  // A student still on a trial has no bill and gets none from a change, so nobody is asked.
+  const trial = await w.kid({ name: 'Tia', cents: 18900, dueOn: DUE, schedule: false, status: 'trial' });
+  assert.equal((await change(desk, trial, { toPlanId: adp, preview: true })).status, 200);
+  // With the manager's price the change is saved as before.
+  const saved = await change(manager, kid, { toPlanId: adp, amountCents: 20900 });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.deepEqual((await w.rows(`select amount_cents, schedule_status from imported_billing_schedules where membership_id = $1`, [kid.membership])), [{ amount_cents: 20900, schedule_status: 'active' }]);
+});
+
+test('the answer names the rhythm the bill will really have, not the one on the plan', async () => {
+  // Loaded from GymDesk: the plan says a month, the bill is every 2 weeks. A change between two such plans keeps the bill's rhythm.
+  const kid = await w.kid({ name: 'Ren', cents: 9500, planCents: 18900, cadence: 'monthly', dueOn: DUE });
+  await w.pool.query(`update imported_billing_schedules set billing_cadence = 'every_2_weeks' where id = $1`, [kid.schedule]);
+  const same = (await w.one(`select plan_id::text as id from memberships where id = $1`, [kid.membership])).id;
+  // An agreed price on the membership they have.
+  const seen = await change(manager, kid, { toPlanId: same, amountCents: 9900, preview: true });
+  assert.equal(seen.status, 200, JSON.stringify(seen.body));
+  assert.deepEqual([seen.body.pays, seen.body.nowPays, seen.body.amountCents], ['every 2 weeks', 'every 2 weeks', 9900]);
+  // An old plan that is not for sale, also a month by its name: the bill stays every 2 weeks.
+  const old = (await w.one(
+    `insert into plans (location_id, name, program, amount_cents, interval, offered) values ('waunakee', 'Standard 2025', 'taekwondo', 9500, 'monthly', false) returning id::text as id`)).id;
+  const kept = await change(desk, kid, { toPlanId: old, preview: true });
+  assert.deepEqual([kept.status, kept.body.pays], [200, 'every 2 weeks'], JSON.stringify(kept.body));
+  const on = plus(20, DUE);
+  const saved = await change(manager, kid, { toPlanId: same, amountCents: 9900, effectiveOn: on });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const again = await change(manager, kid, { toPlanId: same, amountCents: 9700, preview: true });
+  assert.deepEqual([again.body.waitingChange.amountCents, again.body.waitingChange.pays], [9900, 'every 2 weeks']);
+  const profile = await w.call(manager, 'GET', '/v1/desk/members/' + kid.member);
+  const row = (profile.body.memberships || []).find((one: any) => one.id === kid.membership);
+  assert.deepEqual([row?.changeCents, row?.changePays], [9900, 'every 2 weeks'], JSON.stringify(profile.body.memberships));
+  assert.deepEqual(await applyDueTransfers(w.pool as any, on), { applied: 1, failed: [] });
+  assert.deepEqual([(await line(kid.schedule)).amount_cents, (await line(kid.schedule)).billing_cadence], [9900, 'every_2_weeks'], 'and that is what the save does');
+  // A plan the school sells now is right about its rhythm, so the bill takes it and the answer says so.
+  const sold = (await w.one(
+    `insert into plans (location_id, name, program, amount_cents, interval, offered, public_sale) values ('waunakee', 'Standard 2027 monthly', 'taekwondo', 9000, 'monthly', true, true) returning id::text as id`)).id;
+  const moved = await change(manager, kid, { toPlanId: sold, amountCents: 20000, preview: true });
+  assert.deepEqual([moved.status, moved.body.pays, moved.body.nowPays], [200, 'a month', 'every 2 weeks'], JSON.stringify(moved.body));
 });
 
 // ---------------------------------------------------------------------------
