@@ -4574,26 +4574,49 @@ const APP_CRM_API = 'https://lvlup-crm-api-prod.mike-moh.workers.dev';   // the 
 const APP_LOCKED_STEPS = { leadership: ['fee', 'crm_orders'], tigerLeaders: ['fee', 'crm_orders'], legacy: ['charge'] };
 let appApprovalOn = false;
 let appApprovalAsked = false;
-function appApprovalRead(){
+/* The CRM upgrade step (switch upgrade_flow, off). While it is on, the fee is charged on the CRM profile after
+   Change membership, so the steps and the help stop sending staff to the register. Off or unreadable: the
+   words are the words they were. It is read with the same one question as lead approval. */
+let appFlowOn = false;
+/* One question, at most 3 seconds. Each switch is on only for exactly true. Anything else reads as off. */
+function appSwitchesRead(){
   return new Promise(function(resolve){
     let settled = false;
     let timer = null;
-    const done = function(on){ if (settled) return; settled = true; if (timer) clearTimeout(timer); resolve(on === true); };
+    const done = function(body){
+      if (settled) return; settled = true; if (timer) clearTimeout(timer);
+      resolve({ leadApproval: !!body && body.leadApproval === true, upgradeFlow: !!body && body.upgradeFlow === true });
+    };
     try {
-      timer = setTimeout(function(){ done(false); }, 3000);
+      timer = setTimeout(function(){ done(null); }, 3000);
       Promise.resolve(fetch(APP_CRM_API + '/v1/public/upgrade-terms', { method: 'GET', credentials: 'omit', cache: 'no-store' }))
         .then(function(res){ return res && res.ok ? res.json() : null; })
-        .then(function(body){ done(!!body && body.leadApproval === true); })
-        .catch(function(){ done(false); });
-    } catch (e) { done(false); }
+        .then(function(body){ done(body && typeof body === 'object' ? body : null); })
+        .catch(function(){ done(null); });
+    } catch (e) { done(null); }
   });
 }
+function appApprovalRead(){ return appSwitchesRead().then(function(on){ return on.leadApproval; }); }
 function appApprovalLoad(){
   if (appApprovalAsked) return;
   appApprovalAsked = true;
   if (dashLocalFixtureMode()) return;
-  appApprovalRead().then(function(on){ if (!on) return; appApprovalOn = true; render(); });
+  appSwitchesRead().then(function(on){
+    if (!on.leadApproval && !on.upgradeFlow) return;
+    appApprovalOn = on.leadApproval;
+    appFlowOn = on.upgradeFlow;
+    render();
+  });
 }
+/* The words of a step and of the help while the CRM upgrade step is on. Ids, ticks and counts do not change. */
+const APP_FLOW_LABELS = {
+  leadership:   { fee: 'Charge the upgrade fee on the CRM profile, after Change membership' },
+  tigerLeaders: { fee: 'Charge the upgrade fee on the CRM profile, after Change membership' },
+  legacy:       { charge: 'Charge the Legacy fee on the CRM profile, after Change membership' },
+};
+const APP_FLOW_HELP = 'Membership: open the student\u2019s profile in the CRM and use Change membership first. The CRM works out the new price and the fee. The new price starts with the first bill on or after the start date. The old price for 1 or 2 more bills is only for a promotion. Fee: after that, a school lead or an owner presses Charge fee on the profile. Do not take the fee at the register. The fee does not pay tuition.' + APP_CRM_HELP_END;
+function appStepLabel(a, s){ return (appFlowOn && (APP_FLOW_LABELS[a.type] || {})[s.id]) || s.label; }
+function appHelp(a, t){ return appFlowOn && (a.type === 'leadership' || a.type === 'tigerLeaders') ? APP_FLOW_HELP : t.help; }
 function appLockedSteps(a){ return appApprovalOn ? (APP_LOCKED_STEPS[a.type] || []) : []; }
 function appApproved(a){ return !!(a.approved && typeof a.approved === 'object' && a.approved.at); }
 function appMayApprove(){ return ['admin', 'lead', 'ops'].includes(dashRoleNow()); }
@@ -4845,14 +4868,14 @@ function renderAppCard(a){
     const old = on && !(a.steps || {})[s.id];
     if (!on && appLockedSteps(a).includes(s.id) && !appApproved(a)) {
       // Waits for a lead. Not clickable until the application is approved.
-      h += '<span style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px dashed #dde1ec;background:#f7f8fb;color:#999;font-size:12px;font-weight:600;">\u2B1C ' + esc(s.label) + ' <span style="font-size:10px;font-weight:700;color:#b45309;">Needs approval first</span></span>';
+      h += '<span style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px dashed #dde1ec;background:#f7f8fb;color:#999;font-size:12px;font-weight:600;">\u2B1C ' + esc(appStepLabel(a, s)) + ' <span style="font-size:10px;font-weight:700;color:#b45309;">Needs approval first</span></span>';
       return;
     }
-    h += '<button onclick="appToggleStep(\'' + a.id + '\',\'' + s.id + '\')" style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px solid ' + (on ? '#16a34a' : '#dde1ec') + ';background:' + (on ? '#f0fdf4' : '#fff') + ';color:' + (on ? '#15803d' : '#555') + ';font-size:12px;font-weight:600;cursor:pointer;">' + (on ? '✅' : '⬜') + ' ' + esc(s.label) + (old ? ' <span style="font-size:9px;font-weight:700;opacity:.6;text-transform:uppercase;letter-spacing:.4px;">ticked on the old list</span>' : '') + '</button>';
+    h += '<button onclick="appToggleStep(\'' + a.id + '\',\'' + s.id + '\')" style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px solid ' + (on ? '#16a34a' : '#dde1ec') + ';background:' + (on ? '#f0fdf4' : '#fff') + ';color:' + (on ? '#15803d' : '#555') + ';font-size:12px;font-weight:600;cursor:pointer;">' + (on ? '✅' : '⬜') + ' ' + esc(appStepLabel(a, s)) + (old ? ' <span style="font-size:9px;font-weight:700;opacity:.6;text-transform:uppercase;letter-spacing:.4px;">ticked on the old list</span>' : '') + '</button>';
   });
   h += '</div>';
   h += appApprovalHtml(a);
-  if (t.help) h += '<div style="font-size:11px;color:#777;line-height:1.5;margin-top:8px;">' + esc(t.help) + '</div>';
+  if (appHelp(a, t)) h += '<div style="font-size:11px;color:#777;line-height:1.5;margin-top:8px;">' + esc(appHelp(a, t)) + '</div>';
   // ATA portal submission helper (manual portal — no API, so we make it one click + paste-ready)
   if (t.ata){
     h += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;border-top:1px dashed #eef0f6;padding-top:9px;">';

@@ -543,6 +543,74 @@ state._proofNow = null;
   run('appApprovalOn = false');
   role('lead');
   check(sha(drawn()) === ROUND_1, 'with the switch off again the cards are the round 1 cards');
+
+  // 5. Round 2 review: while the CRM upgrade step is on, the card stops sending staff to the register for the fee.
+  const appSwitchesRead = grab('appSwitchesRead');
+  {
+    const keepFetch = sandbox.fetch; const keepTimeout = sandbox.setTimeout; const keepClear = sandbox.clearTimeout;
+    sandbox.setTimeout = () => ({}); sandbox.clearTimeout = () => {};
+    const reply = (body, ok = true) => { sandbox.fetch = () => Promise.resolve({ ok, json: () => Promise.resolve(body) }); };
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    reply({ publicTerms: false, leadApproval: false, stepDown: false, upgradeFlow: true });
+    check(same(await appSwitchesRead(), { leadApproval: false, upgradeFlow: true }), 'upgradeFlow true is read, and it does not turn approval on');
+    check(await appApprovalRead() === false, 'the approval answer is still its own switch');
+    for (const [body, why] of [[{ upgradeFlow: 'true' }, 'the word true'], [{ upgradeFlow: 1 }, 'a number'], [{}, 'no key'], [null, 'no body'], [{ leadApproval: true }, 'approval on alone']]) {
+      reply(body);
+      check((await appSwitchesRead()).upgradeFlow === false, 'the fee words stay as they were for ' + why);
+    }
+    reply({ upgradeFlow: true }, false);
+    check((await appSwitchesRead()).upgradeFlow === false, 'the fee words stay as they were when the CRM refuses');
+    sandbox.fetch = () => Promise.reject(new Error('offline'));
+    check(same(await appSwitchesRead(), { leadApproval: false, upgradeFlow: false }), 'and when the CRM cannot be reached');
+    // The page load sets both from the one answer.
+    reply({ leadApproval: false, upgradeFlow: true });
+    run('appApprovalAsked = false');
+    appApprovalLoad();
+    await new Promise((resolve) => setImmediate(resolve));
+    check(run('appFlowOn') === true && run('appApprovalOn') === false, 'one question on page load sets the fee words and leaves approval off');
+    sandbox.fetch = keepFetch; sandbox.setTimeout = keepTimeout; sandbox.clearTimeout = keepClear;
+  }
+  const esc = grab('esc');
+  const NEW_FEE = 'Charge the upgrade fee on the CRM profile, after Change membership';
+  const NEW_CHARGE = 'Charge the Legacy fee on the CRM profile, after Change membership';
+  const NEW_HELP = 'Membership: open the student\u2019s profile in the CRM and use Change membership first. The CRM works out the new price and the fee. The new price starts with the first bill on or after the start date. The old price for 1 or 2 more bills is only for a promotion. Fee: after that, a school lead or an owner presses Charge fee on the profile. Do not take the fee at the register. The fee does not pay tuition. Orders: add the uniform and the weapon to Orders in the CRM as free items.';
+  role('lead');
+  for (const type of ['leadership', 'tigerLeaders']) {
+    const html = renderAppCard(fresh({ type }));
+    check(html.includes(NEW_FEE) && !html.includes(FEE), type + ', upgrade step on: the fee step says to charge it on the CRM profile after Change membership');
+    check(html.includes(esc(NEW_HELP)), type + ', upgrade step on: the help says the membership change comes first and the fee is not taken at the register');
+    check(!/next two months|take it at the CRM register|month after/.test(html), type + ', upgrade step on: nothing says two months or the register');
+    check(step(html, 'fee') && step(html, 'crm_membership') && step(html, 'crm_orders'), type + ', upgrade step on: the same steps tick the same ids');
+  }
+  {
+    const html = renderAppCard(fresh({ type: 'legacy' }));
+    check(html.includes(NEW_CHARGE) && !html.includes(CHARGE) && step(html, 'charge'), 'legacy, upgrade step on: the charge step names the CRM profile and ticks the same id');
+    const roll = renderAppCard(fresh({ type: 'rollover' }));
+    run('appFlowOn = false');
+    check(roll === renderAppCard(fresh({ type: 'rollover' })), 'a rollover card is the same either way');
+    run('appFlowOn = true');
+  }
+  // A tick still saves under the same id, and an old tick still counts.
+  role('frontdesk');
+  put(fresh({ type: 'tigerLeaders' }));
+  before = writes.length;
+  appToggleStep('a1', 'fee');
+  check(writes.length === before + 1 && last().path === 'applications/a1/steps/fee' && last().val === true, 'upgrade step on: the fee step saves the same tick');
+  check(/✅ /.test(renderAppCard(fresh({ steps: { fee: true } })).split(NEW_FEE)[0].slice(-12)), 'upgrade step on: a fee that is ticked shows as done under the new words');
+  // With approval on as well, the locked step carries the new words.
+  run('appApprovalOn = true');
+  check(locked(renderAppCard(fresh({})), NEW_FEE) && !step(renderAppCard(fresh({})), 'fee'), 'both on: the fee step is locked under its new words until a lead approves');
+  run('appApprovalOn = false');
+  check([NEW_FEE, NEW_CHARGE, NEW_HELP].every((w) => !/[;\u2013\u2014]| - /.test(w)), 'the new words have no dash as punctuation and no semicolon');
+  const flowCode = source.slice(source.indexOf('/* The CRM upgrade step (switch upgrade_flow, off).'), source.indexOf('/* Lead approval.') > source.indexOf('/* The CRM upgrade step (switch upgrade_flow, off).') ? source.indexOf('/* Lead approval.') : source.indexOf('function appHelp(') + 200);
+  check(flowCode.length > 300 && !/\b(confirm|alert)\(/.test(flowCode), 'the new code asks nothing with confirm or alert');
+  // Off again: the five cards are the round 1 cards to the letter.
+  run('appFlowOn = false');
+  for (const tier of ['admin', 'lead', 'ops', 'frontdesk']) {
+    role(tier);
+    check(sha(drawn()) === ROUND_1, 'upgrade step off again, ' + tier + ': the cards are the round 1 cards');
+  }
+
   dashAuth.dashRole = null; dashAuth.name = ''; dashAuth.user = null;
   state.applications = {};
   state.appApprovalNote = null;
