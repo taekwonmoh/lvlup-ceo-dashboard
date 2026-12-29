@@ -42,7 +42,7 @@ import type { FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { saveCountedSql, TUITION_KINDS } from './payments-ledger.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
-import { assertAgreedTotal, asksForDiscount, discountRecord, priceSale, recordSaleDiscounts, saleDiscountsOn, savedSale, type PricedSale } from './sale-pricing.ts';
+import { assertAgreedTotal, assertStockOnBill, asksForDiscount, discountRecord, priceSale, recordSaleDiscounts, saleDiscountsOn, savedSale, type PricedSale } from './sale-pricing.ts';
 import { emailSaleReceipt, savedReceipt } from './sale-receipt.ts';
 import { otherOpenShares, placePayment } from './split-shares.ts';
 import { findPossibleDuplicates, type PossibleDuplicate } from './manual-payment-duplicates.ts';
@@ -599,6 +599,9 @@ export async function handleManualPayment(input: {
   // The discounts are written with the money, in one transaction, so they exist only if the payment does.
   // A sale with no discount lets go of what a declined card under this number held.
   const withDiscounts = discounting && saleKey ? async (client: Sql) => {
+    // With a discount, every piece that will leave the shelf has to be on this bill. The stock list is
+    // locked here, so it cannot change before the payment row is saved, and not after.
+    if (wantsDiscount) await assertStockOnBill(client, saleKey, sale.lines, (body as ManualPaymentBody).lineItems, 'Nothing was recorded.', true);
     await recordSaleDiscounts(client, discountRecord(sale, {
       saleKey, locationId: target.locationId, memberId: draft.memberId, familyId: target.familyId, buyerName: stock?.buyerName || '', source: 'desk', actorEmail: actor.email || null,
     }));

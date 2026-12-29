@@ -18,7 +18,7 @@ import type { Sql, SqlPool } from './query.ts';
 import { customPrices } from './shop-custom.ts';
 import { featureOn } from './feature-flags.ts';
 import type { SaleRecord, StockEntry } from './shop-discount-store.ts';
-import { discountedTotals, type LineDiscount, type UseLine } from './shop-discounts.ts';
+import { discountedTotals, stockNotNamed, type LineDiscount, type UseLine } from './shop-discounts.ts';
 import { normalizePromoCode, promoDiscountCents, requirePromo } from './shop-promos.ts';
 import { shopTaxCents, shopTaxMilli } from './tax.ts';
 
@@ -103,6 +103,35 @@ export function lineExtras(raw: unknown, count: number): Array<{ variant: string
     const stockLine = line.stockLine == null || line.stockLine === '' ? null : Number(line.stockLine);
     return { variant: String(line.variant ?? '').replace(/\s+/g, ' ').trim().slice(0, 80), stockLine };
   });
+}
+
+/**
+ * A sale with a discount: every piece in its stock list has to be on the bill. The stock list is what
+ * leaves the shelf, so an entry that no priced line names would go out with no payment and no record.
+ * The free sale asks the same of its own lines. An item priced $0.00 in the catalog needs no line.
+ *
+ * Asked right before the money moves, with the stock list read again: a held discount record keeps the
+ * list as it is from then on. `forUpdate` locks the row inside the caller's transaction.
+ */
+export async function assertStockOnBill(
+  db: Queryable, saleKey: string, lines: Array<{ kind?: string; refId?: string | null; description?: string | null; qty: number }>, rawLines: unknown,
+  nothing: string, forUpdate = false,
+): Promise<void> {
+  const row = (await db.query(`select lines from pro_shop_sale_stock where sale_key = $1${forUpdate ? ' for update' : ''}`, [saleKey])).rows[0];
+  const stock = (row?.lines || []) as StockEntry[];
+  if (!stock.length) return;
+  const ids = [...new Set(stock.map(entry => String(entry.itemId || '').toLowerCase()).filter(id => /^[0-9a-f-]{36}$/.test(id)))];
+  const items = new Map<string, { sku: string | null; priceCents: number }>();
+  if (ids.length) {
+    for (const item of (await db.query(`select id::text as id, sku, price_cents from pro_shop_items where id = any($1::uuid[])`, [ids])).rows) {
+      items.set(String(item.id).toLowerCase(), { sku: item.sku ? String(item.sku) : null, priceCents: Number(item.price_cents) });
+    }
+  }
+  const extras = lineExtras(rawLines, lines.length);
+  const missing = stockNotNamed(stock, lines.map((line, index) => ({ ...line, stockLine: extras[index].stockLine })), items);
+  if (missing.length) {
+    throw new CrmError(409, 'sale_changed', `The items in this sale changed. Refresh the page and try again. ${nothing}`);
+  }
 }
 
 /** True when the page asked for a discount: one picked on a line, or a typed code. */

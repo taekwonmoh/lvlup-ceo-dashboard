@@ -187,6 +187,9 @@ export type TakenBack = {
 export async function voidUses(client: Sql, input: { saleKey: string; stockLines?: number[]; reason: string; actorEmail: string | null; restock: boolean }): Promise<{ voided: number; already: boolean; lines: TakenBack[] }> {
   const { saleKey, actorEmail } = input;
   const reason = String(input.reason || '').slice(0, 200);
+  // The stock step's row is locked first, then the record: the same order as the free sale route, so the
+  // two never wait on each other.
+  let stock = (await client.query(`select status, lines from pro_shop_sale_stock where sale_key = $1 for update`, [saleKey])).rows[0] as { status: string; lines: StockEntry[] } | undefined;
   const sale = (await client.query(`select location_id, total_cents, status from shop_discount_sales where sale_key = $1 for update`, [saleKey])).rows[0];
   if (!sale) throw new CrmError(404, 'not_found', 'That sale was not found.');
   const all = (await client.query(`select * from shop_discount_uses where sale_key = $1 order by stock_line for update`, [saleKey])).rows;
@@ -195,7 +198,13 @@ export async function voidUses(client: Sql, input: { saleKey: string; stockLines
   const targets = asked.filter(use => use.status === 'applied');
   if (!targets.length) {
     // A card is still being charged for it, or was. Nobody takes back what is not given yet.
-    if (asked.some(use => use.status === 'held')) throw new CrmError(409, 'sale_unclear', 'This sale is not finished yet. Try again in a few minutes. Nothing was changed.');
+    if (asked.some(use => use.status === 'held')) {
+      // Held for more than an hour means the card never gave a clear answer. Waiting will not finish it.
+      const stuck = asked.some(use => use.status === 'held' && Date.now() - new Date(use.created_at).getTime() > 60 * 60 * 1000);
+      throw new CrmError(409, 'sale_unclear', stuck
+        ? 'We do not know if this card was charged. Settle it under Billing, Charges to check, first. Nothing was changed.'
+        : 'This sale is not finished yet. Try again in a few minutes. Nothing was changed.');
+    }
     return { voided: 0, already: true, lines: [] };
   }
   const locationId = String(sale.location_id);
@@ -203,7 +212,6 @@ export async function voidUses(client: Sql, input: { saleKey: string; stockLines
   const staying = all.filter(use => use.status !== 'void' && !taking.has(Number(use.stock_line)));
 
   // The stock step of this sale. A free sale that is taken back whole before it ran never leaves the shelf.
-  let stock = (await client.query(`select status, lines from pro_shop_sale_stock where sale_key = $1 for update`, [saleKey])).rows[0] as { status: string; lines: StockEntry[] } | undefined;
   const everyLine = !stock || stock.lines.length === all.length;
   const whole = Number(sale.total_cents) === 0 && !staying.length && everyLine;
   if (stock?.status === 'open') {

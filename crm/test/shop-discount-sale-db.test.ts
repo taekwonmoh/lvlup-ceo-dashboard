@@ -184,6 +184,11 @@ test('an unclear charge keeps its discounts held, past the daily step, and count
   await good(start(desk, other, lines, 'card'));
   await refused(charge(other, lines, 2638, { discounts }), 409, 'discount_used');
   assert.equal(gateway.sent.filter(row => row.name === 'createTransactionRequest').length, 1);
+  // Take back cannot free it. After an hour the words say where the charge is settled.
+  await pool.query(`update shop_discount_uses set created_at = now() - interval '10 minutes' where sale_key = $1`, [key]);
+  await refused(takeBack(owner, key, { reason: 'Free the limit' }), 409, 'sale_unclear', /^This sale is not finished yet\. Try again in a few minutes\. Nothing was changed\.$/);
+  await pool.query(`update shop_discount_uses set created_at = now() - interval '2 days' where sale_key = $1`, [key]);
+  await refused(takeBack(owner, key, { reason: 'Free the limit' }), 409, 'sale_unclear', /^We do not know if this card was charged\. Settle it under Billing, Charges to check, first\. Nothing was changed\.$/);
   // The held sale keeps its items.
   await good(start(desk, key, cart(['tee', 4, 'M']), 'card'));
   assert.equal((await one(`select jsonb_array_length(lines) as n from pro_shop_sale_stock where sale_key = $1`, [key])).n, 2);
@@ -358,7 +363,7 @@ test('take back on a line with money paid only frees the discount, and one line 
 
 test('the receipt lists a discount by item, words and count, never by line number', () => {
   const use = (over: Record<string, unknown>) => ({ stockLine: 0, refId: 'tee', description: 'Team Tee · M', itemName: 'Team Tee', variant: 'M', qty: 1, listCents: 2500, offCents: 250, paidCents: 2250, ruleName: 'Team night', kind: 'percent', reason: null, status: 'applied', ...over });
-  const paidLines = [{ refId: 'hoodie', description: 'Hoodie', qty: 1 }, { refId: 'tee', description: 'Team Tee · M', qty: 1 }];
+  const paidLines = [{ refId: 'hoodie', description: 'Hoodie', qty: 1, amountCents: 3999 }, { refId: 'tee', description: 'Team Tee · M', qty: 1, amountCents: 2250 }];
   const items = [{ description: 'Hoodie', qty: 1, amountCents: 3999 }, { description: 'Team Tee · M', qty: 1, amountCents: 2250, details: ['A note'] }];
   assert.deepEqual(withDiscounts(items, paidLines, []), items);
   // The use sits at stock line 0. Its paid line is the second ledger line.
@@ -369,6 +374,174 @@ test('the receipt lists a discount by item, words and count, never by line numbe
     { description: 'Team Tee · M', qty: 1, amountCents: 2250, details: ['Was $25.00. Team night −$2.50.', 'A note'] },
     { description: 'Combat Weapon Dragon · Youth', qty: 1, amountCents: 0, details: ['Retail price $45.00. Free weapon.'] },
   ]);
+  // Two lines of the same tee, and only the second took the discount. The note goes under the line that paid less.
+  const twins = [{ refId: 'tee', description: 'Team Tee · M', qty: 1, amountCents: 2500 }, { refId: 'tee', description: 'Team Tee · M', qty: 1, amountCents: 2250 }];
+  assert.deepEqual(withDiscounts(twins.map(line => ({ description: line.description, qty: 1, amountCents: line.amountCents })), twins, [use({ stockLine: 1 })] as any), [
+    { description: 'Team Tee · M', qty: 1, amountCents: 2500 },
+    { description: 'Team Tee · M', qty: 1, amountCents: 2250, details: ['Was $25.00. Team night −$2.50.'] },
+  ]);
+});
+
+test('a free item taken out after a decline never comes back when the rest is paid under the same sale number', async () => {
+  // Cash. The weapon was free once for this student, and the tee was full price: $25.00 and $1.38 tax either way.
+  const key = newKey();
+  const both = cart(['weapon', 1, 'Youth'], ['tee', 1, 'M']);
+  await good(start(desk, key, both, 'card'));
+  gateway.answer = 'decline';
+  assert.equal((await charge(key, both, 2638, { discounts: [{ line: 0, ruleId: once }] })).body.charged, false);
+  assert.deepEqual((await uses(key)).map(use => [use.status, use.void_by]), [['void', 'system:not_paid']]);
+  gateway.answer = 'approve';
+  // Staff take the weapon out, and an owner takes cash for the tee alone.
+  const tee = cart(['tee', 1, 'M']);
+  await good(start(owner, key, tee, 'cash'));
+  await paidCash(key, tee, 2638);
+  assert.deepEqual(await ledger(key), [{ description: 'Team Tee · M', qty: 1, amount_cents: 2500, tax_cents: 138, fee_cents: 0, total_cents: 2638, method: 'cash' }]);
+  assert.deepEqual((await uses(key)).map(use => [use.status, use.void_by]), [['void', 'system:replaced']]);
+  // The payment is for the same total as the cart that was declined. The daily step still leaves the weapon alone.
+  const step = await settleHeldDiscounts(pool);
+  assert.deepEqual([step.done, step.back], [0, 0]);
+  assert.deepEqual((await uses(key)).map(use => [use.status, use.void_by]), [['void', 'system:replaced']]);
+  assert.equal(await saleStatus(key), 'void');
+  await good(stock(owner, 'finish', key));
+  assert.deepEqual([await shelf('weapon'), await shelf('tee')], [3, 4]);
+  // The receipt is for a tee. No free weapon is on it.
+  assert.doesNotMatch(gateway.emails.at(-1)!.text, /Combat Weapon|Retail price/);
+  const opened = (await good(call(owner, 'GET', `/v1/pro-shop/sales/${await refOf(key)}`))).sale;
+  assert.deepEqual(opened.lines.map((line: any) => [line.amountCents, line.wasCents]), [[2500, undefined]]);
+  // The student is still owed the weapon.
+  const next = newKey();
+  const weapon = cart(['weapon', 1, 'Youth']);
+  await good(start(desk, next, weapon, 'none'));
+  await good(freeSale(desk, next, weapon, [{ line: 0, ruleId: once }]));
+});
+
+test('a card try that never started, then the same sale number charged at full price: the discount stays off', async () => {
+  const key = newKey();
+  const lines = cart(['tee', 1, 'M']);
+  await good(start(desk, key, lines, 'card'));
+  const breaks = (sql: string) => /insert into billing_gateway_claims/i.test(sql);
+  const wrap = (client: any) => new Proxy(client, { get: (target, name) => (name === 'query' ? (sql: any, params: any) => (breaks(String(sql?.text ?? sql)) ? Promise.reject(new Error('claims are down')) : target.query(sql, params)) : typeof target[name] === 'function' ? target[name].bind(target) : target[name]) });
+  const broken = new Proxy(pool, { get: (target: any, name) => (name === 'query' ? wrap(target).query : name === 'connect' ? async () => wrap(await target.connect()) : typeof target[name] === 'function' ? target[name].bind(target) : target[name]) });
+  await charge(key, lines, 2374, { discounts: [{ line: 0, ruleId: tenOff }] }, { pool: broken }).catch(() => null);
+  assert.deepEqual((await uses(key)).map(use => [use.status, use.void_by]), [['void', 'system:not_paid']]);
+  // The same number again, with no discount.
+  const body = await good(charge(key, lines, 2638));
+  assert.deepEqual([body.charged, body.discountCents, body.totalCents], [true, 0, 2638]);
+  assert.deepEqual((await ledger(key)).map(row => [row.amount_cents, row.tax_cents]), [[2500, 138]]);
+  assert.deepEqual((await uses(key)).map(use => [use.status, use.void_by, use.paid_cents]), [['void', 'system:replaced', 2250]]);
+  assert.equal(await saleStatus(key), 'void');
+  assert.doesNotMatch(gateway.emails.at(-1)!.text, /Was \$25\.00/);
+  assert.deepEqual([(await settleHeldDiscounts(pool)).back, (await uses(key))[0].status], [0, 'void']);
+});
+
+test('equal totals are not enough for the daily step: the payment has to be for the cart that was held', async () => {
+  const key = newKey();
+  const both = cart(['weapon', 1, 'Youth'], ['tee', 1, 'M']);
+  await good(start(desk, key, both, 'card'));
+  gateway.answer = 'decline';
+  assert.equal((await charge(key, both, 2638, { discounts: [{ line: 0, ruleId: once }] })).body.charged, false);
+  gateway.answer = 'approve';
+  // The switch was off while the tee alone was paid for, so nothing marked the old rows.
+  await flag('shop_discounts', false);
+  try {
+    const tee = cart(['tee', 1, 'M']);
+    await good(start(owner, key, tee, 'cash'));
+    await paidCash(key, tee, 2638);
+  } finally { await flag('shop_discounts', true); }
+  assert.deepEqual((await uses(key)).map(use => [use.status, use.void_by]), [['void', 'system:not_paid']]);
+  // The weapon is no longer in this sale's items, so it is not brought back.
+  assert.equal((await settleHeldDiscounts(pool)).back, 0);
+  assert.deepEqual((await uses(key)).map(use => use.status), ['void']);
+});
+
+test('two lines of the same item, one discounted: the note, the Sales tab and the refund follow the amount', async () => {
+  const oneTee = await save({ name: 'One tee deal', appliesTo: 'chosen', targets: [{ target: 'item', itemId: item.tee }], audience: 'members', perMemberLimit: 1, piecesPerUse: 1 });
+  const key = newKey();
+  const lines = cart(['tee', 1, 'M'], ['tee', 1, 'M']);
+  const discounts = [{ line: 1, ruleId: oneTee }];
+  await good(start(owner, key, lines, 'cash'));
+  // $25.00 and $22.50, and $2.61 tax.
+  await paidCash(key, lines, 5011, { discounts });
+  await good(stock(owner, 'finish', key));
+  assert.deepEqual((await ledger(key)).map(row => row.amount_cents), [2500, 2250]);
+  assert.match(gateway.emails.at(-1)!.text, /Team Tee · M: \$25\.00\nTeam Tee · M: \$22\.50\n- Was \$25\.00\. One tee deal −\$2\.50\./);
+  const ref = await refOf(key);
+  const sale = (await good(call(owner, 'GET', `/v1/pro-shop/sales/${ref}`))).sale;
+  assert.deepEqual(sale.lines.map((line: any) => [line.amountCents, line.wasCents, line.discountCents]), [[2500, undefined, undefined], [2250, 2500, 250]]);
+  const refund = (amountCents: number) => {
+    const line = sale.lines.find((row: any) => row.amountCents === amountCents);
+    const piece = sale.held.find((held: any) => held.lineNo === line.lineNo);
+    return good(call(owner, 'POST', `/v1/pro-shop/sales/${ref}/refund`, { returnKey: newKey('return'), lines: [{ from: piece.id, qty: 1 }], expectedCents: line.totalCents, restock: true, reason: 'Wrong size', confirm: true }));
+  };
+  // The full price tee goes back. The student kept the discounted one, so the once per student deal is still used.
+  await refund(2500);
+  assert.equal((await settleHeldDiscounts(pool)).returned, 0);
+  assert.deepEqual((await uses(key)).map(use => [use.status, use.paid_cents]), [['applied', 2250]]);
+  const again = newKey();
+  await good(start(owner, again, cart(['tee', 1, 'M']), 'cash'));
+  await refused(cash(again, cart(['tee', 1, 'M']), 2374, { discounts: [{ line: 0, ruleId: oneTee }] }), 409, 'discount_used');
+  // The discounted tee goes back too. Now the deal is free again.
+  await refund(2250);
+  assert.equal((await settleHeldDiscounts(pool)).returned, 1);
+  assert.deepEqual((await uses(key)).map(use => [use.status, use.void_by]), [['void', 'system:returned']]);
+  await pool.query(`update shop_discount_rules set active = false where id = $1`, [oneTee]);
+});
+
+test('a sale with a discount takes nothing off the shelf that is not on the bill', async () => {
+  const freebie = String((await one(
+    `insert into pro_shop_items (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, sort_order, stock_qty)
+     values ('sticker', 'Sticker', 'lvlup', 'Apparel', 'Sample', 0, array['studio_pickup'], '[]'::jsonb, 1, 0) on conflict (sku) do update set price_cents = 0 returning id::text as id`)).id);
+  item.sticker = freebie; names.sticker = 'Sticker';
+  const { discounts, total } = MIXED();
+  // The page asks to pay for a free weapon and a tee. The stock list also names a second weapon and three tees.
+  const all = cart(['weapon', 1, 'Youth'], ['tee', 1, 'M'], ['weapon', 1, 'Adult'], ['tee', 3, 'S']);
+  const billed = all.slice(0, 2);
+  const key = newKey();
+  await good(start(desk, key, all, 'card'));
+  await refused(charge(key, billed, total, { discounts }), 409, 'sale_changed', /^The items in this sale changed\. Refresh the page and try again\. Nothing was charged\.$/);
+  assert.equal(gateway.sent.filter(row => row.name === 'createTransactionRequest').length, 0);
+  assert.deepEqual((await uses(key)).map(use => use.status), ['void', 'void']);
+  assert.equal(await saleStatus(key), 'void');
+  const cashKeyOf = newKey();
+  await good(start(owner, cashKeyOf, all, 'cash'));
+  await refused(cash(cashKeyOf, billed, total, { discounts }), 409, 'sale_changed', /^The items in this sale changed\. Refresh the page and try again\. Nothing was recorded\.$/);
+  assert.equal(await count('manual_payments'), 0);
+  assert.equal(await count('shop_discount_uses where sale_key = $1', [cashKeyOf]), 0);
+  // A line that names another item's place in the list is not taken at its word.
+  const swapped = newKey();
+  await good(start(desk, swapped, cart(['weapon', 1, 'Youth'], ['weapon', 1, 'Adult']), 'card'));
+  await refused(charge(swapped, [{ ...cart(['weapon', 1, 'Youth'])[0] }, { ...cart(['tee', 1, 'M'])[0], stockLine: 1 }], 2638, { discounts: [{ line: 0, ruleId: freeRule }] }), 409, 'sale_changed');
+  assert.equal(gateway.sent.filter(row => row.name === 'createTransactionRequest').length, 0);
+  // An item priced $0.00 in the catalog is not sent as a line, and still goes out with the sale.
+  const ok = newKey();
+  const withSticker = cart(['weapon', 1, 'Youth'], ['tee', 1, 'M'], ['sticker', 1, '']);
+  await good(start(desk, ok, withSticker, 'card'));
+  const body = await good(charge(ok, withSticker.slice(0, 2), total, { discounts }));
+  assert.equal(body.charged, true);
+  // An item that was taken out of the shop takes no discount.
+  await pool.query(`update pro_shop_items set active = false where id = $1`, [item.tee]);
+  try {
+    const off = newKey();
+    await good(start(desk, off, cart(['tee', 1, 'M']), 'card'));
+    await refused(charge(off, cart(['tee', 1, 'M']), 2374, { discounts: [{ line: 0, ruleId: tenOff }] }), 400, 'bad_discount', /^Team Tee is not sold in the shop now\. It cannot take a discount\. Nothing was charged\.$/);
+  } finally { await pool.query(`update pro_shop_items set active = true where id = $1`, [item.tee]); }
+});
+
+test('a refund after the switch is turned off still leaves the free piece alone', async () => {
+  const key = newKey();
+  const lines = cart(['rare', 1, 'Youth'], ['rare', 1, 'Youth']);
+  await good(start(owner, key, lines, 'cash'));
+  await paidCash(key, lines, 4748, { discounts: [{ line: 0, ruleId: freeRule }] });
+  await good(stock(owner, 'finish', key));
+  await flag('shop_discounts', false);
+  try {
+    const ref = await refOf(key);
+    const sale = (await good(call(owner, 'GET', `/v1/pro-shop/sales/${ref}`))).sale;
+    assert.equal(sale.held.length, 1);
+    await good(call(owner, 'POST', `/v1/pro-shop/sales/${ref}/refund`, { returnKey: newKey('return'), lines: [{ from: sale.held[0].id, qty: 1 }], expectedCents: 4748, restock: true, reason: 'Changed mind', confirm: true }));
+  } finally { await flag('shop_discounts', true); }
+  // The paid piece's line on Orders is canceled. The free one is still owed.
+  assert.deepEqual(await orders(), [{ request_key: `sale:${key}:0`, status: 'needs_ordering', qty: 1 }, { request_key: `sale:${key}:1`, status: 'canceled', qty: 1 }]);
 });
 
 test('an Orders line can be canceled while open, and a piece handed over from the shelf comes off the count once', async () => {

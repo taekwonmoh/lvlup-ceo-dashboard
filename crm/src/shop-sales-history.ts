@@ -30,6 +30,7 @@ import {
   assertShopStaff, buyerName, exchangeItem, loadRegisterSale, loadSaleState, refundItems, refundedUnits, REGISTER_SALE, savedWithoutItems, settleReturns,
 } from './sale-returns.ts';
 import { featureOn } from './feature-flags.ts';
+import { matchPaidUses } from './shop-discounts.ts';
 import { walkInNameSql } from './walk-in.ts';
 
 const ACTIONS = ['receipt', 'refund', 'exchange'];
@@ -296,11 +297,11 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
     `select stock_line, ref_id, description, item_name, variant, qty, list_cents, off_cents, paid_cents, rule_name, reason, status, void_reason
        from shop_discount_uses where sale_key = $1 order by stock_line`, [state.sale.sale_key])).rows : null;
   const usedOn = new Map<number, Record<string, any>>();
-  for (const use of (uses || []).filter(one => one.status !== 'void' && Number(one.paid_cents) > 0)) {
-    // By item, words and count, in order. The ledger drops $0 lines and renumbers, so never by line number.
-    const line = paid.lines.find(row => !usedOn.has(row.lineNo) && String(row.refId || '') === String(use.ref_id) && String(row.description || '') === String(use.description) && row.qty === Number(use.qty));
-    if (line) usedOn.set(line.lineNo, use);
-  }
+  // By item, count and the amount paid. The ledger drops $0 lines and renumbers, so never by line number,
+  // and the amount keeps the discount off a full price line of the same item.
+  const paidUses = (uses || []).filter(one => one.status !== 'void' && Number(one.paid_cents) > 0);
+  const lineOf = matchPaidUses(paid.lines, paidUses.map(use => ({ refId: String(use.ref_id || ''), description: String(use.description || ''), qty: Number(use.qty), paidCents: Number(use.paid_cents) })));
+  for (const [index, use] of paidUses.entries()) if (lineOf[index] >= 0) usedOn.set(paid.lines[lineOf[index]].lineNo, use);
   const byHand = paid.method === 'cash' || paid.method === 'check';
   let refundNote = '';
   if (!canRefund(actor)) refundNote = 'Only an owner or a manager can refund.';

@@ -28,7 +28,6 @@ import { applyStockMove, sellableQty } from './pos-stock.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertCanRefund, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
-import { featureOn } from './feature-flags.ts';
 import { finishPaidSale, loadSale, saleOrderKey, type SaleRow } from './shop-sales.ts';
 import { lockStock, saveStock } from './shop-stock.ts';
 import { walkInNameSql } from './walk-in.ts';
@@ -93,14 +92,19 @@ export const savedWithoutItems = (paid: PaidPayment) => paid.lines.every(line =>
 const words = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 /** Which shop item each paid line was, from the items saved with the sale, then from the SKU on the payment. */
+/** True once migration 276 is applied. Asked this way so a missing table never breaks the caller's transaction. */
+const hasDiscountRecords = async (db: Sql) => (await db.query(`select to_regclass('public.shop_discount_uses') is not null as there`)).rows[0]?.there === true;
+
 async function soldPieces(db: Sql, paid: PaidPayment, sale: SaleRow | null): Promise<Held[]> {
   if (savedWithoutItems(paid)) return [];
   const refs = paid.lines.map(line => line.refId).filter(Boolean);
   const items = refs.length ? (await db.query(
     `select id::text as id, sku from pro_shop_items where sku = any($1::text[]) or id::text = any($1::text[])`, [refs])).rows : [];
   // A piece that was free in this sale has no paid line. Its place in the sale, and its line on Orders,
-  // must never be taken for a paid piece of the same item. Only read while discounts are on.
-  const free = sale && await featureOn(db, 'shop_discounts') ? new Set((await db.query(
+  // must never be taken for a paid piece of the same item. Read whenever the table is there, not only
+  // while the switch is on: a sale made while it was on is refunded the same way after it is turned off.
+  // Sales from before the rules have no rows, so nothing changes for them.
+  const free = sale && await hasDiscountRecords(db) ? new Set((await db.query(
     `select stock_line from shop_discount_uses where sale_key = $1 and paid_cents = 0`, [sale.sale_key])).rows.map(row => Number(row.stock_line))) : new Set<number>();
   const open = (sale?.lines || []).map((line, index) => ({ ...line, index })).filter(row => !free.has(row.index));
   return paid.lines.map((line): Held => {

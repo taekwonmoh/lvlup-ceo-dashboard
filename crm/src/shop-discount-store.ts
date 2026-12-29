@@ -22,7 +22,7 @@ import { variantLabels } from './pro-shop.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { loadCustoms, priceCustom, readPrices, type PriceRow } from './shop-custom.ts';
 import {
-  badDiscount, cleanReason, MANUAL_NAMES, manualPick, offsFor, planGroupName, readAsks, sameText,
+  badDiscount, cleanReason, MANUAL_NAMES, manualPick, matchPaidUses, offsFor, planGroupName, readAsks, sameText,
   type DiscountAsk, type DiscountKind, type LineDiscount, type Picked, type UseLine,
 } from './shop-discounts.ts';
 
@@ -364,6 +364,8 @@ export async function applyDiscounts(db: Pick<Sql, 'query'>, input: ApplyInput):
   const thingAt = (index: number): Thing => {
     const thing = things[index];
     if (!thing || (thing.kind === 'item' && thing.category === GIFT_CARDS)) throw cannot();
+    // An item that was taken out of the shop is covered by no discount, also when the page is old.
+    if (thing.kind === 'item' && !thing.active) throw badDiscount(`${thing.name} is not sold in the shop now. It cannot take a discount.`);
     return thing;
   };
 
@@ -406,7 +408,7 @@ export async function applyDiscounts(db: Pick<Sql, 'query'>, input: ApplyInput):
     let tooBig = false;
     for (const [index, line] of lines.entries()) {
       const thing = things[index];
-      if (slots[index] || !thing || !covers(typed, thing, String(line.variant || ''))) continue;
+      if (slots[index] || !thing || (thing.kind === 'item' && !thing.active) || !covers(typed, thing, String(line.variant || ''))) continue;
       fits += 1;
       if (line.qty > left) { tooBig = true; continue; }
       if (typed.reasonRequired && !reason) throw badDiscount(`${typed.name} needs a reason. Pick it on the item and type why.`);
@@ -499,8 +501,12 @@ async function writeRecord(client: Sql, input: SaleRecord, mode: Mode): Promise<
     }
   }
   if (!uses.length && mode !== 'free') {
-    // This sale number is now used with no discount. What was held for it before is not a use.
-    await client.query(`update shop_discount_uses set status = 'void', void_by = $2, void_at = now(), void_reason = 'The sale went on without it' where sale_key = $1 and status = 'held'`, [saleKey, REPLACED]);
+    // This sale number is now used with no discount. What was held for it before is not a use. Neither is
+    // what an earlier try left as not paid: the payment that follows is for this cart, so it must never
+    // bring those rows back.
+    await client.query(
+      `update shop_discount_uses set status = 'void', void_by = $2, void_at = coalesce(void_at, now()), void_reason = 'The sale went on without it'
+        where sale_key = $1 and (status = 'held' or (status = 'void' and void_by = $3))`, [saleKey, REPLACED, NOT_PAID]);
     await client.query(`update shop_discount_sales set status = 'void', settled_at = now() where sale_key = $1 and status = 'held'`, [saleKey]);
     return false;
   }
@@ -563,13 +569,20 @@ export async function recordFreeSale(client: Sql, input: SaleRecord): Promise<{ 
  * After the card answered. done: held uses are applied, and a sale that was voided as not paid comes
  * back. void: held uses are voided. Safe to repeat. A finished sale is never voided here, and a use
  * staff took back or that was returned stays void.
+ *
+ * Call it with done only for the try that held these rows. A sale number that went on with no
+ * discount, or with other ones, has had its old rows marked as replaced by writeRecord, and those
+ * never come back.
  */
 export async function settleDiscounts(db: Pick<Sql, 'query'>, saleKey: string, to: 'done' | 'void', why?: string): Promise<void> {
   if (to === 'done') {
     await db.query(
       `update shop_discount_uses set status = 'applied', void_by = null, void_at = null, void_reason = null
         where sale_key = $1 and (status = 'held' or (status = 'void' and void_by = $2))`, [saleKey, NOT_PAID]);
-    await db.query(`update shop_discount_sales set status = 'done', settled_at = now() where sale_key = $1 and status <> 'done'`, [saleKey]);
+    // Only a sale that has a use on it is finished here. One whose rows were all let go stays void.
+    await db.query(
+      `update shop_discount_sales s set status = 'done', settled_at = now() where s.sale_key = $1 and s.status <> 'done'
+          and exists (select 1 from shop_discount_uses u where u.sale_key = s.sale_key and u.status = 'applied')`, [saleKey]);
     return;
   }
   await db.query(
@@ -583,13 +596,39 @@ const samePayment = (s: string) => `(select coalesce(sum(p.amount_cents), 0) = $
    from manual_payments p where p.claim_key in (${s}.sale_key, 'cash:' || ${s}.sale_key) and p.entry_type = 'payment')`;
 
 /**
+ * True when the payment saved under this sale number is for the cart of the record, and not only for
+ * the same total. Every use that was paid for has its own ledger line with that amount, and every
+ * use still points at the same item, size and count in the sale's stock list. A sale number that
+ * was paid for other items fails here, also when the totals happen to be equal.
+ */
+async function paidForThisCart(db: Pick<Sql, 'query'>, saleKey: string): Promise<boolean> {
+  const uses = (await db.query(
+    `select stock_line, coalesce(item_id::text, custom_order_id::text) as thing, ref_id, description, variant, qty, paid_cents
+       from shop_discount_uses where sale_key = $1 and (status in ('held', 'applied') or (status = 'void' and void_by = $2)) order by stock_line`, [saleKey, NOT_PAID])).rows;
+  if (!uses.length) return false;
+  const ledger = (await db.query(
+    `select ref_id, description, coalesce(qty, 1) as qty, amount_cents from manual_payments
+      where claim_key in ($1, 'cash:' || $1) and entry_type = 'payment' order by line_no`, [saleKey])).rows
+    .map(row => ({ refId: row.ref_id == null ? '' : String(row.ref_id), description: String(row.description || ''), qty: Number(row.qty), amountCents: Number(row.amount_cents) }));
+  const lines = matchPaidUses(ledger, uses.map(use => ({ refId: String(use.ref_id || ''), description: String(use.description || ''), qty: Number(use.qty), paidCents: Number(use.paid_cents) })));
+  if (uses.some((use, index) => Number(use.paid_cents) > 0 && lines[index] < 0)) return false;
+  const stock = (await db.query(`select lines from pro_shop_sale_stock where sale_key = $1`, [saleKey])).rows[0]?.lines as StockEntry[] | undefined;
+  // A sale with no stock list (one the system made) has nothing more to compare.
+  if (!stock) return true;
+  return uses.every((use) => {
+    const entry = stock[Number(use.stock_line)];
+    return !!entry && String(entry.itemId).toLowerCase() === String(use.thing || '').toLowerCase() && Number(entry.qty) === Number(use.qty) && sameText(entry.variant, use.variant);
+  });
+}
+
+/**
  * The daily step. A safety net, not the main path.
  *
- *   held, and the payment is in the ledger for the same amounts     done
- *   held, and the payment in the ledger is for other amounts        void (the sale went on without it)
+ *   held, and the payment is in the ledger for the same cart        done
+ *   held, and the payment in the ledger is for another cart         void (the sale went on without it)
  *   held over an hour, clear decline or no card claim               void
  *   held, card claim pending or not confirmed                       left alone. Nobody knows if the card was charged.
- *   void as not paid, and the same payment shows up later           back to applied and done
+ *   void as not paid, and the payment for that cart shows up later  back to applied and done
  *   applied and paid for, and every piece of the line was refunded  void, "Returned". Only a refund that is finished counts.
  *
  * A use with nothing paid is never voided by a refund. Only Take back voids it.
@@ -602,7 +641,7 @@ export async function settleHeldDiscounts(pool: Pick<Sql, 'query'>): Promise<{ d
       `select s.sale_key, s.created_at < now() - interval '1 hour' as old, ${paidSql('s.sale_key')} as paid, ${samePayment('s')} as same, ${maybeSql('s.sale_key')} as maybe
          from shop_discount_sales s where s.status = 'held' order by s.created_at limit 500`)).rows;
     for (const row of held) {
-      if (row.paid && row.same) { await settleDiscounts(pool, String(row.sale_key), 'done'); out.done += 1; }
+      if (row.paid && row.same && await paidForThisCart(pool, String(row.sale_key))) { await settleDiscounts(pool, String(row.sale_key), 'done'); out.done += 1; }
       else if (row.paid) { await settleDiscounts(pool, String(row.sale_key), 'void', 'The sale went on without it'); out.voided += 1; }
       else if (!row.maybe && row.old) { await settleDiscounts(pool, String(row.sale_key), 'void'); out.voided += 1; }
     }
@@ -611,7 +650,12 @@ export async function settleHeldDiscounts(pool: Pick<Sql, 'query'>): Promise<{ d
         where s.status = 'void' and ${paidSql('s.sale_key')} and ${samePayment('s')}
           and exists (select 1 from shop_discount_uses u where u.sale_key = s.sale_key and u.status = 'void' and u.void_by = $1)
         order by s.created_at limit 500`, [NOT_PAID])).rows;
-    for (const row of back) { await settleDiscounts(pool, String(row.sale_key), 'done'); out.back += 1; }
+    for (const row of back) {
+      // Equal totals are not enough. The payment may be for the same sale number with the free item taken out.
+      if (!await paidForThisCart(pool, String(row.sale_key))) continue;
+      await settleDiscounts(pool, String(row.sale_key), 'done');
+      out.back += 1;
+    }
     out.returned = await voidReturned(pool);
   } catch (err) {
     // A database that has not applied 276 has nothing to settle.
@@ -632,20 +676,21 @@ async function voidReturned(db: Pick<Sql, 'query'>): Promise<number> {
   let count = 0;
   for (const sale of sales) {
     const ledger = (await db.query(
-      `select line_no, lower(coalesce(ref_id, '')) as ref_id, coalesce(description, '') as description, coalesce(qty, 1) as qty
+      `select line_no, coalesce(ref_id, '') as ref_id, coalesce(description, '') as description, coalesce(qty, 1) as qty, amount_cents
          from manual_payments where payment_ref = $1 and entry_type = 'payment' order by line_no`, [sale.payment_ref])).rows;
     const back = new Map<number, number>();
     const returns = (await db.query(`select lines from pro_shop_returns where payment_ref = $1 and kind = 'refund' and status = 'done'`, [sale.payment_ref])).rows;
     for (const row of returns) for (const line of (row.lines || []) as Array<{ lineNo: number; qty: number }>) back.set(Number(line.lineNo), (back.get(Number(line.lineNo)) || 0) + Number(line.qty));
-    // Paid uses are matched to ledger lines by SKU and description, in order. Never by number.
+    // A paid use is matched to its ledger line by item, count and the amount paid. Never by number, and
+    // never by the item alone: the same item at full price on another line is not this use.
     const uses = (await db.query(
-      `select id, lower(ref_id) as ref_id, description, qty, status from shop_discount_uses where sale_key = $1 and paid_cents > 0 order by stock_line`, [sale.sale_key])).rows;
-    const open = [...ledger];
-    for (const use of uses) {
-      const match = open.find(line => line.ref_id === use.ref_id && line.description === use.description && Number(line.qty) === Number(use.qty))
-        || open.find(line => line.ref_id === use.ref_id && Number(line.qty) === Number(use.qty));
+      `select id, ref_id, description, qty, paid_cents, status from shop_discount_uses where sale_key = $1 and paid_cents > 0 order by stock_line`, [sale.sale_key])).rows;
+    const lines = matchPaidUses(
+      ledger.map(line => ({ refId: String(line.ref_id), description: String(line.description), qty: Number(line.qty), amountCents: Number(line.amount_cents) })),
+      uses.map(use => ({ refId: String(use.ref_id || ''), description: String(use.description || ''), qty: Number(use.qty), paidCents: Number(use.paid_cents) })));
+    for (const [index, use] of uses.entries()) {
+      const match = lines[index] < 0 ? null : ledger[lines[index]];
       if (!match) continue;
-      open.splice(open.indexOf(match), 1);
       if (use.status !== 'applied' || (back.get(Number(match.line_no)) || 0) < Number(use.qty)) continue;
       const done = await db.query(
         `update shop_discount_uses set status = 'void', void_by = $2, void_at = now(), void_reason = 'Returned' where id = $1 and status = 'applied'`, [use.id, RETURNED]);

@@ -36,7 +36,7 @@ import { canRetype, declineWords, newCardForm, newCardForPage, newCardMethod, re
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, spreadTaxAndFee, type GatewayPayment } from './payments-ledger.ts';
 import type { Sql, SqlPool } from './query.ts';
-import { assertAgreedTotal, asksForDiscount, discountRecord, holdSaleDiscounts, priceSale, saleDiscountsOn, savedSale, settleSaleDiscounts } from './sale-pricing.ts';
+import { assertAgreedTotal, assertStockOnBill, asksForDiscount, discountRecord, holdSaleDiscounts, priceSale, saleDiscountsOn, savedSale, settleSaleDiscounts } from './sale-pricing.ts';
 import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
 import { shopTaxMilli } from './tax.ts';
 import { followUpCollectResult, type FollowUpDeps } from './payment-followup.ts';
@@ -382,6 +382,14 @@ export async function handlePosCharge(input: {
       saleKey: key, locationId: draft.locationId, memberId: draft.memberId || null, familyId: saved.familyId || null,
       buyerName: stock?.buyerName || newCard?.walkIn?.name || '', source: 'desk', actorEmail: actor.email || null,
     }));
+    // With a discount, every piece that will leave the shelf has to be on this bill. Asked after the
+    // hold, which keeps the stock list as it is from here on.
+    if (asksForDiscount(body)) {
+      await assertStockOnBill(input.db, key, sale.lines, body.lineItems, 'Nothing was charged.').catch(async (err) => {
+        await letGoIfNotPaid(input.db!, key, 'Not paid');
+        throw err;
+      });
+    }
   }
   const result = await chargeStoredProfile(saleEnv, {
     idempotencyKey: key,
@@ -415,7 +423,8 @@ export async function handlePosCharge(input: {
       Object.assign(payment, { brand, last4: result.last4, methodLabel: savedMethodLabel(brand, result.last4, 'card') });
     }
     const row = await recordGatewayPayment(input.db, { ...payment, transactionId: result.transactionId });
-    if (discounting) await settleSaleDiscounts(input.db, key, 'done');
+    // Only the discounts this try held. A sale that went on with none never brings an earlier try's back.
+    if (discounting && sale.uses?.length) await settleSaleDiscounts(input.db, key, 'done');
     await settleAfterDeskPayment(input.db as unknown as SqlPool, { familyId: saved.familyId, memberId: draft.memberId, kinds: sale.lines.map(line => line.category) });
     receiptEmail = await emailSaleReceipt(input.db, input.followUp, row.paymentRef);
     paymentRef = row.paymentRef;

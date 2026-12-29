@@ -196,6 +196,82 @@ export function discountedTotals<T extends { amountCents: number; qty: number; t
   };
 }
 
+/**
+ * Which paid line each discounted use belongs to. The answer has one entry for each use: the place
+ * of its line in `paid`, or -1.
+ *
+ * A use is never joined to a ledger line by number, because the ledger drops $0 lines and renumbers
+ * the rest. It is joined by item, count and the amount that was paid for the line. The amount is what
+ * tells two lines of the same item apart when only one of them took a discount. The same words win
+ * when two lines fit. A use with nothing paid has no line.
+ */
+export function matchPaidUses(
+  paid: Array<{ refId?: string | null; description?: string | null; qty: number; amountCents: number }>,
+  uses: Array<{ refId: string; description: string; qty: number; paidCents: number }>,
+): number[] {
+  const taken = new Set<number>();
+  return uses.map((use) => {
+    if (!(use.paidCents > 0)) return -1;
+    const fits = (line: typeof paid[number], index: number) => !taken.has(index)
+      && String(line.refId || '').toLowerCase() === String(use.refId || '').toLowerCase()
+      && Number(line.qty) === Number(use.qty) && Number(line.amountCents) === Number(use.paidCents);
+    let at = paid.findIndex((line, index) => fits(line, index) && String(line.description || '') === String(use.description || ''));
+    if (at < 0) at = paid.findIndex(fits);
+    if (at >= 0) taken.add(at);
+    return at;
+  });
+}
+
+/** One entry of a sale's stock list: what leaves the shelf. */
+export type StockName = { itemId: string; name?: string; variant?: string; qty: number };
+
+/**
+ * The entries of a sale's stock list that no priced line names. Empty means every piece that would
+ * leave the shelf is on the bill.
+ *
+ * A line that says its place in the stock list is taken at its word when the item and the count are
+ * the same. Any other entry needs a line of its own with the same item and count. An item priced
+ * $0.00 in the catalog needs no line, because the register does not send one. An item with no SKU
+ * is sent with its name only, so it is found by its words. The size is not compared here: the shelf
+ * is counted by item, and a discounted line has its size checked by applyDiscounts.
+ */
+export function stockNotNamed(
+  stock: StockName[],
+  lines: Array<{ kind?: string; refId?: string | null; description?: string | null; qty: number; stockLine?: number | null }>,
+  items: Map<string, { sku: string | null; priceCents: number }>,
+): number[] {
+  const used = new Set<number>();
+  const named = new Set<number>();
+  const refsOf = (entry: StockName) => {
+    const id = String(entry.itemId || '').toLowerCase();
+    const sku = String(items.get(id)?.sku || '').toLowerCase();
+    return sku ? [id, sku] : [id];
+  };
+  const isItem = (line: typeof lines[number]) => line.kind == null || line.kind === 'item';
+  const fits = (entry: StockName, line: typeof lines[number]) => isItem(line) && !!line.refId
+    && refsOf(entry).includes(String(line.refId).toLowerCase()) && Number(line.qty) === Number(entry.qty);
+  lines.forEach((line, index) => {
+    const at = line.stockLine;
+    if (at == null || !Number.isInteger(at) || named.has(at) || !stock[at] || !fits(stock[at], line)) return;
+    named.add(at);
+    used.add(index);
+  });
+  const missing: number[] = [];
+  stock.forEach((entry, at) => {
+    if (named.has(at)) return;
+    let found = lines.findIndex((line, index) => !used.has(index) && fits(entry, line));
+    const item = items.get(String(entry.itemId || '').toLowerCase());
+    if (found < 0 && item && item.priceCents === 0) return;
+    if (found < 0 && item && !item.sku) {
+      const words = `${entry.name || ''}${entry.variant ? ` · ${entry.variant}` : ''}`;
+      found = lines.findIndex((line, index) => !used.has(index) && isItem(line) && !line.refId && Number(line.qty) === Number(entry.qty) && sameText(line.description, words));
+    }
+    if (found < 0) { missing.push(at); return; }
+    used.add(found);
+  });
+  return missing;
+}
+
 export const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
 /** Sizes and codes are compared without case or extra spaces. */

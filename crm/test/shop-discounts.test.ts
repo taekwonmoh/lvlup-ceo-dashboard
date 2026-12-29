@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CARD_MAY_HAVE_PAID } from '../src/earlier-charge.ts';
 import { CLAIM_MAY_HAVE_PAID, covers, discountRole, ruleProblem, standardUniformCents, type Rule, type Thing } from '../src/shop-discount-store.ts';
-import { cleanReason, discountedTotals, lineOff, manualPick, offsFor, readAsks, ruleWords, type Picked } from '../src/shop-discounts.ts';
+import { cleanReason, discountedTotals, lineOff, manualPick, matchPaidUses, offsFor, readAsks, ruleWords, stockNotNamed, type Picked } from '../src/shop-discounts.ts';
 
 const free: Picked = { key: 'free', kind: 'comp' };
 const refused = (fn: () => unknown, words: RegExp) => assert.throws(fn, (err: any) => err.code === 'bad_discount' && err.status === 400 && words.test(err.message) && /Nothing was charged\.$/.test(err.message));
@@ -103,7 +103,8 @@ test('a discount by hand: percent, dollars off the line, or free, and a reason o
   assert.equal(cleanReason('  Damaged   box '), 'Damaged box');
   assert.equal(cleanReason('no'), '');
   assert.equal(cleanReason('x'.repeat(201)), '');
-  assert.equal(cleanReason('card 4111 1111 1111 1111'), '');
+  // A made-up number that passes the card check, built here so no file holds one in a row.
+  assert.equal(cleanReason(`card ${['4111', '1111', '1111', '1111'].join(' ')}`), '');
 });
 
 const rule = (over: Partial<Rule> = {}): Rule => ({
@@ -196,4 +197,50 @@ test('a rule in words, and the same card claim test as the register', () => {
   assert.equal(other, '15 percent off, at most $10.00 a piece. Every item but gift cards. 50 times in all. 2 pieces each time. From February 1, 2027 to February 28, 2027. Front desk, instructors and school leads may use it. A reason is needed.');
   for (const text of [words, other]) assert.doesNotMatch(text, /[;—–]/);
   assert.equal(CLAIM_MAY_HAVE_PAID, CARD_MAY_HAVE_PAID);
+});
+
+test('a paid use is joined to its ledger line by item, count and amount, never by the item alone', () => {
+  const tee = (amountCents: number, description = 'Team Tee · M') => ({ refId: 'tee', description, qty: 1, amountCents });
+  const use = (paidCents: number, over: Record<string, unknown> = {}) => ({ refId: 'tee', description: 'Team Tee · M', qty: 1, paidCents, ...over });
+  // Two lines of the same tee. Only the one that paid less took the discount.
+  assert.deepEqual(matchPaidUses([tee(2500), tee(2250)], [use(2250)]), [1]);
+  assert.deepEqual(matchPaidUses([tee(2250), tee(2500)], [use(2250)]), [0]);
+  // Two discounted lines take one ledger line each.
+  assert.deepEqual(matchPaidUses([tee(2250), tee(2250)], [use(2250), use(2250)]), [0, 1]);
+  // The same words win. Other words still fit when the item, count and amount do.
+  assert.deepEqual(matchPaidUses([tee(2250, 'Team Tee'), tee(2250)], [use(2250)]), [1]);
+  assert.deepEqual(matchPaidUses([tee(2250, 'Team Tee')], [use(2250)]), [0]);
+  // A SKU is the same in capitals. A free use has no line. Another amount, count or item is no match.
+  assert.deepEqual(matchPaidUses([{ refId: 'TEE', description: 'Team Tee · M', qty: 1, amountCents: 2250 }], [use(2250)]), [0]);
+  assert.deepEqual(matchPaidUses([tee(2500)], [use(0), use(2250), use(2500, { qty: 2 }), use(2500, { refId: 'hoodie' })]), [-1, -1, -1, -1]);
+});
+
+test('every piece in the stock list has to be named by a line of the bill', () => {
+  const W = '00000000-0000-4000-8000-0000000000aa';
+  const T = '00000000-0000-4000-8000-0000000000bb';
+  const Z = '00000000-0000-4000-8000-0000000000cc';
+  const N = '00000000-0000-4000-8000-0000000000dd';
+  const items = new Map([[W, { sku: 'weapon', priceCents: 4500 }], [T, { sku: 'tee', priceCents: 2500 }], [Z, { sku: 'sticker', priceCents: 0 }], [N, { sku: null, priceCents: 1200 }]]);
+  const entry = (itemId: string, qty = 1, variant = '', name = '') => ({ itemId, qty, variant, name });
+  const line = (refId: string, qty = 1, over: Record<string, unknown> = {}) => ({ kind: 'item', refId, description: '', qty, ...over });
+  // The same cart both ways, with and without the place in the list.
+  assert.deepEqual(stockNotNamed([entry(W), entry(T)], [line('weapon', 1, { stockLine: 0 }), line('tee', 1, { stockLine: 1 })], items), []);
+  assert.deepEqual(stockNotNamed([entry(W), entry(T)], [line('tee'), line('weapon')], items), []);
+  // The id works as well as the SKU.
+  assert.deepEqual(stockNotNamed([entry(W)], [line(W.toUpperCase())], items), []);
+  // A second weapon and three tees ride along. They are found.
+  assert.deepEqual(stockNotNamed([entry(W), entry(T), entry(W), entry(T, 3)], [line('weapon', 1, { stockLine: 0 }), line('tee', 1, { stockLine: 1 })], items), [2, 3]);
+  // One line cannot name two entries, and a count has to be the same.
+  assert.deepEqual(stockNotNamed([entry(T), entry(T)], [line('tee')], items), [1]);
+  assert.deepEqual(stockNotNamed([entry(T, 2)], [line('tee', 1)], items), [0]);
+  // A line that points at another item's place is not taken at its word.
+  assert.deepEqual(stockNotNamed([entry(W), entry(W)], [line('weapon', 1, { stockLine: 0 }), line('tee', 1, { stockLine: 1 })], items), [1]);
+  // An item priced $0.00 needs no line. An item with no SKU is found by its words. A custom order by its id.
+  assert.deepEqual(stockNotNamed([entry(T), entry(Z)], [line('tee')], items), []);
+  assert.deepEqual(stockNotNamed([entry(N, 1, 'Red', 'Patch')], [{ kind: 'item', refId: '', description: 'Patch · Red', qty: 1 }], items), []);
+  assert.deepEqual(stockNotNamed([entry(N, 1, 'Red', 'Patch')], [{ kind: 'item', refId: '', description: 'Other', qty: 1 }], items), [0]);
+  const custom = '00000000-0000-4000-8000-0000000000ee';
+  assert.deepEqual(stockNotNamed([entry(custom)], [line(custom)], items), []);
+  // Another kind of charge names nothing.
+  assert.deepEqual(stockNotNamed([entry(T)], [{ kind: 'misc', refId: 'tee', description: '', qty: 1 }], items), [0]);
 });

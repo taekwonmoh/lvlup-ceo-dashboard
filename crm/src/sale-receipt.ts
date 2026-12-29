@@ -36,6 +36,7 @@ import { assertUuid } from './query.ts';
 import { platformRoleOf } from './scope.ts';
 import { detailText, loadCustoms, NO_RETURNS, WAIT, type CustomOrder } from './shop-custom.ts';
 import type { DiscountLine } from './shop-discount-store.ts';
+import { matchPaidUses } from './shop-discounts.ts';
 import { assertSwitch } from './staff-access.ts';
 import { LATE_MS, methodWords, missedReceiptTask, NEW_EMAIL_WORDS, tuitionReceiptKey } from './tuition-notices.ts';
 import { receiptParents } from './tuition-receipts.ts';
@@ -123,20 +124,21 @@ type ListedItem = { description: string; qty: number; amountCents: number; detai
 /**
  * The item list of a sale with its discounts. A discounted line says what it was and what came off.
  * A line a discount made free is not in the ledger, so it is added back at $0.00 with its retail
- * price. A use is matched to its paid line by item, words and count, in order, never by line number:
- * the ledger drops $0 lines and renumbers the rest.
+ * price. A use is matched to its paid line by item, count and the amount paid, never by line number:
+ * the ledger drops $0 lines and renumbers the rest. The amount keeps the note off a full price line
+ * of the same item.
  */
 export function withDiscounts(
-  items: ListedItem[], paidLines: Array<{ refId: string | null; description: string | null; qty: number }>, uses: DiscountLine[],
+  items: ListedItem[], paidLines: Array<{ refId: string | null; description: string | null; qty: number; amountCents: number }>, uses: DiscountLine[],
   choices: (refId: string) => string[] | undefined = () => undefined,
 ): ListedItem[] {
   if (!uses.length) return items;
   const out = items.map(item => ({ ...item }));
-  const taken = new Set<number>();
-  for (const use of uses.filter(one => one.paidCents > 0)) {
-    const at = paidLines.findIndex((line, index) => !taken.has(index) && String(line.refId || '') === use.refId && String(line.description || '') === use.description && line.qty === use.qty);
+  const paidUses = uses.filter(one => one.paidCents > 0);
+  const lineOf = matchPaidUses(paidLines, paidUses);
+  for (const [index, use] of paidUses.entries()) {
+    const at = lineOf[index];
     if (at < 0 || !out[at]) continue;
-    taken.add(at);
     out[at].details = [`Was ${dollars(use.listCents)}. ${use.ruleName} −${dollars(use.offCents)}.`, ...(out[at].details || [])];
   }
   for (const use of uses.filter(one => one.paidCents === 0)) {
