@@ -21,6 +21,7 @@
  * for the sender's next text to tell us.
  */
 import { featureOn } from './feature-flags.ts';
+import { notMerged } from './lead-switch.ts';
 import { SCHOOL_SENDERS } from './school-senders.ts';
 import type { Queryable } from './message-suppressions.ts';
 
@@ -82,10 +83,13 @@ export function schoolInText(body: string, schools: string[]): { locationId: str
 async function leadFor(pool: Queryable, key: string, schools: string[], sms = true): Promise<{ name: string | null; relation: string | null; locationId: string; leadId: string | null } | null> {
   // A text is matched by the phone, an email by the address. No school known yet means any school.
   const mine = (phone: string, emails: string[]) => sms ? phoneIs(phone) : `(${emails.map(email => `lower(btrim(${email})) = $1`).join(' or ')})`;
+  // A lead that was merged into another one is not who wrote: its messages moved to the lead that was kept,
+  // and nobody opens it any more. The kept lead is found by its own phone or email. '' before migration 283.
+  const unmerged = await notMerged(pool, 'leads').catch(() => '');
   const row = (await pool.query(
     `select location_id, name, joined, lead_id from (
        select location_id, coalesce(nullif(btrim(guardian_name), ''), btrim(child_name)) as name, pipeline_status = 'converted' as joined, created_at as at, id as lead_id
-         from leads where ${mine('phone', ['email', 'secondary_email'])}
+         from leads where ${mine('phone', ['email', 'secondary_email'])}${unmerged}
        union all
        select location_id, coalesce(nullif(btrim(guardian_name), ''), btrim(child_name)), status = 'converted', coalesce(joined_on, trial_on)::timestamptz, null::uuid
          from imported_leads where ${mine('phone', ['email'])}

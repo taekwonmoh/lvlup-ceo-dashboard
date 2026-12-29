@@ -13,12 +13,22 @@ const FOUND = [
   { id: id(4), kind: 'lead', name: 'Skeet Oak', locationId: 'goninjaW', status: 'new', rank: null, parent: 'Max Oak' },
 ];
 
-async function desk(o: { on?: boolean; canEnroll?: boolean } = {}) {
+/** What GET /v1/leads/:id answers for one lead, as much as the profile needs to draw its Message button. */
+const leadPage = (stage: string) => ({
+  lead: { id: id(2), locationId: 'waunakee', school: 'LVLUP Waunakee', side: 'lvlup', stage, stageLabel: stage === 'new' ? 'New lead' : 'First class booked', name: 'Sky Lee', unnamed: false,
+    studentName: 'Sky Lee', studentFirst: 'Sky', studentLast: 'Lee', parentName: 'Robin Lee', parentFirst: 'Robin', parentLast: 'Lee', birthDate: null, age: 7, ageFrom: 'typed', ageText: null,
+    email: 'robin.lee@example.test', secondaryEmail: null, phone: '+16085550177', source: 'lvlupma.com', sourceLabel: 'lvlupma.com', sourceGroup: 'website', createdAt: '2027-01-02T16:00:00.000Z', created: 'Sat, Jan 2 at 10:00 AM',
+    trialOn: null, memberId: null, mergedInto: null, mergedFrom: [] },
+  tags: [], notes: [], firstClass: null, requests: [], history: [], messages: [], can: { contact: true, edit: false, note: false, message: true },
+});
+
+async function desk(o: { on?: boolean; canEnroll?: boolean; hash?: string; stage?: string } = {}) {
   const asked: URLSearchParams[] = [];
   const me = { role: 'admin', platformRole: 'owner', email: 'kim@example.test', name: 'Kim Ortega', locationIds: [], allSchools: true, canFinance: true, moneySchools: null, canEnroll: o.canEnroll !== false,
     sides: { list: ['both', 'lvlup', 'goninja'], start: 'lvlup', goninja: ['goninjaW', 'goninjaV'], lvlup: ['waunakee', 'eastmad', 'verona', 'deforest'], afterSchool: ['goninjaW'], camps: [] },
     access: { revenue: true, billing: true, payroll: false, reports: true, pos: true, events: true, messaging: true, settings: true } };
-  const page = await openDesk('#messages', full, (call: Sent, query): Reply | undefined => {
+  const page = await openDesk(o.hash || '#messages', full, (call: Sent, query): Reply | undefined => {
+    if (call.path === '/v1/leads/' + id(2)) return ok(leadPage(o.stage || 'new'));
     if (call.path === '/v1/health') return ok({ staffMessages: '1', smsDelivery: '1', emailDelivery: '1', outboundMode: 'live' });
     if (call.path === '/v1/me' || call.path === '/v1/staff/me') return ok(me);
     if (call.path === '/v1/crm-flags') return ok({ flags: { message_leads: o.on !== false } });
@@ -63,6 +73,30 @@ test('a picked lead stays marked, and the review sends the lead through the usua
   assert.deepEqual(post.body.memberIds, [id(2)]);
   assert.equal(post.body.confirm, undefined, 'the review sends nothing');
   assert.match(page.text(), /Text 1 family\?/);
+});
+
+const chip = (html: string) => (/class="basket-chip">[\s\S]*?<\/button>/.exec(html) || [''])[0];
+
+test('Message on a lead\'s profile marks the recipient as a lead, like one picked from the search', async () => {
+  const page = await desk({ hash: '#lead/' + id(2) });
+  assert.match(page.html(), /data-act="lp-message"/);
+  await page.click('lp-message');
+  assert.match(page.text(), /Recipients · 1/);
+  assert.match(chip(page.html()), /Sky Lee \(parent Robin Lee\) <span class="meta">Lead<\/span>/);
+  assert.match(page.text(), /Review text to 1 person/, 'a lead is a person, not a student');
+  assert.equal(page.posts('/v1/messages/send').length, 0, 'opening it sends nothing');
+  page.fields['msg-body'] = 'See you at five.';
+  await page.click('msg-send');
+  assert.deepEqual(page.posts('/v1/messages/send')[0].body.memberIds, [id(2)], 'the lead goes through the usual path');
+  // A lead with a first class is marked Trial, the word the search uses for that stage.
+  const trial = await desk({ hash: '#lead/' + id(2), stage: 'trial_booked' });
+  await trial.click('lp-message');
+  assert.match(chip(trial.html()), /Sky Lee \(parent Robin Lee\) <span class="meta">Trial<\/span>/);
+  // While leads cannot be messaged the chip is as it was: no mark is added.
+  const off = await desk({ hash: '#lead/' + id(2), on: false });
+  await off.click('lp-message');
+  assert.match(chip(off.html()), /Sky Lee \(parent Robin Lee\)/);
+  assert.doesNotMatch(chip(off.html()), /class="meta"/);
 });
 
 test('with the switch off, or for a login that does not work with leads, the box is as it was', async () => {

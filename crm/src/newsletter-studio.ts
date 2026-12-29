@@ -3,6 +3,11 @@
  *
  * Staff create, preview, test, send, and schedule. A bot with messages.draft
  * may prepare a draft and cannot send or schedule one.
+ *
+ * A bot may ask for its newsletter to be sent (src/newsletter-bot-approval.ts). Only an owner answers:
+ *   GET  /v1/newsletters/:id/bot-send           what the bot asked, and how many people it goes to now
+ *   POST /v1/newsletters/:id/bot-send/approve   send that exact newsletter
+ *   POST /v1/newsletters/:id/bot-send/decline   say no. Nothing is sent
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -10,7 +15,9 @@ import { auditBot } from './bot-auth.ts';
 import { asInline, savePicture } from './email-pictures.ts';
 import { CrmError } from './errors.ts';
 import { isValidEmail } from './email-send.ts';
+import { botSendCard, decideBotSend, draftsWithOpenAsk } from './newsletter-bot-approval.ts';
 import { NEWSLETTER_RICH_FLAG, newsletterStudioOn, newsletterSwitchOn } from './newsletter-flag.ts';
+import { isOwner } from './owner-rules.ts';
 import { audienceOptions, BUILTIN_AUDIENCES, marketingBlocked, planAudience, readAudience, SCHOOL_NAMES, type NewsletterAudience } from './newsletter-audience.ts';
 import {
   brandLogoAttachment,
@@ -549,15 +556,6 @@ export async function sendNewsletterTest(input: Pick<Input, 'pool' | 'env' | 'de
   };
 }
 
-/**
- * The studio's own send, for a bot key that is allowed to send (newsletter-bot.ts). Nothing is
- * different from a person pressing Send: the audience is planned again, people who said no are held,
- * each school's sender is used, the batch size is the same and the send is in the history.
- */
-export async function queueNewsletterSend(input: Pick<Input, 'pool' | 'env' | 'deps' | 'now'>, actor: Actor, draft: Record<string, unknown>, audience: NewsletterAudience) {
-  return queueSend(input as Input, actor, draft, audience, null, null);
-}
-
 type StudioAnswer = { status: number; body: unknown; bytes?: Uint8Array; contentType?: string };
 
 /**
@@ -589,6 +587,8 @@ export async function handleNewsletters(input: Input): Promise<StudioAnswer> {
   if (action !== 'status') await requireOn(input.pool);
   if (!action) {
     const sendish = ['send', 'schedule', 'reschedule', 'continue', 'retry-uncertain', 'test', 'cancel'].includes(input.parts[3] || '') || (input.method !== 'GET' && input.parts[2] === 'images');
+    // The owner's yes to a bot's newsletter. A bot key is never the one who gives it.
+    if (input.parts[3] === 'bot-send') throw new CrmError(403, 'bot_cannot_approve', 'A bot key cannot approve a send. An owner approves it in the newsletter studio.');
     throw sendish
       ? new CrmError(403, 'bot_cannot_send', 'A bot can prepare a draft. A person sends it.')
       : new CrmError(403, 'bot_scope', 'This bot cannot do that.');
@@ -618,7 +618,11 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
         order by updated_at desc limit 50`,
       [actor.email, actor.role === 'admin'],
     )).rows;
-    return { status: 200, body: { drafts: rows.map(draftOut) } };
+    // For an owner: which of a bot's newsletters wait for their yes or no.
+    const asked = !bot && isOwner(actor)
+      ? await draftsWithOpenAsk(input.pool, rows.filter(row => row.bot_prepared === true && String(row.status) === 'draft').map(row => String(row.id)))
+      : new Set<string>();
+    return { status: 200, body: { drafts: rows.map(row => asked.has(String(row.id)) ? { ...draftOut(row), botAsksToSend: true } : draftOut(row)) } };
   }
 
   if (input.method === 'POST' && input.parts.length === 2) {
@@ -707,6 +711,23 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
 
   const draftId = input.parts[2];
   const draft = await loadDraft(input.pool, actor, draftId);
+
+  // A bot asked for this newsletter to be sent. Only an owner sees the ask and answers it. An approved one
+  // goes out by queueSend, the same as when a person presses Send: the audience is planned again, people who
+  // said no are held, each school's sender is used, the batch size is the same and the send is in the history.
+  if (input.parts[3] === 'bot-send') {
+    if (input.method === 'GET' && input.parts.length === 4) {
+      return { status: 200, body: { request: bot ? null : await botSendCard(input.pool, actor, draft) } };
+    }
+    const what = input.parts[4];
+    if (input.method === 'POST' && input.parts.length === 5 && (what === 'approve' || what === 'decline')) {
+      return await decideBotSend({
+        pool: input.pool, actor, byBot: !!bot, draft, what, body: input.body,
+        queue: (staff, claimed, audience) => queueSend(input, staff, claimed, audience, null, null),
+      });
+    }
+    throw new CrmError(404, 'not_found', 'Not found.');
+  }
 
   if (input.method === 'GET' && input.parts.length === 3) {
     return { status: 200, body: { draft: draftOut(draft) } };

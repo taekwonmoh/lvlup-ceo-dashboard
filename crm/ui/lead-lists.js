@@ -1,7 +1,7 @@
 /**
  * Two lead pages of the staff CRM: every first class that is coming up, and leads that may be the
  * same person. Both only read, except Merge, which the server allows only when its switch is on
- * and only for a school lead, a manager or an owner. See HOOKS.md, "window.CrmLeadLists".
+ * and only for a school lead or an owner. See HOOKS.md, "window.CrmLeadLists".
  */
 (function (root) {
   'use strict';

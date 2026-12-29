@@ -18,7 +18,10 @@ export async function newsletterStudioOn(db: Sql): Promise<boolean> {
 export const NEWSLETTER_RICH_FLAG = 'newsletter_rich_editor';
 /** A bot key may build a newsletter through /v1/bot/newsletters. Migration 292. */
 export const NEWSLETTER_BOT_FLAG = 'newsletter_bot';
-/** A bot key may send a newsletter to families. Migration 292. Off until the owner says yes. */
+/**
+ * A bot key may ask for a newsletter to go to families. Migration 292. Off until the owner turns it on.
+ * Even then a key sends nothing by itself: an owner approves each newsletter (newsletter-bot-approval.ts).
+ */
 export const NEWSLETTER_BOT_SEND_FLAG = 'newsletter_bot_send';
 
 /** One of the newsletter switches. A missing row, a missing table, or a database without 292 is off. */

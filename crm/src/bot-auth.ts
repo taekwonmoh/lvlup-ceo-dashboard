@@ -25,7 +25,8 @@ export const BOT_SCOPES = [
   'party.concierge',
   // A test copy of a newsletter to the person who made the key. Nobody else gets it.
   'newsletter.test',
-  // A newsletter to families. It also needs the switch newsletter_bot_send, which is off.
+  // Ask for a newsletter to go to families. It also needs the switch newsletter_bot_send, which is off, and
+  // an owner approves each one in the studio before anything is sent (newsletter-bot-approval.ts).
   'newsletter.send',
 ] as const;
 

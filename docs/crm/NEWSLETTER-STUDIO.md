@@ -77,7 +77,7 @@ Turn it on with `update crm_feature_flags set enabled = true where key = 'newsle
 
 ## A bot that writes newsletters
 
-[NEWSLETTER-FOR-AGENTS.md](NEWSLETTER-FOR-AGENTS.md) is the guide for an agent with a bot key. It sends blocks to `/v1/bot/newsletters`, behind the switch `newsletter_bot`, and the result is an ordinary draft in this studio. Sending to families by a bot is a third switch, `newsletter_bot_send`, and is off.
+[NEWSLETTER-FOR-AGENTS.md](NEWSLETTER-FOR-AGENTS.md) is the guide for an agent with a bot key. It sends blocks to `/v1/bot/newsletters`, behind the switch `newsletter_bot`, and the result is an ordinary draft in this studio. A third switch, `newsletter_bot_send`, lets a bot ask for its newsletter to be sent. It is off. A bot never sends to families by itself: an owner opens the newsletter here and approves it, and a newsletter that was changed after the bot asked cannot be approved.
 
 ## Overlap with pull request 425
 

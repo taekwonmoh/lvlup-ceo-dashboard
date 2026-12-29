@@ -13,7 +13,7 @@ A machine-readable copy of the shape is in [api/newsletter-doc.schema.json](api/
 | `bot_access` | Bot keys and every `/v1/bot/` route | already there |
 | `newsletter_studio` | The newsletter studio | already there |
 | `newsletter_bot` | The routes on this page | **off** |
-| `newsletter_bot_send` | A bot key may send to families | **off**. The owner has not said yes to this |
+| `newsletter_bot_send` | A bot key may ask for a newsletter to go to families. An owner approves each one in the studio before anything is sent | **off** |
 
 The owner turns a switch on with `update crm_feature_flags set enabled = true where key = 'newsletter_bot';`
 
@@ -25,7 +25,7 @@ An owner makes the key in Settings, Bot access. No key exists until they do.
 |---|---|
 | `messages.draft` | List, read, write and change its own newsletters, upload pictures, preview |
 | `newsletter.test` | Send one test copy to the person who made the key |
-| `newsletter.send` | Send to families. Refused while `newsletter_bot_send` is off |
+| `newsletter.send` | Ask for a newsletter to go to families. Refused while `newsletter_bot_send` is off. An owner approves each one |
 
 Every route on this page needs `messages.draft`. The test and the send need their own action as well.
 
@@ -41,7 +41,7 @@ Every request carries `Authorization: Bearer lvlupbot_...`. Every action is writ
 4. `POST /v1/bot/newsletters/{id}/preview` gives the email in HTML and plain text, how many people would get it, and `advice`.
 5. Fix what the advice says with `PATCH /v1/bot/newsletters/{id}`, and preview again.
 6. `POST /v1/bot/newsletters/{id}/test` sends one copy to the owner of the key.
-7. Tell the person that the draft is ready. They open Messages, Newsletters, and send it.
+7. Tell the person that the draft is ready. They open Messages, Newsletters, and send it. If the owner turned on `newsletter_bot_send` and the key has `newsletter.send`, the agent can ask for it to be sent instead (see "Send to families"). An owner still has to approve it there.
 
 ## The shape
 
@@ -185,12 +185,12 @@ All paths start with `/v1/bot/newsletters`. Bodies and answers are JSON, except 
 | `GET /audience/options?locationIds=` | `messages.draft` | Programs, ranks and saved groups an audience can name |
 | `GET ` (no more path) | `messages.draft` | This key's newsletters: `id`, `brand`, `subject`, `status`, `updatedAt` |
 | `POST ` (no more path) | `messages.draft` | A new newsletter from the shape above. Answers `{ "newsletter": { ... }, "sent": false }` |
-| `GET /{id}` | `messages.draft` | One newsletter as blocks, with `status` and `canEdit` |
+| `GET /{id}` | `messages.draft` | One newsletter as blocks, with `status` and `canEdit`. `sendRequest` says where an ask to send it stands, or is `null` |
 | `PATCH /{id}` | `messages.draft` | Change it. Send `version` and only what changes: `subject`, `preheader`, `brand`, `audience`, or the whole list of `blocks` |
 | `PUT /images` | `messages.draft` | Upload one picture. The body is the file itself. `Content-Type` is `image/jpeg`, `image/png` or `image/webp`. Up to 2 MB. Answers `{ "imageId", "width", "height", "advice" }` |
 | `POST /{id}/preview` | `messages.draft` | The email as it will be sent |
 | `POST /{id}/test` | `newsletter.test` | One test copy to the owner of the key |
-| `POST /{id}/send` | `newsletter.send` and the switch | To families. Refused today |
+| `POST /{id}/send` | `newsletter.send` and the switch | Ask for it to go to families. Refused today. It never sends by itself |
 
 A key sees only the newsletters it made. One made by a person or by another key answers `404`.
 
@@ -217,14 +217,43 @@ The test goes to the email address of the person who made the key. A bot cannot 
 
 **Off.** While `newsletter_bot_send` is off the answer is `403 bot_cannot_send`: "A bot cannot send a newsletter to families. Nothing was sent. A person opens it in the newsletter studio and sends it."
 
-If the owner turns it on, a send still needs all of this:
+A bot key never sends a newsletter to families by itself. If the owner turns the switch on, this call **asks**. Nothing goes out until an owner opens the newsletter in the studio and approves it there.
+
+The ask needs all of this:
 
 - the action `newsletter.send` on the key,
 - `"confirm": true`,
 - `"previewHash"` from a preview of the newsletter exactly as it is now,
 - `"recipientCount"` equal to the number of people the audience has at that moment.
 
-It then goes through the same path as a person pressing Send: people who unsubscribed are held, each school sends from its own address, emails go out 40 at a time, and the send shows in the studio history under the key's name. A bot cannot schedule.
+The answer is `202`:
+
+```json
+{
+  "queued": false,
+  "waitingForApproval": true,
+  "requestId": "…",
+  "recipientCount": 212,
+  "sentToFamilies": false,
+  "message": "Nothing was sent. An owner has to approve this exact newsletter in the newsletter studio. If it is changed before that, ask again. GET this newsletter to see where the ask stands."
+}
+```
+
+The same ask sent again, by a retry, is the same ask. Tell the person that the newsletter waits for an owner.
+
+`GET /{id}` then carries `sendRequest`: `{ "state", "askedAt", "recipientCount", "message" }`.
+
+| `state` | Meaning |
+|---|---|
+| `waiting` | An owner has not answered. Nothing was sent |
+| `approved` | An owner approved it, and it was sent the studio's usual way. `status` is `sending` or `sent` |
+| `declined` | An owner said no. Nothing was sent. Do not ask again unless a person says so |
+| `changed` | The newsletter was changed after the ask, by the bot or by a person. The ask no longer fits it. Preview again and ask again |
+| `closed` | A person scheduled or sent it from the studio themselves |
+
+The approval is for the exact newsletter that was asked about: its side, subject, preview line, blocks, pictures and audience. Any change after the ask needs a new ask and a new approval. No route lets a bot key approve: on the owner's route a key gets `403 bot_cannot_approve`.
+
+An approved newsletter goes through the same path as a person pressing Send: people who unsubscribed are held, each school sends from its own address, emails go out 40 at a time, and the send shows in the studio history under the key's name. A bot cannot schedule.
 
 ## Pictures
 
@@ -279,7 +308,7 @@ Reading a newsletter and sending the same blocks back changes nothing in it.
 | The whole newsletter | 120,000 characters of HTML |
 | One request | 1 MB of JSON |
 | Newsletters listed | The 50 changed most recently |
-| One key in 24 hours | 40 pictures, 30 new newsletters, 20 tests, 2 sends to families |
+| One key in 24 hours | 40 pictures, 30 new newsletters, 20 tests, 2 approved sends to families, 6 asks to send |
 
 ## When something is refused
 
@@ -312,6 +341,7 @@ Nothing is saved when there is a problem. Fix every entry and send the whole req
 | 401 | `unauthorized` | The key is wrong, expired or revoked |
 | 403 | `bot_scope` | The key does not have the action this route needs |
 | 403 | `bot_cannot_send` | Sending to families is off |
+| 403 | `bot_cannot_approve` | A bot key tried to approve a send. Only an owner does that, in the studio |
 | 404 | `not_found` | No newsletter of this key has that id, or a school is not one of the key's |
 | 409 | `bot_access_off`, `newsletter_studio_off`, `newsletter_bot_off` | A switch is off |
 | 409 | `not_editable` | A person scheduled or sent it |
@@ -331,6 +361,13 @@ Nothing is saved when there is a problem. Fix every entry and send the whole req
 4. Give the agent the key and this page.
 5. Its drafts show in Messages, Newsletters, for an admin. Open one, finish it and send it yourself.
 
-Leave `newsletter_bot_send` off unless you decide a bot may send to families without a person pressing Send. Before turning it on, decide which key gets `newsletter.send`, for which schools, and whether a preview and a count are enough of a check for you.
+`newsletter_bot_send` is for a bot that asks you to send. Decided Dec 29, 2026: a bot may send a newsletter to families only with the owner's approval tap. With the switch on and "Ask to send a newsletter to families" ticked on the key:
+
+1. The bot previews its newsletter and asks. Nothing is sent.
+2. In Messages, Newsletters, the draft says "a bot asks to send this". Open it. A box at the top says which key asked, when, and how many addresses it goes to now.
+3. Read the newsletter. **Approve and send** asks once more on the page, then sends that exact newsletter. **No, do not send** says no.
+4. If anything in the newsletter was changed after the bot asked, by you, by someone else or by the bot, the box says so and cannot be approved. Send it yourself with Send, or have the bot ask again.
+
+Only an owner of every school sees the box and can approve. A school lead, an owner login kept to some schools, and a bot key cannot. Every ask, yes and no is on record (`crm_bot_audit`: `bot_newsletter_send_asked`, `bot_newsletter_send`; `audit_log`: `newsletter_bot_send_approved`, `newsletter_bot_send_declined`). No new SQL file is needed for this: the switch from 292 is the only one.
 
 `newsletter_rich_editor` is a separate switch. It gives people the new tools in the studio: drag a corner of a picture, Banner, underline, fonts, numbered lists, emoji and the preview line. A bot's draft looks the same either way.

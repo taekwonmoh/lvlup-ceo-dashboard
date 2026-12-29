@@ -321,7 +321,11 @@
         out.reached += Number(res.body.reached) || 0;
         out.notReached += Number(res.body.notReached) || 0;
       });
-    }, Promise.resolve()).then(function () { return out; });
+    }, Promise.resolve()).then(function () {
+      // A free-class family the message reached is off the desk's call list on Today, so that list is read again.
+      if (out.reached && ctx.familiesTold) ctx.familiesTold();
+      return out;
+    });
   }
   function toldText(out) {
     if (out.failed && !out.reached) return ' The families could not be told. Call them.';

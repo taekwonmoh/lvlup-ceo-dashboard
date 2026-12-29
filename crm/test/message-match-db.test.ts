@@ -222,6 +222,32 @@ test('a message with no school takes the school of the lead it is attached to, u
   await pool.query(`update leads set converted_member_id = null where id = $1`, [ids.farLead]);
 });
 
+test('a lead that was merged into another one is skipped, and the lead that was kept is found', async () => {
+  const LVLUP = ['waunakee', 'eastmad', 'verona', 'deforest'];
+  const make = async (guardian: string, child: string, phone: string, email: string, daysAgo: number) => String((await pool.query(
+    `insert into leads (location_id, guardian_name, child_name, phone, email, pipeline_status, created_at) values ('waunakee', $1, $2, $3, $4, 'new', now() - make_interval(days => $5)) returning id`,
+    [guardian, child, phone, email, daysAgo])).rows[0].id);
+  // Two leads for one family, the same phone and email. The newer one was merged into the older one.
+  const kept = await make('Toni Reed', 'Ari Reed', '608-555-0171', 'toni.reed@example.test', 9);
+  const away = await make('Toni Reed', 'Ari Reed', '(608) 555-0171', 'toni.reed@example.test', 1);
+  const who = async (channel: 'sms' | 'email', from: string) => { const m = await matchSender(pool, channel, from, LVLUP); return [m.leadId, m.name, m.relation, m.locationId]; };
+  // Before the merge the newest lead is the one named.
+  assert.deepEqual(await who('sms', '+16085550171'), [away, 'Toni Reed', 'Lead', 'waunakee']);
+  await pool.query(`update leads set merged_into_id = $2, merged_at = now(), merged_by = 'owner@example.test', pipeline_status = 'lost', status = 'cold' where id = $1`, [away, kept]);
+  assert.deepEqual(await who('sms', '+16085550171'), [kept, 'Toni Reed', 'Lead', 'waunakee']);
+  assert.deepEqual(await who('email', 'toni.reed@example.test'), [kept, 'Toni Reed', 'Lead', 'waunakee']);
+  // The message is kept with the lead that was kept, never with the one that went away.
+  await flag('message_leads', true);
+  await incoming('sms', '+16085550171', 'Can we come Thursday?', LVLUP);
+  await flag('message_leads', false);
+  assert.deepEqual((await stored('+16085550171')).map(row => [row.lead_id, row.contact_name, row.contact_relation, row.location_id]), [[kept, 'Toni Reed', 'Lead', 'waunakee']]);
+  // A lead that went away with a number the kept lead does not have is not named. Nobody opens that lead any more.
+  const lone = await make('Uri Stone', 'Bo Stone', '608-555-0172', 'uri.stone@example.test', 2);
+  await pool.query(`update leads set merged_into_id = $2, merged_at = now(), merged_by = 'owner@example.test', pipeline_status = 'lost', status = 'cold' where id = $1`, [lone, kept]);
+  assert.deepEqual(await who('sms', '+16085550172'), [null, null, null, null]);
+  assert.deepEqual(await who('email', 'uri.stone@example.test'), [null, null, null, null]);
+});
+
 test('288 and its undo can each run twice, and the undo leaves what was attached', async () => {
   const up = await readFile(`${migrationsDir}/288_message_attach.sql`, 'utf8');
   const down = await readFile(`${migrationsDir}/undo/288_message_attach.sql`, 'utf8');

@@ -87,3 +87,12 @@ export function leadNames(row: {
   const p = parent && parent === parentTyped ? { first: one(row.guardian_first_name), last: one(row.guardian_last_name) } : split(parent);
   return { student, studentFirst: s.first, studentLast: s.last, parent, parentFirst: p.first, parentLast: p.last, unnamed: !student };
 }
+
+/**
+ * SQL: a first class that is on the books and still coming: booked or on the waiting list, in a class that
+ * runs. For `bookings b` joined to `class_sessions s`. The list of first classes and the "Trials this week"
+ * number on Today both count by this, so the number and the list it opens cannot disagree.
+ */
+export const COMING_FIRST_CLASS = `b.kind = 'trial' and b.status in ('booked', 'waitlist') and s.status = 'scheduled'`;
+/** SQL: the day of a class at its school. Every school is in America/Chicago. For `class_sessions s`. */
+export const TRIAL_DAY = `(s.starts_at at time zone 'America/Chicago')::date`;

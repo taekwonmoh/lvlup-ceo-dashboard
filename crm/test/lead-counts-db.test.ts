@@ -44,13 +44,13 @@ test('Today counts a lead with a first class as a trial and not as a lead, and a
   const before = await today();
   await lead('Ann');
   await lead('Bea'); // a first class on the books, and a stage nobody moved
-  await lead('Cal', { pipeline_status: 'trial_booked' });
+  await lead('Cal', { pipeline_status: 'trial_booked' }); // marked as a trial, with no class and no date: nothing is coming
   await lead('Dan');
   await kit.pool.query(`update leads set merged_into_id = $2, merged_at = now(), merged_by = 'owner@example.test' where id = $1`, [id.Dan, id.Ann]);
   await kit.pool.query(`insert into bookings (session_id, kind, lead_id, status) values ($1, 'trial', $2, 'booked')`, [await kit.klass({ hours: 30, title: 'Tigers' }), id.Bea]);
   const now = await today();
   assert.equal(now.leads - before.leads, 1, 'only Ann is a new lead');
-  assert.equal(now.trialsThisWeek - before.trialsThisWeek, 2, 'Bea and Cal');
+  assert.equal(now.trialsThisWeek - before.trialsThisWeek, 1, 'Bea, whose first class is tomorrow');
 });
 
 test('a trial whose family joined another way counts as joined, and a brother who was already a student does not', async () => {
@@ -95,4 +95,74 @@ test('one person who asked at three schools is one row in Find, and the row says
 test('Find shows the stage a lead is really in, and leaves out a merged lead', async () => {
   assert.deepEqual((await find('bea sample')).map(row => row.status), ['trial_booked']);
   assert.deepEqual(await find('dan sample'), []);
+});
+
+test('Trials this week counts the trials of today and the six days after it, by the school\'s day', async () => {
+  await kit.wipe();
+  const trials = async (query: string) => (await today(query)).trialsThisWeek;
+  const book = async (key: string, at: string, over: { school?: string; status?: string; klass?: string } = {}) => {
+    const klass = await kit.klass({ at: new Date(at), school: over.school || 'verona', title: 'Tigers', status: over.klass || 'scheduled' });
+    await kit.pool.query(`insert into bookings (session_id, kind, lead_id, status) values ($1, 'trial', $2, $3)`, [klass, await lead(key, { location_id: over.school || 'verona' }), over.status || 'booked']);
+  };
+  // Today is Wednesday, March 10, 2027 in Chicago. The clocks change on March 14, so the last day is on summer time.
+  const asOf = 'asOf=2027-03-10&side=lvlup';
+  assert.equal(await trials(asOf), 0);
+  await book('Yesterday', '2027-03-09T18:00:00-06:00');
+  assert.equal(await trials(asOf), 0, 'a class before today is not coming');
+  await book('Tonight', '2027-03-10T23:30:00-06:00'); // already March 11 in London
+  await book('Morning', '2027-03-10T00:15:00-06:00');
+  assert.equal(await trials(asOf), 2, 'today counts from its first minute to its last, by the school\'s clock');
+  await book('LastDay', '2027-03-16T23:30:00-05:00'); // today + 6, late in the evening
+  assert.equal(await trials(asOf), 3, 'the sixth day after today is in');
+  await book('DaySeven', '2027-03-17T00:15:00-05:00'); // today + 7, just after midnight at the school
+  assert.equal(await trials(asOf), 3, 'the seventh day after today is out');
+  await book('Waiting', '2027-03-12T17:00:00-06:00', { status: 'waitlist' });
+  assert.equal(await trials(asOf), 4, 'a place on the waiting list is on the list of first classes, so it counts');
+  await book('Canceled', '2027-03-12T17:00:00-06:00', { status: 'cancelled' });
+  await book('ClassOff', '2027-03-13T10:00:00-06:00', { klass: 'cancelled' });
+  await book('Came', '2027-03-11T17:00:00-06:00', { status: 'no_show' });
+  assert.equal(await trials(asOf), 4, 'a canceled booking, a canceled class and a missed class are not coming');
+  // A lead that was merged into another one is counted once, as the lead that was kept.
+  await book('Twin', '2027-03-12T18:00:00-06:00');
+  assert.equal(await trials(asOf), 5);
+  await kit.pool.query(`update leads set merged_into_id = $2, merged_at = now(), merged_by = 'owner@example.test' where id = $1`, [id.Twin, id.Tonight]);
+  assert.equal(await trials(asOf), 4);
+  // A trial with a date and no class (Book a trial on the Leads page) counts on its date, once.
+  await lead('DateOnly', { pipeline_status: 'trial_booked', trial_on: '2027-03-15' });
+  assert.equal(await trials(asOf), 5);
+  await lead('DateLater', { pipeline_status: 'trial_booked', trial_on: '2027-03-17' });
+  await lead('DateBefore', { pipeline_status: 'trial_booked', trial_on: '2027-03-09' });
+  await lead('NoDate', { pipeline_status: 'trial_booked' });
+  assert.equal(await trials(asOf), 5, 'a date outside the seven days, or no date at all, is not counted');
+  // A lead whose class is in the seven days is counted by the class, not a second time by the date on the lead.
+  await kit.pool.query(`update leads set pipeline_status = 'trial_booked', trial_on = '2027-03-10' where id = $1`, [id.Morning]);
+  assert.equal(await trials(asOf), 5);
+  // One school is its own number, and the other side has none of these.
+  await book('Waunakee', '2027-03-11T17:00:00-06:00', { school: 'waunakee' });
+  assert.equal(await trials(asOf), 6);
+  assert.equal(await trials('asOf=2027-03-10&locationId=verona'), 5);
+  assert.equal(await trials('asOf=2027-03-10&locationId=waunakee'), 1);
+  assert.equal(await trials('asOf=2027-03-10&side=goninja'), 0);
+  // The window moves with the day: a week later the class of the 17th and the trial dated the 17th are what is left.
+  assert.equal(await trials('asOf=2027-03-17&side=lvlup'), 2);
+});
+
+test('the number on Today is the number the list of first classes gives for the next 7 days', async () => {
+  await kit.wipe();
+  const list = async (query = 'side=lvlup') => {
+    const res = await kit.api('GET', '/v1/leads/first-classes?' + query, undefined, owner());
+    assert.equal(res.status, 200, res.text);
+    return res.json as any;
+  };
+  const book = async (key: string, hours: number, school = 'verona', status = 'booked') => kit.pool.query(
+    `insert into bookings (session_id, kind, lead_id, status) values ($1, 'trial', $2, $3)`, [await kit.klass({ hours, school, title: 'Tigers' }), await lead(key, { location_id: school }), status]);
+  await book('Soon', 26);
+  await book('Wait', 50, 'verona', 'waitlist');
+  await book('Far', 24 * 12);
+  await book('Off', 30, 'verona', 'cancelled');
+  await book('West', 28, 'waunakee');
+  const [all, verona] = [await list(), await list('side=lvlup&locationId=verona')];
+  assert.deepEqual([all.rows.length, all.thisWeek, verona.thisWeek], [4, 3, 2]);
+  assert.equal((await today('side=lvlup')).trialsThisWeek, all.thisWeek);
+  assert.equal((await today('side=lvlup&locationId=verona')).trialsThisWeek, verona.thisWeek);
 });

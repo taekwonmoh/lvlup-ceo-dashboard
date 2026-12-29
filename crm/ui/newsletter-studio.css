@@ -52,6 +52,10 @@
 .nl-width input { width: 84px; min-height: 44px; border: 1px solid #e5e7eb; border-radius: 12px; padding: 8px 10px; background: #ffffff; }
 .nl-image-bar #nl-size { align-self: center; }
 .nl-confirm { margin-top: 12px; padding: 12px; border: 1px solid #e5e7eb; border-radius: 12px; }
+/* A bot asks to send this newsletter. It sits above the subject, so the owner reads it first. */
+.nl-bot-ask { margin: 0 0 16px; border-color: #111827; }
+.nl-bot-ask p { margin: 0 0 10px; }
+.nl-bot-ask .big { min-height: 44px; }
 .nl-drafts-box summary { display: none; }
 .nl-drafts-box h2:first-of-type { margin-top: 0; }
 @media (min-width: 1181px) {
