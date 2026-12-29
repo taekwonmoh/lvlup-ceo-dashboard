@@ -10,11 +10,13 @@ import { auditBot } from './bot-auth.ts';
 import { asInline, savePicture } from './email-pictures.ts';
 import { CrmError } from './errors.ts';
 import { isValidEmail } from './email-send.ts';
-import { newsletterStudioOn } from './newsletter-flag.ts';
+import { NEWSLETTER_RICH_FLAG, newsletterStudioOn, newsletterSwitchOn } from './newsletter-flag.ts';
 import { audienceOptions, BUILTIN_AUDIENCES, marketingBlocked, planAudience, readAudience, SCHOOL_NAMES, type NewsletterAudience } from './newsletter-audience.ts';
 import {
   brandLogoAttachment,
+  cleanPreheader,
   deliveredParts,
+  PREHEADER_MAX,
   prepareBody,
   starterTemplate,
   wrapNewsletter,
@@ -158,6 +160,7 @@ function draftOut(row: Record<string, unknown>) {
     brand: String(row.brand),
     subject: String(row.subject || ''),
     html: String(row.html || ''),
+    preheader: String(row.preheader || ''),
     audience: row.audience || {},
     status: String(row.status),
     scheduledAt: row.scheduled_at,
@@ -194,6 +197,15 @@ function readHtml(value: unknown): string {
 function readSubject(value: unknown): string {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
   if (text.length > 200) throw new CrmError(400, 'bad_subject', 'Write a subject under 200 characters.');
+  return text;
+}
+
+/** The preview line. No name tag: the subject has none either, and a tag nobody filled in would show in the inbox. */
+export function readPreheader(value: unknown): string {
+  const text = cleanPreheader(value);
+  if (text.length > PREHEADER_MAX) throw new CrmError(400, 'bad_preheader', `Keep the preview line under ${PREHEADER_MAX} characters.`);
+  if (/\{\{?\s*[a-z_]+\s*\}?\}/i.test(text)) throw new CrmError(400, 'bad_preheader', 'The preview line cannot use a name tag like {first}. Write it without one.');
+  if (/<[a-z/!]/i.test(text)) throw new CrmError(400, 'bad_preheader', 'The preview line is plain words. Take out the HTML.');
   return text;
 }
 
@@ -257,6 +269,7 @@ async function deliverRecipient(
     person,
     locationId: String(recipient.location_id),
     unsubscribeUrl,
+    preheader: String(draft.preheader || ''),
   }) : null;
   if (!unsubscribeUrl || !parts || !parts.html.includes(unsubscribeUrl)) {
     await input.pool.query(
@@ -536,7 +549,9 @@ export async function handleNewsletters(input: Input): Promise<StudioAnswer> {
 async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promise<StudioAnswer> {
   if (input.method === 'GET' && input.parts[2] === 'status' && input.parts.length === 3) {
     if (!input.actor && !bot) throw new CrmError(401, 'unauthorized', 'Sign in required.');
-    return { status: 200, body: { on: await newsletterStudioOn(input.pool) } };
+    const on = await newsletterStudioOn(input.pool);
+    // `rich` is the switch for the new editor tools. The page shows them only while both are on.
+    return { status: 200, body: { on, rich: on && await newsletterSwitchOn(input.pool, NEWSLETTER_RICH_FLAG) } };
   }
   await requireOn(input.pool);
   const actor = asActor(input.actor, bot);
@@ -656,6 +671,14 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
         where id = $1 returning *`,
       [draft.id, html, subject, JSON.stringify(audience), brand],
     )).rows[0];
+    // The preview line is one of the new editor tools. With that switch off it is not read, so the save is as before.
+    if (input.body.preheader != null && await newsletterSwitchOn(input.pool, NEWSLETTER_RICH_FLAG)) {
+      const lined = (await input.pool.query(
+        `update newsletter_studio_drafts set preheader = $2 where id = $1 returning *`,
+        [draft.id, readPreheader(input.body.preheader)],
+      )).rows[0];
+      return { status: 200, body: { draft: draftOut(lined), saved: true } };
+    }
     return { status: 200, body: { draft: draftOut(row), saved: true } };
   }
 
@@ -665,6 +688,10 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
        values ($1, $2, $3, $4, $5::jsonb, $6) returning *`,
       [actor.email, draft.brand, draft.subject, draft.html, JSON.stringify(draft.audience || {}), draft.id],
     )).rows[0];
+    if (draft.preheader) {
+      const lined = (await input.pool.query(`update newsletter_studio_drafts set preheader = $2 where id = $1 returning *`, [row.id, draft.preheader])).rows[0];
+      return { status: 200, body: { draft: draftOut(lined) } };
+    }
     return { status: 200, body: { draft: draftOut(row) } };
   }
 
@@ -685,13 +712,14 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
       : bot ? (sample ? { ...BOT_PREVIEW_PERSON, locationId: sample.locationId } : null) : sample;
     // Not the family's real link: that one works, and somebody looking at the preview could press it.
     const previewUnsub = '#';
+    const preheader = String(draft.preheader || '');
     const previewBody = shown
       ? (deliveredParts({
         brand: brandOf(draft.brand), html, person: shown, locationId: shown.locationId,
-        unsubscribeUrl: previewUnsub, preview: true, previewImages,
-      })?.html || wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub }))
-      : wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub });
-    const picture = { html: previewBody, subject, deliveryOn: emailChannelEnabled(input.env), testMode: outboundRestricted(input.env) };
+        unsubscribeUrl: previewUnsub, preview: true, previewImages, preheader,
+      })?.html || wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub, preheader }))
+      : wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub, preheader });
+    const picture = { html: previewBody, subject, ...(preheader ? { preheader } : {}), deliveryOn: emailChannelEnabled(input.env), testMode: outboundRestricted(input.env) };
     if (!plan) return { status: 200, body: { pictureOnly: true, ...picture } };
     return {
       status: 200,
@@ -732,6 +760,7 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
       person: { first: 'Alex', last: 'Example', familyLast: 'Example', name: 'Alex Example' },
       locationId: actor.locationIds[0] || 'waunakee',
       unsubscribeUrl,
+      preheader: String(draft.preheader || ''),
     });
     if (!parts || !parts.html.includes(unsubscribeUrl)) throw new CrmError(400, 'bad_message', 'Write the newsletter first.');
     const images = [...await loadImages(input.pool, parts.imageIds), brandLogoAttachment(brandOf(draft.brand))];
