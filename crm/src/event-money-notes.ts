@@ -39,14 +39,17 @@ export async function spotNoteOpen(db: Queryable, registrationId: string): Promi
 export const closeStillOnRoster = (db: Pick<Queryable, 'query'>, registrationId: string) =>
   closePaymentTasks(db, 'idempotency_key = $1', [`event-refunded-on-roster:${registrationId}`]);
 
-type PaidSpot = {
+/** What of a payment says whose spot it paid for. */
+type SpotPayment = Pick<PaidPayment, 'paymentRef' | 'source' | 'lines'>;
+
+export type PaidSpot = {
   registrationId: string; off: boolean; waitlisted: boolean; name: string; eventId: string; eventName: string; locationId: string | null; from: string | null; to: string | null; lineNos: number[];
   /** The payment says which part is theirs. When it does not, lineNos is every line. */
   known: boolean;
 };
 
 /** Everybody whose spot this payment paid for. */
-export const paidSpots = async (db: Queryable, paid: PaidPayment): Promise<PaidSpot[]> => (mayBeEvent(paid) ? spotsOn(db, paid, paid.lines) : []);
+export const paidSpots = async (db: Queryable, paid: SpotPayment): Promise<PaidSpot[]> => (mayBeEvent(paid) ? spotsOn(db, paid, paid.lines) : []);
 
 /** The other date of a tournament package has no money of its own: this payment paid for it too. */
 export async function otherDates(db: Queryable, spots: PaidSpot[]): Promise<PaidSpot[]> {
@@ -62,7 +65,7 @@ export async function otherDates(db: Queryable, spots: PaidSpot[]): Promise<Paid
 }
 
 /** Everybody whose spot this payment paid for and who has something on these lines. Someone whose part is not known counts for every line. */
-async function spotsOn(db: Queryable, paid: PaidPayment, lines: MoneyLine[]): Promise<PaidSpot[]> {
+async function spotsOn(db: Queryable, paid: SpotPayment, lines: MoneyLine[]): Promise<PaidSpot[]> {
   const rows = (await db.query(
     `select r.id::text as id, r.status, e.id::text as event_id, e.name as event_name, e.location_id, to_char(e.starts_on, 'YYYY-MM-DD') as starts, to_char(e.ends_on, 'YYYY-MM-DD') as ends, ${SPOT_NAME} as name
        from event_registrations r join events e on e.id = r.event_id left join members m on m.id = r.member_id left join leads l on l.id = r.lead_id
@@ -94,7 +97,7 @@ function stillHere(paid: PaidPayment, taken: MoneyTaken | undefined, lineNos: nu
 }
 
 /** The payment can be for an event sign-up: taken online for one, or at the register for something with a number. */
-export const mayBeEvent = (paid: PaidPayment) => paid.source === 'event' || paid.lines.some(line => line.refId);
+export const mayBeEvent = (paid: Pick<PaidPayment, 'source' | 'lines'>) => paid.source === 'event' || paid.lines.some(line => line.refId);
 
 /**
  * Money went back on a payment, whoever sent it and from whichever page. For everybody it was for:

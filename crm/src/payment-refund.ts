@@ -4,7 +4,7 @@
  * POST /v1/billing/payments/:paymentRef/refund
  *   { amountCents, reason, idempotencyKey, confirm: true, wentBackCents?, itemId?, lineNo?, registrationId?, eventId? }
  * itemId is only for a camp payment: the child and date the money is for. See gn-owed.ts.
- * lineNo is only for a tournament payment for more than one person: the line of the person it is for. See tournament-money.ts.
+ * lineNo is only for an event payment for more than one person: the line of the person it is for. See tournament-money.ts and event-refund-people.ts.
  * takesOff (event sign-ups) and cancelsParty (a party) are what the refund window said is canceled after the
  * refund. This route cancels nothing. It keeps the choice, so a task says so until the booking is canceled.
  *

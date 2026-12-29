@@ -15,10 +15,11 @@ import { assertFinance, assertStaff, canSeeLocation, type Actor } from './auth.t
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { eventRefundPeople } from './event-refund-people.ts';
 import { toCsv } from './financials.ts';
 import { campParts, type CampPart } from './gn-owed.ts';
 import { linesTotal, loadMoneyTaken, waitingText, type MoneyLine, type MoneyTaken } from './money-back.ts';
-import { refundPeople, type RefundPerson } from './tournament-money.ts';
+import type { RefundPerson } from './tournament-money.ts';
 import { receiptEmailsSending, type FollowUpEnv } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { plain } from './payments-export.ts';
@@ -310,7 +311,7 @@ async function campsOf(db: Queryable, rows: Record<string, unknown>[], taken: Ma
   return out;
 }
 
-/** Who the tournament payments for two or more people on this page were for. */
+/** Who the event payments for two or more people on this page were for. */
 async function peopleOf(db: Queryable, rows: Record<string, unknown>[], taken: Map<string, MoneyTaken>): Promise<Map<string, RefundPerson[]>> {
   const lines = (await db.query(
     `select payment_ref::text as ref, line_no, ref_id, (amount_cents + tax_cents + fee_cents)::int as cents from manual_payments
@@ -319,7 +320,7 @@ async function peopleOf(db: Queryable, rows: Record<string, unknown>[], taken: M
   const refs = [...new Set(lines.map(line => String(line.ref)))].map(paymentRef => ({
     paymentRef, lines: lines.filter(line => line.ref === paymentRef).map((line): MoneyLine => ({ lineNo: Number(line.line_no), kind: 'event', description: null, refId: line.ref_id == null ? null : String(line.ref_id), qty: 1, amountCents: Number(line.cents), taxCents: 0, feeCents: 0 })),
   }));
-  return refundPeople(db as unknown as Sql, refs.filter(one => one.lines.length > 1), taken);
+  return eventRefundPeople(db, refs.filter(one => one.lines.length > 1), taken);
 }
 
 const TYPE_LABEL: Record<Transaction['type'], string> = {
