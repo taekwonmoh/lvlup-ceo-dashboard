@@ -54,7 +54,8 @@ async function comingChanges(db: SqlPool, today: string, through: string) {
   for (const row of (await db.query(
     `select distinct on (t.membership_id) t.membership_id::text as membership_id, t.effective_on::text as on_day, t.to_location_id, t.amount_cents, p.name, p.interval::text as interval,
             -- An imported plan can name the wrong rhythm. The change keeps the schedule's own when both plans say the same, like applyTransfer.
-            p.interval = old.interval and not (p.offered and p.id <> ms.plan_id) as keeps_rhythm,
+            -- An upgrade never changes the rhythm (keep_rhythm, migration 279). Read through json, so a database from before it answers.
+            coalesce((to_jsonb(t)->>'keep_rhythm')::boolean, false) or (p.interval = old.interval and not (p.offered and p.id <> ms.plan_id)) as keeps_rhythm,
             exists (select 1 from imported_billing_schedules s where s.membership_id = t.membership_id and s.schedule_status in ('active', 'paused')) as billed
        from membership_transfers t join memberships ms on ms.id = t.membership_id join plans p on p.id = t.to_plan_id left join plans old on old.id = ms.plan_id
       where t.applied_at is null and t.effective_on between $1::date and $2::date and t.amount_cents is not null

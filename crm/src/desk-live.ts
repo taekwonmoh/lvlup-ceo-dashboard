@@ -34,6 +34,7 @@ import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
 import { profileTop } from './profile-alerts.ts';
 import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
+import { upgradeViews } from './upgrade-flow.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import type { Sql, SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
@@ -983,7 +984,9 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
        left join lateral (
          select t.id::text as id, t.effective_on::text as effective_on, t.amount_cents, t.created_by, q.name as plan_name,
                 -- The rhythm the bill will really have: its own when the change keeps it (keepsRhythm in membership-lifecycle.ts).
-                case when q.interval::text = p.interval::text and not coalesce(q.offered and q.id <> ms.plan_id, false)
+                -- An upgrade never changes the rhythm (keep_rhythm, migration 279). Read through json, so a database from before it answers.
+                case when coalesce((to_jsonb(t)->>'keep_rhythm')::boolean, false)
+                       or (q.interval::text = p.interval::text and not coalesce(q.offered and q.id <> ms.plan_id, false))
                      then coalesce((select s.billing_cadence from imported_billing_schedules s
                                      where s.membership_id = ms.id and s.schedule_status in ('active', 'paused')
                                      order by (s.schedule_status = 'active') desc, s.amount_cents, s.id limit 1), q.interval::text)
@@ -1169,6 +1172,8 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       top: await profileTop(pool, actor, env as RecurringBillingEnv, { person, lastClassOn: String(facts.last_class_on || ''), money }),
       contacts: contacts.map(row => (access ? { ...contactView(row), access: access.get(String(row.id)) ?? null } : contactView(row))),
       ...(access || switches.family_links ? { familyAccounts: { logins: !!access, links: switches.family_links, canChange: isLead(actor) } } : {}),
+      // The upgrades of this student and what is still to pay for them. The key is absent while the switch is off.
+      ...(switches.upgrade_flow ? { upgradeFlow: { upgrades: await upgradeViews(pool, actor, 'u.member_id = $1', [memberId], chicagoToday()).catch(() => []) } } : {}),
       charges: false,
       sample: false,
     },

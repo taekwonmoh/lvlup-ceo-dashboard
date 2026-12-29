@@ -376,7 +376,8 @@ export async function loadStudents(db: Sql, memberIds: string[], fromDay: string
                 join memberships ms on ms.id = mm.membership_id
                 cross join lateral ${PLAN_NAMES_SQL} has
                 left join lateral (
-                  select t.effective_on, ${planJson('p.name')} as plan
+                  -- The class access day of an upgrade, when staff picked one (migration 279). Else the day of the change.
+                  select coalesce((to_jsonb(t)->>'access_on')::date, t.effective_on) as effective_on, ${planJson('p.name')} as plan
                     from membership_transfers t join plans p on p.id = t.to_plan_id
                     left join class_access_plans c on c.name_key = public.class_name_key(p.name)
                    where t.membership_id = ms.id and t.applied_at is null
