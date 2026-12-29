@@ -30,6 +30,9 @@ export const FEATURE_KEYS = [
   'shop_custom_orders',
   'shop_rank_picks',
   'staff_schedule',
+  'shop_discounts',
+  'adp_auto_orders',
+  'shop_free_email',
 ] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];
