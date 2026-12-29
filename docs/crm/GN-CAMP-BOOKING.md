@@ -191,7 +191,7 @@ The side has to be on, and the login has to have the location, as for every path
 | `POST sessions/:id/price` `{ cents, afterSchoolCents, was: { cents, afterSchoolCents } }` | manager | Its own price. null is the usual one |
 | `GET pay-config?locationId=` | desk with register | The card form |
 | `POST orders/quote` | desk | As on the website, plus `special`. A closed date can be used too |
-| `POST orders` | desk with register | Book for a caller and charge the card. As `pay`, plus the fields below |
+| `POST orders` | desk with register | Book for a family and charge the card. As `pay`, plus the fields below |
 | `GET orders/:key` | desk | What happened to a payment |
 | `POST orders/:orderId/place` `{ itemId, sessionId }` | desk | A paid child without a spot gets one |
 | `POST spots/:id/move` `{ version, sessionId, note, saw }` | desk | To another date of the same program and location. After the first date is over: a manager, to a date still to come. `use_credit`: a no-school day or a night that starts in less than 24 hours is taken off, and the free credit is used for the new date |
@@ -211,7 +211,7 @@ The side has to be on, and the login has to have the location, as for every path
 
 `orders` and `GET orders/:key` answer as the website does, plus `orderId`. The roster's `may` also has `giveAllBack`, `giveBackPart` (a part back while the child stays), and `website` (a manager).
 
-**Book for a caller.** For each child also `kidId` or `memberId` to use a child who is on file. `care` can be left out and asked later; the list then says "Nothing on file". `special` on a child: `{ "percentOff": 10, "reason": "Emailed on Dec 28" }` or `{ "cents": 25000, "reason": "..." }`. It replaces the early price, it is never added to it. The reason is kept with the child. Any desk login can give a percent that is in the early steps of that program, also one that has ended. Everything else needs a manager. The reason is needed: `reason_required`. A child with `kidId` or `memberId` keeps the name that is on file. A birth date or an `age` is needed only for a child who is new. `buyer.email` can be the school's own when a caller has none.
+**Book for a family.** For each child also `kidId` or `memberId` to use a child who is on file. `care` can be left out and asked later; the list then says "Nothing on file". `special` on a child: `{ "percentOff": 10, "reason": "Emailed on Dec 28" }` or `{ "cents": 25000, "reason": "..." }`. It replaces the early price, it is never added to it. The reason is kept with the child. Any desk login can give a percent that is in the early steps of that program, also one that has ended. Everything else needs a manager. The reason is needed: `reason_required`. A child with `kidId` or `memberId` keeps the name that is on file. A birth date or an `age` is needed only for a child who is new. `buyer.email` can be the school's own when a caller has none.
 
 **What `GET booking` answers.**
 ```json
@@ -362,7 +362,7 @@ Nothing changes for a family in part 1. Do the parts in this order.
 4. **Staff pages.** With the Worker from before they show no new button.
 5. **goninja.net.** It asks the Worker which programs are on. All are off, so every page keeps the notice it has today.
 6. **Look.** Open goninja.net/summer-camp: the notice is there. Open Camps in the CRM as an owner: every date says "Not on the website", and Booking email says "Off".
-7. **Who sees it.** The Go Ninja side is open to owners, and to logins an owner named (`GO-NINJA-SIDE.md`). The front desk cannot open Camps or Book for a caller until its login is named. Do not set `open_to` to `'staff'` for this. Families can book while it says `'owners'`.
+7. **Who sees it.** The Go Ninja side is open to owners, and to logins an owner named (`GO-NINJA-SIDE.md`). The front desk cannot open Camps or Book for a family until its login is named. Do not set `open_to` to `'staff'` for this. Families can book while it says `'owners'`.
 8. **Card accounts.** `whyNot` on the Prices and booking part says when a location cannot take cards. Each location needs its own Authorize.net login and key in the Worker, and its public client key. Nobody can see that from the code, so read it there before part 4.
 
 ### 2. Load the GymDesk list and compare
@@ -410,7 +410,7 @@ One program at one location at a time. Look at "Needs a look" on the Camps page 
 
 The booking email has its own switch and can be off while booking is on.
 
-To stop booking: the same switch. The notice on goninja.net comes back by itself, the next time a page is opened. A page that is open already is told "not open" when it asks for a total or presses Pay, and nothing is charged. To stop one date only, close that date. Paid children stay on the lists. Private links, refunds, moves, and Book for a caller keep working. A payment that is being checked is still finished.
+To stop booking: the same switch. The notice on goninja.net comes back by itself, the next time a page is opened. A page that is open already is told "not open" when it asks for a total or presses Pay, and nothing is charged. To stop one date only, close that date. Paid children stay on the lists. Private links, refunds, moves, and Book for a family keep working. A payment that is being checked is still finished.
 
 ## Go back
 

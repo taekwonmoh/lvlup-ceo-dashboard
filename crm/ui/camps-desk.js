@@ -1,7 +1,7 @@
 /* Camps and Parent Night Out on the Go Ninja side: every date with its number of spots, the roster,
  * add a child by hand, and a roster to print. The number is changed right where it is shown.
  * Nobody is ever removed by a lower number. Money, prices and the website are in gn-booking.js, and
- * "Book for a caller" is in gn-caller.js. Both show only when the server knows about booking. */
+ * "Book for a family" is in gn-caller.js. Both show only when the server knows about booking. */
 (function (root) {
   var KIND = { summer_week: 'Camp week', no_school_day: 'No-school day', parent_night_out: 'Parent Night Out' };
   var PAID = { not_paid: 'Not paid yet', gymdesk: 'Paid in GymDesk', other: 'Paid another way' };
@@ -184,7 +184,7 @@
     var openId = ctx.ui.gnOpen || '';
     var body = row.body;
     var head = '<div class="gn-head' + (openId ? ' behind' : '') + '"><div><h1>' + name + '</h1><p class="lede"' + (body ? '' : ' role="status"') + '>' + where + (body || row.state === 'error' ? '' : '. Loading the dates.') + '</p></div>' +
-      (body && (body.may.addDate || caller(ctx)) ? '<div class="gn-head-acts">' + (body.may.addDate ? k.button(ctx, 'cd-date', 'Add a date', { id: 'cd-date' }, caller(ctx) ? 'big' : 'big primary') : '') + (caller(ctx) ? k.button(ctx, 'gc-open', 'Book for a caller', { id: 'gc-open' }, 'big primary') : '') + '</div>' : '') + '</div>' + (row.message && body ? '<p class="gn-old" role="status">' + esc(ctx, row.message) + '</p>' : '');
+      (body && (body.may.addDate || caller(ctx)) ? '<div class="gn-head-acts">' + (body.may.addDate ? k.button(ctx, 'cd-date', 'Add a date', { id: 'cd-date' }, caller(ctx) ? 'big' : 'big primary') : '') + (caller(ctx) ? k.button(ctx, 'gc-open', 'Book for a family', { id: 'gc-open' }, 'big primary') : '') + '</div>' : '') + '</div>' + (row.message && body ? '<p class="gn-old" role="status">' + esc(ctx, row.message) + '</p>' : '');
     if (row.state === 'error') return head + k.errorHtml(ctx, row.message, 'cd-retry');
     if (!body) return head + '<div class="gn-wait" aria-hidden="true"><i></i><i></i><i></i></div>';
     if (booking(ctx)) head += '<div class="gn-booking' + (openId ? ' behind' : '') + '">' + desk().lookHtml(ctx) + (desk().creditsHtml ? desk().creditsHtml(ctx, night) : '') + desk().panelHtml(ctx) + '</div>';
@@ -280,7 +280,7 @@
     return '<section class="gn-card gn-roster" aria-labelledby="cd-title">' + back + '<div class="gn-roster-head"><div><h2 id="cd-title" tabindex="-1">' + (night ? k.dayText(s.from, { weekday: 'long', month: 'long', day: 'numeric' }) : esc(ctx, s.name) + ' · ' + dates(s, true)) + '</h2>' +
       '<p class="gn-quiet">' + times(s) + ' · ' + ctx.side.name(s.locationId) + (s.here ? ' · ' + s.here.in + ' here now · ' + s.here.pickedUp + ' picked up' : s.late ? ' · ' + k.plural(s.late, 'kid is', 'kids are') + ' still here' : '') + '</p>' +
       (timeSet(s) ? '' : editDate) + '</div>' +
-      '<div class="gn-head-acts">' + (body.kids.length ? k.button(ctx, 'cd-print', printing === s.id ? 'Getting the list' : 'Print the list', { id: 'cd-print', 'data-id': s.id, disabled: !!printing }, 'big') : '') + (add ? k.button(ctx, 'cd-add', 'Add a child', { id: 'cd-add', disabled: s.signUp !== 'open' }, caller(ctx) ? 'big' : 'big primary') : '') + (add && chosen && caller(ctx) ? k.button(ctx, 'gc-open', 'Book for a caller', { id: 'gc-open-r', 'data-id': s.id }, 'big primary gn-narrow') : '') + '</div></div>' +
+      '<div class="gn-head-acts">' + (body.kids.length ? k.button(ctx, 'cd-print', printing === s.id ? 'Getting the list' : 'Print the list', { id: 'cd-print', 'data-id': s.id, disabled: !!printing }, 'big') : '') + (add ? k.button(ctx, 'cd-add', 'Add a child', { id: 'cd-add', disabled: s.signUp !== 'open' }, caller(ctx) ? 'big' : 'big primary') : '') + (add && chosen && caller(ctx) ? k.button(ctx, 'gc-open', 'Book for a family', { id: 'gc-open-r', 'data-id': s.id }, 'big primary gn-narrow') : '') + '</div></div>' +
       (row.message ? '<p class="gn-old" role="status">' + esc(ctx, row.message) + '</p>' : '') +
       (oldPrint === s.id ? '<div class="gn-old" role="alert" id="cd-old" tabindex="-1"><p>The CRM did not answer. The list on this screen is from ' + k.clockOf(new Date(row.read).toISOString()) + '. A child added after that is not on it.</p>' + k.button(ctx, 'cd-print-old', 'Print it anyway', {}, 'big') + '</div>' : '') + site(ctx, s) + (booking(ctx) ? desk().dateActsHtml(ctx, s, body.may) : '') + spotsHtml(ctx, s, 'r') + missingHtml(ctx, s) +
       (days.length > 1 ? '<div class="gn-seg days" role="group" aria-label="Day">' + days.map(function (day) {
@@ -347,7 +347,7 @@
     var k = kit();
     var v = sheet.values;
     if (sheet.step === 'find') {
-      return '<label for="cd-find">Child’s name<input id="cd-find" data-fresh type="search" autocomplete="off" maxlength="80" placeholder="First or last name" value="' + esc(ctx, sheet.q) + '"></label>' + (caller(ctx) ? '<p class="gn-quiet">Paying by card now? ' + kit().button(ctx, 'cd-caller', 'Book for a caller', {}, 'textbtn') + '</p>' : '') +
+      return '<label for="cd-find">Child’s name<input id="cd-find" data-fresh type="search" autocomplete="off" maxlength="80" placeholder="First or last name" value="' + esc(ctx, sheet.q) + '"></label>' + (caller(ctx) ? '<p class="gn-quiet">Paying by card now? ' + kit().button(ctx, 'cd-caller', 'Book for a family', {}, 'textbtn') + '</p>' : '') +
         '<div aria-live="polite">' + (sheet.findBad ? '<p class="gn-wrong">' + ctx.icon('alert') + '<span>' + esc(ctx, sheet.findBad) + '</span></p>' : sheet.finding ? '<p class="gn-quiet">Looking.</p>' : sheet.q.trim().length < 2 ? '<p class="gn-quiet">Type at least two letters. Students and kids from other camps show here.</p>' : sheet.hits && !sheet.hits.length ? '<p class="gn-quiet">Nobody with this name yet.</p>' : '') +
         (sheet.hits && sheet.hits.length ? '<div class="gn-people">' + sheet.hits.map(function (kid, index) {
           return k.button(ctx, 'cd-use', '<strong>' + esc(ctx, k.titled(kid)) + '</strong><span>' + esc(ctx, [kid.parentName ? 'Parent: ' + kid.parentName : '', kid.school].filter(Boolean).join(' · ')) + '</span>', { 'data-at': index }, 'gn-person');
