@@ -6,6 +6,7 @@
  * the first try went through. So this is asked before anything else is checked.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
+import { APP_SALE, isAppSale } from './app-sale.ts';
 import { CrmError } from './errors.ts';
 import { sqlClaimStore, type ClaimRecord, type ClaimStore } from './gateway-claim.ts';
 import { lockDue } from './desk-due.ts';
@@ -104,8 +105,11 @@ export async function assertNoCardCharge(db: Queryable, saleKey: string): Promis
 type Twin = {
   invoice: string;
   /** Null: nobody knows if it went through. Set: it did, and this is what for. */
-  paid: { saleKey: string; at: Date; items: string; hasStock: boolean } | null;
+  paid: { saleKey: string; at: Date; items: string; hasStock: boolean; /** The family ordered and paid for it in the members app. */ fromApp: boolean } | null;
 };
+
+/** An order a family paid in the members app. `key` is the payment number or the sale number. */
+export { APP_SALE, isAppSale };
 
 /**
  * An earlier charge of the same total, to the same card, for the same member, that the desk never got an answer for.
@@ -116,6 +120,9 @@ type Twin = {
  * because its shop sale was never finished. A charge with no shop items has no such mark, so for that one
  * a few minutes count. `alsoPaid` is false for a payment that can only be taken once: its own bill,
  * event spot, or plan payment is closed when it is paid.
+ *
+ * An order a family paid in the members app counts for 12 hours too, though its shop sale is finished
+ * the moment it is paid: the pieces wait on Orders, and the desk may ring the same thing up again.
  */
 async function openTwin(db: Queryable, input: TwinInput): Promise<Twin | null> {
   const rows = (await db.query(
@@ -133,7 +140,8 @@ async function openTwin(db: Queryable, input: TwinInput): Promise<Twin | null> {
               $7::boolean and coalesce(c.detail->>'source', '') <> 'recurring'
               -- Two students can share a card. A walk-in may be either of them.
               and ($2 = '' or coalesce(c.detail->>'memberId', $2) = $2)
-              and case when s.sale_key is null then c.created_at > now() - interval '10 minutes'
+              and case when starts_with(c.idempotency_key, '${APP_SALE}') then c.created_at > now() - interval '12 hours'
+                       when s.sale_key is null then c.created_at > now() - interval '10 minutes'
                        -- Removed from the list by hand counts too: the items stayed, but the card was charged.
                        else s.status in ('open', 'dropped') and c.created_at > now() - interval '12 hours' end
             else c.status = 'pending' or c.staff_reason = 'unconfirmed' end
@@ -148,6 +156,7 @@ async function openTwin(db: Queryable, input: TwinInput): Promise<Twin | null> {
     invoice: String(row.invoice_number || ''),
     paid: row.paid === true ? {
       saleKey: String(row.idempotency_key), at: new Date(row.created_at as string), items: itemList((row.detail as GatewayPayment | null)?.lines || []), hasStock: row.has_stock === true,
+      fromApp: isAppSale(row.idempotency_key),
     } : null,
   };
 }
@@ -168,7 +177,7 @@ export async function askAboutTwin(db: Queryable, input: TwinInput & { methodLab
       error: {
         code: 'earlier_charge_unclear',
         message: paid
-          ? `This card was already charged ${dollars(input.amountCents)} at ${clock(paid.at)}${paid.items ? ` for ${paid.items}` : ''}. Is this a second sale? Nothing was charged this time.`
+          ? `This card was already charged ${dollars(input.amountCents)} at ${clock(paid.at)}${paid.items ? ` for ${paid.items}` : ''}${paid.fromApp ? ' in the app' : ''}. Is this a second sale? Nothing was charged this time.`
           : `An earlier charge of ${dollars(input.amountCents)} to ${input.methodLabel} has no answer yet, so it may have gone through. Ask the owner or a school lead to look for ${twin.invoice} in Authorize.net. Nothing was charged this time.`,
       },
       enabled: true, charged: false, earlierInvoice: twin.invoice,

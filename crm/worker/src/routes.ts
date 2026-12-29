@@ -183,6 +183,7 @@ import { handleFamilyGroups, isFamilyGroupsPath } from '../../src/family-group-j
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
 import { handleFamilyCustom, isFamilyCustomPath } from '../../src/shop-custom-pay.ts';
+import { handleFamilyShopOrders, handleStaffAppOrders, isFamilyShopOrdersPath, isStaffAppOrdersPath } from '../../src/shop-app-orders.ts';
 import { handleFamilyPicks, isFamilyPicksPath } from '../../src/shop-picks.ts';
 import { handlePartyRsvp, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handlePartyBook } from '../../src/party-book.ts';
@@ -1697,6 +1698,10 @@ export async function dispatchCrm(input: {
         body: await readJson(),
       });
     }
+    // The register asks what a student already paid for in the members app. Staff only, and it only reads.
+    if (isStaffAppOrdersPath(method, parts)) {
+      return await handleStaffAppOrders({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
+    }
     if (isProShopPath(method, parts)) {
       return await handleProShop({
         method,
@@ -1788,6 +1793,14 @@ export async function dispatchCrm(input: {
     if (isFamilyCustomPath(method, parts)) {
       return await handleFamilyCustom({
         method, parts, search: url.searchParams, body: method === 'GET' ? {} : await readJson(), actor,
+        pool: pool as unknown as SqlPool, env, deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
+      });
+    }
+    // Pro Shop gear ordered in the members app. Off at every school until an owner turns it on. The saved
+    // default method only: a card number or a card token in the body is refused before anything else.
+    if (isFamilyShopOrdersPath(method, parts)) {
+      return await handleFamilyShopOrders({
+        method, parts, body: method === 'GET' ? {} : await readJson(), actor,
         pool: pool as unknown as SqlPool, env, deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
       });
     }

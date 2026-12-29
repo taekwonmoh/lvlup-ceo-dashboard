@@ -144,6 +144,7 @@ const CHECKS: Record<SettingsSection, Record<string, Check>> = {
     bankFixedCents: cents('The fixed part of the bank fee', FEE_LIMITS.bankFixedCents),
     eventPayments: flag('Take payment online for events'),
     deskNewCard: flag('Take a new card at the register'),
+    appShopOrders: flag('Families order Pro Shop gear in the app'),
   },
   memberships: {
     cancelNoticeDays: whole('Cancellation notice', 0, 365),
@@ -166,7 +167,7 @@ const CHECKS: Record<SettingsSection, Record<string, Check>> = {
 
 const FEE_KEYS = ['passFee', 'cardBps', 'cardFixedCents', 'bankBps', 'bankFixedCents'];
 /** Tax and fees change what every family pays, so only an owner edits them. */
-const OWNER_KEYS = [...FEE_KEYS, 'shopTaxMilli', 'eventPayments', 'deskNewCard'];
+const OWNER_KEYS = [...FEE_KEYS, 'shopTaxMilli', 'eventPayments', 'deskNewCard', 'appShopOrders'];
 /** Kept on the school's own row, not with the booking rules, so turning it on saves no booking rule. */
 const AUTO_CHECKIN_KEYS = ['autoCheckin', 'autoCheckinFrom'];
 
@@ -230,6 +231,7 @@ async function inForce(db: Sql, env: Env, locationId: string, section: SettingsS
         bankFixedCents: fee.achFeeCents,
         eventPayments: await eventPaymentsOn(db, locationId),
         deskNewCard: await newCardOn(db, locationId),
+        appShopOrders: await appShopOrdersOn(db, locationId),
       },
       saved: true,
     };
@@ -301,6 +303,11 @@ async function store(db: Sql, env: Env, locationId: string, section: SettingsSec
     if (changed(['shopTaxMilli'])) await saveShopTax(db, locationId, next.shopTaxMilli as number, by);
     if (changed(['deskNewCard'])) await saveNewCardOn(db, locationId, next.deskNewCard as boolean);
     if (changed(['eventPayments'])) await saveEventPayments(db, locationId, next.eventPayments as boolean, by);
+    if (changed(['appShopOrders'])) {
+      // The tax is the one this same save leaves behind, so setting it and turning this on can be one save.
+      if (next.appShopOrders === true) assertAppOrdersCanStart(env, locationId, next.shopTaxMilli as number);
+      await saveAppShopOrders(db, locationId, next.appShopOrders as boolean);
+    }
     return;
   }
 
@@ -376,6 +383,43 @@ async function assertCardsWorkOnline(db: Sql, env: Env, locationId: string): Pro
   }
 }
 
+/**
+ * Families of this school order Pro Shop gear in the members app. Read through the whole row, so a
+ * database without the column says off.
+ */
+export async function appShopOrdersOn(db: Pick<Sql, 'query'>, locationId: string): Promise<boolean> {
+  const row = (await db.query(`select to_jsonb(l)->>'app_shop_orders_on' as is_on from locations l where l.id = $1`, [locationId])).rows[0];
+  return row?.is_on === 'true';
+}
+
+async function saveAppShopOrders(db: Sql, locationId: string, on: boolean): Promise<void> {
+  try {
+    await db.query(`update locations set app_shop_orders_on = $2 where id = $1`, [locationId, on]);
+  } catch (err) {
+    if ((err as { code?: string }).code !== '42703') throw err;
+    throw new CrmError(503, 'migration_required', 'Ordering in the app is not set up in the database yet. Nothing was saved.');
+  }
+}
+
+/**
+ * Turning on ordering in the app. Every order there charges a saved card, adds sales tax, and emails
+ * a receipt, so each of those has to work first. Refused at Go Ninja until the app has the Go Ninja look.
+ * Turning it off is never refused.
+ */
+export function assertAppOrdersCanStart(env: Env, locationId: string, taxMilli: number): void {
+  const on = (key: string) => (env as Record<string, unknown>)[key] === '1';
+  const refuse = (code: string, message: string) => new CrmError(409, code, message);
+  if (isGoNinja(locationId)) throw refuse('go_ninja', 'Go Ninja ordering in the app is not ready yet. This stays off.');
+  if (!on('BILLING_CHARGES_ENABLED') || !hasOwnMerchantLogin(env, merchantAccountKey(locationId))) {
+    throw refuse('no_card_account', 'This school cannot take cards online yet, so this was not turned on. Its own Authorize.net account has to be connected first.');
+  }
+  if (!on('POS_CHARGES_ENABLED')) throw refuse('register_cards_off', 'Card sales at the register are off, so this was not turned on.');
+  if (!on('PAYMENT_RECEIPTS_ENABLED') || !on('EMAIL_DELIVERY_ENABLED') || !(env as Record<string, unknown>).RESEND_API_KEY) {
+    throw refuse('receipts_off', 'Receipts by email are off, so this was not turned on. Every app order emails a receipt.');
+  }
+  if (!(Number.isInteger(taxMilli) && taxMilli > 0)) throw refuse('no_sales_tax', 'Sales tax is 0% at this school, so this was not turned on. Set the sales tax first.');
+}
+
 export async function saveSettings(
   pool: SqlPool, actor: Actor | null, env: Env, locationId: string, section: string, body: Record<string, unknown>,
 ): Promise<Result> {
@@ -384,7 +428,7 @@ export async function saveSettings(
   const staff = assertSettingsAccess(actor, locationId, { money: name === 'payments' });
   const changes = cleanChanges(CHECKS[name], body.changes);
   if (OWNER_KEYS.some(key => key in changes) && !isOwnerActor(staff)) {
-    throw new CrmError(403, 'owner_only', 'Only an owner can change sales tax, fees, online event payments, or new cards at the register.');
+    throw new CrmError(403, 'owner_only', 'Only an owner can change sales tax, fees, online event payments, new cards at the register, or ordering in the app.');
   }
   if (name === 'memberships' && isGoNinja(locationId) && changes.familyHolds === true) {
     throw new CrmError(409, 'go_ninja', 'Go Ninja classes are sold by the session, so families cannot place holds there. This stays off.');

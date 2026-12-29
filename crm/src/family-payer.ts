@@ -50,8 +50,31 @@ export async function loadPayer(db: Queryable, familyId: string | null, paid: { 
 }
 
 /**
- * Where the receipt of one payment goes: whoever paid online, the family's paying parent, an adult who
- * has no parent on file, or the email a walk-in gave at the register. Null when there is none.
+ * The parent who placed an order in the members app, by the address they signed in with. Only an
+ * address that is on a parent of this family counts, so mail never goes to somebody outside it.
+ */
+export async function orderedBy(db: Queryable, familyId: string | null, signedInAs: string | null | undefined): Promise<string | null> {
+  const email = String(signedInAs ?? '').trim().toLowerCase();
+  if (!familyId || !email.includes('@')) return null;
+  const row = (await db.query(
+    `select 1 from guardian_families gf join guardians g on g.id = gf.guardian_id
+      where gf.family_id = $1 and $2 in (lower(g.email), lower(g.secondary_email)) limit 1`, [familyId, email])).rows[0];
+  return row ? real(email) : null;
+}
+
+/** The address an app order with no payer on it was placed from. Null for every other payment, and before SQL 272. */
+async function appOrderedBy(db: Queryable, paymentRef: string, familyId: string | null): Promise<string | null> {
+  const claimKey = (await db.query(`select claim_key from manual_payments where payment_ref = $1 and entry_type = 'payment' and claim_key like 'app:%' limit 1`, [paymentRef])).rows[0]?.claim_key;
+  if (!claimKey) return null;
+  if ((await db.query(`select to_regclass('public.shop_app_orders') is not null as ready`)).rows[0]?.ready !== true) return null;
+  const order = (await db.query(`select created_by, family_id::text as family_id from shop_app_orders where sale_key = $1 and payer_guardian_id is null`, [claimKey])).rows[0];
+  return order ? orderedBy(db, familyId ?? (order.family_id == null ? null : String(order.family_id)), order.created_by == null ? null : String(order.created_by)) : null;
+}
+
+/**
+ * Where the receipt of one payment goes: whoever paid online, the parent who ordered in the members app,
+ * the family's paying parent, an adult who has no parent on file, or the email a walk-in gave at the
+ * register. Null when there is none.
  */
 export async function buyerEmail(db: Queryable, paid: { paymentRef: string; familyId: string | null; memberId: string | null; payerGuardianId?: string | null }): Promise<string | null> {
   const online = (await db.query(
@@ -65,6 +88,9 @@ export async function buyerEmail(db: Queryable, paid: { paymentRef: string; fami
     const note = (await db.query(`select note from manual_payments where payment_ref = $1 and entry_type = 'payment' order by line_no limit 1`, [paid.paymentRef])).rows[0]?.note;
     return real(walkInFromNote(note)?.email);
   }
+  // One purse and two parents: the one who pressed Pay in the app, not the first parent on file.
+  const placed = paid.payerGuardianId ? null : await appOrderedBy(db, paid.paymentRef, paid.familyId).catch(() => null);
+  if (placed) return placed;
   const payer = (await loadPayer(db, paid.familyId, { payerGuardianId: paid.payerGuardianId })).email;
   if (payer || !paid.memberId) return payer;
   const adult = (await db.query(

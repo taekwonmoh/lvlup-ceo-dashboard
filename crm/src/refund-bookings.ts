@@ -10,8 +10,12 @@
  *   event  POST /v1/events/:eventId/registrations/:id/cancel
  *   party  POST /v1/parties/bookings/:id/cancel
  *   camp   POST /v1/goninja/spots/:id/remove, or /keep
+ *   shop   POST /v1/pro-shop/desk/status { ids: [id], status: 'canceled', afterRefund: <this payment> }
  *
  * What is over already is left out, because there is nothing to cancel any more.
+ *
+ * shop: an order a family paid in the members app, for each piece that still waits on Orders. A register
+ * sale is never listed: its pieces left with the buyer, or wait on Orders for a reason the desk knows.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { sidesOf } from './brand-side.ts';
@@ -31,6 +35,8 @@ import { partyWhen } from './party-words.ts';
 import type { Queryable } from './payment-link.ts';
 import { assertUuid } from './query.ts';
 import { assertCanRefund } from './refund-access.ts';
+import { isAppSale, saleKeyOf } from './sale-returns.ts';
+import { saleOrderKey } from './shop-sales.ts';
 
 type Booking = {
   id: string;
@@ -49,7 +55,9 @@ type Booking = {
 export type RefundBooking =
   | Booking & { kind: 'event'; eventId: string; waitlisted: boolean; /** The line of the payment, when it says which one is theirs. */ lineNo?: number; /** What was paid for them. Null when the payment does not say which part is theirs. */ partCents: number | null }
   | Booking & { kind: 'party'; version: string; paidCents: number; wentBackCents: number; /** What the rule keeps when it is canceled today. */ ruleFeeCents: number }
-  | Booking & { kind: 'camp'; /** The line of the payment. It stays the same when the child moves, and `id` does not. */ itemId: string; version: string; partCents: number; /** What went back for this child, for the answer that the child still comes. */ wentBackCents: number };
+  | Booking & { kind: 'camp'; /** The line of the payment. It stays the same when the child moves, and `id` does not. */ itemId: string; version: string; partCents: number; /** What went back for this child, for the answer that the child still comes. */ wentBackCents: number }
+  /** A piece of an order paid in the members app that was not picked up yet. `id` is its line on Orders, `name` the student, `what` the item. */
+  | Booking & { kind: 'shop'; /** What was paid for it. Null when the payment does not say which line it is. */ partCents: number | null; /** It is at the school now, set aside for the family. False: it still has to be ordered or to arrive. */ onShelf: boolean };
 
 export function isRefundBookingsPath(method: string, parts: string[]): boolean {
   return method === 'GET' && parts[0] === 'v1' && parts[1] === 'billing' && parts[2] === 'payments' && parts[4] === 'bookings' && parts.length === 5;
@@ -64,8 +72,31 @@ export async function handleRefundBookings(input: { paymentRef: string; actor: A
   const taken = (await loadMoneyTaken(db, [paid.paymentRef])).get(paid.paymentRef);
   return {
     status: 200,
-    body: { bookings: paid.source === 'camp' ? await campsOn(db, actor, paid, taken) : [...await eventsOn(db, actor, paid, input.env), ...await partiesOn(db, actor, paid, taken)] },
+    body: { bookings: paid.source === 'camp' ? await campsOn(db, actor, paid, taken) : [...await eventsOn(db, actor, paid, input.env), ...await partiesOn(db, actor, paid, taken), ...await pickupsOn(db, actor, paid)] },
   };
+}
+
+/** Pieces of an order paid in the members app that still wait on Orders, in the order of the bag. */
+async function pickupsOn(db: Queryable, actor: Actor, paid: PaidPayment): Promise<RefundBooking[]> {
+  const saleKey = await saleKeyOf(db, paid.paymentRef);
+  if (!saleKey || !isAppSale(saleKey)) return [];
+  const prefix = saleOrderKey(saleKey, 0).slice(0, -1);
+  const rows = (await db.query(
+    `select l.id::text as id, l.request_key, l.location_id, l.buyer_name, l.item_name, coalesce(l.variant, '') as variant, l.qty, l.status
+       from pro_shop_desk_lines l
+      where left(l.request_key, length($1)) = $1 and l.status not in ('picked_up', 'canceled')`, [prefix])).rows;
+  const place = (row: Record<string, unknown>) => Number(String(row.request_key).slice(prefix.length));
+  return rows.filter(row => Number.isInteger(place(row))).sort((a, b) => place(a) - place(b)).map((row): RefundBooking => {
+    // The ledger counts the lines of the bag from 1, in the same order.
+    const line = paid.lines.find(one => one.lineNo === place(row) + 1);
+    const here = canSeeLocation(actor, String(row.location_id));
+    return {
+      kind: 'shop', id: String(row.id), name: String(row.buyer_name || ''), when: '', locationId: String(row.location_id),
+      what: String(row.item_name) + (row.variant ? ' · ' + row.variant : '') + (Number(row.qty) > 1 ? ' × ' + row.qty : ''),
+      partCents: line ? linesTotal([line]) : null, onShelf: row.status === 'received' || row.status === 'ready_for_pickup',
+      mayCancel: here, why: here ? '' : 'This order is at a school that is not on your login. Ask that school to cancel the pickup.',
+    };
+  });
 }
 
 async function eventsOn(db: Queryable, actor: Actor, paid: PaidPayment, env: { EVENT_REGISTRATION_ENABLED?: string } | undefined): Promise<RefundBooking[]> {
