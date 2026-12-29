@@ -104,7 +104,7 @@ test('Go Ninja confirmation and guest RSVP copy include the required sections', 
   assert.match(mail.text, /Waunakee/);
   assert.match(mail.text, /cash/);
   assert.match(mail.text, /Square terminal/);
-  assert.match(mail.text, /do not arrive more than 15 minutes early/);
+  assert.match(mail.text, /do not arrive more than 5 minutes before the party starts/);
   assert.equal(mail.text.includes('come back to this page'), false);
   assert.equal(mail.text.includes('tables for cake and gifts'), false);
   assert.equal(mail.text.includes('Park in the Waunakee lot'), false);
@@ -121,7 +121,7 @@ test('Go Ninja confirmation and guest RSVP copy include the required sections', 
   assert.equal(parkingLine('goninjaW').includes('Waunakee'), true);
   assert.equal(TIP_LINE.includes('Square terminal'), true);
   assert.equal(SEATING_LINE.includes('two picnic tables'), true);
-  assert.equal(DROPOFF_LINE.includes('do not arrive more than 15 minutes early'), true);
+  assert.equal(DROPOFF_LINE.includes('do not arrive more than 5 minutes before the party starts'), true);
   assert.equal(GUEST_DROPOFF_LINE.includes('do not need a parent/guardian to stay for check-in'), true);
   assert.equal(INCLUDED_LINE.includes('$5'), true);
   assert.equal(PERKS_LINE.includes('20% discount on Go Ninja merchandise'), true);
@@ -141,7 +141,7 @@ test('Go Ninja confirmation and guest RSVP copy include the required sections', 
     signerName: 'Alex Sample',
   });
   assert.match(saved.message.text, /Guests who RSVP in advance do not need a parent\/guardian to stay for check-in/);
-  assert.match(saved.message.text, /do not arrive more than 15 minutes early/);
+  assert.match(saved.message.text, /do not arrive more than 5 minutes before the party starts/);
   const sql = readFileSync(join(root, '../migrations/157_goninja_party_templates_and_cancel_fix.sql'), 'utf8');
   assert.match(sql, /enabled = false/);
   assert.match(sql, /Share the RSVP page:\\n\{\{shortLink\}\}/);
