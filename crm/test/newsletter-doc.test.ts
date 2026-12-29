@@ -132,7 +132,7 @@ test('each problem says where it is and what to do about it', () => {
       { type: 'banner', imageId: IMAGE, alt: 'Late banner' },
       { type: 'button', label: 'Go', url: 'http://example.test' },
       { type: 'list', style: 'dots', items: [] },
-      { type: 'text', text: 'Call <a href="tel:+16085550100">us</a> or <a href="https://example.test" onclick="x()">tap</a>' },
+      { type: 'text', text: 'Call us on 608 555 0100 or <a href="https://example.test" onclick="x()">tap</a>' },
       { type: 'spacer', size: 200 },
       { type: 'text', text: '<i>one <b>two</i></b>' },
       'words',
