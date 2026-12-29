@@ -91,6 +91,11 @@ export const WRITES: WriteRoute[] = [
   ['manager', 'POST', `/v1/pro-shop/sales/${ID}/refund`, { returnKey: 'return-0000000000000001', lines: [{ from: '1', qty: 1 }], expectedCents: 100, reason: 'Test', confirm: true }],
   ['desk', 'POST', `/v1/pro-shop/sales/${ID}/exchange`, { returnKey: 'swap-0000000000000001', from: '1', qty: 1 }],
   ['desk', 'POST', `/v1/pro-shop/sales/${ID}/receipt`, { sendKey: 'send-0001' }],
+  // Pro Shop discounts. The switch is off here. Who may set up a rule or mark a student is checked in the route (shop-discounts-db.test.ts).
+  ['desk', 'POST', '/v1/pro-shop/discounts', { ...school, name: 'Test' }],
+  ['desk', 'POST', '/v1/pro-shop/discounts/quote', { ...school, lines: [] }],
+  ['desk', 'POST', '/v1/pro-shop/discounts/marks', { ruleId: ID, memberId: ID, action: 'add' }],
+  ['owner', 'POST', '/v1/pro-shop/discounts/admins', { email: 'new.manager@example.test' }],
   ['desk', 'POST', '/v1/shop/inventory', school],
   ['desk', 'POST', '/v1/shop/inventory/adjust', school],
   ['desk', 'POST', '/v1/shop/inventory/group', {}],

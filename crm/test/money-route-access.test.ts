@@ -106,6 +106,11 @@ test('money routes follow the login: switches when it has them, the job when it 
     ['POST', '/v1/promo-codes', false, false, true],
     ['POST', '/v1/discounts', false, false, true],
     ['POST', '/v1/shop/promos', false, false, true],
+    // Pro Shop discounts: the register's own door. Who may set up a rule is checked in the route.
+    ['POST', '/v1/pro-shop/discounts', true, true, true],
+    ['POST', '/v1/pro-shop/discounts/quote', true, true, true],
+    ['POST', '/v1/pro-shop/discounts/marks', true, true, true],
+    ['POST', '/v1/pro-shop/discounts/admins', true, true, true],
     ['POST', `/v1/families/${ANY}/credits`, true, false, true],
     ['GET', '/v1/tuition-credits', true, false, true],
     ['POST', '/v1/tuition-credits', true, false, true],
@@ -128,6 +133,12 @@ test('money routes follow the login: switches when it has them, the job when it 
     assert.equal(allowed(parent, method, path), true, `parent, ${at}`);
   }
   assert.equal(moneyRule('POST', ['v1', 'discounts', 'apply-preview']), null);
+  // Reading the rules and the report is not a money write. The route decides who sees what.
+  for (const tail of [[], ['report'], ['marks'], ['sales', 'pos-0000000000000001']]) assert.equal(moneyRule('GET', ['v1', 'pro-shop', 'discounts', ...tail]), null);
+  // A write there asks what a register sale asks, and no other Pro Shop address changed its rule.
+  assert.deepEqual(moneyRule('POST', ['v1', 'pro-shop', 'discounts', 'quote']), moneyRule('POST', ['v1', 'pro-shop', 'sales', 'stock']));
+  assert.equal(moneyRule('POST', ['v1', 'pro-shop', 'orders']), null);
+  assert.equal(moneyRule('POST', ['v1', 'pro-shop', 'discount']), null);
 });
 
 test('the worker applies those rules before it runs a route', async () => {

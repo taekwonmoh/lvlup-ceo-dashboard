@@ -16,6 +16,7 @@ import { handleSales, isSalesPath } from './shop-sales-history.ts';
 import { assertShopStaff } from './sale-returns.ts';
 import { handleCustom, isCustomPath } from './shop-custom.ts';
 import { handlePicks, isPicksPath } from './shop-picks.ts';
+import { handleDiscounts, isDiscountPath } from './shop-discount-routes.ts';
 import { handleSaleStock, isSaleStockPath } from './shop-sales.ts';
 import type { ReportEnv } from './authnet-reports.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
@@ -173,7 +174,7 @@ export function isProShopPath(method: string, parts: string[]): boolean {
   if (parts[2] === 'orders' && method === 'GET' && parts.length === 3) return true;
   if (parts[2] === 'orders' && method === 'POST' && parts.length === 3) return true;
   if (parts[2] === 'board' && method === 'GET' && parts.length === 3) return true;
-  if (isDeskPath(method, parts) || isSaleStockPath(method, parts) || isSalesPath(method, parts) || isCustomPath(method, parts) || isPicksPath(method, parts)) return true;
+  if (isDeskPath(method, parts) || isSaleStockPath(method, parts) || isSalesPath(method, parts) || isCustomPath(method, parts) || isPicksPath(method, parts) || isDiscountPath(method, parts)) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'fulfillment' && parts.length === 5) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'lines' && parts[6] === 'backorder' && parts.length === 7) return true;
   return false;
@@ -1156,7 +1157,7 @@ function cleanVariants(raw: unknown): Variant[] {
 }
 
 /** The selectable labels of a variants array (strings pass through; objects give label). */
-function variantLabels(variants: unknown): string[] {
+export function variantLabels(variants: unknown): string[] {
   if (!Array.isArray(variants)) return [];
   return variants.map(v => (v && typeof v === 'object' ? String((v as Record<string, unknown>).label ?? '') : String(v))).filter(Boolean);
 }
@@ -1584,6 +1585,7 @@ export async function handleProShop(input: {
   if (isSalesPath(method, parts)) return handleSales({ method, parts, search, actor, body, pool, env, followUp: input.followUp });
   if (isCustomPath(method, parts)) return handleCustom({ method, parts, actor: assertShopStaff(actor), body, pool });
   if (isPicksPath(method, parts)) return handlePicks({ method, actor: assertShopStaff(actor), body, pool });
+  if (isDiscountPath(method, parts)) return handleDiscounts({ method, parts, search, actor, body, pool });
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   if (method === 'GET' && parts[2] === 'board' && parts.length === 3) return readBoard(pool, actor, search);
   if (method === 'GET' && parts[2] === 'orders' && parts.length === 3) return listOrders(pool, actor, search);
