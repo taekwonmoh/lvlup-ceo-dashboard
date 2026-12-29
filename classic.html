@@ -4525,7 +4525,14 @@ const APP_LOC = { waunakee: 'Waunakee', eastmad: 'East Madison', verona: 'Verona
 function appAll(){ return Object.entries(state.applications || {}).map(([id, v]) => ({ id, ...(v || {}) })); }
 function appStepDone(a, s){
   const ticks = a.steps || {};
-  if ((typeof s.auto === 'function' && s.auto(a)) || ticks[s.id]) return true;
+  if (typeof s.auto === 'function' && s.auto(a)) return true;
+  // Staff took the tick off a step that an old tick stood in for. The old tick is kept and no longer counts for it.
+  if (ticks[s.id] === false) return false;
+  return !!ticks[s.id] || appStepWasDone(a, s);
+}
+/* A step that counts only because of a tick saved under an old GymDesk id. */
+function appStepWasDone(a, s){
+  const ticks = a.steps || {};
   if (!s.was || (s.wasBefore && !((a.createdAt || 0) < s.wasBefore))) return false;
   return s.was.every(function(old){ return !!ticks[old]; });
 }
@@ -4558,7 +4565,14 @@ function appAdd(){
   });
   nameEl.value = '';
 }
-function appToggleStep(id, stepId){ const cur = (((state.applications || {})[id] || {}).steps || {})[stepId]; fbSet('applications/' + id + '/steps/' + stepId, cur ? null : true); }
+/* The box shows what counts, so a tap always flips what staff see. A step that counts through an old
+   tick is unticked by saving false under its own id. The old tick is never deleted. */
+function appToggleStep(id, stepId){
+  const a = (state.applications || {})[id] || {};
+  const s = ((APP_TYPES[a.type] || {}).steps || []).find(function(step){ return step.id === stepId; });
+  const cur = s ? appStepDone(a, s) : !!(a.steps || {})[stepId];
+  fbSet('applications/' + id + '/steps/' + stepId, !cur ? true : (s && appStepWasDone(a, s) ? false : null));
+}
 function appSetBy(id, val){ fbDebounce('applications/' + id + '/by', (val || '').trim().toUpperCase() || null); }
 function appSetLocation(id, val){ fbSet('applications/' + id + '/location', val || null); }
 function appDelete(id){ if (!confirm('Remove this application from the tracker?')) return; fbSet('applications/' + id, null); }
@@ -4754,8 +4768,10 @@ function renderAppCard(a){
       h += '<span title="Ticked because the staff email for this application was sent" style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px dashed #16a34a;background:#f0fdf4;color:#15803d;font-size:12px;font-weight:600;">✅ ' + esc(s.label) + ' <span style="font-size:9px;font-weight:700;opacity:.6;text-transform:uppercase;letter-spacing:.4px;">auto</span></span>';
       return;
     }
-    const on = !!(a.steps || {})[s.id];
-    h += '<button onclick="appToggleStep(\'' + a.id + '\',\'' + s.id + '\')" style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px solid ' + (on ? '#16a34a' : '#dde1ec') + ';background:' + (on ? '#f0fdf4' : '#fff') + ';color:' + (on ? '#15803d' : '#555') + ';font-size:12px;font-weight:600;cursor:pointer;">' + (on ? '✅' : '⬜') + ' ' + esc(s.label) + '</button>';
+    // The box shows what the count above uses. A step that counts through a tick from the old GymDesk list says so.
+    const on = appStepDone(a, s);
+    const old = on && !(a.steps || {})[s.id];
+    h += '<button onclick="appToggleStep(\'' + a.id + '\',\'' + s.id + '\')" style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px solid ' + (on ? '#16a34a' : '#dde1ec') + ';background:' + (on ? '#f0fdf4' : '#fff') + ';color:' + (on ? '#15803d' : '#555') + ';font-size:12px;font-weight:600;cursor:pointer;">' + (on ? '✅' : '⬜') + ' ' + esc(s.label) + (old ? ' <span style="font-size:9px;font-weight:700;opacity:.6;text-transform:uppercase;letter-spacing:.4px;">ticked on the old list</span>' : '') + '</button>';
   });
   h += '</div>';
   if (t.help) h += '<div style="font-size:11px;color:#777;line-height:1.5;margin-top:8px;">' + esc(t.help) + '</div>';

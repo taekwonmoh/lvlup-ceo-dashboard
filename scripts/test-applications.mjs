@@ -214,6 +214,52 @@ for (const type of ['leadership', 'tigerLeaders']) {
   const half = card({ type, steps: { ata: true, uniform: true, bme: true, belt_notified: true, belt_wall: true, gd_weapon: true }, createdAt: BEFORE });
   check(!appIsDone(half) && !appStepDone(half, APP_TYPES[type].steps[0]) && !appStepDone(half, APP_TYPES[type].steps[2]), type + ': an old card that was not finished still needs the CRM steps');
 }
+/* ── the boxes on the card show the same thing the count uses ── */
+{
+  const appToggleStep = grab('appToggleStep');
+  const sandboxWrites = grab('__writes');
+  const box = (html, id) => { const m = new RegExp("appToggleStep\\('app1','" + id + "'\\)[^>]*>([^<]*)(<span[^>]*>([^<]*)</span>)?").exec(html); return m ? { on: m[1].trim().startsWith('\u2705'), note: m[3] || '' } : null; };
+  const lastWrite = () => sandboxWrites[sandboxWrites.length - 1];
+  const tap = (a, id) => { state.applications = { app1: a }; appToggleStep('app1', id); const w = lastWrite(); a.steps = Object.assign({}, a.steps); if (w.val === null) delete a.steps[id]; else a.steps[id] = w.val; return w; };
+  const oldTicks = { ata: true, uniform: true, bme: true, belt_wall: true, belt_notified: true, gymdesk: true, gd_weapon: true, gd_uniform: true };
+  // A card finished in the GymDesk days: Complete, and every box is drawn ticked.
+  const old = card({ steps: Object.assign({}, oldTicks), createdAt: BEFORE });
+  let html = renderAppCard(old);
+  check(html.includes('Complete'), 'an old finished card reads Complete');
+  for (const id of ['fee', 'crm_membership', 'crm_orders']) {
+    const b = box(html, id);
+    check(b && b.on, 'its ' + id + ' box is drawn ticked, not empty');
+    check(b && b.note === 'ticked on the old list', 'and ' + id + ' says the tick is from the old list');
+  }
+  check(box(html, 'ata').on && box(html, 'ata').note === '', 'a step ticked under its own id has no such note');
+  // One tap takes the tick off, and the card is open again. The old ticks are still saved.
+  let w = tap(old, 'fee');
+  check(w.path === 'applications/app1/steps/fee' && w.val === false, 'a tap on an old-list tick saves false under the step itself');
+  html = renderAppCard(old);
+  check(!box(html, 'fee').on && !html.includes('Complete') && html.includes((ids('leadership').length - 1) + '/' + ids('leadership').length + ' steps'), 'the box is empty and the card is open again');
+  check(old.steps.gymdesk === true && box(html, 'crm_membership').on, 'the old tick is kept and still counts for the membership step');
+  // The next tap ticks it for real.
+  w = tap(old, 'fee');
+  html = renderAppCard(old);
+  check(w.val === true && box(html, 'fee').on && box(html, 'fee').note === '' && html.includes('Complete'), 'a second tap ticks the step itself');
+  // And one more unticks it again. It never goes back to a hidden tick.
+  w = tap(old, 'fee');
+  check(w.val === false && !box(renderAppCard(old), 'fee').on, 'a third tap unticks it, and the box and the count agree');
+  // A recent card ticked on the old list: the fee box is empty, the other two are drawn ticked.
+  const recent = renderAppCard(card({ steps: Object.assign({}, oldTicks), createdAt: AFTER }));
+  check(!box(recent, 'fee').on && box(recent, 'crm_membership').on && box(recent, 'crm_orders').on, 'a recent card shows the fee open and the two carried ticks');
+  // A step with no old id behaves as before: true, then removed.
+  const plain = card({ type: 'legacy', steps: {} });
+  check(tap(plain, 'ribbon').val === true && tap(plain, 'ribbon').val === null, 'a plain step still saves true and then clears');
+  for (const a of [old, card({ steps: { fee: true, crm_membership: false, gymdesk: true, gd_weapon: true, gd_uniform: true } }), card({ steps: {} })]) {
+    const drawn = renderAppCard(a);
+    for (const s of APP_TYPES.leadership.steps) {
+      const b = box(drawn, s.id);
+      if (b) check(b.on === appStepDone(a, s), 'box and count agree for ' + s.id);
+    }
+  }
+  state.applications = {};
+}
 const page = (() => { state.applications = { a1: card({ id: undefined, steps: all('leadership', ['fee']) }), a2: card({ id: undefined, name: 'Robin Example', steps: all('leadership') }) }; state.appFilter = 'open'; return renderApplicationsPage(); })();
 check(page.includes('Sam Sample') && !page.includes('Robin Example'), 'the Open list keeps a card whose fee is unticked');
 check(page.includes('Open (1)'), 'and counts it as open');
