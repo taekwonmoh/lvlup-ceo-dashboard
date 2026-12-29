@@ -52,7 +52,9 @@
     var st = state(ctx.ui);
     var q = ['limit=50'].concat(scopeParam(ctx));
     if (st.channel) q.push('channel=' + st.channel);
-    if (st.dir) q.push('direction=' + st.dir);
+    // Not matched: what came in with nobody on file, or with no school yet.
+    if (st.dir === 'unmatched') q.push('direction=received', 'unmatched=1');
+    else if (st.dir) q.push('direction=' + st.dir);
     if (older) {
       if (!st.more || st.moreBusy) return;
       st.moreBusy = true;
@@ -162,7 +164,7 @@
       return '<option value="' + ctx.esc(row.id) + '"' + (row.id === ctx.scope ? ' selected' : '') + '>' + ctx.esc(row.name) + '</option>';
     }).join('') + '</select></label>' +
       chips('mc-channel', 'Type', st.channel, [['', 'Texts and emails'], ['sms', 'Texts'], ['email', 'Emails']]) +
-      (withDirection ? chips('mc-dir', 'Direction', st.dir, [['', 'In and out'], ['received', 'In'], ['sent', 'Out']]) : '') + '</div>';
+      (withDirection ? chips('mc-dir', 'Direction', st.dir, [['', 'In and out'], ['received', 'In'], ['sent', 'Out'], ['unmatched', 'Not matched']]) : '') + '</div>';
   }
 
   function errorCard(ctx, text) {
@@ -182,7 +184,7 @@
       ? '<strong>' + esc(it.subjectOrPreview) + '</strong> ' + shown(esc, it.pictured || it.body, it.conversationId) : shown(esc, it.pictured || it.body || it.subjectOrPreview || '', it.conversationId);
     var inside = '<span class="mc-row-top"><span class="mc-way ' + (received ? 'in' : 'out') + '">' + (received ? 'In' : 'Out') + '</span><strong>' + esc(title) + '</strong><span class="meta">' + esc(ctx.when(it.at)) + '</span></span>' +
       '<span class="mc-row-text">' + text + '</span>' +
-      '<span class="meta">' + esc([kindName(it.channel), name && address ? show(address) : '', where(ctx, it.locationId)].filter(Boolean).join(' · ')) +
+      '<span class="meta">' + esc([kindName(it.channel), it.partyKind === 'lead' ? 'Lead' : '', it.unmatched ? 'Not matched' : '', name && address ? show(address) : '', it.recipientFrom === 'family_record' ? 'from the family record' : '', it.typed ? 'Typed as ' + it.typed : '', it.typed && it.sentBy ? 'Sent by ' + it.sentBy : '', where(ctx, it.locationId)].filter(Boolean).join(' · ')) +
       (note ? ' · <span class="mc-bad">' + esc(note) + '</span>' : '') + '</span>';
     return it.conversationId
       ? '<button type="button" class="mc-row" data-act="mc-open" data-id="' + esc(it.conversationId) + '">' + inside + '</button>'
@@ -197,7 +199,13 @@
     if (!st.log && !st.logError && !st.logKey) pullLog(ctx);
     if (st.logError && !st.log) body = errorCard(ctx, st.logError);
     else if (!st.log) body = '<p class="quiet">Loading messages.</p>';
-    else if (!st.log.length) body = '<div class="card"><p class="meta">' + (filtered ? 'No messages match these filters.' : (st.dir ? 'Nothing has come in yet.' : 'No messages yet. Texts and emails show here as they go out and come in.')) + '</p></div>';
+    else if (!st.log.length && st.dir === 'unmatched') body = '<div class="card"><p class="meta">Nothing is waiting to be matched. Every incoming message here has a person and a school.</p></div>';
+    // The page opens on incoming only, so an empty list can look like nothing was ever sent. Say which list this is, with one tap to the other.
+    else if (!st.log.length && st.dir === 'received') {
+      body = '<div class="card"><p class="meta">' + (st.channel || (ctx.scope && ctx.scope !== 'all') ? 'No incoming messages match these filters. Sent messages are on their own list.' : 'Nothing has come in yet. This list shows incoming messages only.') + '</p>' +
+        '<button type="button" class="big" data-act="mc-dir" data-val="sent">Show sent messages</button></div>';
+    }
+    else if (!st.log.length) body = '<div class="card"><p class="meta">' + (filtered ? 'No messages match these filters.' : 'No messages yet. Texts and emails show here as they go out and come in.') + '</p></div>';
     else {
       body = '<div class="mc-list">' + st.log.map(function (it) { return logRow(ctx, it); }).join('') + '</div>' +
         (st.logError ? '<p class="compose-warn">' + ctx.esc(st.logError) + '</p>' : '') +
@@ -272,6 +280,55 @@
     });
   }
 
+  /** "Who is this?": staff attach a sender nobody knows to a student or a lead. Only while the switch is on. */
+  function attachOn() { return !!root.CrmTools && root.CrmTools.flag('message_attach'); }
+  function whoHtml(ctx, who) {
+    var st = state(ctx.ui), esc = ctx.esc, find = st.open.find || {};
+    if (!attachOn() || who.memberId || who.leadId || who.student || who.relation === 'Instructor' || String(st.open.id).indexOf('in_') !== 0) return '';
+    var rows = find.rows ? (find.rows.length ? '<div class="mc-list">' + find.rows.map(function (row) {
+      var lead = row.kind === 'lead';
+      return '<button type="button" class="mc-row" data-act="mc-who-pick" data-id="' + esc(row.id) + '" data-kind="' + (lead ? 'lead' : 'student') + '" data-name="' + esc(row.name) + '"' + (st.busy ? ' disabled' : '') + '>' +
+        '<span class="mc-row-top"><strong>' + esc(row.name) + '</strong></span>' +
+        '<span class="meta">' + esc([lead ? 'Lead' : 'Student', row.parent ? 'Parent: ' + row.parent : '', ctx.school(row.locationId)].filter(Boolean).join(' · ')) + '</span></button>';
+    }).join('') + '</div>' : '<p class="meta">Nobody matches. Try another name, or a phone or an email.</p>') : '';
+    return '<div class="card mc-who"><label>Who is this?<input id="mc-who-q" autocomplete="off" placeholder="A name, a parent, a phone or an email" value="' + esc(find.q || '') + '"></label>' +
+      '<button type="button" class="big" data-act="mc-who-find"' + (find.busy ? ' disabled' : '') + '>' + (find.busy ? 'Searching…' : 'Search') + '</button>' + rows +
+      '<p class="meta">Nobody on file has this ' + (who.channel === 'sms' ? 'number' : 'email') + '. Pick the student or lead it belongs to, and this conversation is kept with them. Nothing is sent.</p></div>';
+  }
+  function whoFind(ctx) {
+    var st = state(ctx.ui), current = st.open, box = root.document.getElementById('mc-who-q');
+    if (!current || !current.who) return;
+    var find = current.find = current.find || {};
+    if (box) find.q = box.value;
+    var q = String(find.q || '').trim();
+    if (q.length < 2) { ctx.toast('bad', 'Type at least two letters or digits.'); return; }
+    find.busy = true;
+    ctx.ui.holdScroll = true;
+    ctx.render();
+    var ask = ['q=' + encodeURIComponent(q), 'limit=8', 'leads=1'].concat(current.who.locationId ? ['locationId=' + encodeURIComponent(current.who.locationId)] : []);
+    ctx.api('/v1/members/search?' + ask.join('&')).then(function (res) {
+      find.busy = false;
+      ctx.ui.holdScroll = true;
+      if (res.ok && res.body && Array.isArray(res.body.members)) { find.rows = res.body.members; ctx.render(); }
+      else ctx.toast('bad', failText(res, 'The search'));
+    });
+  }
+  function whoPick(ctx, el) {
+    var st = state(ctx.ui), current = st.open;
+    if (!current || st.busy) return;
+    var id = el.getAttribute('data-id'), name = el.getAttribute('data-name') || 'them';
+    st.busy = true;
+    ctx.ui.holdScroll = true;
+    ctx.render();
+    ctx.api('/v1/messages/conversations/' + encodeURIComponent(current.id) + '/person', { method: 'POST', body: el.getAttribute('data-kind') === 'lead' ? { leadId: id } : { memberId: id } }).then(function (res) {
+      st.busy = false;
+      ctx.ui.holdScroll = true;
+      if (!res.ok) { ctx.toast('bad', root.CrmMessageSend.errorText(res)); return; }
+      ctx.toast('ok', 'Attached to ' + name + '.');
+      if (st.open === current) { current.find = null; loadOpen(ctx, current.id); }
+    });
+  }
+
   function openHtml(ctx) {
     var st = state(ctx.ui);
     var esc = ctx.esc;
@@ -285,12 +342,13 @@
       (who.memberId ? '<button type="button" class="big" data-act="open" data-id="' + esc(who.memberId) + '">Open profile</button>' : '') + '</div>';
     var log = '<div class="mc-thread" tabindex="0" role="log" aria-label="Messages"><div>' + st.open.messages.map(function (msg) { return bubble(ctx, msg, who.channel); }).join('') + '</div></div>';
     if (!who.locationId) {
-      return back + head + log + '<div class="card mc-assign"><label>Which school is this for?<select id="mc-assign"><option value="">Choose a school</option>' + ctx.schools.filter(function (row) { return row.id !== 'all'; }).map(function (row) {
+      return back + head + log + whoHtml(ctx, who) + '<div class="card mc-assign"><label>Which school is this for?<select id="mc-assign"><option value="">Choose a school</option>' + ctx.schools.filter(function (row) { return row.id !== 'all'; }).map(function (row) {
         return '<option value="' + esc(row.id) + '"' + (st.school === row.id ? ' selected' : '') + '>' + esc(row.name) + '</option>';
       }).join('') + '</select></label><button type="button" class="big primary" data-act="mc-assign-save"' + (st.busy ? ' disabled' : '') + '>Save school</button>' +
         '<p class="meta">We could not tell which school this is for. Only owners, and staff who have every school, can see it. After you choose, that school’s staff can read and reply.' + (st.open.messages.some(function (msg) { return /\[Sent to the .+ number\.\]$/.test(msg.body || ''); }) ? ' The end of the text says which number it was sent to. If it says Go Ninja, pick a Go Ninja school. If it says LVLUP, pick one of the others. Then our reply comes from the same number. If both are here, start with either one. The rest waits until you pick a school for it.' : '') + '</p></div>';
     }
     head += newsHtml(ctx, who);
+    log += whoHtml(ctx, who);
     if (who.optedOut) {
       return back + head + log + '<p class="compose-warn">' + (sms ? 'This phone opted out of texts by replying STOP. We can text again after they reply START.' : who.bounced ? 'This email address does not work. Ask the family for a new one.' : 'This email unsubscribed, so we cannot email it.') + '</p>';
     }
@@ -363,6 +421,8 @@
     else if (act === 'mc-news-ask' || act === 'mc-news-no') { if (st.open) st.open.newsAsk = act === 'mc-news-ask'; draw(ctx); }
     else if (act === 'mc-send') send(ctx);
     else if (act === 'mc-assign-save') assign(ctx);
+    else if (act === 'mc-who-find') whoFind(ctx);
+    else if (act === 'mc-who-pick') whoPick(ctx, el);
     return true;
   }
 

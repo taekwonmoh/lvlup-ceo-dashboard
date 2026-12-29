@@ -26,11 +26,38 @@
 
   function blank(schoolId) {
     return {
-      kind: 'member', schoolId: schoolId, plans: null, canSeeOld: false, oldPlans: null, quote: null, plansFailed: false, requests: [], requestId: '', leadId: '', leadName: '', leadQuery: '', hits: null, age: '',
+      kind: 'member', schoolId: schoolId, plans: null, canSeeOld: false, oldPlans: null, quote: null, plansFailed: false, requests: [], requestId: '', leadId: '', leadName: '', leadQuery: '', hits: null, age: '', birthDate: '',
       guardian: { firstName: '', lastName: '', email: '', phone: '' }, existing: '', students: [{}], firstPaymentOn: ctx.today, trialOn: '', discountPercent: '',
       classes: null, classesFailed: false, classId: '', hereNow: false, walkIn: false, markFirst: null, visitNote: '', busy: false, error: '', done: null, note: '',
     };
   }
+
+  /* A new lead is asked for the date of birth once the server says it keeps one (the switch lead_birth_date).
+   * Until then, and on a server from before it, the form asks for the age as it always did. */
+  var birthOn = false;
+  var birthAsked = false;
+  function askBirth() {
+    if (birthAsked) return;
+    birthAsked = true;
+    ctx.api('/v1/leads/options').then(function (res) {
+      birthOn = !!(res && res.ok && res.body && res.body.birthDate === true);
+      if (at && birthOn && !at.done) render();
+    }, function () { birthAsked = false; });
+  }
+  /** Whole years on the school's day, from a date of birth. */
+  function yearsOf(day) {
+    var born = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day || ''));
+    var now = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ctx.today || ''));
+    if (!born || !now || String(day) > String(ctx.today)) return null;
+    var years = Number(now[1]) - Number(born[1]) - (now[2] + now[3] < born[2] + born[3] ? 1 : 0);
+    return years >= 0 && years <= 120 ? years : null;
+  }
+  /** The age of somebody new: from the date of birth when the form asks for one, else as typed. */
+  function typedYears() {
+    if (birthOn) return at.birthDate ? yearsOf(at.birthDate) : null;
+    return /^\d+$/.test(at.age.trim()) ? Number(at.age) : null;
+  }
+  function ageToSend() { var years = typedYears(); return birthOn ? (years == null ? '' : String(years)) : at.age; }
 
   /** With `leadId` it opens filled in for that lead. `kind` 'trial' opens on the lead form, and 'walk-in' opens it for somebody standing at the desk. The trial date always starts blank, because a lead may not want a trial yet. */
   function open(context, schoolId, leadId, kind) {
@@ -46,6 +73,7 @@
     document.addEventListener('keydown', onKey);
     if (root.addEventListener) root.addEventListener('beforeunload', onLeave);
     loadSchool();
+    askBirth();
     if (leadId) pickLead(leadId);
   }
   function close() {
@@ -108,7 +136,7 @@
     });
   }
   function classRows() {
-    var typed = at.leadId ? at.leadAge : /^\d+$/.test(at.age.trim()) ? Number(at.age) : null;
+    var typed = at.leadId ? at.leadAge : typedYears();
     return (at.classes || []).map(function (row) {
       return Object.assign({}, row, { fits: typed == null || ((row.ageMin == null || typed >= row.ageMin) && (row.ageMax == null || typed <= row.ageMax)) });
     });
@@ -120,7 +148,7 @@
   function classNote() {
     var row = pickedClass();
     var warn = row ? root.CrmFirstClass.warning(row, at.leadId ? at.leadName : at.students[0].firstName) : '';
-    var years = at.leadId ? at.leadAge : /^\d+$/.test(at.age.trim()) ? Number(at.age) : null;
+    var years = at.leadId ? at.leadAge : typedYears();
     var sends = row && !(years >= 18) ? row.confirms : null;
     var told = sends && [sends.email ? 'email' : '', sends.text ? 'text' : ''].filter(Boolean).join(' and ');
     var now = canMarkNow(row);
@@ -168,7 +196,8 @@
     else {
       body.locationId = at.schoolId;
       body.parent = { first: g.firstName, last: g.lastName, phone: g.phone, email: g.email };
-      body.student = { first: s.firstName, last: s.lastName, age: at.age };
+      body.student = { first: s.firstName, last: s.lastName, age: ageToSend() };
+      if (birthOn && at.birthDate) body.student.birthDate = at.birthDate;
     }
     at.markFirst = null;
     send('/v1/first-classes/book', { method: 'POST', body: body }, 'The class was not booked. Try again.', function (saved) {
@@ -371,7 +400,8 @@
     var s = at.students[0];
     return leadHtml() + '<div class="en-label">Or add somebody new</div>' +
       field('Student’s first name', 's0.firstName', s.firstName, ' autocomplete="off"') + field('Student’s last name', 's0.lastName', s.lastName, ' autocomplete="off"') +
-      field('Age <em>(optional)</em>', 'age', at.age, ' inputmode="numeric" maxlength="2"') +
+      (birthOn ? field('Date of birth <em>(optional)</em>', 'birthDate', at.birthDate, ' type="date" max="' + ctx.today + '"')
+        : field('Age <em>(optional)</em>', 'age', at.age, ' inputmode="numeric" maxlength="2"')) +
       field('Parent’s first name', 'g.firstName', g.firstName, ' autocomplete="off"') + field('Parent’s last name', 'g.lastName', g.lastName, ' autocomplete="off"') +
       field('Phone', 'g.phone', g.phone, ' type="tel"') + field('Email', 'g.email', g.email, ' type="email"') +
       (byClass ? classField() + field('Note for the teacher <em>(optional)</em>', 'visitNote', at.visitNote, ' maxlength="300"')
@@ -456,7 +486,7 @@
     else if (/^s\d+$/.test(parts[0])) at.students[Number(parts[0].slice(1))][parts[1]] = value;
     else if (key !== 'schoolId') at[key] = value;
     if (key !== 'leadQuery') { at.typed = true; clearError(); }
-    if (key === 'age') paintClasses();
+    if (key === 'age' || key === 'birthDate') paintClasses();
     if (key === 'classId' || key === 'hereNow') { at.markFirst = null; paintClassNote(); }
     if (key === 'leadQuery') findLeads(value);
     // The answer was about the student whose name was here.
@@ -601,7 +631,7 @@
     if (act === 'new-lead') {
       if (at.classId) { bookClass(); return; }
       send('/v1/enroll/new-lead', { method: 'POST', body: {
-        locationId: at.schoolId, guardian: at.guardian, student: { firstName: at.students[0].firstName, lastName: at.students[0].lastName }, age: at.age, trialOn: at.trialOn,
+        locationId: at.schoolId, guardian: at.guardian, student: { firstName: at.students[0].firstName, lastName: at.students[0].lastName }, age: ageToSend(), birthDate: birthOn ? at.birthDate : '', trialOn: at.trialOn,
       } }, 'The lead was not saved. Try again.', function (body) {
         if (body.persisted !== true) { at.error = 'The lead was not saved. Try again.'; return; }
         at.done = { lead: true, trialOn: body.trialOn, name: body.name };

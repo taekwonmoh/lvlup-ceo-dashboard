@@ -31,7 +31,7 @@ import { resendSender } from './email-resend.ts';
 import { twilioSender } from './sms-twilio.ts';
 import { assertUuid, isUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 
-export const RADAR_BUCKETS = ['all', 'urgent', 'warning', 'new_member', 'snoozed'] as const;
+export const RADAR_BUCKETS = ['all', 'urgent', 'no_class', 'warning', 'new_member', 'snoozed'] as const;
 export type RadarBucket = (typeof RADAR_BUCKETS)[number];
 
 export const DEFAULT_THRESHOLDS = {
@@ -269,11 +269,22 @@ function thresholdsFromRow(row: Record<string, unknown> | undefined): RadarThres
   };
 }
 
-function riskLabel(risk: RadarRisk): string {
+function riskLabel(risk: RadarRisk, seen = true): string {
   if (risk === 'new_member') return 'New member drop-off';
   if (risk === 'hold_return') return 'Hold return';
-  if (risk === 'urgent') return '14+ days absent';
+  if (risk === 'urgent') return seen ? '14+ days absent' : 'No class on record';
   return '10–13 days';
+}
+
+/**
+ * The one rule for "away 14 days or more", for Today, the Members list and this page.
+ * `away`: seen before, and not for 14 days. `noClass`: never seen, and here for 14 days.
+ * Go Ninja goes by session, so a gap there says nothing. Leads look after a trial, and a student
+ * coming back from a hold has a list of their own.
+ */
+export function quietKind(row: { risk: RadarRisk; daysSince: number; lastCheckinOn: string | null; locationId: string }, trial = false): 'away' | 'noClass' | null {
+  if (row.risk === 'hold_return' || trial || row.locationId.startsWith('goninja') || row.daysSince < NOT_SEEN_DAYS) return null;
+  return row.lastCheckinOn ? 'away' : 'noClass';
 }
 
 function bucketOf(value: unknown): RadarBucket {
@@ -471,7 +482,7 @@ function presentRow(row: MemberScan, hit: RadarHit) {
     daysSince: hit.daysSince,
     lastCheckinOn: hit.lastCheckinOn,
     risk: hit.risk,
-    riskLabel: riskLabel(hit.risk),
+    riskLabel: riskLabel(hit.risk, hit.lastCheckinOn != null),
     lastOutreachOn: row.lastOutreachOn,
     lastOutreachStatus: row.lastOutreachStatus,
     snoozedUntil: hit.snoozed ? row.snoozedUntil : null,
@@ -480,8 +491,9 @@ function presentRow(row: MemberScan, hit: RadarHit) {
 }
 
 /**
- * `away` and `noClass` are what Today says, by the same rule as the Members list: seen before and not
- * for 14 days, or never seen at all. Go Ninja goes by session, so a gap there says nothing, and Leads look after a trial.
+ * `away` and `noClass` are what Today says and what this page shows as "14+ days" and "No class on
+ * record", by the same rule as the Members list (quietKind). `urgent` is the risk group, which also
+ * holds Go Ninja and leaves out a new member who went quiet. No page shows it as a count of students away.
  */
 function summarize(rows: Array<ReturnType<typeof presentRow> & { snoozed: boolean }>, locations: string[], trials: Set<string>) {
   const empty = () => ({ all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0, away: 0, noClass: 0 });
@@ -500,9 +512,8 @@ function summarize(rows: Array<ReturnType<typeof presentRow> & { snoozed: boolea
       if (row.risk === 'warning') target.warning += 1;
       if (row.risk === 'new_member') target.newMember += 1;
       if (row.risk === 'hold_return') target.holdReturn += 1;
-      if (row.risk !== 'hold_return' && row.daysSince >= NOT_SEEN_DAYS && !row.locationId.startsWith('goninja') && !trials.has(row.memberId)) {
-        if (row.lastCheckinOn) target.away += 1; else target.noClass += 1;
-      }
+      const quiet = quietKind(row, trials.has(row.memberId));
+      if (quiet) target[quiet] += 1;
     };
     bump(totals);
     if (school) bump(school);
@@ -540,12 +551,15 @@ async function listRadar(pool: Sql, actor: Actor, search: URLSearchParams, env: 
     const rank = (row: typeof a) => row.snoozed ? 5 : row.risk === 'new_member' ? 0 : row.risk === 'hold_return' ? 1 : row.risk === 'urgent' ? 2 : 3;
     return rank(a) - rank(b) || b.daysSince - a.daysSince || a.name.localeCompare(b.name);
   });
-  const summary = summarize(hits, locations, new Set(scanned.filter(row => row.memberStatus === 'trial').map(row => row.id)));
+  const trials = new Set(scanned.filter(row => row.memberStatus === 'trial').map(row => row.id));
+  const summary = summarize(hits, locations, trials);
   const shown = hits.filter(row => {
     if (bucket === 'snoozed') return row.snoozed;
     if (row.snoozed) return false;
     if (bucket === 'all') return true;
-    if (bucket === 'urgent') return row.risk === 'urgent' || (row.risk === 'new_member' && row.daysSince >= (thresholds.get(row.locationId)?.urgentDays || 14));
+    // The list is the people the number counts: the same rule as Today and the Members list.
+    if (bucket === 'urgent') return quietKind(row, trials.has(row.memberId)) === 'away';
+    if (bucket === 'no_class') return quietKind(row, trials.has(row.memberId)) === 'noClass';
     if (bucket === 'warning') return row.risk === 'warning';
     if (bucket === 'new_member') return row.risk === 'new_member';
     return true;

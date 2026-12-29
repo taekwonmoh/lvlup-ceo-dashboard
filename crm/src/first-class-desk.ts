@@ -17,6 +17,7 @@ import {
 import { afterFirstClassBooked, reportFirstClassOutcome, type FollowupEnv } from './first-class-followups.ts';
 import { firstClassLabel, isFirstClassProgram, isFirstClassSchool } from './first-class-titles.ts';
 import { joinName, splitName } from './names.ts';
+import { ageOn, keepBirthDate, readBirthDate } from './lead-birth.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
 import { assertUuid, isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { canEnroll, platformRoleOf } from './scope.ts';
@@ -380,8 +381,10 @@ async function deskLead(db: Sql, staff: Actor, locationId: string, body: Row): P
     if (!/^\+1\d{10}$/.test(parent.phone)) throw new CrmError(400, 'bad_phone', 'Enter a 10-digit phone number.');
   }
   if (!parent.email && !parent.phone) throw new CrmError(400, 'no_contact', 'Enter a phone number or an email, so somebody can call them back.');
-  const years = text(s.age, 3) ? ageNumber(s.age) : null;
-  if (text(s.age, 3) && years == null) throw new CrmError(400, 'bad_age', 'Enter the age as a number.');
+  // A date of birth gives the age. A lead with only an age still works.
+  const birthDate = readBirthDate(s.birthDate);
+  const years = birthDate ? ageOn(birthDate) : text(s.age, 3) ? ageNumber(s.age) : null;
+  if (!birthDate && text(s.age, 3) && years == null) throw new CrmError(400, 'bad_age', 'Enter the age as a number.');
   await lockFamily(db, locationId, parent);
   const twin = (await familyLeads(db, locationId, parent)).find(row => row.first && sameChild(row, { first: child.first, last: child.last || '' }));
   return { id: twin?.id || '', save: async () => {
@@ -392,6 +395,7 @@ async function deskLead(db: Sql, staff: Actor, locationId: string, body: Row): P
         [twin.id, parent.email, parent.phone, child.last || '', years == null ? '' : String(years)],
       );
       if (body.note) await addNote(db, twin.id, text(body.note, 500));
+      await keepBirthDate(db, twin.id, birthDate);
       return twin.id;
     }
     const leadId = String((await db.query(
@@ -403,6 +407,7 @@ async function deskLead(db: Sql, staff: Actor, locationId: string, body: Row): P
     await db.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) values ($1, 'lead_added', 'lead', $2, $3)`, [staff.email || null, leadId, locationId],
     );
+    await keepBirthDate(db, leadId, birthDate);
     return leadId;
   } };
 }
@@ -710,26 +715,25 @@ export async function firstClassDesk(pool: SqlPool, actor: Actor | null, locatio
   const empty = { today: [], unmarked: [], tasks: [], introFollowUps: [], canBook: desk, asOf: now.toISOString() };
   try {
     const bookings = async (where: string, params: unknown[] = []) => (await pool.query(`${LIST} and ${where} order by s.starts_at, l.child_name, b.id limit 300`, [schools, ...params])).rows;
-    const day = await bookings(`(s.starts_at at time zone 'America/Chicago')::date = $2::date and s.status = 'scheduled' and b.status in ('booked', 'no_show')`, [today]);
-    const unmarked = await bookings(
+    // The lists do not wait on each other, so they are asked together.
+    const [day, unmarked] = await Promise.all([bookings(`(s.starts_at at time zone 'America/Chicago')::date = $2::date and s.status = 'scheduled' and b.status in ('booked', 'no_show')`, [today]), bookings(
       `s.status = 'scheduled' and b.status = 'booked' and l.converted_member_id is null and (s.starts_at at time zone 'America/Chicago')::date < $2::date
        and not exists (select 1 from attendance a where a.session_id = s.id and a.lead_id = l.id)
        -- While GymDesk still runs a school, its classes are marked there.
        and (((s.starts_at at time zone 'America/Chicago')::date >= $2::date - ${UNMARKED_DAYS} and (b.source is null or exists (select 1 from first_class_settings f where f.location_id = s.location_id and f.booking_on)))
          -- Whatever its age, when they have a class today or later: the intro credit goes by the first one.
          or exists (select 1 from bookings n join class_sessions ns on ns.id = n.session_id
-                     where n.lead_id = l.id and n.kind = 'trial' and n.status = 'booked' and ns.status = 'scheduled' and (ns.starts_at at time zone 'America/Chicago')::date >= $2::date))`, [today]);
+                     where n.lead_id = l.id and n.kind = 'trial' and n.status = 'booked' and ns.status = 'scheduled' and (ns.starts_at at time zone 'America/Chicago')::date >= $2::date))`, [today])]);
     const flags = desk ? await flagsFor(pool, [...day, ...unmarked], now) : new Map<string, string[]>();
     const line = (row: Row) => view(row, desk, flags.get(String(row.id)) || []);
     const { followupsAreOn, listFollowupHolds } = await import('./first-class-followups.ts');
     const followupsOn = desk ? await followupsAreOn(pool) : false;
-    return {
-      ...empty, today: day.map(line), unmarked: unmarked.map(line),
-      tasks: desk ? await deskTasks(pool, schools, bookings, now) : [],
-      followupsOn,
-      holds: followupsOn ? await listFollowupHolds(pool, schools) : [],
-      introFollowUps: desk ? await introFollowUps(pool, schools) : [],
-    };
+    const [tasks, holds, intro] = await Promise.all([
+      desk ? deskTasks(pool, schools, bookings, now) : [],
+      followupsOn ? listFollowupHolds(pool, schools) : [],
+      desk ? introFollowUps(pool, schools) : [],
+    ]);
+    return { ...empty, today: day.map(line), unmarked: unmarked.map(line), tasks, followupsOn, holds, introFollowUps: intro };
   } catch (err) {
     if (notMigrated(err)) return empty;
     throw err;

@@ -32,7 +32,13 @@ test('A. Intra-School: $30, $50, and $60, however many of the events are checked
   for (const level of LEVELS.filter(one => one !== 'tigers')) {
     for (const events of [['forms', 'sparring'], ['forms', 'xtreme_weapons'], presetRules('intra_school').events.map(event => event.key)]) assert.equal(total('intra_school', 'adp', level, 'adp', events), 6000);
   }
-  assert.equal(total('intra_school', 'adp', 'tigers', 'adp_tigers', presetRules('intra_school').events.map(event => event.key).filter(key => key !== 'sparring')), 6000);
+  // The Intra-School sheet has no Athlete Development Tigers group. The owner took it off.
+  const intra = presetRules('intra_school');
+  assert.deepEqual(intra.groups.map(group => group.key), ['tigers_beginners', 'tiger_leaders', 'intermediate_advanced', 'adp']);
+  assert.ok(!intra.groups.some(group => group.name === 'Athlete Development Tigers'));
+  assert.deepEqual(groupsFor(intra, { who: 'adp', level: 'tigers' }), [], 'nothing is suggested or priced by itself');
+  assert.equal(code(() => cost('intra_school', 'adp', 'tigers', 'adp_tigers', ['forms'])), 'pick_group');
+  assert.equal(code(() => cost('intra_school', 'adp', 'tigers', 'adp', ['forms'])), 'wrong_group');
   assert.deepEqual(cost('intra_school', 'adp', 'advanced', 'adp', ['forms', 'combat']), { lines: [{ label: 'Athlete Development', cents: 6000 }], totalCents: 6000, keepCents: 0 });
 });
 
@@ -71,7 +77,6 @@ test('Athlete Development with one event pays what Tigers and Beginners pay, whi
   for (const key of ['forms', 'sparring', 'combat', 'xtreme_weapons']) {
     assert.deepEqual([total('intra_school', 'adp', 'advanced', 'adp', [key]), total('invitational', 'adp', 'advanced', 'traditional', [key]), total('invitational', 'adp', 'advanced', 'traditional', [key], true)], [3000, 4000, 8000]);
   }
-  assert.equal(total('intra_school', 'adp', 'tigers', 'adp_tigers', ['forms']), 3000);
   assert.deepEqual(cost('invitational', 'adp', 'advanced', 'traditional', ['combat']).lines, [{ label: 'Traditional, one event', cents: 4000 }]);
   assert.equal(total('invitational', 'member', 'advanced', 'traditional', ['forms']), 6000, 'only for Athlete Development');
   assert.equal(total('regional', 'adp', 'advanced', 'base', ['forms']), 6000, 'a Regional has one base price, $55, and the $5 fee for each person');
@@ -128,6 +133,8 @@ test('a false group, a false plan, an event outside the group, and a package tha
   for (const preset of PRESETS) {
     for (const who of ['member', 'adp'] as const) {
       const groups = groupsFor(presetRules(preset), { who, level: 'tigers' });
+      // The Intra-School sheet has no Athlete Development group for a Tiger, so nothing is priced for one there.
+      if (preset === 'intra_school' && who === 'adp') { assert.deepEqual(groups, []); continue; }
       assert.equal(groups.length, 1);
       assert.equal(code(() => cost(preset, who, 'tigers', groups[0].key, ['sparring'])), 'wrong_event', `Tigers do not spar, ${who}`);
     }
@@ -149,7 +156,9 @@ test('the belt picks the group, and with no belt on file nobody guesses', () => 
   assert.equal(suggestGroup(rules, { who: 'member', level: 'tigers' }), 'tigers_beginners');
   assert.equal(suggestGroup(rules, { who: 'member', level: 'advanced' }), 'intermediate_advanced');
   assert.equal(suggestGroup(rules, { who: 'adp', level: 'beginner' }), 'adp');
-  assert.equal(suggestGroup(rules, { who: 'adp', level: null }), null, 'they could be a Tiger, who does not spar');
+  // Athlete Development has one group on this sheet now, so it is the one shown. The page still says the belt is not on file.
+  assert.equal(suggestGroup(rules, { who: 'adp', level: null }), 'adp');
+  assert.equal(suggestGroup(rules, { who: 'adp', level: 'tigers' }), null, 'no group on this sheet for a Tiger in Athlete Development');
   assert.equal(suggestGroup(rules, { who: 'member', level: null }), null);
   assert.equal(groupsFor(rules, { who: 'member', level: null }).length, 3);
 });

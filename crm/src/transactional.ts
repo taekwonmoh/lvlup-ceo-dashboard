@@ -57,6 +57,7 @@ import type { ChargeRunItem, ChargeRunResult } from './recurring-billing.ts';
 import type { DunningRecord } from './dunning-run.ts';
 import type { Sql } from './query.ts';
 import type { Queryable } from './payment-link.ts';
+import { featureOn } from './feature-flags.ts';
 
 /** LVLUP vs Go Ninja — drives the from-identity and the message's name. */
 export type Brand = 'lvlup' | 'goninja';
@@ -90,7 +91,7 @@ export type Recipient = {
 };
 
 /** Which message this is. `transactional_messages` has the same list. */
-export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation' | 'referral_reward' | 'after_school';
+export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation' | 'referral_reward' | 'after_school' | 'upgrade_welcome';
 
 /**
  * The outcome of one transactional send attempt. Always returned, never thrown.
@@ -128,6 +129,8 @@ export type SentRecord = {
   invoiceNumber: string | null;
   providerMessageId: string | null;
   reason: string | null;
+  /** The address or number it was for. Kept only while the message_recipient_log switch is on (migration 287). */
+  to?: string;
 };
 
 export type TransactionalStore = {
@@ -721,9 +724,12 @@ export function transactionalChannelOn(env: TransactionalEnv | undefined, channe
   return emailDeliveryEnabled(env);
 }
 
-/** The queue's own list is checked by the database, and it has no name for the referral email. */
+/** monitoring.ts lists the kinds it knew when it was written. The alert line carries the real name either way. */
+const alertKind = (kind: TransactionalKind) => kind as Parameters<typeof reportTransactionalSendFailure>[0]['kind'];
+
+/** The queue's own list is checked by the database, and it has no name for the referral email or the upgrade welcome. */
 function outboundKindFor(kind: TransactionalKind): OutboundKind {
-  return kind === 'referral_reward' ? 'automation' : kind;
+  return kind === 'referral_reward' || kind === 'upgrade_welcome' ? 'automation' : kind;
 }
 
 /** Put one message on the wire through the outbound queue, catch any throw. */
@@ -784,7 +790,7 @@ async function send(
       }
       const reason = delivered.reason || 'send_error';
       reportTransactionalSendFailure(
-        { event: 'transactional_send_failed', kind: spec.kind, channel, locationId: spec.locationId, invoiceNumber: spec.invoiceNumber, reason },
+        { event: 'transactional_send_failed', kind: alertKind(spec.kind), channel, locationId: spec.locationId, invoiceNumber: spec.invoiceNumber, reason },
         { log: deps.log },
       );
       if (deps.store) {
@@ -798,6 +804,7 @@ async function send(
             invoiceNumber: spec.invoiceNumber,
             providerMessageId: null,
             reason,
+            to,
           });
         } catch { /* ledger write is best-effort */ }
       }
@@ -814,6 +821,7 @@ async function send(
         invoiceNumber: spec.invoiceNumber,
         providerMessageId,
         reason: null,
+        to,
       }).catch(() => undefined); // It went out all the same.
     }
     return outcome(spec.kind, 'sent', channel, null, providerMessageId);
@@ -831,7 +839,7 @@ async function send(
     reportTransactionalSendFailure(
       {
         event: 'transactional_send_failed',
-        kind: spec.kind,
+        kind: alertKind(spec.kind),
         channel,
         locationId: spec.locationId,
         invoiceNumber: spec.invoiceNumber,
@@ -850,6 +858,7 @@ async function send(
           invoiceNumber: spec.invoiceNumber,
           providerMessageId: null,
           reason,
+          to,
         });
       } catch { /* ledger write is best-effort; never mask the original outcome */ }
     }
@@ -958,6 +967,17 @@ export async function sendReferralReward(
   return deliver(deps, {
     kind: 'referral_reward', brand: 'lvlup', locationId: args.locationId, invoiceNumber: null, idempotencyKey: args.idempotencyKey,
     recipient: { email: args.email }, rendered: { email: { subject: args.subject, text: args.text }, 'sms': null }, channels: ['email'],
+  });
+}
+
+/** "Welcome to the Athlete Development Program". The words come from upgrade-welcome-email.ts. Only by email, to one parent and their second address. */
+export async function sendUpgradeWelcome(
+  deps: TransactionalDeps,
+  args: { emails: string[]; locationId: string; idempotencyKey: string; subject: string; text: string },
+): Promise<TransactionalOutcome> {
+  return deliver(deps, {
+    kind: 'upgrade_welcome', brand: 'lvlup', locationId: args.locationId, invoiceNumber: null, idempotencyKey: args.idempotencyKey,
+    recipient: { email: args.emails[0] ?? null, emails: args.emails }, rendered: { email: { subject: args.subject, text: args.text }, 'sms': null }, channels: ['email'],
   });
 }
 
@@ -1084,6 +1104,19 @@ export function dbTransactionalStore(db: Queryable): TransactionalStore {
       return (row.rowCount || 0) > 0;
     },
     async record(rec) {
+      // Who it went to, for the message log. One row can stand for two addresses of the same parent, so they add up.
+      // The column is named only while the switch is on, so a database without migration 287 is not asked for it.
+      if (rec.to && await featureOn(db as never, 'message_recipient_log')) {
+        await db.query(
+          `insert into transactional_messages as t
+             (kind, channel, idempotency_key, location_id, invoice_number, status, reason, provider_message_id, sent_to)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, array[$9::text])
+           on conflict (kind, idempotency_key, status) do update
+             set sent_to = (select array_agg(distinct one) from unnest(coalesce(t.sent_to, '{}') || excluded.sent_to) as one)`,
+          [rec.kind, rec.channel, rec.idempotencyKey, rec.locationId, rec.invoiceNumber, rec.status, rec.reason, rec.providerMessageId, rec.to],
+        );
+        return;
+      }
       await db.query(
         `insert into transactional_messages
            (kind, channel, idempotency_key, location_id, invoice_number, status, reason, provider_message_id)

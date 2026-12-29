@@ -29,6 +29,7 @@ import { senderPicked } from './family-referral-routes.ts';
 import { afterIntro, decideIntro, familyEmails, giveIntroCredit, introCredit, placeIntro, saveIntroSetting, startOnAt, WAITING_REQUEST, type IntroAsk } from './intro-credit.ts';
 import type { MembersPipelineEnv } from './members-pipeline.ts';
 import { assertNoPhoneText, joinName, splitName } from './names.ts';
+import { ageOn, keepBirthDate, readBirthDate } from './lead-birth.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
 import { billAfter, payWords, planToSell } from './plan-offers.ts';
 import { loadMerchantFee } from './pos-method.ts';
@@ -575,7 +576,7 @@ export async function saveEnrollmentRequest(db: Sql, row: {
 }
 
 /**
- * POST /v1/enroll/new-lead  { locationId, guardian, student, age, trialOn }
+ * POST /v1/enroll/new-lead  { locationId, guardian, student, birthDate or age, trialOn }
  * A walk-in or a phone caller. With a trial date the trial is booked at the same time.
  * Nothing is sent to the family.
  */
@@ -598,8 +599,10 @@ export async function addLead(pool: SqlPool, actor: Actor | null, body: Record<s
     if (!guardian.phone || guardian.phone.includes('@')) throw new CrmError(400, 'bad_phone', 'Enter a 10-digit phone number.');
   }
   if (!guardian.email && !guardian.phone) throw new CrmError(400, 'no_contact', 'Enter a phone number or an email, so somebody can call them back.');
-  const age = text(body.age, 3);
-  if (age && !/^\d{1,2}$/.test(age)) throw new CrmError(400, 'bad_age', 'Enter the age as a number.');
+  // A date of birth gives the age. A lead with only an age still works.
+  const birthDate = readBirthDate(body.birthDate);
+  const age = birthDate ? String(ageOn(birthDate)) : text(body.age, 3);
+  if (age && !/^\d{1,3}$/.test(age)) throw new CrmError(400, 'bad_age', 'Enter the age as a number.');
   const trialOn = text(body.trialOn);
   if (trialOn && (!realDay(trialOn) || trialOn < chicagoToday())) throw new CrmError(400, 'bad_date', 'Pick a trial date from today on.');
   const childName = joinName(child.first, child.last);
@@ -623,6 +626,8 @@ export async function addLead(pool: SqlPool, actor: Actor | null, body: Record<s
         `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'lead_added', 'lead', $2, $3, $4::jsonb)`,
         [who.email, leadId, locationId, JSON.stringify({ trialOn: trialOn || null })],
       );
+      // Kept only while the switch lead_birth_date is on. The age above is saved either way.
+      await keepBirthDate(client, leadId, birthDate);
       return { status: 201, body: { leadId, name: childName, trialOn: trialOn || null, persisted: true, charged: false } };
     });
   } catch (err) {

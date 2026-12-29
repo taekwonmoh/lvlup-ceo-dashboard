@@ -10,6 +10,12 @@
   var opened = null; // { ref, state, sale, message }
   /** The open form: { kind: 'refund' | 'exchange' | 'email', key, step: 'edit' | 'confirm' | 'done' | 'unclear', values, busy, unsure, message }. */
   var form = null;
+  /**
+   * A free sale, or the discounts of a paid sale, as the discount record has it:
+   * { key, back, state, body, message, said, form, mailing, mailKey }. Only opened from something the
+   * server sends while discount rules are on, so with that switch off this is never used.
+   */
+  var record = null;
 
   var HOW = { cash: 'Cash', check: 'Checks', card: 'Cards', bank: 'Bank accounts' };
   var BACK = { refund: 'Refund', exchange: 'Exchange', void: 'Canceled before it settled', return: 'Returned by the bank', chargeback: 'Card dispute' };
@@ -83,6 +89,214 @@
     });
   }
 
+  /* ---- a free sale, and the discounts of a sale (only while the server sends them) ---- */
+
+  var ORDER_WORDS = { needs_ordering: 'Needs ordering', ordered: 'Ordered', received: 'Received', ready_for_pickup: 'Ready for pickup', picked_up: 'Picked up', canceled: 'Canceled' };
+  var MAILED = { sent: 'The family was emailed about it.', no_address: 'No email was sent. This family has no email address on file.', failed: 'The email about it did not go out.' };
+
+  function sentence(text) { return String(text || '').replace(/[.\s]+$/, '') + '.'; }
+
+  function loadRecord(ctx, key, back) {
+    var same = record && record.key === key;
+    var mine = { key: key, back: back || '', state: 'loading', body: same ? record.body : null, message: '', said: same ? record.said : '', form: null, mailing: false, mailKey: '' };
+    record = mine;
+    ctx.api('/v1/pro-shop/discounts/sales/' + encodeURIComponent(key)).then(function (res) { return res || {}; }, function () { return {}; }).then(function (res) {
+      if (record !== mine) return;
+      var ok = res.ok && res.body && res.body.on === true && res.body.sale && Array.isArray(res.body.uses);
+      mine.body = ok ? res.body : null;
+      mine.state = ok ? 'ready' : 'error';
+      mine.message = ok ? '' : messageOf(res, 'This sale did not load.');
+      ctx.render();
+    });
+  }
+
+  /** Open a free or discounted sale by its sale number, from the list or from the discount report. */
+  function openFree(ctx, saleKey) {
+    if (!saleKey) return;
+    opened = null;
+    form = null;
+    loadRecord(ctx, String(saleKey), '');
+    if (root.scrollTo) root.scrollTo(0, 0);
+    ctx.render();
+  }
+
+  /** Under a row of the list: what came off, why, and whether it was taken back. */
+  function discountLine(ctx, row) {
+    var disc = row.discount;
+    if (!disc) return row.discountNote ? '<div class="meta">' + ctx.esc(row.discountNote) + '</div>' : '';
+    var names = (disc.discountNames || []).join(', ');
+    var said = [
+      names ? names + (disc.discountCents ? ' −' + ctx.money(disc.discountCents) : '') + '.' : 'Free sale on record.',
+      row.method === 'free' && disc.retailCents ? 'Retail ' + ctx.money(disc.retailCents) + '.' : '',
+      (disc.discountReasons || []).length ? 'Reason: ' + disc.discountReasons.map(sentence).join(' ') : '',
+      disc.takenBack ? 'Taken back.' : '',
+    ].filter(Boolean).join(' ');
+    return '<div class="meta">' + ctx.esc(said) + '</div>';
+  }
+
+  function liveUses() { return record && record.body ? record.body.uses.filter(function (use) { return use.status === 'applied'; }) : []; }
+
+  function readTake() {
+    var f = record.form;
+    f.reason = typed('pos-free-reason', f.reason);
+    var box = document.getElementById('pos-free-stock');
+    if (box) f.restock = box.checked;
+    liveUses().forEach(function (use) {
+      var tick = document.getElementById('pos-free-line-' + use.stockLine);
+      if (tick) f.lines[use.stockLine] = tick.checked;
+    });
+  }
+
+  function takeFormHtml(ctx) {
+    var esc = ctx.esc;
+    var f = record.form;
+    var live = liveUses();
+    readTake();
+    var off = f.busy ? ' disabled' : '';
+    return '<section class="card inv-form sale-form" aria-label="Take back"><h2>Take back</h2>' +
+      (live.length > 1 ? live.map(function (use) {
+        return '<label class="check-row"><input type="checkbox" id="pos-free-line-' + use.stockLine + '"' + (f.lines[use.stockLine] ? ' checked' : '') + off + '> ' + esc(thing({ name: use.itemName, variant: use.variant }) + count(use.qty)) + '</label>';
+      }).join('') : '<p>' + esc(thing({ name: live[0].itemName, variant: live[0].variant }) + count(live[0].qty)) + '</p>') +
+      '<label class="check-row"><input type="checkbox" id="pos-free-stock"' + (f.restock ? ' checked' : '') + off + '> Put it back on the shelf</label>' +
+      '<p class="meta">Tick this when the item is back in the shop and can be sold. Leave it off if it is worn or damaged. An item still on Orders comes off Orders instead.</p>' +
+      (live.some(function (use) { return use.paidCents > 0; }) ? '<p class="meta">On an item that was paid for, this only takes the discount off the record. No money moves. To return the item, use Refund.</p>' : '') +
+      '<label>Reason<input id="pos-free-reason" maxlength="200" autocomplete="off" value="' + esc(f.reason) + '"' + off + '></label>' +
+      (f.message ? '<p class="note" role="alert">' + esc(f.message) + '</p>' : '') +
+      '<div class="pipe-actions"><button type="button" class="big primary" data-act="pos-sales-free-send"' + off + '>' + (f.busy ? 'Saving…' : 'Take it back') + '</button>' +
+      '<button type="button" class="ghost" data-act="pos-sales-free-cancel"' + off + '>' + (f.unsure ? 'Close' : 'Cancel') + '</button></div></section>';
+  }
+
+  function recordHtml(ctx, shop) {
+    var esc = ctx.esc;
+    var busy = (record.form && record.form.busy) || record.mailing;
+    var back = '<button type="button" class="textbtn" data-act="pos-sales-free-back"' + (busy ? ' disabled' : '') + '>' + (record.back ? 'Back to the sale' : 'Back to sales') + '</button>';
+    if (!record.body) {
+      return back + (record.state === 'loading' ? '<p class="quiet" role="status">Loading the sale.</p>'
+        : '<p class="note" role="alert">' + esc(record.message) + ' <button type="button" class="textbtn" data-act="pos-sales-free-again">Try again</button></p>');
+    }
+    var sale = record.body.sale;
+    var uses = record.body.uses;
+    var free = sale.totalCents === 0;
+    var live = liveUses();
+    function row(label, text, strong) {
+      var tag = strong ? 'strong' : 'span';
+      return '<div class="split"><' + tag + '>' + esc(label) + '</' + tag + '><' + tag + ' class="tabular">' + esc(text) + '</' + tag + '></div>';
+    }
+    var html = back + '<article class="card pos-receipt" aria-label="Discount record"><h2>' + (free ? 'Free sale' : 'Discounts on this sale') + '</h2>' +
+      '<p>' + esc([sale.studentName || sale.buyerName, shop.schoolName(sale.locationId)].filter(Boolean).join(' · ')) + '</p>' +
+      '<p class="meta">' + esc(shop.showWhen(sale.createdAt)) + '</p>' +
+      uses.map(function (use) {
+        return '<div class="split sdc-record-row"><span>' + esc(thing({ name: use.itemName, variant: use.variant }) + count(use.qty)) +
+          '<div class="meta">' + esc(use.ruleName + ' −' + ctx.money(use.offCents) + '. Now ' + ctx.money(use.paidCents) + '.' + (use.reason ? ' Reason: ' + sentence(use.reason) : '')) + '</div>' +
+          (use.status === 'void' ? '<div class="meta">' + esc('Taken back.' + (use.voidReason ? ' ' + sentence(use.voidReason) : '')) + '</div>' : use.status === 'held' ? '<div class="meta">Waiting for the payment.</div>' : '') +
+          (use.orderStatus && ORDER_WORDS[use.orderStatus] ? '<div class="meta">On Orders: ' + esc(ORDER_WORDS[use.orderStatus]) + '.</div>' : '') +
+          '</span><span class="tabular">' + esc(ctx.money(use.listCents)) + '</span></div>';
+      }).join('') +
+      row('Retail', ctx.money(sale.listCents)) + (sale.offCents ? row('Discounts', '−' + ctx.money(sale.offCents)) : '') + (sale.taxCents ? row('Sales tax', ctx.money(sale.taxCents)) : '') + row('Total', ctx.money(sale.totalCents), true) +
+      (free && MAILED[sale.emailStatus] ? '<p class="meta">' + esc(MAILED[sale.emailStatus]) + '</p>' : '') + '</article>' +
+      (record.said ? '<p class="note" role="status">' + esc(record.said) + '</p>' : '');
+    if (record.form && live.length) return html + takeFormHtml(ctx);
+    record.form = null;
+    var off = record.state === 'ready' && !busy ? '' : ' disabled';
+    return html + '<div class="event-actions">' +
+      (record.body.mayTakeBack && live.length ? '<button type="button" class="big" data-act="pos-sales-free-take"' + off + '>Take back</button>' : '') +
+      (free && sale.status === 'done' && MAILED[sale.emailStatus] ? '<button type="button" class="big" data-act="pos-sales-free-mail"' + off + '>' + (record.mailing ? 'Sending…' : 'Email the family again') + '</button>' : '') + '</div>' +
+      (!record.body.mayTakeBack && live.length ? '<p class="meta">Only a person on the list "Who may give by hand and take back" can take this back. An owner changes that list on Inventory.</p>' : '');
+  }
+
+  function sendTakeBack(ctx, shop) {
+    var mine = record;
+    var f = mine.form;
+    if (!f || f.busy) return;
+    readTake();
+    var live = liveUses();
+    var picked = live.filter(function (use) { return live.length === 1 || f.lines[use.stockLine]; });
+    var reason = String(f.reason || '').replace(/\s+/g, ' ').trim();
+    f.message = !picked.length ? 'Choose what to take back.' : reason.length < 3 || reason.length > 200 ? 'Type a reason of 3 to 200 letters.' : '';
+    if (f.message) { ctx.render(); return; }
+    f.busy = true;
+    ctx.render();
+    ctx.api('/v1/pro-shop/discounts/sales/' + encodeURIComponent(mine.key) + '/void', { method: 'POST', body: {
+      reason: reason, restock: f.restock === true, stockLines: picked.map(function (use) { return use.stockLine; }),
+    } }).then(function (res) { return res || {}; }, function () { return {}; }).then(function (res) {
+      f.busy = false;
+      if (res.ok && res.body && res.body.on === true) {
+        // The server says what happened to each piece.
+        mine.said = res.body.message || 'Taken back.';
+        changed();
+        shop.stockChanged();
+        if (shop.discountsChanged) shop.discountsChanged();
+        if (record === mine) loadRecord(ctx, mine.key, mine.back);
+      } else if (res.status === 403) {
+        // This login is no longer on the list of who may take back. The record is read again, so the button goes.
+        mine.said = messageOf(res, 'Nothing was changed.');
+        if (shop.discountsChanged) shop.discountsChanged();
+        if (record === mine) loadRecord(ctx, mine.key, mine.back);
+      } else if (res.status >= 400 && res.status < 500) {
+        f.unsure = false;
+        f.message = messageOf(res, 'Nothing was changed.');
+      } else {
+        f.unsure = true;
+        f.message = 'The connection dropped, so this may or may not be taken back. Tap the button again. It will not happen twice.';
+      }
+      ctx.render();
+    });
+  }
+
+  function mailAgain(ctx) {
+    var mine = record;
+    if (mine.mailing) return;
+    mine.mailing = true;
+    mine.said = '';
+    mine.mailKey = mine.mailKey || newKey();
+    ctx.render();
+    ctx.api('/v1/pro-shop/discounts/sales/' + encodeURIComponent(mine.key) + '/email', { method: 'POST', body: { sendKey: mine.mailKey } }).then(function (res) { return res || {}; }, function () { return {}; }).then(function (res) {
+      mine.mailing = false;
+      if (res.ok && res.body && res.body.on === true) {
+        // A clear answer. The next send is a new one.
+        mine.mailKey = '';
+        mine.said = res.body.message || '';
+        if (record === mine && res.body.email === 'sent') { var said = mine.said; loadRecord(ctx, mine.key, mine.back); record.said = said; }
+      } else {
+        mine.said = res.status >= 400 && res.status < 500 ? messageOf(res, 'Nothing was sent.')
+          : 'The connection dropped, so the email may or may not have gone out. Tap the button again. It will not be sent twice.';
+      }
+      ctx.render();
+    });
+  }
+
+  function recordHandle(act, el, ctx, shop) {
+    if (act === 'pos-sales-free') {
+      form = null;
+      loadRecord(ctx, el.getAttribute('data-key') || '', el.getAttribute('data-ref') || '');
+      if (root.scrollTo) root.scrollTo(0, 0);
+    } else if (!record || (record.form && record.form.busy) || record.mailing) return true;
+    else if (act === 'pos-sales-free-back') {
+      // Something may have been taken back, so the sale it came from is read again.
+      var ref = record.back;
+      record = null;
+      if (ref && opened && opened.ref === ref) loadSale(ctx, ref);
+    }
+    else if (act === 'pos-sales-free-again') loadRecord(ctx, record.key, record.back);
+    else if (act === 'pos-sales-free-take') {
+      if (record.state === 'ready' && record.body && record.body.mayTakeBack && liveUses().length) {
+        var lines = {};
+        liveUses().forEach(function (use) { lines[use.stockLine] = true; });
+        record.said = '';
+        record.form = { reason: '', restock: false, lines: lines, busy: false, unsure: false, message: '' };
+      }
+    }
+    else if (act === 'pos-sales-free-cancel') {
+      var unsure = record.form && record.form.unsure;
+      record.form = null;
+      if (unsure) { changed(); loadRecord(ctx, record.key, record.back); }
+    }
+    else if (act === 'pos-sales-free-send') { sendTakeBack(ctx, shop); return true; }
+    else if (act === 'pos-sales-free-mail') { mailAgain(ctx); return true; }
+    ctx.render();
+    return true;
+  }
+
   function tillHtml(ctx, shop) {
     var esc = ctx.esc;
     var day = tillDay || today();
@@ -144,9 +358,11 @@
       gymdesk && row.status && row.status !== 'paid' ? row.status.charAt(0).toUpperCase() + row.status.slice(1) : ''].filter(Boolean).join(' · ');
     var total = row.totalCents == null ? row.amountCents : row.totalCents;
     return '<div class="card tx-live"><div class="split"><strong>' + esc([row.buyerName, row.itemName].filter(Boolean).join(' · ')) + '</strong><strong class="tabular">' + esc(ctx.money(total || 0)) + '</strong></div>' +
-      '<div class="meta">' + esc(facts) + '</div>' + (more ? '<div class="meta">' + esc(more) + '</div>' : '') +
+      '<div class="meta">' + esc(facts) + '</div>' + (more ? '<div class="meta">' + esc(more) + '</div>' : '') + discountLine(ctx, row) +
       (row.waitingCents ? '<p class="note">' + esc(row.waitingNote || 'A refund of ' + ctx.money(row.waitingCents) + ' has no clear answer yet.') + '</p>' : '') +
-      (row.paymentRef ? '<button type="button" class="textbtn" data-act="pos-sales-open" data-ref="' + esc(row.paymentRef) + '">Open sale</button>' : '') + '</div>';
+      (row.paymentRef ? '<button type="button" class="textbtn" data-act="pos-sales-open" data-ref="' + esc(row.paymentRef) + '">Open sale</button>'
+        // A free sale has no payment to open. Its discount record is what there is to see.
+        : row.discount && row.discount.saleKey ? '<button type="button" class="textbtn" data-act="pos-sales-free" data-key="' + esc(row.discount.saleKey) + '">Open sale</button>' : '') + '</div>';
   }
 
   function listHtml(ctx, shop) {
@@ -187,7 +403,10 @@
     return '<article class="card pos-receipt" aria-label="Receipt"><h2>Receipt ' + esc(sale.receiptNumber) + '</h2>' +
       '<p>' + esc([sale.buyerName, shop.schoolName(sale.locationId), label].join(' · ')) + '</p>' +
       '<p class="meta">' + esc(shop.showWhen(sale.soldOn) + (sale.soldBy ? ' · Sold by ' + sale.soldBy : '')) + '</p>' +
-      sale.lines.map(function (line) { return row(line.description + count(line.qty), line.amountCents); }).join('') +
+      sale.lines.map(function (line) {
+        return row(line.description + count(line.qty), line.amountCents) +
+          (line.discountName ? '<div class="meta">' + esc(line.discountName + ' −' + ctx.money(line.discountCents) + '. Was ' + ctx.money(line.wasCents) + '.') + '</div>' : '');
+      }).join('') +
       (sale.taxCents ? row('Sales tax', sale.taxCents) : '') + (sale.feeCents ? row('Card fee', sale.feeCents) : '') + row('Total', sale.totalCents, true) +
       (sale.taxCents == null ? '<p class="meta">The sales tax on this sale was not saved apart from the price.</p>' : '') +
       (given ? row('Given back', -given) : '') +
@@ -384,7 +603,8 @@
       '<div class="event-actions">' +
       (sale.canEmail ? '<button type="button" class="big" data-act="pos-sales-form" data-kind="email"' + off + '>Email receipt</button>' : '') +
       (sale.held.length && sale.canRefund ? '<button type="button" class="big" data-act="pos-sales-form" data-kind="refund"' + off + '>' + (sale.leftCents ? 'Refund items' : 'Return items to the shelf') + '</button>' : '') +
-      (sale.held.length && sale.leftCents ? '<button type="button" class="big" data-act="pos-sales-form" data-kind="exchange"' + off + '>Exchange an item</button>' : '') + '</div>' +
+      (sale.held.length && sale.leftCents ? '<button type="button" class="big" data-act="pos-sales-form" data-kind="exchange"' + off + '>Exchange an item</button>' : '') +
+      (sale.discounts && sale.discounts.length && sale.saleKey ? '<button type="button" class="big" data-act="pos-sales-free" data-key="' + esc(sale.saleKey) + '" data-ref="' + esc(sale.paymentRef) + '"' + off + '>Discounts on this sale</button>' : '') + '</div>' +
       ((sale.held.length || (sale.itemsSaved === false && sale.leftCents)) && sale.refundNote ? '<p class="meta">' + esc(sale.refundNote) + '</p>' : '') +
       (sale.held.some(function (piece) { return piece.owed; }) ? '<p class="meta">' + (fromApp(sale) ? 'Not picked up yet: ' : 'Still on Orders: ') + esc(sale.held.filter(function (piece) { return piece.owed; }).map(function (piece) { return thing(piece) + count(piece.owed); }).join(', ')) + '.</p>' : '');
     return html + historyHtml(ctx, shop, sale);
@@ -392,6 +612,7 @@
 
   /** shop: what the Pro Shop page lends this one. See salesPage in pos-desk.js. */
   function page(ctx, shop) {
+    if (record) return '<section class="pos-sales" aria-label="Discount record">' + recordHtml(ctx, shop) + '</section>';
     if (opened) return '<section class="pos-sales" aria-label="Sale">' + saleHtml(ctx, shop) + '</section>';
     return '<section class="pos-sales" aria-label="Sales">' + shop.unfinishedHtml() + tillHtml(ctx, shop) + listHtml(ctx, shop) + '</section>';
   }
@@ -551,11 +772,15 @@
    */
   function openRefund(ctx, paymentRef, pick) {
     form = null;
+    // A discount record left open would cover the sale, and the refund form with it.
+    record = null;
     loadSale(ctx, paymentRef, pick || null);
     if (root.scrollTo) root.scrollTo(0, 0);
   }
 
   function handle(act, el, ctx, shop) {
+    if (act.indexOf('pos-sales-free') === 0) return recordHandle(act, el, ctx, shop);
+    if (record) return true;
     if (act === 'pos-sales-filter' || act === 'pos-sales-clear') {
       ['from', 'to', 'method', 'q'].forEach(function (name) {
         var node = document.getElementById('pos-sales-' + name);
@@ -602,9 +827,12 @@
 
   function reset() {
     filters = { from: '', to: '', method: '', q: '', offset: 0 };
-    list = till = opened = form = null;
+    list = till = opened = form = record = null;
     tillDay = '';
   }
 
-  root.CrmSalesDesk = { page: page, handle: handle, onInput: onInput, changed: changed, reset: reset, openRefund: openRefund };
+  /** True while the record of one free or discounted sale is the page. */
+  function recordOpen() { return !!record; }
+
+  root.CrmSalesDesk = { page: page, handle: handle, onInput: onInput, changed: changed, reset: reset, openRefund: openRefund, openFree: openFree, recordOpen: recordOpen };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

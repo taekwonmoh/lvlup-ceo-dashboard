@@ -3,6 +3,11 @@
  *
  * Staff create, preview, test, send, and schedule. A bot with messages.draft
  * may prepare a draft and cannot send or schedule one.
+ *
+ * A bot may ask for its newsletter to be sent (src/newsletter-bot-approval.ts). Only an owner answers:
+ *   GET  /v1/newsletters/:id/bot-send           what the bot asked, and how many people it goes to now
+ *   POST /v1/newsletters/:id/bot-send/approve   send that exact newsletter
+ *   POST /v1/newsletters/:id/bot-send/decline   say no. Nothing is sent
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -10,11 +15,15 @@ import { auditBot } from './bot-auth.ts';
 import { asInline, savePicture } from './email-pictures.ts';
 import { CrmError } from './errors.ts';
 import { isValidEmail } from './email-send.ts';
-import { newsletterStudioOn } from './newsletter-flag.ts';
+import { botSendCard, decideBotSend, draftsWithOpenAsk } from './newsletter-bot-approval.ts';
+import { NEWSLETTER_RICH_FLAG, newsletterStudioOn, newsletterSwitchOn } from './newsletter-flag.ts';
+import { isOwner } from './owner-rules.ts';
 import { audienceOptions, BUILTIN_AUDIENCES, marketingBlocked, planAudience, readAudience, SCHOOL_NAMES, type NewsletterAudience } from './newsletter-audience.ts';
 import {
   brandLogoAttachment,
+  cleanPreheader,
   deliveredParts,
+  PREHEADER_MAX,
   prepareBody,
   starterTemplate,
   wrapNewsletter,
@@ -41,7 +50,7 @@ export const NEWSLETTER_BATCH = 40;
 const NEWSLETTER_TICK_MS = 25_000;
 const NEWSLETTER_SEND_MS = 12_000;
 
-type Input = {
+export type StudioInput = {
   method: string;
   parts: string[];
   actor: Actor | null;
@@ -55,6 +64,8 @@ type Input = {
   deps?: OutboundDeps;
   now?: Date;
 };
+
+type Input = StudioInput;
 
 type BotDraftActor = { id: string; name: string; email: string; locationIds: string[]; bot: true };
 
@@ -158,6 +169,7 @@ function draftOut(row: Record<string, unknown>) {
     brand: String(row.brand),
     subject: String(row.subject || ''),
     html: String(row.html || ''),
+    preheader: String(row.preheader || ''),
     audience: row.audience || {},
     status: String(row.status),
     scheduledAt: row.scheduled_at,
@@ -178,7 +190,7 @@ async function loadDraft(pool: Sql, actor: Actor, id: string) {
   return row;
 }
 
-function readHtml(value: unknown): string {
+export function readHtml(value: unknown): string {
   const raw = String(value ?? '');
   if (raw.length > 120000) throw new CrmError(400, 'bad_message', 'Keep the newsletter under 120000 characters.');
   try {
@@ -191,9 +203,18 @@ function readHtml(value: unknown): string {
   }
 }
 
-function readSubject(value: unknown): string {
+export function readSubject(value: unknown): string {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
   if (text.length > 200) throw new CrmError(400, 'bad_subject', 'Write a subject under 200 characters.');
+  return text;
+}
+
+/** The preview line. No name tag: the subject has none either, and a tag nobody filled in would show in the inbox. */
+export function readPreheader(value: unknown): string {
+  const text = cleanPreheader(value);
+  if (text.length > PREHEADER_MAX) throw new CrmError(400, 'bad_preheader', `Keep the preview line under ${PREHEADER_MAX} characters.`);
+  if (/\{\{?\s*[a-z_]+\s*\}?\}/i.test(text)) throw new CrmError(400, 'bad_preheader', 'The preview line cannot use a name tag like {first}. Write it without one.');
+  if (/<[a-z/!]/i.test(text)) throw new CrmError(400, 'bad_preheader', 'The preview line is plain words. Take out the HTML.');
   return text;
 }
 
@@ -257,6 +278,7 @@ async function deliverRecipient(
     person,
     locationId: String(recipient.location_id),
     unsubscribeUrl,
+    preheader: String(draft.preheader || ''),
   }) : null;
   if (!unsubscribeUrl || !parts || !parts.html.includes(unsubscribeUrl)) {
     await input.pool.query(
@@ -490,6 +512,50 @@ function testNotSent(result: { status: string; reason: string | null }): string 
   return 'The test did not send.';
 }
 
+/**
+ * One test copy of a draft, to one address: the staff member who pressed Send test, or the owner of
+ * a bot key (newsletter-bot.ts). It is filled in for a made-up person and never goes to a family.
+ */
+export async function sendNewsletterTest(input: Pick<Input, 'pool' | 'env' | 'deps' | 'now'>, draft: Record<string, unknown>, to: string, locationId: string) {
+  if (!emailChannelEnabled(input.env)) throw new CrmError(409, 'delivery_off', 'Email delivery is off. Nothing was sent.');
+  const html = readHtml(draft.html);
+  const unsubscribeUrl = requireUnsubscribe(input.env, to);
+  const parts = deliveredParts({
+    brand: brandOf(draft.brand),
+    html,
+    person: { first: 'Alex', last: 'Example', familyLast: 'Example', name: 'Alex Example' },
+    locationId,
+    unsubscribeUrl,
+    preheader: String(draft.preheader || ''),
+  });
+  if (!parts || !parts.html.includes(unsubscribeUrl)) throw new CrmError(400, 'bad_message', 'Write the newsletter first.');
+  const images = [...await loadImages(input.pool, parts.imageIds), brandLogoAttachment(brandOf(draft.brand))];
+  const result = await deliverOutbound(input.env, {
+    kind: 'broadcast',
+    channel: 'email',
+    locationId,
+    to,
+    idempotencyKey: outboundIdempotencyKey('newsletter-test', recipientKey(to), String(draft.id) + '-' + String(Date.now())),
+    fields: {},
+    renderedOverride: { subject: `[Test] ${String(draft.subject || 'Newsletter')}`, text: parts.text, textBody: parts.text, html: parts.html, attachments: images },
+    marketing: true,
+    marketingOptIn: true,
+    unsubscribeUrl,
+    sendOnce: true,
+    now: input.now,
+  }, input.deps || noticeDepsFor(input.pool, input.env));
+  // `to` is where the test went, so the page can say where to look: the person's own address,
+  // or the one test inbox when this copy sends every email there.
+  const route = planDelivery(input.env, 'email', to);
+  const moved = result.sent && route.action === 'send' && !!route.originalMasked;
+  return {
+    sent: result.sent, status: result.status, reason: result.reason,
+    to: moved ? route.to : to,
+    ...(moved ? { redirected: true } : {}),
+    ...(result.sent ? {} : { message: testNotSent(result) }),
+  };
+}
+
 type StudioAnswer = { status: number; body: unknown; bytes?: Uint8Array; contentType?: string };
 
 /**
@@ -521,6 +587,8 @@ export async function handleNewsletters(input: Input): Promise<StudioAnswer> {
   if (action !== 'status') await requireOn(input.pool);
   if (!action) {
     const sendish = ['send', 'schedule', 'reschedule', 'continue', 'retry-uncertain', 'test', 'cancel'].includes(input.parts[3] || '') || (input.method !== 'GET' && input.parts[2] === 'images');
+    // The owner's yes to a bot's newsletter. A bot key is never the one who gives it.
+    if (input.parts[3] === 'bot-send') throw new CrmError(403, 'bot_cannot_approve', 'A bot key cannot approve a send. An owner approves it in the newsletter studio.');
     throw sendish
       ? new CrmError(403, 'bot_cannot_send', 'A bot can prepare a draft. A person sends it.')
       : new CrmError(403, 'bot_scope', 'This bot cannot do that.');
@@ -536,7 +604,9 @@ export async function handleNewsletters(input: Input): Promise<StudioAnswer> {
 async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promise<StudioAnswer> {
   if (input.method === 'GET' && input.parts[2] === 'status' && input.parts.length === 3) {
     if (!input.actor && !bot) throw new CrmError(401, 'unauthorized', 'Sign in required.');
-    return { status: 200, body: { on: await newsletterStudioOn(input.pool) } };
+    const on = await newsletterStudioOn(input.pool);
+    // `rich` is the switch for the new editor tools. The page shows them only while both are on.
+    return { status: 200, body: { on, rich: on && await newsletterSwitchOn(input.pool, NEWSLETTER_RICH_FLAG) } };
   }
   await requireOn(input.pool);
   const actor = asActor(input.actor, bot);
@@ -548,7 +618,11 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
         order by updated_at desc limit 50`,
       [actor.email, actor.role === 'admin'],
     )).rows;
-    return { status: 200, body: { drafts: rows.map(draftOut) } };
+    // For an owner: which of a bot's newsletters wait for their yes or no.
+    const asked = !bot && isOwner(actor)
+      ? await draftsWithOpenAsk(input.pool, rows.filter(row => row.bot_prepared === true && String(row.status) === 'draft').map(row => String(row.id)))
+      : new Set<string>();
+    return { status: 200, body: { drafts: rows.map(row => asked.has(String(row.id)) ? { ...draftOut(row), botAsksToSend: true } : draftOut(row)) } };
   }
 
   if (input.method === 'POST' && input.parts.length === 2) {
@@ -638,6 +712,23 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
   const draftId = input.parts[2];
   const draft = await loadDraft(input.pool, actor, draftId);
 
+  // A bot asked for this newsletter to be sent. Only an owner sees the ask and answers it. An approved one
+  // goes out by queueSend, the same as when a person presses Send: the audience is planned again, people who
+  // said no are held, each school's sender is used, the batch size is the same and the send is in the history.
+  if (input.parts[3] === 'bot-send') {
+    if (input.method === 'GET' && input.parts.length === 4) {
+      return { status: 200, body: { request: bot ? null : await botSendCard(input.pool, actor, draft) } };
+    }
+    const what = input.parts[4];
+    if (input.method === 'POST' && input.parts.length === 5 && (what === 'approve' || what === 'decline')) {
+      return await decideBotSend({
+        pool: input.pool, actor, byBot: !!bot, draft, what, body: input.body,
+        queue: (staff, claimed, audience) => queueSend(input, staff, claimed, audience, null, null),
+      });
+    }
+    throw new CrmError(404, 'not_found', 'Not found.');
+  }
+
   if (input.method === 'GET' && input.parts.length === 3) {
     return { status: 200, body: { draft: draftOut(draft) } };
   }
@@ -656,6 +747,15 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
         where id = $1 returning *`,
       [draft.id, html, subject, JSON.stringify(audience), brand],
     )).rows[0];
+    // The preview line is one of the new editor tools. With that switch off it is not read, so the save is as before.
+    // One a bot wrote can still be changed or taken out by the person who finishes the newsletter.
+    if (input.body.preheader != null && (String(draft.preheader || '') !== '' || await newsletterSwitchOn(input.pool, NEWSLETTER_RICH_FLAG))) {
+      const lined = (await input.pool.query(
+        `update newsletter_studio_drafts set preheader = $2 where id = $1 returning *`,
+        [draft.id, readPreheader(input.body.preheader)],
+      )).rows[0];
+      return { status: 200, body: { draft: draftOut(lined), saved: true } };
+    }
     return { status: 200, body: { draft: draftOut(row), saved: true } };
   }
 
@@ -665,6 +765,10 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
        values ($1, $2, $3, $4, $5::jsonb, $6) returning *`,
       [actor.email, draft.brand, draft.subject, draft.html, JSON.stringify(draft.audience || {}), draft.id],
     )).rows[0];
+    if (draft.preheader) {
+      const lined = (await input.pool.query(`update newsletter_studio_drafts set preheader = $2 where id = $1 returning *`, [row.id, draft.preheader])).rows[0];
+      return { status: 200, body: { draft: draftOut(lined) } };
+    }
     return { status: 200, body: { draft: draftOut(row) } };
   }
 
@@ -685,13 +789,14 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
       : bot ? (sample ? { ...BOT_PREVIEW_PERSON, locationId: sample.locationId } : null) : sample;
     // Not the family's real link: that one works, and somebody looking at the preview could press it.
     const previewUnsub = '#';
+    const preheader = String(draft.preheader || '');
     const previewBody = shown
       ? (deliveredParts({
         brand: brandOf(draft.brand), html, person: shown, locationId: shown.locationId,
-        unsubscribeUrl: previewUnsub, preview: true, previewImages,
-      })?.html || wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub }))
-      : wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub });
-    const picture = { html: previewBody, subject, deliveryOn: emailChannelEnabled(input.env), testMode: outboundRestricted(input.env) };
+        unsubscribeUrl: previewUnsub, preview: true, previewImages, preheader,
+      })?.html || wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub, preheader }))
+      : wrapNewsletter({ brand: brandOf(draft.brand), bodyHtml: html, preview: true, unsubscribeUrl: previewUnsub, preheader });
+    const picture = { html: previewBody, subject, ...(preheader ? { preheader } : {}), deliveryOn: emailChannelEnabled(input.env), testMode: outboundRestricted(input.env) };
     if (!plan) return { status: 200, body: { pictureOnly: true, ...picture } };
     return {
       status: 200,
@@ -723,45 +828,7 @@ async function serveNewsletters(input: Input, bot: BotDraftActor | null): Promis
     if (!isValidEmail(actor.email) || actor.email.startsWith('bot:')) {
       throw new CrmError(400, 'bad_recipient', 'Sign in with a staff email to send a test.');
     }
-    if (!emailChannelEnabled(input.env)) throw new CrmError(409, 'delivery_off', 'Email delivery is off. Nothing was sent.');
-    const html = readHtml(draft.html);
-    const unsubscribeUrl = requireUnsubscribe(input.env, actor.email);
-    const parts = deliveredParts({
-      brand: brandOf(draft.brand),
-      html,
-      person: { first: 'Alex', last: 'Example', familyLast: 'Example', name: 'Alex Example' },
-      locationId: actor.locationIds[0] || 'waunakee',
-      unsubscribeUrl,
-    });
-    if (!parts || !parts.html.includes(unsubscribeUrl)) throw new CrmError(400, 'bad_message', 'Write the newsletter first.');
-    const images = [...await loadImages(input.pool, parts.imageIds), brandLogoAttachment(brandOf(draft.brand))];
-    const result = await deliverOutbound(input.env, {
-      kind: 'broadcast',
-      channel: 'email',
-      locationId: actor.locationIds[0] || 'waunakee',
-      to: actor.email,
-      idempotencyKey: outboundIdempotencyKey('newsletter-test', recipientKey(actor.email), String(draft.id) + '-' + String(Date.now())),
-      fields: {},
-      renderedOverride: { subject: `[Test] ${String(draft.subject || 'Newsletter')}`, text: parts.text, textBody: parts.text, html: parts.html, attachments: images },
-      marketing: true,
-      marketingOptIn: true,
-      unsubscribeUrl,
-      sendOnce: true,
-      now: input.now,
-    }, input.deps || noticeDepsFor(input.pool, input.env));
-    // `to` is where the test went, so the page can say where to look: the staff member's own address,
-    // or the one test inbox when this copy sends every email there.
-    const route = planDelivery(input.env, 'email', actor.email);
-    const moved = result.sent && route.action === 'send' && !!route.originalMasked;
-    return {
-      status: 200,
-      body: {
-        sent: result.sent, status: result.status, reason: result.reason,
-        to: moved ? route.to : actor.email,
-        ...(moved ? { redirected: true } : {}),
-        ...(result.sent ? {} : { message: testNotSent(result) }),
-      },
-    };
+    return { status: 200, body: await sendNewsletterTest(input, draft, actor.email, actor.locationIds[0] || 'waunakee') };
   }
 
   if (input.method === 'POST' && (input.parts[3] === 'send' || input.parts[3] === 'schedule')) {

@@ -11,9 +11,10 @@
  *     hold model, with no change to the engine.
  *   - Ending a freeze early (resume) flips the hold to 'ended', so the same engine
  *     bills that window again.
- *   - transfer validates the target (canonical location, active plan, legal
- *     program/tier) and REJECTS an ADP / Legacy tier on an Unlimited plan, then
- *     repoints the membership's plan_id (+ location) effective-dated.
+ *   - transfer validates the target (canonical location, active plan, a tier
+ *     only on the martial-arts programs) and ALLOWS an ADP / Legacy plan that is
+ *     also Unlimited, then repoints the membership's plan_id (+ location).
+ *   - a start day before today, or one that does not exist, is refused.
  *   - With MEMBERSHIP_LIFECYCLE_ENABLED off, every write is disabled and persists
  *     NOTHING (no holds / freeze / transfer rows, no membership mutation).
  *   - NOTHING charges in any path: no charge / gateway SQL is ever issued and every
@@ -24,8 +25,10 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { chicagoToday } from '../src/dates.ts';
 import {
   cancelFreeze,
+  cancelWaitingChange,
   freezeMembership,
   handleMembershipLifecycle,
   isMembershipLifecyclePath,
@@ -43,6 +46,8 @@ import type { Actor } from '../src/auth.ts';
 import type { SqlPool } from '../src/query.ts';
 import { CrmError } from '../src/errors.ts';
 
+/** A change starts today or later. */
+const TODAY = chicagoToday();
 const OFF = { MEMBERSHIP_LIFECYCLE_ENABLED: '0' };
 const ON = { MEMBERSHIP_LIFECYCLE_ENABLED: '1' };
 
@@ -78,6 +83,20 @@ function makeMock(seed: { memberships?: Row[]; plans?: Row[]; holds?: Row[]; fre
       return { rows: [{ location_id: m.location_id, next_bill_on: null, old_interval: 'monthly', new_interval: 'monthly', plan_name: plans.find(p => p.id === params[1])!.name }], rowCount: 1 };
     }
     if (q.startsWith('update membership_transfers') || q.startsWith('delete from membership_transfers')) return { rows: [], rowCount: 0 };
+    // What a change reads before it saves. The real answers are covered in membership-change-db.test.ts.
+    if (q.startsWith('/* change-waiting */')) {
+      const rows = transfers.filter(t => t.membership_id === params[0] && t.applied_at === null);
+      return { rows: rows.map(r => ({ ...r })), rowCount: rows.length };
+    }
+    if (q.startsWith('/* change-students */') || q.startsWith('/* change-others */') || q.startsWith('/* change-names */')) return { rows: [], rowCount: 0 };
+    if (q.startsWith('/* change-lock */')) {
+      const m = memberships.find(x => x.id === params[0]);
+      return { rows: m ? [{ status: m.status }] : [], rowCount: m ? 1 : 0 };
+    }
+    if (q.startsWith('/* change-row */')) {
+      const rows = transfers.filter(t => t.id === params[0]);
+      return { rows: rows.map(r => ({ ...r })), rowCount: rows.length };
+    }
     // loadMembership
     if (q.startsWith('select ms.id') && q.includes('from memberships ms') && q.includes('where ms.id = $1')) {
       const m = memberships.find(x => x.id === params[0]);
@@ -181,6 +200,7 @@ const PLAN_2X_TID = '00000000-0000-4000-9000-0000000000a2';
 const PLAN_UNLIMITED = '00000000-0000-4000-9000-0000000000a3';
 const PLAN_UNLIMITED_TIER = '00000000-0000-4000-9000-0000000000a4';
 const PLAN_VERONA = '00000000-0000-4000-9000-0000000000a5';
+const PLAN_NINJA_TIER = '00000000-0000-4000-9000-0000000000a6';
 
 function seedOneMembership() {
   return {
@@ -189,7 +209,7 @@ function seedOneMembership() {
       { id: PLAN_2X, location_id: WAUNAKEE, name: 'Taekwondo 2x/week', program: 'taekwondo', amount_cents: 20900, membership_frequency: '2x_week', tier: null, active: true },
       { id: PLAN_2X_TID, location_id: WAUNAKEE, name: 'Taekwondo ADP', program: 'taekwondo', amount_cents: 29900, membership_frequency: '2x_week', tier: 'adp', active: true },
       { id: PLAN_UNLIMITED, location_id: WAUNAKEE, name: 'Taekwondo Unlimited', program: 'taekwondo', amount_cents: 24900, membership_frequency: 'unlimited', tier: null, active: true },
-      // A corrupt catalog row that carries a tier on Unlimited — must be rejected.
+      // ADP and Legacy are unlimited, so a plan that says both is a real membership.
       { id: PLAN_UNLIMITED_TIER, location_id: WAUNAKEE, name: 'Taekwondo Unlimited Legacy', program: 'taekwondo', amount_cents: 31900, membership_frequency: 'unlimited', tier: 'legacy', active: true },
       { id: PLAN_VERONA, location_id: VERONA, name: 'Taekwondo 2x/week', program: 'taekwondo', amount_cents: 19900, membership_frequency: '2x_week', tier: null, active: true },
     ],
@@ -207,7 +227,7 @@ test('flag helper is on only for the exact "1"', () => {
   assert.equal(membershipLifecycleEnabled({ MEMBERSHIP_LIFECYCLE_ENABLED: 'true' }), false);
 });
 
-test('path matcher recognizes the four lifecycle routes only', () => {
+test('path matcher recognizes the lifecycle routes only', () => {
   assert.equal(isMembershipLifecyclePath('POST', ['v1', 'memberships', MEMBERSHIP_ID, 'freeze']), true);
   assert.equal(isMembershipLifecyclePath('POST', ['v1', 'memberships', MEMBERSHIP_ID, 'resume']), true);
   assert.equal(isMembershipLifecyclePath('POST', ['v1', 'memberships', MEMBERSHIP_ID, 'transfer']), true);
@@ -215,6 +235,10 @@ test('path matcher recognizes the four lifecycle routes only', () => {
   assert.equal(isMembershipLifecyclePath('GET', ['v1', 'memberships', MEMBERSHIP_ID, 'freeze']), false);
   assert.equal(isMembershipLifecyclePath('POST', ['v1', 'memberships', MEMBERSHIP_ID, 'lifecycle']), false);
   assert.equal(isMembershipLifecyclePath('POST', ['v1', 'members', MEMBERSHIP_ID, 'freeze']), false);
+  // Taking back a change that waits.
+  assert.equal(isMembershipLifecyclePath('POST', ['v1', 'memberships', MEMBERSHIP_ID, 'transfer', PLAN_2X, 'cancel']), true);
+  assert.equal(isMembershipLifecyclePath('GET', ['v1', 'memberships', MEMBERSHIP_ID, 'transfer', PLAN_2X, 'cancel']), false);
+  assert.equal(isMembershipLifecyclePath('POST', ['v1', 'memberships', MEMBERSHIP_ID, 'transfer', PLAN_2X]), false);
 });
 
 // ---------------------------------------------------------------------------
@@ -346,7 +370,7 @@ test('transfer repoints the plan (rate) + school and records the move, no charge
     actor: admin(),
     membershipId: MEMBERSHIP_ID,
     toPlanId: PLAN_2X_TID,
-    effectiveOn: '2026-08-01',
+    effectiveOn: TODAY,
     reason: 'upgrade to ADP',
   });
   assert.equal(res.status, 200);
@@ -355,7 +379,7 @@ test('transfer repoints the plan (rate) + school and records the move, no charge
   assert.equal(body.billingFollowThrough, true);
   assert.equal(body.planId, PLAN_2X_TID);
   assert.equal(body.monthlyRateCents, 29900);
-  assert.equal(body.effectiveOn, '2026-08-01');
+  assert.equal(body.effectiveOn, TODAY);
   // The membership now points at the new plan → the next draft bills the new rate.
   assert.equal(mock.memberships[0].plan_id, PLAN_2X_TID);
   assert.equal(mock.transfers.length, 1);
@@ -367,7 +391,7 @@ test('transfer repoints the plan (rate) + school and records the move, no charge
 test('transfer to another school moves the location and plan', async () => {
   const mock = makeMock(seedOneMembership());
   const res = await transferMembership(mock.pool, ON, {
-    actor: admin(), membershipId: MEMBERSHIP_ID, toLocationId: VERONA, toPlanId: PLAN_VERONA, effectiveOn: '2026-08-01',
+    actor: admin(), membershipId: MEMBERSHIP_ID, toLocationId: VERONA, toPlanId: PLAN_VERONA, effectiveOn: TODAY,
   });
   assert.equal(res.status, 200);
   assert.equal((res.body as any).locationId, VERONA);
@@ -375,19 +399,57 @@ test('transfer to another school moves the location and plan', async () => {
   assert.equal(mock.memberships[0].plan_id, PLAN_VERONA);
 });
 
-test('transfer rejects an ADP / Legacy tier on an Unlimited plan', async () => {
+test('transfer allows an ADP / Legacy plan that is also Unlimited, and still keeps a tier to the martial-arts programs', async () => {
+  // ADP and Legacy members train as often as they like, so "Unlimited" on such a plan is right.
   const mock = makeMock(seedOneMembership());
+  const res = await transferMembership(mock.pool, ON, { actor: admin(), membershipId: MEMBERSHIP_ID, toPlanId: PLAN_UNLIMITED_TIER, effectiveOn: TODAY });
+  assert.equal(res.status, 200);
+  assert.equal(mock.memberships[0].plan_id, PLAN_UNLIMITED_TIER);
+  assert.equal(mock.transfers.length, 1);
+
+  const seed = seedOneMembership();
+  seed.plans.push({ id: PLAN_NINJA_TIER, location_id: WAUNAKEE, name: 'Ninja Legacy', program: 'goninja', amount_cents: 9900, membership_frequency: null as any, tier: 'legacy', active: true });
+  const other = makeMock(seed);
   await assert.rejects(
-    () => transferMembership(mock.pool, ON, { actor: admin(), membershipId: MEMBERSHIP_ID, toPlanId: PLAN_UNLIMITED_TIER, effectiveOn: '2026-08-01' }),
+    () => transferMembership(other.pool, ON, { actor: admin(), membershipId: MEMBERSHIP_ID, toPlanId: PLAN_NINJA_TIER, effectiveOn: TODAY }),
     (e: any) => e instanceof CrmError && e.status === 400 && e.code === 'bad_plan',
   );
-  assert.equal(mock.memberships[0].plan_id, PLAN_2X, 'membership unchanged');
+  assert.equal(other.memberships[0].plan_id, PLAN_2X, 'membership unchanged');
+  assert.equal(other.transfers.length, 0);
+});
+
+test('transfer refuses a start day before today and a day that does not exist', async () => {
+  const mock = makeMock(seedOneMembership());
+  for (const effectiveOn of ['2026-08-01', '2027-02-31', '2027-13-01', 'tomorrow']) {
+    await assert.rejects(
+      () => transferMembership(mock.pool, ON, { actor: admin(), membershipId: MEMBERSHIP_ID, toPlanId: PLAN_2X_TID, effectiveOn }),
+      (e: any) => e instanceof CrmError && e.status === 400 && e.code === 'bad_date',
+      effectiveOn,
+    );
+  }
+  // A freeze window gets the same check, before the database is asked.
+  await assert.rejects(
+    () => freezeMembership(mock.pool, ON, { actor: admin(), membershipId: MEMBERSHIP_ID, startOn: '2027-02-30', endOn: '2027-03-05' }),
+    (e: any) => e instanceof CrmError && e.status === 400 && e.code === 'bad_date',
+  );
+  assert.equal(mock.transfers.length, 0);
+  assert.equal(mock.holds.length, 0);
+});
+
+test('transfer refuses a membership that was replaced', async () => {
+  const seed = seedOneMembership();
+  seed.memberships[0].status = 'superseded';
+  const mock = makeMock(seed);
+  await assert.rejects(
+    () => transferMembership(mock.pool, ON, { actor: admin(), membershipId: MEMBERSHIP_ID, toPlanId: PLAN_2X_TID }),
+    (e: any) => e instanceof CrmError && e.status === 409 && e.code === 'bad_transition',
+  );
   assert.equal(mock.transfers.length, 0);
 });
 
 test('transfer to a plain Unlimited plan (no tier) is allowed', async () => {
   const mock = makeMock(seedOneMembership());
-  const res = await transferMembership(mock.pool, ON, { actor: admin(), membershipId: MEMBERSHIP_ID, toPlanId: PLAN_UNLIMITED, effectiveOn: '2026-08-01' });
+  const res = await transferMembership(mock.pool, ON, { actor: admin(), membershipId: MEMBERSHIP_ID, toPlanId: PLAN_UNLIMITED, effectiveOn: TODAY });
   assert.equal(res.status, 200);
   assert.equal(mock.memberships[0].plan_id, PLAN_UNLIMITED);
 });
@@ -413,7 +475,7 @@ test('transfer rejects an unknown school, a cross-school plan, and a program mis
 test('transfer needs a target plan', async () => {
   const mock = makeMock(seedOneMembership());
   await assert.rejects(
-    () => transferMembership(mock.pool, ON, { actor: admin(), membershipId: MEMBERSHIP_ID, effectiveOn: '2026-08-01' }),
+    () => transferMembership(mock.pool, ON, { actor: admin(), membershipId: MEMBERSHIP_ID, effectiveOn: TODAY }),
     (e: any) => e instanceof CrmError && e.status === 400 && e.code === 'bad_plan',
   );
 });
@@ -429,6 +491,7 @@ test('with the flag OFF every write is disabled and persists nothing', async () 
     () => resumeMembership(mock.pool, OFF, { actor: admin(), membershipId: MEMBERSHIP_ID }),
     () => cancelFreeze(mock.pool, OFF, { actor: admin(), membershipId: MEMBERSHIP_ID }),
     () => transferMembership(mock.pool, OFF, { actor: admin(), membershipId: MEMBERSHIP_ID, toPlanId: PLAN_2X_TID }),
+    () => cancelWaitingChange(mock.pool, OFF, { actor: admin(), membershipId: MEMBERSHIP_ID, transferId: PLAN_2X }),
   ]) {
     const res = await call();
     assert.equal(res.status, 503);

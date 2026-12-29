@@ -250,6 +250,15 @@ test('the importer opens a closed lead who has a class coming', async () => {
   assert.deepEqual((await kit.pool.query(`select pipeline_status from leads`)).rows, [{ pipeline_status: 'trial_booked' }]);
 });
 
+test('the importer brings a class that started earlier today: its lead has a first class, so it is not left at New', async () => {
+  const day = on(0);
+  await importer([`s1,1st Class - Tigers,${day},00:01,45,5,0,members,"[]",sch1,`], [row('p1', day, { time: '12:01 AM' })], [lead('p1', 'Ava')]);
+  // In the first minute after midnight the class has not started, and this is the test above.
+  if (!(await kit.one(`select starts_at < now() as started from class_sessions`)).started) return;
+  assert.equal(await kit.count(`bookings where kind = 'trial' and status = 'booked'`), 1);
+  assert.deepEqual((await kit.pool.query(`select pipeline_status, trial_on::text as day from leads`)).rows, [{ pipeline_status: 'trial_booked', day }]);
+});
+
 test('the big importer afterwards changes nothing it should not, and new classes follow the title', async () => {
   const day = on(8);
   const schedule = ['id,title,date,start,duration_min,capacity,cost,cost_apply,pricing_settings,parent_id',

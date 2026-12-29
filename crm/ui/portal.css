@@ -2283,6 +2283,8 @@ body[data-app="staff"] .sched-head .sched-add {
 }
 .sched-page .sched-note { margin: 0 0 14px; line-height: 1.45; }
 .sched-page .sched-views { margin: 2px 0 4px; }
+.sched-page .sched-hide { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 4px 0 8px; }
+.sched-page .sched-hide .chip { min-height: 44px; }
 .sched-page .sched-day { margin: 14px 0 8px; font-size: 18px; }
 .sched-page .sched-list { display: grid; gap: 8px; }
 .sched-page .event-section { margin-top: 0; }

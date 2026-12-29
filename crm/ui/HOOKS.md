@@ -94,3 +94,109 @@ Email and Text on an event's roster, and on a belt test's. Nothing shows until t
 | `reset()` | Another person signed in. |
 
 `ctx` is `tournamentCtx(row)` in `staff.js`. `mark` changes when the ordinary roster changed, so this file loads its own again. The page never adds up a price: each one comes from `/v1/events/:id/tournament/quote` or a preview of the change. See `docs/crm/TOURNAMENTS.md`.
+
+## window.CrmShopDiscountAdmin (shop-discount-admin.js), acts `pos-da-`
+
+**`CrmShopDiscountAdmin`** (`shop-discount-admin.js`): the card "Discounts and free items" on Pro Shop Inventory (`card(ctx)`) and the report card with the same name on Pro Shop Sales (`report(ctx)`). Both are an empty string until the server says discounts are on and this login may see them. `pos-desk.js` passes it every tap whose `data-act` starts with `pos-da-` and every input whose id starts with `pos-da-`. Call `changed()` after a sale with a discount or a take back, and `reset()` when the register page resets. "Still owed" on the marks shows only when the list answer has `mayHand`. After a change to the list of who may give by hand it calls `CrmShopDiscountCart.changed()` itself, so the register asks again what this login may do.
+
+`ctx` is `adminCtx(ctx)` in `pos-desk.js`: the Pro Shop `ctx` plus `schools()` (the schools of this login) and `openDiscountSale(saleKey)` (opens that sale on the Sales tab through `CrmSalesDesk.openFree`).
+
+## window.CrmShopDiscountCart (shop-discount-cart.js), acts `pos-dc-`
+
+Discounts at the register. Called by `pos-desk.js`, never by `staff.js`. It asks `GET /v1/pro-shop/discounts` once per person, school and student. While the switch `shop_discounts` is off the answer is `{ on: false }`: `on()` is false, the page is not drawn again, nothing else is asked, and the register is the page it was before. Without this file the register is that page too.
+
+The server decides every price. This file sends items, counts, sizes, and which discount goes on which line. It never sends a price or an amount for a rule.
+
+| Call | When |
+|---|---|
+| `on(ctx, schoolId, memberId)` | Every draw of the register and every sale. True only after the server said discounts are on. |
+| `price(ctx, shop)` | The server's price for a cart with a discount or a code (`POST /v1/pro-shop/discounts/quote`), as `{ state, body, message }`. Null for a cart with neither: the register then adds it up itself. |
+| `forSale(ctx, shop)` | At the tap on the charge button: `{ lines, discounts, promoCode, active, body }`, or `{ problem }` when the sale cannot start yet. |
+| `lineHtml(ctx, shop, index)` | Under a cart line: the Discount button, or the discount on it with Remove discount. |
+| `owedHtml(ctx, shop)` | Above the items: what the student still has coming, as chips. |
+| `codeHtml(ctx, shop)` | The promo code box with Apply. The box keeps the id `pos-promo`. |
+| `waitHtml(ctx, quote)` | While the price is on its way, or when the server refused the discount. |
+| `sheetHtml(ctx, shop)` | The Discount sheet and the size picker, drawn over the cart. |
+| `handle(act, el, ctx, shop)`, `onInput(target)` | Every tap that starts with `pos-dc-` and every box whose id does. |
+| `takePending()`, `dropPending()` | The owed discount that waits for a custom uniform being built. |
+| `saleOver()`, `changed()`, `reset()` | A sale was put away. A discount was used or taken back. Another person signed in. |
+
+`shop` is `discountShop(ctx)` in `pos-desk.js`. A discount is kept on its own cart line as `line.discount`, so the place of a line in the cart is its place in the stock list (`stockLine`). On the two money routes `discounts[n].line` counts the lines that are sent, and an item priced $0.00 is not sent.
+
+A sale that comes to $0.00 goes: stock `start` with `free: true`, `POST /v1/pro-shop/discounts/free-sale`, stock `finish`. No card is called. The plain "No charge" way to pay is not offered while discounts are on.
+
+`CrmSalesDesk` shows a free sale and the discounts of a paid sale (`openFree(ctx, saleKey)`, acts `pos-sales-free…`), with Take back only when the server says `mayTakeBack` (a login on the list "Who may give by hand and take back").
+
+While discounts are on, a cart with items has the class `sdc-fit` and two boxes: `#pos-cart-scroll.sdc-scroll` (the items, the code box, the ways to pay, the small print) and `.sdc-foot` (the totals, the sale note, the charge button, and the one line of a free sale). The foot never scrolls away, so the button covers no line. With the switch off the cart has neither box and is the one from before. `mayManual` in the list answer is the same list: only then does the Discount sheet show "Other discount", and "Give it even when the limit is used up" only when a rule of that line is in the answer's `usedUp`.
+
+## window.CrmAdpOrders (adp-orders.js), acts `pos-adp-`
+
+The Free ADP and Tiger Leaders items card on Pro Shop, Orders: the forms from lvlupma.com and their two free items. `pos-desk.js` is not edited for it. It draws `card(ctx)` above the orders when this hook exists, and passes it every tap (`handle(act, el, ctx)`) and every box (`onInput(target)`) that starts with `pos-adp-`. The script tag sits before `pos-desk.js` in both pages.
+
+| Call | What it does |
+|---|---|
+| `card(ctx)` | The card as HTML. An empty string in sample mode (`ctx.live` is not true), before the first answer, when the server says `{ on: false }`, and on any answer that is not the card's. It asks `GET /v1/pro-shop/adp-orders?school=<id or all>&show=<open or done>` once per person, school and tab, and again after `changed()` or a press. |
+| `handle(act, el, ctx)` | True when the act starts with `pos-adp-`. A press the server did not offer in `may` is not sent. |
+| `onInput(target)` | Keeps what was typed in a `pos-adp-` box. True only for the student search, which draws again. |
+| `changed()` | The next draw reads the list again. The card stays on the page meanwhile. |
+| `reset()` | Forgets everything. The card also does this by itself when the person in the token changes. |
+
+It uses `ctx.live`, `ctx.api`, `ctx.render`, `ctx.esc`, `ctx.money`, `ctx.schoolId`, `ctx.school`, `ctx.token` and `ctx.findPeople`. It sends only what was picked or typed: a student id, a size, a name, Youth or Adult, a tick, a note. It never sends a price, a value or a state. The one amount is in Settings, "Extra Adidas cost shown to families": words for the form, it prices nothing.
+
+It draws nothing and asks nothing on the Go Ninja side (`CrmSide.now() === 'goninja'`). Every box has `data-caret`, and so has each form block (`pos-adp-form-<id>`), so `noteCursor` in staff.js keeps the cursor there while the page is drawn again. A list that did not load keeps the heading and the tabs, with a Try again button (`pos-adp-retry`).
+
+Every button comes from the server: `application.may.*` for the form, `item.mayHandOver` for the weapon, `may.settings` for Settings. A refusal is shown as the server wrote it. No answer is shown as "No answer came back. Refresh the page and look before you try again." and nothing is said to have happened.
+
+After a press that worked, the card calls `CrmShopDiscountCart.changed()` and `CrmShopDiscountAdmin.changed()` when they exist, so the Owed chips and the report are read again. When a line on Orders moved (Approve, The fee is paid, Order now, Hand over from the shelf, Take back) it reads the Orders list again through the built act: `CrmPosDesk.handle('pos-desk-retry', null, ctx)`.
+
+Take back posts to the built route `/v1/pro-shop/discounts/sales/<sale number>/void` with the sale number as it is (`adp:<form id>:uniform` or `:weapon`). The colons are not encoded: the router does not decode a path part, so an encoded number answers "That sale was not found."
+
+On Orders, a line the server marks `freeAdp: true` cannot be moved to Ready for pickup or Picked up before it is received. The server refuses both as well (`adp_not_received`).
+
+## window.CrmUpgradeDesk (upgrade-desk.js), acts `ud-`
+
+Payments of a membership upgrade: the upgrade fee, a year paid in full, the rest of a prepaid year, and the background check reminder. The server keeps them as rows. Nothing collects one by itself.
+
+| Call | When |
+|---|---|
+| `html(ctx, who, methods, desk)` | On a live profile, above the payment plans. It draws the Upgrade payments card from `desk.upgradeFlow.upgrades` and returns `''` when that key is absent, which is how the server says the upgrade switch is off. |
+| `dueHtml(ctx)` | Payments to fix, after `CrmPlanDesk.dueHtml`. Upgrade payments to take, from `GET /v1/upgrades/due`. A 404 draws nothing. |
+| `handle(act, el, ctx)` | Every tap, after `plan-`. |
+| `reset()` | Forgets what it holds. |
+
+`ctx` is `moneyCtx()` in `staff.js`. On the profile it also has `owner`, true for an owner login. `methods` are the saved cards and bank accounts of the family, as the payment plans get them.
+A payment is taken in two steps: `POST /v1/upgrades/:upgradeId/dues/:dueId/take` with `quote: true` shows the amount, the card or bank fee and the total, then the press sends only `paymentMethodId` and `expectedTotalCents` (and `checkedInvoice` after the server asked about an earlier charge). This file never sends an amount, a category or a key. The other calls are `.../close`, `/v1/upgrades/:upgradeId/fee-discount`, `/v1/memberships/:id/upgrade-year`. The Upgrade step itself is in `plan-change.js` and is drawn only when a transfer preview carries `upgrade`.
+
+**An upgrade fee that is not paid when a student leaves the program** (owner, December 29, 2026: "Ask me each time"). The server stops the change for everybody but an owner (`409 fee_unpaid`, with `unpaidFee` and `askOwner: true`). `plan-change.js` shows that sentence as it comes. For an owner the transfer preview carries `unpaidFee` (`dueId`, `cents`, `programName`, `state`, `message`, `tick`): the confirm step draws the message and a box with key `fee`, and the save sends `unpaidFee: { dueId, decision: 'stays_open' }` only when the box is ticked. `plan-change.js` decides nothing about the fee: taking it and closing it stay on the Upgrade payments card.
+
+**Families cannot step down** (owner, December 29, 2026). Staff move a membership down with Change membership. The members app has no route for it: `GET /v1/me/upgrade` (upgrade-family.ts) only reads. It answers `changeBack`, the finished lines to show ("To change back to the standard membership, email us at …", one for each school with a student in ADP, Tiger Leaders or Legacy), and `offer`.
+
+## window.CrmLeadProfile (lead-profile.js), acts `lp-`
+
+One lead, opened. A lead card on Leads or Trials, a lead in Find, and "Open lead" on a class list all call `openLead(id, hint)` in `staff.js`, which opens this file over the page that is there. The address gets `#lead/<id>`, so Back closes it. On an iPad on its side, on Leads or Trials, it draws beside the list in place of a drawer.
+
+| Call | When |
+|---|---|
+| `open(ctx, id, hint)` | A lead was picked. `hint` is `{ name, parent, locationId }` from the row, shown until the lead is read. |
+| `close()` | Close, Back, another page, or a student was opened. |
+| `html(ctx)` | The inside of the drawer or of the side panel. `''` when no lead is open. |
+| `handle(act, el, ctx)` | Every tap. Close itself is the `close` act of every profile. |
+| `onInput(target, ctx)` | Typing. Returns true when the box was its own (`lp-…`). |
+| `reload(ctx)` | Something about the open lead was saved somewhere else. |
+
+`ctx`: `esc, api, render, toast, icon, today, query (the side, as the lists send it), compose (the message window, or null), openMember(id), openLead(id), enroll(leadId) or null, showInList(lead), loaded(lead), changed(lead)`.
+It reads `GET /v1/leads/:id`. Edit, Close this lead and Add a note show only when the answer's `can.edit` / `can.note` say so, which needs the switch `lead_profile_edit`. Message calls `ctx.compose({ channel, replace: true, lead: { id, name, parent, locationId, hasPhone, hasEmail }, recipients: [{ memberId: id, leadId: id, name }] })`, the same call a class list makes for a first-class child.
+
+## window.CrmLeadLists (lead-lists.js), acts `ll-`
+
+Two pages under People, each with its own address: `#first-classes` (every first class from today on, the soonest first) and `#lead-duplicates` (leads that may be the same person, with why each group matched). Leads and Trials link to both, and the Trials this week number on Today links to the first. `staff.js` draws them from `peopleBody()` when `owns(view)` says so.
+
+| Call | When |
+|---|---|
+| `owns(view)` | True for `first-classes` and `lead-duplicates`. |
+| `page(ctx)` | The page for `ctx.view`. Asks the server again when the page, the school or the side changed. |
+| `handle(act, el, ctx)` | Every tap. A name opens the lead's profile with `ctx.openLead`. |
+| `forget()` | Drops what was loaded. |
+
+`ctx` is `leadCtx()` in `staff.js`, which also carries `view, school (the school picker, or 'all'), side, seesContact, schoolName(id)`.
+The pages read `GET /v1/leads/first-classes` and `GET /v1/leads/duplicates`. Merge shows only when the answer says `canMerge`, which needs the switch `lead_merge` and a school lead or an owner. An office manager (`ops`), the front desk and a login nobody gave a role do not get it. It asks first, in the page, then sends `POST /v1/leads/merge { keepId, mergeIds }`. The event filter on the lists reads `GET /v1/leads/events`.

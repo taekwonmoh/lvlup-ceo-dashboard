@@ -316,7 +316,8 @@ test('a lead that comes in after 6 PM counts on that day and in that month', asy
   await pool.query(`insert into leads (location_id, guardian_name, child_name, pipeline_status, created_at) values ('verona', 'Pat Sample', 'Late Sample', 'trial_booked', '2026-12-31T19:30:00-06')`);
   const board = (await api('GET', '/v1/desk/today?asOf=2026-12-31&locationId=verona', undefined, login('owner', []))).json;
   const december = (rows: any[]) => rows.find(row => row.key === '2026-12');
-  assert.equal(board.trialsThisWeek, 1);
+  // No class and no date, so no trial is coming in the next seven days. The month still counts the lead as a trial.
+  assert.equal(board.trialsThisWeek, 0);
   assert.deepEqual([december(board.months)?.trials, december(board.months)?.leads], [1, 1]);
 });
 

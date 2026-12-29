@@ -1,6 +1,6 @@
 /**
  * The morning job, in order: plan changes whose day came, cancellations whose day came,
- * holds that ended, bills the desk was already paid for, tuition, then payments and refunds that went through but were not saved,
+ * holds that ended, bills the desk was already paid for, tuition, upgrade welcome emails, then payments and refunds that went through but were not saved,
  * payments the bank took back, removed cards Authorize.net has not deleted yet, weekly classes that need more weeks, and Pro Shop
  * stock for paid sales and returns left half done.
  *
@@ -14,6 +14,7 @@
  */
 import { loadBillingConfig } from './billing-plan.ts';
 import { refreshHoldDate } from './billing-schedule.ts';
+import { featureOn } from './feature-flags.ts';
 import { runFamilyReferrals } from './family-referrals.ts';
 import { sendEarnedEmails } from './family-referral-email.ts';
 import { settleDeskBills } from './desk-settle.ts';
@@ -35,8 +36,11 @@ import { retryGatewayDeletes, type WalletEnv } from './payment-method-service.ts
 import { sweepUnrecordedPayments } from './payments-ledger.ts';
 import { withTx, type SqlPool } from './query.ts';
 import { sendLateSaleReceipts } from './sale-receipt.ts';
+import { sendUpgradeWelcomes } from './upgrade-welcome-email.ts';
+import { adpOn, runAdpDaily } from './adp-orders.ts';
 import { settleReturns } from './sale-returns.ts';
 import { runDueCancellations } from './scheduled-cancel.ts';
+import { settleHeldDiscounts } from './shop-discount-store.ts';
 import { finishPaidSales } from './shop-sales.ts';
 
 /** Written to the audit log in place of a person. */
@@ -88,6 +92,8 @@ async function claimStep(pool: SqlPool, job: string, on: string): Promise<'go' |
 export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & WalletEnv & ScheduleBuilderEnv, deps: DailyRunDeps = {}): Promise<JobResult[]> {
   const now = deps.now || new Date();
   const today = chicagoToday(now);
+  const welcomeOn = await featureOn(pool, 'upgrade_welcome_email').catch(() => false);
+  const adpStepOn = await adpOn(pool).catch(() => false);
   const steps: Step[] = [
     { job: 'transfers', run: async () => {
       const out = await applyDueTransfers(pool, today);
@@ -126,7 +132,19 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
         detail: { runId: id, mode, plannedCount, chargedCount, declinedCount, unconfirmedCount, skippedCount, missingProfileCount, errorCount, leftoverCount, errorSummary },
       };
     } },
+    // The welcome email of an upgrade, once each. The step is only there while its switch is on, so with it off the
+    // morning job is the list of steps it always was. It charges nobody, and an email that fails never holds up the steps after it.
+    ...(welcomeOn ? [{ job: 'upgrade_welcome', run: async () => {
+      const out = await sendUpgradeWelcomes(pool, deps.followUp || followUpDepsFromEnv(env, pool), today).catch(() => ({ welcomeEmails: 0, failed: true }));
+      return { partial: false, detail: { ...out } };
+    } }] : []),
     { job: 'payment_sweep', run: async () => ({ partial: false, detail: { ...await sweepUnrecordedPayments(pool) } }) },
+    // Pro Shop discounts that were held for a card: applied when the payment is in the ledger, let go after a clear decline.
+    // After the sweep, so a payment it just saved has its discounts before its receipt goes out. It runs with the switch off too,
+    // for what was held before. It never charges, and never lets go of one whose charge is unclear.
+    { job: 'shop_discounts', run: async () => ({ partial: false, detail: { ...await settleHeldDiscounts(pool) } }) },
+    // Free ADP items: only there while both of its switches are on. It may place an order that is fully cleared. It never charges, emails or moves a count.
+    ...(adpStepOn ? [{ job: 'adp_free_items', run: async () => { const out = await runAdpDaily(pool); return { partial: out.partial, detail: { ...out.detail } }; } }] : []),
     { job: 'event_orders', run: async () => ({ partial: false, detail: { ...await finishEventOrders(pool) } }) },
     { job: 'party_orders', run: async () => ({ partial: false, detail: { ...await finishPartyOrders(pool), ...await forgetUnfinished(pool) } }) },
     { job: 'camp_orders', run: async () => ({ partial: false, detail: { ...await finishCampOrders(pool), ...await sendLateCampEmails(pool, deps.followUp || followUpDepsFromEnv(env, pool)) } }) },

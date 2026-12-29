@@ -25,7 +25,6 @@ An Invitational is for every LVLUP school. Set **Visibility** to **All LVLUP sch
 | Tiger Leaders | $30 | none | Forms, Weapons, Sparring | $10 for one or all of Creative and Xtreme |
 | Intermediate & Advanced | $50 | none | Forms, Weapons, Sparring | none |
 | Athlete Development | $60, or $30 for one event | none | any event | none |
-| Athlete Development Tigers | $60, or $30 for one event | none | any event but Sparring | none |
 | **Invitational**: Tigers & Beginners | $40 | $80 and a jersey | Forms, Weapons | none |
 | Tiger Leaders | $40 | $80 and a jersey | Forms, Weapons, Sparring | $10 for one or all of Creative and Xtreme ($20 for both dates) |
 | Traditional | $60. Athlete Development with one event: $40 | $120 and a jersey. Athlete Development with one event: $80 | Forms, Weapons, Sparring | Athlete Development $15 each ($30 for both dates). Everybody else $20 each ($40 for both dates) |

@@ -12,6 +12,10 @@
  * find=1 is the desk's Find box. It also returns canceled students and open leads, with an
  * age, and 25 rows. Every other caller (the register, enrolling, the door) leaves it
  * out and gets current students only, as before.
+ *
+ * leads=1 is New Message. While the `message_leads` switch is on, and for a login that works with
+ * leads, open leads come after the current students, each marked `kind: 'lead'`. The same schools
+ * and the same side as the students. Students who left are not added.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
@@ -23,6 +27,10 @@ import { attachPortalRanks } from './member-portal-rank.ts';
 import { SIDE_LOCATIONS, sideOf } from './brand-side.ts';
 import { nameLettersSql, nameWords } from './gn-words.ts';
 import { ageYears } from './testing-sheet.ts';
+import { stageSql } from './lead-stage.ts';
+import { notMerged } from './lead-switch.ts';
+import { featureOn } from './feature-flags.ts';
+import { canEnroll, platformRoleOf } from './scope.ts';
 
 /** Rows when the page does not say how many, and the most it may ask for. */
 const SEARCH_LIMIT = 10;
@@ -38,12 +46,14 @@ export type MemberSearchHit = {
   rank: string | null;
   status: string;
   parent: string;
-  /** Find only. */
+  /** Find and New Message only. */
   kind?: 'student' | 'lead';
   age?: number | null;
+  /** Find only, for a lead: the other schools where the same person is also a lead. */
+  alsoAt?: string[];
 };
 
-type SearchOptions = { q?: unknown; limit?: unknown; find?: unknown; locationId?: unknown; side?: unknown; near?: unknown };
+type SearchOptions = { q?: unknown; limit?: unknown; find?: unknown; locationId?: unknown; side?: unknown; near?: unknown; leads?: unknown };
 
 /** Schools this staff login may search. Empty means the query returns nobody. */
 export function memberSearchLocations(actor: Actor): string[] {
@@ -207,7 +217,16 @@ export async function searchMembersForDesk(
       order by typed.gone, typed.far, (m.location_id = ${near}::text) desc, m.last_name, m.first_name, m.id`;
 
   const rows = (await pool.query(text, params)).rows;
-  if (!find) return { status: 200, body: { members: rows.slice(0, most).map(hitFromRow), more: rows.length > most } };
+  if (!find) {
+    const wantsLeads = (opts.leads === '1' || opts.leads === true) && canEnroll(platformRoleOf(actor)) && await featureOn(pool, 'message_leads');
+    if (!wantsLeads) return { status: 200, body: { members: rows.slice(0, most).map(hitFromRow), more: rows.length > most } };
+    // Students first, as the box has always shown them. A third of the rows is kept for leads, so a
+    // common name with many students does not push every lead out.
+    const leads = await findLeads(pool, locations, said, most + 1);
+    const room = Math.min(leads.length, Math.max(most - rows.length, Math.ceil(most / 3)));
+    const students = rows.slice(0, most - room).map((row): MemberSearchHit => ({ ...hitFromRow(row), kind: 'student' }));
+    return { status: 200, body: { members: [...students, ...leads.slice(0, room)], more: rows.length + leads.length > most } };
+  }
 
   const today = chicagoToday();
   const belts = await attachPortalRanks(pool, rows.map(row => ({ id: String(row.id) })));
@@ -217,7 +236,7 @@ export async function searchMembersForDesk(
     kind: 'student',
     age: ageYears(row.birth_date == null ? null : String(row.birth_date), today),
   }));
-  const leads = await findLeads(pool, locations, said, most + 1);
+  const leads = await findLeads(pool, locations, said, most + 1, String(opts.near ?? '').trim());
   // A lead is worth more to the desk than a student who left, and less than one who trains.
   const here = students.filter(row => row.status !== 'cancelled');
   const gone = students.filter(row => row.status === 'cancelled');
@@ -225,39 +244,65 @@ export async function searchMembersForDesk(
   return { status: 200, body: { members: all.slice(0, most), more: all.length > most } };
 }
 
-/** Open leads. A lead who joined is found as the student they became. */
-async function findLeads(pool: Sql, locations: string[], said: Typed, most: number): Promise<MemberSearchHit[]> {
+/**
+ * Open leads. A lead who joined is found as the student they became.
+ *
+ * One family that asked at three schools has three lead rows. Find shows that person once, as
+ * the lead at the school the login is on, or else the newest one, and says where else they asked.
+ * Two rows are one person when the name is the same and they share an email or a phone.
+ */
+async function findLeads(pool: Sql, locations: string[], said: Typed, most: number, near = ''): Promise<MemberSearchHit[]> {
   const { rows } = await pool.query(
-    `select l.id, l.location_id, l.pipeline_status, l.child_age,
+    `select l.id, l.location_id, ${stageSql('l')} as pipeline_status, l.child_age,
             coalesce(nullif(btrim(coalesce(l.first_name, '') || ' ' || coalesce(l.last_name, '')), ''), nullif(btrim(l.child_name), ''), l.guardian_name) as name,
-            coalesce(l.guardian_name, '') as parent_name
+            coalesce(l.guardian_name, '') as parent_name,
+            lower(btrim(coalesce(l.email, ''))) as email, right(regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g'), 10) as phone
        from leads l
       where l.location_id = any($1::text[])
-        and l.converted_member_id is null
+        and l.converted_member_id is null${await notMerged(pool, 'l')}
         and l.pipeline_status in ('new', 'trial_booked', 'trial_attended')
         and (${nameLettersSql(`concat_ws(' ', l.first_name, l.last_name, l.child_name, l.guardian_name, l.guardian_first_name, l.guardian_last_name)`)} like all($2::text[])
           or ${phoneIs('l.phone', '$3')}
           or ${emailIs('l.email', '$4')})
-      order by l.created_at desc
+      order by (l.location_id = $6::text) desc, l.created_at desc
       limit $5`,
-    [locations, said.words, said.phone, said.email, most],
+    [locations, said.words, said.phone, said.email, most * 4, near],
   );
-  return rows.map((row): MemberSearchHit => {
+  type Found = { hit: MemberSearchHit; who: string; emails: Set<string>; phones: Set<string> };
+  const people: Found[] = [];
+  for (const row of rows) {
     const name = String(row.name || '').trim();
     const parent = String(row.parent_name || '').trim();
     const age = /^\d{1,2}$/.test(String(row.child_age ?? '').trim()) ? Number(row.child_age) : null;
-    return {
-      id: String(row.id),
-      familyId: null,
-      familyName: parent || name,
-      locationId: String(row.location_id),
-      name,
-      membership: null,
-      rank: null,
-      status: String(row.pipeline_status || 'new'),
-      parent: parent === name ? '' : parent,
-      kind: 'lead',
-      age,
-    };
-  });
+    const who = name.toLowerCase().replace(/[^\p{L}]+/gu, '');
+    const email = String(row.email || '');
+    const phone = String(row.phone || '').length === 10 ? String(row.phone) : '';
+    const place = String(row.location_id);
+    // Two rows at one school stay two rows: staff can open either, and Possible duplicates lists them.
+    const same = who ? people.find(one => one.who === who && one.hit.locationId !== place && ((email && one.emails.has(email)) || (phone && one.phones.has(phone)))) : undefined;
+    if (same) {
+      if (email) same.emails.add(email);
+      if (phone) same.phones.add(phone);
+      if (!same.hit.alsoAt!.includes(place)) same.hit.alsoAt!.push(place);
+      continue;
+    }
+    people.push({
+      who, emails: new Set(email ? [email] : []), phones: new Set(phone ? [phone] : []),
+      hit: {
+        id: String(row.id),
+        familyId: null,
+        familyName: parent || name,
+        locationId: String(row.location_id),
+        name,
+        membership: null,
+        rank: null,
+        status: String(row.pipeline_status || 'new'),
+        parent: parent === name ? '' : parent,
+        kind: 'lead',
+        age,
+        alsoAt: [],
+      },
+    });
+  }
+  return people.slice(0, most).map(one => one.hit);
 }

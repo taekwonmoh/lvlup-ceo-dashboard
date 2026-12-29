@@ -57,6 +57,28 @@ Resend can also do this from another program (`DELETE https://api.resend.com/sup
 
 If the person presses "spam" again, the address goes back on the list. Gmail does not tell Resend about every "spam" press. In Resend, Webhooks, the endpoint `/v1/webhooks/resend-inbound` needs `email.complained`, `email.bounced`, and `email.suppressed` ticked.
 
+## Editor tools behind `newsletter_rich_editor`
+
+Migration 292 adds the switch `newsletter_rich_editor`. It starts **off**, and the studio is as before. While it is on, the editor also has:
+
+- **Corner handles.** Press a picture to choose it, then drag any corner with a mouse or a finger. The shape is kept and the picture is never wider than the email (600 pixels) or narrower than 40. A "Width in pixels" box does the same from the keyboard, and "Full width" fills the column. The email carries the width as `width="…"` for Outlook and as `width:…px;max-width:100%;height:auto` for Gmail and Apple Mail, so a phone shrinks it.
+- **Banner.** One press uploads a picture, puts it at the very top as wide as the email, and asks for the words that describe it. A second banner replaces the first.
+- **Underline**, next to bold and italic. Cmd or Ctrl with B, I, U and K (link) work from the keyboard.
+- **Fonts.** Seven that every device already has: System, Arial, Georgia, Times, Trebuchet, Verdana, Monospace. A font goes on the marked words, or on the whole paragraph when nothing is marked. No web fonts: mail programs do not load them.
+- **Numbered lists**, and spacing on bullet and numbered lists that Gmail, Apple Mail and Outlook draw the same way.
+- **Emoji**, from a small row or the keyboard. They are kept whole in the body, the subject and the preview line, the ones made of several marks too (skin tones, families, flags).
+- **Preview line.** The gray words an inbox shows after the subject. It is saved in `newsletter_studio_drafts.preheader` and is in the email only when one was written.
+
+The cleaner (`src/newsletter-sanitize.ts`) lets one more thing through: `font-family`, and only when it is exactly one of those seven lists of fonts. Everything it refused before, it still refuses.
+
+A newsletter saved before this is not rewritten when it is opened with the tools on. `test/newsletter-old-drafts.test.ts` holds what seven old drafts look like saved, previewed and sent, and fails if one of them changes.
+
+Turn it on with `update crm_feature_flags set enabled = true where key = 'newsletter_rich_editor';`. Undo is `crm/migrations/undo/292_newsletter_agents.sql`. It stops while one of the three switches of 292 is on, or while a newsletter has a preview line.
+
+## A bot that writes newsletters
+
+[NEWSLETTER-FOR-AGENTS.md](NEWSLETTER-FOR-AGENTS.md) is the guide for an agent with a bot key. It sends blocks to `/v1/bot/newsletters`, behind the switch `newsletter_bot`, and the result is an ordinary draft in this studio. A third switch, `newsletter_bot_send`, lets a bot ask for its newsletter to be sent. It is off. A bot never sends to families by itself: an owner opens the newsletter here and approves it, and a newsletter that was changed after the bot asked cannot be approved.
+
 ## Overlap with pull request 425
 
 Pull request 425 adds a smaller HTML newsletter at `POST /v1/messages/newsletter`, behind `html_newsletter`. That path still asks staff to paste HTML and member ids. This studio is a separate switch, separate tables, and `/v1/newsletters`. The plain-text `POST /v1/messages/send` path is unchanged.

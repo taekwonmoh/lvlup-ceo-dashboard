@@ -9,7 +9,12 @@
   var state = { data: null, error: '', busy: '', confirm: '' };
 
   function on() { return !!(state.data && state.data.on); }
-  function count() { return on() ? state.data.requests.length + state.data.emails.length : 0; }
+  /** The school chosen at the top of the CRM. A request shows where one of its students is, so a join between two schools shows at both. */
+  var inView = null;
+  function here(list) { return !inView || (list || []).some(function (row) { return row && inView(row.locationId); }); }
+  function requestsHere() { return state.data.requests.filter(function (row) { return here([row.student].concat((row.family && row.family.students) || [], row.alsoMoving || [])); }); }
+  function emailsHere() { return state.data.emails.filter(function (row) { return here(row.students); }); }
+  function count() { return on() ? requestsHere().length + emailsHere().length : 0; }
   function day(iso) {
     var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
     return m ? ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m[2]) - 1] + ' ' + Number(m[3]) : '';
@@ -21,6 +26,7 @@
   }
 
   function pull(ctx) {
+    if (ctx.inView) inView = ctx.inView;
     if (!ctx.live) return;
     var was = JSON.stringify([state.data, state.error]);
     ctx.api('/v1/desk/family-requests').then(function (res) {
@@ -97,11 +103,13 @@
     var top = '<div class="page-head"><h1>Family requests</h1></div>';
     if (!state.data) return top + (state.error ? '<p class="info-error" role="alert">' + esc(state.error) + '</p><button type="button" class="big" data-act="fr-retry">Try again</button>' : '<p class="quiet">Loading family requests.</p>');
     if (!state.data.on) return top + '<p class="quiet">Family requests are switched off.</p>';
-    var rows = state.data.requests.map(function (row) { return requestHtml(esc, row, state.data.canDecide); })
-      .concat(state.data.emails.map(function (row) { return emailHtml(esc, row, state.data.canDecide); }));
+    if (ctx.inView) inView = ctx.inView;
+    var rows = requestsHere().map(function (row) { return requestHtml(esc, row, state.data.canDecide); })
+      .concat(emailsHere().map(function (row) { return emailHtml(esc, row, state.data.canDecide); }));
+    var unsent = (state.data.unsent || []).filter(function (row) { return !row.locationId || here([row]); });
     return '<section class="fr-page">' + top + '<p class="lede">Two accounts join by themselves when no money is attached. The rest waits here for you.</p>' +
       (state.error ? '<p class="info-error" role="alert">' + esc(state.error) + '</p>' : '') +
-      (rows.length ? rows.join('') : '<div class="card"><p>Nothing is waiting.</p></div>') + unsentHtml(esc, state.data.unsent) + '</section>';
+      (rows.length ? rows.join('') : '<div class="card"><p>Nothing is waiting.</p></div>') + unsentHtml(esc, unsent) + '</section>';
   }
 
   /** ctx: { esc, live, api, render, toast, open }. Returns true when it handled the click. */

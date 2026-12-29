@@ -37,6 +37,8 @@ import { assertUuid } from './query.ts';
 import { schoolSender } from './school-senders.ts';
 import { platformRoleOf } from './scope.ts';
 import { detailText, loadCustoms, NO_RETURNS, WAIT, type CustomOrder } from './shop-custom.ts';
+import type { DiscountLine } from './shop-discount-store.ts';
+import { matchPaidUses } from './shop-discounts.ts';
 import { assertSwitch } from './staff-access.ts';
 import { LATE_MS, methodWords, missedReceiptTask, NEW_EMAIL_WORDS, tuitionReceiptKey } from './tuition-notices.ts';
 import { receiptParents } from './tuition-receipts.ts';
@@ -73,6 +75,11 @@ async function saleFacts(db: Queryable, paid: PaidPayment) {
   const bill = String(row.claim_key ?? '').match(/^recurring:([0-9a-f-]{36}):(\d{4}-\d{2}-\d{2})$/);
   return {
     on: asDay(row.paid_on)!, note: String(row.note), status: row.receipt_status as string | null,
+    /**
+     * The register's sale number, for a sale at the register. Cash and checks keep it behind "cash:".
+     * An order from the members app has none: it never has a register discount, so nothing is looked up for it.
+     */
+    saleKey: paid.source === 'pos' && row.claim_key && !isAppSale(row.claim_key) ? String(row.claim_key).replace(/^cash:/, '') : null,
     /** The daily run's own bill, whose automatic receipts are sendLateReceipts' work. */
     billNumber: bill ? recurringInvoiceNumber(bill[1], bill[2]) : null,
     /** A family ordered this in the members app, to pick up at the school. */
@@ -102,6 +109,59 @@ export const pickupLine = (locationId: string) => `Pick up at ${schoolSender(loc
 /** Every choice of a custom uniform or belt, so the family can check it. Nothing for any other item. */
 const choicesOf = (order: CustomOrder | undefined) => (order
   ? [...order.details.map(detailText), `Please allow ${WAIT[order.product]}. ${NO_RETURNS}`] : undefined);
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+/**
+ * Every discount use of a sale that is not void, held ones too, so a receipt sent before the daily step
+ * still has its lines. The same rows as discountLinesFor in shop-discount-store.ts, which cannot be
+ * imported here: it imports pro-shop.ts, and that file reaches this one. Empty before migration 276.
+ */
+async function discountLinesOf(db: Queryable, saleKey: string): Promise<DiscountLine[]> {
+  try {
+    return (await db.query(
+      `select stock_line, ref_id, description, item_name, variant, qty, list_cents, off_cents, paid_cents, rule_name, kind, reason, status
+         from shop_discount_uses where sale_key = $1 and status <> 'void' order by stock_line`, [saleKey])).rows.map(row => ({
+      stockLine: Number(row.stock_line), refId: String(row.ref_id || ''), description: String(row.description || ''), itemName: String(row.item_name), variant: String(row.variant || ''),
+      qty: Number(row.qty), listCents: Number(row.list_cents), offCents: Number(row.off_cents), paidCents: Number(row.paid_cents),
+      ruleName: String(row.rule_name), kind: String(row.kind), reason: row.reason ? String(row.reason) : null, status: String(row.status),
+    }));
+  } catch (err) {
+    if ((err as { code?: string })?.code === '42P01') return [];
+    throw err;
+  }
+}
+
+type ListedItem = { description: string; qty: number; amountCents: number; details?: string[] };
+
+/**
+ * The item list of a sale with its discounts. A discounted line says what it was and what came off.
+ * A line a discount made free is not in the ledger, so it is added back at $0.00 with its retail
+ * price. A use is matched to its paid line by item, count and the amount paid, never by line number:
+ * the ledger drops $0 lines and renumbers the rest. The amount keeps the note off a full price line
+ * of the same item.
+ */
+export function withDiscounts(
+  items: ListedItem[], paidLines: Array<{ refId: string | null; description: string | null; qty: number; amountCents: number }>, uses: DiscountLine[],
+  choices: (refId: string) => string[] | undefined = () => undefined,
+): ListedItem[] {
+  if (!uses.length) return items;
+  const out = items.map(item => ({ ...item }));
+  const paidUses = uses.filter(one => one.paidCents > 0);
+  const lineOf = matchPaidUses(paidLines, paidUses);
+  for (const [index, use] of paidUses.entries()) {
+    const at = lineOf[index];
+    if (at < 0 || !out[at]) continue;
+    out[at].details = [`Was ${dollars(use.listCents)}. ${use.ruleName} −${dollars(use.offCents)}.`, ...(out[at].details || [])];
+  }
+  for (const use of uses.filter(one => one.paidCents === 0)) {
+    out.push({
+      description: use.description || `${use.itemName}${use.variant ? ` · ${use.variant}` : ''}`, qty: use.qty, amountCents: 0,
+      details: [`Retail price ${dollars(use.listCents)}. ${use.ruleName}.`, ...(choices(use.refId) || [])],
+    });
+  }
+  return out;
+}
 
 type Told = {
   status: ReceiptStatus;
@@ -174,7 +234,7 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
     if (receiptEmailsSending(followUp)) {
       const paid = await loadPaidPayment(db, { paymentRef });
       if (!paid) return only('not_sent');
-      const { on, note, tuition, billNumber, fromApp, status: before } = await saleFacts(db, paid);
+      const { on, note, tuition, billNumber, saleKey, fromApp, status: before } = await saleFacts(db, paid);
       // Money received earlier and written down today. The family got nothing new.
       if (!asked && paid.source === 'backfill') return only('not_asked');
       if (!asked && before === 'sent') return only('sent');
@@ -183,9 +243,12 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
       const sum = (field: 'taxCents' | 'feeCents') => (bare ? 0 : paid.lines.reduce((total, line) => total + line[field], 0));
       const taken = (await loadMoneyTaken(db, [paymentRef])).get(paymentRef);
       const givenBackCents = taken ? taken.cents - taken.waitingCents : 0;
-      const customs = bare ? new Map() : await loadCustoms(db, paid.lines.map(line => line.refId));
-      const items: Array<{ description: string; qty: number; amountCents: number; details?: string[] }> = bare ? [{ description: note || 'Payment', qty: 1, amountCents: paid.totalCents }]
-        : paid.lines.map(line => ({ description: line.description || 'Item', qty: line.qty, amountCents: line.amountCents, details: choicesOf(customs.get(String(line.refId))) }));
+      // What a discount took off, and what it made free. Nothing for a sale with no discount on record.
+      const uses = bare || !saleKey ? [] : await discountLinesOf(db, saleKey);
+      const customs = bare ? new Map() : await loadCustoms(db, [...paid.lines.map(line => line.refId), ...uses.map(use => use.refId)]);
+      const listed = paid.lines.map(line => ({ description: line.description || 'Item', qty: line.qty, amountCents: line.amountCents, details: choicesOf(customs.get(String(line.refId))) }));
+      const items: ListedItem[] = bare ? [{ description: note || 'Payment', qty: 1, amountCents: paid.totalCents }]
+        : withDiscounts(listed, paid.lines, uses, refId => choicesOf(customs.get(refId)));
       const last = fromApp ? items[items.length - 1] : undefined;
       if (last) last.details = [...(last.details || []), pickupLine(paid.locationId)];
       const receipt = {

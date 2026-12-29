@@ -455,6 +455,35 @@ export async function confirmationSent(db: Sql, env: FirstClassMessageEnv, booki
 
 export type Change = 'moved' | 'canceled' | 'canceled_by_school';
 
+/**
+ * A canceled class's text that waited for morning has gone out, so that family was told after all: the desk's
+ * "Nobody has told them yet" task for them is done, as when the message leaves at once (notifySession in
+ * class-sessions.ts). It is read from the log, so a pass that failed is made up by the next one. Only a text of
+ * this canceling that went to the family counts, not one that was dropped, or redirected to the test phone.
+ *
+ * One statement, so the mark, the record restoreLockedSession reads to take it off again, and the class's
+ * "families told" are saved together.
+ */
+export async function markHeldCancelTexts(db: Sql): Promise<void> {
+  await db.query(
+    `with done as (
+       update bookings b set call_done_at = now() from class_sessions s
+        where s.id = b.session_id and s.status = 'cancelled' and b.kind = 'trial' and b.status = 'cancelled'
+          and b.cancelled_with_class is not null and b.call_done_at is null
+          and exists (select 1 from outbound_message_log o
+                       where o.kind = 'class_change' and o.channel = 'sms' and o.status = 'sent' and o.original_masked is null
+                         and o.created_at >= s.cancelled_at and o.idempotency_key like 'class_change:' || b.id::text || ':% canceled_by_school %')
+       returning b.id, b.session_id, s.location_id, s.cancelled_at
+     ), per_family as (
+       insert into audit_log (action, entity_type, entity_id, location_id, detail)
+       select 'first_class_told_by_message', 'booking', id, location_id, jsonb_build_object('sessionId', session_id, 'email', false, 'text', true, 'held', true) from done
+     )
+     insert into audit_log (action, entity_type, entity_id, location_id)
+     select distinct 'class_families_told', 'class_session', d.session_id, d.location_id from done d
+      where not exists (select 1 from audit_log a where a.entity_type = 'class_session' and a.action = 'class_families_told' and a.entity_id = d.session_id and a.at >= d.cancelled_at)`,
+  );
+}
+
 /** "New time" or "canceled", when the school's switch is on. `once` names the change, so pressing twice sends once. Never throws. */
 export async function sendChange(db: Sql, env: FirstClassMessageEnv, bookingId: string, change: Change, now = new Date(), deps = noticeDepsFor(db, env), once = now.toISOString().slice(0, 16)): Promise<Told> {
   try {
@@ -559,6 +588,8 @@ export async function runFirstClassMessages(db: Sql, env: FirstClassMessageEnv, 
     }, now);
     sent += flushed.flushed;
   }
+  // Whoever released it. A failure here must not stop the reminders below.
+  await markHeldCancelTexts(db).catch(err => console.error(JSON.stringify({ event: 'first_class_told_held', failed: true, error: err instanceof Error ? err.message.slice(0, 300) : 'unknown' })));
   if (!TIMED_KEYS.some(key => on(key).length) || !await scheduledSendingOn(db)) return { ran: true, sent };
   const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', hourCycle: 'h23' }).format(now));
   if (hour < 8 || hour >= 20) return { ran: true, sent };

@@ -238,7 +238,7 @@
   function dunningPage(ctx) {
     if (ctx.live && root.CrmFailedDesk) {
       return '<h1>Payments to fix</h1><p class="lede">Every family with a payment that did not go through, or that will not. Read why before you call. Nothing is charged unless you press a Charge button.</p>' +
-        root.CrmPaymentChecks.chargesHtml(ctx) + (root.CrmSplitUnpaid ? root.CrmSplitUnpaid.pageHtml(ctx) : '') + root.CrmFailedDesk.fixHtml(ctx) + root.CrmPaymentChecks.tasksHtml(ctx) + root.CrmPlanDesk.dueHtml(ctx);
+        root.CrmPaymentChecks.chargesHtml(ctx) + (root.CrmSplitUnpaid ? root.CrmSplitUnpaid.pageHtml(ctx) : '') + root.CrmFailedDesk.fixHtml(ctx) + root.CrmPaymentChecks.tasksHtml(ctx) + root.CrmPlanDesk.dueHtml(ctx) + (root.CrmUpgradeDesk ? root.CrmUpgradeDesk.dueHtml(ctx) : '');
     }
     var esc = ctx.esc;
     var money = ctx.money;

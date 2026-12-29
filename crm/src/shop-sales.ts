@@ -15,6 +15,12 @@
  * the school has it, and the count goes down when staff press Picked up. While nobody knows if its
  * card was charged it cannot be finished, so nothing reads "paid" before it is, and only somebody
  * who may settle a charge can remove it, because removing it tells the family "not charged".
+ *
+ * While crm_feature_flags.shop_discounts is on, four things are stricter. A sale with a discount
+ * record keeps its items. Stock moves only for a sale with a payment, a card charge that may have
+ * gone through, or a free sale on record. A free sale on record is not removed from the list here.
+ * And a sale with no charge has to say it is a free sale. With the switch off this file sends the
+ * same SQL as before and never reads a discount table.
  */
 import { isAppSale } from './app-sale.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -25,6 +31,7 @@ import { chicagoToday } from './dates.ts';
 import { maySettle } from './charges-to-check.ts';
 import { CARD_MAY_HAVE_PAID, cashKey } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
+import { featureOn } from './feature-flags.ts';
 import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
 import { loadMoneyTaken } from './money-back.ts';
 import { actorSchools, appOrderMoney, freeAt, insertDeskLine, type DeskLine } from './pos-fulfillment.ts';
@@ -34,6 +41,8 @@ import { loadCustoms } from './shop-custom.ts';
 import { lockStock, missingSchema, saveStock } from './shop-stock.ts';
 
 const METHODS = ['card', 'cash', 'check', 'none'];
+// The switch, asked the way shop-discount-store.ts asks it. That file imports pro-shop.ts, which imports this one, so it is not imported here.
+const discountsOn = (db: Pick<Sql, 'query'>) => featureOn(db as Sql, 'shop_discounts');
 const LINK = /(tel|sms):/i;
 
 export type SaleLine = { itemId: string; name: string; variant: string; qty: number };
@@ -92,12 +101,25 @@ function readLines(raw: unknown): SaleLine[] {
   });
 }
 
+/** SQL: this sale has a discount record that is held for a card or finished. Its items are what the record says. */
+const HAS_RECORD = `exists (select 1 from shop_discount_sales d where d.sale_key = excluded.sale_key and d.status in ('held', 'done'))`;
+/**
+ * SQL: a free sale on record under this sale number. `s` is the sale.
+ * Never the record of an automatic ADP order (adp-orders.ts). That one has no stock list of its own:
+ * its piece leaves the shelf on the Free ADP items card or on Orders. So it proves nothing about a
+ * stock list somebody saved under its sale number.
+ */
+const FREE_ON_RECORD = `exists (select 1 from shop_discount_sales d where d.sale_key = s.sale_key and d.status = 'done' and d.total_cents = 0 and d.source <> 'adp_application')`;
+/** The sale number of an automatic ADP order: `adp:<form id>:<item>` (saleKeyOf in adp-orders.ts). The register never makes one. */
+const isAdpSale = (saleKey: string): boolean => saleKey.startsWith('adp:');
+
 /**
  * Save the sale while it is open. A closed sale is left as it is. So is one that was paid, or
  * may have been: its items are what the family paid for, whatever the cart holds now. After a
  * clear decline nothing was paid, so the cart is what the next payment is for.
+ * `discounting`: a sale with a discount record is left as it is too.
  */
-async function openSale(db: Sql, actor: Actor, saleKey: string, body: Record<string, unknown>): Promise<void> {
+async function openSale(db: Sql, actor: Actor, saleKey: string, body: Record<string, unknown>, discounting = false): Promise<void> {
   const locationId = String(body.locationId || '');
   if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Choose the school making the sale.');
   if (!canSeeLocation(actor, locationId)) throw new CrmError(403, 'forbidden', 'That school is outside your access.');
@@ -106,6 +128,8 @@ async function openSale(db: Sql, actor: Actor, saleKey: string, body: Record<str
   if (isCashMethod(method)) assertCanTakeCash(actor);
   // Only the family's own payment in the app saves a sale under one of its numbers. The register never makes one.
   if (isAppSale(saleKey)) throw new CrmError(400, 'bad_key', 'This sale has no sale number. Refresh the page and try again.');
+  // Nor under the number of an automatic ADP order. Its free sale on record would read as the proof for whatever was listed here.
+  if (discounting && isAdpSale(saleKey)) throw new CrmError(400, 'bad_key', 'This sale has no sale number. Refresh the page and try again.');
   await db.query(
     `insert into pro_shop_sale_stock (sale_key, location_id, buyer_name, method, lines, actor_email)
      values ($1,$2,$3,$4,$5::jsonb,$6)
@@ -113,7 +137,8 @@ async function openSale(db: Sql, actor: Actor, saleKey: string, body: Record<str
        set location_id = excluded.location_id, buyer_name = excluded.buyer_name, method = excluded.method, lines = excluded.lines
        where pro_shop_sale_stock.status = 'open'
          and not exists (select 1 from billing_gateway_claims c where c.idempotency_key = excluded.sale_key and ${CARD_MAY_HAVE_PAID})
-         and not exists (select 1 from manual_payments p where p.claim_key = $7)`,
+         and not exists (select 1 from manual_payments p where p.claim_key = $7)${discounting ? `
+         and not ${HAS_RECORD}` : ''}`,
     [saleKey, locationId, clip(body.buyerName, 80) || 'Guest', method, JSON.stringify(readLines(body.lines)), actor.email || null, cashKey(saleKey)],
   );
 }
@@ -217,6 +242,15 @@ export async function loadSale(db: Sql, saleKey: string): Promise<SaleRow | null
   return ((await db.query(`select ${SALE_COLS} from pro_shop_sale_stock where sale_key = $1`, [saleKey])).rows[0] as SaleRow) || null;
 }
 
+/** The same inside the caller's transaction. The sale row is locked first. Null: no stock was saved for this sale number. */
+export async function finishSaleIn(client: Sql, saleKey: string, actorEmail: string | null): Promise<SaleRow | null> {
+  const sale = (await client.query(`select ${SALE_COLS} from pro_shop_sale_stock where sale_key = $1 for update`, [saleKey])).rows[0] as SaleRow | undefined;
+  if (!sale) return null;
+  if (sale.status !== 'open') return sale;
+  await finishSale(client, actorEmail, sale);
+  return { ...sale, status: 'done' };
+}
+
 /** Do the stock step of a paid sale if it never ran, inside the caller's transaction. True when this call did it. */
 export async function finishPaidSaleIn(client: Sql, saleKey: string, actorEmail: string | null): Promise<boolean> {
   const sale = (await client.query(`select ${SALE_COLS} from pro_shop_sale_stock where sale_key = $1 for update`, [saleKey])).rows[0] as SaleRow | undefined;
@@ -273,6 +307,13 @@ export async function finishPaidSales(pool: SqlPool): Promise<{ found: number; f
   await reopenPaidAppSales(pool).catch(err => {
     console.error(JSON.stringify({ event: 'app_sale_not_reopened', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
   });
+  // A free sale on record has no payment to find, so it is looked for on its own. Only while discounts are on.
+  const free = await discountsOn(pool) ? (await pool.query(
+    `select s.sale_key, s.actor_email from pro_shop_sale_stock s
+      where s.status = 'open' and s.created_at < now() - interval '1 hour' and ${FREE_ON_RECORD}
+        and not exists (select 1 from manual_payments p where p.entry_type = 'payment' and p.claim_key in (s.sale_key, '${cashKey('')}' || s.sale_key))
+      order by s.created_at limit 200`,
+  )).rows : [];
   const waiting = (await pool.query(
     `select s.sale_key, s.actor_email from pro_shop_sale_stock s
       where s.status = 'open' and s.created_at < now() - interval '1 hour'
@@ -280,7 +321,7 @@ export async function finishPaidSales(pool: SqlPool): Promise<{ found: number; f
       order by s.created_at limit 200`,
   )).rows;
   const gone = await moneyGone(pool, waiting.map(row => String(row.sale_key)));
-  const open = waiting.filter(row => !gone.has(String(row.sale_key)));
+  const open = [...waiting.filter(row => !gone.has(String(row.sale_key))), ...free];
   let finished = 0;
   for (const row of open) {
     try {
@@ -296,12 +337,13 @@ export async function finishPaidSales(pool: SqlPool): Promise<{ found: number; f
  * Open sales staff should settle. A card sale counts once the charge went through, or when
  * nobody knows if it did: no clear answer came back, or the claim was never closed.
  */
-async function listUnfinished(pool: SqlPool, actor: Actor, search?: URLSearchParams) {
+async function listUnfinished(pool: SqlPool, actor: Actor, search?: URLSearchParams, discounting = false) {
   // One side of the CRM lists the sales of its own locations. No side is every school of this login, as before.
   const side = search ? readSide(search) : null;
   const rows = (await pool.query(
     `select s.sale_key, s.location_id, s.buyer_name, s.method, s.lines, s.created_at, c.status as claim_status, c.invoice_number,
-            c.amount_cents, exists (select 1 from manual_payments p where p.claim_key = '${cashKey('')}' || s.sale_key and p.entry_type = 'payment') as recorded
+            c.amount_cents, exists (select 1 from manual_payments p where p.claim_key = '${cashKey('')}' || s.sale_key and p.entry_type = 'payment') as recorded${discounting ? `,
+            ${FREE_ON_RECORD} as free_on_record` : ''}
        from pro_shop_sale_stock s
        left join billing_gateway_claims c on c.idempotency_key = s.sale_key and s.method = 'card'
       where s.status = 'open' and s.location_id = any($1::text[])
@@ -325,7 +367,10 @@ async function listUnfinished(pool: SqlPool, actor: Actor, search?: URLSearchPar
       /** What was sent to the card. Null for a sale without one. */
       totalCents: row.amount_cents == null ? null : Number(row.amount_cents),
       /** False: the cash or check was never recorded, so this may not be a sale at all. */
-      paid: row.method === 'cash' || row.method === 'check' ? row.recorded === true : row.method === 'none' || row.claim_status === 'approved',
+      paid: row.method === 'cash' || row.method === 'check' ? row.recorded === true
+        : row.method === 'none' ? !discounting || row.free_on_record === true : row.claim_status === 'approved',
+      // A sale with no charge and no free sale on record never finished. Nothing left the shelf for it.
+      ...(discounting && row.method === 'none' && row.free_on_record !== true ? { note: NOT_FINISHED } : {}),
       /** 'returned' or 'unclear' when all the money went back, or may have. */
       moneyBack: gone.get(String(row.sale_key)) ?? null,
       /** Set when the card may or may not have been charged: what to look for in Authorize.net. */
@@ -338,18 +383,40 @@ async function listUnfinished(pool: SqlPool, actor: Actor, search?: URLSearchPar
   };
 }
 
+const NOT_FINISHED = 'This free sale was not finished. Remove it from the list. Nothing was taken off the shelf.';
+
+/**
+ * What lets the stock of this sale move while discounts are on: a payment in the ledger, a card
+ * charge that went through or may have, or a free sale on record. Without one of them a register
+ * login could take stock with no payment and no record.
+ */
+async function assertSaleProof(client: Sql, sale: SaleRow): Promise<void> {
+  const proof = (await client.query(
+    `select ${FREE_ON_RECORD} as free,
+            exists (select 1 from manual_payments p where p.entry_type = 'payment' and p.claim_key in (s.sale_key, '${cashKey('')}' || s.sale_key)) as paid,
+            exists (select 1 from billing_gateway_claims c where c.idempotency_key = s.sale_key and ${CARD_MAY_HAVE_PAID}) as card
+       from pro_shop_sale_stock s where s.sale_key = $1`, [sale.sale_key])).rows[0];
+  if (proof?.free === true || proof?.paid === true || proof?.card === true) return;
+  throw new CrmError(409, 'no_payment', 'This sale has no payment and no free sale on record. Nothing was taken off the shelf.');
+}
+
 export async function handleSaleStock(input: {
   method: string;
   actor: Actor | null;
   body: Record<string, unknown>;
   pool: SqlPool;
   search?: URLSearchParams;
+  /** Where card charges are off, a sale with no charge is a try-out and is let through as before. */
+  env?: { BILLING_CHARGES_ENABLED?: string };
 }): Promise<{ status: number; body: unknown }> {
   const { method, actor, body, pool } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   try {
-    if (method === 'GET') return { status: 200, body: await listUnfinished(pool, actor, input.search) };
+    // Off: nothing below this line differs from before, and no discount table is read.
+    const discounting = await discountsOn(pool);
+    const strict = discounting && (!input.env || input.env.BILLING_CHARGES_ENABLED === '1');
+    if (method === 'GET') return { status: 200, body: await listUnfinished(pool, actor, input.search, discounting) };
     const words = [body.buyerName, ...(Array.isArray(body.lines) ? body.lines : []).flatMap(line => [line?.name, line?.variant])];
     if (findCardPayload(body) || words.some(holdsCardNumber)) {
       throw new CrmError(400, 'card_not_allowed', 'A card number was typed where it does not belong. Type it only in the Card number box.');
@@ -358,12 +425,16 @@ export async function handleSaleStock(input: {
     if (!/^[A-Za-z0-9:_-]{8,80}$/.test(saleKey)) throw new CrmError(400, 'bad_key', 'This sale has no sale number. Refresh the page and try again.');
     const action = String(body.action || '');
     if (action === 'start') {
-      await openSale(pool, actor, saleKey, body);
+      // A page that was open before the switch still offers the plain No charge.
+      if (strict && String(body.method || '') === 'none' && body.free !== true) {
+        throw new CrmError(409, 'page_out_of_date', 'Refresh the page. A free sale now needs a discount and a reason. Nothing was taken off the shelf.');
+      }
+      await openSale(pool, actor, saleKey, body, discounting);
       return { status: 200, body: { saved: true } };
     }
     if (action !== 'finish' && action !== 'drop') throw new CrmError(400, 'bad_action', 'Choose finish or remove.');
     return await withTx(pool, async (client) => {
-      if (action === 'finish' && Array.isArray(body.lines)) await openSale(client, actor, saleKey, body);
+      if (action === 'finish' && Array.isArray(body.lines)) await openSale(client, actor, saleKey, body, discounting);
       const sale = await lockSale(client, actor, saleKey);
       if (sale.status === 'done') return { status: 200, body: { done: true, already: true, items: [], queued: [] } };
       const app = (await appOrderMoney(client, [saleKey])).get(saleKey);
@@ -374,6 +445,10 @@ export async function handleSaleStock(input: {
         if (app && !app.paid && !maySettle(actor)) {
           throw new CrmError(403, 'forbidden', 'Ask an owner or a manager to look this payment up under Billing, Charges to check. Nothing was changed.');
         }
+        // A free sale on record is a register sale. An order from the app has no discount record, so none is looked for.
+        if (discounting && !app && sale.status === 'open' && (await client.query(`select ${FREE_ON_RECORD} as free from pro_shop_sale_stock s where s.sale_key = $1`, [saleKey])).rows[0]?.free) {
+          throw new CrmError(409, 'free_sale_on_record', 'This free sale is on record. Use Take back on the Sales tab. Nothing was changed.');
+        }
         await client.query(`update pro_shop_sale_stock set status = 'dropped', closed_at = now() where sale_key = $1`, [saleKey]);
         return { status: 200, body: { dropped: true } };
       }
@@ -382,6 +457,8 @@ export async function handleSaleStock(input: {
       if (app && !app.paid) {
         throw new CrmError(409, 'charge_unclear', 'Nobody knows yet if this card was charged. Look it up under Billing, Charges to check first. Nothing was changed.');
       }
+      // An app order that got this far has its payment, so the check below is for register sales only.
+      if (strict && !app) await assertSaleProof(client, sale);
       return { status: 200, body: { done: true, already: false, ...(await finishSale(client, actor.email || null, sale)) } };
     });
   } catch (err) {

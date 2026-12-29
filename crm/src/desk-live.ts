@@ -17,6 +17,7 @@ import { canSeeRevenue } from './desk-vitals.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { classAccessFor, classNote, usesUpClass, type ClassAccess } from './class-access.ts';
 import { chicagoToday } from './dates.ts';
+import { payWords } from './plan-offers.ts';
 import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
 import { isMadeUpEmail } from './email-send.ts';
@@ -33,6 +34,7 @@ import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
 import { profileTop } from './profile-alerts.ts';
 import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
+import { upgradeViews } from './upgrade-flow.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import type { Sql, SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
@@ -41,6 +43,8 @@ import { goNinjaSelling, staffLink } from './event-share.ts';
 import { BILLED_FIRST } from './store.ts';
 import { splitTasks } from './split-routes.ts';
 import { listTransactions } from './transactions.ts';
+import { COMING_FIRST_CLASS, leadJoinedSql, stageSql, TRIAL_DAY } from './lead-stage.ts';
+import { notMerged } from './lead-switch.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -310,6 +314,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   // The Pro Shop right. A login without it cannot open Orders, so it is not told to.
   const showShop = !actor.access || actor.access.pos === true;
   const weekStart = asOf;
+  // A lead that was merged into another one is counted once, as the lead that was kept.
+  const unmerged = await notMerged(pool, 'l').catch(() => '');
   const months = monthKeys(asOf, 12);
   const trendStart = months[0] + '-01';
   const trendEnd = window.nextStart;
@@ -361,9 +367,9 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ),
     countWhere(
       pool,
-      `select count(*)::int as n from leads
-        where pipeline_status = 'new'
-          and ($1::text[] is null or location_id = any ($1::text[]))`,
+      `select count(*)::int as n from leads l
+        where ${stageSql('l')} = 'new'${unmerged}
+          and ($1::text[] is null or l.location_id = any ($1::text[]))`,
       [scope],
     ),
     countWhere(
@@ -372,13 +378,28 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
         where ($1::text[] is null or location_id = any ($1::text[]))`,
       [scope],
     ),
+    // "Trials this week" is the trials that are coming: today and the six days after it, by the school's
+    // day (America/Chicago). The owner's answer of Dec 29, 2026. It was the seven days that ended today.
+    // First, each first class on the books, by the rule of the list the number opens (lead-lists.ts,
+    // GET /v1/leads/first-classes). Then a trial that has only a date and no class, which that list cannot show.
     countWhere(
       pool,
-      `select count(*)::int as n from leads
-        where pipeline_status in ('trial_booked', 'trial_attended')
-          and ($1::text[] is null or location_id = any ($1::text[]))
-          and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) >= ($2::date - 6)
-          and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) <= $2::date`,
+      `select (
+         select count(*) from bookings b
+           join class_sessions s on s.id = b.session_id
+           join leads l on l.id = b.lead_id
+          where ${COMING_FIRST_CLASS}${unmerged}
+            and ($1::text[] is null or s.location_id = any ($1::text[]))
+            and ${TRIAL_DAY} between $2::date and $2::date + 6
+       )::int + (
+         select count(*) from leads l
+          where ${stageSql('l')} = 'trial_booked'${unmerged} and l.converted_member_id is null
+            and ($1::text[] is null or l.location_id = any ($1::text[]))
+            and l.trial_on between $2::date and $2::date + 6
+            and not exists (
+              select 1 from bookings b join class_sessions s on s.id = b.session_id
+               where b.lead_id = l.id and ${COMING_FIRST_CLASS} and ${TRIAL_DAY} between $2::date and $2::date + 6)
+       )::int as n`,
       [scope, weekStart],
     ),
     countWhere(
@@ -386,8 +407,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       `select count(*)::int as n from imported_leads
         where trial_on is not null
           and ($1::text[] is null or location_id = any ($1::text[]))
-          and trial_on >= ($2::date - 6)
-          and trial_on <= $2::date`,
+          and trial_on >= $2::date
+          and trial_on <= $2::date + 6`,
       [scope, weekStart],
     ),
     // How many families, never how much. Null, drawn as a dash, when this cannot be read. Left out for a login without billing.
@@ -409,7 +430,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ) : 0,
   ]);
 
-  const enrolledByMonth = await safeQuery(
+  const enrolledByMonthAsked = safeQuery(
     pool,
     `select to_char(ms.started_on, 'YYYY-MM') as month, count(distinct mm.member_id)::int as n
        from memberships ms
@@ -423,7 +444,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     [scope, trendStart, trendEnd, asOf],
   );
   // The same people How we are doing lists under Left.
-  const canceled = await safeQuery(
+  const canceledAsked = safeQuery(
     pool,
     `select to_char(on_day, 'YYYY-MM') as month, count(*)::int as n
        from ${leftSql('$4::date')} gone
@@ -432,20 +453,21 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
-  const trialsLive = await safeQuery(
+  const trialsLiveAsked = safeQuery(
     pool,
-    `select to_char(coalesce(trial_on, (created_at at time zone 'America/Chicago')::date), 'YYYY-MM') as month, count(*)::int as n,
-            count(*) filter (where pipeline_status = 'converted')::int as joined
-       from leads
-      where pipeline_status in ('trial_booked', 'trial_attended', 'converted')
-        and ($1::text[] is null or location_id = any ($1::text[]))
-        and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) >= $2::date
-        and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) < $3::date
-        and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) <= $4::date
+    // Joined is asked of the student list too. Only enrolling in the CRM marks a lead, so the share read 0.0% while families joined another way.
+    `select to_char(coalesce(l.trial_on, (l.created_at at time zone 'America/Chicago')::date), 'YYYY-MM') as month, count(*)::int as n,
+            count(*) filter (where ${leadJoinedSql('l')})::int as joined
+       from leads l
+      where ${stageSql('l')} in ('trial_booked', 'trial_attended', 'converted')${unmerged}
+        and ($1::text[] is null or l.location_id = any ($1::text[]))
+        and coalesce(l.trial_on, (l.created_at at time zone 'America/Chicago')::date) >= $2::date
+        and coalesce(l.trial_on, (l.created_at at time zone 'America/Chicago')::date) < $3::date
+        and coalesce(l.trial_on, (l.created_at at time zone 'America/Chicago')::date) <= $4::date
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
-  const trialsImported = await safeQuery(
+  const trialsImportedAsked = safeQuery(
     pool,
     `select to_char(coalesce(trial_on, joined_on), 'YYYY-MM') as month, count(*)::int as n,
             count(*) filter (where status = 'converted')::int as joined
@@ -458,7 +480,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
-  const leadsLiveByMonth = await safeQuery(
+  const leadsLiveByMonthAsked = safeQuery(
     pool,
     `select to_char((created_at at time zone 'America/Chicago')::date, 'YYYY-MM') as month, count(*)::int as n
        from leads
@@ -468,7 +490,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
-  const leadsImportedByMonth = await safeQuery(
+  const leadsImportedByMonthAsked = safeQuery(
     pool,
     `select to_char(coalesce(joined_on, trial_on), 'YYYY-MM') as month, count(*)::int as n
        from imported_leads
@@ -480,6 +502,24 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
+  const schoolsAsked = safeQuery(
+    pool,
+    `select m.location_id, count(distinct mm.member_id)::int as members
+       from memberships m
+       join membership_members mm on mm.membership_id = m.id
+      where ${trainsNowSql('m', 'mm.member_id', '$2::date')}
+        and ($1::text[] is null or m.location_id = any ($1::text[]))
+      group by m.location_id
+      order by m.location_id`,
+    [scope, asOf],
+  );
+  const ninja = readSide(search) === 'goninja';
+  // None of these waits on another, so they are asked together and the page waits once.
+  const [enrolledByMonth, canceled, trialsLive, trialsImported, leadsLiveByMonth, leadsImportedByMonth, schools, afterSchool, parties] = await Promise.all([
+    enrolledByMonthAsked, canceledAsked, trialsLiveAsked, trialsImportedAsked, leadsLiveByMonthAsked, leadsImportedByMonthAsked, schoolsAsked,
+    ninja ? ninjaAfterSchoolByMonth(pool, scope, months, asOf) : null,
+    ninja ? ninjaPartiesByMonth(pool, scope, trendStart, window.nextStart, asOf) : null,
+  ]);
 
   const enrolledMap = new Map<string, number>();
   addMaps(enrolledMap, enrolledByMonth);
@@ -497,9 +537,6 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
 
   const thisMonth = money?.get(months[months.length - 1]) || NO_MONEY;
   const activeSeries = reconstructActiveMonths(members, months, enrolledMap, canceledMap);
-  const ninja = readSide(search) === 'goninja';
-  const afterSchool = ninja ? await ninjaAfterSchoolByMonth(pool, scope, months, asOf) : null;
-  const parties = ninja ? await ninjaPartiesByMonth(pool, scope, trendStart, window.nextStart, asOf) : null;
   const series = months.map((key, index) => {
     const newEnrollments = enrolledMap.get(key) || 0;
     const cancels = canceledMap.get(key) || 0;
@@ -526,18 +563,6 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     if (parties) row.parties = parties.get(key) || 0;
     return row;
   });
-
-  const schools = await safeQuery(
-    pool,
-    `select m.location_id, count(distinct mm.member_id)::int as members
-       from memberships m
-       join membership_members mm on mm.membership_id = m.id
-      where ${trainsNowSql('m', 'mm.member_id', '$2::date')}
-        and ($1::text[] is null or m.location_id = any ($1::text[]))
-      group by m.location_id
-      order by m.location_id`,
-    [scope, asOf],
-  );
 
   return {
     status: 200,
@@ -602,6 +627,7 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
     pool,
     `select cs.id, cs.location_id, cs.title, cs.starts_at, cs.ends_at, cs.capacity, cs.status,
             cs.template_id, cs.cancel_reason, cs.substitute_instructor, cs.age_min, cs.age_max, cs.trial_open,
+            cs.cancelled_closure_id is not null as closed_day,
             coalesce(cs.substitute_instructor, ct.instructor) as instructor,
             (select count(*)::int from bookings b
               where b.session_id = cs.id and coalesce(b.status, 'booked') = 'booked') as booked,
@@ -650,6 +676,8 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
       instructor: row.instructor ? String(row.instructor) : '',
       substitute: row.substitute_instructor ? String(row.substitute_instructor) : '',
       cancelReason: row.cancel_reason ? String(row.cancel_reason) : '',
+      // Canceled with its day: the school was closed. Today says so once, and does not list each class.
+      ...(row.closed_day === true ? { closedDay: true } : {}),
       templateId: row.template_id ? String(row.template_id) : '',
       ageMin: row.age_min == null ? null : num(row.age_min),
       ageMax: row.age_max == null ? null : num(row.age_max),
@@ -851,10 +879,11 @@ export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLS
   const offset = pageInt(search.get('offset'), 0, 20000);
   const like = q ? '%' + q.replace(/[%_]/g, '') + '%' : null;
 
+  const unmerged = await notMerged(pool, 'leads').catch(() => '');
   const liveCount = await countWhere(
     pool,
     `select count(*)::int as n from leads
-      where ($1::text[] is null or location_id = any ($1::text[]))
+      where ($1::text[] is null or location_id = any ($1::text[]))${unmerged}
         and ($2::text is null or lower(coalesce(child_name, '') || ' ' || coalesce(first_name, '') || ' ' || coalesce(last_name, '')) like $2)`,
     [scope, like],
   );
@@ -869,10 +898,10 @@ export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLS
   const fetchCount = Math.min(400, limit + offset);
   const live = await safeQuery(
     pool,
-    `select id, location_id, pipeline_status, child_name, first_name, last_name, source, trial_on, created_at,
+    `select id, location_id, ${stageSql('leads')} as pipeline_status, child_name, first_name, last_name, source, trial_on, created_at,
             coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) as sort_on
        from leads
-      where ($1::text[] is null or location_id = any ($1::text[]))
+      where ($1::text[] is null or location_id = any ($1::text[]))${unmerged}
         and ($2::text is null or lower(coalesce(child_name, '') || ' ' || coalesce(first_name, '') || ' ' || coalesce(last_name, '')) like $2)
       order by coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) desc nulls last, created_at desc
       limit $3`,
@@ -975,11 +1004,27 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
             (select string_agg(btrim(concat_ws(' ', o.first_name, o.last_name)), ', ' order by o.first_name, o.id)
                from membership_members x join members o on o.id = x.member_id
               where x.membership_id = ms.id and o.id <> $1 and o.status::text not in ('cancelled', 'inactive')) as with_names,
-            (select t.effective_on::text from membership_transfers t where t.membership_id = ms.id and t.applied_at is null limit 1) as change_on,
-            (select q.name from membership_transfers t join plans q on q.id = t.to_plan_id where t.membership_id = ms.id and t.applied_at is null limit 1) as change_to
+            w.effective_on as change_on, w.plan_name as change_to, w.id as change_id, w.amount_cents as change_cents, w.interval as change_interval, w.created_by as change_by, w.ends as change_ends
        from membership_members mm
        join memberships ms on ms.id = mm.membership_id
        left join plans p on p.id = ms.plan_id
+       left join lateral (
+         select t.id::text as id, t.effective_on::text as effective_on, t.amount_cents, t.created_by, q.name as plan_name,
+                -- The rhythm the bill will really have: its own when the change keeps it (keepsRhythm in membership-lifecycle.ts).
+                -- An upgrade never changes the rhythm (keep_rhythm, migration 279). Read through json, so a database from before it answers.
+                case when coalesce((to_jsonb(t)->>'keep_rhythm')::boolean, false)
+                       or (q.interval::text = p.interval::text and not coalesce(q.offered and q.id <> ms.plan_id, false))
+                     then coalesce((select s.billing_cadence from imported_billing_schedules s
+                                     where s.membership_id = ms.id and s.schedule_status in ('active', 'paused')
+                                     order by (s.schedule_status = 'active') desc, s.amount_cents, s.id limit 1), q.interval::text)
+                     else q.interval::text end as interval,
+                -- The add-ons that end with it. Read through json, so a database from before migration 278 answers with none.
+                (select string_agg(coalesce(ep.name, 'Membership'), ', ' order by ep.name, e.id)
+                   from jsonb_array_elements_text(case when jsonb_typeof(to_jsonb(t) -> 'also_end_membership_ids') = 'array' then to_jsonb(t) -> 'also_end_membership_ids' else '[]'::jsonb end) gone(id)
+                   join memberships e on e.id::text = gone.id left join plans ep on ep.id = e.plan_id) as ends
+           from membership_transfers t left join plans q on q.id = t.to_plan_id
+          where t.membership_id = ms.id and t.applied_at is null
+          order by t.effective_on, t.id limit 1) w on true
       where mm.member_id = $1 and ms.status::text in ('active', 'past_due', 'hold', 'pending_cancel')
       order by ms.started_on desc nulls last, ms.id`,
     [memberId],
@@ -1033,6 +1078,17 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
   const contacts = familyId ? await loadFamilyContacts(pool, familyId, memberId) : [];
   const switches = await featureMap(pool as unknown as Sql);
   const access = switches.family_logins ? await accessOfContacts(pool as unknown as Sql, contacts.map(row => String(row.id)), true) : null;
+  // Memberships whose bill two parents share now. Change membership warns that both must agree to a new amount.
+  const splitNow = new Set((switches.split_payments && current.length
+    ? await safeQuery(
+      pool,
+      `/* split-memberships */ select distinct x.membership_id::text as id
+         from membership_members x join members o on o.id = x.member_id
+         join payment_splits s on s.family_id = o.family_id and (s.member_id is null or s.member_id = o.id)
+        where x.membership_id::text = any($1::text[]) and (s.ends_on is null or s.ends_on > $2::date)`,
+      [current.map(row => String(row.id)), chicagoToday()],
+    )
+    : []).map(row => String(row.id)));
   const facts = (await safeQuery(
     pool,
     `select (select min(ms.started_on)::text from membership_members mm join memberships ms on ms.id = mm.membership_id
@@ -1103,6 +1159,11 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
         id: String(row.id), locationId: String(row.location_id), status: statusShown(actor, String(row.location_id), String(row.status)), planId: String(row.plan_id || ''),
         planName: String(row.plan_name || ''), withNames: String(row.with_names || ''),
         changeOn: row.change_on ? dayOf(row.change_on) : null, changeTo: String(row.change_to || ''),
+        // The change that waits: its id for Cancel, who saved it, what ends with it, and its price for a login that sees payments at that school.
+        changeId: row.change_id ? String(row.change_id) : null, changeBy: String(row.change_by || ''), changeEnds: String(row.change_ends || ''),
+        ...(row.change_id && row.change_cents != null && money && canSeeLocation(forMoney(actor), String(row.location_id))
+          ? { changeCents: num(row.change_cents), changePays: payWords(String(row.change_interval || '')) } : {}),
+        split: splitNow.has(String(row.id)),
         canChange: mayMove && canSeeLocation(actor, String(row.location_id)) && moneyReaches(actor, String(row.location_id)),
       })),
       canSetPrice: maySetPrice(actor, locationId),
@@ -1138,6 +1199,8 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       top: await profileTop(pool, actor, env as RecurringBillingEnv, { person, lastClassOn: String(facts.last_class_on || ''), money }),
       contacts: contacts.map(row => (access ? { ...contactView(row), access: access.get(String(row.id)) ?? null } : contactView(row))),
       ...(access || switches.family_links ? { familyAccounts: { logins: !!access, links: switches.family_links, canChange: isLead(actor) } } : {}),
+      // The upgrades of this student and what is still to pay for them. The key is absent while the switch is off.
+      ...(switches.upgrade_flow ? { upgradeFlow: { upgrades: await upgradeViews(pool, actor, 'u.member_id = $1', [memberId], chicagoToday()).catch(() => []) } } : {}),
       charges: false,
       sample: false,
     },

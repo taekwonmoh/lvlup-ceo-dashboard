@@ -4,7 +4,8 @@
  *   PATCH /v1/schedule/sessions/:id           change this day only (time, length, spots, name, substitute)
  *   POST  /v1/schedule/sessions/:id/cancel    { reason } cancel it, free the seats, give class credits back
  *   POST  /v1/schedule/sessions/:id/restore   put it back, with the people who were booked
- *   POST  /v1/schedule/sessions/:id/notify    tell the booked families it is canceled (only when staff ask, and only with the messages switch)
+ *   POST  /v1/schedule/sessions/:id/notify    tell the booked families it is canceled (only when staff ask, and only with the messages switch).
+ *                                             A free-class family the message reaches leaves the desk's call list on Today
  *   GET   /v1/schedule/closures?from&to       closed days
  *   POST  /v1/schedule/close-day              { locationId, on, reason }
  *   POST  /v1/schedule/open-day               { locationId, on }
@@ -217,7 +218,13 @@ export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: str
     );
     if (seat.lead_id && toldThem) {
       // The same time in moved_from means "it was off and is back on": a call for the desk until it is done.
-      await db.query(`update bookings b set moved_from = s.starts_at, confirmed_at = null, confirmed_by = null from class_sessions s where s.id = b.session_id and b.id = $1`, [seat.id]);
+      // A call that the cancel message closed (notifySession) was about the class being off. That is over, so the
+      // mark comes off again. A call a person closed themselves is left as it is.
+      await db.query(
+        `update bookings b set moved_from = s.starts_at, confirmed_at = null, confirmed_by = null,
+                call_done_at = case when exists (select 1 from audit_log a where a.entity_type = 'booking' and a.action = 'first_class_told_by_message'
+                                                   and a.entity_id = b.id and a.at >= b.call_done_at) then null else b.call_done_at end
+           from class_sessions s where s.id = b.session_id and b.id = $1`, [seat.id]);
       toldTrials.push(String(seat.id));
     }
     rebooked += 1;
@@ -449,10 +456,27 @@ async function notifySession(pool: SqlPool, actor: Actor | null, id: string, env
   let notReached = 0;
   for (const seat of seats.rows) {
     if (!seat.member_id && isFirstClassSchool(session.location_id)) {
-      // A free-class family is told by the school's own switch. Either way they are on the desk's call list.
+      // A free-class family is told by the school's own switch.
       const told = await sendChange(pool, (env || {}) as FirstClassMessageEnv, String(seat.id), 'canceled_by_school', new Date(), deps, new Date(session.cancelled_at).toISOString());
-      if (told.email || told.text) families += 1;
-      else notReached += 1;
+      if (told.email || told.text) {
+        families += 1;
+        // The owner's answer of Dec 29, 2026: a text or an email to the canceled class is the telling, so the
+        // desk's "Nobody has told them" task for this family is done. Only when a message really went out to
+        // them. A family it did not reach (the school's message is off, no address, a text they stopped or
+        // one held for the night, test mode) stays on the desk's list for a call. A held text that goes out in
+        // the morning clears it then (markHeldCancelTexts in first-class-messages.ts).
+        const done = await pool.query(
+          `update bookings set call_done_at = now()
+            where id = $1 and status = 'cancelled' and cancelled_with_class is not null and call_done_at is null`,
+          [seat.id],
+        );
+        if (done.rowCount) {
+          await pool.query(
+            `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'first_class_told_by_message', 'booking', $2, $3, $4::jsonb)`,
+            [actor!.email, seat.id, String(session.location_id), JSON.stringify({ sessionId: id, email: told.email, text: told.text })],
+          );
+        }
+      } else notReached += 1;
       continue;
     }
     const contacts = seat.member_id

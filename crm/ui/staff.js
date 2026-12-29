@@ -147,6 +147,7 @@
     railExpanded: false,
     railCollapsed: false,
     leadPick: '',
+    leadOpen: '', // the lead whose profile is open. See ui/lead-profile.js
     classOpen: '',
     reviewLogs: false,
     logCategory: 'booster',
@@ -243,6 +244,8 @@
     pipelineEventId: '',
     pipelineEventMode: 'registered',
     pipelineSource: '',
+    pipeQ: '', // what was typed in the search box above Leads and Trials
+    pipeSort: '', // '' is newest first
     adsLive: null,
     // Social posting queue (GET/POST /v1/social/submissions).
     socialLive: null,
@@ -385,6 +388,14 @@
   try { rememberedScope = localStorage.getItem(scopeLib ? scopeLib.STORAGE_KEY : 'lvlupStaffSchoolScope') || ''; } catch (err) { rememberedScope = ''; }
   var initialOptions = scopeLib ? scopeLib.schoolsForStaff(null) : [{ id: 'all' }];
   var initialScope = scopeLib ? scopeLib.resolveSchoolScope(rememberedScope, initialOptions) : (rememberedScope || 'all');
+  // A link to one school: ?school=verona in the address, before the #page. It wins over the school this device
+  // remembers and the one saved for the login, so a coworker opens the same school. See settleScope and stampSchool.
+  ui.schoolLink = '';
+  if (liveDesk()) {
+    var linkedTo = '';
+    try { linkedTo = new URLSearchParams(location.search).get('school') || ''; } catch (err) { linkedTo = ''; }
+    if (initialOptions.some(function (row) { return row.id === linkedTo; })) { ui.schoolLink = linkedTo; initialScope = linkedTo; }
+  }
   store.schoolScope = initialScope || 'all';
   ui.listScope = store.schoolScope;
   ui.growthScope = store.schoolScope;
@@ -411,7 +422,7 @@
     '#settings-shop': 'shop',
     '#settings-email': 'email',
   };
-  var PEOPLE_HASH = { '#map': 'map', '#funnel': 'funnel', '#testing': 'belttest' };
+  var PEOPLE_HASH = { '#map': 'map', '#funnel': 'funnel', '#testing': 'belttest', '#first-classes': 'first-classes', '#lead-duplicates': 'lead-duplicates' };
   /** The live desk opens only pages that run on real records. ui/live-pages.js holds the list. */
   function pageReady(kind, id) { return !window.CrmLivePages || window.CrmLivePages.ready(kind, id); }
   function openSettingsHash(hash) {
@@ -741,7 +752,7 @@
       var tabs = myTabs().filter(function (tab) { return tab[4] === group[0]; });
       return '<p class="rail-label">' + esc(group[1]) + '</p>' +
         tabs.map(function (tab) {
-          var btn = tabButton(tab, 'full');
+          var btn = tabButton(tab, 'full', true);
           if (tab[0] === 'people') btn += leadsRailButton();
           if (tab[0] === 'events') btn += partyMenu('railbtn');
           if (tab[0] === 'money') btn += doingRailButton();
@@ -777,7 +788,7 @@
           '<span class="nav-ico">' + uiLib.icon(item[2]) + (leadsOnIcon ? leadsBadge : '') + '</span><span>Leads</span>' + (leadsOnIcon ? '' : leadsBadge) + '</button>';
       }
       var tab = myTabs().filter(function (row) { return row[0] === item[0]; })[0];
-      return (tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short') : '') + (item[0] === 'events' ? partyMenu('railbtn') : '');
+      return (tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short', true) : '') + (item[0] === 'events' ? partyMenu('railbtn') : '');
     }).join('');
     if (!railIsExpanded()) return html + (shiftOn() ? shiftDesk().menu('railbtn', ui.tab, true) : '');
     var extra = myTabs().filter(function (tab) {
@@ -805,6 +816,52 @@
       '</nav>';
   }
 
+  /**
+   * Runs once the login has said which schools it has. A school from a link, or one this device remembered for
+   * another login, that this login cannot open gives way to the school the login opens on: the saved one, else its
+   * first. Nothing is said about it. The lists that were asked for the wrong school are asked again.
+   */
+  function settleScope() {
+    if (!liveDesk()) return;
+    var link = ui.schoolLink;
+    if (sideNow() !== 'both') {
+      // On a side the location is the device's own. A link to one location goes there, on whichever side it is.
+      ui.schoolLink = '';
+      var mine = !ui.allowedSchools || ui.allowedSchools.indexOf(link) >= 0;
+      if (link && link !== 'all' && mine && !window.CrmSide.waiting() && window.CrmSide.scope() !== link) {
+        window.CrmSide.to(link);
+        sideMoved(true);
+      }
+      return;
+    }
+    var was = store.schoolScope || 'all';
+    var options = schoolOptions();
+    if (!options.length || options.some(function (row) { return row.id === was; })) return;
+    ui.schoolLink = '';
+    // "All" for a login with one school is that school, and the answers are the same. Nothing is asked again.
+    if (was === 'all') return;
+    var home = options.some(function (row) { return row.id === ui.savedHome; }) ? ui.savedHome : options[0].id;
+    applyScope(home, true);
+  }
+
+  /**
+   * Keeps the chosen school in the address, as ?school=verona before the #page, so the address can be sent to a
+   * coworker and a reload opens the same school. Only the query changes: the #page, and the step Back goes to, stay.
+   * After Back the address is written again with the school that is chosen now, because a picked school stays picked.
+   */
+  function stampSchool() {
+    if (!liveDesk() || !liveSignedIn() || !ui.schoolsKnown || !window.history || !history.replaceState) return;
+    if (sideNow() !== 'both' && window.CrmSide.waiting()) return;
+    var scope = sideNow() === 'both' ? store.schoolScope || 'all' : window.CrmSide.scope();
+    if (!scope) return;
+    try {
+      var params = new URLSearchParams(location.search);
+      if (params.get('school') === scope) return;
+      params.set('school', scope);
+      history.replaceState(history.state, '', '?' + params.toString() + (location.hash || ''));
+    } catch (err) { /* file preview */ }
+  }
+
   function applyScope(id, fromServer) {
     var options = schoolOptions();
     var lib = window.LvlupSchoolHome;
@@ -815,7 +872,7 @@
       render();
       return;
     }
-    if (!fromServer) ui.schoolPicked = true;
+    if (!fromServer) { ui.schoolPicked = true; ui.schoolLink = ''; }
     store.schoolScope = next;
     try { localStorage.setItem('lvlupStaffSchoolScope', next); } catch (err) { /* private mode */ }
     if (next !== 'all') store.staffSchool = next;
@@ -838,14 +895,16 @@
       // These are the last school's numbers too.
       ui.crmVitals = null;
       ui.liveLeads = null;
+      ui.liveLeadsTotal = 0;
       ui.hqLive = null;
       ui.homeRosters = {};
-      pullForSchool();
+      pullForSchool(!fromServer);
     }
     render();
   }
 
-  function tabButton(tab, kind) {
+  /** `leadsBeside`: Leads has a button of its own next to this one, so Members does not repeat its count. */
+  function tabButton(tab, kind, leadsBeside) {
     var on = ui.tab === tab[0] && !(ui.partyScreen && tab[0] === 'today' && partyMenu('railbtn'));
     var label = kind === 'short' ? tab[3] : tab[1];
     if (tab[0] === 'floor') {
@@ -854,7 +913,7 @@
       else if (/^#(failed-payments|dunning|card-rescue|rescue)$/.test(floorHash)) label = kind === 'short' ? 'To fix' : 'Payments to fix';
     }
     if (tab[0] === 'people') askPipelineCount();
-    var badge = tab[0] === 'people' ? countBadge(pipelineCounts().leads) : tab[0] === 'family-requests' ? countBadge(window.CrmFamilyRequests.count()) : (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '');
+    var badge = tab[0] === 'people' ? (leadsBeside ? '' : countBadge(pipelineCounts().leads)) : tab[0] === 'family-requests' ? countBadge(window.CrmFamilyRequests.count()) : (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '');
     // A wide side-menu row keeps the icon clear and puts the count on the right, the way Leads already does.
     // The phone bar and the narrow iPad strip keep the count on the icon.
     var onIcon = kind === 'short';
@@ -868,14 +927,16 @@
     if (window.CrmLivePages) window.CrmLivePages.settle(ui);
     if (liveDesk() && window.CrmSide) window.CrmSide.settle(ui);
     settleShift();
+    // A lead's profile belongs to the page it was opened on. Another page closes it.
+    if (ui.leadOpen && ui.leadOpenPage !== pageAddress()) closeLead();
     ensureProductivity();
     if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
     if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
     var keepY = ui.holdScroll ? window.scrollY : null;
     if (!nav.queued) nav.y = window.scrollY;
     // The same student, class or event stays where it was read to. The payment sheet starts each step at its top.
-    var panelOf = { '.drawer .panel': ui.drawer, '.roster-sheet .panel': ui.classOpen, '.event-sheet .panel': ui.eventFocus,
-      '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' '),
+    var panelOf = { '.drawer .panel': ui.drawer || ui.leadOpen, '.roster-sheet .panel': ui.classOpen, '.event-sheet .panel': ui.eventFocus,
+      '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer || ui.leadOpen, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' '),
       '.tx-refund .panel': window.CrmTransactions && window.CrmTransactions.at ? window.CrmTransactions.at() : '',
       '.cmd-list': 'find ' + (ui.cmdQuery || ''), '.roster-hits': ui.rosterFind && ui.rosterFind.hits };
     var keepPanels = Object.keys(panelOf).concat(ui.holdScroll ? ['.mp-sheet .panel', '.sp-sheet .panel'] : []).map(function (sel) {
@@ -913,7 +974,7 @@
       bottomNav() +
       '</nav>' + composeFab() + moreSheet() + connectSheet() +
       // From the back to the front: the class list or event, the student opened from it, then payments and messages.
-      classRosterSheet() + eventDetailSheet() + drawer() + checkInBar() + walkinPaymentSheet() + qboDrawer() +
+      classRosterSheet() + eventDetailSheet() + drawer() + leadDrawer() + checkInBar() + walkinPaymentSheet() + qboDrawer() +
       (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') + (window.CrmEventCancel ? window.CrmEventCancel.dialog(eventCancelCtx()) : '') +
       (window.CrmSplitPay ? window.CrmSplitPay.dialog(moneyCtx()) + window.CrmSplitUnpaid.dialog(moneyCtx()) : '') +
       (window.CrmViewAs ? window.CrmViewAs.dialog(esc) : '') +
@@ -929,6 +990,7 @@
     if (shiftDesk()) shiftDesk().restore(shiftKept);
     if (noteAt) noteCursor(noteAt);
     if (liveDesk() && ui.tab === 'today' && window.CrmLiveHome) window.CrmLiveHome.measure(document);
+    stampSchool();
     if (window.CrmSplitPay) window.CrmSplitPay.afterDraw(splitSeat);
     document.querySelectorAll('.roster-select-page').forEach(function (box) {
       box.indeterminate = box.getAttribute('data-mixed') === '1';
@@ -999,7 +1061,7 @@
    * was opened. Typing, filters, Find, messages and payment sheets are never in an entry, so Back
    * cannot open one again or repeat what it did. An entry holds { page, layers, y, from }. */
   var nav = { page: location.hash || '', now: null, y: 0, wantY: null, wantUntil: 0, queued: false, leaving: false, replace: false, arrived: false, skipHash: null };
-  var LAYER_HASH = /^#(class|event|member)\/([^/]+)$/;
+  var LAYER_HASH = /^#(class|event|member|lead)\/([^/]+)$/;
   try { history.scrollRestoration = 'manual'; } catch (err) { /* older browsers */ }
 
   /** The Go Ninja side has its own Back in ui/side.js: a step for each of its pages, and one for a sheet, a child's
@@ -1047,7 +1109,7 @@
 
   /** What is open over the page, from the back to the front. */
   function layersNow() {
-    return [ui.classOpen ? '#class/' + ui.classOpen : '', ui.eventFocus ? '#event/' + ui.eventFocus : '', ui.drawer ? '#member/' + ui.drawer : '', ui.waiverScreen ? '#waiver' : ''].filter(Boolean);
+    return [ui.classOpen ? '#class/' + ui.classOpen : '', ui.eventFocus ? '#event/' + ui.eventFocus : '', ui.drawer ? '#member/' + ui.drawer : '', ui.leadOpen ? '#lead/' + ui.leadOpen : '', ui.waiverScreen ? '#waiver' : ''].filter(Boolean);
   }
 
   function entryKey(entry) { return [entry.page].concat(entry.layers).join(' '); }
@@ -1113,7 +1175,7 @@
       if (typeof KeyboardEvent === 'function') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       return true;
     }
-    var open = [].slice.call(document.querySelectorAll('.cmd-back, .sheet:not(.roster-sheet):not(.event-sheet) > .sheet-back'));
+    var open = [].slice.call(document.querySelectorAll('.cmd-back, .sheet:not(.roster-sheet):not(.event-sheet) > .sheet-back, .sdc-sheet > .sdc-back'));
     var top = open[open.length - 1];
     if (!top) return false;
     // A payment that is being sent keeps its button off, so the sheet stays until the answer.
@@ -1123,7 +1185,7 @@
 
   function readAddress(hash) {
     var link = LAYER_HASH.exec(hash);
-    var page = nav.now ? nav.now.page : link ? { class: '#schedule', event: '#events', member: '#members' }[link[1]] : '';
+    var page = nav.now ? nav.now.page : link ? { class: '#schedule', event: '#events', member: '#members', lead: '#leads' }[link[1]] : '';
     return { desk: 1, page: link ? page : hash || '#today', layers: link ? [hash] : [], y: 0, from: nav.now ? entryKey(nav.now) : '' };
   }
 
@@ -1131,12 +1193,13 @@
   function linkId(text) { try { return decodeURIComponent(text); } catch (e) { return ''; } }
 
   function openLayers(layers) {
-    var want = { class: '', event: '', member: '' };
+    var want = { class: '', event: '', member: '', lead: '' };
     (layers || []).forEach(function (layer) { var part = LAYER_HASH.exec(layer); if (part) want[part[1]] = linkId(part[2]); });
     ui.waiverScreen = '';
     if (ui.classOpen !== want.class) { ui.classOpen = want.class; ui.classLink = want.class && !classById(want.class) ? want.class : ''; ui.liveSessionRoster = null; if (want.class && liveSignedIn()) pullSessionRoster(want.class); }
     if ((ui.eventFocus || '') !== want.event) { if (want.event) openEvent(want.event); else closeEvent(); }
     if ((ui.drawer || '') !== want.member) { if (want.member) openMember(want.member); else closeMember(); }
+    if ((ui.leadOpen || '') !== want.lead) { if (want.lead) openLead(want.lead); else closeLead(); }
   }
 
   /** Puts a page, and what was open over it, back on the screen. Nothing is sent. */
@@ -1146,7 +1209,7 @@
     nav.arrived = true;
     ui.cmdOpen = false;
     ui.moreOpen = false;
-    if (!samePage) { ui.classOpen = ''; closeEvent(); closeMember(); ui.waiverScreen = ''; ui.partyScreen = ''; showPage(entry.page); }
+    if (!samePage) { ui.classOpen = ''; closeEvent(); closeMember(); closeLead(); ui.waiverScreen = ''; ui.partyScreen = ''; showPage(entry.page); }
     openLayers(entry.layers);
     if (samePage) ui.holdScroll = true;
     else { nav.wantY = entry.y || 0; nav.wantUntil = Date.now() + 5000; }
@@ -1205,6 +1268,56 @@
     incidentDone(ui.drawer);
     ui.memberEdit = null;
     return true;
+  }
+
+  /* ---- one lead, opened (ui/lead-profile.js) ---- */
+  function leadDesk() { return liveDesk() && window.CrmLeadProfile ? window.CrmLeadProfile : null; }
+  function leadCtx() {
+    return {
+      esc: esc, api: uiLib.api, render: function () { ui.holdScroll = true; render(); }, toast: toast, icon: uiLib.icon, today: store.today,
+      query: sideQuery(), compose: can('messaging') ? openQuickCompose : null, openMember: openMember, openLead: openLead,
+      view: ui.peopleView || '', school: store.schoolScope || 'all', side: sideNow(), seesContact: !ui.actorCoach, schoolName: function (id) { return (uiLib.school(id) || {}).name || 'this school'; },
+      enroll: !ui.actorCoach ? function (leadId) { openEnrollment(leadId); } : null,
+      showInList: function (lead) { showLeadInList(lead); },
+      // Enroll looks the lead up by id, so it has to know a lead that is on no list on the screen.
+      loaded: function (lead) {
+        ui.foundLead = { kind: 'lead', id: lead.id, name: lead.name, guardianName: lead.parentName, childAge: lead.age === null || lead.age === undefined ? null : String(lead.age), locationId: lead.locationId, pipelineStatus: lead.stage };
+      },
+      changed: function () { if (ui.tab === 'people' && ui.peopleView === 'pipeline') pullPipeline(); },
+    };
+  }
+  /** Opens a lead's profile over the page that is there. hint: { name, parent, locationId } of the row that was tapped. */
+  function openLead(id, hint) {
+    if (!id) return;
+    if (!leadDesk()) { ui.leadPick = id; ui.holdScroll = true; render(); return; } // sample data has no profile to read
+    if (ui.drawer) { if (!mayLeaveMember()) { ui.holdScroll = true; render(); return; } closeMember(); }
+    ui.cmdOpen = false;
+    ui.moreOpen = false;
+    ui.leadOpen = id;
+    ui.leadOpenPage = pageAddress();
+    ui.leadPick = id;
+    ui.holdScroll = true;
+    leadDesk().open(leadCtx(), id, hint || null);
+    render();
+  }
+  function closeLead() {
+    ui.leadOpen = '';
+    if (window.CrmLeadProfile) window.CrmLeadProfile.close();
+  }
+  /** The Leads or Trials list, at this lead. */
+  function showLeadInList(lead) {
+    closeLead();
+    ui.classOpen = '';
+    ui.pipeQ = lead.name || '';
+    if (sideNow() !== 'goninja' && lead.locationId && store.schoolScope && store.schoolScope !== 'all' && store.schoolScope !== lead.locationId) applyScope(lead.locationId, false);
+    openMemberStage(lead.stage === 'new' || lead.stage === 'lost' ? 'leads' : 'trials');
+    ui.leadPick = lead.id;
+    render();
+  }
+  function leadDrawer() {
+    if (!ui.leadOpen || !leadDesk()) return '';
+    if (isIpadLandscape() && ui.tab === 'people') return '';
+    return '<div class="drawer lead-drawer" role="dialog" aria-modal="true" aria-label="Lead"><div class="panel">' + leadDesk().html(leadCtx()) + '</div></div>';
   }
 
   function closeMember() {
@@ -1271,11 +1384,8 @@
       ui: ui, esc: esc, api: uiLib.api, render: function () { ui.holdScroll = true; render(); }, rules: rules, school: uiLib.school,
       today: store.today, now: clockNow(), where: where || 'sheet', can: can, checkIn: checkInCtx(), toast: toast,
       openMember: openMember, compose: can('messaging') ? openQuickCompose : null, manySchools: severalSchools(), side: sideNow() === 'both' ? '' : sideNow(),
-      // lead: { id, name, parent, age, locationId, status }. Opens the trials page at that lead.
-      openLead: function (lead) {
-        ui.classOpen = '';
-        goLead(lead.id, lead);
-      },
+      // lead: { id, name, parent, age, locationId, status }. Opens that lead's profile over the class.
+      openLead: function (lead) { goLead(lead.id, lead); },
       enroll: !ui.actorCoach ? function (leadId) { ui.classOpen = ''; openEnrollment(leadId); } : null,
       // Today's card of first classes, the calls, and the pipeline say the same child came.
       leadMarked: function () {
@@ -1334,6 +1444,7 @@
       ui.knownPeople[id] = Object.assign(mapMember({ id: id, name: (row && row.getAttribute('data-name')) || 'Student' }), { school: (row && row.getAttribute('data-school')) || '' });
     }
     ui.drawer = id;
+    closeLead(); // one profile at a time
     ui.drawerRefused = liveDesk() && !STUDENT_ID.test(id) ? id : '';
     ui.waiverScreen = ''; // The sign page is about one student. Another profile closes it.
     ui.leadPick = '';
@@ -1383,6 +1494,7 @@
     var allowed = ui.allowedSchools;
     return Object.assign({
       rules: rules, classById: classById, sessions: ui.liveSessions, reloadSessions: pullLiveSessions, compose: can('messaging') ? openQuickCompose : null, mayCancel: mayCancelClass(),
+      familiesTold: function () { if (window.CrmFirstClass && sideNow() !== 'goninja') window.CrmFirstClass.load(firstCtx()); },
       openSchedule: function () { if (ui.tab !== 'schedule') { ui.tab = 'schedule'; ui.drawer = ''; ui.moreOpen = false; go('#schedule'); } },
       schools: previewSchools().map(function (row) { return row.id; }).filter(function (id) { return !allowed || !allowed.length || allowed.indexOf(id) >= 0; }),
     }, studioCtx());
@@ -1489,8 +1601,18 @@
   function partyCtx() {
     return Object.assign(moneyCtx(), {
       known: !liveDesk() || ui.schoolsKnown === true, allowed: ui.allowedSchools, inView: inView, loadAccept: loadAcceptJs,
-      shown: !!ui.partyScreen && ui.tab === 'today', place: sideNow() === 'goninja' ? window.CrmSide.scope() : '',
+      shown: !!ui.partyScreen && ui.tab === 'today', place: partyPlace(), near: partyNear(),
     });
+  }
+  /** The Go Ninja location chosen at the top, on the Go Ninja side or with both sides on screen. Parties show that one only. */
+  function partyPlace() {
+    var scope = sideNow() === 'both' ? store.schoolScope || 'all' : sideNow() === 'goninja' ? window.CrmSide.scope() : '';
+    return String(scope).indexOf('goninja') === 0 ? scope : '';
+  }
+  /** With a LVLUP school chosen, Parties open on the Go Ninja location in the same town. The other one is a tap away. */
+  var PARTY_NEAR = { waunakee: 'goninjaW', verona: 'goninjaV' };
+  function partyNear() {
+    return sideNow() === 'both' ? PARTY_NEAR[store.schoolScope || 'all'] || '' : '';
   }
   /** Parties in the menus, only for a login with a Go Ninja location. */
   function partyMenu(cls) {
@@ -1535,7 +1657,7 @@
   function sideMoved(quiet) {
     if (sideNow() !== sideWas) {
       // Written to families of the other side: the text and the people are gone, so it is never sent from here.
-      ui.basket = []; newMessage(); ui.msgOnly = null; ui.msgReview = null; ui.msgSendKey = ''; ui.eventMsg = null; ui.composeOpen = false; ui.composeLinkOpen = false; ui.audPreview = null; ui.reviewPreview = null;
+      ui.basket = []; newMessage(); ui.msgOnly = null; ui.msgTyped = null; ui.msgReview = null; ui.msgSendKey = ''; ui.eventMsg = null; ui.composeOpen = false; ui.composeLinkOpen = false; ui.audPreview = null; ui.reviewPreview = null;
       if (ui.filter === 'hold') ui.filter = 'all';
       ui.pipelineEventId = ''; // an event of the other side would hide everybody, and its box is not on this side
       ui.audRank = 'all'; ui.audProgram = 'all';
@@ -1544,7 +1666,7 @@
       sideWas = sideNow();
     }
     ui.pipelineLive = null; ui.sessionsLiveLoaded = false; ui.liveSessions = null; ui.liveSessionsError = ''; ui.crmToday = null; ui.crmTodayError = '';
-    ui.liveLeads = null; ui.hqLive = null; ui.liveEvents = null; ui.liveThreads = null; ui.liveBilling = null; ui.audSchool = 'all'; ui.spendSchool = '';
+    ui.liveLeads = null; ui.liveLeadsTotal = 0; ui.hqLive = null; ui.liveEvents = null; ui.liveThreads = null; ui.liveBilling = null; ui.audSchool = 'all'; ui.spendSchool = '';
     ui.crmVitals = null; ui.homeRosters = {}; // the numbers and class lists of the place before, as when another school is picked
     if (ui.center) { ui.center.open = null; ui.center.unread = 0; }
     if (!liveSignedIn()) return;
@@ -1688,7 +1810,7 @@
   }
 
   function familyCtx() {
-    return { esc: esc, live: liveDesk() && !!uiLib.token(), api: uiLib.api, render: render, toast: toast, open: function (id) { openMember(id); } };
+    return { esc: esc, live: liveDesk() && !!uiLib.token(), api: uiLib.api, render: render, toast: toast, open: function (id) { openMember(id); }, inView: inView };
   }
 
   function staffWaiverCtx() {
@@ -2003,7 +2125,10 @@
   function findWords(row) {
     var place = uiLib.school(row.locationId);
     // The parent comes early: two students with one name are told apart by it, and a phone cuts off the end of a long line.
-    return [row.age != null && row.age !== '' ? 'Age ' + row.age : '', row.parent ? 'Parent ' + row.parent : '', row.belt && row.belt !== 'Member' ? row.belt : '', place && place.name ? place.name : ''].filter(Boolean).join(' · ');
+    // One person who asked at more than one school is one row, and the row says where else.
+    var also = (row.alsoAt || []).map(function (id) { return (uiLib.school(id) || {}).name; }).filter(Boolean);
+    var where = place && place.name ? place.name + (also.length ? ', also a lead at ' + also.join(' and ') : '') : '';
+    return [row.age != null && row.age !== '' ? 'Age ' + row.age : '', row.parent ? 'Parent ' + row.parent : '', row.belt && row.belt !== 'Member' ? row.belt : '', where].filter(Boolean).join(' · ');
   }
 
   /** Students and leads for what is typed. The loaded roster answers at once. The server then
@@ -2112,11 +2237,12 @@
     window.CrmGoNinjaHome.openFound(gnCtx(), id);
   }
 
-  /** A lead opens in Leads, with their card first. */
+  /** A lead opens as its own profile, over the page that is there. Sample data has none, so there it opens in the list. */
   function goLead(id, lead) {
     var hit = lead || searchHit(id);
     ui.foundLead = hit ? { kind: 'lead', id: hit.id, name: hit.name, guardianName: hit.parent, childAge: hit.age, locationId: hit.locationId, pipelineStatus: hit.status } : null;
-    openMemberStage(hit && hit.status !== 'new' ? 'trials' : 'leads');
+    if (leadDesk()) { ui.profileScreen = ''; openLead(id, hit ? { name: hit.name, parent: hit.parent, locationId: hit.locationId } : null); return; }
+    openMemberStage(hit && hit.status && hit.status !== 'new' ? 'trials' : 'leads');
     ui.leadPick = id;
     render();
   }
@@ -2543,6 +2669,42 @@
     return '<div class="note desk-load-error" role="alert"><p>' + esc(message) + '</p>' + retry + '</div>';
   }
 
+  /**
+   * An event on the pages of the school that is chosen. One for every school belongs to its own
+   * side, so a Go Ninja event never shows at a LVLUP school and the reverse.
+   */
+  function eventBrand(row) {
+    return row && (row.brand === 'goninja' || String(row.locationId || '').indexOf('goninja') === 0) ? 'goninja' : 'lvlup';
+  }
+  function eventInView(row) {
+    if (!row) return false;
+    var open = row.allSchools === true || row.all_schools === true || !row.locationId;
+    if (!open) return inView(row.locationId);
+    var scope = sideNow() === 'both' ? store.schoolScope || 'all' : window.CrmSide.scope() || 'all';
+    if (scope !== 'all') return brandOfSchool(scope) === eventBrand(row);
+    if (sideNow() !== 'both') return sideNow() === eventBrand(row);
+    return visibleBrands().indexOf(eventBrand(row)) >= 0;
+  }
+
+  /* Upcoming events on Today can be folded shut. The choice is kept on this device for each login. */
+  var EVENTS_FOLD_KEY = 'lvlupTodayEventsFolded';
+  var TODAY_EVENTS_MOST = 4;
+  function foldBag() {
+    try { return JSON.parse(localStorage.getItem(EVENTS_FOLD_KEY) || '{}') || {}; } catch (err) { return {}; }
+  }
+  function foldWho() { return String(ui.actorEmail || '').toLowerCase() || 'desk'; }
+  function eventsFolded() {
+    if (ui.eventsFolded == null || ui.eventsFoldedFor !== foldWho()) { ui.eventsFolded = foldBag()[foldWho()] === true; ui.eventsFoldedFor = foldWho(); }
+    return ui.eventsFolded === true;
+  }
+  function foldEvents(shut) {
+    ui.eventsFolded = shut === true;
+    ui.eventsFoldedFor = foldWho();
+    var bag = foldBag();
+    if (shut) bag[foldWho()] = true; else delete bag[foldWho()];
+    try { localStorage.setItem(EVENTS_FOLD_KEY, JSON.stringify(bag)); } catch (err) { /* private mode */ }
+  }
+
   function eventsStrip() {
     var schoolName = function (id) {
       var place = uiLib.school(id);
@@ -2550,18 +2712,23 @@
       if (place.brand && name.indexOf(place.brand) !== 0) return place.brand + ' ' + name;
       return name;
     };
-    if (liveDesk() && ui.liveEventsError) {
-      var kept = catalogEvents().filter(function (row) { return !isPrivateLessonEvent(row); });
-      var upcoming = rules.deskUpcomingEvents ? rules.deskUpcomingEvents(kept, store.today, inView) : kept;
+    // The live desk shows the next few published events of the chosen school. Drafts stay on the Events page.
+    var live = liveDesk();
+    var allow = live ? function (id, row) { return eventInView(row); } : inView;
+    var opts = live ? { publishedOnly: true, limit: TODAY_EVENTS_MOST, fold: true, folded: eventsFolded() } : null;
+    var kept = catalogEvents().filter(function (row) { return !isPrivateLessonEvent(row); });
+    if (live && ui.liveEventsError) {
+      var upcoming = rules.deskUpcomingEvents(kept, store.today, allow, opts);
       if (upcoming && upcoming.length) {
-        return rules.eventStripHtml(kept, store.today, inView, esc, schoolName) +
-          deskLoadErrorHtml(ui.liveEventsError, 'retry-events');
+        return rules.eventStripHtml(kept, store.today, allow, esc, schoolName, opts) +
+          (opts.folded ? '' : deskLoadErrorHtml(ui.liveEventsError, 'retry-events'));
       }
       return '<section class="event-strip" aria-label="Upcoming events"><div class="event-strip-head"><h2>Upcoming events</h2>' +
         '<button type="button" class="textbtn" data-act="tab" data-tab="events">All events</button></div>' +
         deskLoadErrorHtml(ui.liveEventsError, 'retry-events') + '</section>';
     }
-    return rules.eventStripHtml(catalogEvents().filter(function (row) { return !isPrivateLessonEvent(row); }), store.today, inView, esc, schoolName);
+    if (live && !ui.liveEvents) opts.loading = 'Loading events…';
+    return rules.eventStripHtml(kept, store.today, allow, esc, schoolName, opts);
   }
 
   function homeGreeting() {
@@ -2569,7 +2736,9 @@
     var h = new Date().getHours();
     var hi = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
     var n = hqSchoolCount();
-    var m = classesHere(store.today).length;
+    // The live desk counts the classes that are on, as the Classes today tile does, and only once they have
+    // arrived for the school that is chosen. Until then the line has no number, never a 0.
+    var m = liveDesk() ? (ui.liveSessions ? liveClassCount() : null) : classesHere(store.today).length;
     return '<div class="home-greeting"><h1>' + hi + (first ? ', ' + esc(first) : '') + '</h1>' +
       '<p class="hq-dayline">' + esc(hqDayLine(n, m)) + '</p></div>';
   }
@@ -2578,7 +2747,10 @@
     var view = ui.todayView === 'tasks' ? 'tasks' : 'desk';
     // The scrollable event banners sit inside the Vital Stats block, between the
     // Today tiles and the Monthly Tuition Check (passed to pulseHtml as afterToday).
+    // On the live desk the events are a short list under the front desk tools (liveToday).
     var strip = view === 'desk' ? eventsStrip() : '';
+    var under = liveDesk() ? strip : '';
+    if (liveDesk()) strip = '';
     var pulse = view === 'desk' && window.CrmStudio
       ? window.CrmStudio.pulseHtml(Object.assign({}, studioCtx(), { afterToday: strip }))
       : '';
@@ -2604,7 +2776,7 @@
     var signTop = '';
     if (ui.signOpen && window.CrmGoogleSignIn) signTop = window.CrmGoogleSignIn.cardHtml(esc);
     // The live desk has its own Enroll button. Gift cards finish on practice pages, so they are not offered.
-    if (liveDesk()) return signTop + homeGreeting() + liveToday(pulse);
+    if (liveDesk()) return signTop + homeGreeting() + liveToday(pulse, under);
     return signTop + homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinWaiverHold() : '') + todaySwitch(view) + ops;
   }
 
@@ -2646,7 +2818,7 @@
 
   /** Live Today. A login that sees the company's money gets Vital Stats first. Everyone else gets the class
    * that is on now or next, open with its list. */
-  function liveToday(pulse) {
+  function liveToday(pulse, strip) {
     if (!liveSignedIn()) return '<div class="card sign-card"><h3>Sign in to start</h3><p>Use the same Google account as the staff dashboard.</p><button type="button" class="big primary" data-act="sign-open">Sign in</button></div>';
     var note = ui.liveNote ? uiLib.liveNote(ui.liveNote) : '';
     // Which of the two pages this is comes with the login. Until then nothing is drawn that would trade places.
@@ -2657,23 +2829,24 @@
       esc: esc, today: ui.crmToday, todayError: ui.crmTodayError,
       radar: window.CrmRetentionRadar ? window.CrmRetentionRadar.state.live : null,
       radarError: window.CrmRetentionRadar ? window.CrmRetentionRadar.state.error : '',
-      leads: pipelineCounts().leads,
+      leads: pipelineCounts().leads, leadsKnown: pipelineCountsKnown(), classCount: ui.liveSessions ? liveClassCount() : null,
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
       firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : ''), autoTasks: window.CrmMemberAutomations && sideNow() !== 'goninja' ? window.CrmMemberAutomations.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
       clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), mayCash: mayCash(), canBill: can('billing'), canEnroll: !ui.actorCoach,
-      numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
+      numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, canceledOpen: ui.homeCanceled === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
       ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
     };
     ui.homeOpen = home.openIds(about);
     askHomeRosters();
     about.listLoading = !window.CrmClassList && ui.homeOpen.some(function (id) { return !ui.homeRosters[id].rows && !ui.homeRosters[id].error; });
-    var desk = home.deskHtml(about) + birthdaysInClassHtml(hqData()) + partyTeaser();
+    // The front desk tools come first. The events are a short list under them that folds shut.
+    var desk = home.deskHtml(about) + birthdaysInClassHtml(hqData()) + partyTeaser() + (strip || '');
     if (!ui.canFinance) return note + desk + pulse + uiLib.signCard('staff');
     // The morning card (package 4) is above everything for a login that sees the money.
     var morning = window.CrmOwnerNumbers ? window.CrmOwnerNumbers.morningHtml(moneyCtx()) : '';
-    var waiting = !ui.crmTodayError && (!ui.crmToday || (!ui.liveEvents && !ui.liveEventsError));
-    return note + morning + home.room('numbers', scope, waiting, pulse, ui.crmTodayError || ui.liveEventsError) + desk + uiLib.signCard('staff');
+    var waiting = !ui.crmTodayError && !ui.crmToday;
+    return note + morning + home.room('numbers', scope, waiting, pulse, ui.crmTodayError) + desk + uiLib.signCard('staff');
   }
 
   /* The lists of the classes that are open on Today: session id -> { rows, canMark, error }. */
@@ -2740,6 +2913,11 @@
   function webCtx() {
     var place = sideNow() === 'goninja' ? window.CrmSide.scope() : store.schoolScope || 'all';
     return { esc: esc, api: uiLib.api, money: uiLib.money, school: uiLib.school, scope: place, query: sideQuery(), ninja: sideNow() !== 'lvlup', inView: sideNow() === 'goninja' ? window.CrmSide.holds : inView, off: !liveSignedIn() || !ui.accountAnswered || !!ui.actorCoach, render: function () { ui.holdScroll = true; render(); } };
+  }
+
+  /** The classes on today at the chosen school, without the canceled ones. The greeting and the Classes today tile both use it. */
+  function liveClassCount() {
+    return classesHere(store.today).filter(function (cls) { return cls.status !== 'cancelled'; }).length;
   }
 
   function liveClassesToday() {
@@ -3033,9 +3211,17 @@
 
   function pipelineCounts() {
     if (uiLib.dataMode() === 'live' && ui.pipelineLive && ui.pipelineLive.counts) return ui.pipelineLive.counts;
-    if (liveDesk()) return { leads: ui.liveLeadsTotal || (ui.liveLeads || []).length, trials: 0, active: 0, hold: 0, canceled: 0 };
+    // The live desk waits for the answer for the school that is chosen. The rows on the old Leads page are every
+    // lead there ever was at the school asked before, so their number is never shown as the new leads.
+    if (liveDesk()) return {};
     var sample = pipeSampleRows('leads');
     return (sample && sample.counts) || {};
+  }
+  /** True when the counts on screen are the chosen school's own. Until then a tile shows that it is loading. */
+  function pipelineCountsKnown() {
+    if (!liveDesk() || (uiLib.dataMode() === 'live' && ui.pipelineLive && ui.pipelineLive.counts)) return true;
+    // Nothing is on its way: the answer did not come, or this login is not asked. Then there is nothing to wait for.
+    return !ui.pipelineWaiting;
   }
   function countBadge(n) {
     var num = Number(n) || 0;
@@ -3097,9 +3283,10 @@
     if (!isIpadLandscape()) return html;
     var view = ui.peopleView || 'members';
     if (view !== 'members' && view !== 'pipeline' && view !== 'leads') return html;
-    if (!ui.drawer && membersList()) return html; // the table has the whole width until a student is opened
+    if (!ui.drawer && !(ui.leadOpen && leadDesk()) && membersList() && view === 'members') return html; // the table has the whole width until a student is opened
     var detail = ui.drawer
       ? drawerInner()
+      : ui.leadOpen && leadDesk() ? leadDesk().html(leadCtx())
       : (ui.leadPick ? leadDetailHtml(ui.leadPick) : '<div class="ipad-empty"><strong>Select a person</strong><p>Tap a name to keep the list in place and open the profile here.</p></div>');
     return '<div class="ipad-split members-split" data-split="members"><div class="ipad-split-master">' + html +
       '</div><aside class="ipad-split-detail" aria-label="Member profile">' + detail + '</aside></div>';
@@ -3122,6 +3309,7 @@
     if (liveDesk() && !liveSignedIn()) return '<h1>Members</h1>' + liveRosterStatusHtml() + '<button type="button" class="big primary" data-act="sign-open">Sign in</button>';
     var studio = window.CrmStudio;
     if (view === 'pipeline') return memberStageSwitch() + pipelineView();
+    if (liveDesk() && window.CrmLeadLists && window.CrmLeadLists.owns(view)) return window.CrmLeadLists.page(leadCtx());
     if (view === 'ads') return adsReportView();
     if (view === 'social') return socialView();
     if (view === 'audience') {
@@ -4078,6 +4266,7 @@
       (!can('billing', who.school) ? '' : '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
       '<p class="meta">' + cardGate + '</p>') + '</div>' +
       paymentMethodSheet(who) + (window.CrmWallet ? window.CrmWallet.sheetHtml(esc, ui, who.id) : '') +
+      (payLive(who.id) && window.CrmUpgradeDesk ? window.CrmUpgradeDesk.html(Object.assign(moneyCtx(), { owner: ui.actorOwner === true }), who, cards, (ui.memberDesk || {})[who.id]) : '') +
       (payLive(who.id) && window.CrmPlanDesk ? window.CrmPlanDesk.html(moneyCtx(), who, cards) : liveDesk() ? '' : '<div class="card plan-build"><div class="meta">Payment plan</div>' +
       '<div class="plan-fields">' +
       '<label>Total $<input id="plan-total" inputmode="decimal" value="' + esc(ui.planTotal) + '" data-act="plan-field" data-field="total"></label>' +
@@ -4379,7 +4568,8 @@
     var payers = who ? form.payers || payersOf(who.id) : [];
     var attrs = ' data-act="mp-field" data-key="' + esc(key) + '" data-field="';
     var catOptions = (category ? '' : '<option value="">Choose one</option>') + ['LVLUP', 'GO NINJA'].map(function (brand) {
-      return '<optgroup label="' + (brand === 'LVLUP' ? 'LVLUP' : 'Go Ninja') + '">' + TX_CATEGORIES.filter(function (c) { return c[2] === brand; }).map(function (c) {
+      // A membership fee is never tuition, and no bill is closed with it. It sits right under Tuition, the first row, so it is seen.
+      return '<optgroup label="' + (brand === 'LVLUP' ? 'LVLUP' : 'Go Ninja') + '">' + TX_CATEGORIES.slice(0, 1).concat([['membership_fee', 'Membership fee (upgrade or entry fee)', 'LVLUP']], TX_CATEGORIES.slice(1)).filter(function (c) { return c[2] === brand; }).map(function (c) {
         return '<option value="' + c[0] + '"' + (category === c[0] ? ' selected' : '') + '>' + esc(c[1]) + '</option>';
       }).join('') + '</optgroup>';
     }).join('');
@@ -5072,6 +5262,7 @@
     });
     // The practice defaults (16 spots, free belt tests, always published) must not stand in for the saved event.
     // Its link is the server's too. A link made up here would not open.
+    if (liveEventsOn() && raw.brand) decorated.brand = raw.brand === 'goninja' ? 'goninja' : 'lvlup';
     if (liveEventsOn()) ['published', 'capacity', 'memberPriceCents', 'nonMemberPriceCents', 'slug', 'publicUrl', 'bookOnGoNinja', 'membersOnly', 'pays', 'noPrice'].forEach(function (key) { decorated[key] = raw[key]; });
     return decorated;
   }
@@ -5163,16 +5354,8 @@
         var ninja = String(row.locationId || '').indexOf('goninja') === 0 || row.brand === 'goninja';
         if (!ninja) return false;
       }
-      if (row.allSchools === true || row.all_schools === true || !row.locationId) {
-        if (ui.eventFilter === 'school') {
-          var scope = store.schoolScope || schoolId();
-          var ninjaScope = String(scope).indexOf('goninja') === 0;
-          var ninjaEvent = String(row.locationId || '').indexOf('goninja') === 0 || row.brand === 'goninja';
-          if (scope !== 'all' && ninjaScope !== ninjaEvent) return false;
-        }
-        return true;
-      }
-      return inView(row.locationId);
+      // An event for every school belongs to its own side. A Go Ninja one never shows at a LVLUP school, or the reverse.
+      return eventInView(row);
     }).sort(function (a, b) {
       return (b.featured ? 1 : 0) - (a.featured ? 1 : 0);
     });
@@ -5744,7 +5927,7 @@
     var place = target.locationName || eventLocLabel(target.locationId);
     var room = target.full
       ? 'Full'
-      : (target.spotsLeft == null ? 'No cap' : (target.spotsLeft === 1 ? '1 spot left' : target.spotsLeft + ' spots left'));
+      : (target.spotsLeft == null ? rules.eventRoomText(0) : rules.eventRoomText(Math.max(1, target.spotsLeft), target.spotsLeft));
     var home = school && target.locationId === school ? ' · same school' : '';
     return target.title + ' · ' + when + ' · ' + place + ' · ' + room + home;
   }
@@ -5887,7 +6070,7 @@
       (held ? ' · ' + held + ' held while a payment is checked' : '') +
       (waits.length ? ' · ' + waits.length + ' waitlisted' : '') +
       (tookBack ? ' · ' + tookBack + (tookBack === 1 ? ' payment' : ' payments') + ' returned or disputed' : '') +
-      (cap ? ' · ' + (full ? 'Full' : left === 1 ? '1 spot left' : left + ' spots left') : ' · No cap set') + '</p>' +
+      ' · ' + rules.eventRoomText(cap, left) + '</p>' +
       checking.map(function (order) {
         return '<p class="roster-checking" role="status"><strong>Payment being checked</strong> ' + esc((order.names || []).join(', ')) + (order.totalCents == null ? '' : ', ' + uiLib.money(order.totalCents)) + '. ' +
           ((order.names || []).length === 1 ? 'The spot is' : 'The spots are') + ' held.' +
@@ -6340,9 +6523,7 @@
     var wait = Math.max(0, Number(row.waitlist) || 0);
     var pct = cap ? Math.min(100, Math.round((reg / cap) * 100)) : 0;
     var full = cap && reg >= cap;
-    var capText = cap
-      ? (full ? 'Full' + (wait ? ' · ' + wait + ' waitlisted' : '') : Math.max(0, cap - reg) + ' spots left')
-      : 'No cap set';
+    var capText = rules.eventRoomText(cap, cap - reg) + (full && wait ? ' · ' + wait + ' waitlisted' : '');
     var memberCents = listPriceFor(row, 'member') || 0;
     var guestCents = listPriceFor(row, 'guest') || 0;
     var priceBits = [];
@@ -6366,7 +6547,7 @@
       '<div class="ev-manage-top"><div class="ev-manage-head">' +
       '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + (liveEventsOn() ? window.CrmEventsLive.badge(row) : '') + scopeBadge + pill + featured + soldOut + hidden + rankPills + '</div>' +
       '<h3>' + esc(row.title) + '</h3><div class="meta">' + esc(when) + '</div><div class="meta">' + esc(place) + '</div>' + priceLine + '</div>' +
-      '<div class="ev-cap"><div class="ev-cap-num"><strong>' + reg + '</strong><span>/ ' + (cap || '∞') + '</span></div>' +
+      '<div class="ev-cap"><div class="ev-cap-num"><strong>' + reg + '</strong><span>' + (cap ? '/ ' + cap : 'booked') + '</span></div>' +
       '<div class="meta">' + esc(capText) + '</div></div></div>' +
       '<div class="ev-cap-bar" aria-hidden="true"><i style="width:' + pct + '%"></i></div>' +
       '<div class="event-actions"><button type="button" class="big primary" data-act="event-jump" data-id="' + esc(row.id) + '">Manage &amp; roster</button>' +
@@ -6678,10 +6859,16 @@
     // Ask once. A failed load waits for Retry or a new sign-in, never for the next render.
     if (liveDesk() && liveSignedIn() && !ui.privateLessonsAsked) pullPrivateLessons();
     var loadError = liveDesk() ? ui.privateLessonsError : '';
-    var instructors = privateLessonInstructors().slice().sort(function (a, b) {
+    // Only the instructors who teach at the school that is chosen. One with no school yet shows everywhere, so it can be set.
+    var instructors = privateLessonInstructors().filter(function (row) {
+      var at = row.locationIds || [];
+      return !at.length || at.some(inView);
+    }).sort(function (a, b) {
       return (a.sortOrder || 100) - (b.sortOrder || 100) || String(a.displayName).localeCompare(String(b.displayName));
     });
     var filter = ui.privateLessonFilter || 'all';
+    // A chip for an instructor of another school is not on the page, so its filter is dropped.
+    if (filter !== 'all' && !instructors.some(function (row) { return row.id === filter; })) filter = 'all';
     var chips = [['all', 'All instructors']].concat(instructors.map(function (row) {
       return [row.id, row.displayName];
     })).map(function (row) {
@@ -6798,7 +6985,7 @@
     var i;
     for (i = 0; i < 14; i++) {
       var iso = rules.addDays(store.today, i);
-      var closed = !anyOpen(iso);
+      var closed = dayShut(iso);
       var on = ui.day === iso;
       var label = rules.prettyDate(iso).split(',')[0];
       var dayNum = Number(String(iso).slice(8));
@@ -6834,13 +7021,49 @@
     });
   }
 
+  /* Hide canceled: a class that was canceled and replaced does not sit beside its replacement.
+   * On for the day view and off for the week until somebody changes it. Kept on this device for each login. */
+  var HIDE_CANCELED_KEY = 'lvlupScheduleHideCanceled';
+  function hideCanceledBag() {
+    try { return JSON.parse(localStorage.getItem(HIDE_CANCELED_KEY) || '{}') || {}; } catch (err) { return {}; }
+  }
+  function hideCanceled(view) {
+    var mine = hideCanceledBag()[foldWho()] || {};
+    return typeof mine[view] === 'boolean' ? mine[view] : view === 'day';
+  }
+  function setHideCanceled(view, on) {
+    var bag = hideCanceledBag();
+    var mine = bag[foldWho()] || {};
+    mine[view] = on === true;
+    bag[foldWho()] = mine;
+    try { localStorage.setItem(HIDE_CANCELED_KEY, JSON.stringify(bag)); } catch (err) { /* private mode */ }
+  }
+  function isCanceled(cls) { return cls.status === 'cancelled'; }
+  /** The classes of a day as the schedule lists them now. */
+  function schedRows(iso, view) {
+    var rows = classesHere(iso);
+    return hideCanceled(view) ? rows.filter(function (cls) { return !isCanceled(cls); }) : rows;
+  }
+  /** A day reads as closed only when no class runs on it: one that staff put back is a class. */
+  function dayShut(iso) {
+    return !anyOpen(iso) && !classesHere(iso).some(function (cls) { return !isCanceled(cls); });
+  }
+  function hideCanceledBar(view, hidden) {
+    var on = hideCanceled(view);
+    return '<div class="sched-hide"><button type="button" class="chip' + (on ? ' on' : '') + '" data-act="sched-hide-canceled" aria-pressed="' + (on ? 'true' : 'false') + '">Hide canceled</button>' +
+      (on && hidden ? '<span class="meta">' + (hidden === 1 ? '1 canceled class is hidden.' : hidden + ' canceled classes are hidden.') + '</span>' : '') + '</div>';
+  }
+
   function viewBody() {
     if (ui.view === 'month') return monthGrid();
-    if (ui.view === 'week') return weekGrid() + weekStack();
-    var rows = classesHere(ui.day);
-    var closed = !anyOpen(ui.day);
-    var empty = closed ? 'Closed this day.' : 'No classes this day.';
-    return '<h2 class="sched-day">' + esc(rules.prettyDate(ui.day)) + '</h2>' + (rows.length ? '<div class="sched-list">' + rows.map(signupRow).join('') + '</div>' : '<p class="quiet">' + empty + '</p>');
+    if (ui.view === 'week') {
+      var monday = rules.mondayOf(ui.day);
+      return hideCanceledBar('week', classesBetween(monday, rules.addDays(monday, 6)).filter(isCanceled).length) + weekGrid() + weekStack();
+    }
+    var rows = schedRows(ui.day, 'day');
+    var hidden = classesHere(ui.day).length - rows.length;
+    var empty = dayShut(ui.day) ? 'Closed this day.' : 'No classes this day.';
+    return hideCanceledBar('day', hidden) + '<h2 class="sched-day">' + esc(rules.prettyDate(ui.day)) + '</h2>' + (rows.length ? '<div class="sched-list">' + rows.map(signupRow).join('') + '</div>' : '<p class="quiet">' + empty + '</p>');
   }
 
   function monthGrid() {
@@ -6850,14 +7073,15 @@
     var lastDay = new Date(Date.UTC(Number(parts[0]), Number(parts[1]), 0)).getUTCDate();
     var to = parts[0] + '-' + parts[1] + '-' + String(lastDay).padStart(2, '0');
     var counts = {};
+    // Classes that run. A canceled class is not one of the day's classes.
     classesBetween(from, to).forEach(function (cls) {
-      counts[cls.date] = (counts[cls.date] || 0) + 1;
+      if (!isCanceled(cls)) counts[cls.date] = (counts[cls.date] || 0) + 1;
     });
     return '<div class="cal month-cal">' + ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(function (d) { return '<div class="dow">' + d + '</div>'; }).join('') +
       cells.map(function (cell) {
         if (!cell.inMonth) return '<span></span>';
         var count = counts[cell.iso] || 0;
-        var closed = !anyOpen(cell.iso);
+        var closed = !count && !anyOpen(cell.iso);
         var label = closed ? 'Closed' : (count + (count === 1 ? ' class' : ' classes'));
         var chips = '';
         if (!closed && count) {
@@ -6890,7 +7114,7 @@
     html += '</div>';
     for (offset = 0; offset < 7; offset++) {
       var day = rules.addDays(monday, offset);
-      var rows = classesHere(day).slice().sort(function (a, b) { return a.time.localeCompare(b.time); });
+      var rows = schedRows(day, 'week').slice().sort(function (a, b) { return a.time.localeCompare(b.time); });
       html += '<div class="tg-day" style="height:' + height + 'px">';
       var windows = [];
       previewSchools().forEach(function (school) {
@@ -6943,9 +7167,9 @@
     var offset;
     for (offset = 0; offset < 7; offset++) {
       var iso = rules.addDays(monday, offset);
-      var rows = classesHere(iso);
+      var rows = schedRows(iso, 'week');
       html += '<section class="week-day"><h3>' + esc(rules.prettyDate(iso)) + '</h3>';
-      if (!rows.length) html += '<p class="quiet">' + (anyOpen(iso) ? 'No classes.' : 'Closed.') + '</p>';
+      if (!rows.length) html += '<p class="quiet">' + (dayShut(iso) ? 'Closed.' : 'No classes.') + '</p>';
       else html += rows.map(signupRow).join('');
       html += '</section>';
     }
@@ -8271,12 +8495,15 @@
       '<button type="button" class="big" data-act="compose-class" data-id="' + esc(cls.id) + '" data-channel="email">Email</button></div>';
   }
 
-  function basketAdd(id, name) {
+  /** `tag` is "Lead" or "Trial" for a lead, so the chip says who it is. Kept only while leads can be messaged. */
+  function basketAdd(id, name, tag) {
     if (!id) return;
     ui.basket = ui.basket || [];
     var have = false;
     ui.basket.forEach(function (b) { if (b.memberId === id) have = true; });
-    if (!have) ui.basket.push({ memberId: id, name: name || id });
+    if (have) return;
+    if (tag && composeLeads()) ui.basket.push({ memberId: id, name: name || id, tag: tag });
+    else ui.basket.push({ memberId: id, name: name || id });
   }
 
   function classRecipientRows(cls) {
@@ -8321,8 +8548,11 @@
     if (opts.channel) ui.audChannel = (opts.channel === 'sms' || opts.channel === 'text') ? 'sms' : 'email';
     else if (!ui.audChannel) ui.audChannel = 'sms';
     if (opts.replace) ui.basket = [];
+    // Opened for somebody by name (Message on a lead's profile, Text or Email on a student's profile, a class
+    // list): it writes to them, not to a number or address that was left typed in an earlier message.
+    if (opts.lead || (opts.recipients && opts.recipients.length)) ui.msgTyped = null;
     ui.msgOnly = opts.only || null;
-    (opts.recipients || []).forEach(function (row) { basketAdd(row.memberId || row.id, row.name); });
+    (opts.recipients || []).forEach(function (row) { basketAdd(row.memberId || row.id, row.name, row.tag); });
     ui.composeOpen = true;
     ui.moreOpen = false;
     ui.cmdOpen = false;
@@ -8752,7 +8982,7 @@
 
   function hqEvents() {
     return catalogEvents().filter(function (row) {
-      return inView(row.locationId) && (!row.date || row.date >= store.today);
+      return eventInView(row) && (!row.date || row.date >= store.today);
     }).sort(function (a, b) {
       return String(a.date + a.time).localeCompare(String(b.date + b.time));
     }).map(function (row) {
@@ -8993,14 +9223,22 @@
       if (window.CrmReferrals && ui.mayEnroll) window.CrmReferrals.learn();
       if (window.CrmSide && window.CrmSide.learn(res.body.sides)) sideMoved(true); // asks for the lists, billing too
       else pullBillingSummary();
+      settleScope();
       render();
     });
     if (sideNow() === 'both' || !window.CrmSide.waiting()) pullForSchool();
   }
 
   /** Everything on screen that changes with the school picker. */
-  function pullForSchool() {
+  /**
+   * What a school's pages need. `picked`: somebody chose another school at the top. Three lists are asked for every
+   * school of the login at once and sorted on the page, so a pick does not ask for them again: it is the same question.
+   * They are still asked at sign-in, when the side changes, when their own page opens, and when one did not load.
+   */
+  function pullForSchool(picked) {
     if (!liveDesk() || !liveSignedIn()) return;
+    var again = picked !== true || ui.everySchoolAsked !== sideNow();
+    ui.everySchoolAsked = sideNow();
     pullLiveToday();
     pullLiveSessions();
     pullLiveLeads();
@@ -9010,9 +9248,11 @@
     if (window.CrmMemberAutomations && sideNow() !== 'goninja') window.CrmMemberAutomations.loadTasks(firstCtx());
     ui.pipelineCountAsked = false;
     if (ui.peopleView === 'ads') pullAds();
-    if (window.CrmRetentionRadar && sideNow() !== 'goninja') window.CrmRetentionRadar.pull(radarCtx());
-    if (window.CrmFamilyRequests && sideNow() !== 'goninja') window.CrmFamilyRequests.pull(familyCtx());
-    if (window.CrmFamilyGroups && sideNow() !== 'goninja') window.CrmFamilyGroups.pull(familyGroupsCtx(), ui.tab === 'family-groups');
+    var radar = window.CrmRetentionRadar;
+    var asks = window.CrmFamilyRequests;
+    if (radar && sideNow() !== 'goninja' && (again || ui.tab === 'radar' || !radar.loaded(radarCtx().side))) radar.pull(radarCtx());
+    if (asks && sideNow() !== 'goninja' && (again || ui.tab === 'family-requests' || !asks.state.data || asks.state.error)) asks.pull(familyCtx());
+    if (window.CrmFamilyGroups && sideNow() !== 'goninja' && (again || ui.tab === 'family-groups')) window.CrmFamilyGroups.pull(familyGroupsCtx(), ui.tab === 'family-groups');
     if (ui.tab === 'referrals' && window.CrmReferrals) window.CrmReferrals.pull(true);
   }
 
@@ -9269,6 +9509,8 @@
 
   function hqSchoolCount() {
     if (sideNow() !== 'both') return window.CrmSide.here().length || 1;
+    // One school is chosen at the top, so the line counts that one, as a side already does.
+    if (liveDesk() && (store.schoolScope || 'all') !== 'all') return 1;
     if (hqIsAdmin()) {
       var all = window.LvlupSchoolHome ? window.LvlupSchoolHome.SCHOOLS : [];
       return all.length || 6;
@@ -9289,7 +9531,7 @@
     try {
       day = new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }).format(dt);
     } catch (err) { day = rules.prettyDate(store.today); }
-    return day + ' · ' + n + ' school' + (n === 1 ? '' : 's') + ' · ' + m + ' class' + (m === 1 ? '' : 'es') + ' today';
+    return day + ' · ' + n + ' school' + (n === 1 ? '' : 's') + (m == null ? '' : ' · ' + m + ' class' + (m === 1 ? '' : 'es') + ' today');
   }
 
   function hqHeaderHtml(summary) {
@@ -9449,8 +9691,8 @@
     var events = fillEvents.slice(0, HQ_FILL_LIMIT);
     var eventRows = events.length ? events.map(function (ev) {
       var pct = ev.fill == null ? null : Math.round(ev.fill * 100);
-      var cap = ev.capacity ? (ev.registered + ' / ' + ev.capacity) : (ev.registered + ' registered');
-      var fillBar = pct == null ? '<span class="meta">No cap set</span>'
+      var cap = rules.eventBookedText(ev);
+      var fillBar = pct == null ? '<span class="meta">' + esc(cap) + ' · ' + rules.eventRoomText(0) + '</span>'
         : '<div class="bar"><span style="width:' + Math.min(100, pct) + '%"></span></div><span class="meta">' + pct + '% full · ' + esc(cap) + '</span>';
       return '<div class="card ev-row"><div class="split"><strong>' + esc(ev.name) + '</strong><span class="badge">' + esc(rules.eventTypeLabel(ev.eventType)) + '</span></div>' +
         '<span class="meta">' + esc((ev.startsOn ? rules.prettyDate(ev.startsOn) + ' · ' : '') + uiLib.school(ev.locationId).name) + '</span>' + fillBar + '</div>';
@@ -9561,9 +9803,10 @@
   }
 
   function pullPipeline() {
-    if (uiLib.dataMode() !== 'live' || !uiLib.token() || sideAsks()) { ui.pipelineLive = null; return; }
-    if (sideNow() !== 'goninja') pullPipelineEvents();
-    if (ui.accountAnswered) pullFamilyHolds();
+    if (uiLib.dataMode() !== 'live' || !uiLib.token() || sideAsks()) { ui.pipelineLive = null; ui.pipelineWaiting = false; return; }
+    // The event filter and the holds list are drawn on this page only. A pull for the count in the menu does not need them.
+    if (sideNow() !== 'goninja' && ui.tab === 'people' && ui.peopleView === 'pipeline') pullPipelineEvents();
+    if (ui.accountAnswered && ui.tab === 'people' && ui.peopleView === 'pipeline') pullFamilyHolds();
     var bucket = ui.pipelineBucket || 'leads';
     var scope = store.schoolScope || 'all';
     var q = scope === 'all' ? '' : '&locationId=' + encodeURIComponent(scope);
@@ -9572,15 +9815,33 @@
         '&eventMode=' + encodeURIComponent(ui.pipelineEventMode || 'registered')
       : '';
     var src = ui.pipelineSource ? '&source=' + encodeURIComponent(ui.pipelineSource) : '';
+    var leadList = bucket === 'leads' || bucket === 'trials';
+    var find = leadList && String(ui.pipeQ || '').trim() ? '&q=' + encodeURIComponent(String(ui.pipeQ).trim()) : '';
+    var sort = leadList && ui.pipeSort ? '&sort=' + encodeURIComponent(ui.pipeSort) : '';
+    // The side of the page goes along, so LVLUP with every school chosen never lists a Go Ninja lead, and the reverse.
+    var sideAsk = sideNow() === 'both' ? '' : '&side=' + encodeURIComponent(sideNow());
     var asked = askedFor();
     var turn = ui.pipelineTurn = (ui.pipelineTurn || 0) + 1;
-    uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev + src).then(function (res) {
+    ui.pipelineWaiting = true;
+    uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev + src + find + sort + sideAsk).then(function (res) {
       if (asked !== askedFor()) {
         // A saved link asks before the login has said which school it has. Then this answer is for another place, so ask once more.
-        if (turn === ui.pipelineTurn && liveSignedIn()) pullPipeline();
+        if (turn === ui.pipelineTurn) { ui.pipelineWaiting = false; if (liveSignedIn()) pullPipeline(); }
         return;
       }
-      if (res.ok && res.body && res.body.rows) { ui.pipelineLive = res.body; ui.pipelineError = ''; render(); return; }
+      // A newer question is on its way (somebody typed on, or another list of the same school was asked for). Only its answer is drawn.
+      if (turn !== ui.pipelineTurn) return;
+      ui.pipelineWaiting = false;
+      if (res.ok && res.body && res.body.rows) {
+        // Somebody is typing in the search box. The list under it is drawn again and the cursor stays where it was.
+        var typing = (document.activeElement || {}).id === 'pipe-q';
+        ui.pipelineLive = res.body; ui.pipelineError = '';
+        if (typing) ui.holdScroll = true;
+        render();
+        var box = typing ? document.getElementById('pipe-q') : null;
+        if (box && box.focus) { box.focus(); if (box.setSelectionRange) box.setSelectionRange(box.value.length, box.value.length); }
+        return;
+      }
       ui.pipelineLive = null;
       ui.pipelineError = 'This list did not load.' + (res.offline ? ' The CRM did not answer.' : '');
       if (liveDesk()) render();
@@ -9590,11 +9851,22 @@
   // Events for the registration-filter picker. Reuses the staff events list; cached
   // once per session. The picker only appears when there are events to pick, so in
   // sample/preview mode (no live events) the pipeline list behaves exactly as before.
+  /** The events the list can be narrowed to: the chosen school's own, never a private lesson or a party, the next one first. */
   function pullPipelineEvents() {
-    if (uiLib.dataMode() !== 'live' || !uiLib.token() || ui.pipelineEvents) return;
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) return;
+    var bucket = ui.pipelineBucket || 'leads';
+    var scope = store.schoolScope || 'all';
+    var ask = ['for=' + (bucket === 'leads' || bucket === 'trials' ? 'leads' : 'members')].concat(sideQuery()).concat(scope === 'all' ? [] : ['locationId=' + encodeURIComponent(scope)]).join('&');
+    if (ui.pipelineEventsKey === ask) return;
+    ui.pipelineEventsKey = ask;
     ui.pipelineEvents = [];
-    uiLib.api('/v1/events/admin').then(function (res) {
-      if (res.ok && res.body && res.body.events) { ui.pipelineEvents = res.body.events; render(); }
+    uiLib.api('/v1/leads/events?' + ask).then(function (res) {
+      if (ui.pipelineEventsKey !== ask) return;
+      if (!(res.ok && res.body && res.body.events)) return;
+      ui.pipelineEvents = res.body.events;
+      // An event of another school is not in this list, so it cannot keep hiding everybody.
+      if (ui.pipelineEventId && !ui.pipelineEvents.some(function (ev) { return String(ev.id) === ui.pipelineEventId; })) { ui.pipelineEventId = ''; ui.pipelineLive = null; pullPipeline(); }
+      render();
     });
   }
 
@@ -9630,7 +9902,7 @@
       : (row.cancelsOn ? 'Ends ' + rules.prettyDate(row.cancelsOn) + ' · ' : '') + (row.programLabel || 'Member') + (row.rankLabel ? ' · ' + row.rankLabel : '') +
         (row.familyHold ? ' · placed online by the family' : '') + (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
         (row.cancelReason ? ' · ' + row.cancelReason : '');
-    return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-id="' + esc(row.id) + '"><div class="split"><strong>' + esc(row.name) + '</strong>' + badge + '</div>' +
+    return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-kind="' + (row.kind === 'lead' ? 'lead' : 'member') + '" data-id="' + esc(row.id) + '"><div class="split">' + (row.kind === 'lead' && leadDesk() ? '<button type="button" class="pipe-name" data-act="lead-pick" data-kind="lead" data-id="' + esc(row.id) + '"><strong>' + esc(row.name) + '</strong></button>' : '<strong>' + esc(row.name) + '</strong>') + badge + '</div>' +
       '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' + (row.asks && window.CrmWebAsks ? window.CrmWebAsks.leadHtml(webCtx(), row) : '') +
       (row.kind === 'lead' && window.CrmReferrals ? window.CrmReferrals.leadHtml(row) : '') +
       (liveDesk() && ui.pipeStep && ui.pipeStep.id === row.id ? window.CrmPipeStep.html(esc, ui, row.id, store.today) : '<div class="pipe-actions">' + pipeActions(row) + '</div>') + '</article>';
@@ -9646,19 +9918,20 @@
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pipe-bucket" data-bucket="' + b[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
         esc(b[1]) + (typeof n === 'number' ? ' <span class="chip-count">' + n + '</span>' : '') + '</button>';
     }).join('');
-    // The lead Find opened comes first, also when the school picker is on another school.
-    var found = ui.foundLead && ui.foundLead.id === ui.leadPick && (bucket === 'leads' || bucket === 'trials') ? ui.foundLead : null;
+    // Only what the server listed for this stage, school and filter. A lead opened from Find has its own profile,
+    // and is never put on top of a list it does not belong to: that made the count and the filters wrong.
     var rows = (data0.rows || []);
-    if (found) rows = [rows.filter(function (row) { return row.id === found.id; })[0] || found].concat(rows.filter(function (row) { return row.id !== found.id; }));
     var waiting = liveDesk() && !(ui.pipelineLive && ui.pipelineLive.status === bucket);
     var body = waiting ? (ui.pipelineError ? tryAgainHtml(ui.pipelineError, 'retry-pipeline') : '<p class="quiet">Loading…</p>')
-      : rows.length ? rows.map(pipeCard).join('') : bucket === 'hold' && liveDesk() && !ui.actorCoach && window.CrmFamilyHolds && window.CrmFamilyHolds.listed() ? '<p class="quiet">No one is on hold today.</p>' : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
+      : rows.length ? rows.map(pipeCard).join('') : bucket === 'hold' && liveDesk() && !ui.actorCoach && window.CrmFamilyHolds && window.CrmFamilyHolds.listed() ? '<p class="quiet">No one is on hold today.</p>' : liveDesk() && (bucket === 'leads' || bucket === 'trials') && (String(ui.pipeQ || '').trim() || ui.pipelineSource) ? '<p class="quiet">Nobody here matches. Clear the search or pick All sources.</p>'
+      : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
     var flow = sideNow() === 'goninja' ? '' : '<p class="pipe-flow meta">Leads → Trials → Active → On Hold / Canceled</p>';
     return hqBackNav('pipeline') +
       '<h1>' + (sideNow() === 'goninja' ? 'Leads' : 'Members pipeline') + '</h1><p class="lede">' + (sideNow() === 'goninja' ? 'New families, from the first call to the first visit. Nothing on this page charges a card.' : liveDesk() ? 'Everyone from first call to member, by stage. Nothing on this page charges a card.' : 'Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.') + '</p>' +
       flow +
       '<div class="chips pipe-buckets" role="tablist" aria-label="Pipeline stage">' + chips + '</div>' +
       (liveDesk() && (bucket === 'leads' || bucket === 'trials') && !ui.actorCoach ? '<div class="profile-actions"><button type="button" class="big primary" data-act="add-lead">Add a lead</button></div>' : '') +
+      pipeTools(bucket) +
       pipeSourceFilter() +
       pipeEventFilter() +
       (liveDesk() && window.CrmFamilyHolds && !ui.actorCoach ? window.CrmFamilyHolds.listHtml(moneyCtx(), bucket) : '') +
@@ -9677,8 +9950,20 @@
     return source === filter;
   }
 
+  /** Search and sort above Leads and Trials. The server searches and sorts, so the list is right past the first page too. */
+  function pipeTools(bucket) {
+    if (!liveDesk() || (bucket !== 'leads' && bucket !== 'trials')) return '';
+    var sorts = [['', 'Newest first'], ['oldest', 'Oldest first'], ['name', 'Name'], ['next', 'Next step']];
+    return '<div class="pipe-tools"><label>Search<input id="pipe-q" type="search" autocomplete="off" placeholder="' + (ui.actorCoach ? 'Name or parent' : 'Name, parent, email or phone') + '" value="' + esc(ui.pipeQ || '') + '"></label>' +
+      '<label>Sort by<select id="pipe-sort">' + sorts.map(function (opt) {
+        return '<option value="' + opt[0] + '"' + ((ui.pipeSort || '') === opt[0] ? ' selected' : '') + '>' + esc(opt[1]) + '</option>';
+      }).join('') + '</select></label></div>' +
+      // Go Ninja sells sessions and has no first classes, so that link is for LVLUP only.
+      '<div class="chips ll-links">' + (sideNow() === 'goninja' ? '' : '<a class="chip" href="#first-classes">First classes coming up</a>') + (ui.actorCoach ? '' : '<a class="chip" href="#lead-duplicates">Possible duplicates</a>') + '</div>';
+  }
+
   function pipeSourceFilter() {
-    var options = [['', 'All sources'], ['meta', 'Meta'], ['google', 'Google'], ['website', 'Website']];
+    var options = [['', 'All sources'], ['meta', 'Meta'], ['google', 'Google'], ['website', 'Website']].concat(liveDesk() ? [['desk', 'Front desk'], ['gymdesk', 'GymDesk']] : []);
     var chips = options.map(function (opt) {
       var on = (ui.pipelineSource || '') === opt[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pipe-source" data-source="' + esc(opt[0]) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(opt[1]) + '</button>';
@@ -9753,12 +10038,21 @@
   // HAVE or HAVE NOT registered for it. Only rendered when live events exist to pick,
   // so the default (no control, all students) is unchanged in sample/preview mode.
   function pipeEventFilter() {
-    var events = sideNow() === 'goninja' ? [] : ui.pipelineEvents || [];
-    if (!events.length) return '';
-    var eventOpts = [['', 'All students (no event filter)']].concat(events.map(function (ev) {
+    var all = sideNow() === 'goninja' ? [] : ui.pipelineEvents || [];
+    if (!all.length) return '';
+    var several = (store.schoolScope || 'all') === 'all';
+    var labelOf = function (ev) {
       var when = String(ev.startsOn || ev.starts_on || '').slice(0, 10);
-      var label = (ev.name || 'Event') + (when ? ' · ' + rules.prettyDate(when) : '');
-      return [String(ev.id), label];
+      return (ev.name || 'Event') + (when ? ' · ' + rules.prettyDate(when) : '') + (several && ev.school ? ' · ' + ev.school : '');
+    };
+    // What is typed narrows the list. The event that is picked stays in it.
+    var typed = String(ui.pipeEventQ || '').trim().toLowerCase();
+    var events = all.filter(function (ev) { return !typed || String(ev.id) === ui.pipelineEventId || labelOf(ev).toLowerCase().indexOf(typed) >= 0; });
+    var searchBox = all.length > 8 || typed
+      ? '<label>Find an event<input id="pipe-event-q" type="search" autocomplete="off" placeholder="Name of the event" value="' + esc(ui.pipeEventQ || '') + '"></label>'
+      : '';
+    var eventOpts = [['', typed ? events.length + (events.length === 1 ? ' event matches' : ' events match') : 'All students (no event filter)']].concat(events.map(function (ev) {
+      return [String(ev.id), labelOf(ev)];
     }));
     var opt = function (o, value) {
       return '<option value="' + esc(o[0]) + '"' + (o[0] === value ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
@@ -9771,7 +10065,7 @@
             .map(function (o) { return opt(o, ui.pipelineEventMode || 'registered'); }).join('') +
         '</select></label>'
       : '';
-    return '<section class="card pipe-event-filter"><div class="aud-grid">' + eventSelect + modeSelect + '</div>' +
+    return '<section class="card pipe-event-filter"><div class="aud-grid">' + searchBox + eventSelect + modeSelect + '</div>' +
       '<p class="meta">Filters the listed students only. Stage counts above stay totals.</p></section>';
   }
 
@@ -9932,7 +10226,39 @@
   /** The one school of the message box, or 'all'. "Search all schools" counts for the words it was pressed for. */
   function composeWide() { return !!ui.audWide && ui.audWide === (ui.audQuery || '').trim(); }
   function composePlace() { return composeWide() ? 'all' : ui.audSchool && ui.audSchool !== 'all' ? ui.audSchool : currentScope() || 'all'; }
-  function composeSearch() { return studentSearch('compose', ui.audQuery, { place: composePlace(), side: sideNow() }); }
+  /** New Message also finds leads and trials while the switch is on, for a login that works with leads. */
+  function composeLeads() { return liveDesk() && liveSignedIn() && !!window.CrmTools && window.CrmTools.flag('message_leads') && ui.mayEnroll !== false; }
+  function composeSearch() { return studentSearch('compose', ui.audQuery, { place: composePlace(), side: sideNow(), leads: composeLeads() }); }
+  /** "Send to a number or address": one typed recipient, for a school lead or an owner while the switch is on. The server checks again. */
+  function typedAllowed() { return liveDesk() && liveSignedIn() && !!window.CrmTools && window.CrmTools.flag('message_typed_recipient') && ui.mayCancelClass === true; }
+  function composeTyped() { return typedAllowed() && ui.msgTyped ? ui.msgTyped : null; }
+  /** The school a typed message is sent from: the one the page is on, or the one picked here. */
+  function typedSchool() {
+    var here = composePlace();
+    if (here && here !== 'all') return here;
+    var picked = (ui.msgTyped && ui.msgTyped.school) || '';
+    return previewSchools().some(function (row) { return row.id === picked && inSide(row.id); }) ? picked : '';
+  }
+  function composeTypedHtml(isText) {
+    var typed = ui.msgTyped;
+    var here = composePlace();
+    var from = here && here !== 'all'
+      ? '<p class="meta">Sent from ' + esc(uiLib.school(here).name) + '.</p>'
+      : '<label>Send from<select id="msg-typed-school"><option value="">Choose a school</option>' + previewSchools().filter(function (row) { return inSide(row.id); }).map(function (row) {
+        return '<option value="' + esc(row.id) + '"' + (row.id === typedSchool() ? ' selected' : '') + '>' + esc(row.name) + '</option>';
+      }).join('') + '</select></label>';
+    return '<div class="msg-typed"><label>' + (isText ? 'Mobile number' : 'Email address') +
+      '<input id="msg-typed" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="' + (isText ? 'tel' : 'email') + '" placeholder="' + (isText ? 'All ten digits' : 'One email address') + '" value="' + esc(typed.value || '') + '"></label>' +
+      from +
+      '<p class="meta">One ' + (isText ? 'number' : 'address') + ' at a time. You see it again before anything sends. If they opted out, it does not send.</p>' +
+      '<button type="button" class="big" data-act="msg-typed-off">Pick students instead</button></div>';
+  }
+  /** "Lead" or "Trial" next to a name, so nobody takes a lead for a student. Nothing for a student who trains. */
+  function composeTag(s) {
+    if (!composeLeads()) return '';
+    if (s.kind === 'lead') return s.status === 'new' ? 'Lead' : 'Trial';
+    return (s.status || (s.row && s.row.status)) === 'trial' ? 'Trial' : '';
+  }
 
   var PICKS = 12;
   /** The nearest names first, so the ones left out are never the ones that were typed. */
@@ -9955,6 +10281,8 @@
         familyName: hit.familyName || '',
         guardianName: '',
         schoolName: hit.schoolName || '',
+        kind: hit.kind,
+        status: hit.status,
         far: nameFar({ name: hit.title }, q) < 2 ? 1 : 2,
       });
     });
@@ -9968,11 +10296,12 @@
     var q = (ui.audQuery || '').trim();
     if (!liveDesk() || q.length < 2) return count ? '' : '<p class="quiet">No match.</p>';
     var asked = composeSearch().state;
-    if (asked === 'error') return tryAgainHtml('The search did not load, so some students may be missing.', 'aud-again');
-    if (count) return ui.audMore ? '<p class="quiet">More students match. Type more of the name.</p>' : '';
+    var leads = composeLeads();
+    if (asked === 'error') return tryAgainHtml(leads ? 'The search did not load, so some students or leads may be missing.' : 'The search did not load, so some students may be missing.', 'aud-again');
+    if (count) return ui.audMore ? '<p class="quiet">' + (leads ? 'More people match. Type more of the name.' : 'More students match. Type more of the name.') + '</p>' : '';
     if (asked === 'loading') return '<p class="quiet" role="status">Looking…</p>';
     var place = composePlace();
-    return '<p class="quiet">No student matches' + (place === 'all' ? '' : ' at ' + esc(uiLib.school(place).name)) + '.</p>' + (place !== 'all' && severalSchools() ? everySchoolButton('aud-everywhere') : '');
+    return '<p class="quiet">' + (leads ? 'No student or lead matches' : 'No student matches') + (place === 'all' ? '' : ' at ' + esc(uiLib.school(place).name)) + '.</p>' + (place !== 'all' && severalSchools() ? everySchoolButton('aud-everywhere') : '');
   }
 
   function audResolveSample() {
@@ -10034,12 +10363,13 @@
     ui.basket.forEach(function (b) { inBasket[b.memberId] = true; });
     var pickRows = students.map(function (s) {
       var on = inBasket[s.memberId];
-      return '<button type="button" class="rowbtn aud-pick' + (on ? ' on' : '') + '" data-act="aud-basket" data-id="' + esc(s.memberId) + '" data-name="' + esc(s.name) + '">' +
-        '<span class="box" aria-hidden="true"></span><span><strong>' + esc(s.name) + '</strong>' +
+      var tag = composeTag(s);
+      return '<button type="button" class="rowbtn aud-pick' + (on ? ' on' : '') + '" data-act="aud-basket" data-id="' + esc(s.memberId) + '" data-name="' + esc(s.name) + '"' + (tag ? ' data-tag="' + tag + '"' : '') + '>' +
+        '<span class="box" aria-hidden="true"></span><span><strong>' + esc(s.name) + '</strong>' + (tag ? ' <span class="badge">' + tag + '</span>' : '') +
         '<span class="meta">' + esc([liveDesk() ? s.row && s.row.program : s.program, uiLib.school(s.locationId).name].filter(Boolean).join(' · ')) + '</span></span></button>';
     }).join('');
     var basketList = ui.basket.length ? ui.basket.map(function (b) {
-      return '<span class="basket-chip">' + esc(b.name) + '<button type="button" class="basket-x" data-act="aud-basket" data-id="' + esc(b.memberId) + '" data-name="' + esc(b.name) + '" aria-label="Remove ' + esc(b.name) + '">×</button></span>';
+      return '<span class="basket-chip">' + esc(b.name) + (b.tag ? ' <span class="meta">' + esc(b.tag) + '</span>' : '') + '<button type="button" class="basket-x" data-act="aud-basket" data-id="' + esc(b.memberId) + '" data-name="' + esc(b.name) + '" aria-label="Remove ' + esc(b.name) + '">×</button></span>';
     }).join('') : '<p class="quiet">Empty. Pick students below.</p>';
     if (!ui.audChannel) ui.audChannel = 'sms';
     var channel = ui.audChannel === 'sms' ? 'sms' : 'email';
@@ -10068,11 +10398,13 @@
     var sendBtn = '<button type="button" class="big primary" data-act="msg-send">Preview ' + (isText ? 'text' : 'email') + ' to ' + n + ' recipient' + (n === 1 ? '' : 's') + '</button>';
 
     var reviewing = canSendLive(channel) ? currentReview() : null;
+    var typedOn = canSendLive(channel) ? composeTyped() : null;
     if (liveDesk()) sendBtn = '';
     if (canSendLive(channel)) {
       sendBtn = reviewing ? window.CrmMessageSend.reviewHtml(esc, reviewing)
-        : '<button type="button" class="big primary" data-act="msg-send"' + (ui.msgChecking ? ' disabled' : '') + '>' + (ui.msgChecking ? 'Checking recipients…' : 'Review ' + (isText ? 'text' : 'email') + ' to ' + n + ' student' + (n === 1 ? '' : 's')) + '</button>';
+        : '<button type="button" class="big primary" data-act="msg-send"' + (ui.msgChecking ? ' disabled' : '') + '>' + (ui.msgChecking ? 'Checking recipients…' : typedOn ? (isText ? 'Review text to this number' : 'Review email to this address') : 'Review ' + (isText ? 'text' : 'email') + ' to ' + n + ' ' + (ui.basket.some(function (b) { return b.tag === 'Lead' || b.tag === 'Trial'; }) ? (n === 1 ? 'person' : 'people') : 'student' + (n === 1 ? '' : 's'))) + '</button>';
     }
+    var typedOffer = !typedOn && canSendLive(channel) && typedAllowed() ? '<button type="button" class="big" data-act="msg-typed-on">Send to a number or address</button>' : '';
 
     var c = (ui.audPreview && ui.audPreview.counts) || (preview && preview.counts) || null;
     var matchedLine = c
@@ -10097,12 +10429,14 @@
 
     return '<p class="lede">' + composeLede(isText) + '</p>' +
       channelToggle +
-      '<section class="card msg-compose"><div class="split"><h2>Recipients · ' + n + '</h2>' + (n ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>') + '</div>' +
-      '<label>Search students<input id="aud-query" placeholder="Search students or families" value="' + esc(ui.audQuery) + '"></label>' +
+      '<section class="card msg-compose">' + (typedOn ? '<h2>Send to a number or address</h2>' + composeTypedHtml(isText) :
+      '<div class="split"><h2>Recipients · ' + n + '</h2>' + (n ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>') + '</div>' +
+      '<label>' + (composeLeads() ? 'Search students, leads and trials' : 'Search students') + '<input id="aud-query" placeholder="' + (composeLeads() ? 'A name, a parent, a phone or an email' : 'Search students or families') + '" value="' + esc(ui.audQuery) + '"></label>' +
       '<div class="stack compose-picks">' + (rosterStatus || pickRows + composePicksNote(students.length)) + '</div>' +
       recipientChips +
       (onlyDestination() ? '<p class="meta msg-only">Only to <strong>' + esc(ui.msgOnly.name + ', ' + window.CrmMemberInfo.address(ui.msgOnly.address)) + '</strong> <button type="button" class="textbtn" data-act="msg-only-clear">Use everyone on file instead</button></p>' : '') +
-      segment +
+      typedOffer +
+      segment) +
       composer +
       composeToolsHtml('msg-body', true) +
       (reviewing ? '' : composePreviewHtml(isText) + templates) +
@@ -11324,12 +11658,13 @@
     });
   }
 
-  function audBasketToggle(id, name) {
+  function audBasketToggle(id, name, tag) {
     if (!id) return;
     captureMsgDraft();
     var at = -1;
     ui.basket.forEach(function (b, i) { if (b.memberId === id) at = i; });
     if (at >= 0) ui.basket.splice(at, 1);
+    else if (tag) ui.basket.push({ memberId: id, name: name || id, tag: tag });
     else ui.basket.push({ memberId: id, name: name || id });
     ui.audPreview = null;
     ui.holdScroll = true;
@@ -11340,6 +11675,8 @@
   // not re-read on every keystroke).
   function captureMsgDraft() {
     var b = document.getElementById('msg-body');
+    var typedBox = document.getElementById('msg-typed');
+    if (typedBox && ui.msgTyped) ui.msgTyped.value = typedBox.value;
     if (b) ui.msgBody = b.value;
     var s = document.getElementById('msg-subject');
     if (s) ui.msgSubject = s.value;
@@ -11358,6 +11695,8 @@
   }
 
   function reviewKey() {
+    var typed = composeTyped();
+    if (typed) return 'typed:' + (typed.value || '').trim() + '|' + typedSchool() + '|' + window.CrmMessageSend.draftKey(msgDraft());
     return ((onlyDestination() || {}).address || '') + window.CrmMessageSend.draftKey(msgDraft()) + (ui.basket || []).map(function (b) { return b.memberId; }).join(',');
   }
 
@@ -11376,7 +11715,11 @@
     ui.msgChecking = true;
     ui.holdScroll = true;
     render();
-    window.CrmMessageSend.review(uiLib.api, draft, ui.msgSendId, ui.basket.map(function (b) { return b.memberId; }), (onlyDestination() || {}).address).then(function (res) {
+    var typed = composeTyped();
+    var asked = typed
+      ? window.CrmMessageSend.review(uiLib.api, draft, ui.msgSendId, [], null, { value: (typed.value || '').trim(), locationId: typedSchool() })
+      : window.CrmMessageSend.review(uiLib.api, draft, ui.msgSendId, ui.basket.map(function (b) { return b.memberId; }), (onlyDestination() || {}).address);
+    asked.then(function (res) {
       ui.msgChecking = false;
       captureMsgDraft();
       ui.holdScroll = true;
@@ -11402,6 +11745,14 @@
       ui.msgReview = null;
       var keep = {};
       out.failedIds.concat(out.leftIds).forEach(function (id) { keep[id] = true; });
+      if (review.plan.typedSend) {
+        // A typed number or address: it stays in the box until it has gone, so a second try is one tap.
+        var went = out.done > 0 && !out.failedIds.length && !out.leftIds.length;
+        if (went) { ui.msgTyped = null; newMessage(); ui.msgSendKey = ''; }
+        ui.holdScroll = true;
+        toast(went ? 'ok' : 'bad', window.CrmMessageSend.resultText(out, review.draft.channel));
+        return;
+      }
       ui.basket = ui.basket.filter(function (b) { return keep[b.memberId]; });
       if (!ui.basket.length) { newMessage(); ui.msgSendKey = ''; }
       ui.holdScroll = true;
@@ -11416,7 +11767,10 @@
     var isText = ui.audChannel === 'sms';
     var n = ui.basket.length;
     var body = (ui.msgBody || '').trim();
-    if (!n) { toast('bad', 'Add at least one recipient first.'); return; }
+    var typed = canSendLive(isText ? 'sms' : 'email') ? composeTyped() : null;
+    if (typed && !(typed.value || '').trim()) { toast('bad', isText ? 'Type a mobile number first.' : 'Type an email address first.'); return; }
+    if (typed && !typedSchool()) { toast('bad', 'Choose the school this is sent from.'); return; }
+    if (!n && !typed) { toast('bad', 'Add at least one recipient first.'); return; }
     if (!body) { toast('bad', 'Write a message first.'); return; }
     if (pictureWait()) return;
     if (!isText && !(ui.msgSubject || '').trim()) { toast('bad', 'Add a subject first.'); return; }
@@ -11541,6 +11895,8 @@
     if (shiftDesk() && shiftDesk().handle(act, el)) return;
     if (/^sd-/.test(act) && window.CrmSide && window.CrmSide.handle(act, el, sideCtx())) return;
     if (/^(gh|ak|cd|gk|gb|gc)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
+    if (leadDesk() && leadDesk().handle(act, el, leadCtx())) return;
+    if (liveDesk() && window.CrmLeadLists && window.CrmLeadLists.handle(act, el, leadCtx())) return;
     if (liveDesk() && window.CrmClassList && window.CrmClassList.handle(act, el, classListCtx())) return;
     if (window.CrmEventMessages && window.CrmEventMessages.handle(act, el, eventMessagesCtx())) return;
     if (membersList() && membersList().handle(act, el, membersListCtx())) return;
@@ -11564,6 +11920,9 @@
     if (act === 'retry-cardlinks') { ui.cardLinksLoaded[ui.drawer] = false; ui.cardLinksError[ui.drawer] = false; ui.holdScroll = true; render(); return; }
     if (act === 'home-class') { ui.homeClass = el.getAttribute('data-id') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'home-earlier') { ui.homeEarlier = !ui.homeEarlier; ui.holdScroll = true; render(); return; }
+    if (act === 'home-canceled') { ui.homeCanceled = !ui.homeCanceled; ui.holdScroll = true; render(); return; }
+    if (act === 'sched-hide-canceled') { setHideCanceled(ui.view === 'week' ? 'week' : 'day', !hideCanceled(ui.view === 'week' ? 'week' : 'day')); ui.holdScroll = true; render(); return; }
+    if (act === 'home-events-fold') { foldEvents(!eventsFolded()); ui.holdScroll = true; render(); return; }
     if (act === 'retry-home-rosters') { ui.homeRosters = {}; ui.holdScroll = true; render(); return; }
     if (act === 'retry-roster') { ui.holdScroll = true; pullSessionRoster(ui.classOpen); render(); return; }
     if (act === 'retry-members') { ui.holdScroll = true; pullLiveMembers(); render(); return; }
@@ -11962,9 +12321,18 @@
       return;
     }
     if (act === 'roster-bulk') { rosterBulk(el.getAttribute('data-action')); return; }
-    if (act === 'aud-basket') { audBasketToggle(el.getAttribute('data-id'), el.getAttribute('data-name')); return; }
+    if (act === 'aud-basket') { audBasketToggle(el.getAttribute('data-id'), el.getAttribute('data-name'), el.getAttribute('data-tag')); return; }
     if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; ui.reviewPreview = null; newMessage(); render(); return; }
     if (act === 'msg-send') { messageSend(); return; }
+    if (act === 'msg-typed-on' || act === 'msg-typed-off') {
+      captureMsgDraft();
+      ui.msgTyped = act === 'msg-typed-on' && typedAllowed() ? { value: '', school: '' } : null;
+      ui.msgReview = null;
+      ui.holdScroll = true;
+      render();
+      if (ui.msgTyped) { var typedBox = document.getElementById('msg-typed'); if (typedBox && typedBox.focus) typedBox.focus(); }
+      return;
+    }
     if (act === 'msg-send-confirm') { confirmLiveMessage(); return; }
     if (act === 'msg-to' || act === 'msg-to-list') {
       var openReview = currentReview();
@@ -12202,6 +12570,7 @@
     if (window.CrmEventCancel && window.CrmEventCancel.handle(act, el, eventCancelCtx())) return;
     if (window.CrmSplitPay && (window.CrmSplitPay.handle(act, el, moneyCtx()) || window.CrmSplitUnpaid.handle(act, el, moneyCtx()))) return;
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
+    if (window.CrmUpgradeDesk && window.CrmUpgradeDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmOwnerNumbers && window.CrmOwnerNumbers.handle(act, el, moneyCtx())) return;
     if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
     if (window.CrmFamilyHolds && window.CrmFamilyHolds.handle(act, el, moneyCtx(), ui.drawer)) return;
@@ -12355,7 +12724,7 @@
       pullLiveLeads();
       return;
     }
-    if (act === 'close') { if (!mayLeaveMember()) return; closeMember(); ui.holdScroll = true; render(); return; }
+    if (act === 'close') { if (ui.leadOpen && !ui.drawer) { closeLead(); ui.holdScroll = true; render(); return; } if (!mayLeaveMember()) return; closeMember(); ui.holdScroll = true; render(); return; }
     if (act === 'life-plans') { ui.transferDraft = readTransfer(); pullTransferPlans(ui.transferDraft.locationId, el.getAttribute('data-old') === '1'); ui.holdScroll = true; render(); return; }
     if (act === 'life-open') { ui.transferDraft = null; ui.transferPlans = null; ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
@@ -12637,7 +13006,10 @@
     if (act === 'lead-pick') {
       // Drawing the card again would close the list somebody just opened on it.
       if (/^(INPUT|SELECT|OPTION|TEXTAREA|LABEL)$/.test(event.target.tagName)) return;
-      ui.leadPick = el.getAttribute('data-id') || '';
+      var pickedLead = el.getAttribute('data-id') || '';
+      var pickedRow = el.getAttribute('data-kind') === 'lead' ? pipelineData(ui.pipelineBucket || 'leads').rows.filter(function (row) { return row.id === pickedLead; })[0] : null;
+      if (pickedRow && leadDesk()) { openLead(pickedLead, { name: pickedRow.name, parent: pickedRow.guardianName, locationId: pickedRow.locationId }); return; }
+      ui.leadPick = pickedLead;
       ui.holdScroll = true;
       render();
       return;
@@ -13542,13 +13914,14 @@
    * Asks the server for the students that match, from the draw of the box that needs them. Every box has its own answer
    * (`slot`), so Find over a message never takes the message's rows. The server knows what the loaded roster does not:
    * parents, emails, phone numbers, and students who left. `at.place` is one school, and nothing is every school of this
-   * login. `at.side` is LVLUP or Go Ninja. `at.find` adds leads and the ones who left.
+   * login. `at.side` is LVLUP or Go Ninja. `at.find` adds leads and the ones who left. `at.leads` adds open leads only.
    */
   function studentSearch(slot, query, at) {
     var now = ui.studentSearches[slot] || (ui.studentSearches[slot] = { key: '', state: '', hits: [], more: false });
     var q = String(query || '').trim().slice(0, 80);
     var params = ['q=' + encodeURIComponent(q), 'limit=25'];
     if (at.find) params.push('find=1');
+    if (at.leads) params.push('leads=1');
     if (at.place && at.place !== 'all') params.push('locationId=' + encodeURIComponent(at.place));
     if (at.side && at.side !== 'both') params.push('side=' + at.side);
     var key = liveDesk() && liveSignedIn() && q.length > 1 ? params.join('&') : '';
@@ -13593,6 +13966,7 @@
         locationId: hit.locationId,
         familyName: hit.familyName || '',
         schoolName: place && place.name ? place.name : '',
+        alsoAt: hit.alsoAt || [],
         program: hit.membership || '',
       };
     });
@@ -13869,8 +14243,10 @@
       if (ui.actorLead && liveDesk() && sideNow() !== 'goninja') window.CrmCheckIn.loadAhead(checkInCtx()); // classes are LVLUP's
       uiLib.api('/v1/me/prefs').then(function (prefs) {
         var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';
-        // A school picked while this was on its way stays picked. On a side, the saved school waits for Both.
-        if (saved && !ui.schoolPicked && saved !== (store.schoolScope || 'all') && sideNow() === 'both') applyScope(saved, true);
+        ui.savedHome = saved || '';
+        // A school picked while this was on its way stays picked, and so does the school of a link this login can
+        // open. On a side, the saved school waits for Both.
+        if (saved && !ui.schoolPicked && !ui.schoolLink && saved !== (store.schoolScope || 'all') && sideNow() === 'both') applyScope(saved, true);
         else render();
       });
     });
@@ -13914,6 +14290,7 @@
     if (event.target.id === 'roster-q') { rosterFind(event.target.getAttribute('data-event')).q = event.target.value; pullRosterFind(); return; }
     if (event.target.id === 'pm-card-exp') { typeExpiry(event.target); return; }
     if (window.CrmCheckIn && window.CrmCheckIn.onInput(event.target, checkInCtx())) return;
+    if (leadDesk() && leadDesk().onInput(event.target, leadCtx())) return;
     if (liveDesk() && window.CrmClassList && window.CrmClassList.onInput && window.CrmClassList.onInput(event.target, classListCtx())) return;
     if (membersList() && membersList().onInput && membersList().onInput(event.target, membersListCtx())) return;
     if (ui.tab === 'pos' && window.CrmPosDesk && window.CrmPosDesk.onInput(event)) {
@@ -14023,6 +14400,20 @@
       if (typed) { typed.focus(); typed.setSelectionRange(typed.value.length, typed.value.length); }
       return;
     }
+    if (event.target.id === 'pipe-event-q') {
+      ui.pipeEventQ = event.target.value;
+      ui.holdScroll = true;
+      render();
+      var eventBox = document.getElementById('pipe-event-q');
+      if (eventBox && eventBox.focus) { eventBox.focus(); if (eventBox.setSelectionRange) eventBox.setSelectionRange(eventBox.value.length, eventBox.value.length); }
+      return;
+    }
+    if (event.target.id === 'pipe-q') {
+      ui.pipeQ = event.target.value;
+      ui.holdScroll = true;
+      pullPipeline();
+      return;
+    }
     if (event.target.id === 'people-q' && liveDesk() && ui.peopleView === 'leads') {
       ui.query = event.target.value;
       ui.leadOffset = 0;
@@ -14047,6 +14438,7 @@
     if (event.target.id === 'staff-draft') ui.draft = event.target.value;
     if (event.target.id === 'msg-body') ui.msgBody = event.target.value;
     if (event.target.id === 'msg-subject') ui.msgSubject = event.target.value;
+    if (event.target.id === 'msg-typed' && ui.msgTyped) ui.msgTyped.value = event.target.value;
     if (event.target.id === 'event-name') ui.eventName = event.target.value;
     if (inEventForm(event.target)) { ui.eventTyped = true; paintPriceNote(); }
     if (event.target.id === 'desk-initials') deskState().initials = event.target.value;
@@ -14148,6 +14540,8 @@
     if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
     if (window.CrmFirstClass && window.CrmFirstClass.onInput(event.target, firstCtx())) return;
     if (event.target.id === 'life-loc') { ui.transferDraft = readTransfer(); ui.transferDraft.planId = ''; ui.holdScroll = true; render(); return; }
+    if (event.target.id === 'msg-typed-school' && ui.msgTyped) { captureMsgDraft(); ui.msgTyped.school = event.target.value; ui.holdScroll = true; render(); return; }
+    if (event.target.id === 'msg-typed' && ui.msgTyped) { ui.msgTyped.value = event.target.value; return; }
     if (settingsDesk() && settingsDesk().change(event.target, settingsCtx(), true)) return;
     if (membershipsDesk() && membershipsDesk().change(event.target, settingsCtx())) return;
     if (window.CrmPlanChange && window.CrmPlanChange.change(event.target, planChangeCtx(), true)) return;
@@ -14344,6 +14738,12 @@
     }
     if (event.target.id === 'school-scope' || event.target.id === 'mc-school') {
       applyScope(event.target.value, false);
+      return;
+    }
+    if (event.target.id === 'pipe-sort') {
+      ui.pipeSort = event.target.value || '';
+      ui.holdScroll = true;
+      pullPipeline();
       return;
     }
     if (event.target.id === 'pipe-event') {

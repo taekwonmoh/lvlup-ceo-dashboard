@@ -2957,11 +2957,20 @@ function nextWeekMondayKey(weekKey){
   const n=new Date(mon); n.setDate(mon.getDate()+7);
   return n.getFullYear()+'-'+String(n.getMonth()+1).padStart(2,'0')+'-'+String(n.getDate()).padStart(2,'0');
 }
+/* A uniform or weapon row the website added when a family applied. No staff
+   member logged it, so it does not complete anyone's supplies task. New rows
+   carry `source`. Older ones are known by the note the website wrote. */
+function invFromApplication(it){
+  if(!it) return false;
+  if(it.source==='program-application') return true;
+  return /(Tiger Leaders Team|Athlete Development Program) application/.test(String(it.notes||''));
+}
 function inventoryLoggedThisWeek(empId, weekKey){
   const loc=(getEmpById(empId)||{}).loc;
   if(!loc) return [];
   return Object.entries(state.inventory||{}).map(([id,v])=>Object.assign({id}, v||{})).filter(it=>{
     if(it.location!==loc) return false;
+    if(invFromApplication(it)) return false;
     const when=it.createdAt||it.statusAt||0;
     return weekCoversMs(weekKey, when)&&String(it.name||'').trim();
   });
@@ -4457,44 +4466,99 @@ function renderTestingPrepPage(){
 
 /* ── Applications & Rollovers — unified processing queue ───── */
 const ATA_PORTAL_URL = 'https://www.atamartialarts.com';
+/* Staff do the money and the membership in the CRM now, not in GymDesk. The
+   three GymDesk steps on ADP and Tiger Leaders (ids gymdesk, gd_weapon,
+   gd_uniform) are replaced by three CRM steps with ids of their own. A tick
+   saved under an old id still counts through `was`, so a card that was
+   finished stays finished and no saved tick is lost. The fee step is the
+   exception: the old list had no fee step, so an old tick stands in for it
+   only on a card made before the CRM took over billing (APP_CRM_FROM). A
+   card made since then is Complete only when the fee step itself is ticked. */
+const APP_CRM_FROM = Date.UTC(2026, 11, 25, 6);   // Dec 25, 2026, midnight in Wisconsin
+/* The web form's "notified" step ticks itself only when the staff email went
+   out (staffMail 'sent'). A card from before staffMail existed keeps its tick. */
+function appStaffMailed(a){
+  if (a.source !== 'adp-form' && a.source !== 'tiger-form') return false;
+  return a.staffMail == null || a.staffMail === 'sent';
+}
+const APP_CRM_STEPS = [
+  { id: 'fee',            label: 'Take the upgrade fee at the CRM register', was: ['gymdesk'], wasBefore: APP_CRM_FROM },
+  { id: 'crm_membership', label: 'Change membership in the CRM',             was: ['gymdesk'] },
+  { id: 'crm_orders',     label: 'Check that the free uniform and weapon are on Orders in the CRM', was: ['gd_weapon', 'gd_uniform'] },
+];
+const APP_CRM_HELP_START = 'Fee: look at the student\u2019s payments in the CRM first. If the upgrade fee is not there, take it at the CRM register. The fee does not pay tuition. Membership: open the student\u2019s profile in the CRM and use Change membership. ';
+/* The CRM can order the two free items by itself (switch adp_auto_orders). A form that still waits for approval
+   or the fee is not on Orders yet, so staff look at the CRM's card first and never add a second pair. The words
+   are right with the switch on or off: off, the card is not there. */
+const APP_FREE_CARD = 'Pro Shop, Orders, on the card Free ADP and Tiger Leaders items (Open and Done)';
+const APP_CRM_HELP_END = ' Uniform and weapon: first look in the CRM at ' + APP_FREE_CARD + '. If the student is there, finish on that card and add nothing by hand, because the CRM orders them. If the card or the student is not there, look at Orders, and add them as free items only if they are not on it yet.';
 const APP_TYPES = {
-  leadership: { label: 'ADP', color: '#7c3aed', ata: true, steps: [
+  leadership: { label: 'ADP', color: '#7c3aed', ata: true,
+    help: APP_CRM_HELP_START + 'Set the later start date and the agreed price. The current price stays for the next two months. The new price starts the month after.' + APP_CRM_HELP_END,
+    steps: APP_CRM_STEPS.concat([
     { id: 'ata',        label: 'Register in ATA as Leadership' },
     { id: 'uniform',    label: 'Order the ADP uniform' },
     { id: 'bme',        label: 'Order combat weapon (BME)' },
-    { id: 'belt_notified', label: 'R. Moh notified to make the embroidered belt', auto: function(a){ return a.source === 'adp-form' || a.source === 'tiger-form'; } },
+    { id: 'belt_notified', label: 'R. Moh notified to make the embroidered belt', auto: appStaffMailed },
     { id: 'belt_wall',  label: 'Embroidered belt is up on the wall' },
-    { id: 'gymdesk',    label: 'Update GymDesk membership' },
-    { id: 'gd_weapon',  label: 'Process combat weapon in GymDesk' },
-    { id: 'gd_uniform', label: 'Process custom uniform in GymDesk' },
-  ] },
-  tigerLeaders: { label: 'Tiger Leaders', color: '#ea580c', ata: true, steps: [
+  ]) },
+  tigerLeaders: { label: 'Tiger Leaders', color: '#ea580c', ata: true,
+    help: APP_CRM_HELP_START + 'Set the start date and the agreed price.' + APP_CRM_HELP_END,
+    steps: APP_CRM_STEPS.concat([
     { id: 'ata',        label: 'Register in ATA as Leadership' },
     { id: 'uniform',    label: 'Order leadership uniform' },
     { id: 'bme',        label: 'Order combat weapon (BME)' },
-    { id: 'belt_notified', label: 'R. Moh notified to make the embroidered belt', auto: function(a){ return a.source === 'adp-form' || a.source === 'tiger-form'; } },
+    { id: 'belt_notified', label: 'R. Moh notified to make the embroidered belt', auto: appStaffMailed },
     { id: 'belt_wall',  label: 'Embroidered belt is up on the wall' },
-    { id: 'gymdesk',    label: 'Update GymDesk membership' },
-    { id: 'gd_weapon',  label: 'Process combat weapon in GymDesk' },
-    { id: 'gd_uniform', label: 'Process custom uniform in GymDesk' },
-  ] },
+  ]) },
   legacy: { label: 'Legacy', color: '#0891b2', ata: true, steps: [
-    { id: 'charge',  label: 'Charge Legacy investment in GymDesk' },
+    { id: 'charge',  label: 'Charge the Legacy investment at the CRM register' },
     { id: 'ribbon',  label: 'Get ribbon for their collar' },
     { id: 'ata',     label: 'Submit Legacy upgrade in ATA' },
-    { id: 'gymdesk', label: 'Update GymDesk membership' },
+    { id: 'gymdesk', label: 'Change membership in the CRM' },
   ] },
   rollover: { label: 'Rollover', color: '#16a34a', steps: [
     { id: 'ata',     label: 'Add student to ATA' },
     { id: 'card',    label: 'Create student card' },
-    { id: 'gymdesk', label: 'Update GymDesk membership' },
+    { id: 'gymdesk', label: 'Change membership in the CRM' },
   ] },
 };
 const APP_ORDER = ['leadership', 'tigerLeaders', 'legacy', 'rollover'];
 const APP_LOC = { waunakee: 'Waunakee', eastmad: 'East Madison', verona: 'Verona', deforest: 'DeForest' };
 
 function appAll(){ return Object.entries(state.applications || {}).map(([id, v]) => ({ id, ...(v || {}) })); }
-function appStepDone(a, s){ return (typeof s.auto === 'function' && s.auto(a)) || !!((a.steps || {})[s.id]); }
+function appStepDone(a, s){
+  const ticks = a.steps || {};
+  if (typeof s.auto === 'function' && s.auto(a)) return true;
+  // Staff took the tick off a step that an old tick stood in for. The old tick is kept and no longer counts for it.
+  if (ticks[s.id] === false) return false;
+  return !!ticks[s.id] || appStepWasDone(a, s);
+}
+/* A step that counts only because of a tick saved under an old GymDesk id. */
+function appStepWasDone(a, s){
+  const ticks = a.steps || {};
+  if (!s.was || (s.wasBefore && !((a.createdAt || 0) < s.wasBefore))) return false;
+  return s.was.every(function(old){ return !!ticks[old]; });
+}
+/* What the family answered on the web form, and what the form could not do.
+   Staff work from this card, so the card answer sits where they will see it
+   before they charge. A web card saved before these answers were kept says so. */
+function appAnswersHtml(a){
+  const web = a.source === 'adp-form' || a.source === 'tiger-form';
+  const line = function(color, text){ return '<div style="font-size:12px;font-weight:700;color:' + color + ';line-height:1.45;">' + text + '</div>'; };
+  const small = function(label, value){ return value ? '<div style="font-size:11.5px;color:#555;line-height:1.45;"><b>' + label + ':</b> ' + esc(value) + '</div>' : ''; };
+  let h = '';
+  if (a.repeatOf || a.repeatOfAt) h += line('#b91c1c', 'Sent again. This student already had an application' + (a.repeatOfAt ? ' on ' + esc(new Date(a.repeatOfAt).toLocaleDateString()) : '') + '. No new uniform or weapon rows were added. Check that it is the same student. For a different student, first look in the CRM at ' + APP_FREE_CARD + '. Add the two rows on Inventory by hand only if that student is not there and has none yet.');
+  if (web && (a.staffMail === 'failed' || (a.staffMail === 'pending' && Date.now() - (a.createdAt || 0) > 600000))) h += line('#b91c1c', 'The staff email for this application did not send. Tell the belt maker yourself, then tick that step.');
+  if (a.chargeOnFile === true) h += line('#15803d', 'Card: Yes, use the card saved with the school. Confirm the amount with the family before you charge.');
+  else if (a.chargeOnFile === false) h += line('#b91c1c', 'Card: No. Contact the family about a different card before you charge anything.');
+  else if (web && !appIsDone(a)) h += line('#b45309', 'The card answer is not on this card. Look in the staff email before you charge.');
+  h += small('Payment note', a.payNote) + small('Nominated by', a.instructor) + small('Commitment', a.commitment) + small('Competition', a.competition) + small('School work', a.schoolPerf);
+  const checked = Array.isArray(a.qualifications) ? a.qualifications : Object.values(a.qualifications || {});
+  if (checked.length) h += small('Checked', checked.join(' \u00b7 '));
+  if (web) h += small('Email', a.email);
+  return h ? '<div style="background:#fafafa;border:1px solid #e8eaf0;border-radius:8px;padding:7px 11px;margin-bottom:9px;display:flex;flex-direction:column;gap:3px;">' + h + '</div>' : '';
+}
 function appIsDone(a){ const t = APP_TYPES[a.type]; return t ? t.steps.every(s => appStepDone(a, s)) : false; }
 function appAdd(){
   const nameEl = document.getElementById('appNewName');
@@ -4505,7 +4569,108 @@ function appAdd(){
   });
   nameEl.value = '';
 }
-function appToggleStep(id, stepId){ const cur = (((state.applications || {})[id] || {}).steps || {})[stepId]; fbSet('applications/' + id + '/steps/' + stepId, cur ? null : true); }
+/* Lead approval. A school lead, ops or an admin approves an application with one tap before the fee and the
+   free items. It is a CRM switch (upgrade_lead_approval) that is off. The dashboard asks the CRM once per page
+   load, the first time Applications is drawn, and waits at most 3 seconds. Only the answer leadApproval === true
+   turns it on. Off, slow, refused or unreadable: the card is the card it was, and a saved approval is ignored.
+   The lock is on this screen only. No Firebase rule enforces it. */
+const APP_CRM_API = 'https://lvlup-crm-api-prod.mike-moh.workers.dev';   // the same base as crm/index.html
+const APP_LOCKED_STEPS = { leadership: ['fee', 'crm_orders'], tigerLeaders: ['fee', 'crm_orders'], legacy: ['charge'] };
+let appApprovalOn = false;
+let appApprovalAsked = false;
+/* The CRM upgrade step (switch upgrade_flow, off). While it is on, the fee is charged on the CRM profile after
+   Change membership, so the steps and the help stop sending staff to the register. Off or unreadable: the
+   words are the words they were. It is read with the same one question as lead approval. */
+let appFlowOn = false;
+/* One question, at most 3 seconds. Each switch is on only for exactly true. Anything else reads as off. */
+function appSwitchesRead(){
+  return new Promise(function(resolve){
+    let settled = false;
+    let timer = null;
+    const done = function(body){
+      if (settled) return; settled = true; if (timer) clearTimeout(timer);
+      resolve({ leadApproval: !!body && body.leadApproval === true, upgradeFlow: !!body && body.upgradeFlow === true });
+    };
+    try {
+      timer = setTimeout(function(){ done(null); }, 3000);
+      Promise.resolve(fetch(APP_CRM_API + '/v1/public/upgrade-terms', { method: 'GET', credentials: 'omit', cache: 'no-store' }))
+        .then(function(res){ return res && res.ok ? res.json() : null; })
+        .then(function(body){ done(body && typeof body === 'object' ? body : null); })
+        .catch(function(){ done(null); });
+    } catch (e) { done(null); }
+  });
+}
+function appApprovalRead(){ return appSwitchesRead().then(function(on){ return on.leadApproval; }); }
+function appApprovalLoad(){
+  if (appApprovalAsked) return;
+  appApprovalAsked = true;
+  if (dashLocalFixtureMode()) return;
+  appSwitchesRead().then(function(on){
+    if (!on.leadApproval && !on.upgradeFlow) return;
+    appApprovalOn = on.leadApproval;
+    appFlowOn = on.upgradeFlow;
+    render();
+  });
+}
+/* The words of a step and of the help while the CRM upgrade step is on. Ids, ticks and counts do not change. */
+const APP_FLOW_LABELS = {
+  leadership:   { fee: 'Charge the upgrade fee on the CRM profile, after Change membership' },
+  tigerLeaders: { fee: 'Charge the upgrade fee on the CRM profile, after Change membership' },
+  legacy:       { charge: 'Charge the Legacy fee on the CRM profile, after Change membership' },
+};
+const APP_FLOW_HELP = 'Membership: open the student\u2019s profile in the CRM and use Change membership first. The CRM works out the new price and the fee. The new price starts with the first bill on or after the start date. The old price for 1 or 2 more bills is only for a promotion. Fee: after that, a school lead or an owner presses Charge fee on the profile. Do not take the fee at the register. The fee does not pay tuition.' + APP_CRM_HELP_END;
+function appStepLabel(a, s){ return (appFlowOn && (APP_FLOW_LABELS[a.type] || {})[s.id]) || s.label; }
+function appHelp(a, t){ return appFlowOn && (a.type === 'leadership' || a.type === 'tigerLeaders') ? APP_FLOW_HELP : t.help; }
+function appLockedSteps(a){ return appApprovalOn ? (APP_LOCKED_STEPS[a.type] || []) : []; }
+function appApproved(a){ return !!(a.approved && typeof a.approved === 'object' && a.approved.at); }
+function appMayApprove(){ return ['admin', 'lead', 'ops'].includes(dashRoleNow()); }
+/* A locked step that is already done. It stays done and can be unticked. */
+function appLockedDone(a){
+  const steps = (APP_TYPES[a.type] || {}).steps || [];
+  return appLockedSteps(a).some(function(id){ const s = steps.find(function(step){ return step.id === id; }); return !!s && appStepDone(a, s); });
+}
+function appApprove(id){
+  const a = (state.applications || {})[id];
+  if (!appApprovalOn || !a || !appLockedSteps(a).length || !appMayApprove()) return;
+  const email = String((dashAuth && dashAuth.user && dashAuth.user.email) || '').trim().toLowerCase();
+  state.appApprovalNote = null;
+  fbSet('applications/' + id + '/approved', { by: email, name: (dashAuth && dashAuth.name) || email, at: Date.now() });
+}
+function appTakeBackApproval(id){
+  const a = (state.applications || {})[id];
+  if (!appApprovalOn || !a || !appMayApprove()) return;
+  if (appLockedDone(a)) { state.appApprovalNote = id; render(); return; }
+  state.appApprovalNote = null;
+  fbSet('applications/' + id + '/approved', null);
+}
+/* The line and the button under the steps. Nothing while the switch is off, and nothing for a Rollover. */
+function appApprovalHtml(a){
+  const locked = appLockedSteps(a);
+  if (!locked.length) return '';
+  const btn = function(fn, label, solid){ return '<button onclick="' + fn + '(\'' + a.id + '\')" style="padding:8px 16px;min-height:36px;border-radius:8px;border:1px solid ' + (solid ? '#1a1a2e' : '#dde1ec') + ';background:' + (solid ? '#1a1a2e' : '#fff') + ';color:' + (solid ? '#fff' : '#555') + ';font-size:12px;font-weight:700;cursor:pointer;">' + label + '</button>'; };
+  const row = function(inner){ return '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:12px;font-weight:700;color:#555;">' + inner + '</div>'; };
+  if (appApproved(a)) {
+    return row('<span style="color:#15803d;">Approved by ' + esc(a.approved.name || a.approved.by || '') + ' on ' + esc(new Date(a.approved.at).toLocaleDateString()) + '</span>' +
+      (appMayApprove() ? btn('appTakeBackApproval', 'Take back approval', false) : '') +
+      (state.appApprovalNote === a.id ? '<span style="color:#b91c1c;">A locked step is already done. Approval stays.</span>' : ''));
+  }
+  // Every locked step was done before approval existed. Nothing is waiting, so nothing is asked.
+  const steps = (APP_TYPES[a.type] || {}).steps || [];
+  if (locked.every(function(id){ const s = steps.find(function(step){ return step.id === id; }); return !s || appStepDone(a, s); })) return '';
+  return appMayApprove()
+    ? row('<span style="color:#b45309;">Approve this application before the fee and the free items.</span>' + btn('appApprove', 'Approve', true))
+    : row('<span style="color:#b45309;">A school lead approves this application first.</span>');
+}
+/* The box shows what counts, so a tap always flips what staff see. A step that counts through an old
+   tick is unticked by saving false under its own id. The old tick is never deleted. */
+function appToggleStep(id, stepId){
+  const a = (state.applications || {})[id] || {};
+  const s = ((APP_TYPES[a.type] || {}).steps || []).find(function(step){ return step.id === stepId; });
+  const cur = s ? appStepDone(a, s) : !!(a.steps || {})[stepId];
+  // Until a lead approves, the fee and the free items cannot be ticked on. A step that is already done can still be unticked.
+  if (!cur && appLockedSteps(a).includes(stepId) && !appApproved(a)) return;
+  fbSet('applications/' + id + '/steps/' + stepId, !cur ? true : (s && appStepWasDone(a, s) ? false : null));
+}
 function appSetBy(id, val){ fbDebounce('applications/' + id + '/by', (val || '').trim().toUpperCase() || null); }
 function appSetLocation(id, val){ fbSet('applications/' + id + '/location', val || null); }
 function appDelete(id){ if (!confirm('Remove this application from the tracker?')) return; fbSet('applications/' + id, null); }
@@ -4632,6 +4797,7 @@ function renderReviewsPage(){
 }
 
 function renderApplicationsPage(){
+  appApprovalLoad();
   const all = appAll().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   const filter = state.appFilter || 'all';
   const open = all.filter(a => !appIsDone(a));
@@ -4682,6 +4848,7 @@ function renderAppCard(a){
     if (a.embroider)   h += '<span>🧵 <b style="color:#7c3aed;">Embroider:</b> ' + esc(a.embroider) + '</span>';
     h += '</div>';
   }
+  if (a.type === 'leadership' || a.type === 'tigerLeaders') h += appAnswersHtml(a);
   // Details captured from the Legacy application form
   if (a.type === 'legacy' && (a.phone || a.email || a.ataNum || a.investment || a.address)){
     h += '<div style="font-size:11.5px;color:#555;background:#ecfeff;border:1px solid #cff2f6;border-radius:8px;padding:6px 11px;margin-bottom:9px;display:flex;flex-wrap:wrap;gap:6px 14px;">';
@@ -4696,14 +4863,23 @@ function renderAppCard(a){
   t.steps.forEach(s => {
     const autoDone = typeof s.auto === 'function' && s.auto(a);
     if (autoDone) {
-      // Auto-completed (e.g. Richelle notified automatically when the application came in) — locked, not clickable
-      h += '<span title="Done automatically when the application came in" style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px dashed #16a34a;background:#f0fdf4;color:#15803d;font-size:12px;font-weight:600;">✅ ' + esc(s.label) + ' <span style="font-size:9px;font-weight:700;opacity:.6;text-transform:uppercase;letter-spacing:.4px;">auto</span></span>';
+      // Ticked by the staff email that went out when the application came in. Locked, not clickable.
+      h += '<span title="Ticked because the staff email for this application was sent" style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px dashed #16a34a;background:#f0fdf4;color:#15803d;font-size:12px;font-weight:600;">✅ ' + esc(s.label) + ' <span style="font-size:9px;font-weight:700;opacity:.6;text-transform:uppercase;letter-spacing:.4px;">auto</span></span>';
       return;
     }
-    const on = !!(a.steps || {})[s.id];
-    h += '<button onclick="appToggleStep(\'' + a.id + '\',\'' + s.id + '\')" style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px solid ' + (on ? '#16a34a' : '#dde1ec') + ';background:' + (on ? '#f0fdf4' : '#fff') + ';color:' + (on ? '#15803d' : '#555') + ';font-size:12px;font-weight:600;cursor:pointer;">' + (on ? '✅' : '⬜') + ' ' + esc(s.label) + '</button>';
+    // The box shows what the count above uses. A step that counts through a tick from the old GymDesk list says so.
+    const on = appStepDone(a, s);
+    const old = on && !(a.steps || {})[s.id];
+    if (!on && appLockedSteps(a).includes(s.id) && !appApproved(a)) {
+      // Waits for a lead. Not clickable until the application is approved.
+      h += '<span style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px dashed #dde1ec;background:#f7f8fb;color:#999;font-size:12px;font-weight:600;">\u2B1C ' + esc(appStepLabel(a, s)) + ' <span style="font-size:10px;font-weight:700;color:#b45309;">Needs approval first</span></span>';
+      return;
+    }
+    h += '<button onclick="appToggleStep(\'' + a.id + '\',\'' + s.id + '\')" style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px solid ' + (on ? '#16a34a' : '#dde1ec') + ';background:' + (on ? '#f0fdf4' : '#fff') + ';color:' + (on ? '#15803d' : '#555') + ';font-size:12px;font-weight:600;cursor:pointer;">' + (on ? '✅' : '⬜') + ' ' + esc(appStepLabel(a, s)) + (old ? ' <span style="font-size:9px;font-weight:700;opacity:.6;text-transform:uppercase;letter-spacing:.4px;">ticked on the old list</span>' : '') + '</button>';
   });
   h += '</div>';
+  h += appApprovalHtml(a);
+  if (appHelp(a, t)) h += '<div style="font-size:11px;color:#777;line-height:1.5;margin-top:8px;">' + esc(appHelp(a, t)) + '</div>';
   // ATA portal submission helper (manual portal — no API, so we make it one click + paste-ready)
   if (t.ata){
     h += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;border-top:1px dashed #eef0f6;padding-top:9px;">';

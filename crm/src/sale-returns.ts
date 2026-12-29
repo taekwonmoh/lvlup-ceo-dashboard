@@ -112,12 +112,25 @@ export const savedWithoutItems = (paid: PaidPayment) => paid.lines.every(line =>
 const words = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 /** Which shop item each paid line was, from the items saved with the sale, then from the SKU on the payment. */
+/** True once migration 276 is applied. Asked this way so a missing table never breaks the caller's transaction. */
+const hasDiscountRecords = async (db: Sql) => (await db.query(`select to_regclass('public.shop_discount_uses') is not null as there`)).rows[0]?.there === true;
+
 async function soldPieces(db: Sql, paid: PaidPayment, sale: SaleRow | null): Promise<Held[]> {
   if (savedWithoutItems(paid)) return [];
   const refs = paid.lines.map(line => line.refId).filter(Boolean);
   const items = refs.length ? (await db.query(
     `select id::text as id, sku from pro_shop_items where sku = any($1::text[]) or id::text = any($1::text[])`, [refs])).rows : [];
-  const open = (sale?.lines || []).map((line, index) => ({ ...line, index }));
+  // A piece that was free in this sale has no paid line. Its place in the sale, and its line on Orders,
+  // must never be taken for a paid piece of the same item. Read whenever the table is there, not only
+  // while the switch is on: a sale made while it was on is refunded the same way after it is turned off.
+  // Sales from before the rules have no rows, so nothing changes for them. An order from the members
+  // app never has a register discount, so nothing is looked up for it.
+  // A row marked "replaced" is from an earlier cart under this sale number that was never paid. The sale
+  // went on without it, so its place in the stock list belongs to a piece of the cart that was paid.
+  const free = sale && !isAppSale(sale.sale_key) && await hasDiscountRecords(db) ? new Set((await db.query(
+    `select stock_line from shop_discount_uses where sale_key = $1 and paid_cents = 0 and not (status = 'void' and void_by is not distinct from 'system:replaced')`,
+    [sale.sale_key])).rows.map(row => Number(row.stock_line))) : new Set<number>();
+  const open = (sale?.lines || []).map((line, index) => ({ ...line, index })).filter(row => !free.has(row.index));
   return paid.lines.map((line): Held => {
     const item = items.find(row => row.sku === line.refId || row.id === line.refId);
     const text = words(line.description || '');
@@ -213,7 +226,7 @@ async function askPickups(db: Sql, state: SaleState, lines: ReturnedLine[], aske
   });
 }
 
-type Shelf = { locationId: string; actorEmail: string | null; note: string };
+export type Shelf = { locationId: string; actorEmail: string | null; note: string };
 
 /** The money went back and the family still picks it up: the line stays as it is, with a note in its history. */
 async function keepOwed(client: Sql, orderKey: string | null | undefined, shelf: Shelf): Promise<void> {
@@ -226,7 +239,7 @@ async function keepOwed(client: Sql, orderKey: string | null | undefined, shelf:
 }
 
 /** Take pieces the shop still owed off Orders. Answers how many of `qty` the family never got. */
-async function dropOwed(client: Sql, orderKey: string | null | undefined, qty: number, shelf: Shelf): Promise<number> {
+export async function dropOwed(client: Sql, orderKey: string | null | undefined, qty: number, shelf: Shelf): Promise<number> {
   if (!orderKey) return 0;
   const order = (await client.query(
     `select id, qty, status, exists (select 1 from pro_shop_desk_events e where e.line_id = l.id and e.note = any($2::text[])) as all_returned

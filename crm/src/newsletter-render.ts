@@ -64,12 +64,33 @@ function buttonize(html: string, brand: NewsletterBrand): string {
   });
 }
 
+/** The preview line is at most this long. An inbox shows about 90 characters of it. */
+export const PREHEADER_MAX = 150;
+
+/** The preview line as it is kept: one line, no name tags, at most 150 characters. */
+export function cleanPreheader(value: unknown): string {
+  return String(value ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The preview line: the gray words an inbox shows after the subject. It is in the email and not on
+ * the page. The blank characters after it keep the first words of the newsletter from following it.
+ */
+function preheaderHtml(text: string): string {
+  const words = cleanPreheader(text);
+  if (!words) return '';
+  const safe = words.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return `<div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all">${safe}${'&#847;&zwnj;&nbsp;'.repeat(40)}</div>\n`;
+}
+
 export function wrapNewsletter(input: {
   brand: NewsletterBrand;
   bodyHtml: string;
   preview?: boolean;
   unsubscribeUrl?: string;
   locationId?: string;
+  /** Empty for every newsletter made before the preview line existed: the email is then as it was. */
+  preheader?: string;
 }): string {
   const brandName = input.brand === 'goninja' ? 'Go Ninja' : 'LVLUP Martial Arts';
   const logoCid = input.brand === 'goninja' ? 'brand-goninja' : 'brand-lvlup';
@@ -82,7 +103,7 @@ export function wrapNewsletter(input: {
     : `<p style="margin:16px 0 0;font-size:13px;color:#6b7280">You can unsubscribe from school newsletters at any time.</p>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${brandName}</title></head>
 <body style="margin:0;background:#ffffff;color:#111827;font-family:${FONT}">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff">
+${preheaderHtml(input.preheader || '')}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff">
 <tr><td align="center" style="padding:24px 16px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff">
 <tr><td style="padding:0 0 20px"><img src="${logoSrc}" alt="${brandName}" width="${input.brand === 'goninja' ? '120' : '180'}" style="display:block;width:${input.brand === 'goninja' ? '120' : '180'}px;height:auto;border:0"></td></tr>
@@ -134,6 +155,7 @@ export function deliveredParts(input: {
   unsubscribeUrl?: string;
   preview?: boolean;
   previewImages?: Record<string, string>;
+  preheader?: string;
 }): { html: string; text: string; imageIds: string[] } | null {
   const clean = prepareBody(input.html);
   const merged = mergeNewsletterHtml(clean, input.person);
@@ -148,6 +170,7 @@ export function deliveredParts(input: {
     preview: !!input.preview,
     locationId: input.locationId,
     unsubscribeUrl: input.unsubscribeUrl,
+    preheader: input.preheader,
   });
   const text = newsletterPlainText(merged.html) || 'School newsletter';
   return { html, text: input.unsubscribeUrl ? `${text}\n\nUnsubscribe from newsletters: ${input.unsubscribeUrl}` : text, imageIds };

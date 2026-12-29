@@ -21,7 +21,7 @@
  * accepted. A card typed in at the desk arrives as a token (`opaqueData`) in place of the saved
  * method, and may be for someone who is not a student. See pos-new-card.ts.
  */
-import { askAboutTwin, earlierCharge, saleState } from './earlier-charge.ts';
+import { askAboutTwin, CARD_MAY_HAVE_PAID, earlierCharge, saleState } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload, holdsCardNumber } from './card-guard.ts';
@@ -36,7 +36,7 @@ import { canRetype, declineWords, newCardForm, newCardForPage, newCardMethod, re
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, spreadTaxAndFee, type GatewayPayment } from './payments-ledger.ts';
 import type { Sql, SqlPool } from './query.ts';
-import { assertAgreedTotal, priceSale } from './sale-pricing.ts';
+import { assertAgreedTotal, assertStockOnBill, asksForDiscount, discountRecord, holdSaleDiscounts, priceSale, saleDiscountsOn, savedSale, settleSaleDiscounts } from './sale-pricing.ts';
 import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
 import { shopTaxMilli } from './tax.ts';
 import { followUpCollectResult, type FollowUpDeps } from './payment-followup.ts';
@@ -210,6 +210,22 @@ export function buildPosChargeDraft(body: PosChargeBody): PosChargeDraft {
   };
 }
 
+/**
+ * The card did not pay, or the charge never started. Let go of the discounts held for this sale,
+ * unless a card may have been charged for it: then nobody knows yet, and they stay held.
+ */
+async function letGoIfNotPaid(db: Queryable, saleKey: string, why: string): Promise<void> {
+  try {
+    const row = (await db.query(
+      `select exists (select 1 from billing_gateway_claims c where c.idempotency_key = $1 and ${CARD_MAY_HAVE_PAID})
+           or exists (select 1 from manual_payments p where p.claim_key = $1 and p.entry_type = 'payment') as maybe`, [saleKey])).rows[0];
+    if (!row?.maybe) await settleSaleDiscounts(db, saleKey, 'void', why);
+  } catch (err) {
+    // The daily step settles what is left held. The answer about the card matters more than this.
+    console.error(JSON.stringify({ event: 'discount_hold_not_released', saleKey, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+  }
+}
+
 export function isPosChargePath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'pos') return false;
   if (method === 'GET' && parts[2] === 'categories' && parts.length === 3) return true;
@@ -290,11 +306,17 @@ export async function handlePosCharge(input: {
     throw new CrmError(400, 'idempotency_required', 'This sale has no sale number. Refresh the page and try again. Nothing was charged.');
   }
   if (!input.db) throw new CrmError(500, 'db_required', 'The saved payment method could not be read. Nothing was charged.');
+  // Discount rules, only while their switch is on. Off: everything below is as it was.
+  const discounting = await saleDiscountsOn(input.db);
   const earlier = await earlierCharge({
     db: input.db, store: input.store, actor, key, locationId: draft.locationId, memberId: draft.memberId,
     expectedTotalCents: body.expectedTotalCents,
   });
-  if (earlier) return earlier;
+  if (earlier) {
+    // The first try went through and its answer was lost. Its discounts are no longer only held.
+    if (discounting && earlier.body.charged === true) await settleSaleDiscounts(input.db, key, 'done');
+    return earlier;
+  }
   const on = chicagoToday();
   const saved = newCard
     ? await newCardMethod(input.db, env, actor, newCard, draft)
@@ -302,7 +324,17 @@ export async function handlePosCharge(input: {
       memberId: draft.memberId, locationId: draft.locationId, paymentMethodId: draft.paymentMethodId, on,
     });
   await assertCanCharge(input.db, env, saved);
-  const sale = await priceSale(input.db, { lines: draft.lines, locationId: draft.locationId, promoCode: body.promoCode, on });
+  // What is discounted is what leaves the shelf, so a discount needs the items the register saved for this sale.
+  const stock = discounting && asksForDiscount(body) ? await savedSale(input.db, key) : null;
+  if (discounting && asksForDiscount(body) && (!stock || stock.locationId !== draft.locationId)) {
+    throw new CrmError(409, 'discount_needs_sale', 'A discount needs a sale at the register. Nothing was charged.');
+  }
+  const sale = await priceSale(input.db, {
+    lines: draft.lines, locationId: draft.locationId, promoCode: body.promoCode, on,
+    ...(discounting ? { discounts: { actor, memberId: draft.memberId || null, asks: body.discounts, saleKey: key, stock: stock?.lines ?? null, rawLines: body.lineItems } } : {}),
+  });
+  // A sale the discounts made free takes no card. The register finishes it as a free sale.
+  if (discounting && sale.totalCents === 0) throw new CrmError(409, 'nothing_to_pay', 'Nothing to pay. Press Finish. Nothing was charged.');
   const due = await resolveDue(input.db, actor, body.due, { memberId: draft.memberId || null, locationId: draft.locationId, lines: draft.lines, nothing: 'Nothing was charged.' });
   // The register absorbs the processing cost, except on tuition. Only sales tax is added to a sale.
   const fee = due?.addsFee ? await loadMerchantFee(input.db, saved.schoolAccount) : { ...DEFAULT_PROCESSING_FEE, passThrough: false };
@@ -343,6 +375,22 @@ export async function handlePosCharge(input: {
   };
   // The family is at the counter, so a decline is final. Nothing retries it days later.
   const saleEnv: CollectEnv = { ...env, PAYMENT_DUNNING_ENABLED: '0', BILLING_DECLINE_RETRY_DELAY: '' };
+  // Held right before the charge, so two registers cannot give the last use of a discount twice.
+  // A sale with no discount lets go of what an earlier try under this number held.
+  if (discounting) {
+    await holdSaleDiscounts(input.db, discountRecord(sale, {
+      saleKey: key, locationId: draft.locationId, memberId: draft.memberId || null, familyId: saved.familyId || null,
+      buyerName: stock?.buyerName || newCard?.walkIn?.name || '', source: 'desk', actorEmail: actor.email || null,
+    }));
+    // With a discount, every piece that will leave the shelf has to be on this bill. Asked after the
+    // hold, which keeps the stock list as it is from here on.
+    if (asksForDiscount(body)) {
+      await assertStockOnBill(input.db, key, sale.lines, body.lineItems, 'Nothing was charged.').catch(async (err) => {
+        await letGoIfNotPaid(input.db!, key, 'Not paid');
+        throw err;
+      });
+    }
+  }
   const result = await chargeStoredProfile(saleEnv, {
     idempotencyKey: key,
     customerProfileId: saved.customerProfileId,
@@ -357,7 +405,11 @@ export async function handlePosCharge(input: {
     fee,
     runOn: on,
     detail: payment,
-  }, { store: input.store, fetch: input.fetch });
+  }, { store: input.store, fetch: input.fetch }).catch(async (err) => {
+    // The charge never started, so nothing holds these discounts any more.
+    if (discounting) await letGoIfNotPaid(input.db!, key, 'Not paid');
+    throw err;
+  });
   // A replay of an unclear charge is still unclear.
   const unconfirmed = !result.charged
     && (result.unconfirmed === true || result.inFlight || result.staffReason === 'unconfirmed');
@@ -371,10 +423,16 @@ export async function handlePosCharge(input: {
       Object.assign(payment, { brand, last4: result.last4, methodLabel: savedMethodLabel(brand, result.last4, 'card') });
     }
     const row = await recordGatewayPayment(input.db, { ...payment, transactionId: result.transactionId });
+    // Only the discounts this try held. A sale that went on with none never brings an earlier try's back.
+    if (discounting && sale.uses?.length) await settleSaleDiscounts(input.db, key, 'done');
     await settleAfterDeskPayment(input.db as unknown as SqlPool, { familyId: saved.familyId, memberId: draft.memberId, kinds: sale.lines.map(line => line.category) });
     receiptEmail = await emailSaleReceipt(input.db, input.followUp, row.paymentRef);
     paymentRef = row.paymentRef;
-  } else if (input.followUp && !unconfirmed && draft.memberId) {
+  } else if (discounting && !unconfirmed) {
+    // A clear decline. An unclear answer leaves them held, however long it takes.
+    await letGoIfNotPaid(input.db, key, 'The card was declined');
+  }
+  if (!result.charged && input.followUp && !unconfirmed && draft.memberId) {
     await followUpCollectResult(input.followUp, result, {
       source,
       locationId: draft.locationId,

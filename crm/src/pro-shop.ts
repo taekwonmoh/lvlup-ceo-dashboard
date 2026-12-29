@@ -10,12 +10,17 @@ import { CrmError } from './errors.ts';
 import { cycleWeaponForCatalog } from './cycle-weapon.ts';
 import { mayShowBought, payerOf, payersOf } from './payer-scope.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { featureOn } from './feature-flags.ts';
 import { applyStockCount, applyStockMove } from './pos-stock.ts';
 import { actorSchools, handleDesk, isDeskPath } from './pos-fulfillment.ts';
+import { handleAdpOrders, isAdpOrderPath } from './adp-order-routes.ts';
+import { adpDeskGuard, adpDeskMarks } from './adp-orders.ts';
 import { handleSales, isSalesPath } from './shop-sales-history.ts';
 import { assertShopStaff } from './sale-returns.ts';
 import { handleCustom, isCustomPath } from './shop-custom.ts';
 import { handlePicks, isPicksPath } from './shop-picks.ts';
+import { handleDiscounts, isDiscountPath } from './shop-discount-routes.ts';
+import { handleFreeSale, isFreeSalePath } from './shop-free-sale.ts';
 import { handleSaleStock, isSaleStockPath } from './shop-sales.ts';
 import type { ReportEnv } from './authnet-reports.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
@@ -173,7 +178,7 @@ export function isProShopPath(method: string, parts: string[]): boolean {
   if (parts[2] === 'orders' && method === 'GET' && parts.length === 3) return true;
   if (parts[2] === 'orders' && method === 'POST' && parts.length === 3) return true;
   if (parts[2] === 'board' && method === 'GET' && parts.length === 3) return true;
-  if (isDeskPath(method, parts) || isSaleStockPath(method, parts) || isSalesPath(method, parts) || isCustomPath(method, parts) || isPicksPath(method, parts)) return true;
+  if (isDeskPath(method, parts) || isSaleStockPath(method, parts) || isSalesPath(method, parts) || isCustomPath(method, parts) || isPicksPath(method, parts) || isDiscountPath(method, parts) || isFreeSalePath(method, parts) || isAdpOrderPath(method, parts)) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'fulfillment' && parts.length === 5) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'lines' && parts[6] === 'backorder' && parts.length === 7) return true;
   return false;
@@ -1156,9 +1161,27 @@ function cleanVariants(raw: unknown): Variant[] {
 }
 
 /** The selectable labels of a variants array (strings pass through; objects give label). */
-function variantLabels(variants: unknown): string[] {
+export function variantLabels(variants: unknown): string[] {
   if (!Array.isArray(variants)) return [];
   return variants.map(v => (v && typeof v === 'object' ? String((v as Record<string, unknown>).label ?? '') : String(v))).filter(Boolean);
+}
+
+/**
+ * A price that was more than $0.00 and is typed down to $0.00 goes in the log: who, which item, and the
+ * old price (owner, December 29, 2026). The register never takes a typed price for a shop item. It
+ * reads the price here, so this form is the one place a sale can be made free without a discount rule.
+ * The row is written in the transaction of the price change, and only while the discounts switch is on,
+ * like every other record of a free sale. It changes nothing about the save itself.
+ */
+const logsPriceToZero = (pool: Sql, newCents: unknown) => (newCents === 0 ? featureOn(pool, 'shop_discounts') : Promise.resolve(false));
+async function logPriceToZero(db: Sql, actor: Actor, before: Array<Record<string, unknown>>, via: 'item' | 'product'): Promise<void> {
+  for (const row of before.filter(one => Number(one.price_cents) > 0)) {
+    await db.query(
+      `insert into audit_log (actor_email, action, entity_type, entity_id, detail) values ($1, 'shop_price_zero', 'pro_shop_item', $2, $3::jsonb)`,
+      [actor.email, row.id, JSON.stringify({
+        sku: row.sku, name: row.name, sizes: variantLabels(row.variants), oldPriceCents: Number(row.price_cents), newPriceCents: 0, via,
+      })]);
+  }
 }
 
 /** Staff add/edit of a catalog item. Validates; never charges; rejects card/phone. */
@@ -1210,17 +1233,28 @@ async function upsertInventoryItem(pool: SqlPool, actor: Actor, body: Record<str
     // Stock is left alone. An open form holds an old count, and saving it would undo sales made since.
     const params: unknown[] = [idRaw, name, brand, category, description, priceRaw, modes, JSON.stringify(variants), photoUrl, lowStockAt, active, productGroup];
     if (hasCost) params.push(costCents);
+    const change = (db: Sql) => db.query(
+      `update pro_shop_items set
+         name = $2, brand = $3, category = $4, description = $5, price_cents = $6,
+         fulfillment_modes = $7::text[], variants = $8::jsonb, photo_url = $9,
+         low_stock_at = $10, active = $11, product_group = $12${hasCost ? ', cost_cents = $13' : ''}
+       where id = $1
+       returning ${CATALOG_COLS}`,
+      params,
+    );
+    // The switch is read before the transaction, so a failed read can never spoil the save.
+    const logZero = await logsPriceToZero(pool, priceRaw);
     let updated;
     try {
-      updated = await pool.query(
-        `update pro_shop_items set
-           name = $2, brand = $3, category = $4, description = $5, price_cents = $6,
-           fulfillment_modes = $7::text[], variants = $8::jsonb, photo_url = $9,
-           low_stock_at = $10, active = $11, product_group = $12${hasCost ? ', cost_cents = $13' : ''}
-         where id = $1
-         returning ${CATALOG_COLS}`,
-        params,
-      );
+      // A price that goes to $0.00 is saved together with its line in the log. Any other save is the one statement it was.
+      updated = logZero
+        ? await withTx(pool, async (client) => {
+          const before = (await client.query(`select id, sku, name, variants, price_cents from pro_shop_items where id = $1 for update`, [idRaw])).rows;
+          const saved = await change(client);
+          if (saved.rows[0]) await logPriceToZero(client, actor, before, 'item');
+          return saved;
+        })
+        : await change(pool);
     } catch (err) {
       if (hasCost && missingSchema(err, 'cost_cents')) {
         throw new CrmError(503, 'migration_required', 'Saving a cost is not set up yet. Nothing was changed.');
@@ -1358,6 +1392,8 @@ async function saveGroup(pool: SqlPool, actor: Actor, body: Record<string, unkno
   if (hasOwn(shared, 'lowStockAt')) set.push(['low_stock_at', cleanStock(shared.lowStockAt) ?? 5]);
   if (hasOwn(shared, 'active')) set.push(['active', shared.active !== false]);
   if (!set.length && !sizes.length) throw new CrmError(400, 'nothing_to_save', 'Nothing was changed.');
+  // Read before the transaction, so a failed read can never spoil the save.
+  const logZero = await logsPriceToZero(pool, set.find(([column]) => column === 'price_cents')?.[1]);
 
   return withTx(pool, async (client) => {
     let first: Record<string, unknown> | undefined;
@@ -1379,6 +1415,8 @@ async function saveGroup(pool: SqlPool, actor: Actor, body: Record<string, unkno
            where id = any($1::uuid[])`,
           [ids, ...set.map(([, value]) => value)],
         );
+        // `found` holds the prices from before the change, read under the lock of this transaction.
+        if (logZero) await logPriceToZero(client, actor, found, 'product');
       }
       first = (await client.query(`select ${CATALOG_COLS} from pro_shop_items where id = $1`, [ids[0]])).rows[0];
     }
@@ -1580,11 +1618,14 @@ export async function handleProShop(input: {
   const { method, parts, search, actor, body, pool, env } = input;
   if (method === 'GET' && parts[2] === 'items') return listItems(pool);
   // followUp is the mail service: an order from the members app that staff mark ready emails the family.
-  if (isDeskPath(method, parts)) return handleDesk({ method, parts, search, actor, body, pool, followUp: input.followUp });
-  if (isSaleStockPath(method, parts)) return handleSaleStock({ method, actor, body, pool, search });
+  if (isAdpOrderPath(method, parts)) return handleAdpOrders({ method, parts, search, actor, body, pool });
+  if (isDeskPath(method, parts)) { await adpDeskGuard(pool, method, parts, body, actor); return adpDeskMarks(pool, await handleDesk({ method, parts, search, actor, body, pool, followUp: input.followUp })); }
+  if (isSaleStockPath(method, parts)) return handleSaleStock({ method, actor, body, pool, search, env });
   if (isSalesPath(method, parts)) return handleSales({ method, parts, search, actor, body, pool, env, followUp: input.followUp });
   if (isCustomPath(method, parts)) return handleCustom({ method, parts, actor: assertShopStaff(actor), body, pool });
   if (isPicksPath(method, parts)) return handlePicks({ method, actor: assertShopStaff(actor), body, pool });
+  if (isFreeSalePath(method, parts)) return handleFreeSale({ method, parts, actor, body, pool, followUp: input.followUp });
+  if (isDiscountPath(method, parts)) return handleDiscounts({ method, parts, search, actor, body, pool });
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   if (method === 'GET' && parts[2] === 'board' && parts.length === 3) return readBoard(pool, actor, search);
   if (method === 'GET' && parts[2] === 'orders' && parts.length === 3) return listOrders(pool, actor, search);

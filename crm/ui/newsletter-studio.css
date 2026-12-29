@@ -32,7 +32,30 @@
 .nl-studio .nl-check input[type="checkbox"] { width: 16px; height: 16px; min-height: 16px; margin: 0; padding: 0; flex: none; accent-color: #0058f8; }
 .nl-image-bar { display: none; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
 .nl-image-bar.on { display: flex; }
+/* The new editor tools. Every rule here needs .nl-rich, which is on the page only while their switch is on. */
+.nl-rich .nl-tool, .nl-rich .nl-list button, .nl-rich .nl-chip, .nl-rich .nl-quiet, .nl-rich .nl-primary { min-height: 44px; min-width: 44px; }
+.nl-rich .nl-font { text-align: left; padding-right: 8px; }
+.nl-emoji-row { display: none; }
+.nl-emoji-row.on { display: flex; }
+.nl-emoji-row .nl-tool { font-size: 20px; padding: 4px; }
+.nl-editor-wrap { position: relative; }
+.nl-resize { position: absolute; box-sizing: border-box; outline: 2px solid #0058f8; pointer-events: none; }
+.nl-resize[hidden] { display: none; }
+/* A corner is 44 pixels to press, with a small square to see. It never scrolls the page while it is dragged. */
+.nl-handle { position: absolute; width: 44px; height: 44px; pointer-events: auto; touch-action: none; }
+.nl-handle::after { content: ""; position: absolute; left: 15px; top: 15px; width: 14px; height: 14px; box-sizing: border-box; background: #ffffff; border: 2px solid #0058f8; border-radius: 3px; }
+.nl-handle.nw { left: -22px; top: -22px; cursor: nwse-resize; }
+.nl-handle.ne { right: -22px; top: -22px; cursor: nesw-resize; }
+.nl-handle.sw { left: -22px; bottom: -22px; cursor: nesw-resize; }
+.nl-handle.se { right: -22px; bottom: -22px; cursor: nwse-resize; }
+.nl-width { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+.nl-width input { width: 84px; min-height: 44px; border: 1px solid #e5e7eb; border-radius: 12px; padding: 8px 10px; background: #ffffff; }
+.nl-image-bar #nl-size { align-self: center; }
 .nl-confirm { margin-top: 12px; padding: 12px; border: 1px solid #e5e7eb; border-radius: 12px; }
+/* A bot asks to send this newsletter. It sits above the subject, so the owner reads it first. */
+.nl-bot-ask { margin: 0 0 16px; border-color: #111827; }
+.nl-bot-ask p { margin: 0 0 10px; }
+.nl-bot-ask .big { min-height: 44px; }
 .nl-drafts-box summary { display: none; }
 .nl-drafts-box h2:first-of-type { margin-top: 0; }
 @media (min-width: 1181px) {

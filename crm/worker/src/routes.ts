@@ -52,6 +52,7 @@ import { handleBlackBeltWrite, isBlackBeltWritePath } from '../../src/black-belt
 import { handleMidtermRefresh, isMidtermRefreshPath } from '../../src/midterm-refresh.ts';
 import { handleLegacyRefresh, handleLegacyRoster, isLegacyRefreshPath, isLegacyRosterPath } from '../../src/legacy-refresh.ts';
 import { handleWave1, isPublicWave1Path, isStaffWave1Path } from '../../src/wave1-routes.ts';
+import { handleLeadPage, isLeadPagePath } from '../../src/lead-routes.ts';
 import { handleWave2, isStaffWave2Path, quoteProcessingFee } from '../../src/wave2-routes.ts';
 import { handleClassScheduler, isClassSchedulerPath } from '../../src/class-scheduler-routes.ts';
 import { handleClassSchedule, isClassSchedulePath } from '../../src/class-schedule.ts';
@@ -64,6 +65,7 @@ import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.t
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
 import { handleEmailPictures, isEmailPicturePath, isPictureUpload } from '../../src/email-picture-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
+import { handleLeadMessages, isLeadMessagesPath } from '../../src/lead-messages.ts';
 import { handleEventMessages, isEventMessagesPath } from '../../src/event-messages.ts';
 import { handleNewsletters, isNewsletterImageUpload, isNewsletterPath as isNewsletterStudioPath } from '../../src/newsletter-studio.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
@@ -90,6 +92,9 @@ import { handleRefundBookings, isRefundBookingsPath } from '../../src/refund-boo
 import { handleGymdeskHistory, isGymdeskHistoryPath } from '../../src/gymdesk-history-report.ts';
 import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
 import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
+import { handleUpgradeDues, isUpgradeDuesPath } from '../../src/upgrade-dues.ts';
+import { handleUpgradePublic, isUpgradePublicPath } from '../../src/upgrade-public.ts';
+import { handleFamilyUpgrade, isFamilyUpgradePath } from '../../src/upgrade-family.ts';
 import { handlePaymentTasks, isPaymentTasksPath } from '../../src/payment-tasks.ts';
 import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-controls.ts';
 import { sqlClaimStore } from '../../src/gateway-claim.ts';
@@ -119,6 +124,7 @@ import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-h
 import { handleFirstClassPublic, handleFirstClassStaff, isFirstClassStaffPath, isPublicFirstClassPath } from '../../src/first-class-routes.ts';
 import { handleGnAsk, isGnAskPath } from '../../src/gn-ask.ts';
 import { handleWebName, isWebNamePath } from '../../src/web-names.ts';
+import { handleAdpPublic, isAdpPublicPath } from '../../src/program-applications.ts';
 import { handleWebRequests, isWebRequestPath } from '../../src/web-requests.ts';
 import { handleMemberAnswer, isMemberAnswerPath } from '../../src/member-answers.ts';
 import { handleMemberAutomations, isMemberAutomationPath } from '../../src/member-automations-desk.ts';
@@ -221,6 +227,7 @@ import { handleConversations, isConversationPath } from '../../src/conversations
 import { authenticateBot, looksLikeBotToken } from '../../src/bot-auth.ts';
 import { handleCrmFlags, handleOwnerBots, isCrmFlagsPath, isOwnerBotPath } from '../../src/bot-admin.ts';
 import { handleBotRoutes, isBotPath, refuseBotOnStaffRoute } from '../../src/bot-routes.ts';
+import { handleBotNewsletters, isBotNewsletterImageUpload, isBotNewsletterPath } from '../../src/newsletter-bot.ts';
 import { handleOwnerPartyReview, handlePartyConcierge, isOwnerPartyReviewPath, isPartyConciergePath } from '../../src/party-concierge.ts';
 import { handleNewsletter, isNewsletterPath as isHtmlNewsletterPath } from '../../src/html-newsletter.ts';
 import { handleParticipants, isParticipantPath } from '../../src/participant-mail.ts';
@@ -1220,6 +1227,8 @@ export async function dispatchCrm(input: {
     }
     // Are family referral links on? No auth, and it never takes a code. 404 while they are off.
     if (isPublicReferralLinkPath(parts)) return await publicReferralLink(pool as unknown as SqlPool, method);
+    // Which upgrade words to show: three booleans, no sign-in, no input. All false on any error.
+    if (isUpgradePublicPath(method, parts)) return await handleUpgradePublic(pool as unknown as Queryable);
     // Public per-school "join" landing pages: a cold website prospect submits interest and
     // it becomes a CRM lead (source 'join_page'). No auth. Gated OFF by JOIN_PAGES_ENABLED
     // (default '0') — while off it validates + echoes and writes no lead. Never charges.
@@ -1285,6 +1294,7 @@ export async function dispatchCrm(input: {
     // Free first classes, called by lvlupma.com. The school's own switch decides, and no answer
     // names a family or a child.
     if (isGnAskPath(parts)) return await handleGnAsk({ method, parts, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env, origin: input.origin, clientIp: input.clientIp });
+    if (isAdpPublicPath(method, parts)) return await handleAdpPublic({ method, parts, body: readJson, pool: pool as unknown as SqlPool, env, authorization: input.authorization, clientIp: input.clientIp });
     if (isWebNamePath(parts)) return await handleWebName({ method, parts, body: readJson, pool: pool as unknown as SqlPool, env, authorization: input.authorization });
     if (isPublicFirstClassPath(parts)) {
       return await handleFirstClassPublic({
@@ -1327,6 +1337,17 @@ export async function dispatchCrm(input: {
       if (isPartyConciergePath(parts)) {
         return await handlePartyConcierge({
           method, parts, bot, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, search: url.searchParams,
+        });
+      }
+      // Newsletters as blocks. Off until newsletter_bot is on. The picture upload is bytes, not JSON.
+      if (isBotNewsletterPath(parts)) {
+        const raw = isBotNewsletterImageUpload(method, parts);
+        return await handleBotNewsletters({
+          method, parts, search: url.searchParams, bot,
+          body: raw || method === 'GET' ? {} : await readJson(),
+          rawBody: raw ? await input.readRawBody?.() : undefined,
+          contentType: input.contentType,
+          pool: pool as unknown as SqlPool, env,
         });
       }
       return await handleBotRoutes({
@@ -1421,6 +1442,10 @@ export async function dispatchCrm(input: {
         contentType: input.contentType,
         pool: pool as unknown as SqlPool,
       });
+    }
+    // One lead's texts and emails, both ways. Empty while message_leads is off.
+    if (isLeadMessagesPath(method, parts)) {
+      return await handleLeadMessages({ parts, actor, pool: pool as unknown as SqlPool });
     }
     // Staff-written email and SMS. Checked before the platform messages routes.
     if (isStaffMessagePath(method, parts)) {
@@ -2347,6 +2372,14 @@ export async function dispatchCrm(input: {
     // Installment plans: split a total into scheduled future payments. Preview + list are
     // reads; creating a plan is gated OFF by INSTALLMENTS_ENABLED (default '0'). charged is
     // always false — this schedules, it never charges.
+    // Upgrade payments: the fee, a year in full, the rest of a prepaid year. 404 while upgrade_flow is off.
+    // A charge happens only when a school lead or an owner presses, through the one-off charge path and its guards.
+    if (isUpgradeDuesPath(method, parts)) {
+      return await handleUpgradeDues({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), env, pool: pool as unknown as SqlPool,
+        store: sqlClaimStore(pool as unknown as Queryable), followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
+      });
+    }
     if (isPlanPaymentPath(method, parts)) {
       return await handlePlanPayments({
         method, parts, actor, body: method === 'GET' ? {} : await readJson(), env, db: pool as unknown as Queryable,
@@ -2819,6 +2852,12 @@ export async function dispatchCrm(input: {
         env,
       });
     }
+    // One lead, opened: the profile, a change to it, and a note. Each checks the school and the side itself.
+    // Before the older lead routes below, which take no phone number.
+    if (isLeadPagePath(method, parts)) {
+      return await handleLeadPage({ method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
+
     if (isStaffWave1Path(method, parts, url.searchParams)) {
       return await handleWave1({
         method,
@@ -2914,6 +2953,10 @@ export async function dispatchCrm(input: {
     if (isMemberSplitPath(method, parts)) {
       return await handleMemberSplit({ method, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
     }
+    // The members app's Membership upgrade page. Read only: a family cannot move a membership down here.
+    if (isFamilyUpgradePath(method, parts)) {
+      return await handleFamilyUpgrade({ actor, pool: pool as unknown as SqlPool, env });
+    }
     if (isFamilyHoldPath(method, parts)) {
       return await handleFamilyHolds({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
     }
@@ -2998,6 +3041,7 @@ export async function dispatchCrm(input: {
         locationId: url.searchParams.get('locationId'),
         side: url.searchParams.get('side'),
         near: url.searchParams.get('near'),
+        leads: url.searchParams.get('leads'),
       });
     }
 

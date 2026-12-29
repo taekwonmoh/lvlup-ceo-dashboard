@@ -142,6 +142,18 @@ export function brandForMessagingService(env: object | undefined, sid: string): 
   return brands.size === 1 ? [...brands][0] : null;
 }
 
+/**
+ * The brand whose own number a text was sent to, for a text that does not say which Messaging Service it
+ * came in on. Read from the same settings the sender uses. Null when the number is not one of ours, or
+ * when both brands are set to the same number.
+ */
+export function brandForNumber(env: object | undefined, to: string): 'lvlup' | 'goninja' | null {
+  const key = String(to || '').replace(/\D/g, '').slice(-10);
+  if (key.length !== 10) return null;
+  const brands = new Set(SCHOOL_SENDERS.filter(school => smsIdentityForSchool(env, school.id).from.replace(/\D/g, '').slice(-10) === key).map(school => school.brand));
+  return brands.size === 1 ? [...brands][0] : null;
+}
+
 export type SmsIdentity = {
   messagingServiceSid: string;
   from: string;

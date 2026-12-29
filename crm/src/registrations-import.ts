@@ -3666,7 +3666,8 @@ async function followFirstClasses(db: Sql, bookingRefs: string[], sessions: Arra
   }
   if (bookingRefs.length) {
     add((await db.query(
-      `select distinct b.lead_id from bookings b join class_sessions s on s.id = b.session_id where b.gymdesk_ref = any($1::text[]) and b.lead_id is not null and s.starts_at > now()`, [bookingRefs],
+      // A class that already started counts too. Its lead was left at New, so it stayed under Leads with a first class on the books.
+      `select distinct b.lead_id from bookings b where b.gymdesk_ref = any($1::text[]) and b.lead_id is not null`, [bookingRefs],
     )).rows);
     await db.query(
       `update leads l set pipeline_status = 'new', status = 'new' where l.pipeline_status = 'lost'

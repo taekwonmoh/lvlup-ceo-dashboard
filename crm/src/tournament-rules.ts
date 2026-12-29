@@ -376,7 +376,6 @@ const SHEET: Record<Preset, TournamentRules> = {
       group({ key: 'tiger_leaders', name: 'Tiger Leaders', who: ['member'], levels: ['tiger_leaders'], included: TRADITIONAL, extras: CREATIVE, oneCents: 3000, addOn: LEADERS }),
       group({ key: 'intermediate_advanced', name: 'Intermediate & Advanced', who: ['member'], levels: ['intermediate', 'advanced'], included: TRADITIONAL, extras: [], oneCents: 5000 }),
       group({ key: 'adp', name: 'Athlete Development', who: ['adp'], levels: ['tiger_leaders', 'beginner', 'intermediate', 'advanced'], included: ALL, extras: [], oneCents: 6000, oneEvent: lone(3000, null) }),
-      group({ key: 'adp_tigers', name: 'Athlete Development Tigers', who: ['adp'], levels: ['tigers'], included: ALL.filter(key => key !== 'sparring'), extras: [], oneCents: 6000, oneEvent: lone(3000, null) }),
     ],
     extraPrices: { adp: flat(0), member: flat(0), visiting: flat(0) },
     // LVLUP runs it: no fee.

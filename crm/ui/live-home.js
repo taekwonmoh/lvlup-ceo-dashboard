@@ -44,9 +44,11 @@
     if (away && away.noClass) rows.push(item(esc, people(away.noClass, 'student has', 'students have') + ' no class on record', 'Open Retention Radar', radar));
     if (ctx.ahead) rows.push(ctx.ahead);
     var calls = (ctx.autoTasks || '') + (ctx.firstTasks || '');
-    var known = today && (away != null || ctx.radarError);
+    // Every part has to be in for the chosen school before the page says that nothing is waiting.
+    var known = today && (away != null || ctx.radarError) && ctx.leadsKnown !== false;
     return '<section class="needs-you" aria-label="What needs you"><h2>What needs you</h2>' +
-      (rows.join('') + calls || (known ? (ctx.radarError || failed === null ? '' : '<p class="quiet">Nothing is waiting.</p>') : ctx.todayError ? '<p class="quiet">This did not load.</p>' : '<p class="quiet">Loading…</p>')) +
+      (rows.join('') + calls || (known ? (ctx.radarError || failed === null ? '' : '<p class="quiet">Nothing is waiting.</p>') : ctx.todayError ? '<p class="quiet">This did not load.</p>' : '')) +
+      (!known && !ctx.todayError ? '<p class="quiet" role="status">Loading…</p>' : '') +
       (failed === null ? '<p class="quiet">Tuition to look at could not be counted. Open Payments to fix to check.</p>' : '') +
       (ctx.radarError ? '<p class="quiet">The list of quiet students did not load. Open Retention Radar to try again.</p>' : '') + '</section>';
   }
@@ -160,23 +162,41 @@
       '<div class="home-class-list' + (list.own ? '' : ' two') + '">' + list.html + '</div></section>';
   }
 
+  /** Every class of the day was canceled with the day. The reason staff typed is said once. */
+  function closedText(off) {
+    var why = '';
+    off.forEach(function (cls) { if (!why && cls.closedDay && cls.cancelReason) why = String(cls.cancelReason); });
+    return 'Closed today.' + (why ? ' ' + why + (/[.!?]$/.test(why) ? '' : '.') : '');
+  }
+
   function classesHtml(ctx) {
     var esc = ctx.esc;
     if (ctx.sessionsError) return '<h2>Classes</h2><div class="note" role="alert"><p>' + esc(ctx.sessionsError) + '</p><button type="button" class="big" data-act="retry-sessions">Try again</button></div>';
     if (!ctx.sessions) return '<h2>Classes</h2><p class="quiet">Loading classes…</p>';
     if (!ctx.classes.length) return '<h2>Classes</h2><p class="quiet">No classes today.</p>';
+    // A canceled class is not in the day's lists. They are kept together under one fold, so a class that
+    // replaced it does not sit beside it, and a closed day does not read as a day of classes.
+    var off = ctx.classes.filter(function (cls) { return cls.status === 'cancelled'; });
+    var runs = function (row) { return row.cls.status !== 'cancelled'; };
     var day = planNow(ctx);
+    day.running = day.running.filter(runs); day.later = day.later.filter(runs); day.earlier = day.earlier.filter(runs);
     if (ctx.numbersFirst) { day.running = day.running.concat(day.open.filter(function (row) { return row.state === 'on'; })); day.later = day.open.filter(function (row) { return row.state === 'next'; }).concat(day.later); day.open = []; }
     var draw = function (row) { return classRow(ctx, row); };
     var left = day.open.concat(day.running, day.later).filter(function (row) { return row.cls.status !== 'cancelled'; });
     var first = day.open[0];
     var html = first ? '<h2>' + (first.state === 'on' ? 'On now' : first.state === 'over' ? 'Just ended' : 'Next class') + '</h2>' + sameTime(ctx, day.open) + openClass(ctx, shown(ctx, day.open)) : '';
-    if (!left.length) html += '<h2>Classes</h2><p class="quiet">No more classes today.</p>';
+    var shut = off.length === ctx.classes.length && off.some(function (cls) { return cls.closedDay; });
+    if (shut) html += '<h2>Classes</h2><p class="quiet">' + esc(closedText(off)) + '</p>';
+    else if (!left.length) html += '<h2>Classes</h2><p class="quiet">No more classes today.</p>';
     if (day.running.length) html += (first && first.state === 'on' ? '' : '<h2>On now</h2>') + day.running.map(draw).join('');
     if (day.later.length) html += '<h2>Later today</h2>' + day.later.map(draw).join('');
     if (day.earlier.length) {
       html += '<button type="button" class="home-fold" data-act="home-earlier" aria-expanded="' + (ctx.earlierOpen ? 'true' : 'false') + '"><strong>Earlier today</strong><span class="meta">' + esc(people(day.earlier.length, 'class', 'classes')) + '</span></button>' +
         (ctx.earlierOpen ? day.earlier.map(draw).join('') : '');
+    }
+    if (off.length) {
+      html += '<button type="button" class="home-fold" data-act="home-canceled" aria-expanded="' + (ctx.canceledOpen ? 'true' : 'false') + '"><strong>Canceled today</strong><span class="meta">' + esc(people(off.length, 'class', 'classes')) + '</span></button>' +
+        (ctx.canceledOpen ? off.map(function (cls) { return { cls: cls, start: minutes(cls.time), state: 'over', wait: 0 }; }).sort(function (a, b) { return a.start - b.start; }).map(draw).join('') : '');
     }
     return html;
   }
@@ -219,9 +239,10 @@
       (ctx.canEnroll === false ? '' : '<button type="button" class="big" data-act="open-enroll">Enroll a student</button>') + (ctx.firstBook ? '<button type="button" class="big" data-act="fc-new">Book a first class</button>' : '') + (ctx.canSell === false ? '' : '<button type="button" class="big" data-act="open-pos">Sell something</button>' + (ctx.mayCash === false ? '' : '<button type="button" class="big" data-act="mp-walkin-open">Record cash or a check</button>')) +
       '<a class="big" href="' + esc(ctx.clockUrl) + '" target="_blank" rel="noopener">Clock in or out</a></div>';
     var hideTuition = today ? failed === undefined : !ctx.canBill;
-    var tiles = '<div class="kpis"><div class="kpi"><span>Classes today</span><strong>' + (ctx.sessions ? ctx.classes.filter(function (cls) { return cls.status !== 'cancelled'; }).length : '—') + '</strong></div>' +
+    var classCount = ctx.classCount !== undefined ? ctx.classCount : ctx.sessions ? ctx.classes.filter(function (cls) { return cls.status !== 'cancelled'; }).length : null;
+    var tiles = '<div class="kpis"><div class="kpi"><span>Classes today</span><strong>' + (classCount == null ? '—' : classCount) + '</strong></div>' +
       tile(esc, 'Checked in', today ? today.attendanceToday : null) + (hideTuition ? '' : '<a class="kpi" href="#failed-payments"><span>Tuition to look at</span><strong>' + esc(failed == null ? '—' : String(failed)) + '</strong></a>') + '</div>';
-    var needs = room('needs', ctx.scope, !ctx.todayError && (!today || (!ctx.radar && !ctx.radarError)), needsHtml(ctx), ctx.todayError || ctx.radarError);
+    var needs = room('needs', ctx.scope, !ctx.todayError && (!today || (!ctx.radar && !ctx.radarError) || ctx.leadsKnown === false), needsHtml(ctx), ctx.todayError || ctx.radarError);
     var classes = (ctx.firstToday || '') + room('classes', ctx.scope, !ctx.sessionsError && (!ctx.sessions || !!ctx.listLoading), classesHtml(ctx), ctx.sessionsError);
     return '<section class="live-desk-now" aria-label="Front desk">' + (ctx.numbersFirst ? acts + tiles + needs + classes : classes + acts + needs + tiles) + '</section>';
   }

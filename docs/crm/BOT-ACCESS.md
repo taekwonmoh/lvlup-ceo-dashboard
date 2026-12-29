@@ -40,7 +40,9 @@ Only the platform owner can create, list, or revoke a credential. A school admin
 4. Give the bot the token as `Authorization: Bearer lvlupbot_…`.
 5. Revoke with `POST /v1/owner/bots/<id>/revoke`. A revoked or expired token is refused.
 
-Allowed actions: `first_class.read`, `first_class.attendance`, `inbox.read`, `inbox.draft`, `hold_cancel.read`, `hold_cancel.request`, `messages.preview`, `messages.draft`, `schedule.prepare`, `events.prepare`, `party.concierge`.
+Allowed actions: `first_class.read`, `first_class.attendance`, `inbox.read`, `inbox.draft`, `hold_cancel.read`, `hold_cancel.request`, `messages.preview`, `messages.draft`, `schedule.prepare`, `events.prepare`, `party.concierge`, `newsletter.test`, `newsletter.send`.
+
+`newsletter.test` sends one test copy of a newsletter to the person who made the key. `newsletter.send` lets a key ask for a newsletter to go to families, and only while the switch `newsletter_bot_send` is on. It is off. The key never sends by itself: an owner approves each newsletter in the studio first, and a key cannot approve. Both belong to the newsletter routes for a bot, which need the switch `newsletter_bot`. See [NEWSLETTER-FOR-AGENTS.md](NEWSLETTER-FOR-AGENTS.md).
 
 A bot can read first-class bookings and mark here, absent, or undo. When `first_class_followups` is on, that mark is the staff reply that starts the follow-ups in [FIRST-CLASS-FOLLOWUPS.md](FIRST-CLASS-FOLLOWUPS.md). A bot still cannot send the family message. It can read unread inbox conversations and save a reply draft. It can read hold and cancel requests and create a pending request. It can preview a message and save a draft. It can prepare a schedule or event change. It cannot send a family message, refund, charge, cancel a membership, or place or approve a hold. It cannot create or widen its own credential.
 

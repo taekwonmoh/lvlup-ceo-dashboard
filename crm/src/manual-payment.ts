@@ -40,9 +40,9 @@ import { lockDue, lockTuition, resolveDue, type DeskDue } from './desk-due.ts';
 import { settleAfterDeskPayment } from './desk-settle.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
-import { saveCountedSql, TUITION_KINDS } from './payments-ledger.ts';
+import { MEMBERSHIP_FEE, MEMBERSHIP_FEE_LABEL, saveCountedSql, TUITION_KINDS } from './payments-ledger.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
-import { assertAgreedTotal, priceSale, type PricedSale } from './sale-pricing.ts';
+import { assertAgreedTotal, assertStockOnBill, asksForDiscount, discountRecord, priceSale, recordSaleDiscounts, saleDiscountsOn, savedSale, type PricedSale } from './sale-pricing.ts';
 import { emailSaleReceipt, savedReceipt } from './sale-receipt.ts';
 import { otherOpenShares, placePayment } from './split-shares.ts';
 import { findPossibleDuplicates, type PossibleDuplicate } from './manual-payment-duplicates.ts';
@@ -91,13 +91,19 @@ export type ManualPaymentBody = {
   /** The payment form on a profile, when one of two payers paid more than their share: 'own' or 'both'. */
   splitCovers?: string;
   promoCode?: string;
+  /** Register sales, while shop_discounts is on: which discount is on which line. Never an amount for a rule. */
+  discounts?: unknown;
   /** Register sales: the total on the screen, sales tax included. */
   expectedTotalCents?: number;
   lineItems?: ManualLineInput[];
 };
 
+/** What a recorded payment can go to: the register's categories, and a membership fee, which is never tuition. */
+export type ManualCategoryId = PosCategoryId | typeof MEMBERSHIP_FEE;
+const categoryLabel = (id: string) => (id === MEMBERSHIP_FEE ? MEMBERSHIP_FEE_LABEL : posCategoryLabel(id));
+
 export type NormalizedManualLine = {
-  category: PosCategoryId;
+  category: ManualCategoryId;
   categoryLabel: string;
   description: string;
   amountCents: number;
@@ -122,7 +128,8 @@ function isRealDate(value: string): boolean {
 
 function normalizeLine(raw: ManualLineInput, index: number): NormalizedManualLine {
   const where = `Line ${index + 1}`;
-  if (!posCategoryOk(raw.category)) {
+  const fee = raw.category === MEMBERSHIP_FEE;
+  if (!fee && !posCategoryOk(raw.category)) {
     throw new CrmError(400, 'bad_category', `${where}: an unknown revenue category.`);
   }
   const amountCents = Number(raw.amountCents);
@@ -136,15 +143,16 @@ function normalizeLine(raw: ManualLineInput, index: number): NormalizedManualLin
   if (!Number.isInteger(qty) || qty <= 0 || qty > 999) {
     throw new CrmError(400, 'bad_qty', `${where}: quantity must be a whole number from 1 to 999.`);
   }
-  const description = String(raw.description || '').slice(0, 200);
+  // A fee with no note still says what it was, on the receipt and in every list.
+  const description = String(raw.description || '').slice(0, 200) || (fee ? MEMBERSHIP_FEE_LABEL : '');
   // A register page from before the server worked out tax sent it as a line of its own.
   if (/^sales tax$/i.test(description.trim())) {
     throw new CrmError(409, 'page_out_of_date', 'This page is out of date. Refresh it and ring up the sale again. Nothing was recorded.');
   }
   const kind = raw.kind === 'item' || raw.kind === 'event' ? raw.kind : 'misc';
   return {
-    category: raw.category as PosCategoryId,
-    categoryLabel: posCategoryLabel(raw.category as string),
+    category: raw.category as ManualCategoryId,
+    categoryLabel: categoryLabel(raw.category as string),
     description,
     amountCents,
     qty,
@@ -167,7 +175,7 @@ export type ManualPaymentDraft = {
   tuitionPaidOnce: boolean;
   lines: NormalizedManualLine[];
   totalCents: number;
-  byCategory: Array<{ category: PosCategoryId; label: string; amountCents: number }>;
+  byCategory: Array<{ category: ManualCategoryId; label: string; amountCents: number }>;
   charged: false;
 };
 
@@ -221,8 +229,8 @@ export function buildManualPaymentDraft(body: ManualPaymentBody, today: string =
     byCategoryMap.set(line.category, (byCategoryMap.get(line.category) || 0) + line.lineTotalCents);
   }
   const byCategory = [...byCategoryMap.entries()].map(([category, amountCents]) => ({
-    category: category as PosCategoryId,
-    label: posCategoryLabel(category),
+    category: category as ManualCategoryId,
+    label: categoryLabel(category),
     amountCents,
   }));
 
@@ -565,9 +573,20 @@ export async function handleManualPayment(input: {
     if (earlier) return earlier;
     await assertNoCardCharge(pool, saleKey);
   }
+  // Discount rules, only while their switch is on. A payment with no sale number and no discount never asks.
+  const wantsDiscount = asksForDiscount(body as ManualPaymentBody);
+  const discounting = (saleKey || wantsDiscount) ? await saleDiscountsOn(pool) : false;
+  // What is discounted is what leaves the shelf, so a discount needs the items the register saved for this sale.
+  const stock = discounting && wantsDiscount && saleKey ? await savedSale(pool, saleKey) : null;
+  if (discounting && wantsDiscount && (!stock || stock.locationId !== target.locationId)) {
+    throw new CrmError(409, 'discount_needs_sale', 'A discount needs a sale at the register. Nothing was recorded.');
+  }
   const sale = await priceSale(pool, {
     lines: draft.lines, locationId: target.locationId, promoCode: (body as ManualPaymentBody).promoCode, on: draft.paidOn,
+    ...(discounting ? { discounts: { actor, memberId: draft.memberId, asks: (body as ManualPaymentBody).discounts, saleKey, stock: stock?.lines ?? null, rawLines: (body as ManualPaymentBody).lineItems } } : {}),
   });
+  // A sale the discounts made free takes no money. The register finishes it as a free sale.
+  if (discounting && sale.totalCents === 0) throw new CrmError(409, 'nothing_to_pay', 'Nothing to pay. Press Finish. Nothing was recorded.');
   // Only a sale with its own number can be tied to a bill, because the number is what stops a second one.
   const due = saleKey ? await resolveDue(pool as unknown as Queryable, actor, body.due, {
     memberId: draft.memberId, locationId: target.locationId, lines: draft.lines, nothing: 'Nothing was recorded.',
@@ -583,9 +602,19 @@ export async function handleManualPayment(input: {
     });
     if (duplicates.length) throw new CrmError(409, 'possible_duplicate', 'Nothing was recorded.');
   };
+  // The discounts are written with the money, in one transaction, so they exist only if the payment does.
+  // A sale with no discount lets go of what a declined card under this number held.
+  const withDiscounts = discounting && saleKey ? async (client: Sql) => {
+    // With a discount, every piece that will leave the shelf has to be on this bill. The stock list is
+    // locked here, so it cannot change before the payment row is saved, and not after.
+    if (wantsDiscount) await assertStockOnBill(client, saleKey, sale.lines, (body as ManualPaymentBody).lineItems, 'Nothing was recorded.', true);
+    await recordSaleDiscounts(client, discountRecord(sale, {
+      saleKey, locationId: target.locationId, memberId: draft.memberId, familyId: target.familyId, buyerName: stock?.buyerName || '', source: 'desk', actorEmail: actor.email || null,
+    }));
+  } : null;
   let result: Awaited<ReturnType<typeof persistManualPayment>>;
   try {
-    result = await persistManualPayment(pool, draft, target, actor, sale, saleKey || null, due, lookForTwin);
+    result = await persistManualPayment(pool, draft, target, actor, sale, saleKey || null, due, withDiscounts || lookForTwin);
   } catch (err) {
     if (duplicates.length) {
       return {
