@@ -43,7 +43,7 @@ import { goNinjaSelling, staffLink } from './event-share.ts';
 import { BILLED_FIRST } from './store.ts';
 import { splitTasks } from './split-routes.ts';
 import { listTransactions } from './transactions.ts';
-import { leadJoinedSql, stageSql } from './lead-stage.ts';
+import { COMING_FIRST_CLASS, leadJoinedSql, stageSql, TRIAL_DAY } from './lead-stage.ts';
 import { notMerged } from './lead-switch.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -378,13 +378,28 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
         where ($1::text[] is null or location_id = any ($1::text[]))`,
       [scope],
     ),
+    // "Trials this week" is the trials that are coming: today and the six days after it, by the school's
+    // day (America/Chicago). The owner's answer of Dec 29, 2026. It was the seven days that ended today.
+    // First, each first class on the books, by the rule of the list the number opens (lead-lists.ts,
+    // GET /v1/leads/first-classes). Then a trial that has only a date and no class, which that list cannot show.
     countWhere(
       pool,
-      `select count(*)::int as n from leads l
-        where ${stageSql('l')} in ('trial_booked', 'trial_attended')${unmerged}
-          and ($1::text[] is null or l.location_id = any ($1::text[]))
-          and coalesce(l.trial_on, (l.created_at at time zone 'America/Chicago')::date) >= ($2::date - 6)
-          and coalesce(l.trial_on, (l.created_at at time zone 'America/Chicago')::date) <= $2::date`,
+      `select (
+         select count(*) from bookings b
+           join class_sessions s on s.id = b.session_id
+           join leads l on l.id = b.lead_id
+          where ${COMING_FIRST_CLASS}${unmerged}
+            and ($1::text[] is null or s.location_id = any ($1::text[]))
+            and ${TRIAL_DAY} between $2::date and $2::date + 6
+       )::int + (
+         select count(*) from leads l
+          where ${stageSql('l')} = 'trial_booked'${unmerged} and l.converted_member_id is null
+            and ($1::text[] is null or l.location_id = any ($1::text[]))
+            and l.trial_on between $2::date and $2::date + 6
+            and not exists (
+              select 1 from bookings b join class_sessions s on s.id = b.session_id
+               where b.lead_id = l.id and ${COMING_FIRST_CLASS} and ${TRIAL_DAY} between $2::date and $2::date + 6)
+       )::int as n`,
       [scope, weekStart],
     ),
     countWhere(
@@ -392,8 +407,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       `select count(*)::int as n from imported_leads
         where trial_on is not null
           and ($1::text[] is null or location_id = any ($1::text[]))
-          and trial_on >= ($2::date - 6)
-          and trial_on <= $2::date`,
+          and trial_on >= $2::date
+          and trial_on <= $2::date + 6`,
       [scope, weekStart],
     ),
     // How many families, never how much. Null, drawn as a dash, when this cannot be read. Left out for a login without billing.

@@ -8,7 +8,7 @@ import { SIDE_LOCATIONS, sideOf, type Side } from './brand-side.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { sourceLabel } from './lead-source.ts';
-import { leadNames } from './lead-stage.ts';
+import { COMING_FIRST_CLASS, leadNames, TRIAL_DAY } from './lead-stage.ts';
 import { notMerged } from './lead-switch.ts';
 import type { SqlPool } from './query.ts';
 
@@ -94,9 +94,9 @@ export async function upcomingFirstClasses(pool: SqlPool, actorIn: Actor | null,
        join class_sessions s on s.id = b.session_id
        join leads l on l.id = b.lead_id
        join locations loc on loc.id = s.location_id
-      where b.kind = 'trial' and b.status in ('booked', 'waitlist') and s.status = 'scheduled'
+      where ${COMING_FIRST_CLASS}
         and s.location_id = any($1::text[])
-        and (s.starts_at at time zone 'America/Chicago')::date >= $2::date${await notMerged(pool, 'l')}
+        and ${TRIAL_DAY} >= $2::date${await notMerged(pool, 'l')}
       order by s.starts_at, loc.name, b.created_at, b.id
       limit 400`,
     [scope.schools, today],
