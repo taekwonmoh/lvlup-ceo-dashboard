@@ -2,11 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import '../src/gn-sessions.ts'; // first: the party files behind it load each other in this order
-import { chicagoInstant } from '../src/dates.ts';
+import { chicagoInstant, chicagoToday } from '../src/dates.ts';
 import { bookedWords } from '../src/gn-book-email.ts';
 import { checkAges } from '../src/gn-book.ts';
 import {
-  agesOf, agesWords, CLASS_REFUND_HOURS, hasCredits, inTime, MIN_AGE, owedBack, priceOf, refundRules, refundWords, goodToKnow, type PaidFor, type PriceBook, type RuleDate,
+  agesOf, agesWords, CLASS_REFUND_HOURS, hasCredits, inTime, MIN_AGE, onWebsite, owedBack, priceOf, stillBooks, refundRules, refundWords, goodToKnow, type PaidFor, type PriceBook, type RuleDate,
 } from '../src/gn-prices.ts';
 import { classCount, isKind, isWeekly, KIND_NAMES, KINDS, plusDays, weekdayWords, whenWords } from '../src/gn-words.ts';
 
@@ -120,4 +120,27 @@ test('what families read: the rule, what to bring, and an email that says "the f
   assert.match(both.text, /at the front desk on the first day\./);
   assert.match(both.text, /Summer Camp: Take your child off 14 or more days/);
   assert.match(both.text, /Movement Academy: Cancel 24 hours or more before the first class/);
+});
+
+test('online booking closes when the first class starts, on the clock in Wisconsin, and a camp or a night still closes the day before', () => {
+  const books = (date: { kind: string; from: string; days: Array<{ on: string; start: string | null; end: string | null }> }, now: Date) => stillBooks(date as never, chicagoToday(now), now);
+  const monday = klass('2027-01-11');
+  assert.deepEqual(['2027-01-10 23:59', '2027-01-11 00:01', '2027-01-11 17:59', '2027-01-11 18:00', '2027-01-11 18:01', '2027-01-12 09:00'].map(when => books(monday, at(when.slice(0, 10), when.slice(11)))), [true, true, true, false, false, false]);
+  // The clock is the one in Wisconsin: 5:59 PM there is 23:59 UTC, the last minute of that day in London.
+  assert.equal(books(monday, new Date('2027-01-11T23:59:00Z')), true);
+  assert.equal(books(monday, new Date('2027-01-12T00:00:00Z')), false);
+  // In summer the clock there is one hour nearer to UTC.
+  const june = klass('2027-06-14');
+  assert.deepEqual([books(june, new Date('2027-06-14T22:59:00Z')), books(june, new Date('2027-06-14T23:00:00Z'))], [true, false]);
+  // No start time: it counts from the start of that day, as the refund rule does.
+  const noTime = { ...klass('2027-01-11'), days: weeks('2027-01-11', 8, null, null) };
+  assert.deepEqual([books(noTime, at('2027-01-10', '23:59')), books(noTime, at('2027-01-11', '00:00'))], [true, false]);
+  // The other programs keep their rule: the day before is the last day, whatever the start time.
+  for (const kind of ['summer_week', 'no_school_day', 'parent_night_out']) {
+    const date = { ...klass('2027-01-11', 1), kind };
+    assert.deepEqual([books(date, at('2027-01-10', '23:59')), books(date, at('2027-01-11', '00:01')), books(date, at('2027-01-11', '17:00'))], [true, false, false], kind);
+  }
+  // A class that is closed for the website, or canceled, is never there.
+  const now = at('2027-01-11', '12:00'), today = chicagoToday(now), whole = { ...monday, spots: 10, taken: 0, checking: 0, bookOpen: true };
+  assert.deepEqual([onWebsite(whole, today, now), onWebsite({ ...whole, bookOpen: false }, today, now), onWebsite({ ...whole, status: 'canceled' }, today, now)], [true, false, false]);
 });

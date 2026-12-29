@@ -36,7 +36,7 @@ import {
 import { assertNothingWaiting, assertStillPaid, mayRefund, moveDifference, refundAnswer, spotPayments, withGiveBack } from './gn-places.ts';
 import { PAID_ITEM } from './gn-paid.ts';
 import {
-  ANY_DAY, bookSettings, type BookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, owedBack, MIN_AGE, priceVersion, refundRules, refundText, refundWords, switchColumn, whyClosed, type Special,
+  ANY_DAY, bookSettings, type BookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, owedBack, MIN_AGE, priceVersion, refundRules, refundText, refundWords, stillBooks, switchColumn, whyClosed, type Special,
 } from './gn-prices.ts';
 import { assertLive, findSessions, LEFT_WITH_NOTHING, lockSessions, mySession, sessionView, withSession, type Session } from './gn-sessions.ts';
 import { lockSpot, whereIsSpot } from './gn-spots.ts';
@@ -74,7 +74,7 @@ export async function booking(ctx: Ctx): Promise<Answer> {
 
 async function bookingAnswer(ctx: Ctx, locationId: GnLocation): Promise<Answer> {
   const { pool, actor, env, today } = ctx, money = seesPaid(actor, locationId);
-  const settings = await bookSettings(pool, locationId), book = await loadPrices(pool), closed = await whyClosed(pool, env, settings), dates = await openDates(pool, locationId, today);
+  const settings = await bookSettings(pool, locationId), book = await loadPrices(pool), closed = await whyClosed(pool, env, settings), dates = await openDates(pool, locationId, today, ctx.now);
   const fee = await loadMerchantFee(pool, merchantAccountFor(locationId).merchantLocationId);
   return {
     status: 200,
@@ -289,7 +289,7 @@ export async function saveBooking(ctx: Ctx): Promise<Answer> {
     const now = await bookSettings(client, locationId);
     const turnOn = kinds.filter(kind => on[kind] === true && !now.on[kind as Kind]) as Kind[];
     if (turnOn.length) {
-      const closed = await whyClosed(client, env, now), dates = await openDates(client, locationId, today);
+      const closed = await whyClosed(client, env, now), dates = await openDates(client, locationId, today, ctx.now);
       if (closed) throw refuse(409, closed.code, `${closed.message} Nothing was saved.`);
       const none = turnOn.find(kind => !dates[kind]);
       if (none) throw refuse(409, 'no_dates', `No ${KIND_NAMES[none]} date is open. Open one first. Nothing was saved.`);
@@ -380,7 +380,7 @@ export async function openSession(ctx: Ctx, id: string): Promise<Answer> {
     if (session.bookOpen === body.open) return;
     if (body.open) {
       assertLive(session, today);
-      if (session.from <= today) throw refuse(409, 'over', 'This date has begun, so families cannot book it on the website. Nothing was saved.');
+      if (!stillBooks(session, today, ctx.now)) throw refuse(409, 'over', 'This date has begun, so families cannot book it on the website. Nothing was saved.');
       if (!fullPrice(await loadPrices(client), session)) throw refuse(409, 'no_price', 'This date has no price. Set one first. Nothing was saved.');
     }
     await client.query(`update gn_sessions set book_open = $2, updated_by = $3, updated_at = clock_timestamp() where id = $1`, [id, body.open, actor.email]);

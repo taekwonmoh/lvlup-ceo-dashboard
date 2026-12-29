@@ -251,11 +251,17 @@ export async function bookSettings(db: Db, locationId: string): Promise<BookSett
   };
 }
 
-/** Dates of each program that are open on the website and have not begun. */
-export async function openDates(db: Db, locationId: string, today: string): Promise<Record<Kind, number>> {
+/**
+ * Dates of each program that are open on the website and can still be booked there. A camp or a
+ * night: until the end of the day before. A Movement Academy class: until its first class starts.
+ */
+export async function openDates(db: Db, locationId: string, today: string, now: Date): Promise<Record<Kind, number>> {
   const rows = (await db.query(
-    `select s.kind, count(*)::int as n from gn_sessions s where s.location_id = $1 and s.status = 'on' and s.book_open
-        and (select min(d.on_day) from gn_session_days d where d.session_id = s.id) > $2::date group by s.kind`, [locationId, today])).rows;
+    `select s.kind, count(*)::int as n from gn_sessions s
+       join lateral (select d.on_day, d.start_time from gn_session_days d where d.session_id = s.id order by d.on_day limit 1) f on true
+      where s.location_id = $1 and s.status = 'on' and s.book_open
+        and (f.on_day > $2::date or (s.kind = any($3::text[]) and ((f.on_day + coalesce(f.start_time, '00:00'::time)) at time zone 'America/Chicago') > $4::timestamptz))
+      group by s.kind`, [locationId, today, KINDS.filter(isWeekly), now])).rows;
   return Object.fromEntries(KINDS.map(kind => [kind, Number(rows.find(row => row.kind === kind)?.n ?? 0)])) as Record<Kind, number>;
 }
 
@@ -269,17 +275,21 @@ export async function whyClosed(db: Db, env: PartyEnv | undefined, settings: Boo
 }
 
 /** The programs families can book on the website, now. */
-export async function programsOn(db: Db, env: PartyEnv | undefined, settings: BookSettings, today: string): Promise<Record<Kind, boolean>> {
+export async function programsOn(db: Db, env: PartyEnv | undefined, settings: BookSettings, today: string, now: Date): Promise<Record<Kind, boolean>> {
   const none = Object.fromEntries(KINDS.map(kind => [kind, false])) as Record<Kind, boolean>;
   if (!KINDS.some(kind => settings.on[kind]) || await whyClosed(db, env, settings)) return none;
-  const dates = await openDates(db, settings.locationId, today);
+  const dates = await openDates(db, settings.locationId, today, now);
   return Object.fromEntries(KINDS.map(kind => [kind, settings.on[kind] && dates[kind] > 0])) as Record<Kind, boolean>;
 }
 
 export const bookingOff = () => new CampRefusal(409, 'booking_off', `Booking on the website is closed right now. Nothing was charged. Text us at ${PARTY_TEXT}.`);
 /**
- * A date families can still book on the website: it is open and starts tomorrow or later. For a
- * Movement Academy class that is its first class: nobody joins a running class online, the desk adds
- * that child. openDates above and "open" in gn-book.ts ask the same.
+ * Whether the website can still take a booking for this date, by the clock in Wisconsin. A camp or a
+ * night closes at the end of the day before its first day. A Movement Academy class closes when its
+ * first class starts (owner, Dec 29, 2026): without a start time, at the start of that day. Nobody
+ * joins a running class online, the desk adds that child. openDates above asks the same in SQL.
  */
-export const onWebsite = (session: Session, today: string) => session.status === 'on' && session.bookOpen && session.from >= plusDays(today, 1);
+export const stillBooks = (session: Pick<Session, 'kind' | 'from' | 'days'>, today: string, now: Date): boolean =>
+  (isWeekly(session.kind) ? startsAt(session).getTime() > now.getTime() : session.from >= plusDays(today, 1));
+/** A date families can book on the website now: it is on, open, and stillBooks. */
+export const onWebsite = (session: Session, today: string, now: Date) => session.status === 'on' && session.bookOpen && stillBooks(session, today, now);

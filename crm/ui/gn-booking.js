@@ -51,11 +51,13 @@
     if (s.listCents == null) return tag(ctx, 'warn', 'alert', 'No price yet');
     return '<span class="gn-price">' + ctx.money(s.priceCents) + (s.priceCents < s.listCents ? ' <s class="gn-quiet"><span class="gn-sr">instead of </span>' + ctx.money(s.listCents) + '</s>' : '') + '</span>';
   }
+  /** The website can still take a booking for this date. A class: until its first class starts. A server from before says nothing, and then it is until the day before. */
+  function notBegun(ctx, s) { return typeof s.notBegun === 'boolean' ? s.notBegun : s.from > ctx.today; }
   /** On a date: is it on the website, and what does it cost today. */
   function siteHtml(ctx, s) {
     if (s.bookOpen === undefined || !ready(ctx) || s.status !== 'on' || s.to < ctx.today) return '';
     var one = program(bodyOf(ctx, s.locationId), s.kind);
-    var words = s.from <= ctx.today ? '' : !s.bookOpen ? tag(ctx, '', '', 'Not on the website') : one && one.live ? tag(ctx, 'ok', 'check', 'On the website') : tag(ctx, '', '', 'Ready. The website is off');
+    var words = !notBegun(ctx, s) ? '' : !s.bookOpen ? tag(ctx, '', '', 'Not on the website') : one && one.live ? tag(ctx, 'ok', 'check', 'On the website') : tag(ctx, '', '', 'Ready. The website is off');
     var price = priceHtml(ctx, s);
     return words || price ? '<p class="gn-site">' + words + price + '</p>' : '';
   }
@@ -115,7 +117,7 @@
   function programHtml(ctx, body, one) {
     if (!one) return '';
     var k = kit();
-    var list = datesOf(ctx, body.locationId, one.kind).filter(function (s) { return s.from > ctx.today; });
+    var list = datesOf(ctx, body.locationId, one.kind).filter(function (s) { return notBegun(ctx, s); });
     var student = one.prices.filter(function (row) { return row.afterSchoolCents != null; });
     var count = list.filter(function (s) { return s.bookOpen; }).length;
     return '<div class="gn-prog"><div class="gn-prog-head"><h3>' + ctx.esc(one.name) + '</h3>' + tag(ctx, one.live ? 'ok' : one.on ? 'warn' : '', one.live ? 'check' : one.on ? 'alert' : '', one.live ? 'On' : one.on ? 'On, but closed' : 'Off') + '</div>' +
@@ -140,7 +142,7 @@
   /** On the roster, for a manager. */
   function dateActsHtml(ctx, s, may) {
     if (!may.website || s.bookOpen === undefined || s.status !== 'on' || s.to < ctx.today || !ready(ctx)) return '';
-    return '<div class="gn-dateacts">' + (s.from > ctx.today ? '<span class="gn-quiet">Website</span>' + openButton(ctx, s, 'r') : '') + (may.paid === false ? '' : kit().button(ctx, 'gb-date', 'Change the price', { id: 'gb-date', 'data-id': s.id }, 'textbtn')) + '</div>' +
+    return '<div class="gn-dateacts">' + (notBegun(ctx, s) ? '<span class="gn-quiet">Website</span>' + openButton(ctx, s, 'r') : '') + (may.paid === false ? '' : kit().button(ctx, 'gb-date', 'Change the price', { id: 'gb-date', 'data-id': s.id }, 'textbtn')) + '</div>' +
       (wrong[s.id] ? '<p class="gn-wrong" role="alert">' + ctx.icon('alert') + '<span>' + ctx.esc(wrong[s.id]) + '</span></p>' : '');
   }
   function setOpen(ctx, id, at) {
@@ -332,7 +334,7 @@
 
   var BODY = {
     'switch': function (ctx) {
-      var list = datesOf(ctx, sheet.place, sheet.program).filter(function (s) { return s.bookOpen && s.from > ctx.today; });
+      var list = datesOf(ctx, sheet.place, sheet.program).filter(function (s) { return s.bookOpen && notBegun(ctx, s); });
       if (!sheet.on) return ['Turn ' + sheet.name + ' off?', '<p>Families can then no longer book it online for Go Ninja ' + ctx.side.name(sheet.place) + '. goninja.net says that booking is closed. Everybody who paid stays on the list.</p>' + wrongHtml(ctx) + foot(ctx, 'gb-switch-save', 'Turn off')];
       sheet.off = !sheet.sure;
       return ['Turn ' + sheet.name + ' on?', '<p>Families can then book and pay on goninja.net for Go Ninja ' + ctx.side.name(sheet.place) + '. These ' + (sheet.program === 'movement_academy' ? 'classes' : 'dates') + ' are open:</p><ul class="gn-lines">' + list.map(function (s) {

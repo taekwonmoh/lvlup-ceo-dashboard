@@ -152,18 +152,19 @@ export async function campAnswers(run: () => Promise<Answer>): Promise<Answer> {
 type Input = { method: string; parts: string[]; search: URLSearchParams; body: Record<string, unknown>; pool: SqlPool; env: PartyEnv; clientIp?: string; deps?: PartyDeps };
 type Ctx = Input & { today: string; now: Date; deps: PartyDeps; ip: string };
 
-async function switches({ pool, env, today }: Ctx): Promise<Answer> {
+async function switches({ pool, env, today, now }: Ctx): Promise<Answer> {
   const programs: Record<string, Record<Kind, boolean>> = {};
-  for (const id of GN_LOCATIONS) programs[id] = await programsOn(pool, env, await bookSettings(pool, id), today);
+  for (const id of GN_LOCATIONS) programs[id] = await programsOn(pool, env, await bookSettings(pool, id), today, now);
   return { status: 200, body: { programs } };
 }
 
-async function open({ pool, env, today, search }: Ctx): Promise<Answer> {
+async function open({ pool, env, today, now, search }: Ctx): Promise<Answer> {
   const locationId = readLocation(search.get('locationId')), kind = search.get('kind');
   if (kind !== null && !isKind(kind)) throw bad('bad_kind', 'Choose Summer Camp, a no-school day, Parent Night Out, or Movement Academy.');
-  const settings = await bookSettings(pool, locationId), on = await programsOn(pool, env, settings, today), book = await loadPrices(pool);
+  const settings = await bookSettings(pool, locationId), on = await programsOn(pool, env, settings, today, now), book = await loadPrices(pool);
   const kinds = KINDS.filter(one => on[one] && (!kind || one === kind));
-  const sessions = kinds.length ? (await findSessions(pool, `s.location_id = $1 and s.kind = any($2::text[]) and s.status = 'on' and s.book_open and d.first_day::date > $3::date`, [locationId, kinds, today])) : [];
+  // A class that starts today is still there until its first class starts. Every other date ends the day before.
+  const sessions = kinds.length ? (await findSessions(pool, `s.location_id = $1 and s.kind = any($2::text[]) and s.status = 'on' and s.book_open and d.first_day::date >= $3::date`, [locationId, kinds, today])).filter(session => onWebsite(session, today, now)) : [];
   return {
     status: 200,
     body: {
@@ -191,10 +192,10 @@ async function open({ pool, env, today, search }: Ctx): Promise<Answer> {
 }
 
 /** What the website may book: the program is on, the date is open, and it has not begun. */
-async function websiteRule({ pool, env, today }: Ctx, settings: BookSettings) {
-  const on = await programsOn(pool, env, settings, today);
+async function websiteRule({ pool, env, today, now }: Ctx, settings: BookSettings) {
+  const on = await programsOn(pool, env, settings, today, now);
   if (!KINDS.some(kind => on[kind])) throw bookingOff();
-  return (session: Session) => on[session.kind] && onWebsite(session, today);
+  return (session: Session) => on[session.kind] && onWebsite(session, today, now);
 }
 
 const QUOTES = 200;
@@ -346,9 +347,9 @@ async function usedWith(pool: SqlPool, credits: Credit[]): Promise<Map<string, S
 }
 const creditWords = (credit: Credit, on: Session | undefined): string => (credit.state === 'used' ? `The free credit for this date is used${on ? `: ${placeWords(on)}` : ''}.` : `${credit.child.split(' ')[0]} has one free ${credit.program} date. It has no end date.`);
 /** What the website books: the program is on at that location, the date is open, and it has not begun. A credit needs no card, so nothing about cards is asked. */
-async function creditRule({ pool, today }: Pick<Ctx, 'pool' | 'today'>): Promise<(session: Session) => boolean> {
+async function creditRule({ pool, today, now }: Pick<Ctx, 'pool' | 'today' | 'now'>): Promise<(session: Session) => boolean> {
   const all = new Map(await Promise.all(GN_LOCATIONS.map(async id => [id, await bookSettings(pool, id)] as const)));
-  return session => { const settings = all.get(session.locationId)!; return settings.campsOn && settings.on[session.kind] && onWebsite(session, today); };
+  return session => { const settings = all.get(session.locationId)!; return settings.campsOn && settings.on[session.kind] && onWebsite(session, today, now); };
 }
 /** Dates at both locations for the credits nobody used yet. */
 async function creditDates(ctx: Ctx, credits: Credit[]): Promise<Session[]> {
@@ -503,7 +504,7 @@ export async function handleCampBook(input: Input, now = new Date()): Promise<An
     if (route === 'POST pay') return withTags(pool, 'gn_orders', ctx.body, body => campAnswers(() => pay({ ...ctx, body })));
     if (route === 'GET pay-config') {
       return plainly(async () => {
-        const locationId = readLocation(ctx.search.get('locationId')), on = await programsOn(pool, env, await bookSettings(pool, locationId), ctx.today);
+        const locationId = readLocation(ctx.search.get('locationId')), on = await programsOn(pool, env, await bookSettings(pool, locationId), ctx.today, ctx.now);
         if (!KINDS.some(kind => on[kind])) return { status: 200, body: { ready: false, message: 'Booking on the website is closed right now.' } };
         return { status: 200, body: { ...await partyCardForm(pool, env, locationId, ctx.deps.fetch) } };
       });

@@ -391,3 +391,15 @@ test('three names under one number: a short name that fits two children stays ap
   // A pass without a number or an email is one child on every week.
   assert.deepEqual([plan(file(a, b, book(PASS, '06/14/2027', '', 'Avery Sample', ''))).kids.length], [3]);
 });
+
+test('a child who was carried over to a Movement Academy class is never "not in this list": this file has no classes', async () => {
+  const id = (await rows(`insert into gn_sessions (location_id, kind, name, spots, price_cents, min_age, max_age) values ('goninjaW', 'movement_academy', 'Ages 5-6', 10, 13900, 5, 6) returning id`))[0].id;
+  for (let i = 0; i < 8; i += 1) await rows(`insert into gn_session_days (session_id, on_day, start_time, end_time) values ('${id}', date '2027-01-11' + ${i * 7}, '18:00', '18:30')`);
+  const kid = (await rows(`insert into gn_kids (location_id, first_name, last_name, parent_name, parent_phone, source) values ('goninjaW', 'Quinn', 'Example', 'Dana Example', '608-555-0150', 'gymdesk') returning id`))[0].id;
+  await rows(`insert into gn_spots (session_id, kid_id, paid_how, paid_cents, paid_note, source, created_by) values ('${id}', '${kid}', 'gymdesk', 13900, 'Paid in GymDesk', 'gymdesk', 'carry-over')`);
+  await save(plan(file(ROWS[1], ROWS[2])));
+  // A camp place that is in an older file and not in this one is still asked about. The class is left alone.
+  const done = await save(plan(file(ROWS[1])));
+  assert.equal(done.counts['places not in this list, to check'], 1);
+  assert.deepEqual(await rows(`select p.status, p.note, p.paid_how from gn_spots p where p.session_id = '${id}'`), [{ status: 'on', note: null, paid_how: 'gymdesk' }]);
+});

@@ -3,9 +3,11 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { plusDays, weekdayOf } from '../src/gn-words.ts';
+import { chicagoInstant, chicagoToday } from '../src/dates.ts';
+import { openDates } from '../src/gn-prices.ts';
 import { allowRefunds, gateway, pool, TODAY } from './money-desk.ts';
 import {
-  addWeek, ask, BASE, buyer, clearCamps, closeCamps, code, day, family, familyCode, front, kid, lead, ledger, newKey, night, openCamps, owner, pay, quote, roster, rowOf, settleAll, spots, STAFF, takeOff, taken, token,
+  addWeek, ask, attention, BASE, buyer, clearCamps, closeCamps, code, day, family, familyCode, front, kid, lead, ledger, newKey, night, openCamps, owner, pay, quote, roster, rowOf, settleAll, spots, STAFF, takeOff, taken, token,
 } from './camps-desk.ts';
 
 before(() => openCamps('crm_movement_academy'));
@@ -93,7 +95,7 @@ test('what is open: the weekday, every class day, the ages, the price, and spots
   const id = await addClass({ spots: 3 }), late = await addClass({ name: 'Ages 8 to 12', start: '19:15', end: '20:00', minAge: 8, maxAge: 12, cents: 15900, spots: 1 });
   await addClass({ open: false, name: 'Closed' });
   await addClass({ cents: null, name: 'No price yet' });
-  await addClass({ from: 0, name: 'Starts today' });
+  await addClass({ from: 0, name: 'Began today', start: '00:00', end: '00:30' });
   await addClass({ locationId: 'goninjaV', name: 'Verona' });
   await carriedOver(late);
   const answer = await open(), [one, two] = answer.sessions;
@@ -158,7 +160,8 @@ test('ages: the website keeps to the ages of the class, a 4-year-old fits a clas
 });
 
 test('online booking closes at the first class, and the desk still adds a child until the last class, at the full price', async () => {
-  const running = await addClass({ from: 0 }), over = await addClass({ from: -70, name: 'Last term' }), next = await addClass({ from: 1, name: 'Starts tomorrow', start: '19:15', end: '20:00' });
+  // Its first class was at midnight today, so it runs whatever the time is now.
+  const running = await addClass({ from: 0, start: '00:00', end: '00:30' }), over = await addClass({ from: -70, name: 'Last term' }), next = await addClass({ from: 1, name: 'Starts tomorrow', start: '19:15', end: '20:00' });
   assert.deepEqual((await open()).sessions.map((row: any) => row.sessionId), [next]);
   assert.deepEqual(code(await pay({ children: [five([running])], expectedTotalCents: 14303 })), [409, 'not_open']);
   const quoted = await ask(front, 'POST', `${STAFF}/orders/quote`, deskCart([five([running])]));
@@ -169,6 +172,51 @@ test('online booking closes at the first class, and the desk still adds a child 
   await pool.query(`update gn_session_days set on_day = on_day - 21 where session_id = $1`, [running]);
   assert.equal((await deskPay(front, [five([running], { first: 'Sam' })])).body.status, 'paid');
   assert.deepEqual(code(await ask(front, 'POST', `${STAFF}/orders/quote`, deskCart([five([over])]))), [409, 'not_open']);
+});
+
+test('online booking is open until the first class starts, then closed, and the camps and nights keep the day before', async () => {
+  await pool.query(`update gn_settings set book_weeks_on = false, book_days_on = false`);
+  const id = await addClass();
+  await startsIn(id, 2);
+  assert.deepEqual((await open()).sessions.map((row: any) => row.sessionId), [id], 'two hours before the first class it is still on the website');
+  assert.equal((await switches()).goninjaW.movement_academy, true);
+  assert.equal((await roster(id)).session.notBegun, true);
+  assert.equal((await pay({ children: [five([id])] })).body.status, 'paid');
+  // A manager can still close it for the website and open it again on that day.
+  const site = (to: boolean) => ask(owner, 'POST', `${STAFF}/sessions/${id}/booking`, { open: to });
+  assert.deepEqual([(await site(false)).body.session.bookOpen, (await site(true)).body.session.bookOpen], [false, true]);
+  // The first class began a few minutes ago.
+  await startsIn(id, -0.1);
+  assert.deepEqual([(await open()).on, (await open()).sessions], [false, []]);
+  assert.equal((await switches()).goninjaW.movement_academy, false);
+  assert.equal((await roster(id)).session.notBegun, false);
+  assert.deepEqual(code(await quote({ children: [five([id], { first: 'Sam' })] })), [409, 'booking_off']);
+  assert.deepEqual(code(await pay({ children: [five([id], { first: 'Sam' })], expectedTotalCents: 14303 })), [409, 'booking_off']);
+  // With another class still open the program is on, and the one that began is refused by itself.
+  const next = await addClass({ name: 'Starts later', start: '19:15', end: '20:00' });
+  assert.deepEqual((await open()).sessions.map((row: any) => row.sessionId), [next]);
+  assert.deepEqual(code(await pay({ children: [five([id], { first: 'Sam' })], expectedTotalCents: 14303 })), [409, 'not_open']);
+  assert.equal(gateway.sent.length, 1, 'no card was asked after the start');
+  await site(false);
+  assert.deepEqual(code(await site(true)), [409, 'over']);
+  // The desk still books a child into the running class.
+  assert.equal((await deskPay(front, [five([id], { first: 'Sam' })])).body.status, 'paid');
+  assert.equal(await taken(id), 2);
+});
+
+test('what counts as open, minute by minute: a class until its start time in Wisconsin, a camp week or a night until the day before', async () => {
+  await pool.query(`update gn_settings set book_weeks_on = true, book_nights_on = true`);
+  const first = day(21);
+  await addClass({ from: 21 });                                       // 6:00 PM
+  await addClass({ from: 21, name: 'No time yet', start: null as never, end: null as never });
+  await addWeek({ on: first });                                       // 7:45 AM
+  await addWeek({ kind: 'parent_night_out', name: 'Parent Night Out', on: first });
+  const count = async (dayOf: string, time: string) => { const now = chicagoInstant(dayOf, time), n = await openDates(pool, 'goninjaW', chicagoToday(now), now); return [n.movement_academy, n.summer_week, n.parent_night_out]; };
+  assert.deepEqual(await count(plusDays(first, -1), '23:59'), [2, 1, 1]);
+  assert.deepEqual(await count(first, '00:00'), [1, 0, 0], 'the camp and the night closed with the day before, and so did the class without a time');
+  assert.deepEqual(await count(first, '17:59'), [1, 0, 0]);
+  assert.deepEqual(await count(first, '18:00'), [0, 0, 0]);
+  assert.deepEqual(await count(plusDays(first, 1), '09:00'), [0, 0, 0]);
 });
 
 test('a child carried over from GymDesk is on the list and counts toward the limit', async () => {
@@ -182,6 +230,97 @@ test('a child carried over from GymDesk is on the list and counts toward the lim
   const full = await pay({ children: [five([id], { first: 'Sam' })], expectedTotalCents: 14303 });
   assert.ok(full.status === 409 && /charged/.test(full.body.error.message), JSON.stringify(full.body));
   assert.equal(gateway.sent.length, 1);
+});
+
+test('the last spot is sold once: two families press Pay at the same moment, one is booked and one card is asked', async () => {
+  const id = await addClass({ spots: 10 });
+  for (let i = 0; i < 9; i += 1) await carriedOver(id, `Carried${i}`);
+  assert.deepEqual([(await open()).sessions[0].left, (await open()).sessions[0].full], [1, false]);
+  const other = { name: 'Casey Sample', email: 'casey@example.test', phone: '608-555-0177' };
+  const both = await Promise.all([
+    pay({ children: [five([id])], expectedTotalCents: 14303 }),
+    pay({ children: [five([id], { first: 'Sam', last: 'Other' })], buyer: other, expectedTotalCents: 14303 }),
+  ]);
+  settleAll();
+  assert.deepEqual(both.map(reply => reply.body.status === 'paid').sort(), [false, true], JSON.stringify(both.map(reply => reply.body)));
+  const lost = both.find(reply => reply.body.status !== 'paid')!;
+  assert.ok(lost.status === 409 && lost.body.error.code === 'full' && /nothing was charged/i.test(lost.body.error.message), JSON.stringify(lost.body));
+  assert.ok(!/Carried|Example|dana/i.test(JSON.stringify(lost.body)), 'and it does not say who has the spots');
+  assert.equal(gateway.sent.length, 1);
+  assert.deepEqual([await taken(id), (await open()).sessions[0].full], [10, true]);
+  // The desk cannot go over the limit either, with a card or by hand.
+  assert.deepEqual(code(await ask(front, 'POST', `${STAFF}/orders/quote`, deskCart([five([id], { first: 'Lee' })]))), [409, 'full']);
+  const byHand = await ask(front, 'POST', `${STAFF}/sessions/${id}/kids`, { key: newKey(), new: { first: 'Lee', last: 'Sample', birthDate: '2021-02-03', parentName: 'Pat Sample', parentPhone: '608-555-0188' } });
+  assert.deepEqual(code(byHand), [409, 'full'], JSON.stringify(byHand.body));
+});
+
+test('a child carried over from GymDesk: no staff action writes a card refund, whatever the clock says', async () => {
+  const id = await addClass(), other = await addClass({ name: 'Another class', start: '19:15', end: '20:00' });
+  await carriedOver(id);
+  const owed = async () => (await pool.query(`select count(*)::int as n from gn_spots where refund_due_cents is not null`)).rows[0].n;
+  // Moved to another class: the note goes along, and nothing is owed.
+  const row = await rowOf(id, 'Quinn');
+  const moved = await ask(owner, 'POST', `${STAFF}/spots/${row.spotId}/move`, { version: row.version, sessionId: other });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.deepEqual([moved.body.row.paid.how, moved.body.row.paid.cents, moved.body.difference], ['gymdesk', 13900, null]);
+  assert.deepEqual([await taken(id), await taken(other)], [0, 1]);
+  // Taken off in time, with "give everything back": the words say where, and no refund is written down.
+  const there = await rowOf(other, 'Quinn');
+  assert.match(there.rule.words, /It was not paid here, so give it back where it was paid/);
+  const off = await ask(owner, 'POST', `${STAFF}/spots/${there.spotId}/remove`, { version: there.version, reason: 'Family moved away', giveBack: 'all' });
+  assert.deepEqual([off.status, off.body.refund, off.body.credit], [200, null, null], JSON.stringify(off.body));
+  assert.equal(await owed(), 0);
+  // It cannot be put back as a card payment, and there is no credit for it.
+  const gone = (await roster(other)).off[0];
+  assert.deepEqual([gone.canPutBack, gone.canGiveCredit, gone.refund], [false, false, null]);
+  assert.deepEqual(code(await ask(owner, 'POST', `${STAFF}/spots/${gone.spotId}/back`, { version: gone.version })), [409, 'not_paid']);
+  // We cancel the class after a late take-off: the page asks, and "give the money back" is refused for it.
+  const late = await addClass({ name: 'Late class', start: '17:00', end: '17:30' });
+  await carriedOver(late, 'Robin');
+  await startsIn(late, 3);
+  const robin = await rowOf(late, 'Robin');
+  assert.deepEqual([robin.rule.cents, robin.rule.credit], [0, false]);
+  assert.equal((await ask(owner, 'POST', `${STAFF}/spots/${robin.spotId}/remove`, { version: robin.version, reason: 'Sick' })).status, 200);
+  assert.equal((await ask(owner, 'POST', `${STAFF}/sessions/${late}/cancel`, { reason: 'Coach is away' })).status, 200);
+  const asked = (await attention()).canceled;
+  assert.deepEqual(asked.map((one: any) => [one.child, one.paidHow, one.leftCents]), [['Robin Example', 'gymdesk', 0]]);
+  assert.match(asked[0].words, /paid in GymDesk, so money goes back there/);
+  assert.deepEqual(code(await ask(owner, 'POST', `${STAFF}/spots/${asked[0].spotId}/canceled`, { version: asked[0].version, giveBack: true })), [409, 'not_paid']);
+  assert.equal((await ask(owner, 'POST', `${STAFF}/spots/${asked[0].spotId}/canceled`, { version: asked[0].version, giveBack: false })).status, 200);
+  assert.equal(await owed(), 0);
+  assert.equal(gateway.sent.length, 0);
+  assert.equal((await ledger()).length, 0, 'and nothing of it is CRM income');
+});
+
+test('migration 305 and its undo on a database that already has camps, prices and sign-ups', async () => {
+  const sql = (name: string) => readFileSync(new URL('../migrations/' + name, import.meta.url), 'utf8');
+  const week = await addWeek();
+  assert.equal((await pay({ children: [kid([week])] })).body.status, 'paid');
+  settleAll();
+  const counts = async () => (await pool.query(`select (select count(*) from gn_sessions)::int as dates, (select count(*) from gn_spots where status = 'on')::int as spots, (select count(*) from gn_prices)::int as prices, (select count(*) from gn_price_steps)::int as steps, (select count(*) from gn_orders)::int as orders`)).rows[0];
+  const before = await counts();
+  await pool.query(`update gn_settings set book_academy_on = false`);
+  try {
+    await pool.query(sql('undo/305_gn_movement_academy.sql'));
+    const columns = (await pool.query(`select count(*)::int as n from information_schema.columns where (table_name = 'gn_settings' and column_name = 'book_academy_on') or (table_name = 'gn_sessions' and column_name in ('min_age', 'max_age'))`)).rows[0].n;
+    assert.equal(columns, 0);
+    assert.equal((await pool.query(`select count(*)::int as n from schema_migrations where name = '305_gn_movement_academy.sql'`)).rows[0].n, 0);
+    await assert.rejects(pool.query(`insert into gn_sessions (location_id, kind, name) values ('goninjaW', 'movement_academy', 'No')`), (err: any) => err.constraint === 'gn_sessions_kind_check');
+    assert.deepEqual(await counts(), before, 'no record was touched');
+    // This Worker on the database from before: camps answer as ever, and Movement Academy is simply off.
+    assert.deepEqual((await switches()).goninjaW, { summer_week: true, no_school_day: false, parent_night_out: false, movement_academy: false });
+    assert.deepEqual((await open('')).sessions.map((row: any) => [row.sessionId, row.minAge, row.maxAge]), [[week, 7, null]]);
+    assert.equal((await roster(week)).kids.length, 1);
+    // A second undo changes nothing.
+    await pool.query(sql('undo/305_gn_movement_academy.sql'));
+  } finally {
+    await pool.query('rollback').catch(() => {});
+    await pool.query(sql('305_gn_movement_academy.sql'));
+    await pool.query(`insert into schema_migrations (name) values ('305_gn_movement_academy.sql') on conflict do nothing`);
+  }
+  assert.deepEqual(await counts(), before);
+  assert.deepEqual((await pool.query(`select book_academy_on, book_weeks_on from gn_settings where location_id = 'goninjaW'`)).rows[0], { book_academy_on: false, book_weeks_on: true }, 'off again after it is applied anew');
+  assert.deepEqual((await pool.query(`select min_age, max_age from gn_sessions where id = $1`, [week])).rows[0], { min_age: null, max_age: null });
 });
 
 test('taking a child off: everything back until 24 hours before the first class, then nothing, and never a free credit', async () => {
@@ -226,7 +365,8 @@ test('staff add a class: weekly for N weeks, its ages, limit and price, two on o
   assert.deepEqual(code(twice), [409, 'date_exists']);
   assert.match(twice.body.error.message, /starts on that day at that time/);
   // Up to 16 classes within 20 weeks.
-  assert.equal((await add(owner, { name: 'Long', days: weekly(22, 16) })).status, 201);
+  assert.deepEqual(code(await add(owner, { name: 'No number', days: weekly(22, 16) })), [400, 'bad_spots'], 'a class never takes the 40 spots of a camp by itself');
+  assert.equal((await add(owner, { name: 'Long', days: weekly(22, 16), spots: 12 })).status, 201);
   assert.deepEqual(code(await add(owner, { name: 'Too many', days: weekly(23, 17) })), [400, 'bad_date']);
   assert.deepEqual(code(await add(owner, { name: 'Too far apart', days: [{ on: day(24), start: '18:00', end: '18:30' }, { on: plusDays(day(24), 147), start: '18:00', end: '18:30' }] })), [400, 'bad_date']);
   assert.deepEqual(code(await add(owner, { name: 'Bad ages', days: weekly(25, 8), minAge: 9, maxAge: 8 })), [400, 'bad_age']);

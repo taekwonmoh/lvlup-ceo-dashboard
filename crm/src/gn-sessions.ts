@@ -20,7 +20,7 @@ import {
 import { atLocation, loadKids, lockLiveKid, type KidView } from './gn-kids.ts';
 import { findCredits, freeCredit } from './gn-credits.ts';
 import { mayGivePart, spotPayments, stillPays, type Payment } from './gn-places.ts';
-import { bookSettings, hasCredits, HIGHEST_CENTS, inTime, loadPrices, LOWEST_CENTS, MAX_AGE, owedBack, priceOf } from './gn-prices.ts';
+import { bookSettings, hasCredits, HIGHEST_CENTS, inTime, loadPrices, LOWEST_CENTS, MAX_AGE, owedBack, priceOf, stillBooks } from './gn-prices.ts';
 import { paidFor } from './gn-spots.ts';
 import { CLASS_SPAN_DAYS, clockWords, isDay, isGnLocation, isKind, isTime, isWeekly, KIND_NAMES, KINDS, MOST_CLASSES, MOST_SPOTS, ONE_CHILD_TWICE, plusDays, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
@@ -40,6 +40,8 @@ export type SessionView = Omit<Session, 'ownPriceCents' | 'ownAfterSchoolCents'>
   left: number; signUp: string; words: string; missing: { allergies: number; pickup: number; waiver: number }; here: { in: number; pickedUp: number } | null;
   /** Came last evening and not picked up yet. The list of a night that is over stays open for them. */
   late: number;
+  /** The website can still take a booking for it, by the clock in Wisconsin (stillBooks in gn-prices.ts). */
+  notBegun: boolean;
 };
 
 // ---------------------------------------------------------------------------
@@ -134,6 +136,8 @@ export async function sessionViews(db: Db, actor: Actor, sessions: Session[], to
     const visit = visits.find(row => row.session_id === session.id);
     return {
       ...session, ...pricesFor(actor, session, price), left: Math.max(0, session.spots - session.taken),
+      // The website can still take a booking for it: a class until its first class starts, any other date until the day before.
+      notBegun: stillBooks(session, today, now),
       ...signUpWords(session.taken, session.spots, { canceled: session.status === 'canceled', over: session.to < today }),
       missing: { allergies: kids.filter(missesAllergies).length, pickup: kids.filter(kid => !kid.pickup.length).length, waiver: kids.filter(kid => !kid.waivers[session.locationId]?.on).length },
       here: day ? { in: visit?.in ?? 0, pickedUp: visit?.pickedUp ?? 0 } : null,
@@ -347,6 +351,8 @@ export async function addSession(ctx: Ctx): Promise<Answer> {
     needPaid(actor, locationId);
     if (typeof price !== 'number' || !Number.isInteger(price) || price < LOWEST_CENTS || price > HIGHEST_CENTS) throw refuse(400, 'bad_price', 'The price has to be from $1 to $5,000. Nothing was saved.');
   }
+  // A class is small. Without its own number it would take the 40 of a camp, and the website would sell them.
+  if (weekly && spots === null) throw refuse(400, 'bad_spots', 'Type how many children fit in this class. Nothing was saved.');
   const made = await withTx(pool, async client => {
     // One at a time for a location, so the same date is not added twice.
     await client.query(`select location_id from gn_settings where location_id = $1 for update`, [locationId]);
