@@ -579,10 +579,12 @@ test('a waiting upgrade whose change was taken away, and an upgrade whose studen
   const waits = await upgraded({ effectiveOn: plus(5) });
   await w.pool.query(`delete from membership_transfers where membership_id = $1`, [waits.kid.membership]);
   refused(await take(manager, waits.fee, { paymentMethodId: waits.method, expectedTotalCents: 35947 }), 409, 'upgrade_ended', ENDED);
-  // The upgrade was made, then a manager moved the student back to standard before the fee was taken.
+  // The upgrade was made, then the student was moved back to standard before the fee was taken.
+  // A manager cannot do that by themselves: an owner decides about the fee, and here leaves it open.
   const { kid, method, fee } = await upgraded();
   const standard = await w.plan('waunakee', 'Standard', 19900);
-  ok(await change(manager, kid, { toPlanId: standard, amountCents: 19900 }));
+  refused(await change(manager, kid, { toPlanId: standard, amountCents: 19900 }), 409, 'fee_unpaid');
+  ok(await change(owner, kid, { toPlanId: standard, amountCents: 19900, unpaidFee: { dueId: fee.dueId, decision: 'stays_open' } }));
   const view = ok(await w.call(manager, 'GET', `/v1/upgrades?memberId=${kid.member}`)).upgrades[0].dues[0];
   assert.deepEqual([view.kind, view.canTake, view.why], ['fee', false, 'ended']);
   refused(await take(manager, fee, { paymentMethodId: method, expectedTotalCents: 35947 }), 409, 'upgrade_ended', ENDED);

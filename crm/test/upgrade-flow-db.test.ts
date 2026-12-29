@@ -967,8 +967,9 @@ test('one student never has two open upgrade fees', async () => {
   const kid = await w.kid({ cents: 19900, dueOn: DUE });
   const standard = await w.plan('waunakee', 'Standard', 19900);
   ok(await change(desk, kid, { toPlanId: adp, upgrade: yes() }));
-  // A manager moves the student back before the fee is taken. Then the front desk upgrades again.
-  ok(await change(manager, kid, { toPlanId: standard, amountCents: 19900 }));
+  // An owner moves the student back before the fee is taken, and leaves the fee open. Then the front desk upgrades again.
+  const open = await w.one(`select d.id::text as id from membership_upgrade_dues d join membership_upgrades u on u.id = d.upgrade_id where u.membership_id = $1 and d.kind = 'fee'`, [kid.membership]);
+  ok(await change(owner, kid, { toPlanId: standard, amountCents: 19900, unpaidFee: { dueId: open.id, decision: 'stays_open' } }));
   const seen = ok(await change(desk, kid, { toPlanId: adp, preview: true }));
   assert.deepEqual([seen.upgrade.fee.listCents, seen.upgrade.fee.dueCents, seen.upgrade.fee.why, seen.upgrade.tuition.newCents], [0, 0, 'already_open', 25900]);
   // A page that still shows the fee is told the amounts changed.
@@ -1043,4 +1044,139 @@ test('a promotion whose bills cannot be found on the day stops the change, and s
 test('the rhythm sentence reads as a sentence for a bill that is not monthly or every 4 weeks', async () => {
   const kid = await w.kid({ cents: 5000, cadence: 'weekly', dueOn: DUE });
   stop(await change(desk, kid, { toPlanId: adp, preview: true }), 'price_required', 'This family pays weekly. The set upgrade prices are for monthly and every 4 weeks. A manager types the agreed price.');
+});
+
+// ---------------------------------------------------------------------------
+// The owner's answers of December 29, 2026
+// ---------------------------------------------------------------------------
+
+const feeOf = (kid: Kid) => w.one(
+  `select d.id::text as id, u.id::text as upgrade, d.state, d.amount_cents from membership_upgrade_dues d join membership_upgrades u on u.id = d.upgrade_id where u.membership_id = $1 and d.kind = 'fee' order by d.created_at limit 1`, [kid.membership]);
+
+test('a fee that was paid counts for good: stepped down to the standard membership and upgraded again, there is no second fee', async () => {
+  const standard = await w.plan('waunakee', 'Standard', 19900);
+  for (const [first, second] of [[adp, adp], [tigers, tigers], [tigers, adp], [adp, tigers]]) {
+    const kid = await w.kid({ cents: 19900, dueOn: DUE });
+    ok(await change(desk, kid, { toPlanId: first, upgrade: yes() }));
+    const up = await upgradeOf(kid);
+    assert.deepEqual((await duesOf(up.id)).map(due => [due.kind, due.amount_cents, due.state]), [['fee', 34900, 'due']]);
+    await w.pool.query(`update membership_upgrade_dues set state = 'paid', paid_on = $2::date where upgrade_id = $1 and kind = 'fee'`, [up.id, TODAY]);
+    // The fee is paid, so a manager steps the student down with no question about it. The change is made today.
+    const down = ok(await change(manager, kid, { toPlanId: standard, amountCents: 19900 }));
+    assert.deepEqual([down.waiting, (await line(kid.schedule)).plan_name, (await line(kid.schedule)).amount_cents], [false, 'Standard', 19900]);
+    // Upgraded again: the fee is $0.00 because it was paid, and the save makes no fee to take.
+    const seen = ok(await change(desk, kid, { toPlanId: second, preview: true }));
+    assert.deepEqual([seen.upgrade.fee.listCents, seen.upgrade.fee.dueCents, seen.upgrade.fee.why], [0, 0, 'already_paid']);
+    // A page that still shows the fee is told the amounts changed, and nothing is saved.
+    stop(await change(desk, kid, { toPlanId: second, upgrade: yes({ expectedFeeCents: 34900 }) }), 'changed');
+    const again = ok(await change(desk, kid, { toPlanId: second, upgrade: yes({ expectedFeeCents: 0 }) }));
+    assert.deepEqual(again.upgrade.dues, []);
+    const fees = await w.rows(`select d.state, d.amount_cents from membership_upgrade_dues d join membership_upgrades u on u.id = d.upgrade_id where u.member_id = $1 and d.kind = 'fee'`, [kid.member]);
+    assert.deepEqual(fees, [{ state: 'paid', amount_cents: 34900 }]);
+  }
+  // Paid another way, as an owner wrote it down, counts the same.
+  const other = await w.kid({ cents: 19900, dueOn: DUE });
+  ok(await change(desk, other, { toPlanId: adp, upgrade: yes() }));
+  await w.pool.query(`update membership_upgrade_dues set state = 'paid_elsewhere', closed_by = 'owner@example.test', closed_note = 'Check 2051' where upgrade_id = $1 and kind = 'fee'`, [(await upgradeOf(other)).id]);
+  ok(await change(manager, other, { toPlanId: standard, amountCents: 19900 }));
+  assert.equal(ok(await change(desk, other, { toPlanId: adp, preview: true })).upgrade.fee.why, 'already_paid');
+  // A fee an owner closed as not owed was never paid: the next upgrade has its fee.
+  const never = await w.kid({ cents: 19900, dueOn: DUE });
+  ok(await change(desk, never, { toPlanId: adp, upgrade: yes() }));
+  await w.pool.query(`update membership_upgrade_dues set state = 'not_owed', closed_by = 'owner@example.test', closed_note = 'Agreed' where upgrade_id = $1 and kind = 'fee'`, [(await upgradeOf(never)).id]);
+  ok(await change(manager, never, { toPlanId: standard, amountCents: 19900 }));
+  assert.deepEqual([ok(await change(desk, never, { toPlanId: adp, preview: true })).upgrade.fee.dueCents], [34900]);
+  await noMoney();
+});
+
+test('an upgrade fee that is not paid when a student is moved back: everybody but an owner is stopped, and an owner answers each time', async () => {
+  const standard = await w.plan('waunakee', 'Standard', 19900);
+  const kid = await w.kid({ cents: 19900, dueOn: DUE });
+  ok(await change(desk, kid, { toPlanId: adp, upgrade: yes() }));
+  const fee = await feeOf(kid);
+  const notPaid = 'The $349.00 upgrade fee for Athlete Development Program is not paid.';
+  const askOwner = `${notPaid} An owner decides what happens to the fee before this student leaves the program. Nothing was changed.`;
+  const back = { toPlanId: standard, amountCents: 19900 };
+  const open = { dueId: fee.id, decision: 'stays_open' };
+
+  // The front desk and a manager are stopped on the first look and on the save, whatever they send with it.
+  for (const who of [desk, manager]) {
+    for (const body of [{ ...back, preview: true }, back, { ...back, unpaidFee: open }, { toPlanId: standard }]) {
+      const out = await change(who, kid, body);
+      stop(out, 'fee_unpaid', askOwner);
+      assert.deepEqual([out.body.askOwner, out.body.unpaidFee], [true, { dueId: fee.id, upgradeId: fee.upgrade, kind: 'adp', programName: 'Athlete Development Program', cents: 34900, state: 'due' }]);
+    }
+  }
+  // An owner sees the question on the first look.
+  const seen = ok(await change(owner, kid, { ...back, preview: true }));
+  assert.deepEqual([seen.unpaidFee.dueId, seen.unpaidFee.cents, seen.unpaidFee.message, seen.unpaidFee.tick], [fee.id, 34900,
+    `${notPaid} Take it or close it under Upgrade payments first. Or tick the box to leave it open.`, 'Leave the fee open. It stays on the list of upgrade payments, and this change does not charge it.']);
+  // And is stopped on the save until the answer names this fee.
+  for (const answer of [undefined, true, 'stays_open', { decision: 'stays_open' }, { dueId: fee.upgrade, decision: 'stays_open' }, { dueId: fee.id }]) {
+    const out = await change(owner, kid, { ...back, unpaidFee: answer });
+    stop(out, 'fee_unpaid', `${notPaid} Take it or close it under Upgrade payments first. Or tick the box to leave it open. Nothing was changed.`);
+    assert.equal(out.body.askOwner, false);
+  }
+  assert.deepEqual([(await line(kid.schedule)).plan_name, (await log('upgrade_fee_left_open', kid.membership)).length], ['Athlete Development Program', 0]);
+  // A move inside the program is no step down: nobody is asked. (The price question is its own stop.)
+  const adpTwo = await w.plan('waunakee', 'ADP Evening', 25900);
+  await group('ADP Evening', 'adp');
+  assert.equal(ok(await change(manager, kid, { toPlanId: adpTwo, amountCents: 25900, preview: true })).unpaidFee, undefined);
+
+  // The owner leaves it open. The change is made, the answer is on record, the fee row is untouched, and nothing is charged.
+  const done = ok(await change(owner, kid, { ...back, unpaidFee: open }));
+  assert.deepEqual([done.waiting, (await line(kid.schedule)).plan_name, (await feeOf(kid)).state], [false, 'Standard', 'due']);
+  assert.deepEqual((await log('upgrade_fee_left_open', kid.membership)).map(row => [row.actor_email, row.detail.dueId, row.detail.amountCents, row.detail.decision, row.detail.charged]),
+    [['owner@example.test', fee.id, 34900, 'stays_open', false]]);
+  // Each time: upgraded again (the one open fee is the fee), a manager is stopped again when moving the student back.
+  ok(await change(desk, kid, { toPlanId: adp, upgrade: yes({ expectedFeeCents: 0 }) }));
+  stop(await change(manager, kid, back), 'fee_unpaid', askOwner);
+  // An answer from last time is not an answer for another fee: a student with their own fee is not covered by it.
+  const second = await w.kid({ cents: 19900, dueOn: DUE });
+  ok(await change(desk, second, { toPlanId: adp, upgrade: yes() }));
+  stop(await change(owner, second, { ...back, unpaidFee: open }), 'fee_unpaid');
+  await noMoney();
+});
+
+test('the unpaid fee question is asked for Tiger Leaders and Legacy too, for a waiting step down, and not once the fee is settled', async () => {
+  const standard = await w.plan('waunakee', 'Standard', 19900);
+  // Tiger Leaders, with $100.00 off the fee: the amount asked about is what is still to pay.
+  const tiger = await w.kid({ cents: 19900, dueOn: DUE });
+  ok(await change(desk, tiger, { toPlanId: tigers, upgrade: yes({ feeDiscountCents: 10000, feeDiscountNote: 'Spring promotion' }) }));
+  stop(await change(manager, tiger, { toPlanId: standard, amountCents: 19900, effectiveOn: plus(5) }), 'fee_unpaid',
+    'The $249.00 upgrade fee for Tiger Leaders is not paid. An owner decides what happens to the fee before this student leaves the program. Nothing was changed.');
+  // A step down saved for a later day is asked the same way, and waits like any change.
+  const fee = await feeOf(tiger);
+  const later = ok(await change(owner, tiger, { toPlanId: standard, amountCents: 19900, effectiveOn: plus(5), unpaidFee: { dueId: fee.id, decision: 'stays_open' } }));
+  assert.deepEqual([later.waiting, (await line(tiger.schedule)).plan_name, (await log('upgrade_fee_left_open', tiger.membership)).length], [true, 'Tiger Leaders', 1]);
+
+  // Legacy: the $200.00 fee, and a move from Legacy to anything that is not Legacy.
+  const four = await w.kid({ cents: 19900, cadence: 'every_4_weeks', dueOn: DUE });
+  ok(await change(manager, four, { toPlanId: legacy, upgrade: yes() }));
+  for (const to of [standard, adp]) {
+    stop(await change(manager, four, { toPlanId: to, amountCents: 19900 }), 'fee_unpaid',
+      'The $200.00 upgrade fee for Legacy is not paid. An owner decides what happens to the fee before this student leaves the program. Nothing was changed.');
+  }
+  // A payment that is still being checked is not a paid fee.
+  const checking = await w.kid({ cents: 19900, dueOn: DUE });
+  ok(await change(desk, checking, { toPlanId: adp, upgrade: yes() }));
+  await w.pool.query(`update membership_upgrade_dues set state = 'charging', attempts = 1 where id = $1`, [(await feeOf(checking)).id]);
+  stop(await change(manager, checking, { toPlanId: standard, amountCents: 19900 }), 'fee_unpaid',
+    'A payment of the $349.00 upgrade fee for Athlete Development Program is still being checked. An owner decides what happens to the fee before this student leaves the program. Nothing was changed.');
+  // Paid, paid another way, or closed as not owed by an owner: nobody is asked.
+  for (const state of ['paid', 'paid_elsewhere', 'not_owed']) {
+    const kid = await w.kid({ cents: 19900, dueOn: DUE });
+    ok(await change(desk, kid, { toPlanId: adp, upgrade: yes() }));
+    await w.pool.query(`update membership_upgrade_dues set state = $2 where id = $1`, [(await feeOf(kid)).id, state]);
+    const seen = ok(await change(manager, kid, { toPlanId: standard, amountCents: 19900, preview: true }));
+    assert.equal(seen.unpaidFee, undefined, state);
+    ok(await change(manager, kid, { toPlanId: standard, amountCents: 19900 }));
+  }
+  // With the upgrade step off the change is as it was before this round: no question, no record.
+  const off = await w.kid({ cents: 19900, dueOn: DUE });
+  ok(await change(desk, off, { toPlanId: adp, upgrade: yes() }));
+  await flag('upgrade_flow', false);
+  ok(await change(manager, off, { toPlanId: standard, amountCents: 19900 }));
+  assert.equal((await log('upgrade_fee_left_open', off.membership)).length, 0);
+  await noMoney();
 });

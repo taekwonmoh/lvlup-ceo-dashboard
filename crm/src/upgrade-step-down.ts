@@ -16,6 +16,10 @@
  * Otherwise the school is asked, and nothing changes for the family until a manager sets the
  * plan and the price. Legacy is never stepped down here.
  *
+ * An upgrade fee that is not paid (owner, December 29, 2026: "Ask me each time"): the family's ask is
+ * never saved by itself. The school is asked, the list of step downs to finish names the fee, and
+ * only an owner finishes it. The owner's answer goes with the save. See unpaidFeeStop in upgrade-flow.ts.
+ *
  * A parent does this for their own household, an adult member for themselves. A child's own
  * login and a staff "View as family" cannot.
  */
@@ -28,7 +32,8 @@ import { addDays } from './hold-proration.ts';
 import { assertFamilyRate } from './member-payment-methods.ts';
 import { maySetPrice, saveFamilyStepDown, transferMembership, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
 import { assertUuid, FRESH, isUuid, withTx, type Sql, type SqlPool } from './query.ts';
-import { billFacts, firstBillFrom, groupsOf, isPrepaid, isSplit, linePays, type FlowLine } from './upgrade-flow.ts';
+import { billFacts, firstBillFrom, groupsOf, isPrepaid, isSplit, linePays, unpaidFeeOf, UNPAID_FEE_WORDS, type FlowLine, type UnpaidFee } from './upgrade-flow.ts';
+import { platformRoleOf } from './scope.ts';
 import { payWords } from './plan-offers.ts';
 
 type Result = { status: number; body: unknown };
@@ -184,7 +189,9 @@ async function workOut(db: Reader, row: Record<string, any>, today: string): Pro
   let afterCents: number | null = null;
   let toPlanId: string | null = null;
   const top = upgradeOf(0);
-  if (top && top.agreed === false && !laterPrice && Number(top.new_cents) === base.nowCents && Number(line.amount_cents) === Number(top.new_cents)) {
+  // The upgrade fee is not paid: an owner decides what happens to it, so the school is asked and no price is shown.
+  const feeOpen = !!(await unpaidFeeOf(db, membershipId));
+  if (!feeOpen && top && top.agreed === false && !laterPrice && Number(top.new_cents) === base.nowCents && Number(line.amount_cents) === Number(top.new_cents)) {
     // A Tiger Leader who moved to ADP: the change before it must be the Tiger Leaders upgrade, and the two must fit.
     const under = top.kind === 'tl_to_adp' ? upgradeOf(1) : null;
     const first = top.kind !== 'tl_to_adp' ? top
@@ -308,13 +315,16 @@ export async function handleFamilyUpgrade(input: {
 
 export type StepDownAsk = {
   id: string; membershipId: string; memberId: string; memberName: string; locationId: string; planName: string; onDate: string; late: boolean; askedAt: string | null; nowCents: number | null; pays: string;
-  /** This login may set the plan and the price. The front desk only sees the ask. */
+  /** This login may set the plan and the price. The front desk only sees the ask. With a fee that is not paid, only an owner. */
   canFinish: boolean;
+  /** The upgrade fee that is not paid, with the sentence for the card. Null: there is none. */
+  unpaidFee: (UnpaidFee & { message: string; tick: string }) | null;
 };
 
 /** Step downs a family asked for that still need a plan and a price from a manager. */
 export async function openStepDownAsks(db: Reader, actor: Actor, schools: string[], today: string): Promise<StepDownAsk[]> {
   if (!schools.length) return [];
+  const flowOn = await featureOn(db as Sql, 'upgrade_flow');
   const rows = (await db.query(
     `/* step-down-asks */ select d.id::text as id, d.membership_id::text as membership_id, d.member_id::text as member_id, d.location_id, d.on_date::text as on_date, d.asked_at,
             btrim(concat_ws(' ', m.first_name, m.last_name)) as member_name, p.name as plan_name, l.amount_cents, l.discount_bps, l.rate_2027_cents, l.rate_effective_on::text as rate_effective_on, l.billing_cadence
@@ -324,13 +334,21 @@ export async function openStepDownAsks(db: Reader, actor: Actor, schools: string
       where d.state = 'asked' and d.location_id = any($1::text[]) ${FRESH} order by d.on_date, d.asked_at limit 200`,
     [schools],
   )).rows;
-  return rows.filter(row => canSeeLocation(actor, String(row.location_id)) && moneyReaches(actor, String(row.location_id))).map(row => ({
-    id: String(row.id), membershipId: String(row.membership_id), memberId: String(row.member_id), memberName: String(row.member_name || ''), locationId: String(row.location_id),
-    planName: String(row.plan_name || ''), onDate: dayOf(row.on_date)!, late: dayOf(row.on_date)! <= today,
-    askedAt: row.asked_at instanceof Date ? row.asked_at.toISOString() : row.asked_at ? String(row.asked_at) : null,
-    nowCents: row.amount_cents == null ? null : linePays(row as any, today), pays: row.billing_cadence ? paysWords(row.billing_cadence) : '',
-    canFinish: maySetPrice(actor, String(row.location_id)),
-  }));
+  const owner = platformRoleOf(actor) === 'owner';
+  const out: StepDownAsk[] = [];
+  for (const row of rows.filter(one => canSeeLocation(actor, String(one.location_id)) && moneyReaches(actor, String(one.location_id)))) {
+    // Only read while the upgrade step is on, as the stop itself is.
+    const unpaid: UnpaidFee | null = flowOn ? await unpaidFeeOf(db, String(row.membership_id)) : null;
+    out.push({
+      id: String(row.id), membershipId: String(row.membership_id), memberId: String(row.member_id), memberName: String(row.member_name || ''), locationId: String(row.location_id),
+      planName: String(row.plan_name || ''), onDate: dayOf(row.on_date)!, late: dayOf(row.on_date)! <= today,
+      askedAt: row.asked_at instanceof Date ? row.asked_at.toISOString() : row.asked_at ? String(row.asked_at) : null,
+      nowCents: row.amount_cents == null ? null : linePays(row as any, today), pays: row.billing_cadence ? paysWords(row.billing_cadence) : '',
+      canFinish: maySetPrice(actor, String(row.location_id)) && (!unpaid || owner),
+      unpaidFee: unpaid ? { ...unpaid, message: `${UNPAID_FEE_WORDS.what(unpaid)} ${owner ? UNPAID_FEE_WORDS.ownerPicks : UNPAID_FEE_WORDS.askOwnerFinish}`, tick: UNPAID_FEE_WORDS.tick } : null,
+    });
+  }
+  return out;
 }
 
 export async function handleStaffStepDown(input: {
@@ -387,7 +405,8 @@ export async function handleStaffStepDown(input: {
   const next = line ? firstBillFrom(dayOf(line.due), line.billing_cadence, facts.anchorDay, addDays(today, 1)) : null;
   const asked = dayOf(ask.on_date)!;
   const effectiveOn = [asked, next || addDays(today, 1)].sort()[1];
-  const saved = await transferMembership(pool, input.env, { actor, membershipId, toPlanId, amountCents, effectiveOn, reason: STEP_DOWN_WORDS.reason } as Parameters<typeof transferMembership>[2]);
+  // A fee that is not paid stops here for anybody but an owner, and for an owner until the answer is sent with it.
+  const saved = await transferMembership(pool, input.env, { actor, membershipId, toPlanId, amountCents, effectiveOn, reason: STEP_DOWN_WORDS.reason, unpaidFee: body.unpaidFee } as Parameters<typeof transferMembership>[2]);
   const made = (saved.body as Record<string, any>)?.transfer;
   if (saved.status !== 200 || !made?.transferId) return saved;
   await withTx(pool, async client => {
