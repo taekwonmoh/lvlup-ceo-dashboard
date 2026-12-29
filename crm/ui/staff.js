@@ -1494,6 +1494,7 @@
     var allowed = ui.allowedSchools;
     return Object.assign({
       rules: rules, classById: classById, sessions: ui.liveSessions, reloadSessions: pullLiveSessions, compose: can('messaging') ? openQuickCompose : null, mayCancel: mayCancelClass(),
+      familiesTold: function () { if (window.CrmFirstClass && sideNow() !== 'goninja') window.CrmFirstClass.load(firstCtx()); },
       openSchedule: function () { if (ui.tab !== 'schedule') { ui.tab = 'schedule'; ui.drawer = ''; ui.moreOpen = false; go('#schedule'); } },
       schools: previewSchools().map(function (row) { return row.id; }).filter(function (id) { return !allowed || !allowed.length || allowed.indexOf(id) >= 0; }),
     }, studioCtx());

@@ -154,6 +154,7 @@ const BOOKING_WORDS: Record<string, string> = {
   first_class_confirmed: 'Family confirmed the first class',
   first_class_called: 'Staff called about the first class',
   first_class_no_more_calls: 'No more calls about the first class',
+  first_class_told_by_message: 'Told by text or email that the class was canceled',
   first_class_canceled: 'First class canceled',
   first_class_not_real: 'Marked as not a real lead',
   first_class_gymdesk_added: 'First class copied from GymDesk',

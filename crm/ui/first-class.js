@@ -177,7 +177,9 @@
     if (t.kind === 'came') return ['Call ' + p.name + ': came to a first class ' + p.when + ' and has not joined yet.', 'Ask how it went and help them join. ' + callText(t)];
     if (t.kind === 'missed') return ['Call back: ' + p.name + ' did not come ' + p.when + '.', callText(t)];
     if (t.kind === 'canceled') return ['Call back: ' + p.name + ' canceled ' + p.when + '.', ''];
-    if (t.kind === 'school_canceled') return ['Call back: we canceled ' + p.name + '’s class on ' + p.when + '.', ''];
+    // This one closes by itself when the canceled class is emailed and texted from the Schedule and the message reaches
+    // this family. While it is here, no message of ours has reached them.
+    if (t.kind === 'school_canceled') return ['Call back: we canceled ' + p.name + '’s class on ' + p.when + '.', 'Nobody has told them yet.'];
     if (t.kind === 'ask') return ['Asked for a time: ' + names(t.people) + (p.age ? ', age ' + t.people.map(function (row) { return row.age; }).join(', ') : '') + '.', [t.askedFor || '', t.call > 1 ? callText(t) : ''].filter(Boolean).join(' ')];
     return ['Started but did not book: ' + names(t.people) + '.', 'The time they picked was taken.' + (t.call > 1 ? ' ' + callText(t) : '')];
   }
