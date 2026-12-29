@@ -47,6 +47,8 @@ export type OutboundRequest = {
   to: string;
   idempotencyKey: string;
   memberId?: string | null;
+  /** The lead this is for, kept on the log. Callers set it only while the `message_leads` switch is on. */
+  leadId?: string | null;
   /** Per-member opt-out for this channel. Staff codes ignore it. */
   optedOut?: boolean;
   hardSuppressed?: boolean;
@@ -269,6 +271,7 @@ function baseEntry(req: OutboundRequest, status: LogEntry['status'], reason: str
     providerMessageId: extra.providerMessageId ?? null,
     idempotencyKey: req.idempotencyKey,
     memberId: req.memberId ?? null,
+    ...(req.leadId ? { leadId: req.leadId } : {}),
     notBefore: extra.notBefore ?? null,
     preview: extra.preview ?? null,
     payload: extra.payload ?? null,

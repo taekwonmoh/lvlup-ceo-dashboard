@@ -182,7 +182,7 @@
       ? '<strong>' + esc(it.subjectOrPreview) + '</strong> ' + shown(esc, it.pictured || it.body, it.conversationId) : shown(esc, it.pictured || it.body || it.subjectOrPreview || '', it.conversationId);
     var inside = '<span class="mc-row-top"><span class="mc-way ' + (received ? 'in' : 'out') + '">' + (received ? 'In' : 'Out') + '</span><strong>' + esc(title) + '</strong><span class="meta">' + esc(ctx.when(it.at)) + '</span></span>' +
       '<span class="mc-row-text">' + text + '</span>' +
-      '<span class="meta">' + esc([kindName(it.channel), name && address ? show(address) : '', where(ctx, it.locationId)].filter(Boolean).join(' · ')) +
+      '<span class="meta">' + esc([kindName(it.channel), it.partyKind === 'lead' ? 'Lead' : '', name && address ? show(address) : '', where(ctx, it.locationId)].filter(Boolean).join(' · ')) +
       (note ? ' · <span class="mc-bad">' + esc(note) + '</span>' : '') + '</span>';
     return it.conversationId
       ? '<button type="button" class="mc-row" data-act="mc-open" data-id="' + esc(it.conversationId) + '">' + inside + '</button>'

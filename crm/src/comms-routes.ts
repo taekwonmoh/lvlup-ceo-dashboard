@@ -13,6 +13,8 @@ import { shownAddresses } from './lesson-alert-admin.ts';
 import { familyMarketingOptIn } from './automation-run.ts';
 import { REVIEW_URL, saveReviewLink } from './review-link.ts';
 import { HELD_BY_MAIL_SERVICE } from './outbound-log.ts';
+import { featureOn } from './feature-flags.ts';
+import { LEAD_NAME } from './lead-messages.ts';
 import { isSeparate, mayShowBought, payerOf, payersOf } from './payer-scope.ts';
 import { threadDestinations } from './staff-messages.ts';
 import { recordAutomationTag } from './tag-effects.ts';
@@ -492,6 +494,8 @@ function previewOf(value: unknown, max = 140): string {
  * student at a school the reader does not have is not named: the phone or email shows. The phone
  * or email of a private lesson instructor shows only to a login that may see it.
  * With `side`, only that brand's schools, and the texts with no school sent to its number.
+ * While the `message_leads` switch is on, a message to or from a lead is named after the lead and
+ * carries `leadId` and `partyKind: 'lead'`.
  * Reading only — no send path here.
  */
 async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams) {
@@ -514,6 +518,9 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
   }
   const limitRaw = Number(search.get('limit') || '50');
   const limit = Math.min(200, Math.max(1, Number.isFinite(limitRaw) ? Math.trunc(limitRaw) : 50));
+  // The lead columns are there once migration 286 has run. The switch says so.
+  const leadsOn = await featureOn(pool as never, 'message_leads');
+  const leadOf = (row: string) => leadsOn ? `${row}.lead_id` : 'null::uuid';
 
   const rows = await pool.query(
     `select h.* from (
@@ -531,7 +538,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          null::text as destination,
          t.location_id as location_id,
          null::text as sender,
-         null::text as pictured
+         null::text as pictured,
+         null::uuid as lead_id
        from transactional_messages t
        where t.status <> 'sending' and t.reason is distinct from 'desk_copy' and ($1 = 'owner' or t.location_id = any($2::text[]))
        union all
@@ -549,7 +557,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          null,
          e.location_id,
          null,
-         null
+         null,
+         null::uuid
        from automation_step_runs r
        join automation_enrollments e on e.id = r.enrollment_id
        left join members m on m.id = e.member_id
@@ -570,7 +579,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          null,
          i.location_id,
          i.from_address,
-         null
+         null,
+         ${leadOf('i')}
        from inbound_messages i
        where ($1 = 'owner' or i.location_id = any($2::text[]) or ${unfiledOnSide('i', '$8')})
        union all
@@ -579,8 +589,9 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          'out',
          'sent',
          o.channel,
-         case when $1 = 'owner' or om.location_id = any($2::text[])
-              then nullif(btrim(coalesce(om.first_name, '') || ' ' || coalesce(om.last_name, '')), '') end,
+         ${leadsOn ? 'coalesce(' : ''}case when $1 = 'owner' or om.location_id = any($2::text[])
+              then nullif(btrim(coalesce(om.first_name, '') || ' ' || coalesce(om.last_name, '')), '') end${leadsOn ? `,
+              case when $1 = 'owner' or ol.location_id = any($2::text[]) then ${LEAD_NAME('ol')} end)` : ''},
          case when o.idempotency_key like 'staff-message:%' then null else o.kind end,
          o.payload->>'subject',
          case when o.idempotency_key like 'staff-message:%' then coalesce(o.payload->>'text', o.preview) end,
@@ -589,9 +600,11 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          o.payload->>'to',
          o.location_id,
          null,
-         case when o.idempotency_key like 'staff-message:%' then o.payload->>'pictured' end
+         case when o.idempotency_key like 'staff-message:%' then o.payload->>'pictured' end,
+         ${leadOf('o')}
        from outbound_message_log o
-       left join members om on om.id = o.member_id
+       left join members om on om.id = o.member_id${leadsOn ? `
+       left join leads ol on ol.id = o.lead_id` : ''}
        where o.kind not in ('staff_2fa', 'lesson_alert')
          and ($1 = 'owner' or o.location_id = any($2::text[]))
      ) h
@@ -625,6 +638,7 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
       subjectOrPreview: textShown(actor, row.location_id, subjectOrPreview),
       body: row.body == null ? null : textShown(actor, row.location_id, previewOf(row.body, 600)),
       ...(row.pictured ? { pictured: textShown(actor, row.location_id, row.pictured) } : {}),
+      ...(row.lead_id ? { leadId: String(row.lead_id), partyKind: 'lead' as const } : {}),
       status: row.status,
       at: row.at,
     };

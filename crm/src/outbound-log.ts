@@ -24,6 +24,8 @@ export type LogEntry = {
   providerMessageId: string | null;
   idempotencyKey: string;
   memberId: string | null;
+  /** The lead a message was for. Set only while the `message_leads` switch is on (migration 286 has the column). */
+  leadId?: string | null;
   notBefore: string | null;
   preview: string | null;
   /** A waiting quiet-hours SMS, or `{ to }` plus the text of a staff-written message. Service role only. */
@@ -159,11 +161,12 @@ export function dbOutboundLog(db: Queryable): OutboundLog {
       return res.rows[0] ? view(res.rows[0]) : null;
     },
     async insert(entry) {
+      // The lead column is named only for a row that has a lead, so a database without 286 keeps every other row.
       await db.query(
         `insert into outbound_message_log
            (kind, channel, location_id, status, reason, provider_message_id,
-            idempotency_key, member_id, not_before, preview, payload, original_masked)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)`,
+            idempotency_key, member_id, not_before, preview, payload, original_masked${entry.leadId ? ', lead_id' : ''})
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12${entry.leadId ? ', $13' : ''})`,
         [
           entry.kind,
           entry.channel,
@@ -177,6 +180,7 @@ export function dbOutboundLog(db: Queryable): OutboundLog {
           entry.preview,
           entry.payload ? JSON.stringify(entry.payload) : null,
           entry.originalMasked || null,
+          ...(entry.leadId ? [entry.leadId] : []),
         ],
       );
     },

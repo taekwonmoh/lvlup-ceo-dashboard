@@ -7,6 +7,7 @@
     opted_out: 'Opted out',
     missing_name: 'Missing a name used in this message',
     same_contact: 'Same contact as another student here, so that family gets one message',
+    no_text_consent: 'Lead who did not agree to texts. Text them one at a time, or email them',
   };
 
   function newId() {

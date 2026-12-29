@@ -64,6 +64,7 @@ import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.t
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
 import { handleEmailPictures, isEmailPicturePath, isPictureUpload } from '../../src/email-picture-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
+import { handleLeadMessages, isLeadMessagesPath } from '../../src/lead-messages.ts';
 import { handleEventMessages, isEventMessagesPath } from '../../src/event-messages.ts';
 import { handleNewsletters, isNewsletterImageUpload, isNewsletterPath as isNewsletterStudioPath } from '../../src/newsletter-studio.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
@@ -1421,6 +1422,10 @@ export async function dispatchCrm(input: {
         contentType: input.contentType,
         pool: pool as unknown as SqlPool,
       });
+    }
+    // One lead's texts and emails, both ways. Empty while message_leads is off.
+    if (isLeadMessagesPath(method, parts)) {
+      return await handleLeadMessages({ parts, actor, pool: pool as unknown as SqlPool });
     }
     // Staff-written email and SMS. Checked before the platform messages routes.
     if (isStaffMessagePath(method, parts)) {
@@ -2998,6 +3003,7 @@ export async function dispatchCrm(input: {
         locationId: url.searchParams.get('locationId'),
         side: url.searchParams.get('side'),
         near: url.searchParams.get('near'),
+        leads: url.searchParams.get('leads'),
       });
     }
 

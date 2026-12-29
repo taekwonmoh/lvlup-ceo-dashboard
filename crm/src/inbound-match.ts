@@ -20,6 +20,7 @@
  * school yet. It says which number it was sent to and waits for a person to pick one, or
  * for the sender's next text to tell us.
  */
+import { featureOn } from './feature-flags.ts';
 import { SCHOOL_SENDERS } from './school-senders.ts';
 import type { Queryable } from './message-suppressions.ts';
 
@@ -36,7 +37,8 @@ export type InboundMessage = {
 };
 /** How long two texts belong to the same talk: a question with no school waits this long for the next one to name it. */
 const SAME_TALK = '2 days';
-type Match = { memberId: string | null; name: string | null; relation: string | null; locationId: string | null };
+/** `leadId` is the lead who wrote, when the sender is an open lead and no family on file. Kept while `message_leads` is on. */
+type Match = { memberId: string | null; name: string | null; relation: string | null; locationId: string | null; leadId?: string | null };
 
 export function schoolsOfBrand(brand: 'lvlup' | 'goninja'): string[] {
   return SCHOOL_SENDERS.filter(school => school.brand === brand).map(school => school.id);
@@ -72,16 +74,16 @@ export function schoolInText(body: string, schools: string[]): { locationId: str
 }
 
 /** The newest person with this phone who asked about a school but is not a family on file. */
-async function leadFor(pool: Queryable, key: string, schools: string[]): Promise<{ name: string | null; relation: string | null; locationId: string } | null> {
+async function leadFor(pool: Queryable, key: string, schools: string[]): Promise<{ name: string | null; relation: string | null; locationId: string; leadId: string | null } | null> {
   const row = (await pool.query(
-    `select location_id, name, joined from (
-       select location_id, coalesce(nullif(btrim(guardian_name), ''), btrim(child_name)) as name, pipeline_status = 'converted' as joined, created_at as at
+    `select location_id, name, joined, lead_id from (
+       select location_id, coalesce(nullif(btrim(guardian_name), ''), btrim(child_name)) as name, pipeline_status = 'converted' as joined, created_at as at, id as lead_id
          from leads where ${digits('phone')} = $1
        union all
-       select location_id, coalesce(nullif(btrim(guardian_name), ''), btrim(child_name)), status = 'converted', coalesce(joined_on, trial_on)::timestamptz
+       select location_id, coalesce(nullif(btrim(guardian_name), ''), btrim(child_name)), status = 'converted', coalesce(joined_on, trial_on)::timestamptz, null::uuid
          from imported_leads where ${digits('phone')} = $1
        union all
-       select location_id, btrim(concat_ws(' ', guardian_first_name, guardian_last_name)), status = 'enrolled', created_at
+       select location_id, btrim(concat_ws(' ', guardian_first_name, guardian_last_name)), status = 'enrolled', created_at, null::uuid
          from enrollment_requests where ${digits('phone')} = $1
      ) people
       where location_id = any($2::text[])
@@ -89,7 +91,7 @@ async function leadFor(pool: Queryable, key: string, schools: string[]): Promise
     [key, schools],
   )).rows[0];
   // Someone who joined since is not called a lead.
-  return row ? { name: String(row.name || '') || null, relation: row.joined ? null : 'Lead', locationId: String(row.location_id) } : null;
+  return row ? { name: String(row.name || '') || null, relation: row.joined ? null : 'Lead', locationId: String(row.location_id), leadId: row.joined || row.lead_id == null ? null : String(row.lead_id) } : null;
 }
 
 /** The newest text we sent this phone from the number it wrote to. `crossed` when it was about a student of the other brand, not long ago. */
@@ -114,7 +116,7 @@ export async function matchSender(pool: Queryable, channel: InboundChannel, from
   const brandText = sms && schools.length > 0;
   const named = brandText ? schoolInText(body, schools) : null;
   const last = brandText && usable ? await lastTextTo(pool, from, schools) : null;
-  let who: Omit<Match, 'locationId'> = { memberId: null, name: null, relation: null };
+  let who: Omit<Match, 'locationId'> = { memberId: null, name: null, relation: null, leadId: null };
   if (usable) {
     const row = (await pool.query(
       `with hits as (
@@ -152,7 +154,7 @@ export async function matchSender(pool: Queryable, channel: InboundChannel, from
     )).rows[0];
     if (row) {
       const only = schools.length === 1 ? schools[0] : String(row.location_id);
-      who = { memberId: String(row.id), name: String(row.name || '') || null, relation: String(row.relation) };
+      who = { memberId: String(row.id), name: String(row.name || '') || null, relation: String(row.relation), leadId: null };
       // A family of one brand can text the other brand's number. Say who it is, but find the school below.
       if (!schools.length || schools.includes(only)) {
         // They have a child here too, but what we just wrote was about the one at the other brand.
@@ -162,7 +164,7 @@ export async function matchSender(pool: Queryable, channel: InboundChannel, from
   }
   if (schools.length === 1) return { ...who, locationId: schools[0] };
   const lead = brandText && usable ? await leadFor(pool, key, schools) : null;
-  if (lead && !who.memberId) who = { memberId: null, name: lead.name, relation: lead.relation };
+  if (lead && !who.memberId) who = { memberId: null, name: lead.name, relation: lead.relation, leadId: lead.leadId };
   if (named?.sure) return { ...who, locationId: named.locationId };
   // Keep a stranger with the school that already has the conversation: the one that heard from them or wrote to them last.
   const before = (await pool.query(
@@ -204,14 +206,17 @@ export async function recordInbound(pool: Queryable, message: InboundMessage): P
   }
   const mark = message.channel === 'sms' ? sentTo(message.schools || []) : '';
   const note = match.locationId ? '' : mark;
+  // The lead column is named only for a lead, and only while the switch says migration 286 has run.
+  const leadId = match.leadId && !match.memberId && await featureOn(pool, 'message_leads') ? match.leadId : null;
   await pool.query(
     `insert into inbound_messages
-       (channel, from_address, location_id, body, provider_message_id, keyword, member_id, contact_name, contact_relation, subject)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       (channel, from_address, location_id, body, provider_message_id, keyword, member_id, contact_name, contact_relation, subject${leadId ? ', lead_id' : ''})
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10${leadId ? ', $11' : ''})
      on conflict (channel, provider_message_id) where provider_message_id is not null do nothing`,
     [
       message.channel, message.from.trim(), match.locationId, message.body.slice(0, 4000 - note.length) + note, message.providerMessageId,
       message.keyword || null, match.memberId, match.name, match.relation, message.subject ? message.subject.slice(0, 200) : null,
+      ...(leadId ? [leadId] : []),
     ],
   );
   try {

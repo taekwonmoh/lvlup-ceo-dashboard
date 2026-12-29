@@ -20,6 +20,9 @@
  * The three reads and `read` can also name a side, LVLUP or Go Ninja. Then only that brand's
  * schools are there, and the texts with no school that were sent to that brand's number. An
  * email with no school does not say which brand it was for, so no side has it.
+ *
+ * While the `message_leads` switch is on, a conversation with a lead says so: `relation` is Lead,
+ * `leadId` is the lead, and the name is the lead's also before they have written back.
  */
 import { assertLocationId, listsEverySchool } from './automations.ts';
 import { platformRoleOf, textShown, type Actor } from './auth.ts';
@@ -28,6 +31,7 @@ import { emailWithPictures, picturesFor } from './email-pictures.ts';
 import { featureOn } from './feature-flags.ts';
 import { CrmError } from './errors.ts';
 import { sentTo } from './inbound-match.ts';
+import { LEAD_NAME } from './lead-messages.ts';
 import { shownAddresses } from './lesson-alert-admin.ts';
 import { renderStaffMessage } from './message-merge.ts';
 import { deliverOutbound, outboundIdempotencyKey, recipientKey, type OutboundDeps, type OutboundEnv } from './outbound.ts';
@@ -106,6 +110,7 @@ function view(row: Record<string, unknown>, allowed: string[] | null) {
     relation: text(row.contact_relation),
     memberId: opens ? text(row.member_id) : null,
     student: opens ? text(row.student) : null,
+    ...(row.lead_id ? { leadId: String(row.lead_id) } : {}),
     locationId: text(row.location_id),
     optedOut: row.stopped != null,
     /** Held back because the address does not work. Nobody asked for that. */
@@ -124,11 +129,12 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
     if (allowed && !allowed.includes(locationId)) throw notFound();
   }
   if (channel && channel !== 'email' && channel !== 'sms') throw new CrmError(400, 'bad_channel', 'Channel must be email or sms.');
+  const leadsOn = await featureOn(pool, 'message_leads');
   const rows = (await pool.query(
     `with latest as (
        select distinct on (i.channel, lower(i.from_address), i.location_id)
               i.id, i.channel, lower(i.from_address) as address, i.location_id, i.body, i.subject, i.received_at,
-              i.member_id, i.contact_name, i.contact_relation,
+              i.member_id, i.contact_name, i.contact_relation,${leadsOn ? ' i.lead_id,' : ''}
               count(*) filter (where i.read_at is null)
                 over (partition by i.channel, lower(i.from_address), i.location_id)::int as unread
          from inbound_messages i
@@ -173,18 +179,20 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
 }
 
 async function describe(pool: Sql, anchor: Anchor) {
+  // The lead columns are there once migration 286 has run. The switch says so.
+  const leadsOn = await featureOn(pool, 'message_leads');
   const row = (await pool.query(
-    `select $1::text as channel, $2::text as address, $3::text as location_id, p.member_id, p.contact_name, p.contact_relation,
+    `select $1::text as channel, $2::text as address, $3::text as location_id, p.member_id, p.contact_name, p.contact_relation, p.lead_id,
             ${STUDENT} as student, m.location_id as student_school,
             (select s.reason from message_suppressions s where s.channel = $1 and s.address = $2) as stopped
        from (select 1) one
        left join lateral (
-         select member_id, contact_name, contact_relation from (
-           select i.member_id, i.contact_name, i.contact_relation, i.received_at as at from inbound_messages i
+         select member_id, contact_name, contact_relation, lead_id from (
+           select i.member_id, i.contact_name, i.contact_relation, ${leadsOn ? 'i.lead_id' : 'null::uuid'} as lead_id, i.received_at as at from inbound_messages i
             where i.channel = $1 and lower(i.from_address) = $2 and i.location_id is not distinct from $3
               and ($4::text = '' or ${unfiledOnSide('i', '$4')})
            union all
-           select o.member_id, null, null, o.created_at from outbound_message_log o
+           select o.member_id, ${leadsOn ? `(select ${LEAD_NAME('ol')} from leads ol where ol.id = o.lead_id), case when o.lead_id is not null then 'Lead' end, o.lead_id` : 'null, null, null::uuid'}, o.created_at from outbound_message_log o
             where o.channel = $1 and lower(o.payload->>'to') = $2 and o.location_id is not distinct from $3 and $4::text = ''
          ) seen
          order by (contact_name is not null) desc, (member_id is not null) desc, at desc limit 1
@@ -292,6 +300,8 @@ async function reply(input: Input, actor: Actor, id: string) {
     to: anchor.address,
     idempotencyKey: outboundIdempotencyKey(STAFF_MESSAGE_KEY, recipientKey(anchor.address), sendId),
     memberId: who.memberId,
+    // A reply to a lead stays with the lead.
+    ...(who.leadId && !who.memberId ? { leadId: who.leadId } : {}),
     fields: {},
     renderedOverride: { subject, text: rendered.text, textBody: rendered.text, ...email },
     recordText: true,
