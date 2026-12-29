@@ -895,7 +895,7 @@
       ui.liveLeadsTotal = 0;
       ui.hqLive = null;
       ui.homeRosters = {};
-      pullForSchool();
+      pullForSchool(!fromServer);
     }
     render();
   }
@@ -9161,8 +9161,15 @@
   }
 
   /** Everything on screen that changes with the school picker. */
-  function pullForSchool() {
+  /**
+   * What a school's pages need. `picked`: somebody chose another school at the top. Three lists are asked for every
+   * school of the login at once and sorted on the page, so a pick does not ask for them again: it is the same question.
+   * They are still asked at sign-in, when the side changes, when their own page opens, and when one did not load.
+   */
+  function pullForSchool(picked) {
     if (!liveDesk() || !liveSignedIn()) return;
+    var again = picked !== true || ui.everySchoolAsked !== sideNow();
+    ui.everySchoolAsked = sideNow();
     pullLiveToday();
     pullLiveSessions();
     pullLiveLeads();
@@ -9172,9 +9179,11 @@
     if (window.CrmMemberAutomations && sideNow() !== 'goninja') window.CrmMemberAutomations.loadTasks(firstCtx());
     ui.pipelineCountAsked = false;
     if (ui.peopleView === 'ads') pullAds();
-    if (window.CrmRetentionRadar && sideNow() !== 'goninja') window.CrmRetentionRadar.pull(radarCtx());
-    if (window.CrmFamilyRequests && sideNow() !== 'goninja') window.CrmFamilyRequests.pull(familyCtx());
-    if (window.CrmFamilyGroups && sideNow() !== 'goninja') window.CrmFamilyGroups.pull(familyGroupsCtx(), ui.tab === 'family-groups');
+    var radar = window.CrmRetentionRadar;
+    var asks = window.CrmFamilyRequests;
+    if (radar && sideNow() !== 'goninja' && (again || ui.tab === 'radar' || !radar.loaded(radarCtx().side))) radar.pull(radarCtx());
+    if (asks && sideNow() !== 'goninja' && (again || ui.tab === 'family-requests' || !asks.state.data || asks.state.error)) asks.pull(familyCtx());
+    if (window.CrmFamilyGroups && sideNow() !== 'goninja' && (again || ui.tab === 'family-groups')) window.CrmFamilyGroups.pull(familyGroupsCtx(), ui.tab === 'family-groups');
     if (ui.tab === 'referrals' && window.CrmReferrals) window.CrmReferrals.pull(true);
   }
 
@@ -9727,7 +9736,8 @@
   function pullPipeline() {
     if (uiLib.dataMode() !== 'live' || !uiLib.token() || sideAsks()) { ui.pipelineLive = null; ui.pipelineWaiting = false; return; }
     if (sideNow() !== 'goninja') pullPipelineEvents();
-    if (ui.accountAnswered) pullFamilyHolds();
+    // The holds list is drawn on this page only. A pull for the count in the menu does not need it.
+    if (ui.accountAnswered && ui.tab === 'people' && ui.peopleView === 'pipeline') pullFamilyHolds();
     var bucket = ui.pipelineBucket || 'leads';
     var scope = store.schoolScope || 'all';
     var q = scope === 'all' ? '' : '&locationId=' + encodeURIComponent(scope);

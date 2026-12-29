@@ -462,6 +462,8 @@
     ownsHash: ownsHash,
     reset: reset,
     sampleRows: sampleRows,
+    /** An answer for this side is here, so the same question need not be asked again. */
+    loaded: function (side) { return !!state.live && !state.error && state.side === (side || ''); },
     state: state,
   };
 })(typeof window !== 'undefined' ? window : globalThis);
