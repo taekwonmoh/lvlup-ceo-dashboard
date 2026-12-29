@@ -138,3 +138,26 @@ test('a school this device remembered for another login is asked again for the r
   assert.ok(asked.includes('/v1/desk/today|waunakee'));
   assert.equal(trouble(page.html()), false);
 });
+
+test('on a side, the address names the location of that side and a link opens it', async () => {
+  const { ninja } = await import('./gn-pages-fixtures.ts');
+  const lvlup = { lvlupStaffSide: JSON.stringify({ side: 'lvlup', lvlup: 'waunakee' }) };
+  const S = ninja();
+  const page = bootDesk('#today', S.answer, 1360, '', lvlup);
+  await page.settle();
+  assert.equal(page.query(), '?school=waunakee');
+
+  // A link to Verona, opened on a device that last looked at Waunakee.
+  const T = ninja();
+  const linked = bootDesk('?school=verona#today', T.answer, 1360, '', lvlup);
+  await linked.settle();
+  assert.equal(linked.query(), '?school=verona');
+  assert.ok(T.calls.some((row: any) => row.path === '/v1/desk/today' && /locationId=verona/.test(row.query)), 'today was asked for Verona');
+
+  // A link to a Go Ninja location opens the Go Ninja side.
+  const U = ninja();
+  const other = bootDesk('?school=goninjaV#today', U.answer, 1360, '', lvlup);
+  await other.settle();
+  assert.equal(other.query(), '?school=goninjaV');
+  assert.equal(JSON.parse((other.context.localStorage as any).getItem('lvlupStaffSide')).side, 'goninja');
+});
