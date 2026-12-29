@@ -18,7 +18,7 @@ import { addPaymentTask } from './payment-tasks.ts';
 import { isUuid, type Sql } from './query.ts';
 import { ENTRY_COLUMNS, entryFrom, lockEntries, saveEntry, slimEntry, type AgreedEntry } from './tournament-entries.ts';
 import { loadPrepaid } from './tournament-paid.ts';
-import { priceEntry, usd, type TournamentRules } from './tournament-rules.ts';
+import { feeInLines, feeStaysWords, priceEntry, usd, type TournamentRules } from './tournament-rules.ts';
 
 export type TournamentMoney = {
   /** The price on the day it was paid, before a promo code. */
@@ -30,9 +30,11 @@ export type TournamentMoney = {
   gymdesk: boolean;
   /** Why nothing is left. */
   back: 'refunded' | 'returned' | 'disputed' | null;
+  /** The tournament's fee inside listCents that a promo code left alone. Not there, or 0, when no code was used. */
+  fixedCents?: number;
 };
 
-type Attendee = { memberId: string | null; name: string; listCents: number; feeCents: number; totalCents: number };
+type Attendee = { memberId: string | null; name: string; listCents: number; feeCents: number; totalCents: number; fixedCents?: number };
 const why = (row: { returned: unknown; disputed: unknown }) => (Number(row.disputed) ? 'disputed' as const : Number(row.returned) ? 'returned' as const : 'refunded' as const);
 
 /** For each sign-up that something was paid for, or that a promo code made free. The others are not in the answer. */
@@ -54,7 +56,12 @@ export async function tournamentMoney(db: Sql, registrationIds: string[]): Promi
     const back = taken.get(String(row.payment_ref));
     const own = (back?.lines ?? []).filter(line => line.lineNo === lineNo).reduce((sum, line) => sum + line.amountCents + line.taxCents, 0);
     const leftCents = Math.max(0, Math.min(paidCents - own, Number(row.total_cents) - (back?.cents ?? 0)));
-    if (mine.listCents > 0) out.set(String(row.id), { listCents: mine.listCents, paidCents, leftCents, gymdesk: false, back: paidCents > 0 && !leftCents ? why({ returned: row.returned, disputed: row.disputed }) : null });
+    if (mine.listCents > 0) {
+      out.set(String(row.id), {
+        listCents: mine.listCents, paidCents, leftCents, gymdesk: false, back: paidCents > 0 && !leftCents ? why({ returned: row.returned, disputed: row.disputed }) : null,
+        ...(Number(mine.fixedCents) > 0 ? { fixedCents: Number(mine.fixedCents) } : {}),
+      });
+    }
   }
   const others = rows.filter(one => !one.order_id);
   const desk = await deskEventPayments(db as unknown as Queryable, others.map(row => String(row.id)));
@@ -73,19 +80,36 @@ export async function tournamentMoney(db: Sql, registrationIds: string[]): Promi
   return out;
 }
 
-/** What they pay for another price. A promo code stays: 10% off is still 10% off for a smaller sign-up. */
-export const paidFor = (money: TournamentMoney, priceCents: number): number =>
-  (priceCents >= money.listCents ? money.paidCents + priceCents - money.listCents : Math.round(money.paidCents * priceCents / money.listCents));
+/**
+ * What they pay for another price. A promo code stays: 10% off is still 10% off for a smaller sign-up.
+ * The tournament's fee is not part of that. No code made it smaller, so it counts in full, before and after.
+ * `feeCents`: the fee inside the new price. Left out, the fee they paid is taken to be still in it.
+ */
+export function paidFor(money: TournamentMoney, priceCents: number, feeCents?: number): number {
+  if (priceCents >= money.listCents) return money.paidCents + priceCents - money.listCents;
+  const fixed = Math.min(money.fixedCents ?? 0, money.listCents, money.paidCents);
+  if (!fixed) return Math.round(money.paidCents * priceCents / money.listCents);
+  const fee = Math.min(feeCents ?? fixed, priceCents);
+  const rest = money.listCents - fixed;
+  return fee + (rest > 0 ? Math.round((money.paidCents - fixed) * (priceCents - fee) / rest) : priceCents - fee);
+}
+
+/** The price of a sign-up for the sums here: what is due at LVLUP, and the fee inside it. A bare number is a price whose fee is not known. */
+export type Cost = { cents: number; feeCents?: number };
+export const costOf = (entry: Pick<AgreedEntry, 'totalCents' | 'paidTo' | 'rules' | 'lines'>): Cost =>
+  (entry.paidTo === 'host' ? { cents: 0, feeCents: 0 } : { cents: entry.totalCents, feeCents: feeInLines(entry.rules, entry.lines) });
+const asCost = (price: number | Cost): Cost => (typeof price === 'number' ? { cents: price } : price);
 
 /**
  * What a change makes them owe, or what can go back when it is less than zero. Never more than what the
  * school still has over the new price. `open`: earlier differences nobody took care of. `collected`: earlier
  * ones that were taken at the register, which are not part of the first payment.
  */
-export function differenceAfter(money: TournamentMoney, before: number | null, after: number, earlier: { open: number; collected: number }): number {
-  const difference = paidFor(money, after) - (before == null ? money.paidCents : paidFor(money, before));
+export function differenceAfter(money: TournamentMoney, before: number | Cost | null, after: number | Cost, earlier: { open: number; collected: number }): number {
+  const now = paidFor(money, asCost(after).cents, asCost(after).feeCents);
+  const difference = now - (before == null ? money.paidCents : paidFor(money, asCost(before).cents, asCost(before).feeCents));
   if (difference >= 0) return difference;
-  const spare = Math.max(0, money.leftCents + earlier.collected - paidFor(money, after));
+  const spare = Math.max(0, money.leftCents + earlier.collected - now);
   return Math.min(0, Math.max(difference, -spare - earlier.open));
 }
 
@@ -120,23 +144,35 @@ export async function loadDifferences(db: Sql, registrationIds: string[]): Promi
 }
 
 /** What is open now: more than zero they owe it, less can still go back. A give-back that Billing sent is done, without anybody marking it. */
-export function openNow(all: Differences, money: TournamentMoney | undefined, priceCents: number | null): number {
+export function openNow(all: Differences, money: TournamentMoney | undefined, price: number | Cost | null): number {
   const sent = money && all.leftThen != null ? Math.min(all.back, Math.max(0, all.leftThen - money.leftCents)) : 0;
-  if (!sent || priceCents == null) return all.open;
-  const due = paidFor(money!, priceCents) - money!.leftCents - all.collected;
+  if (!sent || price == null) return all.open;
+  const due = paidFor(money!, asCost(price).cents, asCost(price).feeCents) - money!.leftCents - all.collected;
   return Math.min(all.open + sent, Math.max(all.open, due));
 }
 
 /** A fee that is not refundable and was paid stays on the sign-up, also when a change would take it off. */
 export function keepPaidFee(after: AgreedEntry, paidFeeCents: number): AgreedEntry {
   if (paidFeeCents <= after.keepCents) return after;
-  const name = after.rules.fee?.name || 'Processing fee';
+  const name = after.rules.fee?.name || 'Fee';
   const lines = after.lines.filter(line => !line.label.startsWith(name));
   const dropped = after.lines.filter(line => line.label.startsWith(name)).reduce((sum, line) => sum + line.cents, 0);
   return {
     ...after, lines: [...lines, { label: `${name} (not refundable)`, cents: paidFeeCents }],
     totalCents: after.totalCents - dropped + paidFeeCents, keepCents: paidFeeCents,
   };
+}
+
+/**
+ * The fee of a sign-up that stays at the school when the rest is refunded, in the words of its own tournament.
+ * Null when nothing stays. The owner's rule of Dec 28, 2026: the ATA sign-up fee is not given back.
+ * A refund from the roster leaves it. Billing, under Transactions, can still give it back by hand.
+ */
+export async function keptFee(db: Pick<Sql, 'query'>, registrationId: string): Promise<{ cents: number; words: string } | null> {
+  const row = (await db.query(
+    `select keep_cents, rules->'fee'->>'name' as name from tournament_entries where registration_id = $1 and pays and paid_to <> 'host'`, [registrationId])).rows[0];
+  const cents = Number(row?.keep_cents) || 0;
+  return cents > 0 ? { cents, words: feeStaysWords(cents, row.name) } : null;
 }
 
 export type FamilyEntry = {
@@ -146,6 +182,8 @@ export type FamilyEntry = {
   otherDate: { name: string; startsOn: string | null; canceled: boolean } | null;
   /** Null for a login that may not see money. */
   totalCents: number | null; keepCents: number;
+  /** What the tournament calls the part that is not refundable, as saved with the sign-up. Null when nothing stays. */
+  keepName: string | null;
   /** Paid with a package before the CRM. */
   alreadyPaid?: true;
   /** The sign-up of the date this one was paid with. */
@@ -155,7 +193,7 @@ export type FamilyEntry = {
 /** For a family's own list: which events each sign-up is for, and the other date of a package. */
 export async function familyEntries(db: Sql, registrationIds: string[], hideMoney: boolean): Promise<Map<string, FamilyEntry>> {
   const rows = (await db.query(
-    `select ${ENTRY_COLUMNS}, o.status as other_status, e.name as other_name, e.starts_on::text as other_on, f.keep_cents as first_keep,
+    `select ${ENTRY_COLUMNS}, o.status as other_status, e.name as other_name, e.starts_on::text as other_on, f.keep_cents as first_keep, f.rules->'fee'->>'name' as first_fee,
             exists (select 1 from tournament_prepaid p where p.registration_id = t.registration_id and p.removed_at is null) as prepaid
        from tournament_entries t left join event_registrations o on o.id = t.package_registration_id left join events e on e.id = o.event_id
        left join tournament_entries f on f.registration_id = t.package_registration_id and t.pays = false
@@ -163,12 +201,14 @@ export async function familyEntries(db: Sql, registrationIds: string[], hideMone
   const firsts = await tournamentMoney(db, rows.filter(row => row.pays !== true && row.other_date).map(row => String(row.other_date)));
   return new Map(rows.map(row => {
     const entry = entryFrom(row);
+    const keepCents = hideMoney ? 0 : Number(row.first_keep ?? entry.keepCents);
     return [String(row.registration_id), {
       groupName: entry.groupName, eventNames: entry.eventNames, jerseySize: entry.jerseySize, payHost: entry.paidTo === 'host', package: entry.package,
       paidWithPackage: row.pays !== true && (firsts.get(String(row.other_date))?.leftCents ?? 0) > 0,
       otherDate: row.other_name == null ? null : { name: String(row.other_name), startsOn: row.other_on ?? null, canceled: row.other_status === 'cancelled' },
       paidOn: row.pays === true || !row.other_date ? null : String(row.other_date),
-      totalCents: hideMoney || row.pays !== true ? null : entry.totalCents, keepCents: hideMoney ? 0 : Number(row.first_keep ?? entry.keepCents), ...(row.prepaid ? { alreadyPaid: true as const } : {}),
+      totalCents: hideMoney || row.pays !== true ? null : entry.totalCents, keepCents,
+      keepName: keepCents ? String((row.first_keep == null ? entry.rules.fee?.name : row.first_fee) || '') || null : null, ...(row.prepaid ? { alreadyPaid: true as const } : {}),
     }];
   }));
 }
@@ -210,7 +250,7 @@ export async function tournamentSpotGone(db: Sql, registrationId: string, by: st
   if (old) return old;
   const row = await load(registrationId);
   if (!row) return null;
-  const fee = Number(row.keep_cents) ? `The ${usd(Number(row.keep_cents))} processing fee is not refundable.` : '';
+  const fee = Number(row.keep_cents) ? feeStaysWords(Number(row.keep_cents), row.rules?.fee?.name) : '';
   const other = row.package && row.other_date ? await load(String(row.other_date)) : undefined;
   if (!other) return fee ? { text: fee, todo: '', alone: false, moneyOpen: false, family: '', fee } : null;
   const paying = row.pays === true ? row : other;
@@ -222,7 +262,7 @@ export async function tournamentSpotGone(db: Sql, registrationId: string, by: st
   const settled = hosted || paying.source != null || Number(paying.total_cents) === 0 || !!money;
   if (gone || other.over || other.event_off || settled) {
     const now = gone ? `The other date, ${name}, is canceled too.` : other.event_off ? `The other date, ${name}, was called off.` : other.over ? `The other date, ${name}, is over.` : `The other date, ${name}, is still on.`;
-    const stays = Number(paying.keep_cents) ? `The ${usd(Number(paying.keep_cents))} processing fee is not refundable.` : '';
+    const stays = Number(paying.keep_cents) ? feeStaysWords(Number(paying.keep_cents), paying.rules?.fee?.name) : '';
     const moneyHere = !hosted && (money ? money.leftCents > 0 : paying.source != null);
     // The owner's rule: once the first tournament was held, the package is not refunded.
     const held = moneyHere && other.over && !other.event_off && !gone;
@@ -363,6 +403,29 @@ export async function tournamentRefundLines(db: Sql, paid: { paymentRef: string;
 // ---------------------------------------------------------------------------
 // A change after the rules changed.
 // ---------------------------------------------------------------------------
+
+/**
+ * Somebody who signed up while the fee was only next to extra events, and has none, is not asked for one by a
+ * later change, once the tournament has no fee or has the one for each person. A fee they already have stays as
+ * they agreed to it. A tournament that still adds the fee next to extra events works as before.
+ *
+ * Nothing is needed for the other way round. Somebody who signed up while the tournament had no fee keeps their
+ * own rules, and rulesForChange() never gives them the fee that comes with the first event.
+ */
+export function noLateFee(rules: TournamentRules, today: TournamentRules, before: Pick<AgreedEntry, 'lines'>): TournamentRules {
+  if (rules.fee?.when !== 'extras' || today.fee?.when === 'extras') return rules;
+  const { name } = rules.fee;
+  return before.lines.some(line => line.cents > 0 && line.label.startsWith(name)) ? rules : { ...rules, fee: null };
+}
+
+/**
+ * A sign-up that was paid for before it had events, in the old system or at the price the event had then, was
+ * made before the fee. Picking its events is not a first sign-up, so the fee that is one for each person is not
+ * added, and nobody who paid is shown a balance for it. Every other kind of fee works as before.
+ */
+export function noFeeAfterPaid(today: TournamentRules): TournamentRules {
+  return today.fee?.when === 'always' && today.fee.per === 'sign_up' ? { ...today, fee: null } : today;
+}
 
 /**
  * The rules somebody signed up with, with today's additions. What they agreed to keeps its price, and an
