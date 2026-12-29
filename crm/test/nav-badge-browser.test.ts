@@ -71,7 +71,7 @@ async function open(side: 'none' | 'lvlup' | 'goninja', width: number, height: n
   await run("CrmUi.setFirebaseIdToken('aaa.bbb.ccc'); window.dispatchEvent(new Event('hashchange'))");
   await until(side === 'goninja'
     ? "document.documentElement.getAttribute('data-side') === 'goninja' && !!document.querySelector('.rail [data-tab=\"inbox\"] .nav-badge, .staff-tabs [data-tab=\"inbox\"] .nav-badge')"
-    : "!!document.querySelector('.rail [data-tab=\"people\"] .nav-badge, .staff-tabs [data-tab=\"people\"] .nav-badge')");
+    : "!!document.querySelector('.rail [data-stage=\"leads\"] .nav-badge, .staff-tabs [data-tab=\"people\"] .nav-badge')");
   await pause(150);
 }
 
@@ -115,15 +115,17 @@ after(async () => {
   try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* left for the system */ }
 });
 
-test('on a computer the Members icon is clear and the count sits on the right with Leads', { skip }, async () => {
+test('on a computer the Members icon is clear and the new leads count is on the right of Leads only', { skip }, async () => {
   for (const side of ['none', 'lvlup'] as const) {
     await open(side, 1360, 900, '#members');
     const seen = await look();
     assert.equal(seen.layout, 'desktop', side);
     assert.ok(seen.members.icon.width >= 16, side + ': the Members icon is drawn');
-    assert.equal(seen.members.badgeParent.includes('nav-ico'), false, side);
-    assert.ok(seen.members.badge.left > seen.members.icon.right + 40, side + ': the count is on the right of the Members row');
-    assert.ok(Math.abs(seen.members.badge.right - seen.leads.badge.right) <= 2, `${side}: Members count ${seen.members.badge.right} should line up with Leads ${seen.leads.badge.right}`);
+    // Leads has its own row right under Members. The same number on both rows read as a count of members.
+    assert.equal(seen.members.badge, null, side + ': Members does not repeat the leads count');
+    assert.equal(seen.leads.badgeParent.includes('nav-ico'), false, side);
+    // Leads is an indented row with no icon of its own on a computer.
+    assert.ok(seen.leads.badge.left > seen.members.icon.right + 40, side + ': the count is on the right of the Leads row');
     assert.ok(seen.inbox.icon.width >= 16, side + ': the Messages icon is drawn');
     assert.equal(seen.inbox.badgeParent.includes('nav-ico'), false, side);
     assert.ok(Math.abs(seen.inbox.badge.right - seen.leads.badge.right) <= 2, side + ': the Messages count lines up with Leads');
@@ -134,24 +136,30 @@ test('on an expanded iPad the Members, Leads, and Messages icons stay clear of t
   await open('none', 1100, 800, '#members');
   const seen = await look();
   assert.equal(seen.layout, 'ipad-land');
-  for (const row of [seen.members, seen.leads, seen.inbox]) {
+  assert.ok(seen.members.icon.width >= 16);
+  assert.equal(seen.members.badge, null);
+  for (const row of [seen.leads, seen.inbox]) {
     assert.ok(row.icon.width >= 16);
     assert.equal(row.badgeParent.includes('nav-ico'), false);
     assert.ok(row.badge.left > row.icon.right + 20);
   }
-  assert.ok(Math.abs(seen.members.badge.right - seen.leads.badge.right) <= 2);
   assert.ok(Math.abs(seen.inbox.badge.right - seen.leads.badge.right) <= 2);
 });
 
-test('on the narrow iPad strip and on a phone the Members icon stays visible with the count', { skip }, async () => {
-  for (const [width, height, layout] of [[820, 1180, 'ipad-port'], [390, 844, 'phone']] as const) {
-    await open('none', width, height, '#members');
-    const seen = await look();
-    assert.equal(seen.layout, layout, String(width));
-    assert.ok(seen.members.icon.width >= 16, `${width}: the Members icon is drawn`);
-    assert.ok(seen.members.badgeParent.includes('nav-ico'), `${width}: the compact count stays on the icon`);
-    assert.ok(seen.members.icon.width > 0 && seen.members.badge.width > 0, `${width}: both the icon and the count are drawn`);
-  }
+test('on the narrow iPad strip the count is on the Leads icon, and on a phone on the Members icon', { skip }, async () => {
+  await open('none', 820, 1180, '#members');
+  const strip = await look();
+  assert.equal(strip.layout, 'ipad-port');
+  assert.ok(strip.members.icon.width >= 16, 'the Members icon is drawn');
+  assert.equal(strip.members.badge, null);
+  assert.ok(strip.leads.badgeParent.includes('nav-ico'), 'the compact count stays on the icon');
+  assert.ok(strip.leads.icon.width > 0 && strip.leads.badge.width > 0, 'both the icon and the count are drawn');
+  // The phone bar has no Leads button, so Members keeps the count there.
+  await open('none', 390, 844, '#members');
+  const phone = await look();
+  assert.equal(phone.layout, 'phone');
+  assert.ok(phone.members.badgeParent.includes('nav-ico'));
+  assert.ok(phone.members.icon.width >= 16 && phone.members.badge.width > 0);
 });
 
 test('on the Go Ninja side the Messages icon stays clear and the count sits on the right', { skip }, async () => {
