@@ -97,6 +97,16 @@ A use is joined to its ledger line by item, count and amount, never by the item 
 
 A sale that asks for a discount is refused with `sale_changed` when its stock list holds a piece that no line of the bill names. The card path checks after the discounts are held and lets them go. The cash path checks under the lock of the stock row. A register sale with no discount is not checked. That is as on main. A discounted line that was paid for and refunded whole is no longer a use, so its limit is free again. A free item is never voided by a refund. Only "Take back" does that.
 
+## Orders from the members app
+
+An order a family pays in the members app (its sale number starts `app:`) never gets a discount. It is priced as before: the catalog price and the sales tax, one charge. The family routes pass no code and no discount to the price, and ignore one a changed page sends.
+
+No discount table is read for an app order. Its receipt, its row and its page on the Sales tab, its refund, and its Update stock skip the lookup by sale number. The register cannot save a sale, a free sale, or a Take back under an app order's number, and its items are never the base of a register discount.
+
+The two share one shelf count. A piece held for an app order stays in the count until Picked up. A free item at the register comes off the count at the sale, as any register sale does. The register does not look at the pieces held for app orders when it takes stock. That is as on main.
+
+Letting a family type a code in the app is a later piece. The app order tables cannot hold a discount or a $0.00 order today.
+
 ## Routes
 
 All under `/v1/pro-shop/discounts`, behind the register's own door.
@@ -138,4 +148,4 @@ Prepared files, in order. Nobody runs them from the repository.
 
 ## Tests
 
-`crm/test/shop-discounts.test.ts` (the math), `crm/test/plan-tier.test.ts` (the membership test), `crm/test/shop-discounts-migration-db.test.ts` (the migration and its undo), `crm/test/shop-discounts-db.test.ts` (rules, roles, limits, the record, the report).
+`crm/test/shop-discounts.test.ts` (the math), `crm/test/plan-tier.test.ts` (the membership test), `crm/test/shop-discounts-migration-db.test.ts` (the migration and its undo), `crm/test/shop-discounts-db.test.ts` (rules, roles, limits, the record, the report). `crm/test/shop-discount-app-orders-db.test.ts` and `crm/test/shop-discount-app-orders-ui.test.ts` (discounts on and app orders on at one school: the two never mix).

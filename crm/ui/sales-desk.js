@@ -767,6 +767,8 @@
    */
   function openRefund(ctx, paymentRef, pick) {
     form = null;
+    // A discount record left open would cover the sale, and the refund form with it.
+    record = null;
     loadSale(ctx, paymentRef, pick || null);
     if (root.scrollTo) root.scrollTo(0, 0);
   }
