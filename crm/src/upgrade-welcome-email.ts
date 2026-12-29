@@ -23,6 +23,7 @@ import type { Queryable } from './payment-link.ts';
 import type { SqlPool } from './query.ts';
 import { SCHOOL_SENDERS, schoolSender } from './school-senders.ts';
 import { sendUpgradeWelcome } from './transactional.ts';
+import { IN_FORCE_SQL } from './upgrade-rules.ts';
 
 export type WelcomeWords = { firstName: string; studentName: string; schoolName: string };
 
@@ -88,6 +89,9 @@ async function parentsOf(pool: SqlPool, memberId: string): Promise<{ student: st
   return { student, parents };
 }
 
+/** The upgrade is still in force, for the row named x. The same test the upgrade payments use. */
+const STILL_IN = IN_FORCE_SQL.replace(/\bu\./g, 'x.');
+
 /**
  * The morning job. `today` is the school day, as YYYY-MM-DD. While it is off it asks for one row at
  * most and changes nothing. It never throws for one family: an email that fails is tried again the
@@ -122,6 +126,8 @@ export async function sendUpgradeWelcomes(pool: SqlPool, followUp: FollowUpDeps 
         where u.id = (select x.id from membership_upgrades x
                        where x.kind in ('adp', 'tiger_leaders') and x.state in ('waiting', 'active') and x.welcome_sent_at is null
                          and x.access_on <= $1::date and x.access_on >= $2::date
+                         -- Never to a family whose membership ended, whose change was taken back, or whose student is back on another plan.
+                         and ${STILL_IN}
                          and x.location_id = any($3::text[]) and not (x.id::text = any($4::text[]))
                        order by x.access_on, x.created_at, x.id limit 1 for update skip locked)
           and u.welcome_sent_at is null

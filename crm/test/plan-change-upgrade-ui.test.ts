@@ -478,15 +478,23 @@ test('a prepaid upgrade asks a manager how the rest of the year is counted and p
 
 test('two bills go onto one bill of the two amounts added, only after a tick, and the add-on ends with the change', async () => {
   // Standard 18900 every 4 weeks and an ADP add-on of 5000 every 4 weeks, both due Jan 19: one bill of 23900.
+  // The answer is the server's: the clean-up is offered before any tick, with no fee and the one bill, and `picked` says whether it is ticked.
   const merge = { baseCents: 18900, addOnCents: 5000, totalCents: 23900, pays: 'every 4 weeks', nextBillOn: '2099-01-19', shape: 'membership' };
-  const answer = (body: any) => { const on = (body.upgrade || {}).mergeAddOn === true; return adp(body, { kind: on ? 'merge' : 'adp', merge, fee: on ? feeOf(34900, {}, 0, 'merge') : feeOf(34900, body.upgrade),
-    tuition: on ? { rule: 'merge', standardCents: 18900, addCents: 5000, newCents: 23900, pays: 'every 4 weeks', cadence: 'every_4_weeks', agreed: false } : { rule: 'standard_plus', standardCents: 18900, addCents: 5500, newCents: 24400, pays: 'every 4 weeks', cadence: 'every_4_weeks', agreed: false },
-    promo: on ? { offered: false, whyNot: 'kind' } : promoOf(body.upgrade, 18900) }, { otherMemberships: [ADD_ON], amountCents: on ? 23900 : 24400, pays: 'every 4 weeks' }); };
+  const answer = (body: any) => { const on = (body.upgrade || {}).mergeAddOn === true; return adp(body, { kind: 'merge', merge: { ...merge, picked: on }, fee: feeOf(34900, {}, 0, 'merge'),
+    tuition: { rule: 'merge', standardCents: 18900, addCents: 5000, newCents: 23900, pays: 'every 4 weeks', cadence: 'every_4_weeks', agreed: false },
+    promo: { offered: false, whyNot: 'kind' } }, { otherMemberships: [ADD_ON], amountCents: 23900, pays: 'every 4 weeks' }); };
   const page = await profile(body => ok(body.preview ? answer(body) : saved(null, { amountCents: 23900, willEnd: [{ membershipId: 'ms2', planName: 'ADP Add-On', endsOn: START }] })));
   await toStep(page);
   assert.match(page.text(), /Ana has two bills\. Standard is \$189\.00 and the ADP add-on is \$50\.00\. Both are every 4 weeks and both are due on Jan 19, 2099\./);
   assert.match(page.text(), /Put them on one bill of \$239\.00 every 4 weeks The family pays the same total on the same day\. No fee is charged for this\./);
   assert.doesNotMatch(page.html(), /data-key="(up-merge|end)"[^>]* checked/, 'nothing is ticked for them');
+  assert.doesNotMatch(page.text(), /Upgrade fee is|When do we charge|\$349\.00/, 'no fee is shown before the tick either');
+  // Without the tick nothing is sent to save.
+  await page.set('up-agreed', true);
+  const asked = page.sent.length;
+  await page.click('pc-save');
+  assert.equal(page.sent.length, asked);
+  assert.match(page.text(), /Tick the box to put the two bills on one\. Or go back\./);
   await page.set('up-merge', true);
   assert.deepEqual([page.last().upgrade.mergeAddOn, page.last().alsoEnd], [true, ['ms2']]);
   assert.match(page.html(), /data-key="end" data-id="ms2" checked/);
@@ -640,4 +648,30 @@ test('the step has no confirm or alert, and its sentences have no dashes and no 
   assert.doesNotMatch(page.card(), /background(-color)?:/, 'no coloured panel is added');
   for (const input of page.card().match(/<input type="(checkbox|radio)"[^>]*>/g) || []) assert.match(input, /width:24px;height:24px/, 'a box big enough for a finger');
   assert.equal((page.card().match(/min-height:44px/g) || []).length >= 10, true);
+});
+
+/* ── round 2 review ── */
+
+test('the step says why there is no new fee, why a promotion is not offered on a hold, and shows what the server warns about', async () => {
+  // A fee from an earlier upgrade is still open.
+  const open = await profile(body => ok(adp(body, { fee: feeOf(34900, {}, 0, 'already_open') })));
+  await toStep(open);
+  assert.match(open.text(), /No new upgrade fee\. An upgrade fee from before is still open under Upgrade payments\./);
+  assert.doesNotMatch(open.text(), /Upgrade fee is|When do we charge/);
+  // The add-on bills did not match and a manager typed the price: no fee, and no clean-up box.
+  const typed = await profile(body => ok(adp({ ...body, amountCents: 25900 }, { kind: 'merge', merge: null, fee: feeOf(34900, {}, 0, 'merge'), promo: { offered: false, whyNot: 'kind' } })));
+  await toStep(typed);
+  assert.match(typed.text(), /No upgrade fee\. Ana already has the ADP add-on\./);
+  assert.doesNotMatch(typed.html(), /data-key="up-merge"/);
+  // A bill paused for a hold.
+  const held = await profile(body => ok(adp(body, { promo: { offered: false, whyNot: 'hold', keepOldBills: 0, oldCents: 19900, keptDates: [], firstNewBillOn: null }, year: { offered: false, whyNot: 'hold' } })));
+  await toStep(held);
+  assert.match(held.text(), /This bill is paused for a hold\. The tuition promotion is not offered here\. Ask an owner\./);
+  assert.match(held.text(), /This bill is paused for a hold\. Paid in full is not offered here\. Ask an owner\./);
+  assert.doesNotMatch(held.html(), /data-key="up-keep"|data-key="up-year"/);
+  // A membership fee was taken at the register.
+  const told = 'A membership fee of $349.00 was paid at the register on Feb 8, 2099. If that was this upgrade fee, do not charge it again. Ask an owner to mark the fee as paid another way.';
+  const warned = await profile(body => ok(adp(body, { warnings: [{ code: 'fee_at_register', message: told }] })));
+  await toStep(warned);
+  assert.ok(warned.text().includes(told));
 });

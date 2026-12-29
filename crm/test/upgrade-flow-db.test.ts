@@ -21,6 +21,8 @@ import { chicagoToday } from '../src/dates.ts';
 import { applyDueTransfers } from '../src/membership-lifecycle.ts';
 import { WORDS } from '../src/upgrade-flow.ts';
 import { makeWorld, type Kid, type World } from './billing-world.ts';
+import { ANA, full } from './live-desk-fixtures.ts';
+import { bootDesk } from './live-desk-harness.ts';
 
 const TODAY = chicagoToday();
 const plus = (days: number, from = TODAY) => new Date(Date.parse(from) + days * 86400000).toISOString().slice(0, 10);
@@ -451,15 +453,18 @@ test('the clean-up puts an add-on membership on the one bill: the same total on 
   stop(await change(manager, kid, { toPlanId: adp, preview: true, upgrade: { mergeAddOn: true } }), 'merge_mismatch', 'Tick the add-on so it ends with this change. Then save again.');
   const seen = ok(await change(manager, kid, { toPlanId: adp, preview: true, alsoEnd: [addOn.membership], upgrade: { mergeAddOn: true } }));
   assert.equal(seen.upgrade.kind, 'merge');
-  assert.deepEqual(seen.upgrade.merge, { baseCents: 19900, addOnCents: 6000, totalCents: 25900, pays: 'a month', nextBillOn: DUE, shape: 'membership' });
+  assert.deepEqual(seen.upgrade.merge, { baseCents: 19900, addOnCents: 6000, totalCents: 25900, pays: 'a month', nextBillOn: DUE, shape: 'membership', picked: true });
   assert.deepEqual(seen.upgrade.tuition, { rule: 'merge', standardCents: 19900, addCents: 6000, newCents: 25900, pays: 'a month', cadence: 'monthly', agreed: false });
   assert.deepEqual([seen.upgrade.fee.listCents, seen.upgrade.fee.dueCents, seen.upgrade.fee.why], [0, 0, 'merge']);
   assert.equal(seen.amountCents, 25900);
   // A typed price that is not the two added is a stop.
   stop(await change(manager, kid, { toPlanId: adp, preview: true, amountCents: 25000, alsoEnd: [addOn.membership], upgrade: { mergeAddOn: true } }), 'merge_mismatch',
     'The one bill is the two amounts added. That is $259.00. Take the typed price out to use the clean-up.');
-  // The front desk does not get the clean-up: for them it is a new ADP upgrade, as before.
-  assert.equal(ok(await change(desk, kid, { toPlanId: adp, preview: true, alsoEnd: [addOn.membership], upgrade: { mergeAddOn: true } })).upgrade.kind, 'adp');
+  // The front desk does not get the clean-up, and never a new ADP upgrade on top of the add-on. They ask a manager.
+  for (const body of [{ preview: true }, { preview: true, alsoEnd: [addOn.membership], upgrade: { mergeAddOn: true } }, { alsoEnd: [addOn.membership], upgrade: yes({ expectedFeeCents: 34900 }) }]) {
+    stop(await change(desk, kid, { toPlanId: adp, ...body }), 'merge_ask_manager', `${kid.name} Sample already has an ADP add-on bill. This is not a new upgrade. Ask a manager to put the two bills on one.`);
+  }
+  assert.equal(await upgradeOf(kid), undefined);
 
   const saved = ok(await change(manager, kid, { toPlanId: adp, alsoEnd: [addOn.membership], upgrade: yes({ mergeAddOn: true }) }));
   assert.deepEqual(saved.upgrade.dues, []);
@@ -476,11 +481,11 @@ test('two bills that do not match stop the clean-up and say how they differ', as
   const kid = await w.kid({ cents: 19900, dueOn: DUE });
   const addOn = await addOnMembership(kid, { dueOn: plus(3, DUE) });
   stop(await change(manager, kid, { toPlanId: adp, preview: true, alsoEnd: [addOn.membership], upgrade: { mergeAddOn: true } }), 'merge_mismatch',
-    `The two bills do not match. One is a month due on ${words(DUE)}. The other is a month due on ${words(plus(3, DUE))}. Ask a manager.`);
+    `The two bills do not match. One is billed monthly and due on ${words(DUE)}. The other is billed monthly and due on ${words(plus(3, DUE))}. Ask a manager.`);
   const other = await w.kid({ cents: 19900, dueOn: DUE });
   const four = await addOnMembership(other, { cadence: 'every_4_weeks' });
   stop(await change(manager, other, { toPlanId: adp, preview: true, alsoEnd: [four.membership], upgrade: { mergeAddOn: true } }), 'merge_mismatch',
-    `The two bills do not match. One is a month due on ${words(DUE)}. The other is every 4 weeks due on ${words(DUE)}. Ask a manager.`);
+    `The two bills do not match. One is billed monthly and due on ${words(DUE)}. The other is billed every 4 weeks and due on ${words(DUE)}. Ask a manager.`);
   // No add-on at all.
   const alone = await w.kid({ cents: 19900, dueOn: DUE });
   stop(await change(manager, alone, { toPlanId: adp, preview: true, upgrade: { mergeAddOn: true } }), 'merge_mismatch', 'There is not one ADP add-on bill to put on this bill. Ask a manager.');
@@ -489,10 +494,15 @@ test('two bills that do not match stop the clean-up and say how they differ', as
 test('the clean-up of two bills on one membership stops the add-on bill and leaves one bill of the same total', async () => {
   const kid = await w.kid({ cents: 19900, dueOn: DUE });
   const extra = await addOnBill(kid);
-  // Without the clean-up: the stop Change membership always gave for two bills.
-  stop(await change(manager, kid, { toPlanId: adp, amountCents: 25900, preview: true }), 'two_bills');
+  // The front desk asks a manager. A manager is offered the clean-up before any tick, and nothing saves without it.
+  stop(await change(desk, kid, { toPlanId: adp, preview: true }), 'merge_ask_manager');
+  const offer = ok(await change(manager, kid, { toPlanId: adp, preview: true }));
+  assert.deepEqual([offer.upgrade.kind, offer.upgrade.merge.picked, offer.upgrade.merge.shape, offer.upgrade.fee.dueCents, offer.amountCents], ['merge', false, 'bill', 0, 25900]);
+  stop(await change(manager, kid, { toPlanId: adp, upgrade: yes() }), 'merge_tick_required', 'Tick the box to put the two bills on one. Nothing was saved.');
+  stop(await change(manager, kid, { toPlanId: adp, amountCents: 26000, preview: true }), 'merge_mismatch');
+  assert.equal(await upgradeOf(kid), undefined);
   const seen = ok(await change(manager, kid, { toPlanId: adp, preview: true, upgrade: { mergeAddOn: true } }));
-  assert.deepEqual(seen.upgrade.merge, { baseCents: 19900, addOnCents: 6000, totalCents: 25900, pays: 'a month', nextBillOn: DUE, shape: 'bill' });
+  assert.deepEqual(seen.upgrade.merge, { baseCents: 19900, addOnCents: 6000, totalCents: 25900, pays: 'a month', nextBillOn: DUE, shape: 'bill', picked: true });
   const start = plus(2);
   const saved = ok(await change(manager, kid, { toPlanId: adp, effectiveOn: start, upgrade: yes({ mergeAddOn: true }) }));
   assert.equal(saved.waiting, true);
@@ -575,9 +585,15 @@ test('a prepaid upgrade: the manager picks the rhythm and the periods, and the f
   // All at once: 6 x $60.00 = $360.00, less 15 percent is $306.00.
   const lump = ok(await change(manager, kid, { toPlanId: adp, effectiveOn: start, amountCents: 25900, preview: true, upgrade: { prepaid: { rhythm: 'monthly', periodsLeft: 6, choice: 'lump' } } }));
   assert.deepEqual([lump.upgrade.prepaid.extraTotalCents, lump.upgrade.prepaid.lumpCents], [36000, 30600]);
-  // Every 4 weeks, 7 periods: 7 x $55.00 = $385.00, less 15 percent is $327.25.
-  const four = ok(await change(manager, kid, { toPlanId: adp, effectiveOn: start, amountCents: 25900, preview: true, upgrade: { prepaid: { rhythm: 'every_4_weeks', periodsLeft: 7, choice: 'lump' } } }));
-  assert.deepEqual([four.upgrade.prepaid.extraTotalCents, four.upgrade.prepaid.lumpCents], [38500, 32725]);
+  // Every 4 weeks, 6 periods: 6 x $55.00 = $330.00, less 15 percent is $280.50.
+  const four = ok(await change(manager, kid, { toPlanId: adp, effectiveOn: start, amountCents: 25900, preview: true, upgrade: { prepaid: { rhythm: 'every_4_weeks', periodsLeft: 6, choice: 'lump' } } }));
+  assert.deepEqual([four.upgrade.prepaid.extraTotalCents, four.upgrade.prepaid.lumpCents], [33000, 28050]);
+  // More periods than fit before the paid through day would be paid next to a bill that runs. Fewer is the manager's call.
+  for (const [rhythm, fits] of [['every_4_weeks', seen.upgrade.prepaid.proposed.every_4_weeks], ['monthly', 6]] as const) {
+    stop(await change(manager, kid, { toPlanId: adp, effectiveOn: start, amountCents: 25900, preview: true, upgrade: { prepaid: { rhythm, periodsLeft: fits + 1, choice: 'extra' } } }), 'prepaid_too_many',
+      `Only ${fits} whole pay periods fit before ${words(through)}. Type ${fits} or fewer.`);
+  }
+  ok(await change(manager, kid, { toPlanId: adp, effectiveOn: start, amountCents: 25900, preview: true, upgrade: { prepaid: { rhythm: 'monthly', periodsLeft: 2, choice: 'extra' } } }));
 
   // Each period: six payments of $60.00, one a month from the start day. Nobody is charged by itself.
   const saved = ok(await change(manager, kid, { toPlanId: adp, effectiveOn: start, amountCents: 25900, upgrade: yes({ prepaid: { rhythm: 'monthly', periodsLeft: 6, choice: 'extra' } }) }));
@@ -597,11 +613,20 @@ test('a prepaid upgrade: the manager picks the rhythm and the periods, and the f
 
 test('a prepaid upgrade paid all at once makes one payment to take, and none when no period is left', async () => {
   await flag('upgrade_paid_in_full', true);
-  const kid = await prepaidKid(plus(150));
+  const kid = await prepaidKid(plus(160));
   ok(await change(manager, kid, { toPlanId: tigers, amountCents: 22900, upgrade: yes({ prepaid: { rhythm: 'monthly', periodsLeft: 5, choice: 'lump' } }) }));
   // Tiger Leaders, monthly, 5 left: $150.00, less 15 percent is $127.50.
   assert.deepEqual((await duesOf((await upgradeOf(kid)).id)).map(due => [due.kind, due.amount_cents, due.due_on]), [['fee', 34900, TODAY], ['prepaid_lump', 12750, TODAY]]);
+  // Marked prepaid with no end date and a bill that runs: the bill would be charged next to the prepaid payments. An owner is asked.
+  const running = await prepaidKid(null);
+  for (const who of [manager, owner]) {
+    stop(await change(who, running, { toPlanId: adp, amountCents: 25900, preview: true }), 'prepaid_ask_owner', 'This student is prepaid. Ask an owner how this upgrade is paid.');
+    stop(await change(who, running, { toPlanId: adp, amountCents: 25900, upgrade: yes({ prepaid: { rhythm: 'monthly', periodsLeft: 6, choice: 'extra' } }) }), 'prepaid_ask_owner');
+  }
+  assert.equal(await upgradeOf(running), undefined);
+  // No end date and no bill day: the server proposes nothing and the manager types the number.
   const none = await prepaidKid(null);
+  await w.pool.query(`update imported_billing_schedules set crm_next_bill_on = null, gymdesk_next_bill_on = null where id = $1`, [none.schedule]);
   const seen = ok(await change(manager, none, { toPlanId: adp, amountCents: 25900, preview: true }));
   assert.deepEqual(seen.upgrade.prepaid.proposed, { monthly: null, every_4_weeks: null });
   ok(await change(manager, none, { toPlanId: adp, amountCents: 25900, upgrade: yes({ prepaid: { rhythm: 'every_4_weeks', periodsLeft: 0, choice: 'extra' } }) }));
@@ -721,4 +746,275 @@ test('a change that is not an upgrade, and a membership two students share, are 
   const back = await w.kid({ cents: 25900, dueOn: DUE, planName: 'Athlete Development Program' });
   const standard = await w.plan('waunakee', 'Standard', 19900);
   assert.equal(ok(await change(manager, back, { toPlanId: standard, amountCents: 19900, preview: true })).upgrade, undefined);
+});
+
+// ---------------------------------------------------------------------------
+// Round 2 review: the add-on clean-up starts from the screen, and never falls through to a new upgrade
+// ---------------------------------------------------------------------------
+
+/** The real Change membership form of the staff page, asking this test's real server. Nothing leaves this machine. */
+async function realForm(who: string, kid: Kid) {
+  const sent: any[] = [];
+  const got: Array<{ status: number; body: any }> = [];
+  let busy: Promise<unknown> = Promise.resolve();
+  const row = { id: 'ms1', locationId: 'waunakee', status: 'active', planId: 'old', planName: 'Standard', withNames: '', changeOn: null, changeTo: '', canChange: true };
+  const lists = { plans: [{ planId: adp, group: 'ADP', name: 'Athlete Development Program', offered: true, amountCents: 25900, pays: 'a month' }], canSeeOld: false };
+  const page = bootDesk('#members', (path, body, method = 'GET') => {
+    if (path === '/v1/enroll/plans') return { status: 200, body: lists };
+    if (path === '/v1/memberships/ms1/transfer' && method === 'POST') {
+      sent.push(body);
+      const call = w.call(who, 'POST', `/v1/memberships/${kid.membership}/transfer`, body).then(out => { got.push(out); return out; });
+      busy = call.catch(() => null);
+      return call;
+    }
+    const reply = full(path) as { status: number; body: any };
+    return path === '/v1/desk/members/' + ANA ? { status: 200, body: { ...reply.body, memberships: [row], canSetPrice: true } } : reply;
+  }, 1280);
+  const settle = async () => { await page.settle(); await busy; await page.settle(); };
+  await settle();
+  const click = async (act: string, attrs: Record<string, string> = {}) => { page.click(act, attrs); await settle(); };
+  const set = async (key: string, value: string | boolean, id = '') => { page.type('pc-field', { 'data-key': key, ...(id ? { 'data-id': id } : {}) }, value); await settle(); };
+  await click('open', { 'data-id': ANA });
+  await click('pc-open', { 'data-id': 'ms1' });
+  await set('planId', adp);
+  return { page, sent, got, click, set, text: () => page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' '), last: () => got[got.length - 1] };
+}
+
+test('the staff page, on the real server answer: a manager is offered the clean-up, ticks it, and the family pays the same total', async () => {
+  const kid = await w.kid({ name: 'Ana', cents: 18900, cadence: 'every_4_weeks', dueOn: DUE });
+  const addOn = await addOnMembership(kid, { cents: 5000, cadence: 'every_4_weeks' });
+  const form = await realForm(manager, kid);
+  await form.click('pc-next');
+  // The server offers the clean-up with no tick sent. No fee and no higher price are shown.
+  assert.equal(form.sent[form.sent.length - 1].upgrade?.mergeAddOn, undefined);
+  const offer = form.last().body.upgrade;
+  assert.deepEqual([form.last().status, offer.kind, offer.merge.picked, offer.merge.totalCents, offer.fee.dueCents, offer.tuition.newCents], [200, 'merge', false, 23900, 0, 23900]);
+  assert.match(form.text(), /Ana has two bills\. Standard is \$189\.00 and the ADP add-on is \$50\.00\. Both are every 4 weeks and both are due on /);
+  assert.match(form.text(), /Put them on one bill of \$239\.00 every 4 weeks/);
+  assert.doesNotMatch(form.text(), /Upgrade fee is|\$349\.00|\$244\.00/);
+  assert.doesNotMatch(form.page.html(), /data-key="up-merge"[^>]* checked/, 'nothing is ticked for them');
+  // A save without the tick is stopped on the page, and by the server for a page that sends it anyway.
+  await form.set('up-agreed', true);
+  const before = form.sent.length;
+  await form.click('pc-save');
+  assert.equal(form.sent.slice(before).filter(body => !body.preview).length, 0, 'the page does not send a save without the tick');
+  assert.match(form.text(), /Tick the box to put the two bills on one\. Or go back\./);
+  stop(await change(manager, kid, { toPlanId: adp, upgrade: yes({ expectedFeeCents: 0 }) }), 'merge_tick_required', 'Tick the box to put the two bills on one. Nothing was saved.');
+  assert.equal(await upgradeOf(kid), undefined);
+  // The tick names the add-on to end, and the save makes one bill of the same total.
+  await form.set('up-merge', true);
+  assert.deepEqual([form.sent[form.sent.length - 1].upgrade.mergeAddOn, form.sent[form.sent.length - 1].alsoEnd], [true, [addOn.membership]]);
+  assert.equal(form.last().body.upgrade.merge.picked, true);
+  await form.set('up-agreed', true);
+  await form.click('pc-save');
+  assert.equal(form.last().status, 200, JSON.stringify(form.last().body));
+  assert.deepEqual(form.last().body.upgrade.dues, []);
+  assert.equal((await line(kid.schedule)).amount_cents, 23900);
+  assert.notEqual((await line(addOn.schedule)).schedule_status, 'active');
+  const bills = (await planBillingRun(w.pool as any, { on: DUE, locationIds: ['waunakee'] })).lines.filter(one => one.familyId === kid.family);
+  assert.deepEqual(bills.map(one => [one.dueOn, one.priceCents]), [[DUE, 23900]]);
+  await noMoney();
+});
+
+test('the staff page, on the real server answer: the front desk is told to ask a manager and nothing can be saved', async () => {
+  const kid = await w.kid({ name: 'Ana', cents: 18900, cadence: 'every_4_weeks', dueOn: DUE });
+  await addOnMembership(kid, { cents: 5000, cadence: 'every_4_weeks' });
+  const form = await realForm(desk, kid);
+  await form.click('pc-next');
+  assert.deepEqual([form.last().status, form.last().body.error.code], [409, 'merge_ask_manager']);
+  assert.match(form.text(), /Ana Sample already has an ADP add-on bill\. This is not a new upgrade\. Ask a manager to put the two bills on one\./);
+  assert.doesNotMatch(form.page.html(), /data-act="pc-save"|Upgrade fee is/);
+  assert.equal(await upgradeOf(kid), undefined);
+  await noMoney();
+});
+
+test('an ADP add-on is known by its name too, as a second bill or as its own membership, and the front desk never gets a new upgrade', async () => {
+  await w.pool.query(`delete from class_access_plans where name_key = public.class_name_key('LVLUP - ADP Add-On')`);
+  const inside = await w.kid({ cents: 19900, dueOn: DUE });
+  await addOnBill(inside);
+  const outside = await w.kid({ cents: 19900, dueOn: DUE });
+  const other = await addOnMembership(outside);
+  for (const kid of [inside, outside]) {
+    stop(await change(desk, kid, { toPlanId: adp, preview: true }), 'merge_ask_manager');
+    stop(await change(desk, kid, { toPlanId: adp, alsoEnd: [other.membership], upgrade: yes() }), 'merge_ask_manager');
+    assert.equal(ok(await change(manager, kid, { toPlanId: adp, preview: true })).upgrade.kind, 'merge');
+  }
+  // An add-on that is not ADP is not this clean-up: the upgrade is the plain one.
+  const plain = await w.kid({ cents: 19900, dueOn: DUE });
+  const plan = await w.plan('waunakee', 'Sparring Add-On', 2000);
+  const membership = (await w.one(
+    `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, autopay_method, gymdesk_member_id)
+     values ($1, 'waunakee', $2, 'active', 'gymdesk', '2025-01-01', '2025-01-01', $3::date, 'card', $4) returning id::text as id`, [plain.family, plan, DUE, plain.gymdesk + '-s'])).id as string;
+  await w.pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membership, plain.member]);
+  assert.deepEqual([ok(await change(desk, plain, { toPlanId: adp, preview: true })).upgrade.kind], ['adp']);
+});
+
+test('two bills that do not match: the add-on membership can end with a price a manager types, with no fee, and never by a guess', async () => {
+  const kid = await w.kid({ cents: 19900, dueOn: DUE });
+  const addOn = await addOnMembership(kid, { dueOn: plus(3, DUE) });
+  const differ = `The two bills do not match. One is billed monthly and due on ${words(DUE)}. The other is billed monthly and due on ${words(plus(3, DUE))}.`;
+  // Not ticked: the manager is told how they differ and asked for the agreed price. Nothing is worked out.
+  const asked = await change(manager, kid, { toPlanId: adp, preview: true });
+  stop(asked, 'price_required', `${differ} Type the price the family agreed to. No fee is added.`);
+  const seen = ok(await change(manager, kid, { toPlanId: adp, amountCents: 25900, preview: true }));
+  assert.deepEqual([seen.upgrade.kind, seen.upgrade.merge, seen.upgrade.tuition.rule, seen.upgrade.fee.listCents, seen.upgrade.fee.why, seen.upgrade.promo.offered], ['merge', null, 'typed', 0, 'merge', false]);
+  // The add-on must end with the change, or the family would pay it on top of the new bill.
+  stop(await change(manager, kid, { toPlanId: adp, amountCents: 25900, upgrade: yes() }), 'merge_mismatch', 'Tick the add-on so it ends with this change. Then save again.');
+  const saved = ok(await change(manager, kid, { toPlanId: adp, amountCents: 25900, alsoEnd: [addOn.membership], upgrade: yes() }));
+  assert.deepEqual([saved.upgrade.kind, saved.upgrade.dues, saved.amountCents], ['merge', [], 25900]);
+  assert.equal((await line(kid.schedule)).amount_cents, 25900);
+  assert.notEqual((await line(addOn.schedule)).schedule_status, 'active');
+  await noMoney();
+  // Two bill rows on one membership that do not match: a stop, as Change membership always stopped for two bills.
+  const rows = await w.kid({ cents: 19900, dueOn: DUE });
+  await addOnBill(rows, { dueOn: plus(3, DUE) });
+  stop(await change(manager, rows, { toPlanId: adp, amountCents: 25900, preview: true }), 'merge_mismatch', `${differ} Ask a manager.`);
+  // A rhythm word reads as a sentence: billed weekly, and a bill with no day says so.
+  const weekly = await w.kid({ cents: 19900, dueOn: DUE });
+  await addOnMembership(weekly, { cadence: 'weekly' });
+  stop(await change(manager, weekly, { toPlanId: adp, preview: true, upgrade: { mergeAddOn: true }, alsoEnd: [] }), 'merge_mismatch');
+  const sentence = (await change(manager, weekly, { toPlanId: adp, preview: true })).body.error.message as string;
+  assert.match(sentence, /One is billed monthly and due on .*\. The other is billed weekly and due on /);
+  assert.doesNotMatch(sentence, /is a month|is a week/);
+});
+
+test('a clean-up that waits is read again on its day when the add-on is its own membership', async () => {
+  const start = plus(2);
+  const kid = await w.kid({ cents: 18900, dueOn: DUE });
+  const addOn = await addOnMembership(kid, { cents: 5000 });
+  ok(await change(manager, kid, { toPlanId: adp, effectiveOn: start, alsoEnd: [addOn.membership], upgrade: yes({ mergeAddOn: true }) }));
+  // The add-on bill was lowered while the change waited. The one bill would no longer be what the family pays.
+  await w.pool.query(`update imported_billing_schedules set amount_cents = 4000 where id = $1`, [addOn.schedule]);
+  const run = await applyDueTransfers(w.pool as any, start);
+  assert.deepEqual([run.applied, run.failed.length], [0, 1]);
+  assert.deepEqual([(await line(kid.schedule)).amount_cents, (await line(addOn.schedule)).schedule_status, (await line(addOn.schedule)).amount_cents], [18900, 'active', 4000]);
+  const note = (await log('membership_change_not_made', kid.membership))[0].detail;
+  assert.deepEqual([note.why, note.message], ['merge_mismatch', 'The two bills are not as they were when this was saved. The change was not made. Ask a manager.']);
+  // Unchanged bills: the clean-up is made on its day.
+  const same = await w.kid({ cents: 18900, dueOn: DUE });
+  const theirs = await addOnMembership(same, { cents: 5000 });
+  ok(await change(manager, same, { toPlanId: adp, effectiveOn: start, alsoEnd: [theirs.membership], upgrade: yes({ mergeAddOn: true }) }));
+  await w.pool.query(`delete from membership_transfers where membership_id = $1`, [kid.membership]);
+  assert.deepEqual((await applyDueTransfers(w.pool as any, start)).failed, []);
+  assert.deepEqual([(await line(same.schedule)).amount_cents, (await line(theirs.schedule)).schedule_status === 'active'], [23900, false]);
+});
+
+// ---------------------------------------------------------------------------
+// Round 2 review: a plan nobody listed, prepaid read by the bill day, two fees, the register, a hold
+// ---------------------------------------------------------------------------
+
+test('a plan that is not on the class access plan list stops an upgrade and names the plan, for everyone', async () => {
+  await w.plan('waunakee', 'Taekwondo Monthly', 19900);
+  const kid = await w.kid({ cents: 19900, dueOn: DUE, planName: 'Taekwondo Monthly' });
+  const say = 'Taekwondo Monthly is not on the class access plan list. The upgrade price and the fee cannot be worked out. Ask an owner to add it. Nothing was saved.';
+  for (const who of [desk, manager, owner]) {
+    for (const to of [adp, tigers, legacy]) stop(await change(who, kid, { toPlanId: to, amountCents: 25900, preview: true }), 'plan_group_missing', say);
+    stop(await change(who, kid, { toPlanId: adp, amountCents: 25900, upgrade: yes() }), 'plan_group_missing', say);
+  }
+  assert.equal(await upgradeOf(kid), undefined);
+  assert.equal((await line(kid.schedule)).plan_name === 'Athlete Development Program', false);
+  // A change that is not into one of the three programs is as it was.
+  const other = await w.plan('waunakee', 'Standard Two', 19900);
+  await group('Standard Two', 'standard');
+  assert.equal(ok(await change(manager, kid, { toPlanId: other, amountCents: 19900, preview: true })).upgrade, undefined);
+  // Once an owner lists the plan, the upgrade is the set one.
+  await group('Taekwondo Monthly', 'standard');
+  assert.deepEqual([ok(await change(desk, kid, { toPlanId: adp, preview: true })).upgrade.fee.dueCents], [34900]);
+});
+
+test('a paid through day that does not reach the next bill is not prepaid, and one that does is', async () => {
+  const kid = await w.kid({ cents: 19900, dueOn: DUE });
+  for (const table of ['memberships', 'imported_billing_schedules']) {
+    await w.pool.query(`update ${table} set paid_through_on = $2::date where id = $1`, [table === 'memberships' ? kid.membership : kid.schedule, plus(-1, DUE)]);
+  }
+  // The bill on its day is still charged, so this is an ordinary student. The front desk upgrades them by the set rule.
+  const bills = (await planBillingRun(w.pool as any, { on: DUE, locationIds: ['waunakee'] })).lines.filter(one => one.membershipId === kid.membership);
+  assert.deepEqual(bills.map(one => one.action), ['charge']);
+  const seen = ok(await change(desk, kid, { toPlanId: adp, preview: true }));
+  assert.deepEqual([seen.upgrade.kind, seen.upgrade.prepaid, seen.upgrade.tuition.newCents, seen.prepaid], ['adp', null, 25900, undefined]);
+  // Paid through the bill day itself: billing skips that bill, and the student is prepaid.
+  await w.pool.query(`update imported_billing_schedules set paid_through_on = $2::date where id = $1`, [kid.schedule, DUE]);
+  stop(await change(desk, kid, { toPlanId: adp, preview: true }), 'prepaid_ask_manager');
+});
+
+test('one student never has two open upgrade fees', async () => {
+  const kid = await w.kid({ cents: 19900, dueOn: DUE });
+  const standard = await w.plan('waunakee', 'Standard', 19900);
+  ok(await change(desk, kid, { toPlanId: adp, upgrade: yes() }));
+  // A manager moves the student back before the fee is taken. Then the front desk upgrades again.
+  ok(await change(manager, kid, { toPlanId: standard, amountCents: 19900 }));
+  const seen = ok(await change(desk, kid, { toPlanId: adp, preview: true }));
+  assert.deepEqual([seen.upgrade.fee.listCents, seen.upgrade.fee.dueCents, seen.upgrade.fee.why, seen.upgrade.tuition.newCents], [0, 0, 'already_open', 25900]);
+  // A page that still shows the fee is told the amounts changed.
+  stop(await change(desk, kid, { toPlanId: adp, upgrade: yes({ expectedFeeCents: 34900 }) }), 'changed');
+  const again = ok(await change(desk, kid, { toPlanId: adp, upgrade: yes({ expectedFeeCents: 0 }) }));
+  assert.deepEqual(again.upgrade.dues, []);
+  const fees = await w.rows(`select d.state, d.amount_cents from membership_upgrade_dues d join membership_upgrades u on u.id = d.upgrade_id where u.member_id = $1 and d.kind = 'fee'`, [kid.member]);
+  assert.deepEqual(fees, [{ state: 'due', amount_cents: 34900 }]);
+  // The one fee is still on the list to take, once.
+  const list = ok(await w.call(manager, 'GET', '/v1/upgrades/due?locationId=waunakee'));
+  assert.deepEqual(list.dues.map((due: any) => [due.kind, due.amountCents, due.canTake, due.why]), [['fee', 34900, true, '']]);
+  // A fee on an upgrade that still waits is replaced with it, so a new save shows the fee again.
+  const waits = await w.kid({ cents: 19900, dueOn: DUE });
+  ok(await change(desk, waits, { toPlanId: adp, effectiveOn: plus(3), upgrade: yes() }));
+  assert.deepEqual([ok(await change(desk, waits, { toPlanId: adp, effectiveOn: plus(4), preview: true })).upgrade.fee.dueCents], [34900]);
+  await noMoney();
+});
+
+test('a membership fee taken at the register is told to staff before the upgrade fee can be charged again', async () => {
+  const kid = await w.kid({ cents: 19900, dueOn: DUE });
+  assert.deepEqual(ok(await change(desk, kid, { toPlanId: adp, preview: true })).upgrade.warnings, []);
+  const ref = (await w.one(
+    `insert into manual_payments (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, kind, method, method_label)
+     values (gen_random_uuid(), 'waunakee', $1, $2, $3::date, 34900, 'membership_fee', 'card', 'Card') returning payment_ref::text as ref`, [kid.member, kid.family, plus(-2)])).ref as string;
+  const told = `A membership fee of $349.00 was paid at the register on ${words(plus(-2))}. If that was this upgrade fee, do not charge it again. Ask an owner to mark the fee as paid another way.`;
+  const seen = ok(await change(desk, kid, { toPlanId: adp, preview: true }));
+  assert.deepEqual(seen.upgrade.warnings, [{ code: 'fee_at_register', message: told }]);
+  // It is only told. Nobody can say the register sale was this fee, so the fee is not taken off by a guess.
+  assert.equal(seen.upgrade.fee.dueCents, 34900);
+  // A register fee that was refunded, another student's, or an old one, says nothing.
+  await w.pool.query(
+    `insert into manual_payments (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, kind, method, method_label, entry_type, refund_of)
+     values (gen_random_uuid(), 'waunakee', $1, $2, $3::date, -34900, 'membership_fee', 'card', 'Card', 'refund', $4::uuid)`, [kid.member, kid.family, TODAY, ref]);
+  assert.deepEqual(ok(await change(desk, kid, { toPlanId: adp, preview: true })).upgrade.warnings, []);
+  const old = await w.kid({ cents: 19900, dueOn: DUE });
+  await w.pool.query(
+    `insert into manual_payments (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, kind, method, method_label)
+     values (gen_random_uuid(), 'waunakee', $1, $2, $3::date, 34900, 'membership_fee', 'card', 'Card')`, [old.member, old.family, plus(-200)]);
+  assert.deepEqual(ok(await change(desk, old, { toPlanId: adp, preview: true })).upgrade.warnings, []);
+});
+
+test('a bill that is paused for a hold is not offered the tuition promotion or paid in full', async () => {
+  await flag('upgrade_paid_in_full', true);
+  const kid = await w.kid({ cents: 19900, dueOn: DUE });
+  await w.pool.query(`update imported_billing_schedules set schedule_status = 'paused' where id = $1`, [kid.schedule]);
+  await w.pool.query(`update memberships set status = 'hold' where id = $1`, [kid.membership]);
+  const seen = ok(await change(desk, kid, { toPlanId: adp, preview: true }));
+  assert.deepEqual([seen.upgrade.promo.offered, seen.upgrade.promo.whyNot, seen.upgrade.year.offered, seen.upgrade.year.whyNot], [false, 'hold', false, 'hold']);
+  for (const keepOldBills of [1, 2]) {
+    stop(await change(desk, kid, { toPlanId: adp, upgrade: yes({ keepOldBills }) }), 'promo_not_allowed', 'This bill is paused for a hold. The tuition promotion is not offered here. Ask an owner.');
+  }
+  stop(await change(desk, kid, { toPlanId: adp, upgrade: yes({ payInFull: true }) }), 'year_not_offered', 'This bill is paused for a hold. Paid in full is not offered here. Ask an owner.');
+  assert.equal(await upgradeOf(kid), undefined);
+  assert.equal(Number((await w.one(`select count(*)::int as n from scheduled_payment_overrides`)).n), 0);
+});
+
+test('a promotion whose bills cannot be found on the day stops the change, and staff are told', async () => {
+  const start = plus(2);
+  const kid = await w.kid({ cents: 19900, dueOn: DUE, anchor: Number(DUE.slice(8, 10)) });
+  ok(await change(desk, kid, { toPlanId: adp, effectiveOn: start, upgrade: yes({ keepOldBills: 2 }) }));
+  // The bill is paused for a hold while the change waits.
+  await w.pool.query(`update imported_billing_schedules set schedule_status = 'paused' where id = $1`, [kid.schedule]);
+  const run = await applyDueTransfers(w.pool as any, start);
+  assert.deepEqual([run.applied, run.failed.length], [0, 1]);
+  assert.deepEqual([(await line(kid.schedule)).amount_cents, (await line(kid.schedule)).plan_name], [19900, 'Standard']);
+  const note = (await log('membership_change_not_made', kid.membership))[0].detail;
+  assert.deepEqual([note.why, note.message], ['promo_conflict', 'The change was not made. The bills for the tuition promotion could not be found. The bill may be paused. Ask a manager.']);
+  assert.equal(Number((await w.one(`select count(*)::int as n from scheduled_payment_overrides`)).n), 0);
+  await noMoney();
+});
+
+test('the rhythm sentence reads as a sentence for a bill that is not monthly or every 4 weeks', async () => {
+  const kid = await w.kid({ cents: 5000, cadence: 'weekly', dueOn: DUE });
+  stop(await change(desk, kid, { toPlanId: adp, preview: true }), 'price_required', 'This family pays weekly. The set upgrade prices are for monthly and every 4 weeks. A manager types the agreed price.');
 });

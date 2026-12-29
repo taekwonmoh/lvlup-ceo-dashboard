@@ -60,7 +60,8 @@
   function whyNot(row) {
     return row.why === 'role' ? 'A school lead or an owner charges this.'
       : row.why === 'not_yet' ? 'This is due on ' + day(row.dueOn) + '.'
-      : row.why === 'year_too_early' ? 'A bill at the old price is due first. Take the year payment after that bill.'
+      : row.why === 'year_too_early' ? (row.nextBillOn ? 'A bill at the old price is due on ' + day(row.nextBillOn) + '. Take the year payment after that bill.' : 'A bill at the old price is due first. Take the year payment after that bill.')
+      : row.why === 'ended' ? 'This student is not in this program now. This is not charged here. An owner closes it.'
       : row.why === 'year_out_of_date' ? 'The bill for ' + day(row.coversFrom) + ' was already charged. This year payment is out of date. Ask an owner.'
       : row.why === 'reminder' ? 'It is not charged here.' : '';
   }
@@ -96,7 +97,9 @@
       var total = ctx.money(priced.totalCents);
       var line = function (label, cents) { return '<div class="split"><span>' + label + '</span><strong>' + esc(ctx.money(cents)) + '</strong></div>'; };
       return line('Amount', priced.listCents == null ? row.amountCents : priced.listCents) + line(priced.method === 'bank' ? 'Bank fee' : 'Card fee', priced.feeCents || 0) + line('Total', priced.totalCents) +
-        '<p>' + esc('This charges ' + form.quote.methodLabel + '.') + '</p>' + note(ctx, form.message) +
+        '<p>' + esc('This charges ' + form.quote.methodLabel + '.') + '</p>' +
+        // What the server wants read before the press: a fee already taken at the register, and the approval to check.
+        (Array.isArray(form.quote.notes) ? form.quote.notes : []).map(function (text) { return '<p class="note">' + esc(text) + '</p>'; }).join('') + note(ctx, form.message) +
         '<div class="profile-actions"><button type="button" class="big primary" data-act="ud-send"' + off + '>' + (form.busy ? (form.again ? 'Checking…' : 'Charging…') : form.twin ? 'We checked. Charge ' + esc(total) + ' again' : form.again ? 'Check again' : 'Charge ' + esc(total)) + '</button>' + notNow(ctx) + '</div>';
     }
     if (form.step === 'close') {
@@ -220,6 +223,8 @@
       var card = '<div class="card"><p><strong>' + esc((row.memberName || 'A student') + ' asked to step down to the standard membership. It starts with the bill on ' + day(row.onDate) + '.') + '</strong></p>' +
         (row.late ? '<p class="note">That day has passed. The family still pays the higher price.</p>' : '') +
         '<div class="meta">' + esc([row.planName, row.nowCents == null ? '' : ctx.money(row.nowCents) + (rhythm(row.pays) ? ' ' + rhythm(row.pays) : ''), place(row.locationId)].filter(Boolean).join(' · ')) + '</div>';
+      // Only a manager sets the plan and the price. Everybody else sees who does.
+      if (row.canFinish === false) return card + '<p class="meta">A manager sets the plan and the price of a step down.</p></div>';
       if (!mine) return card + '<div class="chips"><button type="button" class="chip" data-act="ud-down" data-id="' + esc(row.id) + '">Set the plan and price</button></div></div>';
       var options = mine.plans ? (root.CrmEnrollLive ? root.CrmEnrollLive.optionsHtml(mine.plans, typed('ud-down-plan', ''))
         : mine.plans.map(function (plan) { return '<option value="' + esc(plan.planId) + '"' + (plan.planId === typed('ud-down-plan', '') ? ' selected' : '') + '>' + esc(plan.name) + '</option>'; }).join('')) : '';
@@ -345,7 +350,7 @@
 
   function openDown(ctx, id) {
     var row = ((due && due.stepDowns) || []).filter(function (one) { return one.id === id; })[0];
-    if (!row) return;
+    if (!row || row.canFinish === false) return;
     var mine = down = { id: id, row: row, plans: null, failed: false, message: '', busy: false };
     ctx.render();
     ctx.api('/v1/enroll/plans?locationId=' + encodeURIComponent(row.locationId)).then(function (res) {

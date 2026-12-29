@@ -23,8 +23,10 @@ import { FRESH, type Sql } from './query.ts';
 import { canEnroll, platformRoleOf } from './scope.ts';
 import {
   BACKGROUND_CHECK_CENTS, feeDiscountAllowed, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS,
-  upgradeKind, upgradeRhythm, upgradeTuitionCents, yearPayments, type UpgradeRhythm,
+  IN_FORCE_SQL, upgradeKind, upgradeRhythm, upgradeTuitionCents, yearPayments, type UpgradeRhythm,
 } from './upgrade-rules.ts';
+
+export { IN_FORCE_SQL };
 
 type Result = { status: number; body: unknown };
 type Reader = Pick<Sql, 'query'>;
@@ -47,6 +49,16 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const realDay = (text: string) => DATE_RE.test(text) && !Number.isNaN(Date.parse(text + 'T00:00:00Z')) && new Date(text + 'T00:00:00Z').toISOString().slice(0, 10) === text;
 const dayText = (value: unknown): string | null => (value == null || value === '' ? null : value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10));
 const paysWords = (cadence: unknown) => payWords(String(cadence || '')).split(',')[0];
+/** 'a month' is said next to a price. After a verb it is 'monthly'. */
+export const oftenWords = (cadence: unknown) => {
+  const pays = paysWords(cadence);
+  return ({ 'a month': 'monthly', 'a week': 'weekly', 'a year': 'yearly' } as Record<string, string>)[pays] || pays;
+};
+/** The test the billing run makes on a plan name (ADD_ON in billing-plan.ts). */
+const ADD_ON_NAME = /add[ _-]?on([^a-z]|s([^a-z]|$)|$)/i;
+/** An add-on that is named for the Athlete Development Program, whatever the class access list says. */
+const ADP_NAME = /(^|[^a-z])adp([^a-z]|$)|athlete development/i;
+const billedWords = (bill: { pays: string; on: string | null }) => (bill.on ? `billed ${bill.pays} and due on ${dayWords(bill.on)}` : `billed ${bill.pays} with no bill day on file`);
 
 export const stopWith = (status: number, code: string, message: string, more: Record<string, unknown> = {}): Result =>
   ({ status, body: { error: { code, message }, ...more, charged: false } });
@@ -68,7 +80,9 @@ export const WORDS = {
   prepaidAskOwner: 'This student is prepaid. Ask an owner how this upgrade is paid.',
   prepaidDetails: 'Choose how the rest of the prepaid year is counted and how the family pays.',
   prepaidPrice: 'Type the bill after the prepaid time ends.',
-  otherRhythm: (pays: string) => `This family pays ${pays}. The set upgrade prices are for monthly and every 4 weeks. A manager types the agreed price.`,
+  otherRhythm: (often: string) => (often
+    ? `This family pays ${often}. The set upgrade prices are for monthly and every 4 weeks. A manager types the agreed price.`
+    : 'This bill has no rhythm on file. The set upgrade prices are for monthly and every 4 weeks. A manager types the agreed price.'),
   legacyMonthly: 'This family pays monthly. Legacy tuition is set for every 4 weeks. A manager types the agreed price.',
   noBill: 'This student has no bill now. A manager types the agreed price.',
   laterPrice: (cents: number, on: string) => `A new price of ${dollars(cents)} starts on ${dayWords(on)}. The set upgrade price cannot be worked out. A manager types the agreed price.`,
@@ -84,17 +98,33 @@ export const WORDS = {
   promoPaidInFull: 'The tuition promotion is not used with paid in full.',
   promoPrepaid: 'This student is prepaid. The tuition promotion is not offered here.',
   promoKind: 'The tuition promotion is for a new ADP or Tiger Leaders upgrade.',
+  promoHold: 'This bill is paused for a hold. The tuition promotion is not offered here. Ask an owner.',
+  promoNoBill: 'The change was not made. The bills for the tuition promotion could not be found. The bill may be paused. Ask a manager.',
   promoConflict: (on: string) => `A one time price is already set for the bill on ${dayWords(on)}. Ask a manager before you add a promotion.`,
   promoNotPlaced: 'The change was not made. A one time price is already set for a bill the promotion needs.',
+  /** `pays` is the word after a verb: monthly, every 4 weeks. */
   mergeMismatch: (a: { pays: string; on: string | null }, b: { pays: string; on: string | null }) =>
-    `The two bills do not match. One is ${a.pays} due on ${a.on ? dayWords(a.on) : 'no day'}. The other is ${b.pays} due on ${b.on ? dayWords(b.on) : 'no day'}. Ask a manager.`,
+    `The two bills do not match. One is ${billedWords(a)}. The other is ${billedWords(b)}. Ask a manager.`,
+  mergeMismatchType: (a: { pays: string; on: string | null }, b: { pays: string; on: string | null }) =>
+    `The two bills do not match. One is ${billedWords(a)}. The other is ${billedWords(b)}. Type the price the family agreed to. No fee is added.`,
   mergeNone: 'There is not one ADP add-on bill to put on this bill. Ask a manager.',
+  mergeOdd: 'The ADP bills of this student do not fit the clean-up. Ask an owner.',
+  mergeCannotEnd: 'The ADP add-on cannot be ended with this change. Ask an owner.',
+  mergeAskManager: (student: string) => `${student} already has an ADP add-on bill. This is not a new upgrade. Ask a manager to put the two bills on one.`,
+  mergeTick: 'Tick the box to put the two bills on one. Nothing was saved.',
+  planGroupMissing: (plan: string) => `${plan} is not on the class access plan list. The upgrade price and the fee cannot be worked out. Ask an owner to add it. Nothing was saved.`,
+  prepaidTooMany: (fits: number, on: string) => (fits > 0
+    ? `Only ${fits} whole pay ${fits === 1 ? 'period fits' : 'periods fit'} before ${dayWords(on)}. Type ${fits} or fewer.`
+    : `No whole pay period fits before ${dayWords(on)}. Type 0.`),
+  feeAtRegister: (cents: number, on: string) =>
+    `A membership fee of ${dollars(cents)} was paid at the register on ${dayWords(on)}. If that was this upgrade fee, do not charge it again. Ask an owner to mark the fee as paid another way.`,
   mergeName: 'Tick the add-on so it ends with this change. Then save again.',
   mergeTyped: (total: number) => `The one bill is the two amounts added. That is ${dollars(total)}. Take the typed price out to use the clean-up.`,
   mergeNotSame: 'The two bills are not as they were when this was saved. The change was not made. Ask a manager.',
   yearRhythm: 'Paid in full is for families who pay monthly or every 4 weeks. Ask an owner.',
   yearSplit: 'This bill is split between two payers. Paid in full is not offered here. Ask an owner.',
   yearPrepaid: 'This student is prepaid. Paid in full is not offered here.',
+  yearHold: 'This bill is paused for a hold. Paid in full is not offered here. Ask an owner.',
   yearOther: 'Paid in full is not offered for this change.',
   choices: 'Reload the page. This change needs the upgrade step. Nothing was saved.',
   changed: 'The amounts changed since you looked. Check them again. Nothing was saved.',
@@ -186,25 +216,35 @@ export async function isSplit(db: Reader, membershipId: string, today: string): 
 
 export type BillFacts = {
   prepaidFlag: boolean; planInterval: string | null; planName: string | null; paidThroughOn: string | null; anchorDay: number | null; status: string;
+  /** The next bill day of a bill that is running. Null: no bill runs. */
+  nextBillOn: string | null;
 };
 
 export async function billFacts(db: Reader, membershipId: string): Promise<BillFacts> {
   const row = (await db.query(
     `/* upgrade-facts */ select ms.prepaid, ms.status::text as status, ms.anchor_day, p.name as plan_name, p.interval::text as plan_interval,
             greatest(ms.paid_through_on, (select max(s.paid_through_on) from imported_billing_schedules s
-                                           where s.membership_id = ms.id and s.schedule_status in ('active', 'paused')))::text as paid_through_on
+                                           where s.membership_id = ms.id and s.schedule_status in ('active', 'paused')))::text as paid_through_on,
+            (select min(coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)) from imported_billing_schedules s
+              where s.membership_id = ms.id and s.schedule_status = 'active')::text as next_bill_on
        from memberships ms left join plans p on p.id = ms.plan_id where ms.id = $1 ${FRESH}`,
     [membershipId],
   )).rows[0] || {};
   return {
     prepaidFlag: row.prepaid === true, planInterval: row.plan_interval ? String(row.plan_interval) : null, planName: row.plan_name ? String(row.plan_name) : null,
     paidThroughOn: dayText(row.paid_through_on), anchorDay: row.anchor_day == null ? null : Number(row.anchor_day), status: String(row.status || ''),
+    nextBillOn: dayText(row.next_bill_on),
   };
 }
 
-/** Prepaid: the mark on the membership, a prepaid plan, or paid ahead to the day of the change or past it. */
+/**
+ * Prepaid: the mark on the membership, a prepaid plan, or paid ahead. Paid ahead is the rule the
+ * billing run uses to skip a bill: the paid through day reaches the next bill day. A paid through
+ * day that ends before the next bill is an ordinary member whose next bill is charged as always.
+ */
 export const isPrepaid = (facts: BillFacts, day: string): boolean =>
-  facts.prepaidFlag || facts.planInterval === 'prepaid_term' || (!!facts.paidThroughOn && facts.paidThroughOn >= day);
+  facts.prepaidFlag || facts.planInterval === 'prepaid_term'
+  || (!!facts.paidThroughOn && facts.paidThroughOn >= day && (!facts.nextBillOn || facts.paidThroughOn >= facts.nextBillOn));
 
 /** The bill day stepped forward. The anchor is the saved one, or the day of the month the bill has. */
 export function stepBill(day: string, cadence: string | null, anchorDay: number | null, times = 1): string | null {
@@ -296,10 +336,20 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const groups = await groupsOf(db, names);
   const fromGroup = (facts.planName && groups.get(facts.planName)) || null;
   const toGroup = groups.get(c.plan.name) || null;
-  const merging = ask.mergeAddOn && c.mayPrice && fromGroup === 'standard' && toGroup === 'adp';
   const base: FlowKind | null = c.samePlace ? null : upgradeKind(String(fromGroup || ''), String(toGroup || ''));
-  const kind: FlowKind | null = base && merging ? 'merge' : base;
   const student = c.students[0];
+  // The plan the student is on has no row in the class access plan list. Nobody can say it is a standard
+  // membership, so the price and the fee cannot be worked out. Without this stop the change would be saved
+  // with a typed price and no fee step at all.
+  if (!c.samePlace && !fromGroup && ['adp', 'tigers', 'legacy'].includes(String(toGroup || '')) && facts.planName !== c.plan.name) {
+    return { stop: stopWith(409, 'plan_group_missing', WORDS.planGroupMissing(facts.planName || 'The membership this student has now')) };
+  }
+  // A student with an ADP add-on bill is in ADP already. That is the clean-up of two bills onto one,
+  // for a manager. It is never a new upgrade with a fee and a higher price.
+  const addOns = base === 'adp' ? await adpAddOns(db, c, active, groups) : { inside: [], outside: [] };
+  const hasAddOn = addOns.inside.length + addOns.outside.length > 0;
+  if (hasAddOn && !c.mayPrice) return { stop: stopWith(409, 'merge_ask_manager', WORDS.mergeAskManager(student?.name || 'This student')) };
+  const kind: FlowKind | null = base === 'adp' && c.mayPrice && (hasAddOn || ask.mergeAddOn) ? 'merge' : base;
   const note = prepaid ? { prepaidNote: { paidThroughOn: facts.paidThroughOn, message: WORDS.prepaidNote(student?.name || 'This student', facts.paidThroughOn) } } : {};
   if (!kind) return note;
   if (kind === 'tiger_leaders' && c.toLocationId === 'deforest') return { stop: stopWith(409, 'upgrade_not_here', WORDS.notHere) };
@@ -311,19 +361,33 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   if (prepaid && (kind === 'legacy' || kind === 'tl_to_adp' || kind === 'merge' || !paidInFullOn)) {
     return { stop: stopWith(409, 'prepaid_ask_owner', WORDS.prepaidAskOwner) };
   }
+  // Marked prepaid with no end date, and a bill that runs: the bill would be charged next to the prepaid payments.
+  if (prepaid && !facts.paidThroughOn && facts.nextBillOn) return { stop: stopWith(409, 'prepaid_ask_owner', WORDS.prepaidAskOwner) };
   const split = await isSplit(db, c.membershipId, c.today);
   const programName = PROGRAM_NAMES[kind];
 
   // --- the bill --------------------------------------------------------------------------------
   let now: FlowLine | undefined = c.lines[0];
-  let merge: { baseCents: number; addOnCents: number; totalCents: number; pays: string; nextBillOn: string | null; shape: 'membership' | 'bill' } | null = null;
+  let merge: MergeOffer | null = null;
   let mergeBillId: string | null = null;
+  /** The clean-up is offered and its box is not ticked yet. Nothing is saved until it is. */
+  let mergeNotTicked = false;
+  /** The two bills do not match, so a manager types the price. The add-on that must end with the change. */
+  let mergeTypedEnds: string | null = null;
+  let mergeWhy = '';
   if (kind === 'merge') {
-    const found = await findMerge(db, c, active, groups, split);
-    if ('stop' in found) return { stop: found.stop };
-    now = found.base;
-    merge = found.merge;
-    mergeBillId = found.billId;
+    const found = await findMerge(db, c, addOns, active, split, ask.mergeAddOn);
+    if ('stop' in found) {
+      // Ticked, or nothing a typed price can settle: a stop for everyone.
+      if (ask.mergeAddOn || !found.typeIt) return { stop: found.stop };
+      mergeTypedEnds = found.typeIt.endId;
+      mergeWhy = found.typeIt.message;
+    } else {
+      now = found.base;
+      merge = { ...found.merge, picked: ask.mergeAddOn };
+      mergeBillId = found.billId;
+      mergeNotTicked = !ask.mergeAddOn;
+    }
   } else if (active.length > 1) {
     // Two bills that are charged, and no clean-up asked: the stop Change membership always gave.
     return {};
@@ -343,10 +407,11 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   if (c.typed != null && c.typed !== rule && !c.mayPrice) throw new CrmError(403, 'price_right', WORDS.priceRight);
   if (c.typed == null && rule == null) {
     const why = prepaid ? WORDS.prepaidPrice
+      : mergeWhy ? mergeWhy
       : !now ? WORDS.noBill
         : laterPrice ? WORDS.laterPrice(Number(now.rate_2027_cents), laterOn!)
           : kind === 'legacy' && upgradeRhythm(cadence) === 'monthly' ? WORDS.legacyMonthly
-            : WORDS.otherRhythm(paysWords(cadence));
+            : WORDS.otherRhythm(oftenWords(cadence));
     return { stop: stopWith(409, 'price_required', why, { currentAmountCents: standardCents, planAmountCents: null, askManager: !c.mayPrice }) };
   }
   const newCents = c.typed ?? rule!;
@@ -362,9 +427,11 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
 
   // --- the fee ---------------------------------------------------------------------------------
   const feeKind = kind === 'adp' || kind === 'tiger_leaders' || kind === 'legacy' ? kind : null;
-  let feeWhy: '' | 'tiger_leader' | 'already_paid' | 'merge' = kind === 'tl_to_adp' ? 'tiger_leader' : kind === 'merge' ? 'merge' : '';
+  let feeWhy: '' | 'tiger_leader' | 'already_paid' | 'already_open' | 'merge' = kind === 'tl_to_adp' ? 'tiger_leader' : kind === 'merge' ? 'merge' : '';
   let listCents = feeKind ? UPGRADE_FEE_CENTS[feeKind] : 0;
   if (feeKind && await feeAlreadyPaid(db, student.memberId, feeKind)) { listCents = 0; feeWhy = 'already_paid'; }
+  // A fee from an earlier upgrade of this student is still open. It is the fee. A second one is never added.
+  else if (feeKind && await feeStillOpen(db, student.memberId, c.membershipId, feeKind)) { listCents = 0; feeWhy = 'already_open'; }
   const owner = isOwner(c.actor);
   const discountCents = listCents > 0 ? ask.feeDiscountCents : 0;
   if (discountCents > listCents) return { stop: stopWith(409, 'discount_too_big', WORDS.discountOverFee) };
@@ -378,9 +445,12 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
 
   // --- tuition promotion and paid in full ---------------------------------------------------------
   const promoKind = kind === 'adp' || kind === 'tiger_leaders';
-  const promoWhy: '' | 'split' | 'prepaid' | 'paid_in_full' | 'kind' = !promoKind ? 'kind' : prepaid ? 'prepaid' : split ? 'split' : ask.payInFull ? 'paid_in_full' : !firstBill || !now ? 'kind' : '';
+  // A bill that is paused for a hold is not charged, so a one time price for it would be lost.
+  const paused = !!now && (now.schedule_status !== 'active' || facts.status === 'hold');
+  const promoWhy: '' | 'split' | 'prepaid' | 'paid_in_full' | 'kind' | 'hold' = !promoKind ? 'kind' : prepaid ? 'prepaid' : split ? 'split' : paused ? 'hold'
+    : ask.payInFull ? 'paid_in_full' : !firstBill || !now ? 'kind' : '';
   if (ask.keepOldBills > 0 && promoWhy) {
-    const words = { split: WORDS.promoSplit, prepaid: WORDS.promoPrepaid, paid_in_full: WORDS.promoPaidInFull, kind: WORDS.promoKind }[promoWhy];
+    const words = { split: WORDS.promoSplit, prepaid: WORDS.promoPrepaid, paid_in_full: WORDS.promoPaidInFull, kind: WORDS.promoKind, hold: WORDS.promoHold }[promoWhy];
     return { stop: stopWith(409, 'promo_not_allowed', words) };
   }
   const keep = ask.keepOldBills;
@@ -401,7 +471,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   if (paidInFullOn) {
     const payments = yearPayments(String(cadence || ''));
     const dates = firstBill ? yearDates(firstBill, cadence, facts.anchorDay) : null;
-    const whyNot = kind === 'merge' ? 'kind' : !payments || !dates ? 'rhythm' : split ? 'split' : prepaid ? 'prepaid' : keep > 0 ? 'promo' : '';
+    const whyNot = kind === 'merge' ? 'kind' : !payments || !dates ? 'rhythm' : split ? 'split' : prepaid ? 'prepaid' : paused ? 'hold' : keep > 0 ? 'promo' : '';
     const full = payments ? newCents * payments : null;
     const lump = full == null ? null : lessFifteenCents(full);
     year = {
@@ -409,7 +479,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
       from: dates?.from ?? null, through: dates?.through ?? null, nextBillOn: dates?.nextBillOn ?? null, picked: ask.payInFull && !whyNot,
     };
     if (ask.payInFull && whyNot) {
-      const words = { rhythm: WORDS.yearRhythm, split: WORDS.yearSplit, prepaid: WORDS.yearPrepaid, promo: WORDS.promoPaidInFull, kind: WORDS.yearOther }[whyNot];
+      const words = { rhythm: WORDS.yearRhythm, split: WORDS.yearSplit, prepaid: WORDS.yearPrepaid, hold: WORDS.yearHold, promo: WORDS.promoPaidInFull, kind: WORDS.yearOther }[whyNot];
       return { stop: stopWith(409, 'year_not_offered', words) };
     }
     if (ask.payInFull && lump != null && dates) yearDue = { kind: 'year', seq: 1, of: 1, dueOn: c.today, amountCents: lump, coversFrom: dates.from, coversThrough: dates.through };
@@ -437,6 +507,9 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
     };
     if (ask.prepaidBad || !picked) saveStop = stopWith(409, 'prepaid_details_required', WORDS.prepaidDetails);
     if (ask.prepaidBad) return { stop: saveStop! };
+    // With an end date on file, no more pay periods are sold than fit before it. More would be charged next to a bill that runs.
+    const fits = picked ? proposed[picked.rhythm] : null;
+    if (picked && fits != null && picked.periodsLeft > fits) return { stop: stopWith(409, 'prepaid_too_many', WORDS.prepaidTooMany(fits, facts.paidThroughOn!)) };
     if (picked && extra != null && picked.periodsLeft > 0) {
       if (picked.choice === 'lump') prepaidDues.push({ kind: 'prepaid_lump', seq: 1, of: 1, dueOn: c.today, amountCents: lessFifteenCents(picked.periodsLeft * extra) });
       else {
@@ -463,11 +536,21 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   if (checkDue) dues.push({ kind: 'background_check', seq: 1, of: 1, dueOn: c.effectiveOn, amountCents: BACKGROUND_CHECK_CENTS });
 
   const lumpShown = yearDue ? yearDue.amountCents : prepaidDues.find(due => due.kind === 'prepaid_lump')?.amountCents ?? null;
+  // The clean-up is saved only with its box ticked. A typed price next to an add-on that does not match ends that add-on with the change.
+  if (!saveStop && mergeNotTicked) saveStop = stopWith(409, 'merge_tick_required', WORDS.mergeTick);
+  if (!saveStop && mergeTypedEnds) {
+    const named = Array.isArray(c.alsoEndRaw) ? c.alsoEndRaw.map(id => String(id).toLowerCase()) : [];
+    if (!named.includes(mergeTypedEnds.toLowerCase())) saveStop = stopWith(409, 'merge_mismatch', WORDS.mergeName);
+  }
   if (!saveStop && !ask.agreed) saveStop = stopWith(409, 'upgrade_choices_required', WORDS.choices);
   if (!saveStop && ((ask.expectedFeeCents != null && ask.expectedFeeCents !== feeDue) || (ask.expectedLumpCents != null && ask.expectedLumpCents !== (lumpShown ?? 0)))) {
     saveStop = stopWith(409, 'changed', WORDS.changed);
   }
 
+  // A membership fee taken at the register is not known to be this fee. Staff are told before a second one can be charged.
+  const warnings: Array<{ code: string; message: string }> = [];
+  const atRegister = feeDue > 0 ? await registerFee(db, student.memberId, c.today) : null;
+  if (atRegister) warnings.push({ code: 'fee_at_register', message: WORDS.feeAtRegister(atRegister.cents, atRegister.on) });
   const maxDiscount = listCents === 0 ? 0 : owner ? listCents : kind === 'adp' ? Math.min(STAFF_FEE_DISCOUNT_MAX_CENTS, listCents) : 0;
   const block = {
     kind, programName,
@@ -482,7 +565,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
     prepaid: prepaidBlock,
     merge,
     backgroundCheck: { due: checkDue, cents: BACKGROUND_CHECK_CENTS, byBirthDate },
-    warnings: [] as Array<{ code: string; message: string }>,
+    warnings,
   };
   return {
     plan: {
@@ -523,6 +606,38 @@ async function feeAlreadyPaid(db: Reader, memberId: string, kind: 'adp' | 'tiger
   )).rowCount;
 }
 
+/**
+ * A fee of the same family that is still to pay and can still be taken once this change is made: on an
+ * earlier upgrade of this membership that was made, or on an upgrade of another membership of this
+ * student that is still in force. An upgrade that still waits on this same membership does not count:
+ * a new save takes its place and cancels it with its fee.
+ */
+async function feeStillOpen(db: Reader, memberId: string, membershipId: string, kind: 'adp' | 'tiger_leaders' | 'legacy'): Promise<boolean> {
+  const family = kind === 'legacy' ? ['legacy'] : ['adp', 'tiger_leaders'];
+  return !!(await db.query(
+    `/* upgrade-fee-open */ select 1 from membership_upgrade_dues d join membership_upgrades u on u.id = d.upgrade_id
+      where u.member_id = $1 and u.kind = any($2::text[]) and d.kind = 'fee' and d.state in ('due', 'charging')
+        and ((u.membership_id = $3 and u.state = 'active') or (u.membership_id <> $3 and ${IN_FORCE_SQL})) ${FRESH} limit 1`,
+    [memberId, family, membershipId],
+  )).rowCount;
+}
+
+/**
+ * A membership fee this student paid at the register in the last 120 days that was not refunded and
+ * is not an upgrade payment taken here. Nobody can say it was this fee, so it is only told to staff.
+ */
+export async function registerFee(db: Reader, memberId: string, today: string): Promise<{ cents: number; on: string } | null> {
+  const row = (await db.query(
+    `/* upgrade-fee-register */ select p.paid_on::text as paid_on, p.amount_cents from manual_payments p
+      where p.member_id = $1 and p.kind = 'membership_fee' and p.entry_type = 'payment' and p.status = 'paid' and p.paid_on >= $2::date - 120
+        and coalesce(p.claim_key, '') not like 'upg:%'
+        and not exists (select 1 from manual_payments r where r.refund_of = p.payment_ref) ${FRESH}
+      order by p.paid_on desc, p.recorded_at desc limit 1`,
+    [memberId, today],
+  )).rows[0];
+  return row ? { cents: Number(row.amount_cents), on: dayText(row.paid_on)! } : null;
+}
+
 /** The first of these bill days that already has a one time price or a skip. */
 async function overrideOn(db: Reader, membershipId: string, days: string[]): Promise<string | null> {
   const row = (await db.query(
@@ -533,55 +648,75 @@ async function overrideOn(db: Reader, membershipId: string, days: string[]): Pro
   return row ? dayText(row.due_on) : null;
 }
 
+type MergeOffer = {
+  baseCents: number; addOnCents: number; totalCents: number; pays: string; nextBillOn: string | null; shape: 'membership' | 'bill';
+  /** The box is ticked. Not ticked, the clean-up is only offered and nothing is saved. */
+  picked: boolean;
+};
+type AddOns = { inside: FlowLine[]; outside: FlowOther[] };
+
+/**
+ * The ADP add-on bills of this student: a second bill row on this membership (shape b), or another
+ * membership that is an add-on (shape a). ADP by the class access plan list, or by an add-on's name.
+ */
+async function adpAddOns(db: Reader, c: FlowContext, active: FlowLine[], groups: Map<string, string | null>): Promise<AddOns> {
+  const adp = (name: string, group: string | null | undefined) => group === 'adp' || (ADD_ON_NAME.test(name) && ADP_NAME.test(name));
+  const inside = active.filter(line => adp(billName(line), groups.get(billName(line))));
+  const others = c.others.filter(other => other.addOn);
+  const otherGroups = await groupsOf(db, [...new Set(others.map(other => other.planName))]);
+  return { inside, outside: others.filter(other => adp(other.planName, otherGroups.get(other.planName))) };
+}
+
 /**
  * The add-on clean-up: a Standard bill and one ADP add-on bill become one bill of the two amounts
- * added. The add-on is another membership of the student (shape a) or a second bill row on this
- * membership (shape b). Anything that does not match is a stop. Nothing is guessed.
+ * added. Anything that does not match is a stop. Nothing is guessed. `typeIt` on a stop: the add-on
+ * is its own membership and only the two bills differ, so a manager may type the agreed price, and
+ * that add-on ends with the change.
  */
-async function findMerge(db: Reader, c: FlowContext, active: FlowLine[], groups: Map<string, string | null>, split: boolean): Promise<
-  { stop: Result } | { base: FlowLine; billId: string | null; merge: { baseCents: number; addOnCents: number; totalCents: number; pays: string; nextBillOn: string | null; shape: 'membership' | 'bill' } }> {
-  const none = { stop: stopWith(409, 'merge_mismatch', WORDS.mergeNone) };
-  // Shape (b): a second bill row on this membership whose plan is an ADP add-on.
-  const inside = active.filter(line => groups.get(billName(line)) === 'adp');
-  // Shape (a): another membership of this student that is an ADP add-on.
-  const otherNames = c.others.filter(other => other.addOn).map(other => other.planName);
-  const otherGroups = await groupsOf(db, [...new Set(otherNames)]);
-  const outside = c.others.filter(other => other.addOn && otherGroups.get(other.planName) === 'adp');
-  if (inside.length + outside.length !== 1) return none;
+async function findMerge(db: Reader, c: FlowContext, addOns: AddOns, active: FlowLine[], split: boolean, ticked: boolean): Promise<
+  { stop: Result; typeIt?: { endId: string; message: string } } | { base: FlowLine; billId: string | null; merge: Omit<MergeOffer, 'picked'> }> {
+  const { inside, outside } = addOns;
+  if (inside.length + outside.length === 0) return { stop: stopWith(409, 'merge_mismatch', WORDS.mergeNone) };
+  const odd = { stop: stopWith(409, 'merge_mismatch', WORDS.mergeOdd) };
+  if (inside.length + outside.length !== 1) return odd;
   let base: FlowLine;
   let addOn: FlowLine;
   let shape: 'membership' | 'bill';
+  let endId: string | null = null;
+  let differs = false;
   if (inside.length) {
-    if (active.length !== 2) return none;
+    if (active.length !== 2) return odd;
     addOn = inside[0];
     base = active.find(line => line.id !== addOn.id)!;
     shape = 'bill';
   } else {
-    if (active.length !== 1) return none;
+    if (active.length !== 1) return odd;
     const other = outside[0];
+    if (!other.canEnd) return { stop: stopWith(409, 'merge_mismatch', WORDS.mergeCannotEnd) };
     const named = Array.isArray(c.alsoEndRaw) ? c.alsoEndRaw.map(id => String(id).toLowerCase()) : [];
-    if (!other.canEnd || !named.includes(other.membershipId.toLowerCase())) return { stop: stopWith(409, 'merge_mismatch', WORDS.mergeName) };
+    if (ticked && !named.includes(other.membershipId.toLowerCase())) return { stop: stopWith(409, 'merge_mismatch', WORDS.mergeName) };
     const theirs = (await db.query(
       `/* upgrade-merge */ select s.id::text as id, s.amount_cents, s.discount_bps, s.rate_2027_cents, s.rate_effective_on::text as rate_effective_on, s.billing_cadence, s.schedule_status,
               coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due, s.plan_name
          from imported_billing_schedules s where s.membership_id = $1 and s.schedule_status = 'active' ${FRESH} order by s.id`,
       [other.membershipId],
     )).rows as FlowLine[];
-    if (theirs.length !== 1) return none;
+    if (theirs.length !== 1) return odd;
     const theirFacts = await billFacts(db, other.membershipId);
-    if (other.status === 'hold' || isPrepaid(theirFacts, c.effectiveOn) || await isSplit(db, other.membershipId, c.today)) {
-      return { stop: stopWith(409, 'merge_mismatch', WORDS.mergeMismatch({ pays: paysWords(active[0].billing_cadence), on: dayText(active[0].due) }, { pays: paysWords(theirs[0].billing_cadence), on: dayText(theirs[0].due) })) };
-    }
+    differs = other.status === 'hold' || isPrepaid(theirFacts, c.effectiveOn) || await isSplit(db, other.membershipId, c.today);
     base = active[0];
     addOn = theirs[0];
     shape = 'membership';
+    endId = other.membershipId;
   }
   const facts = await billFacts(db, c.membershipId);
   const day = dayText(base.due);
   const later = (line: FlowLine) => line.rate_2027_cents != null && !!dayText(line.rate_effective_on) && dayText(line.rate_effective_on)! > (day || c.effectiveOn);
   const same = !!day && day === dayText(addOn.due) && !!base.billing_cadence && String(base.billing_cadence) === String(addOn.billing_cadence || '');
-  if (!same || later(base) || later(addOn) || split || facts.status === 'hold') {
-    return { stop: stopWith(409, 'merge_mismatch', WORDS.mergeMismatch({ pays: paysWords(base.billing_cadence), on: day }, { pays: paysWords(addOn.billing_cadence), on: dayText(addOn.due) })) };
+  if (differs || !same || later(base) || later(addOn) || split || facts.status === 'hold') {
+    const one = { pays: oftenWords(base.billing_cadence), on: day };
+    const two = { pays: oftenWords(addOn.billing_cadence), on: dayText(addOn.due) };
+    return { stop: stopWith(409, 'merge_mismatch', WORDS.mergeMismatch(one, two)), ...(endId ? { typeIt: { endId, message: WORDS.mergeMismatchType(one, two) } } : {}) };
   }
   const on = day! > c.effectiveOn ? day! : c.effectiveOn;
   const baseCents = linePays(base, on);
@@ -681,7 +816,7 @@ export async function dropWaitingExtras(client: Sql, input: { transferId: string
  */
 export async function beforeUpgradeChange(client: Sql, saved: Record<string, any>, change: { membershipId: string; amountCents: number; by: string | null }): Promise<void> {
   if (!saved.upgrade_id) return;
-  const upgrade = (await client.query(`/* upgrade-apply */ select id, kind, state, standard_cents, add_cents, location_id from membership_upgrades where id = $1 for update`, [saved.upgrade_id])).rows[0];
+  const upgrade = (await client.query(`/* upgrade-apply */ select id, kind, state, standard_cents, add_cents, agreed, location_id from membership_upgrades where id = $1 for update`, [saved.upgrade_id])).rows[0];
   if (!upgrade || upgrade.kind !== 'merge' || upgrade.state === 'cancelled') return;
   const lines = (await client.query(
     `/* upgrade-apply */ select s.id::text as id, s.amount_cents, s.discount_bps, s.rate_2027_cents, s.rate_effective_on::text as rate_effective_on, s.billing_cadence, s.schedule_status,
@@ -690,7 +825,32 @@ export async function beforeUpgradeChange(client: Sql, saved: Record<string, any
     [change.membershipId],
   )).rows as Array<FlowLine & { was: unknown }>;
   // Shape (a) has one bill here. Its add-on is another membership and ends the way any add-on ends with a change.
-  if (lines.length < 2) return;
+  // The two bills are read again first: the one bill is still the two amounts added, on the same day, in the same rhythm.
+  if (lines.length < 2) {
+    // A price a manager typed because the bills did not match is not the sum, and was never said to be.
+    if (upgrade.agreed === true) return;
+    const ends = Array.isArray(saved.also_end_membership_ids) ? saved.also_end_membership_ids.map(String) : [];
+    const theirs = !ends.length ? [] : (await client.query(
+      `/* upgrade-apply */ select s.id::text as id, s.amount_cents, s.discount_bps, s.rate_2027_cents, s.rate_effective_on::text as rate_effective_on, s.billing_cadence, s.schedule_status,
+              coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due, s.plan_name, p.name as membership_plan_name
+         from imported_billing_schedules s join memberships e on e.id = s.membership_id left join plans p on p.id = e.plan_id
+        where s.membership_id = any($1::uuid[]) and s.schedule_status = 'active' order by s.id for update of s`,
+      [ends],
+    )).rows as Array<FlowLine & { membership_plan_name: string | null }>;
+    const names = theirs.flatMap(line => [String(line.plan_name || ''), String(line.membership_plan_name || '')]).filter(Boolean);
+    const theirGroups = await groupsOf(client, [...new Set(names)]);
+    const adp = (name: string) => !!name && (theirGroups.get(name) === 'adp' || (ADD_ON_NAME.test(name) && ADP_NAME.test(name)));
+    const addOn = theirs.filter(line => adp(String(line.plan_name || '')) || adp(String(line.membership_plan_name || '')));
+    const one = lines[0];
+    const due = one ? dayText(one.due) : null;
+    const start = dayText(saved.effective_on);
+    const on = due && start && due < start ? start : due;
+    const asSaved = !!one && addOn.length === 1 && !!on && due === dayText(addOn[0].due)
+      && !!one.billing_cadence && String(one.billing_cadence) === String(addOn[0].billing_cadence || '')
+      && linePays(one, on) + linePays(addOn[0], on) === change.amountCents;
+    if (!asSaved) throw new CrmError(409, 'merge_mismatch', WORDS.mergeNotSame);
+    return;
+  }
   const groups = await groupsOf(client, lines.map(line => String(line.plan_name || '')));
   const addOns = lines.filter(line => groups.get(String(line.plan_name || '')) === 'adp');
   const base = lines.find(line => !addOns.includes(line));
@@ -727,19 +887,19 @@ export async function afterUpgradeChange(client: Sql, saved: Record<string, any>
       [saved.id],
     )).rows[0];
     const first = row?.from_amount_cents == null ? null : firstBillFrom(dayText(row.due), row.billing_cadence, row.anchor_day == null ? null : Number(row.anchor_day), change.effectiveOn);
-    if (first) {
-      const days = [first];
-      const second = keep > 1 ? stepBill(first, row.billing_cadence, row.anchor_day == null ? null : Number(row.anchor_day)) : null;
-      if (second) days.push(second);
-      if (await overrideOn(client, change.membershipId, days)) throw new CrmError(409, 'promo_conflict', WORDS.promoNotPlaced);
-      for (const day of days) {
-        const old = linePays({ amount_cents: row.from_amount_cents, discount_bps: row.from_discount_bps, rate_2027_cents: row.from_rate_2027_cents, rate_effective_on: row.from_rate_effective_on }, day);
-        await client.query(
-          `/* upgrade-apply */ insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, new_amount_cents, reason, created_by)
-           values ($1, $2::date, $3, $4, $5, $6)`,
-          [change.membershipId, day, change.amountCents, old, WORDS.promoReason, row.created_by ?? null],
-        );
-      }
+    // A promotion that cannot be written is never dropped without a word. The change is not made, and staff are told.
+    if (!first) throw new CrmError(409, 'promo_conflict', WORDS.promoNoBill);
+    const days = [first];
+    const second = keep > 1 ? stepBill(first, row.billing_cadence, row.anchor_day == null ? null : Number(row.anchor_day)) : null;
+    if (second) days.push(second);
+    if (await overrideOn(client, change.membershipId, days)) throw new CrmError(409, 'promo_conflict', WORDS.promoNotPlaced);
+    for (const day of days) {
+      const old = linePays({ amount_cents: row.from_amount_cents, discount_bps: row.from_discount_bps, rate_2027_cents: row.from_rate_2027_cents, rate_effective_on: row.from_rate_effective_on }, day);
+      await client.query(
+        `/* upgrade-apply */ insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, new_amount_cents, reason, created_by)
+         values ($1, $2::date, $3, $4, $5, $6)`,
+        [change.membershipId, day, change.amountCents, old, WORDS.promoReason, row.created_by ?? null],
+      );
     }
   }
   if (saved.upgrade_id) {
@@ -758,7 +918,10 @@ export async function afterUpgradeChange(client: Sql, saved: Record<string, any>
 export type DueView = {
   dueId: string; upgradeId: string; kind: string; label: string; seq: number; of: number; dueOn: string; late: boolean; amountCents: number; state: string;
   coversFrom: string | null; coversThrough: string | null; paidOn: string | null; invoiceNumber: string | null; canTake: boolean;
-  why: '' | 'role' | 'switch' | 'not_yet' | 'year_too_early' | 'year_out_of_date' | 'reminder';
+  /** `ended`: the student is not in this program now (the membership ended, or the plan changed back). Not charged here. */
+  why: '' | 'role' | 'switch' | 'not_yet' | 'year_too_early' | 'year_out_of_date' | 'reminder' | 'ended';
+  /** The next bill day of the membership, for the sentence about a year that is too early. */
+  nextBillOn: string | null;
 };
 
 export type UpgradeView = {
@@ -780,6 +943,8 @@ export function dueView(row: Record<string, any>, facts: { actor: Actor; today: 
   let why: DueView['why'] = '';
   if (kind === 'background_check') why = 'reminder';
   else if (!open) why = '';
+  // A new press is never taken for a program the student is not in. A try that is already out can still be checked.
+  else if (state === 'due' && row.in_force === false) why = 'ended';
   else if (!canCharge(facts.actor)) why = 'role';
   else if (NEEDS_PAID_IN_FULL.includes(kind) && !facts.paidInFullOn) why = 'switch';
   else if (kind === 'prepaid_extra' && dueOn > facts.today) why = 'not_yet';
@@ -789,12 +954,12 @@ export function dueView(row: Record<string, any>, facts: { actor: Actor; today: 
     dueId: String(row.id), upgradeId: String(row.upgrade_id), kind, label: dueLabel(kind, Number(row.seq), Number(row.of)), seq: Number(row.seq), of: Number(row.of),
     dueOn, late: state === 'due' && dueOn < facts.today, amountCents: Number(row.amount_cents), state,
     coversFrom: from, coversThrough: dayText(row.covers_through), paidOn: dayText(row.paid_on), invoiceNumber: row.invoice_number ? String(row.invoice_number) : null,
-    canTake: open && why === '', why,
+    canTake: open && why === '', why, nextBillOn: facts.nextBillOn,
   };
 }
 
 export const UPGRADE_SELECT = `
-  select u.*, btrim(concat_ws(' ', m.first_name, m.last_name)) as member_name,
+  select u.*, btrim(concat_ws(' ', m.first_name, m.last_name)) as member_name, ${IN_FORCE_SQL} as in_force,
          (select min(coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on))::text from imported_billing_schedules s
            where s.membership_id = u.membership_id and s.schedule_status = 'active') as next_bill_on
     from membership_upgrades u left join members m on m.id = u.member_id`;
@@ -809,7 +974,7 @@ export async function upgradeViews(db: Reader, actor: Actor, where: string, para
   const paidInFullOn = await featureOn(db as Sql, 'upgrade_paid_in_full');
   const mayChange = canEnroll(platformRoleOf(actor));
   return rows.map(row => {
-    const mine = dues.filter(due => String(due.upgrade_id) === String(row.id)).map(due => dueView(due, { actor, today, paidInFullOn, nextBillOn: dayText(row.next_bill_on) }));
+    const mine = dues.filter(due => String(due.upgrade_id) === String(row.id)).map(due => dueView({ ...due, in_force: row.in_force }, { actor, today, paidInFullOn, nextBillOn: dayText(row.next_bill_on) }));
     const fee = mine.find(due => due.kind === 'fee');
     return {
       upgradeId: String(row.id), membershipId: String(row.membership_id), memberId: String(row.member_id), memberName: String(row.member_name || ''), locationId: String(row.location_id),
@@ -819,7 +984,9 @@ export async function upgradeViews(db: Reader, actor: Actor, where: string, para
       pays: paysWords(row.cadence), agreed: row.agreed === true, keepOldBills: Number(row.keep_old_bills || 0),
       fee: {
         listCents: Number(row.fee_list_cents || 0), discountCents: Number(row.fee_discount_cents || 0), dueCents: Number(row.fee_list_cents || 0) - Number(row.fee_discount_cents || 0),
-        discountNote: String(row.fee_discount_note || ''), canChangeDiscount: mayChange && row.state !== 'cancelled' && fee?.state === 'due',
+        // Only an owner takes money off a Tiger Leaders or a Legacy fee, so nobody else is offered the button.
+        discountNote: String(row.fee_discount_note || ''),
+        canChangeDiscount: mayChange && row.state !== 'cancelled' && fee?.state === 'due' && (String(row.kind) === 'adp' || isOwner(actor)),
       },
       prepaid: row.prepaid_rhythm ? { rhythm: String(row.prepaid_rhythm), periodsLeft: Number(row.prepaid_periods || 0), choice: String(row.prepaid_choice || '') } : null,
       dues: mine, createdBy: String(row.created_by || ''), createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at ? String(row.created_at) : null,

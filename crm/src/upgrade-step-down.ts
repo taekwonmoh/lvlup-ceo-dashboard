@@ -170,19 +170,31 @@ async function workOut(db: Reader, row: Record<string, any>, today: string): Pro
     `/* step-down-once */ select 1 from scheduled_payment_overrides where membership_id = $1 and undone_at is null and (due_on >= $2::date or new_due_on >= $2::date) ${FRESH} limit 1`, [membershipId, today])).rowCount;
   if (waiting || hold || once || isPrepaid(facts, onDate) || await isSplit(db, membershipId, today)) return base;
 
-  // The price is known only from this membership's own upgrade records, since its last step down.
+  // The price is known only when the last change made to this membership is its own upgrade, and the bill is
+  // still exactly what that upgrade set. Then the price before it is the upgrade's own standard price. A price
+  // staff changed since, a move back and up again, or a typed price: the school is asked, and no price is shown.
+  const made = (await db.query(
+    `/* step-down-changes */ select to_jsonb(t)->>'upgrade_id' as upgrade_id from membership_transfers t
+      where t.membership_id = $1 and t.applied_at is not null ${FRESH} order by t.applied_at desc, t.created_at desc, t.id desc limit 2`, [membershipId])).rows;
   const ups = (await db.query(
-    `/* step-down-upgrades */ select u.agreed, u.add_cents, u.from_plan_id::text as from_plan_id from membership_upgrades u
-      where u.membership_id = $1 and u.state = 'active' and u.kind in ('adp', 'tiger_leaders', 'tl_to_adp')
-        and u.created_at > coalesce((select max(d.finished_at) from membership_step_downs d where d.membership_id = u.membership_id and d.state = 'done'), '-infinity'::timestamptz) ${FRESH}
-      order by u.activated_at nulls last, u.created_at, u.id`, [membershipId])).rows;
+    `/* step-down-upgrades */ select u.id::text as id, u.kind, u.agreed, u.standard_cents, u.new_cents, u.from_plan_id::text as from_plan_id from membership_upgrades u
+      where u.membership_id = $1 and u.state = 'active' and u.kind in ('adp', 'tiger_leaders', 'tl_to_adp') ${FRESH}`, [membershipId])).rows;
+  const upgradeOf = (at: number) => (made[at]?.upgrade_id ? ups.find(up => up.id === String(made[at].upgrade_id)) : undefined);
+  const laterPrice = line.rate_2027_cents != null && !!dayOf(line.rate_effective_on) && dayOf(line.rate_effective_on)! > onDate;
   let afterCents: number | null = null;
   let toPlanId: string | null = null;
-  if (ups.length && ups.every(up => up.agreed === false) && ups[0].from_plan_id) {
-    const plan = (await db.query(`/* step-down-plan */ select id::text as id, name from plans where id = $1 and location_id = $2 and active = true ${FRESH}`, [ups[0].from_plan_id, String(row.location_id)])).rows[0];
-    const standard = plan && (await groupsOf(db, [String(plan.name)])).get(String(plan.name)) === 'standard';
-    const after = base.nowCents! - ups.reduce((sum, up) => sum + Number(up.add_cents || 0), 0);
-    if (standard && after > 0) { afterCents = after; toPlanId = String(plan.id); }
+  const top = upgradeOf(0);
+  if (top && top.agreed === false && !laterPrice && Number(top.new_cents) === base.nowCents && Number(line.amount_cents) === Number(top.new_cents)) {
+    // A Tiger Leader who moved to ADP: the change before it must be the Tiger Leaders upgrade, and the two must fit.
+    const under = top.kind === 'tl_to_adp' ? upgradeOf(1) : null;
+    const first = top.kind !== 'tl_to_adp' ? top
+      : under && under.kind === 'tiger_leaders' && under.agreed === false && Number(under.new_cents) === Number(top.standard_cents) ? under : null;
+    const after = first?.standard_cents == null ? null : Number(first.standard_cents);
+    if (first?.from_plan_id && after != null && Number.isInteger(after) && after > 0 && after < base.nowCents!) {
+      const plan = (await db.query(`/* step-down-plan */ select id::text as id, name from plans where id = $1 and location_id = $2 and active = true ${FRESH}`, [first.from_plan_id, String(row.location_id)])).rows[0];
+      const standard = plan && (await groupsOf(db, [String(plan.name)])).get(String(plan.name)) === 'standard';
+      if (standard) { afterCents = after; toPlanId = String(plan.id); }
+    }
   }
   return { ...base, can: true, why: '', afterCents, toPlanId };
 }
@@ -294,7 +306,11 @@ export async function handleFamilyUpgrade(input: {
 // Staff.
 // ---------------------------------------------------------------------------
 
-export type StepDownAsk = { id: string; membershipId: string; memberId: string; memberName: string; locationId: string; planName: string; onDate: string; late: boolean; askedAt: string | null; nowCents: number | null; pays: string };
+export type StepDownAsk = {
+  id: string; membershipId: string; memberId: string; memberName: string; locationId: string; planName: string; onDate: string; late: boolean; askedAt: string | null; nowCents: number | null; pays: string;
+  /** This login may set the plan and the price. The front desk only sees the ask. */
+  canFinish: boolean;
+};
 
 /** Step downs a family asked for that still need a plan and a price from a manager. */
 export async function openStepDownAsks(db: Reader, actor: Actor, schools: string[], today: string): Promise<StepDownAsk[]> {
@@ -313,6 +329,7 @@ export async function openStepDownAsks(db: Reader, actor: Actor, schools: string
     planName: String(row.plan_name || ''), onDate: dayOf(row.on_date)!, late: dayOf(row.on_date)! <= today,
     askedAt: row.asked_at instanceof Date ? row.asked_at.toISOString() : row.asked_at ? String(row.asked_at) : null,
     nowCents: row.amount_cents == null ? null : linePays(row as any, today), pays: row.billing_cadence ? paysWords(row.billing_cadence) : '',
+    canFinish: maySetPrice(actor, String(row.location_id)),
   }));
 }
 

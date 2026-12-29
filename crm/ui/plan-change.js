@@ -170,7 +170,7 @@
     var u = got.upgrade;
     var pre = u.prepaid || {};
     mine.up = {
-      accessOn: '', feePick: '0', feeOther: '', feeNote: '', feeWhen: (u.fee && u.fee.when) === 'start' ? 'start' : 'now', keep: 0, year: false, merge: u.kind === 'merge',
+      accessOn: '', feePick: '0', feeOther: '', feeNote: '', feeWhen: (u.fee && u.fee.when) === 'start' ? 'start' : 'now', keep: 0, year: false, merge: !!(u.merge && u.merge.picked === true),
       rhythm: pre.rhythm || '', periods: pre.rhythm && pre.periodsLeft != null ? String(pre.periodsLeft) : '', choice: pre.choice || '', adult: false, agreed: false,
     };
     mine.fresh = true;
@@ -338,6 +338,8 @@
 
     if (fee.why === 'tiger_leader') html += p('No upgrade fee. ' + who + ' already paid it as a Tiger Leader.');
     else if (fee.why === 'already_paid') html += p('No upgrade fee. It was already paid.');
+    else if (fee.why === 'already_open') html += p('No new upgrade fee. An upgrade fee from before is still open under Upgrade payments.');
+    else if (fee.why === 'merge' && !merge) html += p('No upgrade fee. ' + who + ' already has the ADP add-on.');
     else if (fee.listCents > 0 && !fee.why) {
       var most = Number(fee.maxDiscountCents) || 0;
       html += p('Upgrade fee is ' + money(fee.listCents) + '. It is not taxed. It is never returned. It does not pay tuition.');
@@ -369,6 +371,7 @@
           : up.keep === 2 && kept.length >= 2 ? p('The bills on ' + day(kept[0]) + ' and ' + day(kept[1]) + ' stay ' + money(promo.oldCents) + '. The new price starts with the bill on ' + day(promo.firstNewBillOn) + '.') : '');
     } else if (promo.whyNot === 'split') html += p('This bill is split between two payers. The tuition promotion is not offered here. Ask an owner.');
     else if (promo.whyNot === 'paid_in_full') html += p('The tuition promotion is not used with paid in full.');
+    else if (promo.whyNot === 'hold') html += p('This bill is paused for a hold. The tuition promotion is not offered here. Ask an owner.');
 
     if (year && year.offered) {
       html += upTick(ctx, 'up-year', 'Pay a year in full', up.year) +
@@ -377,6 +380,7 @@
           p('The card fee is added when it is charged. A school lead or an owner presses Charge the year.', 'meta') : '');
     } else if (year && year.whyNot === 'rhythm') html += p('Paid in full is for families who pay monthly or every 4 weeks. Ask an owner.');
     else if (year && year.whyNot === 'split') html += p('This bill is split between two payers. Paid in full is not offered here. Ask an owner.');
+    else if (year && year.whyNot === 'hold') html += p('This bill is paused for a hold. Paid in full is not offered here. Ask an owner.');
     else if (year && year.whyNot && up.keep > 0) html += p('The tuition promotion is not used with paid in full.');
 
     if (pre) {
@@ -599,7 +603,8 @@
       var up = upgrading() ? form.up : null;
       // An upgrade is saved only with the yes of the family, on amounts the server has just answered.
       if (up && !(form.fresh && up.agreed && !form.checking)) return true;
-      form.problem = up && offCents(up) > 0 && !up.feeNote.trim() ? 'Name the promotion for the money off.'
+      form.problem = up && form.preview.upgrade.merge && !up.merge ? 'Tick the box to put the two bills on one. Or go back.'
+        : up && offCents(up) > 0 && !up.feeNote.trim() ? 'Name the promotion for the money off.'
         : up && form.preview.upgrade.prepaid && form.preview.upgrade.prepaid.canChoose && !(up.rhythm && periodsOf(up) !== null && up.choice) ? 'Choose how the rest of the prepaid year is counted and how the family pays.'
         : form.preview.waitingChange && !form.ticks.replace ? 'Tick the box to replace the change that is already saved. Or go back.'
         : form.preview.shared && !form.ticks.shared ? 'Tick the box to change it for every student named. Or go back.' : '';

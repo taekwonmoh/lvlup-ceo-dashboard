@@ -40,7 +40,7 @@ import { assertUuid, FRESH, isUuid, withTx, type Sql, type SqlPool } from './que
 import { canEnroll, platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
 import {
-  billFacts, dayWords, dueLabel, dueView, firstBillFrom, groupsOf, isPrepaid, isSplit, linePays, NEEDS_PAID_IN_FULL, PROGRAM_NAMES, saveUpgrade, stopWith,
+  billFacts, dayWords, dollars, dueLabel, dueView, firstBillFrom, groupsOf, IN_FORCE_SQL, isPrepaid, isSplit, linePays, NEEDS_PAID_IN_FULL, PROGRAM_NAMES, registerFee, saveUpgrade, stopWith,
   upgradeViews, WORDS, yearDates, type DueView, type FlowLine,
 } from './upgrade-flow.ts';
 import { feeDiscountAllowed, lessFifteenCents, yearPayments } from './upgrade-rules.ts';
@@ -81,6 +81,9 @@ export const DUES_WORDS = {
   yearShared: 'More than one student is on this membership. Ask an owner.',
   yearExists: 'A year in full is already set for this student.',
   managerYear: 'A manager adds a year in full.',
+  yearLaterPrice: (cents: number, on: string) => `A new price of ${dollars(cents)} starts on ${dayWords(on)}. A year in full cannot be worked out here. Ask an owner.`,
+  ended: 'This student is not in this program now. This is not charged here. An owner closes it.',
+  checkApproval: 'Check that a school lead approved the application before you charge.',
 };
 
 /**
@@ -108,7 +111,7 @@ const dayOf = (value: unknown): string | null => (value == null || value === '' 
 
 const DUE_SELECT = `
   select d.*, u.membership_id, u.member_id, u.location_id, u.kind as upgrade_kind, u.state as upgrade_state,
-         btrim(concat_ws(' ', m.first_name, m.last_name)) as member_name,
+         btrim(concat_ws(' ', m.first_name, m.last_name)) as member_name, ${IN_FORCE_SQL} as in_force,
          (select min(coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on))::text from imported_billing_schedules s
            where s.membership_id = u.membership_id and s.schedule_status = 'active') as next_bill_on
     from membership_upgrade_dues d join membership_upgrades u on u.id = d.upgrade_id left join members m on m.id = u.member_id`;
@@ -279,6 +282,10 @@ export async function handleUpgradeDues(input: {
   await settle(pool, [row], by);
   row = await loadDue(db, actor, upgradeId, dueId);
   if (row.upgrade_state === 'cancelled' || !['due', 'charging'].includes(String(row.state))) throw new CrmError(409, 'already_closed', DUES_WORDS.closed);
+  // The membership ended, or the student is back on another plan. Nothing new is charged for it. A try that is out can still be checked.
+  if (row.state === 'due' && row.in_force === false) {
+    throw new CrmError(409, 'upgrade_ended', DUES_WORDS.ended);
+  }
   // A try with no clear answer turned out to be declined. This press only learns that. It takes another press to charge.
   if (wasCharging && row.state === 'due' && input.body.quote !== true) {
     return { status: 402, body: { error: { code: 'charge_declined', message: DUES_WORDS.declined }, enabled: true, charged: false, unconfirmed: false, due: await viewOf(db, actor, row, today) } };
@@ -309,7 +316,15 @@ export async function handleUpgradeDues(input: {
   // With charging off the charge path prices the payment and stops there. So does a quote.
   if (input.body.quote === true || input.env.BILLING_CHARGES_ENABLED !== '1') {
     const priced = await charge(undefined, { ...input.env, BILLING_CHARGES_ENABLED: '0' });
-    return { status: priced.status, body: { ...(priced.body as object), due: await viewOf(db, actor, row, today) } };
+    // What staff read next to the total, before the press. A fee taken at the register is not known to be this fee.
+    const notes: string[] = [];
+    if (fee) {
+      const atRegister = await registerFee(pool, String(row.member_id), today);
+      if (atRegister) notes.push(WORDS.feeAtRegister(atRegister.cents, atRegister.on));
+      // Approval is a tick on the old dashboard. The CRM cannot read it, so it only reminds.
+      if (await featureOn(pool, 'upgrade_lead_approval')) notes.push(DUES_WORDS.checkApproval);
+    }
+    return { status: priced.status, body: { ...(priced.body as object), ...(notes.length ? { notes } : {}), due: await viewOf(db, actor, row, today) } };
   }
 
   // The guard of the charge path, asked before anything is written down.
@@ -321,8 +336,10 @@ export async function handleUpgradeDues(input: {
   let attempts = Number(row.attempts);
   if (row.state === 'due') {
     attempts = await withTx(pool, async client => {
-      const due = (await client.query(`/* upgrade-due */ select state, attempts from membership_upgrade_dues where id = $1 for update`, [dueId])).rows[0];
+      const due = (await client.query(`/* upgrade-due */ select state, attempts, amount_cents from membership_upgrade_dues where id = $1 for update`, [dueId])).rows[0];
       if (!due) throw notFound();
+      // The amount that is charged is the one read here, with the row held. A promotion saved a moment ago is in it.
+      row.amount_cents = due.amount_cents;
       // Another press got here first. This one asks about the same charge number.
       if (due.state === 'charging') return Number(due.attempts);
       if (due.state !== 'due') throw new CrmError(409, 'already_closed', DUES_WORDS.closed);
@@ -494,13 +511,17 @@ async function yearOnly(pool: SqlPool, actor: Actor, membershipId: string, body:
     const payments = cadence ? yearPayments(cadence) : null;
     const from = line ? firstBillFrom(dayOf(line.due), cadence, facts.anchorDay, today) : null;
     const dates = from ? yearDates(from, cadence, facts.anchorDay) : null;
+    // A price that changes inside the year: twelve times the first bill would be the wrong year.
+    const laterOn = line && line.rate_2027_cents != null ? dayOf(line.rate_effective_on) : null;
+    const laterPrice = !!laterOn && !!dates && laterOn > dates.from && laterOn <= dates.through;
     const whyNot = group !== 'adp' ? 'group' : students.length !== 1 ? 'shared' : lines.length !== 1 ? 'bills' : waiting ? 'waiting' : exists ? 'exists'
-      : !payments || !dates ? 'rhythm' : (await isSplit(db, membershipId, today)) ? 'split' : isPrepaid(facts, today) ? 'prepaid' : '';
+      : !payments || !dates ? 'rhythm' : (await isSplit(db, membershipId, today)) ? 'split' : isPrepaid(facts, today) ? 'prepaid' : laterPrice ? 'later_price' : '';
     const each = line && from ? linePays(line, from) : null;
     const full = each != null && payments ? each * payments : null;
     const lump = full == null ? null : lessFifteenCents(full);
     const message = { group: DUES_WORDS.yearGroup, shared: DUES_WORDS.yearShared, bills: DUES_WORDS.yearBills, waiting: DUES_WORDS.yearWaiting, exists: DUES_WORDS.yearExists,
-      rhythm: WORDS.yearRhythm, split: WORDS.yearSplit, prepaid: WORDS.yearPrepaid, '': '' }[whyNot];
+      rhythm: WORDS.yearRhythm, split: WORDS.yearSplit, prepaid: WORDS.yearPrepaid,
+      later_price: laterPrice ? DUES_WORDS.yearLaterPrice(Number(line.rate_2027_cents), laterOn!) : '', '': '' }[whyNot];
     return {
       memberId: students[0]?.id ? String(students[0].id) : null, cadence, each, lump, dates, whyNot, message,
       year: { offered: !whyNot, whyNot, payments, eachCents: each, fullCents: full, lumpCents: lump, savesCents: full == null || lump == null ? null : full - lump,

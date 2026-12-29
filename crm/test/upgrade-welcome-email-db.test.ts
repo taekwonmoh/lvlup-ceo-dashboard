@@ -41,12 +41,18 @@ const stored = async () => (await w.rows(`select kind, status, idempotency_key f
 const marked = async (id: string) => (await w.one(`select welcome_sent_at is not null as yes from membership_upgrades where id = $1`, [id])).yes as boolean;
 
 type Up = { kind?: string; state?: string; accessOn?: string; startOn?: string; location?: string };
-/** One upgrade row, by the columns of migration 279. Nothing but what the welcome reads is filled in. */
+/**
+ * One upgrade row, by the columns of migration 279, as the upgrade step leaves it: an upgrade that was made
+ * names the plan the student is on now, and one that waits has its waiting change.
+ */
 async function upgrade(kid: Kid, over: Up = {}): Promise<string> {
+  const state = over.state || 'active';
+  const transfer = state !== 'waiting' ? null : (await w.one(
+    `insert into membership_transfers (membership_id, effective_on, applied_at) values ($1, $2::date, null) returning id::text as id`, [kid.membership, over.startOn || over.accessOn || TODAY])).id;
   return (await w.one(
-    `insert into membership_upgrades (membership_id, member_id, location_id, kind, state, start_on, access_on, new_cents, fee_list_cents, created_by)
-     values ($1, $2, $3, $4, $5, $6::date, $7::date, 25900, 34900, 'desk@example.test') returning id::text as id`,
-    [kid.membership, kid.member, over.location || 'waunakee', over.kind || 'adp', over.state || 'active', over.startOn || over.accessOn || TODAY, over.accessOn || TODAY],
+    `insert into membership_upgrades (membership_id, member_id, location_id, kind, state, start_on, access_on, new_cents, fee_list_cents, created_by, transfer_id, to_plan_id)
+     values ($1, $2, $3, $4, $5, $6::date, $7::date, 25900, 34900, 'desk@example.test', $8, (select plan_id from memberships where id = $1)) returning id::text as id`,
+    [kid.membership, kid.member, over.location || 'waunakee', over.kind || 'adp', state, over.startOn || over.accessOn || TODAY, over.accessOn || TODAY, transfer],
   )).id;
 }
 const secondParent = async (kid: Kid, first: string, email: string, second: string | null = null) => {
@@ -60,7 +66,7 @@ before(async () => { w = await makeWorld('crm_upgrade_welcome_test'); });
 after(async () => { await w.pool.end(); });
 beforeEach(async () => {
   await w.reset();
-  await w.pool.query(`truncate membership_upgrade_dues, membership_step_downs, membership_upgrades cascade`);
+  await w.pool.query(`truncate membership_upgrade_dues, membership_step_downs, membership_upgrades, membership_transfers cascade`);
   await w.pool.query(`truncate transactional_messages, outbound_message_log`);
   await w.pool.query(`update crm_feature_flags set enabled = false where key like 'upgrade\\_%'`);
   await setFrom(null);
@@ -406,4 +412,30 @@ test('the prepared production files hold the same statements, in one transaction
   }
   // Nothing in the production file sets the day or turns the switch on.
   assert.doesNotMatch(statements(prod), /set welcome_from|enabled = true/);
+});
+
+/* ── round 2 review: never to a family whose upgrade is not in force ── */
+
+test('on: no welcome when the membership ended, the waiting change was taken back, or the student is back on another plan', async () => {
+  await setSwitch(true);
+  await setFrom('2027-01-01');
+  // The membership was cancelled before the access day of an upgrade that still waited.
+  const gone = await w.kid({ name: 'Gone' });
+  const goneId = await upgrade(gone, { state: 'waiting' });
+  await w.pool.query(`update memberships set status = 'cancelled' where id = $1`, [gone.membership]);
+  // The waiting change was taken back and the upgrade row was left behind.
+  const back = await w.kid({ name: 'Back' });
+  const backId = await upgrade(back, { state: 'waiting' });
+  await w.pool.query(`delete from membership_transfers where membership_id = $1`, [back.membership]);
+  // The upgrade was made, and staff then moved the student to another plan.
+  const moved = await w.kid({ name: 'Moved' });
+  const movedId = await upgrade(moved);
+  const other = await w.plan('waunakee', 'Standard Two', 19900);
+  await w.pool.query(`update memberships set plan_id = $2 where id = $1`, [moved.membership, other]);
+  // One family whose upgrade is in force still gets theirs.
+  const stays = await w.kid({ name: 'Stays' });
+  const staysId = await upgrade(stays, { state: 'waiting' });
+  assert.deepEqual(await run(), { welcomeEmails: 1 });
+  assert.deepEqual(sent.map(msg => msg.to), [await parentEmail(stays)]);
+  assert.deepEqual([await marked(goneId), await marked(backId), await marked(movedId), await marked(staysId)], [false, false, false, true]);
 });

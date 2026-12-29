@@ -97,3 +97,19 @@ export function feeDiscountAllowed(kind: string, discountCents: number, listCent
   if (isOwner) return true;
   return kind === 'adp' && discountCents <= STAFF_FEE_DISCOUNT_MAX_CENTS;
 }
+
+/**
+ * Whether the upgrade is still in force: the membership goes on, and the student is in the program
+ * (or the change for it still waits). Read from the membership as it is now, so a cancel, an end
+ * or a move back to standard by any road shows here without anybody touching the upgrade row.
+ */
+export const IN_FORCE_SQL = `
+  (exists (select 1 from memberships ms where ms.id = u.membership_id and ms.status::text not in ('cancelled', 'superseded'))
+   and case u.state
+     when 'waiting' then exists (select 1 from membership_transfers t where t.id = u.transfer_id and t.applied_at is null)
+     when 'active' then exists (
+       select 1 from memberships ms left join plans p on p.id = ms.plan_id
+         left join class_access_plans c on c.name_key = public.class_name_key(p.name)
+        where ms.id = u.membership_id
+          and (ms.plan_id = u.to_plan_id or c.plan_group = any(case when u.kind = 'legacy' then array['legacy'] else array['adp', 'tigers'] end)))
+     else false end)`;

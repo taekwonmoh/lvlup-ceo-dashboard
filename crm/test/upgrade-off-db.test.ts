@@ -71,7 +71,7 @@ test('the six switches come off, and the list of switches has all of them', asyn
   assert.ok(rows.every(row => row.enabled === false));
   for (const key of UPGRADE_KEYS) assert.ok((FEATURE_KEYS as readonly string[]).includes(key), key);
   // The answer that needs no sign-in: all off.
-  assert.deepEqual(ok(await w.call('', 'GET', '/v1/public/upgrade-terms')), { publicTerms: false, leadApproval: false, stepDown: false });
+  assert.deepEqual(ok(await w.call('', 'GET', '/v1/public/upgrade-terms')), { publicTerms: false, leadApproval: false, stepDown: false, upgradeFlow: false });
 });
 
 test('Change membership answers exactly as before, with or without the choices of the upgrade step', async () => {

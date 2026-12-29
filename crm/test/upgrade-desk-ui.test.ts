@@ -359,3 +359,45 @@ test('the file is on the page with the stamp, has no confirm or alert, and never
   assert.match(readFileSync(new URL('../ui/HOOKS.md', import.meta.url), 'utf8'), /## window\.CrmUpgradeDesk \(upgrade-desk\.js\), acts `ud-`/);
   assert.match(readFileSync(new URL('../ui/floor-desk.js', import.meta.url), 'utf8'), /root\.CrmPlanDesk\.dueHtml\(ctx\) \+ \(root\.CrmUpgradeDesk \? root\.CrmUpgradeDesk\.dueHtml\(ctx\) : ''\)/);
 });
+
+/* ── round 2 review ── */
+
+test('a payment of an upgrade that ended has no charge button, and a year that waits names the day of the old price bill', async () => {
+  const show = async (due: object, me: object = {}) => (await desk({ flow: { upgrades: [upgrade([due])] }, me }));
+  const ended = await show({ ...FEE, canTake: false, why: 'ended' });
+  assert.match(ended.words(), /Upgrade fee\. \$349\.00\. Due Feb 10, 2099\. This student is not in this program now\. This is not charged here\. An owner closes it\.$/);
+  assert.doesNotMatch(ended.card(), /data-act="ud-take"/);
+  await ended.click('ud-take', { 'data-up': 'u1', 'data-id': 'd1', 'data-member': ANA });
+  assert.equal(ended.sent.length, 0, 'a tap that is not offered asks nothing');
+  const early = await show({ ...YEAR, canTake: false, why: 'year_too_early', nextBillOn: '2099-02-15' });
+  assert.match(early.words(), /A bill at the old price is due on Feb 15, 2099\. Take the year payment after that bill\.$/);
+});
+
+test('what the server wants read before the press is shown next to the total', async () => {
+  const notes = ['A membership fee of $349.00 was paid at the register on Feb 8, 2099. If that was this upgrade fee, do not charge it again. Ask an owner to mark the fee as paid another way.',
+    'Check that a school lead approved the application before you charge.'];
+  const page = await desk({ take: body => ok(body.quote ? { ...CARD, notes } : { ...CARD, charged: true }) });
+  await page.tap('ud-take', 'Charge fee');
+  assert.match(page.words(), /Total \$359\.12 This charges Visa 1111\. A membership fee of \$349\.00 was paid at the register on Feb 8, 2099\. If that was this upgrade fee, do not charge it again\. Ask an owner to mark the fee as paid another way\. Check that a school lead approved the application before you charge\. Charge \$359\.12 Not now/);
+  // The press is still the staff member's, and it sends what it always sent.
+  await page.tap('ud-send', 'Charge $359.12');
+  assert.deepEqual(page.takes()[1].body, { paymentMethodId: 'pm1', expectedTotalCents: 35912 });
+  // A hostile note is text, never markup.
+  const odd = await desk({ take: body => ok(body.quote ? { ...CARD, notes: ['<img src=x onerror=alert(1)>', 7] } : CARD) });
+  await odd.tap('ud-take', 'Charge fee');
+  assert.doesNotMatch(odd.card(), /<img/);
+});
+
+test('the front desk sees a step down to finish and who finishes it, with no button', async () => {
+  const stepDowns = [{ id: 'sd1', membershipId: 'ms1', memberId: ANA, memberName: 'Ana Alder', locationId: 'waunakee', planName: 'ADP', onDate: '2099-03-15', late: false, askedAt: '2099-02-20T15:00:00Z', nowCents: 25900, pays: 'a month', canFinish: false }];
+  const page = await desk({ hash: '#failed-payments', due: ok({ dues: [], stepDowns }) });
+  assert.match(page.text(), /Ana Alder asked to step down to the standard membership\. It starts with the bill on Mar 15, 2099\. ADP · \$259\.00 a month · Waunakee A manager sets the plan and the price of a step down\./);
+  assert.doesNotMatch(page.html(), /data-act="ud-down"/);
+  await page.click('ud-down', { 'data-id': 'sd1' });
+  assert.doesNotMatch(page.text(), /Save step down/);
+  assert.equal(page.sent.length, 0);
+  // A manager is offered it.
+  const lead = await desk({ hash: '#failed-payments', due: ok({ dues: [], stepDowns: [{ ...stepDowns[0], canFinish: true }] }) });
+  await lead.tap('ud-down', 'Set the plan and price');
+  assert.match(lead.text(), /Save step down/);
+});

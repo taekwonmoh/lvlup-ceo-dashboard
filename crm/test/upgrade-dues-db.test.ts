@@ -418,7 +418,11 @@ test('prepaid extras are taken one by one, each on or after its day, and the pai
 
 test('the rest of a prepaid year at once is one charge, and it does not pay the first bill after the prepaid time', async () => {
   // Prepaid through a day one week away, so the lump is paid close to the first bill. Booked as tuition it closed that bill.
-  const { kid, method, dues, through } = await prepaid('lump', 6, plus(6));
+  // No more periods are sold than fit before the paid through day, so the upgrade is saved with time left and the prepaid time then runs down.
+  const { kid, method, dues } = await prepaid('lump', 6);
+  const through = plus(6);
+  await w.pool.query(`update memberships set paid_through_on = $2::date, next_bill_on = $3::date where id = $1`, [kid.membership, through, plus(1, through)]);
+  await w.pool.query(`update imported_billing_schedules set paid_through_on = $2::date, crm_next_bill_on = $3::date, gymdesk_next_bill_on = $3::date where id = $1`, [kid.schedule, through, plus(1, through)]);
   const lump = dues.find(due => due.kind === 'prepaid_lump')!;
   // 6 x $60.00 less 15 percent is $306.00. The card fee is $9.18.
   assert.equal(lump.amountCents, 30600);
@@ -543,4 +547,127 @@ test('a login without payments at a school does not see its upgrade payments', a
   assert.deepEqual(ok(await w.call(partly, 'GET', '/v1/upgrades/due')).dues, []);
   assert.deepEqual(ok(await w.call(partly, 'GET', `/v1/upgrades?memberId=${kid.member}`)).upgrades, []);
   assert.equal(gateway.sent.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Round 2 review
+// ---------------------------------------------------------------------------
+
+const ENDED = 'This student is not in this program now. This is not charged here. An owner closes it.';
+const listed = async (who = manager) => ok(await w.call(who, 'GET', '/v1/upgrades/due?locationId=waunakee')).dues as Array<Record<string, any>>;
+
+test('a payment of an upgrade whose membership ended is not charged, and an owner can still close it', async () => {
+  // The upgrade still waited when the membership was cancelled.
+  const { kid, method, fee } = await upgraded({ effectiveOn: plus(5) });
+  assert.deepEqual((await listed()).map(due => [due.kind, due.canTake, due.why]), [['fee', true, '']]);
+  await w.pool.query(`update memberships set status = 'cancelled' where id = $1`, [kid.membership]);
+  assert.deepEqual((await listed()).map(due => [due.kind, due.canTake, due.why]), [['fee', false, 'ended']]);
+  for (const body of [{ quote: true, paymentMethodId: method }, { paymentMethodId: method, expectedTotalCents: 35947 }]) {
+    refused(await take(manager, fee, body), 409, 'upgrade_ended', ENDED);
+    refused(await take(owner, fee, body), 409, 'upgrade_ended', ENDED);
+  }
+  assert.equal(gateway.sent.length, 0);
+  assert.deepEqual([(await dueRow(fee.dueId)).state, (await dueRow(fee.dueId)).attempts, (await ledger()).length], ['due', 0, 0]);
+  // The owner closes it with a note. No money moves.
+  ok(await close(owner, fee, { outcome: 'not_owed', note: 'Left before the upgrade' }));
+  assert.equal((await dueRow(fee.dueId)).state, 'not_owed');
+  assert.equal(gateway.sent.length, 0);
+});
+
+test('a waiting upgrade whose change was taken away, and an upgrade whose student is back on standard, are not charged', async () => {
+  // The waiting change is gone and the upgrade row was left behind.
+  const waits = await upgraded({ effectiveOn: plus(5) });
+  await w.pool.query(`delete from membership_transfers where membership_id = $1`, [waits.kid.membership]);
+  refused(await take(manager, waits.fee, { paymentMethodId: waits.method, expectedTotalCents: 35947 }), 409, 'upgrade_ended', ENDED);
+  // The upgrade was made, then a manager moved the student back to standard before the fee was taken.
+  const { kid, method, fee } = await upgraded();
+  const standard = await w.plan('waunakee', 'Standard', 19900);
+  ok(await change(manager, kid, { toPlanId: standard, amountCents: 19900 }));
+  const view = ok(await w.call(manager, 'GET', `/v1/upgrades?memberId=${kid.member}`)).upgrades[0].dues[0];
+  assert.deepEqual([view.kind, view.canTake, view.why], ['fee', false, 'ended']);
+  refused(await take(manager, fee, { paymentMethodId: method, expectedTotalCents: 35947 }), 409, 'upgrade_ended', ENDED);
+  assert.equal(gateway.sent.length, 0);
+  // Upgraded again: no second fee is made, and the one fee is taken once.
+  const again = ok(await change(desk, kid, { toPlanId: adp, upgrade: { agreed: true } }));
+  assert.deepEqual(again.upgrade.dues, []);
+  assert.deepEqual((await listed()).filter(due => due.memberId === kid.member).map(due => [due.kind, due.amountCents, due.canTake]), [['fee', 34900, true]]);
+  ok(await take(manager, fee, { paymentMethodId: method, expectedTotalCents: 35947 }));
+  assert.deepEqual(gateway.sent.map(one => one.amount), ['359.47']);
+  assert.deepEqual((await listed()).filter(due => due.memberId === kid.member), []);
+  const fees = await w.rows(`select d.state from membership_upgrade_dues d join membership_upgrades u on u.id = d.upgrade_id where u.member_id = $1 and d.kind = 'fee'`, [kid.member]);
+  assert.deepEqual(fees, [{ state: 'paid' }]);
+});
+
+test('a try with no clear answer can still be checked after the membership ended', async () => {
+  const { kid, method, fee } = await upgraded();
+  gateway.answer = 'drop';
+  const lost = await take(manager, fee, { paymentMethodId: method, expectedTotalCents: 35947 });
+  assert.equal((await dueRow(fee.dueId)).state, 'charging', JSON.stringify(lost.body));
+  await w.pool.query(`update memberships set status = 'cancelled' where id = $1`, [kid.membership]);
+  const view = ok(await w.call(manager, 'GET', `/v1/upgrades?memberId=${kid.member}`)).upgrades[0].dues[0];
+  assert.deepEqual([view.state, view.why], ['charging', '']);
+  const next = await take(manager, fee, { paymentMethodId: method, expectedTotalCents: 35947 });
+  assert.notEqual(next.body.error?.code, 'upgrade_ended');
+  assert.equal(gateway.sent.length, 1, 'nothing new was sent');
+});
+
+test('before the fee is charged, staff read about a fee taken at the register and about approval', async () => {
+  const { kid, method, fee } = await upgraded();
+  const plain = ok(await take(manager, fee, { quote: true, paymentMethodId: method }));
+  assert.equal('notes' in plain, false);
+  await w.pool.query(
+    `insert into manual_payments (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, kind, method, method_label)
+     values (gen_random_uuid(), 'waunakee', $1, $2, $3::date, 34900, 'membership_fee', 'card', 'Card')`, [kid.member, kid.family, plus(-1)]);
+  const told = `A membership fee of $349.00 was paid at the register on ${words(plus(-1))}. If that was this upgrade fee, do not charge it again. Ask an owner to mark the fee as paid another way.`;
+  assert.deepEqual(ok(await take(manager, fee, { quote: true, paymentMethodId: method })).notes, [told]);
+  await flag('upgrade_lead_approval', true);
+  assert.deepEqual(ok(await take(manager, fee, { quote: true, paymentMethodId: method })).notes, [told, 'Check that a school lead approved the application before you charge.']);
+  // It is told, never decided: the press still charges once, and the upgrade payment itself is never read as a register fee.
+  ok(await take(manager, fee, { paymentMethodId: method, expectedTotalCents: 35947 }));
+  assert.equal(gateway.sent.length, 1);
+  await w.pool.query(`delete from manual_payments where coalesce(claim_key, '') not like 'upg:%'`);
+  const next = await upgraded({ cadence: 'every_4_weeks', upgrade: { payInFull: true } });
+  assert.equal('notes' in ok(await take(manager, next.year, { quote: true, paymentMethodId: next.method })), false, 'a year payment has no such note');
+});
+
+test('the amount charged is the amount on the payment when the press holds it', async () => {
+  const { method, fee, upgrade } = await upgraded();
+  ok(await w.call(manager, 'POST', `/v1/upgrades/${upgrade.upgradeId}/fee-discount`, { discountCents: 10000, note: 'Spring open house' }));
+  // A press with the total from before the promotion is refused before the card network.
+  refused(await take(manager, fee, { paymentMethodId: method, expectedTotalCents: 35947 }), 409, 'total_changed');
+  assert.equal(gateway.sent.length, 0);
+  ok(await take(manager, fee, { paymentMethodId: method, expectedTotalCents: 25647 }));
+  assert.deepEqual([gateway.sent.map(one => one.amount), (await dueRow(fee.dueId)).amount_cents, (await ledger()).map(row => row.amount_cents)], [['256.47'], 24900, [24900]]);
+});
+
+test('a year in full for a student already in ADP stops when a new price starts inside the year', async () => {
+  const kid = await w.kid({ cents: 25900, dueOn: DUE, planName: 'Athlete Development Program', anchor: Number(DUE.slice(8, 10)) });
+  const later = plus(70, DUE);
+  await w.pool.query(`update imported_billing_schedules set rate_2027_cents = 27900, rate_effective_on = $2::date where id = $1`, [kid.schedule, later]);
+  const path = `/v1/memberships/${kid.membership}/upgrade-year`;
+  const seen = ok(await w.call(manager, 'POST', path, { preview: true }));
+  const say = `A new price of $279.00 starts on ${words(later)}. A year in full cannot be worked out here. Ask an owner.`;
+  assert.deepEqual([seen.year.offered, seen.year.whyNot, seen.message], [false, 'later_price', say]);
+  refused(await w.call(manager, 'POST', path, { expectedLumpCents: 264180 }), 409, 'year_not_offered', say);
+  assert.equal(Number((await w.one(`select count(*)::int as n from membership_upgrades`)).n), 0);
+  // A price that has already begun by the first bill of the year is the price of the year.
+  await w.pool.query(`update imported_billing_schedules set rate_effective_on = $2::date where id = $1`, [kid.schedule, plus(-1, DUE)]);
+  const now = ok(await w.call(manager, 'POST', path, { preview: true }));
+  assert.deepEqual([now.year.offered, now.year.eachCents], [true, 27900]);
+});
+
+test('only an owner is offered a change to the promotion on a Tiger Leaders fee, and a lead on an ADP fee', async () => {
+  const tigers = await w.plan('waunakee', 'Tiger Leaders', 22900);
+  const adpKid = await upgraded();
+  const kid = await w.kid({ cents: 19900, dueOn: DUE });
+  ok(await change(desk, kid, { toPlanId: tigers, upgrade: { agreed: true } }));
+  const can = async (who: string, member: string) => ok(await w.call(who, 'GET', `/v1/upgrades?memberId=${member}`)).upgrades[0].fee.canChangeDiscount;
+  assert.deepEqual([await can(desk, adpKid.kid.member), await can(manager, adpKid.kid.member), await can(owner, adpKid.kid.member)], [true, true, true]);
+  assert.deepEqual([await can(desk, kid.member), await can(manager, kid.member), await can(owner, kid.member)], [false, false, true]);
+});
+
+test('a year payment that waits for an old price bill says which day that bill is due', async () => {
+  const { kid, year } = await upgraded({ upgrade: { payInFull: true }, effectiveOn: plus(1, DUE) });
+  const view = ok(await w.call(manager, 'GET', `/v1/upgrades?memberId=${kid.member}`)).upgrades[0].dues.find((due: any) => due.kind === 'year');
+  assert.deepEqual([view.dueId, view.why, view.nextBillOn], [year.dueId, 'year_too_early', DUE]);
 });

@@ -325,6 +325,88 @@ test('with the step down switch off the routes are not there, and the offer foll
   // Tiger Leaders is not offered to a family whose students are all at DeForest.
   const far = await w.kid({ location: 'deforest', cents: 19900, dueOn: DUE });
   assert.deepEqual(await page((await parentOf(far)).login), { stepDown: null, offer: { tigerLeaders: false } });
-  // The public answer has the three switches and nothing else.
-  assert.deepEqual(ok(await w.call('', 'GET', '/v1/public/upgrade-terms')), { publicTerms: true, leadApproval: false, stepDown: false });
+  // The public answer has the four switches and nothing else.
+  assert.deepEqual(ok(await w.call('', 'GET', '/v1/public/upgrade-terms')), { publicTerms: true, leadApproval: false, stepDown: false, upgradeFlow: true });
+});
+
+// ---------------------------------------------------------------------------
+// Round 2 review: a price is shown only when the bill is still exactly what the upgrade set
+// ---------------------------------------------------------------------------
+
+const change = (who: string, kid: Kid, body: Record<string, unknown>) => w.call(who, 'POST', `/v1/memberships/${kid.membership}/transfer`, body);
+const shown = async (kid: Kid) => (await page((await parentOf(kid)).login)).stepDown.students[0];
+
+test('a price staff changed after the upgrade is never guessed: the school is asked', async () => {
+  // A manager lowered the ADP price to $239.00 after the upgrade.
+  const kid = await upgradedKid();
+  await w.pool.query(`update imported_billing_schedules set amount_cents = 23900 where id = $1`, [kid.schedule]);
+  const seen = await shown(kid);
+  assert.deepEqual([seen.can, seen.nowCents, seen.afterCents], [true, 23900, null]);
+  const parent = await parentOf(kid);
+  // The price round 2 would have guessed is refused, and the ask is saved with no price.
+  refused(await ask(parent.login, { membershipId: kid.membership, expectedOn: DUE, expectedAfterCents: 17900, agree: true }), 409, 'changed');
+  const saved = ok(await ask(parent.login, { membershipId: kid.membership, expectedOn: DUE, expectedAfterCents: null, agree: true }));
+  assert.deepEqual([saved.student.asked.state, saved.student.asked.afterCents], ['asked', null]);
+  assert.deepEqual(await waiting(kid), []);
+  assert.deepEqual((await applyDueTransfers(w.pool as any, DUE)).applied, 0);
+  assert.equal((await line(kid)).amount_cents, 23900);
+  await noMoney();
+
+  // The same when the price was changed through Change membership, so the last change is not the upgrade.
+  const other = await upgradedKid({ name: 'Kit' });
+  ok(await change(manager, other, { toPlanId: adp, amountCents: 24900 }));
+  assert.deepEqual([(await shown(other)).nowCents, (await shown(other)).afterCents], [24900, null]);
+  // And when a new price is set to begin later.
+  const later = await upgradedKid({ name: 'Lou' });
+  await w.pool.query(`update imported_billing_schedules set rate_2027_cents = 27900, rate_effective_on = $2::date where id = $1`, [later.schedule, plus(40, DUE)]);
+  assert.equal((await shown(later)).afterCents, null);
+});
+
+test('back to standard and upgraded again: the step down price is the standard price, never what was added taken off twice', async () => {
+  const kid = await upgradedKid({ name: 'Mia' });
+  ok(await change(manager, kid, { toPlanId: standard, amountCents: 19900 }));
+  ok(await change(desk, kid, { toPlanId: adp, upgrade: { agreed: true } }));
+  assert.equal((await line(kid)).amount_cents, 25900);
+  const seen = await shown(kid);
+  assert.deepEqual([seen.can, seen.nowCents, seen.afterCents], [true, 25900, 19900]);
+  const parent = await parentOf(kid);
+  refused(await ask(parent.login, { membershipId: kid.membership, expectedOn: DUE, expectedAfterCents: 13900, agree: true }), 409, 'changed');
+  ok(await ask(parent.login, { membershipId: kid.membership, expectedOn: DUE, expectedAfterCents: 19900, agree: true }));
+  await applyDueTransfers(w.pool as any, DUE);
+  assert.deepEqual(await line(kid), { amount_cents: 19900, billing_cadence: 'monthly', plan_name: 'Standard' });
+  await noMoney();
+
+  // Moved back to standard and left there: the old upgrade record prices nothing.
+  const back = await upgradedKid({ name: 'Ned' });
+  ok(await change(manager, back, { toPlanId: standard, amountCents: 19900 }));
+  const students = (await page((await parentOf(back)).login)).stepDown?.students || [];
+  assert.equal(students.filter((one: any) => one.can && one.afterCents != null).length, 0);
+});
+
+test('a Tiger Leader who moved to ADP steps down to the standard price both upgrades started from, and a typed price is never used', async () => {
+  const tigers = await w.plan('waunakee', 'Tiger Leaders', 22900);
+  const kid = await w.kid({ name: 'Pia', cents: 18900, dueOn: DUE });
+  ok(await change(desk, kid, { toPlanId: tigers, upgrade: { agreed: true } }));
+  ok(await change(desk, kid, { toPlanId: adp, upgrade: { agreed: true } }));
+  // $189.00 plus $30.00 for Tiger Leaders, plus $30.00 more for ADP.
+  assert.equal((await line(kid)).amount_cents, 24900);
+  const seen = await shown(kid);
+  assert.deepEqual([seen.can, seen.nowCents, seen.afterCents], [true, 24900, 18900]);
+  // A Tiger Leaders price a manager typed says nothing about the standard price.
+  const typed = await w.kid({ name: 'Quin', cents: 18900, dueOn: DUE });
+  ok(await change(manager, typed, { toPlanId: tigers, amountCents: 20000, upgrade: { agreed: true } }));
+  ok(await change(desk, typed, { toPlanId: adp, upgrade: { agreed: true } }));
+  assert.deepEqual([(await shown(typed)).nowCents, (await shown(typed)).afterCents], [23000, null]);
+  // An ADP price a manager typed is not priced either.
+  const agreed = await w.kid({ name: 'Rae', cents: 18900, dueOn: DUE });
+  ok(await change(manager, agreed, { toPlanId: adp, amountCents: 23000, upgrade: { agreed: true } }));
+  assert.equal((await shown(agreed)).afterCents, null);
+});
+
+test('the front desk sees a step down the school was asked for, and only a manager is offered the plan and the price', async () => {
+  const kid = await w.kid({ name: 'Sam', cents: 25900, dueOn: DUE, planName: 'Athlete Development Program' });
+  const parent = await parentOf(kid);
+  ok(await ask(parent.login, { membershipId: kid.membership, expectedOn: DUE, expectedAfterCents: null, agree: true }));
+  const can = async (who: string) => ok(await w.call(who, 'GET', '/v1/upgrades/due?locationId=waunakee')).stepDowns.map((row: any) => row.canFinish);
+  assert.deepEqual([await can(desk), await can(manager), await can(owner)], [[false], [true], [true]]);
 });
