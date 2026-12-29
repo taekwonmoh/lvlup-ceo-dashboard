@@ -125,8 +125,11 @@ async function soldPieces(db: Sql, paid: PaidPayment, sale: SaleRow | null): Pro
   // while the switch is on: a sale made while it was on is refunded the same way after it is turned off.
   // Sales from before the rules have no rows, so nothing changes for them. An order from the members
   // app never has a register discount, so nothing is looked up for it.
+  // A row marked "replaced" is from an earlier cart under this sale number that was never paid. The sale
+  // went on without it, so its place in the stock list belongs to a piece of the cart that was paid.
   const free = sale && !isAppSale(sale.sale_key) && await hasDiscountRecords(db) ? new Set((await db.query(
-    `select stock_line from shop_discount_uses where sale_key = $1 and paid_cents = 0`, [sale.sale_key])).rows.map(row => Number(row.stock_line))) : new Set<number>();
+    `select stock_line from shop_discount_uses where sale_key = $1 and paid_cents = 0 and not (status = 'void' and void_by is not distinct from 'system:replaced')`,
+    [sale.sale_key])).rows.map(row => Number(row.stock_line))) : new Set<number>();
   const open = (sale?.lines || []).map((line, index) => ({ ...line, index })).filter(row => !free.has(row.index));
   return paid.lines.map((line): Held => {
     const item = items.find(row => row.sku === line.refId || row.id === line.refId);
