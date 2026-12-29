@@ -262,6 +262,43 @@ test('who a login is: a guessed lead is the front desk, an instructor needs the 
   await pool.query(`delete from shop_discount_rules where id = any($1::uuid[])`, [[leadsOnly, coachesToo, none, theirs]]);
 });
 
+test('a discount manager who works at one school makes rules for every school', async () => {
+  // A front desk login of Waunakee alone, on the list of discount managers.
+  await good(call(owner, 'POST', '/v1/pro-shop/discounts/admins', { email: 'desk@example.test' }));
+  const oneSchool = login({ email: 'desk@example.test', platformRole: 'front_desk', emailVerified: true, locationIds: ['waunakee'] });
+  const list = await good(call(oneSchool, 'GET', '/v1/pro-shop/discounts?locationId=waunakee'));
+  assert.deepEqual([list.role, list.mayManage], ['manager', true]);
+  // The form offers every school, not only the one this login works at.
+  assert.deepEqual(list.schools.map((school: any) => school.id).sort(), ['deforest', 'eastmad', 'goninjaV', 'goninjaW', 'verona', 'waunakee']);
+  // Their own school is still the only one they look at: another school's list is refused.
+  await refused(call(oneSchool, 'GET', '/v1/pro-shop/discounts?locationId=verona'), 403, 'forbidden', /outside your access/);
+
+  // No school named: all LVLUP schools. One other school by name. Both sides. Go Ninja alone.
+  const everywhere = await save({ name: 'Everywhere' }, oneSchool);
+  const elsewhere = await save({ name: 'Verona only', locationIds: ['verona'] }, oneSchool);
+  const both = await save({ name: 'Both sides', brand: 'both', locationIds: ['deforest', 'goninjaV'] }, oneSchool);
+  const ninja = await save({ name: 'Go Ninja', brand: 'goninja' }, oneSchool);
+  const saved = (await pool.query(`select name, brand, location_ids, created_by from shop_discount_rules where id = any($1::uuid[]) order by name`, [[everywhere, elsewhere, both, ninja]])).rows;
+  assert.deepEqual(saved.map(row => [row.name, row.brand, row.location_ids, row.created_by]), [
+    ['Both sides', 'both', ['deforest', 'goninjaV'], 'desk@example.test'], ['Everywhere', 'lvlup', [], 'desk@example.test'],
+    ['Go Ninja', 'goninja', [], 'desk@example.test'], ['Verona only', 'lvlup', ['verona'], 'desk@example.test']]);
+  // The rules work at the other schools: the front desk in Verona is offered both, in Waunakee only the one for everywhere.
+  const veronaDesk = login({ email: 'verona.desk@example.test', platformRole: 'front_desk', locationIds: ['verona'] });
+  const offered = async (who: string, school: string) => (await good(call(who, 'GET', `/v1/pro-shop/discounts?locationId=${school}`))).rules.map((rule: any) => rule.id);
+  const [atVerona, atWaunakee] = [await offered(veronaDesk, 'verona'), await offered(desk, 'waunakee')];
+  assert.deepEqual([everywhere, elsewhere].map(id => atVerona.includes(id)), [true, true]);
+  assert.deepEqual([everywhere, elsewhere, both, ninja].map(id => atWaunakee.includes(id)), [true, false, false, false]);
+  // And they change a rule that names a school they do not work at. Each change is in the log with who made it.
+  await good(call(oneSchool, 'POST', '/v1/pro-shop/discounts', ruleBody({ id: elsewhere, name: 'Verona and East', locationIds: ['verona', 'eastmad'] })));
+  assert.deepEqual((await one(`select location_ids from shop_discount_rules where id = $1`, [elsewhere])).location_ids, ['verona', 'eastmad']);
+  assert.equal(await count(`audit_log where action = 'shop_discount_rule' and actor_email = 'desk@example.test' and entity_id = $1`, [elsewhere]), 2);
+  // A rule for one student still needs a student this login can see.
+  await refused(call(oneSchool, 'POST', '/v1/pro-shop/discounts', ruleBody({ name: 'One student', audience: 'one_member', memberId: VERONA_MEMBER })), 400, 'bad_rule', /Pick the student this discount is for/);
+
+  await pool.query(`delete from shop_discount_rules where id = any($1::uuid[])`, [[everywhere, elsewhere, both, ninja]]);
+  await good(call(owner, 'POST', '/v1/pro-shop/discounts/admins', { email: 'desk@example.test', remove: true }));
+});
+
 test('the price of a cart: the server decides, a free weapon and a shirt come to $26.38, and nothing is written', async () => {
   const lines = [{ ...cart(['weapon', 1, 'Youth'])[0], priceCents: 1, amountCents: 1, offCents: 99999 }, { ...cart(['tee', 1, 'M'])[0], stockLine: 1, amountCents: 1 }];
   const got = await good(quote(desk, { lines, memberId: MEMBER, discounts: [{ line: 0, ruleId: weaponRule, offCents: 1, percent: 100 }] }));

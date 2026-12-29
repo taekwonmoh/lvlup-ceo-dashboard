@@ -64,7 +64,7 @@ One line can have one discount. A discount picked for a line wins. A typed code 
 | Login | Reads as | May |
 |---|---|---|
 | An owner of every school | owner | Make and change rules, use every rule, mark students as already given, see the report, and change both lists of people. |
-| On the discount manager list, with an email Google has verified | manager | Make and change rules, use every rule, mark students as already given, see the report. |
+| On the discount manager list, with an email Google has verified | manager | Make and change rules for every school, also when the login works at one school (owner, December 29, 2026). Use every rule, mark students as already given, see the report. |
 | School lead, ops, an owner limited to some schools | school lead | Use a rule that lists school leads. See the report for their own schools. |
 | Front desk | front desk | Use a rule that lists the front desk. |
 | Instructor with the Pro Shop switch on the login | instructor | Use a rule that lists instructors. |
