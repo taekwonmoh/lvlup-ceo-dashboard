@@ -131,7 +131,7 @@ While discounts are on, a cart with items has the class `sdc-fit` and two boxes:
 
 ## window.CrmAdpOrders (adp-orders.js), acts `pos-adp-`
 
-The Free ADP items card on Pro Shop, Orders: the forms from lvlupma.com and their two free items. `pos-desk.js` is not edited for it. It draws `card(ctx)` above the orders when this hook exists, and passes it every tap (`handle(act, el, ctx)`) and every box (`onInput(target)`) that starts with `pos-adp-`. The script tag sits before `pos-desk.js` in both pages.
+The Free ADP and Tiger Leaders items card on Pro Shop, Orders: the forms from lvlupma.com and their two free items. `pos-desk.js` is not edited for it. It draws `card(ctx)` above the orders when this hook exists, and passes it every tap (`handle(act, el, ctx)`) and every box (`onInput(target)`) that starts with `pos-adp-`. The script tag sits before `pos-desk.js` in both pages.
 
 | Call | What it does |
 |---|---|
