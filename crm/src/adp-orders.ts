@@ -317,7 +317,10 @@ export function lookAt(bundle: Bundle, ctx: Ctx): Look {
   const anyWaits = !!uniformRow || !!weaponRow;
   const schoolId = student ? student.locationId : form.location_id;
   const school = schoolId && isLvlupSchool(schoolId) ? schoolId : null;
-  const fits = (rule: Rule | null, thing: Thing, variant: string) => !!rule && (!school || !ctx.store.ruleProblem(rule, { locationId: school, on: ctx.today, role: 'owner' }))
+  // A rule with no "times per student" could not keep "once per student": two forms of one student would each be placed.
+  // Such a rule counts as not set up, and nothing is ordered by itself until the limit is back.
+  const fits = (rule: Rule | null, thing: Thing, variant: string) => !!rule && rule.perMemberLimit != null
+    && (!school || !ctx.store.ruleProblem(rule, { locationId: school, on: ctx.today, role: 'owner' }))
     && ctx.store.covers(rule, thing, variant);
 
   // The weapon size, on this day: what staff picked, else the birth date on file, else the form.
@@ -373,7 +376,7 @@ export function lookAt(bundle: Bundle, ctx: Ctx): Look {
     } else if (uniformRow.problem) own.uniform.push({ code: 'rule', text: ruleWords('uniform', uniformRow.problem), soft: true });
   }
   if (weaponRow) {
-    if (!ctx.rules.weapon || (weapon.item?.usable && !fits(ctx.rules.weapon, weapon.item.thing, weapon.item.variant))) own.weapon.push({ code: 'rule', text: ruleWords('weapon', 'rule_off') });
+    if (!ctx.rules.weapon || ctx.rules.weapon.perMemberLimit == null || (weapon.item?.usable && !fits(ctx.rules.weapon, weapon.item.thing, weapon.item.variant))) own.weapon.push({ code: 'rule', text: ruleWords('weapon', 'rule_off') });
     else if (weaponRow.problem) own.weapon.push({ code: 'rule', text: ruleWords('weapon', weaponRow.problem), soft: true });
   }
   if (anyWaits) {

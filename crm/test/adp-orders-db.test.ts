@@ -1431,3 +1431,46 @@ test('40. The fee is paid is for a school lead or an owner of that school, with 
   assert.deepEqual(await one(`select fee_confirmed_by, fee_note from program_applications where id = $1`, [id]), { fee_confirmed_by: 'owner@example.test', fee_note: 'Paid by check 2051' });
   assert.equal(await count(`audit_log where action = 'adp_free_item' and entity_id = $1 and detail->>'what' = 'fee_confirmed' and actor_email = 'owner@example.test'`, [id]), 1);
 });
+
+test('41. two forms under two spellings picked for one student place one pair, and a free rule with no times per student places nothing', async () => {
+  // Neither spelling is the student's name, so the door matches neither and each form gets its own two items.
+  const kid = await student();
+  const first = await send({ name: 'Buddy Nickname', email: kid.email });
+  const second = await send({ name: 'Bud Othername', email: kid.email }, { size: '4' });
+  assert.deepEqual([await states(first), await states(second)], [['uniform:waiting', 'weapon:waiting'], ['uniform:waiting', 'weapon:waiting']]);
+  for (const id of [first, second]) await good(press(desk, id, 'match', { memberId: kid.id }));
+  await autoPlace(false);
+  for (const id of [first, second]) {
+    await good(press(lead, id, 'approve', { approve: true }));
+    await good(press(lead, id, 'fee', { note: 'Paid at the desk by check' }));
+  }
+  // Both are fully cleared. Two presses at once, and the morning job after: one pair, never two.
+  await Promise.all([press(desk, first, 'order'), press(desk, second, 'order')]);
+  await autoPlace(true);
+  await runAdpDaily(pool as any);
+  const all = [...await states(first), ...await states(second)].sort();
+  assert.deepEqual(all, ['uniform:had_before', 'uniform:placed', 'weapon:had_before', 'weapon:placed']);
+  assert.equal(await count(`shop_discount_uses where member_id = $1 and status = 'applied'`, [kid.id]), 2);
+  assert.equal(await count(`pro_shop_desk_lines where request_key like 'sale:adp:%' and buyer_name = $1`, [kid.name]), 2);
+
+  // Somebody blanks "times per student" on the two free rules. Nothing is ordered by itself until it is back.
+  const keep = (await pool.query(`select id::text as id, per_member_limit from shop_discount_rules where system_key is not null`)).rows;
+  await pool.query(`update shop_discount_rules set per_member_limit = null where system_key is not null`);
+  try {
+    const other = await student();
+    const id = await cleared(other);
+    assert.deepEqual(await states(id), ['uniform:waiting', 'weapon:waiting']);
+    const form = await formOf(lead, id);
+    assert.deepEqual([form.may.order, form.blockers], [false, ['rule']]);
+    assert.match(form.headline, /is not set up for this order\. Ask an owner to check Discounts and free items\.$/);
+    await good(press(desk, id, 'order'));
+    const out = await runAdpDaily(pool as any);
+    assert.deepEqual([out.detail.placed, await states(id), await count(`shop_discount_uses where member_id = $1`, [other.id])], [0, ['uniform:waiting', 'weapon:waiting'], 0]);
+    // With the limit back, the morning job places it.
+    for (const row of keep) await pool.query(`update shop_discount_rules set per_member_limit = $2 where id = $1`, [row.id, row.per_member_limit]);
+    await runAdpDaily(pool as any);
+    assert.deepEqual(await states(id), ['uniform:placed', 'weapon:placed']);
+  } finally {
+    for (const row of keep) await pool.query(`update shop_discount_rules set per_member_limit = $2 where id = $1`, [row.id, row.per_member_limit]);
+  }
+});
