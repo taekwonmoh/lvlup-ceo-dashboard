@@ -16,7 +16,7 @@ export const CATEGORY_NAMES: Record<Category, string> = {
   legacy: 'Legacy',
   adp: 'Athlete Development (ADP)',
   tiger_leaders: 'Tiger Leaders',
-  standard: 'Standard (Black Belt Journey)',
+  standard: 'Standard',
   mini_tigers: 'Mini-Tigers',
   fitboxing: 'Fitboxing',
 };
