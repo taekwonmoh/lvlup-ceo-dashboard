@@ -1776,8 +1776,8 @@ export async function saveFamilyStepDown(client: Sql, input: {
   const row = (await client.query(
     `insert into membership_transfers
        (membership_id, from_program, to_program, from_location_id, to_location_id, from_plan_id, to_plan_id, effective_on, reason, created_by, applied_at, amount_cents, keep_rhythm)
-     select ms.id, ms.program, p.program, ms.location_id, ms.location_id, ms.plan_id, p.id, $3::date, $4, $5, null, $6, true
-       from memberships ms join plans p on p.id = $2 and p.location_id = ms.location_id where ms.id = $1
+     select ms.id, old.program, p.program, ms.location_id, ms.location_id, ms.plan_id, p.id, $3::date, $4, $5, null, $6, true
+       from memberships ms left join plans old on old.id = ms.plan_id join plans p on p.id = $2 and p.location_id = ms.location_id where ms.id = $1
      returning id::text as id, from_plan_id::text as from_plan_id, to_location_id`,
     [input.membershipId, input.toPlanId, input.effectiveOn, input.reason, input.by, input.amountCents],
   )).rows[0];

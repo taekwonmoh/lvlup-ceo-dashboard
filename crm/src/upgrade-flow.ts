@@ -10,7 +10,7 @@
  *
  * The owner's rules are in upgrade-rules.ts. What is not decided is a stop or a manager's typed price.
  */
-import { moneyReaches, type Actor } from './auth.ts';
+import { canSeeLocation, moneyReaches, type Actor } from './auth.ts';
 import { advanceBillDate, cadenceOf, merchantAccountId, scheduledCents } from './billing-plan.ts';
 import { priceCharge } from './billing-rules.ts';
 import { CrmError } from './errors.ts';
@@ -802,7 +802,7 @@ export const UPGRADE_SELECT = `
 /** Upgrades as the screens show them, each with what is still to pay. Only schools where this login sees payments. */
 export async function upgradeViews(db: Reader, actor: Actor, where: string, params: unknown[], today: string): Promise<UpgradeView[]> {
   const rows = (await db.query(`/* upgrade-views */ ${UPGRADE_SELECT} where ${where} ${FRESH} order by u.created_at desc, u.id`, params)).rows
-    .filter(row => moneyReaches(actor, String(row.location_id)));
+    .filter(row => canSeeLocation(actor, String(row.location_id)) && moneyReaches(actor, String(row.location_id)));
   if (!rows.length) return [];
   const dues = (await db.query(
     `/* upgrade-views */ select d.* from membership_upgrade_dues d where d.upgrade_id = any($1::uuid[]) ${FRESH} order by d.due_on, d.kind, d.seq`, [rows.map(row => String(row.id))])).rows;
