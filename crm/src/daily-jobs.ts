@@ -37,6 +37,7 @@ import { withTx, type SqlPool } from './query.ts';
 import { sendLateSaleReceipts } from './sale-receipt.ts';
 import { settleReturns } from './sale-returns.ts';
 import { runDueCancellations } from './scheduled-cancel.ts';
+import { settleHeldDiscounts } from './shop-discount-store.ts';
 import { finishPaidSales } from './shop-sales.ts';
 
 /** Written to the audit log in place of a person. */
@@ -127,6 +128,10 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
       };
     } },
     { job: 'payment_sweep', run: async () => ({ partial: false, detail: { ...await sweepUnrecordedPayments(pool) } }) },
+    // Pro Shop discounts that were held for a card: applied when the payment is in the ledger, let go after a clear decline.
+    // After the sweep, so a payment it just saved has its discounts before its receipt goes out. It runs with the switch off too,
+    // for what was held before. It never charges, and never lets go of one whose charge is unclear.
+    { job: 'shop_discounts', run: async () => ({ partial: false, detail: { ...await settleHeldDiscounts(pool) } }) },
     { job: 'event_orders', run: async () => ({ partial: false, detail: { ...await finishEventOrders(pool) } }) },
     { job: 'party_orders', run: async () => ({ partial: false, detail: { ...await finishPartyOrders(pool), ...await forgetUnfinished(pool) } }) },
     { job: 'camp_orders', run: async () => ({ partial: false, detail: { ...await finishCampOrders(pool), ...await sendLateCampEmails(pool, deps.followUp || followUpDepsFromEnv(env, pool)) } }) },

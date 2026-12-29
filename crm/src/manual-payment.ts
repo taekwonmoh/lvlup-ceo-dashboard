@@ -42,7 +42,7 @@ import type { FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { saveCountedSql, TUITION_KINDS } from './payments-ledger.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
-import { assertAgreedTotal, priceSale, type PricedSale } from './sale-pricing.ts';
+import { assertAgreedTotal, asksForDiscount, discountRecord, priceSale, recordSaleDiscounts, saleDiscountsOn, savedSale, type PricedSale } from './sale-pricing.ts';
 import { emailSaleReceipt, savedReceipt } from './sale-receipt.ts';
 import { otherOpenShares, placePayment } from './split-shares.ts';
 import { findPossibleDuplicates, type PossibleDuplicate } from './manual-payment-duplicates.ts';
@@ -91,6 +91,8 @@ export type ManualPaymentBody = {
   /** The payment form on a profile, when one of two payers paid more than their share: 'own' or 'both'. */
   splitCovers?: string;
   promoCode?: string;
+  /** Register sales, while shop_discounts is on: which discount is on which line. Never an amount for a rule. */
+  discounts?: unknown;
   /** Register sales: the total on the screen, sales tax included. */
   expectedTotalCents?: number;
   lineItems?: ManualLineInput[];
@@ -565,9 +567,20 @@ export async function handleManualPayment(input: {
     if (earlier) return earlier;
     await assertNoCardCharge(pool, saleKey);
   }
+  // Discount rules, only while their switch is on. A payment with no sale number and no discount never asks.
+  const wantsDiscount = asksForDiscount(body as ManualPaymentBody);
+  const discounting = (saleKey || wantsDiscount) ? await saleDiscountsOn(pool) : false;
+  // What is discounted is what leaves the shelf, so a discount needs the items the register saved for this sale.
+  const stock = discounting && wantsDiscount && saleKey ? await savedSale(pool, saleKey) : null;
+  if (discounting && wantsDiscount && (!stock || stock.locationId !== target.locationId)) {
+    throw new CrmError(409, 'discount_needs_sale', 'A discount needs a sale at the register. Nothing was recorded.');
+  }
   const sale = await priceSale(pool, {
     lines: draft.lines, locationId: target.locationId, promoCode: (body as ManualPaymentBody).promoCode, on: draft.paidOn,
+    ...(discounting ? { discounts: { actor, memberId: draft.memberId, asks: (body as ManualPaymentBody).discounts, saleKey, stock: stock?.lines ?? null, rawLines: (body as ManualPaymentBody).lineItems } } : {}),
   });
+  // A sale the discounts made free takes no money. The register finishes it as a free sale.
+  if (discounting && sale.totalCents === 0) throw new CrmError(409, 'nothing_to_pay', 'Nothing to pay. Press Finish. Nothing was recorded.');
   // Only a sale with its own number can be tied to a bill, because the number is what stops a second one.
   const due = saleKey ? await resolveDue(pool as unknown as Queryable, actor, body.due, {
     memberId: draft.memberId, locationId: target.locationId, lines: draft.lines, nothing: 'Nothing was recorded.',
@@ -583,9 +596,16 @@ export async function handleManualPayment(input: {
     });
     if (duplicates.length) throw new CrmError(409, 'possible_duplicate', 'Nothing was recorded.');
   };
+  // The discounts are written with the money, in one transaction, so they exist only if the payment does.
+  // A sale with no discount lets go of what a declined card under this number held.
+  const withDiscounts = discounting && saleKey ? async (client: Sql) => {
+    await recordSaleDiscounts(client, discountRecord(sale, {
+      saleKey, locationId: target.locationId, memberId: draft.memberId, familyId: target.familyId, buyerName: stock?.buyerName || '', source: 'desk', actorEmail: actor.email || null,
+    }));
+  } : null;
   let result: Awaited<ReturnType<typeof persistManualPayment>>;
   try {
-    result = await persistManualPayment(pool, draft, target, actor, sale, saleKey || null, due, lookForTwin);
+    result = await persistManualPayment(pool, draft, target, actor, sale, saleKey || null, due, withDiscounts || lookForTwin);
   } catch (err) {
     if (duplicates.length) {
       return {
