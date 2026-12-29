@@ -46,12 +46,6 @@ export function seesContact(actor: Actor): boolean {
   return canEnroll(platformRoleOf(actor));
 }
 
-/** A school lead, a manager or an owner. */
-export function managesLeads(actor: Actor): boolean {
-  const role = platformRoleOf(actor);
-  return actor.role === 'admin' || role === 'owner' || role === 'school_lead' || role === 'ops';
-}
-
 function staffOnly(actor: Actor | null): Actor {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);

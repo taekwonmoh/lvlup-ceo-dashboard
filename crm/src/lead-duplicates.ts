@@ -4,22 +4,29 @@
  * GET /v1/leads/duplicates only reads. It groups open leads that share an email, a phone, or a
  * student name together with a parent name, across the schools of one side, and says why.
  *
- * POST /v1/leads/merge is behind the switch `lead_merge`, which starts off, and is for a school
- * lead, a manager or an owner. It keeps one lead and moves the notes, first classes, event
- * sign-ups, website requests, tags, waivers and logged messages of the others onto it. Nothing
+ * POST /v1/leads/merge is behind the switch `lead_merge`, which starts off, and is for an owner
+ * or a school lead and nobody else (the owner's answer of Dec 29, 2026). An `ops` login, the front
+ * desk and a login nobody gave a role are refused, as they are for canceling a class. It keeps one
+ * lead and moves the notes, first classes, event sign-ups, website requests, tags, waivers and
+ * messages of the others onto it: the logged ones, and the texts and emails kept with a lead by
+ * migration 286 (outbound_message_log.lead_id and inbound_messages.lead_id). Nothing
  * is deleted: the other lead stays, marked as merged into the one that was kept, with who did it
  * and when, and the audit log has both sides. A lead that enrolled is never merged, so a lead
  * never becomes part of a member here. A lead with a credit, a payment or a party on it is
  * refused, because money is not moved by this page.
+ *
+ * There is no undo. The audit row of the lead that was merged away names every message that moved
+ * (`sentIds`, `receivedIds`), so a person can put them back by hand.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { syncLead } from './first-class.ts';
 import { leadScope, staffOf } from './lead-lists.ts';
-import { isLeadId, leadSideOf, managesLeads, seesContact } from './lead-profile.ts';
+import { isLeadId, leadSideOf, seesContact } from './lead-profile.ts';
 import { sourceLabel } from './lead-source.ts';
 import { leadNames, stageLabel, stageSql } from './lead-stage.ts';
 import { leadColumns, leadSwitch } from './lead-switch.ts';
+import { canCancelClass } from './owner-rules.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 
 type Result = { status: number; body: Record<string, unknown> };
@@ -30,6 +37,27 @@ const WHY = { email: 'Same email', phone: 'Same phone', names: 'Same student and
 type Why = keyof typeof WHY;
 const MOST_GROUPS = 100;
 const MOST_LEADS = 6000;
+export const MERGE_REFUSED = 'Only a school lead or an owner can merge leads.';
+
+/**
+ * An owner, or a school lead with a role somebody gave them. The same people who cancel a class and
+ * who send to a typed number or address. A manager of the office (`ops`) and the front desk are not.
+ */
+export function canMergeLeads(actor: Actor): boolean {
+  return canCancelClass(actor);
+}
+
+/**
+ * The two columns of migration 286 that keep a text or an email with a lead. They can be missing on a
+ * database from before 286. The question never fails, so it can be asked inside the merge.
+ */
+async function messageLeadColumns(db: Pick<Sql, 'query'>): Promise<{ sent: boolean; received: boolean }> {
+  const rows = (await db.query(
+    `select table_name from information_schema.columns
+      where table_schema = current_schema() and column_name = 'lead_id' and table_name in ('outbound_message_log', 'inbound_messages')`)).rows;
+  const has = (table: string) => rows.some(row => String(row.table_name) === table);
+  return { sent: has('outbound_message_log'), received: has('inbound_messages') };
+}
 
 /** GET /v1/leads/duplicates */
 export async function possibleDuplicates(pool: SqlPool, actorIn: Actor | null, search: URLSearchParams): Promise<Result> {
@@ -108,7 +136,7 @@ export async function possibleDuplicates(pool: SqlPool, actorIn: Actor | null, s
     total: out.length,
     more: out.length > MOST_GROUPS || tooMany,
     side: scope.side,
-    canMerge: has && managesLeads(actor) && await leadSwitch(pool, 'lead_merge'),
+    canMerge: has && canMergeLeads(actor) && await leadSwitch(pool, 'lead_merge'),
   } };
 }
 
@@ -124,7 +152,7 @@ async function countOf(db: Pick<Sql, 'query'>, sql: string, params: unknown[]): 
 /** POST /v1/leads/merge { keepId, mergeIds } */
 export async function mergeLeads(pool: SqlPool, actorIn: Actor | null, body: Record<string, unknown>, search: URLSearchParams): Promise<Result> {
   const actor = staffOf(actorIn);
-  if (!managesLeads(actor)) throw new CrmError(403, 'forbidden', 'Only a school lead, a manager or an owner can merge leads.');
+  if (!canMergeLeads(actor)) throw new CrmError(403, 'lead_only', MERGE_REFUSED);
   if (!await leadColumns(pool) || !await leadSwitch(pool, 'lead_merge')) throw new CrmError(409, 'lead_merge_off', 'Merging leads is turned off, so nothing was changed.');
   const scope = leadScope(actor, search);
   const keepId = String(body.keepId ?? '');
@@ -154,8 +182,9 @@ export async function mergeLeads(pool: SqlPool, actorIn: Actor | null, body: Rec
         }
       }
     }
-    const moved = { notes: 0, classes: 0, classesLeft: 0, visits: 0, events: 0, requests: 0, tags: 0, waivers: 0, messages: 0 };
+    const moved = { notes: 0, classes: 0, classesLeft: 0, visits: 0, events: 0, requests: 0, tags: 0, waivers: 0, messages: 0, sent: 0, received: 0 };
     const filled: string[] = [];
+    const kept286 = await messageLeadColumns(db);
     for (const other of others as Row[]) {
       const pair = [keepId, other.id];
       moved.notes += await countOf(db, `update member_notes set lead_id = $1 where lead_id = $2`, pair);
@@ -174,6 +203,15 @@ export async function mergeLeads(pool: SqlPool, actorIn: Actor | null, body: Rec
         `update entity_tags t set lead_id = $1 where t.lead_id = $2 and not exists (select 1 from entity_tags k where k.lead_id = $1 and k.tag_id = t.tag_id)`, pair);
       moved.waivers += await countOf(db, `update lead_waivers set lead_id = $1 where lead_id = $2`, pair);
       moved.messages += await countOf(db, `update communication_log set lead_id = $1 where lead_id = $2`, pair);
+      // The texts and emails kept with the lead (migration 286) go with it, in this same transaction: the
+      // kept lead's messages then show everything, and none is left on a lead nobody opens. Whether the
+      // switch message_leads is on now does not matter. A row written while it was on is moved.
+      const sentIds = kept286.sent
+        ? (await db.query(`update outbound_message_log set lead_id = $1 where lead_id = $2 returning id`, pair)).rows.map(row => String(row.id)) : [];
+      const receivedIds = kept286.received
+        ? (await db.query(`update inbound_messages set lead_id = $1 where lead_id = $2 returning id`, pair)).rows.map(row => String(row.id)) : [];
+      moved.sent += sentIds.length;
+      moved.received += receivedIds.length;
       // The next copy from GymDesk finds the kept lead under the old number, and does not make the merged one again.
       await db.query(`update external_ids set entity_id = $1 where entity_type = 'lead' and entity_id = $2`, pair);
 
@@ -209,7 +247,11 @@ export async function mergeLeads(pool: SqlPool, actorIn: Actor | null, body: Rec
       );
       await db.query(
         `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'lead_merged_away', 'lead', $2, $3, $4::jsonb)`,
-        [actor.email, other.id, other.location_id, JSON.stringify({ into: keepId, stageBefore: other.pipeline_status })],
+        // The first 500 of each are named, so the move can be put back by hand. The counts are whole.
+        [actor.email, other.id, other.location_id, JSON.stringify({
+          into: keepId, stageBefore: other.pipeline_status,
+          sent: sentIds.length, received: receivedIds.length, sentIds: sentIds.slice(0, 500), receivedIds: receivedIds.slice(0, 500),
+        })],
       );
     }
     // The kept lead's stage follows the first classes it has now.
