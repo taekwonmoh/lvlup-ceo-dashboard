@@ -2,6 +2,10 @@
 -- It stops when a discount or a free item is on record, when a student is marked, or when a rule was
 -- made or changed on the screen, because that is written down nowhere else. Every sale, payment and
 -- order stays as it is.
+-- It does NOT stop for the two lists of people (who sets up discounts, and who may give by hand and
+-- take back) or for what the two free rules cover. Those are dropped with the tables. After 276 is run
+-- again both lists are empty, so nobody can give by hand or take back until a person is added again,
+-- and the two free rules cover nothing until prepared file 03 is run again.
 
 do $$
 begin

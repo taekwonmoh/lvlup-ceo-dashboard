@@ -288,3 +288,10 @@ values
   ('ADP free combat weapon', 'comp', null, 'chosen', 'lvlup', 'tiers', '{adp,tigers}', 1, 1, '{front_desk,coach,school_lead}', false, false, 'adp_weapon', 'migration 276'),
   ('ADP free custom uniform', 'comp', 'ata-mid', 'chosen', 'lvlup', 'tiers', '{adp,tigers}', 1, 1, '{front_desk,coach,school_lead}', false, false, 'adp_uniform', 'migration 276')
 on conflict (system_key) do nothing;
+
+-- A database that ran this file before Tiger Leaders were added has the two rules for ADP alone, and
+-- the insert above leaves them as they are. They are widened here, unless a person changed the rule
+-- on the screen: that choice stays.
+update shop_discount_rules
+   set plan_groups = '{adp,tigers}'
+ where system_key in ('adp_weapon', 'adp_uniform') and plan_groups = '{adp}' and updated_by is null;

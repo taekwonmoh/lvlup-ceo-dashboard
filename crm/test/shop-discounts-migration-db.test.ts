@@ -69,10 +69,12 @@ test('the list of who may give by hand starts empty, and takes one tidy email ea
 });
 
 test('no table the CRM already had is changed', async () => {
-  // Nothing in the file alters, drops or updates a table. Only the key check of the switches is replaced.
+  // Nothing in the file alters, drops or updates a table the CRM had. Only the key check of the switches is replaced.
+  // The one update is on this file's own table: the two rules that come with it, when an older copy of the file made them.
   const sql = UP.replace(/--.*$/gm, '');
   assert.deepEqual(sql.match(/alter table\s+(?!shop_discount_)\w+/gi), ['alter table crm_feature_flags', 'alter table crm_feature_flags']);
-  assert.doesNotMatch(sql, /\b(drop table|drop column|truncate|delete from|update\s+\w+\s+set)\b/i);
+  assert.doesNotMatch(sql, /\b(drop table|drop column|truncate|delete from|update\s+(?!shop_discount_rules\b)\w+\s+set)\b/i);
+  assert.deepEqual(sql.match(/\bupdate\s+\w+\s+set\b/gi)?.map(found => found.replace(/\s+/g, ' ')), ['update shop_discount_rules set']);
   assert.doesNotMatch(sql, /manual_payments|pro_shop_orders|pro_shop_desk_lines|pro_shop_sale_stock|shop_promo_codes|discount_definitions/);
   assert.deepEqual([...sql.matchAll(/create table if not exists (\w+)/g)].map(found => found[1]).sort(), [...TABLES].sort());
 });
@@ -89,6 +91,20 @@ test('running it twice keeps a changed rule, a switch that was turned on, and ad
   assert.deepEqual(await allowed(), keys);
   await pool.query(`update crm_feature_flags set enabled = false where key = 'shop_discounts'`);
   await pool.query(`update shop_discount_rules set name = 'ADP free combat weapon', active = true, updated_by = null where id = $1`, [weapon]);
+});
+
+test('a database that ran the file before Tiger Leaders were added gets them, unless a person changed the rule', async () => {
+  const groups = async () => (await pool.query(`select system_key, plan_groups from shop_discount_rules where system_key is not null order by system_key`)).rows.map(row => [row.system_key, row.plan_groups]);
+  // The two rules as the first version of this file made them.
+  await pool.query(`update shop_discount_rules set plan_groups = '{adp}' where system_key is not null`);
+  await pool.query(UP);
+  assert.deepEqual(await groups(), [['adp_uniform', ['adp', 'tigers']], ['adp_weapon', ['adp', 'tigers']]]);
+  // A rule a person saved on the screen keeps what they chose, and so does one that is not for ADP alone.
+  await pool.query(`update shop_discount_rules set plan_groups = '{adp}', updated_by = 'owner@example.test' where system_key = 'adp_weapon'`);
+  await pool.query(`update shop_discount_rules set plan_groups = '{adp,legacy}' where system_key = 'adp_uniform'`);
+  await pool.query(UP);
+  assert.deepEqual(await groups(), [['adp_uniform', ['adp', 'legacy']], ['adp_weapon', ['adp']]]);
+  await pool.query(`update shop_discount_rules set plan_groups = '{adp,tigers}', updated_by = null where system_key is not null`);
 });
 
 test('an older change that widens the same list, run again later, keeps the three names', async () => {
