@@ -53,6 +53,7 @@ import {
 } from './sms-send.ts';
 import { sendMemberNotice, type NoticeResult } from './member-notices.ts';
 import { recipientKey } from './outbound.ts';
+import { featureOn } from './feature-flags.ts';
 import {
   matchingWorkflows,
   planEnrollment,
@@ -467,6 +468,8 @@ type StepOutcome = {
   /** The row to persist, or `null` to persist nothing (idempotent skip). */
   row: { status: string; rendered: Record<string, unknown> } | null;
   sent: boolean;
+  /** The addresses or the number this step was for. Kept on the row only while message_recipient_log is on. */
+  to?: string[];
 };
 
 /**
@@ -498,7 +501,8 @@ async function deliverMessageStep(
   const kind: 'marketing' | 'transactional' = ctx.workflow.marketing ? 'marketing' : 'transactional';
 
   if (channel === 'email') {
-    return deliverEmailStep(db, enrollmentId, step, ctx, base, kind);
+    const went: string[] = [];
+    return { ...await deliverEmailStep(db, enrollmentId, step, ctx, base, kind, went), to: went };
   }
 
   // SMS stays single-recipient — one number per contact, no fan-out.
@@ -542,7 +546,7 @@ async function deliverMessageStep(
       { log: ctx.deps.log },
     );
   }
-  return stepFromNotice(notice, base);
+  return { ...stepFromNotice(notice, base), to: [recipient] };
 }
 
 /**
@@ -562,6 +566,7 @@ async function deliverEmailStep(
   ctx: DeliveryContext,
   base: Record<string, unknown>,
   kind: 'marketing' | 'transactional',
+  went: string[] = [],
 ): Promise<StepOutcome> {
   const recipients = await resolveEmailRecipients(db, ctx.input, ctx.familyId);
   if (!recipients.length) {
@@ -605,6 +610,7 @@ async function deliverEmailStep(
     });
     if (notice.sent && notice.providerMessageId) {
       providerMessageIds.push(notice.providerMessageId);
+      went.push(to);
       continue;
     }
     if (notice.status === 'suppressed') { suppressedCount++; continue; }
@@ -617,6 +623,8 @@ async function deliverEmailStep(
     );
   }
 
+  // Nothing went out: the row then says who it was for.
+  if (!went.length) went.push(...recipients);
   if (providerMessageIds.length) {
     return {
       row: {
@@ -756,10 +764,12 @@ export async function fireAutomation(
         });
         if (outcome.sent) { enrollmentSent = true; anySent = true; }
         if (outcome.row) {
+          // Who the step was for, so the message log can show it. Only while the switch is on.
+          const rendered = outcome.to?.length && await featureOn(db, 'message_recipient_log') ? { ...outcome.row.rendered, to: outcome.to.join(', ') } : outcome.row.rendered;
           await db.query(
             `insert into automation_step_runs (enrollment_id, step_id, status, rendered)
              values ($1, $2, $3, $4::jsonb)`,
-            [enrollmentId, stepId, outcome.row.status, JSON.stringify(outcome.row.rendered)],
+            [enrollmentId, stepId, outcome.row.status, JSON.stringify(rendered)],
           );
         }
         continue;

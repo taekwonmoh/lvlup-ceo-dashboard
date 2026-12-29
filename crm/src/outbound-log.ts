@@ -24,6 +24,10 @@ export type LogEntry = {
   providerMessageId: string | null;
   idempotencyKey: string;
   memberId: string | null;
+  /** The lead a message was for. Set only while the `message_leads` switch is on (migration 286 has the column). */
+  leadId?: string | null;
+  /** Who it was for, on a row that has no payload. Kept only while the `message_recipient_log` switch is on. */
+  recipient?: string;
   notBefore: string | null;
   preview: string | null;
   /** A waiting quiet-hours SMS, or `{ to }` plus the text of a staff-written message. Service role only. */
@@ -142,6 +146,15 @@ function view(row: Record<string, unknown>): LogEntry {
   };
 }
 
+/** True in SQL while the message_recipient_log switch is on (migration 287). A missing row reads as off. */
+const RECIPIENT_LOG_ON = `exists (select 1 from crm_feature_flags where key = 'message_recipient_log' and enabled)`;
+/**
+ * What is left of a waiting text once it has gone, failed, or met an opt-out: only where it was for, and only
+ * while the switch is on. Never for a sign-in code, a message to an instructor, or a redirected test. Otherwise nothing, as before.
+ */
+const KEEP_TO = `case when payload ? 'to' and original_masked is null and kind not in ('staff_2fa', 'lesson_alert') and ${RECIPIENT_LOG_ON}
+                      then jsonb_build_object('to', payload->>'to') end`;
+
 /** Postgres log. The table is migration 122. A missing table surfaces as a query error. */
 export function dbOutboundLog(db: Queryable): OutboundLog {
   return {
@@ -159,11 +172,15 @@ export function dbOutboundLog(db: Queryable): OutboundLog {
       return res.rows[0] ? view(res.rows[0]) : null;
     },
     async insert(entry) {
+      // The lead column is named only for a row that has a lead, so a database without 286 keeps every other row.
+      // A row with no payload keeps who it was for, while the message_recipient_log switch is on.
       await db.query(
         `insert into outbound_message_log
            (kind, channel, location_id, status, reason, provider_message_id,
-            idempotency_key, member_id, not_before, preview, payload, original_masked)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)`,
+            idempotency_key, member_id, not_before, preview, payload, original_masked${entry.leadId ? ', lead_id' : ''})
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                 coalesce($11::jsonb, case when $13::text is not null and ${RECIPIENT_LOG_ON} then jsonb_build_object('to', $13::text) end),
+                 $12${entry.leadId ? ', $14' : ''})`,
         [
           entry.kind,
           entry.channel,
@@ -177,6 +194,8 @@ export function dbOutboundLog(db: Queryable): OutboundLog {
           entry.preview,
           entry.payload ? JSON.stringify(entry.payload) : null,
           entry.originalMasked || null,
+          entry.payload ? null : entry.recipient || null,
+          ...(entry.leadId ? [entry.leadId] : []),
         ],
       );
     },
@@ -195,7 +214,7 @@ export function dbOutboundLog(db: Queryable): OutboundLog {
     async markSent(id, providerMessageId) {
       await db.query(
         `update outbound_message_log
-            set status = 'sent', provider_message_id = $2, reason = null, payload = null
+            set status = 'sent', provider_message_id = $2, reason = null, payload = ${KEEP_TO}
           where id = $1 and status = 'deferred'`,
         [id, providerMessageId],
       );
@@ -203,7 +222,7 @@ export function dbOutboundLog(db: Queryable): OutboundLog {
     async markFailed(id, reason) {
       await db.query(
         `update outbound_message_log
-            set status = 'failed', reason = $2, payload = null
+            set status = 'failed', reason = $2, payload = ${KEEP_TO}
           where id = $1 and status = 'deferred'`,
         [id, reason],
       );
@@ -219,7 +238,7 @@ export function dbOutboundLog(db: Queryable): OutboundLog {
     async markSuppressed(id) {
       await db.query(
         `update outbound_message_log
-            set status = 'suppressed', reason = 'opt_out', payload = null
+            set status = 'suppressed', reason = 'opt_out', payload = ${KEEP_TO}
           where id = $1 and status = 'deferred'`,
         [id],
       );

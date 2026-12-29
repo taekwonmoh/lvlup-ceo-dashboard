@@ -12,6 +12,10 @@
  * find=1 is the desk's Find box. It also returns canceled students and open leads, with an
  * age, and 25 rows. Every other caller (the register, enrolling, the door) leaves it
  * out and gets current students only, as before.
+ *
+ * leads=1 is New Message. While the `message_leads` switch is on, and for a login that works with
+ * leads, open leads come after the current students, each marked `kind: 'lead'`. The same schools
+ * and the same side as the students. Students who left are not added.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
@@ -25,6 +29,8 @@ import { nameLettersSql, nameWords } from './gn-words.ts';
 import { ageYears } from './testing-sheet.ts';
 import { stageSql } from './lead-stage.ts';
 import { notMerged } from './lead-switch.ts';
+import { featureOn } from './feature-flags.ts';
+import { canEnroll, platformRoleOf } from './scope.ts';
 
 /** Rows when the page does not say how many, and the most it may ask for. */
 const SEARCH_LIMIT = 10;
@@ -40,14 +46,14 @@ export type MemberSearchHit = {
   rank: string | null;
   status: string;
   parent: string;
-  /** Find only. */
+  /** Find and New Message only. */
   kind?: 'student' | 'lead';
   age?: number | null;
   /** Find only, for a lead: the other schools where the same person is also a lead. */
   alsoAt?: string[];
 };
 
-type SearchOptions = { q?: unknown; limit?: unknown; find?: unknown; locationId?: unknown; side?: unknown; near?: unknown };
+type SearchOptions = { q?: unknown; limit?: unknown; find?: unknown; locationId?: unknown; side?: unknown; near?: unknown; leads?: unknown };
 
 /** Schools this staff login may search. Empty means the query returns nobody. */
 export function memberSearchLocations(actor: Actor): string[] {
@@ -211,7 +217,16 @@ export async function searchMembersForDesk(
       order by typed.gone, typed.far, (m.location_id = ${near}::text) desc, m.last_name, m.first_name, m.id`;
 
   const rows = (await pool.query(text, params)).rows;
-  if (!find) return { status: 200, body: { members: rows.slice(0, most).map(hitFromRow), more: rows.length > most } };
+  if (!find) {
+    const wantsLeads = (opts.leads === '1' || opts.leads === true) && canEnroll(platformRoleOf(actor)) && await featureOn(pool, 'message_leads');
+    if (!wantsLeads) return { status: 200, body: { members: rows.slice(0, most).map(hitFromRow), more: rows.length > most } };
+    // Students first, as the box has always shown them. A third of the rows is kept for leads, so a
+    // common name with many students does not push every lead out.
+    const leads = await findLeads(pool, locations, said, most + 1);
+    const room = Math.min(leads.length, Math.max(most - rows.length, Math.ceil(most / 3)));
+    const students = rows.slice(0, most - room).map((row): MemberSearchHit => ({ ...hitFromRow(row), kind: 'student' }));
+    return { status: 200, body: { members: [...students, ...leads.slice(0, room)], more: rows.length + leads.length > most } };
+  }
 
   const today = chicagoToday();
   const belts = await attachPortalRanks(pool, rows.map(row => ({ id: String(row.id) })));

@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { CrmError } from './errors.ts';
 import { isPlatformRole, type PlatformRole } from './scope.ts';
+import { hidePrivateLinks } from './private-links.ts';
 
 export type { PlatformRole } from './scope.ts';
 export { platformRoleOf, canApproveHolds, isStaffRole, seesAllSchools } from './scope.ts';
@@ -134,10 +135,17 @@ export function statusShown(actor: Actor, locationId: string, status: string): s
 /**
  * Message text as this login may read it. At a school without the money side, dollar
  * amounts are taken out, whoever wrote them.
+ *
+ * A staff login, an owner included, never reads a private link out of a stored message
+ * (private-links.ts): the start of the address stays, the rest is gone. The same for a staff
+ * person looking at the members site as a parent. A family reading its own messages keeps its links.
  */
 export function textShown<T>(actor: Actor, locationId: string | null | undefined, text: T): T | string {
-  if (typeof text !== 'string' || moneyReaches(actor, locationId)) return text;
-  return text.replace(/\$\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d{2})?\s?(?:dollars|USD)\b/gi, '[amount hidden]');
+  if (typeof text !== 'string') return text;
+  const staff = actor.role === 'admin' || actor.role === 'staff' || actor.viewAs != null;
+  const words = staff ? hidePrivateLinks(text) : text;
+  if (moneyReaches(actor, locationId)) return words;
+  return words.replace(/\$\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d{2})?\s?(?:dollars|USD)\b/gi, '[amount hidden]');
 }
 
 /**

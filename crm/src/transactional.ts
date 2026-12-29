@@ -57,6 +57,7 @@ import type { ChargeRunItem, ChargeRunResult } from './recurring-billing.ts';
 import type { DunningRecord } from './dunning-run.ts';
 import type { Sql } from './query.ts';
 import type { Queryable } from './payment-link.ts';
+import { featureOn } from './feature-flags.ts';
 
 /** LVLUP vs Go Ninja — drives the from-identity and the message's name. */
 export type Brand = 'lvlup' | 'goninja';
@@ -128,6 +129,8 @@ export type SentRecord = {
   invoiceNumber: string | null;
   providerMessageId: string | null;
   reason: string | null;
+  /** The address or number it was for. Kept only while the message_recipient_log switch is on (migration 287). */
+  to?: string;
 };
 
 export type TransactionalStore = {
@@ -801,6 +804,7 @@ async function send(
             invoiceNumber: spec.invoiceNumber,
             providerMessageId: null,
             reason,
+            to,
           });
         } catch { /* ledger write is best-effort */ }
       }
@@ -817,6 +821,7 @@ async function send(
         invoiceNumber: spec.invoiceNumber,
         providerMessageId,
         reason: null,
+        to,
       }).catch(() => undefined); // It went out all the same.
     }
     return outcome(spec.kind, 'sent', channel, null, providerMessageId);
@@ -853,6 +858,7 @@ async function send(
           invoiceNumber: spec.invoiceNumber,
           providerMessageId: null,
           reason,
+          to,
         });
       } catch { /* ledger write is best-effort; never mask the original outcome */ }
     }
@@ -1098,6 +1104,19 @@ export function dbTransactionalStore(db: Queryable): TransactionalStore {
       return (row.rowCount || 0) > 0;
     },
     async record(rec) {
+      // Who it went to, for the message log. One row can stand for two addresses of the same parent, so they add up.
+      // The column is named only while the switch is on, so a database without migration 287 is not asked for it.
+      if (rec.to && await featureOn(db as never, 'message_recipient_log')) {
+        await db.query(
+          `insert into transactional_messages as t
+             (kind, channel, idempotency_key, location_id, invoice_number, status, reason, provider_message_id, sent_to)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, array[$9::text])
+           on conflict (kind, idempotency_key, status) do update
+             set sent_to = (select array_agg(distinct one) from unnest(coalesce(t.sent_to, '{}') || excluded.sent_to) as one)`,
+          [rec.kind, rec.channel, rec.idempotencyKey, rec.locationId, rec.invoiceNumber, rec.status, rec.reason, rec.providerMessageId, rec.to],
+        );
+        return;
+      }
       await db.query(
         `insert into transactional_messages
            (kind, channel, idempotency_key, location_id, invoice_number, status, reason, provider_message_id)

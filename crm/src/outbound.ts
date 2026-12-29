@@ -47,6 +47,8 @@ export type OutboundRequest = {
   to: string;
   idempotencyKey: string;
   memberId?: string | null;
+  /** The lead this is for, kept on the log. Callers set it only while the `message_leads` switch is on. */
+  leadId?: string | null;
   /** Per-member opt-out for this channel. Staff codes ignore it. */
   optedOut?: boolean;
   hardSuppressed?: boolean;
@@ -69,6 +71,8 @@ export type OutboundRequest = {
    * messages only: a system message can carry a private link.
    */
   recordText?: boolean;
+  /** Kept on the log row next to where it went: what staff typed, and who sent it. Never a secret. */
+  recordNote?: Record<string, string>;
   /** A newsletter's own stop link. It goes in the header the mail app's Unsubscribe button uses. */
   unsubscribeUrl?: string;
   /** Hand the key to the mail service too, so asking it again within a day sends no second email. */
@@ -269,10 +273,15 @@ function baseEntry(req: OutboundRequest, status: LogEntry['status'], reason: str
     providerMessageId: extra.providerMessageId ?? null,
     idempotencyKey: req.idempotencyKey,
     memberId: req.memberId ?? null,
+    ...(req.leadId ? { leadId: req.leadId } : {}),
     notBefore: extra.notBefore ?? null,
     preview: extra.preview ?? null,
     payload: extra.payload ?? null,
     originalMasked: extra.originalMasked ?? null,
+    // A message that was held back or never left still says who it was for. Not a sign-in code, a message to an
+    // instructor, or a test that was redirected or dropped. The log keeps it only while message_recipient_log is on.
+    ...((status === 'disabled' || status === 'suppressed' || status === 'failed') && req.kind !== 'staff_2fa' && req.kind !== 'lesson_alert' && !extra.originalMasked
+      ? { recipient: String(req.to || '').trim() } : {}),
   };
 }
 
@@ -361,6 +370,7 @@ export async function deliverOutbound(
   const record = req.kind === 'staff_2fa' || req.kind === 'lesson_alert' || plan.originalMasked ? null : {
     to,
     ...(req.recordText ? { text: req.channel === 'sms' ? rendered.textBody : kept(rendered.text), ...(rendered.subject && req.channel === 'email' ? { subject: rendered.subject } : {}), ...(req.renderedOverride?.pictured ? { pictured: req.renderedOverride.pictured } : {}) } : {}),
+    ...(req.recordNote || {}),
   };
   const now = req.now || new Date();
   const smsSid = req.channel === 'sms' ? smsIdentityForSchool(env, req.locationId).messagingServiceSid : '';

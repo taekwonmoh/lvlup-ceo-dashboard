@@ -39,6 +39,10 @@ export const FEATURE_KEYS = [
   'upgrade_welcome_email',
   'upgrade_lead_approval',
   'upgrade_public_terms',
+  'message_leads',
+  'message_typed_recipient',
+  'message_recipient_log',
+  'message_attach',
 ] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];
