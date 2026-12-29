@@ -307,8 +307,8 @@ export async function heldPackageLines(db: Sql, paymentRef: string, lines: Array
   return packages;
 }
 
-/** One person on a payment for a tournament, for the refund window. */
-export type RefundPerson = { lineNo: number; name: string; paidCents: number; wentBackCents: number; leftCents: number; held: boolean };
+/** One person on a payment for an event, for the refund window. `off`: they are off the list of the event already (only said for an event that is not a tournament). */
+export type RefundPerson = { lineNo: number; name: string; paidCents: number; wentBackCents: number; leftCents: number; held: boolean; off?: boolean };
 
 /** Who a payment for a tournament was for, by payment line. Null for one person, and for any other payment. */
 async function peopleOnLines(db: Sql, paymentRef: string): Promise<Array<{ lineNo: number; name: string }> | null> {

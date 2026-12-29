@@ -44,12 +44,23 @@
   function items(mine) {
     var book = mine.book;
     if (!book || (mine.row.camp && mine.row.camp.length && mine.part !== 'all')) return [];
-    // A tournament payment for two or more people, and the money is for one of them.
-    if (mine.row.people && mine.row.people.length > 1 && mine.part && mine.part !== 'all') return book.items.filter(function (item) { return item.b.lineNo == null || String(item.b.lineNo) === mine.part; });
+    // An event payment for two or more people, and the money is for one of them.
+    if (mine.row.people && mine.row.people.length > 1 && mine.part && mine.part !== 'all' && mine.part !== 'any') return book.items.filter(function (item) { return item.b.lineNo == null || String(item.b.lineNo) === mine.part; });
     return book.items;
   }
   function asks(mine) { return !!mine.book && mine.book.state !== 'none' && !(mine.row.camp && mine.row.camp.length && mine.part !== 'all') && (mine.book.state !== 'ready' || items(mine).length > 0); }
   function waiting(mine) { return asks(mine) && mine.book.state === 'loading'; }
+
+  /** The person the money is for, when staff chose one of several on the payment. */
+  function personOf(mine) { return mine.part && mine.part !== 'all' && mine.part !== 'any' && Array.isArray(mine.row.people) ? mine.row.people.filter(function (one) { return String(one.lineNo) === mine.part; })[0] : null; }
+  /** The money is for somebody who is off the list already. Nothing is left to choose, and everybody else on the payment stays. */
+  function goneWords(mine) {
+    var who = personOf(mine);
+    var book = mine.book;
+    if (!who || !who.off || !book || book.state !== 'ready' || items(mine).length) return '';
+    var stay = book.items.filter(function (item) { return item.b.kind === 'event'; }).map(function (item) { return first(item.b) + ' stays on the ' + (item.b.waitlisted ? 'waitlist' : 'list') + ' of ' + item.b.what + '.'; });
+    return String(who.name).split(/\s+/)[0] + ' is off the list already, so nothing about the booking changes.' + (stay.length ? ' ' + stay.join(' ') : '');
+  }
 
   /** Nothing is picked in advance when all of the money goes back. After a part, the booking stays unless somebody says so. */
   function choiceOf(item, all) { return !item.b.mayCancel ? 'keep' : item.choice || (all ? '' : 'keep'); }
@@ -85,6 +96,8 @@
   }
   /** On the last step before the refund. `cents` is what goes back, and `all` says that nothing is left then. */
   function askHtml(ctx, mine, cents, all) {
+    var gone = goneWords(mine);
+    if (gone) return '<div class="rb" id="rb"><h3>After the refund</h3><p>' + ctx.esc(gone) + '</p></div>';
     if (!asks(mine)) return '';
     var book = mine.book;
     var head = '<h3>After the refund</h3>';
