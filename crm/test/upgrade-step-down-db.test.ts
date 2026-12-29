@@ -516,6 +516,18 @@ test('once an owner closed the fee, or it is paid, the step down is as it was fo
   await noMoney();
 });
 
+test('with the upgrade step off nobody is asked about a fee: the step down is as it was', async () => {
+  const kid = await upgradedKid({ feeOpen: true });
+  const parent = await parentOf(kid);
+  assert.equal((await shown(kid)).afterCents, null);
+  await flags('upgrade_step_down');
+  assert.equal((await shown(kid)).afterCents, 19900);
+  const saved = ok(await ask(parent.login, { membershipId: kid.membership, expectedOn: DUE, expectedAfterCents: 19900, agree: true }));
+  assert.equal(saved.student.asked.state, 'saved');
+  assert.deepEqual((await feeRows(kid)).map(one => one.state), ['due']);
+  await noMoney();
+});
+
 test('a payment of the fee that is still being checked is asked the same way, in its own words', async () => {
   const kid = await upgradedKid({ feeOpen: true });
   const parent = await parentOf(kid);

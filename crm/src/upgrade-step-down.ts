@@ -190,7 +190,8 @@ async function workOut(db: Reader, row: Record<string, any>, today: string): Pro
   let toPlanId: string | null = null;
   const top = upgradeOf(0);
   // The upgrade fee is not paid: an owner decides what happens to it, so the school is asked and no price is shown.
-  const feeOpen = !!(await unpaidFeeOf(db, membershipId));
+  // Only while the upgrade step is on, as the stop on the staff side is: with it off a step down is as it was.
+  const feeOpen = await featureOn(db as Sql, 'upgrade_flow') && !!(await unpaidFeeOf(db, membershipId));
   if (!feeOpen && top && top.agreed === false && !laterPrice && Number(top.new_cents) === base.nowCents && Number(line.amount_cents) === Number(top.new_cents)) {
     // A Tiger Leader who moved to ADP: the change before it must be the Tiger Leaders upgrade, and the two must fit.
     const under = top.kind === 'tl_to_adp' ? upgradeOf(1) : null;
