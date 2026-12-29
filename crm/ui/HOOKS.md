@@ -94,3 +94,19 @@ Email and Text on an event's roster, and on a belt test's. Nothing shows until t
 | `reset()` | Another person signed in. |
 
 `ctx` is `tournamentCtx(row)` in `staff.js`. `mark` changes when the ordinary roster changed, so this file loads its own again. The page never adds up a price: each one comes from `/v1/events/:id/tournament/quote` or a preview of the change. See `docs/crm/TOURNAMENTS.md`.
+
+## window.CrmLeadProfile (lead-profile.js), acts `lp-`
+
+One lead, opened. A lead card on Leads or Trials, a lead in Find, and "Open lead" on a class list all call `openLead(id, hint)` in `staff.js`, which opens this file over the page that is there. The address gets `#lead/<id>`, so Back closes it. On an iPad on its side, on Leads or Trials, it draws beside the list in place of a drawer.
+
+| Call | When |
+|---|---|
+| `open(ctx, id, hint)` | A lead was picked. `hint` is `{ name, parent, locationId }` from the row, shown until the lead is read. |
+| `close()` | Close, Back, another page, or a student was opened. |
+| `html(ctx)` | The inside of the drawer or of the side panel. `''` when no lead is open. |
+| `handle(act, el, ctx)` | Every tap. Close itself is the `close` act of every profile. |
+| `onInput(target, ctx)` | Typing. Returns true when the box was its own (`lp-…`). |
+| `reload(ctx)` | Something about the open lead was saved somewhere else. |
+
+`ctx`: `esc, api, render, toast, icon, today, query (the side, as the lists send it), compose (the message window, or null), openMember(id), openLead(id), enroll(leadId) or null, showInList(lead), loaded(lead), changed(lead)`.
+It reads `GET /v1/leads/:id`. Edit, Close this lead and Add a note show only when the answer's `can.edit` / `can.note` say so, which needs the switch `lead_profile_edit`. Message calls `ctx.compose({ channel, replace: true, lead: { id, name, parent, locationId, hasPhone, hasEmail }, recipients: [{ memberId: id, leadId: id, name }] })`, the same call a class list makes for a first-class child.

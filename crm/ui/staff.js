@@ -147,6 +147,7 @@
     railExpanded: false,
     railCollapsed: false,
     leadPick: '',
+    leadOpen: '', // the lead whose profile is open. See ui/lead-profile.js
     classOpen: '',
     reviewLogs: false,
     logCategory: 'booster',
@@ -868,14 +869,16 @@
     if (window.CrmLivePages) window.CrmLivePages.settle(ui);
     if (liveDesk() && window.CrmSide) window.CrmSide.settle(ui);
     settleShift();
+    // A lead's profile belongs to the page it was opened on. Another page closes it.
+    if (ui.leadOpen && ui.leadOpenPage !== pageAddress()) closeLead();
     ensureProductivity();
     if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
     if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
     var keepY = ui.holdScroll ? window.scrollY : null;
     if (!nav.queued) nav.y = window.scrollY;
     // The same student, class or event stays where it was read to. The payment sheet starts each step at its top.
-    var panelOf = { '.drawer .panel': ui.drawer, '.roster-sheet .panel': ui.classOpen, '.event-sheet .panel': ui.eventFocus,
-      '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' '),
+    var panelOf = { '.drawer .panel': ui.drawer || ui.leadOpen, '.roster-sheet .panel': ui.classOpen, '.event-sheet .panel': ui.eventFocus,
+      '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer || ui.leadOpen, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' '),
       '.tx-refund .panel': window.CrmTransactions && window.CrmTransactions.at ? window.CrmTransactions.at() : '',
       '.cmd-list': 'find ' + (ui.cmdQuery || ''), '.roster-hits': ui.rosterFind && ui.rosterFind.hits };
     var keepPanels = Object.keys(panelOf).concat(ui.holdScroll ? ['.mp-sheet .panel', '.sp-sheet .panel'] : []).map(function (sel) {
@@ -913,7 +916,7 @@
       bottomNav() +
       '</nav>' + composeFab() + moreSheet() + connectSheet() +
       // From the back to the front: the class list or event, the student opened from it, then payments and messages.
-      classRosterSheet() + eventDetailSheet() + drawer() + checkInBar() + walkinPaymentSheet() + qboDrawer() +
+      classRosterSheet() + eventDetailSheet() + drawer() + leadDrawer() + checkInBar() + walkinPaymentSheet() + qboDrawer() +
       (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') + (window.CrmEventCancel ? window.CrmEventCancel.dialog(eventCancelCtx()) : '') +
       (window.CrmSplitPay ? window.CrmSplitPay.dialog(moneyCtx()) + window.CrmSplitUnpaid.dialog(moneyCtx()) : '') +
       (window.CrmViewAs ? window.CrmViewAs.dialog(esc) : '') +
@@ -999,7 +1002,7 @@
    * was opened. Typing, filters, Find, messages and payment sheets are never in an entry, so Back
    * cannot open one again or repeat what it did. An entry holds { page, layers, y, from }. */
   var nav = { page: location.hash || '', now: null, y: 0, wantY: null, wantUntil: 0, queued: false, leaving: false, replace: false, arrived: false, skipHash: null };
-  var LAYER_HASH = /^#(class|event|member)\/([^/]+)$/;
+  var LAYER_HASH = /^#(class|event|member|lead)\/([^/]+)$/;
   try { history.scrollRestoration = 'manual'; } catch (err) { /* older browsers */ }
 
   /** The Go Ninja side has its own Back in ui/side.js: a step for each of its pages, and one for a sheet, a child's
@@ -1047,7 +1050,7 @@
 
   /** What is open over the page, from the back to the front. */
   function layersNow() {
-    return [ui.classOpen ? '#class/' + ui.classOpen : '', ui.eventFocus ? '#event/' + ui.eventFocus : '', ui.drawer ? '#member/' + ui.drawer : '', ui.waiverScreen ? '#waiver' : ''].filter(Boolean);
+    return [ui.classOpen ? '#class/' + ui.classOpen : '', ui.eventFocus ? '#event/' + ui.eventFocus : '', ui.drawer ? '#member/' + ui.drawer : '', ui.leadOpen ? '#lead/' + ui.leadOpen : '', ui.waiverScreen ? '#waiver' : ''].filter(Boolean);
   }
 
   function entryKey(entry) { return [entry.page].concat(entry.layers).join(' '); }
@@ -1123,7 +1126,7 @@
 
   function readAddress(hash) {
     var link = LAYER_HASH.exec(hash);
-    var page = nav.now ? nav.now.page : link ? { class: '#schedule', event: '#events', member: '#members' }[link[1]] : '';
+    var page = nav.now ? nav.now.page : link ? { class: '#schedule', event: '#events', member: '#members', lead: '#leads' }[link[1]] : '';
     return { desk: 1, page: link ? page : hash || '#today', layers: link ? [hash] : [], y: 0, from: nav.now ? entryKey(nav.now) : '' };
   }
 
@@ -1131,12 +1134,13 @@
   function linkId(text) { try { return decodeURIComponent(text); } catch (e) { return ''; } }
 
   function openLayers(layers) {
-    var want = { class: '', event: '', member: '' };
+    var want = { class: '', event: '', member: '', lead: '' };
     (layers || []).forEach(function (layer) { var part = LAYER_HASH.exec(layer); if (part) want[part[1]] = linkId(part[2]); });
     ui.waiverScreen = '';
     if (ui.classOpen !== want.class) { ui.classOpen = want.class; ui.classLink = want.class && !classById(want.class) ? want.class : ''; ui.liveSessionRoster = null; if (want.class && liveSignedIn()) pullSessionRoster(want.class); }
     if ((ui.eventFocus || '') !== want.event) { if (want.event) openEvent(want.event); else closeEvent(); }
     if ((ui.drawer || '') !== want.member) { if (want.member) openMember(want.member); else closeMember(); }
+    if ((ui.leadOpen || '') !== want.lead) { if (want.lead) openLead(want.lead); else closeLead(); }
   }
 
   /** Puts a page, and what was open over it, back on the screen. Nothing is sent. */
@@ -1146,7 +1150,7 @@
     nav.arrived = true;
     ui.cmdOpen = false;
     ui.moreOpen = false;
-    if (!samePage) { ui.classOpen = ''; closeEvent(); closeMember(); ui.waiverScreen = ''; ui.partyScreen = ''; showPage(entry.page); }
+    if (!samePage) { ui.classOpen = ''; closeEvent(); closeMember(); closeLead(); ui.waiverScreen = ''; ui.partyScreen = ''; showPage(entry.page); }
     openLayers(entry.layers);
     if (samePage) ui.holdScroll = true;
     else { nav.wantY = entry.y || 0; nav.wantUntil = Date.now() + 5000; }
@@ -1205,6 +1209,55 @@
     incidentDone(ui.drawer);
     ui.memberEdit = null;
     return true;
+  }
+
+  /* ---- one lead, opened (ui/lead-profile.js) ---- */
+  function leadDesk() { return liveDesk() && window.CrmLeadProfile ? window.CrmLeadProfile : null; }
+  function leadCtx() {
+    return {
+      esc: esc, api: uiLib.api, render: function () { ui.holdScroll = true; render(); }, toast: toast, icon: uiLib.icon, today: store.today,
+      query: sideQuery(), compose: can('messaging') ? openQuickCompose : null, openMember: openMember, openLead: openLead,
+      enroll: !ui.actorCoach ? function (leadId) { openEnrollment(leadId); } : null,
+      showInList: function (lead) { showLeadInList(lead); },
+      // Enroll looks the lead up by id, so it has to know a lead that is on no list on the screen.
+      loaded: function (lead) {
+        ui.foundLead = { kind: 'lead', id: lead.id, name: lead.name, guardianName: lead.parentName, childAge: lead.age === null || lead.age === undefined ? null : String(lead.age), locationId: lead.locationId, pipelineStatus: lead.stage };
+      },
+      changed: function () { if (ui.tab === 'people' && ui.peopleView === 'pipeline') pullPipeline(); },
+    };
+  }
+  /** Opens a lead's profile over the page that is there. hint: { name, parent, locationId } of the row that was tapped. */
+  function openLead(id, hint) {
+    if (!id) return;
+    if (!leadDesk()) { ui.leadPick = id; ui.holdScroll = true; render(); return; } // sample data has no profile to read
+    if (ui.drawer) { if (!mayLeaveMember()) { ui.holdScroll = true; render(); return; } closeMember(); }
+    ui.cmdOpen = false;
+    ui.moreOpen = false;
+    ui.leadOpen = id;
+    ui.leadOpenPage = pageAddress();
+    ui.leadPick = id;
+    ui.holdScroll = true;
+    leadDesk().open(leadCtx(), id, hint || null);
+    render();
+  }
+  function closeLead() {
+    ui.leadOpen = '';
+    if (window.CrmLeadProfile) window.CrmLeadProfile.close();
+  }
+  /** The Leads or Trials list, at this lead. */
+  function showLeadInList(lead) {
+    closeLead();
+    ui.classOpen = '';
+    ui.pipeQ = lead.name || '';
+    if (sideNow() !== 'goninja' && lead.locationId && store.schoolScope && store.schoolScope !== 'all' && store.schoolScope !== lead.locationId) applyScope(lead.locationId, false);
+    openMemberStage(lead.stage === 'new' || lead.stage === 'lost' ? 'leads' : 'trials');
+    ui.leadPick = lead.id;
+    render();
+  }
+  function leadDrawer() {
+    if (!ui.leadOpen || !leadDesk()) return '';
+    if (isIpadLandscape() && ui.tab === 'people') return '';
+    return '<div class="drawer lead-drawer" role="dialog" aria-modal="true" aria-label="Lead"><div class="panel">' + leadDesk().html(leadCtx()) + '</div></div>';
   }
 
   function closeMember() {
@@ -1271,11 +1324,8 @@
       ui: ui, esc: esc, api: uiLib.api, render: function () { ui.holdScroll = true; render(); }, rules: rules, school: uiLib.school,
       today: store.today, now: clockNow(), where: where || 'sheet', can: can, checkIn: checkInCtx(), toast: toast,
       openMember: openMember, compose: can('messaging') ? openQuickCompose : null, manySchools: severalSchools(), side: sideNow() === 'both' ? '' : sideNow(),
-      // lead: { id, name, parent, age, locationId, status }. Opens the trials page at that lead.
-      openLead: function (lead) {
-        ui.classOpen = '';
-        goLead(lead.id, lead);
-      },
+      // lead: { id, name, parent, age, locationId, status }. Opens that lead's profile over the class.
+      openLead: function (lead) { goLead(lead.id, lead); },
       enroll: !ui.actorCoach ? function (leadId) { ui.classOpen = ''; openEnrollment(leadId); } : null,
       // Today's card of first classes, the calls, and the pipeline say the same child came.
       leadMarked: function () {
@@ -1334,6 +1384,7 @@
       ui.knownPeople[id] = Object.assign(mapMember({ id: id, name: (row && row.getAttribute('data-name')) || 'Student' }), { school: (row && row.getAttribute('data-school')) || '' });
     }
     ui.drawer = id;
+    closeLead(); // one profile at a time
     ui.drawerRefused = liveDesk() && !STUDENT_ID.test(id) ? id : '';
     ui.waiverScreen = ''; // The sign page is about one student. Another profile closes it.
     ui.leadPick = '';
@@ -2112,11 +2163,12 @@
     window.CrmGoNinjaHome.openFound(gnCtx(), id);
   }
 
-  /** A lead opens in Leads, with their card first. */
+  /** A lead opens as its own profile, over the page that is there. Sample data has none, so there it opens in the list. */
   function goLead(id, lead) {
     var hit = lead || searchHit(id);
     ui.foundLead = hit ? { kind: 'lead', id: hit.id, name: hit.name, guardianName: hit.parent, childAge: hit.age, locationId: hit.locationId, pipelineStatus: hit.status } : null;
-    openMemberStage(hit && hit.status !== 'new' ? 'trials' : 'leads');
+    if (leadDesk()) { ui.profileScreen = ''; openLead(id, hit ? { name: hit.name, parent: hit.parent, locationId: hit.locationId } : null); return; }
+    openMemberStage(hit && hit.status && hit.status !== 'new' ? 'trials' : 'leads');
     ui.leadPick = id;
     render();
   }
@@ -3097,9 +3149,10 @@
     if (!isIpadLandscape()) return html;
     var view = ui.peopleView || 'members';
     if (view !== 'members' && view !== 'pipeline' && view !== 'leads') return html;
-    if (!ui.drawer && membersList()) return html; // the table has the whole width until a student is opened
+    if (!ui.drawer && !(ui.leadOpen && leadDesk()) && membersList() && view === 'members') return html; // the table has the whole width until a student is opened
     var detail = ui.drawer
       ? drawerInner()
+      : ui.leadOpen && leadDesk() ? leadDesk().html(leadCtx())
       : (ui.leadPick ? leadDetailHtml(ui.leadPick) : '<div class="ipad-empty"><strong>Select a person</strong><p>Tap a name to keep the list in place and open the profile here.</p></div>');
     return '<div class="ipad-split members-split" data-split="members"><div class="ipad-split-master">' + html +
       '</div><aside class="ipad-split-detail" aria-label="Member profile">' + detail + '</aside></div>';
@@ -9630,7 +9683,7 @@
       : (row.cancelsOn ? 'Ends ' + rules.prettyDate(row.cancelsOn) + ' · ' : '') + (row.programLabel || 'Member') + (row.rankLabel ? ' · ' + row.rankLabel : '') +
         (row.familyHold ? ' · placed online by the family' : '') + (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
         (row.cancelReason ? ' · ' + row.cancelReason : '');
-    return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-id="' + esc(row.id) + '"><div class="split"><strong>' + esc(row.name) + '</strong>' + badge + '</div>' +
+    return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-kind="' + (row.kind === 'lead' ? 'lead' : 'member') + '" data-id="' + esc(row.id) + '"><div class="split">' + (row.kind === 'lead' && leadDesk() ? '<button type="button" class="pipe-name" data-act="lead-pick" data-kind="lead" data-id="' + esc(row.id) + '"><strong>' + esc(row.name) + '</strong></button>' : '<strong>' + esc(row.name) + '</strong>') + badge + '</div>' +
       '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' + (row.asks && window.CrmWebAsks ? window.CrmWebAsks.leadHtml(webCtx(), row) : '') +
       (row.kind === 'lead' && window.CrmReferrals ? window.CrmReferrals.leadHtml(row) : '') +
       (liveDesk() && ui.pipeStep && ui.pipeStep.id === row.id ? window.CrmPipeStep.html(esc, ui, row.id, store.today) : '<div class="pipe-actions">' + pipeActions(row) + '</div>') + '</article>';
@@ -9646,10 +9699,9 @@
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pipe-bucket" data-bucket="' + b[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
         esc(b[1]) + (typeof n === 'number' ? ' <span class="chip-count">' + n + '</span>' : '') + '</button>';
     }).join('');
-    // The lead Find opened comes first, also when the school picker is on another school.
-    var found = ui.foundLead && ui.foundLead.id === ui.leadPick && (bucket === 'leads' || bucket === 'trials') ? ui.foundLead : null;
+    // Only what the server listed for this stage, school and filter. A lead opened from Find has its own profile,
+    // and is never put on top of a list it does not belong to: that made the count and the filters wrong.
     var rows = (data0.rows || []);
-    if (found) rows = [rows.filter(function (row) { return row.id === found.id; })[0] || found].concat(rows.filter(function (row) { return row.id !== found.id; }));
     var waiting = liveDesk() && !(ui.pipelineLive && ui.pipelineLive.status === bucket);
     var body = waiting ? (ui.pipelineError ? tryAgainHtml(ui.pipelineError, 'retry-pipeline') : '<p class="quiet">Loading…</p>')
       : rows.length ? rows.map(pipeCard).join('') : bucket === 'hold' && liveDesk() && !ui.actorCoach && window.CrmFamilyHolds && window.CrmFamilyHolds.listed() ? '<p class="quiet">No one is on hold today.</p>' : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
@@ -11541,6 +11593,7 @@
     if (shiftDesk() && shiftDesk().handle(act, el)) return;
     if (/^sd-/.test(act) && window.CrmSide && window.CrmSide.handle(act, el, sideCtx())) return;
     if (/^(gh|ak|cd|gk|gb|gc)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
+    if (leadDesk() && leadDesk().handle(act, el, leadCtx())) return;
     if (liveDesk() && window.CrmClassList && window.CrmClassList.handle(act, el, classListCtx())) return;
     if (window.CrmEventMessages && window.CrmEventMessages.handle(act, el, eventMessagesCtx())) return;
     if (membersList() && membersList().handle(act, el, membersListCtx())) return;
@@ -12355,7 +12408,7 @@
       pullLiveLeads();
       return;
     }
-    if (act === 'close') { if (!mayLeaveMember()) return; closeMember(); ui.holdScroll = true; render(); return; }
+    if (act === 'close') { if (ui.leadOpen && !ui.drawer) { closeLead(); ui.holdScroll = true; render(); return; } if (!mayLeaveMember()) return; closeMember(); ui.holdScroll = true; render(); return; }
     if (act === 'life-plans') { ui.transferDraft = readTransfer(); pullTransferPlans(ui.transferDraft.locationId, el.getAttribute('data-old') === '1'); ui.holdScroll = true; render(); return; }
     if (act === 'life-open') { ui.transferDraft = null; ui.transferPlans = null; ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
@@ -12637,7 +12690,10 @@
     if (act === 'lead-pick') {
       // Drawing the card again would close the list somebody just opened on it.
       if (/^(INPUT|SELECT|OPTION|TEXTAREA|LABEL)$/.test(event.target.tagName)) return;
-      ui.leadPick = el.getAttribute('data-id') || '';
+      var pickedLead = el.getAttribute('data-id') || '';
+      var pickedRow = el.getAttribute('data-kind') === 'lead' ? pipelineData(ui.pipelineBucket || 'leads').rows.filter(function (row) { return row.id === pickedLead; })[0] : null;
+      if (pickedRow && leadDesk()) { openLead(pickedLead, { name: pickedRow.name, parent: pickedRow.guardianName, locationId: pickedRow.locationId }); return; }
+      ui.leadPick = pickedLead;
       ui.holdScroll = true;
       render();
       return;
@@ -13914,6 +13970,7 @@
     if (event.target.id === 'roster-q') { rosterFind(event.target.getAttribute('data-event')).q = event.target.value; pullRosterFind(); return; }
     if (event.target.id === 'pm-card-exp') { typeExpiry(event.target); return; }
     if (window.CrmCheckIn && window.CrmCheckIn.onInput(event.target, checkInCtx())) return;
+    if (leadDesk() && leadDesk().onInput(event.target, leadCtx())) return;
     if (liveDesk() && window.CrmClassList && window.CrmClassList.onInput && window.CrmClassList.onInput(event.target, classListCtx())) return;
     if (membersList() && membersList().onInput && membersList().onInput(event.target, membersListCtx())) return;
     if (ui.tab === 'pos' && window.CrmPosDesk && window.CrmPosDesk.onInput(event)) {

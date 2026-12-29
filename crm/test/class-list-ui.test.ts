@@ -81,8 +81,13 @@ test('a first-class child shows the parent and the number, and Text opens a mess
   const again = await desk([lead()]);
   stage('trials');
   await again.page.tap('cl-openlead', 'Open lead');
-  assert.match(again.page.text(), /Sky[\s\S]*Robin Lee/);
-  assert.match(again.page.where(), /#trials|#leads/);
+  // The lead's own profile opens over the class, with the name the class list had until the lead is read.
+  assert.match(again.page.html(), /class="drawer lead-drawer"[\s\S]*Sky[\s\S]*Parent Robin Lee/);
+  assert.match(again.page.where(), /^#lead\//);
+  again.page.back();
+  await again.page.settle();
+  assert.doesNotMatch(again.page.html(), /lead-drawer/);
+  assert.match(again.page.where(), /^#class\//, 'Back closes the lead and leaves the class open');
   stage('leads');
 });
 

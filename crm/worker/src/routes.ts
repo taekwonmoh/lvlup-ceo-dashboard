@@ -52,6 +52,7 @@ import { handleBlackBeltWrite, isBlackBeltWritePath } from '../../src/black-belt
 import { handleMidtermRefresh, isMidtermRefreshPath } from '../../src/midterm-refresh.ts';
 import { handleLegacyRefresh, handleLegacyRoster, isLegacyRefreshPath, isLegacyRosterPath } from '../../src/legacy-refresh.ts';
 import { handleWave1, isPublicWave1Path, isStaffWave1Path } from '../../src/wave1-routes.ts';
+import { handleLeadPage, isLeadPagePath } from '../../src/lead-routes.ts';
 import { handleWave2, isStaffWave2Path, quoteProcessingFee } from '../../src/wave2-routes.ts';
 import { handleClassScheduler, isClassSchedulerPath } from '../../src/class-scheduler-routes.ts';
 import { handleClassSchedule, isClassSchedulePath } from '../../src/class-schedule.ts';
@@ -2819,6 +2820,12 @@ export async function dispatchCrm(input: {
         env,
       });
     }
+    // One lead, opened: the profile, a change to it, and a note. Each checks the school and the side itself.
+    // Before the older lead routes below, which take no phone number.
+    if (isLeadPagePath(method, parts)) {
+      return await handleLeadPage({ method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
+
     if (isStaffWave1Path(method, parts, url.searchParams)) {
       return await handleWave1({
         method,
