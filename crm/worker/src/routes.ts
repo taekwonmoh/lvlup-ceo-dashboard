@@ -122,6 +122,7 @@ import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-h
 import { handleFirstClassPublic, handleFirstClassStaff, isFirstClassStaffPath, isPublicFirstClassPath } from '../../src/first-class-routes.ts';
 import { handleGnAsk, isGnAskPath } from '../../src/gn-ask.ts';
 import { handleWebName, isWebNamePath } from '../../src/web-names.ts';
+import { handleAdpPublic, isAdpPublicPath } from '../../src/program-applications.ts';
 import { handleWebRequests, isWebRequestPath } from '../../src/web-requests.ts';
 import { handleMemberAnswer, isMemberAnswerPath } from '../../src/member-answers.ts';
 import { handleMemberAutomations, isMemberAutomationPath } from '../../src/member-automations-desk.ts';
@@ -1290,6 +1291,7 @@ export async function dispatchCrm(input: {
     // Free first classes, called by lvlupma.com. The school's own switch decides, and no answer
     // names a family or a child.
     if (isGnAskPath(parts)) return await handleGnAsk({ method, parts, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env, origin: input.origin, clientIp: input.clientIp });
+    if (isAdpPublicPath(method, parts)) return await handleAdpPublic({ method, parts, body: readJson, pool: pool as unknown as SqlPool, env, authorization: input.authorization, clientIp: input.clientIp });
     if (isWebNamePath(parts)) return await handleWebName({ method, parts, body: readJson, pool: pool as unknown as SqlPool, env, authorization: input.authorization });
     if (isPublicFirstClassPath(parts)) {
       return await handleFirstClassPublic({

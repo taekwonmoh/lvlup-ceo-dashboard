@@ -12,6 +12,8 @@ import { mayShowBought, payerOf, payersOf } from './payer-scope.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { applyStockCount, applyStockMove } from './pos-stock.ts';
 import { actorSchools, handleDesk, isDeskPath } from './pos-fulfillment.ts';
+import { handleAdpOrders, isAdpOrderPath } from './adp-order-routes.ts';
+import { adpDeskGuard, adpDeskMarks } from './adp-orders.ts';
 import { handleSales, isSalesPath } from './shop-sales-history.ts';
 import { assertShopStaff } from './sale-returns.ts';
 import { handleCustom, isCustomPath } from './shop-custom.ts';
@@ -175,7 +177,7 @@ export function isProShopPath(method: string, parts: string[]): boolean {
   if (parts[2] === 'orders' && method === 'GET' && parts.length === 3) return true;
   if (parts[2] === 'orders' && method === 'POST' && parts.length === 3) return true;
   if (parts[2] === 'board' && method === 'GET' && parts.length === 3) return true;
-  if (isDeskPath(method, parts) || isSaleStockPath(method, parts) || isSalesPath(method, parts) || isCustomPath(method, parts) || isPicksPath(method, parts) || isDiscountPath(method, parts) || isFreeSalePath(method, parts)) return true;
+  if (isDeskPath(method, parts) || isSaleStockPath(method, parts) || isSalesPath(method, parts) || isCustomPath(method, parts) || isPicksPath(method, parts) || isDiscountPath(method, parts) || isFreeSalePath(method, parts) || isAdpOrderPath(method, parts)) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'fulfillment' && parts.length === 5) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'lines' && parts[6] === 'backorder' && parts.length === 7) return true;
   return false;
@@ -1582,7 +1584,8 @@ export async function handleProShop(input: {
   const { method, parts, search, actor, body, pool, env } = input;
   if (method === 'GET' && parts[2] === 'items') return listItems(pool);
   // followUp is the mail service: an order from the members app that staff mark ready emails the family.
-  if (isDeskPath(method, parts)) return handleDesk({ method, parts, search, actor, body, pool, followUp: input.followUp });
+  if (isAdpOrderPath(method, parts)) return handleAdpOrders({ method, parts, search, actor, body, pool });
+  if (isDeskPath(method, parts)) { await adpDeskGuard(pool, method, parts, body); return adpDeskMarks(pool, await handleDesk({ method, parts, search, actor, body, pool, followUp: input.followUp })); }
   if (isSaleStockPath(method, parts)) return handleSaleStock({ method, actor, body, pool, search, env });
   if (isSalesPath(method, parts)) return handleSales({ method, parts, search, actor, body, pool, env, followUp: input.followUp });
   if (isCustomPath(method, parts)) return handleCustom({ method, parts, actor: assertShopStaff(actor), body, pool });

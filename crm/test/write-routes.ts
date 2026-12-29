@@ -100,6 +100,16 @@ export const WRITES: WriteRoute[] = [
   // Take back is for owners and discount managers. That is checked in the route, after the switch (shop-free-sale-db.test.ts).
   ['desk', 'POST', '/v1/pro-shop/discounts/sales/pos-0000000000000001/void', { reason: 'Test' }],
   ['desk', 'POST', '/v1/pro-shop/discounts/sales/pos-0000000000000001/email', { sendKey: 'send-0001' }],
+  // Free ADP items. The switch is off here. Who may approve, confirm a fee, take a hold off, decline or change the settings is checked in the route (adp-orders-db.test.ts).
+  ['desk', 'POST', `/v1/pro-shop/adp-orders/${ID}/match`, { memberId: ID }],
+  ['desk', 'POST', `/v1/pro-shop/adp-orders/${ID}/details`, { sizeChecked: true }],
+  ['desk', 'POST', `/v1/pro-shop/adp-orders/${ID}/approve`, { approve: true }],
+  ['desk', 'POST', `/v1/pro-shop/adp-orders/${ID}/fee`, { note: 'Test' }],
+  ['desk', 'POST', `/v1/pro-shop/adp-orders/${ID}/hold`, { on: true, note: 'Test' }],
+  ['desk', 'POST', `/v1/pro-shop/adp-orders/${ID}/order`, {}],
+  ['desk', 'POST', `/v1/pro-shop/adp-orders/${ID}/decline`, { note: 'Test' }],
+  ['desk', 'POST', `/v1/pro-shop/adp-orders/${ID}/hand-over`, {}],
+  ['desk', 'PUT', '/v1/pro-shop/adp-orders/settings', { autoPlace: true }],
   ['desk', 'POST', '/v1/shop/inventory', school],
   ['desk', 'POST', '/v1/shop/inventory/adjust', school],
   ['desk', 'POST', '/v1/shop/inventory/group', {}],

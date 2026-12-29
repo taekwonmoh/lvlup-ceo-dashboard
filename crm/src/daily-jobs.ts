@@ -37,6 +37,7 @@ import { sweepUnrecordedPayments } from './payments-ledger.ts';
 import { withTx, type SqlPool } from './query.ts';
 import { sendLateSaleReceipts } from './sale-receipt.ts';
 import { sendUpgradeWelcomes } from './upgrade-welcome-email.ts';
+import { adpOn, runAdpDaily } from './adp-orders.ts';
 import { settleReturns } from './sale-returns.ts';
 import { runDueCancellations } from './scheduled-cancel.ts';
 import { settleHeldDiscounts } from './shop-discount-store.ts';
@@ -92,6 +93,7 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
   const now = deps.now || new Date();
   const today = chicagoToday(now);
   const welcomeOn = await featureOn(pool, 'upgrade_welcome_email').catch(() => false);
+  const adpStepOn = await adpOn(pool).catch(() => false);
   const steps: Step[] = [
     { job: 'transfers', run: async () => {
       const out = await applyDueTransfers(pool, today);
@@ -141,6 +143,8 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
     // After the sweep, so a payment it just saved has its discounts before its receipt goes out. It runs with the switch off too,
     // for what was held before. It never charges, and never lets go of one whose charge is unclear.
     { job: 'shop_discounts', run: async () => ({ partial: false, detail: { ...await settleHeldDiscounts(pool) } }) },
+    // Free ADP items: only there while both of its switches are on. It may place an order that is fully cleared. It never charges, emails or moves a count.
+    ...(adpStepOn ? [{ job: 'adp_free_items', run: async () => { const out = await runAdpDaily(pool); return { partial: out.partial, detail: { ...out.detail } }; } }] : []),
     { job: 'event_orders', run: async () => ({ partial: false, detail: { ...await finishEventOrders(pool) } }) },
     { job: 'party_orders', run: async () => ({ partial: false, detail: { ...await finishPartyOrders(pool), ...await forgetUnfinished(pool) } }) },
     { job: 'camp_orders', run: async () => ({ partial: false, detail: { ...await finishCampOrders(pool), ...await sendLateCampEmails(pool, deps.followUp || followUpDepsFromEnv(env, pool)) } }) },

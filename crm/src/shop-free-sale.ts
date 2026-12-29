@@ -25,6 +25,7 @@ import { RETURN_NOTES } from './pos-fulfillment.ts';
 import { applyStockMove, sellableQty } from './pos-stock.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { discountRecord, priceSale } from './sale-pricing.ts';
+import { adpAfterVoid } from './adp-orders.ts';
 import { assertShopStaff, dropOwed } from './sale-returns.ts';
 import { cartThings, discountsOff, discountsOn, HAND_ONLY, isHandGiver, recordFreeSale, roleOf, type StockEntry } from './shop-discount-store.ts';
 import { cleanReason, dollars, sameText } from './shop-discounts.ts';
@@ -301,8 +302,8 @@ async function takeBack(pool: SqlPool, actor: Actor, saleKey: string, body: Reco
   if (!seen || !canSeeLocation(actor, String(seen.location_id))) throw notFound;
   const out = await withTx(pool, async (client) => {
     const done = await voidUses(client, { saleKey, stockLines, reason, actorEmail: actor.email || null, restock: body.restock === true });
-    // Piece "adp-orders": when saleKey starts with 'adp:', call adpAfterVoid(client, saleKey) right here,
-    // in this transaction, so the ADP card and the use never disagree.
+    // In this transaction, so the Free ADP items card and the use never disagree.
+    if (saleKey.startsWith('adp:')) await adpAfterVoid(client, saleKey);
     return done;
   });
   return { status: 200, body: { on: true, ...out, message: takeBackWords(out) } };
