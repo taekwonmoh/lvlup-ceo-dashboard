@@ -160,6 +160,8 @@
     var list = people.map(function (p) { return p.name; });
     return list.length > 1 ? list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1] : list[0];
   }
+  var TELL = 'Call them or text them. Nobody has told them yet. Then press I told them.';
+  var TOLD = ['back_on', 'promoted', 'school_moved'];
   function callText(t) { return t.call && t.calls ? 'Call ' + t.call + ' of ' + t.calls + '.' : ''; }
   function taskWords(t) {
     var p = t.people[0];
@@ -167,9 +169,10 @@
     var different = many && t.people.some(function (row) { return row.when !== p.when; });
     if (t.kind === 'new') return ['New first class booked: ' + (different ? t.people.map(function (row) { return row.name + ', ' + row.when; }).join('; ') : names(t.people) + ', ' + p.when), 'Call or text to confirm.'];
     if (t.kind === 'moved') return ['The family moved ' + p.name + ' to ' + p.when + '.', ''];
-    if (t.kind === 'back_on') return ['The class is back on: ' + p.name + ', ' + p.when + '. They may think it is canceled.', 'Call them.'];
-    if (t.kind === 'promoted') return ['A spot opened: ' + p.name + ' was on the waiting list and is now booked for ' + p.when + '.', 'Call them. Nobody has told them.'];
-    if (t.kind === 'school_moved') return ['The class time changed: ' + p.name + ' is now booked for ' + p.when + '.', 'Call them. Nobody has told them.'];
+    // These three stay here until somebody presses "I told them". A text or an email sent from another page does not close them.
+    if (t.kind === 'back_on') return ['The class is back on: ' + p.name + ', ' + p.when + '. They may think it is canceled.', 'Call them or text them. Then press I told them.'];
+    if (t.kind === 'promoted') return ['A spot opened: ' + p.name + ' was on the waiting list and is now booked for ' + p.when + '.', TELL];
+    if (t.kind === 'school_moved') return ['The class time changed: ' + p.name + ' is now booked for ' + p.when + '.', TELL];
     if (t.kind === 'enrolled') return ['Already enrolled: ' + p.name + ' still has a free class on ' + p.when + '.', 'If they do not need it, cancel it. Another family can have the spot.'];
     if (t.kind === 'came') return ['Call ' + p.name + ': came to a first class ' + p.when + ' and has not joined yet.', 'Ask how it went and help them join. ' + callText(t)];
     if (t.kind === 'missed') return ['Call back: ' + p.name + ' did not come ' + p.when + '.', callText(t)];
@@ -189,7 +192,8 @@
   function taskHtml(t, ctx) {
     var words = taskWords(t);
     var p = t.people[0];
-    var acts = ['new', 'back_on', 'promoted', 'school_moved'].indexOf(t.kind) >= 0 ? button('fc-confirm', 'Confirmed', ' data-id="' + esc(t.id) + '"', 'big primary')
+    var acts = t.kind === 'new' ? button('fc-confirm', 'Confirmed', ' data-id="' + esc(t.id) + '"', 'big primary')
+      : TOLD.indexOf(t.kind) >= 0 ? button('fc-confirm', 'I told them', ' data-id="' + esc(t.id) + '"', 'big primary')
       : t.kind === 'moved' ? button('fc-confirm', 'Got it', ' data-id="' + esc(t.id) + '"')
       : t.kind === 'enrolled' ? button('fc-ask', 'Cancel this class', ' data-id="' + esc(t.id) + '" data-at="' + esc(p.startsAt) + '" data-name="' + esc(p.first || p.name) + '" data-ask="cancel" data-task="1"') +
         button('fc-keep', 'They are still coming', ' data-id="' + esc(t.id) + '" data-name="' + esc(p.first || p.name) + '"')
