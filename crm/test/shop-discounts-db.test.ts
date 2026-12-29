@@ -262,6 +262,43 @@ test('who a login is: a guessed lead is the front desk, an instructor needs the 
   await pool.query(`delete from shop_discount_rules where id = any($1::uuid[])`, [[leadsOnly, coachesToo, none, theirs]]);
 });
 
+test('a discount manager who works at one school makes rules for every school', async () => {
+  // A front desk login of Waunakee alone, on the list of discount managers.
+  await good(call(owner, 'POST', '/v1/pro-shop/discounts/admins', { email: 'desk@example.test' }));
+  const oneSchool = login({ email: 'desk@example.test', platformRole: 'front_desk', emailVerified: true, locationIds: ['waunakee'] });
+  const list = await good(call(oneSchool, 'GET', '/v1/pro-shop/discounts?locationId=waunakee'));
+  assert.deepEqual([list.role, list.mayManage], ['manager', true]);
+  // The form offers every school, not only the one this login works at.
+  assert.deepEqual(list.schools.map((school: any) => school.id).sort(), ['deforest', 'eastmad', 'goninjaV', 'goninjaW', 'verona', 'waunakee']);
+  // Their own school is still the only one they look at: another school's list is refused.
+  await refused(call(oneSchool, 'GET', '/v1/pro-shop/discounts?locationId=verona'), 403, 'forbidden', /outside your access/);
+
+  // No school named: all LVLUP schools. One other school by name. Both sides. Go Ninja alone.
+  const everywhere = await save({ name: 'Everywhere' }, oneSchool);
+  const elsewhere = await save({ name: 'Verona only', locationIds: ['verona'] }, oneSchool);
+  const both = await save({ name: 'Both sides', brand: 'both', locationIds: ['deforest', 'goninjaV'] }, oneSchool);
+  const ninja = await save({ name: 'Go Ninja', brand: 'goninja' }, oneSchool);
+  const saved = (await pool.query(`select name, brand, location_ids, created_by from shop_discount_rules where id = any($1::uuid[]) order by name`, [[everywhere, elsewhere, both, ninja]])).rows;
+  assert.deepEqual(saved.map(row => [row.name, row.brand, row.location_ids, row.created_by]), [
+    ['Both sides', 'both', ['deforest', 'goninjaV'], 'desk@example.test'], ['Everywhere', 'lvlup', [], 'desk@example.test'],
+    ['Go Ninja', 'goninja', [], 'desk@example.test'], ['Verona only', 'lvlup', ['verona'], 'desk@example.test']]);
+  // The rules work at the other schools: the front desk in Verona is offered both, in Waunakee only the one for everywhere.
+  const veronaDesk = login({ email: 'verona.desk@example.test', platformRole: 'front_desk', locationIds: ['verona'] });
+  const offered = async (who: string, school: string) => (await good(call(who, 'GET', `/v1/pro-shop/discounts?locationId=${school}`))).rules.map((rule: any) => rule.id);
+  const [atVerona, atWaunakee] = [await offered(veronaDesk, 'verona'), await offered(desk, 'waunakee')];
+  assert.deepEqual([everywhere, elsewhere].map(id => atVerona.includes(id)), [true, true]);
+  assert.deepEqual([everywhere, elsewhere, both, ninja].map(id => atWaunakee.includes(id)), [true, false, false, false]);
+  // And they change a rule that names a school they do not work at. Each change is in the log with who made it.
+  await good(call(oneSchool, 'POST', '/v1/pro-shop/discounts', ruleBody({ id: elsewhere, name: 'Verona and East', locationIds: ['verona', 'eastmad'] })));
+  assert.deepEqual((await one(`select location_ids from shop_discount_rules where id = $1`, [elsewhere])).location_ids, ['verona', 'eastmad']);
+  assert.equal(await count(`audit_log where action = 'shop_discount_rule' and actor_email = 'desk@example.test' and entity_id = $1`, [elsewhere]), 2);
+  // A rule for one student still needs a student this login can see.
+  await refused(call(oneSchool, 'POST', '/v1/pro-shop/discounts', ruleBody({ name: 'One student', audience: 'one_member', memberId: VERONA_MEMBER })), 400, 'bad_rule', /Pick the student this discount is for/);
+
+  await pool.query(`delete from shop_discount_rules where id = any($1::uuid[])`, [[everywhere, elsewhere, both, ninja]]);
+  await good(call(owner, 'POST', '/v1/pro-shop/discounts/admins', { email: 'desk@example.test', remove: true }));
+});
+
 test('the price of a cart: the server decides, a free weapon and a shirt come to $26.38, and nothing is written', async () => {
   const lines = [{ ...cart(['weapon', 1, 'Youth'])[0], priceCents: 1, amountCents: 1, offCents: 99999 }, { ...cart(['tee', 1, 'M'])[0], stockLine: 1, amountCents: 1 }];
   const got = await good(quote(desk, { lines, memberId: MEMBER, discounts: [{ line: 0, ruleId: weaponRule, offCents: 1, percent: 100 }] }));
@@ -472,6 +509,65 @@ test('giving another one is only for a login on the short list, with a reason, a
   const log = (await pool.query(`select detail from audit_log where action = 'shop_manual_discount'`)).rows;
   assert.deepEqual(log.map(row => [row.detail.saleKey, row.detail.overLimit, row.detail.reason, row.detail.ruleName]), [['pos-second-weapon-000001', true, 'Lost the first one', 'ADP free combat weapon']]);
   assert.equal((await usedBy(pool, weaponRule, MEMBER)).count, 2);
+});
+
+test('a price typed down to $0.00 is in the log: who, which item, and the old price', async () => {
+  const zeroLog = async () => (await pool.query(`select actor_email, entity_type, entity_id::text as id, location_id, detail from audit_log where action = 'shop_price_zero' order by at, detail->>'sku'`)).rows;
+  const add = async (sku: string, name: string, cents: number, variants: string[]) => String((await one(
+    `insert into pro_shop_items (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, sort_order, stock_qty)
+     values ($1, $2, 'lvlup', 'Extras', 'Sample', $3, array['studio_pickup'], $4::jsonb, 1, 5) returning id::text as id`, [sku, name, cents, JSON.stringify(variants)])).id);
+  const patch = await add('patch', 'Team Patch', 800, []);
+  const small = await add('band-s', 'Wrist Band', 600, ['S']);
+  const large = await add('band-l', 'Wrist Band', 700, ['L']);
+  const gift = await add('gift', 'Welcome Gift', 0, []);
+  const itemBody = (cents: number) => ({ id: patch, name: 'Team Patch', brand: 'lvlup', priceCents: cents });
+  const save = (who: string, cents: number) => call(who, 'POST', '/v1/shop/inventory', itemBody(cents));
+
+  // A change to another price is not this log.
+  assert.equal((await good(save(desk, 900))).item.priceCents, 900);
+  assert.deepEqual(await zeroLog(), []);
+  // One item, by the front desk: the price is saved, and the line says who, what and the old price.
+  assert.equal((await good(save(desk, 0))).item.priceCents, 0);
+  assert.deepEqual(await zeroLog(), [{ actor_email: 'desk@example.test', entity_type: 'pro_shop_item', id: patch, location_id: null,
+    detail: { sku: 'patch', name: 'Team Patch', sizes: [], oldPriceCents: 900, newPriceCents: 0, via: 'item' } }]);
+  // Saved again at $0.00: it was already free, so there is no second line.
+  await good(save(desk, 0));
+  assert.equal((await zeroLog()).length, 1);
+  // Put back, and typed down again by an owner: a second line, with that price.
+  await good(save(owner, 1200));
+  await good(save(owner, 0));
+  assert.deepEqual((await zeroLog()).map(row => [row.actor_email, row.detail.oldPriceCents]), [['desk@example.test', 900], ['owner@example.test', 1200]]);
+
+  // A whole product at once: one line for each size that had a price, with its own old price. The free one has none.
+  const group = await good(call(desk, 'POST', '/v1/shop/inventory/group', { ids: [small, large, gift], shared: { priceCents: 0 } }));
+  assert.deepEqual(group.items.map((row: any) => row.priceCents), [0, 0, 0]);
+  assert.deepEqual((await zeroLog()).slice(2).map(row => [row.actor_email, row.id, row.detail.sku, row.detail.sizes, row.detail.oldPriceCents, row.detail.via]), [
+    ['desk@example.test', large, 'band-l', ['L'], 700, 'product'], ['desk@example.test', small, 'band-s', ['S'], 600, 'product']]);
+  // A product save that does not touch the price, or sets another price, writes nothing.
+  await good(call(desk, 'POST', '/v1/shop/inventory/group', { ids: [small, large], shared: { lowStockAt: 2 } }));
+  await good(call(desk, 'POST', '/v1/shop/inventory/group', { ids: [small, large], shared: { priceCents: 500 } }));
+  assert.equal((await zeroLog()).length, 4);
+
+  // The sale of the free item is on record as a free sale with no discount, so the two lines read together.
+  item.patch = patch;
+  const sale = await ring('pos-typed-zero-0001', cart(['patch']));
+  assert.deepEqual([sale.totals.subtotalCents, sale.totals.totalCents, sale.record.uses.length], [0, 0, 0]);
+  await withTx(pool, client => recordFreeSale(client, sale.record));
+  assert.equal(await count(`audit_log where action = 'shop_free_sale' and detail->>'saleKey' = 'pos-typed-zero-0001'`), 1);
+
+  // With the discounts switch off the save works as before and writes no line.
+  await good(save(owner, 1500));
+  await flag('shop_discounts', false);
+  try {
+    assert.equal((await good(save(desk, 0))).item.priceCents, 0);
+    await good(call(desk, 'POST', '/v1/shop/inventory/group', { ids: [small, large], shared: { priceCents: 0 } }));
+    assert.equal((await zeroLog()).length, 4);
+  } finally {
+    await flag('shop_discounts', true);
+  }
+  // A family login cannot change a price at all.
+  await refused(save(parent, 0), 403, 'forbidden');
+  await pool.query(`update pro_shop_items set active = false where id = any($1::uuid[])`, [[patch, small, large, gift]]);
 });
 
 test('one item each time: two lines of a once-only rule, and one line of 2, are both refused', async () => {

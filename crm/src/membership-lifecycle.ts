@@ -66,7 +66,9 @@ import { dropIntroCredit } from './intro-credit.ts';
 import { assertMaySell, ON_THE_LIST, payWords } from './plan-offers.ts';
 import { assertUuid, FRESH, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { featureOn } from './feature-flags.ts';
-import { afterUpgradeChange, beforeUpgradeChange, dropWaitingExtras, planUpgrade, saveUpgrade, upgradeViews, WORDS as UPGRADE_WORDS } from './upgrade-flow.ts';
+import {
+  afterUpgradeChange, beforeUpgradeChange, dropWaitingExtras, planUpgrade, saveUpgrade, unpaidFeeOnLeaving, unpaidFeeStop, unpaidFeeView, upgradeViews, WORDS as UPGRADE_WORDS,
+} from './upgrade-flow.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
 import { canDiscount, canEnroll, platformRoleOf } from './scope.ts';
 
@@ -1355,6 +1357,11 @@ export type TransferInput = {
   confirmStudents?: unknown;
   /** The choices of the upgrade step. Read only while the upgrade_flow switch is on. */
   upgrade?: unknown;
+  /**
+   * An owner's answer about an upgrade fee that is not paid when the student leaves the program:
+   * `{ dueId, decision: 'stays_open' }`. Read only while the upgrade_flow switch is on, and only from an owner.
+   */
+  unpaidFee?: unknown;
 };
 
 /** An agreed price is a discount by another name, so it takes the same right. */
@@ -1903,6 +1910,11 @@ export async function transferMembership(
   const up = flow?.plan || null;
   if (flowOn && !up && agreed != null && agreed !== listCents && !mayPrice) throw priceRight();
   if (up) amountCents = up.amountCents;
+  // The student leaves the program with the upgrade fee not paid: an owner decides, each time. Only with the upgrade step on.
+  const toPlan = { id: String(plan.id), name: String(plan.name) };
+  const unpaidFee = flowOn && !up ? await unpaidFeeOnLeaving(pool, membershipId, toPlan) : null;
+  const feeStop = unpaidFeeStop(unpaidFee, actor, input.unpaidFee, input.preview === true);
+  if (feeStop) return feeStop;
   // A change writes the new plan and price on every bill of the membership. With two that are charged, the family would pay the new price twice.
   if (running(lines).length > 1 && !up?.mergeBillId) return twoBills();
   const shared = students.length > 1;
@@ -1981,6 +1993,8 @@ export async function transferMembership(
         otherMemberships: others,
         alsoEnd: alsoEndNames, endsOn,
         ...(up ? { upgrade: up.block } : flow?.prepaidNote ? { prepaid: flow.prepaidNote } : {}),
+        /** Only for an owner: the fee that is not paid, and the box that leaves it open. */
+        ...(unpaidFee ? { unpaidFee: unpaidFeeView(unpaidFee) } : {}),
       },
     };
   }
@@ -2031,6 +2045,10 @@ export async function transferMembership(
       const stopped = waitingAnswer(waitingNow, replaceId);
       if (stopped) throw new Stop(stopped);
       if (running(await billLines(client, membershipId)).length > 1 && !up?.mergeBillId) throw new Stop(twoBills());
+      // The fee is read again now that the membership is held. A fee that came since, or another one, stops the save.
+      const feeNow = flowOn && !up ? await unpaidFeeOnLeaving(client, membershipId, toPlan) : null;
+      const feeAgain = unpaidFeeStop(feeNow, actor, input.unpaidFee, false);
+      if (feeAgain) throw new Stop(feeAgain);
       // Nobody can edit this price until the change is saved, and an edit since it was read stops it.
       const same = await client.query(`/* price-held */ select 1 from plans where id = $1 and amount_cents = $2 for share`, [String(plan.id), Number(plan.amount_cents)]);
       if (!same.rowCount) throw priceMoved();
@@ -2094,6 +2112,17 @@ export async function transferMembership(
           ...(up ? { upgradeId } : {}),
         })],
       );
+      if (feeNow) {
+        // The owner's answer is on record with the change. The fee row is not touched and nothing is charged.
+        await client.query(
+          `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+           values ($1, 'upgrade_fee_left_open', 'membership', $2, $3, $4::jsonb)`,
+          [actor.email, membershipId, toLocationId, JSON.stringify({
+            dueId: feeNow.dueId, upgradeId: feeNow.upgradeId, kind: feeNow.kind, amountCents: feeNow.cents, state: feeNow.state, decision: 'stays_open',
+            transferId: String(row.id), toPlanId: String(plan.id), effectiveOn, charged: false,
+          })],
+        );
+      }
       if (up && upgradeId) {
         await saveUpgrade(client, {
           id: upgradeId, transferId: String(row.id), membershipId, locationId: toLocationId, fromPlanId: String(fromPlanId), toPlanId: String(plan.id), startOn: effectiveOn,

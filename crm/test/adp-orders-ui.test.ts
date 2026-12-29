@@ -1,5 +1,5 @@
 /**
- * The Free ADP items card on Pro Shop, Orders, against a made-up CRM that answers the way
+ * The Free ADP and Tiger Leaders items card on Pro Shop, Orders, against a made-up CRM that answers the way
  * crm/src/adp-order-routes.ts does. The card may only show what the server said, and only send what
  * was picked and typed. Invented people only. Nothing here reaches a network.
  */
@@ -134,7 +134,7 @@ test('the card is an empty string in sample mode, before the first answer, when 
   assert.equal(first.page.card(first.ctx), '');
   assert.equal(first.calls.length, 1);
   await first.settle();
-  assert.match(first.page.card(first.ctx), /Free ADP items/);
+  assert.match(first.page.card(first.ctx), /Free ADP and Tiger Leaders items/);
   assert.equal(first.calls.length, 1, 'asked once per login and school');
   // Off, a server from before this card, and an answer that is not the card's.
   const off = boot({ on: false });
@@ -181,11 +181,12 @@ test('every headline is drawn as the server said it, with the title, the lede an
   const app = boot({ forms: [form({ program: 'tiger-leaders' }), form({ id: OTHER, student: null, applicantName: 'Avery <b>Other', email: 'a<b>@example.test', headline: 'Pick the student.' })] });
   const html = await app.draw();
   const seen = text(html);
-  for (const words of ['Free ADP items', 'Forms from the website. Each student gets one uniform and one Dragon combat weapon.', 'Open', 'Done', 'Tiger Leaders', 'ADP', 'Custom uniform', 'Dragon combat weapon, Youth',
-    'Waiting.', 'Value $199.00. Free with ADP.', 'Value $45.00. Free with ADP.', 'Middleweight uniform. An Adidas uniform is $50.00 more.', 'Youth, from the birth date on file.']) assert.ok(seen.includes(words), words);
+  for (const words of ['Free ADP and Tiger Leaders items', 'Forms from the website. Each student gets one uniform and one Dragon combat weapon.', 'Open', 'Done', 'Tiger Leaders', 'ADP', 'Custom uniform', 'Dragon combat weapon, Youth',
+    'Waiting.', 'Value $199.00. Free with ADP.', 'Value $45.00. Free with ADP.', 'Value $199.00. Free with Tiger Leaders.', 'Value $45.00. Free with Tiger Leaders.',
+    'Middleweight uniform. An Adidas uniform is $50.00 more.', 'Youth, from the birth date on file.']) assert.ok(seen.includes(words), words);
   // What a family typed is never markup.
   assert.ok(!html.includes('<b>Other') && html.includes('Avery &lt;b&gt;Other') && html.includes('a&lt;b&gt;@example.test'));
-  assert.match(html, /<section class="card adp" aria-label="Free ADP items">/);
+  assert.match(html, /<section class="card adp" aria-label="Free ADP and Tiger Leaders items">/);
   // Nothing waits.
   const empty = boot({ forms: [] });
   assert.ok(text(await empty.draw()).includes('No forms are waiting.'));
@@ -194,7 +195,7 @@ test('every headline is drawn as the server said it, with the title, the lede an
   await done.draw();
   assert.equal(done.page.handle('pos-adp-show', { getAttribute: (name: string) => (name === 'data-value' ? 'done' : null) }, done.ctx), true);
   const loading = done.page.card(done.ctx);
-  assert.ok(text(loading).includes('Free ADP items') && text(loading).includes('Loading'));
+  assert.ok(text(loading).includes('Free ADP and Tiger Leaders items') && text(loading).includes('Loading'));
   await done.settle();
   const shown = text(done.page.card(done.ctx));
   assert.ok(shown.includes('On Orders. Picked up.') && done.calls.some(call => /show=done/.test(call.path)));
@@ -242,7 +243,7 @@ test('each item line, each fact and each school group says what the server said'
 
 test('a button is there only when the server said this login may press it', async () => {
   const names: Array<[string, string, Row]> = [
-    ['match', 'Pick student', {}], ['details', 'Fix details', {}], ['approve', 'Approve', {}], ['fee', 'The fee is paid', {}], ['hold', 'Put on hold', {}], ['holdOff', 'Take off hold', {}],
+    ['match', 'Pick another student', {}], ['match', 'Pick student', { student: null }], ['details', 'Fix details', {}], ['approve', 'Approve', {}], ['fee', 'The fee is paid', {}], ['hold', 'Put on hold', {}], ['holdOff', 'Take off hold', {}],
     ['order', 'Order now', {}], ['decline', 'Decline', {}], ['reopen', 'Open again', {}],
   ];
   assert.deepEqual(buttons(await boot().draw()).filter(label => label !== 'Open' && label !== 'Done'), []);
@@ -486,7 +487,7 @@ test('no answer is never read as done, and a slow list never undoes a press', as
   const app = boot();
   await app.draw();
   app.page.changed();
-  assert.match(app.page.card(app.ctx), /Free ADP items/);
+  assert.match(app.page.card(app.ctx), /Free ADP and Tiger Leaders items/);
   await app.settle();
   assert.equal(app.calls.filter(call => call.method === 'GET').length, 2);
   app.page.reset();
@@ -601,7 +602,7 @@ test('on the Go Ninja side the card is an empty string and nothing is asked', as
   // The LVLUP side, an owner who sees both sides, and a page with no side switcher draw it.
   for (const side of ['lvlup', 'both', '']) {
     const app = boot({ side });
-    assert.match(await app.draw(), /Free ADP items/, side);
+    assert.match(await app.draw(), /Free ADP and Tiger Leaders items/, side);
     assert.equal(app.calls.length, 1, side);
   }
 });
@@ -754,8 +755,8 @@ test('a list that did not load says so, keeps the tabs, and has a Try again butt
   await app.settle();
   let html = app.page.card(app.ctx);
   // The card stays, with its heading and both tabs, and says what happened.
-  assert.match(html, /<section class="card adp" aria-label="Free ADP items">/);
-  assert.ok(text(html).includes('The free ADP list did not load. Nothing was changed.'));
+  assert.match(html, /<section class="card adp" aria-label="Free ADP and Tiger Leaders items">/);
+  assert.ok(text(html).includes('The list of free items did not load. Nothing was changed.'));
   assert.deepEqual(buttons(html), ['Open', 'Done', 'Try again']);
   assert.match(html, /<button type="button" class="big[^"]*" data-act="pos-adp-retry"/);
   // Drawing it again does not ask again by itself inside the minute.
@@ -766,7 +767,7 @@ test('a list that did not load says so, keeps the tabs, and has a Try again butt
   await app.tap('pos-adp-retry');
   assert.equal(app.calls.length, asked + 1);
   await app.settle();
-  assert.ok(text(app.page.card(app.ctx)).includes('The free ADP list did not load. Nothing was changed.'));
+  assert.ok(text(app.page.card(app.ctx)).includes('The list of free items did not load. Nothing was changed.'));
   broken = false;
   await app.tap('pos-adp-retry');
   await app.settle();
@@ -777,11 +778,94 @@ test('a list that did not load says so, keeps the tabs, and has a Try again butt
   await app.draw();
   await app.tap('pos-adp-show', { 'data-value': 'done' });
   await app.settle();
-  assert.ok(text(app.page.card(app.ctx)).includes('The free ADP list did not load.'));
+  assert.ok(text(app.page.card(app.ctx)).includes('The list of free items did not load.'));
   await app.tap('pos-adp-show', { 'data-value': 'open' });
   await app.settle();
   assert.ok(text(app.page.card(app.ctx)).includes('Waiting for a school lead to approve.'));
   // Before the first good answer nothing is drawn, as before.
   const first = boot({ answer: () => ({ ok: false, status: 500, body: null }) });
   assert.equal(await first.draw(), '');
+});
+
+test('a Tiger Leaders form says Tiger Leaders, a matched form says how it was matched, and the uniform keeps its size on the card', async () => {
+  // The wording follows the program of the form, on both items.
+  const tigers = text(await boot({ forms: [form({ program: 'tiger-leaders' })] }).draw());
+  assert.ok(tigers.includes('Value $199.00. Free with Tiger Leaders.') && tigers.includes('Value $45.00. Free with Tiger Leaders.'));
+  assert.ok(!tigers.includes('Free with ADP'), tigers);
+  const adp = text(await boot({ forms: [form()] }).draw());
+  assert.ok(adp.includes('Value $199.00. Free with ADP.') && !adp.includes('Free with Tiger Leaders'));
+  // The card has both programs in its name.
+  assert.match(await boot().draw(), /<h3>Free ADP and Tiger Leaders items<\/h3>/);
+
+  // Matched by itself, picked by staff, and not matched.
+  assert.ok(adp.includes('Matched to Riley Sample by the email and the name on the form.'));
+  const picked = text(await boot({ forms: [form({ matchedBy: 'staff' })] }).draw());
+  assert.ok(picked.includes('Student picked by staff.') && !picked.includes('Matched to'));
+  const nobody = await boot({ forms: [form({ student: null, matchedBy: null, headline: 'Pick the student.', may: { match: true } })] }).draw();
+  assert.ok(!text(nobody).includes('Matched to') && !text(nobody).includes('picked by staff'));
+  assert.deepEqual(buttons(nobody).filter(one => one !== 'Open' && one !== 'Done'), ['Pick student']);
+  assert.ok(buttons(await boot({ forms: [form({ may: { match: true } })] }).draw()).includes('Pick another student'));
+
+  // Once the uniform is on Orders the size and the name are still on the card.
+  const onOrders = text(await boot({ forms: [form({ headline: '', blockers: [], items: [placed('uniform'), placed('weapon')] })] }).draw());
+  assert.ok(onOrders.includes('On Orders. Needs ordering. Value $199.00. Free with ADP. Size 3. Name on the back: SAMPLE.'), onOrders);
+  assert.ok(!onOrders.includes('An Adidas uniform is'), 'the Adidas line is for a uniform that still waits');
+
+  // Youth and Adult are sizes of one item, so the shelf count says it is for both.
+  const sized = text(await boot({ forms: [form({ items: [placed('uniform'), placed('weapon', 'needs_ordering', { freeOnShelf: 2, shelfAllSizes: true })] })] }).draw());
+  assert.ok(sized.includes('2 on the shelf at Waunakee, Youth and Adult together. Check the size before you hand it over.'), sized);
+
+  // Not offered: the server's sentence is the headline, and no button is drawn that the server did not offer.
+  const refusal = 'Tiger Leaders is not offered at DeForest. Nothing will be ordered. A school lead declines this form.';
+  const deforest = await boot({ forms: [form({ program: 'tiger-leaders', schoolId: 'deforest', formSchoolId: 'deforest', headline: refusal, blockers: ['not_offered', 'approval', 'fee'], notOffered: true, may: { match: true, decline: true } })] }).draw();
+  assert.ok(text(deforest).includes(refusal));
+  assert.deepEqual(buttons(deforest).filter(one => one !== 'Open' && one !== 'Done'), ['Pick another student', 'Decline']);
+});
+
+test('on a held form Take off hold is the main button, and Approve is drawn only when the server offers it', async () => {
+  const held = form({ hold: { by: 'desk@example.test', on: '2027-01-13', note: 'Mom checks the size' }, headline: 'On hold. Mom checks the size. A school lead can take it off.', blockers: ['hold', 'approval', 'fee'],
+    may: { details: true, holdOff: true, decline: true } });
+  const html = await boot({ forms: [held] }).draw();
+  assert.deepEqual(buttons(html).filter(one => one !== 'Open' && one !== 'Done'), ['Fix details', 'Take off hold', 'Decline']);
+  assert.match(html, /<button type="button" class="big primary" data-act="pos-adp-hold-off"/);
+  assert.equal((html.match(/class="big primary"/g) || []).length, 1, 'one main button');
+  // A tap on Approve or The fee is paid that the server did not offer sends nothing.
+  const app = boot({ forms: [held] });
+  await app.draw();
+  await app.tap('pos-adp-approve', { 'data-value': 'yes' });
+  await app.tap('pos-adp-fee');
+  assert.equal(app.writes().length, 0);
+});
+
+test('only the first three forms are drawn until somebody asks for all, and the two items sit side by side', async () => {
+  const many = [1, 2, 3, 4, 5].map(n => form({ id: uid(n), applicantName: `Student ${n}`, student: { id: uid(900 + n), name: `Student ${n}` } }));
+  const app = boot({ forms: many });
+  let html = await app.draw();
+  assert.equal((html.match(/<article class="adp-form"/g) || []).length, 3);
+  assert.ok(text(html).includes('2 more forms.') && buttons(html).includes('Show all 5 forms'));
+  const asked = app.calls.length;
+  await app.tap('pos-adp-all', { 'data-id': '', 'data-value': 'yes' });
+  html = app.page.card(app.ctx);
+  assert.equal((html.match(/<article class="adp-form"/g) || []).length, 5);
+  assert.ok(buttons(html).includes('Show fewer') && !text(html).includes('more forms.'));
+  await app.tap('pos-adp-all', { 'data-id': '', 'data-value': 'no' });
+  assert.equal((app.page.card(app.ctx).match(/<article class="adp-form"/g) || []).length, 3);
+  assert.deepEqual([app.calls.length, app.writes().length], [asked, 0], 'folding asks nothing and sends nothing');
+  // Three forms or fewer: no fold line at all. Four: "1 more form."
+  assert.ok(!/pos-adp-all/.test(await boot({ forms: many.slice(0, 3) }).draw()));
+  assert.ok(text(await boot({ forms: many.slice(0, 4) }).draw()).includes('1 more form.'));
+  // A folded form that the server just answered about is drawn, so the answer is on the screen.
+  const last = boot({ forms: many.map((one, at) => (at === 4 ? { ...one, may: { ...one.may, hold: true } } : one)),
+    answer: call => (call.method === 'POST' ? { ok: false, status: 409, body: { on: true, error: { code: 'x', message: 'That did not work here.' } } } : undefined) });
+  await last.draw();
+  await last.tap('pos-adp-all', { 'data-id': '', 'data-value': 'yes' });
+  await last.tap('pos-adp-hold', { 'data-id': uid(5) });
+  await last.tap('pos-adp-all', { 'data-id': '', 'data-value': 'no' });
+  html = last.page.card(last.ctx);
+  assert.equal((html.match(/<article class="adp-form"/g) || []).length, 4, 'the form with the open box stays on the page');
+  assert.match(html, new RegExp(`data-form="${uid(5)}"`));
+  // The uniform and the weapon share one row on a wide screen, and stack on a phone.
+  assert.match(html, /<div class="adp-items"><div class="adp-item">/);
+  assert.match(CSS, /\.adp-items \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/);
+  assert.match(CSS, /@media \(max-width: 700px\) \{\s*\.adp-items \{ grid-template-columns: minmax\(0, 1fr\); \}/);
 });

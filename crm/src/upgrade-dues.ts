@@ -43,7 +43,7 @@ import {
   billFacts, dayWords, dollars, dueLabel, dueView, firstBillFrom, groupsOf, IN_FORCE_SQL, isPrepaid, isSplit, linePays, NEEDS_PAID_IN_FULL, PROGRAM_NAMES, registerFee, saveUpgrade, stopWith,
   upgradeViews, WORDS, yearDates, type DueView, type FlowLine,
 } from './upgrade-flow.ts';
-import { feeDiscountAllowed, lessFifteenCents, yearPayments } from './upgrade-rules.ts';
+import { feeDiscountAllowed, lessFifteenCents, staffMayDiscountFee, yearPayments } from './upgrade-rules.ts';
 import { openStepDownAsks } from './upgrade-step-down.ts';
 
 type Result = { status: number; body: unknown };
@@ -456,7 +456,7 @@ async function feeDiscount(pool: SqlPool, actor: Actor, upgradeId: string, body:
     const kind = String(upgrade.kind);
     if (discount > list) return stopWith(409, 'discount_too_big', WORDS.discountOverFee);
     if (!feeDiscountAllowed(kind, discount, list, platformRoleOf(actor) === 'owner')) {
-      return stopWith(409, 'discount_too_big', kind === 'adp' ? WORDS.discountStaff : WORDS.discountOwnerOnly);
+      return stopWith(409, 'discount_too_big', staffMayDiscountFee(kind) ? WORDS.discountStaff : WORDS.discountOwnerOnly);
     }
     if (discount > 0 && (note.length < 1 || note.length > 200)) return stopWith(409, 'discount_note_required', WORDS.discountNote);
     await client.query(

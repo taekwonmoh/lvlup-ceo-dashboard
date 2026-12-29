@@ -51,7 +51,7 @@ test('off, a school lead sets up the prices, cannot turn it on, and nothing says
   await page.click('tn-rules');
   await page.tap('tn-preset', 'Intra-School');
   await page.click('tn-save');
-  assert.deepEqual([page.sent[0].path, page.sent[0].body.version, page.sent[0].body.active, page.sent[0].body.rules.groups.map((one: any) => one.oneCents)], [T, 0, false, [3000, 3000, 5000, 6000, 6000]]);
+  assert.deepEqual([page.sent[0].path, page.sent[0].body.version, page.sent[0].body.active, page.sent[0].body.rules.groups.map((one: any) => one.oneCents)], [T, 0, false, [3000, 3000, 5000, 6000]]);
   assert.match(page.text(), /does not use them until you check “Use these events and prices for this tournament” and save again/);
 });
 

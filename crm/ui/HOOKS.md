@@ -131,7 +131,7 @@ While discounts are on, a cart with items has the class `sdc-fit` and two boxes:
 
 ## window.CrmAdpOrders (adp-orders.js), acts `pos-adp-`
 
-The Free ADP items card on Pro Shop, Orders: the forms from lvlupma.com and their two free items. `pos-desk.js` is not edited for it. It draws `card(ctx)` above the orders when this hook exists, and passes it every tap (`handle(act, el, ctx)`) and every box (`onInput(target)`) that starts with `pos-adp-`. The script tag sits before `pos-desk.js` in both pages.
+The Free ADP and Tiger Leaders items card on Pro Shop, Orders: the forms from lvlupma.com and their two free items. `pos-desk.js` is not edited for it. It draws `card(ctx)` above the orders when this hook exists, and passes it every tap (`handle(act, el, ctx)`) and every box (`onInput(target)`) that starts with `pos-adp-`. The script tag sits before `pos-desk.js` in both pages.
 
 | Call | What it does |
 |---|---|
@@ -166,6 +166,8 @@ Payments of a membership upgrade: the upgrade fee, a year paid in full, the rest
 
 `ctx` is `moneyCtx()` in `staff.js`. On the profile it also has `owner`, true for an owner login. `methods` are the saved cards and bank accounts of the family, as the payment plans get them.
 A payment is taken in two steps: `POST /v1/upgrades/:upgradeId/dues/:dueId/take` with `quote: true` shows the amount, the card or bank fee and the total, then the press sends only `paymentMethodId` and `expectedTotalCents` (and `checkedInvoice` after the server asked about an earlier charge). This file never sends an amount, a category or a key. The other calls are `.../close`, `/v1/upgrades/:upgradeId/fee-discount`, `/v1/memberships/:id/upgrade-year` and `/v1/upgrades/step-downs/:id/finish`. The Upgrade step itself is in `plan-change.js` and is drawn only when a transfer preview carries `upgrade`.
+
+**An upgrade fee that is not paid when a student leaves the program** (owner, December 29, 2026: "Ask me each time"). The server stops the change for everybody but an owner (`409 fee_unpaid`, with `unpaidFee` and `askOwner: true`). `plan-change.js` shows that sentence as it comes. For an owner the transfer preview carries `unpaidFee` (`dueId`, `cents`, `programName`, `state`, `message`, `tick`): the confirm step draws the message and a box with key `fee`, and the save sends `unpaidFee: { dueId, decision: 'stays_open' }` only when the box is ticked. A step down a family asked for carries the same `unpaidFee` on its row in `GET /v1/upgrades/due`, and `canFinish` is true only for an owner then. This file draws the message, Open profile, and for an owner a box (`ud-down-fee`), and sends the same answer with `.../finish`. Neither file decides anything about the fee: taking it and closing it stay on the Upgrade payments card.
 
 ## window.CrmLeadProfile (lead-profile.js), acts `lp-`
 

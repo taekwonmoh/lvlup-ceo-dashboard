@@ -201,7 +201,10 @@ async function readList(pool: SqlPool, actor: Actor, role: DiscountRole, search:
   out.groups = [...new Set(sold.flatMap(item => (item.group ? [item.group] : [])))].sort();
   out.customStyles = prices.filter(row => row.active && row.product === 'uniform' && row.part === 'style').map(row => ({ code: row.code, name: row.label }));
   out.planGroups = PLAN_GROUPS.filter(group => group !== 'fee' && group !== 'other').map(code => ({ code, name: planGroupName(code) }));
-  out.schools = schoolIds().filter(id => canSeeLocation(actor, id)).map(id => ({ id, name: LOCATION_NAMES[id], brand: brandOf(id) }));
+  // Every school, also for a discount manager who works at one: a manager makes rules for all schools
+  // (owner, December 29, 2026). Only a login that may set up rules gets this far. A rule is not a
+  // student's record, and the server never limited a rule to the schools of who saved it.
+  out.schools = schoolIds().map(id => ({ id, name: LOCATION_NAMES[id], brand: brandOf(id) }));
   out.applyRoles = [{ code: 'front_desk', name: 'Front desk' }, { code: 'coach', name: 'Instructors' }, { code: 'school_lead', name: 'School leads' }];
   if (role === 'owner') {
     out.admins = await readAdmins(pool);

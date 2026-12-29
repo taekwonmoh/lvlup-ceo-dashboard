@@ -73,10 +73,14 @@ const noMoney = async () => {
   assert.equal(Number((await w.one(`select count(*)::int as n from manual_payments`)).n), 0);
   assert.equal(Number((await w.one(`select count(*)::int as n from billing_gateway_claims`)).n), 0);
 };
-/** A student the front desk upgraded to ADP today, in this round: the records say what was added. */
-async function upgradedKid(over: { cadence?: string; name?: string } = {}) {
+/** The upgrade fee was taken. With a fee that is not paid a step down waits for an owner, and that has its own tests. */
+const feePaid = (kid: Kid) => w.pool.query(
+  `update membership_upgrade_dues d set state = 'paid', paid_on = $2::date from membership_upgrades u where u.id = d.upgrade_id and u.membership_id = $1 and d.kind = 'fee' and d.state = 'due'`, [kid.membership, TODAY]);
+/** A student the front desk upgraded to ADP today, in this round: the records say what was added. The fee is paid unless the test says not. */
+async function upgradedKid(over: { cadence?: string; name?: string; feeOpen?: boolean } = {}) {
   const kid = await w.kid({ name: over.name || 'Jo', cents: 19900, cadence: over.cadence || 'monthly', dueOn: DUE });
   ok(await w.call(desk, 'POST', `/v1/memberships/${kid.membership}/transfer`, { toPlanId: adp, upgrade: { agreed: true } }));
+  if (!over.feeOpen) await feePaid(kid);
   return kid;
 }
 
@@ -123,9 +127,9 @@ test('a family steps a student down: it starts with the next bill, the price is 
   assert.equal((await stepDowns(kid))[0].state, 'done');
   const bills = (await planBillingRun(w.pool as any, { on: DUE, locationIds: ['waunakee'] })).lines.filter(one => one.membershipId === kid.membership);
   assert.deepEqual(bills.map(one => [one.dueOn, one.action, one.priceCents]), [[DUE, 'charge', 19900]]);
-  // No money came back and none was taken. The fee that was still to pay stays to pay.
+  // No money came back and none was taken. The upgrade fee that was paid stays paid.
   await noMoney();
-  assert.deepEqual((await w.rows(`select d.kind, d.state from membership_upgrade_dues d join membership_upgrades u on u.id = d.upgrade_id where u.membership_id = $1`, [kid.membership])), [{ kind: 'fee', state: 'due' }]);
+  assert.deepEqual((await w.rows(`select d.kind, d.state from membership_upgrade_dues d join membership_upgrades u on u.id = d.upgrade_id where u.membership_id = $1`, [kid.membership])), [{ kind: 'fee', state: 'paid' }]);
   // The student is on the standard membership now, so there is nothing to step down.
   assert.deepEqual((await page(parent.login)).stepDown.students, []);
 });
@@ -388,6 +392,7 @@ test('a Tiger Leader who moved to ADP steps down to the standard price both upgr
   const kid = await w.kid({ name: 'Pia', cents: 18900, dueOn: DUE });
   ok(await change(desk, kid, { toPlanId: tigers, upgrade: { agreed: true } }));
   ok(await change(desk, kid, { toPlanId: adp, upgrade: { agreed: true } }));
+  await feePaid(kid);
   // $189.00 plus $30.00 for Tiger Leaders, plus $30.00 more for ADP.
   assert.equal((await line(kid)).amount_cents, 24900);
   const seen = await shown(kid);
@@ -409,4 +414,131 @@ test('the front desk sees a step down the school was asked for, and only a manag
   ok(await ask(parent.login, { membershipId: kid.membership, expectedOn: DUE, expectedAfterCents: null, agree: true }));
   const can = async (who: string) => ok(await w.call(who, 'GET', '/v1/upgrades/due?locationId=waunakee')).stepDowns.map((row: any) => row.canFinish);
   assert.deepEqual([await can(desk), await can(manager), await can(owner)], [[false], [true], [true]]);
+});
+
+// --- An upgrade fee that is not paid: "Ask me each time" (owner, December 29, 2026) ---------------
+
+const feeRows = (kid: Kid) => w.rows(
+  `select d.id::text as id, u.id::text as upgrade, d.state, d.amount_cents from membership_upgrade_dues d join membership_upgrades u on u.id = d.upgrade_id where u.membership_id = $1 and d.kind = 'fee' order by d.created_at`, [kid.membership]);
+const list = async (who: string) => ok(await w.call(who, 'GET', '/v1/upgrades/due?locationId=waunakee')).stepDowns;
+const NOT_PAID = 'The $349.00 upgrade fee for Athlete Development Program is not paid.';
+const ASK_OWNER = `${NOT_PAID} An owner decides what happens to the fee before this student leaves the program. Nothing was changed.`;
+const OWNER_PICKS = `${NOT_PAID} Take it or close it under Upgrade payments first. Or tick the box to leave it open.`;
+
+test('an upgrade fee that is not paid: the family ask is never saved by itself, and only an owner finishes it, with an answer about the fee', async () => {
+  const kid = await upgradedKid({ feeOpen: true });
+  const parent = await parentOf(kid);
+  const fee = (await feeRows(kid))[0];
+  assert.deepEqual([fee.state, fee.amount_cents], ['due', 34900]);
+  // The price could be worked out, but nothing is offered: the school is asked. The family is told nothing about the fee.
+  const seen = (await page(parent.login)).stepDown.students[0];
+  assert.deepEqual([seen.can, seen.why, seen.onDate, seen.nowCents, seen.afterCents], [true, '', DUE, 25900, null]);
+  assert.equal(JSON.stringify(seen).includes('fee'), false);
+  refused(await ask(parent.login, { membershipId: kid.membership, expectedOn: DUE, expectedAfterCents: 19900, agree: true }), 409, 'changed');
+  const saved = ok(await ask(parent.login, { membershipId: kid.membership, expectedOn: DUE, expectedAfterCents: null, agree: true }));
+  assert.deepEqual([saved.student.asked.state, saved.student.asked.afterCents], ['asked', null]);
+  // No change waits, so the morning job changes nothing and the family pays as before.
+  assert.deepEqual(await waiting(kid), []);
+  assert.deepEqual((await applyDueTransfers(w.pool as any, DUE)).applied, 0);
+  assert.deepEqual(await line(kid), { amount_cents: 25900, billing_cadence: 'monthly', plan_name: 'Athlete Development Program' });
+
+  // The list names the fee. The front desk and a manager are told an owner decides. An owner is offered the form.
+  const row = (await stepDowns(kid))[0];
+  for (const who of [desk, manager]) {
+    const mine = (await list(who))[0];
+    assert.deepEqual([mine.id, mine.canFinish, mine.unpaidFee.cents, mine.unpaidFee.dueId, mine.unpaidFee.state, mine.unpaidFee.message],
+      [row.id, false, 34900, fee.id, 'due', `${NOT_PAID} An owner decides what happens to the fee, and then sets the plan and the price.`]);
+  }
+  const forOwner = (await list(owner))[0];
+  assert.deepEqual([forOwner.canFinish, forOwner.unpaidFee.message, forOwner.unpaidFee.tick],
+    [true, OWNER_PICKS, 'Leave the fee open. It stays on the list of upgrade payments, and this change does not charge it.']);
+
+  const finish = (who: string, body: Record<string, unknown>) => w.call(who, 'POST', `/v1/upgrades/step-downs/${row.id}/finish`, { toPlanId: standard, amountCents: 19900, ...body });
+  const open = { dueId: fee.id, decision: 'stays_open' };
+  // A manager cannot finish it, with or without an answer about the fee. Neither can the front desk.
+  refused(await finish(desk, { unpaidFee: open }), 403, 'forbidden', 'A manager sets the plan and the price of a step down.');
+  for (const body of [{}, { unpaidFee: open }]) {
+    const stopped = await finish(manager, body);
+    refused(stopped, 409, 'fee_unpaid', ASK_OWNER);
+    assert.deepEqual([stopped.body.askOwner, stopped.body.unpaidFee.cents, stopped.body.charged], [true, 34900, false]);
+  }
+  // An owner is stopped until the answer names this fee.
+  for (const body of [{}, { unpaidFee: true }, { unpaidFee: { decision: 'stays_open' } }, { unpaidFee: { dueId: fee.upgrade, decision: 'stays_open' } }, { unpaidFee: { dueId: fee.id, decision: 'not_owed' } }]) {
+    const stopped = await finish(owner, body);
+    refused(stopped, 409, 'fee_unpaid', `${OWNER_PICKS} Nothing was changed.`);
+    assert.equal(stopped.body.askOwner, false);
+  }
+  assert.deepEqual([await waiting(kid), (await stepDowns(kid))[0].state], [[], 'asked']);
+
+  // The owner leaves the fee open. The step down is saved, the answer is on record, and the fee row is as it was.
+  const done = ok(await finish(owner, { unpaidFee: open }));
+  assert.deepEqual([done.saved, done.onDate, done.amountCents, done.charged], [true, DUE, 19900, false]);
+  assert.deepEqual([(await stepDowns(kid))[0].state, (await waiting(kid)).length], ['saved', 1]);
+  const log = await w.rows(`select actor_email, detail from audit_log where action = 'upgrade_fee_left_open' and entity_id = $1`, [kid.membership]);
+  assert.deepEqual(log.map(one => [one.actor_email, one.detail.dueId, one.detail.amountCents, one.detail.decision, one.detail.charged, one.detail.transferId]),
+    [['owner@example.test', fee.id, 34900, 'stays_open', false, (await waiting(kid))[0].id]]);
+  assert.deepEqual((await feeRows(kid)).map(one => one.state), ['due']);
+  // Until the day the student is still in the program, so a school lead can still take the fee.
+  const due = async (who: string) => ok(await w.call(who, 'GET', '/v1/upgrades/due?locationId=waunakee')).dues.map((one: any) => [one.kind, one.amountCents, one.canTake, one.why]);
+  assert.deepEqual(await due(manager), [['fee', 34900, true, '']]);
+  // On the day the change is made. The fee is not charged by it, and after it only an owner closes it.
+  await applyDueTransfers(w.pool as any, DUE);
+  assert.deepEqual(await line(kid), { amount_cents: 19900, billing_cadence: 'monthly', plan_name: 'Standard' });
+  assert.deepEqual((await feeRows(kid)).map(one => one.state), ['due']);
+  refused(await w.call(manager, 'POST', `/v1/upgrades/${fee.upgrade}/dues/${fee.id}/take`, { quote: true }), 409, 'upgrade_ended',
+    'This student is not in this program now. This is not charged here. An owner closes it.');
+  await noMoney();
+});
+
+test('once an owner closed the fee, or it is paid, the step down is as it was for everybody', async () => {
+  // Closed as not owed by an owner: the family is offered the price again and saves it by itself.
+  const kid = await upgradedKid({ feeOpen: true });
+  const parent = await parentOf(kid);
+  const fee = (await feeRows(kid))[0];
+  assert.equal((await shown(kid)).afterCents, null);
+  refused(await w.call(manager, 'POST', `/v1/upgrades/${fee.upgrade}/dues/${fee.id}/close`, { outcome: 'not_owed', note: 'Agreed with the family' }), 403, 'forbidden');
+  ok(await w.call(owner, 'POST', `/v1/upgrades/${fee.upgrade}/dues/${fee.id}/close`, { outcome: 'not_owed', note: 'Agreed with the family' }));
+  assert.equal((await shown(kid)).afterCents, 19900);
+  const saved = ok(await ask(parent.login, { membershipId: kid.membership, expectedOn: DUE, expectedAfterCents: 19900, agree: true }));
+  assert.equal(saved.student.asked.state, 'saved');
+  assert.equal(await w.rows(`select 1 from audit_log where action = 'upgrade_fee_left_open'`).then(rows => rows.length), 0);
+
+  // An ask that was waiting for an owner: once the fee is paid a manager finishes it, and the list no longer names a fee.
+  const other = await upgradedKid({ feeOpen: true, name: 'Kit' });
+  const otherParent = await parentOf(other);
+  ok(await ask(otherParent.login, { membershipId: other.membership, expectedOn: DUE, expectedAfterCents: null, agree: true }));
+  const row = (await stepDowns(other))[0];
+  assert.deepEqual((await list(manager)).map((one: any) => [one.id, one.canFinish, !!one.unpaidFee]), [[row.id, false, true]]);
+  await feePaid(other);
+  assert.deepEqual((await list(manager)).map((one: any) => [one.id, one.canFinish, one.unpaidFee]), [[row.id, true, null]]);
+  ok(await w.call(manager, 'POST', `/v1/upgrades/step-downs/${row.id}/finish`, { toPlanId: standard, amountCents: 19900 }));
+  assert.equal((await stepDowns(other))[0].state, 'saved');
+  await noMoney();
+});
+
+test('with the upgrade step off nobody is asked about a fee: the step down is as it was', async () => {
+  const kid = await upgradedKid({ feeOpen: true });
+  const parent = await parentOf(kid);
+  assert.equal((await shown(kid)).afterCents, null);
+  await flags('upgrade_step_down');
+  assert.equal((await shown(kid)).afterCents, 19900);
+  const saved = ok(await ask(parent.login, { membershipId: kid.membership, expectedOn: DUE, expectedAfterCents: 19900, agree: true }));
+  assert.equal(saved.student.asked.state, 'saved');
+  assert.deepEqual((await feeRows(kid)).map(one => one.state), ['due']);
+  await noMoney();
+});
+
+test('a payment of the fee that is still being checked is asked the same way, in its own words', async () => {
+  const kid = await upgradedKid({ feeOpen: true });
+  const parent = await parentOf(kid);
+  const fee = (await feeRows(kid))[0];
+  await w.pool.query(`update membership_upgrade_dues set state = 'charging', attempts = 1 where id = $1`, [fee.id]);
+  assert.equal((await shown(kid)).afterCents, null);
+  ok(await ask(parent.login, { membershipId: kid.membership, expectedOn: DUE, expectedAfterCents: null, agree: true }));
+  const row = (await stepDowns(kid))[0];
+  const checking = 'A payment of the $349.00 upgrade fee for Athlete Development Program is still being checked.';
+  assert.equal((await list(manager))[0].unpaidFee.message, `${checking} An owner decides what happens to the fee, and then sets the plan and the price.`);
+  refused(await w.call(manager, 'POST', `/v1/upgrades/step-downs/${row.id}/finish`, { toPlanId: standard, amountCents: 19900 }), 409, 'fee_unpaid',
+    `${checking} An owner decides what happens to the fee before this student leaves the program. Nothing was changed.`);
+  assert.deepEqual((await feeRows(kid)).map(one => one.state), ['charging']);
 });

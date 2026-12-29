@@ -88,9 +88,12 @@ beforeEach(async () => {
 test('both switches start off, and the switch names of every other file stay', async () => {
   const sql = readFileSync(new URL('../migrations/267_tournaments.sql', import.meta.url), 'utf8');
   const names = async () => String((await pool.query(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'crm_feature_flags_key_check'`)).rows[0].def);
+  // The names, whatever order the check lists them in. Running the file again writes the same names in another order.
+  const keysOf = (def: string) => [...def.matchAll(/'([a-z0-9_]+)'::text/g)].map(row => row[1]).sort();
   const before = await names();
   await pool.query(sql);
-  assert.equal(await names(), before);
+  assert.deepEqual(keysOf(await names()), keysOf(before));
+  assert.ok(keysOf(before).length >= 50);
   for (const key of ['tournament_paid_list', 'tournament_notice', 'participant_email', 'newsletter_studio', 'first_class_followups', 'waiver_easy_sign']) assert.match(before, new RegExp(`'${key}'`));
   assert.match(sql, /'tournament_paid_list', false/);
   assert.match(sql, /'tournament_notice', false/);

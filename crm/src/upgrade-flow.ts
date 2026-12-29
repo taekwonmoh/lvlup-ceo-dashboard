@@ -22,7 +22,7 @@ import { loadMerchantFee } from './pos-method.ts';
 import { FRESH, type Sql } from './query.ts';
 import { canEnroll, platformRoleOf } from './scope.ts';
 import {
-  BACKGROUND_CHECK_CENTS, feeDiscountAllowed, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS,
+  BACKGROUND_CHECK_CENTS, feeDiscountAllowed, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, staffMayDiscountFee, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS,
   IN_FORCE_SQL, upgradeKind, upgradeRhythm, upgradeTuitionCents, yearPayments, type UpgradeRhythm,
 } from './upgrade-rules.ts';
 
@@ -436,7 +436,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const discountCents = listCents > 0 ? ask.feeDiscountCents : 0;
   if (discountCents > listCents) return { stop: stopWith(409, 'discount_too_big', WORDS.discountOverFee) };
   if (!feeDiscountAllowed(kind, discountCents, listCents, owner)) {
-    return { stop: stopWith(409, 'discount_too_big', kind === 'adp' ? WORDS.discountStaff : WORDS.discountOwnerOnly) };
+    return { stop: stopWith(409, 'discount_too_big', staffMayDiscountFee(kind) ? WORDS.discountStaff : WORDS.discountOwnerOnly) };
   }
   if (discountCents > 0 && (ask.feeDiscountNote.length < 1 || ask.feeDiscountNote.length > 200)) return { stop: stopWith(409, 'discount_note_required', WORDS.discountNote) };
   const feeDue = listCents - discountCents;
@@ -551,7 +551,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const warnings: Array<{ code: string; message: string }> = [];
   const atRegister = feeDue > 0 ? await registerFee(db, student.memberId, c.today) : null;
   if (atRegister) warnings.push({ code: 'fee_at_register', message: WORDS.feeAtRegister(atRegister.cents, atRegister.on) });
-  const maxDiscount = listCents === 0 ? 0 : owner ? listCents : kind === 'adp' ? Math.min(STAFF_FEE_DISCOUNT_MAX_CENTS, listCents) : 0;
+  const maxDiscount = listCents === 0 ? 0 : owner ? listCents : staffMayDiscountFee(kind) ? Math.min(STAFF_FEE_DISCOUNT_MAX_CENTS, listCents) : 0;
   const block = {
     kind, programName,
     tuition: { rule: tuitionRule, standardCents, addCents, newCents, pays: paysWords(cadence), cadence, agreed: typed },
@@ -612,6 +612,81 @@ async function feeAlreadyPaid(db: Reader, memberId: string, kind: 'adp' | 'tiger
  * student that is still in force. An upgrade that still waits on this same membership does not count:
  * a new save takes its place and cancels it with its fee.
  */
+// ---------------------------------------------------------------------------
+// An upgrade fee that is not paid when the student leaves the program.
+// The owner's answer (December 29, 2026): "Ask me each time." So the CRM stops. It does not decide
+// whether the fee is still owed, and nobody but an owner lets the change go on.
+// ---------------------------------------------------------------------------
+
+export type UnpaidFee = {
+  dueId: string; upgradeId: string; kind: string; programName: string; cents: number;
+  /** `charging`: a try is out and its answer is not known yet. */
+  state: 'due' | 'charging';
+};
+
+async function openFee(db: Reader, membershipId: string): Promise<{ fee: UnpaidFee; toPlanId: string | null } | null> {
+  const row = (await db.query(
+    `/* upgrade-fee-unpaid */ select d.id::text as due_id, u.id::text as upgrade_id, u.kind, u.to_plan_id::text as to_plan_id, d.amount_cents, d.state
+       from membership_upgrade_dues d join membership_upgrades u on u.id = d.upgrade_id
+      where u.membership_id = $1 and u.state = 'active' and d.kind = 'fee' and d.state in ('due', 'charging') and ${IN_FORCE_SQL} ${FRESH}
+      order by d.created_at, d.id limit 1`, [membershipId])).rows[0];
+  if (!row) return null;
+  return {
+    fee: {
+      dueId: String(row.due_id), upgradeId: String(row.upgrade_id), kind: String(row.kind), programName: PROGRAM_NAMES[String(row.kind)] || 'the program', cents: Number(row.amount_cents),
+      state: row.state === 'charging' ? 'charging' : 'due',
+    },
+    toPlanId: row.to_plan_id ? String(row.to_plan_id) : null,
+  };
+}
+
+/** The fee of an upgrade of this membership that is in force and not paid. Null: there is none. */
+export async function unpaidFeeOf(db: Reader, membershipId: string): Promise<UnpaidFee | null> {
+  return (await openFee(db, membershipId))?.fee || null;
+}
+
+/** The same fee, but only when the plan the student moves to takes them out of the program the fee was for. */
+export async function unpaidFeeOnLeaving(db: Reader, membershipId: string, toPlan: { id: string; name: string }): Promise<UnpaidFee | null> {
+  const open = await openFee(db, membershipId);
+  if (!open || open.toPlanId === toPlan.id) return null;
+  const group = (await groupsOf(db, [toPlan.name])).get(toPlan.name) || '';
+  // The same test IN_FORCE_SQL makes: Legacy stays Legacy, and ADP and Tiger Leaders are one family.
+  if ((open.fee.kind === 'legacy' ? ['legacy'] : ['adp', 'tigers']).includes(group)) return null;
+  return open.fee;
+}
+
+export const UNPAID_FEE_WORDS = {
+  what: (fee: UnpaidFee) => (fee.state === 'charging'
+    ? `A payment of the ${dollars(fee.cents)} upgrade fee for ${fee.programName} is still being checked.`
+    : `The ${dollars(fee.cents)} upgrade fee for ${fee.programName} is not paid.`),
+  askOwner: 'An owner decides what happens to the fee before this student leaves the program. Nothing was changed.',
+  askOwnerFinish: 'An owner decides what happens to the fee, and then sets the plan and the price.',
+  ownerPicks: 'Take it or close it under Upgrade payments first. Or tick the box to leave it open.',
+  tick: 'Leave the fee open. It stays on the list of upgrade payments, and this change does not charge it.',
+  nothing: 'Nothing was changed.',
+};
+
+/** What an owner sent with the save: the fee that was on the screen, left open. Nothing else is a decision. */
+export function leavesFeeOpen(raw: unknown, fee: UnpaidFee): boolean {
+  const ask = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  return ask.decision === 'stays_open' && String(ask.dueId || '').toLowerCase() === fee.dueId;
+}
+
+/**
+ * The stop for a change that takes the student out of the program with the fee not paid. Null: go on.
+ * Anybody but an owner is stopped, on the first look too. An owner sees the question on the first look
+ * and is stopped on the save until the answer names this fee.
+ */
+export function unpaidFeeStop(fee: UnpaidFee | null, actor: Actor, raw: unknown, preview: boolean): Result | null {
+  if (!fee) return null;
+  if (!isOwner(actor)) return stopWith(409, 'fee_unpaid', `${UNPAID_FEE_WORDS.what(fee)} ${UNPAID_FEE_WORDS.askOwner}`, { unpaidFee: fee, askOwner: true });
+  if (preview || leavesFeeOpen(raw, fee)) return null;
+  return stopWith(409, 'fee_unpaid', `${UNPAID_FEE_WORDS.what(fee)} ${UNPAID_FEE_WORDS.ownerPicks} ${UNPAID_FEE_WORDS.nothing}`, { unpaidFee: unpaidFeeView(fee), askOwner: false });
+}
+
+/** What the page shows an owner before the save. */
+export const unpaidFeeView = (fee: UnpaidFee) => ({ ...fee, message: `${UNPAID_FEE_WORDS.what(fee)} ${UNPAID_FEE_WORDS.ownerPicks}`, tick: UNPAID_FEE_WORDS.tick });
+
 async function feeStillOpen(db: Reader, memberId: string, membershipId: string, kind: 'adp' | 'tiger_leaders' | 'legacy'): Promise<boolean> {
   const family = kind === 'legacy' ? ['legacy'] : ['adp', 'tiger_leaders'];
   return !!(await db.query(
@@ -984,9 +1059,9 @@ export async function upgradeViews(db: Reader, actor: Actor, where: string, para
       pays: paysWords(row.cadence), agreed: row.agreed === true, keepOldBills: Number(row.keep_old_bills || 0),
       fee: {
         listCents: Number(row.fee_list_cents || 0), discountCents: Number(row.fee_discount_cents || 0), dueCents: Number(row.fee_list_cents || 0) - Number(row.fee_discount_cents || 0),
-        // Only an owner takes money off a Tiger Leaders or a Legacy fee, so nobody else is offered the button.
+        // Only an owner takes money off a Legacy fee, so nobody else is offered the button.
         discountNote: String(row.fee_discount_note || ''),
-        canChangeDiscount: mayChange && row.state !== 'cancelled' && fee?.state === 'due' && (String(row.kind) === 'adp' || isOwner(actor)),
+        canChangeDiscount: mayChange && row.state !== 'cancelled' && fee?.state === 'due' && (staffMayDiscountFee(String(row.kind)) || isOwner(actor)),
       },
       prepaid: row.prepaid_rhythm ? { rhythm: String(row.prepaid_rhythm), periodsLeft: Number(row.prepaid_periods || 0), choice: String(row.prepaid_choice || '') } : null,
       dues: mine, createdBy: String(row.created_by || ''), createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at ? String(row.created_at) : null,

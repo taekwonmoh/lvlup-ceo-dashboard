@@ -1,5 +1,5 @@
 /*
- * Free ADP items: the card at the top of Pro Shop, Orders.
+ * Free ADP and Tiger Leaders items: the card at the top of Pro Shop, Orders.
  *
  * A family sends the ADP or Tiger Leaders form on the website. Each form is one block here, with one
  * line that says why it still waits. The server decides everything (crm/src/adp-orders.ts and
@@ -21,6 +21,9 @@
   var SIZE_WORDS = { youth: 'Youth', adult: 'Adult' };
   var FROM_WORDS = { birth_date: 'from the birth date on file', form: 'from the form', staff: 'picked by staff' };
   var NO_ANSWER = 'No answer came back. Refresh the page and look before you try again.';
+  var TITLE = 'Free ADP and Tiger Leaders items';
+  /** How many forms are drawn before the rest are folded away, so the order list under the card stays near. */
+  var FIRST_FORMS = 3;
 
   /** The answer of GET /v1/pro-shop/adp-orders: { key, state: 'loading' | 'ready' | 'off' | 'error', body, stale }. */
   var list = null;
@@ -35,6 +38,8 @@
   var seen = '';
   /** When the last press was answered. A list asked before that is not shown. */
   var pressedAt = 0;
+  /** Every form is drawn, not only the first few. */
+  var showAll = false;
 
   function said(res, fallback) { return (res && res.body && res.body.error && res.body.error.message) || fallback; }
   function silent(res) { return !res || res.offline || !res.status || res.status >= 500; }
@@ -242,19 +247,23 @@
     else if (item.state === 'declined') says = 'Declined by ' + (item.closedBy || 'a school lead') + ' on ' + longDay(item.closedOn) + '. ' + (item.note || '');
     else if (item.state === 'taken_back') says = 'Taken back on ' + longDay(item.closedOn) + '.';
     var more = [];
-    if (item.valueCents != null) more.push('Value ' + money(ctx, item.valueCents) + '. Free with ADP.');
-    if (item.item === 'uniform' && item.state === 'waiting') {
-      if (form.uniformSize || form.nameOnUniform) more.push('Size ' + (form.uniformSize || 'not given') + '. Name on the back: ' + (form.nameOnUniform || 'not given') + '.');
-      more.push('Middleweight uniform. An Adidas uniform is ' + money(ctx, (list.body.settings || {}).adidasExtraCents) + ' more.');
+    // A Tiger Leaders form says Tiger Leaders, as the family's page does.
+    if (item.valueCents != null) more.push('Value ' + money(ctx, item.valueCents) + '. Free with ' + (PROGRAMS[form.program] || 'ADP') + '.');
+    // The size and the name stay on the card once the uniform is on Orders, so nobody has to find the order line.
+    if (item.item === 'uniform' && (item.state === 'waiting' || item.state === 'placed') && (form.uniformSize || form.nameOnUniform)) {
+      more.push('Size ' + (form.uniformSize || 'not given') + '. Name on the back: ' + (form.nameOnUniform || 'not given') + '.');
     }
+    if (item.item === 'uniform' && item.state === 'waiting') more.push('Middleweight uniform. An Adidas uniform is ' + money(ctx, (list.body.settings || {}).adidasExtraCents) + ' more.');
     if (item.item === 'weapon' && form.weaponSize && item.state === 'waiting') more.push(SIZE_WORDS[form.weaponSize] + ', ' + (FROM_WORDS[form.weaponSizeFrom] || 'from the form') + '.');
     var shelf = item.item === 'weapon' && item.mayHandOver && item.freeOnShelf != null;
-    if (shelf) more.push(item.freeOnShelf > 0 ? item.freeOnShelf + ' on the shelf at ' + schoolName(ctx, form.schoolId) + '.' : 'None on the shelf. Order it on Orders.');
+    // Youth and Adult are sizes of one item, and the shelf is counted for the item.
+    if (shelf) more.push(item.freeOnShelf > 0 ? item.freeOnShelf + ' on the shelf at ' + schoolName(ctx, form.schoolId) + (item.shelfAllSizes ? ', Youth and Adult together. Check the size before you hand it over.' : '.') : 'None on the shelf. Order it on Orders.');
     var acts = '';
     if (item.mayHandOver && (item.freeOnShelf == null || item.freeOnShelf > 0)) acts += button(esc, 'pos-adp-handover', 'Hand over from the shelf', form.id);
     if (form.may.takeBack && item.state === 'placed' && item.saleKey) acts += button(esc, 'pos-adp-takeback', 'Take back', form.id, { item: item.item });
+    // One line of small print for each item, so a form is short.
     return '<div class="adp-item"><div><strong>' + esc(item.label) + '</strong><span class="adp-says"> ' + esc(says.trim()) + '</span>' +
-      more.map(function (text) { return '<div class="meta">' + esc(text) + '</div>'; }).join('') + '</div>' +
+      (more.length ? '<div class="meta">' + esc(more.join(' ')) + '</div>' : '') + '</div>' +
       (acts ? '<div class="adp-acts">' + acts + '</div>' : '') + '</div>';
   }
 
@@ -274,6 +283,9 @@
     var may = form.may || {};
     var mine = open && open.id === form.id;
     var facts = [];
+    // Whether the CRM found the student by itself, or a person picked.
+    if (form.student && form.matchedBy === 'auto') facts.push('Matched to ' + form.student.name + ' by the email and the name on the form.');
+    if (form.student && form.matchedBy === 'staff') facts.push('Student picked by staff.');
     if (form.formSchoolId && form.schoolId && form.formSchoolId !== form.schoolId) facts.push('Form said ' + schoolName(ctx, form.formSchoolId) + '.');
     if (form.familySchool === 'here') facts.push(form.formSchoolId ? 'This form came for ' + schoolName(ctx, form.formSchoolId) + '. The family has a student at your school.' : 'The family has a student at your school.');
     if (form.familySchool === 'elsewhere') facts.push('No student at your school fits this family. The student\'s school sees this form too.');
@@ -283,14 +295,15 @@
     if (form.approved) facts.push('Approved by ' + (form.approved.by || 'a school lead') + ' on ' + longDay(form.approved.on) + '.');
     if (form.fee === 'confirmed' && form.feeNote) facts.push('Fee confirmed. ' + form.feeNote);
     var acts = '';
-    if (may.match) acts += button(esc, 'pos-adp-pick', 'Pick student', form.id);
+    if (may.match) acts += button(esc, 'pos-adp-pick', form.student ? 'Pick another student' : 'Pick student', form.id);
     if (may.details) acts += button(esc, 'pos-adp-details', 'Fix details', form.id);
     if (may.details && form.checkSize) acts += button(esc, 'pos-adp-size-ok', 'Size is right', form.id);
     if (may.approve) acts += form.approved ? button(esc, 'pos-adp-approve', 'Take approval back', form.id, { value: 'back' }) : button(esc, 'pos-adp-approve', 'Approve', form.id, { value: 'yes', cls: 'big primary' });
     if (may.fee) acts += button(esc, 'pos-adp-fee', 'The fee is paid', form.id);
     if (may.order) acts += button(esc, 'pos-adp-order', 'Order now', form.id, { cls: 'big primary' });
     if (may.hold) acts += button(esc, 'pos-adp-hold', 'Put on hold', form.id);
-    if (may.holdOff) acts += button(esc, 'pos-adp-hold-off', 'Take off hold', form.id);
+    // On a held form this is the main button: nothing else moves until the hold is off.
+    if (may.holdOff) acts += button(esc, 'pos-adp-hold-off', 'Take off hold', form.id, { cls: 'big primary' });
     if (may.decline) acts += button(esc, 'pos-adp-decline', 'Decline', form.id);
     if (may.reopen) acts += button(esc, 'pos-adp-reopen', 'Open again', form.id);
     var note = notes[form.id];
@@ -299,8 +312,8 @@
       '<div class="adp-head"><strong>' + esc(form.student ? form.student.name : form.applicantName) + '</strong><span class="badge">' + esc(PROGRAMS[form.program] || 'ADP') + '</span>' +
       '<span class="meta">' + esc('Form from ' + longDay(form.receivedOn) + '. ' + (form.student && form.student.name !== form.applicantName ? 'Name on the form: ' + form.applicantName + '. ' : '') + form.email) + '</span></div>' +
       (form.headline ? '<p class="adp-headline' + ((form.blockers || []).length ? '' : ' ok') + '">' + esc(form.headline) + '</p>' : '') +
-      facts.map(function (text) { return '<p class="meta">' + esc(text) + '</p>'; }).join('') +
-      (form.items || []).map(function (item) { return itemLine(ctx, form, item); }).join('') +
+      (facts.length ? '<p class="meta">' + esc(facts.join(' ')) + '</p>' : '') +
+      '<div class="adp-items">' + (form.items || []).map(function (item) { return itemLine(ctx, form, item); }).join('') + '</div>' +
       (form.twoForms ? twoFormsHtml(ctx, form) : '') +
       (acts ? '<div class="adp-acts">' + acts + '</div>' : '') +
       (mine ? askHtml(ctx, form) : '') +
@@ -351,15 +364,24 @@
     if (!ready()) {
       // The other list is on its way, or did not come. The card keeps its place and says so. Before the first answer, and when off, nothing is drawn.
       if (!list || !seen || (list.state !== 'loading' && list.state !== 'error')) return '';
-      return '<section class="card adp" aria-label="Free ADP items"><div class="adp-top"><h3>Free ADP items</h3></div>' + top + '<div class="chips">' + tabs + '</div>' +
+      return '<section class="card adp" aria-label="' + TITLE + '"><div class="adp-top"><h3>' + TITLE + '</h3></div>' + top + '<div class="chips">' + tabs + '</div>' +
         (list.state === 'loading' ? '<p class="meta" role="status">Loading…</p>'
-          : '<p class="note" role="status">The free ADP list did not load. Nothing was changed.</p><div class="adp-acts">' + button(esc, 'pos-adp-retry', 'Try again') + '</div>') + '</section>';
+          : '<p class="note" role="status">The list of free items did not load. Nothing was changed.</p><div class="adp-acts">' + button(esc, 'pos-adp-retry', 'Try again') + '</div>') + '</section>';
     }
     var body = list.body;
     var forms = body.applications || [];
+    // Only the first few forms are drawn until somebody asks for all of them. A form with an open box, a press on
+    // its way or an answer from the server is always drawn.
+    var shown = forms.filter(function (form, at) {
+      return showAll || at < FIRST_FORMS || (open && open.id === form.id) || busy === form.id || !!notes[form.id];
+    });
+    var folded = forms.length - shown.length;
+    var fold = folded > 0 ? '<div class="adp-acts adp-fold"><span class="meta">' + folded + (folded === 1 ? ' more form.' : ' more forms.') + '</span>' +
+        button(esc, 'pos-adp-all', 'Show all ' + forms.length + ' forms', '', { cls: 'textbtn', value: 'yes' }) + '</div>'
+      : showAll && forms.length > FIRST_FORMS ? '<div class="adp-acts adp-fold">' + button(esc, 'pos-adp-all', 'Show fewer', '', { cls: 'textbtn', value: 'no' }) + '</div>' : '';
     // One group per school when every school is on the page. A form with no school is its own group.
     var groups = [];
-    forms.forEach(function (form) {
+    shown.forEach(function (form) {
       var key = form.schoolId || '';
       var group = groups.filter(function (one) { return one.key === key; })[0];
       if (!group) { group = { key: key, forms: [] }; groups.push(group); }
@@ -367,14 +389,14 @@
     });
     var titled = groups.length > 1 || groups.some(function (group) { return !group.key; });
     var settings = open && open.id === 'settings';
-    return '<section class="card adp" aria-label="Free ADP items"><div class="adp-top"><h3>Free ADP items</h3>' +
+    return '<section class="card adp" aria-label="' + TITLE + '"><div class="adp-top"><h3>' + TITLE + '</h3>' +
       (body.may && body.may.settings && !settings ? button(esc, 'pos-adp-set', 'Settings', 'settings', { cls: 'textbtn' }) : '') + '</div>' +
       top +
       (settings ? settingsHtml(ctx) : notes.settings ? '<p class="meta adp-ok" role="status">' + esc(notes.settings.text) + '</p>' : '') +
       '<div class="chips">' + tabs + '</div>' + leftHtml(ctx, forms) +
       (forms.length ? groups.map(function (group) {
         return (titled ? '<h4>' + esc(group.key ? schoolName(ctx, group.key) : 'No school given') + '</h4>' : '') + group.forms.map(function (form) { return formHtml(ctx, form); }).join('');
-      }).join('') : '<p class="meta">' + (show === 'open' ? 'No forms are waiting.' : 'No forms are done yet.') + '</p>') +
+      }).join('') : '<p class="meta">' + (show === 'open' ? 'No forms are waiting.' : 'No forms are done yet.') + '</p>') + fold +
       (body.more ? '<p class="note">Only the newest 100 forms are shown.</p>' : '') + '</section>';
   }
 
@@ -509,7 +531,13 @@
     var id = el && el.getAttribute ? String(el.getAttribute('data-id') || '') : '';
     var value = el && el.getAttribute ? String(el.getAttribute('data-value') || '') : '';
     if (act === 'pos-adp-show') {
-      if (list && !busy && value !== show && (value === 'open' || value === 'done')) { show = value; open = null; }
+      if (list && !busy && value !== show && (value === 'open' || value === 'done')) { show = value; open = null; showAll = false; }
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'pos-adp-all') {
+      // Draws more or fewer forms. Nothing is asked and nothing is sent.
+      showAll = value === 'yes';
       if (ctx.render) ctx.render();
       return true;
     }
@@ -597,6 +625,7 @@
     notes = {};
     seen = '';
     pressedAt = 0;
+    showAll = false;
   }
 
   root.CrmAdpOrders = { card: card, handle: handle, onInput: onInput, changed: changed, reset: reset };

@@ -52,10 +52,11 @@ export const WORDS = {
   notFound: 'That form was not found. Refresh the page.',
   leadOnly: 'Only a school lead or an owner can do this. Nothing was changed.',
   onHold: 'This form is on hold. A school lead takes it off first. Nothing was ordered.',
+  onHoldPress: 'This form is on hold. A school lead takes it off first. Nothing was changed.',
   feeOpen: 'The upgrade fee is still open on the student\'s profile. Take it there. Nothing was changed.',
   alreadyPlaced: 'This is already on Orders. Nothing was changed.',
   notOnShelf: 'No Dragon combat weapon is available on the shelf at this school. Order it, or mark it Received when it comes in. Nothing was changed.',
-  notReceived: 'This is a free ADP weapon. Use Hand over from the shelf on the Free ADP items card, or mark it Received first. Nothing was changed.',
+  notReceived: 'This is a free ADP weapon. Use Hand over from the shelf on the Free ADP and Tiger Leaders items card, or mark it Received first. Nothing was changed.',
   /** The same refusal while the switch is off: the card and its Hand over are not there. */
   notReceivedOff: 'This is a free ADP weapon. Mark it Received first. If the piece came off the shelf, lower the count in Inventory by 1. Nothing was changed.',
   badStudent: 'Pick a student at a LVLUP school you can see. Nothing was changed.',
@@ -66,10 +67,26 @@ export const WORDS = {
   setAside: 'This weapon was set aside from the shelf, so it cannot go back to Needs ordering or Ordered. Hand it over, or leave it at Received. Nothing was changed.',
   /** The history note of a line that holds a piece from the shelf. The Orders guard looks for it. */
   setAsideNote: 'Set aside from the shelf',
-  uniformNote: 'Free with ADP. Made to order.',
-  weaponNote: 'Free with ADP. Hand over from the shelf or order it.',
-  free: 'Free with ADP',
+  /** A Tiger Leaders form whose student is at DeForest, and one that names DeForest before a student is picked. Nothing is ordered for it. */
+  notOffered: 'Tiger Leaders is not offered at DeForest. Nothing will be ordered. A school lead declines this form.',
+  notOfferedPick: 'Tiger Leaders is not offered at DeForest. If the student is at another school, pick the student. If not, a school lead declines this form.',
+  notOfferedPress: 'Tiger Leaders is not offered at DeForest. Nothing was changed. A school lead declines this form.',
+  /** What the website shows a family that picks Tiger Leaders and DeForest. It says nothing about any family. */
+  notOfferedFamily: 'Tiger Leaders is not offered at DeForest. Please talk to your instructor.',
 };
+
+/** The program a form was sent for, as staff and families read it. */
+export const programName = (program: string): string => (program === 'tiger-leaders' ? 'Tiger Leaders' : 'ADP');
+/** "Free with ADP" or "Free with Tiger Leaders": the price line of the made to order uniform and the notes on Orders. */
+export const freeWords = (program: string): string => `Free with ${programName(program)}`;
+export const uniformNote = (program: string): string => `${freeWords(program)}. Made to order.`;
+export const weaponNote = (program: string): string => `${freeWords(program)}. Hand over from the shelf or order it.`;
+
+/** Tiger Leaders is not offered at DeForest: no free item is ever ordered for that program at that school. */
+export const TIGER_LEADERS_NOT_AT = 'deforest';
+export function notOfferedAt(program: string, schoolId: string | null | undefined): boolean {
+  return program === 'tiger-leaders' && schoolId === TIGER_LEADERS_NOT_AT;
+}
 
 export const notFound = () => new CrmError(404, 'not_found', WORDS.notFound);
 const lock = (db: Db, what: string) => db.query(`select pg_advisory_xact_lock(hashtextextended($1, 0))`, [what]);
@@ -279,7 +296,8 @@ export type Look = {
 };
 
 // The Adidas sentence is last: it is about the uniform alone, and the weapon may still wait for an approval or the fee.
-const ORDER = ['student', 'two_forms', 'hold', 'details', 'rule', 'approval', 'upgrade', 'fee', 'adidas'];
+// "Not offered" is first: nothing else on the form matters until it is declined or another student is picked.
+const ORDER = ['not_offered', 'student', 'two_forms', 'hold', 'details', 'rule', 'approval', 'upgrade', 'fee', 'adidas'];
 
 export function ruleWords(item: ItemName, problem: 'not_covered' | 'rule_off'): string {
   return problem === 'not_covered'
@@ -319,6 +337,8 @@ export function lookAt(bundle: Bundle, ctx: Ctx): Look {
   if (fee === 'unknown' && form.fee_confirmed) fee = 'confirmed';
 
   if (anyWaits) {
+    // By the student's home school. Before a student is picked, by the school on the form.
+    if (notOfferedAt(form.program, schoolId)) whole.push({ code: 'not_offered', text: student ? WORDS.notOffered : WORDS.notOfferedPick });
     if (!student) whole.push({ code: 'student', text: 'Pick the student.' });
     if (seconds.some(second => !second.settled)) whole.push({ code: 'two_forms', text: 'Two forms with different answers. Pick one.' });
     if (form.hold_on) whole.push({ code: 'hold', text: `On hold. ${sentence(form.hold_note)} A school lead can take it off.`.replace(/\s+/g, ' ') });
@@ -497,7 +517,7 @@ async function placeOne(client: Sql, bundle: Bundle, look: Look, ctx: Ctx, row: 
     variant = priced.variant;
     // Saved first, so the order has its id. The family reads the last line on its own page.
     customId = await saveCustom(client, {
-      priced: { ...priced, details: [...priced.details, { label: 'Price', value: WORDS.free }] }, locationId: home, memberId: student.id, familyId: student.familyId, saleKey, createdBy: by,
+      priced: { ...priced, details: [...priced.details, { label: 'Price', value: freeWords(form.program) }] }, locationId: home, memberId: student.id, familyId: student.familyId, saleKey, createdBy: by,
     });
     refId = customId;
   } else {
@@ -520,8 +540,8 @@ async function placeOne(client: Sql, bundle: Bundle, look: Look, ctx: Ctx, row: 
     priced: { subtotalCents: listCents, discountCents: listCents, priceCents: 0, taxCents: 0, totalCents: 0, taxRateMilli: 0 }, uses: [use], actorEmail: by,
   });
   const line = await insertDeskLine(client, row.item === 'uniform'
-    ? { locationId: home, itemId: null, buyerName: student.name, itemName: name, variant, kind: 'uniform', note: WORDS.uniformNote, soldOn: ctx.today, qty: 1, requestKey: `sale:${saleKey}:0` }
-    : { locationId: home, itemId: refId, buyerName: student.name, itemName: name, variant, kind: 'special', status: 'needs_ordering', note: WORDS.weaponNote, soldOn: ctx.today, qty: 1, requestKey: `sale:${saleKey}:0` }, by);
+    ? { locationId: home, itemId: null, buyerName: student.name, itemName: name, variant, kind: 'uniform', note: uniformNote(form.program), soldOn: ctx.today, qty: 1, requestKey: `sale:${saleKey}:0` }
+    : { locationId: home, itemId: refId, buyerName: student.name, itemName: name, variant, kind: 'special', status: 'needs_ordering', note: weaponNote(form.program), soldOn: ctx.today, qty: 1, requestKey: `sale:${saleKey}:0` }, by);
   if (customId) await client.query(`update shop_custom_orders set desk_line_id = $2 where id = $1`, [customId, line.id]);
   await client.query(
     `update adp_free_items set state = 'placed', problem = null, sale_key = $2, desk_line_id = $3, custom_order_id = $4, weapon_size = $5, weapon_size_from = $6,
