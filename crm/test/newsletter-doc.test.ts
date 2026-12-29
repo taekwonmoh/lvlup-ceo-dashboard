@@ -202,3 +202,46 @@ test('the limits, and the small things that are let through', () => {
   // New html from a bot is cleaned like anything else.
   assert.equal(good(doc([{ type: 'html', html: '<p onclick="x()">Hi</p><script>alert(1)</script><table><tr><td>A</td></tr></table>' }])).html!.includes('script'), false);
 });
+
+test('the guide for agents: its examples are real, and it lists what the code has', () => {
+  const guide = readFileSync(new URL('../../docs/crm/NEWSLETTER-FOR-AGENTS.md', import.meta.url), 'utf8');
+  const examples = [...guide.matchAll(/```json\n(\{\n {2}"version"[\s\S]*?)\n```/g)].map(found => JSON.parse(found[1]));
+  assert.equal(examples.length, 2, 'two whole newsletters');
+  assert.equal(examples[0].blocks[0].type, 'banner', 'the first one has a banner');
+  for (const example of examples) {
+    const read = good(example);
+    assert.equal(sanitizeNewsletterHtml(read.html!), read.html);
+    assert.deepEqual(parseBlocks(read.html!), read.blocks);
+    assert.ok(read.preheader && read.subject);
+  }
+  assert.ok(examples.some(example => example.blocks.some((block: { type: string }) => block.type === 'image')));
+  // The refusal shown in the guide is word for word what the server says.
+  const shown = JSON.parse(/```json\n(\{\n {2}"error"[\s\S]*?)\n```/.exec(guide)![1]).error.problems as Problem[];
+  const real = bad(doc([{ type: 'text', text: 'Hi' }, { type: 'image', imageId: IMAGE, alt: 'x', width: 900 }, { type: 'divider' }, { type: 'text', text: '<b>open' }]));
+  assert.deepEqual(real, shown);
+  // The schema file names the same kinds, fonts and limits.
+  const schema = JSON.parse(readFileSync(new URL('../../docs/crm/api/newsletter-doc.schema.json', import.meta.url), 'utf8'));
+  assert.deepEqual(schema.$defs.block.oneOf.map((row: { $ref: string }) => row.$ref.split('/').pop()), ['banner', 'heading', 'text', 'list', 'image', 'button', 'divider', 'spacer', 'html']);
+  assert.deepEqual(schema.$defs.font.enum, Object.keys(NEWSLETTER_FONTS));
+  assert.deepEqual(Object.keys(schema.properties), ['version', 'brand', 'subject', 'preheader', 'audience', 'blocks']);
+  assert.equal(schema.properties.blocks.maxItems, DOC_LIMITS.blocks);
+  assert.equal(schema.properties.subject.maxLength, DOC_LIMITS.subject);
+  assert.equal(schema.properties.preheader.maxLength, DOC_LIMITS.preheader);
+  assert.equal(schema.$defs.text.properties.text.maxLength, DOC_LIMITS.text);
+  assert.equal(schema.$defs.heading.properties.text.maxLength, DOC_LIMITS.heading);
+  assert.equal(schema.$defs.list.properties.items.maxItems, DOC_LIMITS.listItems);
+  assert.equal(schema.$defs.button.properties.label.maxLength, DOC_LIMITS.buttonLabel);
+  assert.equal(schema.$defs.image.properties.alt.maxLength, DOC_LIMITS.alt);
+  for (const [kind, fields] of Object.entries({ banner: ['imageId', 'alt', 'link'], heading: ['level', 'text', 'align', 'font'], text: ['text', 'align', 'font'], list: ['style', 'items', 'font'], image: ['imageId', 'alt', 'width', 'align', 'link'], button: ['label', 'url', 'align'], divider: [], spacer: ['size'], html: ['html'] })) {
+    assert.deepEqual(Object.keys(schema.$defs[kind].properties).filter(key => key !== 'type').sort(), [...fields].sort(), kind);
+    // And the server refuses a field the schema does not have.
+    assert.match(bad(doc([{ type: kind, nope: 1 }])).map(row => row.problem).join(' '), /block has no "nope"/, kind);
+  }
+  // Every limit and every code the guide names is one the code uses.
+  for (const code of guide.matchAll(/\| \d{3} \| ([^|]+) \|/g)) {
+    for (const name of code[1].matchAll(/`([a-z_]+)`/g)) {
+      const sources = ['newsletter-bot.ts', 'newsletter-studio.ts', 'newsletter-doc.ts', 'email-pictures.ts', 'bot-auth.ts', 'photo-bytes.ts', '../worker/src/routes.ts'].map(file => readFileSync(new URL('../src/' + file, import.meta.url), 'utf8')).join('\n');
+      assert.ok(sources.includes(`'${name[1]}'`), name[1]);
+    }
+  }
+});
