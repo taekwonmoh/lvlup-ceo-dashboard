@@ -1,9 +1,25 @@
-/* Camps and Parent Night Out on the Go Ninja side: every date with its number of spots, the roster,
+/* Camps, Parent Night Out and Movement Academy on the Go Ninja side: every date with its number of spots, the roster,
  * add a child by hand, and a roster to print. The number is changed right where it is shown.
  * Nobody is ever removed by a lower number. Money, prices and the website are in gn-booking.js, and
  * "Book for a family" is in gn-caller.js. Both show only when the server knows about booking. */
 (function (root) {
-  var KIND = { summer_week: 'Camp week', no_school_day: 'No-school day', parent_night_out: 'Parent Night Out' };
+  var KIND = { summer_week: 'Camp week', no_school_day: 'No-school day', parent_night_out: 'Parent Night Out', movement_academy: 'Movement Academy class' };
+  var WEEKDAYS = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
+  var MOST_CLASSES = 16; // the same as the server's
+  /** A Movement Academy class: one date that meets once a week, with its own ages, price and number of spots. */
+  function weekly(s) { return !!s && s.kind === 'movement_academy'; }
+  function academy(ctx) { return ctx.kinds.indexOf('movement_academy') >= 0; }
+  /** The page of a kind of date: #camps, #nights or #academy. */
+  function tabOf(kind) { return kind === 'parent_night_out' ? 'nights' : kind === 'movement_academy' ? 'academy' : 'camps'; }
+  function agesOf(s) { return { min: s.minAge == null ? null : s.minAge, max: s.maxAge == null ? null : s.maxAge }; }
+  /** "Ages 5 to 6", or that nobody set them. The spaces do not break, so a narrow card keeps the ages together. */
+  function agesText(s) { var words = kit().agesWords(agesOf(s)); return words ? words.replace(/^a/, 'A').replace(/ /g, '\u00a0') : 'Ages not set'; }
+  /** "6:00 PM to 6:30 PM · Ages 5 to 6". A class whose name starts with those ages already says them once. */
+  function classLine(s) {
+    var plain = function (words) { return String(words).toLowerCase().replace(/\s*[-–]\s*|\s+to\s+/g, '-').replace(/\s+/g, ' ').trim(); };
+    var name = plain(s.name), ages = plain(agesText(s));
+    return times(s) + (name.indexOf(ages) === 0 && !/\d/.test(name.charAt(ages.length)) ? '' : ' · ' + agesText(s));
+  }
   var PAID = { not_paid: 'Not paid yet', gymdesk: 'Paid in GymDesk', other: 'Paid another way' };
   var PAID_WORDS = Object.assign({ card: 'Paid by card', credit: 'With a free credit' }, PAID); // nobody chooses "by card" or a credit. The payment does that
   var boxes = {};    // the number box of one date, while it is open or just saved
@@ -58,7 +74,13 @@
     var how = long ? { weekday: 'long', month: 'long', day: 'numeric' } : { month: 'short', day: 'numeric' };
     if (s.from === s.to) return k.dayText(s.from, long ? how : { weekday: 'short', month: 'short', day: 'numeric' });
     var month = { month: long ? 'long' : 'short', day: 'numeric' };
-    return k.dayText(s.from, month) + ' – ' + (s.from.slice(0, 7) === s.to.slice(0, 7) ? k.dayText(s.to, { day: 'numeric' }) : k.dayText(s.to, month));
+    var range = k.dayText(s.from, month) + ' – ' + (s.from.slice(0, 7) === s.to.slice(0, 7) ? k.dayText(s.to, { day: 'numeric' }) : k.dayText(s.to, month));
+    if (!weekly(s)) return range;
+    // "Mondays, Jan 11 – Mar 1 (8 classes)", so nobody reads a class as eight weeks in a row.
+    var list = s.days || [];
+    var day = list.length ? new Date(list[0].on + 'T12:00:00Z').getUTCDay() : -1;
+    var same = list.every(function (one) { return new Date(one.on + 'T12:00:00Z').getUTCDay() === day; });
+    return (same && list.length > 1 ? WEEKDAYS[day] + ', ' : '') + range + ' (' + k.plural(list.length, 'class', 'classes').replace(' ', '\u00a0') + ')';
   }
   function times(s) {
     var day = (s.days || [])[0] || {};
@@ -148,7 +170,8 @@
   }
   function card(ctx, s, open, both) {
     return '<li class="gn-week' + (open ? ' on' : '') + (s.status !== 'on' ? ' off' : '') + '">' + titleButton(ctx, s, esc(ctx, s.name), open) +
-      '<span class="gn-quiet">' + dates(s) + (both ? ' · ' + ctx.side.name(s.locationId) : '') + '</span>' + site(ctx, s) + spotsHtml(ctx, s, 'l') +
+      '<span class="gn-quiet">' + dates(s) + (both ? ' · ' + ctx.side.name(s.locationId) : '') + '</span>' +
+      (weekly(s) ? '<span class="gn-quiet">' + esc(ctx, classLine(s)) + '</span>' : '') + site(ctx, s) + spotsHtml(ctx, s, 'l') +
       kit().button(ctx, 'cd-open', 'Open the list<span class="gn-sr"> of ' + esc(ctx, s.name + ', ' + dates(s)) + '</span>', { 'data-id': s.id, 'data-kind': s.kind }, 'textbtn') + '</li>';
   }
   function campList(ctx, sessions, openId) {
@@ -158,7 +181,7 @@
       var kinds = sessions.filter(function (s) { return s.locationId === place; }).map(function (s) { return s.kind; });
       return kinds.filter(function (kind, i) { return kinds.indexOf(kind) === i; }).map(function (kind) {
         var list = sessions.filter(function (s) { return s.locationId === place && s.kind === kind; });
-        return '<section class="gn-group"><h2>' + (both ? ctx.side.name(place) + ': ' : '') + (kind === 'summer_week' ? 'camp weeks' : 'no-school days').replace(/^./, function (first) { return both ? first : first.toUpperCase(); }) + '</h2><ul class="gn-weeks">' +
+        return '<section class="gn-group"><h2>' + (both ? ctx.side.name(place) + ': ' : '') + (kind === 'summer_week' ? 'camp weeks' : kind === 'movement_academy' ? 'classes' : 'no-school days').replace(/^./, function (first) { return both ? first : first.toUpperCase(); }) + '</h2><ul class="gn-weeks">' +
           list.map(function (s) { return card(ctx, s, s.id === openId, false); }).join('') + '</ul></section>';
       }).join('');
     }).join('');
@@ -176,21 +199,23 @@
   function page(ctx) {
     var k = kit();
     var night = ctx.kinds.indexOf('parent_night_out') >= 0;
-    var name = night ? 'Parent Night Out' : 'Camps';
+    var classes = academy(ctx);
+    var name = night ? 'Parent Night Out' : classes ? 'Movement Academy' : 'Camps';
     var where = ctx.locations.map(ctx.side.name).join(' and ');
-    if (!on(ctx)) return '<div class="gn-head"><div><h1>' + name + '</h1></div></div><div class="gn-empty"><p>' + name + (night ? ' is' : ' are') + ' not turned on for ' + where + ' yet.</p></div>';
+    if (!on(ctx)) return '<div class="gn-head"><div><h1>' + name + '</h1></div></div><div class="gn-empty"><p>' + name + (night || classes ? ' is' : ' are') + ' not turned on for ' + where + ' yet.</p></div>';
     if (ctx.ui.gnOpen === 'book' && root.CrmGnCaller && desk()) return root.CrmGnCaller.page(ctx);
     var row = data(ctx);
     var openId = ctx.ui.gnOpen || '';
     var body = row.body;
-    var head = '<div class="gn-head' + (openId ? ' behind' : '') + '"><div><h1>' + name + '</h1><p class="lede"' + (body ? '' : ' role="status"') + '>' + where + (body || row.state === 'error' ? '' : '. Loading the dates.') + '</p></div>' +
-      (body && (body.may.addDate || caller(ctx)) ? '<div class="gn-head-acts">' + (body.may.addDate ? k.button(ctx, 'cd-date', 'Add a date', { id: 'cd-date' }, caller(ctx) ? 'big' : 'big primary') : '') + (caller(ctx) ? k.button(ctx, 'gc-open', 'Book for a family', { id: 'gc-open' }, 'big primary') : '') + '</div>' : '') + '</div>' + (row.message && body ? '<p class="gn-old" role="status">' + esc(ctx, row.message) + '</p>' : '');
+    var head = '<div class="gn-head' + (openId ? ' behind' : '') + '"><div><h1>' + name + '</h1><p class="lede"' + (body ? '' : ' role="status"') + '>' + where + (body || row.state === 'error' ? '' : classes ? '. Loading the classes.' : '. Loading the dates.') + '</p></div>' +
+      (body && (body.may.addDate || caller(ctx)) ? '<div class="gn-head-acts">' + (body.may.addDate ? k.button(ctx, 'cd-date', classes ? 'Add a class' : 'Add a date', { id: 'cd-date' }, caller(ctx) ? 'big' : 'big primary') : '') + (caller(ctx) ? k.button(ctx, 'gc-open', 'Book for a family', { id: 'gc-open' }, 'big primary') : '') + '</div>' : '') + '</div>' + (row.message && body ? '<p class="gn-old" role="status">' + esc(ctx, row.message) + '</p>' : '');
     if (row.state === 'error') return head + k.errorHtml(ctx, row.message, 'cd-retry');
     if (!body) return head + '<div class="gn-wait" aria-hidden="true"><i></i><i></i><i></i></div>';
-    if (booking(ctx)) head += '<div class="gn-booking' + (openId ? ' behind' : '') + '">' + desk().lookHtml(ctx) + (desk().creditsHtml ? desk().creditsHtml(ctx, night) : '') + desk().panelHtml(ctx) + '</div>';
+    if (booking(ctx)) head += '<div class="gn-booking' + (openId ? ' behind' : '') + '">' + desk().lookHtml(ctx) + (desk().creditsHtml && !classes ? desk().creditsHtml(ctx, night) : '') + desk().panelHtml(ctx) + '</div>';
     var sessions = body.sessions.filter(function (s) { return ctx.kinds.indexOf(s.kind) >= 0; });
     var after = booking(ctx) && body.may.addDate && !openId ? pastHtml(ctx) : '';
-    if (!sessions.length && !openId) return head + '<div class="gn-empty"><p><strong>No dates yet.</strong></p><p>' + (body.may.addDate ? 'Press Add a date. Every date starts with 40 spots.' : 'An owner or a manager adds the dates.') + '</p></div>' + after;
+    if (!sessions.length && !openId) return head + '<div class="gn-empty"><p><strong>' + (classes ? 'No classes yet.' : 'No dates yet.') + '</strong></p><p>' + (classes ? (body.may.addDate ? 'Press Add a class. A class meets once a week, and has its own ages, price and number of spots.' : 'An owner or a manager adds the classes.')
+      : body.may.addDate ? 'Press Add a date. Every date starts with 40 spots.' : 'An owner or a manager adds the dates.') + '</p></div>' + after;
     // The next date is open already, as long as there is room for it beside or under the list.
     // Tonight's children come before the other dates on every screen.
     var wide = !narrow();
@@ -268,7 +293,8 @@
     var k = kit();
     var row = roster(ctx, id);
     var body = row.body;
-    var back = chosen ? '<button type="button" class="textbtn gn-back" data-act="cd-back" data-kind="' + (night ? 'nights' : 'camps') + '">' + (night ? 'All dates' : 'All camps') + '</button>' : '';
+    var classes = academy(ctx);
+    var back = chosen ? '<button type="button" class="textbtn gn-back" data-act="cd-back" data-kind="' + tabOf(ctx.kinds[0]) + '">' + (night ? 'All dates' : classes ? 'All classes' : 'All camps') + '</button>' : '';
     if (row.state === 'error') return '<section class="gn-card gn-roster">' + back + k.errorHtml(ctx, row.message, 'cd-retry') + '</section>';
     if (!body) return '<section class="gn-card gn-roster">' + back + '<p class="quiet" role="status">Loading the list.</p><div class="gn-wait" aria-hidden="true"><i></i><i></i></div></section>';
     var s = body.session;
@@ -276,21 +302,21 @@
     var canceled = s.status !== 'on';
     var add = body.may.addKid && !canceled && s.to >= ctx.today;
     // A missing time is asked for at the top. A time that is there is changed at the bottom, away from Check in.
-    var editDate = body.may.editDate && !canceled && s.to >= ctx.today ? k.button(ctx, 'cd-edit', timeSet(s) ? 'Change the name or time' : 'Set the time', { id: 'cd-edit' }, 'textbtn') : '';
+    var editDate = body.may.editDate && !canceled && s.to >= ctx.today ? k.button(ctx, 'cd-edit', !timeSet(s) ? 'Set the time' : weekly(s) ? 'Change the name, time or ages' : 'Change the name or time', { id: 'cd-edit' }, 'textbtn') : '';
     return '<section class="gn-card gn-roster" aria-labelledby="cd-title">' + back + '<div class="gn-roster-head"><div><h2 id="cd-title" tabindex="-1">' + (night ? k.dayText(s.from, { weekday: 'long', month: 'long', day: 'numeric' }) : esc(ctx, s.name) + ' · ' + dates(s, true)) + '</h2>' +
-      '<p class="gn-quiet">' + times(s) + ' · ' + ctx.side.name(s.locationId) + (s.here ? ' · ' + s.here.in + ' here now · ' + s.here.pickedUp + ' picked up' : s.late ? ' · ' + k.plural(s.late, 'kid is', 'kids are') + ' still here' : '') + '</p>' +
+      '<p class="gn-quiet">' + (weekly(s) ? esc(ctx, classLine(s)) : times(s)) + ' · ' + ctx.side.name(s.locationId) + (s.here ? ' · ' + s.here.in + ' here now · ' + s.here.pickedUp + ' picked up' : s.late ? ' · ' + k.plural(s.late, 'kid is', 'kids are') + ' still here' : '') + '</p>' +
       (timeSet(s) ? '' : editDate) + '</div>' +
       '<div class="gn-head-acts">' + (body.kids.length ? k.button(ctx, 'cd-print', printing === s.id ? 'Getting the list' : 'Print the list', { id: 'cd-print', 'data-id': s.id, disabled: !!printing }, 'big') : '') + (add ? k.button(ctx, 'cd-add', 'Add a child', { id: 'cd-add', disabled: s.signUp !== 'open' }, caller(ctx) ? 'big' : 'big primary') : '') + (add && chosen && caller(ctx) ? k.button(ctx, 'gc-open', 'Book for a family', { id: 'gc-open-r', 'data-id': s.id }, 'big primary gn-narrow') : '') + '</div></div>' +
       (row.message ? '<p class="gn-old" role="status">' + esc(ctx, row.message) + '</p>' : '') +
       (oldPrint === s.id ? '<div class="gn-old" role="alert" id="cd-old" tabindex="-1"><p>The CRM did not answer. The list on this screen is from ' + k.clockOf(new Date(row.read).toISOString()) + '. A child added after that is not on it.</p>' + k.button(ctx, 'cd-print-old', 'Print it anyway', {}, 'big') + '</div>' : '') + site(ctx, s) + (booking(ctx) ? desk().dateActsHtml(ctx, s, body.may) : '') + spotsHtml(ctx, s, 'r') + missingHtml(ctx, s) +
       (days.length > 1 ? '<div class="gn-seg days" role="group" aria-label="Day">' + days.map(function (day) {
         var pressed = day.on === body.on;
-        return '<button type="button" id="cd-day-' + day.on + '" data-act="cd-day" data-id="' + s.id + '" data-on="' + day.on + '" class="' + (pressed ? 'on' : '') + '" aria-pressed="' + pressed + '">' + k.dayText(day.on, { weekday: 'short' }) + ' ' + Number(day.on.slice(8)) + (day.on === ctx.today ? '<span class="gn-sr"> today</span>' : '') + '</button>';
+        return '<button type="button" id="cd-day-' + day.on + '" data-act="cd-day" data-id="' + s.id + '" data-on="' + day.on + '" class="' + (pressed ? 'on' : '') + '" aria-pressed="' + pressed + '">' + (weekly(s) ? k.dayText(day.on, { month: 'short', day: 'numeric' }) : k.dayText(day.on, { weekday: 'short' }) + ' ' + Number(day.on.slice(8))) + (day.on === ctx.today ? '<span class="gn-sr"> today</span>' : '') + '</button>';
       }).join('') + '</div>' : '') +
       (body.kids.length ? (night ? kidsRows(ctx, body) : kidsTable(ctx, body)) + (!body.canCheckIn && !canceled && body.on > ctx.today ? '<p class="gn-quiet">Check in opens on the day.</p>' : '') : '<div class="gn-empty"><p><strong>Nobody is signed up yet.</strong></p></div>') +
       (body.off && body.off.length ? '<div class="gn-more">' + k.button(ctx, 'cd-more', '<span aria-hidden="true">' + (more['off-' + s.id] ? '−' : '+') + '</span> Taken off the list (' + body.off.length + ')', { id: 'cd-off-list', 'data-id': 'off-' + s.id, 'aria-expanded': more['off-' + s.id] ? 'true' : 'false' }, 'gn-more-btn') + '<ul class="gn-offs"' + (more['off-' + s.id] ? '' : ' hidden') + '>' + body.off.map(function (one) { return '<li>' + esc(ctx, one.name) + ': ' + esc(ctx, one.reason) + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + (one.refund && !one.credit ? '. ' + backWords(ctx, one.refund) : '') + (booking(ctx) && desk().creditWords ? desk().creditWords(one) : '') + '.' + (booking(ctx) && desk().backButtons ? desk().backButtons(ctx, one, s) : '') + '</li>'; }).join('') + '</ul></div>' : '') +
       (body.changes && body.changes.length ? '<details class="gn-more"><summary>Changes to the number (' + body.changes.length + ')</summary><ul>' + body.changes.map(function (one) { return '<li>From ' + one.from + ' to ' + one.to + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + '</li>'; }).join('') + '</ul></details>' : '') +
-      (timeSet(s) ? editDate : '') + (body.may.cancelDate && !canceled && !s.taken && s.to >= ctx.today ? k.button(ctx, 'cd-stop', 'Cancel this date', { id: 'cd-stop' }, 'textbtn') : '') + '</section>' + printHtml(ctx, body, row.read);
+      (timeSet(s) ? editDate : '') + (body.may.cancelDate && !canceled && !s.taken && s.to >= ctx.today ? k.button(ctx, 'cd-stop', weekly(s) ? 'Cancel this class' : 'Cancel this date', { id: 'cd-stop' }, 'textbtn') : '') + '</section>' + printHtml(ctx, body, row.read);
   }
 
   /** What happened to the money of a child who was taken off. */
@@ -340,7 +366,7 @@
   function youngWords(ctx) {
     var kid = sheet.kid || sheet.values;
     var s = sessionOf(ctx, sheet.id);
-    return kit().youngWords(String(kid.first || '').trim(), kid.birthDate, kid.age, s ? s.from : ctx.today);
+    return kit().youngWords(String(kid.first || '').trim(), kid.birthDate, kid.age, s ? s.from : ctx.today, weekly(s) ? agesOf(s) : null);
   }
   function youngHtml(ctx) { return '<p class="gn-quiet" id="cd-young" aria-live="polite">' + esc(ctx, youngWords(ctx)) + '</p>'; }
   function addBody(ctx) {
@@ -508,9 +534,29 @@
     });
   }
 
+  function placeBox(ctx, v) {
+    var places = ((ctx.side.sides() || {}).camps || []).filter(function (id) { return ctx.side.holds(id); });
+    return '<label for="cd-f-place">Location<select id="cd-f-place" data-fresh>' + (v.place ? '' : '<option value="">Choose a location</option>') + places.map(function (id) { return '<option value="' + id + '"' + (v.place === id ? ' selected' : '') + '>' + ctx.side.name(id) + '</option>'; }).join('') + '</select></label>';
+  }
+  function agesBoxes(ctx, v) {
+    return '<div class="gn-two">' + box(ctx, 'minAge', 'Youngest age', v.minAge, ' type="text" inputmode="numeric" pattern="[0-9]*" maxlength="2"') + box(ctx, 'maxAge', 'Oldest age', v.maxAge, ' type="text" inputmode="numeric" pattern="[0-9]*" maxlength="2"') + '</div>';
+  }
+  /** A class: the first day, how many weeks, the time, the ages, how many fit, and what it costs. */
+  function classBody(ctx) {
+    var v = sheet.values;
+    var list = v.from && /^\d+$/.test(String(v.weeks).trim()) ? daysOf(v) : [];
+    var last = list.length ? list[list.length - 1].on : '';
+    return wrongHtml(ctx, sheet.bad) + placeBox(ctx, v) + box(ctx, 'name', 'Name, as families read it', v.name, ' maxlength="80" placeholder="Ages 5 to 6, Mondays"') +
+      '<div class="gn-two">' + box(ctx, 'from', 'First class', v.from, ' type="date"') + box(ctx, 'weeks', 'How many weeks', v.weeks, ' type="text" inputmode="numeric" pattern="[0-9]*" maxlength="2"') + '</div>' +
+      '<p class="gn-quiet" id="cd-class-days" aria-live="polite">' + (last ? 'It meets every week on the same weekday. The last class is ' + kit().dayText(last, { weekday: 'long', month: 'long', day: 'numeric' }) + '.' : 'It meets every week on the same weekday.') + '</p>' +
+      '<div class="gn-two">' + box(ctx, 'start', 'Starts', v.start, ' type="time"') + box(ctx, 'end', 'Ends', v.end, ' type="time"') + '</div>' + agesBoxes(ctx, v) +
+      '<div class="gn-two">' + box(ctx, 'spots', 'Number of spots', v.spots, ' type="text" inputmode="numeric" pattern="[0-9]*" maxlength="3"') + (sheet.mayPrice && (!v.place || sheet.mayPrice.indexOf(v.place) >= 0) ? box(ctx, 'price', 'Price for all its classes, in dollars', v.price, ' type="text" inputmode="decimal" maxlength="9"') : '') + '</div>' +
+      '<p class="gn-quiet">The website refuses a child outside the ages. The desk can still add one. The class starts closed for the website: open it when it is ready.</p>' + foot(ctx, 'cd-date-save', 'Add the class');
+  }
   function dateBody(ctx) {
     var v = sheet.values;
     var places = ((ctx.side.sides() || {}).camps || []).filter(function (id) { return ctx.side.holds(id); });
+    if (sheet.academy) return classBody(ctx);
     return wrongHtml(ctx, sheet.bad) +
       (sheet.night ? '' : '<label for="cd-f-kind">What is it?<select id="cd-f-kind" data-fresh><option value="summer_week"' + (v.kind === 'summer_week' ? ' selected' : '') + '>Camp week</option><option value="no_school_day"' + (v.kind === 'no_school_day' ? ' selected' : '') + '>No-school day</option></select></label>') +
       '<label for="cd-f-place">Location<select id="cd-f-place" data-fresh>' + (v.place ? '' : '<option value="">Choose a location</option>') + places.map(function (id) { return '<option value="' + id + '"' + (v.place === id ? ' selected' : '') + '>' + ctx.side.name(id) + '</option>'; }).join('') + '</select></label>' +
@@ -519,6 +565,11 @@
   }
   function daysOf(v) {
     var out = [];
+    // A class: the same weekday, once a week.
+    if (v.kind === 'movement_academy') {
+      for (var week = 0, first = Date.parse(v.from + 'T12:00:00Z'); week < Math.min(Number(v.weeks) || 0, MOST_CLASSES + 1); week += 1) out.push({ on: new Date(first + week * 7 * 86400000).toISOString().slice(0, 10), start: v.start || null, end: v.end || null });
+      return out;
+    }
     var last = v.kind === 'parent_night_out' ? v.from : v.to || v.from;
     for (var at = Date.parse(v.from + 'T12:00:00Z'), n = 0; new Date(at).toISOString().slice(0, 10) <= last && n < 40; at += 86400000, n += 1) {
       var week = new Date(at).getUTCDay();
@@ -535,21 +586,35 @@
     if (!v.from) { stopWith(ctx, 'Choose the day.'); return; }
     if (v.to && v.to < v.from && v.kind !== 'parent_night_out') { stopWith(ctx, 'The last day is before the first day.'); return; }
     var list = daysOf(v);
-    if (!list.length || list.length > 10) { stopWith(ctx, list.length ? 'One date can have up to 10 days. Add two dates instead.' : 'These days are all on a weekend.'); return; }
+    var more = {};
+    if (mine.academy) {
+      var whole = function (text) { return /^\d+$/.test(String(text).trim()) ? Number(text) : null; };
+      if (!list.length || list.length > MOST_CLASSES) { stopWith(ctx, 'Type how many weeks, from 1 to ' + MOST_CLASSES + '.'); return; }
+      if (!v.start || !v.end) { stopWith(ctx, 'Type when the class starts and when it ends.'); return; }
+      if (v.end <= v.start) { stopWith(ctx, 'It ends before it starts. Look at AM and PM.'); return; }
+      if ((String(v.minAge).trim() && whole(v.minAge) == null) || (String(v.maxAge).trim() && whole(v.maxAge) == null)) { stopWith(ctx, 'Type the ages as numbers, such as 5 and 6.'); return; }
+      if (whole(v.minAge) != null && whole(v.maxAge) != null && whole(v.maxAge) < whole(v.minAge)) { stopWith(ctx, 'The oldest age is below the youngest age.'); return; }
+      if (whole(v.spots) == null) { stopWith(ctx, 'Type how many children fit in this class.'); return; }
+      var price = mine.mayPrice && mine.mayPrice.indexOf(v.place) >= 0 ? cents(v.price) : null;
+      if (price !== null && !(price > 0)) { stopWith(ctx, 'Type the price in dollars, such as 139.'); return; }
+      more = { minAge: whole(v.minAge), maxAge: whole(v.maxAge), spots: whole(v.spots) };
+      if (price !== null) more.priceCents = price;
+    }
+    else if (!list.length || list.length > 10) { stopWith(ctx, list.length ? 'One date can have up to 10 days. Add two dates instead.' : 'These days are all on a weekend.'); return; }
     mine.busy = true;
     mine.bad = '';
     ctx.render();
-    kit().send(ctx, '/v1/goninja/sessions', { method: 'POST', body: { key: mine.key, locationId: v.place, kind: v.kind, name: v.name.trim(), days: list } }).then(function (res) {
+    kit().send(ctx, '/v1/goninja/sessions', { method: 'POST', body: Object.assign({ key: mine.key, locationId: v.place, kind: v.kind, name: v.name.trim(), days: list }, more) }).then(function (res) {
       mine.busy = false;
       if (res && res.ok && res.body && res.body.session) {
         var s = res.body.session;
         kit().each('sessions|', function (body, key) { if (!body.sessions.some(function (row) { return row.id === s.id; }) && (key === 'sessions|all' || key === 'sessions|' + s.locationId)) body.sessions = body.sessions.concat([s]).sort(function (a, b) { return a.from.localeCompare(b.from); }); });
         kit().stale('sessions|');
         if (sheet === mine) closeSheet(ctx);
-        ctx.go('#' + (s.kind === 'parent_night_out' ? 'nights/' : 'camps/') + s.id);
+        ctx.go('#' + tabOf(s.kind) + '/' + s.id);
         return;
       }
-      mine.bad = kit().silent(res) ? kit().UNSURE + ' Press Add the date again. It will not save twice.' : kit().said(res, 'This was not saved. Try again.');
+      mine.bad = kit().silent(res) ? kit().UNSURE + (mine.academy ? ' Press Add the class again. It will not save twice.' : ' Press Add the date again. It will not save twice.') : kit().said(res, 'This was not saved. Try again.');
       if (sheet === mine) ctx.side.focusOn('gk-bad');
       ctx.render();
     });
@@ -558,9 +623,13 @@
   function editBody(ctx) {
     var v = sheet.values;
     return wrongHtml(ctx, sheet.bad) + box(ctx, 'name', 'Name', v.name, ' maxlength="80"') + '<div class="gn-two">' + box(ctx, 'start', 'Starts', v.start, ' type="time"') + box(ctx, 'end', 'Ends', v.end, ' type="time"') + '</div>' +
-      (sheet.was.days.length > 1 ? '<p class="gn-quiet">Every day of this date gets the same time.</p>' : '') + foot(ctx, 'cd-edit-save', 'Save');
+      (sheet.weekly ? agesBoxes(ctx, v) + '<p class="gn-quiet">Every class gets the same time. The website refuses a child outside the ages. The desk can still add one.</p>'
+        : sheet.was.days.length > 1 ? '<p class="gn-quiet">Every day of this date gets the same time.</p>' : '') + foot(ctx, 'cd-edit-save', 'Save');
   }
-  function editOf(s) { var day = (s.days || [])[0] || {}; return { name: s.name, start: day.start || '', end: day.end || '' }; }
+  function editOf(s) {
+    var day = (s.days || [])[0] || {};
+    return Object.assign({ name: s.name, start: day.start || '', end: day.end || '' }, weekly(s) ? { minAge: s.minAge == null ? '' : String(s.minAge), maxAge: s.maxAge == null ? '' : String(s.maxAge) } : {});
+  }
   function saveEdit(ctx) {
     var mine = sheet;
     var v = mine.values;
@@ -568,10 +637,17 @@
     if (!v.name.trim()) { stopWith(ctx, 'Type a name.'); return; }
     if (!v.start !== !v.end) { stopWith(ctx, 'Type when it starts and when it ends.'); return; }
     if (v.start && v.end <= v.start) { stopWith(ctx, 'It ends before it starts. Look at AM and PM.'); return; }
+    var ages = {};
+    if (mine.weekly) {
+      var age = function (text) { return String(text).trim() === '' ? null : /^\d+$/.test(String(text).trim()) ? Number(text) : NaN; };
+      ages = { minAge: age(v.minAge), maxAge: age(v.maxAge) };
+      if (isNaN(ages.minAge) || isNaN(ages.maxAge)) { stopWith(ctx, 'Type the ages as numbers, such as 5 and 6.'); return; }
+      if (ages.minAge != null && ages.maxAge != null && ages.maxAge < ages.minAge) { stopWith(ctx, 'The oldest age is below the youngest age.'); return; }
+    }
     mine.busy = true;
     mine.bad = '';
     ctx.render();
-    kit().send(ctx, '/v1/goninja/sessions/' + encodeURIComponent(mine.id), { method: 'PATCH', body: { was: mine.was, name: v.name.trim(), start: v.start || null, end: v.end || null } }).then(function (res) {
+    kit().send(ctx, '/v1/goninja/sessions/' + encodeURIComponent(mine.id), { method: 'PATCH', body: Object.assign({ was: mine.was, name: v.name.trim(), start: v.start || null, end: v.end || null }, ages) }).then(function (res) {
       mine.busy = false;
       if (res && res.body && res.body.session) put(res.body.session);
       if (res && res.ok && res.body && res.body.session) { reread(mine.id); if (sheet === mine) closeSheet(ctx); ctx.toast('ok', 'Saved.'); return; }
@@ -626,9 +702,9 @@
     var on = s ? '<p class="gn-quiet">' + esc(ctx, s.name) + ', ' + dates(s) + ', ' + ctx.side.name(s.locationId) + '</p>' : '';
     if (sheet.kind === 'add') return k.sheetHtml(ctx, sheet.kid ? 'Add ' + esc(ctx, k.titled(sheet.kid)) : sheet.step === 'find' ? 'Add a child' : 'A new child', on + addBody(ctx), 'cd-close', sheet.step !== 'find');
     if (sheet.kind === 'spot') return k.sheetHtml(ctx, (sheet.step === 'off' ? 'Take off ' : '') + esc(ctx, k.titled(sheet.row.kid)), on + spotBody(ctx), 'cd-close');
-    if (sheet.kind === 'edit') return k.sheetHtml(ctx, 'Change the name or time', on + editBody(ctx), 'cd-close');
-    if (sheet.kind === 'date') return k.sheetHtml(ctx, sheet.night ? 'Add a Parent Night Out' : 'Add a date', dateBody(ctx), 'cd-close');
-    return k.sheetHtml(ctx, 'Cancel this date?', on + wrongHtml(ctx, sheet.bad) + box(ctx, 'reason', 'Why?', sheet.values.reason || '', ' maxlength="200"') + foot(ctx, 'cd-stop-save', 'Cancel this date'), 'cd-close');
+    if (sheet.kind === 'edit') return k.sheetHtml(ctx, sheet.weekly ? 'Change the name, time or ages' : 'Change the name or time', on + editBody(ctx), 'cd-close');
+    if (sheet.kind === 'date') return k.sheetHtml(ctx, sheet.night ? 'Add a Parent Night Out' : sheet.academy ? 'Add a class' : 'Add a date', dateBody(ctx), 'cd-close');
+    return k.sheetHtml(ctx, weekly(s) ? 'Cancel this class?' : 'Cancel this date?', on + wrongHtml(ctx, sheet.bad) + box(ctx, 'reason', 'Why?', sheet.values.reason || '', ' maxlength="200"') + foot(ctx, 'cd-stop-save', weekly(s) ? 'Cancel this class' : 'Cancel this date'), 'cd-close');
   }
 
   /** Another date for this child, or off the list with what the refund rule says. gn-booking.js has both. */
@@ -668,7 +744,7 @@
     else if (act === 'cd-save') { saveSpots(ctx, key); return true; }
     else if (act === 'cd-cancel') { delete boxes[key]; ctx.side.focusOn('cd-n-' + key, true); }
     else if (act === 'cd-retry') { kit().stale('sessions|'); kit().stale('roster|'); }
-    else if (act === 'cd-open') { ctx.go('#' + (el.getAttribute('data-kind') === 'parent_night_out' ? 'nights/' : 'camps/') + id); return true; }
+    else if (act === 'cd-open') { ctx.go('#' + tabOf(el.getAttribute('data-kind')) + '/' + id); return true; }
     else if (act === 'cd-back') { ctx.side.focusOn('cd-open-' + ctx.ui.gnOpen, 'show'); ctx.go('#' + el.getAttribute('data-kind')); return true; }
     else if (act === 'cd-more') more[id] = !more[id];
     else if (act === 'cd-day') onDay[id] = el.getAttribute('data-on');
@@ -725,13 +801,15 @@
     else if (act === 'cd-off-save') { saveSpot(ctx, true); return true; }
     else if (act === 'cd-date') {
       var night = ctx.kinds.indexOf('parent_night_out') >= 0;
-      openSheet(ctx, { kind: 'date', night: night, key: kit().newKey(), bad: '', busy: false, values: { kind: night ? 'parent_night_out' : 'summer_week', place: ctx.scope === 'all' ? '' : ctx.scope, name: night ? 'Parent Night Out' : '', from: '', to: '', start: '', end: '' } }, el.id);
+      var listed = data(ctx).body;
+      if (academy(ctx)) openSheet(ctx, { kind: 'date', academy: true, mayPrice: listed && (listed.may.price || []).length ? listed.may.price : null, key: kit().newKey(), bad: '', busy: false, values: { kind: 'movement_academy', place: ctx.scope === 'all' ? '' : ctx.scope, name: '', from: '', weeks: '8', start: '', end: '', minAge: '', maxAge: '', spots: '10', price: '' } }, el.id);
+      else openSheet(ctx, { kind: 'date', night: night, key: kit().newKey(), bad: '', busy: false, values: { kind: night ? 'parent_night_out' : 'summer_week', place: ctx.scope === 'all' ? '' : ctx.scope, name: night ? 'Parent Night Out' : '', from: '', to: '', start: '', end: '' } }, el.id);
       return true;
     }
     else if (act === 'cd-date-save') { saveDate(ctx); return true; }
     else if (act === 'cd-edit') {
       body = opened(ctx);
-      if (body) openSheet(ctx, { kind: 'edit', id: body.session.id, was: { name: body.session.name, days: body.session.days }, values: editOf(body.session), bad: '', busy: false }, el.id, timeSet(body.session) ? 'cd-f-name' : 'cd-f-start');
+      if (body) openSheet(ctx, { kind: 'edit', id: body.session.id, weekly: weekly(body.session), was: { name: body.session.name, days: body.session.days }, values: editOf(body.session), bad: '', busy: false }, el.id, timeSet(body.session) ? 'cd-f-name' : 'cd-f-start');
       return true;
     }
     else if (act === 'cd-edit-save') { saveEdit(ctx); return true; }
@@ -765,6 +843,7 @@
     if (name === 'noAllergies' || name === 'paidHow') ctx.render();
     var young = root.document.getElementById && root.document.getElementById('cd-young');
     if (young) young.textContent = youngWords(ctx);
+    if (sheet.academy && (name === 'from' || name === 'weeks')) ctx.render(); // the last class follows what is typed
     if (name === 'kind') { sheet.values.name = sheet.values.name || (target.value === 'no_school_day' ? 'No School Day Camp' : ''); ctx.render(); }
     if (name === 'from' && !sheet.values.to && sheet.values.kind === 'summer_week' && target.value) {
       sheet.values.to = new Date(Date.parse(target.value + 'T12:00:00Z') + 4 * 86400000).toISOString().slice(0, 10);
@@ -787,7 +866,7 @@
   });
 
   root.CrmCampsDesk = {
-    page: page, data: data, on: on, dialog: dialog, handle: handle, onInput: onInput, reset: reset, dirty: dirty, dates: dates, times: times, spotsHtml: spotsHtml, wordsHtml: wordsHtml, KIND: KIND,
+    page: page, data: data, on: on, dialog: dialog, handle: handle, onInput: onInput, reset: reset, dirty: dirty, dates: dates, times: times, agesOf: agesOf, classLine: classLine, spotsHtml: spotsHtml, wordsHtml: wordsHtml, KIND: KIND,
     // for gn-booking.js and gn-caller.js
     find: sessionOf, put: put, putRow: putRow, dropRow: dropRow,
   };

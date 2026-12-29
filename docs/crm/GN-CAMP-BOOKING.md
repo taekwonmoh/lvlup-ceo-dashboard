@@ -27,9 +27,43 @@ Code: `crm/src/gn-orders.ts` (money), `gn-book.ts` (website), `gn-booking-staff.
 | An answer nobody knows | The payment is "being checked". The spots are kept, and the card is never charged again |
 | Website booking closes | When the first day starts. Staff can book for a caller until the camp is over |
 
+## Movement Academy: weekly classes
+
+A fourth program, `movement_academy`, uses the same engine. Migration `305_gn_movement_academy.sql` (undo in `migrations/undo/`). It differs from the three above only as this table says.
+
+| Rule | How it works |
+|---|---|
+| A class | One `gn_sessions` row for one class in one term, with one `gn_session_days` row for each weekly meeting. One sign-up is for **all** of its classes. 1 to 16 class days within 20 weeks (`MOST_CLASSES`, `CLASS_SPAN_DAYS` in `gn-words.ts`). The two-week limit stays for the other programs |
+| Two classes on one day | Allowed when the start time differs. The same location, first day and start time is `date_exists` |
+| Price | The class's own `gn_sessions.price_cents`. There is no program price, no early price and no After School price: `PUT prices` answers `bad_kind`. A class without a price cannot be opened or sold (`no_price`). The card fee is added as for camps. No tax. **No sibling discount** |
+| Ages | Each class has `min_age` and `max_age` (either can be empty). The child must be in that band on the day of the **first** class. The program's own youngest age (4) is used only for a class with no ages. The website refuses with `bad_age`; the desk can book outside the band and the page says so |
+| Money back | All of it, card fee too, when the child is taken off **24 hours or more before the first class** (`CLASS_REFUND_HOURS` in `gn-prices.ts`). After that no refund and **no credit**. When we cancel the class, all of it. `refundWords`, `inTime` and `owedBack` in `gn-prices.ts` are the only places that decide this |
+| Credits | Never. `hasCredits` names No School Day Camp and Parent Night Out only. `POST credits` and `giveBack: "credit"` are refused for a class |
+| Website booking closes | When the **first class starts**, on the clock in Wisconsin (owner, Dec 29, 2026): `stillBooks` in `gn-prices.ts`, asked by `onWebsite`, by `openDates` in SQL, and under the lock right before a card is charged. A class with no start time closes at the start of that day. Camps, no-school days and Parent Night Out keep their rule: the end of the day before. A manager can open or close a class for the website until it starts. Each date in the staff answers has `notBegun`. The desk can add a child until the last class, at the full price |
+| Words | "Mondays, Jan 11 to Mar 1, 2027 (8 classes)" from `whenWords`. The email says "The first class is ...". The confirmation has `classDates` on each place, and the website's calendar file has one event for each class |
+| Switch | `gn_settings.book_academy_on`, off to start. The same three conditions as the other switches |
+| Money category | `gn_classes` |
+| Staff page | Go Ninja side, "Movement Academy" (`#academy`), next to Camps and Parent Night Out: the classes with day, time, ages, price, taken and limit; "Add a class" (first class, how many weeks, time, ages, spots, price); the roster; "Book for a family". A class that is running is not under "Needs a look" on Today |
+| From GymDesk | A sign-up that was paid there is a `gn_spots` row with `paid_how` `gymdesk` and `source` `gymdesk`. It counts toward the limit like every other spot, and money is given back where it was paid |
+
+To add one class by hand (prepared SQL, in a transaction, never from this repo):
+
+```sql
+with one as (
+  insert into gn_sessions (location_id, kind, name, spots, book_open, price_cents, min_age, max_age)
+  values ('goninjaW', 'movement_academy', 'Ages 5-6', 10, false, 13900, 5, 6)
+  returning id
+)
+insert into gn_session_days (session_id, on_day, start_time, end_time)
+select one.id, day::date, '18:00', '18:30'
+from one, generate_series('2027-01-11'::date, '2027-03-01'::date, interval '7 days') day;
+```
+
+`book_open` stays false until a manager opens the class. A name that starts with "Ages" is shown once on the website and not twice.
+
 ## Switches
 
-In `gn_settings`, one row for each location, all off to start: `book_weeks_on`, `book_days_on`, `book_nights_on`. A program is open on the website only when **all** of this is true:
+In `gn_settings`, one row for each location, all off to start: `book_weeks_on`, `book_days_on`, `book_nights_on`, and `book_academy_on` for Movement Academy. A program is open on the website only when **all** of this is true:
 
 1. its switch is on, and Camps (`camps_on`) and the Go Ninja side are on,
 2. the location's own card account is connected and card payments are on,
@@ -319,7 +353,7 @@ A card payment cannot be changed by hand (`paid_by_card`). A row in `off` has `r
 
 ## Money
 
-One payment is one card charge and one key, `camp:` and the key of the press. It has one ledger line for each child and date, with its share of the card fee, and `ref_id` is the item. So one week out of three is refunded and reported exactly. Summer Camp is `gn_summer_camp`. No School Day Camp and Parent Night Out are `gn_events`.
+One payment is one card charge and one key, `camp:` and the key of the press. It has one ledger line for each child and date, with its share of the card fee, and `ref_id` is the item. So one week out of three is refunded and reported exactly. Summer Camp is `gn_summer_camp`. No School Day Camp and Parent Night Out are `gn_events`. Movement Academy is `gn_classes`.
 
 Lost answers are finished by staff in Charges to check, by the bank's own notice, or by the daily job `camp_orders`. When money arrives and the spot is gone, the child is under `withoutPlace` and there is a payment task. The money is never lost and never counted twice.
 

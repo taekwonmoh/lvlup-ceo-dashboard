@@ -426,6 +426,8 @@ begin
   if (d->>'hasList')::boolean then
     update gn_spots q set note = '${MISSING}', updated_at = clock_timestamp() from gn_sessions x
       where x.id = q.session_id and x.location_id = loc and q.source = 'gymdesk' and q.status = 'on' and q.staff_changed_at is null and q.note is null and not (q.id = any (seen))
+        -- This file never has Movement Academy classes, so a child who was carried over to one is not "missing" from it.
+        and x.kind <> 'movement_academy'
         and (select max(y.on_day) from gn_session_days y where y.session_id = x.id) >= (d->>'asOf')::date;
     get diagnostics changes = row_count;
     update bring_over_counts set n = n + changes where what = 'places not in this list, to check';

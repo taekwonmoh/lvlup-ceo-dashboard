@@ -223,10 +223,11 @@ export function ninja(more: Row = {}) {
     }
     if (path === '/v1/goninja/sessions' && method === 'GET') {
       const place = query.get('locationId');
-      return ok({ today: TODAY, may: { addDate: S.who.platformRole === 'owner', addKid: true, spots: S.spots }, sessions: S.sessions.filter((row: Row) => !place || row.base.locationId === place).map(view).sort((a: Row, b: Row) => a.from.localeCompare(b.from)) });
+      return ok({ today: TODAY, may: { addDate: S.who.platformRole === 'owner', addKid: true, spots: S.spots, price: S.priceAt || [] }, sessions: S.sessions.filter((row: Row) => !place || row.base.locationId === place).map(view).sort((a: Row, b: Row) => a.from.localeCompare(b.from)) });
     }
     if (path === '/v1/goninja/sessions') {
-      const row = make(60 + S.sessions.length, body.locationId, body.kind, body.name, body.days.map((day: Row) => day.on), 40, [], body.days[0].start, body.days[0].end);
+      const row = make(60 + S.sessions.length, body.locationId, body.kind, body.name, body.days.map((day: Row) => day.on), body.spots ?? 40, [], body.days[0].start, body.days[0].end);
+      if (body.kind === 'movement_academy') Object.assign(row.base, { minAge: body.minAge ?? null, maxAge: body.maxAge ?? null });
       S.sessions.push(row);
       return ok({ session: view(row) }, 201);
     }
@@ -238,6 +239,7 @@ export function ninja(more: Row = {}) {
         if (body.was.name !== row.base.name || times(body.was.days) !== times(row.base.days)) return no(409, 'changed', 'Somebody else changed this date just now. Nothing was saved. Look again.', { session: view(row) });
         row.base.name = body.name;
         row.base.days = row.base.days.map((day: Row) => ({ on: day.on, start: body.start, end: body.end }));
+        if ('minAge' in body) Object.assign(row.base, { minAge: body.minAge, maxAge: body.maxAge });
         return ok({ session: view(row) });
       }
       if (at[2] === 'spots') {

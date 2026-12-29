@@ -34,7 +34,10 @@
   function dates(sessions) { return ((sessions && sessions.body && sessions.body.sessions) || []).filter(function (s) { return s.status === 'on'; }); }
   function isToday(ctx, s) { return (s.days || []).some(function (day) { return day.on === ctx.today; }); }
   function isNight(s) { return s.kind === 'parent_night_out'; }
-  function hashOf(s) { return '#' + (isNight(s) ? 'nights/' : 'camps/') + s.id; }
+  /** A Movement Academy class meets once a week for months. Only its class days are "today", and only its start is "coming up". */
+  function isWeekly(s) { return s.kind === 'movement_academy'; }
+  function tabOf(kind) { return kind === 'parent_night_out' ? 'nights' : kind === 'movement_academy' ? 'academy' : 'camps'; }
+  function hashOf(s) { return '#' + tabOf(s.kind) + '/' + s.id; }
   /** One card for each. Camps come before After School, and tonight comes after it. A night that is over
    *  is first while somebody waits for a parent. */
   function runningHtml(ctx, sessions, tonight) {
@@ -107,7 +110,8 @@
     ((after && after.body && after.body.kids) || []).filter(function (kid) { return kid.tuition && kid.tuition.declined; }).forEach(function (kid) {
       rows.push(row('', ctx.esc(k.fullName(kid)) + '’s card was declined', 'After School' + (kid.tuition.weeklyCents != null ? ', ' + ctx.money(kid.tuition.weeklyCents) : ''), open(ctx, { 'data-member': kid.memberId }, k.fullName(kid))));
     });
-    dates(sessions).filter(function (s) { return s.to >= ctx.today && s.from <= addDays(ctx.today, 7); }).forEach(function (s) {
+    // A class is looked at before it starts. After that it is not here week after week: its list says the same.
+    dates(sessions).filter(function (s) { return s.to >= ctx.today && s.from <= addDays(ctx.today, 7) && (!isWeekly(s) || s.from >= ctx.today); }).forEach(function (s) {
       var words = ctx.esc(s.name) + ', ' + root.CrmCampsDesk.dates(s) + (ctx.locations.length > 1 ? ', ' + ctx.side.name(s.locationId) : '');
       var hash = hashOf(s);
       if (s.taken > s.spots) rows.push(row('', s.taken + ' kids for ' + s.spots + ' spots', words + '. Sign-up is closed.', open(ctx, { 'data-hash': hash }, s.name)));
@@ -136,7 +140,16 @@
     Object.keys(by).sort().slice(0, 3).forEach(function (date) {
       rows.push([date, row(k.dayText(date, { weekday: 'short' }), k.plural(by[date].length, 'party', 'parties'), by[date].map(function (time) { return k.clock(time.time); }).join(', '), open(ctx, { 'data-hash': '#parties' }, 'the parties'))]);
     });
-    dates(sessions).filter(function (s) { return s.to >= ctx.today && !isToday(ctx, s); }).slice(0, 4).forEach(function (s) {
+    // Classes that start on one day are one line, so they do not push the next camp or night off the list.
+    var starts = {};
+    dates(sessions).filter(function (s) { return isWeekly(s) && s.from > ctx.today; }).forEach(function (s) { (starts[s.from + '|' + s.locationId] = starts[s.from + '|' + s.locationId] || []).push(s); });
+    Object.keys(starts).sort().slice(0, 2).forEach(function (key) {
+      var group = starts[key];
+      var taken = group.reduce(function (sum, s) { return sum + s.taken; }, 0);
+      rows.push([group[0].from, row(k.dayText(group[0].from), group.length > 1 ? 'Movement Academy: ' + group.length + ' classes start' : ctx.esc(group[0].name) + ' starts', taken + ' signed up' + (ctx.locations.length > 1 ? ' · ' + ctx.side.name(group[0].locationId) : ''),
+        open(ctx, { 'data-hash': group.length > 1 ? '#academy' : hashOf(group[0]) }, group.length > 1 ? 'Movement Academy' : group[0].name))]);
+    });
+    dates(sessions).filter(function (s) { return !isWeekly(s) && s.to >= ctx.today && !isToday(ctx, s); }).slice(0, 4).forEach(function (s) {
       rows.push([s.from, row(k.dayText(s.from), ctx.esc(s.name), s.taken + ' signed up · ' + (s.signUp === 'open' ? k.plural(s.left, 'spot') + ' left' : ctx.esc(s.signUp === 'full' ? 'Full' : 'Sign-up is closed')) + (ctx.locations.length > 1 ? ' · ' + ctx.side.name(s.locationId) : ''),
         open(ctx, { 'data-hash': hashOf(s) }, s.name))]);
     });
@@ -157,9 +170,10 @@
     var today = parties.filter(function (time) { return time.date === ctx.today; }).length;
     // A camp of today comes before everything else. Without one it is the next night, or the next camp, at every location that has it that day.
     var now = dates(sessions).filter(function (s) { return isToday(ctx, s); });
-    var next = dates(sessions).filter(function (s) { return s.to >= ctx.today && !isToday(ctx, s); });
+    var next = dates(sessions).filter(function (s) { return !isWeekly(s) && s.to >= ctx.today && !isToday(ctx, s); });
     var first = next.filter(isNight)[0] || next[0];
-    var nights = now.length ? now.filter(isNight) : next.filter(function (s) { return s.from === first.from && s.kind === first.kind; });
+    // A class of today does not hide the next night or camp.
+    var nights = now.some(function (s) { return !isWeekly(s); }) ? now.filter(isNight) : next.filter(function (s) { return s.from === first.from && s.kind === first.kind; });
     var kids = after && after.body ? root.CrmAfterSchool.counts(after.body.kids).today : after && after.state === 'error' ? '?' : null;
     var signedUp = function (s) { return stat(ctx, hashOf(s), s.taken, 'Signed up for ' + ctx.esc(s.name) + ', ' + (isToday(ctx, s) ? 'today' : k.dayText(s.from)) + (ctx.locations.length > 1 ? ' · ' + ctx.side.name(s.locationId) : '')); };
     var noSchool = !!(after && after.body && after.body.camp) && !kids;
@@ -195,7 +209,7 @@
     if (ctx.scope !== 'all' && ctx.scope !== one.locationId) { ctx.side.to(one.locationId); ctx.moved(true); }
     if (one.partyId) { openParty(ctx, one.partyId); return; }
     if (root.CrmAfterSchool) root.CrmAfterSchool.reset();
-    ctx.go(one.where === 'after_school' ? '#afterschool' : '#' + (one.kind === 'parent_night_out' ? 'nights/' : 'camps/') + one.sessionId);
+    ctx.go(one.where === 'after_school' ? '#afterschool' : '#' + tabOf(one.kind) + '/' + one.sessionId);
     kit().seek(ctx, one.memberId || one.kidId);
     ctx.render();
   }

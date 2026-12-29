@@ -168,7 +168,7 @@ export async function giveCredit(ctx: Ctx): Promise<Answer> {
   if (!reason || reason.length < 3) throw refuse(400, 'reason_required', 'Write why. Nothing was saved.');
   await withTx(pool, async client => {
     const { session, spot, kid } = await lockSpot(ctx, client, sessionId, spotId, null, 'off');
-    if (!hasCredits(session.kind)) throw refuse(409, 'other_program', 'Summer Camp has no credits. Move the child to another week. Nothing was changed.');
+    if (!hasCredits(session.kind)) throw refuse(409, 'other_program', session.kind === 'summer_week' ? 'Summer Camp has no credits. Move the child to another week. Nothing was changed.' : `${KIND_NAMES[session.kind]} has no credits. Nothing was changed.`);
     // One child stood on the list twice, and this line was closed. The child still has the spot, so nothing was lost.
     if (spot.off_reason === ONE_CHILD_TWICE) throw refuse(409, 'same_child_twice', 'This line was closed because the child was on the list twice. The child still has the spot, so there is no credit. Nothing was changed.');
     if (spot.credit_id) {

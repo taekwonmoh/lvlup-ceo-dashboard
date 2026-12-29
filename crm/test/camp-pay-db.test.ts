@@ -19,11 +19,11 @@ const switches = async () => (await ask('', 'GET', `${BASE}/switches`)).body.pro
 const open = async (locationId = 'goninjaW', more = '') => (await ask('', 'GET', `${BASE}/open?locationId=${locationId}${more}`)).body;
 
 test('a program is on the website only when its switch, camps, the card account, and one open date are all there', async () => {
-  assert.deepEqual((await switches()).goninjaW, { summer_week: false, no_school_day: false, parent_night_out: false });
+  assert.deepEqual((await switches()).goninjaW, { summer_week: false, no_school_day: false, parent_night_out: false, movement_academy: false });
   const id = await addWeek({ open: false });
   assert.equal((await switches()).goninjaW.summer_week, false);
   await pool.query(`update gn_sessions set book_open = true where id = $1`, [id]);
-  assert.deepEqual(await switches(), { goninjaW: { summer_week: true, no_school_day: false, parent_night_out: false }, goninjaV: { summer_week: false, no_school_day: false, parent_night_out: false } });
+  assert.deepEqual(await switches(), { goninjaW: { summer_week: true, no_school_day: false, parent_night_out: false, movement_academy: false }, goninjaV: { summer_week: false, no_school_day: false, parent_night_out: false, movement_academy: false } });
   for (const [off, on] of [[`update gn_settings set book_weeks_on = false`, `update gn_settings set book_weeks_on = true`], [`update gn_settings set camps_on = false`, `update gn_settings set camps_on = true`],
     [`update crm_sides set open_to = 'off'`, `update crm_sides set open_to = 'staff'`], [`update merchant_accounts set billing_paused = true`, `update merchant_accounts set billing_paused = false`],
     [`update gn_sessions set status = 'canceled'`, `update gn_sessions set status = 'on'`]]) {

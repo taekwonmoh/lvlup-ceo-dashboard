@@ -15,14 +15,14 @@
 import { canSeeLocation, moneyReaches, type Actor } from './auth.ts';
 import { readSide, sideSchools } from './brand-side.ts';
 import {
-  audit, GnRefusal, isDesk, isManager, myLocation, needCamps, needManager, needOwner, notFound, notOn, readKey, readText, refuse, refuseCards, seesPaid, staffNames, versionSql, type Answer, type Ctx, type Db,
+  audit, GnRefusal, isDesk, isManager, myLocation, needCamps, needManager, needOwner, needPaid, notFound, notOn, readKey, readText, refuse, refuseCards, seesPaid, staffNames, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { atLocation, loadKids, lockLiveKid, type KidView } from './gn-kids.ts';
 import { findCredits, freeCredit } from './gn-credits.ts';
 import { mayGivePart, spotPayments, stillPays, type Payment } from './gn-places.ts';
-import { bookSettings, hasCredits, inTime, loadPrices, owedBack, priceOf } from './gn-prices.ts';
+import { bookSettings, hasCredits, HIGHEST_CENTS, inTime, loadPrices, LOWEST_CENTS, MAX_AGE, owedBack, priceOf, stillBooks } from './gn-prices.ts';
 import { paidFor } from './gn-spots.ts';
-import { clockWords, isDay, isGnLocation, isKind, isTime, KIND_NAMES, KINDS, MOST_SPOTS, ONE_CHILD_TWICE, plusDays, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
+import { CLASS_SPAN_DAYS, clockWords, isDay, isGnLocation, isKind, isTime, isWeekly, KIND_NAMES, KINDS, MOST_CLASSES, MOST_SPOTS, ONE_CHILD_TWICE, plusDays, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 import { isOwnerActor } from './staff-access.ts';
 import { canFinish, loadVisits, stillHereSql, type Visit } from './gn-visits.ts';
@@ -31,6 +31,8 @@ export type Day = { on: string; start: string | null; end: string | null };
 export type Session = { id: string; locationId: GnLocation; kind: Kind; name: string; spots: number; status: 'on' | 'canceled'; days: Day[]; from: string; to: string;
   /** Children on the list, and places kept by a payment that is being checked. Everything that asks how full a date is reads this number. */
   taken: number; checking: number; bookOpen: boolean; ownPriceCents: number | null; ownAfterSchoolCents: number | null;
+  /** Its own ages on its first day. Null: the age of its program, and no oldest age. Before migration 305 always null. */
+  minAge: number | null; maxAge: number | null;
 };
 export type SessionView = Omit<Session, 'ownPriceCents' | 'ownAfterSchoolCents'> & Partial<Pick<Session, 'ownPriceCents' | 'ownAfterSchoolCents'>> & {
   /** The full price, and what a family pays today. Null when nobody set a price. Not there for a login without payments at the location. */
@@ -38,6 +40,8 @@ export type SessionView = Omit<Session, 'ownPriceCents' | 'ownAfterSchoolCents'>
   left: number; signUp: string; words: string; missing: { allergies: number; pickup: number; waiver: number }; here: { in: number; pickedUp: number } | null;
   /** Came last evening and not picked up yet. The list of a night that is over stays open for them. */
   late: number;
+  /** The website can still take a booking for it, by the clock in Wisconsin (stillBooks in gn-prices.ts). */
+  notBegun: boolean;
 };
 
 // ---------------------------------------------------------------------------
@@ -51,7 +55,9 @@ export type SessionView = Omit<Session, 'ownPriceCents' | 'ownAfterSchoolCents'>
  */
 export const BEING_CHECKED = `(o.status = 'checking' or o.status = 'declined' and o.held_until > clock_timestamp())`;
 
+// The ages are read through to_jsonb, so this also runs on a database from before migration 305.
 const SESSION = `select s.id::text as id, s.location_id, s.kind, s.name, s.spots, s.status, s.book_open, s.price_cents, s.after_school_cents, d.days, d.first_day, d.last_day, c.checking,
+    (to_jsonb(s)->>'min_age')::int as min_age, (to_jsonb(s)->>'max_age')::int as max_age,
     (select count(*)::int from gn_spots p where p.session_id = s.id and p.status = 'on') + c.checking as taken
   from gn_sessions s
   join lateral (select count(*)::int as checking from gn_order_items i join gn_orders o on o.id = i.order_id where i.session_id = s.id and ${BEING_CHECKED}) c on true
@@ -63,6 +69,7 @@ const sessionOf = (row: Record<string, any>): Session => ({
   id: String(row.id), locationId: row.location_id, kind: row.kind, name: String(row.name), spots: Number(row.spots), status: row.status,
   days: row.days, from: String(row.first_day), to: String(row.last_day), taken: Number(row.taken), checking: Number(row.checking), bookOpen: row.book_open === true,
   ownPriceCents: row.price_cents == null ? null : Number(row.price_cents), ownAfterSchoolCents: row.after_school_cents == null ? null : Number(row.after_school_cents),
+  minAge: row.min_age == null ? null : Number(row.min_age), maxAge: row.max_age == null ? null : Number(row.max_age),
 });
 
 /** `where` is SQL from this folder about `s` and `d`, never something typed. */
@@ -129,6 +136,8 @@ export async function sessionViews(db: Db, actor: Actor, sessions: Session[], to
     const visit = visits.find(row => row.session_id === session.id);
     return {
       ...session, ...pricesFor(actor, session, price), left: Math.max(0, session.spots - session.taken),
+      // The website can still take a booking for it: a class until its first class starts, any other date until the day before.
+      notBegun: stillBooks(session, today, now),
       ...signUpWords(session.taken, session.spots, { canceled: session.status === 'canceled', over: session.to < today }),
       missing: { allergies: kids.filter(missesAllergies).length, pickup: kids.filter(kid => !kid.pickup.length).length, waiver: kids.filter(kid => !kid.waivers[session.locationId]?.on).length },
       here: day ? { in: visit?.in ?? 0, pickedUp: visit?.pickedUp ?? 0 } : null,
@@ -155,14 +164,15 @@ export async function listSessions(ctx: Ctx): Promise<Answer> {
   const places = mine.filter(id => sides.camps.includes(id));
   if (!places.length) throw notOn();
   const kinds = search.getAll('kind');
-  if (!kinds.every(isKind)) throw refuse(400, 'bad_kind', 'Choose camps or Parent Night Out.');
+  if (!kinds.every(isKind)) throw refuse(400, 'bad_kind', 'Choose camps, Parent Night Out or Movement Academy.');
   const from = search.get('from') || today, to = search.get('to') || plusDays(isDay(from) ? from : today, 400);
   if (!isDay(from) || !isDay(to) || to < from || plusDays(from, 800) < to) throw refuse(400, 'bad_date', 'Choose up to two years.');
   const rows = (await pool.query(
     `${SESSION} where s.location_id = any($1::text[]) and s.kind = any($2::text[]) and d.first_day::date <= $4::date
         and (d.last_day::date >= $3::date or ($3::date = $5::date and exists (select 1 from gn_visits v where v.session_id = s.id and ${stillHereSql('$5', '$6')})))
       order by d.first_day, s.location_id, s.name, s.id limit 500`, [places, kinds.length ? kinds : [...KINDS], from, to, today, now])).rows.map(sessionOf);
-  return { status: 200, body: { today, may: sessionMay(actor), sessions: await sessionViews(pool, actor, rows, today, now) } };
+  // `price`: where this login may set the price of a class while adding it. Nobody else is shown the box.
+  return { status: 200, body: { today, may: { ...sessionMay(actor), price: isManager(actor) ? places.filter(id => moneyReaches(actor, id)) : [] }, sessions: await sessionViews(pool, actor, rows, today, now) } };
 }
 
 // ---------------------------------------------------------------------------
@@ -293,8 +303,10 @@ function checkTimes(start: unknown, end: unknown): void {
   if (end && (!start || end <= start)) throw refuse(400, 'bad_time', 'The end has to be after the start. Nothing was saved.');
 }
 
-function readDays(value: unknown, today: string): Day[] {
-  if (!Array.isArray(value) || !value.length || value.length > 10) throw refuse(400, 'bad_date', 'Choose 1 to 10 days. Nothing was saved.');
+/** A camp or a night: up to 10 days within two weeks. A weekly class: up to 16 meetings, the first and the last at most 20 weeks apart. */
+function readDays(value: unknown, today: string, kind: Kind): Day[] {
+  const most = isWeekly(kind) ? MOST_CLASSES : 10;
+  if (!Array.isArray(value) || !value.length || value.length > most) throw refuse(400, 'bad_date', isWeekly(kind) ? `Choose 1 to ${most} classes. Nothing was saved.` : 'Choose 1 to 10 days. Nothing was saved.');
   const days = value.map(one => {
     const day = { on: one?.on, start: one?.start || null, end: one?.end || null } as Day;
     if (!isDay(day.on)) throw refuse(400, 'bad_date', 'Check the date. Nothing was saved.');
@@ -303,8 +315,23 @@ function readDays(value: unknown, today: string): Day[] {
     return day;
   }).sort((a, b) => a.on.localeCompare(b.on));
   if (new Set(days.map(day => day.on)).size !== days.length) throw refuse(400, 'bad_date', 'The same day is there twice. Nothing was saved.');
-  if (plusDays(days[0].on, 13) < days[days.length - 1].on) throw refuse(400, 'bad_date', 'The days have to be within two weeks. Nothing was saved.');
+  if (isWeekly(kind)) {
+    if (plusDays(days[0].on, CLASS_SPAN_DAYS) < days[days.length - 1].on) throw refuse(400, 'bad_date', 'The first and the last class have to be within 20 weeks. Nothing was saved.');
+  } else if (plusDays(days[0].on, 13) < days[days.length - 1].on) throw refuse(400, 'bad_date', 'The days have to be within two weeks. Nothing was saved.');
   return days;
+}
+
+/** The ages of one class. Both empty is fine: then the age of the program counts. */
+function readAges(body: Record<string, unknown>): { min: number | null; max: number | null } {
+  const one = (value: unknown): number | null => {
+    if (value == null || value === '') return null;
+    const age = typeof value === 'string' && /^\s*\d{1,2}\s*$/.test(value) ? Number(value) : value;
+    if (typeof age !== 'number' || !Number.isInteger(age) || age < 0 || age > MAX_AGE) throw refuse(400, 'bad_age', `Type the ages in years, 0 to ${MAX_AGE}. Nothing was saved.`);
+    return age;
+  };
+  const min = one(body.minAge), max = one(body.maxAge);
+  if (min != null && max != null && max < min) throw refuse(400, 'bad_age', 'The oldest age is below the youngest age. Nothing was saved.');
+  return { min, max };
 }
 
 export async function addSession(ctx: Ctx): Promise<Answer> {
@@ -315,7 +342,17 @@ export async function addSession(ctx: Ctx): Promise<Answer> {
   refuseCards(body);
   const key = readKey(body.key);
   if (!isKind(body.kind)) throw refuse(400, 'bad_kind', 'Choose camps or Parent Night Out. Nothing was saved.');
-  const kind = body.kind, name = tidy(readText(body.name, 80, 'The name')) || KIND_NAMES[kind], days = readDays(body.days, today);
+  const kind = body.kind, name = tidy(readText(body.name, 80, 'The name')) || KIND_NAMES[kind], days = readDays(body.days, today, kind);
+  // A weekly class is added whole: its ages, how many children fit, and its price. The other programs set these after.
+  const weekly = isWeekly(kind), ages = weekly ? readAges(body) : { min: null, max: null };
+  const spots = weekly && body.spots != null && body.spots !== '' ? readSpots(body.spots) : null;
+  const price = weekly && body.priceCents != null && body.priceCents !== '' ? body.priceCents : null;
+  if (price !== null) {
+    needPaid(actor, locationId);
+    if (typeof price !== 'number' || !Number.isInteger(price) || price < LOWEST_CENTS || price > HIGHEST_CENTS) throw refuse(400, 'bad_price', 'The price has to be from $1 to $5,000. Nothing was saved.');
+  }
+  // A class is small. Without its own number it would take the 40 of a camp, and the website would sell them.
+  if (weekly && spots === null) throw refuse(400, 'bad_spots', 'Type how many children fit in this class. Nothing was saved.');
   const made = await withTx(pool, async client => {
     // One at a time for a location, so the same date is not added twice.
     await client.query(`select location_id from gn_settings where location_id = $1 for update`, [locationId]);
@@ -324,12 +361,17 @@ export async function addSession(ctx: Ctx): Promise<Answer> {
       if (earlier.location_id !== locationId || earlier.kind !== kind) throw refuse(409, 'key_in_use', 'Refresh the page and start again. Nothing was saved.');
       return { id: String(earlier.id), status: 200 };
     }
+    // Two classes can start on one day, at other times. Any other program has one date for a day.
     const there = (await client.query(
-      `select s.id::text as id from gn_sessions s where s.location_id = $1 and s.kind = $2 and s.status = 'on' and (select min(d.on_day) from gn_session_days d where d.session_id = s.id) = $3`,
-      [locationId, kind, days[0].on])).rows[0];
-    if (there) throw new GnRefusal(409, 'date_exists', `${KIND_NAMES[kind]} on that date is already here. Nothing was added.`, withSession(actor, String(there.id), today));
+      `select s.id::text as id from gn_sessions s where s.location_id = $1 and s.kind = $2 and s.status = 'on'
+          and exists (select 1 from gn_session_days d where d.session_id = s.id and d.on_day = $3 and d.on_day = (select min(x.on_day) from gn_session_days x where x.session_id = s.id)
+                         and ($4::boolean is not true or d.start_time is not distinct from $5::time))`,
+      [locationId, kind, days[0].on, weekly, days[0].start])).rows[0];
+    if (there) throw new GnRefusal(409, 'date_exists', weekly ? 'A class that starts on that day at that time is already here. Nothing was added.' : `${KIND_NAMES[kind]} on that date is already here. Nothing was added.`, withSession(actor, String(there.id), today));
     const id = String((await client.query(
       `insert into gn_sessions (location_id, kind, name, client_key, created_by, updated_by) values ($1, $2, $3, $4, $5, $5) returning id`, [locationId, kind, name, key, actor.email])).rows[0].id);
+    // Only a class writes these, so every other date is saved as before migration 305.
+    if (weekly) await client.query(`update gn_sessions set min_age = $2, max_age = $3, spots = coalesce($4, spots), price_cents = $5 where id = $1`, [id, ages.min, ages.max, spots, price]);
     for (const day of days) await client.query(`insert into gn_session_days (session_id, on_day, start_time, end_time) values ($1, $2, $3, $4)`, [id, day.on, day.start, day.end]);
     await audit(client, { by: actor.email, action: 'gn_session_added', entity: 'gn_session', id, locationId, text: `Added ${name}, ${days[0].on}.` });
     return { id, status: 201 };
@@ -350,11 +392,18 @@ export async function editSession(ctx: Ctx, id: string): Promise<Answer> {
   const start = body.start || null, end = body.end || null;
   checkTimes(start, end);
   const was = body.was as { name?: unknown; days?: Day[] } | undefined;
+  // The ages of a class, when the page sent them. A page from before sends none, and they stay.
+  const typedAges = 'minAge' in body || 'maxAge' in body ? readAges(body) : null;
   await withTx(pool, async client => {
     const session = await lockSession(client, id);
     assertLive(session, today);
     const next = session.days.map(day => ({ on: day.on, start, end })) as Day[];
     const same = (seen: unknown, days: Day[]) => JSON.stringify(seen) === JSON.stringify(timesOf(days));
+    const ages = typedAges && isWeekly(session.kind) && (typedAges.min !== session.minAge || typedAges.max !== session.maxAge) ? typedAges : null;
+    if (ages) {
+      await client.query(`update gn_sessions set min_age = $2, max_age = $3, updated_by = $4, updated_at = clock_timestamp() where id = $1`, [id, ages.min, ages.max, actor.email]);
+      await audit(client, { by: actor.email, action: 'gn_session_ages', entity: 'gn_session', id, locationId: session.locationId, text: 'Changed the ages of this class.', more: { from: { min: session.minAge, max: session.maxAge }, to: ages } });
+    }
     if (session.name === name && same(timesOf(next), session.days)) return;
     if (tidy(was?.name) !== session.name || !Array.isArray(was?.days) || !same(timesOf(was.days), session.days)) {
       throw new GnRefusal(409, 'changed', 'Somebody else changed this date just now. Nothing was saved. Look again.', withSession(actor, id, today));

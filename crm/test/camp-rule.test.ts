@@ -72,7 +72,7 @@ test('what went back already is not owed again, and what the bank took back give
 });
 
 test('the words before paying: one line for each different rule', () => {
-  assert.deepEqual(MIN_AGE, { summer_week: 7, no_school_day: 7, parent_night_out: 7 });
+  assert.deepEqual(MIN_AGE, { summer_week: 7, no_school_day: 7, parent_night_out: 7, movement_academy: 4 });
   const rules = refundRules(['summer_week', 'no_school_day', 'parent_night_out'], 14);
   assert.deepEqual(rules.map(rule => [rule.name, rule.kinds]), [['Summer Camp', ['summer_week']], ['No School Day Camp and Parent Night Out', ['no_school_day', 'parent_night_out']]]);
   assert.match(rules[0].words, /14 or more days before the first day and you get everything back/);

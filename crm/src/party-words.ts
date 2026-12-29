@@ -60,7 +60,7 @@ export function dayWords(date: string): string {
 export const partyWhen = (date: string, time: string) => `${dayWords(date)} at ${clock(time)}`;
 
 const SOCKS = 'Grip socks are required on the course. They are $6 on-site, credit card only. Bare feet and shoes are not allowed on the course.';
-const ARRIVE = 'Please do not arrive more than 15 minutes early. Check-in is at the front desk 15 minutes before the party.';
+const ARRIVE = 'Please do not arrive more than 5 minutes before the party starts. Check in at the front desk.';
 const parking = (school: string) => `Park in the striped Go Ninja zone at the back of the ${school} lot. Use those back-of-lot stalls, then come in the front door.`;
 const AT_DESK = 'A parent signs the waiver for each child at the front desk.';
 

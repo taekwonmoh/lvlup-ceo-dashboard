@@ -29,7 +29,7 @@ test("Go Ninja's website can use the party paths from the browser", async () => 
 });
 
 test('the camp paths are open to the same website, and to no other', async () => {
-  const CAMP = '/v1/public/camp-booking', none = { summer_week: false, no_school_day: false, parent_night_out: false };
+  const CAMP = '/v1/public/camp-booking', none = { summer_week: false, no_school_day: false, parent_night_out: false, movement_academy: false };
   for (const origin of ['https://goninja.net', 'https://www.goninja.net']) {
     const before = await send('OPTIONS', `${CAMP}/pay`, origin);
     assert.deepEqual([before.status < 300, allowed(before)], [true, origin]);
