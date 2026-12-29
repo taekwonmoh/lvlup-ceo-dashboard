@@ -489,18 +489,22 @@
   function mayGive(part) { return Math.max(part.owedCents, part.mayGiveCents || 0); }
   /** What may go back while the child stays on the list, less than what is left. Only an owner or a manager. */
   function mayKeep(part) { return part && part.state === 'on' ? part.mayKeepCents || 0 : 0; }
-  /* ---- a tournament payment for two or more people: the money comes off one of them ----
+  /* ---- an event payment for two or more people: staff say who the money is for, and it comes off that person ----
+   * A tournament always asks. Any other event asks when the payment says which part is whose.
    * An older API sends no people. Then the window is as before. */
   function peopleOf(row) { return !campOf(row) && Array.isArray(row.people) && row.people.length > 1 ? row.people : null; }
   function personOf(id) { return (peopleOf(refund.row) || []).filter(function (one) { return String(one.lineNo) === String(id); })[0]; }
+  /** Not a tournament: the API says for each person if they are off the list. Then any amount can still be typed, as before. */
+  function freeAmount(row) { var people = peopleOf(row); return !!people && people.some(function (one) { return typeof one.off === 'boolean'; }); }
   /** Nothing held back: then all of it, or all that is left, can go back at once. */
   function mayAllPeople(row) { return !peopleOf(row).some(function (one) { return one.held; }) && row.refundableCents > 0; }
   function choosePerson(id) {
     var one = personOf(id);
-    refund.part = one ? String(one.lineNo) : id === 'all' ? 'all' : '';
+    refund.part = one ? String(one.lineNo) : id === 'all' ? 'all' : id === 'any' && freeAmount(refund.row) ? 'any' : '';
     refund.itemId = '';
-    refund.most = one ? (one.held ? 0 : Math.min(one.leftCents, refund.row.refundableCents)) : refund.part === 'all' ? refund.row.refundableCents : 0;
-    refund.amount = refund.most ? dollars(refund.most) : '';
+    refund.most = one ? (one.held ? 0 : Math.min(one.leftCents, refund.row.refundableCents)) : refund.part ? refund.row.refundableCents : 0;
+    // Another amount is something the person types.
+    refund.amount = refund.most && refund.part !== 'any' ? dollars(refund.most) : '';
     refund.message = '';
     setBox(refund.amount);
   }
@@ -510,10 +514,11 @@
     var esc = ctx.esc;
     var pick = function (id, html) { return '<button type="button" class="tx-part' + (refund.part === id ? ' on' : '') + '" data-act="tx-refund-part" data-id="' + esc(id) + '" aria-pressed="' + (refund.part === id) + '"' + (refund.busy ? ' disabled' : '') + '>' + html + '</button>'; };
     return '<p class="tx-parts-head"><strong>Who is this for?</strong></p><ul class="tx-parts">' + people.map(function (one) {
-      var words = (one.wentBackCents ? ctx.money(one.wentBackCents) + ' went back already. ' : '') + (one.held ? 'A 2-tournament package cannot be refunded after the first tournament.' : one.leftCents ? ctx.money(one.leftCents) + ' is for this person.' : 'Nothing is left.');
+      var words = (one.off ? 'Off the list already. ' : '') + (one.wentBackCents ? ctx.money(one.wentBackCents) + ' went back already. ' : '') + (one.held ? 'A 2-tournament package cannot be refunded after the first tournament.' : one.leftCents ? ctx.money(one.leftCents) + ' is for this person.' : 'Nothing is left.');
       var line = '<span><strong>' + esc(one.name) + '</strong><span>' + esc(words) + '</span></span>';
       return '<li>' + (!one.held && one.leftCents ? pick(String(one.lineNo), line) : '<div class="tx-part still">' + line + '</div>') + '</li>';
-    }).join('') + (mayAllPeople(refund.row) ? '<li>' + pick('all', '<span><strong>' + (refund.row.refundableCents < refund.row.amountCents ? 'All that is left' : 'The whole payment') + '</strong><span>' + esc(ctx.money(refund.row.refundableCents)) + '</span></span>') + '</li>' : '') + '</ul>';
+    }).join('') + (mayAllPeople(refund.row) ? '<li>' + pick('all', '<span><strong>' + (refund.row.refundableCents < refund.row.amountCents ? 'All that is left' : 'The whole payment') + '</strong><span>' + esc(ctx.money(refund.row.refundableCents)) + '</span></span>') + '</li>' : '') +
+      (freeAmount(refund.row) && refund.row.refundableCents > 0 ? '<li>' + pick('any', '<span><strong>Another amount</strong><span>Type the amount. The next step asks about each booking.</span></span>') + '</li>' : '') + '</ul>';
   }
   function partOf(id) { return (campOf(refund.row) || []).filter(function (one) { return one.itemId === id; })[0]; }
   /** What of a cheaper date is not given back yet. */
@@ -552,8 +557,13 @@
     var people = peopleOf(refund.row);
     if (people) {
       var open = people.filter(function (one) { return !one.held && one.leftCents; });
+      // One of them is off the list and the others still come: the money is most likely for the one who is off.
+      var gone = open.filter(function (one) { return one.off; });
+      var pre = open.length === 1 ? open[0] : gone.length === 1 && people.some(function (one) { return one.off === false; }) ? gone[0] : null;
       refund.choose = true;
-      choosePerson(open.length === 1 ? open[0].lineNo : '');
+      if (pre || !freeAmount(refund.row)) choosePerson(pre ? pre.lineNo : '');
+      // Nobody stands out: the window opens as it always did, with what is left of the payment, and the person can still choose somebody.
+      else { refund.part = 'any'; refund.itemId = ''; refund.most = refund.row.refundableCents; }
       return;
     }
     var parts = campOf(refund.row);

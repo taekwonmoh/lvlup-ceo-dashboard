@@ -805,3 +805,47 @@ test('a tournament payment for two people: staff say who the money is for, and a
   assert.doesNotMatch(html, /data-id="1"|The whole payment|\$120\.00 is for this person/);
   assert.doesNotMatch(await (await open({ people: undefined })).show('dialog'), /Who is this for/, 'an older API');
 });
+
+test('any other event payment for two people: the one who is off the list is picked with that part, and any amount can still be typed', async () => {
+  const people = [{ lineNo: 1, name: 'Riley Sample', paidCents: 3602, wentBackCents: 0, leftCents: 3602, held: false, off: true }, { lineNo: 2, name: 'Morgan Sample', paidCents: 3601, wentBackCents: 0, leftCents: 3601, held: false, off: false }];
+  const row = { ...ROW, kind: 'event', amountCents: 7203, refundableCents: 7203, people };
+  const open = async (more: object) => {
+    const page = desk(() => ({ ok: true, status: 201, body: { ok: true, status: 'refunded' } }), { ...row, ...more });
+    await page.show('page');
+    await page.press('tx-refund', { 'data-where': 'list', 'data-index': '0', 'data-ref': ROW.paymentRef });
+    return page;
+  };
+  const page = await open({});
+  let html = await page.show('dialog');
+  assert.match(html, /Who is this for\?.*Riley Sample<\/strong><span>Off the list already\. \$36\.02 is for this person\..*Morgan Sample<\/strong><span>\$36\.01 is for this person\..*The whole payment.*Another amount/s);
+  assert.match(html, /class="tx-part on"[^>]*data-id="1"/);
+  assert.match(html, /id="tx-refund-amount"[^>]*value="36\.02".*Up to \$36\.02/s);
+  page.fields['tx-refund-reason'] = { value: 'Could not come' };
+  await page.press('tx-refund-review');
+  assert.match(await page.show('dialog'), /Give back \$36\.02.*For Riley Sample\./s);
+  await page.press('tx-refund-send');
+  assert.deepEqual([posts(page)[0].body.lineNo, posts(page)[0].body.amountCents, posts(page)[0].body.everybody], [1, 3602, undefined]);
+
+  // Another amount: no person is sent, so the server spreads it as it always did.
+  const any = await open({});
+  await any.press('tx-refund-part', { 'data-id': 'any' });
+  html = await any.show('dialog');
+  assert.match(html, /class="tx-part on"[^>]*data-id="any"/);
+  assert.match(html, /id="tx-refund-amount"[^>]*value="".*Up to \$72\.03/s);
+  any.fields['tx-refund-amount'] = { value: '40' };
+  any.fields['tx-refund-reason'] = { value: 'A part' };
+  await any.press('tx-refund-review');
+  await any.press('tx-refund-send');
+  assert.deepEqual([posts(any)[0].body.lineNo, posts(any)[0].body.amountCents], [undefined, 4000]);
+
+  // Everybody still comes: the window opens as it always did, with what is left, and nobody is picked for them.
+  html = await (await open({ people: people.map(one => ({ ...one, off: false })) })).show('dialog');
+  assert.match(html, /class="tx-part on"[^>]*data-id="any"/);
+  assert.match(html, /id="tx-refund-amount"[^>]*value="72\.03"/);
+  // Both are off: a person says who it is for.
+  html = await (await open({ people: people.map(one => ({ ...one, off: true })) })).show('dialog');
+  assert.match(html, /class="tx-part on"[^>]*data-id="any"/);
+  // A tournament never takes another amount.
+  html = await (await open({ people: people.map(({ off, ...one }) => one) })).show('dialog');
+  assert.doesNotMatch(html, /Another amount|tx-refund-amount/);
+});
