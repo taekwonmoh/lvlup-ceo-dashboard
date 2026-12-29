@@ -17,6 +17,7 @@ import { assertStaff, canSeeLocation, forMoney, moneyPart, moneyReaches, type Ac
 import { LOCATION_IDS } from './automations.ts';
 import { cadenceOf, dueDateOf, scheduledCents } from './billing-plan.ts';
 import { cardProblems } from './card-problems.ts';
+import { LVLUP_SQL, PLAN_NAMES_SQL } from './class-access.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -46,6 +47,7 @@ function schoolsOf(actor: Actor, asked: string): string[] {
 }
 
 const SYSTEMS = ['mini_tigers', 'tigers', 'taekwondo'];
+export const FITBOXING = 'Fitboxing';
 const GONE = ['cancelled', 'inactive'];
 const HERE = ['active', 'trial', 'hold'];
 
@@ -69,7 +71,45 @@ const MONEY_COLUMNS = `,
             join payment_profiles pp on pp.id = f.profile_id and pp.link_status = 'confirmed'
            order by f.own desc, f.is_default desc, case when f.own then coalesce(pp.exp_year, 9999) * 100 + coalesce(pp.exp_month, 0) end, pp.created_at desc limit 1) as card`;
 
-const listSql = (money: boolean) => `
+/**
+ * SQL: the group of a plan name, as class limits sort it (class_access_plans). A name nobody has sorted
+ * yet gets the guess that list was started with: "Fitboxing" in the name is Fitboxing.
+ */
+const groupSql = (name: string) => `coalesce((select c.plan_group from class_access_plans c where c.name_key = public.class_name_key(${name})),
+           case when public.class_name_key(${name}) ~ '\\mfit[ -]?box' then 'fitboxing' end)`;
+
+/**
+ * Fitboxing has no belts, and the program on a student comes from the belt, so it is empty for them.
+ * The membership says it instead: a student whose memberships are all Fitboxing is "Fitboxing". An add-on
+ * and a fee say nothing about the program. A name of another group, or one nobody has sorted, is another
+ * program, so a student with Taekwondo and Fitboxing stays a Taekwondo student. Which plan names are
+ * whose is decided as class limits decide it (PLAN_NAMES_SQL), so a parent who does Fitboxing on the same
+ * membership as a child in Taekwondo is told apart from the child. Only the students who have a
+ * Fitboxing line at all are looked at this closely. LVLUP only.
+ */
+const fitboxingSql = (left: boolean) => `fitlines as (
+    select s.membership_id, s.gymdesk_member_id, s.location_id from imported_billing_schedules s
+     where s.location_id in ${LVLUP_SQL} and ${groupSql('s.plan_name')} = 'fitboxing'
+  ), fitms as (
+    select ms.id from memberships ms
+     where ms.location_id in ${LVLUP_SQL} and ms.id in (select x.membership_id from membership_members x where x.member_id in (select id from who))
+       and (exists (select 1 from plans p where p.id = ms.plan_id and ${groupSql('p.name')} = 'fitboxing')
+         or ms.id in (select membership_id from fitlines where membership_id is not null)
+         or (ms.gymdesk_member_id, ms.location_id) in (select gymdesk_member_id, location_id from fitlines where membership_id is null))
+  ), fit as (
+    select mm.member_id, bool_or(g.plan_group = 'fitboxing') as fitboxing, bool_or(coalesce(g.plan_group, '') not in ('fitboxing', 'competition', 'fee')) as other
+      from membership_members mm
+      join memberships ms on ms.id = mm.membership_id
+      cross join lateral ${PLAN_NAMES_SQL} has
+      cross join lateral unnest(has.names) as n(name)
+      cross join lateral (select ${groupSql('n.name')} as plan_group) g
+     where mm.member_id in (select x.member_id from membership_members x where x.membership_id in (select id from fitms) and x.member_id in (select id from who))
+       and ms.location_id in ${LVLUP_SQL}
+       and ${left ? `ms.status::text <> 'superseded'` : `ms.status::text in ('trial', 'active', 'past_due', 'hold', 'pending_cancel')`}
+     group by 1
+  )`;
+
+const listSql = (money: boolean, left = false) => `
   with who as materialized (
     select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.birth_date, m.program_label, m.started_on, m.canceled_on, (m.created_at at time zone 'America/Chicago')::date::text as created_on,
            ${STATUS_TODAY} as state, coalesce(away.back_on, m.hold_resume_on::text) as back_on, ${rankFactsSql('m')} as rank_facts
@@ -82,15 +122,17 @@ const listSql = (money: boolean) => `
   ), came as (
     select d.member_id, max(d.on_day)::text as last_on, count(*) filter (where d.on_day > $2::date - 30)::int as last_30, count(*) filter (where d.on_day > b.on_day)::int as since_belt
       from days d left join belts b on b.member_id = d.member_id group by 1
-  )
+  ), ${fitboxingSql(left)}
   select w.id::text as id, w.location_id, w.first_name, w.last_name, w.birth_date::text as birth_date, w.program_label, w.state, w.back_on, w.canceled_on::text as canceled_on, w.rank_facts,
          c.last_on, coalesce(c.last_30, 0) as last_30, case when b.on_day is not null then coalesce(c.since_belt, 0) end as since_belt,
          p.plan, p.cancels_on, coalesce(w.started_on::text, p.first_on) as since, w.created_on,
          exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
                   where mm.member_id = w.id and ms.started_on between date_trunc('month', $2::date)::date and $2::date and ${joinedSql('ms', 'mm')}) as joined,
+         coalesce(f.fitboxing and not f.other, false) as fitboxing_only,
          g.parent, g.phone, g.email${money ? MONEY_COLUMNS : ''}
     from who w
     left join came c on c.member_id = w.id
+    left join fit f on f.member_id = w.id
     left join belts b on b.member_id = w.id
     left join lateral (
       select (array_agg(pl.name order by case when ms.status::text in ('active', 'past_due') then 0 else 1 end, ms.location_id is distinct from w.location_id, ms.started_on desc nulls last))[1] as plan,
@@ -154,7 +196,7 @@ export async function membersList(pool: SqlPool, actor: Actor | null, search: UR
     return { status: 200, body: { cardProblems: Object.fromEntries(rows.map(row => [String(row.id), problems.get(String(row.family_id))])), ...(next ? { nextPayments: Object.fromEntries(next) } : {}), charges: false } };
   }
   const left = search.get('view') === 'canceled';
-  const rows = (await pool.query(listSql(money), [schools, today, left ? GONE : HERE, ...(money ? [moneyPart(actor, schoolsOf(actor, ''))] : [])])).rows as Record<string, any>[];
+  const rows = (await pool.query(listSql(money, left), [schools, today, left ? GONE : HERE, ...(money ? [moneyPart(actor, schoolsOf(actor, ''))] : [])])).rows as Record<string, any>[];
   const canceled = left ? rows.length
     : Number((await pool.query(`select count(*)::int as n from members where location_id = any($1::text[]) and status::text = any($2::text[])`, [schools, GONE])).rows[0].n);
   const month = today.slice(5, 7);
@@ -173,7 +215,9 @@ export async function membersList(pool: SqlPool, actor: Actor | null, search: UR
         const away = trains && row.last_on ? daysBetween(text(row.last_on), today) : 0;
         return {
           id: text(row.id), school: text(row.location_id), firstName: text(row.first_name), lastName: text(row.last_name),
-          age, belt: rank.beltRank || rank.legacyLevel || '', /** From the first belt of the youngest to the last of the oldest. */ beltOrder: rank.catalog ? SYSTEMS.indexOf(rank.catalog.system) * 100 + rank.catalog.index : null, program: text(row.program_label), plan: text(row.plan),
+          age, belt: rank.beltRank || rank.legacyLevel || '', /** From the first belt of the youngest to the last of the oldest. */ beltOrder: rank.catalog ? SYSTEMS.indexOf(rank.catalog.system) * 100 + rank.catalog.index : null,
+          /** Fitboxing has no belt to take the program from, so the membership says it. */
+          program: row.fitboxing_only === true ? FITBOXING : text(row.program_label), ...(row.fitboxing_only === true ? { fitboxingOnly: true } : {}), plan: text(row.plan),
           status: text(row.state), backOn: row.state === 'hold' ? text(row.back_on) : '', leavingOn: left || row.state === 'trial' ? '' : text(row.cancels_on), canceledOn: text(row.canceled_on),
           parent: text(row.parent), phone: text(row.phone), email: text(row.email),
           since: text(row.since), isNew: row.joined === true && !left, birthdayOn: !left && text(row.birth_date).slice(5, 7) === month ? text(row.birth_date).slice(5) : '',

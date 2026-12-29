@@ -31,9 +31,12 @@
   function parts(view) {
     var said = String(view || '').split('~');
     var list = LISTS.filter(function (one) { return one[0] === said[0]; })[0] || LISTS[0];
-    return { list: list, key: list[0], program: said[1] || '', belt: said[2] || '' };
+    // "None" is what a saved address called the students with no program.
+    return { list: list, key: list[0], program: said[1] === 'None' ? NO_PROGRAM : said[1] || '', belt: said[2] || '' };
   }
   function address(key, program, belt) { return [key, program, belt].join('~').replace(/~+$/, ''); }
+  /** Another list is opened. The Taekwondo choice is active students only, so it is let go with any other list. */
+  function listAddress(key, said) { return address(key, said.program === TKD && key ? '' : said.program, said.belt); }
 
   function letters(text) { return String(text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
   function digits(text) { return String(text || '').replace(/\D/g, ''); }
@@ -48,7 +51,19 @@
       (typed.length > 2 && (typed.indexOf('@') >= 0 ? email >= 0 : email === 0)) ||
       (number.length > 3 && digits(row.phone).indexOf(number.length === 11 && number[0] === '1' ? number.slice(1) : number) >= 0);
   }
-  function inProgram(row, of) { return !of || (row.program || 'None') === of; }
+  /* ---- programs ----
+   * The program comes from the belt, and from the membership for Fitboxing, which has no belts. A
+   * student with neither is "No program yet". Go Ninja has no programs, so its students are in no
+   * program of this menu. */
+  var NO_PROGRAM = 'No program yet';
+  /** In the address. Every active student of an LVLUP school who is not in Fitboxing only. */
+  var TKD = 'taekwondo-active';
+  var TKD_WORDS = 'Active Taekwondo students';
+  function lvlup(row) { return String(row.school || '').indexOf('goninja') !== 0; }
+  function programOf(row) { return lvlup(row) ? row.program || NO_PROGRAM : ''; }
+  /** A student with a Taekwondo and a Fitboxing membership is a Taekwondo student. On hold and canceled are not in it. */
+  function taekwondo(row) { return row.status === 'active' && lvlup(row) && row.fitboxingOnly !== true; }
+  function inProgram(row, of) { return !of || (of === TKD ? taekwondo(row) : programOf(row) === of); }
   function inBelt(row, of) { return !of || (row.belt || 'None') === of; }
   function known() { return ((at.data && at.data.members) || []).concat((at.gone && at.gone.members) || []); }
   /** The rows of one list, with what is typed and picked. A number beside a list is the length of this. */
@@ -220,10 +235,16 @@
   function chosen() { return known().filter(function (row) { return at.picked[row.id]; }); }
   function listRows() { var said = parts(at.view); return sorted(rowsOf(said.list, said.program, said.belt)); }
 
-  function pickList(id, words, rows, value, of) {
+  function pickList(id, words, rows, value, of, first) {
     var esc = at.ctx.esc;
     var found = {};
-    rows.forEach(function (row) { var name = of(row) || 'None'; found[name] = found[name] || { n: 0, order: row.beltOrder }; found[name].n += 1; });
+    var program = id === 'ml-program';
+    rows.forEach(function (row) {
+      var name = program ? of(row) : of(row) || 'None';
+      if (!name) return;
+      found[name] = found[name] || { n: 0, order: row.beltOrder }; found[name].n += 1;
+    });
+    if (first) return programList(id, words, found, value, first);
     if (value && !found[value]) found[value] = { n: 0, order: null };
     var names = Object.keys(found).sort(function (a, b) {
       if (id === 'ml-belt' && found[a].order !== found[b].order) return (found[a].order == null ? 9999 : found[a].order) - (found[b].order == null ? 9999 : found[b].order);
@@ -234,6 +255,20 @@
       return '<option value="' + esc(name) + '"' + (name === value ? ' selected' : '') + '>' + esc(name) + ' (' + found[name].n + ')</option>';
     }).join('') + '</select>';
   }
+
+  /** The programs, with the Taekwondo students as the first choice. `first` is how many of them there are. */
+  function programList(id, words, found, value, first) {
+    var esc = at.ctx.esc;
+    if (value && value !== TKD && !found[value]) found[value] = { n: 0 };
+    var names = Object.keys(found).sort(function (a, b) { return (a === NO_PROGRAM) - (b === NO_PROGRAM) || a.localeCompare(b); });
+    var all = first.n > 0 || value === TKD;
+    if (names.length < 2 && !value && !all) return '';
+    return '<select id="' + id + '" aria-label="' + esc(words) + '" data-act="ml-narrow"><option value="">' + esc(words) + '</option>' +
+      (all ? '<option value="' + TKD + '"' + (value === TKD ? ' selected' : '') + '>' + esc(TKD_WORDS) + ' (' + first.n + ')</option>' : '') +
+      names.map(function (name) { return '<option value="' + esc(name) + '"' + (name === value ? ' selected' : '') + '>' + esc(name) + ' (' + found[name].n + ')</option>'; }).join('') + '</select>';
+  }
+  /** How many the Taekwondo choice holds: the active ones, whichever list is open, with what is typed and the belt that is picked. */
+  function taekwondoCount(belt) { return rowsOf(LISTS[0], TKD, belt).length; }
 
   function listCount(list, said) {
     // Nobody has asked for the ones who left yet. The server says how many there are, while nothing is typed or picked.
@@ -284,7 +319,7 @@
     var ready = lists.filter(function (one) { return one.list[3]; });
     var rows = listRows();
     var all = rowsOf(said.list, '', '');
-    var narrow = pickList('ml-program', 'Every program', all.filter(function (row) { return inBelt(row, said.belt); }), said.program, function (row) { return row.program; }) +
+    var narrow = pickList('ml-program', 'Every program', all.filter(function (row) { return inBelt(row, said.belt); }), said.program, programOf, { n: taekwondoCount(said.belt) }) +
       pickList('ml-belt', 'Every belt', all.filter(function (row) { return inProgram(row, said.program); }), said.belt, function (row) { return row.belt; });
     var headTop = '<div class="ml-lists"><div class="chips">' + lists.filter(function (one) { return !one.list[3]; }).map(chip).join('') + '</div>' +
       (ready.length ? '<div class="chips ml-ready"><span class="meta">Ready lists</span>' + ready.map(chip).join('') + '</div>' : '') + '</div>';
@@ -373,7 +408,7 @@
     if (act.indexOf('ml-') !== 0) return false;
     at.ctx = ctx;
     var said = parts(at.view);
-    if (act === 'ml-list') ctx.setView(address(el.getAttribute('data-view'), said.program, said.belt));
+    if (act === 'ml-list') ctx.setView(listAddress(el.getAttribute('data-view'), said));
     else if (act === 'ml-again') { at.error = ''; at.goneError = ''; at.cardsError = false; load(); draw(); }
     else if (act === 'ml-wide') { at.wide = at.q.trim(); draw(); }
     else if (act === 'ml-look') { ctx.searchAgain(); draw(); }
@@ -423,7 +458,7 @@
     if (['ml-program', 'ml-belt', 'ml-show', 'ml-sort'].indexOf(id) < 0) return false;
     var said = parts(at.view);
     if (id === 'ml-sort') order(target.value, false);
-    else ctx.setView(id === 'ml-show' ? address(target.value, said.program, said.belt) : id === 'ml-program' ? address(said.key, target.value, said.belt) : address(said.key, said.program, target.value));
+    else ctx.setView(id === 'ml-show' ? listAddress(target.value, said) : id === 'ml-program' ? address(target.value === TKD ? '' : said.key, target.value, said.belt) : address(said.key, said.program, target.value));
     return true;
   }
 
