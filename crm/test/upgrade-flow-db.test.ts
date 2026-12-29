@@ -218,7 +218,7 @@ test('Tiger Leaders is plus $30.00 a month or $25.00 every 4 weeks, with the $34
   assert.equal(seen.upgrade.kind, 'tiger_leaders');
   assert.equal(seen.upgrade.programName, 'Tiger Leaders');
   assert.deepEqual([seen.upgrade.tuition.standardCents, seen.upgrade.tuition.addCents, seen.upgrade.tuition.newCents], [19900, 3000, 22900]);
-  assert.deepEqual([seen.upgrade.fee.listCents, seen.upgrade.fee.maxDiscountCents], [34900, 0]);
+  assert.deepEqual([seen.upgrade.fee.listCents, seen.upgrade.fee.maxDiscountCents], [34900, 10000]);
   const fourWeeks = await w.kid({ cents: 18400, cadence: 'every_4_weeks', dueOn: DUE });
   const other = ok(await change(desk, fourWeeks, { toPlanId: tigers, preview: true }));
   assert.deepEqual([other.upgrade.tuition.addCents, other.upgrade.tuition.newCents, other.upgrade.tuition.pays], [2500, 20900, 'every 4 weeks']);
@@ -318,15 +318,41 @@ test('staff take up to $100.00 off the ADP fee with a named promotion, and only 
   assert.equal(free.upgrade.fee.dueCents, 0);
 });
 
-test('only an owner takes money off the Tiger Leaders and Legacy fees', async () => {
+test('the Tiger Leaders fee has the ADP rule: staff take up to $100.00 off, and only an owner takes off more', async () => {
   const kid = await w.kid({ cents: 19900, dueOn: DUE });
   for (const who of [desk, manager]) {
-    stop(await change(who, kid, { toPlanId: tigers, preview: true, upgrade: { feeDiscountCents: 5000, feeDiscountNote: 'Spring' } }), 'discount_too_big', 'Only an owner can take money off this fee.');
+    const seen = ok(await change(who, kid, { toPlanId: tigers, preview: true, upgrade: { feeDiscountCents: 10000, feeDiscountNote: 'Spring' } }));
+    assert.deepEqual([seen.upgrade.kind, seen.upgrade.fee.listCents, seen.upgrade.fee.discountCents, seen.upgrade.fee.dueCents, seen.upgrade.fee.maxDiscountCents], ['tiger_leaders', 34900, 10000, 24900, 10000]);
+    stop(await change(who, kid, { toPlanId: tigers, preview: true, upgrade: { feeDiscountCents: 10001, feeDiscountNote: 'Spring' } }), 'discount_too_big',
+      'You can take up to $100.00 off the fee. Only an owner can take off more.');
   }
-  assert.equal(ok(await change(owner, kid, { toPlanId: tigers, preview: true, upgrade: { feeDiscountCents: 5000, feeDiscountNote: 'Spring' } })).upgrade.fee.dueCents, 29900);
+  stop(await change(desk, kid, { toPlanId: tigers, preview: true, upgrade: { feeDiscountCents: 5000 } }), 'discount_note_required', 'Name the promotion for the money off.');
+  const most = ok(await change(owner, kid, { toPlanId: tigers, preview: true, upgrade: { feeDiscountCents: 20000, feeDiscountNote: 'Founders' } }));
+  assert.deepEqual([most.upgrade.fee.dueCents, most.upgrade.fee.maxDiscountCents], [14900, 34900]);
+  // The save keeps who gave it, and the fee to take is the fee less the promotion.
+  const saved = ok(await change(desk, kid, { toPlanId: tigers, upgrade: yes({ feeDiscountCents: 7500, feeDiscountNote: 'Spring open house', expectedFeeCents: 27400 }) }));
+  assert.deepEqual(saved.upgrade.fee, { listCents: 34900, discountCents: 7500, dueCents: 27400, discountNote: 'Spring open house', canChangeDiscount: true });
+  const row = await upgradeOf(kid);
+  assert.deepEqual([row.kind, row.fee_list_cents, row.fee_discount_cents, row.fee_discount_by], ['tiger_leaders', 34900, 7500, 'front_desk@example.test']);
+  await noMoney();
+});
+
+test('only an owner takes money off the Legacy fee', async () => {
   const four = await w.kid({ cents: 19900, cadence: 'every_4_weeks', dueOn: DUE });
-  stop(await change(manager, four, { toPlanId: legacy, preview: true, upgrade: { feeDiscountCents: 5000, feeDiscountNote: 'Spring' } }), 'discount_too_big', 'Only an owner can take money off this fee.');
-  assert.equal(ok(await change(owner, four, { toPlanId: legacy, preview: true, upgrade: { feeDiscountCents: 5000, feeDiscountNote: 'Spring' } })).upgrade.fee.dueCents, 15000);
+  assert.equal(ok(await change(manager, four, { toPlanId: legacy, preview: true })).upgrade.fee.maxDiscountCents, 0);
+  for (const cents of [1, 5000, 10000]) {
+    stop(await change(manager, four, { toPlanId: legacy, preview: true, upgrade: { feeDiscountCents: cents, feeDiscountNote: 'Spring' } }), 'discount_too_big', 'Only an owner can take money off this fee.');
+  }
+  const seen = ok(await change(owner, four, { toPlanId: legacy, preview: true, upgrade: { feeDiscountCents: 5000, feeDiscountNote: 'Spring' } }));
+  assert.deepEqual([seen.upgrade.fee.dueCents, seen.upgrade.fee.maxDiscountCents], [15000, 20000]);
+  // A lead saves Legacy with the whole fee. The lead is not offered a change to it later, and an owner is.
+  const saved = ok(await change(manager, four, { toPlanId: legacy, upgrade: yes({ expectedFeeCents: 20000 }) }));
+  assert.equal(saved.upgrade.fee.canChangeDiscount, false);
+  const path = `/v1/upgrades/${saved.upgrade.upgradeId}/fee-discount`;
+  stop(await w.call(manager, 'POST', path, { discountCents: 5000, note: 'Spring' }), 'discount_too_big', 'Only an owner can take money off this fee.');
+  const less = ok(await w.call(owner, 'POST', path, { discountCents: 5000, note: 'Spring' }));
+  assert.deepEqual([less.upgrade.fee.dueCents, less.upgrade.fee.canChangeDiscount], [15000, true]);
+  await noMoney();
 });
 
 test('a fee that was paid once is not asked again', async () => {

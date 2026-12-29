@@ -22,7 +22,7 @@ import { loadMerchantFee } from './pos-method.ts';
 import { FRESH, type Sql } from './query.ts';
 import { canEnroll, platformRoleOf } from './scope.ts';
 import {
-  BACKGROUND_CHECK_CENTS, feeDiscountAllowed, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS,
+  BACKGROUND_CHECK_CENTS, feeDiscountAllowed, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, staffMayDiscountFee, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS,
   IN_FORCE_SQL, upgradeKind, upgradeRhythm, upgradeTuitionCents, yearPayments, type UpgradeRhythm,
 } from './upgrade-rules.ts';
 
@@ -436,7 +436,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const discountCents = listCents > 0 ? ask.feeDiscountCents : 0;
   if (discountCents > listCents) return { stop: stopWith(409, 'discount_too_big', WORDS.discountOverFee) };
   if (!feeDiscountAllowed(kind, discountCents, listCents, owner)) {
-    return { stop: stopWith(409, 'discount_too_big', kind === 'adp' ? WORDS.discountStaff : WORDS.discountOwnerOnly) };
+    return { stop: stopWith(409, 'discount_too_big', staffMayDiscountFee(kind) ? WORDS.discountStaff : WORDS.discountOwnerOnly) };
   }
   if (discountCents > 0 && (ask.feeDiscountNote.length < 1 || ask.feeDiscountNote.length > 200)) return { stop: stopWith(409, 'discount_note_required', WORDS.discountNote) };
   const feeDue = listCents - discountCents;
@@ -551,7 +551,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const warnings: Array<{ code: string; message: string }> = [];
   const atRegister = feeDue > 0 ? await registerFee(db, student.memberId, c.today) : null;
   if (atRegister) warnings.push({ code: 'fee_at_register', message: WORDS.feeAtRegister(atRegister.cents, atRegister.on) });
-  const maxDiscount = listCents === 0 ? 0 : owner ? listCents : kind === 'adp' ? Math.min(STAFF_FEE_DISCOUNT_MAX_CENTS, listCents) : 0;
+  const maxDiscount = listCents === 0 ? 0 : owner ? listCents : staffMayDiscountFee(kind) ? Math.min(STAFF_FEE_DISCOUNT_MAX_CENTS, listCents) : 0;
   const block = {
     kind, programName,
     tuition: { rule: tuitionRule, standardCents, addCents, newCents, pays: paysWords(cadence), cadence, agreed: typed },
@@ -984,9 +984,9 @@ export async function upgradeViews(db: Reader, actor: Actor, where: string, para
       pays: paysWords(row.cadence), agreed: row.agreed === true, keepOldBills: Number(row.keep_old_bills || 0),
       fee: {
         listCents: Number(row.fee_list_cents || 0), discountCents: Number(row.fee_discount_cents || 0), dueCents: Number(row.fee_list_cents || 0) - Number(row.fee_discount_cents || 0),
-        // Only an owner takes money off a Tiger Leaders or a Legacy fee, so nobody else is offered the button.
+        // Only an owner takes money off a Legacy fee, so nobody else is offered the button.
         discountNote: String(row.fee_discount_note || ''),
-        canChangeDiscount: mayChange && row.state !== 'cancelled' && fee?.state === 'due' && (String(row.kind) === 'adp' || isOwner(actor)),
+        canChangeDiscount: mayChange && row.state !== 'cancelled' && fee?.state === 'due' && (staffMayDiscountFee(String(row.kind)) || isOwner(actor)),
       },
       prepaid: row.prepaid_rhythm ? { rhythm: String(row.prepaid_rhythm), periodsLeft: Number(row.prepaid_periods || 0), choice: String(row.prepaid_choice || '') } : null,
       dues: mine, createdBy: String(row.created_by || ''), createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at ? String(row.created_at) : null,

@@ -88,14 +88,22 @@ export function prepaidPeriodsLeft(startOn: string, paidThroughOn: string, rhyth
 }
 
 /**
- * Whether this login may give this much off the fee. ADP: anybody up to $100, an owner more.
- * Tiger Leaders and Legacy: an owner only. Never more than the fee.
+ * The fees staff may take money off, up to STAFF_FEE_DISCOUNT_MAX_CENTS: ADP and Tiger Leaders.
+ * Money off the Legacy fee is an owner's alone.
+ */
+export function staffMayDiscountFee(kind: string): boolean {
+  return kind === 'adp' || kind === 'tiger_leaders';
+}
+
+/**
+ * Whether this login may give this much off the fee. ADP and Tiger Leaders: anybody up to $100,
+ * an owner more. Legacy: an owner only. Never more than the fee.
  */
 export function feeDiscountAllowed(kind: string, discountCents: number, listCents: number, isOwner: boolean): boolean {
   if (!Number.isInteger(discountCents) || discountCents < 0 || discountCents > listCents) return false;
   if (discountCents === 0) return true;
   if (isOwner) return true;
-  return kind === 'adp' && discountCents <= STAFF_FEE_DISCOUNT_MAX_CENTS;
+  return staffMayDiscountFee(kind) && discountCents <= STAFF_FEE_DISCOUNT_MAX_CENTS;
 }
 
 /**

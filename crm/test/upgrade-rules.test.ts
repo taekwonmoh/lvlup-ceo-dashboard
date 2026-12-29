@@ -8,7 +8,7 @@ import { advanceBillDate } from '../src/billing-plan.ts';
 import { prepaidTwelveMonthCents } from '../src/conversion-enroll.ts';
 import { addDays } from '../src/hold-proration.ts';
 import {
-  BACKGROUND_CHECK_CENTS, feeDiscountAllowed, LEGACY_FOUR_WEEK_CENTS, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS,
+  BACKGROUND_CHECK_CENTS, feeDiscountAllowed, LEGACY_FOUR_WEEK_CENTS, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, staffMayDiscountFee,
   UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS, upgradeAddCents, upgradeKind, upgradeTuitionCents, yearLumpCents, yearPayments,
 } from '../src/upgrade-rules.ts';
 
@@ -141,7 +141,7 @@ test('pay periods left in a prepaid year are whole ones only, out of 12 by the m
   assert.equal(prepaidPeriodsLeft('2027-01-31', '2027-02-27', 'monthly'), 1);
 });
 
-test('money off the fee: anybody up to $100.00 on ADP, an owner for more, and an owner only on the other two fees', () => {
+test('money off the fee: anybody up to $100.00 on ADP and Tiger Leaders, an owner for more, and an owner only on the Legacy fee', () => {
   assert.equal(feeDiscountAllowed('adp', 0, 34900, false), true);
   assert.equal(feeDiscountAllowed('adp', 5000, 34900, false), true);
   assert.equal(feeDiscountAllowed('adp', 10000, 34900, false), true);
@@ -149,11 +149,15 @@ test('money off the fee: anybody up to $100.00 on ADP, an owner for more, and an
   assert.equal(feeDiscountAllowed('adp', 10001, 34900, true), true);
   assert.equal(feeDiscountAllowed('adp', 34900, 34900, true), true);
   assert.equal(feeDiscountAllowed('adp', 34901, 34900, true), false);
-  for (const kind of ['tiger_leaders', 'legacy']) {
-    assert.equal(feeDiscountAllowed(kind, 0, 34900, false), true, kind);
-    assert.equal(feeDiscountAllowed(kind, 1, 34900, false), false, kind);
-    assert.equal(feeDiscountAllowed(kind, 5000, 34900, true), true, kind);
-  }
+  // Tiger Leaders is the same as ADP.
+  assert.deepEqual([0, 5000, 10000, 10001].map(cents => feeDiscountAllowed('tiger_leaders', cents, 34900, false)), [true, true, true, false]);
+  assert.deepEqual([10001, 34900, 34901].map(cents => feeDiscountAllowed('tiger_leaders', cents, 34900, true)), [true, true, false]);
+  assert.deepEqual([staffMayDiscountFee('adp'), staffMayDiscountFee('tiger_leaders'), staffMayDiscountFee('legacy'), staffMayDiscountFee('tl_to_adp')], [true, true, false, false]);
+  // Legacy: nobody but an owner takes a cent off the $200.00 fee.
+  assert.equal(feeDiscountAllowed('legacy', 0, 20000, false), true);
+  assert.equal(feeDiscountAllowed('legacy', 1, 20000, false), false);
+  assert.equal(feeDiscountAllowed('legacy', 5000, 20000, true), true);
+  assert.equal(feeDiscountAllowed('legacy', 20001, 20000, true), false);
   for (const bad of [-1, 0.5, Number.NaN]) assert.equal(feeDiscountAllowed('adp', bad, 34900, true), false, String(bad));
 });
 

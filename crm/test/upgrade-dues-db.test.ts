@@ -656,14 +656,21 @@ test('a year in full for a student already in ADP stops when a new price starts 
   assert.deepEqual([now.year.offered, now.year.eachCents], [true, 27900]);
 });
 
-test('only an owner is offered a change to the promotion on a Tiger Leaders fee, and a lead on an ADP fee', async () => {
+test('a change to the promotion on a Tiger Leaders fee is offered as on an ADP fee, and staff keep the $100.00 limit', async () => {
   const tigers = await w.plan('waunakee', 'Tiger Leaders', 22900);
   const adpKid = await upgraded();
   const kid = await w.kid({ cents: 19900, dueOn: DUE });
   ok(await change(desk, kid, { toPlanId: tigers, upgrade: { agreed: true } }));
   const can = async (who: string, member: string) => ok(await w.call(who, 'GET', `/v1/upgrades?memberId=${member}`)).upgrades[0].fee.canChangeDiscount;
   assert.deepEqual([await can(desk, adpKid.kid.member), await can(manager, adpKid.kid.member), await can(owner, adpKid.kid.member)], [true, true, true]);
-  assert.deepEqual([await can(desk, kid.member), await can(manager, kid.member), await can(owner, kid.member)], [false, false, true]);
+  assert.deepEqual([await can(desk, kid.member), await can(manager, kid.member), await can(owner, kid.member)], [true, true, true]);
+  const upgrade = ok(await w.call(owner, 'GET', `/v1/upgrades?memberId=${kid.member}`)).upgrades[0];
+  const path = `/v1/upgrades/${upgrade.upgradeId}/fee-discount`;
+  for (const who of [desk, manager]) {
+    refused(await w.call(who, 'POST', path, { discountCents: 10001, note: 'Spring' }), 409, 'discount_too_big', 'You can take up to $100.00 off the fee. Only an owner can take off more.');
+  }
+  assert.equal(ok(await w.call(desk, 'POST', path, { discountCents: 10000, note: 'Spring open house' })).upgrade.fee.dueCents, 24900);
+  assert.equal(ok(await w.call(owner, 'POST', path, { discountCents: 15000, note: 'Founders' })).upgrade.fee.dueCents, 19900);
 });
 
 test('a year payment that waits for an old price bill says which day that bill is due', async () => {

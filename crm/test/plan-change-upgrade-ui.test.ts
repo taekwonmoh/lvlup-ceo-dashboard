@@ -245,10 +245,10 @@ test('more off than the login may give is stopped by the server, in its words, a
   assert.match(page.text(), /New tuition is \$259\.00 a month\./);
   assert.doesNotMatch(page.text(), /Only an owner can take off more\. Only an owner/);
 
-  // Tiger Leaders and Legacy: only an owner takes money off, so this login is offered no choice.
-  const none = await profile(body => ok(adp(body, { kind: 'tiger_leaders', programName: 'Tiger Leaders', fee: feeOf(34900, body.upgrade, 0) })));
+  // Legacy: only an owner takes money off, so this login is offered no choice.
+  const none = await profile(body => ok(adp(body, { kind: 'legacy', programName: 'Legacy', fee: feeOf(20000, body.upgrade, 0) })));
   await toStep(none);
-  assert.match(none.text(), /Upgrade fee is \$349\.00\.[^?]*Only an owner can take money off this fee\. When do we charge the fee\?/);
+  assert.match(none.text(), /Upgrade fee is \$200\.00\.[^?]*Only an owner can take money off this fee\. When do we charge the fee\?/);
   assert.doesNotMatch(none.html(), /data-key="up-fee"/);
   // An owner has no limit line.
   const owner = await profile(body => ok(adp(body, { fee: feeOf(34900, body.upgrade, 34900) })));
