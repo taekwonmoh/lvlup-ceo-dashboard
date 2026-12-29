@@ -838,6 +838,7 @@
       // These are the last school's numbers too.
       ui.crmVitals = null;
       ui.liveLeads = null;
+      ui.liveLeadsTotal = 0;
       ui.hqLive = null;
       ui.homeRosters = {};
       pullForSchool();
@@ -1544,7 +1545,7 @@
       sideWas = sideNow();
     }
     ui.pipelineLive = null; ui.sessionsLiveLoaded = false; ui.liveSessions = null; ui.liveSessionsError = ''; ui.crmToday = null; ui.crmTodayError = '';
-    ui.liveLeads = null; ui.hqLive = null; ui.liveEvents = null; ui.liveThreads = null; ui.liveBilling = null; ui.audSchool = 'all'; ui.spendSchool = '';
+    ui.liveLeads = null; ui.liveLeadsTotal = 0; ui.hqLive = null; ui.liveEvents = null; ui.liveThreads = null; ui.liveBilling = null; ui.audSchool = 'all'; ui.spendSchool = '';
     ui.crmVitals = null; ui.homeRosters = {}; // the numbers and class lists of the place before, as when another school is picked
     if (ui.center) { ui.center.open = null; ui.center.unread = 0; }
     if (!liveSignedIn()) return;
@@ -2610,7 +2611,9 @@
     var h = new Date().getHours();
     var hi = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
     var n = hqSchoolCount();
-    var m = classesHere(store.today).length;
+    // The live desk counts the classes that are on, as the Classes today tile does, and only once they have
+    // arrived for the school that is chosen. Until then the line has no number, never a 0.
+    var m = liveDesk() ? (ui.liveSessions ? liveClassCount() : null) : classesHere(store.today).length;
     return '<div class="home-greeting"><h1>' + hi + (first ? ', ' + esc(first) : '') + '</h1>' +
       '<p class="hq-dayline">' + esc(hqDayLine(n, m)) + '</p></div>';
   }
@@ -2701,7 +2704,7 @@
       esc: esc, today: ui.crmToday, todayError: ui.crmTodayError,
       radar: window.CrmRetentionRadar ? window.CrmRetentionRadar.state.live : null,
       radarError: window.CrmRetentionRadar ? window.CrmRetentionRadar.state.error : '',
-      leads: pipelineCounts().leads,
+      leads: pipelineCounts().leads, leadsKnown: pipelineCountsKnown(), classCount: ui.liveSessions ? liveClassCount() : null,
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
       firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : ''), autoTasks: window.CrmMemberAutomations && sideNow() !== 'goninja' ? window.CrmMemberAutomations.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
@@ -2785,6 +2788,11 @@
   function webCtx() {
     var place = sideNow() === 'goninja' ? window.CrmSide.scope() : store.schoolScope || 'all';
     return { esc: esc, api: uiLib.api, money: uiLib.money, school: uiLib.school, scope: place, query: sideQuery(), ninja: sideNow() !== 'lvlup', inView: sideNow() === 'goninja' ? window.CrmSide.holds : inView, off: !liveSignedIn() || !ui.accountAnswered || !!ui.actorCoach, render: function () { ui.holdScroll = true; render(); } };
+  }
+
+  /** The classes on today at the chosen school, without the canceled ones. The greeting and the Classes today tile both use it. */
+  function liveClassCount() {
+    return classesHere(store.today).filter(function (cls) { return cls.status !== 'cancelled'; }).length;
   }
 
   function liveClassesToday() {
@@ -3078,9 +3086,17 @@
 
   function pipelineCounts() {
     if (uiLib.dataMode() === 'live' && ui.pipelineLive && ui.pipelineLive.counts) return ui.pipelineLive.counts;
-    if (liveDesk()) return { leads: ui.liveLeadsTotal || (ui.liveLeads || []).length, trials: 0, active: 0, hold: 0, canceled: 0 };
+    // The live desk waits for the answer for the school that is chosen. The rows on the old Leads page are every
+    // lead there ever was at the school asked before, so their number is never shown as the new leads.
+    if (liveDesk()) return {};
     var sample = pipeSampleRows('leads');
     return (sample && sample.counts) || {};
+  }
+  /** True when the counts on screen are the chosen school's own. Until then a tile shows that it is loading. */
+  function pipelineCountsKnown() {
+    if (!liveDesk() || (uiLib.dataMode() === 'live' && ui.pipelineLive && ui.pipelineLive.counts)) return true;
+    // Nothing is on its way: the answer did not come, or this login is not asked. Then there is nothing to wait for.
+    return !ui.pipelineWaiting;
   }
   function countBadge(n) {
     var num = Number(n) || 0;
@@ -9313,6 +9329,8 @@
 
   function hqSchoolCount() {
     if (sideNow() !== 'both') return window.CrmSide.here().length || 1;
+    // One school is chosen at the top, so the line counts that one, as a side already does.
+    if (liveDesk() && (store.schoolScope || 'all') !== 'all') return 1;
     if (hqIsAdmin()) {
       var all = window.LvlupSchoolHome ? window.LvlupSchoolHome.SCHOOLS : [];
       return all.length || 6;
@@ -9333,7 +9351,7 @@
     try {
       day = new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }).format(dt);
     } catch (err) { day = rules.prettyDate(store.today); }
-    return day + ' · ' + n + ' school' + (n === 1 ? '' : 's') + ' · ' + m + ' class' + (m === 1 ? '' : 'es') + ' today';
+    return day + ' · ' + n + ' school' + (n === 1 ? '' : 's') + (m == null ? '' : ' · ' + m + ' class' + (m === 1 ? '' : 'es') + ' today');
   }
 
   function hqHeaderHtml(summary) {
@@ -9605,7 +9623,7 @@
   }
 
   function pullPipeline() {
-    if (uiLib.dataMode() !== 'live' || !uiLib.token() || sideAsks()) { ui.pipelineLive = null; return; }
+    if (uiLib.dataMode() !== 'live' || !uiLib.token() || sideAsks()) { ui.pipelineLive = null; ui.pipelineWaiting = false; return; }
     if (sideNow() !== 'goninja') pullPipelineEvents();
     if (ui.accountAnswered) pullFamilyHolds();
     var bucket = ui.pipelineBucket || 'leads';
@@ -9618,12 +9636,16 @@
     var src = ui.pipelineSource ? '&source=' + encodeURIComponent(ui.pipelineSource) : '';
     var asked = askedFor();
     var turn = ui.pipelineTurn = (ui.pipelineTurn || 0) + 1;
+    ui.pipelineWaiting = true;
     uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev + src).then(function (res) {
       if (asked !== askedFor()) {
         // A saved link asks before the login has said which school it has. Then this answer is for another place, so ask once more.
-        if (turn === ui.pipelineTurn && liveSignedIn()) pullPipeline();
+        if (turn === ui.pipelineTurn) { ui.pipelineWaiting = false; if (liveSignedIn()) pullPipeline(); }
         return;
       }
+      // A newer question is on its way, for another list of the same school. Its answer is the one to draw.
+      if (turn !== ui.pipelineTurn) return;
+      ui.pipelineWaiting = false;
       if (res.ok && res.body && res.body.rows) { ui.pipelineLive = res.body; ui.pipelineError = ''; render(); return; }
       ui.pipelineLive = null;
       ui.pipelineError = 'This list did not load.' + (res.offline ? ' The CRM did not answer.' : '');
