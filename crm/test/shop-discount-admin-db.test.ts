@@ -51,8 +51,8 @@ function page(who: string) {
       });
     },
   };
-  /** Until the server has answered everything that was asked. */
-  const settle = async () => { for (let i = 0; i < 400; i += 1) { await new Promise(resolve => setImmediate(resolve)); if (!busy && i > 2) break; } };
+  /** Until the server has answered everything that was asked. By the clock, so a busy database is waited for. */
+  const settle = async () => { const until = Date.now() + 15000; for (let i = 0; Date.now() < until; i += 1) { await new Promise(resolve => setImmediate(resolve)); if (!busy && i > 2) break; } };
   async function draw(which: 'card' | 'report' = 'card'): Promise<string> {
     let html = '';
     for (let round = 0; round < 3; round += 1) { html = admin[which](ctx); await settle(); }
@@ -101,7 +101,7 @@ test('an owner sets up, changes and turns off discounts through the page, and th
   assert.match(html, /<strong>ADP free combat weapon<\/strong> <span class="badge ok">On<\/span>/);
   assert.match(html, /<strong>ADP free custom uniform<\/strong>/);
   assert.equal(html.match(/Covers nothing now\. Choose Change and pick what it covers\./g)?.length, 2);
-  assert.match(html, /<h3>Who else may set up discounts<\/h3>[\s\S]*?<p class="meta">Nobody is on the list\.<\/p>[\s\S]*<h3>Who may give by hand and take back<\/h3>[\s\S]*Nobody is on the list\. Until someone is, nobody can do these three things\./);
+  assert.match(html, /<h3>Who else may set up discounts<\/h3>[\s\S]*?<p class="meta">Nobody is on the list\.<\/p>[\s\S]*<h3>Who may give by hand and take back<\/h3>[\s\S]*Nobody is on the list\. Until someone is, nobody can do these things\./);
 
   // A free item for anyone, once per student, on one size.
   mine.tap('pos-da-open');
@@ -198,11 +198,24 @@ test('marks and the list of discount managers are written by the server as the p
   assert.match(html, /<strong>Riley Sample<\/strong><small>Waunakee · Given at the gala · Marked by owner@example\.test/);
   assert.deepEqual(await one(`select why, note, added_by, removed_at from shop_discount_marks where rule_id = $1 and member_id = $2`, [weaponRule, MEMBER]), { why: 'hand', note: 'Given at the gala', added_by: 'owner@example.test', removed_at: null });
   assert.match(html, /1 student marked as already given\./);
-  mine.tap('pos-da-mark-owed', { 'data-id': MEMBER });
-  mine.tap('pos-da-mark-owed-yes', { 'data-id': MEMBER });
-  html = await mine.draw();
+  // This owner is not on the list of who may give by hand, so Still owed is not offered, and the server refuses it too.
+  assert.doesNotMatch(html, /pos-da-mark-owed/);
+  assert.match(html, /Only a person on the list &quot;Who may give by hand and take back&quot; can say a student is still owed\./);
+  const direct = await call(owner, 'POST', '/v1/pro-shop/discounts/marks', { ruleId: weaponRule, memberId: MEMBER, action: 'remove' });
+  assert.deepEqual([direct.status, direct.body.error.code], [403, 'forbidden']);
+  assert.equal((await one(`select removed_at from shop_discount_marks where rule_id = $1 and member_id = $2`, [weaponRule, MEMBER])).removed_at, null);
+  // The same owner, on the list and signed in with an email Google has verified: the button is there and the server takes it.
+  await pool.query(`insert into shop_discount_givers (email, added_by) values ('owner@example.test', 'test')`);
+  const hand = page(login({ role: 'admin', email: 'owner@example.test', locationIds: [], canFinance: true, platformRole: 'owner', emailVerified: true }));
+  await hand.draw();
+  hand.tap('pos-da-marks', { 'data-id': weaponRule });
+  assert.match(await hand.draw(), /data-act="pos-da-mark-owed" data-id=/);
+  hand.tap('pos-da-mark-owed', { 'data-id': MEMBER });
+  hand.tap('pos-da-mark-owed-yes', { 'data-id': MEMBER });
+  html = await hand.draw();
   assert.match(html, /No student is marked\./);
   assert.ok((await one(`select removed_at from shop_discount_marks where rule_id = $1 and member_id = $2`, [weaponRule, MEMBER])).removed_at);
+  await pool.query(`delete from shop_discount_givers`);
 
   mine.fields['pos-da-admin-email'] = { value: 'Desk@Example.test' };
   mine.tap('pos-da-admin-add');
@@ -227,7 +240,7 @@ test('marks and the list of discount managers are written by the server as the p
   mine.tap('pos-da-giver-remove', { 'data-email': 'giver@example.test' });
   assert.match(await mine.draw(), /Take giver@example\.test off the list\?/);
   mine.tap('pos-da-giver-remove-yes', { 'data-email': 'giver@example.test' });
-  assert.match(await mine.draw(), /Nobody is on the list\. Until someone is, nobody can do these three things\./);
+  assert.match(await mine.draw(), /Nobody is on the list\. Until someone is, nobody can do these things\./);
   assert.equal(await one(`select 1 as here from shop_discount_givers`), undefined);
   assert.equal((await one(`select count(*)::int as n from audit_log where action = 'shop_discount_giver'`)).n, 2);
 

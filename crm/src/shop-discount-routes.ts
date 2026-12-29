@@ -7,7 +7,7 @@
  *   POST /v1/pro-shop/discounts/admins                  owners only: add or remove a discount manager
  *   POST /v1/pro-shop/discounts/givers                  owners only: add or remove a person who may give by hand and take back
  *   GET  /v1/pro-shop/discounts/marks?ruleId=           the students marked as already given
- *   POST /v1/pro-shop/discounts/marks                   mark a student, or say they are still owed
+ *   POST /v1/pro-shop/discounts/marks                   mark a student. Still owed is only for a person who may give by hand
  *   POST /v1/pro-shop/discounts/quote                   the price of a cart with its discounts. Writes nothing.
  *   GET  /v1/pro-shop/discounts/report                  see shop-discount-report.ts
  *   GET  /v1/pro-shop/discounts/sales/:saleKey          one discounted or free sale
@@ -31,7 +31,7 @@ import { assertShopStaff } from './sale-returns.ts';
 import { readPrices, type PriceRow } from './shop-custom.ts';
 import { handleDiscountReport } from './shop-discount-report.ts';
 import {
-  applyDiscounts, APPLY_ROLES, brandOf, discountRole, discountsOff, discountsOn, GIFT_CARDS, isBoss, isHandGiver, loadRules, normalizeCode, roleOf, ruleProblem, usedBy, usedInAll,
+  applyDiscounts, APPLY_ROLES, brandOf, discountRole, discountsOff, discountsOn, GIFT_CARDS, HAND_ONLY, isBoss, isHandGiver, loadRules, normalizeCode, roleOf, ruleProblem, usedBy, usedInAll,
   type DiscountRole, type Rule, type Target,
 } from './shop-discount-store.ts';
 import { discountedTotals, planGroupName, ruleWords, sameText } from './shop-discounts.ts';
@@ -406,6 +406,9 @@ async function saveMark(pool: SqlPool, actor: Actor, body: Record<string, unknow
   const member = await memberAt(pool, actor, String(body.memberId || '').toLowerCase());
   const action = String(body.action || '');
   if (action !== 'add' && action !== 'remove') throw stop('Choose Mark as given or Still owed.', 'bad_mark');
+  // Still owed lets the rule give its item to this student one more time. That is giving again, so it is
+  // for the people on the short list only. Marking a student as given only takes away, and stays as it was.
+  if (action === 'remove' && !await isHandGiver(pool, actor)) throw stop(HAND_ONLY, 'forbidden', 403);
   const note = clip(body.note, 400);
   if (note.length > 200 || holdsCardNumber(note) || /(tel|sms):/i.test(note)) throw stop('Keep the note to 200 letters, with no card number.', 'bad_mark');
   const email = actor.email || null;

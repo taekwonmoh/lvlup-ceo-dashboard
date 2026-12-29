@@ -988,6 +988,57 @@ test('a take back with no answer can be sent again, and a login that is not on t
   assert.match(words(html), /The email was sent\./);
 });
 
+test('a login taken off the short list while the page is open is told why, and the page stops offering what it may not do', async () => {
+  // At the register. The server refuses the price of a cart with a discount by hand.
+  const HAND = 'Only a person on the list "Who may give by hand and take back" can do this. An owner changes that list on Inventory. Nothing was charged.';
+  const over: Row = { mayManual: true, quote: () => (over.mayManual ? null : no(403, 'forbidden', HAND)) };
+  const desk = shop(over);
+  await desk.draw();
+  desk.tap('pos-add', { 'data-id': CAP });
+  desk.tap('pos-dc-open', { 'data-index': '0' });
+  assert.match(words(await desk.draw()), /Other discount Percent Dollars Free/);
+  assert.equal(desk.back.gets.length, 1);
+  // An owner takes this login off the list now.
+  over.mayManual = false;
+  desk.tap('pos-dc-kind', { 'data-id': 'free' });
+  desk.type('pos-dc-reason', 'Damaged item');
+  desk.tap('pos-dc-manual');
+  let html = await desk.draw();
+  assert.match(words(html), /Only a person on the list &quot;Who may give by hand and take back&quot; can do this\. An owner changes that list on Inventory\. Nothing was charged\./);
+  assert.doesNotMatch(html, /data-act="pos-checkout"/);
+  // The list is read once more, so the sheet offers only what the server will take.
+  assert.equal(desk.back.gets.length, 2);
+  desk.tap('pos-dc-remove', { 'data-index': '0' });
+  desk.tap('pos-dc-open', { 'data-index': '0' });
+  html = await desk.draw();
+  assert.doesNotMatch(html, /Other discount|pos-dc-manual|pos-dc-over/);
+  assert.match(html, /data-act="pos-checkout"/);
+  assert.equal(desk.back.gets.length, 2);
+
+  // On the Sales tab. Take back is refused, the words are shown, and the record is read again so the button goes.
+  let listed = true;
+  const page = salesTab({
+    rows: [FREE_ROW], record: () => record({}, [use()], listed),
+    answer: (call) => {
+      if (!call.path.endsWith('/void')) return null;
+      listed = false;
+      return no(403, 'forbidden', 'Only a person on the list "Who may give by hand and take back" can do this. An owner changes that list on Inventory. Nothing was changed.');
+    },
+  });
+  await page.draw();
+  page.tap('pos-sales-free', { 'data-key': KEY });
+  await page.draw();
+  page.tap('pos-sales-free-take');
+  await page.draw();
+  page.fields['pos-free-reason'] = { value: 'Given by mistake' };
+  page.tap('pos-sales-free-send');
+  html = await page.draw();
+  assert.match(words(html), /Only a person on the list &quot;Who may give by hand and take back&quot; can do this\. An owner changes that list on Inventory\. Nothing was changed\./);
+  assert.doesNotMatch(html, /pos-sales-free-take|pos-sales-free-send/);
+  assert.match(words(html), /Only a person on the list "Who may give by hand and take back" can take this back\. An owner changes that list on Inventory\./);
+  assert.equal(page.gets.filter(path => path === '/v1/pro-shop/discounts/sales/' + KEY).length, 2);
+});
+
 test('a paid sale shows what came off each line, and opens the same record', async () => {
   const sale = {
     paymentRef: REF, soldOn: '2027-01-05', soldAt: '2027-01-05T21:05:00Z', locationId: 'waunakee', buyerName: 'Sam Sample', memberId: SAM, method: 'cash', methodLabel: 'Cash', last4: null,
@@ -1190,6 +1241,31 @@ test('the sheet stays where it was scrolled, keeps the cursor, closes on Escape,
   assert.equal(press('Enter', { target: { id: 'pos-promo' } }).prevented, true);
   same(seen.splice(0), ['click apply']);
   assert.equal(press('Enter', { target: { id: 'pos-q' } }).prevented, false);
+
+  // The page is drawn again, for the server's price or after a tap, while the cursor is on a cart button. It stays there.
+  doc.activeElement = el('take off', { 'data-act': 'pos-dc-remove', 'data-index': '0' });
+  desk.desk.page(desk.ctx);
+  doc.activeElement = null;
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  same(seen.splice(0), ['cursor line button']);
+  doc.activeElement = apply;
+  desk.desk.page(desk.ctx);
+  doc.activeElement = null;
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  same(seen.splice(0), ['cursor apply']);
+  // A box to type in is left alone, so the keyboard of an iPad does not come up by itself.
+  doc.activeElement = el('code box', { id: 'pos-promo' });
+  desk.desk.page(desk.ctx);
+  doc.activeElement = null;
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  same(seen.splice(0), []);
+  // The person moved the cursor before the page was done: it is left where they put it.
+  const search = el('search box', { id: 'pos-q' });
+  doc.activeElement = apply;
+  desk.desk.page(desk.ctx);
+  doc.activeElement = search;
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  same(seen.splice(0), []);
 });
 
 test('with the switch off nothing listens for keys', async () => {

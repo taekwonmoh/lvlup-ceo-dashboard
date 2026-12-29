@@ -376,9 +376,20 @@ test('a student marked as already given cannot get it again, until someone says 
   assert.deepEqual((await good(call(desk, 'GET', `/v1/pro-shop/discounts?locationId=waunakee&memberId=${MEMBER}`))).owed, []);
   assert.equal((await good(call(owner, 'GET', `/v1/pro-shop/discounts/marks?ruleId=${weaponRule}`))).marks.length, 1);
   await refused(call(desk, 'GET', `/v1/pro-shop/discounts/marks?ruleId=${weaponRule}`), 403, 'forbidden');
-  // Still owed.
-  assert.deepEqual((await good(mark(owner, 'remove'))).marks, []);
-  await good(mark(owner, 'remove'));
+  // Still owed lets the rule give its item again. That is giving again, so only a login on the short list may.
+  // An owner who is not on it is refused like a discount manager, and the mark stays.
+  await pool.query(`insert into shop_discount_admins (email) values ('marks.manager@example.test')`);
+  const marksBoss = login({ email: 'marks.manager@example.test', canFinance: true, platformRole: 'school_lead', emailVerified: true });
+  for (const who of [owner, marksBoss]) {
+    await refused(mark(who, 'remove'), 403, 'forbidden', /^Only a person on the list "Who may give by hand and take back" can do this\. An owner changes that list on Inventory\. Nothing was saved\.$/);
+  }
+  // A discount manager still marks a student as given. That only takes away.
+  assert.equal((await good(mark(marksBoss, 'add', 'Again'))).marks.length, 1);
+  await pool.query(`delete from shop_discount_admins where email = 'marks.manager@example.test'`);
+  assert.equal(await count('shop_discount_marks where removed_at is null'), 1);
+  await refused(ask(), 409, 'discount_used');
+  assert.deepEqual((await good(mark(listed, 'remove'))).marks, []);
+  await good(mark(listed, 'remove'));
   assert.equal((await good(ask())).totalCents, 0);
   assert.deepEqual(await usedBy(pool, weaponRule, MEMBER), { count: 0, last: null });
   const log = (await pool.query(`select detail->>'change' as change, entity_id::text as id from audit_log where action = 'shop_discount_mark' order by at`)).rows;

@@ -97,7 +97,7 @@ Email and Text on an event's roster, and on a belt test's. Nothing shows until t
 
 ## window.CrmShopDiscountAdmin (shop-discount-admin.js), acts `pos-da-`
 
-**`CrmShopDiscountAdmin`** (`shop-discount-admin.js`): the card "Discounts and free items" on Pro Shop Inventory (`card(ctx)`) and the report card with the same name on Pro Shop Sales (`report(ctx)`). Both are an empty string until the server says discounts are on and this login may see them. `pos-desk.js` passes it every tap whose `data-act` starts with `pos-da-` and every input whose id starts with `pos-da-`. Call `changed()` after a sale with a discount or a take back, and `reset()` when the register page resets.
+**`CrmShopDiscountAdmin`** (`shop-discount-admin.js`): the card "Discounts and free items" on Pro Shop Inventory (`card(ctx)`) and the report card with the same name on Pro Shop Sales (`report(ctx)`). Both are an empty string until the server says discounts are on and this login may see them. `pos-desk.js` passes it every tap whose `data-act` starts with `pos-da-` and every input whose id starts with `pos-da-`. Call `changed()` after a sale with a discount or a take back, and `reset()` when the register page resets. "Still owed" on the marks shows only when the list answer has `mayHand`. After a change to the list of who may give by hand it calls `CrmShopDiscountCart.changed()` itself, so the register asks again what this login may do.
 
 `ctx` is `adminCtx(ctx)` in `pos-desk.js`: the Pro Shop `ctx` plus `schools()` (the schools of this login) and `openDiscountSale(saleKey)` (opens that sale on the Sales tab through `CrmSalesDesk.openFree`).
 

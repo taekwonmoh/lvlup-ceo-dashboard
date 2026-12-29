@@ -72,6 +72,8 @@ const sums = (over: Row = {}) => ({ uses: 2, lines: 2, pieces: 3, retailCents: 8
 type Call = { method: string; path: string; body?: any };
 type Over = {
   on?: boolean; role?: string; school?: string; schools?: string[]; live?: boolean; rules?: Row[]; freeEmailOn?: boolean; noBlob?: boolean; findPeople?: boolean;
+  /** This login is on the list of who may give by hand and take back. */
+  hand?: boolean;
   answer?: (call: Call) => unknown; report?: (search: URLSearchParams) => Row;
 };
 
@@ -113,7 +115,7 @@ function boot(over: Over = {}) {
   function listBody(locationId: string): Row {
     const usable = crm.rules.filter(rule => rule.active && !rule.coversNothing && (boss || rule.applyRoles.includes(role)));
     const out: Row = {
-      on: true, locationId, role, mayManage: boss, mayManual: false, mayHand: false, usedUp: [], freeEmailOn: over.freeEmailOn === true,
+      on: true, locationId, role, mayManage: boss, mayManual: over.hand === true, mayHand: over.hand === true, usedUp: [], freeEmailOn: over.freeEmailOn === true,
       rules: usable.map(rule => ({ id: rule.id, name: rule.name, kind: rule.kind, words: rule.words, hasCode: !!rule.code })),
     };
     if (!boss) return out;
@@ -221,7 +223,7 @@ function boot(over: Over = {}) {
     return html;
   }
   return {
-    page, ctx, crm, calls, toasts, fields, files, state, wait, draw,
+    page, ctx, crm, calls, toasts, fields, files, state, wait, draw, doc: context.document as Row,
     tap: (act: string, attrs: Row = {}) => page.handle(act, node(attrs), ctx),
     type: (id: string, value: string) => { fields[id] = { id, value }; return page.onInput(fields[id]); },
     tick: (id: string, on = true) => { fields[id] = { id, checked: on }; return page.onInput(fields[id]); },
@@ -670,13 +672,13 @@ test('a discount for one student is found by name and sent by id', async () => {
 });
 
 test('a student is marked as given, and Still owed asks before it takes a mark off', async () => {
-  const desk = boot();
+  const desk = boot({ hand: true });
   await desk.draw();
   desk.tap('pos-da-marks', { 'data-id': ADP_RULE });
   let html = await desk.draw();
   assert.deepEqual(desk.gets('/marks'), ['/v1/pro-shop/discounts/marks?ruleId=' + ADP_RULE]);
   assert.match(html, /<h4>Students marked as already given<\/h4>/);
-  assert.match(html, /A marked student counts as having had ADP free combat weapon\. The register does not offer it to them again\. Still owed takes the mark off\./);
+  assert.match(html, /A marked student counts as having had ADP free combat weapon\. The register does not offer it to them again\. Still owed takes the mark off\.<\/p>/);
   assert.match(html, /<strong>Avery O&lt;b&gt;ther<\/strong><small>Verona · Given before the CRM kept track\. · Dec 20, 2026/);
   desk.tap('pos-da-mark-owed', { 'data-id': AVERY });
   html = await desk.draw();
@@ -705,7 +707,7 @@ test('a student is marked as given, and Still owed asks before it takes a mark o
   desk.tap('pos-da-marks', { 'data-id': ADP_RULE });
   assert.doesNotMatch(await desk.draw(), /sda-marks/);
   // A no from the server is shown, and the mark stays as it was.
-  const refused = boot({ answer: call => (call.method === 'POST' ? { ok: false, status: 404, body: { error: { code: 'member_not_found', message: 'That member is not in this CRM.' } } } : null) });
+  const refused = boot({ hand: true, answer: call => (call.method === 'POST' ? { ok: false, status: 404, body: { error: { code: 'member_not_found', message: 'That member is not in this CRM.' } } } : null) });
   await refused.draw();
   refused.tap('pos-da-marks', { 'data-id': ADP_RULE });
   await refused.draw();
@@ -717,11 +719,52 @@ test('a student is marked as given, and Still owed asks before it takes a mark o
   assert.deepEqual(refused.toasts, []);
 });
 
+test('Still owed is only offered to a login on the list of who may give by hand and take back', async () => {
+  // An owner or a discount manager who is not on that list sees the marks and can add one. Still owed is not there.
+  for (const role of ['owner', 'manager']) {
+    const desk = boot({ role });
+    await desk.draw();
+    desk.tap('pos-da-marks', { 'data-id': ADP_RULE });
+    const html = await desk.draw();
+    assert.match(html, /<strong>Avery O&lt;b&gt;ther<\/strong>/, role);
+    assert.match(html, /Still owed takes the mark off\. Only a person on the list &quot;Who may give by hand and take back&quot; can say a student is still owed\.<\/p>/, role);
+    assert.doesNotMatch(html, /pos-da-mark-owed/, role);
+    assert.match(html, /Mark a student as given/, role);
+    // A tap that the page does not offer asks nothing and sends nothing.
+    desk.tap('pos-da-mark-owed', { 'data-id': AVERY });
+    desk.tap('pos-da-mark-owed-yes', { 'data-id': AVERY });
+    assert.doesNotMatch(await desk.draw(), /Take the mark off\?/, role);
+    assert.equal(desk.posts().length, 0, role);
+  }
+  // The login was taken off the list while the page was open. The server says no, the page says why, and the button goes.
+  let listed = true;
+  const late = boot({ hand: true, answer: (call) => {
+    if (call.method === 'POST' && call.path.endsWith('/marks')) {
+      listed = false;
+      return { ok: false, status: 403, body: { error: { code: 'forbidden', message: 'Only a person on the list "Who may give by hand and take back" can do this. An owner changes that list on Inventory. Nothing was saved.' } } };
+    }
+    if (call.method === 'GET' && call.path.startsWith('/v1/pro-shop/discounts?') && !listed) {
+      return { ok: true, status: 200, body: { on: true, locationId: 'waunakee', role: 'owner', mayManage: true, mayManual: false, mayHand: false, usedUp: [], freeEmailOn: false, rules: [], allRules: [savedRule()], items: ITEMS, categories: [], groups: [], customStyles: STYLES, planGroups: [], schools: SCHOOLS, applyRoles: [], admins: [], givers: [] } };
+    }
+    return null;
+  } });
+  await late.draw();
+  late.tap('pos-da-marks', { 'data-id': ADP_RULE });
+  assert.match(await late.draw(), /data-act="pos-da-mark-owed" data-id=/);
+  late.tap('pos-da-mark-owed', { 'data-id': AVERY });
+  late.tap('pos-da-mark-owed-yes', { 'data-id': AVERY });
+  const after = await late.draw();
+  assert.match(after, /role="alert">Only a person on the list &quot;Who may give by hand and take back&quot; can do this\. An owner changes that list on Inventory\. Nothing was saved\.</);
+  assert.doesNotMatch(after, /pos-da-mark-owed/);
+  assert.match(after, /<strong>Avery O&lt;b&gt;ther<\/strong>/);
+  assert.deepEqual(late.toasts, []);
+});
+
 test('only an owner sees who else may set up discounts, and taking someone off asks first', async () => {
   const desk = boot();
   let html = await desk.draw();
   // Setting up discounts no longer says it gives by hand or takes back. That is the other list.
-  assert.match(html, /<h3>Who else may set up discounts<\/h3><p class="meta">Owners always can\. A person on this list can also make and change discounts, mark students, and see the report\. They sign in with Google with this email\.<\/p>/);
+  assert.match(html, /<h3>Who else may set up discounts<\/h3><p class="meta">Owners always can\. A person on this list can also make and change discounts, mark students as already given, and see the report\. A new discount can be a free item, so add only people you trust with that\. They sign in with Google with this email\.<\/p>/);
   assert.match(html, /<strong>cat@example\.test<\/strong>/);
   desk.tap('pos-da-admin-add');
   assert.match(await desk.draw(), /role="alert">Type the email the person signs in with\. Nothing was saved\.</);
@@ -748,10 +791,14 @@ test('only an owner sees who else may set up discounts, and taking someone off a
 test('an owner keeps the short list of who may give by hand and take back, under its own heading', async () => {
   const desk = boot();
   let html = await desk.draw();
-  assert.match(html, /<h3>Who may give by hand and take back<\/h3><p class="meta">Only a person on this list can give a discount or a free item with no rule, give a free item again after its limit is used up, and take a free item back\. Nobody else can\. That includes owners and discount managers\. They sign in with Google with this email\.<\/p><p class="meta">Nobody is on the list\. Until someone is, nobody can do these three things\.<\/p>/);
+  assert.match(html, /<h3>Who may give by hand and take back<\/h3><p class="meta">Only a person on this list can give a discount or a free item with no rule, give a free item again after its limit is used up, say a marked student is still owed, and take a free item back\. Nobody else can\. That includes owners and discount managers\. They sign in with Google with this email\.<\/p><p class="meta">Nobody is on the list\. Until someone is, nobody can do these things\.<\/p>/);
   // It comes after the list of discount managers, with its own box and its own buttons.
   assert.ok(html.indexOf('Who else may set up discounts') < html.indexOf('Who may give by hand and take back'));
-  assert.match(html, /id="pos-da-giver-email" type="email"[^>]*><\/label><button type="button" class="big" data-act="pos-da-giver-add">Add to the list<\/button>/);
+  assert.match(html, /id="pos-da-giver-email" type="email"[^>]*><\/label><button type="button" class="big" data-act="pos-da-giver-add" aria-label="Add to the list of who may give by hand and take back">Add to the list<\/button>/);
+  // The two lists look alike, so each box and button says which list it is for.
+  assert.match(html, /id="pos-da-admin-email" type="email"[^>]*aria-label="Email they sign in with, for who may set up discounts"/);
+  assert.match(html, /data-act="pos-da-admin-add" aria-label="Add to the list of who may set up discounts">Add to the list</);
+  assert.match(html, /data-act="pos-da-admin-remove" data-email="cat@example\.test" aria-label="Remove cat@example\.test from who may set up discounts">Remove</);
   desk.tap('pos-da-giver-add');
   html = await desk.draw();
   assert.match(html, /role="alert">Type the email the person signs in with\. Nothing was saved\.</);
@@ -769,7 +816,7 @@ test('an owner keeps the short list of who may give by hand and take back, under
   assert.equal(html.match(/<strong>cat@example\.test<\/strong>/g)?.length, 1);
   desk.tap('pos-da-giver-remove', { 'data-email': 'pat@example.test' });
   html = await desk.draw();
-  assert.match(html, /Take pat@example\.test off the list\?<\/span><button type="button" class="big primary" data-act="pos-da-giver-remove-yes" data-email="pat@example\.test">Yes, take them off<\/button><button type="button" class="big" data-act="pos-da-giver-keep">Keep them<\/button>/);
+  assert.match(html, /<span class="sda-ask" role="group" aria-label="Take pat@example\.test off the list of who may give by hand and take back"><span>Take pat@example\.test off the list\?<\/span><button type="button" class="big primary" data-act="pos-da-giver-remove-yes" data-email="pat@example\.test">Yes, take them off<\/button><button type="button" class="big" data-act="pos-da-giver-keep" data-email="pat@example\.test">Keep them<\/button>/);
   assert.equal(desk.posts().length, 1);
   desk.tap('pos-da-giver-keep');
   assert.doesNotMatch(await desk.draw(), /off the list\?/);
@@ -777,9 +824,38 @@ test('an owner keeps the short list of who may give by hand and take back, under
   desk.tap('pos-da-giver-remove-yes', { 'data-email': 'pat@example.test' });
   html = await desk.draw();
   assert.deepEqual(desk.posts()[1], { method: 'POST', path: '/v1/pro-shop/discounts/givers', body: { email: 'pat@example.test', remove: true } });
-  assert.match(html, /Nobody is on the list\. Until someone is, nobody can do these three things\./);
+  assert.match(html, /Nobody is on the list\. Until someone is, nobody can do these things\./);
   assert.equal(desk.toasts[1], 'pat@example.test can no longer give by hand or take back.');
   assert.match(html, /<strong>cat@example\.test<\/strong>/);
+});
+
+test('on the two lists of people the cursor follows the question, and never goes into a box to type in', async () => {
+  const desk = boot();
+  const seen: string[] = [];
+  const button = (act: string, email = ''): Row => ({ getAttribute: (name: string) => (name === 'data-act' ? act : name === 'data-email' ? email || null : null), focus() { seen.push(act + (email ? ' ' + email : '')); } });
+  // Two people on the list of discount managers, so the right row has to be found.
+  desk.crm.admins.push({ email: 'pat@example.test', addedBy: 'owner@example.test', addedAt: '2026-12-28T16:00:00.000Z' });
+  desk.doc.querySelectorAll = (selector: string) => {
+    const act = (/^\[data-act="([a-z-]+)"\]$/.exec(selector) || [])[1];
+    return ['cat@example.test', 'pat@example.test'].map(email => button(act, /-(remove|keep)$/.test(act) ? email : ''));
+  };
+  await desk.draw();
+  // Remove asks first. The cursor goes to Keep them, the safe answer, on that person's row.
+  desk.tap('pos-da-admin-remove', { 'data-email': 'pat@example.test' });
+  assert.deepEqual(seen.splice(0), ['pos-da-admin-keep pat@example.test']);
+  // Keep them hands the cursor back to that row's Remove.
+  desk.tap('pos-da-admin-keep');
+  assert.deepEqual(seen.splice(0), ['pos-da-admin-remove pat@example.test']);
+  // Yes takes the row away. The cursor goes to the Add button of the same list, not into the email box.
+  desk.tap('pos-da-admin-remove', { 'data-email': 'pat@example.test' });
+  seen.splice(0);
+  desk.tap('pos-da-admin-remove-yes', { 'data-email': 'pat@example.test' });
+  await desk.draw();
+  assert.deepEqual(seen.splice(0), ['pos-da-admin-add']);
+  // Add with nothing typed: the cursor stays on Add, by the words that say why.
+  desk.tap('pos-da-giver-add');
+  assert.deepEqual(seen.splice(0), ['pos-da-giver-add']);
+  assert.match(await desk.draw(), /role="alert">Type the email the person signs in with\. Nothing was saved\.</);
 });
 
 test('the report asks nothing until it is opened, then shows what was given away at retail value', async () => {

@@ -36,6 +36,8 @@
   var admins = { busy: false, message: '', ask: '' };
   /** The list of who may give by hand and take back: { busy, message, ask }. */
   var givers = { busy: false, message: '', ask: '' };
+  /** Where the cursor goes after the next draw of one of the two lists: the button { act, email }. */
+  var wantFocus = null;
   var reportOpen = false;
   var filters = cleanFilters();
   /** The answer of the report: { key, at, state, busy, body, message }. */
@@ -173,6 +175,8 @@
   function ready() { return !!(list && list.state === 'ready' && list.body); }
   function mayManage() { return ready() && list.body.mayManage === true && Array.isArray(list.body.allRules); }
   function mayReport() { return ready() && ['owner', 'manager', 'school_lead'].indexOf(list.body.role) >= 0; }
+  /** This login is on the list of who may give by hand and take back. Only then may it say a student is still owed. */
+  function mayHand() { return ready() && list.body.mayHand === true; }
   function ruleOf(id) { return (list.body.allRules || []).filter(function (rule) { return rule.id === id; })[0] || null; }
   function itemOf(id) { return (list.body.items || []).filter(function (item) { return item.id === id; })[0] || null; }
   function styleName(code) {
@@ -628,7 +632,11 @@
         // The count beside the discount is read again from the server.
         if (rule) load(ctx, true);
         ctx.toast('ok', action === 'add' ? 'Marked as given.' : 'The mark is off. The student is still owed.');
-      } else mine.message = silent(res) ? 'The connection dropped, so it may or may not be saved. Close this list and open it again to see.' : said(res, 'Not saved. Nothing was changed.');
+      } else {
+        mine.message = silent(res) ? 'The connection dropped, so it may or may not be saved. Close this list and open it again to see.' : said(res, 'Not saved. Nothing was changed.');
+        // This login is no longer on the list of who may give by hand. The card is read again, so the button goes.
+        if (res && res.status === 403) { mine.owed = ''; load(ctx, true); }
+      }
       ctx.render();
     });
   }
@@ -637,14 +645,16 @@
     var esc = ctx.esc;
     var lock = marks.busy ? ' disabled' : '';
     var html = '<div class="sda-marks"><h4>Students marked as already given</h4>' +
-      '<p class="meta">A marked student counts as having had ' + esc(rule.name) + '. The register does not offer it to them again. Still owed takes the mark off.</p>';
+      '<p class="meta">A marked student counts as having had ' + esc(rule.name) + '. The register does not offer it to them again. Still owed takes the mark off.' +
+      (mayHand() ? '' : ' ' + esc(STILL_OWED_ONLY)) + '</p>';
+    var hand = mayHand();
     if (marks.state === 'loading') return html + '<p class="quiet" role="status">Loading the list.</p></div>';
     if (marks.state === 'error') return html + '<p class="note" role="alert">' + esc(marks.message) + '</p></div>';
     html += marks.rows.length ? marks.rows.map(function (row) {
       var facts = [schoolName(ctx, row.locationId), row.note || (row.why === 'earlier' ? 'Given before the CRM kept track.' : 'Marked by hand.'), row.addedBy ? 'Marked by ' + row.addedBy : '', when(row.addedAt)].filter(Boolean).join(' · ');
       return '<div class="sda-mark"><span><strong>' + esc(row.name) + '</strong><small>' + esc(facts) + '</small></span>' +
-        (marks.owed === row.memberId
-          ? '<span class="sda-ask"><span>' + esc(row.name) + ' can get it one more time. Take the mark off?</span>' +
+        (!hand ? '' : marks.owed === row.memberId
+          ? '<span class="sda-ask" role="group" aria-label="' + esc('Take the mark off ' + row.name) + '"><span>' + esc(row.name) + ' can get it one more time. Take the mark off?</span>' +
             '<button type="button" class="big primary" data-act="pos-da-mark-owed-yes" data-id="' + esc(row.memberId) + '"' + lock + '>Yes, still owed</button>' +
             '<button type="button" class="big" data-act="pos-da-mark-keep"' + lock + '>Keep the mark</button></span>'
           : '<button type="button" class="big" data-act="pos-da-mark-owed" data-id="' + esc(row.memberId) + '"' + lock + '>Still owed</button>') + '</div>';
@@ -663,18 +673,32 @@
   var LISTS = {
     admin: {
       path: '/v1/pro-shop/discounts/admins', rows: 'admins', state: function () { return admins; },
-      title: 'Who else may set up discounts',
-      words: 'Owners always can. A person on this list can also make and change discounts, mark students, and see the report. They sign in with Google with this email.',
+      title: 'Who else may set up discounts', short: 'who may set up discounts',
+      words: 'Owners always can. A person on this list can also make and change discounts, mark students as already given, and see the report. A new discount can be a free item, so add only people you trust with that. They sign in with Google with this email.',
       added: ' can now set up discounts.', removed: ' can no longer set up discounts.',
     },
     giver: {
       path: '/v1/pro-shop/discounts/givers', rows: 'givers', state: function () { return givers; },
-      title: 'Who may give by hand and take back',
-      words: 'Only a person on this list can give a discount or a free item with no rule, give a free item again after its limit is used up, and take a free item back. Nobody else can. That includes owners and discount managers. They sign in with Google with this email.',
-      empty: 'Nobody is on the list. Until someone is, nobody can do these three things.',
+      title: 'Who may give by hand and take back', short: 'who may give by hand and take back',
+      words: 'Only a person on this list can give a discount or a free item with no rule, give a free item again after its limit is used up, say a marked student is still owed, and take a free item back. Nobody else can. That includes owners and discount managers. They sign in with Google with this email.',
+      empty: 'Nobody is on the list. Until someone is, nobody can do these things.',
       added: ' can now give by hand and take back.', removed: ' can no longer give by hand or take back.',
     },
   };
+  // What a login that is not on the second list reads where Still owed would be.
+  var STILL_OWED_ONLY = 'Only a person on the list "Who may give by hand and take back" can say a student is still owed.';
+
+  /** The whole page was drawn again, so the cursor is put back on the list that was being worked on. */
+  function giveFocus() {
+    var want = wantFocus;
+    wantFocus = null;
+    if (!want || typeof document === 'undefined' || !document || !document.querySelectorAll) return;
+    var el = [].slice.call(document.querySelectorAll('[data-act="' + want.act + '"]')).filter(function (one) {
+      return !want.email || one.getAttribute('data-email') === want.email;
+    })[0];
+    if (!el || !el.focus) return;
+    try { el.focus({ preventScroll: true }); } catch (err) { el.focus(); }
+  }
 
   function sendPerson(ctx, kind, email, remove) {
     var which = LISTS[kind];
@@ -691,10 +715,17 @@
         var typedBox = box('pos-da-' + kind + '-email');
         if (typedBox && !remove) typedBox.value = '';
         ctx.toast('ok', email + (remove ? which.removed : which.added));
-        // What this very login may do at the register may have changed with the list.
-        if (kind === 'giver' && root.CrmShopDiscountCart && root.CrmShopDiscountCart.changed) root.CrmShopDiscountCart.changed();
+        // What this very login may do may have changed with the list: at the register, and Still owed on this card.
+        if (kind === 'giver') {
+          if (root.CrmShopDiscountCart && root.CrmShopDiscountCart.changed) root.CrmShopDiscountCart.changed();
+          load(ctx, true);
+        }
       } else mine.message = silent(res) ? 'The connection dropped, so it may or may not be saved. Refresh the page to see the list.' : said(res, 'Not saved. Nothing was changed.');
+      // The row that was tapped is gone or new. The cursor goes to the Add button of the same list.
+      // Never to the box: that would bring the keyboard up on an iPad.
+      wantFocus = { act: 'pos-da-' + kind + '-add' };
       ctx.render();
+      giveFocus();
     });
   }
 
@@ -711,13 +742,13 @@
       (rows.length ? rows.map(function (row) {
         return '<div class="sda-mark"><span><strong>' + esc(row.email) + '</strong></span>' +
           (mine.ask === row.email
-            ? '<span class="sda-ask"><span>Take ' + esc(row.email) + ' off the list?</span>' +
+            ? '<span class="sda-ask" role="group" aria-label="' + esc('Take ' + row.email + ' off the list of ' + which.short) + '"><span>Take ' + esc(row.email) + ' off the list?</span>' +
               '<button type="button" class="big primary" data-act="' + id + '-remove-yes" data-email="' + esc(row.email) + '"' + lock + '>Yes, take them off</button>' +
-              '<button type="button" class="big" data-act="' + id + '-keep"' + lock + '>Keep them</button></span>'
-            : '<button type="button" class="big" data-act="' + id + '-remove" data-email="' + esc(row.email) + '"' + lock + '>Remove</button>') + '</div>';
+              '<button type="button" class="big" data-act="' + id + '-keep" data-email="' + esc(row.email) + '"' + lock + '>Keep them</button></span>'
+            : '<button type="button" class="big" data-act="' + id + '-remove" data-email="' + esc(row.email) + '" aria-label="' + esc('Remove ' + row.email + ' from ' + which.short) + '"' + lock + '>Remove</button>') + '</div>';
       }).join('') : '<p class="meta">' + esc(which.empty || 'Nobody is on the list.') + '</p>') +
-      '<div class="sda-add"><label>Email they sign in with<input id="' + id + '-email" type="email" maxlength="200" autocomplete="off" value="' + esc(typed(id + '-email', '')) + '"></label>' +
-      '<button type="button" class="big" data-act="' + id + '-add"' + lock + '>Add to the list</button></div>' +
+      '<div class="sda-add"><label>Email they sign in with<input id="' + id + '-email" type="email" maxlength="200" autocomplete="off" aria-label="' + esc('Email they sign in with, for ' + which.short) + '" value="' + esc(typed(id + '-email', '')) + '"></label>' +
+      '<button type="button" class="big" data-act="' + id + '-add" aria-label="' + esc('Add to the list of ' + which.short) + '"' + lock + '>Add to the list</button></div>' +
       (mine.message ? '<p class="note" role="alert">' + esc(mine.message) + '</p>' : '') + '</div>';
   }
 
@@ -729,9 +760,11 @@
       var email = typed('pos-da-' + kind + '-email', '').trim().toLowerCase();
       if (email) { sendPerson(ctx, kind, email, false); return true; }
       mine.message = 'Type the email the person signs in with. Nothing was saved.';
+      wantFocus = { act: 'pos-da-' + kind + '-add' };
     }
-    else if (step === 'remove') mine.ask = String(attr('data-email') || '');
-    else if (step === 'keep') mine.ask = '';
+    // The question that takes the button's place is read out, and the cursor is on the answer that changes nothing.
+    else if (step === 'remove') { mine.ask = String(attr('data-email') || ''); wantFocus = { act: 'pos-da-' + kind + '-keep', email: mine.ask }; }
+    else if (step === 'keep') { wantFocus = { act: 'pos-da-' + kind + '-remove', email: mine.ask }; mine.ask = ''; }
     else if (step === 'remove-yes') { sendPerson(ctx, kind, String(attr('data-email') || ''), true); return true; }
     return false;
   }
@@ -1053,9 +1086,9 @@
       if (act === 'pos-da-mark-pick') { var id = String(attr('data-id') || ''); marks.pick = { id: id, name: names[id] || 'this student' }; marks.owed = ''; marks.message = ''; }
       else if (act === 'pos-da-mark-cancel') { marks.pick = null; marks.note = ''; }
       else if (act === 'pos-da-mark-add') { if (marks.pick) sendMark(ctx, marks.pick.id, 'add'); return true; }
-      else if (act === 'pos-da-mark-owed') { marks.owed = String(attr('data-id') || ''); marks.pick = null; }
+      else if (act === 'pos-da-mark-owed') { if (mayHand()) { marks.owed = String(attr('data-id') || ''); marks.pick = null; } }
       else if (act === 'pos-da-mark-keep') marks.owed = '';
-      else if (act === 'pos-da-mark-owed-yes') { sendMark(ctx, String(attr('data-id') || ''), 'remove'); return true; }
+      else if (act === 'pos-da-mark-owed-yes') { if (mayHand()) sendMark(ctx, String(attr('data-id') || ''), 'remove'); return true; }
     }
     else if (form) {
       if (act === 'pos-da-save') { save(ctx); return true; }
@@ -1073,6 +1106,7 @@
       else if (act === 'pos-da-member-clear') { form.memberId = ''; form.memberName = ''; }
     }
     ctx.render();
+    giveFocus();
     return true;
   }
 
@@ -1097,6 +1131,7 @@
     marks = null;
     admins = { busy: false, message: '', ask: '' };
     givers = { busy: false, message: '', ask: '' };
+    wantFocus = null;
     reportOpen = false;
     filters = cleanFilters();
     rep = null;

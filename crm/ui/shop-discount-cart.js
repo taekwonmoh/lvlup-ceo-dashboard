@@ -230,8 +230,10 @@
         mine.lost = !res.status || res.offline === true || res.status >= 500;
         mine.message = mine.lost ? 'The price with the discount did not load. Check the connection. Nothing was charged.'
           : said(res, 'This discount cannot be used. Nothing was charged.');
-        // A limit was used up since the list was read. It is read again, so the sheet says so.
-        if (res.body && res.body.error && res.body.error.code === 'discount_used') list = null;
+        // A limit was used up since the list was read, or this login was taken off the list of who may give
+        // by hand. The list is read again, so the sheet offers only what the server will take.
+        var code = res.body && res.body.error && res.body.error.code;
+        if (code === 'discount_used' || code === 'forbidden') list = null;
       }
       if (ctx.render) ctx.render();
     });
@@ -361,6 +363,17 @@
     return [].slice.call(panel.querySelectorAll('button, input, select, textarea, [href]')).filter(function (el) { return !el.disabled && el.getAttribute('tabindex') !== '-1'; });
   }
 
+  function lineButton(index) {
+    return document.querySelector('[data-act="pos-dc-open"][data-index="' + index + '"], [data-act="pos-dc-remove"][data-index="' + index + '"]');
+  }
+  /** The buttons in the cart that keep the cursor when the page is drawn again. */
+  var STAY = ['pos-dc-open', 'pos-dc-remove', 'pos-dc-code', 'pos-dc-code-off'];
+  /** The same button after the page was drawn again, or the one that took its place. */
+  function cartControl(stay) {
+    if (stay.index != null && stay.index !== '') return lineButton(stay.index);
+    return document.querySelector('[data-act=' + JSON.stringify(stay.act) + ']') || document.querySelector('[data-act="pos-dc-code"]');
+  }
+
   /**
    * staff.js draws the whole page again on every tap. The sheet stays where it was scrolled, the
    * cursor stays on what was tapped, a new box or a note is brought into view, and a closed sheet
@@ -372,16 +385,24 @@
     var y = before ? before.scrollTop : 0;
     var active = before && before.contains(document.activeElement) ? document.activeElement : null;
     var mark = active ? { box: active.id || '', act: active.getAttribute('data-act') || '', id: active.getAttribute('data-id') || '' } : null;
+    // The cursor is on one of this file's own buttons in the cart: a line's discount button, or Apply.
+    // Never a box to type in: putting the cursor back in one would bring the keyboard up on an iPad.
+    var at = active ? null : document.activeElement;
+    var atAct = at && at.getAttribute ? at.getAttribute('data-act') || '' : '';
+    var stay = STAY.indexOf(atAct) >= 0 ? { act: atAct, index: at.getAttribute('data-index') } : null;
     var todo = want;
     var line = backTo;
     want = '';
     backTo = null;
-    if (!sheet && line == null) return;
+    if (!sheet && line == null && !stay) return;
     Promise.resolve().then(function () {
       var panel = panelNow();
       if (!panel) {
         // Closed. The cursor goes back to the line's own button.
-        if (line != null && document.querySelector) focusOn(document.querySelector('[data-act="pos-dc-open"][data-index="' + line + '"], [data-act="pos-dc-remove"][data-index="' + line + '"]'));
+        if (line != null && document.querySelector) { focusOn(lineButton(line)); return; }
+        // The page was drawn again, for the server's price or after a tap. The cursor stays where it was,
+        // unless the person has moved it since.
+        if (stay && (!document.activeElement || document.activeElement === document.body)) focusOn(cartControl(stay));
         return;
       }
       if (y) panel.scrollTop = y;

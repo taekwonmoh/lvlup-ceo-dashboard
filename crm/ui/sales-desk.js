@@ -227,6 +227,11 @@
         shop.stockChanged();
         if (shop.discountsChanged) shop.discountsChanged();
         if (record === mine) loadRecord(ctx, mine.key, mine.back);
+      } else if (res.status === 403) {
+        // This login is no longer on the list of who may take back. The record is read again, so the button goes.
+        mine.said = messageOf(res, 'Nothing was changed.');
+        if (shop.discountsChanged) shop.discountsChanged();
+        if (record === mine) loadRecord(ctx, mine.key, mine.back);
       } else if (res.status >= 400 && res.status < 500) {
         f.unsure = false;
         f.message = messageOf(res, 'Nothing was changed.');
