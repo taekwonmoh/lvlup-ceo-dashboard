@@ -9,7 +9,8 @@
  *
  * While the switches adp_auto_orders or shop_discounts are off the server answers { on: false }. The
  * card is then an empty string and the Orders page is the page it was. It is also an empty string in
- * sample mode and before the first answer.
+ * sample mode, before the first answer, and on the Go Ninja side of the CRM: ADP and Tiger Leaders are
+ * LVLUP programs, so nothing is asked and nothing is drawn there.
  *
  * pos-desk.js calls card(ctx) on Orders and passes every tap and every box that starts with pos-adp-.
  */
@@ -64,6 +65,21 @@
     return isNaN(date.getTime()) ? String(day || '') : new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric' }).format(date);
   }
   function fullName(one) { return ((one.first || '') + ' ' + (one.last || '')).trim(); }
+  /** The Go Ninja side of the CRM is on the screen. This card is for the LVLUP schools only. */
+  function ninjaSide() { return !!(root.CrmSide && root.CrmSide.now && root.CrmSide.now() === 'goninja'); }
+  /** Put the cursor in a box, or on a block, that was just drawn. Nothing happens when it is not on the page. */
+  function focusOn(id) {
+    var box = node(id);
+    if (!box || !box.focus) return;
+    try { box.focus(); if (box.scrollIntoView) box.scrollIntoView({ block: 'nearest' }); } catch (err) { /* not on the page any more */ }
+  }
+  /** The first box of each kind of open box. */
+  var FIRST_BOX = { pick: 'pos-adp-q', fee: 'pos-adp-note', hold: 'pos-adp-note', decline: 'pos-adp-note', takeback: 'pos-adp-note', settings: 'pos-adp-set-auto' };
+  /** Open as the server counts it: an item still waits, or is on Orders and not picked up. */
+  function isOpen(form) {
+    return (form.items || []).some(function (one) { return one.state === 'waiting' || (one.state === 'placed' && !!one.line && one.line.status !== 'picked_up'); });
+  }
+  function nameOf(form) { return (form.student && form.student.name) || form.applicantName || ''; }
   /** "50" or "50.00" in cents, or null when it is not an amount. */
   function cents(text) {
     var m = /^\$?\s*(\d{1,4})(?:\.(\d{1,2}))?$/.exec(String(text == null ? '' : text).trim());
@@ -142,10 +158,10 @@
     return '<div class="adp-acts">' + button(esc, act, label, id, { cls: 'big primary' }) + button(esc, 'pos-adp-close', 'Never mind', id) + '</div>';
   }
   function noteBox(esc, label, value) {
-    return '<label>' + esc(label) + '<input id="pos-adp-note" value="' + esc(value || '') + '" maxlength="200" autocomplete="off"></label>';
+    return '<label>' + esc(label) + '<input id="pos-adp-note" data-caret="pos-adp-note" value="' + esc(value || '') + '" maxlength="200" autocomplete="off"></label>';
   }
   function select(esc, id, label, options, picked) {
-    return '<label>' + esc(label) + '<select id="' + id + '">' + options.map(function (row) {
+    return '<label>' + esc(label) + '<select id="' + id + '" data-caret="' + id + '">' + options.map(function (row) {
       return '<option value="' + esc(row[0]) + '"' + (String(picked) === String(row[0]) ? ' selected' : '') + '>' + esc(row[1]) + '</option>';
     }).join('') + '</select></label>';
   }
@@ -165,8 +181,8 @@
       return '<button type="button" class="pos-saved-row" data-act="pos-adp-pick-one" data-id="' + esc(form.id) + '" data-value="' + esc(one.id) + '"' + (busy ? ' disabled' : '') + '><strong>' + esc(one.name) + '</strong>' +
         '<span class="meta">' + esc(schoolName(ctx, one.schoolId)) + '</span></button>';
     }).join('');
-    return '<div class="adp-box">' + (first ? '<p class="meta">Students of the families with this email.</p><div class="adp-find">' + first + '</div>' : '') +
-      '<label>Student<input id="pos-adp-q" value="' + esc(v.q || '') + '" placeholder="Start typing a name" autocomplete="off"></label>' +
+    return '<div class="adp-box">' + (first ? '<p class="meta">Students in families with this email.</p><div class="adp-find">' + first + '</div>' : '') +
+      '<label>Student<input id="pos-adp-q" data-caret="pos-adp-q" value="' + esc(v.q || '') + '" placeholder="Start typing a name" autocomplete="off"></label>' +
       '<div class="adp-find">' + rows.map(function (one) {
         return '<button type="button" class="pos-saved-row" data-act="pos-adp-pick-one" data-id="' + esc(form.id) + '" data-value="' + esc(one.id) + '"' + (busy ? ' disabled' : '') + '><strong>' + esc(fullName(one)) + '</strong>' +
           (one.about || one.school ? '<span class="meta">' + esc(one.about || schoolName(ctx, one.school)) + '</span>' : '') + '</button>';
@@ -185,7 +201,7 @@
     var dragon = itemOf(form, 'weapon');
     return '<div class="adp-box"><div class="adp-grid">' +
       (uniform && uniform.state === 'waiting' ? select(esc, 'pos-adp-size', 'Uniform size', sizes, v.size) +
-        '<label>Name on the back<input id="pos-adp-name" value="' + esc(v.name || '') + '" maxlength="60" autocomplete="off"></label>' : '') +
+        '<label>Name on the back<input id="pos-adp-name" data-caret="pos-adp-name" value="' + esc(v.name || '') + '" maxlength="60" autocomplete="off"></label>' : '') +
       (dragon && dragon.state === 'waiting' ? select(esc, 'pos-adp-weapon', 'Weapon size', weapon, v.weapon) : '') + '</div>' +
       (uniform && uniform.state === 'waiting' ? '<label class="adp-opt"><input type="checkbox" id="pos-adp-adidas"' + (v.adidas ? ' checked' : '') + '>Family wants Adidas</label>' : '') +
       saveRow(esc, 'pos-adp-details-save', 'Save', form.id) + '</div>';
@@ -198,13 +214,18 @@
     if (open.kind === 'details') return detailsHtml(ctx, form);
     if (open.kind === 'fee') return '<div class="adp-box">' + noteBox(esc, 'How was the fee paid?', v.note) + saveRow(esc, 'pos-adp-fee-save', 'Save', form.id) + '</div>';
     if (open.kind === 'hold') return '<div class="adp-box">' + noteBox(esc, 'Why is it on hold?', v.note) + saveRow(esc, 'pos-adp-hold-save', 'Save', form.id) + '</div>';
-    if (open.kind === 'decline') return '<div class="adp-box">' + noteBox(esc, 'Why is it declined?', v.note) + saveRow(esc, 'pos-adp-decline-save', 'Decline', form.id) + '</div>';
+    if (open.kind === 'decline') {
+      return '<div class="adp-box">' + noteBox(esc, 'Why is it declined?', v.note) + '<p class="meta">This declines every item still waiting on this form.</p>' +
+        saveRow(esc, 'pos-adp-decline-save', 'Decline', form.id) + '</div>';
+    }
     if (open.kind === 'takeback') {
       var item = itemOf(form, open.item);
       var handed = item && item.item === 'weapon' && item.line && item.line.status === 'picked_up';
-      return '<div class="adp-box">' + noteBox(esc, 'Why take it back?', v.note) +
+      // The box sits under both items, so it names the one it takes back.
+      var weapon = open.item === 'weapon';
+      return '<div class="adp-box">' + noteBox(esc, weapon ? 'Why take back the Dragon combat weapon?' : 'Why take back the uniform?', v.note) +
         (handed ? '<label class="adp-opt"><input type="checkbox" id="pos-adp-restock"' + (v.restock ? ' checked' : '') + '>Put the piece back on the shelf count</label>' : '') +
-        saveRow(esc, 'pos-adp-takeback-save', 'Take back', form.id) + '</div>';
+        saveRow(esc, 'pos-adp-takeback-save', weapon ? 'Take back weapon' : 'Take back uniform', form.id) + '</div>';
     }
     return '';
   }
@@ -215,7 +236,7 @@
     if (item.state === 'waiting') says = 'Waiting.';
     else if (item.state === 'placed') {
       says = item.line && item.line.status === 'canceled'
-        ? 'Canceled on Orders. The free item is still on the student\'s record. Move the line back to Needs ordering, or a person on the list takes it back.'
+        ? 'Canceled on Orders. This still counts as the student\'s free item. Move the order back to Needs ordering, or ask someone who is allowed to take free items back.'
         : 'On Orders. ' + (STATUS[item.line ? item.line.status : ''] || 'Needs ordering') + '.';
     } else if (item.state === 'had_before') says = item.note || 'This student already had it.';
     else if (item.state === 'declined') says = 'Declined by ' + (item.closedBy || 'a school lead') + ' on ' + longDay(item.closedOn) + '. ' + (item.note || '');
@@ -228,7 +249,7 @@
     }
     if (item.item === 'weapon' && form.weaponSize && item.state === 'waiting') more.push(SIZE_WORDS[form.weaponSize] + ', ' + (FROM_WORDS[form.weaponSizeFrom] || 'from the form') + '.');
     var shelf = item.item === 'weapon' && item.mayHandOver && item.freeOnShelf != null;
-    if (shelf) more.push(item.freeOnShelf > 0 ? item.freeOnShelf + ' on the shelf at ' + schoolName(ctx, form.schoolId) + '.' : 'None on the shelf.');
+    if (shelf) more.push(item.freeOnShelf > 0 ? item.freeOnShelf + ' on the shelf at ' + schoolName(ctx, form.schoolId) + '.' : 'None on the shelf. Order it on Orders.');
     var acts = '';
     if (item.mayHandOver && (item.freeOnShelf == null || item.freeOnShelf > 0)) acts += button(esc, 'pos-adp-handover', 'Hand over from the shelf', form.id);
     if (form.may.takeBack && item.state === 'placed' && item.saleKey) acts += button(esc, 'pos-adp-takeback', 'Take back', form.id, { item: item.item });
@@ -254,6 +275,8 @@
     var mine = open && open.id === form.id;
     var facts = [];
     if (form.formSchoolId && form.schoolId && form.formSchoolId !== form.schoolId) facts.push('Form said ' + schoolName(ctx, form.formSchoolId) + '.');
+    if (form.familySchool === 'here') facts.push(form.formSchoolId ? 'This form came for ' + schoolName(ctx, form.formSchoolId) + '. The family has a student at your school.' : 'The family has a student at your school.');
+    if (form.familySchool === 'elsewhere') facts.push('No student at your school fits this family. The student\'s school sees this form too.');
     if (form.sentTwice) facts.push('Sent twice.');
     if (form.secondFormOn) facts.push('A second form came on ' + longDay(form.secondFormOn) + '. Nothing new was ordered.');
     if (form.leftProgram) facts.push('Not on ADP or Tiger Leaders now. Decide what to do with the open items.');
@@ -271,7 +294,8 @@
     if (may.decline) acts += button(esc, 'pos-adp-decline', 'Decline', form.id);
     if (may.reopen) acts += button(esc, 'pos-adp-reopen', 'Open again', form.id);
     var note = notes[form.id];
-    return '<article class="adp-form" data-form="' + esc(form.id) + '">' +
+    // data-caret: the page puts the cursor back here when the list under the card is drawn again.
+    return '<article class="adp-form" id="pos-adp-form-' + esc(form.id) + '" tabindex="-1" data-caret="pos-adp-form-' + esc(form.id) + '" data-form="' + esc(form.id) + '">' +
       '<div class="adp-head"><strong>' + esc(form.student ? form.student.name : form.applicantName) + '</strong><span class="badge">' + esc(PROGRAMS[form.program] || 'ADP') + '</span>' +
       '<span class="meta">' + esc('Form from ' + longDay(form.receivedOn) + '. ' + (form.student && form.student.name !== form.applicantName ? 'Name on the form: ' + form.applicantName + '. ' : '') + form.email) + '</span></div>' +
       (form.headline ? '<p class="adp-headline' + ((form.blockers || []).length ? '' : ' ok') + '">' + esc(form.headline) + '</p>' : '') +
@@ -293,18 +317,31 @@
       return select(esc, id, label, rows, picked);
     };
     var note = notes.settings;
-    return '<div class="adp-box"><label class="adp-opt"><input type="checkbox" id="pos-adp-set-auto"' + (v.auto ? ' checked' : '') + '>Order by itself when everything is cleared</label>' +
-      '<div class="adp-grid"><label>Ask to check the size after this many days<input id="pos-adp-set-days" inputmode="numeric" value="' + esc(v.days) + '" autocomplete="off"></label>' +
+    return '<div class="adp-box"><label class="adp-opt"><input type="checkbox" id="pos-adp-set-auto"' + (v.auto ? ' checked' : '') + '>Put cleared forms on Orders automatically</label>' +
+      '<div class="adp-grid"><label>Ask to check the size after this many days<input id="pos-adp-set-days" data-caret="pos-adp-set-days" inputmode="numeric" value="' + esc(v.days) + '" autocomplete="off"></label>' +
       pick('pos-adp-set-youth', 'Youth Dragon', v.youth) + pick('pos-adp-set-adult', 'Adult Dragon', v.adult) +
-      '<label>Extra uniform sizes<input id="pos-adp-set-sizes" value="' + esc(v.sizes) + '" autocomplete="off"></label>' +
-      '<label>What the form says Adidas costs more<input id="pos-adp-set-adidas" inputmode="decimal" value="' + esc(v.adidas) + '" autocomplete="off"></label></div>' +
+      '<label>Extra uniform sizes<input id="pos-adp-set-sizes" data-caret="pos-adp-set-sizes" value="' + esc(v.sizes) + '" autocomplete="off"></label>' +
+      '<label>Extra Adidas cost shown to families<input id="pos-adp-set-adidas" data-caret="pos-adp-set-adidas" inputmode="decimal" value="' + esc(v.adidas) + '" autocomplete="off"></label></div>' +
       (choices.length ? '' : '<p class="meta">The free weapon rule covers no item yet. An owner adds the Dragon combat weapon under Discounts and free items first.</p>') +
       saveRow(esc, 'pos-adp-set-save', 'Save', 'settings') +
       (note ? '<p class="' + (note.tone === 'ok' ? 'meta adp-ok' : 'note') + '" role="status">' + esc(note.text) + '</p>' : '') + '</div>';
   }
 
+  /** What the server said about a form that is no longer in this list: it moved to the other tab, or to another school. */
+  function leftHtml(ctx, forms) {
+    var esc = ctx.esc;
+    return Object.keys(notes).filter(function (id) {
+      return id !== 'settings' && notes[id].tone === 'ok' && notes[id].name && !forms.some(function (form) { return form.id === id; });
+    }).map(function (id) {
+      var note = notes[id];
+      var tail = note.open === (show === 'open') ? '' : note.open ? ' This form is now under Open.' : ' This form is now under Done.';
+      // It has the id the form had, so the cursor that was on the form is put on this line (data-caret).
+      return '<p class="meta adp-ok adp-left" id="pos-adp-form-' + esc(id) + '" tabindex="-1" data-caret="pos-adp-form-' + esc(id) + '" role="status">' + esc(note.name + ': ' + note.text + tail) + '</p>';
+    }).join('');
+  }
+
   function card(ctx) {
-    if (!ctx || ctx.live !== true || !ctx.api) return '';
+    if (!ctx || ctx.live !== true || !ctx.api || ninjaSide()) return '';
     load(ctx);
     var esc = ctx.esc;
     var tabs = [['open', 'Open'], ['done', 'Done']].map(function (tab) {
@@ -312,9 +349,11 @@
     }).join('');
     var top = '<p class="meta">Forms from the website. Each student gets one uniform and one Dragon combat weapon.</p>';
     if (!ready()) {
-      // The other list is on its way. The card keeps its place. Before the first answer, and when off, nothing is drawn.
-      return list && list.state === 'loading' && seen ? '<section class="card adp" aria-label="Free ADP items"><div class="adp-top"><h3>Free ADP items</h3></div>' + top +
-        '<div class="chips">' + tabs + '</div><p class="meta" role="status">Loading…</p></section>' : '';
+      // The other list is on its way, or did not come. The card keeps its place and says so. Before the first answer, and when off, nothing is drawn.
+      if (!list || !seen || (list.state !== 'loading' && list.state !== 'error')) return '';
+      return '<section class="card adp" aria-label="Free ADP items"><div class="adp-top"><h3>Free ADP items</h3></div>' + top + '<div class="chips">' + tabs + '</div>' +
+        (list.state === 'loading' ? '<p class="meta" role="status">Loading…</p>'
+          : '<p class="note" role="status">The free ADP list did not load. Nothing was changed.</p><div class="adp-acts">' + button(esc, 'pos-adp-retry', 'Try again') + '</div>') + '</section>';
     }
     var body = list.body;
     var forms = body.applications || [];
@@ -332,7 +371,7 @@
       (body.may && body.may.settings && !settings ? button(esc, 'pos-adp-set', 'Settings', 'settings', { cls: 'textbtn' }) : '') + '</div>' +
       top +
       (settings ? settingsHtml(ctx) : notes.settings ? '<p class="meta adp-ok" role="status">' + esc(notes.settings.text) + '</p>' : '') +
-      '<div class="chips">' + tabs + '</div>' +
+      '<div class="chips">' + tabs + '</div>' + leftHtml(ctx, forms) +
       (forms.length ? groups.map(function (group) {
         return (titled ? '<h4>' + esc(group.key ? schoolName(ctx, group.key) : 'No school given') + '</h4>' : '') + group.forms.map(function (form) { return formHtml(ctx, form); }).join('');
       }).join('') : '<p class="meta">' + (show === 'open' ? 'No forms are waiting.' : 'No forms are done yet.') + '</p>') +
@@ -363,7 +402,9 @@
       pressedAt = Date.now();
       if (!list || list.key !== key) return;
       if (res.ok && res.body && res.body.on === true) {
-        notes[id] = { tone: 'ok', text: res.body.message || 'Saved.' };
+        // The name and the tab the form is on now. If the fresh list no longer has it, the answer is shown at the top of the card.
+        var now = res.body.application || formOf(id);
+        notes[id] = { tone: 'ok', text: res.body.message || 'Saved.', name: now ? nameOf(now) : '', open: now ? isOpen(now) : show === 'open' };
         if (open && open.id === id) open = null;
         if (res.body.application && ready()) {
           list.body.applications = list.body.applications.map(function (one) { return one.id === id ? res.body.application : one; });
@@ -372,6 +413,7 @@
         list.stale = true;
         tellOthers();
         redraw(ctx, orders);
+        focusOn('pos-adp-form-' + id);
         return;
       }
       if (res.body && res.body.on === false) { list.state = 'off'; list.body = null; if (ctx.render) ctx.render(); return; }
@@ -379,6 +421,7 @@
       // What happened is not known, so the form is read again.
       if (silent(res)) list.stale = true;
       if (ctx.render) ctx.render();
+      focusOn(open && open.id === id && FIRST_BOX[open.kind] ? FIRST_BOX[open.kind] : 'pos-adp-form-' + id);
     });
   }
   var route = function (id, press) { return '/v1/pro-shop/adp-orders/' + encodeURIComponent(id) + '/' + press; };
@@ -398,11 +441,14 @@
         pressedAt = Date.now();
         if (!list || list.key !== listKey) return;
         if (res.ok && res.body && res.body.on === true) {
-          notes[id] = { tone: 'ok', text: res.body.message || 'Taken back.' };
+          // The item is taken back now. Whether the form is still open is worked out from what is left on it.
+          var left = { items: (form.items || []).map(function (one) { return one.saleKey === key ? { state: 'taken_back' } : one; }) };
+          notes[id] = { tone: 'ok', text: res.body.message || 'Taken back.', name: nameOf(form), open: isOpen(left) };
           open = null;
           list.stale = true;
           tellOthers();
           redraw(ctx, true);
+          focusOn('pos-adp-form-' + id);
           return;
         }
         notes[id] = { tone: 'warn', text: silent(res) ? NO_ANSWER : said(res, 'That did not work. Nothing was changed.') };
@@ -453,6 +499,9 @@
     open = { id: form.id, kind: kind, item: item || '', values: values };
     delete notes[form.id];
     if (ctx.render) ctx.render();
+    // The box may open below the screen. Its first field takes the cursor, so one tap is enough to type.
+    var uniform = itemOf(form, 'uniform');
+    focusOn(kind === 'details' ? (uniform && uniform.state === 'waiting' ? 'pos-adp-size' : 'pos-adp-weapon') : FIRST_BOX[kind]);
   }
 
   function handle(act, el, ctx) {
@@ -461,6 +510,12 @@
     var value = el && el.getAttribute ? String(el.getAttribute('data-value') || '') : '';
     if (act === 'pos-adp-show') {
       if (list && !busy && value !== show && (value === 'open' || value === 'done')) { show = value; open = null; }
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'pos-adp-retry') {
+      // The list did not load. Ask again now and do not wait for the next minute.
+      if (list && list.state === 'error') list.at = 0;
       if (ctx.render) ctx.render();
       return true;
     }
@@ -479,6 +534,7 @@
       open = { id: 'settings', kind: 'settings', item: '', was: was, values: { auto: was.auto, days: was.days, youth: was.youth, adult: was.adult, sizes: was.sizes, adidas: was.adidas } };
       delete notes.settings;
       if (ctx.render) ctx.render();
+      focusOn(FIRST_BOX.settings);
       return true;
     }
     if (act === 'pos-adp-set-save') { if (open && open.kind === 'settings') saveSettings(ctx); return true; }

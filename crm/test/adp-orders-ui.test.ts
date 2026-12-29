@@ -46,7 +46,7 @@ const SETTINGS = () => ({
 type Call = { method: string; path: string; body?: any };
 type Over = {
   on?: boolean; live?: boolean; boss?: boolean; school?: string; forms?: Row[]; done?: Row[]; more?: boolean;
-  answer?: (call: Call) => unknown; cart?: boolean; desk?: boolean; people?: Row[];
+  answer?: (call: Call) => unknown; cart?: boolean; desk?: boolean; people?: Row[]; side?: string;
 };
 
 function boot(over: Over = {}) {
@@ -57,6 +57,8 @@ function boot(over: Over = {}) {
     context.CrmShopDiscountCart = { changed() { seen.cart += 1; } };
     context.CrmShopDiscountAdmin = { changed() { seen.admin += 1; } };
   }
+  // The side of the CRM that is on the screen, as ui/side.js says it.
+  if (over.side) context.CrmSide = { now: () => over.side };
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(SOURCE, context, { filename: 'adp-orders.js' });
@@ -111,7 +113,10 @@ function boot(over: Over = {}) {
   };
   const type = (id: string, value: unknown) => { fields[id] = typeof value === 'boolean' ? { id, checked: value, value: '' } : { id, value }; return page.onInput(fields[id]); };
   const writes = () => calls.filter(call => call.method !== 'GET');
-  return { page, ctx, calls, state, crm, seen, fields, draw, tap, type, writes, settle, ok, no };
+  /** Where the cursor was put, in order. A box or block is on the page here once it is named. */
+  const focused: string[] = [];
+  const onPage = (...ids: string[]) => { for (const id of ids) fields[id] = { id, value: '', checked: false, focus() { focused.push(id); }, scrollIntoView() {} }; };
+  return { page, ctx, calls, state, crm, seen, fields, draw, tap, type, writes, settle, ok, no, focused, onPage };
 }
 
 /** Text a person reads: the tags are gone. */
@@ -158,12 +163,12 @@ test('the card is an empty string in sample mode, before the first answer, when 
 
 test('every headline is drawn as the server said it, with the title, the lede and the tabs', async () => {
   const headlines = [
-    'Pick the student.', 'Two forms with different answers. Pick one.', 'On hold. Mom wants to check the size', 'Uniform size needed.', 'Size 12 is not on the list. Pick a size.',
+    'Pick the student.', 'Two forms with different answers. Pick one.', 'On hold. Mom wants to check the size. A school lead can take it off.', 'Uniform size needed.', 'Size 12 is not on the list. Pick a size.',
     'Name for the back needed.', 'Weapon size needed. Pick Youth or Adult.', 'The Dragon combat weapon is not set up yet. An owner picks it in Settings.', 'This form is from January 12. Check the size.',
     'Adidas uniform. Sell it at the register. The free part comes off there and the family pays the difference.',
-    'The free uniform rule is off or does not cover this uniform. An owner looks at Discounts and free items.', 'The free weapon rule is off or does not cover this weapon. An owner looks at Discounts and free items.',
-    'The uniform is not fully free at today\'s prices. Nothing was ordered. An owner looks at the rule.', 'Waiting for a school lead to approve.',
-    'Not on ADP or Tiger Leaders yet. Save the upgrade on the student\'s profile first.', 'Waiting for the upgrade fee.', 'No upgrade fee on record here. A school lead confirms it was paid.',
+    'The free uniform is not set up for this order. Ask an owner to check Discounts and free items.', 'The free weapon is not set up for this order. Ask an owner to check Discounts and free items.',
+    'The uniform would not be fully free at today\'s prices. Nothing was ordered. Ask an owner to check Discounts and free items.', 'Waiting for a school lead to approve.',
+    'Not on ADP or Tiger Leaders yet. Save the upgrade on the student\'s profile first.', 'Waiting for the upgrade fee.', 'No upgrade fee on record here. A school lead taps The fee is paid.',
     'Ready. It goes on Orders tomorrow morning, or tap Order now.', 'Ready. Tap Order now.',
   ];
   for (const headline of headlines) {
@@ -199,8 +204,12 @@ test('each item line, each fact and each school group says what the server said'
   const lines: Array<[Row, string[]]> = [
     [{ items: [placed('uniform', 'needs_ordering'), placed('weapon', 'ordered')] }, ['On Orders. Needs ordering.', 'On Orders. Ordered.']],
     [{ items: [placed('uniform', 'received'), placed('weapon', 'ready_for_pickup', { freeOnShelf: 2 })] }, ['On Orders. Received.', 'On Orders. Ready for pickup.', '2 on the shelf at Waunakee.']],
-    [{ items: [placed('uniform', 'picked_up'), placed('weapon', 'needs_ordering', { freeOnShelf: 0 })] }, ['On Orders. Picked up.', 'None on the shelf.']],
-    [{ items: [placed('uniform'), placed('weapon', 'canceled')] }, ['Canceled on Orders. The free item is still on the student\'s record. Move the line back to Needs ordering, or a person on the list takes it back.']],
+    [{ items: [placed('uniform', 'picked_up'), placed('weapon', 'needs_ordering', { freeOnShelf: 0 })] }, ['On Orders. Picked up.', 'None on the shelf. Order it on Orders.']],
+    [{ items: [placed('uniform'), placed('weapon', 'canceled')] }, ['Canceled on Orders. This still counts as the student\'s free item. Move the order back to Needs ordering, or ask someone who is allowed to take free items back.']],
+    // A form with no student that this school sees because the family has a student here, and one the student's school sees too.
+    [{ student: null, familySchool: 'here', formSchoolId: 'verona', schoolId: 'verona' }, ['This form came for Verona. The family has a student at your school.']],
+    [{ student: null, familySchool: 'here', formSchoolId: null, schoolId: null }, ['The family has a student at your school.']],
+    [{ student: null, familySchool: 'elsewhere' }, ['No student at your school fits this family. The student\'s school sees this form too.']],
     [{ items: [item('uniform', { state: 'had_before', note: 'This student is marked as already given the ADP free custom uniform.' }), item('weapon', { state: 'had_before', note: 'This student already had the ADP free combat weapon on June 3.' })] },
       ['This student is marked as already given the ADP free custom uniform.', 'This student already had the ADP free combat weapon on June 3.']],
     [{ items: [item('uniform', { state: 'declined', note: 'Family changed its mind', closedBy: 'lead@example.test', closedOn: '2027-01-14' }), placed('weapon')] }, ['Declined by lead@example.test on January 14, 2027. Family changed its mind']],
@@ -341,7 +350,7 @@ test('each press sends only what was picked or typed, shows what the server said
   await again();
   await app.tap('pos-adp-pick');
   html = app.page.card(app.ctx);
-  assert.ok(text(html).includes('Students of the families with this email.') && text(html).includes('Riley Sample'));
+  assert.ok(text(html).includes('Students in families with this email.') && text(html).includes('Riley Sample'));
   assert.equal(app.type('pos-adp-q', 'rio'), true, 'the search draws again');
   html = app.page.card(app.ctx);
   assert.ok(html.includes('Rio &lt;b&gt; Other') && !html.includes('Rio <b>'));
@@ -399,7 +408,9 @@ test('hand over and take back: the sale number goes as it is, and no price, valu
   // Take back opens a box with the note. A weapon the family has can go back on the count.
   await app.tap('pos-adp-takeback', { 'data-item': 'weapon' });
   html = app.page.card(app.ctx);
-  assert.ok(text(html).includes('Why take it back?') && text(html).includes('Put the piece back on the shelf count') && buttons(html).includes('Never mind'));
+  // The box sits under both items, so its question and its button name the item.
+  assert.ok(text(html).includes('Why take back the Dragon combat weapon?') && text(html).includes('Put the piece back on the shelf count') && buttons(html).includes('Never mind'));
+  assert.ok(buttons(html).includes('Take back weapon') && !buttons(html).includes('Take back uniform'));
   assert.equal(sent.length, 0);
   app.type('pos-adp-note', 'Came back unused');
   app.type('pos-adp-restock', true);
@@ -410,7 +421,9 @@ test('hand over and take back: the sale number goes as it is, and no price, valu
   assert.deepEqual([app.seen.desk, app.seen.cart, app.seen.admin], [['pos-desk-retry', 'pos-desk-retry'], 2, 2]);
   // The uniform has no shelf box.
   await app.tap('pos-adp-takeback', { 'data-item': 'uniform' });
-  assert.ok(!text(app.page.card(app.ctx)).includes('Put the piece back on the shelf count'));
+  html = app.page.card(app.ctx);
+  assert.ok(!text(html).includes('Put the piece back on the shelf count'));
+  assert.ok(text(html).includes('Why take back the uniform?') && buttons(html).includes('Take back uniform') && !buttons(html).includes('Take back weapon'));
   await app.tap('pos-adp-takeback-save');
   assert.deepEqual(sent.pop(), { method: 'POST', path: `/v1/pro-shop/discounts/sales/adp:${FORM}:uniform/void`, body: { reason: '', restock: false } });
   // A sale number that is not an ADP one is never sent.
@@ -491,7 +504,7 @@ test('settings: owners and discount managers only, and only what changed is sent
   await app.draw();
   await app.tap('pos-adp-set', { 'data-id': 'settings' });
   let html = app.page.card(app.ctx);
-  for (const label of ['Order by itself when everything is cleared', 'Ask to check the size after this many days', 'Youth Dragon', 'Adult Dragon', 'Extra uniform sizes', 'What the form says Adidas costs more', 'Save', 'Never mind']) {
+  for (const label of ['Put cleared forms on Orders automatically', 'Ask to check the size after this many days', 'Youth Dragon', 'Adult Dragon', 'Extra uniform sizes', 'Extra Adidas cost shown to families', 'Save', 'Never mind']) {
     assert.ok(text(html).includes(label), label);
   }
   assert.match(html, /id="pos-adp-set-days"[^>]*value="60"/);
@@ -574,4 +587,201 @@ test('the file has no confirm or alert, every act and every box id starts with p
     assert.match(html, /ui\/adp-orders\.css/);
     assert.ok(html.indexOf('ui/adp-orders.js') > 0 && html.indexOf('ui/adp-orders.js') < html.indexOf('ui/pos-desk.js'), page);
   }
+});
+
+// --- Fixes after the reviews ------------------------------------------------------------------------
+
+test('on the Go Ninja side the card is an empty string and nothing is asked', async () => {
+  const ninja = boot({ side: 'goninja' });
+  assert.equal(await ninja.draw(), '');
+  assert.equal(ninja.calls.length, 0);
+  // A tap that reaches it there sends nothing.
+  await ninja.tap('pos-adp-order');
+  assert.equal(ninja.calls.length, 0);
+  // The LVLUP side, an owner who sees both sides, and a page with no side switcher draw it.
+  for (const side of ['lvlup', 'both', '']) {
+    const app = boot({ side });
+    assert.match(await app.draw(), /Free ADP items/, side);
+    assert.equal(app.calls.length, 1, side);
+  }
+});
+
+test('every box keeps the cursor while the page is drawn again, and a box that opens takes the cursor', async () => {
+  const every = { match: true, details: true, approve: true, fee: true, hold: true, decline: true, takeBack: true };
+  const app = boot({ boss: true, forms: [form({ may: every, items: [item('uniform'), placed('weapon', 'needs_ordering', { freeOnShelf: 1 })] })] });
+  await app.draw();
+  // The page keeps the cursor only in a box that says which one it is (data-caret, ui/staff.js noteCursor).
+  const boxes: Array<[string, Row, string[], string]> = [
+    ['pos-adp-pick', {}, ['pos-adp-q'], 'pos-adp-q'],
+    ['pos-adp-details', {}, ['pos-adp-size', 'pos-adp-name'], 'pos-adp-size'],
+    ['pos-adp-fee', {}, ['pos-adp-note'], 'pos-adp-note'],
+    ['pos-adp-hold', {}, ['pos-adp-note'], 'pos-adp-note'],
+    ['pos-adp-decline', {}, ['pos-adp-note'], 'pos-adp-note'],
+    ['pos-adp-takeback', { 'data-item': 'weapon' }, ['pos-adp-note'], 'pos-adp-note'],
+    ['pos-adp-set', {}, ['pos-adp-set-days', 'pos-adp-set-youth', 'pos-adp-set-adult', 'pos-adp-set-sizes', 'pos-adp-set-adidas'], 'pos-adp-set-auto'],
+  ];
+  for (const [act, attrs, ids, first] of boxes) {
+    app.focused.length = 0;
+    app.onPage(first);
+    await app.tap(act, attrs);
+    const html = app.page.card(app.ctx);
+    for (const id of ids) assert.match(html, new RegExp(`<(input|select) id="${id}" data-caret="${id}"`), `${act} ${id}`);
+    assert.deepEqual(app.focused, [first], act);
+    await app.tap('pos-adp-close');
+  }
+  // With the uniform already placed, Fix details starts at the weapon.
+  const weapon = boot({ forms: [form({ may: { details: true }, items: [placed('uniform'), item('weapon')] })] });
+  await weapon.draw();
+  weapon.onPage('pos-adp-size', 'pos-adp-weapon');
+  await weapon.tap('pos-adp-details');
+  assert.deepEqual(weapon.focused, ['pos-adp-weapon']);
+  // A box that is not on the page is left alone, and so is a page with no boxes at all.
+  const bare = boot({ forms: [form({ may: { hold: true } })] });
+  await bare.draw();
+  await bare.tap('pos-adp-hold');
+  assert.deepEqual(bare.focused, []);
+  assert.match(bare.page.card(bare.ctx), /id="pos-adp-note"/);
+});
+
+test('after a press the cursor goes to the form, so what the server said is on the screen', async () => {
+  const fresh = form({ approved: { by: 'lead@example.test', on: '2027-01-13' }, headline: 'Waiting for the upgrade fee.', blockers: ['fee'], may: { approve: true, hold: true } });
+  let refuse = false;
+  const app = boot({
+    forms: [form({ may: { approve: true, hold: true } })],
+    answer: (call) => {
+      if (call.method === 'GET') return undefined;
+      if (refuse) return { ok: false, status: 400, body: { error: { code: 'needs_note', message: 'Say why it is on hold. Nothing was changed.' } } };
+      return { ok: true, status: 200, body: { on: true, message: 'Approved.', application: fresh } };
+    },
+  });
+  const html = await app.draw();
+  // The block can take the cursor, and the page keeps it there when the list under it is drawn again.
+  assert.match(html, new RegExp(`<article class="adp-form" id="pos-adp-form-${FORM}" tabindex="-1" data-caret="pos-adp-form-${FORM}" data-form="${FORM}">`));
+  app.onPage('pos-adp-form-' + FORM);
+  await app.tap('pos-adp-approve', { 'data-value': 'yes' });
+  assert.deepEqual(app.focused, ['pos-adp-form-' + FORM]);
+  // A press that is refused with its box open leaves the cursor in the box, next to what the server said.
+  refuse = true;
+  app.onPage('pos-adp-note');
+  await app.tap('pos-adp-hold');
+  app.focused.length = 0;
+  app.onPage('pos-adp-note', 'pos-adp-form-' + FORM);
+  await app.tap('pos-adp-hold-save');
+  assert.deepEqual(app.focused, ['pos-adp-note']);
+  assert.ok(text(app.page.card(app.ctx)).includes('Say why it is on hold. Nothing was changed.'));
+  assert.match(CSS, /\.adp-form:focus:not\(:focus-visible\)[^{]*\{ outline: none; \}/);
+});
+
+test('what the server said is still shown when the form moved to the other tab', async () => {
+  const done = form({ headline: '', blockers: [], items: [placed('uniform', 'picked_up'), placed('weapon', 'picked_up')] });
+  const app: ReturnType<typeof boot> = boot({
+    forms: [form({ headline: '', blockers: [], items: [placed('uniform', 'picked_up'), placed('weapon', 'needs_ordering', { freeOnShelf: 1 })] })],
+    answer: (call) => {
+      if (call.method === 'GET') return undefined;
+      // The last open item is handed over: the CRM has the form under Done from now on.
+      app.crm.forms = [];
+      app.crm.done = [done];
+      return { ok: true, status: 200, body: { on: true, message: 'Handed over. The shelf count went down by 1.', application: done } };
+    },
+  });
+  await app.draw();
+  await app.tap('pos-adp-handover');
+  // The list was read again and no longer has the form. The answer stays, with the student's name and where the form went.
+  await app.settle();
+  let html = app.page.card(app.ctx);
+  assert.ok(!html.includes(`data-form="${FORM}"`));
+  // The line has the id the form had, so the cursor the page keeps (data-caret) lands on it.
+  assert.match(html, new RegExp(`<p class="meta adp-ok adp-left" id="pos-adp-form-${FORM}" tabindex="-1" data-caret="pos-adp-form-${FORM}" role="status">Riley Sample: Handed over\\. The shelf count went down by 1\\. This form is now under Done\\.</p>`));
+  assert.ok(text(html).includes('No forms are waiting.'));
+  // On the Done tab the form is there with its own answer, and the line at the top is not repeated.
+  await app.tap('pos-adp-show', { 'data-value': 'done' });
+  await app.settle();
+  html = app.page.card(app.ctx);
+  assert.ok(html.includes(`data-form="${FORM}"`) && !html.includes('adp-left'));
+
+  // Declined: every waiting item is closed, so the form moves to Done.
+  const declined = form({ headline: '', blockers: [], items: [item('uniform', { state: 'declined' }), item('weapon', { state: 'declined' })], may: { reopen: true } });
+  const other: ReturnType<typeof boot> = boot({
+    forms: [form({ may: { decline: true } })],
+    answer: (call) => {
+      if (call.method === 'GET') return undefined;
+      other.crm.forms = [];
+      other.crm.done = [declined];
+      return { ok: true, status: 200, body: { on: true, message: 'Declined.', application: declined } };
+    },
+  });
+  await other.draw();
+  await other.tap('pos-adp-decline');
+  // The box says how far the decline goes.
+  assert.ok(text(other.page.card(other.ctx)).includes('Why is it declined? This declines every item still waiting on this form.'));
+  other.type('pos-adp-note', 'Family changed its mind');
+  await other.tap('pos-adp-decline-save');
+  await other.settle();
+  assert.ok(text(other.page.card(other.ctx)).includes('Riley Sample: Declined. This form is now under Done.'));
+  // Opened again from Done, it is back under Open.
+  const back: ReturnType<typeof boot> = boot({
+    forms: [], done: [declined],
+    answer: (call) => {
+      if (call.method === 'GET') return undefined;
+      back.crm.done = [];
+      back.crm.forms = [form()];
+      return { ok: true, status: 200, body: { on: true, message: 'Open again.', application: form() } };
+    },
+  });
+  await back.draw();
+  await back.tap('pos-adp-show', { 'data-value': 'done' });
+  await back.settle();
+  await back.tap('pos-adp-reopen');
+  await back.settle();
+  assert.ok(text(back.page.card(back.ctx)).includes('Riley Sample: Open again. This form is now under Open.'));
+  // A form that stays in its list has no line at the top.
+  const stays = boot({ forms: [form({ may: { approve: true } })], answer: (call) => (call.method === 'GET' ? undefined : { ok: true, status: 200, body: { on: true, message: 'Approved.', application: form({ approved: { by: 'lead@example.test', on: '2027-01-13' } }) } }) });
+  await stays.draw();
+  await stays.tap('pos-adp-approve', { 'data-value': 'yes' });
+  await stays.settle();
+  assert.ok(!stays.page.card(stays.ctx).includes('adp-left') && text(stays.page.card(stays.ctx)).includes('Approved.'));
+});
+
+test('a list that did not load says so, keeps the tabs, and has a Try again button', async () => {
+  let broken = false;
+  const app = boot({
+    forms: [form()], done: [form({ id: OTHER, headline: '', blockers: [], items: [placed('uniform', 'picked_up'), placed('weapon', 'picked_up')] })],
+    answer: (call) => (broken && call.method === 'GET' && /show=done/.test(call.path) ? { ok: false, status: 500, body: null } : undefined),
+  });
+  await app.draw();
+  broken = true;
+  await app.tap('pos-adp-show', { 'data-value': 'done' });
+  await app.settle();
+  let html = app.page.card(app.ctx);
+  // The card stays, with its heading and both tabs, and says what happened.
+  assert.match(html, /<section class="card adp" aria-label="Free ADP items">/);
+  assert.ok(text(html).includes('The free ADP list did not load. Nothing was changed.'));
+  assert.deepEqual(buttons(html), ['Open', 'Done', 'Try again']);
+  assert.match(html, /<button type="button" class="big[^"]*" data-act="pos-adp-retry"/);
+  // Drawing it again does not ask again by itself inside the minute.
+  const asked = app.calls.length;
+  app.page.card(app.ctx);
+  assert.equal(app.calls.length, asked);
+  // Try again asks now, and the card says it is loading. While it fails the card says so again.
+  await app.tap('pos-adp-retry');
+  assert.equal(app.calls.length, asked + 1);
+  await app.settle();
+  assert.ok(text(app.page.card(app.ctx)).includes('The free ADP list did not load. Nothing was changed.'));
+  broken = false;
+  await app.tap('pos-adp-retry');
+  await app.settle();
+  assert.ok(text(app.page.card(app.ctx)).includes('On Orders. Picked up.'));
+  // The other tab still works from the error.
+  broken = true;
+  app.page.reset();
+  await app.draw();
+  await app.tap('pos-adp-show', { 'data-value': 'done' });
+  await app.settle();
+  assert.ok(text(app.page.card(app.ctx)).includes('The free ADP list did not load.'));
+  await app.tap('pos-adp-show', { 'data-value': 'open' });
+  await app.settle();
+  assert.ok(text(app.page.card(app.ctx)).includes('Waiting for a school lead to approve.'));
+  // Before the first good answer nothing is drawn, as before.
+  const first = boot({ answer: () => ({ ok: false, status: 500, body: null }) });
+  assert.equal(await first.draw(), '');
 });

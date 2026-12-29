@@ -10,6 +10,8 @@
 
 /* One form */
 .adp-form { display: grid; gap: 8px; padding: 14px 0; border-top: 1px solid var(--line); min-width: 0; }
+/* The block takes the cursor after a press so the answer is on the screen. No ring for a tap, the usual ring for a keyboard. */
+.adp-form:focus:not(:focus-visible), .adp .adp-ok:focus:not(:focus-visible) { outline: none; }
 .adp-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
 .adp-head strong { font-size: 16px; overflow-wrap: anywhere; }
 .adp-head .meta { flex: 1 1 260px; overflow-wrap: anywhere; }

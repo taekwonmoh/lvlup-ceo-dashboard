@@ -1122,7 +1122,8 @@ test('on Orders a free ADP weapon that has not come in cannot be marked picked u
   page.tap('pos-tab', { 'data-tab': 'fulfillment' });
   let html = await page.draw();
   const steps = (id: string) => [...(html.split('data-act="pos-desk-one" data-id="' + id + '"')[1] || '').split('</select>')[0].matchAll(/value="([a-z_]+)"/g)].map(match => match[1]);
-  same(steps(uid(51)), ['needs_ordering', 'ordered', 'received', 'ready_for_pickup', 'canceled']);
+  // Not ready for pickup either: the line holds no piece until it is received.
+  same(steps(uid(51)), ['needs_ordering', 'ordered', 'received', 'canceled']);
   // Once it is received it can be handed over, and any other line is as before.
   same(steps(uid(52)), ['needs_ordering', 'ordered', 'received', 'ready_for_pickup', 'picked_up', 'canceled']);
   same(steps(uid(53)), ['needs_ordering', 'ordered', 'received', 'ready_for_pickup', 'picked_up', 'canceled']);

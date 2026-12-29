@@ -2245,12 +2245,13 @@
   }
 
   /**
-   * The steps a line can be moved to. A free ADP weapon that has not come in yet cannot be marked picked up.
-   * The server sets `freeAdp` on those lines and refuses that step too.
+   * The steps a line can be moved to. A free ADP weapon that has not come in yet cannot be marked ready for
+   * pickup or picked up: the line holds no piece, so the count would stay as it is. Received comes first.
+   * The server sets `freeAdp` on those lines and refuses both steps too.
    */
   function statusChoices(line) {
     if (line.freeAdp !== true || (line.status !== 'needs_ordering' && line.status !== 'ordered')) return DESK_STATUSES;
-    return DESK_STATUSES.filter(function (pair) { return pair[0] !== 'picked_up'; });
+    return DESK_STATUSES.filter(function (pair) { return pair[0] !== 'picked_up' && pair[0] !== 'ready_for_pickup'; });
   }
 
   function fulfillmentPage(ctx) {

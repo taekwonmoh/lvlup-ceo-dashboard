@@ -141,7 +141,9 @@ The Free ADP items card on Pro Shop, Orders: the forms from lvlupma.com and thei
 | `changed()` | The next draw reads the list again. The card stays on the page meanwhile. |
 | `reset()` | Forgets everything. The card also does this by itself when the person in the token changes. |
 
-It uses `ctx.live`, `ctx.api`, `ctx.render`, `ctx.esc`, `ctx.money`, `ctx.schoolId`, `ctx.school`, `ctx.token` and `ctx.findPeople`. It sends only what was picked or typed: a student id, a size, a name, Youth or Adult, a tick, a note. It never sends a price, a value or a state. The one amount is in Settings, "What the form says Adidas costs more": words for the form, it prices nothing.
+It uses `ctx.live`, `ctx.api`, `ctx.render`, `ctx.esc`, `ctx.money`, `ctx.schoolId`, `ctx.school`, `ctx.token` and `ctx.findPeople`. It sends only what was picked or typed: a student id, a size, a name, Youth or Adult, a tick, a note. It never sends a price, a value or a state. The one amount is in Settings, "Extra Adidas cost shown to families": words for the form, it prices nothing.
+
+It draws nothing and asks nothing on the Go Ninja side (`CrmSide.now() === 'goninja'`). Every box has `data-caret`, and so has each form block (`pos-adp-form-<id>`), so `noteCursor` in staff.js keeps the cursor there while the page is drawn again. A list that did not load keeps the heading and the tabs, with a Try again button (`pos-adp-retry`).
 
 Every button comes from the server: `application.may.*` for the form, `item.mayHandOver` for the weapon, `may.settings` for Settings. A refusal is shown as the server wrote it. No answer is shown as "No answer came back. Refresh the page and look before you try again." and nothing is said to have happened.
 
@@ -149,7 +151,7 @@ After a press that worked, the card calls `CrmShopDiscountCart.changed()` and `C
 
 Take back posts to the built route `/v1/pro-shop/discounts/sales/<sale number>/void` with the sale number as it is (`adp:<form id>:uniform` or `:weapon`). The colons are not encoded: the router does not decode a path part, so an encoded number answers "That sale was not found."
 
-On Orders, a line the server marks `freeAdp: true` cannot be moved to Picked up before it is received. The server refuses it as well (`adp_not_received`).
+On Orders, a line the server marks `freeAdp: true` cannot be moved to Ready for pickup or Picked up before it is received. The server refuses both as well (`adp_not_received`).
 
 ## window.CrmUpgradeDesk (upgrade-desk.js), acts `ud-`
 
