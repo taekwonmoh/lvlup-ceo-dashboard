@@ -582,4 +582,11 @@ test('an Orders line can be canceled while open, and a piece handed over from th
   // Another school's login cannot.
   const d = await add('adp:0000000000000004:w', 'weapon');
   await assert.rejects(withTx(pool, client => handOverFromShelf(client, d, { ...actor, locationIds: ['verona'] })), (err: any) => err.code === 'not_found');
+  // A line of an order that was paid in the app is moved by neither. Its money and its held piece are handled on Orders.
+  const appKey = 'sale:app:0123456789abcdef0123:1';
+  const e = await add(appKey, 'weapon');
+  const paidInApp = (err: any) => err.code === 'paid_in_app' && /^This order was paid in the app\. Change it on Pro Shop, Orders\. Nothing was changed\.$/.test(err.message);
+  await assert.rejects(withTx(pool, client => cancelOpenDeskLine(client, appKey, 'Declined', 'desk@example.test')), paidInApp);
+  await assert.rejects(withTx(pool, client => handOverFromShelf(client, e, actor)), paidInApp);
+  assert.deepEqual([(await one(`select status from pro_shop_desk_lines where id = $1`, [e])).status, await shelf('weapon')], ['needs_ordering', 2]);
 });

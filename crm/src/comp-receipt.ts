@@ -3,8 +3,8 @@
  * that nothing was charged.
  *
  * It is sent only when crm_feature_flags.shop_free_email is on, receipt emails are sending, and a
- * rule used on the sale says "email the family". The two free ADP rules never do: the welcome email
- * covers those items. It goes to the address a sale receipt for that
+ * rule used on the sale says "email the family". The two free ADP rules never do, and their items
+ * are left out of an email another rule sends: the welcome email covers them. It goes to the address a sale receipt for that
  * student would go to, from the school's own sender. One email per sale number, however often it is
  * asked for, unless staff press "email again", which carries its own key.
  *
@@ -71,11 +71,15 @@ export async function sendFreeOrderEmail(pool: SqlPool, followUp: FollowUpDeps |
     if (!sales.length) return 'off';
     const first = sales[0];
     const mine = sales.filter(sale => sale.location_id === first.location_id && String(sale.family_id || '') === String(first.family_id || '')).map(sale => String(sale.sale_key));
-    const uses = (await pool.query(
-      `select u.item_name, u.variant, u.qty, u.list_cents, u.rule_name, (coalesce(r.email_family, false) and r.system_key is null) as email_family
+    const free = (await pool.query(
+      `select u.item_name, u.variant, u.qty, u.list_cents, u.rule_name, (coalesce(r.email_family, false) and r.system_key is null) as email_family,
+              r.system_key is not null as welcome
          from shop_discount_uses u left join shop_discount_rules r on r.id = u.rule_id
         where u.sale_key = any($1::text[]) and u.status = 'applied' and u.paid_cents = 0 order by u.sale_key, u.stock_line`, [mine])).rows;
-    if (!uses.some(use => use.email_family === true)) return 'off';
+    if (!free.some(use => use.email_family === true)) return 'off';
+    // The welcome email covers the two free ADP items, so they are never named here, also when another
+    // free item of the same sale does email the family.
+    const uses = free.filter(use => use.welcome !== true);
     const saved = async (status: FreeOrderEmail) => {
       await pool.query(`update shop_discount_sales set email_status = $2 where sale_key = any($1::text[])`, [mine, status]);
       return status;

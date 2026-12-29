@@ -319,3 +319,74 @@ test('a free item the automatic ADP orders use never emails the family, whatever
     await pool.query(`update shop_discount_rules set system_key = 'adp_weapon' where id = $1`, [seeded]);
   }
 });
+
+test('a free ADP item is left out of the email that another free item of the same sale sends', async () => {
+  // One sale with two free weapons: one from the rule the automatic ADP orders use, one from a rule that emails.
+  const seeded = String((await one(`select id::text as id from shop_discount_rules where system_key = 'adp_weapon'`)).id);
+  await pool.query(`update shop_discount_rules set system_key = null where id = $1`, [seeded]);
+  await pool.query(`update shop_discount_rules set system_key = 'adp_weapon' where id = $1`, [freeRule]);
+  await flag('shop_free_email', true);
+  const before = gateway.emails.length;
+  try {
+    const key = newKey();
+    const lines = cart(['weapon', 1, 'Youth'], ['rare', 1, 'Youth']);
+    await good(start(desk, key, lines));
+    assert.equal((await good(free(desk, key, lines, [{ line: 0, ruleId: freeRule }, { line: 1, ruleId: emailRule }]))).email, 'sent');
+    assert.equal(gateway.emails.length, before + 1);
+    const text = String(gateway.emails[before].text);
+    assert.match(text, /Combat Weapon Rare · Youth: \$0\.00\n- Retail price \$45\.00\. Free weapon with a note\./);
+    assert.doesNotMatch(text, /Combat Weapon Dragon/);
+    assert.doesNotMatch(text, /Free weapon\./);
+  } finally {
+    await flag('shop_free_email', false);
+    await pool.query(`update shop_discount_rules set system_key = null where id = $1`, [freeRule]);
+    await pool.query(`update shop_discount_rules set system_key = 'adp_weapon' where id = $1`, [seeded]);
+  }
+});
+
+test('a free item on order is not canceled on Orders, so it never stays counted as given with nothing handed over', async () => {
+  const status = (who: string, ids: string[], to: string) => call(who, 'POST', '/v1/pro-shop/desk/status', { ids, status: to });
+  const limited = String((await good(call(owner, 'POST', '/v1/pro-shop/discounts', ruleBody({ name: 'Free weapon once', perMemberLimit: 1, piecesPerUse: 1 })))).id);
+  const owed = async () => (await good(call(desk, 'GET', `/v1/pro-shop/discounts?locationId=waunakee&memberId=${MEMBER}`))).owed.map((row: any) => row.ruleId);
+  assert.deepEqual(await owed(), [limited]);
+  const key = newKey();
+  const lines = cart(['rare', 1, 'Youth']);
+  await good(start(desk, key, lines));
+  await good(free(desk, key, lines, [{ line: 0, ruleId: limited }]));
+  await good(finish(desk, key));
+  const line = await one(`select id::text as id, status from pro_shop_desk_lines where request_key = $1`, [`sale:${key}:0`]);
+  assert.equal(line.status, 'needs_ordering');
+  assert.deepEqual(await owed(), []);
+  // Nobody cancels it on Orders: not the front desk, not an owner, and not the person who may take back.
+  for (const who of [desk, owner, giver]) {
+    await refused(status(who, [line.id], 'canceled'), 409, 'free_item_on_record',
+      /^This is a free item on record\. Canceling it here would leave it counted as given\. Use Take back on the Sales tab\. Nothing was changed\.$/);
+  }
+  assert.deepEqual([(await one(`select status from pro_shop_desk_lines where id = $1`, [line.id])).status, (await one(`select status from shop_discount_uses where sale_key = $1`, [key])).status], ['needs_ordering', 'applied']);
+  // Every other step on Orders is as before, and so is the cancel of a line that is not a free item.
+  assert.equal((await good(status(desk, [line.id], 'ordered'))).moved, 1);
+  const other = (await call(desk, 'POST', '/v1/pro-shop/desk', { locationId: 'waunakee', buyerName: 'Riley Sample', itemName: 'Team Tee', qty: 1 })).body.line.id;
+  assert.equal((await good(status(desk, [other], 'canceled'))).moved, 1);
+  // One cancel of both lines moves neither.
+  const third = (await call(desk, 'POST', '/v1/pro-shop/desk', { locationId: 'waunakee', buyerName: 'Riley Sample', itemName: 'Team Tee', qty: 1 })).body.line.id;
+  await refused(status(desk, [third, line.id], 'canceled'), 409, 'free_item_on_record');
+  assert.equal((await one(`select status from pro_shop_desk_lines where id = $1`, [third])).status, 'needs_ordering');
+  // Take back does both at once: the line comes off Orders and the student is owed again.
+  await good(call(giver, 'POST', `/v1/pro-shop/discounts/sales/${key}/void`, { reason: 'Wrong size' }));
+  assert.deepEqual([(await one(`select status from pro_shop_desk_lines where id = $1`, [line.id])).status, (await one(`select status from shop_discount_uses where sale_key = $1`, [key])).status], ['canceled', 'void']);
+  assert.deepEqual(await owed(), [limited]);
+  // With the switch off no discount table is read, and a cancel is what it was before.
+  const again = newKey();
+  await good(start(desk, again, lines));
+  await good(free(desk, again, lines, [{ line: 0, ruleId: limited }]));
+  await good(finish(desk, again));
+  const second = await one(`select id::text as id from pro_shop_desk_lines where request_key = $1`, [`sale:${again}:0`]);
+  await flag('shop_discounts', false);
+  try {
+    assert.equal((await good(status(desk, [second.id], 'canceled'))).moved, 1);
+  } finally {
+    await flag('shop_discounts', true);
+    await pool.query(`update shop_discount_rules set active = false where id = $1`, [limited]);
+  }
+  await noMoney();
+});

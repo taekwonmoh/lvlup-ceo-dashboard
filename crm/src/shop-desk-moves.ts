@@ -7,11 +7,21 @@
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { appLineOf } from './pos-fulfillment.ts';
 import { applyStockMove, sellableQty } from './pos-stock.ts';
 import { assertUuid, type Sql } from './query.ts';
 import { lockStock, saveStock } from './shop-stock.ts';
 
 const CLOSED = ['picked_up', 'canceled'];
+
+/**
+ * A line of an order that was paid in the members app is never moved here. Canceling one has to
+ * answer what happens to the money, and handing one over has to count the piece that is held for it.
+ * Both are done on Pro Shop, Orders (pos-fulfillment.ts).
+ */
+const notAnAppOrder = (requestKey: unknown) => {
+  if (appLineOf(String(requestKey || ''))) throw new CrmError(409, 'paid_in_app', 'This order was paid in the app. Change it on Pro Shop, Orders. Nothing was changed.');
+};
 
 /**
  * Cancel the Orders line with this key while it is still open. Pieces that already arrived stay on
@@ -21,6 +31,7 @@ const CLOSED = ['picked_up', 'canceled'];
  *   none       there is no line with this key
  */
 export async function cancelOpenDeskLine(client: Sql, requestKey: string, note: string, actorEmail: string | null): Promise<'canceled' | 'not_open' | 'none'> {
+  notAnAppOrder(requestKey);
   const line = (await client.query(`select id, status from pro_shop_desk_lines where request_key = $1 for update`, [requestKey])).rows[0];
   if (!line) return 'none';
   if (CLOSED.includes(String(line.status))) return 'not_open';
@@ -42,9 +53,10 @@ export async function cancelOpenDeskLine(client: Sql, requestKey: string, note: 
  */
 export async function handOverFromShelf(client: Sql, lineId: string, actor: Actor): Promise<{ taken: number }> {
   const line = (await client.query(
-    `select id, location_id, item_id::text as item_id, variant, qty, status, stock_added_qty, stock_removed_qty from pro_shop_desk_lines where id = $1 for update`,
+    `select id, location_id, item_id::text as item_id, variant, qty, status, stock_added_qty, stock_removed_qty, request_key from pro_shop_desk_lines where id = $1 for update`,
     [assertUuid(lineId)])).rows[0];
   if (!line || !canSeeLocation(actor, String(line.location_id))) throw new CrmError(404, 'not_found', 'That order was not found. Refresh the page.');
+  notAnAppOrder(line.request_key);
   if (CLOSED.includes(String(line.status))) return { taken: 0 };
   const qty = Number(line.qty);
   const added = Number(line.stock_added_qty) || 0;
