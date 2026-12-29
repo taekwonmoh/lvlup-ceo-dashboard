@@ -45,7 +45,7 @@ const inWords = (rule: Row, memberName: string | null = null) => ruleWords({
 function savedRule(over: Row = {}): Row {
   const rule: Row = {
     id: ADP_RULE, name: 'ADP free combat weapon', code: null, kind: 'comp', percent: null, amountCents: null, amountPer: null, capCents: null, capStyle: null,
-    appliesTo: 'chosen', brand: 'lvlup', locationIds: [], audience: 'tiers', planGroups: ['adp'], memberId: null, perMemberLimit: 1, totalLimit: null, piecesPerUse: 1,
+    appliesTo: 'chosen', brand: 'lvlup', locationIds: [], audience: 'tiers', planGroups: ['adp', 'tigers'], memberId: null, perMemberLimit: 1, totalLimit: null, piecesPerUse: 1,
     startsOn: null, endsOn: null, applyRoles: ['front_desk', 'coach', 'school_lead'], reasonRequired: false, emailFamily: false, systemKey: 'adp_weapon', active: true,
     createdBy: null, updatedBy: null, updatedAt: null, memberName: null, coversNothing: false, usedCount: 3, marksCount: 2,
     targets: [{ id: uid(601), target: 'variant', category: null, productGroup: null, itemId: WEAPON, variant: 'Youth', customProduct: null, customStyle: null }],
@@ -100,6 +100,7 @@ function boot(over: Over = {}) {
   const crm = {
     rules: over.rules || [savedRule(), NIGHT()],
     admins: [{ email: 'cat@example.test', addedBy: 'owner@example.test', addedAt: '2026-12-28T15:00:00.000Z' }],
+    givers: [] as Row[],
     marks: [{ memberId: AVERY, name: 'Avery O<b>ther', locationId: 'verona', why: 'earlier', note: 'Given before the CRM kept track.', addedBy: null, addedAt: '2026-12-20T15:00:00.000Z' }] as Row[],
     serial: 800,
   };
@@ -112,7 +113,7 @@ function boot(over: Over = {}) {
   function listBody(locationId: string): Row {
     const usable = crm.rules.filter(rule => rule.active && !rule.coversNothing && (boss || rule.applyRoles.includes(role)));
     const out: Row = {
-      on: true, locationId, role, mayManage: boss, mayManual: boss, freeEmailOn: over.freeEmailOn === true,
+      on: true, locationId, role, mayManage: boss, mayManual: false, mayHand: false, usedUp: [], freeEmailOn: over.freeEmailOn === true,
       rules: usable.map(rule => ({ id: rule.id, name: rule.name, kind: rule.kind, words: rule.words, hasCode: !!rule.code })),
     };
     if (!boss) return out;
@@ -121,7 +122,7 @@ function boot(over: Over = {}) {
       planGroups: [{ code: 'standard', name: 'Standard' }, { code: 'adp', name: 'ADP' }, { code: 'legacy', name: 'Legacy' }, { code: 'tigers', name: 'Tiger Leaders' }],
       schools: SCHOOLS, applyRoles: [{ code: 'front_desk', name: 'Front desk' }, { code: 'coach', name: 'Instructors' }, { code: 'school_lead', name: 'School leads' }],
     });
-    if (role === 'owner') out.admins = crm.admins;
+    if (role === 'owner') Object.assign(out, { admins: crm.admins, givers: crm.givers });
     return out;
   }
 
@@ -147,6 +148,11 @@ function boot(over: Over = {}) {
       crm.admins = crm.admins.filter(row => row.email !== body.email);
       if (!body.remove) crm.admins.push({ email: body.email, addedBy: 'owner@example.test', addedAt: '2026-12-28T16:00:00.000Z' });
       return ok({ saved: true, admins: crm.admins });
+    }
+    if (url.pathname === '/v1/pro-shop/discounts/givers') {
+      crm.givers = crm.givers.filter(row => row.email !== body.email);
+      if (!body.remove) crm.givers.push({ email: body.email, addedBy: 'owner@example.test', addedAt: '2026-12-28T16:00:00.000Z' });
+      return ok({ saved: true, givers: crm.givers });
     }
     if (url.pathname === '/v1/pro-shop/discounts/marks' && call.method === 'GET') return ok({ on: true, marks: crm.marks });
     if (url.pathname === '/v1/pro-shop/discounts/marks') {
@@ -284,10 +290,10 @@ test('the server decides who sees which card', async () => {
   const manager = boot({ role: 'manager' });
   const card = await manager.draw();
   assert.match(card, /<summary data-act="pos-da-open">Discounts and free items<\/summary>/);
-  assert.doesNotMatch(card, /Who else may set up discounts/);
+  assert.doesNotMatch(card, /Who else may set up discounts|Who may give by hand and take back/);
   assert.match(await manager.draw('report'), /pos-da-report/);
   const owner = boot();
-  assert.match(await owner.draw(), /Who else may set up discounts/);
+  assert.match(await owner.draw(), /<h3>Who else may set up discounts<\/h3>[\s\S]*<h3>Who may give by hand and take back<\/h3>/);
   // Both cards share one question.
   await owner.draw('report');
   assert.equal(owner.gets('/v1/pro-shop/discounts?').length, 1);
@@ -312,7 +318,7 @@ test('the list says each discount in the server\'s words, with its code, its use
   const html = await desk.draw();
   assert.match(html, /<details class="card sda">/);
   assert.match(html, /<strong>ADP free combat weapon<\/strong> <span class="badge ok">On<\/span>/);
-  assert.match(html, /Free\. Only Combat Weapon Dragon in Youth\. Only students on ADP\. Once per student\. Front desk, instructors and school leads may use it\./);
+  assert.match(html, /Free\. Only Combat Weapon Dragon in Youth\. Only students on ADP and Tiger Leaders\. Once per student\. Front desk, instructors and school leads may use it\./);
   assert.match(html, /Used 3 times\. 2 students marked as already given\./);
   assert.match(html, /<strong>Team &lt;i&gt;night<\/strong> <span class="badge">Off<\/span><small>Code TEAM10<\/small>/);
   // After the server's words comes which side and which schools it is for, so a one-school discount does not read like one for all.
@@ -390,18 +396,71 @@ test('a free item names its products, and one with no limit says so before it is
   html = await desk.draw();
   assert.match(html, /<strong>Combat Weapon Dragon<\/strong><small>Weapons · Youth, Adult<\/small>/);
   assert.equal(html.match(/data-act="pos-da-add-item"/g)?.length, 3);
+  assert.doesNotMatch(html, /sda-chosen/);
   desk.tap('pos-da-add-item', { 'data-id': WEAPON, 'data-size': 'Youth' });
   desk.tap('pos-da-add-item', { 'data-id': WEAPON, 'data-size': 'Youth' });
+  // A size that is already chosen says so where its button was. The other size and Every size can still be added.
+  desk.fields['pos-da-item-q'] = { id: 'pos-da-item-q', value: 'DRAGON' };
+  html = await desk.draw();
+  assert.match(html, /data-id="[^"]+">Every size<\/button><span class="sda-chosen">Youth is chosen<\/span><button type="button" class="big" data-act="pos-da-add-item" data-id="[^"]+" data-size="Adult">Adult<\/button>/);
+  assert.equal(html.match(/data-act="pos-da-add-item"/g)?.length, 2);
+  assert.equal(html.match(/data-act="pos-da-drop-target"/g)?.length, 1);
   assert.equal(desk.type('pos-da-item-q', 'tee'), true);
   html = await desk.draw();
   assert.match(html, /<strong>Team &lt;b&gt;Tee<\/strong>/);
+  assert.equal(html.match(/data-act="pos-da-add-item"/g)?.length, 3);
+  desk.tap('pos-da-add-item', { 'data-id': TEE });
+  // With every size chosen, no size is offered again.
+  desk.fields['pos-da-item-q'] = { id: 'pos-da-item-q', value: 'tee' };
+  html = await desk.draw();
+  assert.match(html, /<strong>Team &lt;b&gt;Tee<\/strong>[\s\S]*?<span class="sda-hit-acts"><span class="sda-chosen">Every size is chosen<\/span><\/span>/);
+  assert.doesNotMatch(html, /data-act="pos-da-add-item"/);
+  // An item with no sizes offers Add once. After that it reads Chosen, and a second tap adds nothing.
+  desk.fields['pos-da-item-q'] = { id: 'pos-da-item-q', value: 'cap' };
+  html = await desk.draw();
+  assert.match(html, /<strong>Cap<\/strong>[\s\S]*?<span class="sda-hit-acts"><button type="button" class="big" data-act="pos-da-add-item" data-id="[^"]+">Add<\/button><\/span>/);
+  desk.tap('pos-da-add-item', { 'data-id': CAP });
+  desk.tap('pos-da-add-item', { 'data-id': CAP });
+  desk.fields['pos-da-item-q'] = { id: 'pos-da-item-q', value: 'cap' };
+  html = await desk.draw();
+  assert.match(html, /<strong>Cap<\/strong>[\s\S]*?<span class="sda-hit-acts"><span class="sda-chosen">Chosen<\/span><\/span>/);
+  assert.match(html, /<li><span>Cap<\/span>/);
+  assert.equal(html.match(/data-act="pos-da-drop-target"/g)?.length, 3);
+  desk.tap('pos-da-drop-target', { 'data-index': '2' });
+  // Choosing every size takes the place of a single size of that item, so nothing is listed twice.
+  desk.tap('pos-da-add-item', { 'data-id': WEAPON });
+  html = await desk.draw();
+  assert.match(html, /<li><span>Team &lt;b&gt;Tee<\/span>[\s\S]*<li><span>Combat Weapon Dragon<\/span>/);
+  assert.doesNotMatch(html, /<li><span>Combat Weapon Dragon in Youth<\/span>/);
+  desk.tap('pos-da-drop-target', { 'data-index': '1' });
+  desk.tap('pos-da-drop-target', { 'data-index': '0' });
+  desk.tap('pos-da-add-item', { 'data-id': WEAPON, 'data-size': 'Youth' });
   desk.tap('pos-da-add-item', { 'data-id': TEE });
   desk.fields['pos-da-add-style'] = { value: 'ata-mid' };
   desk.tap('pos-da-add-uniform');
   desk.tap('pos-da-add-belt');
   html = await desk.draw();
-  assert.match(html, /<li><span>Combat Weapon Dragon in Youth<\/span>[\s\S]*<li><span>Team &lt;b&gt;Tee<\/span>[\s\S]*<li><span>a custom ATA Middleweight uniform<\/span>[\s\S]*<li><span>a custom belt<\/span>/);
+  // Each line of the list starts with a capital. The sentence in words keeps the small letter in the middle.
+  assert.match(html, /<li><span>Combat Weapon Dragon in Youth<\/span>[\s\S]*<li><span>Team &lt;b&gt;Tee<\/span>[\s\S]*<li><span>A custom ATA Middleweight uniform<\/span>[\s\S]*<li><span>A custom belt<\/span>/);
+  assert.match(html, /<span id="pos-da-words">[^<]*Combat Weapon Dragon in Youth, Team &lt;b&gt;Tee, a custom ATA Middleweight uniform and a custom belt\./);
   assert.equal(html.match(/data-act="pos-da-drop-target"/g)?.length, 4);
+  // A style and the belt that are on the list say so. The style cannot be picked again, and the belt has no button.
+  assert.match(html, /<option value="">Any style<\/option><option value="ata-mid" disabled>ATA Middleweight, chosen<\/option>/);
+  assert.match(html, /<span class="meta">A custom belt<\/span><span class="sda-chosen">Chosen<\/span><\/div>/);
+  assert.doesNotMatch(html, /data-act="pos-da-add-belt"/);
+  // "Any style" takes the place of the one style, and then there is nothing left to pick.
+  desk.fields['pos-da-add-style'] = { value: '' };
+  desk.tap('pos-da-add-uniform');
+  html = await desk.draw();
+  assert.match(html, /<li><span>A custom uniform<\/span>/);
+  assert.doesNotMatch(html, /<li><span>A custom ATA Middleweight uniform<\/span>/);
+  assert.match(html, /<span class="meta">A custom uniform<\/span><span class="sda-chosen">Every style is chosen<\/span><\/div>/);
+  assert.doesNotMatch(html, /data-act="pos-da-add-uniform"|id="pos-da-add-style"/);
+  desk.tap('pos-da-drop-target', { 'data-index': '3' });
+  desk.fields['pos-da-add-style'] = { value: 'ata-mid' };
+  desk.tap('pos-da-add-uniform');
+  desk.tap('pos-da-drop-target', { 'data-index': '2' });
+  desk.tap('pos-da-add-belt');
   desk.tap('pos-da-drop-target', { 'data-index': '3' });
   desk.tap('pos-da-drop-target', { 'data-index': '1' });
   assert.equal(desk.tick('pos-da-who-tiers'), true);
@@ -443,6 +502,13 @@ test('dollars off goes as whole cents, with a category, a product group, and a s
   desk.tap('pos-da-add-category');
   desk.fields['pos-da-add-group'] = { value: 'Dragon' };
   desk.tap('pos-da-add-group');
+  // A category and a group that are on the list cannot be picked a second time.
+  html = await desk.draw();
+  assert.match(html, /id="pos-da-add-category"><option value="Apparel" disabled>Apparel, chosen<\/option><option value="Weapons">Weapons<\/option>/);
+  // The one group there is has been chosen, so nothing is left to pick there.
+  assert.match(html, /<span class="meta">A product group<\/span><span class="sda-chosen">Every group is chosen<\/span><\/div>/);
+  assert.doesNotMatch(html, /data-act="pos-da-add-group"/);
+  assert.match(html, /<li><span>The category Apparel<\/span>[\s\S]*<li><span>The product Dragon<\/span>/);
   desk.tick('pos-da-school-verona');
   assert.equal(desk.tick('pos-da-brand-both'), true);
   html = await desk.draw();
@@ -538,14 +604,16 @@ test('changing a discount sends every field back as it was, and the two ADP ones
   }]);
   desk.tap('pos-da-edit', { 'data-id': ADP_RULE });
   html = await desk.draw();
-  assert.match(html, /The automatic ADP orders use this one\. It stays a free item\./);
+  assert.match(html, /The automatic ADP orders use this one\. It stays a free item\. It never emails the family\. The welcome email covers it\./);
+  // The free email switch is on here, and the tick is still not offered for this one.
+  assert.doesNotMatch(html, /pos-da-email/);
   assert.equal(html.match(/name="pos-da-kind" id="pos-da-kind-[a-z]+"( checked)? disabled>/g)?.length, 3);
   // Even a box that says otherwise is not believed.
   desk.tick('pos-da-kind-percent');
   desk.tap('pos-da-save');
   await desk.draw();
   const sent = desk.posts()[1].body;
-  assert.deepEqual([sent.id, sent.kind, sent.appliesTo, sent.perMemberLimit, sent.piecesPerUse, sent.planGroups], [ADP_RULE, 'comp', 'chosen', 1, 1, ['adp']]);
+  assert.deepEqual([sent.id, sent.kind, sent.appliesTo, sent.perMemberLimit, sent.piecesPerUse, sent.planGroups, sent.emailFamily], [ADP_RULE, 'comp', 'chosen', 1, 1, ['adp', 'tigers'], false]);
   assert.deepEqual(sent.targets, [{ target: 'variant', category: null, productGroup: null, itemId: WEAPON, variant: 'Youth', customProduct: null, customStyle: null }]);
 });
 
@@ -559,7 +627,7 @@ test('Turn off and Turn on change nothing else about a discount', async () => {
   const rule = savedRule();
   assert.deepEqual(desk.posts()[0].body, {
     id: ADP_RULE, locationId: 'waunakee', name: rule.name, code: '', kind: 'comp', percent: null, amountCents: null, amountPer: null, capCents: null, capStyle: null,
-    appliesTo: 'chosen', brand: 'lvlup', locationIds: [], audience: 'tiers', planGroups: ['adp'], memberId: null, perMemberLimit: 1, totalLimit: null, piecesPerUse: 1,
+    appliesTo: 'chosen', brand: 'lvlup', locationIds: [], audience: 'tiers', planGroups: ['adp', 'tigers'], memberId: null, perMemberLimit: 1, totalLimit: null, piecesPerUse: 1,
     startsOn: null, endsOn: null, applyRoles: ['front_desk', 'coach', 'school_lead'], reasonRequired: false, emailFamily: false, active: false,
     targets: [{ target: 'variant', category: null, productGroup: null, itemId: WEAPON, variant: 'Youth', customProduct: null, customStyle: null }],
   });
@@ -652,7 +720,8 @@ test('a student is marked as given, and Still owed asks before it takes a mark o
 test('only an owner sees who else may set up discounts, and taking someone off asks first', async () => {
   const desk = boot();
   let html = await desk.draw();
-  assert.match(html, /Owners always can\. A person on this list can also make and change discounts, give a discount or a free item by hand, take a free item back, and see the report\. They sign in with Google with this email\./);
+  // Setting up discounts no longer says it gives by hand or takes back. That is the other list.
+  assert.match(html, /<h3>Who else may set up discounts<\/h3><p class="meta">Owners always can\. A person on this list can also make and change discounts, mark students, and see the report\. They sign in with Google with this email\.<\/p>/);
   assert.match(html, /<strong>cat@example\.test<\/strong>/);
   desk.tap('pos-da-admin-add');
   assert.match(await desk.draw(), /role="alert">Type the email the person signs in with\. Nothing was saved\.</);
@@ -674,6 +743,43 @@ test('only an owner sees who else may set up discounts, and taking someone off a
   assert.deepEqual(desk.posts()[1].body, { email: 'cat@example.test', remove: true });
   assert.doesNotMatch(html, /cat@example\.test/);
   assert.equal(desk.toasts[1], 'cat@example.test can no longer set up discounts.');
+});
+
+test('an owner keeps the short list of who may give by hand and take back, under its own heading', async () => {
+  const desk = boot();
+  let html = await desk.draw();
+  assert.match(html, /<h3>Who may give by hand and take back<\/h3><p class="meta">Only a person on this list can give a discount or a free item with no rule, give a free item again after its limit is used up, and take a free item back\. Nobody else can\. That includes owners and discount managers\. They sign in with Google with this email\.<\/p><p class="meta">Nobody is on the list\. Until someone is, nobody can do these three things\.<\/p>/);
+  // It comes after the list of discount managers, with its own box and its own buttons.
+  assert.ok(html.indexOf('Who else may set up discounts') < html.indexOf('Who may give by hand and take back'));
+  assert.match(html, /id="pos-da-giver-email" type="email"[^>]*><\/label><button type="button" class="big" data-act="pos-da-giver-add">Add to the list<\/button>/);
+  desk.tap('pos-da-giver-add');
+  html = await desk.draw();
+  assert.match(html, /role="alert">Type the email the person signs in with\. Nothing was saved\.</);
+  assert.equal(desk.posts().length, 0);
+  // What is typed in one box is never sent to the other list.
+  desk.fields['pos-da-admin-email'] = { value: 'wrong.box@example.test' };
+  desk.fields['pos-da-giver-email'] = { value: ' Pat@Example.test ' };
+  desk.tap('pos-da-giver-add');
+  html = await desk.draw();
+  assert.deepEqual(desk.posts(), [{ method: 'POST', path: '/v1/pro-shop/discounts/givers', body: { email: 'pat@example.test' } }]);
+  assert.match(html, /<h3>Who may give by hand and take back<\/h3>[\s\S]*<strong>pat@example\.test<\/strong>/);
+  assert.doesNotMatch(html, /Until someone is, nobody can/);
+  assert.equal(desk.toasts[0], 'pat@example.test can now give by hand and take back.');
+  // The other list is as it was.
+  assert.equal(html.match(/<strong>cat@example\.test<\/strong>/g)?.length, 1);
+  desk.tap('pos-da-giver-remove', { 'data-email': 'pat@example.test' });
+  html = await desk.draw();
+  assert.match(html, /Take pat@example\.test off the list\?<\/span><button type="button" class="big primary" data-act="pos-da-giver-remove-yes" data-email="pat@example\.test">Yes, take them off<\/button><button type="button" class="big" data-act="pos-da-giver-keep">Keep them<\/button>/);
+  assert.equal(desk.posts().length, 1);
+  desk.tap('pos-da-giver-keep');
+  assert.doesNotMatch(await desk.draw(), /off the list\?/);
+  desk.tap('pos-da-giver-remove', { 'data-email': 'pat@example.test' });
+  desk.tap('pos-da-giver-remove-yes', { 'data-email': 'pat@example.test' });
+  html = await desk.draw();
+  assert.deepEqual(desk.posts()[1], { method: 'POST', path: '/v1/pro-shop/discounts/givers', body: { email: 'pat@example.test', remove: true } });
+  assert.match(html, /Nobody is on the list\. Until someone is, nobody can do these three things\./);
+  assert.equal(desk.toasts[1], 'pat@example.test can no longer give by hand or take back.');
+  assert.match(html, /<strong>cat@example\.test<\/strong>/);
 });
 
 test('the report asks nothing until it is opened, then shows what was given away at retail value', async () => {

@@ -22,6 +22,8 @@
   var MANUAL_NAMES = { percent: 'Discount', amount: 'Discount', free: 'Free item' };
   var GIFT_CARDS = 'Gift Cards';
   var CODE = /^[A-Z0-9]{3,24}$/;
+  // The same sentence the server says to a login that is not on the list of who may give by hand.
+  var HAND_ONLY = 'Only a person on the list "Who may give by hand and take back" can do this. An owner changes that list on Inventory.';
 
   /** What the server said about the switch for the person signed in. `on` is null until it answers. */
   var known = { who: '', on: null };
@@ -126,7 +128,17 @@
   }
 
   function rules(shop) { return shelfRules.school === shop.schoolId ? shelfRules.rules : []; }
+  /** This login is on the list of who may give by hand: a discount with no rule, and one more after a limit is used up. */
   function mayManual(shop) { return shelfRules.school === shop.schoolId && shelfRules.mayManual; }
+  /** The server's answer for this very school and student, or null while another one is on its way. */
+  function answer(shop) {
+    return list && list.state === 'ready' && list.body && list.key === known.who + '|' + shop.schoolId + '|' + (shop.memberId || '') ? list.body : null;
+  }
+  /** The limit of this rule is used up, in all or for this student, as far as the server said for this student. */
+  function usedUp(shop, rule) {
+    var body = answer(shop);
+    return !!body && Array.isArray(body.usedUp) && body.usedUp.indexOf(rule.id) >= 0;
+  }
   function ruleOf(shop, id) { return rules(shop).filter(function (rule) { return rule.id === id; })[0] || null; }
   function freeEmailOn() { return shelfRules.freeEmailOn; }
 
@@ -218,6 +230,8 @@
         mine.lost = !res.status || res.offline === true || res.status >= 500;
         mine.message = mine.lost ? 'The price with the discount did not load. Check the connection. Nothing was charged.'
           : said(res, 'This discount cannot be used. Nothing was charged.');
+        // A limit was used up since the list was read. It is read again, so the sheet says so.
+        if (res.body && res.body.error && res.body.error.code === 'discount_used') list = null;
       }
       if (ctx.render) ctx.render();
     });
@@ -322,6 +336,18 @@
   }
 
   function owedMade(row) { return (row.targets || []).some(function (target) { return target.target === 'custom'; }); }
+
+  /**
+   * The free combat weapon comes in a Youth and an Adult size. Age 12 or under gets Youth, 13 and over
+   * Adult. Staff still pick the size. This line only says which one fits, when the CRM knows the age.
+   */
+  function sizeHint(ctx, shop, row) {
+    var body = answer(shop);
+    var member = body && body.member;
+    if (row.systemKey !== 'adp_weapon' || !member || !Number.isInteger(member.age)) return '';
+    var who = member.firstName || 'This student';
+    return '<p class="sdc-hint" role="note">' + ctx.esc(who + ' is ' + member.age + '. ' + (member.age <= 12 ? 'Age 12 or under gets the Youth size.' : 'Age 13 and over gets the Adult size.')) + '</p>';
+  }
 
   /* ---- the sheet on the screen: where it is scrolled, where the cursor is, and the keyboard ---- */
 
@@ -432,7 +458,8 @@
       var row = (list && list.body && list.body.owed || []).filter(function (one) { return one.ruleId === sheet.owed; })[0];
       if (!row) { sheet = null; return ''; }
       var sizes = owedChoices(shop, row);
-      return wrap('Pick the size', sheetHead('Pick the size') + '<p class="meta">' + esc(row.name) + '</p><div class="sdc-rules">' + sizes.map(function (one, at) {
+      return wrap('Pick the size', sheetHead('Pick the size') + '<p class="meta">' + esc(row.name + (row.words ? '. ' + row.words : '')) + '</p>' + sizeHint(ctx, shop, row) +
+        '<div class="sdc-rules">' + sizes.map(function (one, at) {
         return '<button type="button" class="pos-saved-row" data-act="pos-dc-pick" data-id="' + esc(row.ruleId) + '" data-at="' + at + '"><strong>' + esc(one.name + (one.label ? ' · ' + one.label : '')) + '</strong>' +
           (one.left === 0 ? '<span class="meta">None here. It goes on Orders to be ordered.</span>' : '') + '</button>';
       }).join('') + (owedMade(row) && shop.mayMake ? '<button type="button" class="pos-saved-row" data-act="pos-dc-make" data-id="' + esc(row.ruleId) + '"><strong>Custom uniform or belt</strong></button>' : '') + '</div>');
@@ -441,14 +468,24 @@
     if (!line || !discountable(shop, sheet.index)) { sheet = null; return ''; }
     var list0 = fitting(shop, sheet.index);
     var boss = mayManual(shop);
+    // Only a rule whose limit is used up can be given again, and only by a login on the list of who may give by hand.
+    var spent = list0.filter(function (rule) { return usedUp(shop, rule); });
+    if (!spent.length) sheet.over = false;
     var wantsReason = boss || list0.some(function (rule) { return rule.reasonRequired; });
+    // The free weapon may also be given here, on a size that is already in the cart. The same line says which size fits.
+    var weapon = list0.filter(function (rule) { return rule.systemKey === 'adp_weapon'; })[0];
     var html = sheetHead('Discount') + '<p class="meta">' + esc(thing(line) + (line.qty > 1 ? ' × ' + line.qty : '') + ' · ' + ctx.money(line.priceCents * line.qty)) + '</p>' +
+      (weapon ? sizeHint(ctx, shop, weapon) : '') +
       (sheet.message ? '<p class="note" role="alert">' + esc(sheet.message) + '</p>' : '');
     html += list0.length ? '<div class="sdc-rules">' + list0.map(function (rule) {
       var needs = rule.needsStudent && !shop.memberId;
-      return '<button type="button" class="pos-saved-row" data-act="pos-dc-rule" data-id="' + esc(rule.id) + '"' + (needs ? ' disabled' : '') + '><strong>' + esc(rule.name) + '</strong>' +
-        '<span class="meta">' + esc(needs ? 'Pick the student first.' : rule.words + (rule.reasonRequired ? ' Needs a reason.' : '')) + '</span></button>';
+      var gone = !needs && spent.indexOf(rule) >= 0;
+      return '<button type="button" class="pos-saved-row" data-act="pos-dc-rule" data-id="' + esc(rule.id) + '"' + (needs || (gone && !boss) ? ' disabled' : '') + '><strong>' + esc(rule.name) + '</strong>' +
+        '<span class="meta">' + esc(needs ? 'Pick the student first.' : rule.words + (rule.reasonRequired ? ' Needs a reason.' : '') + (gone ? ' The limit is used up.' : '')) + '</span></button>';
     }).join('') + '</div>' : '<p class="meta">' + (boss ? 'No discount on the list covers this item.' : 'No discount covers this item. Ask an owner or a discount manager.') + '</p>';
+    if (boss && spent.length) {
+      html += '<label class="sdc-check"><input type="checkbox" id="pos-dc-over"' + (sheet.over ? ' checked' : '') + '> Give it even when the limit is used up. This needs a reason.</label>';
+    }
     if (wantsReason) {
       html += '<label>Reason<input id="pos-dc-reason" maxlength="200" autocomplete="off" value="' + esc(sheet.reason) + '" placeholder="' + (boss ? 'Why it is given' : 'Why') + '"></label>';
     }
@@ -457,7 +494,6 @@
         var chosen = sheet.reason === text;
         return '<button type="button" class="chip' + (chosen ? ' on' : '') + '" data-act="pos-dc-quick" data-id="' + esc(text) + '" aria-pressed="' + (chosen ? 'true' : 'false') + '">' + esc(text) + '</button>';
       }).join('') + '</div>' +
-        '<label class="sdc-check"><input type="checkbox" id="pos-dc-over"' + (sheet.over ? ' checked' : '') + '> Give it even when the limit is used up. This needs a reason.</label>' +
         '<h3>Other discount</h3><div class="chips sdc-kinds" role="group" aria-label="Other discount">' + KINDS.map(function (pair) {
           var picked = sheet.kind === pair[0];
           return '<button type="button" class="chip' + (picked ? ' on' : '') + '" data-act="pos-dc-kind" data-id="' + pair[0] + '" aria-pressed="' + (picked ? 'true' : 'false') + '">' + pair[1] + '</button>';
@@ -484,8 +520,11 @@
   function useRule(shop, index, rule) {
     var line = shop.cart[index];
     var reason = reasonOf(sheet.reason);
-    var over = !!sheet.over && mayManual(shop);
+    var spent = usedUp(shop, rule);
+    var over = !!sheet.over && spent && mayManual(shop);
     if (rule.needsStudent && !shop.memberId) return note('Pick the student first. Nothing was changed.');
+    if (spent && !mayManual(shop)) return note('The limit of ' + rule.name + ' is used up. ' + HAND_ONLY + ' Nothing was changed.');
+    if (spent && !over) return note('The limit of ' + rule.name + ' is used up. To give one more, tick the box under the list and type a reason.');
     if ((rule.reasonRequired || over) && (reason.length < 3 || reason.length > 200)) {
       return note(over ? 'Type a reason of 3 to 200 letters to give another one.' : 'Type a reason of 3 to 200 letters for ' + rule.name + '.');
     }
@@ -510,7 +549,7 @@
   function useManual(shop, index) {
     var reason = reasonOf(sheet.reason);
     var manual = { kind: sheet.kind };
-    if (!mayManual(shop)) return note('Only an owner or a discount manager can do this. Nothing was changed.');
+    if (!mayManual(shop)) return note(HAND_ONLY + ' Nothing was changed.');
     if (sheet.kind === 'percent') {
       var percent = Number(String(sheet.percent).trim());
       if (!/^\d{1,2}$/.test(String(sheet.percent).trim()) || percent < 1 || percent > 99) return note('Type a percent from 1 to 99, or choose Free.');

@@ -13,7 +13,7 @@ const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf
 const UP = read('../migrations/276_shop_discounts.sql');
 const UNDO = read('../migrations/undo/276_shop_discounts.sql');
 const KEYS = ['shop_discounts', 'adp_auto_orders', 'shop_free_email'];
-const TABLES = ['shop_discount_rules', 'shop_discount_rule_targets', 'shop_discount_admins', 'shop_discount_marks', 'shop_discount_sales', 'shop_discount_uses'];
+const TABLES = ['shop_discount_rules', 'shop_discount_rule_targets', 'shop_discount_admins', 'shop_discount_givers', 'shop_discount_marks', 'shop_discount_sales', 'shop_discount_uses'];
 const allowed = async () => String((await pool.query(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'crm_feature_flags_key_check'`)).rows[0].def).match(/'([a-z0-9_]+)'/g)!.map(name => name.replace(/'/g, '')).sort();
 const count = async (sql: string, params: unknown[] = []) => Number((await pool.query(`select count(*)::int as n from ${sql}`, params)).rows[0].n);
 const one = async (sql: string, params: unknown[] = []) => (await pool.query(sql, params)).rows[0];
@@ -35,11 +35,11 @@ test('the three switches start off, and the code knows their names', async () =>
   for (const key of KEYS) assert.ok((FEATURE_KEYS as readonly string[]).includes(key), key);
 });
 
-test('the two day-one rules are free, for ADP, once per student, cover nothing yet, and email nobody', async () => {
+test('the two day-one rules are free, for ADP and Tiger Leaders, once per student, cover nothing yet, and email nobody', async () => {
   const rows = (await pool.query(`select name, kind, cap_style, cap_cents, applies_to, brand, audience, plan_groups, per_member_limit, pieces_per_use, apply_roles, reason_required, email_family, system_key, active from shop_discount_rules order by system_key`)).rows;
   assert.deepEqual(rows, [
-    { name: 'ADP free custom uniform', kind: 'comp', cap_style: 'ata-mid', cap_cents: null, applies_to: 'chosen', brand: 'lvlup', audience: 'tiers', plan_groups: ['adp'], per_member_limit: 1, pieces_per_use: 1, apply_roles: ['front_desk', 'coach', 'school_lead'], reason_required: false, email_family: false, system_key: 'adp_uniform', active: true },
-    { name: 'ADP free combat weapon', kind: 'comp', cap_style: null, cap_cents: null, applies_to: 'chosen', brand: 'lvlup', audience: 'tiers', plan_groups: ['adp'], per_member_limit: 1, pieces_per_use: 1, apply_roles: ['front_desk', 'coach', 'school_lead'], reason_required: false, email_family: false, system_key: 'adp_weapon', active: true },
+    { name: 'ADP free custom uniform', kind: 'comp', cap_style: 'ata-mid', cap_cents: null, applies_to: 'chosen', brand: 'lvlup', audience: 'tiers', plan_groups: ['adp', 'tigers'], per_member_limit: 1, pieces_per_use: 1, apply_roles: ['front_desk', 'coach', 'school_lead'], reason_required: false, email_family: false, system_key: 'adp_uniform', active: true },
+    { name: 'ADP free combat weapon', kind: 'comp', cap_style: null, cap_cents: null, applies_to: 'chosen', brand: 'lvlup', audience: 'tiers', plan_groups: ['adp', 'tigers'], per_member_limit: 1, pieces_per_use: 1, apply_roles: ['front_desk', 'coach', 'school_lead'], reason_required: false, email_family: false, system_key: 'adp_weapon', active: true },
   ]);
   for (const table of TABLES.filter(name => name !== 'shop_discount_rules')) assert.equal(await count(table), 0, table);
 });
@@ -51,6 +51,21 @@ test('the tables are closed to every role but their owner', async () => {
       from pg_class c where c.relname = $1 and c.relnamespace = 'public'::regnamespace`, [table]);
     assert.deepEqual(row, { on: true, policies: 0, app: false }, table);
   }
+});
+
+test('the list of who may give by hand starts empty, and takes one tidy email each', async () => {
+  // No email is written in the migration. The releaser adds the one person with the prepared file.
+  assert.equal(await count('shop_discount_givers'), 0);
+  assert.doesNotMatch(UP.replace(/--.*$/gm, ''), /insert into shop_discount_(givers|admins)/i);
+  assert.doesNotMatch(UP, /[a-z0-9._-]+@[a-z0-9-]+\.[a-z]{2,}/i);
+  for (const bad of ['Giver@example.test', ' giver@example.test', 'not an email', 'two@@example.test with space']) {
+    await refuses(`insert into shop_discount_givers (email) values ($1)`, [bad], /shop_discount_givers_email_check|violates check constraint/);
+  }
+  await pool.query(`insert into shop_discount_givers (email, added_by) values ('giver@example.test', 'test')`);
+  await refuses(`insert into shop_discount_givers (email) values ('giver@example.test')`, [], /duplicate key/);
+  // Being on one list puts nobody on the other.
+  assert.equal(await count('shop_discount_admins'), 0);
+  await pool.query(`delete from shop_discount_givers`);
 });
 
 test('no table the CRM already had is changed', async () => {

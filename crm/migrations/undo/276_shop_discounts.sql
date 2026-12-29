@@ -27,6 +27,7 @@ drop table if exists shop_discount_uses;
 drop table if exists shop_discount_sales;
 drop table if exists shop_discount_marks;
 drop table if exists shop_discount_admins;
+drop table if exists shop_discount_givers;
 drop table if exists shop_discount_rule_targets;
 drop table if exists shop_discount_rules;
 

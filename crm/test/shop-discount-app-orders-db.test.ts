@@ -12,7 +12,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { freeAt } from '../src/pos-fulfillment.ts';
 import { savedSale } from '../src/sale-pricing.ts';
-import { allowRefunds, call, clearMoney, closeDesk, desk, FAMILY, gateway, manager, MEMBER, openDesk, owner, parent, pool, saveCard } from './money-desk.ts';
+import { allowRefunds, call, clearMoney, closeDesk, desk, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, saveCard } from './money-desk.ts';
 import { onePayer } from './split-desk.ts';
 
 type Res = { status: number; body: any };
@@ -76,6 +76,7 @@ before(async () => {
     `insert into pro_shop_items (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, sort_order, stock_qty)
      values ('both-bag', 'Gear Bag', 'lvlup', 'Sparring', 'Sample', 3000, array['studio_pickup'], '[]'::jsonb, 2, 20) returning id::text as id`)).id);
   await flag('shop_discounts', true);
+  await pool.query(`insert into shop_discount_givers (email, added_by) values ('owner@example.test', 'test')`);
   // A rule that would make the gloves free for anyone at the register, with a code a family could guess.
   freeRule = String((await good(call(owner, 'POST', '/v1/pro-shop/discounts', {
     locationId: 'waunakee', name: 'Free gloves', code: 'FREEGLOVES', kind: 'comp', percent: null, appliesTo: 'chosen', brand: 'lvlup', locationIds: [], audience: 'anyone', planGroups: [],
@@ -83,6 +84,8 @@ before(async () => {
     reasonRequired: false, emailFamily: false, active: true, targets: [{ target: 'item', itemId: GLOVES }],
   }) as Promise<Res>)).id);
 });
+// On the list of who may take a free item back. The plain owner login is not.
+const giver = login({ role: 'admin', email: 'owner@example.test', locationIds: [], canFinance: true, platformRole: 'owner', emailVerified: true });
 after(closeDesk);
 beforeEach(async () => {
   await clearMoney();
@@ -167,7 +170,7 @@ test('one shelf: a piece held for an app order and a free item at the register b
   assert.deepEqual([await shelf(), await freeAt(pool as any, GLOVES, 'waunakee')], [1, 1]);
 
   // The free pair is taken back and put on the shelf. The app order and its payment are as they were.
-  const taken = await good(ask(owner, 'POST', `/v1/pro-shop/discounts/sales/${key}/void`, { reason: 'Wrong size', restock: true, stockLines: [0] }));
+  const taken = await good(ask(giver, 'POST', `/v1/pro-shop/discounts/sales/${key}/void`, { reason: 'Wrong size', restock: true, stockLines: [0] }));
   assert.equal(taken.voided, 1);
   assert.equal(await shelf(), 2);
   assert.deepEqual(await one(`select status from shop_app_orders o join pro_shop_sale_stock s on s.sale_key = o.sale_key where o.sale_key = $1`, [paid.key]), { status: 'done' });
@@ -213,7 +216,7 @@ test('Sales to finish with discounts on: an app order answers as before, and it 
   assert.deepEqual([free.status, free.body.error.code], [400, 'bad_key']);
   assert.ok(await one(`select 1 as there from pro_shop_sale_stock where sale_key = $1`, [paid.key]));
   assert.equal(await savedSale(pool as any, paid.key), null);
-  const taken = await ask(owner, 'POST', `/v1/pro-shop/discounts/sales/${paid.key}/void`, { reason: 'Wrong size', restock: true, stockLines: [0] });
+  const taken = await ask(giver, 'POST', `/v1/pro-shop/discounts/sales/${paid.key}/void`, { reason: 'Wrong size', restock: true, stockLines: [0] });
   assert.equal(taken.status, 404);
 
   assert.deepEqual(charges(), ['31.65', '42.20'], 'nothing here reached the card again');

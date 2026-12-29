@@ -10,7 +10,7 @@ import { withTx } from '../src/query.ts';
 import { priceSale } from '../src/sale-pricing.ts';
 import { loadCustoms, priceCustom, readPrices, saveCustom } from '../src/shop-custom.ts';
 import {
-  applyDiscounts, discountLinesFor, holdDiscounts, isDiscountManager, recordApplied, recordFreeSale, ruleBySystemKey, settleDiscounts, settleHeldDiscounts, usedBy,
+  applyDiscounts, discountLinesFor, holdDiscounts, isDiscountManager, isHandGiver, recordApplied, recordFreeSale, ruleBySystemKey, settleDiscounts, settleHeldDiscounts, usedBy,
   type SaleRecord,
 } from '../src/shop-discount-store.ts';
 import { discountedTotals } from '../src/shop-discounts.ts';
@@ -30,6 +30,10 @@ const refused = async (res: Promise<{ status: number; body: any }>, status: numb
 const actorOf = (over: Record<string, unknown>) => ({ role: 'staff', email: 'desk@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false, platformRole: 'front_desk', exp: 0, ...over }) as any;
 const DESK = actorOf({});
 const OWNER = actorOf({ role: 'admin', email: 'owner@example.test', locationIds: [], canFinance: true, platformRole: 'owner' });
+// The same owner, signed in with an email Google has verified. Only this login can be on the list of who gives by hand.
+const LISTED = actorOf({ role: 'admin', email: 'owner@example.test', locationIds: [], canFinance: true, platformRole: 'owner', emailVerified: true });
+const listed = login({ role: 'admin', email: 'owner@example.test', locationIds: [], canFinance: true, platformRole: 'owner', emailVerified: true });
+const HAND_ONLY = /^Only a person on the list "Who may give by hand and take back" can do this\. An owner changes that list on Inventory\. Nothing was charged\.$/;
 const rejects = (work: Promise<unknown>, code: string, words?: RegExp) => assert.rejects(work, (err: any) => {
   assert.equal(err.code, code, err.message);
   if (words) assert.match(err.message, words);
@@ -126,10 +130,10 @@ test('with the switch off every read says off, every write is refused, and no ne
   for (const path of ['?locationId=waunakee', '/report', `/marks?ruleId=${weaponRule}`, '/sales/pos-0000000000000001']) {
     assert.deepEqual((await good(call(owner, 'GET', '/v1/pro-shop/discounts' + path))), { on: false }, path);
   }
-  for (const [path, body] of [['', ruleBody()], ['/quote', { locationId: 'waunakee', lines: cart(['tee']) }], ['/marks', { ruleId: weaponRule, memberId: MEMBER, action: 'add' }], ['/admins', { email: 'new.manager@example.test' }]] as const) {
+  for (const [path, body] of [['', ruleBody()], ['/quote', { locationId: 'waunakee', lines: cart(['tee']) }], ['/marks', { ruleId: weaponRule, memberId: MEMBER, action: 'add' }], ['/admins', { email: 'new.manager@example.test' }], ['/givers', { email: 'new.giver@example.test' }]] as const) {
     await refused(call(owner, 'POST', '/v1/pro-shop/discounts' + path, body), 409, 'discounts_off', /^Discounts are not on yet\. Nothing was (saved|charged)\.$/);
   }
-  for (const table of ['shop_discount_admins', 'shop_discount_marks', 'shop_discount_sales', 'shop_discount_uses', 'shop_discount_rule_targets']) assert.equal(await count(table), 0, table);
+  for (const table of ['shop_discount_admins', 'shop_discount_givers', 'shop_discount_marks', 'shop_discount_sales', 'shop_discount_uses', 'shop_discount_rule_targets']) assert.equal(await count(table), 0, table);
   assert.equal(await count(`audit_log where action like 'shop_%discount%' or action = 'shop_free_sale'`), 0);
   // A cart with no discount asks the new tables nothing, on or off.
   const asked: string[] = [];
@@ -142,9 +146,10 @@ test('with the switch off every read says off, every write is refused, and no ne
 
 test('an owner says what the free weapon covers: one size, spelled the way the item spells it', async () => {
   const list = await good(call(owner, 'GET', '/v1/pro-shop/discounts?locationId=waunakee'));
-  assert.deepEqual([list.role, list.mayManage, list.mayManual, list.freeEmailOn], ['owner', true, true, false]);
+  // An owner sets up discounts. Giving by hand is another list, and it starts empty.
+  assert.deepEqual([list.role, list.mayManage, list.mayManual, list.mayHand, list.freeEmailOn, list.givers, list.usedUp], ['owner', true, false, false, false, [], []]);
   const seeded = list.allRules.find((rule: any) => rule.id === weaponRule);
-  assert.deepEqual([seeded.coversNothing, seeded.usedCount, seeded.words], [true, 0, 'Free. Covers nothing now. Only students on ADP. Once per student. Front desk, instructors and school leads may use it.']);
+  assert.deepEqual([seeded.coversNothing, seeded.usedCount, seeded.words], [true, 0, 'Free. Covers nothing now. Only students on ADP and Tiger Leaders. Once per student. Front desk, instructors and school leads may use it.']);
   // A rule that covers nothing is not offered at the register.
   const offered = async () => (await good(call(desk, 'GET', '/v1/pro-shop/discounts?locationId=waunakee'))).rules.map((rule: any) => rule.id).includes(weaponRule);
   assert.equal(await offered(), false);
@@ -152,7 +157,7 @@ test('an owner says what the free weapon covers: one size, spelled the way the i
   const saved = await good(call(owner, 'POST', '/v1/pro-shop/discounts', { ...asSaved, locationId: 'waunakee', targets: [{ target: 'variant', itemId: item.weapon, variant: ' youth ' }, { target: 'variant', itemId: item.weapon, variant: 'YOUTH' }] }));
   const after = saved.allRules.find((rule: any) => rule.id === weaponRule);
   assert.deepEqual(after.targets.map((target: any) => [target.target, target.variant, target.name, target.live]), [['variant', 'Youth', 'Combat Weapon Dragon in Youth', true]]);
-  assert.equal(after.words, 'Free. Only Combat Weapon Dragon in Youth. Only students on ADP. Once per student. Front desk, instructors and school leads may use it.');
+  assert.equal(after.words, 'Free. Only Combat Weapon Dragon in Youth. Only students on ADP and Tiger Leaders. Once per student. Front desk, instructors and school leads may use it.');
   assert.deepEqual([after.coversNothing, after.systemKey, after.updatedBy], [false, 'adp_weapon', 'owner@example.test']);
   assert.equal(await offered(), true);
   // An item that is taken out of the shop is no longer covered, and the rule says so.
@@ -275,8 +280,8 @@ test('the price of a cart: the server decides, a free weapon and a shirt come to
 
 test('the free weapon is for students on ADP, and a saved change to ADP is enough', async () => {
   const ask = (memberId: string | null, variant = 'Youth') => quote(desk, { lines: cart(['weapon', 1, variant]), memberId, discounts: [{ line: 0, ruleId: weaponRule }] });
-  await refused(ask(null), 400, 'bad_discount', /^Pick the student first\. ADP free combat weapon is only for students on ADP\. Nothing was charged\.$/);
-  await refused(ask(plain), 400, 'bad_discount', /^ADP free combat weapon is only for students on ADP\. Nothing was charged\.$/);
+  await refused(ask(null), 400, 'bad_discount', /^Pick the student first\. ADP free combat weapon is only for students on ADP or Tiger Leaders\. Nothing was charged\.$/);
+  await refused(ask(plain), 400, 'bad_discount', /^ADP free combat weapon is only for students on ADP or Tiger Leaders\. Nothing was charged\.$/);
   // The upgrade keeps the old plan two more months. That is when the student comes for the weapon.
   assert.equal((await good(ask(upgrading))).totalCents, 0);
   assert.equal((await good(ask(second))).totalCents, 0);
@@ -293,20 +298,67 @@ test('the free weapon is for students on ADP, and a saved change to ADP is enoug
   assert.deepEqual(await owedTo(plain), []);
 });
 
-test('a discount by hand is for owners and discount managers, and needs a reason', async () => {
+test('a discount by hand is only for a login on the short list, owners and discount managers included, and needs a reason', async () => {
   const hand = (who: string, manual: unknown, reason?: string) => quote(who, { lines: cart(['hoodie']), discounts: [{ line: 0, manual, reason }] });
-  await refused(hand(desk, { kind: 'free' }, 'Damaged box'), 400, 'bad_discount', /^Only an owner or a discount manager can do this\. Nothing was charged\.$/);
-  await refused(hand(plainLead, { kind: 'percent', percent: 10 }, 'Damaged box'), 400, 'bad_discount', /Only an owner or a discount manager/);
-  await refused(hand(owner, { kind: 'free' }), 400, 'bad_discount', /^Type a reason of 3 to 200 letters\. Nothing was charged\.$/);
-  await refused(hand(owner, { kind: 'free' }, 'no'), 400, 'bad_discount', /Type a reason/);
-  await refused(hand(owner, { kind: 'percent', percent: 100 }, 'Damaged box'), 400, 'bad_discount', /1 to 99/);
-  const half = await good(hand(owner, { kind: 'percent', percent: 15 }, ' Damaged  box '));
+  // A discount manager with a verified email, to show that setting up discounts does not grant this.
+  await good(call(owner, 'POST', '/v1/pro-shop/discounts/admins', { email: 'manager@example.test' }));
+  const boss = login({ email: 'manager@example.test', canFinance: true, platformRole: 'school_lead', emailVerified: true });
+  assert.deepEqual([(await good(call(boss, 'GET', '/v1/pro-shop/discounts?locationId=waunakee'))).role, await count('shop_discount_givers')], ['manager', 0]);
+  // The list starts empty, so the server refuses everyone: the front desk, a lead, a discount manager, and an owner.
+  for (const who of [desk, plainLead, boss, owner, listed]) {
+    await refused(hand(who, { kind: 'free' }, 'Damaged box'), 403, 'forbidden', HAND_ONLY);
+    await refused(hand(who, { kind: 'percent', percent: 10 }, 'Damaged box'), 403, 'forbidden', HAND_ONLY);
+    const list = await good(call(who, 'GET', '/v1/pro-shop/discounts?locationId=waunakee'));
+    assert.deepEqual([list.mayManual, list.mayHand], [false, false]);
+  }
+  // Only an owner of every school changes the list. A discount manager cannot, and neither can a lead or the front desk.
+  for (const who of [boss, manager, plainLead, desk]) {
+    await refused(call(who, 'POST', '/v1/pro-shop/discounts/givers', { email: 'desk@example.test' }), 403, 'forbidden', /^Only an owner can change who gives by hand and takes back\. Nothing was saved\.$/);
+  }
+  // An owner login limited to some schools carries the staff role. It is not an owner of every school.
+  const someSchools = login({ role: 'staff', email: 'part.owner@example.test', locationIds: ['waunakee'], canFinance: true, platformRole: 'owner', emailVerified: true });
+  await refused(call(someSchools, 'POST', '/v1/pro-shop/discounts/givers', { email: 'desk@example.test' }), 403, 'forbidden');
+  await refused(call(owner, 'POST', '/v1/pro-shop/discounts/givers', { email: 'not an email' }), 400, 'bad_email');
+  assert.equal(await count('shop_discount_givers'), 0);
+  const added = await good(call(owner, 'POST', '/v1/pro-shop/discounts/givers', { email: ' Owner@Example.test ' }));
+  assert.deepEqual(added.givers.map((row: any) => [row.email, row.addedBy]), [['owner@example.test', 'owner@example.test']]);
+  await good(call(owner, 'POST', '/v1/pro-shop/discounts/givers', { email: 'owner@example.test' }));
+  // The list of discount managers is not touched by it, and only an owner reads either list.
+  assert.deepEqual((await good(call(owner, 'GET', '/v1/pro-shop/discounts?locationId=waunakee'))).admins.map((row: any) => row.email), ['manager@example.test']);
+  assert.equal('givers' in (await good(call(boss, 'GET', '/v1/pro-shop/discounts?locationId=waunakee'))), false);
+  // On the list, and Google says the email is verified: allowed. The same email without that is still refused.
+  await refused(hand(owner, { kind: 'free' }, 'Damaged box'), 403, 'forbidden', HAND_ONLY);
+  assert.deepEqual([await isHandGiver(pool, LISTED), await isHandGiver(pool, OWNER), await isHandGiver(pool, { ...LISTED, viewAs: { name: 'x' } }), await isHandGiver(pool, { ...LISTED, role: 'guardian' }), await isHandGiver(pool, null)],
+    [true, false, false, false, false]);
+  for (const who of [desk, plainLead, boss]) await refused(hand(who, { kind: 'free' }, 'Damaged box'), 403, 'forbidden', HAND_ONLY);
+  const mine = await good(call(listed, 'GET', '/v1/pro-shop/discounts?locationId=waunakee'));
+  assert.deepEqual([mine.mayManual, mine.mayHand, mine.givers.map((row: any) => row.email)], [true, true, ['owner@example.test']]);
+  await refused(hand(listed, { kind: 'free' }), 400, 'bad_discount', /^Type a reason of 3 to 200 letters\. Nothing was charged\.$/);
+  await refused(hand(listed, { kind: 'free' }, 'no'), 400, 'bad_discount', /Type a reason/);
+  await refused(hand(listed, { kind: 'percent', percent: 100 }, 'Damaged box'), 400, 'bad_discount', /1 to 99/);
+  const half = await good(hand(listed, { kind: 'percent', percent: 15 }, ' Damaged  box '));
   assert.deepEqual([half.discountCents, half.priceCents, half.taxCents, half.totalCents], [599, 3400, 187, 3587]);
   assert.deepEqual(half.lines[0].discount, { ruleId: null, name: 'Discount', code: null, kind: 'percent', offCents: 599, reason: 'Damaged box' });
-  const five = await good(hand(owner, { kind: 'amount', amountCents: 500 }, 'Price match'));
+  const five = await good(hand(listed, { kind: 'amount', amountCents: 500 }, 'Price match'));
   assert.deepEqual([five.discountCents, five.totalCents], [500, 3691]);
-  const free = await good(hand(owner, { kind: 'free' }, 'Gift for a helper'));
+  const free = await good(hand(listed, { kind: 'free' }, 'Gift for a helper'));
   assert.deepEqual([free.totalCents, free.lines[0].discount.name, free.lines[0].discount.kind], [0, 'Free item', 'comp']);
+  // The list alone grants it: a front desk login on it may, and it gets no other power with it.
+  await good(call(owner, 'POST', '/v1/pro-shop/discounts/givers', { email: 'desk@example.test' }));
+  const deskGiver = login({ email: 'desk@example.test', platformRole: 'front_desk', emailVerified: true });
+  assert.equal((await good(hand(deskGiver, { kind: 'free' }, 'Gift for a helper'))).totalCents, 0);
+  const theirs = await good(call(deskGiver, 'GET', '/v1/pro-shop/discounts?locationId=waunakee'));
+  assert.deepEqual([theirs.role, theirs.mayManage, theirs.mayManual, 'allRules' in theirs, 'givers' in theirs], ['front_desk', false, true, false, false]);
+  await refused(call(deskGiver, 'POST', '/v1/pro-shop/discounts', ruleBody({ name: 'Not theirs to make' })), 403, 'forbidden');
+  await refused(call(deskGiver, 'POST', '/v1/pro-shop/discounts/givers', { email: 'coach@example.test' }), 403, 'forbidden');
+  const removed = await good(call(owner, 'POST', '/v1/pro-shop/discounts/givers', { email: 'desk@example.test', remove: true }));
+  assert.deepEqual(removed.givers.map((row: any) => row.email), ['owner@example.test']);
+  await refused(hand(deskGiver, { kind: 'free' }, 'Gift for a helper'), 403, 'forbidden', HAND_ONLY);
+  const log = (await pool.query(`select actor_email, entity_type, detail from audit_log where action = 'shop_discount_giver' order by at, id`)).rows;
+  assert.deepEqual(log.map(row => [row.actor_email, row.entity_type, row.detail.email, row.detail.change]), [
+    ['owner@example.test', 'shop_discount_giver', 'owner@example.test', 'added'], ['owner@example.test', 'shop_discount_giver', 'desk@example.test', 'added'],
+    ['owner@example.test', 'shop_discount_giver', 'desk@example.test', 'removed']]);
+  await good(call(owner, 'POST', '/v1/pro-shop/discounts/admins', { email: 'manager@example.test', remove: true }));
 });
 
 test('a student marked as already given cannot get it again, until someone says they are still owed', async () => {
@@ -381,16 +433,28 @@ test('a sale of items priced $0.00 has no discount, and is still on record as a 
     { status: 'done', list_cents: 0, off_cents: 0, total_cents: 0, uses: 0 });
   assert.equal(await count(`audit_log where action = 'shop_free_sale' and detail->>'saleKey' = 'pos-zero-priced-000001'`), 1);
   // A discount on something that costs nothing is no discount.
-  const asked = await ring('pos-zero-priced-000002', cart(['freebie']), { actor: OWNER, asks: [{ line: 0, manual: { kind: 'free' }, reason: 'Welcome gift' }] });
+  const asked = await ring('pos-zero-priced-000002', cart(['freebie']), { actor: LISTED, asks: [{ line: 0, manual: { kind: 'free' }, reason: 'Welcome gift' }] });
   assert.deepEqual(asked.applied, [{ offCents: 0, discount: null, use: null }]);
   await pool.query(`update pro_shop_items set active = false where id = $1`, [freebie]);
 });
 
-test('giving another one is for an owner or a discount manager, with a reason, and it is on record', async () => {
+test('giving another one is only for a login on the short list, with a reason, and it is on record', async () => {
   const again = (actor: any, reason?: string) => ring('pos-second-weapon-000001', cart(['weapon', 1, 'Youth']), { actor, memberId: MEMBER, asks: [{ line: 0, ruleId: weaponRule, overLimit: true, reason }] });
-  await rejects(again(DESK, 'Lost the first one'), 'bad_discount', /^Only an owner or a discount manager can do this\. Nothing was charged\.$/);
-  await rejects(again(OWNER), 'bad_discount', /^Type a reason of 3 to 200 letters to give another one\. Nothing was charged\.$/);
-  const sale = await again(OWNER, 'Lost the first one');
+  await rejects(again(DESK, 'Lost the first one'), 'forbidden', HAND_ONLY);
+  // An owner whose login is not on the list, and a discount manager, are refused the same way.
+  await rejects(again(OWNER, 'Lost the first one'), 'forbidden', HAND_ONLY);
+  await pool.query(`insert into shop_discount_admins (email) values ('desk@example.test')`);
+  await rejects(again(actorOf({ emailVerified: true }), 'Lost the first one'), 'forbidden', HAND_ONLY);
+  await pool.query(`delete from shop_discount_admins where email = 'desk@example.test'`);
+  // Nobody is signed in on an automatic order, so it can never go over a limit.
+  await rejects(applyDiscounts(pool, { lines: [{ kind: 'item', refId: 'weapon', amountCents: 4500, qty: 1, variant: 'Youth', stockLine: 0 }], locationId: 'waunakee', on: TODAY, actor: null, system: true, memberId: MEMBER,
+    asks: [{ line: 0, ruleId: weaponRule, overLimit: true, reason: 'Lost the first one' }] }), 'forbidden', HAND_ONLY);
+  await rejects(again(LISTED), 'bad_discount', /^Type a reason of 3 to 200 letters to give another one\. Nothing was charged\.$/);
+  // The register is told the limit is used up for this student, so it can offer "give it anyway" to a listed login only.
+  assert.deepEqual((await good(call(listed, 'GET', `/v1/pro-shop/discounts?locationId=waunakee&memberId=${MEMBER}`))).usedUp, [weaponRule]);
+  assert.deepEqual((await good(call(listed, 'GET', `/v1/pro-shop/discounts?locationId=waunakee&memberId=${upgrading}`))).usedUp, []);
+  assert.deepEqual((await good(call(listed, 'GET', '/v1/pro-shop/discounts?locationId=waunakee'))).usedUp, []);
+  const sale = await again(LISTED, 'Lost the first one');
   assert.equal(sale.record.uses[0].overLimit, true);
   await withTx(pool, client => recordFreeSale(client, sale.record));
   assert.deepEqual(await one(`select over_limit, reason, actor_email from shop_discount_uses where sale_key = 'pos-second-weapon-000001'`), { over_limit: true, reason: 'Lost the first one', actor_email: 'owner@example.test' });
@@ -625,7 +689,7 @@ test('the free custom uniform covers the standard uniform, and the family pays t
   const { words: _w, targets: _t, coversNothing: _c, usedCount: _u, marksCount: _m, memberName: _n, ...asSaved } = seeded;
   const saved = await good(call(owner, 'POST', '/v1/pro-shop/discounts', { ...asSaved, locationId: 'waunakee', targets: [{ target: 'custom', customProduct: 'uniform' }] }));
   assert.equal(saved.allRules.find((rule: any) => rule.id === uniformRule).words,
-    'Free up to the price of a standard ATA Middleweight uniform. Only a custom uniform. Only students on ADP. Once per student. Front desk, instructors and school leads may use it.');
+    'Free up to the price of a standard ATA Middleweight uniform. Only a custom uniform. Only students on ADP and Tiger Leaders. Once per student. Front desk, instructors and school leads may use it.');
   const lines = [{ refId: orderId, description: fancy.name, qty: 1, variant: fancy.variant, stockLine: 0 }];
   const got = await good(quote(desk, { lines, memberId: MEMBER, discounts: [{ line: 0, ruleId: uniformRule }] }));
   assert.deepEqual([got.subtotalCents, got.discountCents, got.priceCents, got.taxCents, got.totalCents], [26900, 19900, 7000, 385, 7385]);
@@ -721,11 +785,65 @@ test('one discounted sale, for the Sales tab', async () => {
   assert.deepEqual([sale.mayTakeBack, sale.sale.status, sale.sale.totalCents, sale.sale.studentName, sale.sale.source], [false, 'done', 0, 'Riley Sample', 'desk']);
   assert.deepEqual(sale.uses.map((use: any) => [use.ruleName, use.itemName, use.variant, use.offCents, use.status, use.orderKey, use.orderLineId]),
     [['ADP free combat weapon', 'Combat Weapon Dragon', 'Youth', 4500, 'applied', 'sale:pos-free-weapon-0000001:0', null]]);
-  assert.equal((await good(call(owner, 'GET', '/v1/pro-shop/discounts/sales/pos-free-weapon-0000001'))).mayTakeBack, true);
+  // Take back is offered to a login on the short list only. An owner whose login is not on it does not get it.
+  assert.equal((await good(call(owner, 'GET', '/v1/pro-shop/discounts/sales/pos-free-weapon-0000001'))).mayTakeBack, false);
+  assert.equal((await good(call(listed, 'GET', '/v1/pro-shop/discounts/sales/pos-free-weapon-0000001'))).mayTakeBack, true);
   const veronaDesk = login({ email: 'verona.desk@example.test', platformRole: 'front_desk', locationIds: ['verona'] });
   for (const [who, key] of [[veronaDesk, 'pos-free-weapon-0000001'], [desk, 'pos-no-such-sale-000001'], [desk, 'x']] as const) {
     await refused(call(who, 'GET', `/v1/pro-shop/discounts/sales/${key}`), 404, 'not_found', /^That sale was not found\.$/);
   }
+});
+
+test('a Tiger Leaders member is owed the same two free items as ADP, once each, and Legacy is not', async () => {
+  for (const [name, group] of [['Test Tiger Leaders', 'tigers'], ['Test Legacy', 'legacy']]) {
+    await pool.query(`insert into class_access_plans (name_key, name, plan_group, per_week) values (public.class_name_key($1), $1, $2, null) on conflict (name_key) do update set plan_group = excluded.plan_group`, [name, group]);
+  }
+  const tiger = await kid('Tatum', 'Test Tiger Leaders');
+  const legacy = await kid('Lennox', 'Test Legacy');
+  await pool.query(`update members set birth_date = $2 where id = $1`, [tiger, addDays(TODAY, -(11 * 365 + 40))]);
+  assert.deepEqual((await pool.query(`select system_key, plan_groups, per_member_limit, email_family from shop_discount_rules where system_key is not null order by system_key`)).rows, [
+    { system_key: 'adp_uniform', plan_groups: ['adp', 'tigers'], per_member_limit: 1, email_family: false },
+    { system_key: 'adp_weapon', plan_groups: ['adp', 'tigers'], per_member_limit: 1, email_family: false }]);
+  const list = (memberId: string) => good(call(desk, 'GET', `/v1/pro-shop/discounts?locationId=waunakee&memberId=${memberId}`));
+  const mine = await list(tiger);
+  assert.deepEqual(mine.owed.map((row: any) => [row.systemKey, row.left]).sort(), [['adp_uniform', 1], ['adp_weapon', 1]]);
+  // The words under each rule name who it covers.
+  for (const row of mine.owed) assert.match(row.words, /Only students on ADP and Tiger Leaders\. Once per student\./);
+  // The age is for the size hint. Only a whole number of years is sent, never the birth date.
+  assert.deepEqual(mine.member, { id: tiger, name: 'Tatum Sample', firstName: 'Tatum', age: 11 });
+  assert.deepEqual([(await list(MEMBER)).member.age, mine.usedUp], [null, []]);
+  assert.deepEqual((await list(legacy)).owed, []);
+  const weapon = (memberId: string) => quote(desk, { lines: cart(['weapon', 1, 'Youth']), memberId, discounts: [{ line: 0, ruleId: weaponRule }] });
+  assert.equal((await good(weapon(tiger))).totalCents, 0);
+  await refused(weapon(legacy), 400, 'bad_discount', /^ADP free combat weapon is only for students on ADP or Tiger Leaders\. Nothing was charged\.$/);
+  // The free uniform is worth the standard Middleweight uniform. The Adidas upgrade costs the difference: $50.00, plus tax.
+  const prices = await readPrices(pool as any);
+  const adidas = priceCustom(prices, 'uniform', { style: 'adi-open', size: '3' });
+  const standard = priceCustom(prices, 'uniform', { style: 'ata-mid', size: '3' });
+  assert.deepEqual([standard.priceCents, adidas.priceCents - standard.priceCents], [19900, 5000]);
+  const adidasId = await saveCustom(pool as any, { locationId: 'waunakee', memberId: tiger, familyId: FAMILY, priced: adidas, createdBy: 'desk@example.test' } as any);
+  const uniform = (memberId: string) => quote(desk, { lines: [{ refId: adidasId, description: adidas.name, qty: 1, variant: adidas.variant, stockLine: 0 }], memberId, discounts: [{ line: 0, ruleId: uniformRule }] });
+  const upgrade = await good(uniform(tiger));
+  assert.deepEqual([upgrade.subtotalCents, upgrade.discountCents, upgrade.priceCents, upgrade.taxCents, upgrade.totalCents], [24900, 19900, 5000, 275, 5275]);
+  await refused(uniform(legacy), 400, 'bad_discount', /only for students on ADP or Tiger Leaders/);
+  // Once: after the weapon is given, it is not owed again, the register is told the limit is used up, and a second one is refused.
+  const sale = await ring('pos-tiger-weapon-000001', cart(['weapon', 1, 'Youth']), { memberId: tiger, asks: [{ line: 0, ruleId: weaponRule }] });
+  assert.equal(sale.totals.totalCents, 0);
+  await withTx(pool, client => recordFreeSale(client, sale.record));
+  const after = await list(tiger);
+  assert.deepEqual([after.owed.map((row: any) => row.systemKey), after.usedUp], [['adp_uniform'], [weaponRule]]);
+  await refused(weapon(tiger), 409, 'discount_used', /^This student already had the ADP free combat weapon on /);
+  // A student on ADP and on Tiger Leaders is still one student: one weapon.
+  await onPlan(tiger, 'Test ADP');
+  assert.deepEqual((await list(tiger)).owed.map((row: any) => row.systemKey), ['adp_uniform']);
+  await refused(weapon(tiger), 409, 'discount_used');
+  // The two free items never send an email of their own. The welcome email covers them.
+  const seeded = (await good(call(owner, 'GET', '/v1/pro-shop/discounts?locationId=waunakee'))).allRules.find((rule: any) => rule.id === weaponRule);
+  const { words: _w, coversNothing: _c, usedCount: _u, marksCount: _m, memberName: _n, ...asSaved } = seeded;
+  await flag('shop_free_email', true);
+  await refused(call(owner, 'POST', '/v1/pro-shop/discounts', { ...asSaved, locationId: 'waunakee', emailFamily: true }), 400, 'bad_rule', /^This free item never emails the family\. The welcome email covers it\. Nothing was saved\.$/);
+  await flag('shop_free_email', false);
+  assert.equal((await one(`select email_family from shop_discount_rules where id = $1`, [weaponRule])).email_family, false);
 });
 
 test('with the switch off again the rows stay, and the register reads none of them', async () => {

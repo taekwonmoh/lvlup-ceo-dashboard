@@ -201,7 +201,7 @@
     return html + '<div class="event-actions">' +
       (record.body.mayTakeBack && live.length ? '<button type="button" class="big" data-act="pos-sales-free-take"' + off + '>Take back</button>' : '') +
       (free && sale.status === 'done' && MAILED[sale.emailStatus] ? '<button type="button" class="big" data-act="pos-sales-free-mail"' + off + '>' + (record.mailing ? 'Sending…' : 'Email the family again') + '</button>' : '') + '</div>' +
-      (!record.body.mayTakeBack && live.length ? '<p class="meta">Only an owner or a discount manager can take this back.</p>' : '');
+      (!record.body.mayTakeBack && live.length ? '<p class="meta">Only a person on the list "Who may give by hand and take back" can take this back. An owner changes that list on Inventory.</p>' : '');
   }
 
   function sendTakeBack(ctx, shop) {

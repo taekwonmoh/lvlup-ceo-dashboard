@@ -129,6 +129,21 @@ export async function isDiscountManager(db: Pick<Sql, 'query'>, actor: Actor): P
   return !!(await db.query(`select 1 from shop_discount_admins where email = $1`, [email])).rowCount;
 }
 
+/**
+ * On the second, shorter list: who may give by hand. Only a login on it may give a discount or a free
+ * item with no rule, give a rule's item again over its limit, and take a free item back. An owner or a
+ * discount manager who is not on it may not. The list starts empty. Like the other list, the email
+ * must be one Google has verified, and a login that is viewing as someone else never counts.
+ */
+export async function isHandGiver(db: Pick<Sql, 'query'>, actor: Actor | null | undefined): Promise<boolean> {
+  if (!actor || (actor.role !== 'admin' && actor.role !== 'staff') || actor.viewAs || actor.emailVerified !== true) return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  if (!email) return false;
+  return !!(await db.query(`select 1 from shop_discount_givers where email = $1`, [email])).rowCount;
+}
+/** What a login that is not on that list reads. The caller adds what did not happen. */
+export const HAND_ONLY = 'Only a person on the list "Who may give by hand and take back" can do this. An owner changes that list on Inventory.';
+
 export async function roleOf(db: Pick<Sql, 'query'>, actor: Actor): Promise<DiscountRole | null> {
   return discountRole(actor, await isDiscountManager(db, actor));
 }
@@ -260,7 +275,8 @@ export async function usedBy(db: Pick<Sql, 'query'>, ruleId: string, memberId: s
   return { count: all.length, last: all.length ? { on: chicagoDay(all[0].at), how: all[0].how } : null };
 }
 
-async function usedInAll(db: Pick<Sql, 'query'>, ruleId: string, exceptSaleKey: string | null): Promise<number> {
+/** How often this rule was used by anyone: sales that are held or done. */
+export async function usedInAll(db: Pick<Sql, 'query'>, ruleId: string, exceptSaleKey: string | null = null): Promise<number> {
   return Number((await db.query(
     `select count(distinct u.sale_key)::int as n from shop_discount_uses u
       where u.rule_id = $1 and u.status in ('held', 'applied') and u.sale_key is distinct from $2 and not ${STALE_HOLD}`, [ruleId, exceptSaleKey])).rows[0].n);
@@ -318,7 +334,13 @@ export async function applyDiscounts(db: Pick<Sql, 'query'>, input: ApplyInput):
     role = await roleOf(db, input.actor);
     if (!role) throw new CrmError(403, 'forbidden', 'Staff only.');
   }
-  const boss = isBoss(role);
+  // Giving by hand and going over a limit are for the people on the short list only. An owner or a
+  // discount manager who is not on it is refused, and so is an automatic order. Asked once, when needed.
+  let hand: boolean | null = null;
+  const mayHand = async () => {
+    if (hand == null) hand = input.system ? false : await isHandGiver(db, input.actor);
+    return hand;
+  };
   const things = await cartThings(db, lines);
   const picked = [...new Set(asks.flatMap(ask => (ask.ruleId ? [ask.ruleId] : [])))];
   const rules = new Map((picked.length ? await loadRules(db, { ids: picked }) : []).map(rule => [rule.id, rule]));
@@ -385,9 +407,9 @@ export async function applyDiscounts(db: Pick<Sql, 'query'>, input: ApplyInput):
   for (const ask of asks) {
     const thing = thingAt(ask.line);
     const reason = cleanReason(ask.reason);
-    if (ask.overLimit && (!boss || !reason)) throw badDiscount(boss ? 'Type a reason of 3 to 200 letters to give another one.' : 'Only an owner or a discount manager can do this.');
+    if ((ask.overLimit || ask.manual) && !await mayHand()) throw badDiscount(HAND_ONLY, 'forbidden', 403);
+    if (ask.overLimit && !reason) throw badDiscount('Type a reason of 3 to 200 letters to give another one.');
     if (ask.manual) {
-      if (!boss) throw badDiscount('Only an owner or a discount manager can do this.');
       if (!reason) throw badDiscount('Type a reason of 3 to 200 letters.');
       slots[ask.line] = { rule: null, pick: manualPick(ask.manual, `hand:${ask.line}`), reason, overLimit: false };
       continue;

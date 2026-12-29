@@ -88,10 +88,13 @@ before(async () => {
   await add('rare', 'Combat Weapon Rare', 'Weapons', 4500, ['Youth']);
   await add('tee', 'Team Tee', 'Apparel', 2500, ['S', 'M']);
   await flag('shop_discounts', true);
+  await good(call(owner, 'POST', '/v1/pro-shop/discounts/givers', { email: 'owner@example.test' }));
   freeRule = await save({ name: 'Free weapon', kind: 'comp', percent: null, appliesTo: 'chosen', targets: [{ target: 'item', itemId: item.weapon }, { target: 'item', itemId: item.rare }] });
   tenOff = await save({});
   once = await save({ name: 'One free weapon', kind: 'comp', percent: null, appliesTo: 'chosen', targets: [{ target: 'item', itemId: item.weapon }], audience: 'members', perMemberLimit: 1, piecesPerUse: 1 });
 });
+// The owner, signed in with an email Google has verified, and on the list of who may give by hand and take back.
+const giver = login({ role: 'admin', email: 'owner@example.test', locationIds: [], canFinance: true, platformRole: 'owner', emailVerified: true });
 after(closeDesk);
 beforeEach(async () => {
   await clearMoney();
@@ -186,9 +189,9 @@ test('an unclear charge keeps its discounts held, past the daily step, and count
   assert.equal(gateway.sent.filter(row => row.name === 'createTransactionRequest').length, 1);
   // Take back cannot free it. After an hour the words say where the charge is settled.
   await pool.query(`update shop_discount_uses set created_at = now() - interval '10 minutes' where sale_key = $1`, [key]);
-  await refused(takeBack(owner, key, { reason: 'Free the limit' }), 409, 'sale_unclear', /^This sale is not finished yet\. Try again in a few minutes\. Nothing was changed\.$/);
+  await refused(takeBack(giver, key, { reason: 'Free the limit' }), 409, 'sale_unclear', /^This sale is not finished yet\. Try again in a few minutes\. Nothing was changed\.$/);
   await pool.query(`update shop_discount_uses set created_at = now() - interval '2 days' where sale_key = $1`, [key]);
-  await refused(takeBack(owner, key, { reason: 'Free the limit' }), 409, 'sale_unclear', /^We do not know if this card was charged\. Settle it under Billing, Charges to check, first\. Nothing was changed\.$/);
+  await refused(takeBack(giver, key, { reason: 'Free the limit' }), 409, 'sale_unclear', /^We do not know if this card was charged\. Settle it under Billing, Charges to check, first\. Nothing was changed\.$/);
   // The held sale keeps its items.
   await good(start(desk, key, cart(['tee', 4, 'M']), 'card'));
   assert.equal((await one(`select jsonb_array_length(lines) as n from pro_shop_sale_stock where sale_key = $1`, [key])).n, 2);
@@ -283,7 +286,7 @@ test('a free piece and a paid piece of the same item, both on order: a refund ca
   assert.deepEqual((await uses(key)).map(use => use.status), ['applied']);
 });
 
-test('take back: owners and discount managers, with a reason, once', async () => {
+test('take back: only a login on the short list, with a reason, once', async () => {
   const sell = async (sku: string) => {
     const key = newKey();
     const lines = cart([sku, 1, 'Youth']);
@@ -295,37 +298,48 @@ test('take back: owners and discount managers, with a reason, once', async () =>
   const first = await sell('weapon');
   await good(stock(desk, 'finish', first));
   assert.equal(await shelf('weapon'), 2);
-  await refused(takeBack(desk, first, { reason: 'Wrong size', restock: true }), 403, 'forbidden', /^Only an owner or a discount manager can do this\. Nothing was changed\.$/);
-  await refused(takeBack(manager, first, { reason: 'Wrong size', restock: true }), 403, 'forbidden');
-  await refused(takeBack(owner, first, { restock: true }), 400, 'bad_reason', /^Type a reason of 3 to 200 letters\. Nothing was changed\.$/);
-  await refused(takeBack(owner, 'pos-9999999999999999', { reason: 'Wrong size' }), 404, 'not_found');
-  const back = await good(takeBack(owner, first, { reason: 'Wrong size', restock: true }));
+  // Take back is for a login on the short list only. The front desk, a manager, a discount manager and an owner are all refused.
+  await good(call(owner, 'POST', '/v1/pro-shop/discounts/admins', { email: 'desk@example.test' }));
+  const discountManager = login({ email: 'desk@example.test', platformRole: 'front_desk', emailVerified: true });
+  for (const who of [desk, manager, discountManager, owner]) {
+    await refused(takeBack(who, first, { reason: 'Wrong size', restock: true }), 403, 'forbidden',
+      /^Only a person on the list "Who may give by hand and take back" can do this\. An owner changes that list on Inventory\. Nothing was changed\.$/);
+  }
+  assert.deepEqual([await shelf('weapon'), await saleStatus(first), await count(`audit_log where action = 'shop_discount_void'`)], [2, 'done', 0]);
+  await refused(takeBack(giver, first, { restock: true }), 400, 'bad_reason', /^Type a reason of 3 to 200 letters\. Nothing was changed\.$/);
+  await refused(takeBack(giver, 'pos-9999999999999999', { reason: 'Wrong size' }), 404, 'not_found');
+  const back = await good(takeBack(giver, first, { reason: 'Wrong size', restock: true }));
   assert.deepEqual([back.voided, back.already, back.message], [1, false, 'Taken back. 1 went back on the shelf count.']);
   assert.equal(await shelf('weapon'), 3);
   assert.deepEqual(await one(`select status, void_by, void_reason from shop_discount_uses where sale_key = $1`, [first]), { status: 'void', void_by: 'owner@example.test', void_reason: 'Wrong size' });
   assert.equal(await saleStatus(first), 'void');
   assert.equal(await count(`audit_log where action = 'shop_discount_void' and detail->>'saleKey' = $1`, [first]), 1);
   // Twice moves nothing.
-  const twice = await good(takeBack(owner, first, { reason: 'Wrong size', restock: true }));
+  const twice = await good(takeBack(giver, first, { reason: 'Wrong size', restock: true }));
   assert.deepEqual([twice.voided, twice.already, twice.message], [0, true, 'Already taken back.']);
   assert.equal(await shelf('weapon'), 3);
   assert.equal(await count(`audit_log where action = 'shop_discount_void'`), 1);
 
-  // A discount manager may, and without the tick the shelf count stays.
-  await good(call(owner, 'POST', '/v1/pro-shop/discounts/admins', { email: 'desk@example.test' }));
-  const discountManager = login({ email: 'desk@example.test', platformRole: 'front_desk', emailVerified: true });
+  // A front desk login on the list may, and without the tick the shelf count stays. Off the list it may not again.
+  await good(call(owner, 'POST', '/v1/pro-shop/discounts/givers', { email: 'desk@example.test' }));
   const second = await sell('weapon');
   await good(stock(desk, 'finish', second));
   assert.equal(await shelf('weapon'), 2);
+  // The same email with no word from Google that it is verified is still refused.
+  await refused(takeBack(desk, second, { reason: 'Lost it' }), 403, 'forbidden');
   const kept = await good(takeBack(discountManager, second, { reason: 'Lost it' }));
   assert.equal(kept.message, 'Taken back. The shelf count was not changed.');
   assert.equal(await shelf('weapon'), 2);
+  await good(call(owner, 'POST', '/v1/pro-shop/discounts/givers', { email: 'desk@example.test', remove: true }));
   await good(call(owner, 'POST', '/v1/pro-shop/discounts/admins', { email: 'desk@example.test', remove: true }));
+  const third = await sell('weapon');
+  await refused(takeBack(discountManager, third, { reason: 'Lost it' }), 403, 'forbidden');
+  await good(takeBack(giver, third, { reason: 'Rang by mistake' }));
 
   // Before the stock step: the sale is closed as removed and nothing leaves the shelf.
   const early = await sell('weapon');
   await refused(stock(desk, 'drop', early), 409, 'free_sale_on_record');
-  await good(takeBack(owner, early, { reason: 'Rang by mistake', restock: true }));
+  await good(takeBack(giver, early, { reason: 'Rang by mistake', restock: true }));
   assert.equal((await one(`select status from pro_shop_sale_stock where sale_key = $1`, [early])).status, 'dropped');
   assert.equal(await shelf('weapon'), 2);
   await refused(stock(desk, 'finish', early), 409, 'sale_removed');
@@ -333,7 +347,7 @@ test('take back: owners and discount managers, with a reason, once', async () =>
   // A piece that was still on order comes off Orders, and cannot be reopened there.
   const owed = await sell('rare');
   await good(stock(desk, 'finish', owed));
-  const gone = await good(takeBack(owner, owed, { reason: 'No longer wanted', restock: true }));
+  const gone = await good(takeBack(giver, owed, { reason: 'No longer wanted', restock: true }));
   assert.deepEqual([gone.lines[0].offOrders, gone.lines[0].backOnShelf, gone.message], [1, 0, 'Taken back. 1 came off Orders. The shelf count was not changed.']);
   const line = await one(`select id::text as id, status from pro_shop_desk_lines where request_key = $1`, [`sale:${owed}:0`]);
   assert.equal(line.status, 'canceled');
@@ -347,18 +361,18 @@ test('take back on a line with money paid only frees the discount, and one line 
   await good(start(owner, key, lines, 'cash'));
   await paidCash(key, lines, total, { discounts });
   // The stock step has not run. The other item still goes out, so it runs now, and then the weapon comes back.
-  const back = await good(takeBack(owner, key, { stockLines: [0], reason: 'Wrong size', restock: true }));
+  const back = await good(takeBack(giver, key, { stockLines: [0], reason: 'Wrong size', restock: true }));
   assert.deepEqual([back.voided, back.lines[0].backOnShelf], [1, 1]);
   assert.equal((await one(`select status from pro_shop_sale_stock where sale_key = $1`, [key])).status, 'done');
   assert.deepEqual([await shelf('weapon'), await shelf('tee')], [3, 4]);
   assert.equal(await saleStatus(key), 'done');
   // The paid line: no stock and no money move.
-  const paid = await good(takeBack(owner, key, { stockLines: [1], reason: 'Free the limit' }));
+  const paid = await good(takeBack(giver, key, { stockLines: [1], reason: 'Free the limit' }));
   assert.equal(paid.message, 'Taken back. The discount came off the record. No money moved. To return the item, use Refund.');
   assert.equal(await shelf('tee'), 4);
   assert.equal((await ledger(key)).length, 1);
   assert.deepEqual((await uses(key)).map(use => use.status), ['void', 'void']);
-  await refused(takeBack(owner, key, { stockLines: [7], reason: 'Wrong size' }), 404, 'not_found');
+  await refused(takeBack(giver, key, { stockLines: [7], reason: 'Wrong size' }), 404, 'not_found');
 });
 
 test('the receipt lists a discount by item, words and count, never by line number', () => {

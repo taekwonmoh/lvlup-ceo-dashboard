@@ -26,7 +26,7 @@ import { applyStockMove, sellableQty } from './pos-stock.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { discountRecord, priceSale } from './sale-pricing.ts';
 import { assertShopStaff, dropOwed } from './sale-returns.ts';
-import { cartThings, discountsOff, discountsOn, isBoss, recordFreeSale, roleOf, type StockEntry } from './shop-discount-store.ts';
+import { cartThings, discountsOff, discountsOn, HAND_ONLY, isHandGiver, recordFreeSale, roleOf, type StockEntry } from './shop-discount-store.ts';
 import { cleanReason, dollars, sameText } from './shop-discounts.ts';
 import { finishSaleIn, saleOrderKey } from './shop-sales.ts';
 import { lockStock, saveStock } from './shop-stock.ts';
@@ -290,8 +290,8 @@ export function takeBackWords(out: { already: boolean; lines: TakenBack[] }): st
 }
 
 async function takeBack(pool: SqlPool, actor: Actor, saleKey: string, body: Record<string, unknown>): Promise<Answer> {
-  const role = await roleOf(pool, actor);
-  if (!isBoss(role)) throw new CrmError(403, 'forbidden', 'Only an owner or a discount manager can do this. Nothing was changed.');
+  // Take back is for the people on the short list only. An owner or a discount manager who is not on it is refused.
+  if (!await isHandGiver(pool, actor)) throw new CrmError(403, 'forbidden', `${HAND_ONLY} Nothing was changed.`);
   const notFound = new CrmError(404, 'not_found', 'That sale was not found.');
   if (!claimKeyOk(saleKey)) throw notFound;
   const reason = cleanReason(body.reason);

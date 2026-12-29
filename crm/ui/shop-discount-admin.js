@@ -34,6 +34,8 @@
   var marks = null;
   /** The list of discount managers: { busy, message, ask }. */
   var admins = { busy: false, message: '', ask: '' };
+  /** The list of who may give by hand and take back: { busy, message, ask }. */
+  var givers = { busy: false, message: '', ask: '' };
   var reportOpen = false;
   var filters = cleanFilters();
   /** The answer of the report: { key, at, state, busy, body, message }. */
@@ -231,6 +233,9 @@
     return target.target === 'variant' ? name + ' in ' + target.variant : name;
   }
 
+  /** A line of a list starts with a capital. The sentence under the form keeps the small letter. */
+  function capital(text) { var value = String(text || ''); return value.charAt(0).toUpperCase() + value.slice(1); }
+
   function count(text) { return /^\d{1,6}$/.test(String(text).trim()) ? Number(String(text).trim()) : null; }
 
   function formWords() {
@@ -359,7 +364,7 @@
     boxes('pos-da-plan-', (list.body.planGroups || []).map(function (group) { return group.code; }), form.planGroups);
     boxes('pos-da-role-', ROLE_WORDS.map(function (role) { return role[0]; }), form.applyRoles);
     form.reasonRequired = ticked('pos-da-reason', form.reasonRequired);
-    form.emailFamily = ticked('pos-da-email', form.emailFamily);
+    form.emailFamily = form.systemKey ? false : ticked('pos-da-email', form.emailFamily);
     form.active = ticked('pos-da-active', form.active);
     // The automatic ADP orders count on these two staying free. The server refuses anything else.
     if (form.systemKey) form.kind = 'comp';
@@ -407,30 +412,44 @@
       return [item.name, item.category, item.group || ''].concat(item.sizes || []).join(' ').toLowerCase().indexOf(q) >= 0;
     });
     var picked = form.targets.length ? '<ul class="sda-targets">' + form.targets.map(function (target, index) {
-      return '<li><span>' + esc(targetName(target)) + '</span><button type="button" class="textbtn" data-act="pos-da-drop-target" data-index="' + index + '">Remove</button></li>';
+      return '<li><span>' + esc(capital(targetName(target))) + '</span><button type="button" class="textbtn" data-act="pos-da-drop-target" data-index="' + index + '">Remove</button></li>';
     }).join('') + '</ul>' : '<p class="meta">Nothing is chosen yet.</p>';
-    var options = function (rows) { return rows.map(function (row) { return '<option value="' + esc(row[0]) + '">' + esc(row[1]) + '</option>'; }).join(''); };
+    // What is already chosen says so, and cannot be added a second time.
+    var done = function (text) { return '<span class="sda-chosen">' + esc(text) + '</span>'; };
+    /** One box to pick from and its button. A choice that is already on the list cannot be picked again. */
+    var pickRow = function (label, id, button, rows, all) {
+      var open = rows.filter(function (row) { return !row[2]; });
+      if (!open.length) return '<div class="sda-add"><span class="meta">' + esc(label) + '</span>' + done(all) + '</div>';
+      return '<div class="sda-add"><label>' + esc(label) + '<select id="' + id + '">' + rows.map(function (row) {
+        return '<option value="' + esc(row[0]) + '"' + (row[2] ? ' disabled' : '') + '>' + esc(row[1] + (row[2] ? ', chosen' : '')) + '</option>';
+      }).join('') + '</select></label><button type="button" class="big" data-act="' + id + '">' + esc(button) + '</button></div>';
+    };
     var more = '';
     if (!free && (body.categories || []).length) {
-      more += '<div class="sda-add"><label>A whole category<select id="pos-da-add-category">' + options(body.categories.map(function (name) { return [name, name]; })) + '</select></label>' +
-        '<button type="button" class="big" data-act="pos-da-add-category">Add the category</button></div>';
+      more += pickRow('A whole category', 'pos-da-add-category', 'Add the category', body.categories.map(function (name) { return [name, name, chosen({ target: 'category', category: name })]; }), 'Every category is chosen');
     }
     if (!free && (body.groups || []).length) {
-      more += '<div class="sda-add"><label>A product group<select id="pos-da-add-group">' + options(body.groups.map(function (name) { return [name, name]; })) + '</select></label>' +
-        '<button type="button" class="big" data-act="pos-da-add-group">Add the group</button></div>';
+      more += pickRow('A product group', 'pos-da-add-group', 'Add the group', body.groups.map(function (name) { return [name, name, chosen({ target: 'group', productGroup: name })]; }), 'Every group is chosen');
     }
-    more += '<div class="sda-add"><label>A custom uniform<select id="pos-da-add-style">' + options([['', 'Any style']].concat((body.customStyles || []).map(function (style) { return [style.code, style.name]; }))) + '</select></label>' +
-      '<button type="button" class="big" data-act="pos-da-add-uniform">Add the uniform</button></div>' +
-      '<div class="sda-add"><span class="meta">A custom belt</span><button type="button" class="big" data-act="pos-da-add-belt">Add the custom belt</button></div>';
+    var uniform = function (style) { return chosen({ target: 'custom', customProduct: 'uniform', customStyle: style || null }); };
+    more += (uniform('') ? '<div class="sda-add"><span class="meta">A custom uniform</span>' + done('Every style is chosen') + '</div>'
+      : '<div class="sda-add"><label>A custom uniform<select id="pos-da-add-style">' + [['', 'Any style']].concat((body.customStyles || []).map(function (style) { return [style.code, style.name]; })).map(function (row) {
+        return '<option value="' + esc(row[0]) + '"' + (uniform(row[0]) ? ' disabled' : '') + '>' + esc(row[1] + (uniform(row[0]) ? ', chosen' : '')) + '</option>';
+      }).join('') + '</select></label><button type="button" class="big" data-act="pos-da-add-uniform">Add the uniform</button></div>') +
+      '<div class="sda-add"><span class="meta">A custom belt</span>' +
+      (chosen({ target: 'custom', customProduct: 'belt' }) ? done('Chosen') : '<button type="button" class="big" data-act="pos-da-add-belt">Add the custom belt</button>') + '</div>';
     return picked +
       '<label>Find a product<input id="pos-da-item-q" value="' + esc(form.itemQ) + '" placeholder="Start typing a product name" autocomplete="off"></label>' +
       '<div class="sda-find">' + hits.slice(0, 8).map(function (item) {
         var sizes = item.sizes || [];
+        var whole = chosen({ target: 'item', itemId: item.id });
         return '<div class="sda-hit"><span><strong>' + esc(item.name) + '</strong><small>' + esc([item.category, sizes.join(', ')].filter(Boolean).join(' · ')) + '</small></span><span class="sda-hit-acts">' +
-          '<button type="button" class="big" data-act="pos-da-add-item" data-id="' + esc(item.id) + '">' + (sizes.length > 1 ? 'Every size' : 'Add') + '</button>' +
-          (sizes.length > 1 ? sizes.map(function (size) {
-            return '<button type="button" class="big" data-act="pos-da-add-item" data-id="' + esc(item.id) + '" data-size="' + esc(size) + '">' + esc(size) + '</button>';
-          }).join('') : '') + '</span></div>';
+          (whole ? done(sizes.length > 1 ? 'Every size is chosen' : 'Chosen')
+            : '<button type="button" class="big" data-act="pos-da-add-item" data-id="' + esc(item.id) + '">' + (sizes.length > 1 ? 'Every size' : 'Add') + '</button>' +
+            (sizes.length > 1 ? sizes.map(function (size) {
+              return chosen({ target: 'variant', itemId: item.id, variant: size }) ? done(size + ' is chosen')
+                : '<button type="button" class="big" data-act="pos-da-add-item" data-id="' + esc(item.id) + '" data-size="' + esc(size) + '">' + esc(size) + '</button>';
+            }).join('') : '')) + '</span></div>';
       }).join('') + (!q ? '' : !hits.length ? '<p class="meta" role="status">No product matches.</p>' : hits.length > 8 ? '<p class="meta" role="status">More products match. Type more of the name.</p>' : '') + '</div>' +
       (free ? '<p class="meta">A free item names its products, its sizes, or a custom uniform. It cannot follow a category.</p>' : '') + more;
   }
@@ -448,7 +467,7 @@
       }).join('') + '</select><small>The family pays the difference for a pricier uniform.</small></label>';
     };
     var does = radios(esc, 'kind', KINDS, form.kind, !!form.systemKey) +
-      (form.systemKey ? '<p class="meta">The automatic ADP orders use this one. It stays a free item.</p>' : '');
+      (form.systemKey ? '<p class="meta">The automatic ADP orders use this one. It stays a free item. It never emails the family. The welcome email covers it.</p>' : '');
     if (form.kind === 'percent') {
       does += '<div class="sda-grid">' + field(esc, 'percent', 'Percent off', form.percent, ' inputmode="numeric" maxlength="2"', 'From 1 to 99.') +
         field(esc, 'cap', 'Most to take off one piece, in dollars', form.cap, ' inputmode="decimal" maxlength="9"', 'Leave it empty for no limit.') +
@@ -490,7 +509,8 @@
       set('Limits', limits, 'Leave a box empty for no limit.') +
       set('Who may use it at the register', may) +
       '<div class="sda-opts sda-switches">' + tick(esc, 'pos-da-reason', 'Staff must type a reason each time', form.reasonRequired) +
-      (body.freeEmailOn ? tick(esc, 'pos-da-email', 'Email the family when an item is free', form.emailFamily) : '') +
+      // The two free ADP items never send an email of their own. The welcome email covers them.
+      (body.freeEmailOn && !form.systemKey ? tick(esc, 'pos-da-email', 'Email the family when an item is free', form.emailFamily) : '') +
       tick(esc, 'pos-da-active', 'On. Staff can use it now.', form.active) + '</div>' +
       '<p class="sda-words"><span class="meta">In words</span><span id="pos-da-words">' + esc(formWords()) + '</span></p>' +
       '<p class="sda-words"><span class="meta">Where</span><span id="pos-da-where">' + esc(whereWords(ctx, form.brand, form.locationIds)) + '</span></p>' +
@@ -556,9 +576,22 @@
     return ['target', 'category', 'productGroup', 'itemId', 'customProduct', 'customStyle'].every(function (name) { return (a[name] || null) === (b[name] || null); }) &&
       String(a.variant || '').toLowerCase() === String(b.variant || '').toLowerCase();
   }
+  function fullTarget(target) {
+    return Object.assign({ category: null, productGroup: null, itemId: null, variant: null, customProduct: null, customStyle: null, name: '' }, target);
+  }
+  /** This very thing is already on the list of what the discount covers. */
+  function chosen(target) {
+    var full = fullTarget(target);
+    return form.targets.some(function (one) { return sameTarget(one, full); });
+  }
   function addTarget(target) {
-    var full = Object.assign({ category: null, productGroup: null, itemId: null, variant: null, customProduct: null, customStyle: null, name: '' }, target);
-    if (!form.targets.some(function (one) { return sameTarget(one, full); })) form.targets.push(full);
+    var full = fullTarget(target);
+    // "Every size" takes the place of the single sizes of that item, so nothing is listed twice. The same for "Any style".
+    if (full.target === 'item') form.targets = form.targets.filter(function (one) { return !(one.target === 'variant' && one.itemId === full.itemId); });
+    if (full.target === 'custom' && full.customProduct === 'uniform' && !full.customStyle) {
+      form.targets = form.targets.filter(function (one) { return !(one.target === 'custom' && one.customProduct === 'uniform' && one.customStyle); });
+    }
+    if (!chosen(full)) form.targets.push(full);
   }
 
   /* ---- students marked as already given ---- */
@@ -625,44 +658,82 @@
     return html + (marks.message ? '<p class="note" role="alert">' + esc(marks.message) + '</p>' : '') + '</div>';
   }
 
-  /* ---- who else may set up discounts ---- */
+  /* ---- the two lists of people: who sets up discounts, and who gives by hand ---- */
 
-  function sendAdmin(ctx, email, remove) {
-    if (admins.busy) return;
-    admins.busy = true;
-    admins.message = '';
+  var LISTS = {
+    admin: {
+      path: '/v1/pro-shop/discounts/admins', rows: 'admins', state: function () { return admins; },
+      title: 'Who else may set up discounts',
+      words: 'Owners always can. A person on this list can also make and change discounts, mark students, and see the report. They sign in with Google with this email.',
+      added: ' can now set up discounts.', removed: ' can no longer set up discounts.',
+    },
+    giver: {
+      path: '/v1/pro-shop/discounts/givers', rows: 'givers', state: function () { return givers; },
+      title: 'Who may give by hand and take back',
+      words: 'Only a person on this list can give a discount or a free item with no rule, give a free item again after its limit is used up, and take a free item back. Nobody else can. That includes owners and discount managers. They sign in with Google with this email.',
+      empty: 'Nobody is on the list. Until someone is, nobody can do these three things.',
+      added: ' can now give by hand and take back.', removed: ' can no longer give by hand or take back.',
+    },
+  };
+
+  function sendPerson(ctx, kind, email, remove) {
+    var which = LISTS[kind];
+    var mine = which.state();
+    if (mine.busy) return;
+    mine.busy = true;
+    mine.message = '';
     ctx.render();
-    ctx.api('/v1/pro-shop/discounts/admins', { method: 'POST', body: remove ? { email: email, remove: true } : { email: email } }).then(function (res) {
-      admins.busy = false;
-      if (res && res.ok && res.body && res.body.saved === true && Array.isArray(res.body.admins)) {
-        if (ready()) list.body.admins = res.body.admins;
-        admins.ask = '';
-        var typedBox = box('pos-da-admin-email');
+    ctx.api(which.path, { method: 'POST', body: remove ? { email: email, remove: true } : { email: email } }).then(function (res) {
+      mine.busy = false;
+      if (res && res.ok && res.body && res.body.saved === true && Array.isArray(res.body[which.rows])) {
+        if (ready()) list.body[which.rows] = res.body[which.rows];
+        mine.ask = '';
+        var typedBox = box('pos-da-' + kind + '-email');
         if (typedBox && !remove) typedBox.value = '';
-        ctx.toast('ok', remove ? email + ' can no longer set up discounts.' : email + ' can now set up discounts.');
-      } else admins.message = silent(res) ? 'The connection dropped, so it may or may not be saved. Refresh the page to see the list.' : said(res, 'Not saved. Nothing was changed.');
+        ctx.toast('ok', email + (remove ? which.removed : which.added));
+        // What this very login may do at the register may have changed with the list.
+        if (kind === 'giver' && root.CrmShopDiscountCart && root.CrmShopDiscountCart.changed) root.CrmShopDiscountCart.changed();
+      } else mine.message = silent(res) ? 'The connection dropped, so it may or may not be saved. Refresh the page to see the list.' : said(res, 'Not saved. Nothing was changed.');
       ctx.render();
     });
   }
 
-  function adminsHtml(ctx) {
+  function peopleHtml(ctx, kind) {
     var esc = ctx.esc;
-    var rows = list.body.admins;
+    var which = LISTS[kind];
+    var mine = which.state();
+    var rows = list.body[which.rows];
     if (!Array.isArray(rows)) return '';
-    var lock = admins.busy ? ' disabled' : '';
-    return '<div class="sda-admins"><h3>Who else may set up discounts</h3>' +
-      '<p class="meta">Owners always can. A person on this list can also make and change discounts, give a discount or a free item by hand, take a free item back, and see the report. They sign in with Google with this email.</p>' +
+    var lock = mine.busy ? ' disabled' : '';
+    var id = 'pos-da-' + kind;
+    return '<div class="sda-admins"><h3>' + esc(which.title) + '</h3>' +
+      '<p class="meta">' + esc(which.words) + '</p>' +
       (rows.length ? rows.map(function (row) {
         return '<div class="sda-mark"><span><strong>' + esc(row.email) + '</strong></span>' +
-          (admins.ask === row.email
+          (mine.ask === row.email
             ? '<span class="sda-ask"><span>Take ' + esc(row.email) + ' off the list?</span>' +
-              '<button type="button" class="big primary" data-act="pos-da-admin-remove-yes" data-email="' + esc(row.email) + '"' + lock + '>Yes, take them off</button>' +
-              '<button type="button" class="big" data-act="pos-da-admin-keep"' + lock + '>Keep them</button></span>'
-            : '<button type="button" class="big" data-act="pos-da-admin-remove" data-email="' + esc(row.email) + '"' + lock + '>Remove</button>') + '</div>';
-      }).join('') : '<p class="meta">Nobody is on the list.</p>') +
-      '<div class="sda-add"><label>Email they sign in with<input id="pos-da-admin-email" type="email" maxlength="200" autocomplete="off" value="' + esc(typed('pos-da-admin-email', '')) + '"></label>' +
-      '<button type="button" class="big" data-act="pos-da-admin-add"' + lock + '>Add to the list</button></div>' +
-      (admins.message ? '<p class="note" role="alert">' + esc(admins.message) + '</p>' : '') + '</div>';
+              '<button type="button" class="big primary" data-act="' + id + '-remove-yes" data-email="' + esc(row.email) + '"' + lock + '>Yes, take them off</button>' +
+              '<button type="button" class="big" data-act="' + id + '-keep"' + lock + '>Keep them</button></span>'
+            : '<button type="button" class="big" data-act="' + id + '-remove" data-email="' + esc(row.email) + '"' + lock + '>Remove</button>') + '</div>';
+      }).join('') : '<p class="meta">' + esc(which.empty || 'Nobody is on the list.') + '</p>') +
+      '<div class="sda-add"><label>Email they sign in with<input id="' + id + '-email" type="email" maxlength="200" autocomplete="off" value="' + esc(typed(id + '-email', '')) + '"></label>' +
+      '<button type="button" class="big" data-act="' + id + '-add"' + lock + '>Add to the list</button></div>' +
+      (mine.message ? '<p class="note" role="alert">' + esc(mine.message) + '</p>' : '') + '</div>';
+  }
+
+  /** A tap on one of the two lists. True when the request was sent, so the page is not drawn twice. */
+  function personTap(ctx, kind, act, attr) {
+    var mine = LISTS[kind].state();
+    var step = act.slice(('pos-da-' + kind + '-').length);
+    if (step === 'add') {
+      var email = typed('pos-da-' + kind + '-email', '').trim().toLowerCase();
+      if (email) { sendPerson(ctx, kind, email, false); return true; }
+      mine.message = 'Type the email the person signs in with. Nothing was saved.';
+    }
+    else if (step === 'remove') mine.ask = String(attr('data-email') || '');
+    else if (step === 'keep') mine.ask = '';
+    else if (step === 'remove-yes') { sendPerson(ctx, kind, String(attr('data-email') || ''), true); return true; }
+    return false;
   }
 
   /* ---- the card on Inventory ---- */
@@ -692,7 +763,7 @@
       '<p class="meta">A discount takes money off an item at the register. A free item is given with no charge. Staff put each one on a single item, and every use is kept for the report on Sales.</p>' +
       (form ? formHtml(ctx) : '<button type="button" class="big" data-act="pos-da-new">Add a discount</button>') +
       (rules.length ? rules.map(function (rule) { return ruleHtml(ctx, rule); }).join('') : '<p class="meta">No discount is set up yet.</p>') +
-      adminsHtml(ctx) + '</div></details>';
+      peopleHtml(ctx, 'admin') + peopleHtml(ctx, 'giver') + '</div></details>';
   }
 
   /* ---- the report on Sales ---- */
@@ -975,14 +1046,8 @@
     else if (act === 'pos-da-cancel') form = null;
     else if (act === 'pos-da-toggle') { if (!form) toggle(ctx, String(attr('data-id') || '')); return true; }
     else if (act === 'pos-da-marks') openMarks(ctx, String(attr('data-id') || ''));
-    else if (act === 'pos-da-admin-add') {
-      var email = typed('pos-da-admin-email', '').trim().toLowerCase();
-      if (!email) admins.message = 'Type the email the person signs in with. Nothing was saved.';
-      else { sendAdmin(ctx, email, false); return true; }
-    }
-    else if (act === 'pos-da-admin-remove') admins.ask = String(attr('data-email') || '');
-    else if (act === 'pos-da-admin-keep') admins.ask = '';
-    else if (act === 'pos-da-admin-remove-yes') { sendAdmin(ctx, String(attr('data-email') || ''), true); return true; }
+    else if (act.indexOf('pos-da-admin-') === 0) { if (personTap(ctx, 'admin', act, attr)) return true; }
+    else if (act.indexOf('pos-da-giver-') === 0) { if (personTap(ctx, 'giver', act, attr)) return true; }
     else if (marks && act.indexOf('pos-da-mark-') === 0) {
       if (marks.busy) return true;
       if (act === 'pos-da-mark-pick') { var id = String(attr('data-id') || ''); marks.pick = { id: id, name: names[id] || 'this student' }; marks.owed = ''; marks.message = ''; }
@@ -1031,6 +1096,7 @@
     busyRule = '';
     marks = null;
     admins = { busy: false, message: '', ask: '' };
+    givers = { busy: false, message: '', ask: '' };
     reportOpen = false;
     filters = cleanFilters();
     rep = null;

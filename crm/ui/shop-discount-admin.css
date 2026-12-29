@@ -39,6 +39,8 @@ body[data-app="staff"] .sda-acts .big { min-width: 104px; min-height: 44px; }
 .sda-hit strong { overflow-wrap: anywhere; }
 .sda-hit-acts { display: flex; flex-wrap: wrap; gap: 8px; }
 body[data-app="staff"] .sda-hit-acts .big { min-width: 56px; min-height: 44px; padding: 6px 14px; }
+/* Already on the list of what the discount covers: said in words where the button was. */
+.sda-chosen { display: inline-flex; align-items: center; min-height: 44px; padding: 0 4px; color: var(--green); font-size: 14px; font-weight: 600; }
 .sda-targets { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
 .sda-targets li { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; padding: 4px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .sda-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }

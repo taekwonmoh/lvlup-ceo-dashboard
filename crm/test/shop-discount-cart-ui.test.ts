@@ -52,7 +52,7 @@ const ok = (body: Row) => ({ ok: true, status: 200, body });
 const no = (status: number, code: string, message: string) => ({ ok: false, status, body: { error: { code, message } } });
 
 /** The discount routes of the server, as the contract has them. It prices from its own list and reads no price. */
-function server(over: { on?: boolean; mayManual?: boolean; quote?: (body: Row) => unknown; freeSale?: (body: Row) => unknown; code?: string; owed?: Row[] } = {}) {
+function server(over: { on?: boolean; mayManual?: boolean; quote?: (body: Row) => unknown; freeSale?: (body: Row) => unknown; code?: string; owed?: Row[]; usedUp?: (memberId: string | null) => string[]; age?: number | null } = {}) {
   const gets: string[] = [];
   const state = { owedLeft: 1, taxCents: 0 };
   function priced(body: Row) {
@@ -84,8 +84,10 @@ function server(over: { on?: boolean; mayManual?: boolean; quote?: (body: Row) =
       if (over.on === false) return ok({ on: false });
       const memberId = new URLSearchParams(query).get('memberId');
       return ok({
-        on: true, locationId: 'waunakee', role: over.mayManual ? 'owner' : 'front_desk', mayManage: !!over.mayManual, mayManual: !!over.mayManual, freeEmailOn: true, rules: RULES,
-        ...(memberId ? { member: { id: memberId, name: 'Sam Sample' }, owed: memberId !== SAM || !state.owedLeft ? [] : over.owed || [{ ruleId: WEAPON.id, name: 'Free Dragon combat weapon', kind: 'comp', left: 1, targets: WEAPON.targets, systemKey: 'adp_weapon' }] } : {}),
+        // mayManual is the short list of who may give by hand. Being an owner or a discount manager does not set it.
+        on: true, locationId: 'waunakee', role: 'front_desk', mayManage: false, mayManual: !!over.mayManual, mayHand: !!over.mayManual, freeEmailOn: true, rules: RULES,
+        usedUp: over.usedUp ? over.usedUp(memberId) : [],
+        ...(memberId ? { member: { id: memberId, name: 'Sam Sample', firstName: 'Sam', age: over.age ?? null }, owed: memberId !== SAM || !state.owedLeft ? [] : over.owed || [{ ruleId: WEAPON.id, name: 'Free Dragon combat weapon', kind: 'comp', words: 'Free. Only students on ADP and Tiger Leaders. Once per student.', left: 1, targets: WEAPON.targets, systemKey: 'adp_weapon' }] } : {}),
       });
     }
     if (path === '/v1/pro-shop/discounts/quote') {
@@ -294,6 +296,9 @@ test('what a student is owed is a chip, the size is picked, and the sale that co
   desk.tap('pos-dc-owed', { 'data-id': WEAPON.id });
   html = await desk.draw();
   assert.match(html, /aria-label="Pick the size"/);
+  // Under the name are the words that say who the free item covers. With no age on file there is no size hint.
+  assert.match(html, /<p class="meta">Free Dragon combat weapon\. Free\. Only students on ADP and Tiger Leaders\. Once per student\.<\/p><div class="sdc-rules">/);
+  assert.doesNotMatch(html, /sdc-hint/);
   assert.match(words(html), /Dragon combat weapon · Size 1 Dragon combat weapon · Size 2 None here\. It goes on Orders to be ordered\./);
   desk.tap('pos-dc-pick', { 'data-id': WEAPON.id, 'data-at': '0' });
   html = await desk.draw();
@@ -302,6 +307,10 @@ test('what a student is owed is a chip, the size is picked, and the sale that co
   assert.match(words(html), /Dragon combat weapon Size 1 · ×1 ADP free combat weapon −\$45\.00\. Now \$0\.00\./);
   assert.match(words(html), /Subtotal \$45\.00 Discounts −\$45\.00 Total \$0\.00/);
   assert.match(html, /data-act="pos-checkout">Finish\. Nothing to pay\.<\/button>/);
+  // A sale that comes to nothing has its own small print, right under its button. It does not say a card is charged.
+  assert.match(html, /data-act="pos-checkout">Finish\. Nothing to pay\.<\/button><p class="meta">Nothing is charged\. This free sale goes on record with its discount\.<\/p><\/div><\/div>/);
+  assert.equal(html.match(/Nothing is charged\. This free sale goes on record/g)?.length, 1);
+  assert.doesNotMatch(html, /A card is charged right away|Cash and checks are recorded/);
   same(desk.calls[0].body, {
     locationId: 'waunakee', memberId: SAM,
     lines: [{ refId: 'sku-5', description: 'Dragon combat weapon · Size 1', qty: 1, variant: 'Size 1', stockLine: 0 }],
@@ -325,7 +334,9 @@ test('what a student is owed is a chip, the size is picked, and the sale that co
   assert.doesNotMatch(start.body.saleKey, /:/);
   // No card, no cash, no check.
   assert.equal(desk.calls.some(call => call.path === '/v1/pos/charge' || call.path === '/v1/pos/manual-payment'), false);
-  assert.match(words(html), /Receipt Free sale/);
+  // The heading reads as words. A free sale has no receipt number to put after "Receipt".
+  assert.match(html, /<article class="card pos-receipt" aria-label="Receipt"><h2>Free sale receipt<\/h2>/);
+  assert.doesNotMatch(words(html), /Receipt Free sale/);
   assert.match(words(html), /Done\. Nothing to pay\. The free sale is on record\. The family was emailed\./);
   assert.match(words(html), /ADP free combat weapon −\$45\.00\. Now \$0\.00\./);
   // The student is asked about again, and has nothing more coming.
@@ -433,7 +444,7 @@ test('a discount that needs a student or a reason says so before anything is sen
   same(desk.calls[0].body.discounts, [{ line: 1, ruleId: PRIZE.id, reason: 'Won the board break' }]);
 });
 
-test('an owner types a discount by hand with a reason, and what was typed is all that is sent', async () => {
+test('a login on the short list types a discount by hand with a reason, and what was typed is all that is sent', async () => {
   const desk = shop({ mayManual: true });
   await desk.draw();
   desk.tap('pos-add', { 'data-id': CAP });
@@ -475,7 +486,7 @@ test('an owner types a discount by hand with a reason, and what was typed is all
   html = await desk.draw();
   same(desk.calls[2].body.discounts, [{ line: 0, manual: { kind: 'free' }, reason: 'Prize' }]);
   assert.match(html, /data-act="pos-checkout">Finish\. Nothing to pay\.<\/button>/);
-  // A login that is not a discount manager cannot send one, whatever it taps.
+  // A login that is not on the short list cannot send one, whatever it taps.
   const front = shop();
   await front.draw();
   front.tap('pos-add', { 'data-id': CAP });
@@ -483,8 +494,171 @@ test('an owner types a discount by hand with a reason, and what was typed is all
   front.tap('pos-dc-kind', { 'data-id': 'free' });
   front.type('pos-dc-reason', 'Prize');
   front.tap('pos-dc-manual');
-  assert.match(words(await front.draw()), /Only an owner or a discount manager can do this\. Nothing was changed\./);
+  html = await front.draw();
+  assert.doesNotMatch(html, /Other discount|pos-dc-manual|pos-dc-over/);
+  assert.match(words(html), /Only a person on the list &quot;Who may give by hand and take back&quot; can do this\. An owner changes that list on Inventory\. Nothing was changed\./);
   same(front.calls, []);
+});
+
+test('giving one more after a limit is offered only for a rule whose limit is used up, and only to a login on the short list', async () => {
+  const TICK = /id="pos-dc-over"/;
+  /** The box is ticked the way the browser tells the page: as a change on that input. */
+  const tick = (page: ReturnType<typeof shop>) => page.desk.onInput({ target: { id: 'pos-dc-over', checked: true, value: 'on', getAttribute: () => null } });
+  const spent = (memberId: string | null) => (memberId === SAM ? [WEAPON.id] : []);
+  // On the list, and no limit is used up: the box is not there. A rule with no limit never shows it.
+  const fresh = shop({ mayManual: true });
+  await fresh.draw();
+  fresh.tap('pos-add', { 'data-id': CAP });
+  fresh.tap('pos-dc-open', { 'data-index': '0' });
+  let html = await fresh.draw();
+  assert.match(words(html), /Team ten 10% off\. Prize Free\. Needs a reason\./);
+  assert.match(words(html), /Other discount Percent Dollars Free/);
+  assert.doesNotMatch(html, TICK);
+  assert.doesNotMatch(html, /The limit is used up/);
+  // A tick sent from an old page is not believed either.
+  tick(fresh);
+  fresh.tap('pos-dc-rule', { 'data-id': TEN.id });
+  await fresh.draw();
+  same(fresh.calls[0].body.discounts, [{ line: 0, ruleId: TEN.id }]);
+
+  // On the list, and this student already had the weapon: the box is there, under the rules of this item.
+  const desk = shop({ mayManual: true, usedUp: spent });
+  await desk.draw();
+  desk.tap('pos-member', { 'data-id': SAM });
+  desk.tap('pos-add', { 'data-id': WEAPON_1, 'data-key': WEAPON_1 + '\tSize 1' });
+  desk.tap('pos-add', { 'data-id': CAP });
+  await desk.draw();
+  desk.tap('pos-dc-open', { 'data-index': '0' });
+  html = await desk.draw();
+  assert.match(html, /<strong>ADP free combat weapon<\/strong><span class="meta">Free\. Once per student\. The limit is used up\.<\/span><\/button>/);
+  assert.match(html, /<label class="sdc-check"><input type="checkbox" id="pos-dc-over"> Give it even when the limit is used up\. This needs a reason\.<\/label>/);
+  // Without the tick nothing is sent, and the sheet says what to do.
+  desk.tap('pos-dc-rule', { 'data-id': WEAPON.id });
+  html = await desk.draw();
+  assert.match(words(html), /The limit of ADP free combat weapon is used up\. To give one more, tick the box under the list and type a reason\./);
+  same(desk.calls, []);
+  tick(desk);
+  html = await desk.draw();
+  assert.match(html, /id="pos-dc-over" checked>/);
+  desk.tap('pos-dc-rule', { 'data-id': WEAPON.id });
+  assert.match(words(await desk.draw()), /Type a reason of 3 to 200 letters to give another one\./);
+  same(desk.calls, []);
+  desk.type('pos-dc-reason', 'Lost the first one');
+  desk.tap('pos-dc-rule', { 'data-id': WEAPON.id });
+  await desk.draw();
+  same(desk.calls[0].body.discounts, [{ line: 0, ruleId: WEAPON.id, overLimit: true, reason: 'Lost the first one' }]);
+  // The cap in the same cart has no used-up rule, so its sheet has no such box.
+  desk.tap('pos-dc-open', { 'data-index': '1' });
+  html = await desk.draw();
+  assert.match(words(html), /Team ten 10% off\./);
+  assert.doesNotMatch(html, TICK);
+
+  // Not on the list: the used-up rule cannot be tapped, there is no box, and nothing is sent whatever is tapped.
+  const front = shop({ usedUp: spent });
+  await front.draw();
+  front.tap('pos-member', { 'data-id': SAM });
+  front.tap('pos-add', { 'data-id': WEAPON_1, 'data-key': WEAPON_1 + '\tSize 1' });
+  await front.draw();
+  front.tap('pos-dc-open', { 'data-index': '0' });
+  html = await front.draw();
+  assert.match(html, /data-act="pos-dc-rule" data-id="[^"]+" disabled><strong>ADP free combat weapon<\/strong><span class="meta">Free\. Once per student\. The limit is used up\.<\/span>/);
+  assert.doesNotMatch(html, TICK);
+  tick(front);
+  front.type('pos-dc-reason', 'Lost the first one');
+  front.tap('pos-dc-rule', { 'data-id': WEAPON.id });
+  html = await front.draw();
+  assert.match(words(html), /The limit of ADP free combat weapon is used up\. Only a person on the list &quot;Who may give by hand and take back&quot; can do this\. An owner changes that list on Inventory\. Nothing was changed\./);
+  same(front.calls, []);
+});
+
+test('the size sheet of the free weapon says which size fits, when the age of the student is known', async () => {
+  const hint = async (age: number | null) => {
+    const desk = shop({ age });
+    await desk.draw();
+    desk.tap('pos-member', { 'data-id': SAM });
+    await desk.draw();
+    desk.tap('pos-dc-owed', { 'data-id': WEAPON.id });
+    const html = await desk.draw();
+    assert.match(html, /aria-label="Pick the size"/);
+    // Staff still choose. Both sizes stay on the sheet whatever the age.
+    assert.equal(html.match(/data-act="pos-dc-pick"/g)?.length, 2);
+    return (/<p class="sdc-hint" role="note">([^<]*)<\/p>/.exec(html) || [])[1] || '';
+  };
+  assert.equal(await hint(11), 'Sam is 11. Age 12 or under gets the Youth size.');
+  assert.equal(await hint(12), 'Sam is 12. Age 12 or under gets the Youth size.');
+  assert.equal(await hint(13), 'Sam is 13. Age 13 and over gets the Adult size.');
+  assert.equal(await hint(null), '');
+  // The same line is on the Discount sheet of a weapon that is already in the cart, where its rule is picked.
+  const cart = shop({ age: 14 });
+  await cart.draw();
+  cart.tap('pos-member', { 'data-id': SAM });
+  cart.tap('pos-add', { 'data-id': WEAPON_1, 'data-key': WEAPON_1 + '\tSize 1' });
+  cart.tap('pos-add', { 'data-id': CAP });
+  await cart.draw();
+  cart.tap('pos-dc-open', { 'data-index': '0' });
+  assert.match(await cart.draw(), /aria-label="Discount"[\s\S]*<p class="sdc-hint" role="note">Sam is 14\. Age 13 and over gets the Adult size\.<\/p>/);
+  cart.tap('pos-dc-close');
+  cart.tap('pos-dc-open', { 'data-index': '1' });
+  assert.doesNotMatch(await cart.draw(), /sdc-hint/);
+  // The hint is for the weapon only. The free uniform is sized on the uniform form.
+  const other = shop({ age: 11, owed: [{ ruleId: PRIZE.id, name: 'Prize', kind: 'comp', words: 'Free.', left: 1, targets: [target(WEAPON_1), target(WEAPON_2)], systemKey: null }] });
+  await other.draw();
+  other.tap('pos-member', { 'data-id': SAM });
+  await other.draw();
+  other.tap('pos-dc-owed', { 'data-id': PRIZE.id });
+  const html = await other.draw();
+  assert.match(html, /aria-label="Pick the size"/);
+  assert.doesNotMatch(html, /sdc-hint/);
+});
+
+test('with discounts on the cart keeps its totals and the charge button under the part that scrolls', async () => {
+  const desk = shop();
+  await desk.draw();
+  // An empty cart is the plain one.
+  assert.doesNotMatch(await desk.draw(), /sdc-fit|sdc-scroll|sdc-foot/);
+  desk.tap('pos-add', { 'data-id': CAP });
+  desk.tap('pos-add', { 'data-id': WEAPON_1, 'data-key': WEAPON_1 + '\tSize 1' });
+  desk.tap('pos-add', { 'data-id': CARD });
+  desk.tap('pos-guest');
+  desk.tap('pos-pay', { 'data-id': 'cash' });
+  desk.tap('pos-dc-open', { 'data-index': '0' });
+  desk.tap('pos-dc-rule', { 'data-id': TEN.id });
+  const html = await desk.draw();
+  const cart = /<div class="card pos-cart sdc-fit" id="pos-cart">([\s\S]*?)<\/div><\/div><div class="pos-bar/.exec(html) || /<div class="card pos-cart sdc-fit" id="pos-cart">([\s\S]*)/.exec(html);
+  assert.ok(cart, 'the cart has the class the layout hangs on');
+  const scrollAt = cart![1].indexOf('<div class="sdc-scroll" id="pos-cart-scroll">');
+  const footAt = cart![1].indexOf('<div class="sdc-foot">');
+  assert.ok(scrollAt > 0 && footAt > scrollAt);
+  const scroll = cart![1].slice(scrollAt, footAt);
+  const foot = cart![1].slice(footAt);
+  // Every line, the code box, the ways to pay and the small print scroll.
+  assert.equal(scroll.match(/class="pos-line/g)?.length, 3);
+  assert.match(scroll, /sdc-on/);
+  assert.match(scroll, /id="pos-promo"/);
+  assert.match(scroll, /data-act="pos-pay" data-id="cash"/);
+  assert.match(scroll, /<p class="meta">A card is charged right away\. Cash and checks are recorded as income\. A free item needs a discount, and it goes on record\.<\/p><\/div>$/);
+  assert.doesNotMatch(scroll, /pos-total|data-act="pos-checkout"/);
+  // The totals and the one button that charges are in the foot, in this order, and nowhere else.
+  assert.doesNotMatch(foot, /class="pos-line|id="pos-promo"|data-act="pos-pay"/);
+  const order = ['Subtotal', 'Discounts', 'Sales tax (5.5%)', 'pos-total', 'data-act="pos-checkout"'].map(part => foot.indexOf(part));
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+  assert.ok(order.every(at => at > 0), JSON.stringify(order));
+  assert.equal(html.match(/data-act="pos-checkout"/g)?.length, 1);
+  assert.match(words(foot), /Subtotal \$80\.00 Discounts −\$1\.00 Sales tax \(5\.5%\) \$4\.35 Total \$83\.35 Record \$83\.35 cash/);
+  // The school in use is said in words over the row of schools, which now stays on one line.
+  assert.match(scroll, /<p class="meta">Selling at <strong>Waunakee<\/strong><\/p>/);
+  // The style sheet makes the middle scroll and never lets the button float over a line.
+  const css = readFileSync(new URL('../ui/shop-discount-cart.css', import.meta.url), 'utf8');
+  assert.match(css, /\.pos-side \.pos-cart\.sdc-fit \{ display: flex; flex-direction: column; overflow: hidden; \}/);
+  assert.match(css, /\.pos-cart\.sdc-fit > \.sdc-scroll \{[^}]*overflow-y: auto/);
+  // Neither box floats over the other. Only the charge button may stay at the bottom of its own foot, for the rare
+  // foot that is taller than the cart, and it is the items that give way first.
+  assert.doesNotMatch(css, /\.sdc-(foot|scroll) \{[^}]*position:/);
+  assert.match(css, /\.pos-cart\.sdc-fit > \.sdc-scroll \{ flex: 0 100000 auto; min-height: 96px;/);
+  assert.match(css, /\.pos-cart\.sdc-fit > \.sdc-foot \{ flex: 0 1 auto; min-height: 0;[^}]*overflow-y: auto/);
+  assert.match(css, /\.pos-cart \.sdc-foot > \.big\.primary \{ position: sticky; bottom: 0;/);
+  // Every rule of the new layout hangs on sdc-fit or its two boxes, so the cart with the switch off cannot change.
+  for (const rule of css.split('}').filter(text => /sdc-fit|sdc-scroll|sdc-foot/.test(text))) assert.match(rule.split('{')[0], /\.sdc-(fit|scroll|foot)/, rule);
 });
 
 test('a promo code counts once Apply is tapped, the server says what it takes off, and a wrong one is said in its words', async () => {
@@ -545,6 +719,10 @@ test('the server’s no is shown in its own words, and nothing is charged', asyn
   let html = await desk.draw();
   assert.match(words(html), /This student already had the ADP free combat weapon on Jan 5\. Nothing was charged\./);
   assert.doesNotMatch(html, /data-act="pos-checkout"|data-act="pos-dc-again"/);
+  // The limit was used up after the list was read, so the list is read once more for this student.
+  assert.equal(desk.back.gets.filter(path => path.includes('memberId=' + SAM)).length, 2);
+  await desk.draw();
+  assert.equal(desk.back.gets.filter(path => path.includes('memberId=' + SAM)).length, 2);
   desk.tap('pos-checkout');
   await desk.draw();
   same(posts(desk.calls), ['/v1/pro-shop/discounts/quote']);
@@ -714,7 +892,7 @@ const FREE_ROW = listRow({
   discount: { saleKey: KEY, retailCents: 4500, discountCents: 4500, discountNames: ['ADP free combat weapon'], discountReasons: ['Won the board break'], takenBack: false },
 });
 
-test('a free sale in the Sales list opens its record, and an owner takes it back with the shelf tick', async () => {
+test('a free sale in the Sales list opens its record, and a login on the short list takes it back with the shelf tick', async () => {
   let taken = false;
   const page = salesTab({
     rows: [FREE_ROW, listRow({ id: 'free:pos-old', paymentRef: null, itemName: 'Cap', amountCents: 0, taxCents: 0, totalCents: 0, method: 'free', methodLabel: 'No charge', discountNote: 'No charge. No reason on file.' }), listRow()],
@@ -762,7 +940,7 @@ test('a free sale in the Sales list opens its record, and an owner takes it back
   assert.equal(page.gets.filter(path => path.startsWith('/v1/pro-shop/sales?')).length, lists + 1);
 });
 
-test('a take back with no answer can be sent again, and a login that is not a discount manager only reads', async () => {
+test('a take back with no answer can be sent again, and a login that is not on the short list only reads', async () => {
   let down = true;
   const page = salesTab({
     rows: [FREE_ROW], record: () => record({}, [use(), use({ id: uid(602), stockLine: 1, ruleName: 'Prize', itemName: 'Cap', variant: '', listCents: 1000, offCents: 1000 })]),
@@ -796,7 +974,7 @@ test('a take back with no answer can be sent again, and a login that is not a di
   front.tap('pos-sales-free', { 'data-key': KEY });
   html = await front.draw();
   assert.doesNotMatch(html, /pos-sales-free-take/);
-  assert.match(words(html), /Only an owner or a discount manager can take this back\./);
+  assert.match(words(html), /Only a person on the list "Who may give by hand and take back" can take this back\. An owner changes that list on Inventory\./);
   front.tap('pos-sales-free-take');
   front.tap('pos-sales-free-send');
   assert.doesNotMatch(await front.draw(), /aria-label="Take back"/);

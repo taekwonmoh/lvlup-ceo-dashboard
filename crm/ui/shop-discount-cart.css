@@ -8,6 +8,28 @@
 .sdc-on > span { min-width: 0; overflow-wrap: anywhere; }
 .pos-cart .pos-line .sdc-on .textbtn { min-height: 44px; padding: 0; color: var(--accent); }
 
+/* The cart while discounts are on: the items and the ways to pay scroll, and the totals and the charge
+   button stay at the bottom. Nothing covers a line. pos-desk.js adds sdc-fit only when the switch is on. */
+.pos-side .pos-cart.sdc-fit { display: flex; flex-direction: column; overflow: hidden; }
+.pos-cart.sdc-fit > * { flex: none; }
+/* The part that scrolls gives way first. Only when it is down to its smallest does the foot scroll, which takes
+   a long note and a second button at once. Even then the charge button stays at the bottom of the foot. */
+.pos-cart.sdc-fit > .sdc-scroll { flex: 0 100000 auto; min-height: 96px; margin: 0 -16px; padding: 0 16px 8px; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.pos-cart.sdc-fit > .sdc-foot { flex: 0 1 auto; min-height: 0; margin: 0 -16px; padding: 8px 16px 0; border-top: 1px solid var(--line); background: var(--card); overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+body[data-app="staff"] .pos-cart .sdc-foot > .big.primary { position: sticky; bottom: 0; z-index: 1; }
+.sdc-scroll > label { display: block; margin: 12px 0; }
+.sdc-scroll > .meta:last-child { margin-bottom: 0; }
+.sdc-foot > .split { margin: 0; line-height: 1.5; }
+.sdc-foot > .split strong { font-variant-numeric: tabular-nums; }
+.sdc-foot > .meta, .sdc-foot > .note { margin: 0 0 6px; }
+body[data-app="staff"] .pos-cart .sdc-foot .pos-total { margin: 6px 0 0; padding: 6px 0 0; }
+body[data-app="staff"] .sdc-foot > .big { margin-top: 8px; }
+/* The one line under the button of a free sale. */
+.sdc-foot > .big ~ .meta:last-child { margin: 8px 0 0; }
+/* The schools on one row, so the items are not pushed down. The line over them names the school. */
+.pos-cart.sdc-fit .pos-schools { flex-wrap: nowrap; overflow-x: auto; }
+.pos-cart.sdc-fit .pos-schools .chip { flex: none; }
+
 /* What this student still has coming */
 .sdc-owed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; background: #fff; }
 .sdc-owed strong { margin-right: 4px; }
@@ -32,6 +54,8 @@ body[data-app="staff"] .sdc-head .big { width: auto; min-height: 44px; margin: 0
 .sdc-rules .pos-saved-row { background: #fff; }
 .sdc-rules .pos-saved-row .meta { flex: 1 1 100%; }
 .sdc-quick, .sdc-kinds { flex-wrap: wrap; overflow: visible; }
+/* Which size fits the student, over the sizes of a free item. */
+.sdc-hint { padding: 10px 14px; border-radius: 12px; background: var(--accent-soft); font-weight: 600; }
 .sdc-check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; }
 .sdc-check input { width: 20px; height: 20px; min-height: 0; margin: 0; flex: none; accent-color: var(--accent); }
 body[data-app="staff"] .sdc-panel > .big { width: 100%; min-height: 48px; margin: 0; }

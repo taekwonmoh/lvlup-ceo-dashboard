@@ -27,7 +27,7 @@ export type DiscountAsk = {
   ruleId?: string;
   manual?: { kind: 'percent' | 'amount' | 'free'; percent?: number; amountCents?: number };
   reason?: string;
-  /** "Give another anyway." Owners and discount managers only, with a reason. */
+  /** "Give another anyway." Only for a login on the list of who may give by hand, with a reason. */
   overLimit?: boolean;
 };
 

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { freeOrderWords } from '../src/comp-receipt.ts';
 import { priceCustom, readPrices, saveCustom } from '../src/shop-custom.ts';
 import { finishPaidSales } from '../src/shop-sales.ts';
-import { call, clearMoney, closeDesk, desk, FAMILY, gateway, MEMBER, openDesk, owner, pool } from './money-desk.ts';
+import { call, clearMoney, closeDesk, desk, FAMILY, gateway, login, MEMBER, openDesk, owner, pool } from './money-desk.ts';
 
 const one = async (sql: string, params: unknown[] = []) => (await pool.query(sql, params)).rows[0];
 const count = async (sql: string, params: unknown[] = []) => Number((await pool.query(`select count(*)::int as n from ${sql}`, params)).rows[0].n);
@@ -65,9 +65,12 @@ before(async () => {
   await add('tee', 'Team Tee', 'Apparel', 2500, ['S', 'M']);
   await add('freebie', 'Welcome Sticker', 'Extras', 0, []);
   await flag('shop_discounts', true);
+  // The one login on the list of who may give by hand. The plain owner login is not on it.
+  await good(call(owner, 'POST', '/v1/pro-shop/discounts/givers', { email: 'giver@example.test' }));
   freeRule = String((await good(call(owner, 'POST', '/v1/pro-shop/discounts', ruleBody()))).id);
   emailRule = String((await good(call(owner, 'POST', '/v1/pro-shop/discounts', ruleBody({ name: 'Free weapon with a note', emailFamily: true })))).id);
 });
+const giver = login({ email: 'giver@example.test', platformRole: 'front_desk', emailVerified: true });
 after(async () => {
   assert.equal(gateway.sent.length, 0, 'no card was charged');
   await closeDesk();
@@ -108,7 +111,7 @@ test('a free sale makes the record and moves the stock, with no card call, no cl
   assert.deepEqual((await pool.query(`select request_key, item_name, status, qty from pro_shop_desk_lines order by request_key`)).rows,
     [{ request_key: `sale:${key}:1`, item_name: 'Combat Weapon Rare', status: 'needs_ordering', qty: 1 }]);
   // Another cart under a finished sale number is refused.
-  await refused(free(owner, key, lines, [{ line: 0, manual: { kind: 'free' }, reason: 'Prize' }, { line: 1, ruleId: freeRule }]), 409, 'sale_finished', /^This sale is already finished\.$/);
+  await refused(free(giver, key, lines, [{ line: 0, manual: { kind: 'free' }, reason: 'Prize' }, { line: 1, ruleId: freeRule }]), 409, 'sale_finished', /^This sale is already finished\.$/);
   await noMoney();
 });
 
@@ -118,10 +121,17 @@ test('a free custom uniform goes on Orders as made to order, with the record on 
   const key = newKey();
   const lines: Line[] = [{ refId: orderId, description: priced.name, qty: 1, variant: priced.variant, stockLine: 0 }];
   await good(start(owner, key, lines));
-  // By hand: only an owner or a discount manager, and it needs a reason.
-  await refused(free(desk, key, lines, [{ line: 0, manual: { kind: 'free' }, reason: 'Tournament prize' }]), 400, 'bad_discount', /Only an owner or a discount manager can do this/);
-  await refused(free(owner, key, lines, [{ line: 0, manual: { kind: 'free' } }]), 400, 'bad_discount', /Type a reason of 3 to 200 letters/);
-  const body = await good(free(owner, key, lines, [{ line: 0, manual: { kind: 'free' }, reason: 'Tournament prize' }]));
+  // By hand: only a login on the short list, and it needs a reason. An owner and a discount manager are refused like the front desk.
+  await pool.query(`insert into shop_discount_admins (email) values ('boss@example.test')`);
+  const boss = login({ email: 'boss@example.test', canFinance: true, platformRole: 'school_lead', emailVerified: true });
+  for (const who of [desk, owner, boss]) {
+    await refused(free(who, key, lines, [{ line: 0, manual: { kind: 'free' }, reason: 'Tournament prize' }]), 403, 'forbidden',
+      /^Only a person on the list "Who may give by hand and take back" can do this\. An owner changes that list on Inventory\. Nothing was charged\.$/);
+  }
+  await pool.query(`delete from shop_discount_admins where email = 'boss@example.test'`);
+  assert.equal(await count('shop_discount_sales'), 0);
+  await refused(free(giver, key, lines, [{ line: 0, manual: { kind: 'free' } }]), 400, 'bad_discount', /Type a reason of 3 to 200 letters/);
+  const body = await good(free(giver, key, lines, [{ line: 0, manual: { kind: 'free' }, reason: 'Tournament prize' }]));
   assert.deepEqual([body.subtotalCents, body.totalCents], [priced.priceCents, 0]);
   assert.deepEqual(await one(`select custom_order_id::text as custom, item_id, reason, rule_id from shop_discount_uses where sale_key = $1`, [key]),
     { custom: orderId, item_id: null, reason: 'Tournament prize', rule_id: null });
@@ -284,4 +294,28 @@ test('the free order email goes out only with both the switch and a rule that sa
   await flag('shop_free_email', false);
   assert.equal((await good(again('send-0003'))).email, 'off');
   assert.equal(gateway.emails.length, 2);
+});
+
+test('a free item the automatic ADP orders use never emails the family, whatever its row says', async () => {
+  // No screen and no route can tick "Email the family" on such a rule. The row is forced here, to hold the last check.
+  const seeded = String((await one(`select id::text as id from shop_discount_rules where system_key = 'adp_weapon'`)).id);
+  await pool.query(`update shop_discount_rules set system_key = null where id = $1`, [seeded]);
+  await pool.query(`update shop_discount_rules set system_key = 'adp_weapon' where id = $1`, [emailRule]);
+  await flag('shop_free_email', true);
+  const before = gateway.emails.length;
+  try {
+    const key = newKey();
+    const lines = cart(['weapon', 1, 'Youth']);
+    await good(start(desk, key, lines));
+    assert.equal((await good(free(desk, key, lines, [{ line: 0, ruleId: emailRule }]))).email, 'off');
+    assert.equal(gateway.emails.length, before);
+    assert.equal((await one(`select email_status from shop_discount_sales where sale_key = $1`, [key])).email_status, null);
+    // Email again from the Sales tab does not send it either.
+    assert.equal((await good(call(desk, 'POST', `/v1/pro-shop/discounts/sales/${key}/email`, { sendKey: 'send-0009' }))).email, 'off');
+    assert.equal(gateway.emails.length, before);
+  } finally {
+    await flag('shop_free_email', false);
+    await pool.query(`update shop_discount_rules set system_key = null where id = $1`, [emailRule]);
+    await pool.query(`update shop_discount_rules set system_key = 'adp_weapon' where id = $1`, [seeded]);
+  }
 });

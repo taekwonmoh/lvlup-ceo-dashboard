@@ -1427,6 +1427,10 @@
         return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-school" data-id="' + esc(row[0]) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(row[1]) + '</button>';
       }).join('') + '</div>' : '<p class="meta">Selling at ' + esc(schoolName(schoolId)) + '</p>';
     var body;
+    // With discount rules on, a cart with items has a part that scrolls and a foot that stays: the totals and
+    // the charge button. Nothing covers a line. While the switch is off the cart is the one from before.
+    var foot = '';
+    var fit = false;
     if (miscOpen) {
       body = (due ? '' : selling) + payPicker(ctx) + savedPicker(ctx) + newCardHtml(ctx) + unclearCardHtml(ctx) + miscForm(ctx) +
         (stuck ? '' : '<button type="button" class="big" data-act="pos-misc">' + (due ? 'Cancel this payment' : lines.length ? 'Back to the cart' : 'Cancel') + '</button>');
@@ -1434,7 +1438,9 @@
       body = receipt ? renderReceipt(ctx, receipt) + '<button type="button" class="big primary" data-act="pos-new-sale">New sale</button>'
         : noteHtml(ctx) + selling + '<p class="empty-state"><strong>Cart is empty.</strong> Tap an item to add it.</p>';
     } else {
-      body = selling + lines.map(function (line, index) {
+      fit = !!hook;
+      if (fit && schools.length > 1 && !stuck) selling = selling.replace('<p class="meta">Selling at</p>', '<p class="meta">Selling at <strong>' + esc(schoolName(schoolId)) + '</strong></p>');
+      var items = selling + lines.map(function (line, index) {
         var owed = sale.short.filter(function (row) { return row.itemId === line.itemId && row.variant === line.variant; })[0];
         return '<div class="pos-line"><div><strong>' + esc(line.name) + '</strong><div class="meta">' + esc((line.variant ? line.variant + ' · ' : '') + '×' + line.qty) + '</div>' +
           (line.gone ? '<div class="note">No longer in the shop. Remove it to go on.</div>' : owed ? '<div class="meta">' + owed.qty + ' not here. It goes on Orders to be ordered.</div>' : '') +
@@ -1444,25 +1450,36 @@
           (stuck ? '' : '<button type="button" class="textbtn" data-act="pos-remove" data-index="' + index + '" aria-label="Remove ' + esc(line.name + (line.variant ? ', ' + line.variant : '')) + '">Remove</button>') + '</div>';
       }).join('') +
         (hook ? hook.codeHtml(ctx, sale.shop) : stuck ? '' : '<label>Promo code<input id="pos-promo" value="' + esc(promoCode) + '" placeholder="' + (ctx.live ? 'Optional' : 'TEAM10') + '" autocomplete="off"></label>') +
-        (sale.promoProblem ? '<p class="note" role="status">' + esc(sale.promoProblem) + ' No discount is applied.</p>' : '') +
-        (sale.disc ? hook.waitHtml(ctx, sale.disc) + (priced ? row('Subtotal', money(priced.subtotalCents)) + (priced.discountCents ? row('Discounts', '−' + money(priced.discountCents)) : '') : '')
+        (sale.promoProblem ? '<p class="note" role="status">' + esc(sale.promoProblem) + ' No discount is applied.</p>' : '');
+      var totals = (sale.disc ? hook.waitHtml(ctx, sale.disc) + (priced ? row('Subtotal', money(priced.subtotalCents)) + (priced.discountCents ? row('Discounts', '−' + money(priced.discountCents)) : '') : '')
           : sale.quote.discountCents ? '<div class="split"><span>Promo</span><strong>−' + esc(money(sale.quote.discountCents)) + '</strong></div>' : '') +
         (sale.tax ? '<div class="split"><span>' + esc(taxLabel(priced ? priced.taxRateMilli : null)) + '</span><strong>' + esc(money(sale.tax)) + '</strong></div>' : '') +
-        (sale.total == null ? '' : '<div class="pos-total"><span>Total</span><strong>' + esc(money(sale.total)) + '</strong></div>') +
-        payPicker(ctx) + cashPicker(ctx) + savedPicker(ctx) + newCardHtml(ctx) + unclearCardHtml(ctx) + noteHtml(ctx) +
+        (sale.total == null ? '' : '<div class="pos-total"><span>Total</span><strong>' + esc(money(sale.total)) + '</strong></div>');
+      var ways = payPicker(ctx) + cashPicker(ctx) + savedPicker(ctx) + newCardHtml(ctx) + unclearCardHtml(ctx);
+      var button = noteHtml(ctx) +
         // Why the button is off is said in the note above it. The label only names the next step when there is one.
         (hold ? '<button type="button" class="big primary" disabled>' + (sale.disc.state === 'loading' ? 'Working out the price…' : sale.disc.lost ? 'Price did not load. Tap Try again.' : 'Cannot charge yet') + '</button>'
           : payButton(ctx, 'pos-checkout', checkoutLabel(ctx, schoolId, sale.total)));
+      body = items + (fit ? ways : totals + ways + button);
+      if (fit) foot = totals + button;
     }
+    var again = saleUnsure ? '<button type="button" class="big" data-act="pos-new-sale"' + (saleBusy ? ' disabled' : '') + '>Start a new sale' + (mayLeave ? ' anyway' : '') + '</button>' : '';
+    // A sale that comes to $0.00 charges nothing, so it does not read like one that charges a card.
+    var freeSale = ruled && nothingDue && !!ctx.live;
+    var print = lines.length || miscOpen ? '<p class="meta">' + (ctx.live
+      ? (freeSale ? 'Nothing is charged. This free sale goes on record with its discount.'
+        : 'A card is charged right away. ' + (ctx.mayCash === false ? 'Only an owner can take cash or a check. ' : 'Cash and checks are recorded as income. ') + (ruled ? 'A free item needs a discount, and it goes on record.' : 'No charge only updates stock.'))
+      : 'Nothing here charges a card. This is a practice register.') + '</p>' : '';
+    // The line of a free sale stays under its button, where it is read before the tap. The longer one scrolls with the cart.
+    var under = fit && freeSale;
+    var who = (receipt && !lines.length ? '' : '<div class="pos-who-in">' + whoLine(ctx) + '</div>');
+    var finder = cartOpen ? finderHtml(ctx) : '';
     return '<div class="pos-side' + (cartOpen ? ' open' : '') + '"><button type="button" class="pos-scrim" data-act="pos-cart-close" aria-label="Close the cart"></button>' +
-      '<div class="card pos-cart" id="pos-cart"><div class="pos-cart-head"><h2>' + (due ? 'Payment' : miscOpen ? 'Other charge' : receipt && !lines.length ? 'Done' : 'Cart') + '</h2>' + (receipt && !lines.length ? '' : '<span class="pos-cart-for">' + esc(whoName(ctx)) + '</span>') + justAdded() +
+      '<div class="card pos-cart' + (fit ? ' sdc-fit' : '') + '" id="pos-cart"><div class="pos-cart-head"><h2>' + (due ? 'Payment' : miscOpen ? 'Other charge' : receipt && !lines.length ? 'Done' : 'Cart') + '</h2>' + (receipt && !lines.length ? '' : '<span class="pos-cart-for">' + esc(whoName(ctx)) + '</span>') + justAdded() +
       (started && !waiting() && !(receipt && !lines.length) ? '<button type="button" class="textbtn" data-act="pos-new-sale">New sale</button>' : '') +
       '<button type="button" class="textbtn pos-cart-close" data-act="pos-cart-close">Close</button></div>' +
-      (receipt && !lines.length ? '' : '<div class="pos-who-in">' + whoLine(ctx) + '</div>') + (cartOpen ? finderHtml(ctx) : '') + body +
-      (saleUnsure ? '<button type="button" class="big" data-act="pos-new-sale"' + (saleBusy ? ' disabled' : '') + '>Start a new sale' + (mayLeave ? ' anyway' : '') + '</button>' : '') +
-      (lines.length || miscOpen ? '<p class="meta">' + (ctx.live
-        ? 'A card is charged right away. ' + (ctx.mayCash === false ? 'Only an owner can take cash or a check. ' : 'Cash and checks are recorded as income. ') + (ruled ? 'A free item needs a discount, and it goes on record.' : 'No charge only updates stock.')
-        : 'Nothing here charges a card. This is a practice register.') + '</p>' : '') + '</div></div>';
+      (fit ? who + '<div class="sdc-scroll" id="pos-cart-scroll">' + finder + body + (under ? '' : print) + '</div><div class="sdc-foot">' + foot + again + (under ? print : '') + '</div>'
+        : who + finder + body + again + print) + '</div></div>';
   }
 
   /** Phone and iPad upright: the total is always at the bottom once there is something to pay. */
@@ -1601,14 +1618,17 @@
   /** staff.js draws the whole page again on every tap. The cart stays where it was scrolled. */
   function keepSheetPlace() {
     if (typeof document === 'undefined' || (receipt && !cart.length)) return;
-    var before = document.getElementById('pos-cart');
+    // With discount rules on, the part of the cart that scrolls is its own box. Otherwise the cart itself scrolls.
+    var scroller = function () { return (ruled && document.getElementById('pos-cart-scroll')) || document.getElementById('pos-cart'); };
+    var before = scroller();
     var y = before ? before.scrollTop : 0;
     var show = noteNew;
     noteNew = false;
     if (!y && !show) return;
     Promise.resolve().then(function () {
       var after = document.getElementById('pos-cart');
-      if (after && y) after.scrollTop = y;
+      var box = scroller();
+      if (box && y) box.scrollTop = y;
       var note = show && after && after.querySelector('.pos-sale-note');
       // A card box that needs fixing has the cursor, and it is already in view.
       if (note && cardForm() && !after.contains(document.activeElement)) cardForm().reveal(note);
@@ -1626,7 +1646,7 @@
       return '<li>' + esc(line.name + (line.variant ? ' · ' + line.variant : '') + ' × ' + line.qty) + ' · ' + esc(money(line.priceCents * line.qty)) +
         (off ? '<div class="meta">' + esc(off.name + ' −' + money(off.offCents) + '. Now ' + money(off.paidCents) + '.') + '</div>' : '') + '</li>';
     }).join('');
-    return '<article class="card pos-receipt" aria-label="Receipt"><h2>Receipt ' + esc(row.id) + '</h2>' +
+    return '<article class="card pos-receipt" aria-label="Receipt"><h2>' + (row.free ? 'Free sale receipt' : 'Receipt ' + esc(row.id)) + '</h2>' +
       '<p>' + esc(row.buyer) + ' · ' + esc(schoolName(row.locationId)) + ' · ' + esc(row.methodLabel) + '</p>' +
       '<ul class="shop-lines">' + lines + '</ul>' +
       (row.discountCents ? '<p>' + (row.offs ? 'Discounts' : 'Promo ' + esc(row.promo || '')) + ' −' + esc(money(row.discountCents)) + '</p>' : '') +
@@ -2457,6 +2477,8 @@
     cashPayers = null;
     receipt = {
       id: paid && paid.reference ? paid.reference : (ctx && ctx.live ? (paid && paid.free ? 'Free sale' : 'No charge') : 'POS-SAMPLE-' + String(Date.now()).slice(-4)),
+      // A free sale has no receipt number, so its heading is words and not "Receipt" with a number.
+      free: !!(ctx && ctx.live && paid && paid.free && !paid.reference),
       buyer: payer.name,
       locationId: locationId,
       methodLabel: (paid && paid.methodLabel) || METHOD_LABELS[payer.method] || 'No charge',

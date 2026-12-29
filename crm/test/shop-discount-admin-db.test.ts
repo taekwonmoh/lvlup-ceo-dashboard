@@ -101,7 +101,7 @@ test('an owner sets up, changes and turns off discounts through the page, and th
   assert.match(html, /<strong>ADP free combat weapon<\/strong> <span class="badge ok">On<\/span>/);
   assert.match(html, /<strong>ADP free custom uniform<\/strong>/);
   assert.equal(html.match(/Covers nothing now\. Choose Change and pick what it covers\./g)?.length, 2);
-  assert.match(html, /Who else may set up discounts[\s\S]*Nobody is on the list\./);
+  assert.match(html, /<h3>Who else may set up discounts<\/h3>[\s\S]*?<p class="meta">Nobody is on the list\.<\/p>[\s\S]*<h3>Who may give by hand and take back<\/h3>[\s\S]*Nobody is on the list\. Until someone is, nobody can do these three things\./);
 
   // A free item for anyone, once per student, on one size.
   mine.tap('pos-da-open');
@@ -153,7 +153,7 @@ test('an owner sets up, changes and turns off discounts through the page, and th
   assert.equal(mine.posts().at(-1)!.status, 200);
   assert.deepEqual((await one(`select to_jsonb(r) - 'updated_at' - 'updated_by' as row from shop_discount_rules r where id = $1`, [weaponRule])).row, before.row);
   assert.deepEqual((await pool.query(`select target, item_id::text as item_id, variant from shop_discount_rule_targets where rule_id = $1`, [weaponRule])).rows, [{ target: 'item', item_id: item.weapon, variant: null }]);
-  assert.match(html, /Free\. Only Combat Weapon Dragon\. Only students on ADP\. Once per student\. Front desk, instructors and school leads may use it\./);
+  assert.match(html, /Free\. Only Combat Weapon Dragon\. Only students on ADP and Tiger Leaders\. Once per student\. Front desk, instructors and school leads may use it\./);
   assert.equal(html.match(/Covers nothing now\. Choose Change/g)?.length, 1);
 
   // Turn off changes the one switch and nothing else, also not what it covers.
@@ -213,11 +213,29 @@ test('marks and the list of discount managers are written by the server as the p
   mine.tap('pos-da-admin-add');
   assert.match(await mine.draw(), /role="alert">Type the email the person signs in with\. Nothing was saved\.</);
 
-  // On the list with an email Google has verified: the card, and no say over the list itself.
+  // The second list, on the same card: who may give by hand and take back. The page sends it to its own route.
+  mine.fields['pos-da-giver-email'] = { value: ' Giver@Example.test ' };
+  mine.tap('pos-da-giver-add');
+  html = await mine.draw();
+  assert.match(html, /<h3>Who may give by hand and take back<\/h3>[\s\S]*<strong>giver@example\.test<\/strong>/);
+  assert.deepEqual(mine.sent.filter(row => row.path.endsWith('/givers')).map(row => [row.method, row.body, row.status]), [['POST', { email: 'giver@example.test' }, 200]]);
+  assert.deepEqual((await pool.query(`select email, added_by from shop_discount_givers`)).rows, [{ email: 'giver@example.test', added_by: 'owner@example.test' }]);
+  assert.deepEqual((await pool.query(`select email from shop_discount_admins`)).rows, [{ email: 'desk@example.test' }]);
+  mine.fields['pos-da-giver-email'] = { value: 'not an email' };
+  mine.tap('pos-da-giver-add');
+  assert.match(await mine.draw(), /role="alert">Type the email the person signs in with\. Nothing was saved\.</);
+  mine.tap('pos-da-giver-remove', { 'data-email': 'giver@example.test' });
+  assert.match(await mine.draw(), /Take giver@example\.test off the list\?/);
+  mine.tap('pos-da-giver-remove-yes', { 'data-email': 'giver@example.test' });
+  assert.match(await mine.draw(), /Nobody is on the list\. Until someone is, nobody can do these three things\./);
+  assert.equal(await one(`select 1 as here from shop_discount_givers`), undefined);
+  assert.equal((await one(`select count(*)::int as n from audit_log where action = 'shop_discount_giver'`)).n, 2);
+
+  // On the list with an email Google has verified: the card, and no say over either list.
   const manager = page(login({ email: 'desk@example.test', platformRole: 'front_desk', emailVerified: true }));
   html = await manager.draw();
   assert.match(html, /<summary data-act="pos-da-open">Discounts and free items<\/summary>/);
-  assert.doesNotMatch(html, /Who else may set up discounts/);
+  assert.doesNotMatch(html, /Who else may set up discounts|Who may give by hand and take back/);
   assert.match(await manager.draw('report'), /pos-da-report/);
   // The front desk sees neither card. A school lead sees the report and not the setup.
   const front = page(frontDesk);
@@ -229,7 +247,7 @@ test('marks and the list of discount managers are written by the server as the p
 
   mine.tap('pos-da-admin-remove', { 'data-email': 'desk@example.test' });
   mine.tap('pos-da-admin-remove-yes', { 'data-email': 'desk@example.test' });
-  assert.match(await mine.draw(), /Nobody is on the list\./);
+  assert.match(await mine.draw(), /<h3>Who else may set up discounts<\/h3>[\s\S]*?<p class="meta">Nobody is on the list\.<\/p>/);
   assert.equal(await one(`select 1 as here from shop_discount_admins`), undefined);
 });
 

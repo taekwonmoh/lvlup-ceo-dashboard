@@ -151,6 +151,18 @@ create table if not exists shop_discount_admins (
 );
 
 -- ---------------------------------------------------------------------------
+-- 3b. Who may give by hand. A second, shorter list. Only a login on it may give a discount or a
+--     free item with no rule, give a rule's item again after its limit is used up, and take a free
+--     item back. Being an owner or a discount manager does not grant any of the three.
+--     It starts empty, so nobody can until an owner adds a person. Owners change this list.
+-- ---------------------------------------------------------------------------
+create table if not exists shop_discount_givers (
+  email text primary key check (email = lower(btrim(email)) and email ~ '^[^@[:space:]]+@[^@[:space:]]+$' and char_length(email) <= 200),
+  added_by text,
+  added_at timestamptz not null default now()
+);
+
+-- ---------------------------------------------------------------------------
 -- 4. "Already got theirs." A mark with no removed_at counts as one use and has no dollar value.
 --    "Still owed" sets removed_at. The row stays, so a later baseline run can see that a person chose to remove it.
 -- ---------------------------------------------------------------------------
@@ -253,24 +265,26 @@ comment on table shop_discount_uses is
 alter table shop_discount_rules enable row level security;
 alter table shop_discount_rule_targets enable row level security;
 alter table shop_discount_admins enable row level security;
+alter table shop_discount_givers enable row level security;
 alter table shop_discount_marks enable row level security;
 alter table shop_discount_sales enable row level security;
 alter table shop_discount_uses enable row level security;
 
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
-    execute 'revoke all on shop_discount_rules, shop_discount_rule_targets, shop_discount_admins, shop_discount_marks, shop_discount_sales, shop_discount_uses from anon, authenticated';
+    execute 'revoke all on shop_discount_rules, shop_discount_rule_targets, shop_discount_admins, shop_discount_givers, shop_discount_marks, shop_discount_sales, shop_discount_uses from anon, authenticated';
   end if;
 end $$;
 
 -- ---------------------------------------------------------------------------
 -- 6. The two day-one rules. Neither has a target yet, so neither covers anything:
 --    the shop item is live data and is picked after this file, on the screen or by the prepared SQL.
---    Neither emails the family.
+--    Both are for students on the Athlete Development Program and for Tiger Leaders, once per
+--    student. Legacy is not included. Neither emails the family: the welcome email covers them.
 -- ---------------------------------------------------------------------------
 insert into shop_discount_rules
   (name, kind, cap_style, applies_to, brand, audience, plan_groups, per_member_limit, pieces_per_use, apply_roles, reason_required, email_family, system_key, created_by)
 values
-  ('ADP free combat weapon', 'comp', null, 'chosen', 'lvlup', 'tiers', '{adp}', 1, 1, '{front_desk,coach,school_lead}', false, false, 'adp_weapon', 'migration 276'),
-  ('ADP free custom uniform', 'comp', 'ata-mid', 'chosen', 'lvlup', 'tiers', '{adp}', 1, 1, '{front_desk,coach,school_lead}', false, false, 'adp_uniform', 'migration 276')
+  ('ADP free combat weapon', 'comp', null, 'chosen', 'lvlup', 'tiers', '{adp,tigers}', 1, 1, '{front_desk,coach,school_lead}', false, false, 'adp_weapon', 'migration 276'),
+  ('ADP free custom uniform', 'comp', 'ata-mid', 'chosen', 'lvlup', 'tiers', '{adp,tigers}', 1, 1, '{front_desk,coach,school_lead}', false, false, 'adp_uniform', 'migration 276')
 on conflict (system_key) do nothing;

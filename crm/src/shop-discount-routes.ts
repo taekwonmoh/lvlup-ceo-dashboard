@@ -5,6 +5,7 @@
  *                                                       For owners and discount managers also every rule.
  *   POST /v1/pro-shop/discounts                         create or change one rule and what it covers
  *   POST /v1/pro-shop/discounts/admins                  owners only: add or remove a discount manager
+ *   POST /v1/pro-shop/discounts/givers                  owners only: add or remove a person who may give by hand and take back
  *   GET  /v1/pro-shop/discounts/marks?ruleId=           the students marked as already given
  *   POST /v1/pro-shop/discounts/marks                   mark a student, or say they are still owed
  *   POST /v1/pro-shop/discounts/quote                   the price of a cart with its discounts. Writes nothing.
@@ -30,7 +31,7 @@ import { assertShopStaff } from './sale-returns.ts';
 import { readPrices, type PriceRow } from './shop-custom.ts';
 import { handleDiscountReport } from './shop-discount-report.ts';
 import {
-  applyDiscounts, APPLY_ROLES, brandOf, discountRole, discountsOff, discountsOn, GIFT_CARDS, isBoss, loadRules, normalizeCode, roleOf, ruleProblem, usedBy,
+  applyDiscounts, APPLY_ROLES, brandOf, discountRole, discountsOff, discountsOn, GIFT_CARDS, isBoss, isHandGiver, loadRules, normalizeCode, roleOf, ruleProblem, usedBy, usedInAll,
   type DiscountRole, type Rule, type Target,
 } from './shop-discount-store.ts';
 import { discountedTotals, planGroupName, ruleWords, sameText } from './shop-discounts.ts';
@@ -40,7 +41,7 @@ type Answer = { status: number; body: unknown };
 export function isDiscountPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'pro-shop' || parts[2] !== 'discounts') return false;
   if (parts.length === 3) return method === 'GET' || method === 'POST';
-  if (parts.length === 4) return (method === 'POST' && ['admins', 'marks', 'quote'].includes(parts[3])) || (method === 'GET' && ['report', 'marks'].includes(parts[3]));
+  if (parts.length === 4) return (method === 'POST' && ['admins', 'givers', 'marks', 'quote'].includes(parts[3])) || (method === 'GET' && ['report', 'marks'].includes(parts[3]));
   return method === 'GET' && parts.length === 5 && parts[3] === 'sales';
 }
 
@@ -109,10 +110,23 @@ function deskRule(rule: Rule, items: Item[], prices: PriceRow[]) {
   };
 }
 
-async function memberAt(db: Pick<Sql, 'query'>, actor: Actor, memberId: string): Promise<{ id: string; name: string; locationId: string; familyId: string | null }> {
-  const row = UUID.test(memberId) ? (await db.query(`select id::text as id, first_name, last_name, location_id, family_id::text as family_id from members where id = $1`, [memberId])).rows[0] : null;
+type MemberAt = { id: string; name: string; firstName: string; locationId: string; familyId: string | null; birthDate: string | null };
+
+async function memberAt(db: Pick<Sql, 'query'>, actor: Actor, memberId: string): Promise<MemberAt> {
+  const row = UUID.test(memberId) ? (await db.query(
+    `select id::text as id, first_name, last_name, location_id, family_id::text as family_id, to_char(birth_date, 'YYYY-MM-DD') as birth_date from members where id = $1`, [memberId])).rows[0] : null;
   if (!row || !canSeeLocation(actor, String(row.location_id || ''))) throw new CrmError(404, 'member_not_found', 'That member is not in this CRM.');
-  return { id: String(row.id), name: `${row.first_name || ''} ${row.last_name || ''}`.trim(), locationId: String(row.location_id || ''), familyId: row.family_id ? String(row.family_id) : null };
+  return {
+    id: String(row.id), name: `${row.first_name || ''} ${row.last_name || ''}`.trim(), firstName: String(row.first_name || '').trim(), locationId: String(row.location_id || ''),
+    familyId: row.family_id ? String(row.family_id) : null, birthDate: row.birth_date || null,
+  };
+}
+
+/** Whole years on this day in Chicago. Null when the birth date is missing or makes no sense. */
+export function ageOn(birthDate: string | null, on: string): number | null {
+  if (!birthDate || !/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || birthDate > on) return null;
+  const age = Number(on.slice(0, 4)) - Number(birthDate.slice(0, 4)) - (on.slice(5) < birthDate.slice(5) ? 1 : 0);
+  return age >= 0 && age <= 120 ? age : null;
 }
 
 async function readList(pool: SqlPool, actor: Actor, role: DiscountRole, search: URLSearchParams) {
@@ -125,26 +139,42 @@ async function readList(pool: SqlPool, actor: Actor, role: DiscountRole, search:
   // What the register offers: rules this login may use here today that cover something that is sold.
   const usable = all.filter(rule => !ruleProblem(rule, { locationId, on, role }) && !coversNothing(rule));
   const mayManage = isBoss(role);
+  // Giving by hand, going over a limit and Take back are for the people on the short list only.
+  const mayHand = await isHandGiver(pool, actor);
   const out: Record<string, unknown> = {
-    on: true, locationId, role, mayManage, mayManual: mayManage, freeEmailOn,
+    on: true, locationId, role, mayManage, mayManual: mayHand, mayHand, freeEmailOn,
     rules: usable.map(rule => deskRule(rule, items, prices)),
   };
+  // The rules whose limit is used up: in all, and for this student when one is named.
+  const usedUp: string[] = [];
+  for (const rule of usable) {
+    if (rule.totalLimit != null && await usedInAll(pool, rule.id) >= rule.totalLimit) usedUp.push(rule.id);
+  }
   const memberId = String(search.get('memberId') || '');
   if (memberId) {
     const member = await memberAt(pool, actor, memberId);
     const groups = (await tiersOf(pool, [member.id], on)).get(member.id) || new Set();
     const owed = [];
     for (const rule of usable) {
+      if (rule.perMemberLimit == null) continue;
+      const had = await usedBy(pool, rule.id, member.id);
+      if (had.count >= rule.perMemberLimit && !usedUp.includes(rule.id)) usedUp.push(rule.id);
       // Owed is a free item a student has coming. A percent or dollars off is offered in `rules`, not owed.
-      if (rule.perMemberLimit == null || rule.kind !== 'comp') continue;
+      if (rule.kind !== 'comp') continue;
       if (rule.audience === 'tiers' && !rule.planGroups.some(group => groups.has(group as never))) continue;
       if (rule.audience === 'one_member' && rule.memberId !== member.id) continue;
-      const had = await usedBy(pool, rule.id, member.id);
-      if (had.count < rule.perMemberLimit) owed.push({ ruleId: rule.id, name: rule.name, kind: rule.kind, left: rule.perMemberLimit - had.count, targets: rule.targets.map(({ id: _id, ...target }) => target), systemKey: rule.systemKey });
+      if (had.count < rule.perMemberLimit) {
+        owed.push({
+          ruleId: rule.id, name: rule.name, kind: rule.kind, words: wordsOf(rule, items, prices), left: rule.perMemberLimit - had.count,
+          targets: rule.targets.map(({ id: _id, ...target }) => target), systemKey: rule.systemKey,
+        });
+      }
     }
-    out.member = { id: member.id, name: member.name };
+    // The age is for the size hint of the free weapon. Only a whole number of years leaves the server.
+    out.member = { id: member.id, name: member.name, firstName: member.firstName, age: ageOn(member.birthDate, on) };
     out.owed = owed;
   }
+  out.usedUp = usedUp;
   if (!mayManage) return out;
   const counts = (await pool.query(
     `select r.id::text as id,
@@ -173,12 +203,15 @@ async function readList(pool: SqlPool, actor: Actor, role: DiscountRole, search:
   out.planGroups = PLAN_GROUPS.filter(group => group !== 'fee' && group !== 'other').map(code => ({ code, name: planGroupName(code) }));
   out.schools = schoolIds().filter(id => canSeeLocation(actor, id)).map(id => ({ id, name: LOCATION_NAMES[id], brand: brandOf(id) }));
   out.applyRoles = [{ code: 'front_desk', name: 'Front desk' }, { code: 'coach', name: 'Instructors' }, { code: 'school_lead', name: 'School leads' }];
-  if (role === 'owner') out.admins = await readAdmins(pool);
+  if (role === 'owner') {
+    out.admins = await readAdmins(pool);
+    out.givers = await readAdmins(pool, 'shop_discount_givers');
+  }
   return out;
 }
 
-async function readAdmins(db: Pick<Sql, 'query'>) {
-  return (await db.query(`select email, added_by, added_at from shop_discount_admins order by email`)).rows
+async function readAdmins(db: Pick<Sql, 'query'>, table: 'shop_discount_admins' | 'shop_discount_givers' = 'shop_discount_admins') {
+  return (await db.query(`select email, added_by, added_at from ${table} order by email`)).rows
     .map(row => ({ email: String(row.email), addedBy: row.added_by || null, addedAt: new Date(row.added_at).toISOString() }));
 }
 
@@ -298,6 +331,8 @@ async function saveRule(pool: SqlPool, actor: Actor, role: DiscountRole, body: R
         if (!before) throw stop('That discount is not on the list any more. Refresh the page.', 'not_found', 404);
         // The automatic ADP orders find these two by their key, and count on them being free.
         if (before.systemKey && kind !== 'comp') throw stop('The automatic ADP orders use this one. It stays a free item.');
+        // The welcome email covers the two free ADP items. They never send one of their own.
+        if (before.systemKey && body.emailFamily === true) throw stop('This free item never emails the family. The welcome email covers it.');
         await client.query(
           `update shop_discount_rules set name = $1, code = $2, kind = $3, percent = $4, amount_cents = $5, amount_per = $6, cap_cents = $7, cap_style = $8, applies_to = $9,
              brand = $10, location_ids = $11, audience = $12, plan_groups = $13, member_id = $14, per_member_limit = $15, total_limit = $16, pieces_per_use = $17,
@@ -334,20 +369,23 @@ async function saveRule(pool: SqlPool, actor: Actor, role: DiscountRole, body: R
 // Discount managers, and marks
 // ---------------------------------------------------------------------------------------------
 
-async function saveAdmin(pool: SqlPool, actor: Actor, body: Record<string, unknown>): Promise<Answer> {
+/** One of the two lists of names. `givers` is the short one: who may give by hand and take back. */
+async function saveAdmin(pool: SqlPool, actor: Actor, body: Record<string, unknown>, list: 'admins' | 'givers' = 'admins'): Promise<Answer> {
   const email = String(body.email || '').trim().toLowerCase();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 200) throw stop('Type the email the person signs in with.', 'bad_email');
   const remove = body.remove === true;
+  const table = list === 'givers' ? 'shop_discount_givers' : 'shop_discount_admins';
+  const action = list === 'givers' ? 'shop_discount_giver' : 'shop_discount_admin';
   await withTx(pool, async client => {
     const done = remove
-      ? await client.query(`delete from shop_discount_admins where email = $1`, [email])
-      : await client.query(`insert into shop_discount_admins (email, added_by) values ($1, $2) on conflict (email) do nothing`, [email, actor.email || null]);
+      ? await client.query(`delete from ${table} where email = $1`, [email])
+      : await client.query(`insert into ${table} (email, added_by) values ($1, $2) on conflict (email) do nothing`, [email, actor.email || null]);
     if (!done.rowCount) return;
     await client.query(
-      `insert into audit_log (actor_email, action, entity_type, detail) values ($1, 'shop_discount_admin', 'shop_discount_admin', $2::jsonb)`,
-      [actor.email || null, JSON.stringify({ email, change: remove ? 'removed' : 'added' })]);
+      `insert into audit_log (actor_email, action, entity_type, detail) values ($1, $2, $2, $3::jsonb)`,
+      [actor.email || null, action, JSON.stringify({ email, change: remove ? 'removed' : 'added' })]);
   });
-  return { status: 200, body: { saved: true, admins: await readAdmins(pool) } };
+  return { status: 200, body: { saved: true, [list]: await readAdmins(pool, table) } };
 }
 
 async function readMarks(pool: SqlPool, actor: Actor, ruleId: string) {
@@ -442,7 +480,7 @@ async function quote(pool: SqlPool, actor: Actor, body: Record<string, unknown>)
 // One discounted or free sale, for the Sales tab
 // ---------------------------------------------------------------------------------------------
 
-async function readSale(pool: SqlPool, actor: Actor, role: DiscountRole, saleKey: string): Promise<Answer> {
+async function readSale(pool: SqlPool, actor: Actor, saleKey: string): Promise<Answer> {
   const notFound = new CrmError(404, 'not_found', 'That sale was not found.');
   if (!/^[A-Za-z0-9:_-]{8,80}$/.test(saleKey)) throw notFound;
   const sale = (await pool.query(
@@ -455,7 +493,7 @@ async function readSale(pool: SqlPool, actor: Actor, role: DiscountRole, saleKey
   return {
     status: 200,
     body: {
-      on: true, mayTakeBack: isBoss(role),
+      on: true, mayTakeBack: await isHandGiver(pool, actor),
       sale: {
         saleKey: String(sale.sale_key), locationId: String(sale.location_id), memberId: sale.member_id ? String(sale.member_id) : null,
         studentName: `${sale.first_name || ''} ${sale.last_name || ''}`.trim() || null, buyerName: String(sale.buyer_name || ''), source: String(sale.source),
@@ -478,8 +516,9 @@ async function readSale(pool: SqlPool, actor: Actor, role: DiscountRole, saleKey
 export async function handleDiscounts(input: { method: string; parts: string[]; search: URLSearchParams; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool }): Promise<Answer> {
   const { method, parts, search, body, pool } = input;
   const actor = assertShopStaff(input.actor);
-  // Only owners change who the discount managers are. This is asked before the switch, and needs no table.
+  // Only owners change who is on the two lists. This is asked before the switch, and needs no table.
   if (method === 'POST' && parts[3] === 'admins' && discountRole(actor, false) !== 'owner') throw stop('Only an owner can change who sets up discounts.', 'forbidden', 403);
+  if (method === 'POST' && parts[3] === 'givers' && discountRole(actor, false) !== 'owner') throw stop('Only an owner can change who gives by hand and takes back.', 'forbidden', 403);
   if (!await discountsOn(pool)) {
     if (method === 'GET') return { status: 200, body: { on: false } };
     throw discountsOff(parts[3] === 'quote' ? 'Nothing was charged.' : 'Nothing was saved.');
@@ -489,8 +528,9 @@ export async function handleDiscounts(input: { method: string; parts: string[]; 
   if (parts.length === 3) return method === 'GET' ? { status: 200, body: await readList(pool, actor, role, search) } : saveRule(pool, actor, role, body);
   if (parts[3] === 'quote') return quote(pool, actor, body);
   if (parts[3] === 'report') return handleDiscountReport({ pool, actor, role, search });
-  if (parts[3] === 'sales') return readSale(pool, actor, role, String(parts[4] || ''));
+  if (parts[3] === 'sales') return readSale(pool, actor, String(parts[4] || ''));
   if (parts[3] === 'admins') return saveAdmin(pool, actor, body);
+  if (parts[3] === 'givers') return saveAdmin(pool, actor, body, 'givers');
   if (!isBoss(role)) throw stop('Only an owner or a discount manager can do this.', 'forbidden', 403);
   if (method === 'GET') return { status: 200, body: { on: true, marks: await readMarks(pool, actor, String(search.get('ruleId') || '').toLowerCase()) } };
   return saveMark(pool, actor, body);
