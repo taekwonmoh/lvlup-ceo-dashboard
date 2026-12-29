@@ -385,6 +385,14 @@
   try { rememberedScope = localStorage.getItem(scopeLib ? scopeLib.STORAGE_KEY : 'lvlupStaffSchoolScope') || ''; } catch (err) { rememberedScope = ''; }
   var initialOptions = scopeLib ? scopeLib.schoolsForStaff(null) : [{ id: 'all' }];
   var initialScope = scopeLib ? scopeLib.resolveSchoolScope(rememberedScope, initialOptions) : (rememberedScope || 'all');
+  // A link to one school: ?school=verona in the address, before the #page. It wins over the school this device
+  // remembers and the one saved for the login, so a coworker opens the same school. See settleScope and stampSchool.
+  ui.schoolLink = '';
+  if (liveDesk()) {
+    var linkedTo = '';
+    try { linkedTo = new URLSearchParams(location.search).get('school') || ''; } catch (err) { linkedTo = ''; }
+    if (initialOptions.some(function (row) { return row.id === linkedTo; })) { ui.schoolLink = linkedTo; initialScope = linkedTo; }
+  }
   store.schoolScope = initialScope || 'all';
   ui.listScope = store.schoolScope;
   ui.growthScope = store.schoolScope;
@@ -805,6 +813,52 @@
       '</nav>';
   }
 
+  /**
+   * Runs once the login has said which schools it has. A school from a link, or one this device remembered for
+   * another login, that this login cannot open gives way to the school the login opens on: the saved one, else its
+   * first. Nothing is said about it. The lists that were asked for the wrong school are asked again.
+   */
+  function settleScope() {
+    if (!liveDesk()) return;
+    var link = ui.schoolLink;
+    if (sideNow() !== 'both') {
+      // On a side the location is the device's own. A link to one location goes there, on whichever side it is.
+      ui.schoolLink = '';
+      var mine = !ui.allowedSchools || ui.allowedSchools.indexOf(link) >= 0;
+      if (link && link !== 'all' && mine && !window.CrmSide.waiting() && window.CrmSide.scope() !== link) {
+        window.CrmSide.to(link);
+        sideMoved(true);
+      }
+      return;
+    }
+    var was = store.schoolScope || 'all';
+    var options = schoolOptions();
+    if (!options.length || options.some(function (row) { return row.id === was; })) return;
+    ui.schoolLink = '';
+    // "All" for a login with one school is that school, and the answers are the same. Nothing is asked again.
+    if (was === 'all') return;
+    var home = options.some(function (row) { return row.id === ui.savedHome; }) ? ui.savedHome : options[0].id;
+    applyScope(home, true);
+  }
+
+  /**
+   * Keeps the chosen school in the address, as ?school=verona before the #page, so the address can be sent to a
+   * coworker and a reload opens the same school. Only the query changes: the #page, and the step Back goes to, stay.
+   * After Back the address is written again with the school that is chosen now, because a picked school stays picked.
+   */
+  function stampSchool() {
+    if (!liveDesk() || !liveSignedIn() || !ui.schoolsKnown || !window.history || !history.replaceState) return;
+    if (sideNow() !== 'both' && window.CrmSide.waiting()) return;
+    var scope = sideNow() === 'both' ? store.schoolScope || 'all' : window.CrmSide.scope();
+    if (!scope) return;
+    try {
+      var params = new URLSearchParams(location.search);
+      if (params.get('school') === scope) return;
+      params.set('school', scope);
+      history.replaceState(history.state, '', '?' + params.toString() + (location.hash || ''));
+    } catch (err) { /* file preview */ }
+  }
+
   function applyScope(id, fromServer) {
     var options = schoolOptions();
     var lib = window.LvlupSchoolHome;
@@ -815,7 +869,7 @@
       render();
       return;
     }
-    if (!fromServer) ui.schoolPicked = true;
+    if (!fromServer) { ui.schoolPicked = true; ui.schoolLink = ''; }
     store.schoolScope = next;
     try { localStorage.setItem('lvlupStaffSchoolScope', next); } catch (err) { /* private mode */ }
     if (next !== 'all') store.staffSchool = next;
@@ -930,6 +984,7 @@
     if (shiftDesk()) shiftDesk().restore(shiftKept);
     if (noteAt) noteCursor(noteAt);
     if (liveDesk() && ui.tab === 'today' && window.CrmLiveHome) window.CrmLiveHome.measure(document);
+    stampSchool();
     if (window.CrmSplitPay) window.CrmSplitPay.afterDraw(splitSeat);
     document.querySelectorAll('.roster-select-page').forEach(function (box) {
       box.indeterminate = box.getAttribute('data-mixed') === '1';
@@ -9053,6 +9108,7 @@
       if (window.CrmReferrals && ui.mayEnroll) window.CrmReferrals.learn();
       if (window.CrmSide && window.CrmSide.learn(res.body.sides)) sideMoved(true); // asks for the lists, billing too
       else pullBillingSummary();
+      settleScope();
       render();
     });
     if (sideNow() === 'both' || !window.CrmSide.waiting()) pullForSchool();
@@ -13936,8 +13992,10 @@
       if (ui.actorLead && liveDesk() && sideNow() !== 'goninja') window.CrmCheckIn.loadAhead(checkInCtx()); // classes are LVLUP's
       uiLib.api('/v1/me/prefs').then(function (prefs) {
         var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';
-        // A school picked while this was on its way stays picked. On a side, the saved school waits for Both.
-        if (saved && !ui.schoolPicked && saved !== (store.schoolScope || 'all') && sideNow() === 'both') applyScope(saved, true);
+        ui.savedHome = saved || '';
+        // A school picked while this was on its way stays picked, and so does the school of a link this login can
+        // open. On a side, the saved school waits for Both.
+        if (saved && !ui.schoolPicked && !ui.schoolLink && saved !== (store.schoolScope || 'all') && sideNow() === 'both') applyScope(saved, true);
         else render();
       });
     });

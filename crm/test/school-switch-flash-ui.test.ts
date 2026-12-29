@@ -138,3 +138,19 @@ test('going back to All Schools while one school is still loading shows the comp
   assert.match(main(page.html()), /64 new leads/);
   assert.doesNotMatch(page.html(), />149</);
 });
+
+test('first classes of a LVLUP school that answer late never show on a Go Ninja page', async () => {
+  const late = held(ok({ today: [{ bookingId: 'b1', name: 'Nia Fox', age: 7, program: 'Tigers', locationId: 'waunakee', startsAt: TODAY + 'T22:00:00.000Z', mark: '' }], unmarked: [], tasks: [], canBook: false }));
+  const page = bootDesk('#today', (path, _body, _method, query) => {
+    if (path === '/v1/first-classes/desk') return query?.get('locationId') === 'waunakee' ? late.answer : ok({ today: [], unmarked: [], tasks: [], canBook: false });
+    return full(path);
+  }, 1180);
+  await page.settle();
+  pick(page, 'waunakee');
+  await page.settle();
+  pick(page, 'goninjaW');
+  await page.settle();
+  late.go();
+  await page.settle();
+  assert.doesNotMatch(main(page.html()), /First classes today|Nia Fox/);
+});

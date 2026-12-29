@@ -48,7 +48,8 @@
     var scope = ctx.scope || 'all';
     if (state.scope !== scope) { state.data = null; state.all = false; }
     state.scope = scope;
-    if (scope !== 'all' && !here(scope)) { state.data = null; state.error = ''; return Promise.resolve(); }
+    // An answer still on its way for the school before is dropped, also when this school is not asked.
+    if (scope !== 'all' && !here(scope)) { state.asked += 1; state.data = null; state.error = ''; return Promise.resolve(); }
     var asked = ++state.asked;
     return ctx.api('/v1/first-classes/desk?locationId=' + encodeURIComponent(scope)).then(function (res) {
       if (asked !== state.asked) return;
