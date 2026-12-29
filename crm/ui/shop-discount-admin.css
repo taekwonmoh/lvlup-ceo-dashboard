@@ -1,0 +1,74 @@
+/* Pro Shop discounts and free items: the card on Inventory and the report card on Sales (shop-discount-admin.js). */
+
+.sda > summary { min-height: 44px; display: flex; align-items: center; font-weight: 700; cursor: pointer; }
+.sda-body { display: grid; gap: 14px; padding-top: 8px; min-width: 0; }
+.sda-body h3 { margin: 10px 0 0; font-size: 17px; letter-spacing: -0.01em; }
+.sda-body h4 { margin: 0; font-size: 15px; }
+.sda-body .meta { margin: 0; font-size: 13px; }
+.sda-body small { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.35; }
+body[data-app="staff"] .sda-body .big { width: auto; margin: 0; text-align: center; }
+.sda-body .textbtn { justify-self: start; padding: 0; min-height: 44px; color: var(--accent); }
+
+/* One discount in the list */
+.sda-rule { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--line); min-width: 0; }
+.sda-rule-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: start; }
+.sda-rule-top > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.sda-rule.off .sda-rule-top > span:first-child { color: var(--muted); }
+.sda-acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+body[data-app="staff"] .sda-acts .big { min-width: 104px; min-height: 44px; }
+.sda-body .sda-nothing { color: var(--warn-ink); font-weight: 600; }
+
+/* The form */
+.sda-form { display: grid; gap: 14px; padding: 16px; border: 1px solid var(--accent); border-radius: 12px; background: #fff; min-width: 0; }
+.sda-form h3 { margin: 0; }
+.sda-form label { margin: 0; }
+.sda-set { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.sda-set legend { padding: 0; margin-bottom: 6px; font-weight: 700; font-size: 15px; }
+.sda-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; align-items: start; }
+.sda-opts { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+.sda-opt { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-size: 15px; font-weight: 600; cursor: pointer; }
+.sda-opt input { width: 20px; height: 20px; min-height: 0; margin: 0; flex: none; accent-color: var(--accent); }
+.sda-switches { flex-direction: column; gap: 0; }
+.sda-words { display: grid; gap: 4px; margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff; font-weight: 600; line-height: 1.4; }
+.sda-warn { margin: 0; border-color: var(--warn-line); color: var(--warn-ink); }
+.sda-warn[hidden] { display: none; }
+
+/* Finding a product or a student, and what is chosen */
+.sda-find { display: grid; gap: 8px; }
+.sda-hit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.sda-hit strong { overflow-wrap: anywhere; }
+.sda-hit-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+body[data-app="staff"] .sda-hit-acts .big { min-width: 56px; min-height: 44px; padding: 6px 14px; }
+.sda-targets { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.sda-targets li { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; padding: 4px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.sda-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.sda-add > .meta { align-self: center; font-weight: 700; color: var(--fg); }
+.sda-picked { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 0; }
+
+/* Marked students, and the list of discount managers */
+.sda-marks, .sda-admins { display: grid; gap: 10px; min-width: 0; }
+.sda-marks { padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.sda-admins { padding-top: 12px; border-top: 1px solid var(--line); }
+.sda-mark { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.sda-mark > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.sda-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-weight: 600; }
+.sda-ask label { flex: 1 1 220px; }
+
+/* The report */
+.sda-groups { display: grid; gap: 0; }
+.sda-groups .split { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.sda-row { display: grid; gap: 4px; min-width: 0; }
+.sda-row .split strong:first-child { min-width: 0; overflow-wrap: anywhere; }
+.sda-sale { display: grid; gap: 8px; margin-top: 8px; padding: 14px; border: 1px solid var(--accent); border-radius: 12px; background: #fff; }
+.sda-sale p { margin: 0; }
+.sda-sale .split { padding: 4px 0; }
+.sda-use { display: grid; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.sda-use.off strong { color: var(--muted); text-decoration: line-through; }
+.sda-lookup { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); min-width: 0; }
+.sda-report .tx-filter-grid { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+
+@media (max-width: 767px) {
+  .sda-rule-top, .sda-mark, .sda-add { grid-template-columns: minmax(0, 1fr); }
+  .sda-acts { justify-content: flex-start; }
+  body[data-app="staff"] .sda-acts .big, body[data-app="staff"] .sda-add .big { flex: 1 1 120px; }
+}
