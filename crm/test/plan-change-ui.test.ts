@@ -316,3 +316,43 @@ test('a day that has passed or does not exist is stopped before anything is sent
   assert.equal(page.sent[0].effectiveOn, TODAY);
   assert.match(page.html(), /data-act="pc-save"/);
 });
+
+test('an upgrade fee that is not paid: staff are shown the stop as it comes, and an owner changes it only after the tick', async () => {
+  const notPaid = 'The $349.00 upgrade fee for Athlete Development Program is not paid.';
+  // Anybody but an owner: the server stops the first look. Its sentence is shown, and there is nothing to save.
+  const stopped = await profile(() => ({ status: 409, body: { error: { code: 'fee_unpaid', message: `${notPaid} An owner decides what happens to the fee before this student leaves the program. Nothing was changed.` }, askOwner: true, charged: false } }));
+  await toConfirm(stopped);
+  assert.match(stopped.text(), /The \$349\.00 upgrade fee for Athlete Development Program is not paid\. An owner decides what happens to the fee before this student leaves the program\. Nothing was changed\./);
+  assert.doesNotMatch(stopped.html(), /data-act="pc-save"/);
+  assert.doesNotMatch(stopped.html(), /data-key="fee"/);
+  assert.equal(stopped.sent.length, 1);
+
+  // An owner: the question and its box come with the first look.
+  const unpaidFee = { dueId: 'due-1', upgradeId: 'up-1', kind: 'adp', programName: 'Athlete Development Program', cents: 34900, state: 'due',
+    message: `${notPaid} Take it or close it under Upgrade payments first. Or tick the box to leave it open.`, tick: 'Leave the fee open. It stays on the list of upgrade payments, and this change does not charge it.' };
+  const page = await profile(body => ok(body.preview ? { ...FULL, unpaidFee } : { transfer: {}, amountCents: 110000, billingFollowThrough: true, nextBillOn: '2027-01-02' }));
+  await toConfirm(page);
+  assert.match(page.text(), /Take it or close it under Upgrade payments first\. Or tick the box to leave it open\. Leave the fee open\. It stays on the list of upgrade payments, and this change does not charge it\./);
+  assert.match(page.html(), /<input type="checkbox"[^>]*data-act="pc-field" data-key="fee">/);
+  await page.click('pc-save');
+  assert.equal(page.sent.length, 1, 'nothing is sent without the tick');
+  assert.match(page.text(), /Tick the box to leave the unpaid fee open\. Or go back, and take it or close it first\./);
+  page.tick('fee');
+  await page.click('pc-save');
+  assert.deepEqual(page.sent[1].unpaidFee, { dueId: 'due-1', decision: 'stays_open' });
+  assert.match(page.text(), /Membership changed\./);
+  // Unticked again before the save: no answer is sent.
+  const undone = await profile(body => ok(body.preview ? { ...FULL, unpaidFee } : { transfer: {}, amountCents: 110000 }));
+  await toConfirm(undone);
+  undone.tick('fee');
+  undone.tick('fee', false);
+  await undone.click('pc-save');
+  assert.equal(undone.sent.length, 1);
+
+  // A change with no fee to ask about has no box and sends no answer.
+  const plain = await profile(body => ok(body.preview ? FULL : { transfer: {}, amountCents: 110000, billingFollowThrough: true, nextBillOn: '2027-01-02' }));
+  await toConfirm(plain);
+  assert.doesNotMatch(plain.html(), /data-key="fee"/);
+  await plain.click('pc-save');
+  assert.equal('unpaidFee' in plain.sent[1], false);
+});

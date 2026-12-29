@@ -106,6 +106,14 @@
   }
 
   /** More than one student on this membership: every one is named, and staff say yes to all of them. */
+  /**
+   * An upgrade fee that is not paid, and this change takes the student out of the program. The server only
+   * sends this to an owner (everybody else is stopped with its sentence), and saves only with the tick.
+   */
+  function feeHtml(ctx, fee) {
+    return '<p class="note">' + ctx.esc(fee.message || 'The upgrade fee is not paid.') + '</p>' +
+      tick(ctx, 'fee', '', fee.tick || 'Leave the fee open. It stays on the list of upgrade payments.');
+  }
   function sharedHtml(ctx, next) {
     var names = (next.students || []).map(function (row) { return row.name; }).filter(Boolean);
     return '<p class="note">' + ctx.esc(listed(names)) + ' share this membership and its one bill. This change is for all of them.</p>' +
@@ -150,6 +158,7 @@
       (next.waitingChange ? waitingHtml(ctx, next.waitingChange) : '') +
       (next.shared ? sharedHtml(ctx, next) : next.shared === undefined && form.row.withNames ? '<p class="note">This also changes it for ' + esc(form.row.withNames) + '.</p>' : '') +
       othersHtml(ctx, next) +
+      (next.unpaidFee ? feeHtml(ctx, next.unpaidFee) : '') +
       (form.row.split ? '<p class="note">This bill is split between two parents. A share that is more than a parent agreed to is not charged. If the price goes up or the rhythm changes, both parents must agree before that bill.</p>' : '') +
       (next.gymdeskCollects ? '<p class="note">The CRM does not collect the next payment yet. Ask an owner to check this bill before the change.</p>' : '') +
       // The server adds this to a manager's change that is not an upgrade, for a prepaid student. Shown as it comes. Absent while the upgrade switch is off.
@@ -162,7 +171,7 @@
   var ROW = 'flex-direction:row;align-items:center;gap:10px;min-height:44px;font-size:inherit;color:inherit;font-weight:650';
   var BOX = 'width:24px;height:24px;min-height:24px;flex:none';
   var OFFS = [5000, 7500, 10000];
-  var PICKS = { 'up-fee': 1, 'up-when': 1, 'up-keep': 1, 'up-rhythm': 1, 'up-choice': 1, 'up-year': 1, 'up-merge': 1, 'up-adult': 1, 'up-agreed': 1, end: 1, replace: 1, shared: 1 };
+  var PICKS = { 'up-fee': 1, 'up-when': 1, 'up-keep': 1, 'up-rhythm': 1, 'up-choice': 1, 'up-year': 1, 'up-merge': 1, 'up-adult': 1, 'up-agreed': 1, end: 1, replace: 1, shared: 1, fee: 1 };
 
   function upgrading() { return !!(form && form.step === 'confirm' && form.preview && form.preview.upgrade && form.up); }
   /** What staff have picked so far. The first answer of the server fills it in. */
@@ -455,7 +464,7 @@
     if (el.type === 'radio' && !on) return;
     if (key === 'on' || key === 'price') form[key] = el.value;
     else if (key === 'end') form.ticks.end[el.getAttribute('data-id')] = on;
-    else if (key === 'replace' || key === 'shared') form.ticks[key] = on;
+    else if (key === 'replace' || key === 'shared' || key === 'fee') form.ticks[key] = on;
     else if (key === 'up-agreed') up.agreed = on;
     else if (key === 'up-accessOn') up.accessOn = el.value;
     else if (key === 'up-fee') { up.feePick = OFFS.indexOf(Number(el.value)) >= 0 || el.value === 'other' ? String(el.value) : '0'; if (up.feePick === '0') { up.feeOther = ''; up.feeNote = ''; } }
@@ -509,6 +518,8 @@
       if (ends.length) body.alsoEnd = ends;
       if (shown.waitingChange) body.replaceWaiting = shown.waitingChange.transferId;
       if (shown.shared) body.confirmStudents = (shown.students || []).map(function (row) { return row.memberId; });
+      // The owner's answer about a fee that is not paid. It names the fee that was on the screen.
+      if (shown.unpaidFee && mine.ticks.fee === true) body.unpaidFee = { dueId: shown.unpaidFee.dueId, decision: 'stays_open' };
       if (shown.upgrade && mine.up) body.upgrade = choices(mine, true);
     } else body.preview = true;
     var upgrade = !!body.upgrade;
@@ -607,7 +618,8 @@
         : up && offCents(up) > 0 && !up.feeNote.trim() ? 'Name the promotion for the money off.'
         : up && form.preview.upgrade.prepaid && form.preview.upgrade.prepaid.canChoose && !(up.rhythm && periodsOf(up) !== null && up.choice) ? 'Choose how the rest of the prepaid year is counted and how the family pays.'
         : form.preview.waitingChange && !form.ticks.replace ? 'Tick the box to replace the change that is already saved. Or go back.'
-        : form.preview.shared && !form.ticks.shared ? 'Tick the box to change it for every student named. Or go back.' : '';
+        : form.preview.shared && !form.ticks.shared ? 'Tick the box to change it for every student named. Or go back.'
+        : form.preview.unpaidFee && !form.ticks.fee ? 'Tick the box to leave the unpaid fee open. Or go back, and take it or close it first.' : '';
       if (!form.problem) { send(ctx, true); return true; }
     }
     ctx.render();
@@ -622,7 +634,7 @@
     if (upgrading()) { upChange(el, ctx, key, done); return true; }
     if (el.type === 'checkbox') {
       if (key === 'end') form.ticks.end[el.getAttribute('data-id')] = el.checked === true;
-      else if (key === 'replace' || key === 'shared') form.ticks[key] = el.checked === true;
+      else if (key === 'replace' || key === 'shared' || key === 'fee') form.ticks[key] = el.checked === true;
       return true;
     }
     if (key !== 'school') { form[key] = el.value; return true; }

@@ -7,7 +7,7 @@
   var years = {}; // membership id → { state: 'loading' | 'ready' | 'none', memberId, year, open, message, busy }
   var whose = ''; // The sign-in the answers in `years` were given to
   var due = null; // { key, at, dues, stepDowns }
-  var down = null; // A step down being finished: { id, row, plans, failed, message, busy }
+  var down = null; // A step down being finished: { id, row, plans, failed, message, busy, feeOpen }
 
   var OFFS = [5000, 7500, 10000];
   var CHECK = 'Look it up under Charges to check. Then press Check again.';
@@ -223,13 +223,20 @@
       var card = '<div class="card"><p><strong>' + esc((row.memberName || 'A student') + ' asked to step down to the standard membership. It starts with the bill on ' + day(row.onDate) + '.') + '</strong></p>' +
         (row.late ? '<p class="note">That day has passed. The family still pays the higher price.</p>' : '') +
         '<div class="meta">' + esc([row.planName, row.nowCents == null ? '' : ctx.money(row.nowCents) + (rhythm(row.pays) ? ' ' + rhythm(row.pays) : ''), place(row.locationId)].filter(Boolean).join(' · ')) + '</div>';
+      // An upgrade fee that is not paid: the server says who decides, in its own words. Only an owner is offered the form.
+      var fee = row.unpaidFee || null;
+      var profile = '<button type="button" class="textbtn" data-act="open" data-id="' + esc(row.memberId) + '">Open profile</button>';
+      if (fee) card += '<p class="note">' + esc(fee.message || 'The upgrade fee is not paid. An owner decides what happens to it.') + '</p>';
       // Only a manager sets the plan and the price. Everybody else sees who does.
-      if (row.canFinish === false) return card + '<p class="meta">A manager sets the plan and the price of a step down.</p></div>';
-      if (!mine) return card + '<div class="chips"><button type="button" class="chip" data-act="ud-down" data-id="' + esc(row.id) + '">Set the plan and price</button></div></div>';
+      if (row.canFinish === false) return card + (fee ? profile : '<p class="meta">A manager sets the plan and the price of a step down.</p>') + '</div>';
+      if (!mine) return card + '<div class="chips"><button type="button" class="chip" data-act="ud-down" data-id="' + esc(row.id) + '">Set the plan and price</button></div>' + (fee ? profile : '') + '</div>';
       var options = mine.plans ? (root.CrmEnrollLive ? root.CrmEnrollLive.optionsHtml(mine.plans, typed('ud-down-plan', ''))
         : mine.plans.map(function (plan) { return '<option value="' + esc(plan.planId) + '"' + (plan.planId === typed('ud-down-plan', '') ? ' selected' : '') + '>' + esc(plan.name) + '</option>'; }).join('')) : '';
       return card + '<label>Standard plan<select id="ud-down-plan"><option value="">' + (mine.plans ? 'Pick one' : mine.failed ? 'Could not load memberships' : 'Loading…') + '</option>' + options + '</select></label>' +
-        '<label>Price<input id="ud-down-price" inputmode="decimal" autocomplete="off" value="' + esc(typed('ud-down-price', '')) + '"></label>' + note(ctx, mine.message) +
+        '<label>Price<input id="ud-down-price" inputmode="decimal" autocomplete="off" value="' + esc(typed('ud-down-price', '')) + '"></label>' +
+        (fee ? '<label style="flex-direction:row;align-items:center;gap:10px;min-height:44px;font-size:inherit;color:inherit;font-weight:650">' +
+          '<input type="checkbox" style="width:24px;height:24px;min-height:24px;flex:none" data-act="ud-down-fee"' + (mine.feeOpen ? ' checked' : '') + off + '> <span>' +
+          esc(fee.tick || 'Leave the fee open. It stays on the list of upgrade payments.') + '</span></label>' : '') + note(ctx, mine.message) +
         '<div class="profile-actions"><button type="button" class="big primary" data-act="ud-down-send"' + off + '>' + (mine.busy ? 'Saving…' : 'Save step down') + '</button>' +
         '<button type="button" class="textbtn" data-act="ud-down-close"' + off + '>Not now</button></div></div>';
     }).join('') + '</section>';
@@ -351,7 +358,7 @@
   function openDown(ctx, id) {
     var row = ((due && due.stepDowns) || []).filter(function (one) { return one.id === id; })[0];
     if (!row || row.canFinish === false) return;
-    var mine = down = { id: id, row: row, plans: null, failed: false, message: '', busy: false };
+    var mine = down = { id: id, row: row, plans: null, failed: false, message: '', busy: false, feeOpen: false };
     ctx.render();
     ctx.api('/v1/enroll/plans?locationId=' + encodeURIComponent(row.locationId)).then(function (res) {
       if (down !== mine) return;
@@ -364,18 +371,29 @@
     if (!mine || mine.busy) return;
     var planId = String(typed('ud-down-plan', ''));
     var cents = centsOf(typed('ud-down-price', ''));
-    mine.message = !planId ? 'Pick the new membership.' : cents === null || cents <= 0 ? 'Enter the agreed price like 120 or 120.50.' : '';
+    // The card as it is drawn now: the list may have been read again since the form was opened.
+    var shown = ((due && due.stepDowns) || []).filter(function (one) { return one.id === mine.id; })[0] || mine.row;
+    var fee = shown.unpaidFee || null;
+    mine.message = !planId ? 'Pick the new membership.' : cents === null || cents <= 0 ? 'Enter the agreed price like 120 or 120.50.'
+      : fee && !mine.feeOpen ? 'Tick the box to leave the unpaid fee open. Or take it or close it on the profile first.' : '';
     if (mine.message) { ctx.render(); return; }
     mine.busy = true;
     ctx.render();
-    ctx.api('/v1/upgrades/step-downs/' + encodeURIComponent(mine.id) + '/finish', { method: 'POST', body: { toPlanId: planId, amountCents: cents } }).then(function (res) {
+    var send = { method: 'POST', body: { toPlanId: planId, amountCents: cents } };
+    // The owner's answer about the fee that was on the card.
+    if (fee) send.body.unpaidFee = { dueId: fee.dueId, decision: 'stays_open' };
+    ctx.api('/v1/upgrades/step-downs/' + encodeURIComponent(mine.id) + '/finish', send).then(function (res) {
       mine.busy = false;
       if (res && res.ok) {
         var on = (res.body && (res.body.onDate || res.body.effectiveOn)) || mine.row.onDate;
         if (down === mine) down = null;
         due = null;
         ctx.toast('ok', 'Saved. ' + (mine.row.memberName || 'The student') + ' steps down on ' + day(on) + '.');
-      } else mine.message = messageOf(res, 'That was not saved. Try again.');
+      } else {
+        mine.message = messageOf(res, 'That was not saved. Try again.');
+        // The fee changed since the card was drawn: the list is read again, so the card says what is true now.
+        if (codeOf(res) === 'fee_unpaid') { mine.feeOpen = false; if (due) due.at = 0; }
+      }
       ctx.render();
     });
   }
@@ -388,6 +406,7 @@
     if (act === 'ud-year-send') { saveYear(ctx, id); return true; }
     if (act === 'ud-down') { if (!(down && down.busy)) openDown(ctx, id); return true; }
     if (act === 'ud-down-close') { if (down && !down.busy) { down = null; ctx.render(); } return true; }
+    if (act === 'ud-down-fee') { if (down && !down.busy) { down.feeOpen = el.checked === true; ctx.render(); } return true; }
     if (act === 'ud-down-send') { saveDown(ctx); return true; }
     if (form && form.busy) return true;
     if (act === 'ud-take' || act === 'ud-paid' || act === 'ud-not-owed' || act === 'ud-done' || act === 'ud-promo') {

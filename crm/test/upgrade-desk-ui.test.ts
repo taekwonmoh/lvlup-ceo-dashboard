@@ -45,7 +45,7 @@ async function desk(setup: Setup = {}) {
   }, 1280);
   if (setup.without) (page.context as any).CrmUpgradeDesk = undefined;
   await page.settle();
-  const click = async (act: string, attrs: Record<string, string> = {}) => { page.click(act, attrs); await page.settle(); };
+  const click = async (act: string, attrs: Record<string, string> = {}, checked?: boolean) => { page.click(act, attrs, checked); await page.settle(); };
   if (!setup.hash) await click('open', { 'data-id': ANA });
   const text = () => page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
   /** The Upgrade payments card, or nothing. */
@@ -400,4 +400,53 @@ test('the front desk sees a step down to finish and who finishes it, with no but
   const lead = await desk({ hash: '#failed-payments', due: ok({ dues: [], stepDowns: [{ ...stepDowns[0], canFinish: true }] }) });
   await lead.tap('ud-down', 'Set the plan and price');
   assert.match(lead.text(), /Save step down/);
+});
+
+test('a step down with an upgrade fee that is not paid: everybody is told an owner decides, and an owner saves it only with the tick', async () => {
+  const fee = { dueId: 'due-1', upgradeId: 'up-1', kind: 'adp', programName: 'Athlete Development Program', cents: 34900, state: 'due', tick: 'Leave the fee open. It stays on the list of upgrade payments, and this change does not charge it.' };
+  const notPaid = 'The $349.00 upgrade fee for Athlete Development Program is not paid.';
+  const row = { id: 'sd1', membershipId: 'ms1', memberId: ANA, memberName: 'Ana Alder', locationId: 'waunakee', planName: 'ADP', onDate: '2099-03-15', late: false, askedAt: '2099-02-20T15:00:00Z', nowCents: 25900, pays: 'a month' };
+  // The front desk and a manager: the server's sentence, the way to the profile, and no form.
+  const forStaff = { ...row, canFinish: false, unpaidFee: { ...fee, message: `${notPaid} An owner decides what happens to the fee, and then sets the plan and the price.` } };
+  const staff = await desk({ hash: '#failed-payments', due: ok({ dues: [], stepDowns: [forStaff] }) });
+  assert.match(staff.text(), /ADP · \$259\.00 a month · Waunakee The \$349\.00 upgrade fee for Athlete Development Program is not paid\. An owner decides what happens to the fee, and then sets the plan and the price\. Open profile/);
+  assert.doesNotMatch(staff.text(), /A manager sets the plan and the price of a step down\./);
+  assert.doesNotMatch(staff.html(), /data-act="ud-down"/);
+  await staff.click('ud-down', { 'data-id': 'sd1' });
+  await staff.click('ud-down-send');
+  assert.equal(staff.sent.length, 0);
+
+  // An owner: the question, the form, and a box that is not ticked for them.
+  const forOwner = { ...row, canFinish: true, unpaidFee: { ...fee, message: `${notPaid} Take it or close it under Upgrade payments first. Or tick the box to leave it open.` } };
+  const replies: Reply[] = [refuse(409, 'fee_unpaid', `${notPaid} Take it or close it under Upgrade payments first. Or tick the box to leave it open. Nothing was changed.`), ok({ saved: true, onDate: '2099-03-15' })];
+  const page = await desk({ hash: '#failed-payments', due: ok({ dues: [], stepDowns: [forOwner] }), post: path => (path.endsWith('/finish') ? replies.shift() : undefined) });
+  assert.match(page.text(), /Take it or close it under Upgrade payments first\. Or tick the box to leave it open\. Set the plan and price Open profile/);
+  await page.tap('ud-down', 'Set the plan and price');
+  assert.match(page.html(), /<input type="checkbox"[^>]*data-act="ud-down-fee">/);
+  assert.match(page.text(), /Leave the fee open\. It stays on the list of upgrade payments, and this change does not charge it\. Save step down Not now/);
+  Object.assign(page.fields, { 'ud-down-plan': 'p4', 'ud-down-price': '199' });
+  await page.tap('ud-down-send', 'Save step down');
+  assert.match(page.text(), /Tick the box to leave the unpaid fee open\. Or take it or close it on the profile first\./);
+  assert.equal(page.sent.length, 0, 'nothing is sent without the tick');
+  await page.click('ud-down-fee', {}, true);
+  assert.match(page.html(), /data-act="ud-down-fee" checked>/);
+  // The server stops it (another fee by now): its sentence is shown, the box is cleared, and nothing is called saved.
+  await page.tap('ud-down-send', 'Save step down');
+  assert.deepEqual(page.sent, [{ path: '/v1/upgrades/step-downs/sd1/finish', body: { toPlanId: 'p4', amountCents: 19900, unpaidFee: { dueId: 'due-1', decision: 'stays_open' } } }]);
+  assert.match(page.text(), /Nothing was changed\./);
+  assert.doesNotMatch(page.text(), /Saved\./);
+  assert.doesNotMatch(page.html(), /data-act="ud-down-fee" checked/);
+  // Ticked again and saved.
+  await page.click('ud-down-fee', {}, true);
+  await page.tap('ud-down-send', 'Save step down');
+  assert.equal(page.sent.length, 2);
+  assert.match(page.text(), /Saved\. Ana Alder steps down on Mar 15, 2099\./);
+
+  // A step down with no fee to ask about has no box and sends no answer.
+  const plain = await desk({ hash: '#failed-payments', due: ok({ dues: [], stepDowns: [{ ...row, canFinish: true, unpaidFee: null }] }), post: path => (path.endsWith('/finish') ? ok({ saved: true }) : undefined) });
+  await plain.tap('ud-down', 'Set the plan and price');
+  assert.doesNotMatch(plain.html(), /ud-down-fee/);
+  Object.assign(plain.fields, { 'ud-down-plan': 'p4', 'ud-down-price': '199' });
+  await plain.tap('ud-down-send', 'Save step down');
+  assert.deepEqual(plain.sent[0].body, { toPlanId: 'p4', amountCents: 19900 });
 });
