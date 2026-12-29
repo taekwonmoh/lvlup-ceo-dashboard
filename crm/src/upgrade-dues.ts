@@ -81,6 +81,7 @@ export const DUES_WORDS = {
   yearExists: 'A year in full is already set for this student.',
   managerYear: 'A manager adds a year in full.',
   yearLaterPrice: (cents: number, on: string) => `A new price of ${dollars(cents)} starts on ${dayWords(on)}. A year in full cannot be worked out here. Ask an owner.`,
+  billInProgress: (on: string) => `The bill for ${dayWords(on)} is being charged now, or its answer is not known yet. Check it on the Billing run page first. Nothing was charged.`,
   ended: 'This student is not in this program now. This is not charged here. An owner closes it.',
   checkApproval: 'Check that a school lead approved the application before you charge.',
 };
@@ -352,6 +353,13 @@ export async function handleUpgradeDues(input: {
           [row.membership_id])).rows[0]?.on);
         if (next && from && next < from) throw new CrmError(409, 'year_too_early', DUES_WORDS.yearTooEarly(next));
         if (!next || !from || !through || next > from) throw new CrmError(409, 'year_out_of_date', DUES_WORDS.yearOutOfDate(from || today));
+        // The morning job may be charging the first bill of this year right now, or its answer is not known yet. The bill day
+        // only moves once that charge is saved, so without this stop the family could pay that bill and the year that covers it.
+        const inFlight = await client.query(
+          `/* upgrade-year */ select 1 from recurring_billing_items i
+            where i.membership_id = $1 and i.bill_date >= $2::date and i.bill_date <= $3::date and i.live_claim and i.status in ('planned', 'unconfirmed') limit 1`,
+          [row.membership_id, from, through]);
+        if (inFlight.rowCount) throw new CrmError(409, 'bill_in_progress', DUES_WORDS.billInProgress(from));
         prev = await markPaidThrough(client, String(row.membership_id), through, true);
         await audit(client, by, 'upgrade_year_dates_set', row, { coversFrom: from, coversThrough: through, was: prev });
       }

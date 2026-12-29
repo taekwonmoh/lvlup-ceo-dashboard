@@ -679,3 +679,29 @@ test('a year payment that waits for an old price bill says which day that bill i
   const view = ok(await w.call(manager, 'GET', `/v1/upgrades?memberId=${kid.member}`)).upgrades[0].dues.find((due: any) => due.kind === 'year');
   assert.deepEqual([view.dueId, view.why, view.nextBillOn], [year.dueId, 'year_too_early', DUE]);
 });
+
+// ---------------------------------------------------------------------------
+// Money review of release 8
+// ---------------------------------------------------------------------------
+
+test('a year payment is not taken while the morning job is charging the first bill of that year', async () => {
+  const { kid, method, year } = await upgraded({ cadence: 'every_4_weeks', upgrade: { payInFull: true } });
+  const run = await w.one(`insert into recurring_billing_runs (run_date, mode, triggered_by) values ($1, 'live', 'cron') returning id`, [DUE]);
+  // The morning job claimed the bill and has not saved an answer yet. The bill day has not moved.
+  await w.pool.query(
+    `insert into recurring_billing_items (run_id, schedule_id, bill_date, location_id, membership_id, amount_cents, fee_cents, total_cents, rate_source, status, live_claim, reason)
+     values ($1, $2, $3, 'waunakee', $4, 25400, 762, 26162, 'amount_cents', 'planned', true, null)`, [run.id, kid.schedule, DUE, kid.membership]);
+  for (const status of ['planned', 'unconfirmed']) {
+    await w.pool.query(`update recurring_billing_items set status = $2 where schedule_id = $1`, [kid.schedule, status]);
+    refused(await take(manager, year, { paymentMethodId: method, expectedTotalCents: 289090 }), 409, 'bill_in_progress',
+      `The bill for ${words(DUE)} is being charged now, or its answer is not known yet. Check it on the Billing run page first. Nothing was charged.`);
+  }
+  assert.equal(gateway.sent.length, 0);
+  assert.deepEqual([(await dueRow(year.dueId)).state, (await dueRow(year.dueId)).attempts], ['due', 0]);
+  assert.deepEqual(await paidThrough(kid), { bill: null, billNext: DUE, membership: null, membershipNext: DUE });
+  // A plan that was only looked at (no live claim) stops nothing.
+  await w.pool.query(`update recurring_billing_items set status = 'planned', live_claim = false where schedule_id = $1`, [kid.schedule]);
+  const paid = ok(await take(manager, year, { paymentMethodId: method, expectedTotalCents: 289090 }));
+  assert.deepEqual([paid.charged, paid.due.state], [true, 'paid']);
+  assert.deepEqual(gateway.sent.map(one => one.amount), ['2890.90']);
+});
